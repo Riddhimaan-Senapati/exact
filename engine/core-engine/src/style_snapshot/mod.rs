@@ -334,6 +334,10 @@ impl Scope for DevScope<'_> {
         Ok(frame_prop(self.frames, derive).and_then(|(_, v)| v.cloned()))
     }
 
+    fn indexes_derives(&self) -> bool {
+        !self.state.index.lookups.is_empty()
+    }
+
     fn routes(&self) -> Option<&Routes> {
         self.state.routes.as_deref()
     }
