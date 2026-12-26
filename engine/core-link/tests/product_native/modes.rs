@@ -83,10 +83,14 @@ component App:
   view:
     textarea aria-label="Note" value=note input=edit decorations=TextDecorations(value=note, spans=[TextDecorationSpan(name="mention", start=0, end=1)])
 "#;
-    let check = |source: &str| exact_core_link::check_uikit_decorations(&compile(source, DESIGN));
-    let error = check(source).unwrap_err();
-    assert!(error.contains("`surface.bar`"), "{error}");
-    check(&source.replace("surface.bar", "surface.plain")).unwrap();
+    use exact_core_plan::AdmissionHost::{AndroidCanvas, UIKit};
+    for host in [UIKit, AndroidCanvas] {
+        let check =
+            |source: &str| exact_core_link::check_decorations(&compile(source, DESIGN), host);
+        let error = check(source).unwrap_err();
+        assert!(error.contains("`surface.bar`"), "{error}");
+        check(&source.replace("surface.bar", "surface.plain")).unwrap();
+    }
 }
 
 const VARYING: &str = "axes
