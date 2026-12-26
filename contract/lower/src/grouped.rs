@@ -203,8 +203,15 @@ pub(crate) fn split(attrs: &[Attr]) -> (Vec<Attr>, Option<Vec<Attr>>) {
     let mut rest = Vec::with_capacity(attrs.len());
     for a in attrs {
         if let Some(stripped) = a.name.strip_prefix(MARK) {
-            if ![BUTTON_CONTEXT, ROW, SEPARATED, actions::ACTION_MARK, pair::PAIR]
-                .contains(&a.name.as_str()) {
+            if ![
+                BUTTON_CONTEXT,
+                ROW,
+                SEPARATED,
+                actions::ACTION_MARK,
+                pair::PAIR,
+            ]
+            .contains(&a.name.as_str())
+            {
                 sheet.push(Attr {
                     name: stripped.to_owned(),
                     value: a.value.clone(),
