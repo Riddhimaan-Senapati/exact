@@ -1555,6 +1555,7 @@
       "pancancel",
       "compositionend",
       "compositionstart",
+      "pointercancel",
       "scrollsnapchange"
     ]
   },
