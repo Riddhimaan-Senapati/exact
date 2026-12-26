@@ -1,6 +1,10 @@
 use exact_op::Verdict;
 use std::fs;
 
+#[cfg(unix)]
+#[path = "module/opened.rs"]
+mod opened;
+
 /// The TypeScript build itself admits the import and its grant.
 #[cfg(unix)]
 #[test]
@@ -130,50 +134,6 @@ test "empty again":
             result.findings
         );
     }
-}
-
-/// `exact open` has no store for the import, so its build refuses it, as each host's does.
-#[cfg(unix)]
-#[test]
-fn an_opened_session_refuses_kept_secrets_when_it_builds() {
-    let tmp = tempfile::tempdir().unwrap();
-    for (path, text) in [
-        (
-            "app.contract",
-            r#"component App:
-  mutation reply as shape number
-  action start:
-    send reply = load()
-  view:
-    button("Load", press=start)
-"#,
-        ),
-        (
-            "app.ts",
-            r#"import { read } from "exact:secrets"
-export const grants = "secret.keep totp.entries"
-export async function load(): Promise<number> {
-  return ((await read("totp.entries")) ?? "").length
-}
-"#,
-        ),
-    ] {
-        fs::write(tmp.path().join(path), text).unwrap();
-    }
-    let exact = |args: &[&str]| {
-        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_exact"));
-        command.current_dir(tmp.path()).args(args).output().unwrap()
-    };
-    let open = exact(&["open", "/", "--json"]);
-    exact(&["close"]);
-    let said: serde_json::Value = serde_json::from_slice(&open.stdout).unwrap();
-    assert!(!open.status.success(), "{said}");
-    let expected = match exact_js_ts_build::Tools::resolve() {
-        Ok(_) => "This host cannot load `exact:secrets`",
-        Err(_) => "EXACT_TS_TOOLS_DIR",
-    };
-    let message = said["findings"][0]["message"].as_str().unwrap();
-    assert!(message.contains(expected), "{said}");
 }
 
 #[cfg(unix)]
@@ -336,6 +296,72 @@ export async function remind(): Promise<string> {
   answer call "scheduleLocal" with null
   tap "note"
   expect text "reminder" == "set"
+"#,
+    );
+    if exact_js_ts_build::Tools::resolve().is_err() {
+        return;
+    }
+    let result = exact_cli::run(&["test".into()], tmp.path());
+    assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.findings);
+}
+
+#[test]
+fn a_test_answers_clipboard_calls_from_either_language() {
+    let tmp = tempfile::tempdir().unwrap();
+    let write = |name: &str, text: &str| fs::write(tmp.path().join(name), text).unwrap();
+    write(
+        "app.json",
+        r#"{"app":{"id":"example.copy","name":"Copy"},"packages":["@exact/clipboard"],"grants":["clipboard.write"]}"#,
+    );
+    write(
+        "app.ts",
+        r#"import { writeHtml, writePng, writeText } from "@exact/clipboard"
+export async function copy(): Promise<string> {
+  try {
+    await writeText({ text: "a" })
+    await writePng({ png: new Uint8Array([1]) })
+    return await writeHtml({ html: "<b>a</b>" })
+  } catch (error) {
+    return (error as { code?: string }).code ?? "no code"
+  }
+}
+"#,
+    );
+    write(
+        "app.contract",
+        r#"use { writeHtml, writeText } from "@exact/clipboard"
+component App:
+  mutation copied as shape string
+  mutation direct as shape string
+  action note:
+    send copied = copy()
+  action straight:
+    writeText(text="a")
+    send direct = writeHtml(html="<b>a</b>")
+  view:
+    column:
+      button "Copy" press=note testId="note"
+      button "Straight" press=straight testId="straight"
+      text (match copied { case some(c) => c, case none => "none" }) testId="copied"
+      text (match direct { case some(c) => c, case none => "none" }) testId="direct"
+"#,
+    );
+    write(
+        "app.test.contract",
+        r#"test "copied":
+  answer call "writeText" with null
+  answer call "writePng" with null
+  answer call "writeHtml" with "clean"
+  tap "note"
+  expect text "copied" == "clean"
+test "refused":
+  fail call "writeText" as error "PERMISSION_DENIED" times 1
+  tap "note"
+  expect text "copied" == "PERMISSION_DENIED"
+test "from Contract":
+  answer call "writeHtml" with "clean"
+  tap "straight"
+  expect text "direct" == "clean"
 "#,
     );
     if exact_js_ts_build::Tools::resolve().is_err() {

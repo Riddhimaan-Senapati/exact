@@ -39,17 +39,20 @@ func prepareLeadingTitle(_ controller: UIViewController, _ row: ExactSceneChrome
   let title = current ?? LeadingTitle()
   if current == nil {
     setTitleView(item, title)
-    updateLeadingTitleFont(item)
+    updateLeadingTitleStyle(item)
   }
   title.heading.text = item.title
 }
 
 @MainActor
-func updateLeadingTitleFont(_ item: UINavigationItem) {
+func updateLeadingTitleStyle(_ item: UINavigationItem) {
   guard let title = item.titleView as? LeadingTitle else { return }
   title.heading.font =
     item.standardAppearance?.titleTextAttributes[.font] as? UIFont
     ?? .preferredFont(forTextStyle: .headline)
+  let ink = item.standardAppearance?.titleTextAttributes[.foregroundColor] as? UIColor
+  title.heading.textColor = ink ?? .label
+  title.subtitle.textColor = ink ?? .secondaryLabel
 }
 
 @MainActor

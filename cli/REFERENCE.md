@@ -403,6 +403,9 @@ Its result, when it passes:
                   "help": {
                     "type": "string"
                   },
+                  "many": {
+                    "type": "boolean"
+                  },
                   "name": {
                     "type": "string"
                   },
@@ -413,6 +416,7 @@ Its result, when it passes:
                 "required": [
                   "name",
                   "required",
+                  "many",
                   "help"
                 ],
                 "type": "object"
@@ -1461,6 +1465,10 @@ Its result, when it passes:
       ]
     },
     "grammar": {},
+    "highlights": {
+      "description": "Tree-sitter highlights.scm.",
+      "type": "string"
+    },
     "holes": {
       "type": "array"
     },
@@ -2269,7 +2277,7 @@ exact clock: Advance the session clock.
 
 Usage: exact clock [host] <advance>
 
-Advance virtual time by +<ms> or settle to the next deadline. Unavailable with open ios --live.
+Advance by +<ms> or settle to the next deadline. Web also keeps real time. Not with ios --live.
 
 Hosts: web, ios; or none, for the session's engine.
 Target: <advance>, required. +<ms> or settle.
@@ -3924,8 +3932,8 @@ exact requests: List the work the app released that is not yet answered.
 
 Usage: exact requests [host]
 
-Each request the session holds for an answer, by ticket. Nothing goes to a
-network; `exact answer` gives each its reply. Then each app call, settled or not.
+Each request the session holds, by ticket; one from app.ts has its call's. None
+is sent: `exact answer` replies to each. Then each app call, settled or not.
 
 Hosts: web, ios; or none, for the session's engine.
 Target: none.
@@ -4880,12 +4888,14 @@ Its result, when it passes:
 ```text
 exact test: Run Contract tests in fresh sessions.
 
-Usage: exact test [host] [file]
+Usage: exact test [host] [file]... [--target <string>]...
 
 Reports failures, replies and checkpoints.
 
 Hosts: web; optional (with none, runs hostless).
-Target: <file>, optional. Test or component file, or app folder (default app.test.contract).
+Target: <file>, optional. Test or component files or folders (default app.test.contract).
+Arguments:
+  --target <string>  optional. Run as ios, macos, tvos, android, web, linux or windows. Repeatable.
 Global flags: --json, --strict, --help.
 Side effects: writes-files, spawns.
 Progress: none. Cancellation: instant.
@@ -4918,6 +4928,9 @@ Its result, when it passes:
             },
             "type": "array"
           },
+          "file": {
+            "type": "string"
+          },
           "held_sends": {
             "additionalProperties": {
               "additionalProperties": {
@@ -4943,12 +4956,17 @@ Its result, when it passes:
           "name": {
             "type": "string"
           },
+          "platform": {
+            "description": "The platform that --target names.",
+            "type": "string"
+          },
           "unknown": {
             "description": "Why the test could not run.",
             "type": "string"
           }
         },
         "required": [
+          "file",
           "name",
           "failures",
           "injected",

@@ -68,6 +68,7 @@ final class VectorCatalogue {
     guard at == data.count else { throw VectorRecordError.truncated }
   }
 }
+
 final class SceneVectorView: UIView {
   struct RuntimeOverlayKey: Equatable {
     let gradTop: UInt32
@@ -101,6 +102,10 @@ final class SceneVectorView: UIView {
     paints.removeAll(keepingCapacity: true)
   }
 }
+
+/// An app with signed updates overrides this with the file of the release that runs.
+@inline(__always) private func deliveredVectors(_: some UIView) -> Data? { nil }
+
 #if IMAGES
   extension VectorCatalogue {
     @MainActor func templateImage(_ key: String, points: CGFloat, scale: CGFloat) -> UIImage? {
@@ -135,6 +140,10 @@ extension SessionView {
     if vectorCatalogue == nil { try loadVectors() }
   }
   func loadVectors() throws {
+    if let delivered = deliveredVectors(self) {
+      vectorCatalogue = try VectorCatalogue(delivered)
+      return
+    }
     guard let url = Bundle.main.url(forResource: "vectors", withExtension: "bin") else {
       throw NSError(domain: "embed the baked vector catalogue; rebuild the app", code: 1)
     }
@@ -165,6 +174,9 @@ extension SessionView {
       let vector = VectorView(record: record)
       (vector.isUserInteractionEnabled, vector.isAccessibilityElement) = (false, false)
       vector.accessibilityElementsHidden = true
+      #if VECTOR_MOTION
+        vector.animation = ExactSceneTransitionTiming.animation
+      #endif
       view.addSubview(vector)
       (view.vector, view.site, vector.frame) = (vector, row.site, view.bounds)
     }
@@ -202,8 +214,12 @@ extension SessionView {
           vector.setPath(node, wire: wire)
         } else {
           let scalar =
-            binding.what == 4
-            ? value.radius : (binding.what == 5 ? value.stroke_width : value.stroke_opacity)
+            switch binding.what {
+            case 4: value.radius
+            case 5: value.stroke_width
+            case 6: value.stroke_opacity
+            default: value.dash_offset
+            }
           vector.setMetric(index, value: CGFloat(scalar))
         }
         continue

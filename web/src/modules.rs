@@ -103,10 +103,8 @@ impl Modules {
     /// a press that its schema does not state.
     pub(crate) fn needs_press(&self, plan: &Plan, name: &str) -> bool {
         if let Some(row) = plan.module_named(name) {
-            let of = |id| plan.str(id).to_owned();
-            return !self
-                .press_free
-                .contains(&(of(row.extension), of(row.declared)));
+            let operation = (row_name(plan, row).into(), plan.str(row.declared).into());
+            return !self.press_free.contains(&operation);
         }
         // Without `app-sources`, `app.ts` can use no browser interface except through a `local/*`
         // operation that it imports.
@@ -199,11 +197,15 @@ impl Modules {
         }
         for row in &plan.views {
             let tag = plan.str(row.tag);
-            let ext = plan.str(row.extension);
+            let ext = page_name(plan.str(row.extension), plan.str(row.package));
             views.insert(tag.into(), (ext.into(), tag.into()));
         }
 
-        let packages = plan.package_extensions();
+        let packages: BTreeMap<_, _> = plan
+            .package_extensions()
+            .into_iter()
+            .map(|(ext, pkg)| (page_name(ext, pkg), pkg))
+            .collect();
         let local = packages.keys().any(|id| id.starts_with("local/"));
 
         // Standard streams share the typed resource path. Keeping them off the
@@ -539,6 +541,35 @@ impl Modules {
         }
     }
 
+    /// The app's web module and the scripts that it imports statically, by their published paths.
+    pub(crate) fn opening_scripts(&self, files: &BTreeMap<String, Vec<u8>>) -> BTreeSet<String> {
+        let mut found = BTreeSet::new();
+        let mut left: Vec<String> = self.loaders.get("app").cloned().into_iter().collect();
+        while let Some(path) = left.pop() {
+            let source = files.get(&path).map(|bytes| String::from_utf8_lossy(bytes));
+            let Some(source) = source.filter(|_| found.insert(path.clone())) else {
+                continue;
+            };
+            let allocator = oxc_allocator::Allocator::default();
+            let mjs = oxc_span::SourceType::mjs();
+            let parsed = oxc_parser::Parser::new(&allocator, &source, mjs).parse();
+            for name in parsed.module_record.requested_modules.keys() {
+                let name = name.split(['?', '#']).next().unwrap_or_default();
+                let mut at: Vec<_> = path.split('/').collect();
+                at.pop();
+                for part in name.split('/') {
+                    match part {
+                        "." => {}
+                        ".." => drop(at.pop()),
+                        part => at.push(part),
+                    }
+                }
+                left.push(at.join("/"));
+            }
+        }
+        found
+    }
+
     pub(crate) fn admits_view(&self, plan: &Plan, node: &NodesRow) -> bool {
         self.view_tag(plan, node).is_some()
     }
@@ -617,7 +648,7 @@ impl Modules {
             .unwrap_or_default();
         Ok(Some(format!(
             "{},{},[{values}]{command}",
-            quote(plan.str(row.extension)),
+            quote(row_name(plan, row)),
             quote(plan.str(row.declared)),
         )))
     }
@@ -800,6 +831,20 @@ pub(crate) fn runtime(plan: &Plan, census: &crate::census::Census) -> String {
     if host {
         init.push_str(&module_host(plan, census));
     }
+    let shared = shared_streams(plan);
+    let share = optional(!shared.is_empty(), || {
+        init.push_str(&crate::events::compact_script(include_str!(
+            "shared-streams.js"
+        )));
+        let open = "$modReady.then(h=>h.call(ext,op,args,signal,command,take))".into();
+        // A test can answer the call while any of its readers waits.
+        let entry = "{capability,live:()=>!signal.aborted}";
+        let open = crate::test_hooks::operation_call(plan, "ext", "args", open, entry);
+        format!(
+            "if({})return moduleShare(entry,(signal,take)=>{open});",
+            shared.join("||")
+        )
+    });
     let [key, sent] = if plan.has_send_keys() {
         ["key,", ",key"]
     } else {
@@ -807,10 +852,35 @@ pub(crate) fn runtime(plan: &Plan, census: &crate::census::Census) -> String {
     };
     format!(
         "{init}function moduleSend({key}idx,ext,op,args,command){{send(idx,[ext,op,command],args{sent});}}\
-        function moduleStart(entry){{const {{module:[ext,op,command],args}}=entry.request,{{capability}}=entry;const signal=(entry.controller??=new AbortController()).signal;\
+        function moduleStart(entry){{const {{module:[ext,op,command],args}}=entry.request,{{capability}}=entry;const signal=(entry.controller??=new AbortController()).signal;{share}\
         {call}.then(v=>{{if(!signal.aborted)complete(capability,{{status:200,body:JSON.stringify(v??null)}});}}).catch(e=>{{if(!signal.aborted)complete(capability,{{kind:'Refused',message:String(e?.message??e)}});}});}}\
         addEventListener('pagehide',e=>{{if(!e.persisted){stop}}});"
     )
+}
+
+/// A test for each stream that several resources read, so that they share the calls they have in
+/// common.
+fn shared_streams(plan: &Plan) -> Vec<String> {
+    let read = |row: &&exact_plan::ModulesRow| {
+        let source = plan.sources[row.source.0 as usize].name;
+        let readers = plan.resources.iter().filter(|r| r.source == source);
+        exact_core_plan::shares_stream(plan, row) && readers.count() > 1
+    };
+    let test = |row: &exact_plan::ModulesRow| {
+        let (ext, op) = (plan.str(row.extension), plan.str(row.declared));
+        format!("ext==={}&&op==={}", quote(ext), quote(op))
+    };
+    plan.modules.iter().filter(read).map(test).collect()
+}
+
+/// Keep the resources that a turn refreshes until it sends their requests. The gates empty
+/// `forced`, and a gate that opens again asks as a refresh does.
+pub(crate) fn note_refreshes(plan: &Plan, runtime: String) -> String {
+    if !plan.facts.modules.enabled() || shared_streams(plan).is_empty() {
+        return runtime;
+    }
+    let gates = crate::resource::sources::gate_call(&runtime);
+    runtime.replace(gates, &format!("moduleRefreshed=new Set(forced);{gates}"))
 }
 
 fn module_host(plan: &Plan, census: &crate::census::Census) -> String {
@@ -832,8 +902,14 @@ fn module_host(plan: &Plan, census: &crate::census::Census) -> String {
             format!("{}:()=>import({})", quote(ext), import(path))
         }
     }));
+    let mut configs = m.configs.clone();
+    for name in crate::assets::map_images(plan) {
+        let (extension, _) = &m.views["exact-map"];
+        let urls = &mut configs.entry(extension.clone()).or_default()["images"];
+        urls[&name] = crate::assets::url_for(plan, &name).as_ref().into();
+    }
     let configs = crate::sanitize::escape_inline_script(
-        &serde_json::to_string(&m.configs).unwrap_or_else(|_| "{}".into()),
+        &serde_json::to_string(&configs).unwrap_or_else(|_| "{}".into()),
     );
     let views = crate::sanitize::escape_inline_script(
         &serde_json::to_string(&m.views).unwrap_or_else(|_| "{}".into()),
@@ -916,6 +992,19 @@ fn move_directory(assets: &mut BTreeMap<String, Vec<u8>>, from: &str) -> String 
     to
 }
 
+/// The name in the app's folder of a file that was published from `modules/web` or from the list
+/// `assets` of `app.json`.
+pub(crate) fn source_name(app: &Path, published: &str) -> Option<String> {
+    let name = published.strip_prefix(APP_FILES)?;
+    let digest = |part: &str| part.len() == 12 && part.bytes().all(|b| b.is_ascii_hexdigit());
+    let moved = name.split_once('/').filter(|(part, _)| digest(part));
+    let name = moved.map_or(name, |(_, rest)| rest);
+    let own = format!("modules/web/{name}");
+    [own, name.to_owned()]
+        .into_iter()
+        .find(|name| app.join(name).is_file())
+}
+
 /// Names a set of files by their contents.
 pub(crate) fn digest<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> String {
     let mut hash = Sha256::new();
@@ -925,6 +1014,21 @@ pub(crate) fn digest<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -
         hash.update(Sha256::digest(bytes));
     }
     format!("{:x}", hash.finalize())[..12].to_owned()
+}
+
+/// The page tells a local provider by its `local/` prefix. The extension of a standard view is the
+/// digest of its schema, so its package names it.
+fn page_name<'a>(extension: &'a str, package: &'a str) -> &'a str {
+    if package.starts_with("local/") && !extension.starts_with("local/") {
+        package
+    } else {
+        extension
+    }
+}
+
+/// The page's name for the module of an operation.
+pub(crate) fn row_name<'a>(plan: &'a Plan, row: &exact_plan::ModulesRow) -> &'a str {
+    page_name(plan.str(row.extension), plan.str(row.package))
 }
 
 /// Whether a module file names what `script-src 'self'` refuses, or a worker where the policy

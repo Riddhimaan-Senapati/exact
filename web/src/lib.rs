@@ -107,6 +107,7 @@ pub(crate) mod recorded;
 pub(crate) mod region_tx;
 pub(crate) mod regions;
 pub mod request;
+mod request_answers;
 pub(crate) mod resource;
 mod resource_heading;
 pub(crate) mod route_documents;
@@ -139,6 +140,7 @@ mod visit_writes;
 mod wall_time;
 pub(crate) mod web_keep;
 pub(crate) mod web_persist;
+mod webmcp;
 mod window_mode;
 pub mod witness;
 mod woff2;
@@ -375,7 +377,8 @@ fn prepare_inner(
     );
     let comparing = timed();
     let standalone = options.fragment.is_none() && census.embed.is_none();
-    census.offline &= standalone && manifest.pointer("/host/web/offline") == Some(&true.into());
+    let offline = offline::declared(&manifest).filter(|_| standalone);
+    census.offline &= offline.is_some();
     // The page around a fragment or an embedded module owns the fit.
     let document_fit =
         (manifest["web_viewport_fit"].as_str()).filter(|_| standalone && !census.outer_fit);
@@ -564,6 +567,7 @@ fn prepare_inner(
     world::Worlds::init(
         manifest,
         &mut plan,
+        map,
         census,
         app,
         &mut external_inputs,
@@ -604,7 +608,8 @@ fn prepare_inner(
         census,
     )?;
     page_scroll::admit(&plan, census, standalone, snapshot.is_some());
-    let preview_head = previews.document_head(&census.frame_sizing, &mut assets);
+    let preview_head =
+        previews.document_head(&census.frame_sizing, options.development, &mut assets);
     let control_mode_css = std::mem::take(&mut census.mode_css);
     let control_paired_paint = census.paired_paint;
     let base_live = (drag || resource::live(&plan, snapshot.is_some())) && !literal_mode;
@@ -825,7 +830,8 @@ fn prepare_inner(
             .check_screens()
             .map_err(input_error("Keep only metadata and discovery links"))?;
     }
-    census.map_in_head = collected.site_head.moves_map();
+    let preview_script = preview_head.contains("<script").then_some(&*preview_head);
+    census.map_in_head = collected.site_head.moves_map() || preview_script.is_some();
     census.sdui_document = uses_sdui && census.embed.is_none();
     let tx_split = region_tx::check_eligible(
         &plan,
@@ -1037,7 +1043,7 @@ fn prepare_inner(
             if let Some((range, _)) = import_map.remove(file) {
                 collected
                     .site_head
-                    .combine(bytes, range, &collected.head)
+                    .combine(bytes, range, &collected.head, preview_script)
                     .map_err(input_error("Check host.web.head"))?;
             }
         }
@@ -1120,7 +1126,6 @@ fn prepare_inner(
         admission::admit_static(&plan, map, app, census)?;
         head::settle_hidden(&plan, census);
     }
-    admission::images(&plan, map, app, census);
     if standalone && !census.image_requests.is_empty() {
         assets::image_paths::check(&plan, routed, &files, census);
     }
@@ -1136,6 +1141,7 @@ fn prepare_inner(
     if census.refusals.is_empty() {
         warnings.extend(motion_warning);
         warnings.extend(routes::split::sheet_notes(&plan, map, app));
+        warnings.extend(drawing::keyboard_notes(&plan, map, app));
     }
     if census.emitted_live && (options.development || routes::enabled(&plan)) {
         warnings.extend(routes::kept_values_note(&plan, map, app));
@@ -1143,7 +1149,9 @@ fn prepare_inner(
     if let Some(canonical) = delivery_canonical {
         delivery::attach_prepared(canonical, &mut files);
     }
-    offline::finish(&mut files, &collected.fingerprints);
+    let (except, modules) = (offline.unwrap_or_default(), &plan.facts.modules);
+    offline::finish(&mut files, &collected.fingerprints, &except, app, modules)
+        .map_err(input_error("Correct the list in app.json"))?;
     let files = files;
     // Include generated sidecars and assets in the final overlap check.
     let names = files
@@ -1166,7 +1174,7 @@ fn prepare_inner(
         ];
         let loading = if client_shell {
             let (regions, wrote) = (census.regions.as_ref(), map.wrote_notfound());
-            route_loading::shell(&plan, &routes, &files, regions, wrote, &app_rules)
+            route_loading::shell(&plan, &files, regions, wrote, &app_rules)
         } else {
             let blocked = || route_loading::blocked(&plan, split, &app_rules);
             route_loading::read(&plan, &routes, &files, map.wrote_notfound(), blocked)

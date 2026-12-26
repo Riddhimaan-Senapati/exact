@@ -306,7 +306,7 @@ component App:
         let row = h.scene.row::<exact_scene::ChromeItem>(id);
         row.map(|(item, _)| (item.flags, item.ordinal, item.results))
     };
-    const SEGMENT: u32 = 1 << 15;
+    const SEGMENT: u32 = 1 << 17;
     const SELECTED: u32 = 1 << 9;
     for (deck, cards) in [(SELECTED, 0), (0, SELECTED)] {
         assert_eq!(flags(&mut h, "deck"), Some((SEGMENT | deck, 0, list)));

@@ -2813,7 +2813,9 @@ displayed frame until it takes another frame or closes the window.
 The shaper and mutable catalogue stay on the worker.
 
 Tier-2 text under `line-height: normal` rounds the ascent, descent and
-line gap of its face to whole pixels, as browsers do (LLP 1186). On a
+line gap of its face to whole pixels, as browsers do (LLP 1186). AppKit
+text does the same in an app with fonts of its own, for each line and in
+editors (LLP 1172.001). On a
 1x display AppKit aligns a fractional box to the pixel grid. System text at 14 px is 16.49 px high before rounding, so its
 raster could be 16 px high and cut the tails of `g`, `p` and `y`.
 `mail::selection::character_ranges_on_appkit` checks for 17 px in both tiers.
@@ -2931,8 +2933,9 @@ toolbar item and a menu bar item each look for the name there first. The
 longer side of the icon takes the font size in an image or a button, 17
 points in the toolbar and 18 in the menu bar. In the toolbar and the menu bar,
 and in a button without a tint, the icon is a template image and takes the
-color of its control. Drawings ship with the app, so a changed icon needs a
-new build. A release build without such an icon links no reader for them.
+color of its control. An app without signed updates keeps its drawings, so a
+changed icon needs a new build. An update brings the drawings of its own plan
+(LLP 1172.014 E2). A release build without such an icon links no reader for them.
 
 AppKit clears the old bitmap on a source change. It batches natural sizes at the
 end of the turn so a cache hit during scene application cannot reenter the

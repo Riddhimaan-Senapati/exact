@@ -7,7 +7,7 @@ const TOOL: u32 = 1 << 6;
 const SPACE: u32 = 1 << 7;
 const READOUT: u32 = 1 << 5;
 const SELECTED: u32 = 1 << 9;
-const SEGMENT: u32 = 1 << 15;
+const SEGMENT: u32 = 1 << 17;
 
 impl Navigation {
     pub(super) fn find_back_control(&self, route: u32, back_name: &str, sides: &Sides) -> u32 {
@@ -152,7 +152,10 @@ impl Navigation {
                 .get(&u64::from(id))
                 .is_some_and(|(a, _)| a.state & exact_scene::state::PRESSED != 0);
             let selector = facts & fact::PRESS == 0;
-            row.flags |= (1 << 11) | (u32::from(pressed) << 9) | (u32::from(selector) << 10);
+            row.flags |= (1 << 11)
+                | (u32::from(pressed) << 9)
+                | (u32::from(selector) << 10)
+                | (u32::from(node.props.scopes_on_entry) << 15);
         }
         Some((row, encode_chrome_spec(&title, &symbol, &label)))
     }

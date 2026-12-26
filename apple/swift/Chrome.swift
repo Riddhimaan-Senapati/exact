@@ -3,7 +3,7 @@ import UIKit
 
 let chromeReadoutFlag: UInt32 = 1 << 5
 /// A tab of the header’s tab list. The title view shows it.
-let chromeSegmentFlag: UInt32 = 1 << 15
+let chromeSegmentFlag: UInt32 = 1 << 17
 /// A tap opens the item's menu, so the item has no action of its own.
 let barMenuTap: UInt32 = 1 << 30
 
@@ -159,6 +159,12 @@ private struct ChromeBarSignature: Equatable {
   let tools: [ChromeBarItemKey]
 }
 
+/// A page's own colour under its bar, and the title's colour where the system's is hard to read.
+struct BarGround: Equatable {
+  let color: UIColor
+  let ink: UIColor?
+}
+
 // Keep title styling local to the item. A controller can outlive the heading
 // that supplied its font, or change between transparent and standard edges.
 @MainActor
@@ -169,6 +175,7 @@ private final class ChromeTitle {
   // 2 clears the background at the top of the page only, 3 always. 4 never lets the page through.
   private var mode: UInt32 = 0
   private var large = false
+  private(set) var ground: BarGround?
   private weak var edge: UIScrollView?
   private(set) var subtitle: UInt32 = 0
   var projected = false
@@ -184,7 +191,8 @@ private final class ChromeTitle {
   }
 
   func apply(
-    _ row: ExactSceneChrome?, in scene: Snapshot, traits: UITraitCollection, on bar: UINavigationBar
+    _ row: ExactSceneChrome?, in scene: Snapshot, traits: UITraitCollection,
+    on bar: UINavigationBar, over page: BarGround?
   ) {
     let previous = subtitle
     subtitle = row?.subtitle ?? 0
@@ -193,10 +201,11 @@ private final class ChromeTitle {
     let look = row?.mode ?? 0
     let big = row?.title_mode == 1
     if look != 3 { clearEdge(nil) }
-    if next != weight || look != mode || big != large || needsAppearance {
+    if next != weight || look != mode || big != large || page != ground || needsAppearance {
       weight = next
       mode = look
       large = big
+      ground = page
       updateAppearance(traits, on: bar)
     }
   }
@@ -209,18 +218,16 @@ private final class ChromeTitle {
   }
 
   func updateSubtitle(in scene: Snapshot) {
-    #if os(iOS)
-      guard let item = controller?.navigationItem else { return }
-      let raw = subtitle == 0 ? "" : scene.text(subtitle)
-      let text = raw.components(separatedBy: CharacterSet(charactersIn: " \t\n\r"))
-        .filter { !$0.isEmpty }.joined(separator: " ")
-      let value = text.isEmpty ? nil : text
-      let leading = leadingSubtitle(item, value)
-      if #available(iOS 26.0, *) {
-        let native = leading ? nil : value
-        if item.subtitle != native { item.subtitle = native }
-      }
-    #endif
+    guard let item = controller?.navigationItem else { return }
+    let raw = subtitle == 0 ? "" : scene.text(subtitle)
+    let text = raw.components(separatedBy: CharacterSet(charactersIn: " \t\n\r"))
+      .filter { !$0.isEmpty }.joined(separator: " ")
+    let value = text.isEmpty ? nil : text
+    let leading = leadingSubtitle(item, value)
+    if #available(iOS 26.0, *) {
+      let native = leading ? nil : value
+      if item.subtitle != native { item.subtitle = native }
+    }
   }
 
   func updateAppearance(_ traits: UITraitCollection, on bar: UINavigationBar) {
@@ -231,14 +238,31 @@ private final class ChromeTitle {
       var opaque = mode == 4
       // From iOS 26 UIKit draws this background over a large title.
       if #available(iOS 26.0, tvOS 26.0, *), large, index == 2 { opaque = false }
-      if !clear && !opaque && weight == 0 { return saved[index] }
+      if !clear && !opaque && weight == 0 && ground?.ink == nil { return saved[index] }
       let appearance: UINavigationBarAppearance
       if clear {
         appearance = UINavigationBarAppearance()
         appearance.configureWithTransparentBackground()
       } else {
         appearance = (saved[index] ?? base ?? bar.standardAppearance).copy()
-        if opaque { appearance.configureWithOpaqueBackground() }
+        if opaque {
+          appearance.configureWithOpaqueBackground()
+          if let ground { appearance.backgroundColor = ground.color }
+        } else if index >= 2, weight == 0, saved[index] ?? base == nil {
+          // A bar without an appearance of its own is clear at the edge.
+          appearance.configureWithTransparentBackground()
+        }
+      }
+      // Before iOS 26 a scrolled bar has the system's material between the page and the title.
+      var onPage = clear || opaque || index >= 2
+      if #available(iOS 26.0, tvOS 26.0, *) { onPage = true }
+      if onPage, let ink = ground?.ink {
+        appearance.titleTextAttributes[.foregroundColor] = ink
+        appearance.largeTitleTextAttributes[.foregroundColor] = ink
+        if #available(iOS 26.0, *) {
+          appearance.subtitleTextAttributes[.foregroundColor] = ink
+          appearance.largeSubtitleTextAttributes[.foregroundColor] = ink
+        }
       }
       #if TEXT_STYLES
         if weight != 0 {
@@ -247,9 +271,7 @@ private final class ChromeTitle {
             return .systemFont(ofSize: size, weight: textWeight(weight))
           }
           appearance.titleTextAttributes[.font] = font(.headline)
-          #if !os(tvOS)
-            appearance.largeTitleTextAttributes[.font] = font(.largeTitle)
-          #endif
+          appearance.largeTitleTextAttributes[.font] = font(.largeTitle)
         }
       #endif
       return appearance
@@ -258,7 +280,7 @@ private final class ChromeTitle {
     item.compactAppearance = face(1, bar.compactAppearance)
     item.scrollEdgeAppearance = face(2, bar.scrollEdgeAppearance)
     item.compactScrollEdgeAppearance = face(3, bar.compactScrollEdgeAppearance)
-    updateLeadingTitleFont(item)
+    updateLeadingTitleStyle(item)
   }
 }
 
@@ -281,8 +303,7 @@ final class ChromeBarCache {
     weak var controller: UIViewController?
     var routeNode: UInt32
   }
-  private static let token = NSObject()
-  private static let key = UnsafeRawPointer(Unmanaged.passUnretained(token).toOpaque())
+  private static let key = unsafeBitCast(ChromeBarCache.self, to: UnsafeRawPointer.self)
   private var entries: [ObjectIdentifier: Entry] = [:]
   fileprivate var titles: [ObjectIdentifier: ChromeTitle] = [:]
   var itemsByNode: [UInt32: UIBarButtonItem] = [:]
@@ -499,18 +520,19 @@ extension SessionView {
               {
                 return
               }
-              if nav.isNavigationBarHidden != restoreHidden {
-                nav.setNavigationBarHidden(restoreHidden, animated: false)
-              }
+              self.setBarHidden(nav, restoreHidden)
               nav.view.layoutIfNeeded()
               if !restoreHidden { restoreBarEdge(nav) }
             }
           })
       else { return }
     }
-    if nav.isNavigationBarHidden != hidden {
-      nav.setNavigationBarHidden(hidden, animated: animated)
-    }
+    setBarHidden(nav, hidden, animated: animated)
+  }
+
+  private func setBarHidden(_ nav: UINavigationController, _ hidden: Bool, animated: Bool = false) {
+    guard nav.isNavigationBarHidden != hidden else { return }
+    nav.setNavigationBarHidden(hidden, animated: animated)
   }
 
   @discardableResult private func bindChromeBackItem(
@@ -791,13 +813,26 @@ extension SessionView {
     prepareLeadingTitle(c, arranged ? nil : row)
     let key = ObjectIdentifier(c)
     let prior = ChromeBarCache.attached(to: self)?.titles[key]
-    let styled = row.map { $0.mode > 1 || $0.subtitle != 0 || $0.title_weight != 0 } ?? false
+    let ground = barGround(self, c, node, bar, opaque: row?.mode == 4)
+    let styled =
+      ground != nil
+      || row.map { $0.mode > 1 || $0.subtitle != 0 || $0.title_weight != 0 } ?? false
     guard styled || prior != nil else { return row }
     let title = prior.flatMap { $0.controller === c ? $0 : nil } ?? ChromeTitle(c)
     title.projected = true
-    title.apply(row, in: scene, traits: traitCollection, on: bar)
+    title.apply(row, in: scene, traits: traitCollection, on: bar, over: ground)
     ChromeBarCache.ensure(on: self).titles[key] = styled ? title : nil
     return row
+  }
+
+  // A page can change its colour, or the app its scheme, without a change to the bar.
+  func refreshBarGround(_ c: UIViewController, _ node: UInt32) {
+    guard let scene = snapshot, let bar = c.navigationController?.navigationBar else { return }
+    let title = ChromeBarCache.attached(to: self)?.titles[ObjectIdentifier(c)]
+    let next = barGround(self, c, node, bar, opaque: chrome(node)?.mode == 4)
+    guard next != title?.ground else { return }
+    projectChromeTitle(c, node, in: scene, on: bar)
+    notifyNavigationObservers(c)
   }
 
   func notifyNavigationObservers(_ controller: UIViewController) {
@@ -862,9 +897,7 @@ extension SessionView {
       && !(results != nil && nav.topViewController === results)
     // Hide before clearing a large title so UIKit can expand it again on Back.
     let pending = deferHidden(hidden)
-    if hidden && !pending && !nav.isNavigationBarHidden {
-      nav.setNavigationBarHidden(true, animated: false)
-    }
+    if hidden && !pending { setBarHidden(nav, true) }
     nav.navigationBar.prefersLargeTitles =
       results != nil || entries.contains { chrome($0.node)?.title_mode == 1 }
       || (nav.navigationBar.prefersLargeTitles && arrangementOwnsBar(self, nav))
@@ -901,9 +934,7 @@ extension SessionView {
       notifyNavigationObservers(c)
     }
     if pending { return }
-    if !hidden && nav.isNavigationBarHidden {
-      nav.setNavigationBarHidden(false, animated: false)
-    }
+    if !hidden { setBarHidden(nav, false) }
     if layout { nav.view.layoutIfNeeded() }
     if !hidden { restoreBarEdge(nav) }
   }
@@ -924,12 +955,10 @@ extension SessionView {
     if !changed, !gates.isEmpty || !touched.isEmpty,
       let back = ChromeBarCache.attached(to: self)?.backByNode, !back.isEmpty
     {
-      func refreshBack(_ node: UInt32) {
-        guard let binding = back[node], !itemRoutes.contains(binding.routeNode) else { return }
+      for node in gates.union(touched) {
+        guard let binding = back[node], !itemRoutes.contains(binding.routeNode) else { continue }
         refreshBarItems(binding.controller, binding.routeNode, s)
       }
-      for node in gates { refreshBack(node) }
-      for node in touched where !gates.contains(node) { refreshBack(node) }
     }
     if changed {
       ChromeBarCache.attached(to: self)?.titles.values.forEach { $0.projected = false }
@@ -973,6 +1002,9 @@ extension SessionView {
 private func projectNativeNavigationItem<T: UIView>(_: T, _: UIViewController) {}
 private func restoreBarEdge(_: some UIViewController) {}
 private func dimTop<T: UIView>(_: T?, _: Bool) {}
+private func barGround(
+  _: some UIView, _: UIViewController, _: UInt32, _: UINavigationBar, opaque: Bool
+) -> BarGround? { nil }
 private func refreshPopGuard(_: some UIViewController) {}
 private func tabBarContentRectHook(_: some UIView) -> CGRect? { nil }
 private func scheduleModalBoundsSyncHook(_: some UIView) {}
@@ -1005,7 +1037,7 @@ func syncBlankLargeTitle(_ host: SessionView, _ c: UIViewController, _ node: UIn
   -> UInt32?
 { nil }
 @MainActor private func prepareLeadingTitle(_: some UIViewController, _: ExactSceneChrome?) {}
-@MainActor private func updateLeadingTitleFont(_: some UINavigationItem) {}
+@MainActor private func updateLeadingTitleStyle(_: some UINavigationItem) {}
 @MainActor private func projectTitleSegments(
   _: some UIView, _: UIViewController, _: [UInt32], in _: Snapshot
 ) {}
