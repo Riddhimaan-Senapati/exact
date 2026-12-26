@@ -204,17 +204,20 @@ fn a_mode_publishes_the_scene_of_a_design_written_with_its_values() {
 
 const ANY: &str = r#"component App:
   state wanted = "dim"
+  state oversized = false
   action want(value: string):
     wanted = value
   action mode:
     setMode("dark-style", wanted)
   action refused:
     setMode("dark-style", "blue")
-    setRootFontSize(3000000)
+    oversized = true
   view:
     column background-color="surface.bar" testId="bar":
-      text "Hello"
+      if oversized:
+        text "Hello" width="99999999rem"
       button "None" press=want("sepia") testId="none"
+      button "Blue" press=want("blue") testId="blue"
       button "Mode" press=mode testId="mode"
       button "Refused" press=refused testId="refused"
 "#;
@@ -230,19 +233,20 @@ fn a_value_the_axis_does_not_have_changes_nothing() {
     assert_eq!(app.background("bar"), [0xffffffff, 0x1e2732ff]);
 }
 
-#[cfg(exact_native)]
 #[test]
 fn a_refused_turn_keeps_the_mode_and_a_new_session_starts_in_the_default_one() {
     let plan = compile(DESIGN, ANY);
     let mut app = Shown::open(&plan);
     app.press("mode");
+    // Layout refuses the text, which mounts after the mode is set.
     let node = app.node("refused");
     assert_eq!(app.engine.post(Event::Press { node }), Verdict::Queued);
     assert_eq!(app.engine.run(), Verdict::CommitRefused);
     assert!(app.engine.take_revision().unwrap().is_none());
-    app.press("none");
+    app.press("blue");
     assert_eq!(app.background("bar"), [0xffffffff, 0x1e2732ff]);
-    assert!(!app.press("mode"), "the refused mode is not in force");
+    assert!(app.press("mode"), "the refused mode is not in force");
+    assert_eq!(app.background("bar"), [0xffffffff, 0x0000ffff]);
     assert_eq!(
         Shown::open(&plan).background("bar"),
         [0xffffffff, 0x000000ff]
