@@ -541,6 +541,16 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let visit = visits
             .iter()
             .find(|p| !p.inert && p.route == route && p.modal_group.is_none())?;
+        // The app holds a width that its pane asks for.
+        if self
+            .session
+            .as_ref()?
+            .split_panes(routes)
+            .asked(visit.visit_id)
+            .is_some()
+        {
+            return None;
+        }
         let room = *layout.pane_room.get(visit.column as usize)?;
         (room > 0).then(|| (index, spec.fitted(width, room)))
     }
@@ -576,7 +586,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             &routes.table,
             &router,
             routes.presentations(),
-            routes.splits(),
+            session.split_panes(routes),
             geom,
             |visit| session.presentation_request(visit),
         );
@@ -585,7 +595,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let active = exact_route::active_split_layout(
             &router,
             &projected,
-            routes.splits(),
+            session.split_panes(routes),
             geom,
             outlet_x,
             outlet_w,

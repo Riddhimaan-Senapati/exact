@@ -206,6 +206,9 @@ fn declared_split_regression_publication() {
             .replace("          button \"Back\"", "          button \"Other\" press=other\n          button \"Back\"")
             .replace("button `${count}`", "button `${splitCollapsed(nav, \"one\")}`"),
         "split-widths" => include_str!("split-widths.contract").to_owned(),
+        "split-live" => include_str!("split-live.contract").to_owned(),
+        "split-live-bounded" => include_str!("split-live.contract")
+            .replace("width=320 minWidth", "width=320 minPane=200 maxPane=400 minWidth"),
         "shared-root" => EMPTY_TABS.replacen("split Two ", "split One ", 1),
         // Share every arm, including the fallback, so no inline visit supplies a navigation key.
         "shared-stack" => EMPTY_TABS

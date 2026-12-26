@@ -14,8 +14,8 @@ use alloc::vec::Vec;
 use exact_core::style_ir::{Display, StyleOperand, StylePropId, StyleValue};
 use exact_core::{CoreFault, SlotId, Turn};
 use exact_core_eval::routes::{
-    active_split_layout, project_stacks_with_presentation_requests, ColumnRect, ProjectedVisit,
-    Router, StackPresentation, ViewportGeometry, WidthClass,
+    active_split_layout, project_stacks_with_presentation_requests, ColumnRect, PaneRequest,
+    ProjectedVisit, Router, SplitPanes, StackPresentation, ViewportGeometry, WidthClass,
 };
 use exact_plan::{Plan, Value};
 
@@ -203,7 +203,8 @@ impl SavedPane {
 #[derive(Clone, Default)]
 pub(super) struct PaneStyleState {
     pub(super) saved: BTreeMap<SlotId, SavedPane>,
-    pub(super) requests: Option<BTreeMap<u64, StackPresentation>>,
+    /// What mounted panes ask for, in an app with splits or pages that ask how to be presented.
+    pub(super) requests: Option<BTreeMap<u64, PaneRequest>>,
     /// Counts the turns that changed `requests`.
     request_changes: u32,
     pub(super) modal_bounds: BTreeMap<u32, (i32, i32)>,
@@ -249,12 +250,25 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
             .split_saved_styles
             .requests
             .as_ref()?
-            .get(&visit)
-            .copied()
+            .get(&visit)?
+            .presentation
     }
 
-    /// A count that differs once a turn has changed what a mounted page requests.
-    pub fn presentation_request_changes(&self) -> u32 {
+    /// The declared splits, with the widths that mounted visits ask for.
+    pub fn split_panes<'a>(
+        &'a self,
+        routes: &'a exact_core_eval::routes::Routes,
+    ) -> SplitPanes<'a> {
+        SplitPanes {
+            specs: routes.splits(),
+            requests: (self.state.as_ref())
+                .and_then(|state| state.split_saved_styles.requests.as_ref()),
+        }
+    }
+
+    /// A count that differs once a turn has changed the presentation or the column width that a
+    /// mounted page requests.
+    pub fn pane_request_changes(&self) -> u32 {
         self.state
             .as_ref()
             .map_or(0, |state| state.split_saved_styles.request_changes)
@@ -746,19 +760,24 @@ pub(super) fn route_columns(
     if let Some(map) = requests {
         let mut next = BTreeMap::new();
         for &(slot, visit) in &sites.keyed {
-            if let Some(text) = sites.presentations.get(&slot) {
-                // No host presents a page that stands outside a navigation root.
-                if enclosing_outlet(turn, slot, &sites.outlets).is_none() {
-                    continue;
-                }
-                if let Some(request) = text.with_str(|s| match s {
+            let presentation = sites.presentations.get(&slot).and_then(|text| {
+                text.with_str(|s| match s {
                     "modal" => Some(StackPresentation::Sheet),
                     "push" => Some(StackPresentation::Push),
                     "fullscreen" => Some(StackPresentation::FullScreen),
                     _ => None,
-                }) {
-                    next.insert(visit, request);
-                }
+                })
+            });
+            let request = PaneRequest {
+                presentation,
+                width: sites.widths.get(&slot).copied().filter(|_| has_splits),
+            };
+            // No host presents a page that stands outside a navigation root. The root has a
+            // visit's key too, but only the panes in it are columns.
+            if request != PaneRequest::default()
+                && enclosing_outlet(turn, slot, &sites.outlets).is_some()
+            {
+                next.insert(visit, request);
             }
         }
         if *map != next {
@@ -767,13 +786,17 @@ pub(super) fn route_columns(
             *changes = changes.wrapping_add(1);
         }
     }
+    let splits = SplitPanes {
+        specs: routes.splits(),
+        requests: requests.as_ref(),
+    };
     let projected = project_stacks_with_presentation_requests(
         &routes.table,
         &router,
         routes.presentations(),
-        routes.splits(),
+        splits,
         geom,
-        |visit| requests.as_ref()?.get(&visit).copied(),
+        |visit| requests.as_ref()?.get(&visit)?.presentation,
     );
     // An outlet can unmount while its modal group is still on the stack.
     let modal_bounds = &mut state.split_saved_styles.modal_bounds;
@@ -880,7 +903,7 @@ pub(super) fn route_columns(
         let active = active_split_layout(
             &router,
             &projected,
-            routes.splits(),
+            splits,
             geom,
             outlet_x,
             outlet_w,

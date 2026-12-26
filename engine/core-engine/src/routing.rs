@@ -7,7 +7,7 @@ use exact_scene::Rows;
 #[derive(Default)]
 pub(super) struct Entries {
     pub rows: Rows<Entry>,
-    /// The session's count of request changes when these entries were projected.
+    /// The session's count of pane request changes when these entries were projected.
     request_changes: u32,
     #[cfg(all(exact_native, exact_host_appkit))]
     pub history: Option<Box<crate::input::wheel::History>>,
@@ -253,7 +253,7 @@ pub(super) fn projection<const DATA: bool, const ROUTES: bool, const SELECT: u32
     let router = routes.router(value).expect("validated router");
     let url = routes.spelled(value, |router| spelled(plan, router))??;
     let mut entries = Entries {
-        request_changes: session.presentation_request_changes(),
+        request_changes: session.pane_request_changes(),
         ..Entries::default()
     };
     #[cfg(all(exact_native, exact_host_appkit))]
@@ -274,7 +274,7 @@ pub(super) fn projection<const DATA: bool, const ROUTES: bool, const SELECT: u32
         &routes.table,
         &router,
         routes.presentations(),
-        routes.splits(),
+        session.split_panes(routes),
         geom,
         |visit| session.presentation_request(visit),
     );
@@ -335,7 +335,7 @@ pub(super) fn projection<const DATA: bool, const ROUTES: bool, const SELECT: u32
             let active = exact_route::active_split_layout(
                 &router,
                 &projected,
-                routes.splits(),
+                session.split_panes(routes),
                 geom,
                 outlet_x,
                 outlet_w,
@@ -458,12 +458,12 @@ pub fn checked(routes: RouteLinks) -> RouteLinks {
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     CoreEngine<DATA, EDITS, ROUTES, SELECT>
 {
-    /// Whether a mounted page has changed the presentation it requests since the entries were
-    /// projected. The panes' layout already follows the new request.
+    /// Whether a mounted page has changed the presentation or the column width it requests since
+    /// the entries were projected. The panes' layout already follows the new request.
     pub(super) fn requests_changed(&self) -> bool {
         ROUTES
             && self.session.as_ref().is_some_and(|session| {
-                session.presentation_request_changes() != self.view.entries.request_changes
+                session.pane_request_changes() != self.view.entries.request_changes
             })
     }
 

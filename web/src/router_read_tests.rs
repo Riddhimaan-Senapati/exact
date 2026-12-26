@@ -651,6 +651,7 @@ component App:
             false,
             col == 0,
             None,
+            false,
             &mut attrs,
         );
         let column = format!(r#"data-route-col="{col}""#);
