@@ -10,7 +10,8 @@ before adding a package to
 ## Where packages run
 
 On **iOS, Android, macOS and Linux**, Contract can call
-`writeText(text=value)` from `@exact/clipboard` as a statement.
+`writeText(text=value)` from `@exact/clipboard` as a statement, except in
+[apps that cannot use the clipboard](#apps-that-cannot-use-the-clipboard).
 
 Where this page excludes `worlds`, leave out
 [`surfaces`](../contract/reference/APP-JSON.md#packages-and-modules) too.
@@ -22,10 +23,10 @@ Where this page excludes `worlds`, leave out
 - Standalone iOS, macOS and Android apps without collections can record
   audio and read the level with [`@exact/media`](#exactmedia).
   On iOS this requires an app without Canvas drawers or `worlds`.
-- Standalone Android apps without collections, and Linux apps without
-  collections or `app.ts`, can read the clipboard's text with
-  [`readText`](#exactclipboard). Those Linux apps can also copy HTML and
-  addresses with `writeHtml` and `writeUrl`, and follow what the clipboard
+- Standalone Android apps without collections, and Linux apps that
+  [can use the clipboard](#apps-that-cannot-use-the-clipboard), can read its
+  text with [`readText`](#exactclipboard). Those Linux apps can also copy HTML
+  and addresses with `writeHtml` and `writeUrl`, and follow what the clipboard
   holds with `clipboardKinds`.
 - Standalone iOS and Android apps without collections can read the device's
   position with [`@exact/location`](#exactlocation). On iOS, the app must
@@ -475,8 +476,8 @@ person pastes. On Windows, let a person paste into a text field.
 
 Linux and the web support `writeHtml` and `writeUrl`. Only Linux supports
 `clipboardKinds`. On the other hosts, `exact check` refuses each of these
-calls and says what to use instead. On Linux, an app with collections or
-`app.ts` can use only `writeText`.
+calls and says what to use instead. On the web, iOS, macOS and Linux,
+[some apps cannot use the clipboard](#apps-that-cannot-use-the-clipboard).
 
 | Operation | Options | Result | Grants |
 |---|---|---|---|
@@ -574,6 +575,26 @@ component App:
 The web refuses it, because a page can learn what the clipboard holds only
 by asking to read it. In a test, answer it with
 `answer events "kinds" with [at 0 {"text":true,"url":false,"html":false,"image":false}]`.
+
+#### Apps that cannot use the clipboard
+
+`exact check` refuses every call of this package, and the
+[`copyText` built-in](BUILTINS.md#copy-text), in these apps:
+
+- On the web, an app with account operations (`exactAccount`, `exactSignIn`
+  or `exactSignOut`).
+- On iOS, an app with Canvas drawers, `surfaces` or `worlds`.
+- On macOS and Linux, an app with collections.
+- On Linux, an app with `app.ts`, `app.ibc`, `rust.module.package`,
+  `host.linux.updates`, `host.linux.drawing`, `host.linux.local`,
+  `host.linux.workspace`, `worlds`, `surfaces`, live activity calls such as
+  `startActivity`, gestures, transitions or animations, `openWindow`,
+  `exactPage`, or command controls such as checkboxes, selects, menus and
+  shortcuts.
+
+On Linux, an app that calls `scheduleLocal` or `cancelLocal` cannot use
+`writeText` or `copyText`. Without collections or `app.ts`, it can use
+`readText`, `writeHtml`, `writeUrl` and `clipboardKinds`.
 
 #### Test clipboard calls
 
@@ -1376,9 +1397,10 @@ apps without collections support `scheduleLocal` and `cancelLocal`, and Android
 collections and an optional `app.ts` worker. Omit `app.ibc`, `rust.module.package`,
 `host.linux.updates`, `host.linux.drawing`, kept secrets and live activity
 calls such as `startActivity`. Linux reminder windows also exclude command
-controls such as checkboxes and shortcuts, clipboard writes, `exactPage`,
+controls such as checkboxes and shortcuts, `writeText`, `copyText`, `exactPage`,
 network requests, remote images and other native modules or views. Without
-collections or `app.ts`, they can use [`readText`](#exactclipboard).
+collections or `app.ts`, they can use [`readText`, `writeHtml`, `writeUrl` and
+`clipboardKinds`](#exactclipboard).
 Standalone iOS apps without
 collections, Canvas drawers or `worlds` support `scheduleLocal`, `cancelLocal`
 and registration with Apple Push Notification service (APNs).

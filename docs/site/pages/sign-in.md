@@ -424,7 +424,7 @@ login to that account. Delete them before sign-out if required.
 
 The standalone iOS account host supports SVG, alerts, dialogs, gestures,
 drag handles, reorder lists and `share`. For `copyText`, declare
-`@exact/clipboard` in `packages` and `clipboard.write` in `grants`.
+`clipboard.write` in `grants`.
 For a sign-out confirmation, call `showModal("confirm")` from the first
 button. Call `exactSignOut()` only in the dialog's confirmation action.
 
