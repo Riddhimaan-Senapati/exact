@@ -559,31 +559,6 @@ pub(crate) fn request(plan: &Plan, row: &ResourcesRow, indexed: bool) -> Result<
     Ok(format!("moduleRequest({call})"))
 }
 
-pub(crate) fn resource_row(plan: &Plan, row: &ResourcesRow) -> Result<String, String> {
-    use crate::resource::sources;
-    if sources::keyed(plan) && (plan.resource_pages.is_empty() || !row.each.is_empty()) {
-        return sources::keyed_row(plan, row);
-    }
-    let initial = sources::resource(plan, row)?;
-    let gates = sources::gates(plan, row)?;
-    let gate = crate::mutation::resource_gate(&gates, &initial);
-    let paged = !plan.resource_pages.is_empty();
-    let (inputs, parameter) = if !paged {
-        (String::new(), "()")
-    } else {
-        (
-            format!("inputs:()=>[{}],", sources::arguments(plan, row)?),
-            "args",
-        )
-    };
-    let request = request(plan, row, paged)?;
-    let decode = crate::resource::decode(plan, row.ty, "v", Some(plan.str(row.name)))?;
-    Ok(format!(
-        "{{value:{initial},pending:false,failed:false,failure:null,active:null,gate:{gate},{inputs}request:{parameter}=>{request},decode:v=>{decode},source:{},origin:'module'}}",
-        quote(plan.str(row.source))
-    ))
-}
-
 fn shape(plan: &Plan, id: exact_plan::TypesId, depth: usize) -> Result<Value, String> {
     use exact_plan::TypeKind::*;
     crate::diagnostic::reject_if(depth > 64, "view event type nests deeper than 64")?;

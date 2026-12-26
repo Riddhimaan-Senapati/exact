@@ -1031,7 +1031,8 @@ pub(crate) fn emit_source_tables(
     js.push_str("],resources=[");
     for (i, row) in plan.resources.iter().enumerate() {
         use crate::resource::sources;
-        let mut scalar = false;
+        let module = crate::modules::resource(plan, row);
+        let mut scalar_http = false;
         let emitted = if let Some(page) = plan.pagination(exact_plan::ResourcesId(i as u32)) {
             reply_source |= !crate::app_data::esm::resource(plan, row);
             sources::paginated_row(plan, page)?
@@ -1039,10 +1040,7 @@ pub(crate) fn emit_source_tables(
             sources::platform_row(plan, row)?
         } else if crate::world::resource(plan, row) {
             crate::world::resource_row(plan, row)?
-        } else if crate::modules::resource(plan, row) {
-            reply_source = true;
-            crate::modules::local::resource_row(plan, row)?
-        } else if crate::app_data::esm::resource(plan, row) {
+        } else if !module && crate::app_data::esm::resource(plan, row) {
             crate::app_data::esm::resource_row(plan, row)?
         } else {
             reply_source = true;
@@ -1050,14 +1048,14 @@ pub(crate) fn emit_source_tables(
             if sources::keyed(plan) && (plan.resource_pages.is_empty() || !row.each.is_empty()) {
                 sources::keyed_row(plan, row)?
             } else {
-                scalar = true;
-                sources::scalar_row(plan, row, direct)?
+                scalar_http = !module;
+                sources::scalar_row(plan, i, direct)?
             }
         };
         js.push_str(&emitted);
         js.push(',');
         let key = format!("resource {i}");
-        if !scalar || !census.drops(&key) {
+        if !scalar_http || !census.drops(&key) {
             census.record(key, "script");
         }
     }

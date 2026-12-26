@@ -1241,44 +1241,46 @@ fn event_type(plan: &Plan, row: &exact_plan::ResourcesRow, source: usize) -> exa
     }
 }
 
-pub(crate) fn scalar_row(
-    plan: &Plan,
-    row: &exact_plan::ResourcesRow,
-    direct: bool,
-) -> Checked<String> {
+/// A scalar HTTP or module source.
+pub(crate) fn scalar_row(plan: &Plan, index: usize, direct: bool) -> Checked<String> {
+    let row = &plan.resources[index];
     let initial = resource(plan, row)?;
-    let source =
-        fetch_index(plan, plan.str(row.source)).ok_or("resource needs a declared source")?;
-    let args = arguments(plan, row)?;
-    let request = if !plan.resource_pages.is_empty() {
-        format!("inputs:()=>[{args}],request:args=>pageRequest({source},args)")
-    } else if row.context != 0 {
-        let call = if direct {
-            format!("sources[{source}](args)")
+    let module = crate::modules::resource(plan, row);
+    let paged = !plan.resource_pages.is_empty();
+    let inputs = paged || !module && row.context != 0;
+    let name = plan.str(row.source);
+    let gate = crate::mutation::resource_gate(&gates(plan, row)?, &initial);
+    let context = crate::control_emission::optional(!module, || request_context(row));
+    let list = || arguments(plan, row).map(|args| format!("[{args}]"));
+    let emit = |call: String, ty, input: &str, origin: &str| {
+        let request = if inputs {
+            let args = list()?;
+            format!("inputs:()=>{args},request:args=>{call}")
         } else {
-            format!("requestFor({source},args)")
+            format!("request:()=>{call}")
         };
-        format!("inputs:()=>[{args}],request:args=>{call}")
-    } else if direct {
-        format!("request:()=>sources[{source}]([{args}])")
-    } else {
-        format!("request:()=>requestFor({source},[{args}])")
+        let decode = decode(plan, ty, input, Some(plan.str(row.name)))?;
+        let source = quote(name);
+        Ok(format!(
+            "{{value:{initial},pending:false,failed:false,failure:null,active:null,gate:{gate},{context}{request},decode:v=>{decode},source:{source},origin:{origin}}}"
+        ))
     };
-    let gates = gates(plan, row)?;
-    let context = request_context(row);
-    Ok(format!(
-        "{{value:{},pending:false,failed:false,failure:null,active:null,gate:{},{context}{request},decode:v=>{},source:{},origin:{}}}",
-        initial,
-        crate::mutation::resource_gate(&gates, &initial),
-        decode(
-            plan,
-            event_type(plan, row, source),
-            &selected(plan, plan.fetches[source].pointer, "v"),
-            Some(plan.str(row.name)),
-        )?,
-        quote(plan.str(row.source)),
-        quote(plan.str(plan.fetches[source].origin))
-    ))
+    if module {
+        let call = crate::modules::local::request(plan, row, inputs)?;
+        return emit(call, row.ty, "v", "'module'");
+    }
+    let id = fetch_index(plan, name).ok_or("resource needs a declared source")?;
+    let args = if inputs { "args".into() } else { list()? };
+    let call = if direct && !paged {
+        format!("sources[{id}]({args})")
+    } else {
+        let factory = choose(paged, "pageRequest", "requestFor");
+        format!("{factory}({id},{args})")
+    };
+    let fetch = &plan.fetches[id];
+    let input = selected(plan, fetch.pointer, "v");
+    let origin = quote(plan.str(fetch.origin));
+    emit(call, event_type(plan, row, id), &input, &origin)
 }
 
 pub(crate) fn keyed_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Checked<String> {

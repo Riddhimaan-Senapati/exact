@@ -433,7 +433,7 @@ component App:
     let compiled = compile("resource feed = lookup(key=cursor ?? 1) pages cursor: number next n => some(n) limit 3 as shape number");
     let mut plan = crate::plan::Plan::new(&compiled);
     plan.facts.modules.ops.insert("lookup".into(), 0);
-    let first = super::local::resource_row(&plan, &plan.resources[0]).unwrap();
+    let first = sources::scalar_row(&plan, 0, false).unwrap();
     let feed = sources::paginated_row(&plan, &plan.resource_pages[0]).unwrap();
     let check = r#"
 function moduleRequest(pkg,op,[options]){
