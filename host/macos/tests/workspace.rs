@@ -359,7 +359,9 @@ fn appkit_hot_path_layer_placement_keys_and_scroll_extent_parity() {
     let focus = &host[host.find("  func acceptsMacEditor(").unwrap()
         ..host.find("  func responderChanged(").unwrap()];
     let text = include_str!("../swift/Text.swift");
+    // The applier brings its own fallbacks.
     let appearance = &text[text.find("func macViewAppearance(").unwrap()..];
+    let appearance = &appearance[..appearance.find("// A text with inline atoms").unwrap()];
     let links = include_str!("../src/links_optional.rs");
     let alias = "typealias MacKeyListeners = MacProjectionIndex<UInt32>";
     let keys = &links[links.find(alias).unwrap()..];
