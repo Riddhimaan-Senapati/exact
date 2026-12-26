@@ -1066,6 +1066,15 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 if kind != NativeEvent::Contextmenu && self.locked_control(id) {
                     return Verdict::Dropped;
                 }
+                #[cfg(all(exact_list_selection, not(exact_core_no_std)))]
+                if let (true, NativeEvent::ControlChange, Ok(key)) =
+                    (cfg!(exact_host_appkit), kind, value.parse())
+                {
+                    if let Some(verdict) = self.move_list_selection(id, key, writes) {
+                        return verdict;
+                    }
+                }
+                let session = self.session.as_ref().expect("mounted target");
                 if session.handler(id, event_kind).is_none() {
                     #[cfg(exact_list_selection)]
                     if let (NativeEvent::ControlChange, Ok(selected)) = (kind, value.parse()) {
@@ -1131,7 +1140,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 };
                 value.clear();
                 // A veto belongs to the entire key route, including capture handlers.
-                #[cfg(exact_host_appkit)]
+                #[cfg(any(exact_host_appkit, all(exact_android_canvas, exact_key_routes)))]
                 let prior = self.session.as_mut().unwrap().drain_commands();
                 let deliver = |engine: &mut Self| {
                     #[cfg(any(exact_host_appkit, exact_key_routes))]
@@ -1144,19 +1153,21 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     engine.deliver_key(id, EventKind::Key, event, writes)
                 };
                 let verdict = deliver(self);
-                #[cfg(exact_host_appkit)]
+                #[cfg(any(exact_host_appkit, all(exact_android_canvas, exact_key_routes)))]
                 {
                     let session = self.session.as_mut().unwrap();
                     let allowed = session.drain_named_commands("preventDefault").is_empty();
                     if request == 0 {
-                        // Direct windows read the decision before returning to AppKit.
+                        // The host reads the decision before it does what the platform does with the key.
                         self.view.native_decision = NativeDecision::new(
                             request,
                             target.node,
                             target.generation,
                             u32::from(allowed),
                         );
-                    } else if !allowed {
+                    }
+                    #[cfg(exact_host_appkit)]
+                    if request != 0 && !allowed {
                         self.window.prevented_key = Some(request);
                     }
                     session.restore_commands(prior);

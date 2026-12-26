@@ -466,7 +466,7 @@ func refreshShownAuthority(_ session: UnsafeMutableRawPointer, _ snapshot: Snaps
 "#);
         if captured.shown && selected.native_hints {
             let key = optional(
-                (selected.editor_keys || selected.keyboard_navigation) && !selected.worker_engine,
+                selected.held_keys && !selected.worker_engine,
                 " || kind == 6",
             );
             let accept = optional(
@@ -1345,6 +1345,8 @@ func configureMacVectorView(
         optional(selected.vector_metrics, r#"    case (4, let node?): vecView.setRadius(node, CGFloat(val.radius))
     case (5, let node?): vecView.setStrokeWidth(node, CGFloat(val.stroke_width))
     case (6, let node?): vecView.setStrokeOpacity(node, CGFloat(val.stroke_opacity))
+"#),
+        optional(selected.vector_dashes, r#"    case (7, let node?): vecView.setDashOffset(node, CGFloat(val.dash_offset))
 "#),
         r#"    default: break
     }

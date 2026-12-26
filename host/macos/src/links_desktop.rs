@@ -13,7 +13,7 @@ pub(crate) const PICKER_VALUE: &str = include_str!("../../../apple/scene/PickerV
 pub(crate) fn emit_selection(selected: &SelectedPlan, swift: &mut String) {
     swift.push_str("@MainActor struct MacEditorData {\n  let textExport = MacTextExport()\n");
     swift_sources!(swift; selected.tier2 => ["  weak var glyphAnchor: MacGlyphTextView?\n"]);
-    swift_sources!(swift; selected.editor_keys || selected.keyboard_navigation => ["  weak var delivered: NSEvent?\n"]
+    swift_sources!(swift; selected.held_keys => ["  weak var delivered: NSEvent?\n"]
         else "  var delivered: NSEvent? { get { nil } set {} }\n");
     swift_sources!(swift; selected.field_selection || selected.document_selection => [
         "  let selections = MacSelections()\n}\n",
@@ -819,6 +819,18 @@ fn emit_shortcut_and_context_menu_links(selected: &SelectedPlan, swift: &mut Str
     hooks! { swift, selected.character_ranges && selected.tier2;
         "macGlyphCharacter(_ view: NSView, _ point: CGPoint) -> NSRange?" =>
             "(view as? MacGlyphTextView)?.document.character(at: point)", "nil";
+    }
+    if selected.archive_plan.app_modules {
+        hooks! { swift, selected.definitions;
+            @MainActor "macDefine(_ host: SessionView, _ term: String, _ node: UInt32, _ mount: UInt32) -> Bool" =>
+                "host.define(term, node, mount)", "false";
+        }
+    }
+    if selected.definitions {
+        hooks! { swift, selected.tier2;
+            @MainActor "macGlyphDefinition(_ view: NSView, _ term: String) -> Bool?" =>
+                "(view as? MacGlyphTextView)?.define(term)", "nil";
+        }
     }
     if !selected.character_ranges {
         swift.push_str("@inline(__always) func macCharacterRange(_ view: NSView?, _ location: NSPoint?) -> String { \"\" }\n");
