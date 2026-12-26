@@ -4122,44 +4122,15 @@ HealthKit with Background Delivery, then regenerate the provisioning profile.
 Give the reason as a whole sentence: HealthKit ends the app at the request when
 it is very short, such as `Shows sleep.`
 
-```swift
-final class SleepModule: ExactModule {
-  private let health = HKHealthStore()
-  private let sleep = HKCategoryType(.sleepAnalysis)
-  private var observer: HKObserverQuery?
+[SleepProbe’s Swift module](../apple/tool/tests/fixtures/sleep-probe/modules/sleep/ios/Sleep.swift)
+keeps one query for the app and pairs it with the context from `launch()`.
+If someone taps Allow in a later window, that window has a new module.
+After it gets access, it stops the old query and starts a new one with the
+saved launch context. That context can still run `runBackgroundTask("nights")`
+after the first window closes.
 
-  func launch() { observe() }
-
-  func allow(context: CallContext, args: LocalSleep_AllowArgs) async throws -> Bool {
-    try await health.requestAuthorization(toShare: [], read: [sleep])
-    observe()
-    return true
-  }
-
-  private func observe() {
-    if let observer { health.stop(observer) }
-    let (health, sleep, context) = (health, sleep, context)
-    let query = HKObserverQuery(sampleType: sleep, predicate: nil) { _, answer, error in
-      // HealthKit takes the answer on any thread.
-      nonisolated(unsafe) let answer = answer
-      Task { @MainActor in
-        // HealthKit stops waking an app that leaves its deliveries unanswered.
-        defer { answer() }
-        guard error == nil, let kept = try? await read(sleep, from: health) else { return }
-        UserDefaults.standard.set(kept, forKey: "samples")
-        _ = await context.runBackgroundTask("nights")
-      }
-    }
-    health.execute(query)
-    health.enableBackgroundDelivery(for: sleep, frequency: .immediate) { _, _ in }
-    observer = query
-  }
-}
-```
-
-HealthKit cannot be read while the phone is locked. So call the completion
-handler, here `answer`, for a failed read too. Leave the observer running in
-`destroy()`: the app can lose its window and still get samples.
+Leave the query running in `destroy()`. Answer every delivery, even when
+HealthKit can’t read a sample because the phone is locked.
 A person can turn background delivery off for the app in
 Settings > General > Background App Refresh.
 

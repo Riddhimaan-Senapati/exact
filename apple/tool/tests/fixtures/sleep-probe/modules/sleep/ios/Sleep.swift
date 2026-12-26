@@ -3,16 +3,17 @@ import ExactModules
 import HealthKit
 
 final class SleepModule: ExactModule {
-  private let health = HKHealthStore()
-  private let sleep = HKCategoryType(.sleepAnalysis)
-  private var observer: HKObserverQuery?
+  private static let health = HKHealthStore()
+  private static let sleep = HKCategoryType(.sleepAnalysis)
+  private static var observer: (query: HKObserverQuery, context: ExactModuleContext)?
 
   /// Runs in every launch, also when HealthKit starts the app without a window.
-  func launch() { observe() }
+  func launch() { Self.observe(context) }
 
   func allow(context: CallContext, args: LocalSleep_AllowArgs) async throws -> Bool {
-    try await health.requestAuthorization(toShare: [], read: [sleep])
-    observe()
+    try await Self.health.requestAuthorization(toShare: [], read: [Self.sleep])
+    guard let observer = Self.observer else { return false }
+    Self.observe(observer.context)
     return true
   }
 
@@ -29,23 +30,22 @@ final class SleepModule: ExactModule {
     UserDefaults.standard.string(forKey: "shown") ?? "No samples yet"
   }
 
-  private func observe() {
-    if let observer { health.stop(observer) }
-    let (health, sleep, context) = (health, sleep, context)
+  private static func observe(_ context: ExactModuleContext) {
+    if let observer { health.stop(observer.query) }
     let query = HKObserverQuery(sampleType: sleep, predicate: nil) { _, answer, error in
       // HealthKit takes the answer on any thread.
       nonisolated(unsafe) let answer = answer
       Task { @MainActor in
         // HealthKit stops waking an app that leaves its deliveries unanswered.
         defer { answer() }
-        guard error == nil, let kept = try? await read(sleep, from: health) else { return }
+        guard error == nil, let kept = try? await read(Self.sleep, from: Self.health) else { return }
         UserDefaults.standard.set(kept, forKey: "samples")
         _ = await context.runBackgroundTask("nights")
       }
     }
     health.execute(query)
     health.enableBackgroundDelivery(for: sleep, frequency: .immediate) { _, _ in }
-    observer = query
+    observer = (query, context)
   }
 }
 

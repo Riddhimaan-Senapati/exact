@@ -252,7 +252,8 @@ const PHONE: &str = r#"
 import Foundation
 @MainActor final class Phone {
   var (observed, enabled, locked) = (0, 0, false)
-  var query: HKObserverQuery?
+  var queries: [HKObserverQuery] = []
+  var launchContext: ExactModuleContext?
   var events: [String] = []
   var kept: [String: String] = [:]
   func set(_ value: String, forKey key: String) { kept[key] = value }
@@ -262,9 +263,9 @@ import Foundation
 final class HKHealthStore: Sendable {
   @MainActor func execute(_ query: HKObserverQuery) {
     phone.observed += 1
-    phone.query = query
+    phone.queries.append(query)
   }
-  func stop(_: HKObserverQuery) {}
+  @MainActor func stop(_ query: HKObserverQuery) { phone.queries.removeAll { $0 === query } }
   @MainActor func enableBackgroundDelivery(
     for _: HKCategoryType, frequency _: Frequency, withCompletion _: (Bool, Error?) -> Void
   ) { phone.enabled += 1 }
@@ -293,14 +294,15 @@ struct HKSampleQueryDescriptor {
     return [(Date(timeIntervalSince1970: 0), Date(timeIntervalSince1970: 60))]
   }
 }
-@MainActor final class ModuleContext {
+@MainActor final class ExactModuleContext {
   func runBackgroundTask(_ id: String) async -> Bool {
+    guard self === phone.launchContext else { return false }
     await Task.yield()
     phone.events.append(id)
     return true
   }
 }
-@MainActor class ExactModule { let context = ModuleContext() }
+@MainActor class ExactModule { let context = ExactModuleContext() }
 struct CallContext {}
 struct LocalSleep_AllowArgs {}
 struct LocalSleep_SamplesArgs {}
@@ -316,12 +318,18 @@ struct LocalSleep_ShownArgs { let kept: Bool }
     }
     // Each process makes a new module.
     for launch in 1...2 {
-      SleepModule().launch()
+      let module = SleepModule()
+      phone.launchContext = module.context
+      module.launch()
       check([phone.observed, phone.enabled], [launch, launch])
     }
+    // A later window has its own module. Only the launch context can run "nights".
+    check(try! await SleepModule().allow(context: .init(), args: .init()), true)
+    check([phone.observed, phone.enabled, phone.queries.count], [3, 3, 1])
+    let query = phone.queries[0]
     func deliver(_ error: Error? = nil) async -> [String] {
       phone.events = []
-      phone.query!.handler(phone.query!, { Task { @MainActor in phone.events.append("answered") } }, error)
+      query.handler(query, { Task { @MainActor in phone.events.append("answered") } }, error)
       try? await Task.sleep(nanoseconds: 50_000_000)
       return phone.events
     }
@@ -350,7 +358,7 @@ fn a_health_module_observes_in_each_launch_and_answers_every_delivery() {
     assert!(output.status.success(), "{log}");
     let answer = "        defer { answer() }\n";
     let run = "        _ = await context.runBackgroundTask(\"nights\")\n";
-    let launch = "func launch() { observe() }";
+    let launch = "func launch() { Self.observe(context) }";
     for text in [answer, run, launch] {
         assert_eq!(SLEEP.matches(text).count(), 1);
     }
