@@ -82,7 +82,7 @@ pub(crate) fn script(plan: &Plan) -> String {
     );
     let script = select_template(&script, "files", modules.shares_files);
     let start = "new Promise((done,refuse)=>outbound(['share',...share],refuse,done))";
-    let answer = crate::test_hooks::source_call(plan, "'share'", "share", start, "entry");
+    let answer = crate::test_hooks::source_call(plan, "'@share'", "share", start, "entry");
     select_template(&script, "send", crate::commands::sends_share(plan)).replace(start, &answer)
 }
 

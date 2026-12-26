@@ -175,7 +175,7 @@ pub use sites::{
     hosts_spinbutton, is_own_spinbutton, key_surfaces, keyboard_dismissal, mount_parents,
     needs_clips, needs_date_picker, needs_slider_text, needs_switch, needs_toggle, node_bindings,
     own_spinbutton, permanent_title, plain_line, pressed_look, pressed_row, pressed_rows,
-    range_input, range_inputs, shrinks_one_line, sizing_titles, BindingKey, Site,
+    range_input, range_inputs, scroll_drags, shrinks_one_line, sizing_titles, BindingKey, Site,
 };
 pub use sites::{
     button, button_metrics_eligible_nodes, button_size, button_size_binding, button_sizes,
@@ -294,7 +294,9 @@ pub use links::{
     TEXT_ROOT, THEME, TIMERS, UNREAD_ROWS, VIEWPORT_MINIMA, WAKELOCK, WINDOWS,
 };
 pub(crate) use links::{forest, held};
-pub use regions::{paragraph_regions, select_mounts, DescriptionMargins, RegionLinks, RegionTree};
+pub use regions::{
+    option_groups, paragraph_regions, select_mounts, DescriptionMargins, RegionLinks, RegionTree,
+};
 pub use theme::{
     colour_with as theme_colour_with, css_colours as theme_css_colours,
     fixed_literal as theme_fixed_literal, fixed_number as theme_fixed_number,
@@ -508,6 +510,11 @@ pub fn slider_neutral(plan: &Plan) -> bool {
 /// Whether an element offers the presses of other buttons to assistive technology.
 pub fn access_actions(plan: &Plan) -> bool {
     binds_property(plan, crate::vocab::PropId::AccessibilityActions)
+}
+
+/// Whether an element can fly in from another place (LLP 1013.000).
+pub fn shared_elements(plan: &Plan) -> bool {
+    binds_property(plan, crate::vocab::PropId::SharedElement)
 }
 
 /// Whether an element declares the language of the texts in it.
@@ -842,7 +849,9 @@ impl Links {
                 .or_else(|| metadata((apple || host == AdmissionHost::AndroidCanvas) && matches!(key, "handlers.event.pan" | "handlers.event.pancancel")))
                 .or_else(|| metadata(host == AdmissionHost::Gtk && key.strip_prefix("command.").and_then(text_method).is_some()))
                 .or_else(|| (SELECT & CARRIED != 0).then(|| support::screen(host, key, self.property_mask)).flatten())
-                .or_else(|| metadata(uikit && matches!(key, "handlers.event.scrolldragstart" | "handlers.event.selectionchange")))
+                .or_else(|| metadata(uikit && key == "handlers.event.selectionchange"))
+                .or_else(|| metadata((uikit || host == AdmissionHost::AndroidCanvas) && key == "handlers.event.scrolldragstart"))
+                .or_else(|| metadata(host == AdmissionHost::AndroidCanvas && key == "handlers.event.scrolldragend"))
                 .or_else(|| metadata((apple || host == AdmissionHost::AndroidCanvas) && key == "handlers.event.compositionend"))
                 .or_else(|| metadata(host == AdmissionHost::AndroidCanvas && key == "handlers.event.compositionstart"))
                 .or_else(|| metadata(PASTES && apple && key == "handlers.event.paste"))

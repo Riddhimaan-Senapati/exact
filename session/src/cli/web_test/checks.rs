@@ -4,7 +4,7 @@ use super::{Browser, Problem, Requests};
 use crate::api::{TestComparison, TestFailure};
 use crate::state::CALL;
 use crate::test_driver::{expect, layout::Layouts};
-use crate::test_faults::{refused, Hit};
+use crate::test_faults::{refused, source_named, Hit};
 use crate::test_value::{self, Committed};
 use contract_syntax::Step;
 use exact_plan::{Plan, StrId, TypeKind, TypesId, Value};
@@ -107,6 +107,10 @@ fn committed(browser: &mut dyn Browser, step: &Step) -> Result<(), Problem> {
         true => (Vec::new(), Some(root(&path))),
         false => (vec![root(&path)], None),
     };
+    let source = match (source, browser.plan()) {
+        (Some(name), Ok(plan)) => Some(source_named(plan, &name).to_owned()),
+        (source, _) => source,
+    };
     if let TestComparison::SameAs(other) = &comparison {
         names.push(root(other));
     }
@@ -128,7 +132,7 @@ fn committed(browser: &mut dyn Browser, step: &Step) -> Result<(), Problem> {
         }
     }
     let source = source.and_then(|name| {
-        let row = crate::test_faults::source_named(plan, &name)?;
+        let row = plan.sources.iter().find(|s| plan.str(s.name) == name)?;
         Some((name, row))
     });
     if let Some((name, row)) = source {

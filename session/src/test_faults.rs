@@ -293,25 +293,6 @@ pub(super) fn browser_calls(plan: &exact_plan::Plan) -> impl Iterator<Item = Str
     calls(plan, plan.modules.iter().filter(answers))
 }
 
-/// What a test calls `source`. The built-in `share` that a mutation sends has a name of its own
-/// in the plan.
-pub(crate) fn source_word(source: &str) -> &str {
-    match source {
-        exact_plan::SHARE_SEND => "share",
-        _ => source,
-    }
-}
-
-/// The source that a test calls `name`.
-pub(crate) fn source_named<'a>(
-    plan: &'a exact_plan::Plan,
-    name: &str,
-) -> Option<&'a exact_plan::SourcesRow> {
-    let find = |name| plan.sources.iter().find(|s| plan.str(s.name) == name);
-    let built_in = || find(exact_plan::SHARE_SEND).filter(|_| name == "share");
-    find(name).or_else(built_in)
-}
-
 fn calls<'a>(
     plan: &'a exact_plan::Plan,
     modules: impl Iterator<Item = &'a exact_plan::ModulesRow> + 'a,
@@ -319,7 +300,42 @@ fn calls<'a>(
     modules
         .map(|m| plan.str(plan.source(m.source).name).to_owned())
         .chain(account_sources(plan).map(|(name, ..)| name.to_owned()))
-        .chain(source_named(plan, "share").map(|_| "share".to_owned()))
+        .chain((plan.sources.iter()).filter_map(|s| {
+            (plan.str(s.name) == exact_plan::SHARE_SEND).then(|| exact_plan::SHARE_SEND.into())
+        }))
+}
+
+/// The plan's name of each module operation that the compiler had to rename, by the exported name
+/// that a test uses. An exported name that another source has, or that two renamed operations
+/// share, names neither. The built-in `share` that a mutation sends has another name there too.
+pub(crate) fn renamed(plan: &exact_plan::Plan) -> HashMap<&str, &str> {
+    let sources: BTreeSet<&str> = plan.sources.iter().map(|s| plan.str(s.name)).collect();
+    let mut names: HashMap<&str, Option<&str>> = HashMap::new();
+    for module in &plan.modules {
+        let name = plan.str(plan.source(module.source).name);
+        let exported = plan.str(module.declared);
+        if !sources.contains(exported) {
+            names
+                .entry(exported)
+                .and_modify(|known| *known = known.filter(|known| *known == name))
+                .or_insert(Some(name));
+        }
+    }
+    if sources.contains(exact_plan::SHARE_SEND) && !sources.contains("share") {
+        names.insert("share", Some(exact_plan::SHARE_SEND));
+    }
+    (names.into_iter())
+        .filter_map(|(exported, name)| Some((exported, name?)))
+        .collect()
+}
+
+/// The plan's name of the source that a test names.
+pub(crate) fn source_named<'a>(plan: &'a exact_plan::Plan, name: &'a str) -> &'a str {
+    renamed(plan).get(name).copied().unwrap_or(name)
+}
+
+fn plan_name(renamed: &HashMap<String, String>, call: &str) -> String {
+    renamed.get(call).map_or(call, String::as_str).into()
 }
 
 #[derive(Clone, Default)]
@@ -435,9 +451,7 @@ fn fit(selector: &ReplySelector, work: &Work<CapabilityInfo>) -> Option<(usize, 
             && work.url.starts_with(prefix)
             && method.as_ref().is_none_or(|m| *m == work.method))
         .then_some((prefix.len(), method.is_some())),
-        ReplySelector::Call(name) => {
-            (is_call && source_word(&work.url) == name).then_some((0, false))
-        }
+        ReplySelector::Call(name) => (is_call && work.url == *name).then_some((0, false)),
     }
 }
 
@@ -570,6 +584,8 @@ pub(crate) struct Table {
     /// failed. Another call can have made that request.
     pub settled: BTreeMap<Ticket, bool>,
     modules: Vec<String>,
+    /// See [`renamed`].
+    renamed: HashMap<String, String>,
     /// The sources that read the clipboard, which in a test holds only what the app copied.
     clipboard_reads: HashMap<String, Shape>,
     pub copied: Option<String>,
@@ -624,7 +640,9 @@ impl Table {
     }
 
     fn missing_module(&mut self, source: &str) -> CallFailure {
-        let why = format!("No double for {source:?}. Add an answer call or fail call step.");
+        let named = (self.renamed.iter()).find(|(_, planned)| *planned == source);
+        let named = named.map_or(source, |(named, _)| named);
+        let why = format!("No double for {named:?}. Add an answer call or fail call step.");
         self.error(why.clone());
         CallFailure::new(CallFailureKind::Unavailable, why)
     }
@@ -750,6 +768,10 @@ impl Table {
             });
         self.permission = contract::test_permission::permission(plan);
         self.modules = module_calls(plan).collect();
+        let renamed = renamed(plan);
+        self.renamed = (renamed.iter())
+            .map(|(exported, name)| (exported.to_string(), name.to_string()))
+            .collect();
         self.clipboard_reads = clipboard_reads(plan)?;
         self.accounts = offline_account(plan)?;
         self.secret_headers.clear();
@@ -764,11 +786,20 @@ impl Table {
             }
         }
         for (name, shape) in &mut self.call_shapes {
-            let row =
-                source_named(plan, name).ok_or_else(|| format!("No source declared for {name}"))?;
+            let source = renamed.get(name.as_str()).copied().unwrap_or(name);
+            let row = plan
+                .sources
+                .iter()
+                .find(|s| plan.str(s.name) == source)
+                .ok_or_else(|| format!("No source declared for {name}"))?;
             *shape = Some(Shape::from_plan(plan, row.ty)?);
         }
         Ok(())
+    }
+
+    /// The plan's name of the call that a test names.
+    pub fn plan_name(&self, call: &str) -> String {
+        plan_name(&self.renamed, call)
     }
 
     pub fn arm(&mut self, step: &Step) -> bool {
@@ -820,7 +851,7 @@ impl Table {
                     }
                 };
                 let rule = armed(word, Ok(reply), None);
-                self.calls.insert(source.clone(), rule)
+                self.calls.insert(plan_name(&self.renamed, source), rule)
             }
             Step::AnswerFetch {
                 prefix,
@@ -875,7 +906,7 @@ impl Table {
                     }
                 };
                 let rule = armed(failure(), reply, Some(*times));
-                self.calls.insert(source.clone(), rule)
+                self.calls.insert(plan_name(&self.renamed, source), rule)
             }
             Step::FailSecret { name, span } => {
                 if let Some(prior) = self.secret_faults.insert(name.clone(), *span) {

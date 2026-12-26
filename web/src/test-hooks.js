@@ -48,7 +48,7 @@ function $testOperation(module, operation, args, run, entry) {
     if (result === 'CommitRefused') refusals.push(String(turn.error?.message ?? turn.error));
     else for (const [source, args, order] of own) {
       // A module operation comes as its module and its name.
-      const name = Array.isArray(source) ? $testOperations[source[0] + ' ' + source[1]] : fetches[source] ?? source.replace('@', '');
+      const name = Array.isArray(source) ? $testOperations[source[0] + ' ' + source[1]] : fetches[source] ?? source;
       const row = sent[name];
       if (!row) continue;
       row[0]++;
