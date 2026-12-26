@@ -91,7 +91,7 @@ internal data class TimeValue(
         style.withLocale(locale)
     }.format(at)
 
-    override fun dialog(activity: Activity, theme: Int, show: (Dialog) -> Unit, commit: (String) -> Unit): Dialog {
+    override fun dialog(activity: Activity, theme: Int, show: (() -> Dialog) -> Unit, commit: (String) -> Unit): Dialog {
         val now = LocalDateTime.now()
         val start = parsed ?: if (dated) now else now.toLocalTime().atDate(LocalDate.ofEpochDay(0))
         val open = nearest(start) ?: start
@@ -127,7 +127,7 @@ internal data class TimeValue(
             val at = date.atTime(open.toLocalTime())
             // A limit can fall within the chosen day. A step can also leave a day without a time.
             val shown = nearest(at)?.takeIf { it.toLocalDate() == date } ?: at
-            show(clock(shown) { show(calendar(date)) })
+            show { clock(shown) { show { calendar(date) } } }
         }
         return calendar(open.toLocalDate())
     }

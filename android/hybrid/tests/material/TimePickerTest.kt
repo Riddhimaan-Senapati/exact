@@ -5,6 +5,7 @@ import android.app.AlertDialog
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
 import android.content.DialogInterface
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Looper
 import android.provider.Settings
@@ -17,7 +18,9 @@ import java.time.LocalDate
 import java.util.Locale
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -164,6 +167,39 @@ class TimePickerTest {
         }
         nothingShown()
         assertEquals(listOf("2027-01-09T01:00"), sent)
+    }
+
+    @Test
+    fun an_open_dialog_takes_the_layout_of_a_turned_phone_and_keeps_its_time() {
+        fun turn(orientation: Int) {
+            activity.resources.configuration.orientation = orientation
+            scene.turnPicker(activity)
+        }
+        hours("24")
+        mount("2027-01-09T00:30", true)
+        press()
+        val upright = shown<DatePickerDialog>()
+        scene.turnPicker(activity)
+        assertSame(upright, shown<DatePickerDialog>())
+        upright.updateDate(2027, 0, 12)
+        turn(Configuration.ORIENTATION_LANDSCAPE)
+        val sideways = shown<DatePickerDialog>()
+        assertNotSame(upright, sideways)
+        assertEquals("2027-1-12", sideways.day())
+        sideways.ok()
+        shown<TimePickerDialog>().updateTime(4, 5)
+        turn(Configuration.ORIENTATION_PORTRAIT)
+        assertEquals("4:5", shown<TimePickerDialog>().time())
+        shown<TimePickerDialog>().goBack()
+        assertEquals("2027-1-12", shown<DatePickerDialog>().day())
+        shown<DatePickerDialog>().ok()
+        shown<TimePickerDialog>().updateTime(4, 5)
+        turn(Configuration.ORIENTATION_LANDSCAPE)
+        shown<TimePickerDialog>().ok()
+        nothingShown()
+        assertEquals(listOf("2027-01-12T04:05"), sent)
+        turn(Configuration.ORIENTATION_PORTRAIT)
+        nothingShown()
     }
 
     @Test

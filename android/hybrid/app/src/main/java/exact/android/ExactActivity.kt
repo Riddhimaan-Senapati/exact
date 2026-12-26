@@ -920,6 +920,7 @@ open class ExactActivity : AudioActivity() {
         requestTheme(isNightMode(newConfig), themeState.updateFrom(this))
         if (EXACT_WALL_CLOCK) wallClock?.onConfigurationChanged()
         if (DATE_PICKERS) namePickers()
+        if (DATE_PICKERS) scene.turnPicker(this)
         scene.tier2.onConfigChanged(
             newConfig.fontScale,
             newConfig.locales.toLanguageTags(),

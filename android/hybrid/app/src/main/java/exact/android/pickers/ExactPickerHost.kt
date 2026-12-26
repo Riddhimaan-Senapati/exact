@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.DatePickerDialog
 import android.app.Dialog
 import android.content.Context
+import android.os.Bundle
 import android.text.format.DateFormat
 import java.nio.ByteBuffer
 import java.time.DateTimeException
@@ -20,7 +21,7 @@ internal interface Picker {
     fun caption(locale: Locale, clock24: Boolean): String?
 
     /** The first dialog. It can put another in its place with [show], and [commit] sends the value. */
-    fun dialog(activity: Activity, theme: Int, show: (Dialog) -> Unit, commit: (String) -> Unit): Dialog
+    fun dialog(activity: Activity, theme: Int, show: (() -> Dialog) -> Unit, commit: (String) -> Unit): Dialog
 }
 
 // Only products with date or time inputs add this state to the scene.
@@ -29,6 +30,7 @@ open class ExactPickerHost {
     internal var activePicker: PickerRequest? = null
     internal var clock24 = false
     internal var captionLocale: Locale? = null
+    internal var orientation = 0
 
     internal fun clearPickers(hardReset: Boolean) {
         if (hardReset) dismissPicker()
@@ -101,7 +103,7 @@ internal data class PickerValue(val raw: String, val min: LocalDate?, val max: L
         return value.takeIf { it.year in 1..9999 && it == it.coerceIn(min, upper) }?.toString()
     }
 
-    override fun dialog(activity: Activity, theme: Int, show: (Dialog) -> Unit, commit: (String) -> Unit) =
+    override fun dialog(activity: Activity, theme: Int, show: (() -> Dialog) -> Unit, commit: (String) -> Unit) =
         dateDialog(activity, theme, commit)
 
     fun dateDialog(activity: Activity, theme: Int, commit: (String) -> Unit): DatePickerDialog {
@@ -125,6 +127,7 @@ internal data class PickerValue(val raw: String, val min: LocalDate?, val max: L
 
 internal class PickerRequest(val value: Picker, val live: () -> Boolean) {
     var dismiss: (() -> Unit)? = null
+    var turn: (() -> Unit)? = null
 }
 
 internal fun SceneState.beginPicker(id: Int, gen: Int): PickerRequest? {
@@ -142,15 +145,28 @@ internal fun SceneState.beginPicker(id: Int, gen: Int): PickerRequest? {
     return request
 }
 
-/** Show [dialog] in place of any earlier one of this request. */
-internal fun SceneState.present(request: PickerRequest, dialog: Dialog) {
+/** Show the dialog that [make] returns in place of any earlier one of this request, with the [state] of that one. */
+internal fun SceneState.present(request: PickerRequest, make: () -> Dialog, state: Bundle? = null) {
     if (activePicker !== request || !request.live()) return
+    val dialog = make()
     val dismiss: () -> Unit = dialog::dismiss
     request.dismiss = dismiss
     dialog.setOnDismissListener {
         if (activePicker === request && request.dismiss === dismiss) activePicker = null
     }
-    dialog.show()
+    request.turn = {
+        present(request, make, dialog.onSaveInstanceState())
+        dialog.dismiss()
+    }
+    // Restoring the state of an open dialog shows it.
+    if (state == null) dialog.show() else dialog.onRestoreInstanceState(state)
+}
+
+/** An open dialog keeps the layout it was made with, and in a window of another shape its buttons can be cut off. */
+internal fun SceneState.turnPicker(context: Context) {
+    val now = context.resources.configuration.orientation
+    if (now != orientation) activePicker?.turn?.invoke()
+    orientation = now
 }
 
 internal fun SceneState.isPicker(id: Int) = id in pickers
@@ -168,12 +184,14 @@ internal fun SceneState.showPicker(
     } else {
         android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
     }
-    val show = { dialog: Dialog -> present(request, dialog) }
-    show(request.value.dialog(activity, theme, show) { value ->
+    val show = { make: () -> Dialog -> present(request, make) }
+    val send = { value: String ->
         if (activePicker === request && request.live() && !activity.isDestroyed && !activity.isFinishing) {
             activePicker = null
             commit(value)
         }
-    })
+    }
+    orientation = activity.resources.configuration.orientation
+    show { request.value.dialog(activity, theme, show, send) }
     return true
 }
