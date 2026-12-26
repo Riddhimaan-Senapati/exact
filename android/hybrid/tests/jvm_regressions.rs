@@ -363,6 +363,9 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
                                 | "ImageDataStub.kt"
                                 // It needs the page of an iframe.
                                 | "FrameTabsStub.kt"
+                                // They stand in for parts of SelectMenu.kt.
+                                | "OptionGroupsStub.kt"
+                                | "OptionLinesStub.kt"
                         )
                 })
             }));
