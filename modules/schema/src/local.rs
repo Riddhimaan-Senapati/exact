@@ -540,12 +540,16 @@ fn add_sources(
                         }
                         _ => format!(" or modules/{slug}/{}", rust::ENTRY),
                     };
-                    format!(
+                    let mut reason = format!(
                         "{} needs a {} implementation under modules/{slug}/{}/{file}",
                         schema.package_id,
                         target.as_str(),
                         target.as_str()
-                    )
+                    );
+                    if schema.views.iter().any(|view| view.name == "reading-text") {
+                        reason += ". `exact module install` has one for the web. On this host, show the sentence in a `text` without its readings.";
+                    }
+                    reason
                 })
             }),
             predicates: vec![],
@@ -1055,7 +1059,7 @@ pub fn links_call(package: &str, slice: &str, declared: &str, target: &str) -> b
         | (clipboard::PACKAGE_ID, clipboard::LINK, clipboard::WRITE_URL)
         | (clipboard::PACKAGE_ID, clipboard::KINDS, clipboard::CHANGES) => target == "linux",
         (webview::PACKAGE_ID, webview::BROWSER, _) => target == "macos",
-        (scanner::PACKAGE_ID, _, _) => matches!(target, "ios" | "web"),
+        (scanner::PACKAGE_ID, _, _) => matches!(target, "ios" | "android" | "web"),
         (dictionary::PACKAGE_ID | translation::PACKAGE_ID, _, _) => {
             matches!(target, "ios" | "macos")
         }
