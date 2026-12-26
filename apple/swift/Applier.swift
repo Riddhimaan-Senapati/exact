@@ -205,7 +205,10 @@ final class SessionView: UIView {
       {
         ground = fill
       }
-      if host.backgroundColor != ground { host.backgroundColor = ground }
+      if host.backgroundColor != ground {
+        host.backgroundColor = ground
+        updateStatusBar(self)
+      }
     }
     var objectIDs: Set<UInt32> { Set(views.keys).union(layers.keys) }
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
@@ -1180,6 +1183,7 @@ private func initialPublication<T: UIView>(_: T.Type)
   (0, false, nil)
 }
 private func defersAppSession<T: UIView>(_: T.Type) -> Bool { false }
+private func updateStatusBar(_: some UIView) {}
 
 // Concrete hooks in Links.swift outrank these fallbacks. Only selected hosts need storage.
 private func prepareDeliveryHost(_: some UIView) {}

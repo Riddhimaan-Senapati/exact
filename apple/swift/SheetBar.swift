@@ -10,7 +10,7 @@ import UIKit
     ground.cgColor.alpha == 1,
     ground != .systemBackground, ground != .systemGroupedBackground
   else { return nil }
-  let ink = barInk(ground, bar.traitCollection)
+  let ink = barInk(ground, barTraits(host, node, bar))
   return opaque || ink != nil ? BarGround(color: ground, ink: ink) : nil
 }
 
@@ -30,3 +30,7 @@ private func barInk(_ ground: UIColor, _ traits: UITraitCollection) -> UIColor? 
   return .label.resolvedColor(
     with: UITraitCollection(userInterfaceStyle: label > 0.5 ? .light : .dark))
 }
+
+@MainActor private func barTraits(_: some UIView, _: UInt32, _ bar: UINavigationBar)
+  -> UITraitCollection
+{ bar.traitCollection }

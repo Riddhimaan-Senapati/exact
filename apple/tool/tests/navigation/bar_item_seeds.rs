@@ -26,9 +26,39 @@ pub(super) const SEEDS: &[(&str, &str, &str)] = &[
             "an opaque bar must cover the page at every position",
         ),
         (
-            "let ink = barInk(ground, bar.traitCollection)",
+            "let ink = barInk(ground, barTraits(host, node, bar))",
             "let ink: UIColor? = nil",
             "a dark sheet must have a light title",
+        ),
+        (
+            "let own = style == .unspecified ?",
+            "let own = true ?",
+            "a dark page corrected the title of its dark bar",
+        ),
+        (
+            "case .inherit: next = scene.parent(id)",
+            "case .inherit: return .unspecified",
+            "a bar missed a scheme around its page",
+        ),
+        (
+            "for view in [stack, content] {",
+            "for view in [stack] {",
+            "the page behind a bar must have the scheme of the bar",
+        ),
+        (
+            "nav.topViewController === page\n  else { return false }",
+            "true\n  else { return false }",
+            "a page below the top changed the bar",
+        ),
+        (
+            "return under > 0.18 ? .darkContent : .lightContent",
+            "return under > 0.18 ? .lightContent : .darkContent",
+            "a dark page hid the clock on a light strip",
+        ),
+        (
+            "style == .dark ? under > 0.3 : under < 0.1",
+            "style == .dark ? under > 0.3 : under < 0.5",
+            "a title readable on grey hid the background of the app",
         ),
         (
             "index >= 2, weight == 0, saved[index] ?? base == nil",

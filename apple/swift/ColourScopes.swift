@@ -141,6 +141,7 @@ extension SessionView {
       if #available(iOS 17, *) { owner.updateTraitsIfNeeded() }
       refreshScopedPaint(id, layer, for: owner)
     }
+    refreshBarSchemes(self, authored.union(removed))
     refreshScopedHatches(self, ids)
   }
 }
@@ -151,3 +152,4 @@ extension SessionView {
 
 @inline(__always) private func refreshScopedShadow<T: UIView>(_: T, _: UInt32) {}
 @inline(__always) private func refreshScopedHatches<T: UIView>(_: T, _: Set<UInt32>) {}
+@inline(__always) private func refreshBarSchemes<T: UIView>(_: T, _: Set<UInt32>) {}

@@ -11,7 +11,12 @@ enum SceneTable: UInt32 {
   case shortcut = 7
   case menucommand = 8
   case authored = 9
+  case colourscope = 10
 }
+
+enum SceneScopeScheme: UInt32 { case inherit, light, dark }
+
+struct ExactSceneColourScope { var scheme: UInt32 }
 
 struct ExactSceneTextColour {
   var light: UInt32
@@ -143,6 +148,7 @@ final class Snapshot {
   var faces: [UInt32: ButtonFaceOverride] = [:]
   var paints: [UInt32: ExactScenePaint] = [:]
   var covered: [UInt32: ExactSceneCovered] = [:]
+  var schemes: [UInt32: SceneScopeScheme] = [:]
   var entries: [ExactSceneEntry] = []
   var mounting: [UInt32] = []
   var all: [UInt32] {
@@ -177,6 +183,7 @@ final class Snapshot {
     case .textcolour: return colours[id] as? T
     case .paint: return paints[id] as? T
     case .menucommand: return menu[id] as? T
+    case .colourscope: return schemes[id].map { ExactSceneColourScope(scheme: $0.rawValue) } as? T
     case .shortcut, .authored: return nil
     }
   }
@@ -221,6 +228,7 @@ final class SessionView: UIView {
   var navigation: [UInt32: UINavigationController] = [:]
   var controllers: [UInt64: UIViewController] = [:]
   var views: [UInt32: UIView] = [:]
+  var layers: [UInt32: CALayer] = [:]
   let modals = FakeModals()
   var entriesByOutlet: [UInt32: [ExactSceneEntry]] = [:]
   var entryByNode: [UInt32: ExactSceneEntry] = [:]
@@ -233,7 +241,7 @@ final class SessionView: UIView {
   var modal: ExactSceneEntry?
   weak var projectedModal: UIViewController?
 
-  func packedColour(_ light: UInt32, _ dark: UInt32) -> UIColor {
+  func packedColour(_ light: UInt32, _ dark: UInt32, in _: UITraitCollection? = nil) -> UIColor {
     light == 0x0000_ffff ? .blue : .red
   }
   func symbolImage(_ key: String, points: CGFloat) -> UIImage? {

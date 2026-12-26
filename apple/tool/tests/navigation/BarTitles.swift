@@ -206,8 +206,8 @@ extension ChromeBarItemsMain {
     func faces(_ colour: UIColor, _ style: UIUserInterfaceStyle = .light)
       -> [UINavigationBarAppearance?]
     {
-      bar.overrideUserInterfaceStyle = style
-      if #available(iOS 17, *) { bar.updateTraitsIfNeeded() }
+      session.overrideUserInterfaceStyle = style
+      if #available(iOS 17, *) { session.updateTraitsIfNeeded() }
       page.view.backgroundColor = colour
       session.refreshBarGround(page, 20)
       return [
@@ -258,6 +258,99 @@ extension ChromeBarItemsMain {
     bar.standardAppearance = standard
     bar.scrollEdgeAppearance = edge
     session.applyNavigationChrome(changed: true, coverage: [])
+  }
+
+  static func checkSchemes(_ session: SessionView, _ snap: Snapshot, _ item: UINavigationItem) {
+    let page = session.controllers[2]!
+    let nav = page.navigationController!
+    let below = nav.viewControllers[0]
+    let entries = session.entriesByOutlet[1]!
+    let tags = (below.view.tag, page.view.tag)
+    (below.view.tag, page.view.tag) = (10, 20)
+    snap.kids[5] = [10, 20]
+    func style(_ schemes: [UInt32: SceneScopeScheme]) -> UIUserInterfaceStyle {
+      snap.schemes = schemes
+      refreshBarScheme(session, entries[1])
+      check(
+        page.view.overrideUserInterfaceStyle == nav.view.overrideUserInterfaceStyle,
+        "the page behind a bar must have the scheme of the bar")
+      return nav.view.overrideUserInterfaceStyle
+    }
+    check(style([20: .dark]) == .dark, "a bar must take the scheme of its page")
+    check(style([5: .dark, 20: .inherit]) == .dark, "a bar missed a scheme around its page")
+    check(style([5: .dark, 20: .light]) == .light, "a bar must take the nearest scheme")
+    let app = UIView()
+    func hides(_ colour: UIColor) -> Bool {
+      app.backgroundColor = colour
+      return hidesTitle(session, page.view, app)
+    }
+    let grey = UIColor(white: 0.467, alpha: 1)
+    let navy = UIColor(red: 0.05, green: 0.1, blue: 0.4, alpha: 1)
+    check(hides(.black) && hides(navy), "a dark title must not be on a dark background")
+    check(!hides(.white), "a readable title hid the background of the app")
+    check(!hides(grey), "a title readable on grey hid the background of the app")
+    check(style([20: .dark]) == .dark, "a bar must follow a change of its page")
+    check(
+      badgeTraits(session, 20).userInterfaceStyle == .dark,
+      "a badge must take the scheme of its page")
+    check(hides(.white) && !hides(navy), "a light title must not be on a light background")
+    check(!hides(grey), "a title readable on grey hid the background of the app")
+    check(style([10: .dark]) == .unspecified, "a bar kept a scheme that its page dropped")
+    check(!hides(.black), "a page without a scheme hid the background of the app")
+
+    snap.schemes = [10: .light, 20: .dark]
+    refreshBarScheme(session, entries[0])
+    check(
+      nav.view.overrideUserInterfaceStyle == .unspecified, "a page below the top changed the bar")
+    followShownPage(session, nav, below)
+    check(
+      nav.view.overrideUserInterfaceStyle == .light
+        && page.view.overrideUserInterfaceStyle == .unspecified,
+      "Back must show the scheme of the page below")
+
+    // The bar shows another page now, but the title is for this one.
+    let paper = page.view.backgroundColor
+    page.view.backgroundColor = .black
+    session.refreshBarGround(page, 20)
+    check(item.scrollEdgeAppearance == nil, "a dark page corrected the title of its dark bar")
+    snap.schemes = [10: .dark]
+    followShownPage(session, nav, below)
+    session.refreshBarGround(page, 20)
+    check(
+      item.scrollEdgeAppearance?.titleTextAttributes[.foregroundColor] != nil,
+      "a title took the scheme of another page")
+    page.view.backgroundColor = paper
+    check(style([:]) == .unspecified, "a bar kept a removed scheme")
+    below.view.overrideUserInterfaceStyle = .unspecified
+    session.refreshBarGround(page, 20)
+    (below.view.tag, page.view.tag) = tags
+    snap.kids[5] = nil
+  }
+
+  static func checkStatusBar(_ session: SessionView) {
+    let stack = session.controllers[2]!.navigationController!.view!
+    let screen = ScreenController()
+    screen.soleSession = session
+    let (frame, parent) = (session.frame, stack.superview)
+    session.addSubview(stack)
+    func style(_ ground: UIColor, _ page: UIUserInterfaceStyle) -> UIStatusBarStyle {
+      screen.view.backgroundColor = ground
+      stack.overrideUserInterfaceStyle = page
+      return screen.preferredStatusBarStyle
+    }
+    session.frame.origin.y = 62
+    check(style(.white, .dark) == .darkContent, "a dark page hid the clock on a light strip")
+    check(style(.black, .light) == .lightContent, "a light page hid the clock on a dark strip")
+    check(style(.black, .unspecified) == .default, "a page without a scheme changed the clock")
+    stack.removeFromSuperview()
+    check(style(.white, .dark) == .default, "a sheet changed the clock behind it")
+    session.addSubview(stack)
+    session.frame.origin.y = 0
+    check(style(.white, .dark) == .default, "a page behind the clock lost its own clock")
+    stack.overrideUserInterfaceStyle = .unspecified
+    stack.removeFromSuperview()
+    parent?.addSubview(stack)
+    session.frame = frame
   }
 
   static func checkBackground(_ session: SessionView, _ snap: Snapshot, _ item: UINavigationItem) {
@@ -731,6 +824,8 @@ extension ChromeBarItemsMain {
       "clearing heading weight kept a styled appearance")
     checkBackground(session, snap, item)
     checkGround(session, snap, item)
+    checkSchemes(session, snap, item)
+    checkStatusBar(session)
     checkButtonOwners()
     checkLeadingTitle(session, snap, item)
   }
