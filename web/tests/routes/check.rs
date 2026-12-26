@@ -478,6 +478,8 @@ fn routes_check_stays_under_its_line_ceiling() {
         "web/tests/routes/tabs.rs",
         "web/tests/routes/tab_stops.rs",
         "web/tests/routes/tab-stops.mjs",
+        "web/tests/routes/widget-keys.mjs",
+        "web/tests/routes/widgets.contract",
         "web/tests/routes/same-address-focus.mjs",
         "web/tests/routes/scroll-ownership*",
         "web/tests/support/routes.rs",

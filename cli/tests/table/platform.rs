@@ -212,6 +212,60 @@ fn a_check_gives_the_warnings_that_only_its_host_has() {
 }
 
 #[test]
+fn only_the_web_supplies_the_keys_of_a_toolbar_and_a_grid() {
+    let id = "[lower-role-keys]";
+    let names = "  state heard = \"\"\n  action hear(key: string):\n    heard = key\n";
+    let toolbar = "row role=ROLE:\n  button \"Bold\"\n  button \"Italic\"\ntext heard";
+    let grid =
+        "column role=ROLE:\n  row role=\"row\":\n    button \"1\" role=\"gridcell\"\ntext heard";
+    for (role, body) in [("toolbar", toolbar), ("grid", grid)] {
+        let source = |value: &str| app(names, &body.replace("ROLE", value));
+        let written = format!("\"{role}\"");
+        for host in HOSTS {
+            let out = run_app(&format!("exact check {host}"), &source(&written));
+            let refused = finding(&out, id);
+            match host {
+                "web" => assert_eq!(out.exit_code, 0, "{role}: {:?}", out.findings),
+                // UIKit refuses the role itself.
+                "ios" => assert_eq!(out.exit_code, 1, "{role}: {:?}", out.findings),
+                _ => {
+                    assert_eq!(out.exit_code, 1, "{host} {role}: {:?}", out.findings);
+                    let message = &refused.expect(host).message;
+                    let named = format!("Only the web gives `role={written}` one Tab stop");
+                    assert!(message.contains(&named), "{message}");
+                }
+            }
+            // The two remedies of the refusal.
+            let platform = format!("(page.platform == \"web\" ? {written} : \"group\")");
+            let out = run_app(&format!("exact check {host}"), &source(&platform));
+            assert!(
+                finding(&out, id).is_none(),
+                "{host} {role}: {:?}",
+                out.findings
+            );
+            let keyed = source(&format!("{written} keydown=hear"));
+            let out = run_app(&format!("exact check {host}"), &keyed);
+            assert!(
+                finding(&out, id).is_none(),
+                "{host} {role}: {:?}",
+                out.findings
+            );
+            // An arm of another host is not this one's.
+            let arm = format!(
+                "if page.platform == \"web\":\n  {}",
+                body.replace("ROLE", &written).replace('\n', "\n  ")
+            );
+            let out = run_app(&format!("exact check {host}"), &app(names, &arm));
+            assert!(
+                finding(&out, id).is_none(),
+                "{host} {role}: {:?}",
+                out.findings
+            );
+        }
+    }
+}
+
+#[test]
 fn a_shared_component_takes_the_platform_that_the_root_provides() {
     let rows = "
 component Rows(press: action):
