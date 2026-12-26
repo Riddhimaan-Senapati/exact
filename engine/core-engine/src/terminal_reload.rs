@@ -127,11 +127,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             split_geom,
             carry,
         )?;
-        let Some((canonical, entries)) = routing::projection::<DATA, ROUTES, SELECT>(
-            &self.plan,
-            &session,
-            split_geom,
-        ) else {
+        let Some((canonical, entries)) =
+            routing::projection::<DATA, ROUTES, SELECT>(&self.plan, &session, split_geom)
+        else {
             self.closed = after(self.closed.take(), session.take_layout_retirement());
             return Err(format!(
                 "{canonical} launches at a location the table refuses"
