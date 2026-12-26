@@ -293,7 +293,6 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
     gestures.push(root.join("android/hybrid/tests/jvm/CanvasContactTest.java"));
     gestures.push(root.join("android/hybrid/tests/jvm/PressFeedbackTest.java"));
     gestures.push(root.join("android/hybrid/tests/jvm/KeyframesTest.java"));
-    gestures.push(root.join("android/hybrid/tests/jvm/HoverLookTest.java"));
     gestures.push(root.join("android/hybrid/tests/jvm/WindowBarsTest.java"));
     let gesture_cp =
         std::env::join_paths([&full_classes, &android_jar, &shell_classes, &stdlib]).unwrap();
@@ -425,6 +424,9 @@ object PlainStubParityTest {
         val s = SceneState()
         val empty = java.nio.ByteBuffer.allocate(45).order(java.nio.ByteOrder.LITTLE_ENDIAN)
         check(s.applyDelta(empty.putLong(1L).putInt(1).put(1.toByte()).array()) == null)
+        val leaving = java.nio.ByteBuffer.allocate(45).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        leaving.putLong(2L).putInt(1).put(3.toByte())
+        check(runCatching { s.applyDelta(leaving.array()) }.isFailure) { "an exit in an app without exits" }
         val rail = SceneNode(4).apply {
             width = 240f
             contentWidth = 720f
@@ -608,7 +610,6 @@ object PlainStubParityTest {
     fs::remove_file(android.join("SpinbuttonStubKt.class")).unwrap();
     fs::remove_file(android.join("PressFeedbackStubKt.class")).unwrap();
     fs::remove_file(android.join("KeyframesStubKt.class")).unwrap();
-    fs::remove_file(android.join("HoverLookStubKt.class")).unwrap();
     fs::remove_file(android.join("SharedElementsStubKt.class")).unwrap();
     fs::remove_file(android.join("SharedElementsStub.class")).unwrap();
     fs::remove_file(android.join("ExitMotionStubKt.class")).unwrap();
@@ -698,7 +699,6 @@ object PlainStubParityTest {
                 "SpinbuttonStubKt",
                 "PressFeedbackStubKt",
                 "KeyframesStubKt",
-                "HoverLookStubKt",
                 "ScrollDragsStubKt",
                 "SnapChangesStubKt",
                 "FieldCommandsStubKt",
@@ -784,9 +784,6 @@ object PlainStubParityTest {
             "PressHost.class",
             "PressFeedback.class",
             "KeyframesNative.class",
-            "HoverHost.class",
-            "HoverLayout.class",
-            "HoverFeedback.class",
             "ContextNode.class",
             "ContextOwner.class",
             "ContextHold.class",
