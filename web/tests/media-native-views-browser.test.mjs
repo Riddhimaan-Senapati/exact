@@ -1226,7 +1226,7 @@ test('standard map draws packaged pictures and changes one in place', async () =
 });
 
 test('standard map hides a covered marker until there is room', async () => {
-  const result = await onMapPage('places/?room', mount => {
+  const result = await onMapPage('places/?room', async mount => {
     const coordinate = {latitude: 10, longitude: 20};
     const props = more => ({center: coordinate, zoom: 13, markers: [
       {id: 'station', coordinate, label: 'Central Station', collisionPriority: 1, ...more},
@@ -1240,10 +1240,16 @@ test('standard map hides a covered marker until there is room', async () => {
     const focus = () => station.getRootNode().activeElement === station;
     const update = fields => { view.setProps(props(fields)); return visible() };
     const pan = x => { station.style.left = x + 'px'; view.map.render(); return visible() };
+    const inset = (button, width) => new Promise(resolve => {
+      const sizes = new ResizeObserver(() => { sizes.disconnect(); resolve(visible()) });
+      button.style.borderInlineEnd = width + 'px solid transparent';
+      sizes.observe(button, {box: 'border-box'});
+    });
     const atPrice = visible(), beside = update({offsetX: 300});
+    const widePrice = await inset(price, 400), smallPrice = await inset(price, 0);
     station.focus();
     const states = {
-      atPrice, beside, focused: focus(),
+      atPrice, beside, widePrice, smallPrice, focused: focus(),
       ranked: update({collisionPriority: 2}), blurred: !focus(),
       afterPan: pan(300), afterReturn: pan(0), required: update({collisionPriority: undefined}),
     };
@@ -1259,7 +1265,8 @@ test('standard map hides a covered marker until there is room', async () => {
   });
   const both = ['Central Station', '$249'], one = ['$249'];
   expect(result.states).toEqual({
-    atPrice: one, beside: both, focused: true, ranked: one, blurred: true,
+    atPrice: one, beside: both, widePrice: one, smallPrice: both,
+    focused: true, ranked: one, blurred: true,
     afterPan: both, afterReturn: one, required: both,
   });
   expect(result.looks).toEqual([[1, '', '0px -50%', '1'], [1, '', '0px -50%', '0.5'], [0, 'Central Station', '', '']]);

@@ -292,6 +292,7 @@ class MapView {
     let ranked = false;
     for (const [id, pin] of this.markers) {
       if (!pins.has(id)) {
+        this.sizes?.unobserve(pin.getElement());
         pin.getElement().onclick = null;
         pin.remove();
         this.markers.delete(id);
@@ -321,7 +322,6 @@ class MapView {
         const shown = picture ?? doc.createElement('img');
         const scale = /@([23])x\.\w+$/.exec(image)?.[1] ?? 1;
         shown.alt = '';
-        shown.onload = this.separate;
         shown.style.zoom = 1 / scale;
         if (shown.getAttribute('src') !== src) shown.src = src;
         if (!picture) button.replaceChildren(shown);
@@ -330,6 +330,9 @@ class MapView {
       if (button.ariaLabel !== name) button.ariaLabel = name;
     }
     this.order = ranked ? [...this.markers.values()].sort((a, b) => b.priority - a.priority) : null;
+    if (!ranked) return this.sizes?.disconnect();
+    this.sizes ??= new ResizeObserver(this.separate);
+    for (const pin of this.order) this.sizes.observe(pin.getElement(), {box: 'border-box'});
     this.separate();
   }
 
