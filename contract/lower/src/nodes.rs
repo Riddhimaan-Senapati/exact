@@ -316,7 +316,13 @@ impl Lowerer<'_> {
             scope,
             (*span, *instance),
         )?;
-        decorations::check_field(tag, expanded)?;
+        if let (Some(decorations), Some(sites), "input") = (
+            decorations::check_field(tag, expanded)?,
+            &mut self.sites,
+            tag.as_str(),
+        ) {
+            sites.input_decorations.get_or_insert(decorations);
+        }
         let in_text = matches!(parent_tag, Some("text" | "p" | "strong" | "em" | "time"));
         if let Some(atoms) = atoms::check_field(tag, expanded)? {
             if let Some(sites) = &mut self.sites {
@@ -895,7 +901,10 @@ impl Lowerer<'_> {
                 continue;
             }
             let own;
-            let a = match disclosure::own(tag, a, self.cx.native_scene) {
+            let native = self.cx.native_scene;
+            let a = match disclosure::own(tag, a, native)
+                .or_else(|| crate::a11y_merge::details(a, native))
+            {
                 Some(None) => continue,
                 Some(Some(renamed)) => {
                     own = renamed;
