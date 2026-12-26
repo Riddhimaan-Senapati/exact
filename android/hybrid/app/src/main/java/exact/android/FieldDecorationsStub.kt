@@ -5,7 +5,7 @@ package exact.android
 import java.nio.ByteBuffer
 
 internal const val FIELD_DECORATIONS = false
-typealias DecoratedNode = AtomNode
+typealias DecoratedNode = LanguageNode
 
 internal inline fun SceneState.readDecorations(buf: ByteBuffer) {}
 internal inline fun SceneNode.removeDecorations() {}
