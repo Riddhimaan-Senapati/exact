@@ -449,10 +449,14 @@ impl Shown {
             }
             if let Some(node) = describe(model, c) {
                 owners[at] = Some(add(Hit::Control(c.target), node, p.clip, owner));
-                let size = c.meta.widget.as_ref().map_or(0, |facts| facts.size.max(0)) as usize;
-                if let Some(owner) = owner.filter(|_| size > 0) {
-                    let set = sizes.entry(owner).or_insert(Some(size));
-                    *set = set.filter(|other| *other == size);
+                let written = c.meta.widget.as_ref().and_then(|facts| facts.size);
+                if let Some((owner, size)) = owner.zip(written) {
+                    // An item with an unknown total leaves the whole set without one.
+                    let size = usize::try_from(size).ok();
+                    let set = sizes.entry(owner).or_insert(size);
+                    if *set != size {
+                        *set = None;
+                    }
                 }
             }
         }

@@ -5150,7 +5150,7 @@
       "fields": [
         ["node", "u32"],
         ["position", "u32", "`aria-posinset`. In this record 0 is a number the author did not write."],
-        ["size", "u32", "`aria-setsize`. In this record 0xffffffff is a total the author does not know."],
+        ["size", "u32", "`aria-setsize`. In this record 0xffffffff is a total the author does not know, and 0xfffffffe one the author did not write."],
         ["rows", "u32", "`aria-rowcount`."],
         ["columns", "u32", "`aria-colcount`."],
         ["row", "u32", "`aria-rowindex`."],

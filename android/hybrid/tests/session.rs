@@ -1304,6 +1304,8 @@ fn the_numbers_of_an_apps_own_list_box_reach_the_presenter() {
         row role="row" aria-rowindex=12:
           column role="gridcell" aria-colindex=5 testId="cell":
             text "4"
+      column role="listbox" aria-label="Later" testId="none":
+        button "None" role="option" aria-setsize=0 press=choose(1) testId="empty"
       text "Plain" testId="plain"
 "#,
     );
@@ -1316,22 +1318,33 @@ fn the_numbers_of_an_apps_own_list_box_reach_the_presenter() {
         Session::boot(&plan, 1, viewport, SafeAreaInsets::default(), FixedMeasure).unwrap();
     let mut mirror = wire::Mirror::default();
     mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+    // -2 is a total that the author did not write.
     let set = |mirror: &wire::Mirror, name: &str| {
         mirror.nodes[&mirror.by_test_id(name).unwrap()].set.clone()
     };
     let none = String::new;
-    assert_eq!(set(&mirror, "days"), Some(([0; 6], 2, "day picker".into())));
+    assert_eq!(
+        set(&mirror, "days"),
+        Some(([0, -2, -2, -2, 0, 0], 2, "day picker".into()))
+    );
     let days = mirror.by_test_id("days").unwrap();
     assert_eq!(mirror.nodes[&days].shared_element, "days");
     assert_eq!(
         set(&mirror, "day3"),
-        Some(([3, 200, 0, 0, 0, 0], 0, none()))
+        Some(([3, 200, -2, -2, 0, 0], 0, none()))
     );
     assert_eq!(
         set(&mirror, "month"),
-        Some(([0, 0, -1, 7, 0, 0], 0, none()))
+        Some(([0, -2, -1, 7, 0, 0], 0, none()))
     );
-    assert_eq!(set(&mirror, "cell"), Some(([0, 0, 0, 0, 0, 5], 0, none())));
+    assert_eq!(
+        set(&mirror, "cell"),
+        Some(([0, -2, -2, -2, 0, 5], 0, none()))
+    );
+    assert_eq!(
+        set(&mirror, "empty"),
+        Some(([0, 0, -2, -2, 0, 0], 0, none()))
+    );
     assert_eq!(set(&mirror, "plain"), None);
 
     let first = mirror.by_test_id("day1").unwrap();
@@ -1339,7 +1352,10 @@ fn the_numbers_of_an_apps_own_list_box_reach_the_presenter() {
     assert!(session.press(mirror.revision, first, generation, 1));
     let delta = mirror.apply(&session.take_and_acknowledge_delta().unwrap());
     assert!(!delta.whole);
-    assert_eq!(set(&mirror, "day3"), Some(([3, -1, 0, 0, 0, 0], 0, none())));
+    assert_eq!(
+        set(&mirror, "day3"),
+        Some(([3, -1, -2, -2, 0, 0], 0, none()))
+    );
 }
 
 #[path = "session/scheme.rs"]

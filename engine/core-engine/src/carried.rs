@@ -79,15 +79,15 @@ fn number(set: &dyn Set, key: PropId) -> Option<f64> {
 }
 
 /// What the `aria-` attributes of an app's own list, tree or grid say about one element
-/// (LLP 1172.015 E2). A number is 0 where the author wrote none, and a total is -1 where
-/// the author does not know it.
+/// (LLP 1172.015 E2). A place is 0 where the author wrote none. A total can be 0, and is -1
+/// where the author does not know it.
 #[cfg(any(exact_access_sets, not(exact_core_no_std)))]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WidgetFacts {
     pub position: i32,
-    pub size: i32,
-    pub rows: i32,
-    pub columns: i32,
+    pub size: Option<i32>,
+    pub rows: Option<i32>,
+    pub columns: Option<i32>,
     pub row: i32,
     pub column: i32,
     pub multiselectable: Option<bool>,
@@ -99,7 +99,8 @@ pub struct WidgetFacts {
 impl WidgetFacts {
     /// None when the element has none of the attributes.
     pub(super) fn read(set: &dyn Set) -> Option<Self> {
-        let whole = |key| number(set, key).map_or(0, |n| n as i32);
+        let total = |key| number(set, key).map(|n| n as i32);
+        let place = |key| total(key).unwrap_or(0);
         let flag = |key| match set.get(key as u16)? {
             Value::Bool(on) => Some(*on),
             Value::Str(text) => text.with_str(|word| match word {
@@ -110,12 +111,12 @@ impl WidgetFacts {
             _ => None,
         };
         let facts = Self {
-            position: whole(PropId::AccessibilityPosInSet),
-            size: whole(PropId::AccessibilitySetSize),
-            rows: whole(PropId::AccessibilityRowCount),
-            columns: whole(PropId::AccessibilityColCount),
-            row: whole(PropId::AccessibilityRowIndex),
-            column: whole(PropId::AccessibilityColIndex),
+            position: place(PropId::AccessibilityPosInSet),
+            size: total(PropId::AccessibilitySetSize),
+            rows: total(PropId::AccessibilityRowCount),
+            columns: total(PropId::AccessibilityColCount),
+            row: place(PropId::AccessibilityRowIndex),
+            column: place(PropId::AccessibilityColIndex),
             multiselectable: flag(PropId::AccessibilityMultiSelectable),
             read_only: flag(PropId::AccessibilityReadOnly),
             role_description: column_text(set, PropId::AccessibilityRoleDescription)

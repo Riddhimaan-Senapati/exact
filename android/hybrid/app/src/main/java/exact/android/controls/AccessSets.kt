@@ -22,9 +22,11 @@ private const val ROLE_TREE = 87
 private const val ROLE_TREEGRID = 88
 private const val ROLE_TREEITEM = 89
 
+private const val UNWRITTEN = -2
+
 /**
  * The `aria-` attributes of an element in an app's own list, tree or grid (LLP 1172.015 E2).
- * A number that the author did not write is 0, and a total that the author does not know is -1.
+ * A place that the author did not write is 0, and a total is [UNWRITTEN]. A total that the author does not know is -1.
  */
 internal class AccessSet(
     val position: Int,
@@ -75,8 +77,19 @@ private fun membersOf(group: Int): IntArray? = when (group) {
 
 /** TalkBack finds a collection and an item only among the elements that the canvas exposes. */
 internal val SceneNode.inAccessSet: Boolean
-    get() = membersOf(role) != null || isCell(role) || role == ROLE_ROW || role == ROLE_LISTITEM ||
+    get() = membersOf(role) != null || isCell(role) || role == ROLE_ROW ||
         role == ROLE_ARTICLE || role == ROLE_TREEITEM || !accessSet?.role.isNullOrEmpty()
+
+internal val SceneNode.isListItem: Boolean get() = role == ROLE_LISTITEM
+
+/** The engine's own rows of a virtualized list box, tree or grid are list items too, and no item of it. */
+internal fun SceneState.isInPlainList(node: SceneNode): Boolean = node.isListItem && groupOf(node) != null
+
+/** Whether a node without a press takes its name from the text in it, as an option does. */
+internal val SceneNode.isNamedByText: Boolean get() = isCell(role) || isTreeItem
+
+/** An item inside another one in a tree has a name of its own. */
+internal val SceneNode.isTreeItem: Boolean get() = role == ROLE_TREEITEM
 
 private fun SceneState.groupOf(node: SceneNode): SceneNode? {
     var above = nodes[node.parentId]
@@ -129,19 +142,19 @@ private fun SceneState.indexOf(member: SceneNode, group: SceneNode): Int {
 }
 
 private fun SceneState.countOf(group: SceneNode): Int {
-    group.accessSet?.takeIf { isGrid(group.role) && it.rows != 0 }?.let { return it.rows }
+    group.accessSet?.takeIf { isGrid(group.role) && it.rows != UNWRITTEN }?.let { return it.rows }
     val roles = membersOf(group.role)!!
     val members = membersBelow(group) { it in roles }
     val first = members.firstOrNull() ?: return 0
     if (!isGrid(group.role)) {
-        members.firstNotNullOfOrNull { numbersOf(it, group)?.takeIf { set -> set.size != 0 } }
+        members.firstNotNullOfOrNull { numbersOf(it, group)?.takeIf { set -> set.size != UNWRITTEN } }
             ?.let { return it.size }
     }
     return rowAround(first, group)?.size ?: members.size
 }
 
 private fun SceneState.columnsOf(grid: SceneNode): Int {
-    grid.accessSet?.takeIf { it.columns != 0 }?.let { return it.columns }
+    grid.accessSet?.takeIf { it.columns != UNWRITTEN }?.let { return it.columns }
     return membersBelow(grid) { it == ROLE_ROW }.maxOfOrNull { membersBelow(it, ::isCell).size } ?: 0
 }
 
@@ -163,6 +176,15 @@ private fun selectionModeOf(group: SceneNode): Int = when (group.accessSet?.mult
     }
 }
 
+/** The class that TalkBack knows a group or an item by. Without one, a pressable item is a button to it. */
+internal fun SceneState.accessSetClassOf(node: SceneNode): String? = when {
+    isGrid(node.role) -> "android.widget.GridView"
+    node.role == ROLE_TREE -> "android.widget.ListView"
+    node.role != ROLE_OPTION && node.role != ROLE_ROW && !node.isNamedByText -> null
+    groupOf(node) == null -> null
+    else -> "android.view.View"
+}
+
 /** The group and the place in it that TalkBack reads: "3 of 200". */
 internal fun SceneState.describeAccessSet(info: AccessibilityNodeInfo, node: SceneNode) {
     node.accessSet?.role?.takeIf { it.isNotEmpty() }?.let {
@@ -178,14 +200,11 @@ internal fun SceneState.describeAccessSet(info: AccessibilityNodeInfo, node: Sce
         val tree = node.role == ROLE_TREE || node.role == ROLE_TREEGRID
         @Suppress("DEPRECATION")
         info.collectionInfo = CollectionInfo.obtain(rows, columns, tree, selectionModeOf(node))
-        if (isGrid(node.role)) info.className = "android.widget.GridView"
-        if (node.role == ROLE_TREE) info.className = "android.widget.ListView"
     }
+    val className = accessSetClassOf(node)
+    if (className != null) info.className = className
     val group = groupOf(node) ?: return
-    // Without a class of its own, a pressable item is a button to TalkBack.
-    val pressable = node.role == ROLE_OPTION || node.role == ROLE_TREEITEM || node.role == ROLE_ROW
-    if (pressable || isCell(node.role)) {
-        info.className = "android.view.View"
+    if (className != null) {
         // TalkBack reads a plain view's text and then the texts in it. A description stands for both.
         if (info.contentDescription == null && node.kind != KIND_TEXT) {
             info.contentDescription = info.text

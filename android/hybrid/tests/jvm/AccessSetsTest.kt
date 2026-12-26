@@ -1,6 +1,9 @@
 package exact.android
 
 import android.content.Context
+import android.view.View
+import android.view.ViewGroup
+import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeInfo.CollectionInfo
 import java.nio.ByteBuffer
@@ -8,6 +11,7 @@ import java.nio.ByteOrder
 
 private const val LISTITEM = 41
 private const val OPTION = 55
+private const val UNWRITTEN = -2
 private const val ROW = 61
 
 private fun expectSame(expected: Any?, actual: Any?, what: String) =
@@ -15,7 +19,8 @@ private fun expectSame(expected: Any?, actual: Any?, what: String) =
 
 /** TalkBack reads the place of an item, and the size of its list, tree or grid, from these records. */
 internal fun testAccessSets() {
-    val view = ExactCanvasView(Context()).apply { setSizeForTest(400, 400) }
+    val context = Context()
+    val view = ExactCanvasView(context).apply { setSizeForTest(400, 400) }
     val scene = SceneState().apply { roots = intArrayOf(1) }
     val ax = CanvasAccessibility(view, scene, GestureController(), { _, _, _ -> }, { _, _ -> })
     fun add(id: Int, parent: Int, role: Int, vararg children: Int, flags: Int = 0) =
@@ -23,11 +28,12 @@ internal fun testAccessSets() {
             scene, id, parent, y = 0f, w = 400f, h = 400f, flags = flags, children = children,
         ).apply { this.role = role }
     // As the engine sends it: the position, the size, the row and column counts, the row and column indexes.
-    fun write(id: Int, vararg numbers: Int, several: Int = 0, role: String = "") {
+    // Null is a number that the author did not write.
+    fun write(id: Int, vararg numbers: Int?, several: Int = 0, role: String = "") {
         val words = role.toByteArray()
         val record = ByteBuffer.allocate(34 + words.size).order(ByteOrder.LITTLE_ENDIAN)
         record.put(0x27)
-        for (i in 0 until 6) record.putInt(numbers.getOrElse(i) { 0 })
+        for (i in 0 until 6) record.putInt(numbers.getOrNull(i) ?: if (i in 1..3) UNWRITTEN else 0)
         record.putInt(several).putInt(words.size).put(words).put(0).flip()
         scene.readAccessSet(scene.nodes[id]!!, record)
         expectSame(1, record.remaining(), "the record ends before the next one")
@@ -65,6 +71,11 @@ internal fun testAccessSets() {
     val cherry = ax.createAccessibilityNodeInfo(3)!!
     expectSame(listOf(null, "Cherry"), listOf(cherry.text, cherry.contentDescription), "an option's name is read once")
 
+    for (id in 3..5) write(id, null, 0)
+    expectSame(0, group(2)[0], "a list box of no options that shows some")
+    for (id in 3..5) write(id, null, 200)
+    expectSame(listOf(200, 2), listOf(group(2)[0], place(5)[0]), "a size without a position")
+
     // A virtualized list numbers its own rows, around the elements of the app.
     scene.nodes.clear()
     add(1, 0, ROLE_NONE, 2)
@@ -76,6 +87,10 @@ internal fun testAccessSets() {
     }
     expectSame(listOf(5000, 1, single), group(2), "a virtualized list box")
     expectSame(listOf(102, 0), place(6), "an option in a virtualized row")
+    fun stops(id: Int) = CanvasAccessibility.exposes(scene, scene.nodes[id]!!)
+    expectSame(listOf(true, false, true), (2..4).map(::stops), "the row around an option is no stop")
+    scene.nodes[2]!!.role = ROLE_LIST
+    expectSame(true, stops(3), "a row of a plain list")
 
     // An item inside another counts among all of them, whatever its place in its own level is.
     scene.nodes.clear()
@@ -92,6 +107,15 @@ internal fun testAccessSets() {
     expectSame(listOf(4, 1, CollectionInfo.SELECTION_MODE_NONE), group(2), "a tree")
     expectSame(true, info(2).collectionInfo!!.isHierarchical, "a tree has levels")
     expectSame(listOf(0, 1, 2, 3), (3..6).map { place(it)[0] }, "the items of a tree")
+    fun named(id: Int, parent: Int, name: String) {
+        add(id, parent, ROLE_NONE).apply { kind = KIND_TEXT; text = name }
+        scene.nodes[parent]!!.children = intArrayOf(id) + scene.nodes[parent]!!.children
+    }
+    fun name(id: Int) = ax.createAccessibilityNodeInfo(id)!!.let { listOf(it.text, it.contentDescription) }
+    named(7, 3, "Fruits")
+    named(8, 4, "Apples")
+    expectSame(listOf(null, "Fruits"), name(3), "a tree item without the items inside it")
+    expectSame(listOf(null, "Apples"), name(4), "a tree item inside another")
     scene.nodes[4]!!.flags = FLAG_AX_HIDDEN
     expectSame(3, group(2)[0], "a hidden item does not count")
 
@@ -111,11 +135,15 @@ internal fun testAccessSets() {
     expectSame(listOf(2, 2), group(2).take(2), "a counted grid")
     expectSame(listOf(1, 1), place(8), "a counted cell")
     expectSame(true, info(5).collectionItemInfo!!.isHeading, "a column header")
-    write(2, 0, 0, 40, 9)
-    write(6, 0, 0, 0, 0, 12)
-    write(8, 0, 0, 0, 0, 0, 7)
+    write(2, null, null, 40, 9)
+    write(6, null, null, null, null, 12)
+    write(8, null, null, null, null, null, 7)
     expectSame(listOf(40, 9), group(2).take(2), "a grid of 40 rows")
     expectSame(listOf(11, 6), place(8), "a cell of row 12")
+    named(9, 8, "4")
+    named(10, 4, "Monday")
+    expectSame(listOf(null, "4"), name(8), "a cell without a press")
+    expectSame(listOf(null, "Monday"), name(4), "a header without a press")
 
     expectSame(null, info(1).collectionInfo, "a plain box")
     expectSame(null, info(1).collectionItemInfo, "a plain box")
@@ -124,6 +152,18 @@ internal fun testAccessSets() {
     for (id in listOf(2, 8)) found(id)
     val week = found(6).collectionItemInfo!!
     expectSame(listOf(11, true), listOf(week.rowIndex, week.isSelected), "a selected row without a press")
-    write(2, 0, 0, 41, 9)
+    write(2, null, null, 41, 9)
     expectSame(41, found(2).collectionInfo!!.rowCount, "a count that changed while the grid was shown")
+    write(2, null, null, 0, 0)
+    expectSame(listOf(0, 0), group(2).take(2), "a grid that says it is empty")
+
+    scene.nodes[8]!!.flags = FLAG_PRESSABLE
+    val sent = ArrayList<CharSequence?>()
+    object : ViewGroup(context) {
+        override fun requestSendAccessibilityEvent(child: View, event: AccessibilityEvent): Boolean =
+            sent.add(event.className)
+    }.addView(view)
+    context.accessibilityManagerForTest.setEnabledForTest(true)
+    for (id in listOf(2, 6, 8)) ax.sendVirtual(id, AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED)
+    expectSame(listOf(2, 6, 8).map { found(it).className }, sent, "an event names the class of its node")
 }

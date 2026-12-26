@@ -1217,7 +1217,7 @@ class SceneState : SharedOwner() {
                 if (caption != null) {
                     if (child.shownWidth != 0f || child.shownHeight != 0f || child.opacity <= 0f) continue
                 } else {
-                    if (child.inert || child.isAxHidden) continue
+                    if (child.inert || child.isAxHidden || ACCESS_SETS && child.isTreeItem) continue
                     if (skipNestedLive && (child.isAxLive || child.isAxLiveOff)) continue
                     if (child.opacity * (transformFor?.invoke(child.id)?.opacity ?: 1f) <= 0f) continue
                 }

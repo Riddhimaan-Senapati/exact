@@ -200,6 +200,9 @@ fn a_reader_gets_no_total_where_the_sets_of_one_container_differ() {
         text "Two" role="option" aria-posinset=1 aria-setsize=2
         text "Five" role="option" aria-posinset=1 aria-setsize=5
         text "Two again" role="option" aria-posinset=2 aria-setsize=2
+      column role="listbox" aria-label="Known and unknown"
+        text "Known" role="option" aria-posinset=1 aria-setsize=2
+        text "Unknown" role="option" aria-posinset=2 aria-setsize=-1
 "##,
         1,
     );

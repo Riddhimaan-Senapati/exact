@@ -14,27 +14,42 @@ pub(super) fn apply(w: &Widget, held: &mut Option<Box<WidgetFacts>>, next: Optio
     let old = held.take().unwrap_or_default();
     *held = next.cloned().map(Box::new);
     let new = next.cloned().unwrap_or_default();
-    type Number = (AccessibleRelation, fn(i32) -> Relation<'static>, i32, i32);
+    type Number = (
+        AccessibleRelation,
+        fn(i32) -> Relation<'static>,
+        Option<i32>,
+        Option<i32>,
+    );
+    let place = |n: i32| (n > 0).then_some(n);
     use AccessibleRelation as Kind;
     let numbers: [Number; 6] = [
         (
             Kind::PosInSet,
             Relation::PosInSet,
-            old.position,
-            new.position,
+            place(old.position),
+            place(new.position),
         ),
         (Kind::SetSize, Relation::SetSize, old.size, new.size),
         (Kind::RowCount, Relation::RowCount, old.rows, new.rows),
         (Kind::ColCount, Relation::ColCount, old.columns, new.columns),
-        (Kind::RowIndex, Relation::RowIndex, old.row, new.row),
-        (Kind::ColIndex, Relation::ColIndex, old.column, new.column),
+        (
+            Kind::RowIndex,
+            Relation::RowIndex,
+            place(old.row),
+            place(new.row),
+        ),
+        (
+            Kind::ColIndex,
+            Relation::ColIndex,
+            place(old.column),
+            place(new.column),
+        ),
     ];
     for (kind, relation, old, new) in numbers {
-        // A screen reader says nothing of a total that the author does not know.
-        if new > 0 {
-            w.update_relation(&[relation(new)]);
-        } else if old > 0 {
-            w.reset_relation(kind);
+        match new {
+            Some(number) => w.update_relation(&[relation(number)]),
+            None if old.is_some() => w.reset_relation(kind),
+            None => {}
         }
     }
     match new.multiselectable {

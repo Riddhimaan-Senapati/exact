@@ -90,7 +90,8 @@ fn number_from_row(
                 if role == Role::Row {
                     facts.row = row.position;
                 } else {
-                    (facts.position, facts.size) = (row.position, row.size);
+                    facts.position = row.position;
+                    facts.size = facts.size.or(row.size);
                 }
                 return;
             }

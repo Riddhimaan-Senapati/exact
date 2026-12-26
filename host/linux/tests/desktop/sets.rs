@@ -32,13 +32,19 @@ fn an_option_has_its_own_numbers_or_those_of_its_virtualized_row() {
       list role="listbox" aria-label="Years" virtualized=true estimated-item-height=20 height=200:
         for i in range(500) key=i:
           row role="option" aria-label=`Year ${i}` height=20
+      list role="listbox" aria-label="Found" virtualized=true estimated-item-height=20 height=40:
+        for i in range(30) key=i:
+          row role="option" aria-label=`Found ${i}` aria-setsize=9000 height=20
 "#,
         vec![Action::End],
     );
     let day = facts(&frames[0], "Day 3");
-    assert_eq!((day.position, day.size), (3, 200));
+    assert_eq!((day.position, day.size), (3, Some(200)));
     let year = facts(&frames[0], "Year 2");
-    assert_eq!((year.position, year.size), (3, 500));
+    assert_eq!((year.position, year.size), (3, Some(500)));
+    // The server found more than the app has loaded.
+    let found = facts(&frames[0], "Found 1");
+    assert_eq!((found.position, found.size), (2, Some(9000)));
 }
 
 fn relation(widget: &Widget, relation: Kind, value: i32) -> bool {
@@ -60,6 +66,8 @@ fn gtk_has_the_numbers_of_an_own_grid_until_the_app_removes_them() {
         r#"      column role="grid" aria-label="Month" aria-rowcount=200 aria-colcount=7 aria-multiselectable=true aria-readonly=true aria-roledescription="calendar":
         row role="row" aria-label="Week" aria-rowindex=12 aria-posinset=3 aria-setsize=200:
           text "4" role="gridcell" aria-label="Fourth" aria-colindex=5
+      column role="grid" aria-label="Empty" aria-rowcount=0 aria-colcount=-1:
+        text "None"
 "#,
         vec![Action::End],
     );
@@ -93,6 +101,13 @@ fn gtk_has_the_numbers_of_an_own_grid_until_the_app_removes_them() {
         &[
             (ffi::GTK_ACCESSIBLE_RELATION_ROW_COUNT, Has::RowCount, 200),
             (ffi::GTK_ACCESSIBLE_RELATION_COL_COUNT, Has::ColCount, 7),
+        ],
+    );
+    check(
+        "Empty",
+        &[
+            (ffi::GTK_ACCESSIBLE_RELATION_ROW_COUNT, Has::RowCount, 0),
+            (ffi::GTK_ACCESSIBLE_RELATION_COL_COUNT, Has::ColCount, -1),
         ],
     );
     check(
