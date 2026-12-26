@@ -3,7 +3,10 @@
 # seldom touch the same place.
 plan_answers \
     --has-accent-color \
+    --has-access-actions \
     --has-app-sources \
+    --has-atom-faces \
+    --has-atom-press \
     --has-audio \
     --has-backdrop-blur \
     "--has-background-playback=$app_dir/app.json" \
@@ -17,23 +20,28 @@ plan_answers \
     --has-color-scheme \
     --has-colour-roles \
     --has-composition-end \
+    --has-context-menus \
     --has-date-picker \
     --has-dialogs \
+    --has-disclosures \
     --has-field-commands \
     --has-field-sizing \
     --has-font-typography \
     --has-fonts \
+    --has-frame-tabs \
     --has-frames \
     --has-gradients \
     --has-haptic-commands \
     --has-head \
     --has-hit-slop \
     --has-hrefs \
+    --has-image-blur \
     --has-image-events \
     --has-image-sizes \
     --has-images \
     --has-inline-controls \
     --has-invokers \
+    --has-key-routes \
     --has-keyboard-dismissal \
     --has-layout-motion \
     --has-link-role \
@@ -41,6 +49,7 @@ plan_answers \
     --has-list-reveals \
     --has-markdown \
     --has-media-artwork \
+    --has-own-spinbutton \
     --has-page \
     --has-pan \
     --has-paragraphs \
@@ -82,7 +91,10 @@ plan_answers \
     "$stage/assets/app.plan" > "$stage/plan-flags"
 read -r \
     has_accent_color \
+    has_access_actions \
     has_ibc \
+    has_atoms \
+    has_atom_press \
     has_audio \
     has_backdrop_blur \
     has_background_playback \
@@ -96,23 +108,28 @@ read -r \
     has_color_scheme \
     has_colour_roles \
     has_composition \
+    has_context \
     has_date_picker \
     has_dialogs \
+    has_disclosures \
     has_field_commands \
     has_field_sizing \
     has_font_typography \
     has_fonts \
+    has_frame_tabs \
     has_frames \
     has_gradients \
     has_haptics \
     has_head \
     has_hit_slop \
     has_hrefs \
+    has_image_blur \
     has_image_events \
     has_image_sizes \
     has_images \
     has_inline_controls \
     has_invokers \
+    has_key_routes \
     has_keyboard_dismissal \
     has_layout_motion \
     has_link_role \
@@ -120,6 +137,7 @@ read -r \
     has_list_reveals \
     has_markdown \
     has_media_artwork \
+    has_own_spinbutton \
     has_page \
     has_pan \
     has_paragraphs \

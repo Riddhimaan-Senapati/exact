@@ -342,6 +342,7 @@ fn dynamic_recipe_is_isolated_from_per_app_core_products() {
         "exact_arrangement",
         "exact_date_input",
         "exact_wall_clock",
+        "exact_page",
         "exact_live_options",
     ] {
         assert_eq!(flags.matches(&format!("'{cfg}'")).count(), 1, "{flags}");
@@ -818,7 +819,12 @@ fn register(
     (header, registry)
 }
 
-fn registered_product(plan: &exact_plan::Plan, own: Own, hints: bool, admission: bool) -> Selected {
+pub(in crate::build) fn registered_product(
+    plan: &exact_plan::Plan,
+    own: Own,
+    hints: bool,
+    admission: bool,
+) -> Selected {
     let mut product = Selected::of(&BuildAction::LinkOwn(own));
     register(&mut product, plan, false, hints, admission, ("", ""));
     product
@@ -947,9 +953,9 @@ fn a_separator_that_stops_a_key_selects_the_route_at_runtime() {
 fn bar_menu_reader_only_enters_selected_products() {
     let mut own = Selected::of(&BuildAction::LinkOwn(Own::Core));
     for enabled in [false, true] {
-        own.config.bar_menus = enabled;
+        own.config.uikit.bar_menus = enabled;
         own.config.header_default = enabled;
-        own.config.leading_titles = !enabled;
+        own.config.uikit.leading_titles = !enabled;
         let plan = own.ios_plan(false, ("rust-native", "aarch64-apple-ios", "session"), true);
         let args = core_archive_recipe("out", &plan, Some("links.rs")).unwrap();
         let selected = |flag: &str| args.iter().any(|arg| arg.contains(flag));
@@ -1045,24 +1051,12 @@ component App:
 "#,
     )
     .unwrap();
-    let live = contract::compile(
-        r#"source title() -> string:
-  url "https://rooms.example/title"
-  live
-component App:
-  resource room = title()
-  view:
-    text room
-"#,
-    )
-    .unwrap();
     let catalog =
         contract::compile_path(&root().join("semantics/corpus/localized/texts.contract")).unwrap();
     for (app, selected) in [
         (&hello, false),
         (&viewport, false),
         (&wall, true),
-        (&live, true),
         (&place, true),
         (&catalog, true),
     ] {

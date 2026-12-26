@@ -237,6 +237,21 @@ pub enum TypeRef {
     },
 }
 
+impl TypeRef {
+    /// The type for a reader that does not know IDs, with the string that carries each one.
+    pub fn wire(&self) -> TypeRef {
+        let mut wire = self.clone();
+        let mut leaf = &mut wire;
+        while let TypeRef::Option { inner } | TypeRef::List { item: inner, .. } = leaf {
+            leaf = inner;
+        }
+        if matches!(leaf, TypeRef::Id { .. }) {
+            *leaf = TypeRef::String { max_bytes: None };
+        }
+        wire
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FieldDecl {
     pub name: String,
@@ -932,8 +947,7 @@ impl ModuleSchema {
                 });
             }
             if op.read_only
-                && (self.kind != ModuleKind::AppLocal
-                    || op.result == TypeRef::Unit
+                && (op.result == TypeRef::Unit
                     || op.requires_user_activation
                     || op.requires_foreground
                     || op.durable.is_some())
@@ -941,7 +955,7 @@ impl ModuleSchema {
                 errors.push(SchemaError {
                     code: "module.schema.read",
                     path: format!("operations.{}", op.name),
-                    message: "a read must be a repeatable local call with a non-unit result".into(),
+                    message: "a read must be a repeatable call with a non-unit result".into(),
                     fix: "return a value or declare an async or present operation".into(),
                 });
             }
