@@ -518,7 +518,8 @@ fn border_pattern(p: &Plan) -> impl FnMut(BindingsRow) -> bool + '_ {
 /// closed binding outcomes with the same border guards as the product links. Returns `false`
 /// for `apps/hello` and apps using only fixed/literal colours so they carry zero dynamic-colour
 /// host bytes, failing closed (`true`) on open/non-literal colour expressions, metric roles,
-/// sliced or role-bound theme tokens, and drawn border sides without a provably literal colour.
+/// theme tokens that are bound to a role or not a literal colour in every mode, and drawn border
+/// sides without a provably literal colour.
 pub fn plan_uses_colour_roles(p: &Plan) -> bool {
     use crate::paint::{
         PaintField::{Fill, Stroke},
