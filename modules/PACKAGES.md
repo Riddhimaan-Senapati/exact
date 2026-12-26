@@ -622,7 +622,10 @@ On macOS the definition opens beside the word, and `lookUp` answers `true` at
 once. `element` is the `id` of the element that shows the word, which can be
 one word or a whole sentence. Without it, the definition opens at the element
 that was pressed. Nothing opens and `lookUp` answers `false` if the word is
-scrolled out of sight, or if no element or more than one has the `id`.
+scrolled out of sight, if no element has the `id`, or if more than one element
+in the open has it. A covered screen in a navigation stack, or an `inert` part
+of the view, can use the same `id`: the definition opens at the element that is
+neither covered nor `inert`.
 
 ### `@exact/in-app-browser`
 
@@ -808,7 +811,7 @@ only when `status` is `"located"`.
 | `status` | Meaning |
 |---|---|
 | `"located"` | `coords` holds the position. |
-| `"prompt"` | Android needs a press before it can ask. Call again from a button. |
+| `"prompt"` | Android could not open the permission dialog, or interrupted it without an answer. Call again from a button. |
 | `"denied"` | The person or a device setting refused. |
 | `"unavailable"` | The device cannot find its position, or the Android app is no longer on the screen. |
 | `"timeout"` | No position arrived within 15 seconds. |
