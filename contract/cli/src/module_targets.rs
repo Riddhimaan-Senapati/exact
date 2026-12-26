@@ -215,7 +215,7 @@ pub(crate) struct AppleOnly {
     message: &'static str,
 }
 
-pub(crate) const APPLE_ONLY: [AppleOnly; 7] = [
+pub(crate) const APPLE_ONLY: [AppleOnly; 8] = [
     AppleOnly {
         web: false,
         used: exact_core_plan::button_role,
@@ -245,6 +245,12 @@ pub(crate) const APPLE_ONLY: [AppleOnly; 7] = [
         used: exact_core_plan::needs_stepper,
         site: |sites| sites.stepper,
         message: "has no native stepper. Remove `appearance=\"-exact-stepper\"` to show a slider",
+    },
+    AppleOnly {
+        web: false,
+        used: exact_core_plan::critical_alert,
+        site: |sites| sites.severity,
+        message: "has no caution symbol for an alert. Remove `-exact-severity`",
     },
     AppleOnly {
         web: true,
