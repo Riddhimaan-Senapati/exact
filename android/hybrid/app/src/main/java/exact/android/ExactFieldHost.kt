@@ -56,7 +56,7 @@ internal class ExactFieldHost(
     private val packageName: String,
     private val rootLayout: FrameLayout,
     @JvmField internal val scene: SceneState,
-    private val canvasView: ExactCanvasView?,
+    internal val canvasView: ExactCanvasView?,
     @JvmField internal val isSurfaceActive: () -> Boolean = { canvasView?.isAnnouncementSurfaceActive?.invoke() != false },
     private val fonts: ExactFontRegistry? = null,
     @JvmField internal val onDispatchText: FieldDispatch<String>,
@@ -238,7 +238,7 @@ internal class ExactFieldHost(
             connection = next
             if (wasBatching) changed()
             if (FIELD_COMPOSITION && next != null && Build.VERSION.SDK_INT >= 33) {
-                return next.observeAttributes(::changed)
+                return next.observeAttributes(::composes, ::changed)
             }
             return next
         }
@@ -248,6 +248,10 @@ internal class ExactFieldHost(
             if (FIELD_LENGTH) finishLength()
             if (FIELD_COMPOSITION) binding?.sampleComposition()
             if (!inImeBatchEdit) onCompositionChanged?.invoke()
+        }
+
+        private fun composes() {
+            if (FIELD_COMPOSITION) binding?.beforeComposition()
         }
 
         private inner class FieldConnection(private val base: InputConnection) : InputConnectionWrapper(base, true) {
@@ -283,8 +287,10 @@ internal class ExactFieldHost(
             override fun finishComposingText() = super.finishComposingText().also { changed() }
             override fun commitText(text: CharSequence?, newCursorPosition: Int) =
                 super.commitText(text, newCursorPosition).also { changed() }
-            override fun setComposingText(text: CharSequence?, newCursorPosition: Int) =
-                super.setComposingText(text, newCursorPosition).also { changed() }
+            override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
+                composes()
+                return super.setComposingText(text, newCursorPosition).also { changed() }
+            }
             override fun setComposingRegion(start: Int, end: Int) =
                 super.setComposingRegion(start, end).also { changed() }
             override fun deleteSurroundingText(beforeLength: Int, afterLength: Int) =
@@ -366,6 +372,7 @@ internal class ExactFieldHost(
 
     fun sync(darkMode: Boolean) {
         if (rootLayout is FieldScrollLayout) rootLayout.refreshPendingContact()
+        if (DISCLOSURES) dropClosed()
         if (scene.editableIds.isEmpty() && bindings.isEmpty()) return
         val density = context.resources.displayMetrics.density
         val rootOverride = canvasView?.renderRootOverride ?: 0
@@ -439,6 +446,7 @@ internal class ExactFieldHost(
             if (!place(node, rootOverride, density)) continue
             val axHidden = scene.isEffectivelyAxHidden(id)
             live.add(id)
+            if (DISCLOSURES) reopen(id)
             val existingBinding = bindings[id]
             val isNewBinding = existingBinding == null
             val binding = existingBinding ?: createBinding(id, node, axHidden)
@@ -458,6 +466,7 @@ internal class ExactFieldHost(
                 binding.view.pendingWindowFocus = null
                 if (FIELD_COMPOSITION) binding.resetComposition()
                 binding.generation = node.generation
+                binding.view.id = View.generateViewId()
                 binding.isInvalid = node.isAxInvalid
                 binding.expandedState = CanvasAccessibility.expandedStateOf(node)
                 binding.pendingTextPosts = 0
@@ -484,11 +493,14 @@ internal class ExactFieldHost(
             }
             reconcileEngineText(binding, node.text)
 
+            if (FIELD_DECORATIONS) syncDecorations(binding)
+
             if (isNewBinding) {
                 installListeners(binding)
             }
         }
 
+        if (DISCLOSURES && !promptOnly) closeEditors(live, canvasView)
         retireExcept(live, rootOverride, promptOnly)
         pruneStaleFocusScopes()
         if (ExactPredictiveBack.ENABLED && !promptOnly && predictiveBackFrame != null) {
@@ -612,6 +624,11 @@ internal class ExactFieldHost(
 
     private fun createBinding(id: Int, node: SceneNode, axHidden: Boolean): FieldBinding {
         val edit = GrowingEditText(context).apply {
+            // Gboard keeps one undo history for all fields that share an id, so without one
+            // Ctrl+Z writes the text of another field. Android would save the text of a view
+            // with an id, which the engine keeps already.
+            this.id = View.generateViewId()
+            isSaveEnabled = false
             this.axHidden = axHidden
             accessibilityDelegate = object : View.AccessibilityDelegate() {
                 private fun isAxSuppressed(host: View): Boolean {
@@ -626,6 +643,7 @@ internal class ExactFieldHost(
                 ) {
                     super.onInitializeAccessibilityNodeInfo(host, info)
                     val current = bindings[id]
+                    if (NODE_VIEWS) canvasView?.nodeViews?.join(id, host, info)
                     if (isAxSuppressed(host)) {
                         info.isImportantForAccessibility = false
                         info.isVisibleToUser = false
@@ -717,6 +735,7 @@ internal class ExactFieldHost(
         bindings[id] = binding
         setEditTextSafely(binding, node.text, preserveCursor = false)
         rootLayout.addView(edit)
+        if (NODE_VIEWS) canvasView?.nodeViews?.set(id, edit)
         if (NATIVE_CONTROLS) edit.standFor(id)
         return binding
     }
@@ -732,6 +751,7 @@ internal class ExactFieldHost(
             }
         }
         edit.onCompositionChanged = changed@{
+            if (FIELD_COMPOSITION) startComposition(binding)
             if (!isComposing(edit)) {
                 binding.deferredInputTypeHints?.let { deferred ->
                     binding.deferredInputTypeHints = null
@@ -758,6 +778,7 @@ internal class ExactFieldHost(
                 if (FIELD_COMPOSITION) finishComposition(binding)
                 maybeReleaseHeldEngineText(binding)
             }
+            if (FIELD_DECORATIONS) syncDecorations(binding)
         }
         edit.setOnFocusChangeListener { _, hasFocus ->
             val target = scene.nodes[id]
@@ -790,6 +811,7 @@ internal class ExactFieldHost(
                     canvasView.revealField(current)
                 }
             }
+            if (FIELD_DECORATIONS) syncDecorations(binding)
             if (target != null && !target.inert && !target.isDisabled) {
                 val shouldSend = !target.hasFieldPolicy ||
                     (if (hasFocus) target.listensFieldFocus else target.listensFieldBlur)
@@ -1139,6 +1161,12 @@ internal class ExactFieldHost(
             }
             applyImeAndAutofill(binding, hints)
         }
+        // The keyboard need not end the composition of a field that the app locks.
+        if (FIELD_COMPOSITION && binding.started && (disabled || readonly || node.inert)) {
+            edit.clearComposingText()
+            binding.sampleComposition()
+            edit.onCompositionChanged?.invoke()
+        }
     }
 
     private fun reconcileEngineText(binding: FieldBinding, engineText: String) {
@@ -1174,6 +1202,7 @@ internal class ExactFieldHost(
             // The app replaced the text, so what was typed before is no longer its change.
             binding.changeStart = null
             setEditTextSafely(binding, value, preserveCursor = binding.view.hasFocus())
+            if (FIELD_DECORATIONS) syncDecorations(binding)
         }
     }
 
@@ -1263,6 +1292,7 @@ internal class ExactFieldHost(
         canvasView?.fieldHost = null
         clearPredictiveBackTransform()
         savedFocusByScope.clear()
+        if (DISCLOSURES) dropClosed(all = true)
         retireExcept(emptySet(), 0, promptOnly = true)
     }
 
@@ -1299,6 +1329,7 @@ internal class ExactFieldHost(
                 setEditTextSafely(binding, "", preserveCursor = false)
             }
             rootLayout.removeView(edit)
+            if (NODE_VIEWS) canvasView?.nodeViews?.remove(id, edit)
             true
         }
     }

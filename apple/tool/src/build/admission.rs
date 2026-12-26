@@ -95,6 +95,8 @@ pub(super) fn admit(
             .admit_data_actor(standalone, development)
             .map_err(|why| Failure::finding(why, &fix))?;
         own.config.data_actor = manifest.data_actor();
+        own.config.event_streams = (manifest.native_streams(&compiled.0, standalone))
+            .map_err(|why| Failure::finding(why, &fix))?;
         let bytes = compiled.0.encode();
         if origin.as_ref().is_none_or(|o| o.account_sources) {
             app_bytecode = app_bytecode::resolve(
@@ -160,7 +162,7 @@ pub(super) fn admit(
             ));
         }
         let check = ["exact", "check", "ios", &source.to_string_lossy()];
-        (own.config.bar_menus, own.packages) = crate::admit::check_product(
+        (own.config.uikit.bar_menus, own.packages) = crate::admit::check_product(
             &compiled, app_dir, has_canvas, has_world, refusals, &check,
         )?;
         if origin.as_ref().is_some_and(|o| o.account_files) {

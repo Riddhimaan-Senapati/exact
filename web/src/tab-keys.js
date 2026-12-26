@@ -1,13 +1,18 @@
-/*fragment{*/r/*}else{*/document/*}fragment*/.addEventListener("keydown",e=>{
+/*roving{*/function takes(p,i){
+    /*ends{*/if(i>3)return p.role==='menu'/*widgets{*/||/*pages{*/i<6&&/*}else{*//*}pages*/supplied(p)/*}else{*//*}widgets*/;/*}else{*//*}ends*/
+    /*widgets{*/if(/^(toolbar|grid)$/.test(p.role)&&!supplied(p))return;/*}else{*//*}widgets*/
+    const {axis,orient}=rules[p.role];
+    return axis&&(axis==='both'||!(i%2)===(axis==='vertical'||orient&&p.ariaOrientation==='vertical'));
+}/*}else{*//*}roving*/
+/*widgets{*/function arrows(e){/*}else{*//*fragment{*/r/*}else{*/document/*}fragment*/.addEventListener("keydown",e=>{/*}widgets*/
 /*fragment{*/const document=r.getRootNode();/*}else{*//*}fragment*/
-let i=["ArrowUp","ArrowLeft","ArrowDown","ArrowRight"/*ends{*/,"Home","PageUp","End","PageDown"/*}else{*//*}ends*/].indexOf(e.key);
-if(i<0||e.defaultPrevented||e.exactTabs||e.shiftKey||e.altKey||e.metaKey||e.ctrlKey||e.isComposing||e.keyCode==229)return;
+let i=["ArrowUp","ArrowLeft","ArrowDown","ArrowRight"/*ends{*/,"Home","End"/*pages{*/,"PageUp","PageDown"/*}else{*//*}pages*//*}else{*//*}ends*/].indexOf(e.key);
+if(i<0||e.defaultPrevented||e.exactTabs||e.shiftKey||e.altKey||e.metaKey||e.ctrlKey/*grid{*/&&i<4/*}else{*//*}grid*/||e.isComposing||e.keyCode==229)return;
 let n=e.target,p=/*roving{*/group(n)/*}else{*/n.closest?.("[role=tablist]")/*}roving*/;
-/*ends{*/const edge=i>3;/*}else{*//*}ends*/
 /*menus{*/const menu=opens(n);
-const enters=/*ends{*/!edge&&/*}else{*//*}ends*/!(i%2)&&!(p&&takes(p,i))&&automatic(menu)&&!n.closest('[data-exact-key],[data-exact-keyup],[aria-disabled=true]');
+const enters=/*ends{*/i<4&&/*}else{*//*}ends*/!(i%2)&&!(p&&takes(p,i))&&automatic(menu)&&!n.closest('[data-exact-key],[data-exact-keyup],[aria-disabled=true]');
 if(enters)p=menu;/*}else{*//*}menus*/
-if(!p||/*roving{*/!/*ends{*/(edge?p.role=="menu":takes(p,i))/*}else{*/takes(p,i)/*}ends*//*}else{*/!(i%2)!=(p.ariaOrientation=="vertical")/*}roving*/||n!=document.activeElement||n.isContentEditable)return;
+if(!p||/*roving{*/!takes(p,i)/*}else{*/!(i%2)!=(p.ariaOrientation=="vertical")/*}roving*/||n!=document.activeElement||n.isContentEditable)return;
 /*fragment{*/
 if(!r.isConnected||!r.contains(p)||(n.closest('[data-exact-tabs]')??r.host)!==h)return;
 e.exactTabs=1;
@@ -31,16 +36,24 @@ e.exactTabs=1;
     opened=p;
     return update(p);
 }/*}else{*//*}menus*/
+/*ends{*/function focus(item){
+    if(item===n)item.scrollIntoView({block:"nearest"});
+    else item?.focus();
+    if(item===document.activeElement)e.preventDefault();
+}/*}else{*//*}ends*/
+/*grid{*/if(p.role=="grid")return focus(reach(p,n,i,e.ctrlKey).find(l=>l&&eligible(l)));
+if(e.ctrlKey)return;
+/*}else{*//*}grid*/
 /*roving{*/let m=members(p);/*}else{*/
 let m=[...p.querySelectorAll("[role=tab]:is(button:enabled,a[href]):not(:scope [role=tablist] *,dialog:not([open]) *)")];
 /*}roving*/
-if(/*ends{*/edge?i>5:/*}else{*//*}ends*/i<2!=(i%2&&getComputedStyle(p).direction=="rtl"))m.reverse();
-for(let j=/*ends{*/edge&&m.includes(n)?m.length-1:/*}else{*//*}ends*/m.indexOf(n);j>=0;){
+/*ends{*/if(i>3)return m.includes(n)&&focus(i%2?m.findLast(eligible):m.find(eligible));/*}else{*//*}ends*/
+if(i<2!=(i%2&&getComputedStyle(p).direction=="rtl"))m.reverse();
+for(let j=m.indexOf(n);j>=0;){
     let l=m[++j%m.length];
-    if(/*ends{*/edge?j==2*m.length:/*}else{*//*}ends*/l==n)return;
+    if(l==n)return;
     if(/*roving{*/eligible(l)/*}else{*/!p.contains(l.closest("[aria-disabled=true],[inert]"))&&l.checkVisibility({visibilityProperty:1})&&[...l.getClientRects()].some(r=>r.width*r.height)/*}roving*/){
-        /*ends{*/if(l==n)l.scrollIntoView({block:"nearest"});
-        else /*}else{*//*}ends*/l.focus();
+        l.focus();
         if(l==document.activeElement)/*roving{*/{
             e.preventDefault();
             if(rules[p.role].press)l.click();
@@ -48,4 +61,4 @@ for(let j=/*ends{*/edge&&m.includes(n)?m.length-1:/*}else{*//*}ends*/m.indexOf(n
         return
     }
 }
-});
+}/*widgets{*/root.addEventListener("keydown",arrows);/*}else{*/);/*}widgets*/

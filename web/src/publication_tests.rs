@@ -17,7 +17,9 @@ fn appending_tab_keys_does_not_double_a_large_document() {
         fieldset: false,
         inert: Default::default(),
         replace: false,
-        ends: false,
+        menu_ends: false,
+        widgets: false,
+        grid: false,
     };
     crate::tab_keys::emit(&mut html, None, script, None);
     html.extend_from_slice(super::DOCUMENT_END.as_bytes());

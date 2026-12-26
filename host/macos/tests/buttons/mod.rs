@@ -1,5 +1,7 @@
 use super::*;
 
+pub(super) mod faces;
+
 #[test]
 #[ignore = "checks incremental placement in a native AppKit window"]
 fn repainting_a_mounted_container_leaves_its_children_in_place() {
@@ -717,6 +719,52 @@ fn a_button_keeps_the_width_of_the_longest_title_it_names() {
         &workspace_root().join("target/macos-sizing-titles"),
         "SizingTitles",
         include_str!("SizingTitles.swift"),
+        false,
+    );
+}
+
+#[test]
+#[ignore = "shows and removes spinners in an AppKit window"]
+fn a_native_button_shows_a_spinner_and_takes_clicks_in_its_slop() {
+    let app = tempfile::tempdir().unwrap();
+    fs::write(
+        app.path().join("app.json"),
+        r#"{"app":{"name":"ButtonStates","id":"org.example.button-states"},"host":{"macos":{"workerEngine":false}}}"#,
+    )
+    .unwrap();
+    fs::write(
+        app.path().join("app.contract"),
+        include_str!("../../../../apple/tool/tests/accessibility/button-states.contract"),
+    )
+    .unwrap();
+    exercise_window(
+        app.path(),
+        &workspace_root().join("target/macos-button-states"),
+        "ButtonStates",
+        include_str!("ButtonStates.swift"),
+        false,
+    );
+}
+
+#[test]
+#[ignore = "turns an AppKit page from left to right while a field has the focus"]
+fn a_changed_direction_keeps_the_focus_the_words_and_the_scroll_place() {
+    let app = tempfile::tempdir().unwrap();
+    fs::write(
+        app.path().join("app.json"),
+        r#"{"app":{"name":"Turned","id":"org.example.turned"},"host":{"macos":{"workerEngine":false}}}"#,
+    )
+    .unwrap();
+    fs::write(
+        app.path().join("app.contract"),
+        include_str!("../../../../apple/tool/tests/accessibility/turned.contract"),
+    )
+    .unwrap();
+    exercise_window(
+        app.path(),
+        &workspace_root().join("target/macos-turned"),
+        "Turned",
+        include_str!("Turned.swift"),
         false,
     );
 }

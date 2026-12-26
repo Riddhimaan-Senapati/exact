@@ -8,6 +8,7 @@ import {siteFor} from '../routes-browser.mjs';
 import {serveStatic} from '../../serve/serve.mjs';
 import {fixtureReady} from '../support/browser.mjs';
 import {once} from '../support/differential.mjs';
+import {widgetKeys, keyedWidgets} from './widget-keys.mjs';
 
 const node = id => `document.querySelector('[data-testid="${id}"]')`;
 const active = p => p.evaluate('document.activeElement.dataset.testid');
@@ -1190,6 +1191,25 @@ export function tabStopTests({test,tab,afterAll}) {
     for(const [name,run] of Object.entries(recovery)){
       test(`tab lists recovery ${name}/${mode}`,()=>serve('local-recovery',mode,run),300000);
     }
+    const tools={node,focus,key,canceled,settle,walk};
+    for(const [name,run] of Object.entries(widgetKeys(tools))){
+      test(`tab lists widget keys ${name}/${mode}`,()=>serve('local-widgets',mode,run),300000);
+    }
+    test(`tab lists widget keys an app's own keys stay/${mode}`,()=>serve('local-keyed-widgets',mode,keyedWidgets(tools)),300000);
+    test(`tab lists widget keys in a shadow root/${mode}`,()=>serve('local-static',mode,async p=>{
+      await mountFragment(p,readFileSync(join(output,'local-fragment-widgets',mode,'index.html'),'utf8'),true);
+      const inside=()=>p.evaluate('embeddedTabs.activeElement?.dataset.testid');
+      for(const [from,to] of [['own-one','own-two'],['own-a','own-b'],['open','save']]){
+        await p.evaluate(`embeddedTabs.querySelector('[data-testid=${from}]').focus()`);
+        const menu=from==='open';
+        await key(p,menu?'ArrowDown':'ArrowRight');
+        assert.equal(await inside(),to);
+        for(const [key,id] of [['PageUp',menu?from:to],['PageDown',to]]){
+          assert.equal(await canceled(p,key),menu,key);
+          assert.equal(await inside(),id);
+        }
+      }
+    }),300000);
     for(const shadow of [true,false]){
       test(`tab lists recovery fragment shadow=${shadow}/${mode}`,()=>serve('local-static',mode,async p=>{
         await mountFragment(p,readFileSync(join(output,'local-fragment-recovery',mode,'index.html'),'utf8'),shadow);
