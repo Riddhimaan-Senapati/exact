@@ -339,7 +339,23 @@ pub(super) fn check_swift(
     }
     let unused = classify::unused_local_packages(app, manifest, &packages, map.used_elsewhere());
     reject_loose_swift(app, app, unused)?;
-    check_link_fields(app, manifest)
+    check_link_fields(app, manifest)?;
+    check_kept_secrets(app)
+}
+
+/// The resident host links no secret store, so `exact:secrets` needs the app's own link.
+fn check_kept_secrets(app: &Path) -> Result<()> {
+    if !exact_js_ts_build::calls::imports_secrets(app) {
+        return Ok(());
+    }
+    let command = ["exact", "build", "ios", "--sdk", "simulator"];
+    Err(Failure::finding(
+        format!(
+            "The resident host cannot keep secrets for `exact:secrets`. On macOS with Xcode, run `{}` from the app directory.",
+            command.join(" ")
+        ),
+        &command,
+    ))
 }
 
 /// An app without its own Swift opens in a template, which cannot gain entitlement sections.

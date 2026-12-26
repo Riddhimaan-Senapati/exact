@@ -1664,6 +1664,7 @@ dependencies = [
 name = "exact-apple-auth"
 version = "0.1.0"
 dependencies = [
+ "exact-apple-keychain",
  "exact-auth-oauth",
  "exact-auth-test-idp",
  "exact-secrets",
@@ -1758,6 +1759,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-apple-keychain"
+version = "0.1.0"
+dependencies = [
+ "exact-grants",
+ "libc",
+ "tempfile",
+]
+
+[[package]]
 name = "exact-apple-origin"
 version = "0.1.0"
 dependencies = [
@@ -1786,6 +1796,7 @@ dependencies = [
  "contract",
  "core-foundation",
  "core-foundation-sys",
+ "exact-apple-keychain",
  "exact-canvas",
  "exact-core",
  "exact-core-engine",

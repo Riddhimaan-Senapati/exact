@@ -142,3 +142,64 @@ component App:
         );
     }
 }
+
+#[test]
+fn the_bytecode_keeps_secrets_that_no_header_reserves() {
+    if exact_js_ts_build::Tools::resolve().is_err() {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let write = |name: &str, text: &str| fs::write(dir.join(name), text).unwrap();
+    write(
+        "app.contract",
+        r#"source profile() -> string:
+  url "https://api.example.test/me"
+  header "Authorization" "Bearer {secret:api.token}"
+component App:
+  resource me = profile() as shape string
+  mutation reply as shape string
+  action add:
+    send reply = keep()
+  view:
+    column:
+      text me
+      button("Add", press=add)
+"#,
+    );
+    let (plan, map) = contract::compile_path_mapped(&dir.join("app.contract")).unwrap();
+    let app = |name: &str| {
+        format!(
+            r#"import {{ read }} from "exact:secrets"
+export const grants = "secret.keep {name}"
+export async function keep(): Promise<string> {{
+  return (await read("{name}")) ?? ""
+}}"#
+        )
+    };
+    write("app.ts", &app("totp.entries"));
+    let bytes = resolve(dir, &plan, &map, false, false).unwrap().unwrap();
+    assert!(super::super::app_secrets(Some(&bytes)));
+    assert_eq!(
+        exact_js_ibex::secret_grants(&bytes).unwrap(),
+        ["secret.keep totp.entries"]
+    );
+    let mut unkept =
+        exact_js_ibex::IbexAppCarrier::from_bytes(&plan.encode(), bytes, Default::default())
+            .unwrap();
+    let call = unkept.invoke_bytes("keep", &Value::list(vec![]).to_bytes());
+    let refused = format!("{:?}", call.map(drop));
+    assert!(refused.contains("cannot load `exact:secrets`"), "{refused}");
+    write("app.ts", &app("api.token"));
+    let refused = resolve(dir, &plan, &map, false, false).unwrap_err();
+    assert!(
+        refused.contains("reserved by a request header"),
+        "{refused}"
+    );
+    write(
+        "app.ts",
+        "export async function keep(): Promise<string> { return \"\" }",
+    );
+    let plain = resolve(dir, &plan, &map, false, false).unwrap().unwrap();
+    assert!(!super::super::app_secrets(Some(&plain)));
+}

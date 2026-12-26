@@ -68,16 +68,25 @@ pub(super) fn resolve(
             env.include_reads(dir, "share.ts")
                 .map_err(|e| format!("share.ts: {e}"))?;
         }
-        let actor = map
-            .admitted_manifest()
-            .map_or_else(Vec::new, |(m, _)| m.data_actor());
-        let code = calls::compile_app(
+        let manifest = map.admitted_manifest().map(|(m, _)| m);
+        let actor = manifest.map_or_else(Vec::new, |m| m.data_actor());
+        // The account door keeps its own secrets. `exact:secrets` keeps the other names.
+        let reserved = exact_js_ts_build::Reservations {
+            auth: manifest
+                .map(|m| m.auth())
+                .transpose()?
+                .flatten()
+                .map(|auth| auth.secret),
+            headers: exact_core_plan::secret_header_names(plan),
+        };
+        let code = calls::compile_app_keeping_secrets(
             dir,
             &declarations.text,
             &expected,
             !development,
             &env,
             &actor,
+            &reserved,
         )?;
         exact_js_ibex::refuse_reply_files(&code)?;
         return Ok(Some(code));

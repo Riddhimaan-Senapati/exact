@@ -121,6 +121,11 @@ pub fn app_http(ibc: Option<&[u8]>) -> bool {
     ibc.is_some_and(|bytes| exact_js_ibex::fetch_grants(bytes).is_ok_and(|lines| !lines.is_empty()))
 }
 
+/// Only an app whose bytecode keeps a secret links the Keychain store (LLP 1172.009.000 P9).
+pub fn app_secrets(ibc: Option<&[u8]>) -> bool {
+    ibc.is_some_and(|bytes| exact_js_ibex::secret_grants(bytes).is_ok_and(|l| !l.is_empty()))
+}
+
 /// `HttpSender.swift` calls the installer. An app that sends no file gets the empty one.
 pub const APP_UPLOAD_STUB: &str =
     "@inline(__always) func installIbexUpload(_ worker: UnsafeMutableRawPointer) {}\n";
@@ -317,6 +322,7 @@ fn build_at(
     let app_upload = live || app_http && app_upload(app_bytecode.as_deref());
     own.config.app_http = app_http;
     own.config.app_upload = app_upload;
+    own.config.app_secrets = ibex_carrier && app_secrets(app_bytecode.as_deref());
     let (dedicated, mut session_archive) = own.select_session_archive(
         compiled.as_ref().map(|((plan, _), _, _)| plan),
         origin.is_some() || resident.is_some() || !standalone_drawers.is_empty(),
@@ -326,6 +332,7 @@ fn build_at(
     if let Some(archive) = &mut session_archive {
         archive.app_http = app_http;
         archive.app_upload = app_upload;
+        archive.app_secrets = own.config.app_secrets;
     }
     let archive_root = if unpublished || dedicated || session_archive.is_some() {
         root().join("target/skelios")

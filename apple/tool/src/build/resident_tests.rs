@@ -208,3 +208,22 @@ fn a_resident_app_copies_text_only_with_its_grant() {
         }
     }
 }
+
+#[test]
+fn a_resident_app_cannot_keep_secrets() {
+    let app = tempfile::tempdir().unwrap();
+    let keep = "export const grants = 'secret.keep totp.entries';\nimport { read } from \"exact:secrets\";\nexport async function load() { return await read(\"totp.entries\") ?? \"\"; }\n";
+    for (source, kept) in [(keep, true), ("export const hello = 1;\n", false)] {
+        fs::write(app.path().join("app.ts"), source).unwrap();
+        let checked = check_kept_secrets(app.path());
+        assert_eq!(checked.is_err(), kept, "{source}");
+        if let Err(error) = checked {
+            assert!(
+                error
+                    .to_string()
+                    .contains("exact build ios --sdk simulator"),
+                "{error}"
+            );
+        }
+    }
+}

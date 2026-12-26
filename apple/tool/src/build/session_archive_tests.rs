@@ -161,6 +161,7 @@ fn selected_archive_keeps_other_session_features_and_isolates_the_cache() {
             send_keys: mask & 262144 != 0,
             app_http: mask & 1024 != 0,
             app_upload: mask & 32 != 0,
+            app_secrets: mask & 1024 != 0,
             bundle_version: mask & 128 != 0,
             development: mask & 256 != 0,
             markdown_runs: mask & 512 != 0,

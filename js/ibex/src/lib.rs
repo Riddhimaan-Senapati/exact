@@ -163,6 +163,11 @@ pub fn refuse_reply_files(bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// The `secret.keep` grant lines a verified module carries for `exact:secrets`.
+pub fn secret_grants(bytes: &[u8]) -> Result<Vec<String>, RuntimeFault> {
+    verified_module(bytes).map(|module| module.secrets)
+}
+
 /// What a call may do through its capabilities: the `(mutation, source)` calls allowed to
 /// send `exact:http` requests and change kept secrets, the flag both carriers read, and the
 /// engine's own view of the secrets, which it has when a store backs the module's

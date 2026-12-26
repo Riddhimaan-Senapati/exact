@@ -594,9 +594,10 @@ fn secret_refusal(
         error.file = Some(w.file.clone().into());
         error
     };
-    if let Err(refusal) = reserved.admit(lines, site, calls) {
-        return Some(refuse(refusal.id, refusal.message, refusal.at));
-    }
+    let kept = match reserved.admit(lines, site, calls) {
+        Ok(kept) => kept,
+        Err(refusal) => return Some(refuse(refusal.id, refusal.message, refusal.at)),
+    };
     if module.file_name().is_some_and(|name| name != "app.ts") {
         let message = "`exact build` reads only `app.ts`, so it cannot load `exact:secrets` from \
                        this entry. Rename the entry to `app.ts`.";
@@ -606,10 +607,24 @@ fn secret_refusal(
             site,
         ));
     }
-    let message = format!(
-        "{} cannot load `exact:secrets`. Remove the import from this target's entry.",
-        host?
-    );
+    let host = host?;
+    // An iOS app that keeps a secret is linked with the Keychain store, which applies no
+    // presence policy yet, so a grant that asks for one is refused (LLP 1172.009.000 D5).
+    if host == "ios" {
+        let mut protected = kept.iter().filter_map(|line| {
+            let mut words = line.split_whitespace().skip(1);
+            let name = words.next()?;
+            words.next().map(|policy| (name, policy))
+        });
+        let (name, policy) = protected.next()?;
+        let message = format!(
+            "ios cannot apply the `{policy}` policy of `{name}` yet. Remove the policy from its \
+             `secret.keep` grant."
+        );
+        return Some(refuse("contract-module-target-unsupported", message, site));
+    }
+    let message =
+        format!("{host} cannot load `exact:secrets`. Remove the import from this target's entry.");
     Some(refuse("contract-module-target-unsupported", message, site))
 }
 
