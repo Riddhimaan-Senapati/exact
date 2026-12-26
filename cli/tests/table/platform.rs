@@ -266,6 +266,37 @@ fn only_the_web_supplies_the_keys_of_a_toolbar_and_a_grid() {
 }
 
 #[test]
+fn a_check_says_where_a_shared_element_does_not_move() {
+    let source = "component App:
+  state open = false
+  action flip:
+    open = !open
+  view:
+    main:
+      button \"Flip\" press=flip
+      if open:
+        box sharedElement=\"card\" height=200
+      else:
+        box sharedElement=\"card\" height=100
+";
+    for host in ["android", "ios", "macos"] {
+        let out = run_app(&format!("exact check {host}"), source);
+        assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
+        let found: Vec<_> = out
+            .findings
+            .iter()
+            .map(|f| (&*f.id, f.range.as_ref().unwrap().line, f.related.len()))
+            .collect();
+        let expected: &[_] = if host == "android" {
+            &[]
+        } else {
+            &[("check.warning", 9, 1)]
+        };
+        assert_eq!(found, expected, "{host}: {:?}", out.findings);
+    }
+}
+
+#[test]
 fn a_shared_component_takes_the_platform_that_the_root_provides() {
     let rows = "
 component Rows(press: action):
