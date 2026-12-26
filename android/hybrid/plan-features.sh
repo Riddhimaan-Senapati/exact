@@ -85,6 +85,7 @@ plan_answers \
     --has-toggles \
     --has-transforms \
     --has-vectors \
+    --has-vertical-input \
     --has-video \
     --has-video-controls \
     --has-video-policy \
@@ -177,6 +178,7 @@ read -r \
     has_toggles \
     has_transforms \
     has_vectors \
+    has_vertical_input \
     has_video \
     has_video_controls \
     has_video_policy \
