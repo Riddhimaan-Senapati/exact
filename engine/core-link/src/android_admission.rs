@@ -181,7 +181,6 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = PresenterRef
         HitSlop,
         InitialColour,
         Input(String),
-        PullToRefresh,
         Frame(String),
         FrameCommand(String),
         Decorations(String),
@@ -228,9 +227,6 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = PresenterRef
                 record(Gap::Decorations(error.clone()), site);
             }
         }
-    }
-    for site in crate::refresh_sites(p) {
-        record(Gap::PullToRefresh, site);
     }
     if crate::reader::selected(p) {
         let command = crate::reader::android_command(p);
@@ -342,11 +338,6 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = PresenterRef
                     _ => "Use a `select` of the values to offer, or a text field.",
                 }
                 .into(),
-            ),
-            Gap::PullToRefresh => (
-                "host.android.pull-to-refresh".into(),
-                "Android has no pull-to-refresh control for a `scroll` or `list`.".into(),
-                REFRESH_REPAIR.into(),
             ),
             Gap::FrameCommand(name) => (
                 format!("command.{name}"),
