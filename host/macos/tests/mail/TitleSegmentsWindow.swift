@@ -56,7 +56,7 @@ extension ExactMacAppDelegate {
 
     window.setContentSize(NSSize(width: 900, height: 600))
     until("title segments") { strip()?.window === window }
-    let control = strip()!
+    guard let control = strip() as? MacTitleSegments else { fatalError("not title segments") }
     check((0..<3).map { control.label(forSegment: $0) } == ["Deck", "Stats", "Cards"])
     check(control.selectedSegment == 0 && !control.isEnabled(forSegment: 1))
     check(window.toolbar!.centeredItemIdentifiers == [item()!.itemIdentifier])
@@ -109,6 +109,30 @@ extension ExactMacAppDelegate {
     choose(2)
     until("Cards again") { control.selectedSegment == 2 }
 
+    // An open popover leaves the title bar usable. A modal dialog does not.
+    press("tips")
+    until("the popover") { appOpenDialogsCount(host) == 1 && macInputWindow(host) !== window }
+    choose(0)
+    until("Deck beside a popover") { control.selectedSegment == 0 }
+    press("tips")
+    until("no popover") { appOpenDialogsCount(host) == 0 }
+    choose(2)
+    until("Cards after a popover") { control.selectedSegment == 2 }
+    press("ask")
+    until("the dialog") { macModalDialog(host) != nil }
+    check(control.isEnabled(forSegment: 0) == window.toolbar!.items.last!.isEnabled)
+    control.selectedSegment = 0
+    control.press(0)
+    control.selectedSegment = 2
+    press("done")
+    until("no dialog") { macModalDialog(host) == nil }
+    check(text("panel") == "cards 0")
+
+    // A new name reaches the control and its entry in the overflow menu.
+    press("rename")
+    until("the new title") { control.cell?.accessibilityLabel() == "Kana" }
+    check(item()?.menuFormRepresentation?.title == "Kana" && menu().title == "Kana")
+
     press("open")
     until("card") { text("front") != nil && item() == nil }
     check(host.performNavigationBack())
@@ -125,8 +149,14 @@ extension ExactMacAppDelegate {
     until("study") { text("queue") == "new" && strip()?.segmentCount == 2 }
     let queue = strip()!
     check(queue !== control && queue.selectedSegment == 1)
-    check(queue.cell?.accessibilityLabel() == "Queue")
+    check(queue.cell?.accessibilityLabel() == "Review")
     check(queue.image(forSegment: 0) != nil && queue.label(forSegment: 1) == "New")
+    // A tab's own name wins over the text that it shows.
+    check(children(queue).map { $0.accessibilityLabel() } == ["List", "New cards"])
+    check(menu().items.map(\.title) == ["List", "New"])
+    press("rename-queue")
+    until("the new list name") { queue.cell?.accessibilityLabel() == "Queue" }
+    check(item()?.menuFormRepresentation?.title == "Queue" && menu().title == "Queue")
     choose(0)
     until("queue due") { text("queue") == "due" && queue.selectedSegment == 0 }
     // A control of a page that has gone presses nothing.

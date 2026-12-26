@@ -6,6 +6,7 @@ component App:
   state tab = "deck"
   state mode = "due"
   state deck = "Kanji"
+  state queue = "Queue"
   state frozen = false
   state stats = false
   state edits = 0
@@ -23,6 +24,9 @@ component App:
     frozen = !frozen
   action allow:
     stats = !stats
+  action rename:
+    deck = deck == "Kanji" ? "Kana" : "Kanji"
+    queue = queue == "Queue" ? "Review" : "Queue"
   action edit:
     edits = edits + 1
   view:
@@ -42,6 +46,13 @@ component App:
             link "Open" href="/card" testId="open"
             button "Freeze" press=freeze testId="freeze"
             button "Allow" press=allow testId="allow"
+            button "Rename" press=rename testId="rename"
+            button "Tips" popovertarget="tips" testId="tips"
+            column id="tips" popover="manual":
+              text "Tip" testId="tip"
+            button "Ask" command="show-modal" commandfor="ask" testId="ask"
+            dialog id="ask":
+              button "Done" command="close" commandfor="ask" testId="done"
             row role="tablist" aria-label="Inline" width=160 height=44:
               button role="tab" aria-selected=(mode == "due") press=choose("due") testId="inline-due" width=80 height=44:
                 text "Due"
@@ -62,8 +73,9 @@ component App:
           column navigationKey=`${e.id}` position="absolute" inset=0:
             header:
               h2 "Study"
-              row role="tablist" aria-label="Queue":
+              row role="tablist" aria-label=queue:
                 button role="tab" appearance="auto" aria-label="List" aria-selected=(mode == "due") press=choose("due"):
                   image "symbol:sf/list.bullet"
-                button "New" role="tab" aria-selected=(mode == "new") press=choose("new")
+                button "New" role="tab" aria-label="New cards" aria-selected=(mode == "new") press=choose("new")
             text mode testId="queue"
+            button "Rename" press=rename testId="rename-queue"

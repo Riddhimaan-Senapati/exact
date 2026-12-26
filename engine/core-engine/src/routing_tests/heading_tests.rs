@@ -292,6 +292,7 @@ component App:
             text "New" role="status"
             button "Old" role="tab" display="none" press=show("old") testId="old"
             button "Cards" role="tab" aria-selected=(tab == "cards") press=show("cards") testId="cards"
+            button "Add" press=show("cards") testId="add"
           button "Edit" press=show("deck") testId="edit"
         row role="tablist":
           button "Due" role="tab" press=show("deck") testId="due"
@@ -310,6 +311,8 @@ component App:
     for (deck, cards) in [(SELECTED, 0), (0, SELECTED)] {
         assert_eq!(flags(&mut h, "deck"), Some((SEGMENT | deck, 0, list)));
         assert_eq!(flags(&mut h, "cards"), Some((SEGMENT | cards, 1, list)));
+        // The page no longer shows the header, so a button in the list stays within reach.
+        assert_eq!(flags(&mut h, "add"), Some((SEGMENT, 2, list)));
         assert_eq!(flags(&mut h, "edit"), Some((1, 0, 0)));
         assert_eq!((flags(&mut h, "old"), flags(&mut h, "due")), (None, None));
         h.apply(&Op::Press("cards"));

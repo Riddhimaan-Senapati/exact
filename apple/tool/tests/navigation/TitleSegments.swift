@@ -25,13 +25,15 @@ final class Observe: XCTestCase {
 
     expect("Deck panel, 0 edits")
     XCTAssertTrue(deck.isSelected)
-    XCTAssertEqual(bar.segmentedControls["Kanji"].buttons.count, 2)
+    XCTAssertEqual(bar.segmentedControls["Views"].buttons.count, 2)
     cards.tap()
     expect("Cards panel, 0 edits")
     expectCards("after a tap")
 
     // The app keeps its selection when it declines a tap.
     app.buttons["Freeze"].tap()
+    XCTAssertTrue(
+      bar.segmentedControls["Frozen views"].waitForExistence(timeout: 10), "a new list name")
     deck.tap()
     expectCards("after a declined tap")
 

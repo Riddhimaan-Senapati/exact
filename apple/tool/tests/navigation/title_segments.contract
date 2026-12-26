@@ -22,7 +22,7 @@ component App:
           column navigationKey=`${e.id}` navigationBar="auto" position="absolute" inset=0:
             header:
               h2 "Kanji"
-              row role="tablist":
+              row role="tablist" aria-label=(frozen ? "Frozen views" : "Views"):
                 button "Deck" role="tab" aria-selected=!cards press=showDeck
                 button "Cards" role="tab" aria-selected=cards press=showCards
               button "More" aria-haspopup="menu" popovertarget="more"

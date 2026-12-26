@@ -4,27 +4,39 @@ let macSegmentFlag: UInt32 = 1 << 15
 
 /// The tab list of a page's header, in the middle of the toolbar.
 final class MacTitleSegments: MacSegments {
-  weak var host: SessionView?
+  weak var toolbar: MacToolbarHost?
   private var tabs: [MacToolbarHost.ItemSpec] = []
+  private let entry = NSMenuItem()
 
   override func press(_ index: Int) {
-    guard let host, !host.routeSheets.transitioning, let toolbar = macInputWindow(host)?.toolbar,
-      toolbar.items.contains(where: { $0.view === self }), tabs.indices.contains(index)
-    else { return }
+    guard let host = toolbar?.accepting(self), tabs.indices.contains(index) else { return }
     _ = host.performAccessiblePress(tabs[index].nodeId)
   }
 
   @objc private func chooseItem(_ item: NSMenuItem) { press(item.tag) }
 
-  func show(_ next: [MacToolbarHost.ItemSpec], label: String, id: String?, in item: NSToolbarItem) {
+  func show(
+    _ next: [MacToolbarHost.ItemSpec], _ names: [String], label: String, list: UInt32,
+    in item: NSToolbarItem
+  ) {
+    guard let host = toolbar?.host else { return }
+    defer {
+      entry.title = label
+      entry.submenu?.title = label
+      // AppKit replaces the entry when the item's label changes.
+      item.menuFormRepresentation = entry
+      for (segment, name) in zip(cell?.accessibilityChildren() ?? [], names) {
+        (segment as? NSAccessibilityProtocol)?.setAccessibilityLabel(name)
+      }
+    }
     cell?.setAccessibilityLabel(label)
-    cell?.setAccessibilityIdentifier(id)
+    cell?.setAccessibilityIdentifier(host.testIds[list])
     item.label = label
-    guard next != tabs, let host else { return }
+    guard next != tabs else { return }
     tabs = next
     segmentCount = tabs.count
     // An item with a view is always off in the overflow menu, so the menu lists the tabs itself.
-    let menu = NSMenu(title: label)
+    let menu = NSMenu()
     menu.autoenablesItems = false
     for (i, tab) in tabs.enumerated() {
       let icon = tab.symbolName.flatMap {
@@ -35,20 +47,18 @@ final class MacTitleSegments: MacSegments {
       setImage(icon, forSegment: i)
       setToolTip(tab.toolTip ?? (icon == nil ? nil : tab.title), forSegment: i)
       setEnabled(tab.enabled, forSegment: i)
-      let entry = NSMenuItem(title: tab.title, action: #selector(chooseItem), keyEquivalent: "")
-      entry.target = self
-      entry.tag = i
-      entry.isEnabled = tab.enabled
-      entry.state = tab.flags & 512 != 0 ? .on : .off
-      menu.addItem(entry)
+      let choice = menu.addItem(
+        withTitle: tab.title, action: #selector(chooseItem), keyEquivalent: "")
+      choice.target = self
+      choice.tag = i
+      choice.isEnabled = tab.enabled
+      choice.state = tab.flags & 512 != 0 ? .on : .off
     }
     selection = tabs.firstIndex { $0.flags & 512 != 0 } ?? -1
     if selectedSegment != selection { selectedSegment = selection }
     cell?.setAccessibilityRole(.tabGroup)
     identify(tabs.map { host.testIds[$0.nodeId] ?? "" }, tabs: true)
-    let entry = NSMenuItem(title: label, action: nil, keyEquivalent: "")
     entry.submenu = menu
-    item.menuFormRepresentation = entry
   }
 }
 
@@ -71,13 +81,13 @@ final class MacTitleSegments: MacSegments {
     let control = item.view as? MacTitleSegments ?? MacTitleSegments(frame: .zero)
     if item.view == nil {
       control.prepare()
-      control.host = host
+      control.toolbar = toolbar
       item.view = control
       item.visibilityPriority = .high
     }
     let named: ExactSceneLabel? = scene.row(list, .label)
     let label = named == nil ? scene.sideText(route, .chrome) : scene.name(list)
-    control.show(own, label: label, id: host.testIds[list], in: item)
+    control.show(own, own.map { scene.name($0.nodeId) }, label: label, list: list, in: item)
     return item
   }
 }

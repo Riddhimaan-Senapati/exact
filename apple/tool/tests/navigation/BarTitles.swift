@@ -493,6 +493,30 @@ extension ChromeBarItemsMain {
     choose(0)
     check(session.pressed.count == 1, "a blocked segment dispatched a press")
     snap.blockedTargets = []
+    for (spec, title, name) in [
+      ("0:4:star9:Favourite", nil, "Favourite"), ("5:Stats0:0:", "Stats", nil),
+    ] as [(String, String?, String?)] {
+      tabs([(61, deck, 0), (62, spec, 0), (63, cards, selected)])
+      check(
+        control.titleForSegment(at: 1) == title
+          && control.imageForSegment(at: 1)?.accessibilityLabel == name,
+        "a segment kept its old icon or text")
+    }
+    if #available(iOS 27.1, *), let owner = session.controllers[2] {
+      // Arranged panes choose the title's size. The tabs have no other place.
+      let panes = ArrangementBar()
+      session.arrangementOwner = owner
+      panes.apply(
+        ArrangementSettings(layout: "horizontal", title: "large"), to: owner, primary: nil,
+        secondary: nil)
+      session.applyNavigationChrome(changed: true, coverage: [])
+      check(
+        item.titleView === control && item.largeTitleDisplayMode == .always,
+        "arranged panes hid the title segments")
+      panes.release(owner)
+      session.arrangementOwner = nil
+      session.applyNavigationChrome(changed: true, coverage: [])
+    }
     // A leading title takes the same view in turn.
     snap.kids[21] = kids
     snap.chromes[20]?.title_mode = 2

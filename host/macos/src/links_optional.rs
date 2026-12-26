@@ -1087,11 +1087,13 @@ func refreshNavigationInsets(_ host: SessionView, route: UInt32? = nil) {
   var candidates = Set(revision.chrome_items.map(\.node))
   var routesChanged = !revision.entries.isEmpty || !revision.chrome.isEmpty
   var modalChanged = !revision.dialogs.isEmpty
+  var named = !revision.labels.isEmpty
   for removal in revision.removals {
     switch removal.table {
     case SceneTable.chrome.rawValue, SceneTable.entry.rawValue: routesChanged = true
     case SceneTable.chromeitem.rawValue: candidates.insert(UInt32(truncatingIfNeeded: removal.key))
     case SceneTable.dialog.rawValue: modalChanged = true
+    case SceneTable.label.rawValue: named = true
     default: break
     }
   }
@@ -1127,7 +1129,9 @@ func refreshNavigationInsets(_ host: SessionView, route: UInt32? = nil) {
     return MacToolbarHost.Action(route: row.route, ordinal: row.ordinal, item: item)
   }
   let backChanged = appToolbarBack(host).map { changed.contains($0.id) || removed.contains($0.id) } ?? false
-  guard updated || whole || routesChanged || modalChanged || backChanged || fieldChanged else { return }
+  // The name of a tab list is no part of its tabs.
+  let renamed = named && macSegmentFlag != 0 && th.actions.values.contains { $0.item.flags & macSegmentFlag != 0 }
+  guard updated || whole || routesChanged || modalChanged || backChanged || fieldChanged || renamed else { return }
   host.routeSheets.changedChrome()
   installMacToolbar(host, snapshot, win, th, th, host.routeRoots.toolbarRoutes,
     host.routeRoots.showBack, host.routeRoots.backRoute)

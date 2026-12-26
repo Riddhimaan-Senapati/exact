@@ -973,7 +973,10 @@ pub(super) fn exercise_list_fixture(
         &name,
         &format!("private let expectsWorker = {worker}\n{fixture}"),
         // A background window draws its dialogs inside itself.
-        matches!(case, "Protocol" | "VideoPicture" | "DoubleClick"),
+        matches!(
+            case,
+            "Protocol" | "VideoPicture" | "DoubleClick" | "TitleSegments"
+        ),
     )
 }
 
