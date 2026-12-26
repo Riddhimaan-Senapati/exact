@@ -415,6 +415,7 @@ const STANDARD: &[&str] = &[
     "text-fit",
     "hints",
     "textarea",
+    "shapes that follow state",
 ];
 
 /// The engine compares the plan's own schema digest when it admits the plan.
@@ -805,6 +806,12 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
     let leaf = exact_core_plan::leaf_test(plan);
     for (index, node) in plan.nodes.iter().enumerate() {
         report.node(NodesId(index as u32), &node, &leaf);
+    }
+    for id in exact_core_plan::option_groups(plan) {
+        report.refuse(
+            "Windows does not support headings in a select (select.optgroup). Put the options directly in the select.".into(),
+            Some(AdmissionSite::Node(id)),
+        );
     }
     for id in exact_core_plan::select_mounts(plan).collect::<BTreeSet<_>>() {
         report.refuse(
