@@ -90,10 +90,15 @@ internal class SharedElements {
         }
         prune(scene)
         for ((id, from) in starts) fly(scene, checkNotNull(scene.nodeById(id)), from)
-        if (held != null && flying) view?.letGoOfPage()
-        held = null
         leaving.clear()
         pictures.keys.retainAll(names.values.toSet())
+    }
+
+    /** Once the boxes have begun to move, forget the flights that had nothing to animate. */
+    fun settle(scene: SceneState) {
+        prune(scene)
+        if (held != null && flying) view?.letGoOfPage()
+        held = null
     }
 
     /** Forget the flights that have ended or whose element no longer shows its name. */
@@ -115,7 +120,7 @@ internal class SharedElements {
 
     /** End every flight at once. */
     fun land(scene: SceneState) {
-        for (id in flights.keys) scene.layoutMotion.remove(id)
+        for (id in flights.keys) scene.layoutMotion.land(id)
         flights.clear()
     }
 

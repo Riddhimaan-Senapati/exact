@@ -115,6 +115,15 @@ internal class LayoutMotion(private val scene: SceneState) : Choreographer.Frame
         dirty.add(node.id)
     }
 
+    /** Put a box in its place at once. A layout transition of its own stays for the next move. */
+    fun land(id: Int) {
+        val slot = slots[id] ?: return
+        if (slot.once) return remove(id)
+        slot.target?.let { observe(id, it, null) }
+        scene.nodes[id]?.layoutSample = null
+        active.remove(id)
+    }
+
     fun remove(id: Int) {
         if (slots.remove(id) == null) return
         if (handle != 0L) LayoutNative.remove(handle, id)

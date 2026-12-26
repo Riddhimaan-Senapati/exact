@@ -386,6 +386,7 @@ component Search:
           text "Find" sharedElement="label" class=Move
 ```
 
+- With `-exact-layout-transition="none"` or a duration of `0ms` on the text that appears, the label does not animate: it stands in its new place at once.
 - The label has its new font size and color from the start. The middle of its left edge travels, or of its right edge in a right-to-left layout.
 - The row places the label. In a `text` as wide as its row, `text-align="center"` moves the letters inside the box, and they jump.
 - The field is in its place at once and can take the focus while the label moves.

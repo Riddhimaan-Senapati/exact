@@ -66,7 +66,8 @@ component App:
               text "Small"
 "##;
 
-/// Labels and a track that change place, and most of them their size, on one screen.
+/// Labels and a track that change place, and most of them their size, on one screen. Two labels turn
+/// their motion off, and one keeps its place when the others leave.
 const LABELS: &str = r##"
 style Move:
   -exact-layout-transition="300ms ease"
@@ -74,6 +75,7 @@ style Move:
 component App:
   state editing = false
   state gone = false
+  state inset = false
   state draft = ""
   action type(value: string):
     draft = value
@@ -81,6 +83,8 @@ component App:
     editing = !editing
   action leave:
     gone = true
+  action shift:
+    inset = !inset
   view:
     column width="100%" height="100%":
       button press=edit testId="edit" height=50:
@@ -88,9 +92,9 @@ component App:
       button press=leave testId="leave" height=50:
         text "Leave"
       if gone:
-        text "Gone"
+        text "Gone" testId="kept" sharedElement="kept" class=Move position="absolute" top=400 height=40 font-size=20
       elif editing:
-        row height=45 gap=8 align-items="center":
+        row height=45 gap=8 align-items="center" padding-left=(inset ? 60 : 0):
           text "Find" testId="label" sharedElement="label" class=Move font-size=20
           input value=draft input=type aria-label="Query" testId="query" flex=1 height=40
         row height=45 align-items="center" direction="rtl":
@@ -98,6 +102,10 @@ component App:
         row height=45 align-items="center":
           text "Find" testId="title" sharedElement="title" font-size=20
         box width=200 height=40 sharedElement="track" class=Move
+        row height=45:
+          text "Find" testId="none" sharedElement="none" -exact-layout-transition="none" font-size=20
+        row height=45:
+          text "Find" testId="zero" sharedElement="zero" -exact-layout-transition="0ms ease" font-size=20
       else:
         row height=45 justify-content="center":
           text "Find" sharedElement="label" class=Move font-size=36
@@ -106,6 +114,13 @@ component App:
         row height=45 justify-content="center":
           text "Find" sharedElement="title" font-size=36
         box width=100 height=40 sharedElement="track" class=Move
+        row height=45 justify-content="center":
+          text "Find" sharedElement="none" -exact-layout-transition="none" font-size=36
+        row height=45 justify-content="center":
+          text "Find" sharedElement="zero" -exact-layout-transition="0ms ease" font-size=36
+        text "Find" sharedElement="kept" class=Move position="absolute" top=400 height=40 font-size=36
+      button press=shift testId="shift" height=50:
+        text "Shift"
 "##;
 
 type Step = (&'static str, Mirror, Vec<u8>);
@@ -167,7 +182,10 @@ fn an_element_sends_the_name_that_it_shares() {
 /// The changes as `SharedElementsTest` reads them.
 pub(super) fn fixture() -> Vec<u8> {
     let mut out = Vec::new();
-    let labels = steps(LABELS, &["start", "edit", "edit", "leave"]);
+    let labels = steps(
+        LABELS,
+        &["start", "edit", "edit", "edit", "shift", "edit", "leave"],
+    );
     for (step, _, delta) in cards().into_iter().chain(labels) {
         for bytes in [step.as_bytes(), &delta] {
             out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
