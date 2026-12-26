@@ -303,10 +303,12 @@ pub(super) struct SwiftHooks {
     /// A canvas opens the software keyboard.
     pub canvas_keyboard: bool,
     pub shortcuts: bool,
+    pub undo_button: bool,
     pub press_detail: bool,
     pub popover_side: bool,
     pub popover_anchor: bool,
     pub background_layers: bool,
+    pub pane_choice: bool,
     pub menu_commands: bool,
     /// The page lists rows in the menu of the app's icon.
     pub icon_rows: bool,
@@ -316,6 +318,8 @@ pub(super) struct SwiftHooks {
     pub textarea: bool,
     pub field_selection: bool,
     pub smart_typing: bool,
+    /// Buttons join the menu of selected text.
+    pub selection_actions: bool,
     pub field_decorations: bool,
     /// A field with a `paste` handler. `paste_html` also reads the HTML of the paste.
     pub paste: bool,
