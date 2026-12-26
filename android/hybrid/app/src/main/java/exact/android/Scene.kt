@@ -1181,16 +1181,22 @@ class SceneState : SharedOwner() {
         collectText(node, it.title, it)
     }
 
+    /**
+     * The words in `node`. As its `name`, a label inside stands for what it is on, and a control inside
+     * is left out, because it is a stop of its own.
+     */
     fun descendantText(
         node: SceneNode,
         sb: StringBuilder,
         skipNestedLive: Boolean = false,
+        name: Boolean = false,
         transformFor: ((Int) -> GestureController.TransformState?)? = null,
-    ) = collectText(node, sb, null, skipNestedLive, transformFor)
+    ) = collectText(node, sb, null, skipNestedLive, name, transformFor)
 
     private fun collectText(
         node: SceneNode, sb: StringBuilder, caption: ButtonCaption?,
         skipNestedLive: Boolean = false,
+        name: Boolean = false,
         transformFor: ((Int) -> GestureController.TransformState?)? = null,
     ) {
         if (node.kind == KIND_FIELD || node.isEditable) return
@@ -1205,13 +1211,15 @@ class SceneState : SharedOwner() {
                 caption.symbol = part
                 caption.leading = sb.isEmpty()
             }
-            val text = if (caption == null) part.text else part.text.trim()
+            val label = if (name && part !== node) part.label else ""
+            val text = if (caption == null) label.ifEmpty { part.text } else part.text.trim()
             val paragraphStart = if (start < 0) sb.length else start
             if (text.isNotEmpty()) {
                 if (caption != null && caption.face == null) caption.face = part
                 if (sb.isNotEmpty() && sb.length == paragraphStart) sb.append(' ')
                 sb.append(text)
             }
+            if (label.isNotEmpty()) continue
             val children = if (PAINT_ORDER) part.readingChildren else part.children
             for (i in children.lastIndex downTo 0) {
                 val child = nodes[children[i]] ?: continue
@@ -1220,6 +1228,7 @@ class SceneState : SharedOwner() {
                     if (child.shownWidth != 0f || child.shownHeight != 0f || child.opacity <= 0f) continue
                 } else {
                     if (child.inert || child.isAxHidden || ACCESS_SETS && child.isTreeItem) continue
+                    if (name && child.isPressable && part.kind != KIND_TEXT) continue
                     if (skipNestedLive && (child.isAxLive || child.isAxLiveOff)) continue
                     if (child.opacity * (transformFor?.invoke(child.id)?.opacity ?: 1f) <= 0f) continue
                 }

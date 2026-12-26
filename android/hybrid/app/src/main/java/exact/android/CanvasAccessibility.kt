@@ -858,7 +858,7 @@ internal class CanvasAccessibility(
             info.text = if (INLINE_PARAGRAPHS) scene.paragraphText(node) else node.text
         } else if (node.isPressable ||
             (isSemanticRole(node.role) && !isLiveOrContainer) ||
-            ACCESS_SETS && scene.isNamedByText(node) ||
+            ACCESS_SETS && node.isNamedByText ||
             ((node.isAxLive || isLiveContainerRole(node.role)) && virtualChildren.isNullOrEmpty())
         ) {
             val sb = StringBuilder()
@@ -866,9 +866,15 @@ internal class CanvasAccessibility(
                 node,
                 sb,
                 skipNestedLive = node.isAxLive || isLiveContainerRole(node.role),
+                name = true,
                 transformFor = gestures::transformFor,
             )
-            if (sb.isNotEmpty()) info.text = sb.toString()
+            if (sb.isNotEmpty()) {
+                // TalkBack reads a text and then the texts in the element, but a description in place of both.
+                if (virtualChildren.isNullOrEmpty()) info.text = sb.toString() else info.contentDescription = sb.toString()
+            }
+            // One stop, also for a disabled control inside another one.
+            info.isScreenReaderFocusable = node.isPressable || sb.isNotEmpty()
         }
         if (SPINBUTTONS) node.describeSpinbutton(info)
         if (node.label.isNotEmpty()) {

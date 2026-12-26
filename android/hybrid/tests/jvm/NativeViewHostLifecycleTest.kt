@@ -182,6 +182,7 @@ internal object NativeViewHostLifecycleTest {
         testCanvasAccessibilityVisibleIndexAndHoverOverflowAndLiftedReorder()
         testZeroHeightWrapperOcclusionScaleZeroAndPlainAppParity()
         testNamedGroupIsOneStopWhileItsContentsAreSilent()
+        testElementNamedByItsContentsIsOneStop()
         testFadingParent500SiblingsLinearBackdropScalingAndFailLoudApi()
         testNestedOpacityPixelBlendingRoundedAxOcclusionViewportClipAndOverflowCull()
     }
