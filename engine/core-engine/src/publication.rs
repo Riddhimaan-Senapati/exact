@@ -1045,6 +1045,21 @@ impl<const SELECT: u32> Sites<SELECT> {
         if let Some(label) = fields.label {
             insert(sides, exact_scene::Label::new(node), label);
         }
+        #[cfg(exact_access_sets)]
+        if let Some(facts) = carried_ref.and_then(carried::WidgetFacts::read) {
+            let row = exact_scene::AccessSet {
+                node,
+                position: facts.position as u32,
+                size: facts.size as u32,
+                rows: facts.rows as u32,
+                columns: facts.columns as u32,
+                row: facts.row as u32,
+                column: facts.column as u32,
+                multiselectable: facts.multiselectable.map_or(0, |on| 1 + u32::from(on)),
+                ..Default::default()
+            };
+            insert(sides, row, facts.role_description.unwrap_or_default());
+        }
         #[cfg(exact_shortcuts)]
         if let Some(keys) = carried::shortcut_prop(&row.properties) {
             insert(sides, exact_scene::Shortcut::new(node), keys);

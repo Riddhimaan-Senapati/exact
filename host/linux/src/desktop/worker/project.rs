@@ -69,6 +69,37 @@ pub(super) fn reserve_list(controls: &mut Vec<Control>, mounted: usize) {
     controls.reserve(slots.saturating_sub(controls.len()));
 }
 
+/// An element that the author did not number takes the number that the engine gave the row
+/// of the virtualized list around it.
+fn number_from_row(
+    host: &Surface<'_>,
+    scene: &exact_scene::Snapshot,
+    node: u32,
+    role: Role,
+    facts: &mut Option<Box<exact_core_engine::WidgetFacts>>,
+) {
+    let written = facts.as_ref().map_or(0, |f| f.position.max(f.row));
+    let mut above = scene.parent(node).filter(|_| written == 0);
+    while let Some(id) = above {
+        match scene.role(id) {
+            Some(Role::Listitem) => {
+                let Some(row) = host.engine.widget_facts(id) else {
+                    return;
+                };
+                let facts = facts.get_or_insert_default();
+                if role == Role::Row {
+                    facts.row = row.position;
+                } else {
+                    (facts.position, facts.size) = (row.position, row.size);
+                }
+                return;
+            }
+            Some(Role::Listbox | Role::Tree | Role::Grid | Role::Treegrid | Role::Table) => return,
+            _ => above = scene.parent(id),
+        }
+    }
+}
+
 /// A box cuts off what moves inside it only where the app asks for that.
 fn spill(controls: &mut [Control], scene: &exact_scene::Snapshot) {
     let at: HashMap<_, _> = controls.iter().map(|c| c.target).zip(0..).collect();
@@ -194,6 +225,9 @@ pub(super) fn project<const MOTION: bool>(
         } else {
             scene.role(node).unwrap_or(Role::None)
         };
+        if let Role::Option | Role::Treeitem | Role::Row = role {
+            number_from_row(host, scene, node, role, &mut meta.widget);
+        }
         let authored = scene
             .row::<Authored>(node)
             .map(|(r, _)| *r)

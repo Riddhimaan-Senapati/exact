@@ -130,6 +130,32 @@ impl Drop for Window {
     }
 }
 
+#[test]
+fn a_reader_of_a_painted_page_gets_the_place_in_an_own_list_box() {
+    let window = Window::open(
+        r##"component App
+  view
+    column
+      column role="listbox" aria-label="Days" aria-multiselectable=true aria-roledescription="day picker"
+        for day in range(4).slice(1) key=day
+          text `Day ${day}` role="option" aria-posinset=day aria-setsize=200
+"##,
+        1,
+    );
+    let mut shown = access::Shown::default();
+    let update = shown.tree(&window.host, &HashMap::new(), HashMap::new());
+    let named = |name: &str| {
+        let mut nodes = update.nodes.iter();
+        &nodes.find(|(_, n)| n.label() == Some(name)).unwrap().1
+    };
+    let days = named("Days");
+    assert!(days.is_multiselectable());
+    assert_eq!(days.role_description(), Some("day picker"));
+    // AT-SPI adds 1 to the position and reads the size from the list box.
+    assert_eq!(days.size_of_set(), Some(200));
+    assert_eq!(named("Day 3").position_in_set(), Some(2));
+}
+
 const CARDS: &str = r##"component App
   state liked = false
   state wide = false

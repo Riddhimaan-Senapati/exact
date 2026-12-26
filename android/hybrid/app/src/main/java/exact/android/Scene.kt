@@ -773,6 +773,7 @@ class SceneState : ElementActionOwner() {
                 if (CONTEXT_MENUS) node.readContext(buf)
                 if (PRESS_FEEDBACK) readPress(node, buf)
                 if (ELEMENT_ACTIONS) readElementActions(node, buf)
+                if (ACCESS_SETS) readAccessSet(node, buf)
                 if (DATE_PICKERS) removePicker(id)
                 if (SELECT_MENUS) removeSelect(id)
                 node.fieldHints = if (FIELD_LENGTH && buf.hasLimit()) buf.readLimitedField() else when (val tag = buf.get().toInt() and 0xFF) {

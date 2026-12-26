@@ -644,6 +644,7 @@ fn seeded_kotlin_omissions_match_the_plain_hybrid_builder() {
     assert!(plain.contains("PressFeedbackStubKt"));
     assert!(plain.contains("ContextPressStubKt"));
     assert!(plain.contains("ElementActionsStubKt"));
+    assert!(plain.contains("AccessSetsStubKt"));
     assert!(!plain.contains("PlacementNative"));
     assert!(!plain.contains("PlacementStub"));
     for file in [field, list] {

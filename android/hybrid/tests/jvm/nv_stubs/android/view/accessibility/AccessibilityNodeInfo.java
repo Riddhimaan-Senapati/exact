@@ -72,6 +72,45 @@ public class AccessibilityNodeInfo {
         }
     }
 
+    public static final class CollectionInfo {
+        public static final int SELECTION_MODE_NONE = 0;
+        public static final int SELECTION_MODE_SINGLE = 1;
+        public static final int SELECTION_MODE_MULTIPLE = 2;
+        private final int rowCount, columnCount, selectionMode;
+        private final boolean hierarchical;
+        private CollectionInfo(int rowCount, int columnCount, boolean hierarchical, int selectionMode) {
+            this.rowCount = rowCount;
+            this.columnCount = columnCount;
+            this.hierarchical = hierarchical;
+            this.selectionMode = selectionMode;
+        }
+        public static CollectionInfo obtain(int rowCount, int columnCount, boolean hierarchical, int selectionMode) {
+            return new CollectionInfo(rowCount, columnCount, hierarchical, selectionMode);
+        }
+        public int getRowCount() { return rowCount; }
+        public int getColumnCount() { return columnCount; }
+        public boolean isHierarchical() { return hierarchical; }
+        public int getSelectionMode() { return selectionMode; }
+    }
+
+    public static final class CollectionItemInfo {
+        private final int rowIndex, columnIndex;
+        private final boolean heading, selected;
+        private CollectionItemInfo(int rowIndex, int columnIndex, boolean heading, boolean selected) {
+            this.rowIndex = rowIndex;
+            this.columnIndex = columnIndex;
+            this.heading = heading;
+            this.selected = selected;
+        }
+        public static CollectionItemInfo obtain(int rowIndex, int rowSpan, int columnIndex, int columnSpan, boolean heading, boolean selected) {
+            return new CollectionItemInfo(rowIndex, columnIndex, heading, selected);
+        }
+        public int getRowIndex() { return rowIndex; }
+        public int getColumnIndex() { return columnIndex; }
+        public boolean isHeading() { return heading; }
+        public boolean isSelected() { return selected; }
+    }
+
     private final Bundle extras = new Bundle();
     private final List<AccessibilityAction> actions = new ArrayList<>();
     private final List<Integer> children = new ArrayList<>();
@@ -97,6 +136,8 @@ public class AccessibilityNodeInfo {
     private int expandedState = 0;
     private CharSequence stateDescription;
     private RangeInfo rangeInfo;
+    private CollectionInfo collectionInfo;
+    private CollectionItemInfo collectionItemInfo;
     private final Rect boundsInScreen = new Rect();
     public View traversalAfterView;
     public int traversalAfterVirtualId = View.NO_ID;
@@ -161,6 +202,10 @@ public class AccessibilityNodeInfo {
     public void setStateDescription(CharSequence words) { stateDescription = words; }
     public int getExpandedState() { return expandedState; }
     public void setExpandedState(int s) { expandedState = s; }
+    public CollectionInfo getCollectionInfo() { return collectionInfo; }
+    public void setCollectionInfo(CollectionInfo info) { collectionInfo = info; }
+    public CollectionItemInfo getCollectionItemInfo() { return collectionItemInfo; }
+    public void setCollectionItemInfo(CollectionItemInfo info) { collectionItemInfo = info; }
     public RangeInfo getRangeInfo() { return rangeInfo; }
     public void setRangeInfo(RangeInfo r) { rangeInfo = r; }
     public void setBoundsInScreen(Rect r) { boundsInScreen.set(r.left, r.top, r.right, r.bottom); }

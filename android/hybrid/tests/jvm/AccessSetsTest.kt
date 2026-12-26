@@ -1,0 +1,117 @@
+package exact.android
+
+import android.content.Context
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityNodeInfo.CollectionInfo
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+private const val LISTITEM = 41
+private const val OPTION = 55
+private const val ROW = 61
+
+private fun expectSame(expected: Any?, actual: Any?, what: String) =
+    check(expected == actual) { "$what: expected $expected, got $actual" }
+
+/** TalkBack reads the place of an item, and the size of its list, tree or grid, from these records. */
+internal fun testAccessSets() {
+    val view = ExactCanvasView(Context()).apply { setSizeForTest(400, 400) }
+    val scene = SceneState().apply { roots = intArrayOf(1) }
+    val ax = CanvasAccessibility(view, scene, GestureController(), { _, _, _ -> }, { _, _ -> })
+    fun add(id: Int, parent: Int, role: Int, vararg children: Int, flags: Int = 0) =
+        NativeViewHostTest.addNode(
+            scene, id, parent, y = 0f, w = 400f, h = 400f, flags = flags, children = children,
+        ).apply { this.role = role }
+    // As the engine sends it: the position, the size, the row and column counts, the row and column indexes.
+    fun write(id: Int, vararg numbers: Int, several: Int = 0, role: String = "") {
+        val words = role.toByteArray()
+        val record = ByteBuffer.allocate(34 + words.size).order(ByteOrder.LITTLE_ENDIAN)
+        record.put(0x26)
+        for (i in 0 until 6) record.putInt(numbers.getOrElse(i) { 0 })
+        record.putInt(several).putInt(words.size).put(words).put(0).flip()
+        scene.readAccessSet(scene.nodes[id]!!, record)
+        expectSame(1, record.remaining(), "the record ends before the next one")
+    }
+    fun info(id: Int): AccessibilityNodeInfo = AccessibilityNodeInfo.obtain().also {
+        applyAccessibilityNodeRoleAndRange(it, scene.nodes[id]!!)
+        scene.describeAccessSet(it, scene.nodes[id]!!)
+    }
+    fun group(id: Int) = info(id).collectionInfo!!.let { listOf(it.rowCount, it.columnCount, it.selectionMode) }
+    fun place(id: Int) = info(id).collectionItemInfo!!.let { listOf(it.rowIndex, it.columnIndex) }
+
+    // Three mounted options of 200.
+    add(1, 0, ROLE_NONE, 2)
+    add(2, 1, ROLE_LISTBOX, 3, 4, 5)
+    for (id in 3..5) add(id, 2, OPTION, flags = FLAG_PRESSABLE or if (id == 5) FLAG_AX_SELECTED else 0)
+    val single = CollectionInfo.SELECTION_MODE_SINGLE
+    expectSame(listOf(3, 1, single), group(2), "a counted list box")
+    expectSame(listOf(2, 0), place(5), "a counted option")
+    for (id in 3..5) write(id, id - 2, 200)
+    expectSame(listOf(200, 1, single), group(2), "a list box of 200 options")
+    expectSame(listOf(2, 0), place(5), "the third of 200 options")
+    expectSame(listOf(false, true), listOf(4, 5).map { info(it).collectionItemInfo!!.isSelected }, "selected")
+    expectSame("android.view.View", info(5).className, "an option is no button")
+    for (id in 3..5) write(id, id + 38, -1)
+    write(2, several = 2, role = "day picker")
+    expectSame(listOf(-1, 1, CollectionInfo.SELECTION_MODE_MULTIPLE), group(2), "a list box without a total")
+    expectSame(listOf(42, 0), place(5), "an option far into it")
+    expectSame("day picker", info(2).extras.getCharSequence("AccessibilityNodeInfo.roleDescription"), "the name of its role")
+    scene.nodes[2]!!.reset(2)
+    expectSame(null, scene.nodes[2]!!.accessSet, "a recycled node keeps nothing")
+
+    // A virtualized list numbers its own rows, around the elements of the app.
+    scene.nodes.clear()
+    add(1, 0, ROLE_NONE, 2)
+    add(2, 1, ROLE_LISTBOX, 3, 5)
+    for ((row, option) in listOf(3 to 4, 5 to 6)) {
+        add(row, 2, LISTITEM, option)
+        add(option, row, OPTION)
+        write(row, row + 98, 5000)
+    }
+    expectSame(listOf(5000, 1, single), group(2), "a virtualized list box")
+    expectSame(listOf(102, 0), place(6), "an option in a virtualized row")
+
+    // An item inside another counts among all of them, whatever its place in its own level is.
+    scene.nodes.clear()
+    val tree = 87
+    val item = 89
+    add(1, 0, ROLE_NONE, 2)
+    add(2, 1, tree, 3, 6)
+    add(3, 2, item, 4, 5)
+    for (id in 4..5) {
+        add(id, 3, item)
+        write(id, id - 3, 2)
+    }
+    add(6, 2, item)
+    expectSame(listOf(4, 1, CollectionInfo.SELECTION_MODE_NONE), group(2), "a tree")
+    expectSame(true, info(2).collectionInfo!!.isHierarchical, "a tree has levels")
+    expectSame(listOf(0, 1, 2, 3), (3..6).map { place(it)[0] }, "the items of a tree")
+    scene.nodes[4]!!.flags = FLAG_AX_HIDDEN
+    expectSame(3, group(2)[0], "a hidden item does not count")
+
+    // A header row and row 12 of a grid.
+    scene.nodes.clear()
+    val grid = 35
+    val cell = 36
+    val header = 17
+    add(1, 0, ROLE_NONE, 2)
+    add(2, 1, grid, 3, 6)
+    add(3, 2, ROW, 4, 5)
+    add(4, 3, header)
+    add(5, 3, header)
+    add(6, 2, ROW, 7, 8)
+    add(7, 6, cell)
+    add(8, 6, cell)
+    expectSame(listOf(2, 2), group(2).take(2), "a counted grid")
+    expectSame(listOf(1, 1), place(8), "a counted cell")
+    expectSame(true, info(5).collectionItemInfo!!.isHeading, "a column header")
+    write(2, 0, 0, 40, 9)
+    write(6, 0, 0, 0, 0, 12)
+    write(8, 0, 0, 0, 0, 0, 7)
+    expectSame(listOf(40, 9), group(2).take(2), "a grid of 40 rows")
+    expectSame(listOf(11, 6), place(8), "a cell of row 12")
+
+    expectSame(null, info(1).collectionInfo, "a plain box")
+    expectSame(null, info(1).collectionItemInfo, "a plain box")
+    for (id in listOf(2, 8)) check(ax.createAccessibilityNodeInfo(id) != null) { "TalkBack does not find node $id" }
+}

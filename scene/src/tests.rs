@@ -867,7 +867,8 @@ fn motion_tables_append_after_glyph_lines_preserving_base_discriminants_across_c
     assert_eq!(pos("FieldDecorations"), 74);
     assert_eq!(pos("RouteSource"), 75);
     assert_eq!(pos("AccessActions"), 76);
-    assert_eq!(pos("ColourRoles"), 77);
+    assert_eq!(pos("AccessSet"), 77);
+    assert_eq!(pos("ColourRoles"), 78);
     assert_eq!(tables[pos("KeyframeAnim")]["text_codec"].as_str(), Some("exka"));
 
     // The runtime catalogue includes the selected tables. The vectors header always
@@ -890,6 +891,7 @@ fn motion_tables_append_after_glyph_lines_preserving_base_discriminants_across_c
                 "audioplayback" => cfg!(exact_audio),
                 "fielddecorations" => cfg!(exact_field_decorations),
                 "hatch" => cfg!(exact_hatches),
+                "accessset" => cfg!(exact_access_sets),
                 _ => true,
             };
             if !included {

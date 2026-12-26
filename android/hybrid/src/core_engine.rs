@@ -155,6 +155,11 @@ fn check_presenters(plan: &Plan) -> Result<(), String> {
         && exact_core_plan::access_actions(plan)
     {
         "aria-actions requires --cfg exact_native --cfg exact_access_actions"
+    } else if cfg!(target_os = "android")
+        && !(native && cfg!(exact_access_sets))
+        && exact_core_plan::access_sets(plan)
+    {
+        "An app's own list box, tree or grid requires --cfg exact_native --cfg exact_access_sets"
     } else if !(native && cfg!(exact_date_input)) && needs_date_picker(plan) {
         "date inputs require --cfg exact_native --cfg exact_date_input"
     } else if let Err(error) =
