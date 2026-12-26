@@ -6,7 +6,8 @@
 
 use crate::scroll_bounds::Parents;
 use crate::{err, fieldset, LowerError, Lowerer, Ref, Ty};
-use contract_syntax::{Attr, Component, Expr, Node, Span};
+use contract_syntax::inline::{device_names, hoisted};
+use contract_syntax::{Attr, Component, Expr, Node, Span, EXACT_RM_RESOURCE};
 use exact_plan::{
     ActionsId, ActionsRange, ArgsRange, ArmsId, ComponentDefsId, ComponentSlotsRow,
     ComponentUsesRow, DerivesId, DerivesRange, NodesId, RegionKind, ResourcesId, SlotsId,
@@ -62,6 +63,8 @@ pub(crate) struct CompiledDef<'a> {
     local_actions: Vec<ActionsId>,
     /// Whether this def emitted a `component_def_frames` row or uses Slice-B features.
     framed: bool,
+    /// Root names introduced when expansion copies a child that reads a device fact.
+    facts: Vec<&'a str>,
     derives: Vec<usize>,
     pub(crate) component: &'a Component,
 }
@@ -222,9 +225,6 @@ pub(crate) fn component_reads(
     component: &Component,
     web_target: bool,
 ) -> (BTreeSet<&str>, Vec<usize>) {
-    if component.props.is_empty() && component.injects.is_empty() && component.derives.is_empty() {
-        return Default::default();
-    }
     let (mut names, mut bound) = (BTreeSet::new(), Vec::new());
     view_reads(&component.view, web_target, &mut names, &mut bound);
     crate::components_frames::extra_framed_reads(component, web_target, &mut names);
@@ -291,6 +291,12 @@ impl<'a> Lowerer<'a> {
             .collect();
         let grouped =
             crate::components_frames::grouped_calls(self.root, &comp_by_name, self.cx.native_scene);
+        let facts: BTreeSet<_> = called_comps
+            .iter()
+            .skip(1)
+            .flat_map(device_names)
+            .map(|(name, _)| name)
+            .collect();
         let mut roots = BTreeMap::new();
         for (name, context) in defs.keys() {
             let Some(&(ci, c)) = comp_by_name.get(name.as_str()) else {
@@ -463,6 +469,10 @@ impl<'a> Lowerer<'a> {
                     slots,
                     local_actions,
                     framed,
+                    facts: read
+                        .into_iter()
+                        .filter(|name| facts.contains(*name))
+                        .collect(),
                     derives,
                     component: c,
                 },
@@ -501,7 +511,7 @@ impl<'a> Lowerer<'a> {
         let mut child_templates = None;
         for def in self.components.defs.values().cloned().collect::<Vec<_>>() {
             let (c, ct) = (def.component, &self.types.components[def.ci]);
-            let scope = self.types.component_scope(c, ct);
+            let mut scope = self.types.component_scope(c, ct);
             let mut tables = Mappings::new(c);
             tables.slots = def.slots.clone();
             tables.slot_names = crate::root_names::slots(c);
@@ -522,39 +532,38 @@ impl<'a> Lowerer<'a> {
             tables.action_names = action_names;
             tables.action_prop_types = action_prop_types;
             tables.active = (def.ci, def.props, Some(def.instance));
-            for r in &c.resources {
-                let name = contract_syntax::inline::hoisted(&c.name, &r.name);
-                let Some((contract_types::Ref::Resource(i), _)) =
-                    self.sharing.root_scope.lookup(&name)
-                else {
+            let media = matches!(
+                scope.lookup(EXACT_RM_RESOURCE),
+                Some((Ref::Resource(u32::MAX), _))
+            )
+            .then_some(EXACT_RM_RESOURCE);
+            let own = c
+                .resources
+                .iter()
+                .map(|r| (hoisted(&c.name, &r.name), r.span));
+            let shared = def
+                .facts
+                .into_iter()
+                .chain(media)
+                .map(|name| (name.to_owned(), c.span));
+            let mut bindings = Vec::new();
+            for (name, span) in own.chain(shared) {
+                let Some((Ref::Resource(i), ty)) = self.sharing.root_scope.lookup(&name) else {
                     return err(
                         "lower-uninlined-use",
                         format!("missing hoisted device fact `{name}`"),
-                        r.span,
+                        span,
                     );
                 };
+                // Keep the local indices first. A copy uses the root's name.
+                let n = tables.resources.len();
+                if n >= c.resources.len() {
+                    bindings.push((name, Ref::Resource(n as u32), ty.clone()));
+                }
                 tables.resources.push(root_resources[i as usize]);
             }
-            // Only the root owns the media-query viewport: `component_scope` gives every other
-            // component an unbound `@exact_rm`, so bind the root's resource here.
-            let mut scope = scope;
-            if let (
-                Some((contract_types::Ref::Resource(u32::MAX), ty)),
-                Some((contract_types::Ref::Resource(i), _)),
-            ) = (
-                scope.lookup(contract_syntax::EXACT_RM_RESOURCE),
-                self.sharing
-                    .root_scope
-                    .lookup(contract_syntax::EXACT_RM_RESOURCE),
-            ) {
-                let bound = contract_types::Ref::Resource(tables.resources.len() as u32);
-                let frame = vec![(
-                    contract_syntax::EXACT_RM_RESOURCE.to_owned(),
-                    bound,
-                    ty.clone(),
-                )];
-                tables.resources.push(root_resources[i as usize]);
-                scope.push(frame);
+            if !bindings.is_empty() {
+                scope.push(bindings);
             }
             // The router is the root's too. A component that a route names can read it, and so
             // can a copy of one in this body.

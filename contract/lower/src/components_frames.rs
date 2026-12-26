@@ -569,7 +569,9 @@ pub(crate) fn prune_nested_dag(
         };
         c.states.is_empty()
             && c.actions.is_empty()
-            && c.resources.is_empty()
+            && c.resources
+                .iter()
+                .all(contract_syntax::inline::reads_device)
             && c.mutations.is_empty()
             && c.tasks.is_empty()
             && c.sequences.is_empty()

@@ -1156,7 +1156,7 @@ component Field(id: string):
 }
 
 #[test]
-fn a_shared_body_can_inline_a_helper_beside_a_device_reader() {
+fn a_shared_body_can_copy_a_reader_beside_another_reader() {
     let source = r#"type Viewport = { width: number }
 component App:
   view:
@@ -1169,8 +1169,9 @@ component Card(label: string):
     row:
       Caption(label=label)
 component Caption(label: string):
+  resource vp = exactViewport() as shape Viewport
   view:
-    if label != "":
+    if label != "" && vp.width > 400:
       text label
 component Width:
   resource vp = exactViewport() as shape Viewport
@@ -1180,7 +1181,7 @@ component Width:
     let (compiled, inline) = accepted(source);
     assert_eq!(compiled.component_defs.len(), 1);
     assert_eq!(compiled.str(compiled.component_defs[0].name), "Card");
-    assert_eq!(compiled.resources.len(), 1);
+    assert_eq!(compiled.resources.len(), 2);
     compare(
         "shared card",
         (Outcome::Accepted(compiled), Outcome::Accepted(inline)),

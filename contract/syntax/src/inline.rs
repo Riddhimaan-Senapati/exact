@@ -90,6 +90,14 @@ pub fn hoisted(component: &str, name: &str) -> String {
     format!("{name}@{component}")
 }
 
+/// The names expansion gives to this child's shared device facts.
+pub fn device_names(c: &Component) -> impl Iterator<Item = (String, &ResourceDecl)> {
+    c.resources
+        .iter()
+        .filter(|r| reads_device(r))
+        .map(|r| (hoisted(&c.name, &r.name), r))
+}
+
 /// The root's view with every component use inlined.
 pub fn inline(file: &File) -> Result<Vec<Node>, SyntaxError> {
     Ok(expand(file)?.root.view)
@@ -557,13 +565,8 @@ fn expand_once(
     };
     // Only the app owns the device facts shared by all instances.
     if app_root {
-        for c in file.components.iter().skip(1) {
-            for r in c.resources.iter().filter(|r| reads_device(r)) {
-                root.resources.push(ResourceDecl {
-                    name: hoisted(&c.name, &r.name),
-                    ..r.clone()
-                });
-            }
+        for (name, r) in file.components.iter().skip(1).flat_map(device_names) {
+            root.resources.push(ResourceDecl { name, ..r.clone() });
         }
     }
     // The router precedes authored initializers. Type checking supplies its type,
