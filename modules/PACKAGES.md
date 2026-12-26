@@ -622,10 +622,9 @@ On macOS the definition opens beside the word, and `lookUp` answers `true` at
 once. `element` is the `id` of the element that shows the word, which can be
 one word or a whole sentence. Without it, the definition opens at the element
 that was pressed. Nothing opens and `lookUp` answers `false` if the word is
-scrolled out of sight, if no element has the `id`, or if more than one element
-in the open has it. A covered screen in a navigation stack, or an `inert` part
-of the view, can use the same `id`: the definition opens at the element that is
-neither covered nor `inert`.
+scrolled out of sight, if no element has the `id`, or if several elements on
+the open screen have it. An element on a covered screen of a navigation stack
+or in an `inert` part of the view does not count, so it can use the same `id`.
 
 ### `@exact/in-app-browser`
 
