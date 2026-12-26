@@ -4549,6 +4549,7 @@ dependencies = [
  "exact-svg-parse",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
