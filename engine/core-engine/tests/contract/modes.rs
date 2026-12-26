@@ -265,6 +265,80 @@ fn an_edited_design_keeps_the_mode() {
     assert_eq!(app.background("bar"), [0xffffffff, 0x223344ff]);
 }
 
+/// The development reader answers for the mode on the screen.
+#[cfg(feature = "development")]
+#[test]
+fn a_development_snapshot_reads_the_mode_of_the_window() {
+    let source = r#"component App:
+  action dim:
+    setMode("dark-style", "dim")
+  view:
+    column background-color="surface.bar" testId="bar":
+      column -exact-mode="dark-style=blue" background-color="surface.bar" testId="pinned" height=9
+      button "Dim" press=dim testId="dim"
+"#;
+    let mut app = Shown::open(&compile(DESIGN, source));
+    app.press("dim");
+    let [bar, pinned] = ["bar", "pinned"].map(|id| app.node(id));
+    let snapshot = app.engine.style_snapshot().unwrap();
+    let mode = |value: &str| vec![("dark-style".to_owned(), value.to_owned())];
+    assert_eq!(snapshot.modes(), mode("dim"));
+    for (node, value, dark) in [(bar, "dim", "#1e2732"), (pinned, "blue", "#0000ff")] {
+        assert_eq!(snapshot.modes_of_view(node), Some(mode(value)));
+        let shown = format!("light-dark(#ffffff, {dark})");
+        assert_eq!(
+            snapshot.node(node).unwrap().style.background_color,
+            exact_kernel_style::ColorValue::parse_light_dark(&shown),
+        );
+    }
+}
+
+/// A theme picker gives each swatch its mode from a row or through a component.
+#[test]
+fn a_pin_can_come_from_a_row_or_a_component_prop() {
+    let source = r#"type Theme = {
+  id: string
+  pin: string
+}
+
+component App:
+  state themes = [Theme(id="black", pin="dark-style=black"), Theme(id="dim", pin="dark-style=dim")]
+  action blue:
+    setMode("dark-style", "blue")
+  action turn:
+    themes = [Theme(id="black", pin="dark-style=dim"), Theme(id="dim", pin="sepia")]
+  view:
+    column:
+      for theme in themes key=theme.id:
+        column -exact-mode=theme.pin background-color="surface.bar" height=9
+        Swatch(pin=theme.pin)
+      button "Blue" press=blue testId="blue"
+      button "Turn" press=turn testId="turn"
+
+component Swatch(pin: string):
+  view:
+    column -exact-mode=pin background-color="surface.bar" height=9
+"#;
+    let mut app = Shown::open(&compile(DESIGN, source));
+    let dark = |app: &Shown| {
+        let rows = app.scene.rows::<exact_scene::Paint>().iter();
+        let mut dark = Vec::from_iter(rows.map(|(_, row)| row.0.background_dark));
+        // Each colour is in a row and in its component.
+        dark.retain(|colour| *colour != 0);
+        dark.sort();
+        dark
+    };
+    const BLACK: u32 = 0x000000ff;
+    const DIM: u32 = 0x1e2732ff;
+    const BLUE: u32 = 0x0000ffff;
+    assert_eq!(dark(&app), [BLACK, BLACK, DIM, DIM]);
+    app.press("blue");
+    assert_eq!(dark(&app), [BLACK, BLACK, DIM, DIM]);
+    // A pin the design does not declare pins nothing.
+    app.press("turn");
+    assert_eq!(dark(&app), [BLUE, BLUE, DIM, DIM]);
+}
+
 /// A pin holds its subtree in a mode on the axes it names. An inner pin wins on its own axis,
 /// and text that inherits its colour takes the colour of the mode around it.
 #[test]

@@ -41,6 +41,39 @@ fn every_native_host_takes_an_axis_that_changes_colours() {
     assert!(refused.is_empty(), "{refused:#?}");
 }
 
+/// A fixed token that names a tint role is refused too.
+#[test]
+fn a_native_host_names_a_tint_role_that_a_mode_gives_a_token() {
+    for (role, theme) in [
+        (
+            "`AccentColor` in `surface.page`",
+            "  surface.page = AccentColor\n    when density=compact: #112233\n",
+        ),
+        (
+            "`-exact-link` in `surface.page`",
+            "  surface.page = #112233\n    when density=compact: -exact-link\n",
+        ),
+    ] {
+        for host in HOSTS {
+            let report = check(host, theme, "");
+            assert_eq!(report.exit_code, 1, "{host}: {role}");
+            let named = |f: &exact_diag::Diagnostic| {
+                f.message.contains(role) && f.message.contains("its own colour in every mode")
+            };
+            assert!(
+                report.findings.iter().any(named),
+                "{host}: {:?}",
+                report.findings
+            );
+        }
+    }
+    let label = "  surface.page = -exact-label\n    when density=compact: #112233\n";
+    for host in HOSTS {
+        let report = check(host, label, "");
+        assert_eq!(report.exit_code, 0, "{host}: {:?}", report.findings);
+    }
+}
+
 #[test]
 fn a_native_host_names_each_other_token_that_an_axis_changes() {
     let theme = format!(

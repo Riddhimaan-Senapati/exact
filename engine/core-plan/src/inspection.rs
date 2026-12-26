@@ -510,15 +510,11 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
                 // An open binding has already passed the selected paint reader.
                 let explicit = !closed
                     || code::guarded_values::<SELECT>(p, &b, |v| {
-                        let decl = (unit.parse)(p, &b, &v);
-                        #[cfg(exact_theme_modes)]
-                        let decl = decl.map(|decl| decl.in_modes()[0].clone());
-                        matches!(
-                            decl,
-                            Some(Declaration::Paint(op))
-                                if !matches!(op.value, paint::PaintValue::Current)
-                        )
-                        .then_some(())
+                        let decl = (unit.parse)(p, &b, &v)?;
+                        let explicit = |d: &Declaration| {
+                            matches!(d, Declaration::Paint(op) if !matches!(op.value, paint::PaintValue::Current))
+                        };
+                        decl.in_modes().iter().all(explicit).then_some(())
                     })
                     .is_some();
                 c.border = u8::from(explicit) << side;

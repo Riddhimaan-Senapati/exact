@@ -118,7 +118,7 @@ pub(super) const OPENED: exact_core_plan::AtomLink = exact_core_plan::AtomLink {
     paint: |plan, styles, name| {
         let _profiles = style::bind_profiles(plan);
         let _theme = style::theme_batch::bind(plan);
-        paint(plan, name, &StyleTable::decode(styles).ok()?).ok()
+        paint(plan, name, &decode(plan, "atom", styles).ok()?).ok()
     },
     colour: |plan, text| {
         style::theme_pairs(plan)

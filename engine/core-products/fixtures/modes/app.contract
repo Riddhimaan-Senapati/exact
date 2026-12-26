@@ -1,5 +1,12 @@
+type Theme = {
+  id: string
+  pin: string
+}
+
 component App:
   state chosen = false
+  state wanted = "dark-style=dim"
+  state themes = [Theme(id="black", pin="dark-style=black"), Theme(id="dim", pin="dark-style=dim")]
   action dim:
     setMode("dark-style", "dim")
   action black:
@@ -18,7 +25,14 @@ component App:
       column -exact-mode="dark-style=dim" background-color="surface.page" height=10:
         column -exact-mode=(chosen ? "dark-style=black brand=green" : "") background-color="surface.bar" height=5
         text "Preview"
+      for theme in themes key=theme.id:
+        column -exact-mode=theme.pin background-color="surface.page" height=5
+      Swatch(pin=chosen ? "brand=green" : wanted)
       button "Dim" press=dim testId="dim"
       button "Black" press=black testId="black"
       button "Green" press=green testId="green"
       button "Choose" press=choose testId="choose"
+
+component Swatch(pin: string):
+  view:
+    column -exact-mode=pin color-scheme="dark" background-color="surface.bar" height=5

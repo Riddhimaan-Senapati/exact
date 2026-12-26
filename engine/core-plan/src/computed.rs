@@ -363,6 +363,7 @@ pub fn open_style_supported(p: P) -> bool {
                 | P::TEXT_BOX_TRIM
                 | P::TEXT_BOX_EDGE
         )
+        || cfg!(exact_theme_modes) && p == P::MODE
 }
 
 /// Lightweight scalar-only runtime binding for product links with open style expressions
@@ -1083,6 +1084,17 @@ impl BoundStyle for Alternatives {
 }
 
 impl Declaration {
+    /// The declaration as each mode has it. What a host can draw or must link depends on all
+    /// of them, so a check reads a declaration through this.
+    #[inline]
+    pub fn in_modes(&self) -> &[Declaration] {
+        #[cfg(exact_theme_modes)]
+        if let Self::Moded(moded) = self {
+            return &moded.values;
+        }
+        core::slice::from_ref(self)
+    }
+
     /// Box values an open binding can parse. Precomputed choices exclude
     /// letter spacing and add display and horizontal overflow.
     pub fn supports_box_value(p: P) -> bool {

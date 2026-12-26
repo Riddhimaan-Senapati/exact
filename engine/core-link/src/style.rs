@@ -264,14 +264,17 @@ pub(super) fn literal_pair(colour: ColorValue) -> Option<[u32; 2]> {
 }
 
 pub(super) fn theme_colour_value<'p>(plan: &'p Plan, name: &str) -> Option<&'p str> {
-    exact_core_plan::theme_colour_with(plan, name, |css| {
-        exact_kernel_style::Color::parse(css).is_some()
-            || matches!(
-                ColorValue::parse_light_dark(css),
-                Some(ColorValue::LightDark(..) | ColorValue::Wide(_))
-            )
-            || roles::role(css).is_some_and(|role| !roles::tint(role))
-    })
+    exact_core_plan::theme_colour_with(plan, name, own_colour)
+}
+
+/// Whether a token's text is a colour of its own, which no tint around it decides.
+pub(crate) fn own_colour(css: &str) -> bool {
+    exact_kernel_style::Color::parse(css).is_some()
+        || matches!(
+            ColorValue::parse_light_dark(css),
+            Some(ColorValue::LightDark(..) | ColorValue::Wide(_))
+        )
+        || roles::role(css).is_some_and(|role| !roles::tint(role))
 }
 
 fn fixed_or_pair<T>(colour: ColorValue, fixed: fn(u32) -> T, pair: fn([u32; 2]) -> T) -> Option<T> {

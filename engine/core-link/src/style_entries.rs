@@ -541,6 +541,12 @@ pub(super) fn style_entries<const EMIT: bool>(
                     {
                         table_choices.insert(binding);
                     }
+                    if id == StyleId::Mode {
+                        open_values.insert(format!(
+                            "if b.id == {} {{ return Some(Set(exact_core_plan::modes::pin(p, v.as_str()?))); }}",
+                            b.id
+                        ));
+                    }
                     let lengths = style::open_lengths(p, &b, index, parse_fn);
                     for (v, d) in lengths.fixed {
                         if operand
