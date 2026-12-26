@@ -92,13 +92,14 @@ A native view, such as a module's widget or a map, erases text, images and borde
 
 `exact check android` refuses these, which other platforms accept:
 
-- `input type="file"`: Android has no document picker for it yet.
+- `input type="file"`. To open and save files, [install the documents module](../../../@main/modules/AUTHORING.md#edit-documents-in-place-on-android).
 - A `transition` that animates `opacity`, `rotate` or `translate` on a box with a `gesture` or beside an entry Android cannot play. Remove `transform-origin` from a box that slides. See [Motion](../motion.md).
 - A `rotate` that turns outside the display plane or moves an element with children. On a painted leaf (`view`, `text`, `image` or `button` with no children), use a number of degrees such as `rotate=(distance * 5)` or choose between literal angles with `rotate=(picked ? "90deg" : "0deg")`.
 - `-exact-layout-transition` on a `scroll`, a box with `overflow="auto"` or `"scroll"`, a field, a video, a native view or a `button` with children. Put it on a `view` around the element. A `dialog` or a popover cannot play one either.
 - `copyText` unless clipboard write access is granted in `app.json`.
 - `user-select="text"` on a container or in a `button`, and on a `text` with runs, a `contextmenu` or a style that Exact shapes itself, such as `overflow-wrap="anywhere"` or `text-align="justify"`. Put it on each plain `text`. A long press then selects a word, and the reader can drag the handles, choose **Copy** or **Select all**, and scroll meanwhile. TalkBack reads these texts but cannot select in them yet.
 - An SVG `path` whose `d` changes with state. Bind its fill, stroke or color instead.
+- A `for` loop inside an `svg`. Put the loop around the `svg`, so that each item draws its own.
 
 An `image` decodes raster files only: name a PNG, or draw the picture with an inline `svg`.
 
