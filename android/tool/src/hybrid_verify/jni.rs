@@ -1,6 +1,7 @@
 use super::{parse_nm_symbol_line, HashSet, Result};
 use exact_core_plan::{
-    lists, needs_date_picker, needs_time_picker, open_url_required, share_required, wakelock_required,
+    lists, needs_date_picker, needs_time_picker, open_url_required, share_required,
+    wakelock_required,
 };
 use exact_plan::Plan;
 

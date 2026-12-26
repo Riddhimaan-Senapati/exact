@@ -108,7 +108,11 @@ fn only_apps_with_a_date_or_a_select_ship_its_picker() {
         for present in [none, date, time, menu] {
             assert_eq!(ships(present), picker == present, "{control}, {present:?}");
         }
-        for stub in ["ExactPickerHostStubKt", "TimePickerStubKt", "SelectMenuStubKt"] {
+        for stub in [
+            "ExactPickerHostStubKt",
+            "TimePickerStubKt",
+            "SelectMenuStubKt",
+        ] {
             let classes: Vec<_> = picker.iter().copied().chain([stub]).collect();
             assert!(!ships(&classes), "{control}, {stub}");
         }
