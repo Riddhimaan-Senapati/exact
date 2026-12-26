@@ -1,5 +1,5 @@
 //! Answer the calls of `@exact/clipboard` in the window that sent them (LLP 1172.008 E3).
-use crate::providers::{Json, Package, Presentation, Sender};
+use crate::providers::{Json, Notice, Package, Sender};
 use exact_module_schema::local::clipboard::{CHANGES, MAX_READ_BYTES, READ_TEXT};
 use futures_channel::mpsc::{unbounded, UnboundedReceiver};
 use futures_util::{
@@ -22,22 +22,27 @@ impl Package {
     }
 }
 
-/// The reads that wait for the clipboard's owner. Dropping them ends them.
+/// The calls that use the clipboard, and the reads that wait for its owner. Dropping them ends them.
 pub(super) struct Reads {
-    pub requests: UnboundedReceiver<Presentation>,
+    pub requests: UnboundedReceiver<Notice>,
     pub wait: Duration,
 }
 
 impl Reads {
-    pub fn new(requests: UnboundedReceiver<Presentation>) -> Self {
+    pub fn new(requests: UnboundedReceiver<Notice>) -> Self {
         let wait = WAIT;
         Self { requests, wait }
     }
 
-    /// Answers each read when its text arrives, whatever the window shows meanwhile.
-    pub async fn serve(self, parent: &Window) {
-        let wait = self.wait;
-        let answer = |mut request: Presentation| async move {
+    /// Starts the calls in their order, and answers each read when its text arrives, whatever
+    /// the window shows meanwhile. `write` does the calls that have no operation here.
+    pub async fn serve(self, parent: &Window, write: impl Fn(Notice)) {
+        let (wait, write) = (self.wait, &write);
+        let answer = |notice| async move {
+            let mut request = match notice {
+                Notice::Read(request) => request,
+                notice => return write(notice),
+            };
             if request.operation == CHANGES {
                 if let Some(page) = request.sender().filter(|_| request.live()) {
                     follow(parent, page).await;
@@ -369,6 +374,75 @@ mod tests {
         serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap()
     }
 
+    /// An app of `clipboard_app` in a window that has the focus.
+    #[cfg(feature = "clipboard-rich")]
+    struct Page {
+        host: std::cell::RefCell<crate::Host<Services, ()>>,
+        window: Window,
+        serving: Option<glib::JoinHandle<()>>,
+    }
+
+    #[cfg(feature = "clipboard-rich")]
+    impl Page {
+        fn open(app: &str) -> Self {
+            let (plan, bytes, grants) = clipboard_app(app);
+            let package = Package::clipboard_reader(&bytes).unwrap();
+            let mut calls =
+                Services::start(&plan, vec![package], grants, None, Target::Linux).unwrap();
+            let registry = views::Registry::bind(&plan, &calls, &[]).unwrap();
+            let inbox = editor::Inbox::connect(&mut calls, &[], &registry).unwrap();
+            let foreground = calls.foreground.clone();
+            let window = Window::new();
+            window.present();
+            let none = None::<&ContentProvider>;
+            window.clipboard().set_content(none).unwrap();
+            let card = Rc::new(DialogSlot::new(&gtk4::Overlay::new()));
+            let serving = {
+                let window = window.clone();
+                glib::spawn_future_local(async move { editor::serve(inbox, &window, card).await })
+            };
+            until("the focus", || foreground.active());
+
+            let links = exact_linux_api::providers::links(&plan);
+            let host =
+                crate::Host::<Services, ()>::boot_product(plan, "/", calls, (), (480, 720), links);
+            Self {
+                host: host.unwrap().into(),
+                window,
+                serving: Some(serving),
+            }
+        }
+
+        fn text(&self, id: &str) -> Option<String> {
+            let mut host = self.host.borrow_mut();
+            host.settle().unwrap();
+            host.frame().unwrap();
+            host.text(id)
+        }
+
+        fn shows(&self, id: &str, expected: &str) {
+            until(expected, || self.text(id).as_deref() == Some(expected));
+        }
+
+        fn press(&self, id: &str) {
+            let mut host = self.host.borrow_mut();
+            let button = host.find(id).unwrap();
+            host.press(button).unwrap();
+            host.settle().unwrap();
+        }
+
+        fn has(&self, id: &str) -> bool {
+            self.host.borrow().find(id).is_some()
+        }
+    }
+
+    #[cfg(feature = "clipboard-rich")]
+    impl Drop for Page {
+        fn drop(&mut self) {
+            end(self.serving.take().unwrap());
+        }
+    }
+
     #[gtk4::test]
     #[ignore = "requires a GTK display"]
     #[cfg(feature = "clipboard-rich")]
@@ -376,53 +450,20 @@ mod tests {
         if let Some(file) = std::env::var_os(READER) {
             return read_as_another_app(&file);
         }
-        let (plan, bytes, grants) = clipboard_app("copy");
-        let package = Package::clipboard_reader(&bytes).unwrap();
-        let mut calls = Services::start(&plan, vec![package], grants, None, Target::Linux).unwrap();
-        let registry = views::Registry::bind(&plan, &calls, &[]).unwrap();
-        let inbox = editor::Inbox::connect(&mut calls, &[], &registry).unwrap();
-        let foreground = calls.foreground.clone();
-        let window = Window::new();
-        window.present();
-        let clipboard = window.clipboard();
-        clipboard.set_content(None::<&ContentProvider>).unwrap();
-        let card = Rc::new(DialogSlot::new(&gtk4::Overlay::new()));
-        let serving = {
-            let window = window.clone();
-            glib::spawn_future_local(async move { editor::serve(inbox, &window, card).await })
-        };
-        until("the focus", || foreground.active());
-
-        let links = exact_linux_api::providers::links(&plan);
-        let host =
-            crate::Host::<Services, ()>::boot_product(plan, "/", calls, (), (480, 720), links);
-        let host = std::cell::RefCell::new(host.unwrap());
-        let shows = |id: &str, expected: &str| {
-            until(expected, || {
-                let mut host = host.borrow_mut();
-                host.settle().unwrap();
-                host.frame().unwrap();
-                host.text(id).as_deref() == Some(expected)
-            });
-        };
-        let press = |id: &str| {
-            let mut host = host.borrow_mut();
-            let button = host.find(id).unwrap();
-            host.press(button).unwrap();
-            host.settle().unwrap();
-        };
+        let page = Page::open("copy");
+        let clipboard = page.window.clipboard();
         let name =
             "desktop::clipboard_read::tests::another_app_reads_each_kind_and_the_page_follows_them";
         let html = |html: &str| {
             format!(r#"<meta http-equiv="content-type" content="text/html; charset=utf-8">{html}"#)
         };
-        shows("offered", "nothing");
-        assert!(host.borrow().find("paste").is_none());
+        page.shows("offered", "nothing");
+        assert!(!page.has("paste"));
 
-        press("message");
-        shows("copied", "<b>Tea</b> at four");
-        shows("offered", "text html");
-        assert!(host.borrow().find("paste").is_some());
+        page.press("message");
+        page.shows("copied", "<b>Tea</b> at four");
+        page.shows("offered", "text html");
+        assert!(page.has("paste"));
         assert_eq!(
             found(name),
             json!({
@@ -430,11 +471,11 @@ mod tests {
                 "text/plain;charset=utf-8": "*Tea* at four",
             })
         );
-        press("derived");
-        shows("copied", "<b>Tea</b> at five");
+        page.press("derived");
+        page.shows("copied", "<b>Tea</b> at five");
         assert_eq!(found(name)["text/plain;charset=utf-8"], "Tea at five");
-        press("address");
-        shows("offered", "text url html");
+        page.press("address");
+        page.shows("offered", "text url html");
         assert_eq!(
             found(name),
             json!({
@@ -445,8 +486,8 @@ mod tests {
                 "text/plain;charset=utf-8": "https://example.org/käse?a=1&b=2",
             })
         );
-        press("bare");
-        shows("offered", "text url");
+        page.press("bare");
+        page.shows("offered", "text url");
         assert_eq!(
             found(name),
             json!({
@@ -457,13 +498,66 @@ mod tests {
 
         // The clipboard changes without the app.
         clipboard.set_text("npm run build");
-        shows("offered", "text");
+        page.shows("offered", "text");
         let pixels = glib::Bytes::from_static(&[0; 4]);
         let format = gdk::MemoryFormat::R8g8b8a8;
         let picture: Texture = gdk::MemoryTexture::new(1, 1, format, &pixels, 4).upcast();
         clipboard.set_texture(&picture);
-        shows("offered", "image");
-        assert!(host.borrow().find("paste").is_none());
-        end(serving);
+        page.shows("offered", "image");
+        assert!(!page.has("paste"));
+    }
+
+    #[gtk4::test]
+    #[ignore = "requires a GTK display"]
+    #[cfg(all(feature = "clipboard", feature = "clipboard-rich"))]
+    fn a_press_reads_and_writes_the_clipboard_in_its_order() {
+        if let Some(file) = std::env::var_os(READER) {
+            return read_as_another_app(&file);
+        }
+        let page = Page::open("order");
+        let name =
+            "desktop::clipboard_read::tests::a_press_reads_and_writes_the_clipboard_in_its_order";
+        let plain = |text: &str| json!({ "text/plain;charset=utf-8": text });
+
+        page.press("plain-last");
+        page.shows("offered", "text");
+        assert_eq!(found(name), plain("Tea at five"));
+        page.press("link-last");
+        page.shows("held", "Tea at six");
+        page.shows("offered", "a link");
+        assert_eq!(
+            found(name),
+            json!({
+                "text/uri-list": "https://example.org/tea\r\n",
+                "text/plain;charset=utf-8": "https://example.org/tea",
+            })
+        );
+        page.press("plain-after-read");
+        page.shows("held", "https://example.org/cake");
+        page.shows("offered", "text");
+        assert_eq!(found(name), plain("Tea at seven"));
+    }
+
+    #[gtk4::test]
+    #[ignore = "requires a GTK display"]
+    #[cfg(feature = "clipboard-rich")]
+    fn the_page_learns_the_kinds_when_its_window_becomes_active_again() {
+        let page = Page::open("copy");
+        let clipboard = page.window.clipboard();
+        clipboard.set_text("npm run build");
+        page.shows("offered", "text");
+
+        let other = Window::new();
+        other.present();
+        until("the other window", || {
+            other.is_active() && !page.window.is_active()
+        });
+        clipboard.set_content(None::<&ContentProvider>).unwrap();
+        while glib::MainContext::default().iteration(false) {}
+        assert_eq!(page.text("offered").as_deref(), Some("text"));
+
+        other.destroy();
+        page.window.present();
+        page.shows("offered", "nothing");
     }
 }

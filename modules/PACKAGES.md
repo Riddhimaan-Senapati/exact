@@ -524,6 +524,10 @@ as `日`.
 browsers, also get it as one. The call fails with `INVALID_URL` for an
 address without a scheme, or with a space in it.
 
+On Linux, the calls of a press run in their order, so its last write stays on
+the clipboard. On the web, write once in a press: after two writes, either can
+be the one that stays.
+
 ```contract
 use writeHtml, writeUrl from "@exact/clipboard"
 

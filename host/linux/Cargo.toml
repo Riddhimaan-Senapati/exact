@@ -197,7 +197,7 @@ text-export = ["exact-core-plan/text-export"]
 range-text = ["exact-core-plan/range-text"]
 clipboard = ["providers", "dep:exact-pkg-clipboard"]
 # The clipboard package, for an app that calls more of it than `writeText`.
-clipboard-read = ["providers"]
+clipboard-read = ["providers", "exact-core-engine/clipboard-order"]
 # `writeHtml` and `writeUrl`, with the sanitizer.
 clipboard-rich = ["clipboard-read", "dep:exact-pkg-clipboard"]
 notifications = ["providers"]

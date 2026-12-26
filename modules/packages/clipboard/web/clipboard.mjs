@@ -16,7 +16,15 @@ const PNG_SIGNATURE = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 
 const ALLOWED_PNG_CHUNKS = new Set([
   "IHDR", "PLTE", "IDAT", "IEND", "tRNS", "acTL", "fcTL", "fdAT", "sRGB", "gAMA", "pHYs", "cHRM",
 ]);
-const ALLOWED_TAGS = new Set([
+
+function makeError(code, message) {
+  const err = new Error(message);
+  err.code = code;
+  return err;
+}
+
+const isAlpha = (c) => (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+/*markup{*/const ALLOWED_TAGS = new Set([
   "a", "b", "blockquote", "br", "code", "div", "em", "h1", "h2", "h3", "h4", "h5", "h6", "hr",
   "i", "li", "ol", "p", "pre", "rp", "rt", "ruby", "span", "strong", "table", "tbody", "td", "th",
   "thead", "tr", "u", "ul",
@@ -33,16 +41,8 @@ const ALLOWED_SCHEMES = ["http://", "https://", "mailto:"];
 const NAMED_ENTITIES = [["amp;", "&"], ["lt;", "<"], ["gt;", ">"], ["quot;", '"'], ["apos;", "'"]];
 const ESCAPES = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;", "\0": "�" };
 const EOF = Symbol("eof");
-
-function makeError(code, message) {
-  const err = new Error(message);
-  err.code = code;
-  return err;
-}
-
 const isSpace = (c) => c === 9 || c === 10 || c === 12 || c === 13 || c === 32;
-const isAlpha = (c) => (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
-/*markup{*/const asciiLower = (s) => s.replace(/[A-Z]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) + 32));
+const asciiLower = (s) => s.replace(/[A-Z]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) + 32));
 const escapeText = (text) => text.replace(/[&<>"'\0]/g, (ch) => ESCAPES[ch]);
 
 function digitValue(c, radix) {

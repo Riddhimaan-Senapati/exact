@@ -81,7 +81,14 @@ component App
     }
     let clipboard = std::fs::read_to_string(addressed(&out, scripts[2]).unwrap()).unwrap();
     assert!(clipboard.contains("writeText"));
-    for unused in ["sanitizeHtml", "writeHtml", "writeUrl", "text/html"] {
+    for unused in [
+        "sanitizeHtml",
+        "writeHtml",
+        "writeUrl",
+        "text/html",
+        "blockquote",
+        "mailto:",
+    ] {
         assert!(!clipboard.contains(unused), "{unused}: {clipboard}");
     }
 }
