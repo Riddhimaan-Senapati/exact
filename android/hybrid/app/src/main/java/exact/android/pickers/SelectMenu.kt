@@ -57,16 +57,16 @@ internal fun SceneState.readSelect(node: SceneNode, buf: ByteBuffer): FieldHints
 
 /**
  * Take over from any open menu, unless the select cannot open one. New options leave the menu as it
- * is, so that no other option comes under a finger. The session finds the chosen one again.
+ * is, so that no other option comes under a finger. The session finds the chosen one again. The menu
+ * closes when nothing is left to choose.
  */
 internal fun SceneState.beginMenu(id: Int, generation: Int, root: Int): OpenMenu? {
-    val choices = selects[id] ?: return null
     val menu = OpenMenu {
         val node = nodes[id]
-        id in selects && node != null && isCanvasTargetLive(this, id, generation, root) && node.isPressable &&
-            !node.isDisabled && !node.isPointerNone
+        node != null && isCanvasTargetLive(this, id, generation, root) && node.isPressable && !node.isDisabled &&
+            !node.isPointerNone && selects[id]?.options.orEmpty().any { it.enabled }
     }
-    if (choices.options.none { it.enabled } || !menu.live()) return null
+    if (!menu.live()) return null
     dismissMenu()
     openMenu = menu
     return menu

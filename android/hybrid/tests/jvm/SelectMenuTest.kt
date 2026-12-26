@@ -72,12 +72,19 @@ internal fun testSelectMenus(emptyScene: () -> ByteArray) {
     scene.reconcileMenu()
     check(!blocked.live() && dismissed == 2) { "a disabled select closes its menu" }
     node.flags = FLAG_PRESSABLE
-    checkNotNull(tap())
-    scene.applyDelta(delta(renamed.map { it.copy(enabled = false) }, -1))
+    for (left in listOf(emptyList(), renamed.map { it.copy(enabled = false) })) {
+        scene.applyDelta(delta(renamed, 1))
+        val emptied = checkNotNull(tap())
+        val before = dismissed
+        scene.applyDelta(delta(left, -1))
+        check(!emptied.live() && dismissed == before + 1) { "a menu closes when nothing is left to choose" }
+    }
     requireHybridEquals(null, tap(), "nothing to choose")
     requireHybridEquals("Size", node.label, "no selection to read")
+    scene.applyDelta(delta(renamed, 1))
+    val removed = checkNotNull(tap())
     scene.applyDelta(emptyScene())
-    check(scene.selects.isEmpty() && dismissed == 3) { "a removed select closes its menu and drops its options" }
+    check(scene.selects.isEmpty() && !removed.live()) { "a removed select closes its menu and drops its options" }
     scene.applyDelta(delta(sizes, 0, whole = true))
     val before = dismissed
     checkNotNull(tap())
