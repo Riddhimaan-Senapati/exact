@@ -1,4 +1,14 @@
 use super::*;
+use exact_core_engine::CoreEngine;
+
+fn open_reader(plan: &Plan) -> (CoreEngine, Snapshot) {
+    let mut engine = CoreEngine::new(plan, 12, host(VIEWPORT)).unwrap();
+    let mut scene = Snapshot::default();
+    engine.open("/").unwrap();
+    let shown = received(&mut engine, &mut scene);
+    assert_eq!(engine.acknowledge(shown), Verdict::Accepted);
+    (engine, scene)
+}
 
 #[test]
 fn reader_policy_and_height_follow_the_shown_frame() {
@@ -7,11 +17,7 @@ fn reader_policy_and_height_follow_the_shown_frame() {
         "component App:\n  view:\n    iframe \"/message.html\" sandbox=\"\" width=240\n",
     )
     .unwrap();
-    let mut engine = exact_core_engine::CoreEngine::new(&plan, 12, host(VIEWPORT)).unwrap();
-    let mut scene = Snapshot::default();
-    engine.open("/").unwrap();
-    let shown = received(&mut engine, &mut scene);
-    assert_eq!(engine.acknowledge(shown), Verdict::Accepted);
+    let (mut engine, mut scene) = open_reader(&plan);
     let node = scene.tables().roots[0];
     let row = scene.item(node).unwrap().node;
     let target = Target::new(scene.header.revision, node, row.generation);
@@ -56,11 +62,7 @@ fn a_document_height_leaves_the_width_of_its_frame_alone() {
 "#,
     )
     .unwrap();
-    let mut engine = exact_core_engine::CoreEngine::new(&plan, 12, host(VIEWPORT)).unwrap();
-    let mut scene = Snapshot::default();
-    engine.open("/").unwrap();
-    let shown = received(&mut engine, &mut scene);
-    assert_eq!(engine.acknowledge(shown), Verdict::Accepted);
+    let (mut engine, mut scene) = open_reader(&plan);
     let frames = scene
         .item(scene.tables().roots[0])
         .unwrap()
@@ -108,11 +110,7 @@ fn seeded_reader_size_cannot_follow_a_replaced_source_at_the_same_width() {
 "#,
     )
     .unwrap();
-    let mut engine = exact_core_engine::CoreEngine::new(&plan, 12, host(VIEWPORT)).unwrap();
-    let mut scene = Snapshot::default();
-    engine.open("/").unwrap();
-    let shown = received(&mut engine, &mut scene);
-    assert_eq!(engine.acknowledge(shown), Verdict::Accepted);
+    let (mut engine, mut scene) = open_reader(&plan);
     let row = scene.item(scene.tables().roots[0]).unwrap();
     let (button, node) = (row.children[0], row.children[1]);
     assert!(engine.webview_grant(button).is_none());
@@ -153,11 +151,7 @@ fn seeded_reader_messages_require_the_live_source_and_fit_the_byte_limit() {
 "#,
     )
     .unwrap();
-    let mut engine = exact_core_engine::CoreEngine::new(&plan, 12, host(VIEWPORT)).unwrap();
-    let mut scene = Snapshot::default();
-    engine.open("/").unwrap();
-    let shown = received(&mut engine, &mut scene);
-    assert_eq!(engine.acknowledge(shown), Verdict::Accepted);
+    let (mut engine, mut scene) = open_reader(&plan);
     let root = scene.item(scene.tables().roots[0]).unwrap();
     let (label, page) = (root.children[0], root.children[1]);
     let (target, site, source) = engine.webview_grant(page).unwrap();
@@ -214,11 +208,7 @@ fn commands_go_to_the_document_that_the_same_action_shows() {
 "#,
     )
     .unwrap();
-    let mut engine = exact_core_engine::CoreEngine::new(&plan, 12, host(VIEWPORT)).unwrap();
-    let mut scene = Snapshot::default();
-    engine.open("/").unwrap();
-    let shown = received(&mut engine, &mut scene);
-    assert_eq!(engine.acknowledge(shown), Verdict::Accepted);
+    let (mut engine, mut scene) = open_reader(&plan);
     let children = |scene: &Snapshot| {
         let row = scene.item(scene.tables().roots[0]).unwrap();
         row.children.to_vec()
@@ -263,11 +253,7 @@ fn reader_link_reports_the_destination_without_navigating_the_app() {
 "#,
     )
     .unwrap();
-    let mut engine = exact_core_engine::CoreEngine::new(&plan, 12, host(VIEWPORT)).unwrap();
-    let mut scene = Snapshot::default();
-    engine.open("/").unwrap();
-    let shown = received(&mut engine, &mut scene);
-    assert_eq!(engine.acknowledge(shown), Verdict::Accepted);
+    let (mut engine, mut scene) = open_reader(&plan);
     let row = scene.item(scene.tables().roots[0]).unwrap();
     let (page, label, button) = (row.children[0], row.children[1], row.children[2]);
     let (target, _, _) = engine.webview_grant(page).unwrap();

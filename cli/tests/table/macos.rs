@@ -211,17 +211,10 @@ fn frame_sizing_names_the_targets_that_take_it() {
           background-color="red"
         button "Open" press=pick
 "#;
-    let files: Files = &[
-        ("app.contract", source.as_bytes()),
-        (
-            "app.json",
-            br#"{"app":{"id":"org.example.reader","name":"Reader"}}"#,
-        ),
-    ];
-    let (web, _) = run("exact check web --strict", files);
+    let web = run_app("exact check web --strict", source);
     assert_eq!(web.exit_code, 0, "{:?}", web.findings);
     for host in ["macos", "ios", "android", "linux", "windows"] {
-        let (out, _) = run(&format!("exact check {host}"), files);
+        let out = check_host(host, source);
         assert_eq!(out.exit_code, 1, "{host}");
         let mut lines = Vec::new();
         for error in &out.findings {
@@ -247,18 +240,8 @@ fn frame_sizing_names_the_targets_that_take_it() {
     }
 }
 
-fn check_focus(host: &str, source: &str) -> super::Envelope {
-    run(
-        &format!("exact check {host}"),
-        &[
-            ("app.contract", source.as_bytes()),
-            (
-                "app.json",
-                br#"{"app":{"id":"org.example.panes","name":"Panes"}}"#,
-            ),
-        ],
-    )
-    .0
+fn check_host(host: &str, source: &str) -> super::Envelope {
+    run_app(&format!("exact check {host}"), source)
 }
 
 #[test]
@@ -279,7 +262,7 @@ component Pane(paneId: string, enter: action(string)):
       button "Open" tabindex=0
 "#;
     for host in ["web", "macos"] {
-        let out = check_focus(host, app);
+        let out = check_host(host, app);
         assert_eq!(out.verdict, Verdict::Pass, "{host} {:?}", out.findings);
     }
     let field = app.replace("button \"Open\" tabindex=0", "input aria-label=\"Filter\"");
@@ -288,7 +271,7 @@ component Pane(paneId: string, enter: action(string)):
         "input aria-label=\"Filter\"\n      button \"Submit\"",
     );
     for host in ["ios", "android", "linux", "windows"] {
-        let out = check_focus(host, app);
+        let out = check_host(host, app);
         assert!(
             out.findings.iter().any(|f| f.message.contains("focusin")
                 && f.message.contains("press")
@@ -298,7 +281,7 @@ component Pane(paneId: string, enter: action(string)):
         );
         if host != "windows" {
             for form in [&field, &mixed] {
-                let out = check_focus(host, form);
+                let out = check_host(host, form);
                 assert_eq!(out.verdict, Verdict::Pass, "{host} {:?}", out.findings);
             }
         }
@@ -316,14 +299,14 @@ fn focus_within_requires_a_host_that_knows_both_elements() {
     column focusout=left
       input aria-label="Search"
 "#;
-    let web = check_focus("web", source);
+    let web = check_host("web", source);
     assert_eq!(web.verdict, Verdict::Pass, "{:?}", web.findings);
     let compare = source
         .replace("state open = true", "state last: FocusEvent? = none")
         .replace("!e.within", "last != some(e)")
         .replace("open = false", "last = some(e)");
     for host in ["ios", "macos", "android", "linux", "windows"] {
-        let out = check_focus(host, source);
+        let out = check_host(host, source);
         let error = finding(&out, "[focus-within-target]").unwrap();
         let range = error.range.as_ref().unwrap();
         assert_eq!(&source[range.start..range.end], "within");
@@ -331,9 +314,9 @@ fn focus_within_requires_a_host_that_knows_both_elements() {
             error.message.contains("FocusEvent.within") && error.message.contains("target web")
         );
         if host != "windows" {
-            let out = check_focus(host, &compare);
+            let out = check_host(host, &compare);
             assert!(finding(&out, "[focus-within-target]").is_some());
-            let presence = check_focus(host, &compare.replace("last != some(e)", "last == none"));
+            let presence = check_host(host, &compare.replace("last != some(e)", "last == none"));
             assert_eq!(
                 presence.verdict,
                 Verdict::Pass,
@@ -341,7 +324,7 @@ fn focus_within_requires_a_host_that_knows_both_elements() {
                 presence.findings
             );
             let ids = source.replace("!e.within", "e.relatedTarget == none");
-            let out = check_focus(host, &ids);
+            let out = check_host(host, &ids);
             assert_eq!(out.verdict, Verdict::Pass, "{host} {:?}", out.findings);
         }
     }
@@ -357,16 +340,16 @@ fn a_character_range_requires_a_host_that_measures_text() {
     text "Some text" contextmenu=inspect
 "#;
     for host in ["web", "macos", "ios"] {
-        let out = check_focus(host, source);
+        let out = check_host(host, source);
         assert_eq!(out.verdict, Verdict::Pass, "{:?}", out.findings);
     }
     let plain = source.replace("e.characterRange?.start ?? -1", "e.offsetX");
     for host in ["android", "linux", "windows"] {
-        let out = check_focus(host, source);
+        let out = check_host(host, source);
         let error = finding(&out, "[character-range-target]").unwrap();
         let range = error.range.as_ref().unwrap();
         assert_eq!(&source[range.start..range.end], "characterRange");
-        let out = check_focus(host, &plain);
+        let out = check_host(host, &plain);
         assert!(finding(&out, "[character-range-target]").is_none());
     }
 }
@@ -382,16 +365,16 @@ fn an_image_load_event_requires_the_web() {
       image "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt="Dot" load=loaded
       text `${width}`
 "#;
-    let out = check_focus("web", source);
+    let out = check_host("web", source);
     assert_eq!(out.verdict, Verdict::Pass, "{:?}", out.findings);
     let plain = source
         .replace("(e: ImageLoadEvent)", "")
         .replace("e.naturalWidth", "1");
     for host in ["macos", "ios", "android", "linux", "windows"] {
-        let out = check_focus(host, source);
+        let out = check_host(host, source);
         let error = finding(&out, "[image-load-target]").unwrap();
         assert!(error.range.is_some(), "{host} {error:?}");
-        let out = check_focus(host, &plain);
+        let out = check_host(host, &plain);
         assert!(finding(&out, "[image-load-target]").is_none());
     }
 }
@@ -406,7 +389,7 @@ fn press_points_and_counts_are_available_on_ordinary_buttons() {
     button "Talk" press=pick
 "#;
     for host in ["web", "macos", "ios", "android", "linux", "windows"] {
-        let out = check_focus(host, app);
+        let out = check_host(host, app);
         assert_eq!(out.verdict, Verdict::Pass, "{host} {:?}", out.findings);
     }
     let switch = br#"component App:
