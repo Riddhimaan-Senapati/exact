@@ -530,6 +530,12 @@ fn each_box_feature_ships_only_its_own_reader() {
             assert_eq!(has(source), selected == Some(i), "{source}{style}");
             assert_eq!(has(stub), selected != Some(i), "{stub}{style}");
         }
+        // TalkBack finds a box where its keyframes draw it.
+        assert_eq!(
+            has("geometry/VirtualHitTest.kt"),
+            selected == Some(5),
+            "{style}"
+        );
     }
 }
 

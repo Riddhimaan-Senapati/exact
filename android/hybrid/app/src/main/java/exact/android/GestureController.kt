@@ -59,8 +59,8 @@ class GestureController(
         var pending = true
         var active = false
 
-        /** The keyframes were last given to the player with system animations off. */
-        var still = false
+        /** Set while the player has keyframes that it got with system animations off. */
+        var still: Any? = null
     }
     private val styles = HashMap<Int, StyleSlot>()
     private val photos = HashMap<Int, Int>()
@@ -391,7 +391,7 @@ class GestureController(
             val old = styles[id]
             // Opacity travels in the node's paint, so it can change under an equal motion row.
             if (old?.style == m && (!m.observesOpacity || old.opacity == node.opacity)) {
-                if (KEYFRAMES && old.still && !reducedMotion()) old.pending = true
+                if (KEYFRAMES && old.still != null && !reducedMotion()) old.pending = true
                 continue
             }
             val start = priorScales[id] ?: if (old == null && node.mountedAt != scene.revision && m.timing != null) 1f to 1f else null
@@ -472,7 +472,9 @@ class GestureController(
                 slot.pending = KEYFRAMES && m.keyframes != null && !showsKeyframes(hostView, node)
                 if (KEYFRAMES && !slot.pending) {
                     playKeyframes(handle, key, m.keyframes, now, !animate)
-                    slot.still = !animate
+                    slot.still = if (animate) null else slot.still ?: watchAnimators {
+                        hostView.post { if (styles[id] === slot) syncFromScene() }
+                    }
                 }
             }
             slot.active = Native.gestureSampleTransform(handle, key, now, sampled)

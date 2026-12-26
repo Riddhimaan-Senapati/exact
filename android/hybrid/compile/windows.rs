@@ -229,7 +229,7 @@ impl Features {
             sources.push(src.join("clock/InstalledVersionStub.kt"));
             sources.push(src.join("clock/PreferredLanguages.kt"));
         }
-        let hit_test = self.inline_controls || self.rounded_clips;
+        let hit_test = self.inline_controls || self.rounded_clips || self.keyframes;
         for (selected, directory, name) in [
             (self.localized, "clock", "ExactWallClock"),
             (self.overflow, "scroll", "WheelScroll"),

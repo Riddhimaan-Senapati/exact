@@ -252,3 +252,49 @@ component App:
     // One row, with the static translation and no keyframes.
     assert_eq!((word(4), f32::from_bits(word(24)), word(40)), (1, 4., 0));
 }
+
+#[cfg(all(exact_native, exact_android_canvas, exact_android_keyframes))]
+#[test]
+fn keyframes_that_start_as_a_box_moves_reach_the_canvas() {
+    use exact_engine_api::{SafeAreaInsets, Viewport};
+    let plan = contract::compile(
+        r#"keyframes enter:
+  from opacity=0
+  to opacity=1
+component App:
+  state step = 0
+  action next:
+    step = step + 1
+  view:
+    column width=390 height=800 position="relative":
+      button "Next" press=next width=80 height=40
+      column position="absolute" left=(step * 10) top=80 width=80 height=40 background-color="red" animation=(step > 2 ? "enter 1s" : "none")
+"#,
+    )
+    .unwrap()
+    .encode();
+    let viewport = Viewport {
+        width: 390.,
+        height: 844.,
+        font: 16.,
+    };
+    let insets = SafeAreaInsets::default();
+    let mut session =
+        crate::Session::boot(&plan, 1, viewport, insets, crate::FixedMeasure).unwrap();
+    session.take_and_acknowledge_delta().unwrap();
+    let mut tags = Vec::new();
+    let mut last = Vec::new();
+    for at in [100, 200, 300] {
+        let snap = session.snapshot();
+        let button = (snap.all_reading_order().into_iter())
+            .map(|key| snap.item(key).unwrap().node)
+            .find(|node| node.flags & exact_scene::flag::PRESSABLE != 0)
+            .unwrap();
+        assert!(session.press(snap.header.revision, button.node, button.generation, at));
+        last = session.take_and_acknowledge_delta().unwrap();
+        tags.push(last[12]);
+    }
+    // The second move is a packed frame of positions, which has no room for a motion row.
+    assert_eq!(tags, [0, 2, 0]);
+    assert!(last.windows(4).any(|w| w == b"MOTN"));
+}

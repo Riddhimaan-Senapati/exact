@@ -1,5 +1,7 @@
 package exact.android
 
+import android.animation.ValueAnimator
+import android.os.Build
 import android.view.View
 
 internal const val KEYFRAMES = true
@@ -11,6 +13,12 @@ private object KeyframesNative {
 /** Play a box's `animation` list over the styles of its slot, or stop it without a [wire]. */
 internal fun playKeyframes(handle: Long, key: Long, wire: String?, now: Double, still: Boolean) =
     check(KeyframesNative.play(handle, key, wire.orEmpty(), now, still)) { "Invalid keyframes" }
+
+/** Call [changed], on any thread, when the system's animation scale changes, until the result is collected. */
+internal fun watchAnimators(changed: () -> Unit): Any {
+    if (Build.VERSION.SDK_INT < 33) return Unit
+    return ValueAnimator.DurationScaleChangeListener { changed() }.also(ValueAnimator::registerDurationScaleChangeListener)
+}
 
 /**
  * Whether [view] draws [node] now. An endless animation asks for no frames on a covered page, in a

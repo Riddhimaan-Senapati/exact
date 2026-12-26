@@ -6,6 +6,7 @@ import android.graphics.Canvas;
 import android.os.SystemClock;
 import android.view.Choreographer;
 import android.view.View;
+import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction;
 import exact.android.images.ImageStore;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -133,6 +134,52 @@ final class KeyframesTest {
         played("4294967298 spin true", "4294967298 spin false");
     }
 
+    /** From API 33 the platform tells of the change, also while the app stays in view. */
+    private void startsAgainInView() {
+        android.animation.ValueAnimator.changeForTest(false);
+        Native.active = false;
+        row("spin");
+        played("4294967298 spin true");
+        Native.active = true;
+        android.animation.ValueAnimator.changeForTest(true);
+        played("4294967298 spin true", "4294967298 spin false");
+        check(Choreographer.hasPending(), "the animation asked for no frame");
+        row("");
+        android.animation.ValueAnimator.changeForTest(false);
+        android.animation.ValueAnimator.changeForTest(true);
+        played("4294967298 spin true", "4294967298 spin false");
+    }
+
+    /** `aria-actions` offers a button only while keyframes draw it. */
+    private void offersOnlyADrawnButton() {
+        context.getAccessibilityManagerForTest().setEnabledForTest(true);
+        box.setOpacity(1);
+        box.setLabel("Clear");
+        var owner = new SceneNode(4);
+        owner.setParentId(1);
+        owner.setKind(KIND_TEXT);
+        owner.setText("2 boxes");
+        owner.setY(100);
+        owner.setWidth(200);
+        owner.setHeight(40);
+        scene.getNodes().put(4, owner);
+        page.setChildren(new int[]{2, 4});
+        var actions = ByteBuffer.allocate(9).order(ByteOrder.LITTLE_ENDIAN).put((byte) 0x23).putInt(1).putInt(2);
+        ElementActionsKt.readElementActions(scene, owner, actions.flip());
+        draws(0.5);
+        row("leave");
+        var offered = labelled();
+        check(offered.size() == 1, "a button in view was not offered");
+        draws(0);
+        Choreographer.tick();
+        check(!heard.performAction(4, offered.get(0).getId(), null), "an action pressed a button that keyframes hide");
+        check(labelled().isEmpty(), "a button that keyframes hide was offered");
+    }
+
+    private List<AccessibilityAction> labelled() {
+        return heard.createAccessibilityNodeInfo(4).getActionList().stream().filter(a -> a.getLabel() != null).toList();
+    }
+
     /** Touch and TalkBack find the box while keyframes draw it, whatever its resting opacity. */
     private void isFoundOnlyWhileDrawn(float resting) {
         long start = SystemClock.uptimeMillis();
@@ -193,6 +240,8 @@ final class KeyframesTest {
         new KeyframesTest().drawsTheSampleOverTheRestingStyles();
         new KeyframesTest().asksForFramesOnlyWhileShown();
         new KeyframesTest().startsAgainWhenAnimatorsReturn();
+        SdkLevel.at(33, () -> new KeyframesTest().startsAgainInView());
+        new KeyframesTest().offersOnlyADrawnButton();
         new KeyframesTest().isFoundOnlyWhileDrawn(0);
         new KeyframesTest().isFoundOnlyWhileDrawn(1);
         Native.style = null;
