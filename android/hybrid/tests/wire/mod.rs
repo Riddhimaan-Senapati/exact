@@ -67,6 +67,7 @@ pub struct Node {
     /// The position, the totals and the indexes in an app's own list, tree or grid, whether
     /// people can select several items, and the name of the role.
     pub set: Option<([i32; 6], u32, String)>,
+    pub shared_element: String,
     pub press: Option<(u8, [f32; 2], u32)>,
     /// The control whose press the row shows, or zero for the node itself.
     pub press_control: u32,
@@ -448,12 +449,17 @@ impl Mirror {
                     node.actions = r.ids();
                     has_hints = r.u8();
                 }
-                node.set = (has_hints == 0x26).then(|| {
+                node.set = (has_hints == 0x27).then(|| {
                     let numbers = std::array::from_fn(|_| r.u32() as i32);
                     let set = (numbers, r.u32(), r.string());
                     has_hints = r.u8();
                     set
                 });
+                node.shared_element = String::new();
+                if has_hints == 0x26 {
+                    node.shared_element = r.string();
+                    has_hints = r.u8();
+                }
                 let has_limit = matches!(has_hints, 9 | 11 | 13 | 14);
                 node.max_length = has_limit.then(|| r.u32());
                 if has_limit {

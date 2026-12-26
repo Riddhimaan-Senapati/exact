@@ -26,7 +26,7 @@ internal fun testAccessSets() {
     fun write(id: Int, vararg numbers: Int, several: Int = 0, role: String = "") {
         val words = role.toByteArray()
         val record = ByteBuffer.allocate(34 + words.size).order(ByteOrder.LITTLE_ENDIAN)
-        record.put(0x26)
+        record.put(0x27)
         for (i in 0 until 6) record.putInt(numbers.getOrElse(i) { 0 })
         record.putInt(several).putInt(words.size).put(words).put(0).flip()
         scene.readAccessSet(scene.nodes[id]!!, record)

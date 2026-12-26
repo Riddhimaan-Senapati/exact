@@ -223,7 +223,7 @@ fn a_language_reaches_the_canvas_and_leaves_with_its_declaration() {
             mirror.apply(&session.take_and_acknowledge_delta().unwrap());
         }
         let language = |id| &mirror.nodes[&mirror.by_test_id(id).unwrap()].language;
-        let carried = cfg!(not(exact_native)) || cfg!(exact_text_language);
+        let carried = cfg!(any(exact_text_language, not(exact_no_scene_colours)));
         assert_eq!(language("inherits"), if carried { tag } else { "" });
         assert_eq!(language("own"), if carried { "ko" } else { "" });
     }
@@ -1297,7 +1297,7 @@ fn the_numbers_of_an_apps_own_list_box_reach_the_presenter() {
     total = -1
   view:
     main:
-      column role="listbox" aria-label="Days" aria-multiselectable="true" aria-roledescription="day picker" testId="days":
+      column role="listbox" aria-label="Days" aria-multiselectable="true" aria-roledescription="day picker" sharedElement="days" testId="days":
         for day in range(4).slice(1) key=day:
           button `Day ${day}` role="option" aria-posinset=day aria-setsize=total aria-selected=(day == chosen) press=choose(day) testId=`day${day}`
       column role="grid" aria-rowcount=-1 aria-colcount=7 testId="month":
@@ -1321,6 +1321,8 @@ fn the_numbers_of_an_apps_own_list_box_reach_the_presenter() {
     };
     let none = String::new;
     assert_eq!(set(&mirror, "days"), Some(([0; 6], 2, "day picker".into())));
+    let days = mirror.by_test_id("days").unwrap();
+    assert_eq!(mirror.nodes[&days].shared_element, "days");
     assert_eq!(
         set(&mirror, "day3"),
         Some(([3, 200, 0, 0, 0, 0], 0, none()))
@@ -1346,6 +1348,10 @@ mod scheme;
 #[cfg(exact_native)]
 #[path = "session/scroll_end.rs"]
 mod scroll_end;
+
+#[cfg(exact_native)]
+#[path = "session/scroll_drag.rs"]
+mod scroll_drag;
 
 #[cfg(all(exact_native, exact_dynamic_colours))]
 #[path = "session/swipe_toggle.rs"]

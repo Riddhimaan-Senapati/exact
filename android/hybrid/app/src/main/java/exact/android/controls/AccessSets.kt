@@ -43,7 +43,7 @@ open class AccessSetNode : LanguageNode() {
 
 internal fun SceneState.readAccessSet(node: SceneNode, buf: ByteBuffer) {
     node.accessSet = null
-    if (buf.get(buf.position()).toInt() != 0x26) return
+    if (buf.get(buf.position()).toInt() != 0x27) return
     buf.get()
     node.accessSet =
         AccessSet(buf.int, buf.int, buf.int, buf.int, buf.int, buf.int, buf.int, readUtf8(buf))

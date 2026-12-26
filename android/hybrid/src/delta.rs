@@ -258,7 +258,11 @@ impl Session {
                     }
                 }
             }
-            #[cfg(any(exact_keyboard_dismissal, not(target_os = "android")))]
+            #[cfg(any(
+                exact_keyboard_dismissal,
+                exact_scroll_drags,
+                not(target_os = "android")
+            ))]
             for row in &rev.scroll_extents {
                 add_mask(row.node, MASK_GEOM);
             }
@@ -487,7 +491,11 @@ impl Session {
                     #[cfg(exact_native)]
                     Some(Table::ScrollPosition) => MASK_GEOM,
                     Some(Table::ScrollExtent) if self.prev_quiet.contains_key(&id) => {
-                        #[cfg(any(exact_keyboard_dismissal, not(target_os = "android")))]
+                        #[cfg(any(
+                            exact_keyboard_dismissal,
+                            exact_scroll_drags,
+                            not(target_os = "android")
+                        ))]
                         add_mask(id, MASK_GEOM);
                         MASK_SCROLL
                     }
@@ -1177,7 +1185,7 @@ impl Session {
                 }
                 #[cfg(exact_access_sets)]
                 if let Some((set, role)) = self.snapshot.row::<exact_scene::AccessSet>(id) {
-                    buf.push(0x26);
+                    buf.push(0x27);
                     for value in [
                         set.position,
                         set.size,
@@ -1190,6 +1198,11 @@ impl Session {
                         push_u32(&mut buf, value);
                     }
                     push_str(&mut buf, role);
+                }
+                #[cfg(all(exact_native, any(exact_shared_elements, not(target_os = "android"))))]
+                if let Some(name) = self.engine.shared_element(id).filter(|n| !n.is_empty()) {
+                    buf.push(0x26);
+                    push_str(&mut buf, &name);
                 }
                 crate::fields::encode_field_hints(
                     &mut buf,
