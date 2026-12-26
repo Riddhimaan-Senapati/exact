@@ -927,6 +927,17 @@ pub fn snap_changes(p: &Plan) -> bool {
     p.handlers.iter().any(|h| h.event == event) && crate::native_tables::uses_scroll_snap(p)
 }
 
+/// Whether an `aria-keyshortcuts` can hold a string that `names` accepts. A computed one can be
+/// any string of the plan.
+pub fn names_shortcut(p: &Plan, names: impl Fn(&str) -> bool) -> bool {
+    (p.bindings.iter())
+        .filter(|b| b.is_prop(PropId::AccessibilityKeyShortcuts))
+        .any(|b| match crate::native_tables::literal_string(p, b.expr) {
+            Some(keys) => names(keys),
+            None => p.strings.iter().any(&names),
+        })
+}
+
 /// The canvases and boxes that take keys: each has `tabindex` and hears one of these events.
 pub fn key_surfaces<'a>(
     p: &'a Plan,
