@@ -73,7 +73,7 @@ component App:
 }
 
 #[test]
-fn only_the_web_and_apple_targets_read_an_event_stream() {
+fn only_the_web_apple_and_android_targets_read_an_event_stream() {
     let app = App::new("event-stream-target");
     let source = r#"source updates() -> string:
   url "https://example.test/updates"
@@ -92,7 +92,7 @@ component App:
     for (target, read) in [
         ("ios", true),
         ("macos", true),
-        ("android", false),
+        ("android", true),
         ("linux", false),
         ("windows", false),
     ] {
@@ -106,7 +106,7 @@ component App:
         let errors = diagnostics(&run, 1);
         assert_eq!(errors[0]["id"], "event-stream-target", "{target}");
         let message = errors[0]["message"].as_str().unwrap();
-        assert!(message.contains("Android") && message.contains("answers once"));
+        assert!(message.contains("Linux") && message.contains("answers once"));
     }
     // A name outside the root component is an error on a native target too.
     app.write("app.json", &manifest.replace("\"value\"", "\"other\""));
