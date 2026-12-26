@@ -322,33 +322,36 @@ fn a_parent_sizes_the_box_by_the_line_at_its_own_size() {
 
 #[test]
 fn a_host_refuses_text_fit_where_it_cannot_shrink_one_line() {
-    for (view, key) in [
-        (r#"text "A" text-fit="shrink 90%""#, "value.style.fit"),
-        (
-            r#"text "A" white-space="pre" text-fit="shrink 90%""#,
-            "value.style.fit",
-        ),
+    // A Mac also shrinks a text that wraps, and the elements of a paragraph with it.
+    let lines = cfg!(exact_host_appkit);
+    for (view, shrinks) in [
+        (r#"text "A" text-fit="shrink 90%""#, lines),
+        (r#"text "A" white-space="pre" text-fit="shrink 90%""#, lines),
         (
             r#"text "**A**" markup="markdown" white-space="nowrap" text-fit="shrink 90%""#,
-            "value.style.fit",
+            false,
         ),
         (
             "text white-space=\"nowrap\" text-fit=\"shrink 90%\":\n      text \"A\"",
-            "value.style.fit",
+            lines,
         ),
         (
             "column white-space=\"nowrap\" text-fit=\"shrink 90%\":\n      text \"A\"",
-            "value.style.fit",
+            false,
         ),
-        ("text \"A \":\n      Day()", "value.style.fit"),
+        ("text \"A \":\n      Day()", false),
     ] {
         // `Day` shrinks in a box and is one of several runs in a paragraph.
         let source = format!(
 "component App:\n  view:\n    {view}\ncomponent Day:\n  view:\n    text \"B\" white-space=\"nowrap\" text-fit=\"shrink 90%\"\n"
         );
         let plan = contract::compile(&source).unwrap();
-        let error = CoreEngine::new(&plan, 1, host(VIEWPORT)).err().expect(view);
-        assert!(error.contains(key), "{view}: {error}");
+        let refused = CoreEngine::new(&plan, 1, host(VIEWPORT)).err();
+        assert_eq!(refused.is_none(), shrinks, "{view}: {refused:?}");
+        assert!(
+            refused.is_none_or(|error| error.contains("value.style.fit")),
+            "{view}"
+        );
     }
 }
 

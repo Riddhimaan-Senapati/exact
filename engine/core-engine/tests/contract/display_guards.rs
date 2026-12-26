@@ -379,6 +379,8 @@ component Tag(q: string, fx: string):
     }
 }
 
+/// A Mac plays the cue, so it takes any condition there.
+#[cfg(not(exact_host_appkit))]
 #[test]
 fn a_silent_press_cue_needs_only_the_calls_in_its_condition() {
     let source = include_str!("../../../core-plan/tests/fixtures/silent-cue.contract");
