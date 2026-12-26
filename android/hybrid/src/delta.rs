@@ -1522,10 +1522,10 @@ pub(crate) fn push_str(buf: &mut Vec<u8>, s: &str) {
 
 #[cfg(any(exact_android_child_order, not(target_os = "android")))]
 mod children;
-mod sparse;
 #[cfg(any(exact_list_reveals, exact_field_commands))]
 mod commands;
 #[cfg(exact_native)]
 mod motion;
 mod positions;
+mod sparse;
 mod whole;
