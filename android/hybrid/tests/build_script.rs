@@ -770,6 +770,7 @@ has_font_typography=0
 has_text_box=0
 has_text_decoration=0
 has_text_language=0
+has_scroll_clip=0
 has_atoms=0
 has_atom_press=0
 has_scene_admission=0
@@ -973,6 +974,11 @@ echo "$f"
             "KeyboardDismissalStub.kt",
             "has_keyboard_dismissal",
             "keyboard/KeyboardDismissal.kt",
+        ),
+        (
+            "ScrollClipStub.kt",
+            "has_scroll_clip",
+            "scroll/ScrollClip.kt",
         ),
         (
             "ScrollDragsStub.kt",

@@ -196,6 +196,11 @@ pub fn check_plan_target(
             return Err(vec![error]);
         }
     }
+    if map.is_none() && exact_core_plan::scroll_clip_margin(plan) {
+        if let Some(error) = scroll_clip_margin_refusal(target, Span::default()) {
+            return Err(vec![error]);
+        }
+    }
     check_target(plan, target, map.map(|m| m.parts().1), input)
 }
 
@@ -260,6 +265,14 @@ pub(crate) fn text_language_refusal(target: &str, span: Span) -> Option<CompileE
         id: "lower-attr-tag",
         span,
         message: format!("`{target}` cannot choose glyphs and line breaks by `lang`. Remove `lang` to use the system's language. The web, Linux and Android typeset a text in the language of the nearest `lang`."),
+    }.into())
+}
+
+pub(crate) fn scroll_clip_margin_refusal(target: &str, span: Span) -> Option<CompileError> {
+    (!matches!(target, "web" | "android")).then(|| contract_lower::LowerError {
+        id: "lower-attr-tag",
+        span,
+        message: format!("`{target}` cuts the content of a `scroll` at its edges. Remove `-exact-scroll-clip-margin` and leave room for a shadow inside the `scroll`, such as `padding-top=8 padding-bottom=8`, which makes it 16 taller. The web and Android draw past the edges."),
     }.into())
 }
 
