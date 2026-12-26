@@ -543,6 +543,7 @@ object PlainStubParityTest {
         "kotlinc PlainStubParityTest against stub_classes",
     );
     fs::remove_file(stub_classes.join("exact/android/ExactPickerHostStubKt.class")).unwrap();
+    fs::remove_file(stub_classes.join("exact/android/TimePickerStubKt.class")).unwrap();
     fs::remove_file(stub_classes.join("exact/android/SelectMenuStubKt.class")).unwrap();
     fs::remove_file(stub_classes.join("exact/android/ListRevealsStubKt.class")).unwrap();
     fs::remove_file(stub_classes.join("exact/android/SceneOverflowStubKt.class")).unwrap();
@@ -1106,6 +1107,7 @@ object PlainStubParityTest {
         .join("exact/android/images/AppImages.class")
         .exists());
     fs::remove_file(stub_video_classes.join("exact/android/ExactPickerHostStubKt.class")).unwrap();
+    fs::remove_file(stub_video_classes.join("exact/android/TimePickerStubKt.class")).unwrap();
     fs::remove_file(stub_video_classes.join("exact/android/SelectMenuStubKt.class")).unwrap();
     fs::remove_file(stub_video_classes.join("exact/android/ListRevealsStubKt.class")).unwrap();
     fs::remove_file(stub_video_classes.join("exact/android/SceneOverflowStubKt.class")).unwrap();

@@ -2,6 +2,7 @@ package exact.android
 
 import android.app.Activity
 import android.app.DatePickerDialog
+import android.app.Dialog
 import java.nio.ByteBuffer
 import java.time.DateTimeException
 import java.time.LocalDate
@@ -12,10 +13,19 @@ import java.util.Locale
 
 internal const val DATE_PICKERS = true
 
-// Only products with date inputs add this state to the scene.
+/** A date or time that a button names, and the system dialog that replaces it. */
+internal interface Picker {
+    fun caption(locale: Locale, clock24: Boolean): String?
+
+    /** The first dialog. It can put another in its place with [show], and [commit] sends the value. */
+    fun dialog(activity: Activity, theme: Int, show: (Dialog) -> Unit, commit: (String) -> Unit): Dialog
+}
+
+// Only products with date or time inputs add this state to the scene.
 open class ExactPickerHost {
-    internal val pickers = HashMap<Int, PickerValue>()
+    internal val pickers = HashMap<Int, Picker>()
     internal var activePicker: PickerRequest? = null
+    internal var clock24 = false
 
     internal fun clearPickers(hardReset: Boolean) {
         if (hardReset) dismissPicker()
@@ -23,12 +33,12 @@ open class ExactPickerHost {
     }
     internal fun removePicker(id: Int) { pickers.remove(id) }
 
-    internal fun readPicker(node: SceneNode, buf: ByteBuffer) {
+    internal fun readPicker(node: SceneNode, buf: ByteBuffer, timed: Boolean) {
         check(node.kind == KIND_BUTTON)
         fun bound() = buf.int.takeUnless { it == Int.MIN_VALUE }?.let { LocalDate.ofEpochDay(it.toLong()) }
-        val picker = PickerValue(node.text, bound(), bound())
+        val picker = if (TIME_PICKERS && timed) readTime(node, buf) else PickerValue(node.text, bound(), bound())
         pickers[node.id] = picker
-        node.text = picker.caption(Locale.getDefault()) ?: node.placeholder.ifEmpty { "—" }
+        node.text = picker.caption(Locale.getDefault(), clock24) ?: node.placeholder.ifEmpty { "—" }
         if (node.label.isNotEmpty()) node.label = "${node.label}, ${node.text}"
     }
 
@@ -43,7 +53,7 @@ open class ExactPickerHost {
     }
 }
 
-internal data class PickerValue(val raw: String, val min: LocalDate?, val max: LocalDate?) {
+internal data class PickerValue(val raw: String, val min: LocalDate?, val max: LocalDate?) : Picker {
     // Match the engine's rule for a maximum earlier than the minimum.
     private val upper = max?.takeIf { min == null || it >= min }
     private val parsed = try {
@@ -55,7 +65,7 @@ internal data class PickerValue(val raw: String, val min: LocalDate?, val max: L
     fun day(today: LocalDate): LocalDate = (parsed ?: today).coerceIn(min, upper)
 
     // A changed bound constrains the dialog, but only a commit changes the caption.
-    fun caption(locale: Locale): String? = parsed?.let {
+    override fun caption(locale: Locale, clock24: Boolean): String? = parsed?.let {
         DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale).format(it)
     }
 
@@ -67,6 +77,9 @@ internal data class PickerValue(val raw: String, val min: LocalDate?, val max: L
         }
         return value.takeIf { it.year in 1..9999 && it == it.coerceIn(min, upper) }?.toString()
     }
+
+    override fun dialog(activity: Activity, theme: Int, show: (Dialog) -> Unit, commit: (String) -> Unit) =
+        dateDialog(activity, theme, commit)
 
     fun dateDialog(activity: Activity, theme: Int, commit: (String) -> Unit): DatePickerDialog {
         val start = day(LocalDate.now())
@@ -87,7 +100,7 @@ internal data class PickerValue(val raw: String, val min: LocalDate?, val max: L
     }
 }
 
-internal class PickerRequest(val value: PickerValue, val live: () -> Boolean) {
+internal class PickerRequest(val value: Picker, val live: () -> Boolean) {
     var dismiss: (() -> Unit)? = null
 }
 
@@ -106,6 +119,17 @@ internal fun SceneState.beginPicker(id: Int, gen: Int): PickerRequest? {
     return request
 }
 
+/** Show [dialog] in place of any earlier one of this request. */
+internal fun SceneState.present(request: PickerRequest, dialog: Dialog) {
+    if (activePicker !== request || !request.live()) return
+    val dismiss: () -> Unit = dialog::dismiss
+    request.dismiss = dismiss
+    dialog.setOnDismissListener {
+        if (activePicker === request && request.dismiss === dismiss) activePicker = null
+    }
+    dialog.show()
+}
+
 internal fun SceneState.isPicker(id: Int) = id in pickers
 
 internal fun SceneState.showPicker(
@@ -121,14 +145,12 @@ internal fun SceneState.showPicker(
     } else {
         android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
     }
-    val dialog = request.value.dateDialog(activity, theme) { value ->
+    val show = { dialog: Dialog -> present(request, dialog) }
+    show(request.value.dialog(activity, theme, show) { value ->
         if (activePicker === request && request.live() && !activity.isDestroyed && !activity.isFinishing) {
             activePicker = null
             commit(value)
         }
-    }
-    request.dismiss = dialog::dismiss
-    dialog.setOnDismissListener { if (activePicker === request) activePicker = null }
-    dialog.show()
+    })
     return true
 }

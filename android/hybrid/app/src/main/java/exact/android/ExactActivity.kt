@@ -658,6 +658,10 @@ open class ExactActivity : AudioActivity() {
         worldHost.onResume()
         deadlineWake.onResume()
         if (EXACT_WALL_CLOCK) wallClock?.onResume()
+        if (TIME_PICKERS && scene.followClock(this)) {
+            canvasView.invalidate()
+            dialogHost.invalidateCanvases()
+        }
         val paletteChanged = themeState.updateFrom(this)
         if (VIEWPORT_SCHEME || paletteChanged) {
             requestTheme(if (VIEWPORT_SCHEME || APP_SCHEME) isNightMode(resources.configuration) else darkMode, paletteChanged)

@@ -227,6 +227,31 @@ fn a_displayed_picker_is_held_to_its_bounds_and_step() {
             10.,
             &[("08:10", true), ("08:15", false)],
         ),
+        // Steps count from `min`, and a step of 90 seconds has a whole minute every third minute.
+        (
+            Kind::Time,
+            r#"min="08:07" step="900""#,
+            15.,
+            &[("08:07", true), ("08:15", false), ("08:22", true)],
+        ),
+        (
+            Kind::Time,
+            r#"min="23:10" max="01:00" step="1800""#,
+            30.,
+            &[("23:40", true), ("00:10", true), ("00:30", false)],
+        ),
+        (
+            Kind::Time,
+            r#"step="90""#,
+            3.,
+            &[("08:03", true), ("08:01", false)],
+        ),
+        (
+            Kind::Time,
+            r#"min="08:00" step="30""#,
+            0.,
+            &[("08:01", true)],
+        ),
         (
             Kind::DateTimeLocal,
             half_hours,
