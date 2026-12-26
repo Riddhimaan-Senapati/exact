@@ -6,6 +6,7 @@ import android.content.ContentResolver
 import android.content.Intent
 import android.content.pm.ProviderInfo
 import android.database.Cursor
+import android.database.CursorWrapper
 import android.database.MatrixCursor
 import android.net.Uri
 import android.os.Build
@@ -33,6 +34,8 @@ import kotlin.coroutines.startCoroutine
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -69,6 +72,11 @@ class Shelf : DocumentsProvider() {
     var size = -1L
     /** How the provider ends the pipe. */
     var failure: String? = null
+    /** A provider that lists while it reads does not know the count, and can go on for long. */
+    var counted = true
+    var repeats = 0
+    /** The threads that closed the cursor of a folder. */
+    val closed = LinkedBlockingQueue<Thread>()
 
     override fun onCreate(): Boolean {
         root = File(context!!.cacheDir, "shelf").apply { deleteRecursively(); mkdirs() }
@@ -96,9 +104,13 @@ class Shelf : DocumentsProvider() {
         return rows(names, listOf(file(id)))
     }
     override fun queryChildDocuments(id: String, names: Array<String>?, order: String?): Cursor =
-        rows(names, file(id).listFiles()!!.toList()).apply {
+        object : CursorWrapper(rows(names, file(id).listFiles()!!.toList()).apply {
             setNotificationUri(context!!.contentResolver, DocumentsContract.buildChildDocumentsUri(AUTHORITY, id))
             if (loading) extras = Bundle().apply { putBoolean(DocumentsContract.EXTRA_LOADING, true) }
+        }) {
+            override fun getCount() = if (counted) super.getCount() else -1
+            override fun moveToNext() = super.moveToNext() || repeats-- > 0 && super.moveToFirst()
+            override fun close() { super.close(); closed.add(Thread.currentThread()) }
         }
     fun changed(id: String) =
         context!!.contentResolver.notifyChange(DocumentsContract.buildChildDocumentsUri(AUTHORITY, id), null)
@@ -270,8 +282,20 @@ class DocumentsTest {
         assertEquals(long, call { readText(it, chosen.id) })
         shelf.failure = "offline"
         assertEquals("offline", refused { readText(it, chosen.id) }.message)
+        assertEquals("offline", refused { writeText(it, chosen.id, "up") }.message)
+        shelf.failure = null
         assertTrue(call { writeText(it, chosen.id, "up") })
-        assertEquals("up", shelf.received.poll(20, SECONDS))
+        assertEquals(listOf("up", "up"), List(2) { shelf.received.poll(20, SECONDS) })
+    }
+
+    @Test
+    fun `a folder is counted while it is read`() {
+        file("notes/a.md")
+        val folder = pickFolder("notes")
+        shelf.counted = false
+        assertEquals("a.md", call { listFolder(it, folder.id) }.documents.single().name)
+        shelf.repeats = 20_000
+        assertEquals("The folder holds more than 10000 documents", refused { listFolder(it, folder.id) }.message)
     }
 
     @Test
@@ -443,6 +467,7 @@ class DocumentsTest {
         val folder = pickFolder("notes")
         val seen = LinkedBlockingQueue<Long>()
         val context = lease()
+        shelf.closed.clear()
         val end = start(context) { documentChanges(it, folder.id) { count -> seen.add(count) } }
         assertEquals(0L, seen.poll(20, SECONDS))
         shelf.changed("notes")
@@ -451,8 +476,14 @@ class DocumentsTest {
         context.retire()
         shadowOf(Looper.getMainLooper()).idle()
         assertEquals(1L, end().getOrThrow())
+        // The page closes on the main thread, and the provider can be slow.
+        assertNotSame(Looper.getMainLooper().thread, shelf.closed.poll(20, SECONDS)!!)
         shelf.changed("notes")
         assertNull(seen.poll())
+
+        refused { documentChanges(it, folder.id) { error("No reader") } }
+        assertNotNull(shelf.closed.poll(20, SECONDS))
+        assertNull(shelf.closed.poll())
     }
 
     @Test
@@ -462,8 +493,12 @@ class DocumentsTest {
         val slow = pick("cloud.md")
         val near = pick("near.md")
         val opened = CountDownLatch(1)
-        val send = CountDownLatch(1)
-        shelf.send = { FileOutputStream(it).use { out -> out.write(65); opened.countDown(); send.await(); out.write(66) } }
+        // It has no end. On macOS a pipe closes only once a byte has woken the read that waits on it.
+        shelf.send = {
+            FileOutputStream(it).use { out ->
+                runCatching { while (true) { out.write(65); opened.countDown(); Thread.sleep(20) } }
+            }
+        }
         val reading = lease()
         val read = start(reading) { readBytes(it, slow.id) }
         assertTrue(opened.await(20, SECONDS))
@@ -475,7 +510,6 @@ class DocumentsTest {
         assertEquals("new", File(shelf.root, "near.md").readText())
         reading.retire()
         shadowOf(Looper.getMainLooper()).idle()
-        send.countDown()
         assertTrue(read().isFailure)
     }
 }

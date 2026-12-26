@@ -663,8 +663,10 @@ person took the access back or it is an online document without a file. Ask
 the person to choose it again.
 
 A rename can give a document a new `id`. Use the one that
-`renameDocument` answers. An `id` works only for a document that the person
-chose in this session or that the app kept.
+`renameDocument` answers. A kept file loses its lasting access if the
+provider does not offer it for the new `id`: `keepDocument` then answers
+`refused`. An `id` works only for a document that the person chose in this
+session or that the app kept.
 
 A write replaces the whole file and is not atomic. If the app or the
 provider ends in the middle, part of the text can be lost. Keep the draft in

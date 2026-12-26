@@ -23,6 +23,7 @@ import java.io.ByteArrayOutputStream
 import java.io.FileOutputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import kotlin.concurrent.thread
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.suspendCoroutine
 
@@ -100,15 +101,18 @@ private fun checkLength(length: Long) = check(length <= MAX_READ) { "The documen
 
 /** A write that has started goes on when the page that asked for it closes. */
 suspend fun writeBytes(context: ExactModuleContext, id: String, data: ByteArray): Boolean = context.work(id) {
-    checkNotNull(resolver.openFileDescriptor(allowed(id), "wt")).use { file ->
+    val file = checkNotNull(resolver.openFileDescriptor(allowed(id), "wt"))
+    file.use {
         FileOutputStream(file.fileDescriptor).write(data)
         try {
             Os.fsync(file.fileDescriptor)
         } catch (error: ErrnoException) {
             // A pipe cannot sync. Any other error means that the text may be lost.
-            if (error.errno != OsConstants.EINVAL) throw error
+            if (error.errno != OsConstants.EINVAL && error.errno != OsConstants.ESPIPE) throw error
         }
     }
+    // Closing reads what the provider has said about the bytes so far. This throws if it refused them.
+    file.checkError()
     true
 }
 
@@ -116,10 +120,11 @@ suspend fun listFolder(context: ExactModuleContext, id: String): FolderListing =
     val folder = allowed(id)
     val writable = writable(folder)
     checkNotNull(resolver.query(children(folder), COLUMNS, Bundle.EMPTY, null)).use { rows ->
-        check(rows.count <= MAX_LISTED) { "The folder holds more than $MAX_LISTED documents" }
-        val found = ArrayList<ChosenDocument>(rows.count)
+        // Counted here, because a provider need not know the count before it has read the folder.
+        val found = ArrayList<ChosenDocument>()
         val ids = rows.getColumnIndexOrThrow(Document.COLUMN_DOCUMENT_ID)
         while (rows.moveToNext()) {
+            check(found.size < MAX_LISTED) { "The folder holds more than $MAX_LISTED documents" }
             val child = DocumentsContract.buildDocumentUriUsingTree(folder, rows.getString(ids))
             found.add(rows.document(child, writable))
         }
@@ -191,14 +196,25 @@ suspend fun documentChanges(context: ExactModuleContext, id: String, emit: suspe
             throw error
         }
         rows.registerContentObserver(changes)
-        val stop = { rows.close(); client.close(); changes.end() }
+        val stop = {
+            // A page closes on the main thread, and a slow provider must not hold that up.
+            if (changes.end()) thread {
+                // This also ends the observer.
+                runCatching(rows::close)
+                client.close()
+            }
+        }
         stop
     }
     context.onStop(stop)
-    var last = 0L
-    while (true) {
-        last = changes.next() ?: return last
-        emit(last)
+    try {
+        var last = 0L
+        while (true) {
+            last = changes.next() ?: return last
+            emit(last)
+        }
+    } finally {
+        stop()
     }
 }
 
@@ -215,9 +231,12 @@ private class Changes : ContentObserver(null) {
         answer()
     }
 
-    @Synchronized fun end() {
+    /** Answers whether this call ended them. */
+    @Synchronized fun end(): Boolean {
+        if (ended) return false
         ended = true
         answer()
+        return true
     }
 
     suspend fun next(): Long? = suspendCoroutine { reply ->

@@ -5,12 +5,18 @@ component Editor:
   mutation picked as shape ChosenDocument[] then opened
   mutation created as shape ChosenDocument[] then started
   mutation body as shape string then show
+    on failed(e):
+      status = "Cannot read"
   mutation saved as shape bool queue then stored
+    on failed(e):
+      status = "Not saved"
   mutation chosen as shape ChosenDocument[] then enter
   mutation listing as shape FolderListing
   mutation changed as shape ChosenDocument then list
   mutation removed as shape bool then list
   mutation kept as shape string then recall
+    on failed(e):
+      status = "Cannot keep"
   mutation forgotten as shape bool then recall
   mutation recents as shape ChosenDocument[]
   state file: ChosenDocument? = none
