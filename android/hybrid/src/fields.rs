@@ -198,7 +198,7 @@ fn encode_option(buf: &mut Vec<u8>, option: &Choice) {
     buf.push(u8::from(option.enabled));
 }
 
-/// A heading travels as a disabled option in row -1, and the end of a group as one without a title.
+/// A heading travels as a disabled option in row -1, and the end of a group as one in row -2.
 /// The chosen index counts them, because it names a row of the menu.
 #[cfg(all(
     exact_native,
@@ -213,15 +213,15 @@ fn encode_groups(buf: &mut Vec<u8>, choices: &Choices) {
     buf.extend_from_slice(&chosen.map_or(-1, |i| i as i32).to_le_bytes());
     buf.extend_from_slice(&(choices.rows().count() as u32).to_le_bytes());
     for row in choices.rows() {
-        let label = match row {
+        let (row, label) = match row {
             MenuRow::Option(_, option) => {
                 encode_option(buf, option);
                 continue;
             }
-            MenuRow::Heading(label) => label,
-            MenuRow::GroupEnd => "",
+            MenuRow::Heading(label) => (-1i64, label),
+            MenuRow::GroupEnd => (-2, ""),
         };
-        buf.extend_from_slice(&(-1i64).to_le_bytes());
+        buf.extend_from_slice(&row.to_le_bytes());
         crate::delta::push_str(buf, label);
         crate::delta::push_str(buf, "");
         buf.push(0);

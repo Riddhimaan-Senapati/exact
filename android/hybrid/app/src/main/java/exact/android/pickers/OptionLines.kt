@@ -21,7 +21,11 @@ private const val LINE = "\t\n"
 
 internal fun hasLines(choices: Choices) = choices.options.any { LINE in it.title }
 
-private class OptionRows(private val context: Context, private val options: List<Choice>) : BaseAdapter() {
+private class OptionRows(
+    private val context: Context,
+    private val options: List<Choice>,
+    private val direction: Int,
+) : BaseAdapter() {
     override fun getCount() = options.size
     override fun getItem(position: Int) = options[position]
     override fun getItemId(position: Int) = position.toLong()
@@ -30,17 +34,18 @@ private class OptionRows(private val context: Context, private val options: List
     override fun getViewTypeCount() = 3
     override fun getItemViewType(position: Int): Int {
         val choice = options[position]
-        return if (!choice.isHeading) 0 else if (choice.title.isNotEmpty()) 1 else 2
+        return if (choice.isHeading) 1 else if (choice.endsGroup) 2 else 0
     }
 
     override fun getView(position: Int, recycled: View?, parent: ViewGroup): View {
-        val layout = when (getItemViewType(position)) {
-            0 -> R.layout.simple_list_item_single_choice
-            1 -> R.layout.preference_category
-            else -> return recycled ?: divider()
-        }
-        val row = (recycled ?: LayoutInflater.from(context).inflate(layout, parent, false)) as TextView
         val choice = options[position]
+        if (choice.endsGroup) return recycled ?: divider()
+        val row = recycled as TextView? ?: if (choice.isHeading) {
+            TextView(context, null, R.attr.listSeparatorTextViewStyle)
+        } else {
+            LayoutInflater.from(context).inflate(R.layout.simple_list_item_single_choice, parent, false) as TextView
+        }
+        row.layoutDirection = direction
         row.isAccessibilityHeading = choice.isHeading
         row.isEnabled = choice.enabled || choice.isHeading
         row.text = twoLines(choice.title)
@@ -76,7 +81,7 @@ internal fun showRows(
     choose: (Int) -> Unit,
     closed: () -> Unit,
 ): () -> Unit {
-    val rows = OptionRows(context, choices.options)
+    val rows = OptionRows(context, choices.options, anchor.layoutDirection)
     val list = ListPopupWindow(context, null, R.attr.popupMenuStyle)
     val parent = FrameLayout(context)
     val any = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
@@ -84,7 +89,7 @@ internal fun showRows(
         rows.getView(index, null, parent).apply { measure(any, any) }.measuredWidth
     }
     // A long explanation wraps before the list touches the sides of the window.
-    val room = anchor.rootView.width - (32 * context.resources.displayMetrics.density).toInt()
+    val room = maxOf(0, anchor.rootView.width - (32 * context.resources.displayMetrics.density).toInt())
     list.setContentWidth(maxOf(anchor.width, minOf(widest, room)))
     list.setAdapter(rows)
     list.anchorView = anchor
@@ -95,7 +100,11 @@ internal fun showRows(
     }
     list.setOnDismissListener(closed)
     list.show()
-    list.listView?.choiceMode = ListView.CHOICE_MODE_SINGLE
-    if (choices.selected >= 0) list.setSelection(choices.selected)
+    val rowsView = list.listView
+    rowsView?.choiceMode = ListView.CHOICE_MODE_SINGLE
+    if (choices.selected >= 0) {
+        rowsView?.setItemChecked(choices.selected, true)
+        list.setSelection(choices.selected)
+    }
     return list::dismiss
 }

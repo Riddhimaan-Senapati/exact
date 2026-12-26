@@ -586,6 +586,12 @@ impl Report<'_> {
                 }
                 continue;
             }
+            // The compiler marks an option with two texts by its rows.
+            if binding.is_prop(PropId::Rows)
+                && exact_core_plan::option_lines(self.plan).any(|option| option == id)
+            {
+                continue;
+            }
             match STATUS.iter().find(|p| binding.is_prop(**p)) {
                 Some(prop) => self.status(node, *prop, site),
                 None => self.binding(kind, &binding, site),
@@ -660,8 +666,6 @@ impl Report<'_> {
                 ),
                 // The compiler adds this table to a field with `decorations`.
                 Some(PropId::DecorationStyles) => (),
-                // The compiler marks an option with two texts by its rows.
-                Some(PropId::Rows) if on == NodeType::Text => (),
                 Some(prop) if PROPS.contains(&prop) => (),
                 Some(prop) if on == NodeType::TextInput && FIELD.contains(&prop) => (),
                 Some(prop) if on == NodeType::Image && IMAGE.contains(&prop) => (),

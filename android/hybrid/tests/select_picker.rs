@@ -343,19 +343,19 @@ fn a_menu_lists_headings_that_nobody_can_choose() {
     let id = scene.by_test_id("type").unwrap();
     let rows = |scene: &wire::Mirror| {
         let (chosen, rows) = scene.nodes[&id].choices.clone().unwrap();
-        let shown = rows.iter().map(|o| (o.0 == -1, o.1.clone(), o.3));
+        let shown = rows.iter().map(|o| (o.0.min(0), o.1.clone(), o.3));
         (chosen, shown.collect::<Vec<_>>(), rows)
     };
     let expected = |label: &str, on| {
         [
-            (true, "Installed", false),
-            (false, "Basic", true),
-            (true, label, false),
-            (false, "Listening\t\nAudio on front", on),
-            (true, "", false),
-            (false, "None", true),
+            (-1, "Installed", false),
+            (0, "Basic", true),
+            (-1, label, false),
+            (0, "Listening\t\nAudio on front", on),
+            (-2, "", false),
+            (0, "None", true),
         ]
-        .map(|(heading, title, on)| (heading, title.to_owned(), on))
+        .map(|(row, title, on)| (row, title.to_owned(), on))
     };
     let (chosen, shown, menu) = rows(&scene);
     assert_eq!((chosen, &shown[..]), (1, &expected("Suggested", true)[..]));

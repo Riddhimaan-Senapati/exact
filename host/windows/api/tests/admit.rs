@@ -644,7 +644,12 @@ fn a_select_takes_headings_and_second_lines() {
           option value=\"team\":
             text \"Team\"
             text \"Ten people\"";
-    assert_eq!(refused(&view(select)), "");
+    let mut plan = view(select);
+    assert_eq!(refused(&plan), "");
+    // Any other text with rows is no plan of the compiler's.
+    let tag = plan.strings.iter().position(|s| s == "option").unwrap();
+    plan.strings.set(tag, "p");
+    assert!(refused(&plan).contains("Rows"), "{}", refused(&plan));
 }
 
 #[test]

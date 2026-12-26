@@ -53,11 +53,11 @@ pub(super) fn queue<C: crate::Sources>(handle: usize, display: &mut Display<C>) 
     }
 }
 
-/// The menu with a command for each option, counted from 1. A heading has none, and Windows sends
-/// nothing for a grayed row.
+/// The menu with a command for each option, counted from 1, and a mark on the chosen one. A heading
+/// has no command, and Windows sends nothing for a grayed row.
 pub(crate) fn build(list: &Choices) -> Option<menu::Popup> {
     let menu = menu::Popup::new()?;
-    for row in list.rows() {
+    for (at, row) in (0..).zip(list.rows()) {
         match row {
             MenuRow::Heading(label) => menu.add(0, label, MF_GRAYED)?,
             MenuRow::GroupEnd => menu.add(0, "", MF_SEPARATOR)?,
@@ -69,6 +69,10 @@ pub(crate) fn build(list: &Choices) -> Option<menu::Popup> {
                 };
                 let flags = if option.enabled { 0 } else { MF_GRAYED };
                 menu.add(index + 1, &text, flags)?;
+                if list.selected == Some(index) {
+                    // The range is this row alone: a heading between the options has no command.
+                    unsafe { CheckMenuRadioItem(menu.0, at, at, at, MF_BYPOSITION) };
+                }
             }
         }
     }
@@ -90,10 +94,6 @@ pub(super) unsafe fn show(hwnd: HWND, targets: &Targets) -> Option<Message> {
         return None;
     }
     let menu = build(&request.list)?;
-    if let Some(at) = request.list.selected {
-        let (last, at) = (request.list.options.len() as u32, at as u32 + 1);
-        CheckMenuRadioItem(menu.0, 1, last, at, MF_BYCOMMAND);
-    }
     // Keep the menu off the select when it has to open upward.
     let keep = TPMPARAMS {
         cbSize: size_of::<TPMPARAMS>() as u32,
@@ -156,6 +156,11 @@ fn a_heading_has_no_command_and_an_explanation_stands_in_a_column() {
             state & MF_GRAYED != 0,
         )
     };
+    let checked = |at| unsafe { GetMenuState(menu.0, at, MF_BYPOSITION) } & MF_CHECKED != 0;
+    assert_eq!(
+        [0, 1, 2, 3, 4].map(checked),
+        [false, false, true, false, false]
+    );
     assert_eq!(unsafe { GetMenuItemCount(menu.0) }, 5);
     assert_eq!(row(0), (1, "Basic".into(), false));
     assert_eq!(row(1), (0, "Suggested".into(), true));

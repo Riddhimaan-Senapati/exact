@@ -12,8 +12,11 @@ internal const val SELECT_MENUS = true
 /** An option of a select. [row] names its place in the scene to the session. */
 internal data class Choice(val row: Long, val title: String, val value: String, val enabled: Boolean)
 
-/** The label of a group, or without a title the end of one. Nobody can choose it. */
+/** The label of a group. Nobody can choose it. */
 internal val Choice.isHeading get() = row == -1L
+
+/** The options after it stand in no group. */
+internal val Choice.endsGroup get() = row == -2L
 
 /** A select's options in order, and the index of the one its button names, or -1. */
 internal data class Choices(val options: List<Choice>, val selected: Int)
@@ -110,6 +113,8 @@ internal fun SceneState.showMenu(
     anchor.layout(bounds.left, bounds.top, bounds.right, bounds.bottom)
     val theme = if (dark) android.R.style.Theme_DeviceDefault else android.R.style.Theme_DeviceDefault_Light
     if (OPTION_LINES && hasLines(choices)) {
+        val rtl = nodes.getValue(id).flags and FLAG_LAYOUT_RTL != 0
+        anchor.layoutDirection = if (rtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
         menu.dismiss = showRows(
             ContextThemeWrapper(activity, theme), anchor, choices,
             { index -> choose(menu, choices, index, commit) }, { closed(menu, canvas, anchor) },
