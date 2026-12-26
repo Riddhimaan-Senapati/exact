@@ -147,7 +147,6 @@ On Android, the shortcuts work with a hardware keyboard:
 - If an open popover and the page behind it use the same shortcut, the button in the popover hears it.
 - Escape closes an open popover before it presses a button behind it. A popover with `popover="manual"` leaves Escape to the page.
 - Holding the keys presses the button once.
-- The buttons of an `alertdialog` belong to Android and do not hear shortcuts.
 - `Meta` in a chord is Ctrl. Android keeps the keyboard's own Meta key, and Meta+/ shows a list of the app's shortcuts with the buttons' labels.
 
 A browser ignores the chord until `app.json` has `"web_shortcuts": {}`. `exact check web` warns when it is missing. `formatShortcut(chord)` shows the same chord in a menu or tooltip, also while the shortcut is off.
@@ -159,6 +158,35 @@ button "Open" aria-keyshortcuts="Mod+Shift+O" title=formatShortcut("Mod+Shift+O"
 The label reads `⇧⌘O` on macOS, iOS and iPadOS and `Ctrl+Shift+O` on Windows, Linux and Android. Pass one chord at a time. An invalid chord or a list gives `""`. On the web the published HTML leaves the label empty until the page starts and reads the reader’s platform. Set a `min-width` on a visible label to reserve its space.
 
 [Declare editor shortcuts](../../@main/web/INTERACTIONS.md#declare-editor-shortcuts) lists the options of `web_shortcuts`, such as a chord that works while a person types. Apple hosts, Android, Linux, Windows and [terminal apps](platforms/terminal.md#add-keyboard-shortcuts) support button shortcuts. The Windows check refuses a shortcut if every chord in it uses `Meta`, `F10`, or `Alt` without an arrow key. Include a chord that Windows sends to the app, as in `aria-keyshortcuts="Mod+S"`.
+
+### Press a button with a game controller
+
+On the web, iOS, iPadOS and macOS, `aria-keyshortcuts` can also name the buttons of a game controller:
+
+```contract
+component Card:
+  state good = 0
+  state again = 0
+  action pass:
+    good = good + 1
+  action fail:
+    again = again + 1
+  view:
+    row gap=8:
+      button "Again" aria-keyshortcuts="1 GamepadX GamepadDPadLeft" press=fail
+      button "Good" aria-keyshortcuts="3 GamepadA GamepadDPadRight" press=pass
+      text `${good} good, ${again} again`
+```
+
+A controller button presses the page's button once, when it goes down. It does nothing while the button is disabled, while a dialog without the button is open, or while a person edits a text field.
+
+- The face buttons are `GamepadA`, `GamepadB`, `GamepadX` and `GamepadY`, named as on an Xbox controller. The others are `GamepadDPadUp`, `GamepadDPadDown`, `GamepadDPadLeft`, `GamepadDPadRight`, `GamepadLeftShoulder`, `GamepadRightShoulder`, `GamepadLeftTrigger`, `GamepadRightTrigger`, `GamepadLeftThumbstick`, `GamepadRightThumbstick`, `GamepadMenu` and `GamepadView`. The thumbstick names mean a click on the stick.
+- A name takes no modifier. If the value is computed, write each name in full in the source.
+- On iOS and macOS, a small controller without sticks or triggers works with the buttons that it has. A controller in its keyboard mode sends keys, so name those keys.
+- On the web, set `"web_shortcuts": {}` in `app.json`, as for a key. Write a key first, because a [tooltip that shows shortcuts](../../@main/web/INTERACTIONS.md#show-a-tooltip) shows the first one. A browser reports a controller after its first press on the page, and only a controller with the standard layout works.
+- A world in a `canvas` hears the controller as well.
+- `exact check` refuses these names for Android, Linux, Windows and terminal apps when they stand in the attribute itself. A computed value does nothing there. Put the button in a file [for one platform](contract.md#use-another-file-on-one-platform).
+- `formatShortcut` gives `""` for a controller button. An app cannot read the sticks or learn that a controller was connected.
 
 ### Type into a canvas
 
