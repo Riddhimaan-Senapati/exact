@@ -6809,8 +6809,9 @@ component A:
 ### `lower-decoration-field`
 
 ```text
-`decorations` paints a plain `textarea`
-`decorations` paints a plain `textarea`; an `input` takes none, and a `markup="markdown"` field's paint is its Markdown editor's
+A field draws either `atoms` or `decorations`. Remove one
+`decorations` paints a plain `textarea` or an `input` whose `type` is `text`, `search`, `email`, `url` or `tel`. A `markup="markdown"` field's paint is its Markdown editor's
+`ios` paints `decorations` in a plain `textarea`, not in an `input`. Use a `textarea`, or remove `decorations` to keep the plain field. The web and Android paint both.
 ```
 
 ### `lower-decoration-style`
@@ -9648,6 +9649,7 @@ Use `…` from `…` as a Contract resource. TypeScript can call only `async` an
 ### `contract-module-literal`
 
 ```text
+Write the service type as text, as in `type="_example._tcp"`. The protocol is `_tcp` or `_udp`.
 `…`'s `…` is written out, a list of literals: the permissions it asks are derived from it at bake
 `…`'s `…` is written out, a list of records of literals: the app's declarations are read from it at build
 `…`'s `…` names a function of the data module's `tools` by a string literal, `…="placeOrder"`
@@ -10436,6 +10438,7 @@ Remove duplicate ….
 
 ```text
 Add `… app:/tmp` to grants.
+Add `… …` to `grants` in app.json.
 Add `…` to grants.
 Add one of … to grants.
 ```
