@@ -222,7 +222,8 @@ An iOS background handler can await an `async` operation from a `local/*` packag
 
 In `app.json`, set `"watch": {"source": "watch.contract", "component": "Workout"}`. Put
 `watch.contract` beside `app.contract` and declare `Workout` first. The watch app runs this
-Contract alone, also with the iPhone out of reach. `app.ts` stays on the phone.
+Contract alone, also with the iPhone out of reach. `app.ts`, the app's Rust crates and its
+network requests stay on the phone, so `exact check ios` refuses a `resource` that asks them.
 
 ```contract
 component Workout:
@@ -335,6 +336,7 @@ Which packages and native modules the app links, and how each is configured.
 | `apple` | object | Apple build switches: `permissions` (usage text by permission name), `haptics` ([a haptic cue to an AHAP file](../../docs/site/pages/ios-haptics.md) under `haptics/`), `twoFingerWorlds` and `launchLink`. |
 | `surfaces` | object | [Canvases that your own Rust and shaders draw](docs/recipes/gpu-module.md) on macOS and [standalone iOS builds](../../docs/site/pages/platforms/ios.md#build-a-standalone-simulator-app): each Contract canvas surface name to its crate and type, such as `{ "meter": "meter_view::Meter" }`. Web, Android, Linux and Windows refuse `surfaces`. A name can be in `surfaces` or in `worlds`, not in both. |
 | `worlds` | object | 3D game world surfaces on iOS, macOS, Android, Linux and the web: each Contract canvas surface name to its Rust world crate. Android supports a single `"world"` surface key. |
+| `multiTouchWorlds` | list of surface names | The surfaces of `worlds` whose game receives [every finger](../../game/guide/TWO-FINGER.md#every-finger-on-android-and-the-web), up to sixteen, on Android. On the web, `page.mjs` opts in instead. The other hosts refuse this key. |
 
 ## Module capabilities
 
@@ -356,7 +358,7 @@ For example, a web app that takes photos and copies text includes these entries 
 }
 ```
 
-On iOS, macOS and the web, import the [`Map` view](../../modules/PACKAGES.md#exactmaps) from `@exact/maps`. On iOS and the web, import the [`barcode-scanner` view](../../modules/PACKAGES.md#exactbarcode-scanner) from `@exact/barcode-scanner`. In a standalone macOS app without collections, import the [`Browser` view](../../modules/PACKAGES.md#exactwebview) from `@exact/webview`. Contract accepts the `audioLevel` stream from `@exact/media`, the [`networkChanges` stream](../../modules/PACKAGES.md#send-again-after-a-reconnect) from `@exact/device` and, on the web, the [`pushEvents` stream](../../modules/PACKAGES.md#web-push) from `@exact/notifications`. It refuses imports of other standard package streams (`contract-module-stream-unsupported`), other views (`contract-module-view-unsupported`) and operations that require bytes, such as `writePng` (`contract-module-bytes`).
+On iOS, macOS and the web, import the [`Map` view](../../modules/PACKAGES.md#exactmaps) from `@exact/maps`. On iOS and the web, import the [`barcode-scanner` view](../../modules/PACKAGES.md#exactbarcode-scanner) from `@exact/barcode-scanner`. In a standalone macOS app without collections, import the [`Browser` view](../../modules/PACKAGES.md#exactwebview) from `@exact/webview`. Contract accepts the `audioLevel` stream from `@exact/media`, the [`networkChanges` stream](../../modules/PACKAGES.md#send-again-after-a-reconnect) from `@exact/device`, the [`nearbyServices` stream](../../modules/PACKAGES.md#exactlocal-network) from `@exact/local-network` and, on the web, the [`pushEvents` stream](../../modules/PACKAGES.md#web-push) from `@exact/notifications`. It refuses imports of other standard package streams (`contract-module-stream-unsupported`), other views (`contract-module-view-unsupported`) and operations that require bytes, such as `writePng` (`contract-module-bytes`).
 
 | Capability | Package | Needed by |
 |---|---|---|
@@ -370,8 +372,9 @@ On iOS, macOS and the web, import the [`Map` view](../../modules/PACKAGES.md#exa
 | `local-auth` | `@exact/local-auth` | `authenticate` and `canAuthenticate` |
 | `media.camera` | `@exact/barcode-scanner`, `@exact/media` | The `barcode-scanner` view, `takePhoto`, the `Viewfinder` view and all three video recording operations |
 | `media.microphone` | `@exact/media` | `startAudioRecording`, `stopAudioRecording`, the latest-value stream `audioLevel` and all three video recording operations. The schema also lists `pcmTap`, but Contract cannot import that live PCM stream on any host (`contract-module-stream-unsupported`). |
+| `net.dns-sd` and a service type, as in `net.dns-sd _example._tcp` | `@exact/local-network` | The `nearbyServices` stream, one grant for each type |
 | `net.listen.loopback` | `@exact/local-server` | `bindLoopback`, `closeListener` and the `requests` stream |
-| `notifications.deliver` | `@exact/notifications` | `scheduleLocal`, `cancelLocal` (Android and Linux) and the `actions` stream |
+| `notifications.deliver` | `@exact/notifications` | `scheduleLocal`, `cancelLocal` (iOS, macOS, Android and Linux) and the `actions` stream |
 | `notifications.push` | `@exact/notifications` | `subscribePush` and `unsubscribePush` (on the web, set `config["@exact/notifications"]["web.vapidPublicKey"]`, and on Android, add `google-services.json`), the web `pushEvents` stream and the `silentPush` stream |
 | `passkeys` | `@exact/passkeys` | `create`, `get` and `isSupported` (iOS and macOS also need `config["@exact/passkeys"]["passkeys.rpId"]`) |
 | `photos.library` | `@exact/photos` | `queryLibrary`; picking photos (`pickMedia`) needs no grant |
@@ -420,6 +423,8 @@ For example, an iOS request can read an additional secret already in the Keychai
 ```ts
 export const grants = "secret.keep device.key";
 ```
+
+For this header secret, write all the grants in one literal. The compiler reports `app-auth-source-secret` if you build the value with `+`, `join` or a constant, or add a `clock` or `crypto.random` line. See [Use another secret in a header](../../docs/site/pages/sign-in.md#use-another-secret-in-a-header).
 
 If the app uses a Rust data crate instead, return the literal from `grants()` in `data/src/lib.rs`. The data module parser skips blank lines and lines beginning with `#` and rejects the set if a line fails to parse.
 
