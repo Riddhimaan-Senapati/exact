@@ -90,6 +90,10 @@ fn an_escaped_pipe_is_a_pipe_everywhere_in_a_cell() {
         (r"<a\|b@e.org>", "a|b@e.org"),
         (r"https://e.org/a\|b", "https://e.org/a|b"),
         (r"https://e.org/a\|", "https://e.org/a|"),
+        // Apart from its table, a cell that is one figure still reads as the cell.
+        (r"https://youtu.be/a?b=c\|d", "https://youtu.be/a?b=c|d"),
+        (r"<https://youtu.be/a?b=c\|d>", "https://youtu.be/a?b=c|d"),
+        (r"![a\|b](c.png)", "a|b"),
     ] {
         assert_eq!(shown(cell), text, "{cell}");
     }
@@ -119,4 +123,23 @@ fn an_escaped_pipe_in_a_cell_keeps_source_ranges_and_leaves_link_targets() {
     assert!(style(source, Some(Range::caret(6))).hidden.is_empty());
     let row = source.lines().next().unwrap();
     assert!(style_table_row(row).hidden.is_empty());
+}
+
+#[test]
+fn a_link_target_in_a_cell_loses_the_backslashes_of_its_pipes() {
+    for (cell, target) in [
+        (r"[a](/b\|c)", "/b|c"),
+        (r"[a](/b\\|c)", "/b|c"),
+        (r"[a](</b\\|c>)", "/b|c"),
+        (r"[a](/b\\\|c)", r"/b\|c"),
+        (r"https://youtu.be/a?b=c\|d", "https://youtu.be/a?b=c|d"),
+    ] {
+        let source = format!("| h |\n| - |\n| {cell} |");
+        for pieces in [pieces(&source), pieces_cell(cell, &Atoms::default())] {
+            let mut targets: Vec<_> = pieces.iter().map(|p| p.href.as_str()).collect();
+            targets.retain(|h| !h.is_empty());
+            targets.dedup();
+            assert_eq!(targets, [target], "{cell}");
+        }
+    }
 }

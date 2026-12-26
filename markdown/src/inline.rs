@@ -913,16 +913,26 @@ impl Scanner<'_> {
             }
         }
         let (k, target) = self.exact_link_dest(j, hi)?;
-        let href = match decode_destination(&self.source[target.clone()]) {
+        let mut raw = Cow::Borrowed(&self.source[target.clone()]);
+        if self.cell && raw.contains(r"\\|") {
+            // The cell takes one backslash, and the other then escapes the pipe.
+            raw = Cow::Owned(raw.replace(r"\\|", r"\|"));
+        }
+        let href = match decode_destination(&raw) {
             Cow::Borrowed(_) => Href::Range(target),
             Cow::Owned(s) => Href::Owned(s),
         };
         let (start, kind) = if img { (i - 1, IMAGE) } else { (i, LINK) };
-        if !img {
+        let (inner, outer) = (
+            self.pos(i + 1)..self.pos(j),
+            self.pos(start)..self.pos(k + 1),
+        );
+        if img {
+            self.cell_pipes(&inner, &outer);
+        } else {
             self.scan(i + 1, j, depth + 1);
         }
-        let outer = self.pos(start)..self.pos(k + 1);
-        self.construct(kind, outer, self.pos(i + 1)..self.pos(j), Some(href));
+        self.construct(kind, outer, inner, Some(href));
         Some(k + 1)
     }
 

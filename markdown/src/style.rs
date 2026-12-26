@@ -457,12 +457,13 @@ fn analyze(
             match block.kind {
                 BlockKind::Fence | BlockKind::Code | BlockKind::Rule => {}
                 // A figure is one link or image span over its caption, or over
-                // the bare URL; the syntax around a caption hides as usual.
+                // the bare URL; the syntax around a caption hides as usual. A
+                // table draws no figure, so its cell's URL is an ordinary link.
                 BlockKind::Embed | BlockKind::Image | BlockKind::Video => {
                     let range = block.content[0].clone();
                     let text = &source[range.clone()];
                     match crate::segment::figure(text) {
-                        Some(("", target, false)) => out.marks.push(Mark {
+                        Some(("", target, false)) if !block.cell => out.marks.push(Mark {
                             range,
                             flags: LINK,
                             href: Some(inline::Href::Owned(target.to_string())),
