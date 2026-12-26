@@ -5,7 +5,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import java.nio.ByteBuffer
 
 internal const val ACCESS_SETS = false
-internal typealias AccessSetNode = AtomNode
+internal typealias AccessSetNode = LanguageNode
 
 internal val SceneNode.inAccessSet: Boolean get() = false
 internal fun SceneState.readAccessSet(node: SceneNode, buf: ByteBuffer) {}

@@ -37,7 +37,7 @@ internal class AccessSet(
     val role: String,
 )
 
-open class AccessSetNode : AtomNode() {
+open class AccessSetNode : LanguageNode() {
     internal var accessSet: AccessSet? = null
 }
 

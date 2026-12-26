@@ -350,7 +350,7 @@ pub(crate) fn uikit_native_hints(plan: &Plan, list_placement: bool) -> bool {
             exact_core_plan::paint::field(id.name()).is_some_and(|field| field.is_timeline())
         })
         || exact_core_plan::field_decorations(plan)
-        || !plan.reveal_actions().is_empty()
+        || !plan.result_actions().is_empty()
 }
 
 // MenuCommand is in the native catalogue. A shortcut alone has a standalone row.
@@ -414,7 +414,7 @@ fn shared_hints(plan: &Plan, list_placement: bool) -> bool {
         || exact_core_plan::uses_text_selection(plan)
         || exact_core_link::plan_uses_gradient(plan)
         || window_keys(plan)
-        || fields::content_insets(plan, NodeType::Text)
+        || fields::content_insets(plan, |node| node.node_type == NodeType::Text as u8)
         || exact_core_plan::symbol_runs(plan)
         || exact_core_link::plan_uses_foreground_blur(plan)
         || plan
@@ -529,6 +529,10 @@ pub(crate) fn slider(plan: &Plan, canvas: bool, all_controls: bool) -> bool {
 
 pub(crate) fn stepper(plan: &Plan, canvas: bool, all_controls: bool) -> bool {
     !canvas && (all_controls || exact_core_plan::needs_stepper(plan))
+}
+
+pub(crate) fn color_well(plan: &Plan, canvas: bool, all_controls: bool) -> bool {
+    !canvas && (all_controls || exact_core_plan::needs_color_well(plan))
 }
 
 /// Whether this UIKit product links `Switch.swift`.
