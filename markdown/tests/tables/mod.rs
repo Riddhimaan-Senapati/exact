@@ -87,7 +87,7 @@ fn an_escaped_pipe_is_a_pipe_everywhere_in_a_cell() {
         (r"`a\nb\`", r"a\nb\"),
         (r"<https://e.org/a\b>", r"https://e.org/a\b"),
         (r"<https://e.org/a\|b>", "https://e.org/a|b"),
-        (r"<a\|b@e.org>", "a|b@e.org"),
+        (r"<a\|b@example.org>", "a|b@example.org"),
         (r"https://e.org/a\|b", "https://e.org/a|b"),
         (r"https://e.org/a\|", "https://e.org/a|"),
         // Apart from its table, a cell that is one figure still reads as the cell.
@@ -110,7 +110,7 @@ fn an_escaped_pipe_in_code_keeps_its_backslash_outside_a_table() {
 
 #[test]
 fn an_escaped_pipe_in_a_cell_keeps_source_ranges_and_leaves_link_targets() {
-    let source = "| 🌲 `a \\| b` | <https://e.org/a\\|b> | <a\\|b@e.org> |\n| - | - | - |";
+    let source = "| 🌲 `a \\| b` | <https://e.org/a\\|b> | <a\\|b@example.org> |\n| - | - | - |";
     let runs = pieces(source);
     let code: Vec<_> = runs.iter().filter(|p| p.text == "| b").collect();
     assert_eq!(code.len(), 1);
@@ -118,7 +118,7 @@ fn an_escaped_pipe_in_a_cell_keeps_source_ranges_and_leaves_link_targets() {
     let mut targets: Vec<_> = runs.iter().map(|p| p.href.as_str()).collect();
     targets.retain(|h| !h.is_empty());
     targets.dedup();
-    assert_eq!(targets, ["https://e.org/a|b", "mailto:a|b@e.org"]);
+    assert_eq!(targets, ["https://e.org/a|b", "mailto:a|b@example.org"]);
     // An editor shows the whole source of the table that the selection touches.
     assert!(style(source, Some(Range::caret(6))).hidden.is_empty());
     let row = source.lines().next().unwrap();
