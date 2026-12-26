@@ -63,10 +63,14 @@ internal fun testAccessSets() {
     expectSame(listOf(42, 0), place(5), "an option far into it")
     expectSame("day picker", info(2).extras.getCharSequence("AccessibilityNodeInfo.roleDescription"), "the name of its role")
 
+    fun node(id: Int): AccessibilityNodeInfo {
+        ax.createAccessibilityNodeInfo(View.NO_ID)
+        return checkNotNull(ax.createAccessibilityNodeInfo(id)) { "TalkBack does not find node $id" }
+    }
     // TalkBack reads the text of a view that is no button, and then the texts in it.
     add(6, 3, ROLE_NONE).apply { kind = KIND_TEXT; text = "Cherry" }
     scene.nodes[3]!!.children = intArrayOf(6)
-    val cherry = ax.createAccessibilityNodeInfo(3)!!
+    val cherry = node(3)
     expectSame(listOf(null, "Cherry"), listOf(cherry.text, cherry.contentDescription), "an option's name is read once")
 
     for (id in 3..5) write(id, null, 0)
@@ -111,12 +115,12 @@ internal fun testAccessSets() {
         add(id, parent, ROLE_NONE).apply { kind = KIND_TEXT; text = name }
         scene.nodes[parent]!!.children = intArrayOf(id) + scene.nodes[parent]!!.children
     }
-    fun name(id: Int) = ax.createAccessibilityNodeInfo(id)!!.let { listOf(it.text, it.contentDescription) }
+    fun name(id: Int) = node(id).let { listOf(it.text, it.contentDescription) }
     named(7, 3, "Fruits")
     named(8, 4, "Apples")
     expectSame(listOf(null, "Fruits"), name(3), "a tree item without the items inside it")
     expectSame(listOf(null, "Apples"), name(4), "a tree item inside another")
-    fun stopsAlone(id: Int) = ax.createAccessibilityNodeInfo(id)!!.isScreenReaderFocusable
+    fun stopsAlone(id: Int) = node(id).isScreenReaderFocusable
     expectSame(listOf(true, true, false), listOf(3, 4, 6).map(::stopsAlone), "each tree item with a name is a stop")
     scene.nodes[4]!!.flags = FLAG_AX_HIDDEN
     expectSame(3, group(2)[0], "a hidden item does not count")
