@@ -208,7 +208,7 @@ fn sides_visit() -> String {
         visits += &format!("{cfg}add::<exact_scene::{name}>(scene, identities, {rows});\n");
     }
     let any =
-        "#[cfg(any(exact_text_language, not(any(target_os = \"ios\", exact_no_scene_colours))))] ";
+        "#[cfg(any(exact_text_language, exact_scroll_clip, not(any(target_os = \"ios\", exact_no_scene_colours))))] ";
     let destructure = format!(
         "let exact_scene::Sides {{\n{fields}{any}sparse,\n}} = sides;\n\
          {any}let exact_scene::SparseSides {{\n{sparse}}} = sparse.take();\n"

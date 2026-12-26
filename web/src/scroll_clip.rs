@@ -15,19 +15,22 @@ use exact_plan::{NodesId, NodesRow, Value};
 use std::fmt::Write;
 
 pub(crate) const ATTRIBUTE: &str = "data-exact-scroll-clip";
-const CSS: &str = "[data-exact-scroll-clip]{pointer-events:none}:where([data-exact-scroll-clip]>*){pointer-events:auto}[data-exact-scroll-clip]::before{content:\"\";position:sticky;inset-inline-start:0;flex:none;align-self:stretch;pointer-events:auto}";
+const CSS: &str = "[data-exact-scroll-clip]{pointer-events:none}:where([data-exact-scroll-clip]>*){pointer-events:auto}[data-exact-scroll-clip]::before{content:\"\";position:sticky;flex:none;align-self:stretch;pointer-events:auto}";
+
+/// The margin of a `scroll` that has one. A margin of 0 widens nothing.
+pub(crate) fn margin(plan: &exact_plan::Plan, node: &NodesRow) -> Option<f64> {
+    let margin = first_prop(plan, node, PropId::ScrollClipMargin)?;
+    match scalar_literal(plan, margin.expr)? {
+        Value::Number(n) if n > 0. => Some(n),
+        _ => None,
+    }
+}
 
 fn sites<'a>(plan: &'a exact_plan::Plan) -> impl Iterator<Item = (usize, NodesRow, f64)> + 'a {
     plan.nodes
         .iter()
         .enumerate()
-        .filter_map(move |(site, node)| {
-            let margin = first_prop(plan, &node, PropId::ScrollClipMargin)?;
-            match scalar_literal(plan, margin.expr)? {
-                Value::Number(n) => Some((site, node, n)),
-                _ => None,
-            }
-        })
+        .filter_map(move |(site, node)| Some((site, node, margin(plan, &node)?)))
 }
 
 /// A literal length as CSS reads it, or `0px` without one.
@@ -62,13 +65,13 @@ pub(crate) fn css(plan: &Plan) -> String {
         let (top, bottom) = (of(PaddingTop), of(PaddingBottom));
         let (above, below) = (of(MarginTop), of(MarginBottom));
         let (left, right, gap) = (of(PaddingLeft), of(PaddingRight), of(ColumnGap));
-        // Sticking moves the box over the padding on the side where the row starts.
+        // A sticky box keeps to the content box, so its insets let it over the padding.
         let _ = write!(
             css,
             "[{ATTRIBUTE}=\"{site}\"]{{padding-block:calc({top} + {margin}px) calc({bottom} + {margin}px)!important;\
              margin-block:calc({above} - {margin}px) calc({below} - {margin}px)!important}}\
              [{ATTRIBUTE}=\"{site}\"]::before{{width:calc(100% + {left} + {right});\
-             margin-inline:calc(-1*({left} + {right})) calc(-100% - {gap})}}"
+             margin-inline:calc(-1*({left} + {right})) calc(-100% - {gap});left:calc(-1*{left});right:calc(-1*{right})}}"
         );
     }
     css
@@ -124,12 +127,17 @@ fn check(
         BorderWidthRight,
         BorderWidthBottom,
         BorderWidthLeft,
+        BorderStyleTop,
+        BorderStyleRight,
+        BorderStyleBottom,
+        BorderStyleLeft,
     ];
     let shown = [
         BackgroundColor,
         BackgroundImage,
         BoxShadow,
         OutlineWidth,
+        OutlineStyle,
         BackdropFilter,
         ClipPath,
         MaskImage,

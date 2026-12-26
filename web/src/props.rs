@@ -350,6 +350,7 @@ pub(crate) fn inert_binding(binding: &exact_plan::BindingsRow) -> bool {
                 || binding.id == PropId::ScrollRestoration as u16
                 || binding.id == PropId::ScrollStart as u16
                 || binding.id == PropId::ScrollFollowEnd as u16
+                || binding.id == PropId::ScrollClipMargin as u16
                 || exact_kernel_style::safe_area::SCROLL_PROPERTIES
                     .iter()
                     .chain(&exact_kernel_style::safe_area::MARGIN_PROPERTIES)

@@ -25,7 +25,7 @@ fn a_shelf_adds_the_margin_to_its_own_lengths() {
         "[data-exact-scroll-clip]{pointer-events:none}",
         "margin-block:calc(20px - 8px) calc(0px - 8px)!important",
         "padding-block:calc(0px + 8px) calc(0px + 8px)!important",
-        "::before{width:calc(100% + 16px + 0px);margin-inline:calc(-1*(16px + 0px)) calc(-100% - 12px)}",
+        "::before{width:calc(100% + 16px + 0px);margin-inline:calc(-1*(16px + 0px)) calc(-100% - 12px);left:calc(-1*16px);right:calc(-1*0px)}",
     ] {
         assert!(html.contains(part), "{part}: {html}");
     }
@@ -41,6 +41,16 @@ fn a_scroll_that_a_browser_cannot_widen_is_refused_with_the_remedy() {
         (format!("{FLEX} {on}"), "", "`scrollbar-width=\"none\"`"),
         (
             format!("{whole} background-color=\"red\""),
+            "",
+            "on a box around it",
+        ),
+        (
+            format!("{whole} border-top-style=\"solid\""),
+            "",
+            "on a box around it",
+        ),
+        (
+            format!("{whole} outline-style=\"solid\""),
             "",
             "on a box around it",
         ),
@@ -69,4 +79,18 @@ fn a_scroll_that_a_browser_cannot_widen_is_refused_with_the_remedy() {
     );
     let said = build(&down).unwrap_err();
     assert!(said.contains("a sideways `scroll` only"), "{said}");
+}
+
+#[test]
+fn a_margin_of_zero_is_a_scroll_without_one() {
+    for scroll in [
+        r#"overflow-x="scroll" overflow-y="hidden""#,
+        r#"overflow-x="hidden" overflow-y="scroll""#,
+    ] {
+        let page = |margin: &str| {
+            let source = format!("component App:\n  view:\n    scroll {scroll} height=120 {margin}:\n      view height=300\n");
+            build(&source).unwrap()
+        };
+        assert_eq!(page("-exact-scroll-clip-margin=0"), page(""));
+    }
 }

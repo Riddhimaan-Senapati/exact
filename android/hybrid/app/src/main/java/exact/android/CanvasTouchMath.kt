@@ -343,8 +343,8 @@ internal class ScrollEdges(context: Context) {
         // RenderNode. Only View can clear it. Isolate this frame's viewport.
         val layer = RenderNode("scroll")
         // The recording ends at its bounds, so it holds what the scroller draws past its edges.
-        val x = pastX.roundToInt()
-        val y = pastY.roundToInt()
+        val x = if (SCROLL_CLIP) pastX.roundToInt() else 0
+        val y = if (SCROLL_CLIP) pastY.roundToInt() else 0
         layer.setPosition(-x, -y, wPx.roundToInt() + x, hPx.roundToInt() + y)
         val target = layer.beginRecording()
         if (SCROLL_CLIP) target.translate(x.toFloat(), y.toFloat())

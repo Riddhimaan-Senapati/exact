@@ -1,5 +1,5 @@
 import {expect} from 'bun:test';
-import {publishedPages} from './support/published-pages.mjs';
+import {press, publishedPages} from './support/published-pages.mjs';
 
 const {published} = publishedPages();
 
@@ -73,4 +73,40 @@ published('a shelf shows the shadows below it, and a drag there moves the page',
   // Seed: a shelf that took the pointer in its whole box would move from the shadow below it.
   await page.getByTestId('wide').evaluate(node => { node.scrollLeft = 0; node.style.pointerEvents = 'auto'; });
   expect((await drag(80, 324, -150, 0)).wide).toBe(187);
+});
+
+// A snap would rest each shelf past its padding.
+const loose = (...of) => shelf(...of).replace('scroll-snap-type="x mandatory" ', '');
+const padded = 'padding-left=16 padding-right=30 -exact-scroll-clip-margin=8';
+published('a shelf takes the pointer in all of its own box and nowhere else', 'scroll-clip-hits', `component App:
+  state open = false
+  action show:
+    open = !open
+  view:
+    column:
+      button "Show" press=show
+${loose('ltr', padded, 6)}
+${loose('rtl', `direction="rtl" ${padded}`, 6)}
+      if open:
+${loose('late', padded, 8)}
+`, '/', async page => {
+  await page.setViewportSize({width: 300, height: 600});
+  await press(page, 'Show');
+  await page.getByTestId('late').waitFor();
+  const hits = await page.evaluate(() => ['ltr', 'rtl', 'late'].map(id => {
+    const shelf = document.querySelector(`[data-testid=${id}]`), {left, width} = shelf.getBoundingClientRect();
+    const {top} = shelf.firstElementChild.getBoundingClientRect();
+    const end = (shelf.scrollWidth - shelf.clientWidth) * (id === 'rtl' ? -1 : 1);
+    let missed = 0, outside = 0;
+    for (const at of [0, end]) {
+      shelf.scrollLeft = at;
+      for (let x = 1; x < width; x += 3) {
+        const on = y => document.elementFromPoint(left + x, top + y)?.closest('[data-testid]') === shelf;
+        missed += [1, 60, 118].filter(y => !on(y)).length;
+        outside += [-4, 124].filter(on).length;
+      }
+    }
+    return {id, height: shelf.offsetHeight, missed, outside};
+  }));
+  expect(hits).toEqual(['ltr', 'rtl', 'late'].map(id => ({id, height: 136, missed: 0, outside: 0})));
 });
