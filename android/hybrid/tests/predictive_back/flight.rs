@@ -66,18 +66,65 @@ component App:
               text "Small"
 "##;
 
-/// What a person does, and the change that it makes.
-fn steps(source: &str) -> Vec<(&'static str, Mirror, Vec<u8>)> {
-    let mut session = boot_session(source);
-    let mut mirror = Mirror::default();
-    let mut now = 0;
-    [
+/// Labels and a track that change place, and most of them their size, on one screen.
+const LABELS: &str = r##"
+style Move:
+  -exact-layout-transition="300ms ease"
+
+component App:
+  state editing = false
+  state gone = false
+  state draft = ""
+  action type(value: string):
+    draft = value
+  action edit:
+    editing = !editing
+  action leave:
+    gone = true
+  view:
+    column width="100%" height="100%":
+      button press=edit testId="edit" height=50:
+        text "Edit"
+      button press=leave testId="leave" height=50:
+        text "Leave"
+      if gone:
+        text "Gone"
+      elif editing:
+        row height=45 gap=8 align-items="center":
+          text "Find" testId="label" sharedElement="label" class=Move font-size=20
+          input value=draft input=type aria-label="Query" testId="query" flex=1 height=40
+        row height=45 align-items="center" direction="rtl":
+          text "Find" sharedElement="rtl" class=Move font-size=20
+        row height=45 align-items="center":
+          text "Find" testId="title" sharedElement="title" font-size=20
+        box width=200 height=40 sharedElement="track" class=Move
+      else:
+        row height=45 justify-content="center":
+          text "Find" sharedElement="label" class=Move font-size=36
+        row height=45 justify-content="center" direction="rtl":
+          text "Find" sharedElement="rtl" class=Move font-size=36
+        row height=45 justify-content="center":
+          text "Find" sharedElement="title" font-size=36
+        box width=100 height=40 sharedElement="track" class=Move
+"##;
+
+type Step = (&'static str, Mirror, Vec<u8>);
+
+/// What a person does on the screen with the cards, and the change that it makes.
+fn cards() -> Vec<Step> {
+    let presses = [
         "start", "card-2", "back", "card-2", "back", "card-1", "back", "card-2", "again", "back",
         "back", "card-0", "back", "still", "flip", "flip", "back", "open", "box", "box", "back",
         "card-3", "back",
-    ]
-    .into_iter()
-    .map(|step| {
+    ];
+    steps(CARDS, &presses)
+}
+
+fn steps(source: &str, presses: &[&'static str]) -> Vec<Step> {
+    let mut session = boot_session(source);
+    let mut mirror = Mirror::default();
+    let mut now = 0;
+    let change = |&step: &&'static str| {
         now += 10;
         match step {
             "start" => {}
@@ -95,13 +142,13 @@ fn steps(source: &str) -> Vec<(&'static str, Mirror, Vec<u8>)> {
         assert_eq!(session.last_error(), "", "{step}");
         mirror.apply(&delta);
         (step, mirror.clone(), delta)
-    })
-    .collect()
+    };
+    presses.iter().map(change).collect()
 }
 
 #[test]
 fn an_element_sends_the_name_that_it_shares() {
-    let steps = steps(CARDS);
+    let steps = cards();
     let names = |mirror: &Mirror, test_id: &str| {
         mirror
             .by_test_id(test_id)
@@ -120,7 +167,8 @@ fn an_element_sends_the_name_that_it_shares() {
 /// The changes as `SharedElementsTest` reads them.
 pub(super) fn fixture() -> Vec<u8> {
     let mut out = Vec::new();
-    for (step, _, delta) in steps(CARDS) {
+    let labels = steps(LABELS, &["start", "edit", "edit", "leave"]);
+    for (step, _, delta) in cards().into_iter().chain(labels) {
         for bytes in [step.as_bytes(), &delta] {
             out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
             out.extend_from_slice(bytes);

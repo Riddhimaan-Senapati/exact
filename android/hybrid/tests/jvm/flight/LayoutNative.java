@@ -8,6 +8,7 @@ public final class LayoutNative {
         double[] from;
         double[] to;
         boolean moves;
+        double duration;
     }
 
     private static final HashMap<Integer, Way> WAYS = new HashMap<>();
@@ -25,8 +26,11 @@ public final class LayoutNative {
         way.from = curve < 0 || way.to == null ? box : now(way);
         way.to = box;
         way.moves = curve >= 0;
+        way.duration = duration;
         return true;
     }
+
+    public static double duration(int id) { return WAYS.get(id).duration; }
 
     public static boolean sample(long handle, int id, double[] out) {
         Way way = WAYS.get(id);

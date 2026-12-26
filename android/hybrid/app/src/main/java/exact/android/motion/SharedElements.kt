@@ -107,9 +107,10 @@ internal class SharedElements {
     private fun fly(scene: SceneState, node: SceneNode, from: Look) {
         val to = look(scene, node.id) ?: return
         if (!scene.isCanvasOnly(node)) return
-        val flight = Flight(node.shownX + from.x - to.x, node.shownY + from.y - to.y, from)
+        val start = if (node.kind == KIND_TEXT && scene.layoutMotion.hasTransition(node.id)) node.leadingAt(from) else from
+        val flight = Flight(node.shownX + start.x - to.x, node.shownY + start.y - to.y, start)
         flights[node.id] = flight
-        scene.layoutMotion.fly(node, flight.x, flight.y, from.width, from.height, EASE)
+        scene.layoutMotion.fly(node, flight.x, flight.y, start.width, start.height, EASE)
     }
 
     /** End every flight at once. */
@@ -184,6 +185,12 @@ internal class SharedElements {
 }
 
 private fun SceneNode.radii() = floatArrayOf(radiusTL, radiusTR, radiusBR, radiusBL)
+
+/** The element as it is laid out, with the middle of its leading edge where the other one had it. */
+private fun SceneNode.leadingAt(other: Look): Look {
+    val left = if (flags and FLAG_LAYOUT_RTL != 0) other.x + other.width - width else other.x
+    return Look(left, other.y + (other.height - height) / 2, width, height, radii(), bgColor)
+}
 
 private fun SceneNode.wear(radii: FloatArray, background: Int) {
     radiusTL = radii[0]
