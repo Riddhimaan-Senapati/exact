@@ -1,5 +1,5 @@
 import {expect} from 'bun:test';
-import {publishedPages} from './support/published-pages.mjs';
+import {prose, publishedPages} from './support/published-pages.mjs';
 
 const {published} = publishedPages();
 
@@ -76,7 +76,7 @@ const shelf = `component App:
       scroll testId="free" width=240 height=80 overflow-x="scroll" overflow-y="hidden" scroll-snap-type="x proximity" scrollsnapchange=freeSettled:
         row gap=1000:
           for name in ["f1", "f2"] key=name:
-            box id=name width=100 height=60 flex-shrink=0 scroll-snap-align="start"
+            box id="card" width=100 height=60 flex-shrink=0 scroll-snap-align="start"
 
 component Card(name: string):
   view:
@@ -84,32 +84,90 @@ component Card(name: string):
       text name
 `;
 
+// Uses of a component outside every loop have a key path without a row.
+const cards = `component App:
+  state heard = ""
+  action settled(e: SnapEvent):
+    heard = \`\${heard}\${e.snapTargetInline?.id ?? "none"}:\${e.snapTargetInline?.key ?? "none"} \`
+  view:
+    column:
+      text heard testId="heard"
+      scroll testId="shelf" width=240 height=80 overflow-x="scroll" overflow-y="hidden" scroll-snap-type="x mandatory" scrollsnapchange=settled:
+        row gap=12:
+          Card(name="a")
+          Card(name="b")
+          Card(name="c")
+
+component Card(name: string):
+  view:
+    column id=name width=144 height=60 flex-shrink=0 scroll-snap-align="center":
+      text name
+`;
+// With this much text, a release adopts the published rows without writing their keys to the markup.
+const rows = `component App:
+  state books = ["A", "B", "C", "D"]
+  state heard = ""
+  action settled(e: SnapEvent):
+    heard = \`\${heard}\${e.snapTargetBlock?.id ?? "none"}:\${e.snapTargetBlock?.key ?? "none"} \`
+  action drop:
+    books = books.filter(b => b != "A")
+  view:
+    column:
+      text heard testId="heard"
+      button "Drop" press=drop
+      list testId="shelf" width=240 height=80 scroll-snap-type="y mandatory" scrollsnapchange=settled:
+        for name in books key=name:
+          column id=name height=80 flex-shrink=0 scroll-snap-align="start":
+            text name
+${prose}
+`;
+
+const frames = page => page.evaluate(() => new Promise(done =>
+  requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(done)))));
+const scroll = async (page, id, left, top = 0) => {
+  await page.getByTestId(id).evaluate((node, [left, top]) => new Promise(done => {
+    node.addEventListener('scrollend', done, {once: true});
+    node.scrollTo(left, top);
+  }), [left, top]);
+  await frames(page);
+};
+async function withoutEvent(page) {
+  await page.addInitScript(() => {
+    for (const type of [Element, HTMLElement, Document, Window]) delete type.prototype.onscrollsnapchange;
+  });
+  await page.reload();
+}
+
 for (const native of [true, false]) {
-  published(`a scroller reports the element it snaps to${native ? '' : ' without the browser event'}`,
+  const suffix = native ? '' : ' without the browser event';
+  published(`the key of a snapped card outside a loop is none${suffix}`, `snap-cards-${native}`, cards, '/', async page => {
+    if (!native) await withoutEvent(page);
+    await frames(page);
+    await scroll(page, 'shelf', 100);
+    expect(await page.getByTestId('heard').textContent()).toBe('b:none ');
+  });
+  published(`a list reports the key of an adopted row${suffix}`, `snap-rows-${native}`, rows, '/', async page => {
+    if (!native) await withoutEvent(page);
+    await frames(page);
+    const heard = () => page.getByTestId('heard').textContent();
+    // The browser reports the next row when the first one goes, also before any scroll.
+    await page.getByRole('button', {name: 'Drop'}).evaluate(node => node.click());
+    await frames(page);
+    expect(await heard()).toBe(native ? 'B:B ' : '');
+    await scroll(page, 'shelf', 0, 80);
+    expect(await heard()).toBe(native ? 'B:B C:C ' : 'C:C ');
+  });
+  published(`a scroller reports the element it snaps to${suffix}`,
     `snap-change-${native}`, shelf, '/', async page => {
-    if (!native) {
-      await page.addInitScript(() => {
-        for (const type of [Element, HTMLElement, Document, Window]) delete type.prototype.onscrollsnapchange;
-      });
-      await page.reload();
-    }
+    if (!native) await withoutEvent(page);
     expect(await page.evaluate(() => 'onscrollsnapchange' in document.body)).toBe(native);
     const text = id => page.getByTestId(id).textContent();
-    const frames = () => page.evaluate(() => new Promise(done =>
-      requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(done)))));
-    const scroll = async (id, left, top = 0) => {
-      await page.getByTestId(id).evaluate((node, [left, top]) => new Promise(done => {
-        node.addEventListener('scrollend', done, {once: true});
-        node.scrollTo(left, top);
-      }), [left, top]);
-      await frames();
-    };
     const left = id => page.getByTestId(id).evaluate(node => node.scrollLeft);
     const press = name => page.getByRole('button', {name}).evaluate(node => node.click());
-    await frames();
+    await frames(page);
     expect(await text('heard')).toBe('');
 
-    await scroll('shelf', 100);
+    await scroll(page, 'shelf', 100);
     expect(await left('shelf')).toBe(108);
     expect(await text('heard')).toBe('scroll B:book-B end ');
     await press('Clear');
@@ -132,26 +190,29 @@ for (const native of [true, false]) {
     await page.waitForFunction(() => document.querySelector('[data-testid=heard]').textContent.endsWith('end '));
     expect(await left('shelf')).toBe(264);
     expect(await text('heard')).toBe('scroll end ');
-    await scroll('shelf', 420);
+    await scroll(page, 'shelf', 420);
     expect(await text('heard')).toEndWith('C:book-C end ');
 
     // An element wider than the scroller holds every offset at which it fills it.
-    await scroll('wide', 200);
+    await scroll(page, 'wide', 200);
     expect(await text('heard-wide')).toBe('');
-    await scroll('wide', 700);
+    await scroll(page, 'wide', 700);
     expect(await text('heard-wide')).toBe('w2:none');
     // t and u both rest at the end, and the first in the document wins.
-    await scroll('ends', 9999);
+    await scroll(page, 'ends', 9999);
     expect(await text('heard-ends')).toBe('t');
-    await scroll('mirrored', -150);
+    await scroll(page, 'mirrored', -150);
     expect(await text('heard-mirrored')).toBe('mb');
     // Padding and margin move the stop. A snap area of an inner scroller does not count.
-    await scroll('edges', 0, 70);
+    await scroll(page, 'edges', 0, 70);
     expect(await text('heard-edges')).toBe('y1999:1999 ');
     // Each axis answers for itself: the first cell of the column, and the first of the row.
-    await scroll('cells', 200, 200);
+    await scroll(page, 'cells', 200, 200);
     expect(await text('heard-cells')).toBe('c10,c02 ');
-    await scroll('free', 500);
+    await scroll(page, 'free', 500);
     expect(await text('heard-free')).toBe('none ');
+    // The page gives each row an id of its own. The action hears the one that the app wrote.
+    await scroll(page, 'free', 960);
+    expect(await text('heard-free')).toBe('none card ');
   });
 }

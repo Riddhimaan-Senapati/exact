@@ -14,8 +14,8 @@ internal class SnapChanges(
     private val scene: SceneState, private val report: (Int, Int, String) -> Unit,
 ) {
     // [elements] names the block axis's node and generation and then the inline axis's. An element keeps
-    // them while the rows around it change.
-    private class Rest(val generation: Int, val elements: String)
+    // them while the rows around it change. The listener has [heard] of a change on this scroller.
+    private class Rest(val generation: Int, val elements: String, val heard: Boolean)
 
     private val rests = HashMap<Int, Rest>()
     private val moved = LinkedHashSet<Int>()
@@ -26,8 +26,11 @@ internal class SnapChanges(
         rests.entries.removeAll { (id, rest) -> scene.nodes[id]?.generation != rest.generation }
         for (id in scene.snapPorts.keys) {
             val node = scene.nodes[id] ?: continue
-            if (!node.reportsScrollEnd || id in moved) continue
-            if (rests[id].let { it == null || it.elements == NOTHING }) rests[id] = rest(node)
+            if (!node.reportsScrollEnd) continue
+            val rest = rests[id]
+            if (rest == null || id !in moved && !rest.heard && rest.elements == NOTHING) {
+                rests[id] = Rest(node.generation, elements(node), heard = false)
+            }
         }
     }
 
@@ -43,13 +46,14 @@ internal class SnapChanges(
         for (id in ids) {
             val node = scene.nodes[id] ?: continue
             val was = rests[id]?.takeIf { it.generation == node.generation } ?: continue
-            val now = rest(node)
-            rests[id] = now
-            if (now.elements != was.elements) report(node.id, SCROLL_SNAP_CHANGE, now.elements)
+            val now = elements(node)
+            val changed = now != was.elements
+            rests[id] = Rest(node.generation, now, was.heard || changed)
+            if (changed) report(node.id, SCROLL_SNAP_CHANGE, now)
         }
     }
 
-    private fun rest(node: SceneNode) = Rest(node.generation, "${element(node, false)},${element(node, true)}")
+    private fun elements(node: SceneNode) = "${element(node, false)},${element(node, true)}"
 
     private fun element(node: SceneNode, across: Boolean) =
         scene.snappedTo(node, across)?.let { "${it.id},${it.generation}" } ?: "0,0"

@@ -1,10 +1,17 @@
-// The `id` of an element and the key of the innermost loop row around it. The path of a row has the
-// key as JSON and the number of its repetition, `"B":0`. A component adds its own step, `["u",0]`.
+// The `id` of an element and the key of the innermost loop row around it. A row's path ends with its
+// key as JSON and the number of its repetition, `"B":0`. A component or an outlet adds a step, `["u",0]`
+// or `:u0`. An adopted node can have only its site in `data-k`, so the climb goes on until a row is found.
+// A fixed `id` in a loop has the element's site and row after it on the page, as `card@7:%5B...%5D`.
 function snapTarget(n){
   if(!n)return null;
-  const path=n.closest('[data-k]')?.dataset.k.match(/^n[0-9]+(.+)$/)?.[1];
-  const row=path?.[0]==='['?JSON.parse(path).findLast(step=>step[0]!=='u')?.[1]:path?.slice(1);
-  return [n.id,row?String(JSON.parse(row.slice(0,row.lastIndexOf(':')))):null];
+  const id=n.id.replace(/@\d+:%5B\S*%5D$/,'');
+  for(let e=n;e&&e!==r;e=e.parentElement){
+    let path=(e._k??e.dataset?.k)?.match(/^n\d+(.+)$/)?.[1];
+    if(path?.[0]==='[')path=JSON.parse(path).findLast(step=>typeof step[0]==='number')?.[1];
+    const key=path?.match(/("(?:[^"\\]|\\.)*"|[^":]+):\d+(?::[us]\d+)*$/)?.[1];
+    if(key)return [id,String(JSON.parse(key))];
+  }
+  return [id,null];
 }
 // The element whose snap position is nearest to the offset at rest, on the block and the inline axis.
 // The first one in the document wins a tie, as in Chromium.
@@ -46,14 +53,22 @@ function attachSnap(n,run){
     const snapped=nodes.map(snapTarget);
     requestAnimationFrame(()=>run({target:n,snapped,stopPropagation(){}}));
   };
+  let was;
   if('onscrollsnapchange' in n){
-    // Chromium also sends the event for the first layout, which changes nothing.
+    // Chromium also sends the event for the first layout and for the first rows, which change nothing.
     let scrolled=false;
-    n.addEventListener('scroll',()=>{scrolled=true},{passive:true});
-    n.addEventListener('scrollsnapchange',e=>{if(scrolled&&e.target===n)send([e.snapTargetBlock,e.snapTargetInline])});
+    requestAnimationFrame(()=>requestAnimationFrame(()=>{
+      was=snapTargets(n);
+      n.addEventListener('scroll',()=>{scrolled=true},{passive:true,once:true});
+    }));
+    n.addEventListener('scrollsnapchange',e=>{
+      if(e.target!==n)return;
+      const now=[e.snapTargetBlock,e.snapTargetInline];
+      if(scrolled||was?.some((node,i)=>node&&node!==now[i]))send(now);
+      if(was)was=now;
+    });
     return;
   }
-  let was;
   requestAnimationFrame(()=>{was??=snapTargets(n)});
   // The capture phase comes before the listener of `scrollend`.
   n.addEventListener('scrollend',e=>{

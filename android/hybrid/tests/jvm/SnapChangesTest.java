@@ -132,6 +132,22 @@ final class SnapChangesTest {
         if (frame != null) frame.run();
     }
 
+    private void write(float left) {
+        scene.setRevision(scene.getRevision() + 1);
+        var request = SceneMetadataKt.readScrollRequest(scene, shelf, 4, ByteBuffer.allocate(4).putFloat(left).flip());
+        SceneMetadataKt.applyScrollBounds(shelf, null, request, false);
+    }
+
+    private void publish() {
+        canvas.syncGesturesFromScene$main();
+        canvas.postsForTest = new ArrayList<>();
+        canvas.applyAuthoredScroll$main();
+        canvas.onSceneUpdated();
+        var posts = canvas.postsForTest;
+        canvas.postsForTest = null;
+        posts.forEach(Runnable::run);
+    }
+
     private void expect(float offset, String... expected) {
         float at = across ? shelf.getScrollX() : shelf.getScrollY();
         if (at != offset) throw new AssertionError("rests at " + at + ", not " + offset);
@@ -228,6 +244,34 @@ final class SnapChangesTest {
         free.swipe(400);
         free.settle();
         free.expect(400, "none", "rest");
+        // The app heard `none`, so a card that moves near the shelf is news at the next rest.
+        free.cards("ABCZ");
+        free.shelf.setContentWidth(2000);
+        free.canvas.onSceneUpdated();
+        free.expect(400);
+        free.swipe(10);
+        free.settle();
+        free.expect(420, "Z", "rest");
+
+        // An offset that arrives with a new shelf is its start. A later one is a movement.
+        var written = shelf("ABCD");
+        written.shelf.setGeneration(written.shelf.getGeneration() + 1);
+        written.write(108);
+        written.publish();
+        written.expect(108, "rest");
+        written.write(264);
+        written.publish();
+        written.expect(264, "C", "rest");
+
+        // A shelf that jumps during a drag on another one rests when the drag does.
+        var beside = shelf("ABCD");
+        beside.drag(60);
+        beside.write(108);
+        beside.publish();
+        beside.expect(108);
+        beside.send(ACTION_UP, 104);
+        beside.settle();
+        beside.expect(108, "B", "rest");
 
         // A wheel turns in steps and has settled 120 ms after the last one.
         var wheel = new SnapChangesTest(false, "ABCD");
