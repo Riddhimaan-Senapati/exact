@@ -34,12 +34,13 @@ pub(crate) fn note(
     let Some(row) = row(plan, action) else {
         return String::new();
     };
+    let items = scope.row_items(plan).join(",");
     let Some(receiver) = row.receiver else {
         let values = row.args.iter().map(|id| plan.arg(id).expr);
         let values: String = values
             .map(|code| census.expression(plan, code, scope, site))
             .collect();
-        return format!("routeResult={{value:{values}}};");
+        return format!("routeResult={{items:[{items}],value:{values}}};");
     };
     let own = scope.for_another_action();
     let mut body = String::new();
@@ -51,18 +52,32 @@ pub(crate) fn note(
         }
     }
     body.push_str(&census.action_expression(plan, receiver, &own, site));
-    format!("routeResult={{receive:p0=>{{{body}}}}};")
+    // The compiler admits a receiver only if it writes the editor's own state.
+    let write = plan.action(receiver).writes.iter().next();
+    let slot = write.map(|id| plan.write(id).slot.0);
+    let slot = slot.and_then(|id| crate::resource::slots(plan).binary_search(&id).ok());
+    let draft = slot.map_or("null".into(), |slot| format!("routeDraft({slot},k)"));
+    format!("routeResult={{items:[{items}],draft:{draft},receive:p0=>{{{body}}}}};")
 }
 
-/// Deliver after the guards settle the router, inside the turn, and undo it with the turn. A receiver
-/// lasts while its picker stands directly above its editor.
+/// Pair the two visits before the guards run, so that a page which a guard shows instead is no
+/// picker. Deliver after them, inside the turn, and undo it with the turn.
+///
+/// A receiver lasts while its picker stands directly above its editor, and while the page holds the
+/// state that `routeDraft` names. State that is kept for the visit outlives the editor's page and
+/// has no such name. As in the engine, only the visit on top can open a picker or return: in a split
+/// or a hand-written stack, a page below it can still act.
 pub(crate) fn wire(plan: &Plan, runtime: &mut String) -> Result<(), String> {
     if plan.route_results.is_empty() {
         return Ok(());
     }
+    runtime.before(
+        "/*guard.enforce*/",
+        "if(routeResult)routeResultMove(saved.navigation);",
+    )?;
     runtime.after(
         "/*guard.enforce*/",
-        "if(routeResult||routeReceivers.length)routeResults(saved.navigation);",
+        "if(routeResult||routeReceivers.length)routeResults();",
     )?;
     runtime.before(
         "/*guard.save*/",

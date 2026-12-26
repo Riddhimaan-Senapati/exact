@@ -576,6 +576,8 @@ The compiler checks these rules:
 - A `push` or `back` with `result` is the only statement in its action.
 - A screen can call `back` with a `result` only if some `push` to it has one. The value has the type of the receiving action's parameter, and every such `push` uses the same type (`route-result`).
 
+Only the screen on top can open a picker or return a choice. In a split, the list's screen can open one while nothing is open beside it. Otherwise the press does nothing.
+
 Leaving the picker in any other way cancels: swiping its sheet down, the system's Back, or the browser's Back button. On the web the picker has its own address. After the browser's Back, Forward shows the picker again, but a choice there only goes back. The same holds after a reload, which ends the wait for a choice, and in a second tab that opens the address.
 
 ### Close, Cancel and Done with the system's words

@@ -132,8 +132,8 @@ published('a receiver reads its own draft, and a value it cannot take changes no
 const guarded = picker
   .replace('  edit "/" Editor:', '  edit "/" Editor:\n    when open else redirect login')
   .replace('modal Picker', 'modal Picker\n  login "/login"')
-  .replace('component App:\n', 'component App:\n  state open = true\n  action lock:\n    open = false\n')
-  .replace('      outlet', '      button "Lock" press=lock\n      if top(nav).name == "login":\n        h1 "Login"\n      outlet');
+  .replace('component App:\n', 'component App:\n  state open = true\n  action lock:\n    open = false\n  action unlock:\n    open = true\n')
+  .replace('      outlet', '      button "Lock" press=lock\n      button "Unlock" press=unlock\n      if top(nav).name == "login":\n        h1 "Login"\n      outlet');
 // The editor cannot show twelve shared by none, so the whole turn is refused after the delivery.
 const shared = replace(counted, 'result=by / step', 'result=step')
   .replace('  action leave:', '  derive share = 12 / deck\n  action leave:')
@@ -178,10 +178,111 @@ published('a picker that a reply opens returns its value', 'sending', sending, '
   await select(page, 'Unsaved / Travel');
 });
 
+// Each page of a hand-written stack stays mounted, so a covered editor still acts on its reply.
+const stacked = replace(sending, '    main navigationKey=`${top(nav).id}` width="100%" height="100%":\n      outlet',
+  '    column width="100%" height="100%":\n      for e in stack(nav) key=e.id:\n        main navigationKey=`${e.id}` width="100%" height="100%":\n          outlet e');
+published('a covered editor cannot open a picker over another editor', 'stacked', stacked, '/', async page => {
+  let reply;
+  const held = new Promise(resolve => reply = resolve);
+  await page.route('https://requests.example/**', async route => {
+    await held;
+    await route.fulfill({json: 'saved', headers: {'access-control-allow-origin': '*', 'access-control-allow-headers': '*'}});
+  });
+  // The pages overlap, so a pointer would meet the lowest one.
+  const click = part => by(page, part).evaluate(button => button.click());
+  await shown(page, 'show');
+  await press(page, 'store');
+  await press(page, 'show');
+  await shown(page, 'select');
+  await click('edit');
+  await page.getByTestId('show-2').waitFor();
+  const answered = page.waitForResponse('https://requests.example/**');
+  reply();
+  await (await answered).finished();
+  await page.waitForTimeout(100);
+  expect(path(page)).toBe('/');
+  await click('show');
+  await page.getByTestId('select-3').waitFor();
+  await click('select');
+  await shown(page, 'show', 'Draft / Travel');
+  expect(await drafts(page)).toEqual(['Draft / Inbox', 'Draft / Travel']);
+});
+
+const beside = replace(replace(picker, 'edit "/" Editor:', 'edit "/" split width=320 minWidth=600 Editor:'),
+  'modal Picker', 'Picker\n    note "/note" Note')
+  .replace('  action show:', '  action read:\n    nav = push(nav, path("note"))\n  action show:')
+  .replace('      button "Leave"', '      button "Read" press=read testId=`read-${visitId}`\n      button "Leave"')
+  + '\ncomponent Note:\n  view:\n    text "Note" testId="note"\n';
+published('in a split, an editor beside another page opens no picker', 'split', beside, '/', async page => {
+  await shown(page, 'show');
+  await press(page, 'read');
+  await page.getByTestId('note').waitFor();
+  await press(page, 'show');
+  await page.waitForTimeout(100);
+  expect(path(page)).toBe('/note');
+  await page.goBack();
+  await page.getByTestId('note').waitFor({state: 'detached'});
+  await open(page);
+  await select(page, 'Draft / Travel');
+});
+
+// An app with a sensitive field keeps no state for an editor that left the page.
+const remounted = replace(replace(forms['an app with a password'], 'component App:\n',
+  'component App:\n  state mounted = true\n  action toggle:\n    mounted = !mounted\n'),
+  '      outlet', '      button "Toggle" press=toggle\n      if mounted:\n        outlet');
+published('an editor that left the page and came back gets no value', 'remounted', remounted, '/', async page => {
+  const toggle = () => page.getByRole('button', {name: 'Toggle'}).evaluate(button => button.click());
+  await shown(page, 'show');
+  await by(page, 'title').fill('Unsaved');
+  await open(page);
+  await toggle();
+  await page.locator('[data-testid^="select-"]').waitFor({state: 'detached'});
+  await toggle();
+  await shown(page, 'select');
+  await select(page, 'Draft / Inbox');
+  await open(page);
+  await select(page, 'Draft / Travel');
+});
+
+const listed = replace(picker, '      button "Travel" press=select testId=`select-${visitId}`',
+  '      for deck in ["Work", "Travel"] key=deck:\n        if deck != "":\n          button deck press=select(deck) testId=`select-${visitId}-${deck}`')
+  .replace('  action select:\n    nav = back(nav, result="Travel")', '  action select(deck: string):\n    nav = back(nav, result=deck)');
+published('a row of the picker returns its own value', 'listed', listed, '/', async page => {
+  await shown(page, 'show');
+  await open(page);
+  await select(page, 'Draft / Travel');
+});
+
 published('a guard that sends the visitor elsewhere drops the receiver', 'guard', guarded, '/', async page => {
   await shown(page, 'show');
   await open(page);
-  await page.getByRole('button', {name: 'Lock'}).evaluate(button => button.click());
+  await page.getByRole('button', {name: 'Lock', exact: true}).evaluate(button => button.click());
   await page.getByRole('heading', {name: 'Login'}).waitFor();
   expect(path(page)).toBe('/login');
+  await page.getByRole('button', {name: 'Unlock', exact: true}).evaluate(button => button.click());
+  await page.goBack();
+  await shown(page, 'show', 'Draft / Inbox');
+  await open(page);
+  await select(page, 'Draft / Travel');
+});
+
+// The page that a guard shows instead of the picker can return a value too, but nobody asked it for one.
+const redirected = replace(replace(picker, 'modal Picker', 'modal Picker:\n      when open else redirect other\n    other "/other" modal Picker'),
+  'component App:\n', 'component App:\n  state open = false\n  action toggle:\n    open = !open\n')
+  .replace('      outlet', '      button "Toggle" press=toggle\n      outlet');
+published('a page that a guard shows instead of the picker returns nothing', 'redirected', redirected, '/', async page => {
+  const toggle = () => page.getByRole('button', {name: 'Toggle'}).evaluate(button => button.click());
+  await shown(page, 'show');
+  await press(page, 'show');
+  await shown(page, 'select');
+  expect(path(page)).toBe('/other');
+  await select(page, 'Draft / Inbox');
+  await toggle();
+  await open(page);
+  await toggle();
+  await page.waitForFunction(() => location.pathname === '/other');
+  await select(page, 'Draft / Inbox');
+  await toggle();
+  await open(page);
+  await select(page, 'Draft / Travel');
 });
