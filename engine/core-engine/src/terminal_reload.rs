@@ -38,7 +38,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             .refresh_terminal_sources(sources)
             .map_err(|e| format!("terminal source refresh failed: {e:?}"))?;
         if changed {
-            self.view.status.changed(false);
+            self.publish_turn(false);
         }
         Ok(changed)
     }
@@ -118,17 +118,19 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let inputs = self
             .host
             .session_inputs(self.view.scene.session(), &self.window);
+        let split_geom = self.window.split_geometry();
         let (mut session, boot_inits, report) = self.admitted.boot_terminal_with_carry(
             inputs,
             self.window.viewport,
             &canonical,
             0.,
+            split_geom,
             carry,
         )?;
         let Some((canonical, entries)) = routing::projection::<DATA, ROUTES, SELECT>(
             &self.plan,
             &session,
-            self.window.split_geometry(),
+            split_geom,
         ) else {
             self.closed = after(self.closed.take(), session.take_layout_retirement());
             return Err(format!(
@@ -137,6 +139,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         };
         let writes = journal::initial_writes(&self.plan, &session);
         self.view.entries = entries;
+        session.pane_requests_projected();
         #[cfg(any(exact_wakelock, feature = "development"))]
         self.wake.open();
         #[cfg(any(exact_orientationlock, feature = "development"))]
