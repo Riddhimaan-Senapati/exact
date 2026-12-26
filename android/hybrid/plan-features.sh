@@ -19,7 +19,7 @@ plan_answers \
     --has-clock \
     --has-color-scheme \
     --has-colour-roles \
-    --has-composition-end \
+    --has-composition \
     --has-context-menus \
     --has-date-picker \
     --has-dialogs \
@@ -42,6 +42,7 @@ plan_answers \
     --has-images \
     --has-inline-controls \
     --has-invokers \
+    --has-key-routes \
     --has-keyboard-dismissal \
     --has-layout-motion \
     --has-link-role \
@@ -75,6 +76,7 @@ plan_answers \
     --has-slider \
     "--has-sounds=$app_dir/app.json" \
     --has-status-bar-style \
+    --has-swipe-toggles \
     --has-text-box \
     --has-text-decoration \
     --has-text-selection \
@@ -130,6 +132,7 @@ read -r \
     has_images \
     has_inline_controls \
     has_invokers \
+    has_key_routes \
     has_keyboard_dismissal \
     has_layout_motion \
     has_link_role \
@@ -163,6 +166,7 @@ read -r \
     has_slider \
     sound_session \
     has_status_bar \
+    has_swipe_toggles \
     has_text_box \
     has_text_decoration \
     has_text_selection \

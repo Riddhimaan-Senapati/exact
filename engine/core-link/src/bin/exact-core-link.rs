@@ -21,7 +21,7 @@ const QUERIES: &[&str] = &[
     "--has-clock",
     "--has-color-scheme",
     "--has-colour-roles",
-    "--has-composition-end",
+    "--has-composition",
     "--has-context-menus",
     "--has-date-picker",
     "--has-dialogs",
@@ -44,6 +44,7 @@ const QUERIES: &[&str] = &[
     "--has-images",
     "--has-inline-controls",
     "--has-invokers",
+    "--has-key-routes",
     "--has-keyboard-dismissal",
     "--has-layout-motion",
     "--has-link-role",
@@ -77,6 +78,7 @@ const QUERIES: &[&str] = &[
     "--has-slider",
     "--has-sounds=<app.json>",
     "--has-status-bar-style",
+    "--has-swipe-toggles",
     "--has-text-box",
     "--has-text-decoration",
     "--has-text-selection",
@@ -172,6 +174,7 @@ fn main() {
                 "--has-font-typography" => exact_core_link::plan_uses_android_typography(&plan),
                 "--has-text-selection" => exact_core_plan::uses_text_selection(&plan),
                 "--has-text-decoration" => exact_core_link::plan_uses_text_decoration(&plan),
+                "--has-swipe-toggles" => exact_core_plan::presentation::has_swipe_toggles(&plan),
                 "--has-text-box" => bindings.iter().any(|b| b.is_style(StyleId::TextBoxTrim)),
                 flag if flag.starts_with("--has-sounds=") => {
                     let path = std::path::Path::new(flag.split_once('=').unwrap().1);
@@ -198,6 +201,7 @@ fn main() {
                 "--has-date-picker" => exact_core_plan::needs_date_picker(&plan),
                 "--has-disclosures" => exact_core_plan::disclosures(&plan),
                 "--has-invokers" => native_tables::uses_invokers(&plan),
+                "--has-key-routes" => exact_core_plan::routes_keys(&plan),
                 "--has-keyboard-dismissal" => exact_core_plan::keyboard_dismissal(&plan),
                 "--has-dialogs" => {
                     exact_core_link::plan_uses_dialogs(&plan)
@@ -216,7 +220,7 @@ fn main() {
                             && bindings.iter().any(|b| b.is_prop(PropId::Popover))
                 }
                 "--has-popovers" => bindings.iter().any(|b| b.is_prop(PropId::Popover)),
-                "--has-composition-end" => exact_core_link::plan_uses_composition_end(&plan),
+                "--has-composition" => exact_core_link::plan_uses_composition(&plan),
                 "--has-field-sizing" => exact_core_link::plan_uses_growing_textarea(&plan),
                 "--has-paragraphs" => exact_core_link::plan_uses_paragraphs(&plan),
                 "--has-player-events" => native_tables::uses_player_events(&plan),
