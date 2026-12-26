@@ -66,14 +66,14 @@ mod auth;
 mod canvas;
 pub mod clipboard;
 pub mod delivery;
-pub(crate) mod haptics;
+pub mod haptics;
 mod motion;
 pub mod native_session;
 pub mod native_views;
 mod sdui;
 mod surface;
 pub use surface::{
-    calls as surface_calls, canvas_refusals, has_drawer, hears_surfaces,
+    calls as surface_calls, canvas_refusals, drawn_selector, has_drawer, hears_surfaces,
     swift_hooks as surface_swift_hooks,
 };
 mod world;
@@ -114,31 +114,14 @@ mod app_bytecode;
 
 pub mod actor;
 
-pub const APP_HTTP_STUB: &str = "@inline(__always) func installIbexHTTP(_ worker: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer? { worker }\n";
-pub const APP_HTTP_HEADER: &str = "bool exact_http_sender_install(void *, void *(*)(const uint8_t *, size_t, const uint8_t *, size_t, const void *, bool (*)(const void *, uint8_t, uint16_t, const uint8_t *, size_t)), void (*)(void *, bool));\n";
-
-pub fn app_http(ibc: Option<&[u8]>) -> bool {
-    ibc.is_some_and(|bytes| exact_js_ibex::fetch_grants(bytes).is_ok_and(|lines| !lines.is_empty()))
-}
-
-/// `HttpSender.swift` calls the installer. An app that sends no file gets the empty one.
-pub const APP_UPLOAD_STUB: &str =
-    "@inline(__always) func installIbexUpload(_ worker: UnsafeMutableRawPointer) {}\n";
-pub const APP_UPLOAD_HEADER: &str = "void exact_http_upload_install(void *, int32_t (*)(const uint8_t *, size_t), void *(*)(const uint8_t *, size_t, int32_t, uint64_t, uint64_t, const void *, bool (*)(const void *, uint8_t, uint16_t, const uint8_t *, size_t)));\n";
-
-/// For the macOS builder, which has no carrier of its own.
-pub use exact_js_ibex::refuse_reply_files;
-
-/// The TypeScript build keeps an `fs.read` line only for a bundle that names `exactBodyFrom`.
-pub fn app_upload(ibc: Option<&[u8]>) -> bool {
-    ibc.is_some_and(|bytes| {
-        exact_js_ibex::fetch_grants(bytes)
-            .is_ok_and(|lines| lines.iter().any(|line| line.starts_with("fs.read ")))
-    })
-}
-
+mod http_links;
+pub use http_links::{
+    app_download, app_http, app_upload, APP_DOWNLOAD_HEADER, APP_DOWNLOAD_STUB, APP_HTTP_HEADER,
+    APP_HTTP_STUB, APP_UPLOAD_HEADER, APP_UPLOAD_STUB,
+};
 mod page;
 mod products;
+pub mod range_frames;
 pub(crate) use products::build_preparing;
 use products::{app_product, app_product_at};
 pub use products::{
@@ -315,8 +298,10 @@ fn build_at(
     let ibex_carrier = live || origin.is_none() && app_bytecode.is_some();
     let app_http = live || ibex_carrier && app_http(app_bytecode.as_deref());
     let app_upload = live || app_http && app_upload(app_bytecode.as_deref());
+    let app_download = live || app_http && app_download(app_bytecode.as_deref());
     own.config.app_http = app_http;
     own.config.app_upload = app_upload;
+    own.config.app_download = app_download;
     let (dedicated, mut session_archive) = own.select_session_archive(
         compiled.as_ref().map(|((plan, _), _, _)| plan),
         origin.is_some() || resident.is_some() || !standalone_drawers.is_empty(),
@@ -326,6 +311,7 @@ fn build_at(
     if let Some(archive) = &mut session_archive {
         archive.app_http = app_http;
         archive.app_upload = app_upload;
+        archive.app_download = app_download;
     }
     let archive_root = if unpublished || dedicated || session_archive.is_some() {
         root().join("target/skelios")
@@ -417,6 +403,7 @@ fn build_at(
                 ibex_carrier,
                 app_http,
                 app_upload,
+                app_download,
             },
             false,
             plan,
@@ -517,6 +504,9 @@ fn build_at(
             sources.push(root().join("apple/fold/FoldHost.swift"));
             let preferences = enabled(selection::viewport_preferences);
             sources.swift(preferences, "swift/ViewportPreferences");
+            let color = enabled(selection::color_differentiation);
+            sources.swift(color, "swift/ColorDifferentiation");
+            sources.swift(enabled(selection::show_borders), "swift/VisibleBorders");
             sources.push(fold_sdk_source(&sdk)?);
         }
         own.config.uikit.leading_titles =
@@ -552,9 +542,11 @@ fn build_at(
             .map_err(|(_, message)| Failure::check(message))?;
         own.config.uikit.modal_blur = commands.link_modal_blur(flags.dialog_commands, &mut sources);
         own.config.share_html = commands.share_html;
-        own.config.reveal_results = commands.reveal_results;
+        own.config.reveal_results = commands.reveal_results || commands.selection_results;
         own.config.text_ranges = commands.text_ranges;
         hooks.field = commands.field;
+        own.config.range_frames = enabled(exact_core_plan::uses_range_frame);
+        own.config.scroll_metrics = enabled(exact_core_plan::uses_scroll_metrics);
         hooks.canvas_keyboard = canvas_config.is_some_and(|config| config.canvas_keyboard);
         own.config.field_length = (origin.is_none() || account) && enabled(selection::field_length);
         hooks.field_length = hooks.field && own.config.field_length;
@@ -577,6 +569,8 @@ fn build_at(
             hooks.selected_run_checks,
             "tool/tests/fields/SelectedRunChecks",
         );
+        hooks.measured_checks = simulator && app == "measured" && own.config.range_frames;
+        sources.swift(hooks.measured_checks, "tool/tests/fields/MeasuredChecks");
         hooks.growing_textarea = textarea && enabled(selection::growing_textarea);
         sources.swift(
             textarea && enabled(selection::textarea_dismissal),
@@ -846,6 +840,7 @@ fn build_at(
             ibex_carrier,
             app_http,
             app_upload,
+            app_download,
             account_view: account,
             ..hooks
         };
@@ -923,6 +918,13 @@ fn build_at(
             || session_archive.is_some_and(|archive| archive.page)
             || canvas_config.is_some_and(|canvas| canvas.page);
         own.emit_page(page, worker_engine, &mut header, &mut registry);
+        if hooks.field && own.config.range_frames {
+            let prefix = origin.as_ref().map(origin::Origin::view_prefix);
+            let prefix = prefix
+                .unwrap_or_else(|| CapturedInputs::session_prefix(selected_inputs, worker_engine));
+            range_frames::emit(prefix, &mut header, &mut registry);
+            sources.swift(true, "swift/RangeFrames");
+        }
         registry += frame_health;
         own.emit_image_sizes(selected_inputs, worker_engine, &mut header, &mut registry);
         let captured_inputs = selected_inputs.filter(|_| origin.is_none());
@@ -1016,7 +1018,7 @@ fn build_at(
             registry += &image_swift;
         }
         sources.swift(
-            images || media || app_upload,
+            images || media || app_upload || app_download,
             "image-pipeline/ExactAppFiles",
         );
         if images {
@@ -1226,7 +1228,8 @@ fn build_at(
             captured_clock: ordinary_resident
                 || canvas_config.is_some_and(|c| c.clock)
                 || captured_inputs.is_some_and(|s| s.clock),
-            world_selector: world_surface_selector(&plan, default_world),
+            world_selector: world_surface_selector(&plan, default_world)
+                + &drawn_selector(&app_worlds),
             contact_surfaces: contact_surfaces.clone(),
             canvas_field_events,
             observation: simulator_checks || hooks.notes_acceptance,
@@ -1415,6 +1418,7 @@ fn build_at(
             alerts: is_resident,
             visual_effects: is_resident,
             snap: is_resident,
+            scrolls_left: is_resident,
             hrefs: is_resident,
             viewport: is_resident,
             ..Default::default()

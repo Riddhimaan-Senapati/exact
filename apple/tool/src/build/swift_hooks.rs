@@ -328,6 +328,7 @@ pub(super) struct SwiftHooks {
     pub atom_press_checks: bool,
     pub run_checks: bool,
     pub selected_run_checks: bool,
+    pub measured_checks: bool,
     /// A label can own the selection of its paragraph.
     pub selected_labels: bool,
     pub growing_textarea: bool,
@@ -395,6 +396,7 @@ pub(super) struct SwiftHooks {
     pub context_events: bool,
     pub visual_effects: bool,
     pub snap: bool,
+    pub scrolls_left: bool,
     pub document_head: bool,
     pub test_identifiers: bool,
     pub scene_content: bool,
@@ -460,6 +462,7 @@ pub(super) struct SwiftHooks {
     pub ibex_carrier: bool,
     pub app_http: bool,
     pub app_upload: bool,
+    pub app_download: bool,
     pub delivery: DeliveryHooks,
     /// The sign-in hooks of an app whose manifest signs in, for its callback (`auth.rs`).
     pub auth: Option<String>,
@@ -580,6 +583,7 @@ impl SwiftHooks {
             atom_press_checks, "press-atoms", "AtomPressChecks";
             run_checks, "runs", "RunChecks";
             selected_run_checks, "selected-runs", "SelectedRunChecks";
+            measured_checks, "measured", "MeasuredChecks";
             fields_acceptance, "fields", "FieldChecks";
             image_acceptance, "image", "ImageProductChecks";
             list_acceptance, "list", "ListChecks";
