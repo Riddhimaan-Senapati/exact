@@ -201,6 +201,8 @@ component Notes:
         text "Deleted" role="status"
 ```
 
+The web draws the alert itself and shows the `aria-label` above the texts, unless the alert has a heading. Write the question once, as the `aria-label`, and it shows once on every platform. An alert gets a plain look in both themes. Once you style the `dialog`, its box and its buttons look as you write them.
+
 Other platforms show their own alert. Styles on the `dialog` and its buttons change nothing there, so you can keep them for the web. A person can always close it: when an `if` hides every button, the alert gets the system's OK, or a tap beside it closes it.
 
 Leave `press` off the Cancel button. A Cancel with a `press` counts as another action, and a dialog without a cancel is no longer an alert but a list of choices, described below.
@@ -823,6 +825,33 @@ component Queue:
 - A `width` or `height` of the card includes its padding, as with `box-sizing="border-box"`.
 - `disabled=true` beside `delete` turns only Delete off.
 - The swipe clips the card. Its own `box-shadow` still shows, but the outer shadow of a state such as `:hover` does not.
+
+### Know when a row shows Delete
+
+On Android, `toggle` on a row or card with `delete` runs an action when Delete opens and again when it has closed. `newState` says which:
+
+```contract
+component App:
+  state items = ["Milk", "Eggs"]
+  state open = ""
+  action remove(item: string):
+    items = items.filter(i => i != item)
+  action swiped(item: string, event: ToggleEvent):
+    open = event.newState == "open" ? item : open == item ? "" : open
+  view:
+    list listStyle="inset-grouped" flex=1:
+      section:
+        for item in items key=item:
+          row delete=remove(item) toggle=swiped(item):
+            text item
+            if open != item:
+              image "symbol:mail" alt="Unread" width=18 height=18
+```
+
+- The action runs once the row rests, not while the finger moves it. A drag that opens nothing runs nothing.
+- A row that leaves while it is open says that it closed, so `open` does not keep the name of a row that is gone.
+- On Android a row stays open until the person drags it back, the app closes it or it leaves, so two rows can be open at once.
+- The other platforms refuse `toggle` on such a row in `exact check`.
 
 ### Lay out a row's title and value
 
