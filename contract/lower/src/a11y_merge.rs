@@ -78,6 +78,29 @@ pub(crate) fn mark_merged_view(nodes: &mut [Node], span: Span) -> Result<(), Low
     Ok(())
 }
 
+/// Give an element one stop for a screen reader, named by its author or by the text of its
+/// `children`. An element that holds a control stays as it is.
+pub(crate) fn one_stop(attrs: &mut Vec<Attr>, children: &mut [Node], span: Span) {
+    let operated = Node::walk(children).any(|n| {
+        matches!(n, Node::Element { tag, attrs, .. }
+            if kind(tag, attrs).is_some() || attrs.iter().any(|a| a.name == "press"))
+    });
+    if operated {
+        return;
+    }
+    let Ok(Some(value)) = extract_nodes(children, span, None) else {
+        return;
+    };
+    if own_label(attrs).is_none() {
+        attrs.push(Attr {
+            name: "aria-label".into(),
+            value,
+            span,
+            written: false,
+        });
+    }
+}
+
 fn walk_nodes(
     nodes: &mut [Node],
     templates: Option<&BTreeMap<String, Option<Expr>>>,
