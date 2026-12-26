@@ -1304,6 +1304,8 @@ class ExactCanvasView(
         releaseVelocityTracker()
     }
 
+    internal fun onKeyframesShown() = ax.onKeyframesShown()
+
     fun enableImmediateLiveAnnouncements() = ax.enableImmediateLiveAnnouncements()
 
     fun syncAccessibilityTrackingBeforeDelta() = ax.syncTrackingBeforeDelta()

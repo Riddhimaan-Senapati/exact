@@ -108,10 +108,45 @@ fn fill_pause_and_an_endless_list_follow_css() {
 
     // With system animations off, the ending list shows its last frame and the endless one nothing.
     let mut session = rested();
-    play(&mut session, &[both], 0., true);
+    play(&mut session, std::slice::from_ref(&both), 0., true);
     assert_eq!(shown(&mut session, 0.), (end, false));
-    play(&mut session, &[endless], 0., true);
-    assert_eq!(shown(&mut session, 0.), (REST, false));
+    // Back on, the one that ended does not play again.
+    play(&mut session, &[both], 5., false);
+    assert_eq!(shown(&mut session, 5.), (end, false));
+    play(&mut session, std::slice::from_ref(&endless), 5., true);
+    assert_eq!(shown(&mut session, 5.), (REST, false));
+    play(&mut session, &[endless], 9., false);
+    assert_eq!(shown(&mut session, 9.2).0[5], 0.5);
+}
+
+#[test]
+fn a_missing_end_takes_both_resting_factors() {
+    let grow = || {
+        let mut wire = enter();
+        wire.delay_ms = 0.;
+        wire.stops.remove(0);
+        wire
+    };
+    let mut session = rested();
+    let rest = [0.4, 0., 0., 0.];
+    assert!(session.set_style(
+        BOX,
+        Property::Scale,
+        rest,
+        (0., 0.),
+        -1,
+        0.,
+        0.,
+        [0.; 4],
+        0.
+    ));
+    play(&mut session, &[grow()], 0., false);
+    assert_eq!(shown(&mut session, 0.).0[2..4], [0.4, 0.]);
+    assert_eq!(shown(&mut session, 0.1).0[2..4], [0.7, 0.5]);
+    // A box that never had a scale is at its natural size on both axes.
+    let mut session = HybridGestureSession::new(8.);
+    play(&mut session, &[grow()], 0., false);
+    assert_eq!(shown(&mut session, 0.1).0[2..4], [1., 1.]);
 }
 
 #[test]

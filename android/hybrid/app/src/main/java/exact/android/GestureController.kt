@@ -58,6 +58,9 @@ class GestureController(
     ) {
         var pending = true
         var active = false
+
+        /** The keyframes were last given to the player with system animations off. */
+        var still = false
     }
     private val styles = HashMap<Int, StyleSlot>()
     private val photos = HashMap<Int, Int>()
@@ -387,7 +390,10 @@ class GestureController(
             val m = node.motion ?: continue
             val old = styles[id]
             // Opacity travels in the node's paint, so it can change under an equal motion row.
-            if (old?.style == m && (!m.observesOpacity || old.opacity == node.opacity)) continue
+            if (old?.style == m && (!m.observesOpacity || old.opacity == node.opacity)) {
+                if (KEYFRAMES && old.still && !reducedMotion()) old.pending = true
+                continue
+            }
             val start = priorScales[id] ?: if (old == null && node.mountedAt != scene.revision && m.timing != null) 1f to 1f else null
             start?.let { (x, y) -> setStyle(styleKey(id), 1, null, now, x, y) }
             styles[id] = StyleSlot(node.generation, m, node.opacity, old?.sample ?: TransformState())
@@ -464,11 +470,15 @@ class GestureController(
                 if (m.observesRotate) setStyle(key, 2, m.rotateTiming.takeIf { animate }, now, m.rotate)
                 // Keyframes start with the first frame that shows them.
                 slot.pending = KEYFRAMES && m.keyframes != null && !showsKeyframes(hostView, node)
-                if (KEYFRAMES && !slot.pending) playKeyframes(handle, key, m.keyframes, now, !animate)
+                if (KEYFRAMES && !slot.pending) {
+                    playKeyframes(handle, key, m.keyframes, now, !animate)
+                    slot.still = !animate
+                }
             }
             slot.active = Native.gestureSampleTransform(handle, key, now, sampled)
             if (slot.active && (!KEYFRAMES || m.keyframes == null || showsKeyframes(hostView, node))) active = true
             val sample = slot.sample
+            val seen = KEYFRAMES && sample.opacityOr(node.opacity) > 0f
             sample.readSample(sampled, authored = true)
             // The scene applies the authored translation and angle to the sample.
             if (m.observesTranslate) {
@@ -481,6 +491,9 @@ class GestureController(
             if (m.observesRotate) sample.rotateDeg = (sample.rotateDeg - scene.transforms.angle(id)) % 360f
             sample.opacityOverride = if (m.fades && sample.opacity != node.opacity) sample.opacity else Float.NaN
             sample.opacity = 1f
+            if (node.hasKeyframes && seen != sample.opacityOr(node.opacity) > 0f) {
+                (hostView as? ExactCanvasView)?.onKeyframesShown()
+            }
         }
         return active
     }

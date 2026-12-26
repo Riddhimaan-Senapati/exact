@@ -60,7 +60,13 @@ private fun ByteBuffer.skipTiming() {
 }
 
 /** A box at zero opacity takes no press, unless its keyframes can show it. */
-internal val SceneNode.unseen get() = opacity <= 0f && (!KEYFRAMES || motion?.keyframes == null)
+internal val SceneNode.unseen get() = opacity <= 0f && !hasKeyframes
+
+internal val SceneNode.hasKeyframes get() = KEYFRAMES && motion?.keyframes != null
+
+/** The opacity by which touch and TalkBack find a box: the one that keyframes draw, but the end of a transition. */
+internal fun SceneNode.foundOpacity(sample: GestureController.TransformState?): Float =
+    if (hasKeyframes) sample.drawnOpacity(opacity) else opacity * (sample?.opacity ?: 1f)
 
 internal val SceneNode.hasGesture get() = gestureSpec.isNotEmpty() || motion?.kind == HEIGHT_HANDLE
 

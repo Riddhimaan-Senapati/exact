@@ -3,6 +3,7 @@ package exact.android;
 import android.content.Context;
 import android.content.res.AssetManager;
 import android.graphics.Canvas;
+import android.os.SystemClock;
 import android.view.Choreographer;
 import android.view.View;
 import exact.android.images.ImageStore;
@@ -19,10 +20,11 @@ final class KeyframesTest {
     private final SceneState scene = new SceneState();
     private final SceneNode page = new SceneNode(1);
     private final SceneNode box = new SceneNode(2);
+    private final Context context = new Context();
     private final ExactCanvasView canvas;
+    private final CanvasAccessibility heard;
 
     private KeyframesTest() {
-        var context = new Context();
         context.getResources().getDisplayMetrics().density = 1f;
         page.setWidth(400);
         page.setHeight(700);
@@ -41,6 +43,7 @@ final class KeyframesTest {
                 (revision, id, generation) -> Unit.INSTANCE, (id, y) -> Unit.INSTANCE,
                 (rev, id, gen, kind, value) -> Unit.INSTANCE, () -> Unit.INSTANCE);
         canvas.setSizeForTest(400, 700);
+        heard = (CanvasAccessibility) canvas.getAccessibilityNodeProvider();
         KeyframesNative.played.clear();
         Native.style = null;
         Native.active = true;
@@ -117,17 +120,81 @@ final class KeyframesTest {
         check(!Choreographer.hasPending(), "a finished animation still asks for frames");
     }
 
-    private void leavesTheEndToThePlayerWithoutAnimators() {
+    private void startsAgainWhenAnimatorsReturn() {
         android.animation.ValueAnimator.enabled = false;
-        row("enter");
+        Native.active = false;
+        row("spin");
         android.animation.ValueAnimator.enabled = true;
-        played("4294967298 enter true");
+        played("4294967298 spin true");
+        canvas.setWindowVisibilityForTest(View.INVISIBLE);
+        canvas.setWindowVisibilityForTest(View.VISIBLE);
+        played("4294967298 spin true", "4294967298 spin false");
+        update();
+        played("4294967298 spin true", "4294967298 spin false");
+    }
+
+    /** Touch and TalkBack find the box while keyframes draw it, whatever its resting opacity. */
+    private void isFoundOnlyWhileDrawn(float resting) {
+        long start = SystemClock.uptimeMillis();
+        context.getAccessibilityManagerForTest().setEnabledForTest(true);
+        box.setOpacity(resting);
+        box.setText("Hello");
+        box.setFlags(FLAG_PRESSABLE | FLAG_AX_LIVE_POLITE);
+        var under = new SceneNode(3);
+        under.setParentId(1);
+        under.setFlags(FLAG_PRESSABLE);
+        under.setWidth(200);
+        under.setHeight(80);
+        scene.getNodes().put(3, under);
+        page.setChildren(new int[]{3, 2});
+        draws(0);
+        row("enter");
+        check(!found(), "a box that keyframes hide was found");
+        check(heard.exposedVirtualIds().contains(3), "a hidden box covers the one under it");
+        int before = contentChanges();
+        draws(0.5);
+        Choreographer.tick();
+        check(found(), "a box that keyframes show was not found");
+        check(contentChanges() > before, "no service heard of the box");
+        before = contentChanges();
+        Choreographer.tick();
+        check(contentChanges() == before, "a box in view sent an event");
+        SystemClock.setUptimeMillisForTest(start);
+    }
+
+    /** The events until now, with those that waited for the end of an interval. */
+    private int contentChanges() {
+        do {
+            SystemClock.setUptimeMillisForTest(SystemClock.uptimeMillis() + CanvasAccessibility.EVENT_INTERVAL_MS);
+            var waiting = List.copyOf(canvas.waitingForTest);
+            canvas.waitingForTest.clear();
+            waiting.forEach(Runnable::run);
+        } while (!canvas.waitingForTest.isEmpty());
+        return canvas.contentChangesForTest;
+    }
+
+    private void draws(double opacity) {
+        Native.style = new double[]{0, 0, 1, 0, opacity, Double.NaN, 0, 0, 1};
+    }
+
+    private boolean found() {
+        boolean pressable = pressable();
+        check(heard.exposedVirtualIds().contains(2) == pressable, "the list of elements and touch disagree");
+        check((heard.getVirtualViewAt(100, 40) == 2) == pressable, "TalkBack's touch and a press disagree");
+        var text = new StringBuilder();
+        scene.descendantText(page, text, false, canvas::restingTransform$main);
+        check(text.toString().equals(pressable ? "Hello" : ""), "the text around it has " + text);
+        check(LiveRegionTracker.Companion.hasNestedLiveBoundary(scene, page, canvas::restingTransform$main) == pressable,
+                "a live region around it disagrees");
+        return pressable;
     }
 
     static void run() {
         new KeyframesTest().drawsTheSampleOverTheRestingStyles();
         new KeyframesTest().asksForFramesOnlyWhileShown();
-        new KeyframesTest().leavesTheEndToThePlayerWithoutAnimators();
+        new KeyframesTest().startsAgainWhenAnimatorsReturn();
+        new KeyframesTest().isFoundOnlyWhileDrawn(0);
+        new KeyframesTest().isFoundOnlyWhileDrawn(1);
         Native.style = null;
         Native.active = false;
         System.out.println("KeyframesTest passed");

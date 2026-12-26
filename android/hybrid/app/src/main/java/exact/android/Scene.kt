@@ -1207,7 +1207,7 @@ class SceneState : ElementActionOwner() {
                 } else {
                     if (child.inert || child.isAxHidden) continue
                     if (skipNestedLive && (child.isAxLive || child.isAxLiveOff)) continue
-                    if (child.opacity * (transformFor?.invoke(child.id)?.opacity ?: 1f) <= 0f) continue
+                    if (child.foundOpacity(transformFor?.invoke(child.id)) <= 0f) continue
                 }
                 stack.add(child to if (caption == null && part.kind == KIND_TEXT) paragraphStart else -1)
             }

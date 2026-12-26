@@ -226,6 +226,12 @@ internal class CanvasAccessibility(
         }
     }
 
+    /** Keyframes showed or hid a box between two revisions. */
+    fun onKeyframesShown() {
+        stale = true
+        geometryReconcile.request()
+    }
+
     fun markGeometryStale() {
         stale = true
     }
@@ -576,7 +582,7 @@ internal class CanvasAccessibility(
         if (node.inert && !hasActiveModal) return
         val gt = gestures.transformFor(node.id)
         if (gt != null && gt.collapsed) return
-        val effAlpha = parentAlpha * node.opacity * (gt?.opacity ?: 1f)
+        val effAlpha = parentAlpha * node.foundOpacity(gt)
         if (effAlpha <= 0f) return
         val column = scene.columnOf(node.id)
         val h = gt.heightOr(node.shownHeight)
@@ -1291,7 +1297,7 @@ internal class CanvasAccessibility(
             if ((NATIVE_CONTROLS && node.nativeControl) || node.isCovered || (node.isDialogRoot && !allowDialogRoot) || node.isAxHidden || node.id == hiddenReorderRowId) return HOST_VIEW_ID
             if (node.inert && !hasActiveModal) return HOST_VIEW_ID
             val gt = transformFor(node.id)
-            val effAlpha = parentAlpha * node.opacity * (gt?.opacity ?: 1f)
+            val effAlpha = parentAlpha * node.foundOpacity(gt)
             if (effAlpha <= 0f) return HOST_VIEW_ID
             val column = scene.columnOf(node.id)
             val h = gt.heightOr(node.shownHeight)
