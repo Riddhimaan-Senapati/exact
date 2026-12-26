@@ -250,8 +250,11 @@ impl Loader<'_, '_> {
     /// A unit's path as a refusal shows it: from the app's root.
     pub(super) fn shown(&self, unit: usize) -> String {
         let path = &self.sources.paths[unit];
-        path.strip_prefix(self.app_root)
-            .unwrap_or(path)
+        let short = |path: &Path| path.strip_prefix(self.app_root).map(Path::to_path_buf).ok();
+        // The app's own file keeps the path it was given, which may lead through a link.
+        short(path)
+            .or_else(|| short(&path.canonicalize().ok()?))
+            .unwrap_or_else(|| path.clone())
             .display()
             .to_string()
     }
