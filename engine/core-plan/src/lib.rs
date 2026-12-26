@@ -154,9 +154,10 @@ pub use queries::{
     dialog_commands_required, direct_dialog_commands_required, document_command,
     document_commands_required, frame_command, haptic_commands_required, has_app_sources,
     hears_paste, list_seek_required, modal_back_required, needs_dialogs, never_wakes,
-    open_url_required, paste_html_required, root_font_command_required, route_sheets, routes_keys,
-    share_html_required, share_required, shares_stream, shares_streams, sounds_required,
-    surface_resource_reads, uses_media_seek, uses_range_frame, uses_scroll_metrics, FRAME_EVENTS,
+    open_url_required, opens_find, paste_html_required, root_font_command_required, route_sheets,
+    routes_keys, share_html_required, share_required, shares_stream, shares_streams,
+    sounds_required, surface_resource_reads, uses_media_seek, uses_range_frame,
+    uses_scroll_metrics, FRAME_EVENTS,
 };
 mod button_subtitles;
 pub use button_subtitles::button_subtitles;
@@ -589,6 +590,11 @@ pub fn text_language(plan: &Plan) -> bool {
     binds_property(plan, crate::vocab::PropId::Lang)
 }
 
+/// Whether a `scroll` draws its content past the edges beside its axis.
+pub fn scroll_clip_margin(plan: &Plan) -> bool {
+    binds_property(plan, crate::vocab::PropId::ScrollClipMargin)
+}
+
 fn binds_property(plan: &Plan, prop: crate::vocab::PropId) -> bool {
     plan.bindings
         .iter()
@@ -941,6 +947,10 @@ impl Links {
                 .or_else(|| (routes && key == "command.stopPropagation").then_some(Lower::Metadata))
                 .or_else(|| metadata((appkit || authored) && matches!(key,
                     "handlers.event.pointerdown" | "handlers.event.pointermove" | "handlers.event.pointerup")))
+                .or_else(|| metadata(authored && key == "handlers.event.pointercancel"))
+                // A range tells the start and the end of a press. The walk refuses other elements.
+                .or_else(|| metadata(host == AdmissionHost::Gtk && matches!(key,
+                    "handlers.event.pointerdown" | "handlers.event.pointerup" | "handlers.event.pointercancel")))
                 .or_else(|| metadata(appkit && (key == "timers.wait.2"
                     || (support::WHEEL_ROWS && support::APPKIT_WHEEL_EVENTS.contains(&key)))))
                 .or_else(|| metadata(selected & HOST_COMMANDS != 0 && match key {
@@ -955,6 +965,7 @@ impl Links {
                     "command.scrollIntoView" => apple || host == AdmissionHost::AndroidCanvas,
                     "command.format" | "command.scrollBy" | "command.selectText" | "command.setRangeText" | "command.setSelectionRange" => apple,
                     "command.navigate" | "command.traverseHistory" | "command.stopLoading" | "command.replyMessage" => support::FRAME_ROWS && host == AdmissionHost::AndroidCanvas,
+                    "command.openFind" => appkit && support::FIND_ROWS,
                     "command.openURL" => url_opener(host, apple, preview),
                     _ => appkit && key.strip_prefix("command.").is_some_and(appkit_command),
                 }))
