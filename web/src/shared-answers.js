@@ -1,31 +1,29 @@
 let $held=[];
 const $peers={/*peers*/};
-/*fixed{*/// The arguments of a row that never change, which it does not keep.
-const $fixed={/*fixed-args*/};
-/*}else{*//*}fixed*/function $answerKey(row,index){return JSON.stringify(/*keyed{*/row.signature??/*}else{*//*}keyed*//*esm{*/row.lastKey??/*}else{*//*}esm*/row.identity/*fixed{*/??$fixed[index]?.()/*}else{*//*}fixed*/);}
-// `answer` names the arguments that the value of a row answers. A turn starts by saving its rows.
-function $hold(){
-  for(const [index,row]of resources.entries())
-    if(!row.enabled)row.answer=null;
-    else if(!row.pending&&!row.failed/*stream{*/&&!row.empty/*}else{*//*}stream*//*drops{*/&&row.dropped!==row.value/*}else{*//*}drops*/)row.answer=$answerKey(row,index);
-  return resources;
+function $answerKey(row){return row.signature??/*esm{*/row.lastKey??/*}else{*//*}esm*/JSON.stringify(row.identity);}
+function $request(row){return row.active/*esm{*/??row.seq/*}else{*//*}esm*/;}
+function $peersOf(row,index){return $peers[/*keyed{*/row.family??/*}else{*//*}keyed*/index];}
+// Keep the arguments of each accepted value, even if another request is due.
+function $answered(index,request){
+  const row=resources[index];
+  if($peersOf(row,index))row.answer=/*drops{*/row.dropped===request?null:/*}else{*//*}drops*/$answerKey(row);
 }
-/*drops{*/// The login can have changed. No row takes an answer that arrived before this turn, nor a later
-// text, number or boolean equal to it.
+/*drops{*/// A reply that was on its way at sign-out cannot supply an answer to lend.
 function $dropAnswers(){
   $held=[];
-  for(const row of resources){row.dropped=row.value;row.answer=null;}
+  for(const row of resources){row.dropped=$request(row);row.answer=null;}
 }
 /*}else{*//*}drops*/
 // A row that asked in this turn starts from the answer that a peer held before this turn.
 function $takeAnswers(){
   let took=false;
   for(const [index,row]of resources.entries()){
-    const peers=$peers[/*keyed{*/row.family??/*}else{*//*}keyed*/index],was=$held[index];
-    if(!peers/*keyed{*/||row.members/*}else{*//*}keyed*/||!row.enabled||!row.pending)continue;
-    const key=$answerKey(row,index);
+    if(!row.enabled){row.answer=null;continue;}
+    const peers=$peersOf(row,index),was=$held[index];
+    if(!peers/*keyed{*/||row.members/*}else{*//*}keyed*/||!row.pending)continue;
+    const key=$answerKey(row);
     // The same request is still on its way.
-    if(row.answer===key||was?.enabled/*keyed{*/&&was.key===row.key/*}else{*//*}keyed*/&&$answerKey(was,index)===key&&was.active===row.active/*esm{*/&&was.seq===row.seq/*}else{*//*}esm*/)continue;
+    if(row.answer===key||was?.enabled/*keyed{*/&&was.key===row.key/*}else{*//*}keyed*/&&$request(was)===$request(row))continue;
     const held=peers/*keyed{*/.flatMap(i=>$held[i]?.members||[i])/*}else{*//*}keyed*/.map(i=>$held[i])
       .find(r=>r?.enabled&&!r.failed&&r.answer===key);
     if(held){row.value=held.value;row.answer=key;took=true;}

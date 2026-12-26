@@ -10,31 +10,36 @@ const cli=webPublisher(process.env.EXACT_WEB_PUBLISHER);
 
 const types=`type Day = { title: string }
 `;
-const http=`source loadDay(account: string, date: number) -> Day:
+const readDay=shape=>`source loadDay(account: string, date: number) -> ${shape}:
   url "https://diary.example/{account}/{date}"
 `;
+const http=readDay('Day');
 const save=`source saveDay(date: number) -> Day:
   url "https://diary.example/save/{date}"
   method "POST"
   body json
 `;
 const list='near = loadDay(account, d) for d in [date - 1, date + 1] key=`${account}:${d}`';
-const app=({near=list,extra='',more=''}={})=>`component App:
+const app=({near=list,shape='Day',extra='',more=''}={})=>{
+  const label=day=>shape==='Day'?`${day}.title`:day;
+  const preview=near===list?`near.map(d => ${label('d')}).join(",")`:label('near');
+  return `component App:
   state account = "a"
   state date = 2
-  resource ${near} as shape Day
-  resource selected = loadDay(account, date) as shape Day
+  resource ${near} as shape ${shape}
+  resource selected = loadDay(account, date) as shape ${shape}
 ${extra}  action forward:
     date = date + 1
   action switch:
     account = "b"
   view:
     column:
-      text \`\${current(selected) ? selected.title : "Loading"} \${pending(selected) ? "asking" : "settled"}\` testId="day"
-      text ${near===list?'`${near.map(d => d.title).join(",")}`':'near.title'} testId="near"
+      text \`\${current(selected) ? ${label('selected')} : "Loading"} \${pending(selected) ? "asking" : "settled"}\` testId="day"
+      text (${preview}) testId="near"
       button "Forward" press=forward
       button "Switch" press=switch
 ${more}`;
+};
 const write=`  mutation saved as shape Day refreshes selected
   action save:
     send saved = saveDay(date)
@@ -69,7 +74,7 @@ component Counter():
   view:
     button seen.toString() press=look
 `})},
-  routed:{contract:`${types}${http}routes nav:\n  home "/"\n  other "/other"\n${app({near:single})}`},
+  routed:{contract:`${types}${http}routes nav:\n  home "/" render=build\n  other "/other"\n${app({near:single})}`},
   paged:{contract:types+http+paged.sources+app({near:single,extra:paged.extra,more:'      text log.length.toString()\n'})},
 };
 
@@ -81,7 +86,7 @@ const module={contract:types+app(),ts:`export async function loadDay(account:str
 `};
 
 /** Publish an app and drive it. `held` keeps the requests that no step has answered. */
-async function diary({contract,ts},run){
+async function diary({contract,ts,body=title=>({title})},run){
   const root=mkdtempSync(join(tmpdir(),'exact-shared-answers-')),out=join(root,'site');
   let browser,server;
   try{
@@ -110,7 +115,7 @@ async function diary({contract,ts},run){
     const answer=async(path,title)=>{
       while(!held.some(h=>h.path===path))await page.waitForTimeout(5);
       const index=held.findLastIndex(h=>h.path===path),[{route}]=held.splice(index,1);
-      await route.fulfill({headers,contentType:'application/json',body:JSON.stringify({title})});
+      await route.fulfill({headers,contentType:'application/json',body:JSON.stringify(body(title))});
     };
     const day=text=>page.waitForFunction(text=>document.querySelector('[data-testid=day]')?.textContent===text,text)
       .catch(async()=>expect(await page.getByTestId('day').textContent()).toBe(text));
@@ -165,34 +170,45 @@ test('a neighbour keeps its answer as the selected day: app.ts',()=>
     expect((await shown()).slice(2)).toEqual(['Loading asking','b3 settled']);
   }),30000);
 
-for(const [name,guard] of [['',''],[' beside a guard','\n    when date > 0 else redirect home']])
+for(const [name,{login=' render=build',late,shape='Day'}] of Object.entries({
+  '':{},
+  ' beside a guard':{login:'\n    when date > 0 else redirect home'},
+  ' before an old reply arrives':{late:true},
+  ' between two days labelled Closed':{shape:'string'},
+})){
+  const plain=shape==='string',body=plain?text=>text:undefined;
+  const wed=plain?'Closed':'Wed',thu=plain?'Closed':'Thu';
   test(`a reset of the router ends the trade of answers${name}`,()=>
-    diary({contract:`${types}${http}routes nav:\n  home "/"\n  login "/login"${guard}\n`+app({near:single,extra:`  action leave:
+    diary({body,contract:`${plain?'':types}${readDay(shape)}routes nav:\n  home "/" render=build\n  login "/login"${login}\n`+app({shape,near:single,extra:`  action leave:
     nav = reset(nav, "/login")
   action moveOut:
     date = date + 1
     nav = reset(nav, "/login")
 `,more:'      button "Leave" press=leave\n      button "Move out" press=moveOut\n'})},async({page,answer,day,watch,click,shown})=>{
       const near=text=>page.waitForFunction(text=>document.querySelector('[data-testid=near]').textContent===text,text);
-      await answer('/a/3','Wed');
+      const wednesday=async()=>{await answer('/a/3',wed);await near(wed);};
+      if(!late)await wednesday();
       await answer('/a/2','Tue');
       await day('Tue settled');
-      await near('Wed');
       await watch();
       await click('Leave');
+      await page.waitForURL('**/login');
+      if(late)await wednesday();
       await click('Forward');
-      await day('Loading asking');
-      await answer('/a/4','Thu');
-      await near('Thu');
+      await page.waitForFunction(()=>document.querySelector('[data-testid=day]').textContent.endsWith(' asking'));
+      expect(await page.getByTestId('day').textContent()).toBe('Loading asking');
+      await answer('/a/4',thu);
+      await near(thu);
       // An answer to a request after the reset is taken again, until the next reset.
       await click('Forward');
-      await day('Thu asking');
+      await day(`${thu} asking`);
       await answer('/a/5','Fri');
       await near('Fri');
       await click('Move out');
       await day('Loading asking');
-      expect(await shown()).toEqual(['Loading asking','Thu asking','Loading asking']);
+      expect(await shown()).toEqual(['Loading asking',`${thu} asking`,'Loading asking']);
     }),30000);
+}
 
 test('a write asks again while a taken answer shows',()=>
   diary(apps.list,async({page,held,answer,day,click})=>{

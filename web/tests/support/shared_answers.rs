@@ -96,9 +96,12 @@ fn a_new_reply_replaces_a_taken_answer_on_the_page() {
 fn a_page_shows_nothing_of_another_account_or_a_failed_day() {
     let mut steps = settled();
     steps.push(press("switch"));
-    let shown = frames(DIARY, &steps);
-    assert_eq!(shown[4]["day"], "Loading true");
-    assert!(!shown[4]["near"].as_str().unwrap().contains("Mon"));
+    let same_url = DIARY.replace("/{account}", "");
+    for diary in [DIARY, &same_url] {
+        let shown = frames(diary, &steps);
+        assert_eq!(shown[4]["day"], "Loading true");
+        assert!(!shown[4]["near"].as_str().unwrap().contains("Mon"));
+    }
 
     let failed = json!({"reply": 2, "status": 500, "body": ""});
     let steps = [reply(0, "Tue"), reply(1, "Mon"), failed, press("forward")];
@@ -227,18 +230,21 @@ component App:
       text `${current(second) ? second : "Loading"} ${pending(second)}` testId="near"
       button "Show" press=show testId="show"
 "#;
-    let answer = json!({"reply": 0, "body": "Mon"});
-    let shown = frames(source, &[press("show"), answer.clone()]);
-    assert_eq!(
-        shown[0],
-        json!({"day": "Loading true", "near": "Loading false"})
-    );
-    assert_eq!(shown[1]["near"], "Loading true");
-    let shown = frames(source, &[answer, press("show")]);
-    assert_eq!(
-        shown[2],
-        json!({"day": "Mon false", "near": "Loading true"})
-    );
+    let fixed_url = source.replace("{n}", "today");
+    for source in [source, &fixed_url] {
+        let answer = json!({"reply": 0, "body": "Mon"});
+        let shown = frames(source, &[press("show"), answer.clone()]);
+        assert_eq!(
+            shown[0],
+            json!({"day": "Loading true", "near": "Loading false"})
+        );
+        assert_eq!(shown[1]["near"], "Loading true");
+        let shown = frames(source, &[answer, press("show")]);
+        assert_eq!(
+            shown[2],
+            json!({"day": "Mon false", "near": "Loading true"})
+        );
+    }
 }
 
 #[test]

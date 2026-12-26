@@ -1229,6 +1229,8 @@ pub(crate) fn runtime(plan: &Plan) -> String {
     };
     let keeps_records = plan.facts.keeps_records.get()
         && crate::number_rows::repeats(plan, |row| resource(plan, row));
+    let shared = crate::resource::sources::shares_answers(plan);
+    let accepted = pick(shared, "$answered(i,seq);");
     let [answer, late_answer] = [("row", "out"), ("cur", "val")].map(|(row, value)| {
         let answer = format!("{row}.decode({value})");
         if keeps_records {
@@ -1262,7 +1264,7 @@ pub(crate) fn runtime(plan: &Plan) -> String {
                  if(typeof fn!=='function')throw Error('missing export '+fnName);\
                  const out={call};\
                  if(out&&typeof out.then==='function'){{row.pending=true;row.failed=false;row.failure=null;$appPending.push([i,seq,fnName,null,out]);}}\
-                 else{{try{{row.value={answer};row.pending=false;row.failed=false;row.failure=null;}}catch(de){{row.pending=false;row.failed=true;row.failure=['shape',fnName+': {misfit}'+$appMessage(de),''];}}}}\
+                 else{{try{{row.value={answer};{accepted}row.pending=false;row.failed=false;row.failure=null;}}catch(de){{row.pending=false;row.failed=true;row.failure=['shape',fnName+': {misfit}'+$appMessage(de),''];}}}}\
                }}catch(e){{row.pending=false;row.failed=true;row.failure=[$appCode(e),fnName+': '+$appMessage(e),''];}}\
              }}else{{\
                row.pending=true;row.failed=false;row.failure=null;\
@@ -1280,7 +1282,7 @@ pub(crate) fn runtime(plan: &Plan) -> String {
                const verdict=turn(()=>{{\
                  cur.pending=false;\
                  if(ok){{\
-                   try{{cur.value={late_answer};cur.failed=false;cur.failure=null;}}\
+                   try{{cur.value={late_answer};{accepted}cur.failed=false;cur.failure=null;}}\
                    catch(e){{cur.failed=true;cur.failure=['shape',fnName+': {misfit}'+$appMessage(e),''];}}\
                  }}else{{cur.failed=true;cur.failure=[$appCode(val),fnName+': '+$appMessage(val),''];}}\
                }});\

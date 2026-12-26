@@ -342,6 +342,7 @@ pub(super) fn page_request_template(
         "replies" => replies,
         "preparation" => delivery && preparation,
         "queues" => !newest,
+        "accepted" => sources::shares_answers(plan),
         "mixed" => writes && !bare,
         "reads" => !writes || !bare,
         // A live read's own ask is wanted without being the slot's active request.
@@ -416,6 +417,7 @@ fn request_template(source: &str, needs: impl Fn(&str) -> bool) -> String {
         "live",
         "scheduled",
         "writes",
+        "accepted",
         "reads",
     ];
     select(source, &choices.map(|choice| (choice, needs(choice))))
@@ -425,7 +427,7 @@ fn request_template(source: &str, needs: impl Fn(&str) -> bool) -> String {
 fn whole_template(source: &str, writes: bool) -> String {
     request_template(source, |choice| match choice {
         "draft" | "hydrate" | "live" | "instances" | "owners" | "keys" | "replies" | "handlers"
-        | "preparation" => false,
+        | "preparation" | "accepted" => false,
         "mixed" | "scheduled" | "writes" => writes,
         _ => true,
     })

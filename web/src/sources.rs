@@ -859,31 +859,21 @@ fn before_scenes(plan: &Plan, runtime: String, current: bool) -> Checked<String>
 fn share_answers(plan: &Plan, mut runtime: String, current: bool) -> Checked<String> {
     let gates = gate_call(&runtime);
     let mut peers = String::new();
-    let mut fixed = String::new();
-    // Every other page asks again when arguments change, so its rows keep them.
-    let unkept = !keyed(plan) && plan.resource_pages.is_empty() && !crate::routes::enabled(plan);
-    for (index, row) in plan.resources.iter().enumerate() {
+    for index in 0..plan.resources.len() {
         let of = answer_peers(plan, index).map(|peer| peer.to_string());
         let of = of.collect::<Vec<_>>().join(",");
-        if of.is_empty() {
-            continue;
-        }
-        peers += &format!("{index}:[{of}],");
-        if unkept && !crate::app_data::esm::resource(plan, row) {
-            fixed += &format!("{index}:()=>[{}],", arguments(plan, row)?);
+        if !of.is_empty() {
+            peers += &format!("{index}:[{of}],");
         }
     }
-    runtime.patch("resources:resources.map(", "resources:$held=$hold().map(")?;
+    runtime.patch("resources:resources.map(", "resources:$held=resources.map(")?;
     let source = include_str!("shared-answers.js");
     let source = select_template(source, "current", current);
     let source = select_template(&source, "esm", crate::app_data::esm::enabled(plan));
-    let source = select_template(&source, "fixed", !fixed.is_empty());
     let source = select_template(&source, "keyed", keyed(plan));
-    let source = select_template(&source, "stream", crate::live_replies::reads_current(plan));
     let source = select_template(&source, "drops", drops_answers(plan));
     let source = source
         .replace("/*peers*/", &peers)
-        .replace("/*fixed-args*/", &fixed)
         .replace("/*gates*/", gates);
     runtime += &crate::events::compact_script(&source);
     Ok(runtime)
@@ -1248,16 +1238,22 @@ pub(crate) fn scalar_row(plan: &Plan, index: usize, direct: bool) -> Checked<Str
     let module = crate::modules::resource(plan, row);
     let paged = !plan.resource_pages.is_empty();
     let inputs = paged || !module && row.context != 0;
+    let indexed = inputs || answer_peers(plan, index).next().is_some();
     let name = plan.str(row.source);
     let gate = crate::mutation::resource_gate(&gates(plan, row)?, &initial);
     let context = crate::control_emission::optional(!module, || request_context(row));
     let list = || arguments(plan, row).map(|args| format!("[{args}]"));
     let emit = |call: String, ty, input: &str, origin: &str| {
-        let request = if inputs {
-            let args = list()?;
-            format!("inputs:()=>{args},request:args=>{call}")
-        } else {
+        let request = if !indexed {
             format!("request:()=>{call}")
+        } else {
+            let args = list()?;
+            if inputs {
+                format!("inputs:()=>{args},request:args=>{call}")
+            } else {
+                // This row keeps no request key. Save the arguments when it asks.
+                format!("request(args={args}){{this.signature=JSON.stringify(args);return {call}}}")
+            }
         };
         let decode = decode(plan, ty, input, Some(plan.str(row.name)))?;
         let source = quote(name);
@@ -1266,11 +1262,11 @@ pub(crate) fn scalar_row(plan: &Plan, index: usize, direct: bool) -> Checked<Str
         ))
     };
     if module {
-        let call = crate::modules::local::request(plan, row, inputs)?;
+        let call = crate::modules::local::request(plan, row, indexed)?;
         return emit(call, row.ty, "v", "'module'");
     }
     let id = fetch_index(plan, name).ok_or("resource needs a declared source")?;
-    let args = if inputs { "args".into() } else { list()? };
+    let args = if indexed { "args".into() } else { list()? };
     let call = if direct && !paged {
         format!("sources[{id}]({args})")
     } else {
