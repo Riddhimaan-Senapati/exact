@@ -208,6 +208,28 @@ class VerticalInputTest {
         heard("submit ${"1".repeat(100)}")
     }
 
+    @Test fun aReusedEditorKeepsTheLinesOfATextarea() {
+        mount(value = "one")
+        node.generation = 1
+        node.flags = FLAG_FIELD_MULTILINE
+        node.fieldHints = FieldHints(1 shl 19, 0)
+        node.text = "first\nsecond\r\nthird"
+        lay()
+        assertEquals("first\nsecond\r\nthird", field.text.toString())
+        field.setSelection(field.length())
+        press()
+        heard("input first\nsecond\r\nthird\n")
+        node.generation = 2
+        node.flags = FLAG_FIELD_SUBMIT
+        node.fieldHints = FieldHints(wraps, 0)
+        node.text = "first\nsecond\r\nthird"
+        lay()
+        assertEquals("firstsecondthird", field.text.toString())
+        heard()
+        field.append("!\n")
+        heard("input firstsecondthird!")
+    }
+
     @Test fun aReusedEditorBecomesTheNextElement() {
         mount(value = address)
         lay()

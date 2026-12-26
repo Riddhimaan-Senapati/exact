@@ -476,6 +476,8 @@ internal class ExactFieldHost(
                 binding.pendingTextPosts = 0
                 binding.engineEditQueued = false
                 binding.changeStart = null
+                // The filter of the previous element would drop the lines of this value.
+                binding.view.syncVertical(node.isVerticalInput)
                 recordEngineText(binding, node.fieldText)
                 setEditTextSafely(binding, node.fieldText, preserveCursor = false)
             }

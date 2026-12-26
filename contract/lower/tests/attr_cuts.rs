@@ -757,6 +757,11 @@ fn a_vertical_axis_belongs_to_a_text_input_that_grows() {
             (format!("text \"Address\" {axis}"), "belongs to an `input`"),
             (format!("input {axis}"), "`field-sizing=\"content\"`"),
             (format!("input {axis} field-sizing=\"fixed\""), "`field-sizing=\"content\"`"),
+            (format!("input {axis} field-sizing=\"Content\""), "`field-sizing=\"content\"`"),
+            (
+                format!("input aria-label=\"Address\" -exact-text-axis=\"Vertical\" {grows}"),
+                "the literal \"vertical\"",
+            ),
             (
                 format!("input aria-label=\"Address\" -exact-text-axis=\"horizontal\" {grows}"),
                 "the literal \"vertical\"",
