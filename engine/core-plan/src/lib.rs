@@ -170,7 +170,7 @@ pub use sites::{
     hosts_spinbutton, is_own_spinbutton, key_surfaces, keyboard_dismissal, mount_parents,
     needs_clips, needs_date_picker, needs_slider_text, needs_switch, needs_toggle, node_bindings,
     own_spinbutton, permanent_title, plain_line, pressed_look, pressed_row, pressed_rows,
-    range_input, range_inputs, shrinks_one_line, sizing_titles, BindingKey, Site,
+    range_input, range_inputs, shrinks_one_line, sizing_titles, vertical_input, BindingKey, Site,
 };
 pub use sites::{
     button, button_metrics_eligible_nodes, button_size, button_size_binding, button_sizes,

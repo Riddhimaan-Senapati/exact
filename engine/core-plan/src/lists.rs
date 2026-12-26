@@ -757,6 +757,8 @@ fn repairs() -> impl Iterator<Item = (&'static str, &'static str)> {
         #[cfg(not(exact_core_product))]
         ("prop.writingSuggestions", "Only the web reads `writingsuggestions` so far. Omit it from this entry. `spellcheck` and `autocorrect` work here."),
         #[cfg(not(exact_core_product))]
+        ("prop.textAxis", "Only Android wraps the text of an `input` so far. Omit `-exact-text-axis` and `field-sizing` from this entry. To show the whole value, put a `text` with the same value, `width=\"100%\"` and `overflow-wrap=\"break-word\"` below the input."),
+        #[cfg(not(exact_core_product))]
         (crate::support::LIST_SELECTION, "Remove `bind` and toggle selected IDs in app state, or build a virtualized list for iOS or macOS"),
         ("list.window-unlinked", "Regenerate the product links with the virtual-window entry"),
         ("list.window-content", "Give the virtualized list one keyed loop as its only content"),

@@ -4,6 +4,7 @@
 //! carries.
 
 mod native_rows;
+mod text_axis;
 use native_rows::{always_empty, button_line_clamp_ok, may_be_empty, native_motion, NATIVE_ROWS};
 pub(crate) use native_rows::{literals, native_row};
 
@@ -305,6 +306,7 @@ pub(crate) fn control(
     attrs: &[contract_syntax::Attr],
     native_button: bool,
 ) -> Result<Option<&'static str>, LowerError> {
+    text_axis::vertical(tag, attrs)?;
     if tag != "textarea" {
         if let Some(a) = attrs.iter().find(|a| a.name == "rows") {
             return err("lower-attr-tag", "HTML rows belongs to textarea", a.span);
