@@ -75,18 +75,19 @@ Linux and Windows refuse `target` and `window` on a link, so use `openWindow` in
 | iPhone | Opens the route in place | Does nothing |
 | Android | Opens a second task | Ends the task |
 | Linux | Opens a window | Closes the window |
+| Windows | Does not run in the preview | Closes the app's only window |
 
 - On an iPad, a link goes to the root's `navigate` action first, so `window="new"` opens in place. Call `openWindow` from a button to get a second scene.
 - On an iPad and on macOS, the windows of an app with an account collection [share its rows and its sign-in](#share-an-account-between-windows).
 - `close()` closes the window whose action calls it, also from a dialog or a modal page, and in the action that takes an answer. On macOS, a document with unsaved edits stays open while a dialog covers it. `close(id)` closes a dialog and leaves the window open.
-- On an iPad and on Android, the app's only window stays open. On macOS and Linux, the app ends with its last window.
+- On an iPad and on Android, the app's only window stays open. On macOS, Linux and Windows, the app ends with its last window. On Linux, `exact check` refuses `close()` in a game and in an app with live activities.
 - On macOS, `keepRunning` or a status item keeps the app running, and `close()` then hides its first window as `hideWindow()` does.
 
 ## Share state between windows
 
 Each window has its own `nav`, state and tasks. A [saved collection](data.md#read-records) works in one window only, except in a [Mac or iPad app with accounts](#share-an-account-between-windows).
 
-Changing a root `persist` setting updates the app's other windows. In an iOS or macOS app with a saved collection, a window reads the setting only when it opens. Web tabs do the same unless you scope the setting to a window.
+Changing a root `persist` setting updates the app's other windows. In an iOS or macOS app with a saved collection, a window reads the setting only when it opens. On the web, the app's other open tabs take the change too, unless you [scope the setting to a window](../../@main/web/DATA.md#offline-data-on-the-web).
 
 On the Mac, `exactPage().name` is the window's name: `main` for the first window, the link's `target` for a named one, and empty for the rest. It is empty on iOS. On the web it is the tab's [`window.name`](https://developer.mozilla.org/en-US/docs/Web/API/Window/name), which is empty in a tab that the reader opened.
 

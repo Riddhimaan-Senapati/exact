@@ -23,10 +23,11 @@ Where this page excludes `worlds`, leave out
 - Standalone iOS, macOS and Android apps without collections can record
   audio and read the level with [`@exact/media`](#exactmedia).
   On iOS this requires an app without Canvas drawers or `worlds`.
-- Standalone Android apps without collections, and Linux apps that
-  [can use the clipboard](#apps-that-cannot-use-the-clipboard), can read its
-  text with [`readText`](#exactclipboard). Those Linux apps can also copy HTML
-  and addresses with `writeHtml` and `writeUrl`, and follow what the clipboard
+- Standalone iOS, macOS and Android apps without collections, and Linux apps
+  that [can use the clipboard](#apps-that-cannot-use-the-clipboard), can read
+  its text with [`readText`](#exactclipboard). On iOS, the app must also omit
+  Canvas drawers and `worlds`. Those Linux apps can also copy HTML and
+  addresses with `writeHtml` and `writeUrl`, and follow what the clipboard
   holds with `clipboardKinds`.
 - Standalone iOS and Android apps without collections can read the device's
   position with [`@exact/location`](#exactlocation). On iOS, the app must
@@ -48,8 +49,8 @@ Where this page excludes `worlds`, leave out
   can also record video with sound through [`@exact/media`](#exactmedia)
   and call `scheduleLocal`, `cancelLocal`, `subscribePush` and `unsubscribePush`
   from [`@exact/notifications`](#exactnotifications).
-- The same iOS apps, standalone macOS apps without collections and web apps
-  can [show a number on the app's icon](#show-a-number-on-the-apps-icon).
+- The same iOS apps, standalone macOS apps without collections and installed
+  web apps can [show a number on the app's icon](#show-a-number-on-the-apps-icon).
 - Standalone iOS and Android apps without collections, and web apps, can scan
   codes with the camera through
   [`@exact/barcode-scanner`](#exactbarcode-scanner). On iOS, the app must also
@@ -108,7 +109,7 @@ Check each package's entry for browser requirements.
 | [`@exact/location`](#exactlocation) | Find where the device is | `getCurrentPosition`, `geolocationPermission` |
 | [`@exact/maps`](#exactmaps) | Draw routes, areas and markers and read the visible bounds | `Map` with MapLibre GL JS |
 | [`@exact/media`](#exactmedia) | Record audio or video, take photos and read the level of a playing sound | `startAudioRecording`, `stopAudioRecording`, `audioLevel`, `takePhoto`, `playbackLevel` |
-| [`@exact/notifications`](#exactnotifications) | Local reminders, push notifications and the number on the app's icon | `scheduleLocal`, `cancelLocal`, `subscribePush`, `unsubscribePush`, `pushEvents`, `setAppBadge`, `clearAppBadge` |
+| [`@exact/notifications`](#exactnotifications) | Local reminders, push notifications and the number on the app's icon | `scheduleLocal`, `subscribePush`, `unsubscribePush`, `pushEvents`, `setAppBadge`, `clearAppBadge` |
 | [`@exact/oauth`](#exactoauth) | OAuth 2.0 and OpenID Connect | Refused |
 | [`@exact/passkeys`](#exactpasskeys) | Create a passkey and sign in with it | `create`, `get`, `isSupported` |
 | [`@exact/photos`](#exactphotos) | Pick photos and videos | `pickMedia` |
@@ -470,9 +471,9 @@ The web, iOS, Android, macOS and Linux accept `writeText` as a statement.
 Windows refuses it. Use the [`copyText` built-in](BUILTINS.md#copy-text)
 with the `clipboard.write` grant on Windows.
 
-Android, Linux and the web support `readText`. On iOS and macOS, use the
-[`paste` event](BUILTINS.md#read-the-html-of-a-paste) of a text field to receive the text that a
-person pastes. On Windows, let a person paste into a text field.
+Every host except Windows supports `readText`. On Windows, let a person
+paste into a text field. To receive what a person pastes into a field, use its
+[`paste` event](BUILTINS.md#read-the-html-of-a-paste), which needs no grant.
 
 Linux and the web support `writeHtml` and `writeUrl`. Only Linux supports
 `clipboardKinds`. On the other hosts, `exact check` refuses each of these
@@ -508,12 +509,32 @@ component App:
       text (failed(pasted) ? "Could not read the clipboard" : address)
 ```
 
+A menu command is a press too. On macOS this one works while no field has
+the focus:
+
+```contract
+button "Open URL from Clipboard" press=paste -exact-menu="file" aria-keyshortcuts="Meta+Shift+V"
+```
+
 A timer or a task at launch cannot read the clipboard: the call fails, and
-the system shows the person nothing. On Android and Linux the call also
-fails for more than 1 MiB of text. From Android 12, the system can tell
-the person that the app pasted from the clipboard. On Linux, a read fails
-after five seconds when the app that copied the text does not answer, and
-the app can open a dialog, copy or read again meanwhile.
+the system shows the person nothing. Except on the web, the call also fails
+for more than 1 MiB of text.
+
+| Host | What the person can see |
+|---|---|
+| iOS | A question before the app reads text from another app, unless the person has set Paste from Other Apps for the app in Settings |
+| macOS | A question, if the person has set Paste from Other Apps to Ask for the app in System Settings |
+| Android 12 and later | A notice that the app pasted from the clipboard |
+| Web | A question or a paste button, as the browser decides |
+
+If the person does not allow it, the call fails and `failure(pasted)?.code` is
+`PermissionDenied` on iOS and macOS, and `PERMISSION_DENIED` on the web. On
+Linux, a read fails after five seconds when the app that copied the text does
+not answer, and the app can open a dialog, copy or read again meanwhile.
+
+On some Macs the iOS simulator cannot show the question, and the call fails
+at once. After the first try, open Settings in the simulator, choose Apps,
+your app and Paste from Other Apps, and select Allow.
 
 All six targets refuse a Contract import of `writePng` with
 `contract-module-bytes` because Contract cannot pass its `bytes` argument.
@@ -1591,14 +1612,17 @@ from the same package and call `cancelLocal(id="review")`. It uses the same
 grant and removes a reminder that waits or shows. On Android it also removes a
 reminder that an earlier run of the app posted, and on iOS and macOS one [with
 a time](#remind-at-a-set-time). A reminder without a time belongs there to the
-window that posted it. On Linux it withdraws only the current session's post. An unknown or already withdrawn id has no effect. The app can
-reuse the id to post again.
+window that posted it. On Linux it withdraws only the current session's post.
+An unknown or already withdrawn id has no effect. The app can reuse the id to
+post again.
 
 In `exact test`, put `prefer permission.notifications granted` or
 `prefer permission.notifications denied` before the step that calls
 `scheduleLocal`, `setAppBadge` or `clearAppBadge`. Put the preference above the
-first test to set a default for the file. A denial fails the call with
-`PermissionDenied`. You can also supply a reply with `answer call "scheduleLocal" with null` or
+first test to set a default for the file. The `denied` preference fails
+`scheduleLocal` and `setAppBadge` with `PermissionDenied`, while
+`clearAppBadge` succeeds. You can also supply a reply with
+`answer call "scheduleLocal" with null` or
 `fail call "scheduleLocal" as unavailable times 1`. Without a preference
 or a reply, the test fails when the app makes one of these calls.
 

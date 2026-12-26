@@ -187,10 +187,14 @@ To test an app that branches on a failure’s `code`, use
 `fail call "pay" as error "card_declined" times 1` with 1 to 64 printable
 ASCII characters and no spaces in the code (`reason` stays empty).
 
-For local notifications, set `prefer permission.notifications granted`
-or `prefer permission.notifications denied`. The permission belongs to
-one test. The denied case reports `PermissionDenied` and the test never
-shows a system prompt.
+For local notifications and the number on the app's icon, set
+`prefer permission.notifications granted` or
+`prefer permission.notifications denied`. Inside a test, the preference
+applies to that test. Above the first test, it sets the default for the
+file. The test never shows a system prompt.
+
+With the `denied` preference, `scheduleLocal` and `setAppBadge` fail
+with `PermissionDenied`, and `clearAppBadge` still succeeds.
 
 ### Test a local view
 
