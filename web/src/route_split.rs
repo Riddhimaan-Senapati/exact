@@ -161,7 +161,7 @@ pub(crate) fn any_asks(plan: &Plan) -> bool {
 }
 
 /// Each pair of declared splits whose lists can stand side by side, the enclosing one first.
-fn nested(plan: &Plan) -> impl Iterator<Item = (&RouteSplitsRow, &RouteSplitsRow)> {
+fn nested(plan: &exact_plan::Plan) -> impl Iterator<Item = (&RouteSplitsRow, &RouteSplitsRow)> {
     plan.route_splits.iter().flat_map(move |parent| {
         let within = move |child: &&RouteSplitsRow| {
             super::declared_ancestors(plan, child.route.0 as usize)
