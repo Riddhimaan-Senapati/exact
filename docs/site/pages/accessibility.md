@@ -52,6 +52,7 @@ This app passes `exact check` on the web, iOS, macOS, Android and Linux.
 ## Names, images and headings
 
 - Give an image an `alt`. Use `alt=""` for a decorative one. An image with `aria-hidden=true` or inside a box with `aria-hidden=true` needs neither. Nor does an image inside a named control, such as `button aria-label="Add"`, unless it sets its own `role`, `tabindex`, `title` or `aria-hidden` (other than `aria-hidden=true`).
+- On Android, a button, a link or a heading that holds other elements is one stop. Its name is the text in it, with each `alt` and `aria-label`. A button or a link inside it is a stop of its own and stays out of the name.
 - Name a `dialog` with `aria-label`, or with `aria-labelledby` and the `id` of its heading.
 - A `dialog role="alertdialog"` with at most three buttons, one of them a [Cancel that only closes it](interactions.md#dialogs-menus-and-sheets), can take its name from its first text. On the web, that text must be a literal, and every text must come before the buttons. There, the dialog cannot set layout styles such as `gap`, and its texts and buttons cannot set a margin, position or size. In any other case, add `aria-label`.
 - The web refuses an image or a dialog that breaks these rules. On iOS, macOS, Android, Linux and Windows, `exact check` and the build warn, and the warning says what to add.
@@ -147,7 +148,7 @@ These attributes describe the widget. Your component still handles selection, ed
 On Android, TalkBack says the place of an item, such as "3 of 60". TalkBack 16 says "3 of over a hundred" for the option above, as for every size over 100.
 
 - An item without `aria-posinset` has the number of its row in a virtualized list, or else its place among the mounted items. The same holds for the rows and cells of a grid.
-- Each cell and each tree item is read by itself, with the text in it as its name. Where one holds a button or a field, TalkBack stops at that instead.
+- Each cell and each tree item is read by itself, with the text in it as its name. A button in it is a stop of its own.
 - TalkBack counts all the items of a tree in one sequence. It does not use `aria-posinset` and `aria-setsize` there, because they count within one level.
 - Android has no way to say that an element is read-only, so `aria-readonly` is silent.
 
