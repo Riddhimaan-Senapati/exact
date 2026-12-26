@@ -438,6 +438,7 @@ fn each_box_feature_ships_only_its_own_reader() {
         ("paint/BoxShadow.kt", "BoxShadowStub.kt"),
         ("press/PressFeedback.kt", "PressFeedbackStub.kt"),
         ("paint/ImageBlur.kt", "ImageBlurStub.kt"),
+        ("keyframes/Keyframes.kt", "KeyframesStub.kt"),
     ];
     for (style, selected) in [
         ("", None),
@@ -453,6 +454,11 @@ fn each_box_feature_ships_only_its_own_reader() {
         (
             "\n      image \"assets/a.png\" filter=\"blur(4px)\"",
             Some(4),
+        ),
+        (r#" animation="none""#, None),
+        (
+            " animation=\"show 200ms\"\n\nkeyframes show:\n  to opacity=1",
+            Some(5),
         ),
     ] {
         let body = format!("button \"Add\"{style}");

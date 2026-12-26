@@ -270,6 +270,7 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
     gestures.push(root.join("android/hybrid/tests/jvm/CanvasHandoffTest.java"));
     gestures.push(root.join("android/hybrid/tests/jvm/CanvasContactTest.java"));
     gestures.push(root.join("android/hybrid/tests/jvm/PressFeedbackTest.java"));
+    gestures.push(root.join("android/hybrid/tests/jvm/KeyframesTest.java"));
     let gesture_cp =
         std::env::join_paths([&full_classes, &android_jar, &shell_classes, &stdlib]).unwrap();
     run_checked(
@@ -560,6 +561,7 @@ object PlainStubParityTest {
     fs::remove_file(android.join("ElementActionsStubKt.class")).unwrap();
     fs::remove_file(android.join("SpinbuttonStubKt.class")).unwrap();
     fs::remove_file(android.join("PressFeedbackStubKt.class")).unwrap();
+    fs::remove_file(android.join("KeyframesStubKt.class")).unwrap();
     fs::remove_file(android.join("CaretStubKt.class")).unwrap();
     fs::remove_file(android.join("CompositionStubKt.class")).unwrap();
     assert!(!android.join("CompositionNative.class").exists());
@@ -630,6 +632,7 @@ object PlainStubParityTest {
                 "ElementActionsStubKt",
                 "SpinbuttonStubKt",
                 "PressFeedbackStubKt",
+                "KeyframesStubKt",
                 "FieldCommandsStubKt",
                 "CompositionStubKt",
                 "CompositionNative",
@@ -700,6 +703,7 @@ object PlainStubParityTest {
             "ElementActionOwner.class",
             "PressHost.class",
             "PressFeedback.class",
+            "KeyframesNative.class",
             "ContextNode.class",
             "ContextOwner.class",
             "ContextHold.class",
@@ -1142,7 +1146,10 @@ object PlainStubParityTest {
     ])
     .unwrap();
     let stub_video_stdout = run_checked(
-        jdk.command("java").arg("-cp").arg(&stub_video_run_cp).arg("exact.android.VideoCanvasTest"),
+        jdk.command("java")
+            .arg("-cp")
+            .arg(&stub_video_run_cp)
+            .arg("exact.android.VideoCanvasTest"),
         "java VideoCanvasTest (plain-video stub variant with ExactNativeViewHostStubKt.class deleted)",
     );
     assert!(

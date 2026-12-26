@@ -507,6 +507,7 @@ for option in \
     "$child_order:android_child_order" \
     "$has_placement:android_placement" \
     "$has_press_detail:press_detail" \
+    "$has_keyframes:android_keyframes" \
     "$has_layout_motion:layout_motion" \
     "$has_open_url:android_open_url" \
     "$has_share:android_share" \
@@ -604,6 +605,7 @@ jni_exports="Java_exact_android_Native_*; Java_exact_android_WindowScheme_*;"
 for option in \
     "$has_dialogs:dialogs:Java_exact_android_DialogNative_*;" \
     "$has_popovers:popovers:Java_exact_android_PopoverNative_dismissPopover;" \
+    "$has_keyframes:keyframes:Java_exact_android_KeyframesNative_play;" \
     "$has_layout_motion:layout:Java_exact_android_LayoutNative_*;" \
     "$has_ibc:ibc:Java_exact_android_IbexNative_*;" \
     "$has_colour_roles:colours:Java_exact_android_DynamicPaletteNative_*;" \
@@ -962,6 +964,7 @@ for f in "$host_dir"/*.kt; do
         "$has_colour_roles:ExactDynamicPaletteStub.kt" \
         "$has_clipboard:ExactClipboardWriterStub.kt" \
         "$has_hit_slop:geometry/HitSlop.kt" \
+        "$has_keyframes:keyframes/Keyframes.kt" \
         "$has_transforms:transforms/ExactTransforms.kt" \
         "$has_gradients:gradients/ExactGradients.kt" \
         "$has_atoms:atoms/Atoms.kt" \
@@ -1171,7 +1174,7 @@ compile_host() {
             InputEditTextStubKt.class GrowingFieldStubKt.class DeliveryStubKt.class FieldLengthStubKt.class \
             WheelScrollStubKt.class ExactDocumentActivityStubKt.class \
             PressDetailStubKt.class ContextPressStubKt.class ExactExternalLinkStubKt.class \
-            HitSlopStubKt.class PressFeedbackStubKt.class ElementActionsStubKt.class
+            HitSlopStubKt.class KeyframesStubKt.class PressFeedbackStubKt.class ElementActionsStubKt.class
     )
     if [ "$has_frames" = 0 ]; then
         rm -f "$stage/classes/exact/android/ExactFrameHostStubKt.class" \

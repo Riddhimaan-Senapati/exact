@@ -49,6 +49,7 @@ pub(crate) struct Features {
     box_shadows: bool,
     image_blur: bool,
     hit_slop: bool,
+    keyframes: bool,
     press: bool,
     access_actions: bool,
     tier2: bool,
@@ -110,6 +111,8 @@ impl Features {
         flags.extend(context.then_some("--cfg=exact_context_events"));
         let sizing_titles = exact_core_plan::sizing_titles(plan);
         flags.extend(sizing_titles.then_some("--cfg=exact_sizing_titles"));
+        let keyframes = link::plan_uses_entry_keyframes(plan);
+        flags.extend(keyframes.then_some("--cfg=exact_android_keyframes"));
         let keyboard_dismissal = exact_core_plan::keyboard_dismissal(plan);
         flags.extend(keyboard_dismissal.then_some("--cfg=exact_keyboard_dismissal"));
         Self {
@@ -145,6 +148,7 @@ impl Features {
             box_shadows: link::plan_uses_box_shadow(plan),
             image_blur: link::plan_uses_foreground_blur(plan),
             hit_slop: link::plan_uses_hit_slop(plan),
+            keyframes,
             press: link::plan_uses_press_feedback(plan),
             access_actions: exact_core_plan::access_actions(plan),
             paragraphs: atoms || link::plan_uses_paragraphs(plan),
@@ -176,6 +180,9 @@ impl Features {
         }
         if self.image_sizes {
             map.push_str(" Java_exact_android_images_ImageNative_report;");
+        }
+        if self.keyframes {
+            map.push_str(" Java_exact_android_KeyframesNative_play;");
         }
         map.push_str(" local: *; };");
         map
@@ -215,6 +222,7 @@ impl Features {
             (self.box_shadows, "paint", "BoxShadow"),
             (self.image_blur, "paint", "ImageBlur"),
             (self.hit_slop, "geometry", "HitSlop"),
+            (self.keyframes, "keyframes", "Keyframes"),
             (self.press, "press", "PressFeedback"),
             (self.context, "press", "ContextPress"),
             (self.access_actions, "press", "ElementActions"),

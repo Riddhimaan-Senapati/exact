@@ -462,10 +462,12 @@ class GestureController(
                 if (m.observesOpacity) setStyle(key, 3, m.opacityTiming.takeIf { animate }, now, slot.opacity)
                 if (m.observesTranslate) setStyle(key, 0, m.translateTiming.takeIf { animate }, now, m.tx, m.ty, m.txPct, m.tyPct, node)
                 if (m.observesRotate) setStyle(key, 2, m.rotateTiming.takeIf { animate }, now, m.rotate)
-                slot.pending = false
+                // Keyframes start with the first frame that shows them.
+                slot.pending = KEYFRAMES && m.keyframes != null && !showsKeyframes(hostView, node)
+                if (KEYFRAMES && !slot.pending) playKeyframes(handle, key, m.keyframes, now, !animate)
             }
             slot.active = Native.gestureSampleTransform(handle, key, now, sampled)
-            if (slot.active) active = true
+            if (slot.active && (!KEYFRAMES || m.keyframes == null || showsKeyframes(hostView, node))) active = true
             val sample = slot.sample
             sample.readSample(sampled, authored = true)
             // The scene applies the authored translation and angle to the sample.
@@ -477,7 +479,7 @@ class GestureController(
                 sample.ty = m.ty
             }
             if (m.observesRotate) sample.rotateDeg = (sample.rotateDeg - scene.transforms.angle(id)) % 360f
-            sample.opacityOverride = if (m.opacityTiming != null && sample.opacity != node.opacity) sample.opacity else Float.NaN
+            sample.opacityOverride = if (m.fades && sample.opacity != node.opacity) sample.opacity else Float.NaN
             sample.opacity = 1f
         }
         return active
