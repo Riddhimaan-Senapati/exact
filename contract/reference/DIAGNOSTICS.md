@@ -3282,6 +3282,7 @@ component App:
 ### `type-named-argument`
 
 ```text
+`source share` in `…` takes the place of the built-in `share` in the whole app: rename the source to send the built-in one, or pass the source's arguments in order, without names
 `…` is not a name of this file, and only a module's operation takes named arguments here. If a module of the app declares `…`, add it to the names of that module's `use` line, as in `use … from "local/name"`. A function of the app's own code takes its arguments in order, without names
 named arguments go to a component use, a shape's call (`Row(title=…)`), `empty(…)`, `t(…)`, a canvas `surface=` binding and `share`, `scrollIntoView`, `setSelectionRange`; another call's arguments are positional
 ```

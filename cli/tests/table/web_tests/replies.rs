@@ -276,7 +276,7 @@ test "a link that left gets no answer":
 component Card:
   mutation outcome as shape string
   action send(link: string):
-    send outcome = share(title="Word", url=link)
+    send outcome = share(text="Word", url=link, html="<b>Word</b>")
   view:
     column:
       button "Share" press=send("https://example.com/word") testId="share"
@@ -287,7 +287,11 @@ component Card:
   defer call "share"
   tap "share"
   expect text "outcome" == "open"
+  expect sent share.0 == none
+  expect sent share.1 == "Word"
   expect sent share.2 == "https://example.com/word"
+  expect sent share.3 == none
+  expect sent share.4 == "<b>Word</b>"
   release call "share"
   expect text "outcome" == "cancelled"
   expect text "outcome" == "handoff" // wrong

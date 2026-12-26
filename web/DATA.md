@@ -143,7 +143,7 @@ component App:
 | `"cancelled"` | The browser said that the person closed the sheet. |
 | `failed(outcome)` | The browser has no share sheet, refused the address or the data, or did not say why the share ended. A share sent outside a press fails too. |
 
-A browser reports a closed sheet and some of its own failures as the same [`AbortError`](https://www.w3.org/TR/web-share/#share-method). Exact answers `"cancelled"` only when the error's message says that the share was cancelled, so a browser that words it otherwise gives a failure. The web never answers `"completed"`, which is for a host that knows the share was finished.
+A browser reports a closed sheet and some of its own failures as the same [`AbortError`](https://www.w3.org/TR/web-share/#share-method). Exact answers `"cancelled"` only when the error's message says that the share was cancelled, so a browser that words it otherwise gives a failure. Firefox can translate that message, and a closed sheet then counts as a failure. The web never answers `"completed"`, which is for a host that knows the share was finished.
 
 Keep `disabled=pending(outcome)` on the button: a second share fails while a sheet is open, and the mutation then follows the second. In a test, `answer call "share" with "cancelled"` stands for the person, and `fail call "share" as unavailable` for a browser that refuses. iOS, macOS, Android, Linux and Windows refuse the app when it sends `share` to a mutation.
 

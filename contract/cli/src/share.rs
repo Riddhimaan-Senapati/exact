@@ -4,39 +4,69 @@ use contract_syntax::{Expr, File, Span, Stmt};
 use exact_plan::{Opcode, Plan, StrId, SHARE_SEND};
 
 /// Tell the built-in `send outcome = share(url=link)` from an app's own `share`, which takes its
-/// arguments in order or is declared.
-pub(crate) fn name_sends(file: &mut File) {
-    let own = file.sources.iter().any(|s| s.name == "share")
-        || file.modules.iter().any(|m| m.name == "share");
-    if own {
-        return;
+/// arguments in order or is declared. `shown` is the file of a declaration, as a refusal names it.
+pub(crate) fn name_sends(
+    file: &mut File,
+    shown: impl Fn(Span) -> String,
+) -> Result<(), Vec<CompileError>> {
+    if file.modules.iter().any(|m| m.name == "share") {
+        return Ok(());
     }
+    let mut sends = Vec::new();
     for action in file.components.iter_mut().flat_map(|c| &mut c.actions) {
-        name_in(&mut action.body);
+        name_in(&mut action.body, &mut sends);
+    }
+    let Some(own) = file.sources.iter().find(|s| s.name == "share") else {
+        sends
+            .into_iter()
+            .for_each(|(source, _)| *source = SHARE_SEND.into());
+        return Ok(());
+    };
+    let message = format!(
+        "`source share` in `{}` takes the place of the built-in `share` in the whole app: rename the source to send the built-in one, or pass the source's arguments in order, without names",
+        shown(own.span)
+    );
+    let refused = sends.into_iter().map(|(_, span)| {
+        CompileError::from(contract_types::TypeError::new(
+            "type-named-argument",
+            message.clone(),
+            span,
+        ))
+    });
+    let refused: Vec<_> = refused.collect();
+    if refused.is_empty() {
+        Ok(())
+    } else {
+        Err(refused)
     }
 }
 
-fn name_in(body: &mut [Stmt]) {
+/// Each `send` of a `share` that names its arguments.
+fn name_in<'a>(body: &'a mut [Stmt], sends: &mut Vec<(&'a mut String, Span)>) {
     for stmt in body {
         match stmt {
-            Stmt::Send { source, args, .. } if source == "share" => {
+            Stmt::Send {
+                source, args, span, ..
+            } if source == "share" => {
                 if args.iter().any(|arg| matches!(arg, Expr::NamedArg(..))) {
-                    *source = SHARE_SEND.into();
+                    sends.push((source, *span));
                 }
             }
             Stmt::If {
                 then, otherwise, ..
             } => {
-                name_in(then);
-                name_in(otherwise);
+                name_in(then, sends);
+                name_in(otherwise, sends);
             }
             Stmt::Match { some, none, .. } => {
-                name_in(&mut some.1);
-                name_in(none);
+                name_in(&mut some.1, sends);
+                name_in(none, sends);
             }
             Stmt::MatchArms { arms, .. } => {
-                arms.iter_mut().for_each(|arm| name_in(&mut arm.body));
+                arms.iter_mut()
+                    .for_each(|arm| name_in(&mut arm.body, sends));
             }
+            Stmt::Call { body, .. } => name_in(body, sends),
             _ => {}
         }
     }

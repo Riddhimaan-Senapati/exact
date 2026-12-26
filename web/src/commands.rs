@@ -466,7 +466,7 @@ pub(crate) fn selected<'a>(plan: &'a Plan) -> &'a Selection {
             matches!(e, EventKind::Press | EventKind::Submit)
         });
         seen.activation_gated_handler =
-            reached(plan, sync_handler_codes).any(|name| needs_activation(plan, name));
+            (crate::active::walk(plan, sync_handler_codes).iter()).any(|op| gated(plan, op));
         seen
     })
 }
@@ -501,6 +501,12 @@ pub(crate) fn needs_activation(plan: &Plan, name: &str) -> bool {
             | "scrollIntoView"
     ) && !name.starts_with(exact_plan::SELECTION_THEN)
         && !(plan.sounds.is_empty() && exact_plan::SOUND_COMMANDS.contains(&name))
+}
+/// Whether the browser can refuse this command, or this `share` for a mutation, outside a press.
+pub(crate) fn gated(plan: &Plan, op: &exact_plan::bytecode::Instruction) -> bool {
+    crate::outbound::sent(plan, op)
+        || op.op == Opcode::Command
+            && needs_activation(plan, plan.str(exact_plan::StrId(op.args[0] as u32)))
 }
 fn reached<'a>(plan: &'a Plan, codes: Vec<Code>) -> impl Iterator<Item = &'a str> {
     crate::active::walk(plan, codes)

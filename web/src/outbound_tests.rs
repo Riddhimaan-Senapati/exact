@@ -2,6 +2,7 @@ use crate::commands::selected;
 
 fn chosen(login: bool, send: bool) -> String {
     let script = super::select_template(include_str!("outbound.js"), "login", login);
+    let script = super::select_template(&script, "account", false);
     super::select_template(&script, "send", send)
 }
 
@@ -22,7 +23,14 @@ component App:
 "##
         .replace("ACTION", action)
     };
+    let sends = |action: &str| {
+        app(&action.replace("share(", "send outcome = share(")).replace(
+            "  action send:",
+            "  mutation outcome as shape string queue\n  action send:",
+        )
+    };
     let findings = |action: &str| crate::check_source(&entry, &app(action));
+    let sent = |action: &str| crate::check_source(&entry, &sends(action));
     let picture = "share(files=[\"#report\"])";
     let text = "share(text=\"12 reviewed\")";
     for action in [
@@ -40,6 +48,11 @@ component App:
         let plan = contract::compile(&app(&action)).unwrap();
         let plan = crate::plan::Plan::new(&plan);
         assert_eq!(selected(&plan).outbound, action.contains(text), "{action}");
+        let found = sent(&action);
+        assert!(found.is_empty(), "{action}\n{found:?}");
+        let plan = contract::compile(&sends(&action)).unwrap();
+        let sends = crate::commands::sends_share(&crate::plan::Plan::new(&plan));
+        assert_eq!(sends, action.contains(text), "{action}");
     }
     for action in [
             picture.to_owned(),
@@ -54,11 +67,12 @@ component App:
             format!("if !(page.canShare ? false : page.canSharePictures):\n      {picture}"),
             format!("if (page.canShare ? \"ios\" : page.platform) == \"ios\":\n      {picture}"),
         ] {
-            let found = findings(&action);
-            assert!(
-                matches!(&found[..], [one] if one.message.contains("`canSharePictures`")),
-                "{action}\n{found:?}"
-            );
+            for found in [findings(&action), sent(&action)] {
+                assert!(
+                    matches!(&found[..], [one] if one.message.contains("`canSharePictures`")),
+                    "{action}\n{found:?}"
+                );
+            }
         }
 }
 
@@ -197,6 +211,7 @@ await share('chromium',ends('AbortError','Share canceled'),{{text:'Word'}});
 await share('webkit',ends('AbortError','Abort due to cancellation of share.'),{{text:'Word'}});
 await share('unclear',ends('AbortError','Share failed'),{{text:'Word'}});
 await share('denied',ends('NotAllowedError','Permission denied'),{{text:'Word'}});
+await share('nothing',()=>Promise.reject(),{{text:'Word'}});
 await share('relative',ends(),{{url:'word/1'}});
 await share('late',ends(),{{text:'Word'}},false);
 await share('files',ends(),{{files:['#card']}});
@@ -216,6 +231,8 @@ unclear opened {"text":"Word"}
 unclear Refused AbortError: Share failed
 denied opened {"text":"Word"}
 denied Refused NotAllowedError: Permission denied
+nothing opened null
+nothing Refused undefined
 relative opened null
 relative Refused Pass a whole http or https URL.
 late opened null

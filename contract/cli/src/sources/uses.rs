@@ -200,6 +200,17 @@ impl Loader<'_, '_> {
                 }
             }
         }
+        // The module's operation keeps the built-in `share` from every file of the app.
+        let shares = |(m, e): &(Missing, Elsewhere)| {
+            m.name == "share"
+                && (self.units[e.unit].file.modules.iter()).any(|m| m.declared == "share")
+        };
+        if let Some((_, own)) = misses.iter().find(|miss| shares(miss)) {
+            message.push_str(&format!(
+                ". To send the built-in `share`, rename the operation in `{}`, which takes its place in the whole app",
+                own.file
+            ));
+        }
         // Each other name where it is first written.
         let mut related = Vec::new();
         let mut noted: Vec<&str> = vec![&first.name];

@@ -869,10 +869,12 @@ pub(crate) fn wire_transport(
     };
     let share_factory;
     let factory = if transport.shares {
-        share_factory = format!(
-            "source==='{}'?{{share:args}}:{factory}",
-            exact_plan::SHARE_SEND
-        );
+        let request = if transport.account {
+            "accountSend({share:args,gen:accountGen})"
+        } else {
+            "{share:args}"
+        };
+        share_factory = format!("source==='{}'?{request}:{factory}", exact_plan::SHARE_SEND);
         &share_factory
     } else {
         factory

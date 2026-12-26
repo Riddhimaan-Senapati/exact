@@ -86,3 +86,59 @@ fn a_host_that_cannot_say_how_a_share_ended_refuses_the_send() {
         contract::check_plan_target(&plan, host, Some(&map), path).unwrap();
     }
 }
+
+/// An app's own `share` takes the place of the built-in one in every file, and a send of the
+/// built-in one says which declaration does so.
+#[test]
+fn a_send_beside_an_own_share_names_the_file_that_declares_it() {
+    let app = crate::diagnostics::App::new("share-own");
+    app.write(
+        "app.json",
+        r#"{"app":{"id":"com.example.share","name":"Share"},"packages":["local/post"]}"#,
+    );
+    let module = "module:\n  async share(url: string) -> string\n";
+    app.write("modules/post/module.contract", module);
+    app.write(
+        "card.contract",
+        &APP.replace("component App", "component Card"),
+    );
+    let compiled = |head: &str, call: &str| {
+        let source = format!(
+            "{head}component App:\n  mutation posted as shape string\n  action post:\n    send posted = {call}\n  view:\n    column:\n      Card()\n      button \"Post\" press=post\n"
+        );
+        let path = app.write("app.contract", &source);
+        contract::compile_path(&path)
+    };
+    let card = "use Card from \"./card.contract\"\n";
+    let source = format!(
+        "{card}source share(url: string) -> string:\n  url \"https://api.example.com/{{url}}\"\n"
+    );
+    let used = format!("use share as send from \"local/post\"\n{card}");
+    for (head, call, id, named) in [
+        (
+            source,
+            "share(\"a\")",
+            "type-named-argument",
+            "`source share` in `app.contract`",
+        ),
+        (
+            used,
+            "send(url=\"a\")",
+            "contract-use-missing",
+            "rename the operation in `modules/post/module.contract`",
+        ),
+    ] {
+        let error = compiled(&head, call).unwrap_err();
+        assert_eq!(error.id, id, "{error}");
+        assert!(error.file.as_ref().unwrap().ends_with("card.contract"));
+        assert_eq!(error.span.line, 4, "{error}");
+        for part in [named, "built-in `share`"] {
+            assert!(error.message.contains(part), "missing {part:?}: {error}");
+        }
+    }
+    let renamed = module.replace("share", "send");
+    app.write("modules/post/module.contract", &renamed);
+    let head = format!("use send from \"local/post\"\n{card}");
+    let plan = compiled(&head, "send(url=\"a\")").unwrap();
+    assert!(sources(&plan).contains(&(exact_plan::SHARE_SEND, 5)));
+}
