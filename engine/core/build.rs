@@ -9,6 +9,7 @@ mod product;
 
 fn main() {
     let [inline_sides, ..] = product::style_readers();
+    product::marked("exact_text_language", product::code_links::TEXT_LANGUAGE);
     product::marked("exact_run_room", product::code_links::RUN_ROOM);
     product::marked("exact_theme_modes", product::code_links::THEME_MODES);
     println!("cargo:rustc-check-cfg=cfg(exact_inline_atoms)");

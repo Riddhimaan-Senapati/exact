@@ -101,6 +101,8 @@ impl swift_hooks::SwiftHooks {
   view.nativeInput(target, .scrolldragstart)
 }
 "#];
+            self.scroll && self.scrolls_left => [include_str!("../../../swift/LeftwardScrolls.swift")]
+                else include_str!("../../../swift/NoLeftwardScrolls.swift");
             self.scroll && self.native_hints => [
                 include_str!("../../../swift/ScrollPositionAxes.swift"),
                 include_str!("../../../swift/ScrollPosition.swift")
@@ -406,6 +408,7 @@ pub(super) fn select_opt_in_hosts(
         popover_side: own.config.popover_side,
         popover_anchor: own.config.popover_anchor,
         background_layers: own.config.background_layers,
+        pane_choice: own.config.pane_choice,
         button,
         app_accent,
         window_tint: reloadable || app_accent.is_some(),
