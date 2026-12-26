@@ -78,6 +78,7 @@ const QUERIES: &[&str] = &[
     "--has-shared-elements",
     "--has-sizing-titles",
     "--has-slider",
+    "--has-snap-changes",
     "--has-sounds=<app.json>",
     "--has-status-bar-style",
     "--has-swipe-toggles",
@@ -212,6 +213,7 @@ fn main() {
                 "--has-key-routes" => exact_core_plan::routes_keys(&plan),
                 "--has-keyboard-dismissal" => exact_core_plan::keyboard_dismissal(&plan),
                 "--has-scroll-drags" => exact_core_plan::scroll_drags(&plan),
+                "--has-snap-changes" => exact_core_plan::snap_changes(&plan),
                 "--has-dialogs" => {
                     exact_core_link::plan_uses_dialogs(&plan)
                         || exact_core_link::plan_uses_route_sheets(&plan)

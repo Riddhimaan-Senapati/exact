@@ -77,6 +77,7 @@ plan_answers \
     --has-shared-elements \
     --has-sizing-titles \
     --has-slider \
+    --has-snap-changes \
     "--has-sounds=$app_dir/app.json" \
     --has-status-bar-style \
     --has-swipe-toggles \
@@ -171,6 +172,7 @@ read -r \
     has_shared_elements \
     has_sizing_titles \
     has_slider \
+    has_snap_changes \
     sound_session \
     has_status_bar \
     has_swipe_toggles \

@@ -6518,6 +6518,10 @@
     [
       "scroll-drag-end",
       65
+    ],
+    [
+      "scroll-snap-change",
+      66
     ]
   ],
   "geometry_events": [

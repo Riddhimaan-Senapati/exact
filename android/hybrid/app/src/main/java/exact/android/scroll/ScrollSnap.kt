@@ -8,18 +8,35 @@ import kotlin.math.roundToInt
 internal const val SCROLL_SNAP = true
 
 open class ScrollSnapHost : PullRefreshHost() {
-    private class Port(
+    internal class Port(
         val axes: Int, val mandatory: Boolean, val top: Float, val right: Float, val bottom: Float, val left: Float,
     )
 
-    private class Area(
+    internal class Area(
         val xAlign: Int, val yAlign: Int, val stop: Boolean, val x: Float, val y: Float, val width: Float, val height: Float,
-    )
+    ) {
+        fun align(across: Boolean) = if (across) xAlign else yAlign
+        fun start(across: Boolean, leading: Float) = (if (across) x else y) - leading
+        fun excess(across: Boolean, length: Float) = (if (across) width else height) - length
 
-    private val ports = HashMap<Int, Port>()
+        /** The offset at which this area rests, for a scroller near [offset]. */
+        fun target(across: Boolean, leading: Float, length: Float, maximum: Float, offset: Float): Float {
+            val start = start(across, leading)
+            val excess = excess(across, length)
+            return when {
+                // An oversized card can fill the visible interval at more than one offset.
+                excess > 0f -> offset.coerceIn(start, start + excess)
+                align(across) == 1 -> start
+                align(across) == 2 -> start + excess
+                else -> start + excess / 2
+            }.coerceIn(0f, maximum)
+        }
+    }
+
+    internal val snapPorts = HashMap<Int, Port>()
     // A node can change its nearest scroller without changing its id.
     private val owners = HashMap<Int, Int>()
-    private val groups = HashMap<Int, MutableMap<Int, Area>>()
+    internal val snapAreas = HashMap<Int, MutableMap<Int, Area>>()
     private var dragOwner: Any? = null
     private var dragAcross = false
     private var settling = false
@@ -27,17 +44,17 @@ open class ScrollSnapHost : PullRefreshHost() {
     private var pixel = 0f
 
     internal fun clearSnap() {
-        ports.clear()
+        snapPorts.clear()
         owners.clear()
-        groups.clear()
+        snapAreas.clear()
     }
 
     internal fun removeSnap(id: Int) {
-        ports.remove(id)
+        snapPorts.remove(id)
         val owner = owners.remove(id) ?: return
-        val group = groups.getValue(owner)
+        val group = snapAreas.getValue(owner)
         group.remove(id)
-        if (group.isEmpty()) groups.remove(owner)
+        if (group.isEmpty()) snapAreas.remove(owner)
     }
 
     internal fun readSnap(id: Int, geometry: Int, buf: ByteBuffer) {
@@ -48,7 +65,7 @@ open class ScrollSnapHost : PullRefreshHost() {
             check(axes in 1..3 && mandatory in 0..1)
             val port = Port(axes, mandatory != 0, buf.float, buf.float, buf.float, buf.float)
             check(port.top.isFinite() && port.right.isFinite() && port.bottom.isFinite() && port.left.isFinite())
-            ports[id] = port
+            snapPorts[id] = port
         }
         if (geometry and 64 != 0) {
             val owner = buf.int
@@ -60,7 +77,7 @@ open class ScrollSnapHost : PullRefreshHost() {
             check(area.x.isFinite() && area.y.isFinite() && area.width.isFinite() && area.height.isFinite())
             check(area.width >= 0f && area.height >= 0f)
             owners[id] = owner
-            groups.getOrPut(owner) { HashMap() }[id] = area
+            snapAreas.getOrPut(owner) { HashMap() }[id] = area
         }
     }
 
@@ -88,8 +105,8 @@ open class ScrollSnapHost : PullRefreshHost() {
     }
 
     internal fun snapTarget(node: SceneNode, across: Boolean, projected: Float): Float {
-        val port = ports[node.id] ?: return projected
-        val group = groups[node.id] ?: return projected
+        val port = snapPorts[node.id] ?: return projected
+        val group = snapAreas[node.id] ?: return projected
         val axis = if (across) 1 else 2
         if (port.axes and axis == 0) return projected
         val leading = if (across) port.left else port.top
@@ -102,18 +119,11 @@ open class ScrollSnapHost : PullRefreshHost() {
         var nearestAlways = false
         var distance = Float.POSITIVE_INFINITY
         for (area in group.values) {
-            val align = if (across) area.xAlign else area.yAlign
-            if (align == 0) continue
-            val start = (if (across) area.x else area.y) - leading
-            val excess = (if (across) area.width else area.height) - length
-            val target = when {
-                // An oversized card can fill the visible interval at more than one offset.
-                excess > 0f -> projected.coerceIn(start, start + excess)
-                align == 1 -> start
-                align == 2 -> start + excess
-                else -> start + excess / 2
-            }.coerceIn(0f, maximum)
+            if (area.align(across) == 0) continue
+            val target = area.target(across, leading, length, maximum, projected)
             if (area.stop && sameDrag) {
+                val start = area.start(across, leading)
+                val excess = area.excess(across, length)
                 // Enter an oversized card at its near edge. Allow one pixel for rounding at the starting stop.
                 val stop = if (excess <= 0f) target else {
                     (if (projected > dragFrom) start else start + excess).coerceIn(0f, maximum)

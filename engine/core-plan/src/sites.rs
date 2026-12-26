@@ -890,6 +890,12 @@ pub fn scroll_drags(p: &Plan) -> bool {
         .any(|h| matches!(h.event, Scrolldragstart | Scrolldragend))
 }
 
+/// Whether a scroller can snap and hears which element it came to rest on.
+pub fn snap_changes(p: &Plan) -> bool {
+    let event = exact_plan::EventKind::Scrollsnapchange;
+    p.handlers.iter().any(|h| h.event == event) && crate::native_tables::uses_scroll_snap(p)
+}
+
 /// The canvases and boxes that take keys: each has `tabindex` and `keydown`.
 pub fn key_surfaces(p: &Plan) -> impl Iterator<Item = NodesRow> + '_ {
     crate::native_tables::listeners(p, EventKind::Key)

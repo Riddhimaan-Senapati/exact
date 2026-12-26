@@ -76,6 +76,13 @@ impl Lowerer<'_> {
                 a.span,
             );
         }
+        if event == "scrollsnapchange" && !matches!(tag, "scroll" | "list") {
+            return err(
+                "lower-attr-tag",
+                format!("`scrollsnapchange` fires at the scroller that snaps, and this is a `{tag}`. Put it on the `scroll` or `list` with `scroll-snap-type`"),
+                a.span,
+            );
+        }
         let (name, args, ai, action_param_tys) = self.handler_target(a)?;
         // The view is inlined, so a handler behind a child's `action`
         // prop names the real action here: its arity is checked now,
