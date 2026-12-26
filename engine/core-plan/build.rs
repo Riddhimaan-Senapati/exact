@@ -129,6 +129,7 @@ macro_rules! admission {
                 paint_field::field::<false>
             };
             let appkit = env::var_os("CARGO_CFG_EXACT_HOST_APPKIT").is_some();
+            let modes = product::marked("exact_theme_modes", product::code_links::THEME_MODES);
             for &id in styles {
                 let name = id.name();
                 // Mounting reads this table without a host, so only an AppKit build parses it.
@@ -170,6 +171,11 @@ macro_rules! admission {
                 && (clips || gradients || $key != "node.SvgDefs") {
                 emit($key, stringify!($lower));
             })*
+            if modes {
+                for key in ["command.setMode", "table.axes", "table.theme_slices"] {
+                    emit(key, "Metadata");
+                }
+            }
             if native { $(emit($native, "Metadata");)* }
             if metadata || !native {
                 $(emit(&format!("node.{}", NodeType::$node.name()), concat!("Node(LayoutKind::", stringify!($kind), ")"));)*

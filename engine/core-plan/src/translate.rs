@@ -199,6 +199,8 @@ fn binding_in<const SELECT: u32>(
             let raw = exact_plan::Value::str(plan.str(s));
             let value = resolve_theme_literal(plan, binding, links.theme, raw);
             let decl = styles?(plan, binding, &value)?;
+            #[cfg(exact_theme_modes)]
+            let decl = decl.in_modes()[0].clone();
             matches!(decl, Declaration::PlaceholderColour(_)).then_some(Binding::NoLayout)
         }
         (Lower::Paint(_), _) if SELECT & STYLE_MASK != 0 => {
@@ -208,6 +210,8 @@ fn binding_in<const SELECT: u32>(
                 .styles
                 .and_then(|s| s.metric?(plan, binding, &value, links.style_column?))
                 .or_else(|| styles?(plan, binding, &value))?;
+            #[cfg(exact_theme_modes)]
+            let decl = decl.in_modes()[0].clone();
             let field = match decl {
                 Declaration::Palette(_) => PaintField::SymbolPalette,
                 Declaration::Gradient(_) => PaintField::Gradient,

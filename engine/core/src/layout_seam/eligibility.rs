@@ -115,6 +115,10 @@ impl BoxStyle {
                 result.computed_root_edge |= b.computed == Some(true) && viewport_edge(p);
                 if p == P::COLOR {
                     result.literal_colour = Some(matches!(v, Some(V::Color(_) | V::ColorPair(_))));
+                    #[cfg(exact_theme_modes)]
+                    if let Some(V::ModeColor(_, role)) = v {
+                        result.literal_colour = Some(!role);
+                    }
                 }
                 result.aligned |= p == P::TEXT_ALIGN && b.written;
                 result.directed |= p == P::DIRECTION;

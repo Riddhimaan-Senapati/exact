@@ -29,6 +29,9 @@ pub enum Declaration {
     Timeline(crate::paint::Timeline),
     Paint(crate::paint::PaintOp),
     PlaceholderColour([u32; 2]),
+    /// A paint that reads a colour some mode changes.
+    #[cfg(exact_theme_modes)]
+    Moded(Box<crate::modes::Moded>),
     Invalid(String),
     /// An open height that must refuse the turn if selected.
     MalformedHeight,

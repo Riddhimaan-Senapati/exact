@@ -1,0 +1,262 @@
+//! `setMode` moves every paint that reads a token of the design, and no other.
+use super::{find, host, present, receipt, VIEWPORT};
+use exact_core_engine::CoreEngine;
+use exact_engine_api::{Engine, Event, Verdict};
+use exact_plan::Plan;
+use exact_scene::Snapshot;
+
+const DESIGN: &str = "forma modes
+
+axes
+  dark-style = black | dim | blue  under scheme=dark
+
+theme
+  surface.page = light-dark(#ffffff, #000000)
+    when dark-style=dim: light-dark(#ffffff, #15202b)
+  surface.bar = light-dark(#ffffff, #000000)
+    when dark-style=dim: light-dark(#ffffff, #1e2732)
+    when dark-style=blue: light-dark(#ffffff, #0000ff)
+";
+
+const LITERAL: &str = "light-dark(#ffffff, #000000)";
+
+fn compile(design: &str, source: &str) -> Plan {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("app.forma"), design).unwrap();
+    let app = dir.path().join("app.contract");
+    std::fs::write(&app, source).unwrap();
+    contract::compile_path(&app).unwrap()
+}
+
+#[cfg(not(exact_native))]
+fn engine(plan: &Plan) -> CoreEngine {
+    CoreEngine::new(plan, 1, host(VIEWPORT)).unwrap()
+}
+
+#[cfg(exact_native)]
+fn engine(plan: &Plan) -> CoreEngine {
+    let mut inputs = host(VIEWPORT);
+    inputs.column = exact_core_plan::StyleColumn::Ios;
+    let mut links = exact_core_link::dynamic(inputs.column);
+    links.native = Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST);
+    CoreEngine::selected(plan, 1, inputs, links).unwrap()
+}
+
+struct Shown {
+    engine: CoreEngine,
+    scene: Snapshot,
+}
+
+impl Shown {
+    fn open(plan: &Plan) -> Self {
+        let mut engine = engine(plan);
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        present(&mut engine, &mut scene);
+        Self { engine, scene }
+    }
+
+    fn node(&mut self, test_id: &str) -> u32 {
+        find(&mut self.engine, test_id).unwrap()
+    }
+
+    /// Press a button, and say whether that changed the scene.
+    fn press(&mut self, test_id: &str) -> bool {
+        let node = self.node(test_id);
+        assert_eq!(self.engine.post(Event::Press { node }), Verdict::Queued);
+        assert_eq!(self.engine.run(), Verdict::Accepted);
+        let Some(revision) = self.engine.take_revision().unwrap() else {
+            return false;
+        };
+        self.scene.apply(&revision).unwrap();
+        let ack = receipt(revision.header);
+        assert_eq!(self.engine.acknowledge(ack), Verdict::Accepted);
+        true
+    }
+
+    fn background(&mut self, test_id: &str) -> [u32; 2] {
+        let node = self.node(test_id);
+        let (paint, _) = self.scene.row::<exact_scene::Paint>(node).unwrap();
+        [paint.background_light, paint.background_dark]
+    }
+}
+
+#[test]
+fn a_mode_moves_each_token_to_its_own_colour_and_leaves_a_literal() {
+    let plan = compile(
+        DESIGN,
+        &format!(
+            r#"component App:
+  action dim:
+    setMode("dark-style", "dim")
+  action black:
+    setMode("dark-style", "black")
+  view:
+    column background-color="surface.page" testId="page":
+      column background-color="surface.bar" testId="bar" height=10
+      column background-color="{LITERAL}" testId="literal" height=10
+      button "Dim" press=dim testId="dim"
+      button "Black" press=black testId="black"
+"#
+        ),
+    );
+    let mut app = Shown::open(&plan);
+    let paints = |app: &mut Shown| ["page", "bar", "literal"].map(|id| app.background(id));
+    let default = [[0xffffffff, 0x000000ff]; 3];
+    assert_eq!(paints(&mut app), default);
+    assert!(app.press("dim"));
+    let dim = [0x15202bff, 0x1e2732ff, 0x000000ff].map(|dark| [0xffffffff, dark]);
+    assert_eq!(paints(&mut app), dim);
+    assert!(!app.press("dim"), "the mode is in force already");
+    assert!(app.press("black"));
+    assert_eq!(paints(&mut app), default);
+}
+
+/// The same design with the values of one mode in the place of the default ones, and no axis.
+fn fixed(page: &str, bar: &str) -> String {
+    format!("forma modes\n\ntheme\n  surface.page = {page}\n  surface.bar = {bar}\n")
+}
+
+/// Paints only a native host's tables carry.
+const NATIVE: &str = if cfg!(exact_native) {
+    r##"      column height=10 background-image="linear-gradient(90deg, surface.page, #000000 40%, surface.bar)"
+"##
+} else {
+    ""
+};
+
+/// Every kind of paint, with tokens that share a default beside a literal of the same value.
+/// `press` is the body of the action that sets the mode, which the design without one replaces.
+fn painted(press: &str) -> String {
+    format!(
+        r#"component App:
+  state chosen = false
+  state rows = 1
+  action mode:
+    {press}
+  action choose:
+    chosen = true
+  action more:
+    rows = 2
+  view:
+    column testId="root" color="surface.bar" background-color="surface.page":
+      text "Inherited"
+      text "Own" color="surface.page"
+      text "Literal" color="{LITERAL}"
+      column height=10 border="1px solid surface.bar"
+      column height=10 border-top="2px solid surface.page" border-radius=4
+      column height=10 box-shadow="0 1px 2px surface.bar, 0 4px 8px surface.page"
+      column height=10 background-color=(chosen ? "surface.bar" : "surface.page")
+      svg width=20 height=20 viewBox="0 0 20 20" aria-label="Mark":
+        rect width=10 height=10 fill="surface.bar" stroke="surface.page"
+        circle cx=5 cy=5 r=2 fill="currentColor"
+      image "symbol:add" aria-label="Add" -exact-tint-color="surface.bar"
+      input aria-label="Name" accent-color="surface.page" placeholder="Name"
+      if rows > 1:
+        text "Later" background-color="surface.bar"
+      button "Mode" press=mode testId="mode"
+      button "Choose" press=choose testId="choose"
+      button "More" press=more testId="more"
+{NATIVE}"#
+    )
+}
+
+/// The two scenes hold the same rows. A failure prints only the lines that differ.
+fn same(app: &Shown, twin: &Shown, when: &str) {
+    if app.scene.tables() == twin.scene.tables() {
+        return;
+    }
+    let [ours, theirs] = [app, twin].map(|shown| format!("{:#?}", shown.scene.tables()));
+    let lines = ours.lines().zip(theirs.lines()).enumerate();
+    let differ: Vec<_> = lines.filter(|(_, (a, b))| a != b).take(20).collect();
+    panic!("{when}: {differ:#?}");
+}
+
+/// A mode publishes the scene the design would with that mode's values as its only ones, when
+/// it is set and through every later change.
+#[test]
+fn a_mode_publishes_the_scene_of_a_design_written_with_its_values() {
+    let still = "rows = 1";
+    let app = |mode: &str| {
+        compile(
+            DESIGN,
+            &painted(&format!("setMode(\"dark-style\", \"{mode}\")")),
+        )
+    };
+    let twin = |page: &str, bar: &str| compile(&fixed(page, bar), &painted(still));
+    let white = |dark: &str| format!("light-dark(#ffffff, {dark})");
+    for (mode, page, bar) in [
+        ("dim", "#15202b", "#1e2732"),
+        ("blue", "#000000", "#0000ff"),
+        ("black", "#000000", "#000000"),
+    ] {
+        let mut app = Shown::open(&app(mode));
+        let mut twin = Shown::open(&twin(&white(page), &white(bar)));
+        assert_eq!(app.press("mode"), mode != "black", "{mode}");
+        same(&app, &twin, mode);
+        for later in ["choose", "more"] {
+            app.press(later);
+            twin.press(later);
+            same(&app, &twin, &format!("{mode}, {later}"));
+        }
+    }
+}
+
+const ANY: &str = r#"component App:
+  state wanted = "dim"
+  action want(value: string):
+    wanted = value
+  action mode:
+    setMode("dark-style", wanted)
+  action refused:
+    setMode("dark-style", "blue")
+    setRootFontSize(3000000)
+  view:
+    column background-color="surface.bar" testId="bar":
+      text "Hello"
+      button "None" press=want("sepia") testId="none"
+      button "Mode" press=mode testId="mode"
+      button "Refused" press=refused testId="refused"
+"#;
+
+#[test]
+fn a_value_the_axis_does_not_have_changes_nothing() {
+    let mut app = Shown::open(&compile(DESIGN, ANY));
+    assert!(app.press("mode"));
+    app.press("none");
+    let before = app.scene.tables();
+    assert!(!app.press("mode"));
+    assert_eq!(app.scene.tables(), before);
+    assert_eq!(app.background("bar"), [0xffffffff, 0x1e2732ff]);
+}
+
+#[cfg(exact_native)]
+#[test]
+fn a_refused_turn_keeps_the_mode_and_a_new_session_starts_in_the_default_one() {
+    let plan = compile(DESIGN, ANY);
+    let mut app = Shown::open(&plan);
+    app.press("mode");
+    let node = app.node("refused");
+    assert_eq!(app.engine.post(Event::Press { node }), Verdict::Queued);
+    assert_eq!(app.engine.run(), Verdict::CommitRefused);
+    assert!(app.engine.take_revision().unwrap().is_none());
+    app.press("none");
+    assert_eq!(app.background("bar"), [0xffffffff, 0x1e2732ff]);
+    assert!(!app.press("mode"), "the refused mode is not in force");
+    assert_eq!(
+        Shown::open(&plan).background("bar"),
+        [0xffffffff, 0x000000ff]
+    );
+}
+
+/// An edit of the design shows at once in the mode the app is in.
+#[cfg(feature = "development")]
+#[test]
+fn an_edited_design_keeps_the_mode() {
+    let mut app = Shown::open(&compile(DESIGN, ANY));
+    app.press("mode");
+    let edited = compile(&DESIGN.replace("#1e2732", "#223344"), ANY).encode();
+    app.engine.replace_design_plan(&edited).unwrap();
+    present(&mut app.engine, &mut app.scene);
+    assert_eq!(app.background("bar"), [0xffffffff, 0x223344ff]);
+}

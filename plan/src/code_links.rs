@@ -106,10 +106,12 @@ pub struct Archive {
     pub shared_derives: bool,
     /// Keep room beside the text of an element inside a paragraph.
     pub run_room: bool,
+    /// Show the design in the modes of its axes.
+    pub theme_modes: bool,
 }
 
 impl Archive {
-    fn markers(&mut self) -> [(&mut bool, &'static str); 16] {
+    fn markers(&mut self) -> [(&mut bool, &'static str); 17] {
         [
             (&mut self.defaults, "+defaults"),
             (&mut self.functions, FUNCTION_SUFFIX),
@@ -127,6 +129,7 @@ impl Archive {
             (&mut self.send_keys, "+send-keys"),
             (&mut self.shared_derives, SHARED_SUFFIX),
             (&mut self.run_room, "+run-room"),
+            (&mut self.theme_modes, "+theme-modes"),
         ]
     }
 
@@ -154,6 +157,7 @@ impl Archive {
             FIRST_DAY => self.first_day,
             LOCALE_CHOICE => self.locale_choice,
             RUN_ROOM => self.run_room,
+            THEME_MODES => self.theme_modes,
             _ => true,
         }
     }
@@ -226,6 +230,9 @@ pub const TEXT_FIT: &str = "// shrinking text\n";
 
 /// Fixed products only keep room beside a run when an element inside a paragraph has padding.
 pub const RUN_ROOM: &str = "// room beside runs\n";
+
+/// Fixed products only keep a mode on each box when the design has axes.
+pub const THEME_MODES: &str = "// theme modes\n";
 
 /// A plan with `setLocale` changes its language and keeps the choice.
 pub const LOCALE_CHOICE: &str = "// language choice\n";

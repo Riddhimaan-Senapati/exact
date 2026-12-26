@@ -41,6 +41,10 @@ pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
         if !theme.contextual {
             let scale = host.uikit_viewport(links.style_column);
             let contextual = |r: &exact_plan::ThemeRow| {
+                #[cfg(exact_theme_modes)]
+                if crate::modes::follows(r) {
+                    return false;
+                }
                 let name = p.str(r.name);
                 r.slices.len != 0
                     || (theme.colour)(p, name).is_none()
@@ -48,7 +52,8 @@ pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
                             || theme::family(p, name).is_none()
                                 && theme::fixed_style(p, r, scale).is_none())
             };
-            if !p.axes.is_empty() || p.theme.iter().any(contextual) {
+            let axes = !cfg!(exact_theme_modes) && !p.axes.is_empty();
+            if axes || p.theme.iter().any(contextual) {
                 record("theme.contextual", 1);
             }
         }

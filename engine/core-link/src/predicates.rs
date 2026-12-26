@@ -350,8 +350,14 @@ pub fn binds_style(p: &Plan, styles: &[StyleId]) -> bool {
 pub fn plan_paints_accent(p: &Plan) -> bool {
     use crate::style::{ios_literal, metric_literal_colours};
     use exact_core_plan::paint::PaintValue::Accent;
-    use exact_core_plan::{guarded_forms, literal_value, Declaration::Paint};
-    let accent = |d| matches!(d, Paint(op) if matches!(op.value, Accent(_)));
+    use exact_core_plan::{guarded_forms, literal_value, Declaration, Declaration::Paint};
+    let accent = |d: Declaration| {
+        #[cfg(exact_theme_modes)]
+        let mut d = d.in_modes().iter();
+        #[cfg(not(exact_theme_modes))]
+        let mut d = core::iter::once(&d);
+        d.any(|d| matches!(d, Paint(op) if matches!(op.value, Accent(_))))
+    };
     p.bindings.iter().any(|b| {
         let field = b.style_id().and_then(|id| field(id.name()));
         if !matches!(field, Some(PaintField::Background | PaintField::Border(_))) {
@@ -407,6 +413,10 @@ pub fn system_backgrounds(p: &Plan) -> std::collections::BTreeSet<u8> {
             !row.ios.starts_with('@') && crate::style::fixed_role_pair(p, row.name).is_none()
         })
     };
+    #[cfg(exact_theme_modes)]
+    let found = found
+        .into_iter()
+        .flat_map(|decl: crate::Declaration| decl.in_modes().to_vec());
     found.into_iter().filter_map(role).filter(system).collect()
 }
 
