@@ -751,58 +751,14 @@ pub(crate) fn extra_framed_reads<'a>(
 
 fn collect_expr_idents<'a>(e: &'a Expr, names: &mut BTreeSet<&'a str>) {
     for node in e.walk() {
-        match node {
-            Expr::Ident(n, _) => {
-                names.insert(n.as_str());
-            }
-            Expr::Call(n, _, _) => {
-                names.insert(n.as_str());
-            }
-            _ => {}
+        if let Expr::Ident(n, _) | Expr::Call(n, _, _) = node {
+            names.insert(n.as_str());
         }
     }
 }
 
 fn collect_stmt_idents<'a>(stmts: &'a [Stmt], names: &mut BTreeSet<&'a str>) {
-    for s in stmts {
-        match s {
-            Stmt::Assign { expr, .. } | Stmt::Let { expr, .. } => {
-                collect_expr_idents(expr, names);
-            }
-            Stmt::Command { args, .. } => {
-                for arg in args {
-                    collect_expr_idents(arg, names);
-                }
-            }
-            Stmt::If {
-                cond,
-                then,
-                otherwise,
-                ..
-            } => {
-                collect_expr_idents(cond, names);
-                collect_stmt_idents(then, names);
-                collect_stmt_idents(otherwise, names);
-            }
-            Stmt::Match {
-                subject,
-                some,
-                none,
-                ..
-            } => {
-                collect_expr_idents(subject, names);
-                collect_stmt_idents(&some.1, names);
-                collect_stmt_idents(none, names);
-            }
-            Stmt::MatchArms { subject, arms, .. } => {
-                collect_expr_idents(subject, names);
-                for arm in arms {
-                    collect_stmt_idents(&arm.body, names);
-                }
-            }
-            _ => {}
-        }
-    }
+    crate::theme::scan::stmts(stmts, &mut |expr| collect_expr_idents(expr, names));
 }
 
 /// Count reachable calls without expanding slot fills. A keyed call and its
