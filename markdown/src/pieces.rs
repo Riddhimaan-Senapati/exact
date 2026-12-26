@@ -207,6 +207,7 @@ fn push_newline(out: &mut Vec<Piece>, indent: f32, scale: f32) {
     out.push(p);
 }
 
+/// `apart` keeps the run from joining the one before it.
 #[allow(clippy::too_many_arguments)]
 fn push_text_run(
     out: &mut Vec<Piece>,
@@ -220,6 +221,7 @@ fn push_text_run(
     indent: f32,
     span: Option<&(B, u8, String)>,
     source_range: crate::Range,
+    apart: bool,
 ) {
     let flags = span.map_or(0, |s| s.1);
     let p_scale = scale * if flags & CODE != 0 { 0.92 } else { 1.0 };
@@ -242,7 +244,7 @@ fn push_text_run(
         role
     };
     let needs_join = !mono && raw.as_bytes().contains(&b'\n');
-    if !needs_join {
+    if !needs_join && !apart {
         if let Some(last) = out.last_mut() {
             if can_merge(
                 last,
@@ -280,23 +282,25 @@ fn push_text_run(
     } else {
         raw.to_string()
     };
-    push_piece(
-        out,
-        Piece {
-            text,
-            scale: p_scale,
-            weight: p_weight,
-            italic: p_italic,
-            mono: p_mono,
-            strike: p_strike,
-            href: p_href.to_owned(),
-            role: p_role,
-            source: Some(source_range),
-            indent,
-            hang: false,
-            atom: None,
-        },
-    );
+    let piece = Piece {
+        text,
+        scale: p_scale,
+        weight: p_weight,
+        italic: p_italic,
+        mono: p_mono,
+        strike: p_strike,
+        href: p_href.to_owned(),
+        role: p_role,
+        source: Some(source_range),
+        indent,
+        hang: false,
+        atom: None,
+    };
+    if apart {
+        out.push(piece);
+    } else {
+        push_piece(out, piece);
+    }
 }
 
 /// A list item's marker at `depth` (0 the outermost), as the browser's UA
@@ -388,6 +392,7 @@ pub(crate) fn flatten(
     let mut remaining_hidden = analysis.hidden.as_slice();
     let mut remaining_replaced = analysis.replaced.as_slice();
     let mut remaining_atoms = analysis.atoms.as_slice();
+    let mut references = analysis.references.iter().peekable();
     for (n, block) in blocks.iter().enumerate() {
         let (kind, depth, quote) = (&block.kind, block.depth as usize, block.quote as usize);
         // Spacing: none inside a run of list items or code lines, a short line
@@ -497,7 +502,12 @@ pub(crate) fn flatten(
         let mut hidden = block_ranges(&mut remaining_hidden, &range, |r| r);
         let mut replaced = block_ranges(&mut remaining_replaced, &range, |r| &r.0);
         let mut found = block_ranges(&mut remaining_atoms, &range, |a| &a.range);
-        if spans.is_empty() && hidden.is_empty() && replaced.is_empty() && found.is_empty() {
+        if spans.is_empty()
+            && hidden.is_empty()
+            && replaced.is_empty()
+            && found.is_empty()
+            && references.peek().is_none_or(|(r, _)| r.start >= range.end)
+        {
             if range.start < range.end {
                 push_text_run(
                     &mut out,
@@ -511,6 +521,7 @@ pub(crate) fn flatten(
                     indent,
                     None,
                     offsets.range16(&range),
+                    false,
                 );
             }
             push_newline(&mut out, indent, 1.0);
@@ -586,19 +597,35 @@ pub(crate) fn flatten(
             let span = spans
                 .first()
                 .filter(|(r, _, _)| r.start <= start && end <= r.end);
-            push_text_run(
-                &mut out,
-                &source[start..end],
-                &bars,
-                list,
-                mono,
-                scale,
-                weight,
-                role,
-                indent,
-                span,
-                offsets.range16(&(start..end)),
-            );
+            // A reference is a piece of its own, so that in every other piece
+            // the text and its source keep the same offsets. An atom's or a
+            // hidden range's are passed over.
+            while references.next_if(|(r, _)| r.start < start).is_some() {}
+            let (mut at, mut apart) = (start, false);
+            while at < end {
+                let mut utf8 = [0; 4];
+                let next = references.peek().map_or(end, |(r, _)| r.start.min(end));
+                let read = references.next_if(|(r, _)| r.start == at);
+                let (text, to) = match read {
+                    Some((r, c)) => (&*c.encode_utf8(&mut utf8), r.end),
+                    None => (&source[at..next], next),
+                };
+                push_text_run(
+                    &mut out,
+                    text,
+                    &bars,
+                    list,
+                    mono,
+                    scale,
+                    weight,
+                    role,
+                    indent,
+                    span,
+                    offsets.range16(&(at..to)),
+                    apart || read.is_some(),
+                );
+                (at, apart) = (to, read.is_some());
+            }
         }
         push_newline(&mut out, indent, 1.0);
     }

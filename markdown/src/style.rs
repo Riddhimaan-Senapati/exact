@@ -144,6 +144,8 @@ pub(crate) struct Analysis {
     pub footnotes: Vec<(String, Vec<B>, Option<B>)>,
     /// The inline atoms, sorted (LLP 1045.000 D1).
     pub atoms: Vec<atoms::Found>,
+    /// (character reference, what it reads as), sorted; one can lie in an atom.
+    pub references: Vec<(B, char)>,
 }
 
 fn touches(reveal: &Option<B>, construct: &B) -> bool {
@@ -523,6 +525,7 @@ fn analyze(
                 analysis.hidden.push(marker);
             }
         }
+        analysis.references.append(&mut out.references);
         for (range, label) in out.footnotes.drain(..) {
             if revealed {
                 out.marks.push(Mark {
@@ -615,6 +618,8 @@ fn styled(source: &str, offsets: &Offsets, analysis: Analysis, atoms: &Atoms) ->
         constructs,
         footnotes,
         atoms: found_atoms,
+        // An editor shows a reference as written.
+        references: _,
     } = analysis;
     // A link's label is scanned before the link, so an image in it comes first.
     let mut links = Vec::new();

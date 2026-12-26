@@ -6,6 +6,7 @@
 use std::borrow::Cow;
 
 use crate::block::B;
+use crate::reference::{decode, reference};
 use crate::{BOLD, CODE, IMAGE, ITALIC, LINK, STRIKE};
 
 const NO_CODE: usize = usize::MAX - 1;
@@ -53,6 +54,8 @@ pub(crate) struct Out {
     pub hidden: Vec<(B, B)>,
     /// (range, footnote label, the construct that reveals it)
     pub footnotes: Vec<(B, String)>,
+    /// (character reference, what it reads as), in source order
+    pub references: Vec<(B, char)>,
     pub constructs: Vec<Construct>,
 }
 
@@ -61,6 +64,7 @@ impl Out {
         self.marks.clear();
         self.hidden.clear();
         self.footnotes.clear();
+        self.references.clear();
         self.constructs.clear();
     }
 }
@@ -432,7 +436,7 @@ pub(crate) fn scan_with(
                     has_bracket_or_tick = true;
                     break;
                 }
-                b'\\' | b'<' | b'*' | b'_' | b'~' => {
+                b'\\' | b'<' | b'&' | b'*' | b'_' | b'~' => {
                     has_inline = true;
                 }
                 b':' if !has_inline && bytes[i + 1..].starts_with(b"//") => {
@@ -594,22 +598,6 @@ fn title_end(cs: &[(usize, char)], end: usize, hi: usize) -> Option<usize> {
     (close < hi && cs[close].1 == ')').then_some(close)
 }
 
-pub(crate) fn decode_destination(target: &str) -> Cow<'_, str> {
-    if !target.contains('\\') {
-        return Cow::Borrowed(target);
-    }
-    let mut decoded = String::with_capacity(target.len());
-    let mut chars = target.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\\' && chars.peek().is_some_and(|c| c.is_ascii_punctuation()) {
-            decoded.push(chars.next().unwrap());
-        } else {
-            decoded.push(c);
-        }
-    }
-    Cow::Owned(decoded)
-}
-
 impl Scanner<'_> {
     fn pos(&self, i: usize) -> usize {
         self.cs.get(i).map_or(self.end, |c| c.0)
@@ -686,6 +674,11 @@ impl Scanner<'_> {
                     Some(i + 2)
                 }
                 '`' => self.code(i, hi),
+                // Nothing after its `&` is syntax, so the scan can go on there.
+                '&' => {
+                    self.reference(i);
+                    None
+                }
                 '<' => self.autolink(i, hi, &mut autolink_end),
                 '!' if i + 1 < hi && self.ch(i + 1) == '[' => self.bracket(i + 1, hi, true, depth),
                 '[' => self.bracket(i, hi, false, depth),
@@ -737,6 +730,16 @@ impl Scanner<'_> {
         if self.delims.len() > delims_base {
             self.emphasis(delims_base);
             self.delims.truncate(delims_base);
+        }
+    }
+
+    /// Records the character reference that starts at `i`, if one does. A tab
+    /// or line ending reads as the space that a browser draws for it.
+    fn reference(&mut self, i: usize) {
+        let at = self.pos(i);
+        if let Some((c, len)) = reference(&self.source[at..]) {
+            let c = if c.is_ascii_whitespace() { ' ' } else { c };
+            self.out.references.push((at..at + len, c));
         }
     }
 
@@ -798,13 +801,22 @@ impl Scanner<'_> {
         let (c, scheme) = end.find(self.source, &self.cs[..hi], i)?;
         let (inner, outer) = (self.pos(i + 1)..self.pos(c), self.pos(i)..self.pos(c + 1));
         let unescaped = self.cell_pipes(&inner, &outer, false);
+        for k in i + 1..c {
+            self.reference(k);
+        }
+        let t = decode(
+            unescaped.as_deref().unwrap_or(&self.source[inner.clone()]),
+            false,
+        );
         let href = if scheme {
-            unescaped.map_or_else(|| Href::Range(inner.clone()), Href::Owned)
+            match t {
+                Cow::Borrowed(_) if unescaped.is_none() => Href::Range(inner.clone()),
+                t => Href::Owned(t.into_owned()),
+            }
         } else {
-            let t = unescaped.as_deref().unwrap_or(&self.source[inner.clone()]);
             let mut s = String::with_capacity(7 + t.len());
             s.push_str("mailto:");
-            s.push_str(t);
+            s.push_str(&t);
             Href::Owned(s)
         };
         self.construct(LINK, outer, inner, Some(href));
@@ -919,7 +931,7 @@ impl Scanner<'_> {
             // The cell takes one backslash, and the other then escapes the pipe.
             raw = Cow::Owned(raw.replace(r"\\|", r"\|"));
         }
-        let href = match decode_destination(&raw) {
+        let href = match decode(&raw, true) {
             Cow::Borrowed(_) => Href::Range(target),
             Cow::Owned(s) => Href::Owned(s),
         };
@@ -930,6 +942,12 @@ impl Scanner<'_> {
         );
         if img {
             self.cell_pipes(&inner, &outer, true);
+            // A backslash stays in a caption, and keeps the reference after it.
+            for k in i + 1..j {
+                if self.ch(k - 1) != '\\' {
+                    self.reference(k);
+                }
+            }
         } else {
             self.scan(i + 1, j, depth + 1);
         }
