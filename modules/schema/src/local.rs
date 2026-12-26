@@ -540,12 +540,16 @@ fn add_sources(
                         }
                         _ => format!(" or modules/{slug}/{}", rust::ENTRY),
                     };
-                    format!(
+                    let mut reason = format!(
                         "{} needs a {} implementation under modules/{slug}/{}/{file}",
                         schema.package_id,
                         target.as_str(),
                         target.as_str()
-                    )
+                    );
+                    if schema.views.iter().any(|view| view.name == "reading-text") {
+                        reason += ". `exact module install` has one for the web. On this host, show the sentence in a `text` without its readings.";
+                    }
+                    reason
                 })
             }),
             predicates: vec![],
@@ -914,16 +918,26 @@ pub fn vapid_encoding(key: &str) -> bool {
 }
 
 pub const NOTIFICATIONS: &str = "@exact/notifications";
-pub fn routed_reminders(plan: &exact_plan::Plan) -> bool {
+/// The options of `scheduleLocal` that only some hosts take. A plan records whether a call
+/// passes them.
+pub const REMINDER_PATH: &str = "tapUrl";
+pub const REMINDER_TIMES: [&str; 2] = ["at", "daily"];
+
+/// Whether a call of the plan passes this option of `scheduleLocal`.
+pub fn reminds_with(plan: &exact_plan::Plan, option: &str) -> bool {
     plan.modules.iter().any(|m| {
         provider_interface(plan.str(m.package)) == NOTIFICATIONS
             && serde_json::from_str::<serde_json::Value>(plan.str(m.substitute))
-                .is_ok_and(|v| v["declared"]["tapUrl"][0] == true)
+                .is_ok_and(|v| v["declared"][option][0] == true)
     })
 }
 
+pub fn routed_reminders(plan: &exact_plan::Plan) -> bool {
+    reminds_with(plan, REMINDER_PATH)
+}
+
 pub const SCHEDULE: &str = "scheduleLocal";
-const CANCEL: &str = "cancelLocal";
+pub const CANCEL: &str = "cancelLocal";
 pub const SUBSCRIBE: &str = "subscribePush";
 const UNSUBSCRIBE: &str = "unsubscribePush";
 
@@ -1042,14 +1056,16 @@ pub fn links_call(package: &str, slice: &str, declared: &str, target: &str) -> b
             matches!(target, "android" | "linux")
         }
         (webview::PACKAGE_ID, webview::BROWSER, _) => target == "macos",
-        (scanner::PACKAGE_ID, _, _) => matches!(target, "ios" | "web"),
+        (scanner::PACKAGE_ID, _, _) => matches!(target, "ios" | "android" | "web"),
         (dictionary::PACKAGE_ID | translation::PACKAGE_ID, _, _) => {
             matches!(target, "ios" | "macos")
         }
         (NOTIFICATIONS, "local", SCHEDULE) => {
             matches!(target, "ios" | "macos" | "android" | "linux")
         }
-        (NOTIFICATIONS, "dismiss", CANCEL) => matches!(target, "android" | "linux"),
+        (NOTIFICATIONS, "dismiss", CANCEL) => {
+            matches!(target, "ios" | "macos" | "android" | "linux")
+        }
         (NOTIFICATIONS, "push", SUBSCRIBE | UNSUBSCRIBE) => matches!(target, "ios" | "android"),
         _ => false,
     }
