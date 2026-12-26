@@ -319,9 +319,10 @@ impl HybridGestureSession {
         #[cfg(any(test, exact_android_keyframes))]
         let active = active || {
             let (now, plays) = (self.engine.now(), self.engine.animation_plays(node));
-            plays
-                .iter()
-                .any(|play| play.hold.is_none() && play.local(now) < play.animation.end_time())
+            plays.iter().any(|play| {
+                play.hold.is_none()
+                    && exact_motion::AnimationPlay::local(play, now) < play.animation.end_time()
+            })
         };
         (
             [
