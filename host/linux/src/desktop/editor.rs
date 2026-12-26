@@ -240,7 +240,8 @@ pub(super) async fn serve(
             }
         }
     };
-    join(reads, present).await;
+    // A `writeText` of the same press comes first.
+    join(present, reads).await;
     std::future::pending().await
 }
 

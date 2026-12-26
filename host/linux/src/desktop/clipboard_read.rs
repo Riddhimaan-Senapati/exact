@@ -1,13 +1,17 @@
-//! Read the clipboard's text for the press that asked (LLP 1172.008 E3).
-use crate::providers::{Package, Presentation};
-use exact_module_schema::local::clipboard::MAX_READ_BYTES;
-use futures_channel::mpsc::UnboundedReceiver;
+//! Answer the calls of `@exact/clipboard` in the window that sent them (LLP 1172.008 E3).
+use crate::providers::{Json, Package, Presentation, Sender};
+use exact_module_schema::local::clipboard::{CHANGES, MAX_READ_BYTES, READ_TEXT};
+use futures_channel::mpsc::{unbounded, UnboundedReceiver};
 use futures_util::{
     future::{select, Either},
     StreamExt,
 };
-use gtk4::{glib, prelude::*, Window};
+use gtk4::{gdk, glib, prelude::*, Window};
+use serde_json::json;
 use std::time::Duration;
+
+#[cfg(feature = "clipboard-rich")]
+mod rich;
 
 /// The app that copied the text sends it, and may have stopped answering.
 const WAIT: Duration = Duration::from_secs(5);
@@ -33,16 +37,84 @@ impl Reads {
     /// Answers each read when its text arrives, whatever the window shows meanwhile.
     pub async fn serve(self, parent: &Window) {
         let wait = self.wait;
-        let answer = |request: Presentation| async move {
+        let answer = |mut request: Presentation| async move {
+            if request.operation == CHANGES {
+                if let Some(page) = request.sender().filter(|_| request.live()) {
+                    follow(parent, page).await;
+                }
+                return;
+            }
             // Reading for a call that has ended could still show the person a system notice.
-            let result = if request.live() && parent.is_mapped() && parent.is_active() {
-                text(parent, wait).await
+            let result = if !request.live() || !parent.is_mapped() || !parent.is_active() {
+                Err(format!("{} requires the active window", request.operation))
+            } else if request.operation == READ_TEXT {
+                text(parent, wait).await.map(|text| json!({ "text": text }))
             } else {
-                Err("readText requires the active window".into())
+                #[cfg(feature = "clipboard-rich")]
+                let result = rich::write(parent, &request.operation, &request.arguments);
+                #[cfg(not(feature = "clipboard-rich"))]
+                let result = Err(format!("{} is not linked", request.operation));
+                result
             };
-            request.finish(result.map(|text| serde_json::json!({ "text": text })));
+            request.finish(result);
         };
         self.requests.for_each_concurrent(None, answer).await
+    }
+}
+
+/// The kinds that the clipboard's owner offers. This asks it for no content.
+fn kinds(clipboard: &gdk::Clipboard) -> Json {
+    let offered = clipboard.formats();
+    let (url, html) = ["text/uri-list", "text/html"]
+        .map(|kind| offered.contain_mime_type(kind))
+        .into();
+    let read = offered.union_deserialize_types();
+    json!({
+        "text": read.contains_type(String::static_type()),
+        "url": url,
+        "html": html,
+        "image": read.contains_type(gdk::Texture::static_type()),
+    })
+}
+
+/// Sends the kinds now, and again when they differ in the active window, until the page leaves.
+async fn follow(parent: &Window, page: Sender<Json>) {
+    let clipboard = parent.clipboard();
+    let (tell, mut told) = unbounded();
+    let changed = {
+        let tell = tell.clone();
+        clipboard.connect_changed(move |_| drop(tell.unbounded_send(())))
+    };
+    let active = {
+        let tell = tell.clone();
+        parent.connect_is_active_notify(move |_| drop(tell.unbounded_send(())))
+    };
+    let _signals = Signals(vec![
+        (clipboard.clone().upcast(), Some(changed)),
+        (parent.clone().upcast(), Some(active)),
+    ]);
+    page.on_close(move || drop(tell.unbounded_send(())));
+    let mut shown = None;
+    while !page.closed() {
+        if shown.is_none() || parent.is_active() {
+            let now = kinds(&clipboard);
+            if shown.as_ref() != Some(&now) {
+                let _ = page.send(now.clone());
+                shown = Some(now);
+            }
+        }
+        told.next().await;
+    }
+}
+
+/// Ends its handlers when the page leaves or the window closes.
+struct Signals(Vec<(glib::Object, Option<glib::SignalHandlerId>)>);
+
+impl Drop for Signals {
+    fn drop(&mut self) {
+        for (object, handler) in &mut self.0 {
+            object.disconnect(handler.take().expect("one handler"));
+        }
     }
 }
 
@@ -70,7 +142,11 @@ mod tests {
     use super::*;
     use crate::answer::{Mail, Mailbox};
     use crate::desktop::{editor, native::DialogSlot, views};
+    #[cfg(feature = "clipboard-rich")]
+    use crate::providers::{tests::clipboard_app, Services};
     use crate::providers::{tests::Pasting, Fields};
+    #[cfg(feature = "clipboard-rich")]
+    use exact_module_schema::Target;
     use gtk4::gdk::{subclass::prelude::*, ContentFormats, ContentProvider, Texture};
     use std::{cell::Cell, future::Future, pin::Pin, rc::Rc, sync::Arc, time::Instant};
 
@@ -241,5 +317,153 @@ mod tests {
         end(serving);
         pause(LIMIT * 2);
         assert!(replies().is_empty(), "the read outlived its window");
+    }
+
+    /// Names the file where a second process of this test writes what it reads.
+    #[cfg(feature = "clipboard-rich")]
+    const READER: &str = "EXACT_CLIPBOARD_READER";
+
+    #[cfg(feature = "clipboard-rich")]
+    fn read_as_another_app(file: &std::ffi::OsStr) {
+        let clipboard = gdk::Display::default().unwrap().clipboard();
+        until("the owner", || !clipboard.formats().mime_types().is_empty());
+        let mut kinds = serde_json::Map::new();
+        for kind in ["text/uri-list", "text/html", "text/plain;charset=utf-8"] {
+            if !clipboard.formats().contain_mime_type(kind) {
+                continue;
+            }
+            let read = async {
+                let (stream, _) = clipboard
+                    .read_future(&[kind], glib::Priority::DEFAULT)
+                    .await?;
+                stream
+                    .read_bytes_future(1 << 16, glib::Priority::DEFAULT)
+                    .await
+            };
+            let bytes = glib::MainContext::default().block_on(read).unwrap();
+            let text = String::from_utf8(bytes.to_vec()).unwrap();
+            kinds.insert(kind.into(), text.into());
+        }
+        std::fs::write(file, Json::Object(kinds).to_string()).unwrap();
+    }
+
+    /// What another app finds on the clipboard, which this process must meanwhile serve.
+    #[cfg(feature = "clipboard-rich")]
+    fn found(test: &str) -> Json {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("kinds");
+        let mut reader = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", test])
+            .env(READER, &file)
+            .spawn()
+            .unwrap();
+        let end = Instant::now() + Duration::from_secs(20);
+        let status = loop {
+            if let Some(status) = reader.try_wait().unwrap() {
+                break status;
+            }
+            assert!(Instant::now() < end, "the reader does not end");
+            pause(Duration::from_millis(10));
+        };
+        assert!(status.success());
+        serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap()
+    }
+
+    #[gtk4::test]
+    #[ignore = "requires a GTK display"]
+    #[cfg(feature = "clipboard-rich")]
+    fn another_app_reads_each_kind_and_the_page_follows_them() {
+        if let Some(file) = std::env::var_os(READER) {
+            return read_as_another_app(&file);
+        }
+        let (plan, bytes, grants) = clipboard_app("copy");
+        let package = Package::clipboard_reader(&bytes).unwrap();
+        let mut calls = Services::start(&plan, vec![package], grants, None, Target::Linux).unwrap();
+        let registry = views::Registry::bind(&plan, &calls, &[]).unwrap();
+        let inbox = editor::Inbox::connect(&mut calls, &[], &registry).unwrap();
+        let foreground = calls.foreground.clone();
+        let window = Window::new();
+        window.present();
+        let clipboard = window.clipboard();
+        clipboard.set_content(None::<&ContentProvider>).unwrap();
+        let card = Rc::new(DialogSlot::new(&gtk4::Overlay::new()));
+        let serving = {
+            let window = window.clone();
+            glib::spawn_future_local(async move { editor::serve(inbox, &window, card).await })
+        };
+        until("the focus", || foreground.active());
+
+        let links = exact_linux_api::providers::links(&plan);
+        let host =
+            crate::Host::<Services, ()>::boot_product(plan, "/", calls, (), (480, 720), links);
+        let host = std::cell::RefCell::new(host.unwrap());
+        let shows = |id: &str, expected: &str| {
+            until(expected, || {
+                let mut host = host.borrow_mut();
+                host.settle().unwrap();
+                host.frame().unwrap();
+                host.text(id).as_deref() == Some(expected)
+            });
+        };
+        let press = |id: &str| {
+            let mut host = host.borrow_mut();
+            let button = host.find(id).unwrap();
+            host.press(button).unwrap();
+            host.settle().unwrap();
+        };
+        let name =
+            "desktop::clipboard_read::tests::another_app_reads_each_kind_and_the_page_follows_them";
+        let html = |html: &str| {
+            format!(r#"<meta http-equiv="content-type" content="text/html; charset=utf-8">{html}"#)
+        };
+        shows("offered", "nothing");
+        assert!(host.borrow().find("paste").is_none());
+
+        press("message");
+        shows("copied", "<b>Tea</b> at four");
+        shows("offered", "text html");
+        assert!(host.borrow().find("paste").is_some());
+        assert_eq!(
+            found(name),
+            json!({
+                "text/html": html("<b>Tea</b> at four"),
+                "text/plain;charset=utf-8": "*Tea* at four",
+            })
+        );
+        press("derived");
+        shows("copied", "<b>Tea</b> at five");
+        assert_eq!(found(name)["text/plain;charset=utf-8"], "Tea at five");
+        press("address");
+        shows("offered", "text url html");
+        assert_eq!(
+            found(name),
+            json!({
+                "text/uri-list": "https://example.org/k%C3%A4se?a=1&b=2\r\n",
+                "text/html": html(
+                    r#"<a href="https://example.org/käse?a=1&amp;b=2">Käse &amp; Tee</a>"#
+                ),
+                "text/plain;charset=utf-8": "https://example.org/käse?a=1&b=2",
+            })
+        );
+        press("bare");
+        shows("offered", "text url");
+        assert_eq!(
+            found(name),
+            json!({
+                "text/uri-list": "https://example.org/a\r\n",
+                "text/plain;charset=utf-8": "https://example.org/a",
+            })
+        );
+
+        // The clipboard changes without the app.
+        clipboard.set_text("npm run build");
+        shows("offered", "text");
+        let pixels = glib::Bytes::from_static(&[0; 4]);
+        let format = gdk::MemoryFormat::R8g8b8a8;
+        let picture: Texture = gdk::MemoryTexture::new(1, 1, format, &pixels, 4).upcast();
+        clipboard.set_texture(&picture);
+        shows("offered", "image");
+        assert!(host.borrow().find("paste").is_none());
+        end(serving);
     }
 }

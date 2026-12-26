@@ -948,7 +948,7 @@ fn seeded_linux_reminder_presenters_match_the_sdk() {
         match build(&reading).err() {
             None => assert!(!collection && !script, "{lock} links a clipboard reader"),
             Some(reason) => assert!(
-                reason.contains("omit readText from an app with collections or app.ts"),
+                reason.contains("omit readText and the other calls of @exact/clipboard from an app with collections or app.ts"),
                 "{lock} gave {reason:?}"
             ),
         }
