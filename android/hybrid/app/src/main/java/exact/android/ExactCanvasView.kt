@@ -1324,6 +1324,8 @@ class ExactCanvasView(
         releaseVelocityTracker()
     }
 
+    internal fun onKeyframesShown() = ax.onKeyframesShown()
+
     fun enableImmediateLiveAnnouncements() = ax.enableImmediateLiveAnnouncements()
 
     fun syncAccessibilityTrackingBeforeDelta() = ax.syncTrackingBeforeDelta()
@@ -1336,6 +1338,8 @@ class ExactCanvasView(
 
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
+        // Go on, before the next draw, with the keyframes that nobody could see.
+        if (KEYFRAMES && visibility == VISIBLE) gestures.syncFromScene()
         if (LAYOUT_PANS && visibility != VISIBLE) gestures.cancelLayoutPan(downHit, drain = true)
         ax.onSurfaceVisibilityChanged(visibility == VISIBLE)
     }

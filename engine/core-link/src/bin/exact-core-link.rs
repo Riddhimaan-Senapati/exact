@@ -6,6 +6,7 @@ use std::{env, fs, process};
 const QUERIES: &[&str] = &[
     "--has-accent-color",
     "--has-access-actions",
+    "--has-access-sets",
     "--has-app-sources",
     "--has-atom-faces",
     "--has-atom-press",
@@ -45,7 +46,9 @@ const QUERIES: &[&str] = &[
     "--has-inline-controls",
     "--has-invokers",
     "--has-key-routes",
+    "--has-key-shortcuts",
     "--has-keyboard-dismissal",
+    "--has-keyframes",
     "--has-layout-motion",
     "--has-link-role",
     "--has-list-placement",
@@ -78,6 +81,7 @@ const QUERIES: &[&str] = &[
     "--has-set-scheme",
     "--has-share",
     "--has-shared-elements",
+    "--has-shared-settings",
     "--has-sizing-titles",
     "--has-slider",
     "--has-snap-changes",
@@ -127,6 +131,10 @@ fn main() {
                 "--has-share" => exact_core_plan::share_required(&plan),
                 "--has-wakelock" => exact_core_plan::wakelock_required(&plan),
                 "--has-root-settings" => plan.root_settings_required(),
+                "--has-shared-settings" => {
+                    plan.root_settings_required()
+                        && exact_core_link::plan_opens_android_windows(&plan)
+                }
                 "--has-clock" => {
                     // A sound has a time on the session's clock.
                     !exact_core_plan::never_wakes(&plan) || exact_core_plan::sounds_required(&plan)
@@ -166,6 +174,7 @@ fn main() {
                 "--has-scroll-snap" => native_tables::uses_scroll_snap(&plan),
                 "--has-press-detail" => plan.reads_mouse_record(),
                 "--has-list-placement" => exact_core_plan::lists::places(&plan),
+                "--has-keyframes" => exact_core_link::plan_uses_entry_keyframes(&plan),
                 "--has-layout-motion" => {
                     exact_core_plan::presentation::uses_layout_motion(&plan)
                         || exact_core_plan::shared_elements(&plan)
@@ -201,6 +210,7 @@ fn main() {
                 "--has-color-scheme" => exact_core_link::plan_uses_color_scheme(&plan),
                 "--has-caret-color" => bindings.iter().any(|b| b.is_style(StyleId::CaretColor)),
                 "--has-access-actions" => exact_core_plan::access_actions(&plan),
+                "--has-access-sets" => exact_core_plan::access_sets(&plan),
                 "--has-accent-color" => exact_core_link::plan_uses_accent_color(&plan),
                 "--has-head" => exact_core_link::plan_uses_head(&plan),
                 "--has-colour-roles" => exact_core_link::plan_uses_android_palette(&plan),
@@ -217,6 +227,7 @@ fn main() {
                 "--has-invokers" => native_tables::uses_invokers(&plan),
                 "--has-pull-refresh" => exact_core_link::plan_uses_refresh(&plan),
                 "--has-key-routes" => exact_core_plan::routes_keys(&plan),
+                "--has-key-shortcuts" => exact_core_plan::key_shortcuts(&plan),
                 "--has-keyboard-dismissal" => exact_core_plan::keyboard_dismissal(&plan),
                 "--has-scroll-drags" => exact_core_plan::scroll_drags(&plan),
                 "--has-snap-changes" => exact_core_plan::snap_changes(&plan),
