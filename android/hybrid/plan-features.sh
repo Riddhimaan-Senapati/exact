@@ -60,6 +60,7 @@ plan_answers \
     --has-motion-transaction \
     --has-option-groups \
     --has-option-lines \
+    --has-orientationlock \
     --has-own-spinbutton \
     --has-page \
     --has-pan \
@@ -169,6 +170,7 @@ read -r \
     has_motion_transaction \
     has_option_groups \
     has_option_lines \
+    has_orientationlock \
     has_own_spinbutton \
     has_page \
     has_pan \
