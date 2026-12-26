@@ -220,6 +220,7 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
     full_kt.push(root.join("android/hybrid/tests/jvm/FrameDocumentTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/FrameTabsTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/VideoCanvasTest.kt"));
+    full_kt.push(root.join("android/hybrid/tests/jvm/StackedVideoTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/ListPlacementTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/WallClockTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/VideoControlsTest.kt"));
@@ -433,6 +434,9 @@ object PlainStubParityTest {
         val s = SceneState()
         val empty = java.nio.ByteBuffer.allocate(45).order(java.nio.ByteOrder.LITTLE_ENDIAN)
         check(s.applyDelta(empty.putLong(1L).putInt(1).put(1.toByte()).array()) == null)
+        val leaving = java.nio.ByteBuffer.allocate(45).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        leaving.putLong(2L).putInt(1).put(3.toByte())
+        check(runCatching { s.applyDelta(leaving.array()) }.isFailure) { "an exit in an app without exits" }
         val rail = SceneNode(4).apply {
             width = 240f
             contentWidth = 720f
@@ -645,6 +649,7 @@ object PlainStubParityTest {
     fs::remove_file(android.join("TextLanguageStubKt.class")).unwrap();
     fs::remove_file(android.join("ScrollClipStubKt.class")).unwrap();
     fs::remove_file(android.join("TextSelectionStubKt.class")).unwrap();
+    fs::remove_file(android.join("ShapedSelectionStubKt.class")).unwrap();
     fs::remove_file(android.join("ExactControlsStubKt.class")).unwrap();
     fs::remove_file(android.join("ExactFrameHostStubKt.class")).unwrap();
     fs::remove_file(android.join("ExactFrameHost.class")).unwrap();
@@ -686,6 +691,7 @@ object PlainStubParityTest {
                 "trackToggle",
                 "SliderStubKt",
                 "TextSelectionStubKt",
+                "ShapedSelectionStubKt",
                 "ContextPressStubKt",
                 "startActionMode",
                 "setOnKeyListener",
@@ -957,6 +963,7 @@ object PlainStubParityTest {
         "exact/android/MediaSeekStubKt.class",
         "exact/android/MotionTransactionStubKt.class",
         "exact/android/PlaybackLevelStubKt.class",
+        "exact/android/VideoAlphaStubKt.class",
         "exact/android/ExactDocumentActivityStubKt.class",
         "exact/android/MotionPreferenceStubKt.class",
         "exact/android/WindowSchemeStubKt.class",
@@ -1227,6 +1234,14 @@ object PlainStubParityTest {
     fs::remove_file(stub_video_classes.join("exact/android/MotionTransactionStubKt.class"))
         .unwrap();
     fs::remove_file(stub_video_classes.join("exact/android/PlaybackLevelStubKt.class")).unwrap();
+    fs::remove_file(stub_video_classes.join("exact/android/VideoAlphaStubKt.class")).unwrap();
+    let plain_video = run_checked(
+        jdk.command("javap")
+            .args(["-p", "-c"])
+            .arg(stub_video_classes.join("exact/android/ExactVideoHost.class")),
+        "javap ExactVideoHost",
+    );
+    assert!(!plain_video.contains("VideoAlphaStubKt."));
     fs::remove_file(stub_video_classes.join("exact/android/TogglesStubKt.class")).unwrap();
     fs::remove_file(stub_video_classes.join("exact/android/KeySurfaceStubKt.class")).unwrap();
     fs::remove_file(stub_video_classes.join("exact/android/ShortcutsStubKt.class")).unwrap();
@@ -1308,6 +1323,7 @@ object PlainStubParityTest {
     for suite in [
         "exact.android.BackdropBlurTest",
         "exact.android.FieldDecorationsTest",
+        "exact.android.StackedVideoTest",
         "exact.android.AppHttpRequestTest",
         "exact.android.HttpTransportTest",
         "exact.android.ListPlacementTest",
