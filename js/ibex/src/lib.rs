@@ -153,16 +153,6 @@ pub fn fetch_grants(bytes: &[u8]) -> Result<Vec<String>, RuntimeFault> {
     verified_module(bytes).map(|module| module.fetch)
 }
 
-/// Refuse a module that writes a reply to an app file, for a host whose transport cannot. The
-/// TypeScript build keeps an `fs.write` line only for a bundle that names `exactBodyTo`.
-pub fn refuse_reply_files(bytes: &[u8]) -> Result<(), String> {
-    let lines = fetch_grants(bytes).map_err(|e| e.to_string())?;
-    if lines.iter().any(|line| line.starts_with("fs.write ")) {
-        return Err("app.ts: `exactBodyTo` works on Linux and Windows. For this host, read the reply from `body`".into());
-    }
-    Ok(())
-}
-
 /// The `secret.keep` grant lines a verified module carries for `exact:secrets`.
 pub fn secret_grants(bytes: &[u8]) -> Result<Vec<String>, RuntimeFault> {
     verified_module(bytes).map(|module| module.secrets)

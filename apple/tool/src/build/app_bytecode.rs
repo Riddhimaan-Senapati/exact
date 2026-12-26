@@ -79,7 +79,7 @@ pub(super) fn resolve(
                 .map(|auth| auth.secret),
             headers: exact_core_plan::secret_header_names(plan),
         };
-        let code = calls::compile_app_keeping_secrets(
+        return calls::compile_app_keeping_secrets(
             dir,
             &declarations.text,
             &expected,
@@ -87,9 +87,8 @@ pub(super) fn resolve(
             &env,
             &actor,
             &reserved,
-        )?;
-        exact_js_ibex::refuse_reply_files(&code)?;
-        return Ok(Some(code));
+        )
+        .map(Some);
     }
     if !authored && sidecar.is_file() {
         return fs::read(&sidecar)
