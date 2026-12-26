@@ -434,8 +434,8 @@ derive pane = closed ? "collapsed" : wide > 0 ? `${wide}` : "none"
 column navigationKey=`${e.id}` navigationSplit=pane:
 ```
 
-- `"collapsed"` hides the column, and the detail fills the window. The list keeps its state.
-- A width such as `"280"` replaces `width`, between `minPane` and `maxPane` if the route has them. The list cannot be dragged while its page sets the width.
+- `"collapsed"` hides the column, and the page above it takes the room. The list keeps its state. With three columns, the second list stays beside the detail.
+- A width such as `"280"` replaces `width`, between `minPane` and `maxPane` if the route has them. If the columns ask for more than the window has, the later ones get what is left. The list cannot be dragged while its page sets the width.
 - `"none"` returns to `width`, or to the width the person chose.
 
 The columns move at once, and the URL stays the same. Each visit to the list has its own value. `splitCollapsed` does not change when a page hides its column.

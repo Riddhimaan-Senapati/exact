@@ -279,7 +279,7 @@ function routeSplitColumns(stack,w,fold){
         if(prevSpec&&isDesc&&/*split-reader{*/routeSplitOpen(prevSpec,w,fold)/*}else{*/(fold||w>=prevSpec[1])/*}split-reader*/&&colOwner[col]===prevBase)col++;
       }
       cols[i]=col;
-      if(colOwner[col]<0)colOwner[col]=rIdx;
+      if(colOwner[col]<0/*split-asks{*/&&routeSplitAsks.get(stack[i][0])!==0/*}else{*//*}split-asks*/)colOwner[col]=rIdx;
       prevBase=rIdx;
     }
   }
@@ -299,7 +299,7 @@ function routeSplitPlace(root,host,stack,w,fold){
   for(let i=0;i<stack.length;i++){
     const spec=/*split-asks{*/routeSplitSpec(stack[i])/*}else{*/routeSplits[stack[i][1]]/*}split-asks*/;
     if(spec&&!modal&&/*split-reader{*/routeSplitOpen(spec,w,fold)/*}else{*/(fold||w>=spec[1])/*}split-reader*/&&(i===stack.length-1?hasEmpty:cols[i]<cols[i+1]))
-      widths.set(i,/*split-resize{*/spec[2]||/*}else{*//*}split-resize*//*split-asks{*/Math.min(routeSplitAsks.get(stack[i][0])??spec[0],w-1)/*}else{*/spec[0]/*}split-asks*/);
+      widths.set(i,/*split-resize{*/spec[2]||/*}else{*//*}split-resize*//*split-asks{*/(routeSplitAsks.get(stack[i][0])??spec[0])/*}else{*/spec[0]/*}split-asks*/);
   }
   /*split-resize{*/
   let total=0,detailMin=0;
@@ -313,6 +313,12 @@ function routeSplitPlace(root,host,stack,w,fold){
     total+=width-min;
   }
   /*}else{*//*}split-resize*/
+  /*split-asks{*/let room=w-widths.size;
+  for(const [i,width]of widths){
+    const fit=Math.max(0,Math.min(width,room));
+    widths.set(i,fit);
+    room+=1-fit;
+  }/*}else{*//*}split-asks*/
   let offset=0;
   /*split-resize{*/const activeCols=[];/*}else{*//*}split-resize*/
   for(let i=0;i<stack.length;i++){

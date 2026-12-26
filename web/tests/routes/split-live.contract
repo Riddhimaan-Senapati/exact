@@ -29,4 +29,4 @@ component App:
         if visit.name == "detail":
           column navigationKey=`${visit.id}` position="absolute" inset=0 testId="detail":
             button "Sidebar" press=turn
-            input type="range" min=0 max=1000 value=wide input=slide aria-label="Width"
+            input type="range" min=0 max=2000 value=wide input=slide aria-label="Width"

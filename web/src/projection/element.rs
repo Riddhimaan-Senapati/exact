@@ -505,7 +505,7 @@ pub(super) fn open(
                             census.embed.is_some(),
                             covered,
                             list,
-                            node.props.str(PropId::NavigationSplit) == Some("collapsed"),
+                            &split::cold_collapsed(runner, &node),
                             attrs,
                         );
                     split::append_cold_modal_attrs(plan, runner, site.0 as usize, &node, id, attrs);

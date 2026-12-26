@@ -538,19 +538,14 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 s.route + 1 == route as usize && s.max_pane > 0 && s.is_open(geom)
             })?;
         let (layout, visits) = self.split_projection()?;
-        let visit = visits
-            .iter()
-            .find(|p| !p.inert && p.route == route && p.modal_group.is_none())?;
-        // The app holds a width that its pane asks for.
-        if self
-            .session
-            .as_ref()?
-            .split_panes(routes)
-            .asked(visit.visit_id)
-            .is_some()
-        {
-            return None;
-        }
+        // The app holds a width that its pane asks for. Another visit to the route can have none.
+        let panes = self.session.as_ref()?.split_panes(routes);
+        let visit = visits.iter().find(|p| {
+            !p.inert
+                && p.route == route
+                && p.modal_group.is_none()
+                && panes.asked(p.visit_id).is_none()
+        })?;
         let room = *layout.pane_room.get(visit.column as usize)?;
         (room > 0).then(|| (index, spec.fitted(width, room)))
     }
