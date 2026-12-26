@@ -118,6 +118,27 @@ fn board_edit_refreshes_authored_sources_and_guards_repeat_board_edits() {
 }
 
 #[test]
+fn a_lazy_session_reads_its_sources_for_the_first_declaration() {
+    let (temp, _) = hostless_edit_app("lazy-sources");
+    let app = temp.0.canonicalize().unwrap();
+    let entry = app.join("app.contract");
+    let make = move || exact_core_engine::CoreEngine::from_app(&entry, 7);
+    let engine = make().unwrap();
+    let mut state = State::with_lazy_sources(engine, Box::new(make), Some(&app), String::new());
+    assert!(matches!(
+        state.handle(Op::Open("/".into())).unwrap(),
+        Answer::Opened(Ok(_))
+    ));
+    let opened = state.checkpoint();
+    state.handle(Op::Reopen(opened)).unwrap();
+    assert!(state.authored.get().is_none(), "opening read the sources");
+
+    let site = state.handle(Op::PublishedSite("x".into())).unwrap();
+    assert!(matches!(site, Answer::PublishedSite(Ok(_))), "{site:?}");
+    assert!(state.authored.get().is_some());
+}
+
+#[test]
 fn holds_presented_does_not_satisfy_unacknowledged_or_refused_revisions() {
     let (_app, mut state) = hostless_edit_app("presented-inflight");
     let Answer::Revision(Ok(Some(rev))) = state.handle(Op::TakeRevision).unwrap() else {
