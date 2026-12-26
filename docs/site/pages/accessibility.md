@@ -144,9 +144,10 @@ Use `aria-rowcount` and `aria-colcount` for a grid's dimensions and `aria-rowind
 
 These attributes describe the widget. Your component still handles selection, editing and keys. Use `readonly` to prevent edits to text, number, date and time inputs and to `textarea`. On a checkbox, switch, range or `select`, `aria-readonly` describes the state. Your app still controls changes. To describe a custom role in the reader's language, write a nonempty string such as `role="region" aria-label="Photos" aria-roledescription="carousel"`.
 
-On Android, TalkBack says "3 of 200" for that option:
+On Android, TalkBack says the place of an item, such as "3 of 60". TalkBack 16 says "3 of over a hundred" for the option above, as for every size over 100.
 
 - An item without `aria-posinset` has the number of its row in a virtualized list, or else its place among the mounted items. The same holds for the rows and cells of a grid.
+- Each cell and each tree item is read by itself, with the text in it as its name. Where one holds a button or a field, TalkBack stops at that instead.
 - TalkBack counts all the items of a tree in one sequence. It does not use `aria-posinset` and `aria-setsize` there, because they count within one level.
 - Android has no way to say that an element is read-only, so `aria-readonly` is silent.
 
