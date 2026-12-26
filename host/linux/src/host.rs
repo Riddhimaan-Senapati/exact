@@ -351,7 +351,8 @@ pub struct Host<
     presented: Option<Painted>,
     focus: Option<u32>,
     scroll: HashMap<u32, f32>,
-    /// Each scroller's offset across its content. The engine reads only the other axis.
+    /// Each scroller's distance across from the start of its content. The engine reads only the
+    /// other axis.
     #[cfg(feature = "pointing")]
     across: HashMap<u32, f32>,
     #[cfg(feature = "pointing")]
@@ -621,6 +622,18 @@ impl<
             ..viewport(size)
         });
         self.stale = true;
+    }
+
+    /// Answer `prefers-reduced-motion` in the app's styles.
+    pub fn reduce_motion(&mut self, reduced: bool) -> Result<(), String> {
+        let preferences = self.engine.viewport_sample().preferences;
+        if (preferences & 1 != 0) == reduced {
+            return Ok(());
+        }
+        self.engine
+            .resize_preferences(preferences & !1 | u32::from(reduced));
+        self.stale = true;
+        self.settle()
     }
 
     /// Run every turn that is ready, answer the calls and the HTTP work they release, do

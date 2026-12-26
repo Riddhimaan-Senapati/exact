@@ -134,6 +134,8 @@ pub(super) fn project<const MOTION: bool>(
     let mut delegated = std::collections::HashSet::new();
     let mut groups = HashMap::new();
     let mut unsupported = None;
+    let mut unread = None;
+    let mut movers = std::collections::HashSet::new();
     #[cfg(feature = "world-trial")]
     {
         receipt.canvas = None;
@@ -224,7 +226,12 @@ pub(super) fn project<const MOTION: bool>(
         let mut port = None;
         let mut ancestor = scene.parent(node);
         let root = companion.menu_root(node);
-        let mut moving = meta.has_gesture || meta.height_owner || root;
+        let motion = if MOTION && kind != Kind::Svg && !meta.has_gesture {
+            meta.motion.take()
+        } else {
+            None
+        };
+        let mut moving = meta.has_gesture || meta.height_owner || root || motion.is_some();
         let mut in_port = false;
         let mut top = item.node.y;
         let mut sticky = None;
@@ -236,7 +243,8 @@ pub(super) fn project<const MOTION: bool>(
             moving |= companion
                 .nodes
                 .get(&id)
-                .is_some_and(|m| m.has_gesture || m.height_owner);
+                .is_some_and(|m| m.has_gesture || m.height_owner)
+                || movers.contains(&id);
             if scene
                 .item(id)
                 .is_some_and(|a| a.node.flags & flag::SCROLLS != 0)
@@ -259,6 +267,15 @@ pub(super) fn project<const MOTION: bool>(
             }
             ancestor = scene.parent(id);
         }
+        if motion.is_some() {
+            movers.insert(node);
+        }
+        // A label that moves keeps a widget of its own.
+        let labels_move = MOTION
+            && item.children.iter().any(|&id| {
+                let label = companion.nodes.get(&id);
+                label.is_some_and(|m| m.motion.is_some())
+            });
         let raised = scene
             .row::<exact_scene::PaintOrder>(node)
             .is_some_and(|(r, _)| r.rank > 1);
@@ -299,6 +316,14 @@ pub(super) fn project<const MOTION: bool>(
                 .test_id
                 .as_ref()
                 .is_some_and(|name| panes.contains(name));
+        // The scene gives a language to texts alone. A control draws its caption's.
+        let spoken = match kind {
+            Kind::Button | Kind::Pressable => {
+                let mut children = item.children.iter().copied();
+                children.find(|&id| scene.row::<Text>(id).is_some())
+            }
+            _ => Some(node),
+        };
         let mut runs = Vec::new();
         let mut caption = || {
             let mut shown = item.children.iter().filter(|&&id| !scene.display_none(id));
@@ -358,7 +383,7 @@ pub(super) fn project<const MOTION: bool>(
             }
             Kind::Pressable
                 // Empty strings can leave a text node without a Text row.
-                if (!whole || compiled) && paint::single_caption(scene,node) =>
+                if (!whole || compiled) && !labels_move && paint::single_caption(scene,node) =>
             {
                 delegated.extend(item.children.iter().copied());
                 let title = caption();
@@ -367,7 +392,7 @@ pub(super) fn project<const MOTION: bool>(
                 }
                 title
             }
-            Kind::Pressable if (whole && !compiled) || item.children.len() != 1 || item.children.first().is_some_and(|&id|scene.item(id).is_some_and(|item|Kind::of(item.node.kind)==Some(Kind::Box))) => {
+            Kind::Pressable if (whole && !compiled) || labels_move || item.children.len() != 1 || item.children.first().is_some_and(|&id|scene.item(id).is_some_and(|item|Kind::of(item.node.kind)==Some(Kind::Box))) => {
                 group = true;
                 if name.is_empty() {
                     name = paint::label(scene, node);
@@ -410,6 +435,7 @@ pub(super) fn project<const MOTION: bool>(
                 port = Some(Port {
                     extent,
                     hide_bars: flags & flag::SCROLLBARHIDDEN != 0,
+                    leftward: flags & flag::LAYOUTRTL != 0,
                     quiet: host.engine.scroll_quiet_interval(node),
                     joins_press: host.joins_press,
                     program,
@@ -435,6 +461,7 @@ pub(super) fn project<const MOTION: bool>(
                     && !parts.contains_key(&node)
                     && !meta.height_drag
                     && !meta.has_gesture
+                    && motion.is_none()
                     && !meta.has_hover
                     && !layers::asks_context(&meta)
                     && !bound
@@ -455,7 +482,9 @@ pub(super) fn project<const MOTION: bool>(
                 return false;
             }
         };
-        if rect.is_empty() {
+        let spills = MOTION && scene.row::<exact_scene::ClipRect>(node).is_none();
+        // A box that has lost its last child still holds that child's exit.
+        if rect.is_empty() && !(spills && group && kind == Kind::Box) {
             return true;
         }
         let mut ancestor = scene.parent(node).filter(|_| !root);
@@ -610,8 +639,19 @@ pub(super) fn project<const MOTION: bool>(
             modal: in_dialog,
             font,
             ink,
+            language: spoken.map_or_else(Default::default, |id| text::language(scene, id)),
             style,
             meta,
+            motion: match motion.map(|m| motion::Motion::read(*m, host.engine.plan())) {
+                Some(Ok(motion)) => Some(motion),
+                Some(Err(why)) => {
+                    unread.get_or_insert(why);
+                    None
+                }
+                None => None,
+            },
+            // What moves in a box, or leaves it, is cut off only where the app asks for that.
+            spills,
         });
         true
     };
@@ -645,6 +685,9 @@ pub(super) fn project<const MOTION: bool>(
     }
     if canvas.is_some() {
         return Err("world requires one full-window canvas".into());
+    }
+    if let Some(why) = unread {
+        return Err(why);
     }
     if let Some(kind) = unsupported {
         return Err(format!("Linux cannot present {kind:?}"));
