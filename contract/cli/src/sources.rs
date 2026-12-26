@@ -409,6 +409,7 @@ impl Loader<'_, '_> {
                         if !escaped.is_empty() {
                             return Err(escaped.into_iter().map(CompileError::from).collect());
                         }
+                        crate::share::name_sends(file);
                         crate::modules::desugar(file, &scopes)
                     };
                 let normalized = contract_syntax::normalize_merged(&mut file);

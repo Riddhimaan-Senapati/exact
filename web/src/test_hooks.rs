@@ -89,7 +89,9 @@ pub(crate) fn runtime(plan: &Plan, reached: &[u32], root_only: bool) -> Result<S
         if op.op != exact_plan::Opcode::Send {
             continue;
         }
+        // A test calls the built-in `share` by the name that the app writes.
         let name = plan.str(exact_plan::StrId(op.args[1] as u32));
+        let name = name.trim_start_matches('@');
         sent.push(format!("[{}]:[0,[]]", quote(name)));
     }
     sent.sort();

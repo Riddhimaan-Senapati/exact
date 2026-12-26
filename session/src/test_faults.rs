@@ -293,6 +293,25 @@ pub(super) fn browser_calls(plan: &exact_plan::Plan) -> impl Iterator<Item = Str
     calls(plan, plan.modules.iter().filter(answers))
 }
 
+/// What a test calls `source`. The built-in `share` that a mutation sends has a name of its own
+/// in the plan.
+pub(crate) fn source_word(source: &str) -> &str {
+    match source {
+        exact_plan::SHARE_SEND => "share",
+        _ => source,
+    }
+}
+
+/// The source that a test calls `name`.
+pub(crate) fn source_named<'a>(
+    plan: &'a exact_plan::Plan,
+    name: &str,
+) -> Option<&'a exact_plan::SourcesRow> {
+    let find = |name| plan.sources.iter().find(|s| plan.str(s.name) == name);
+    let built_in = || find(exact_plan::SHARE_SEND).filter(|_| name == "share");
+    find(name).or_else(built_in)
+}
+
 fn calls<'a>(
     plan: &'a exact_plan::Plan,
     modules: impl Iterator<Item = &'a exact_plan::ModulesRow> + 'a,
@@ -300,6 +319,7 @@ fn calls<'a>(
     modules
         .map(|m| plan.str(plan.source(m.source).name).to_owned())
         .chain(account_sources(plan).map(|(name, ..)| name.to_owned()))
+        .chain(source_named(plan, "share").map(|_| "share".to_owned()))
 }
 
 #[derive(Clone, Default)]
@@ -415,7 +435,9 @@ fn fit(selector: &ReplySelector, work: &Work<CapabilityInfo>) -> Option<(usize, 
             && work.url.starts_with(prefix)
             && method.as_ref().is_none_or(|m| *m == work.method))
         .then_some((prefix.len(), method.is_some())),
-        ReplySelector::Call(name) => (is_call && work.url == *name).then_some((0, false)),
+        ReplySelector::Call(name) => {
+            (is_call && source_word(&work.url) == name).then_some((0, false))
+        }
     }
 }
 
@@ -742,11 +764,8 @@ impl Table {
             }
         }
         for (name, shape) in &mut self.call_shapes {
-            let row = plan
-                .sources
-                .iter()
-                .find(|s| plan.str(s.name) == name)
-                .ok_or_else(|| format!("No source declared for {name}"))?;
+            let row =
+                source_named(plan, name).ok_or_else(|| format!("No source declared for {name}"))?;
             *shape = Some(Shape::from_plan(plan, row.ty)?);
         }
         Ok(())

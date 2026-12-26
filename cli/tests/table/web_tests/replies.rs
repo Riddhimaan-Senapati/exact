@@ -264,6 +264,50 @@ test "a link that left gets no answer":
   expect text "more-terms-status" == "ready"
   expect text "more-terms-status" == "closed" // wrong
 "#;
+    let sharer = r#"component App:
+  state shown = true
+  action toggle:
+    shown = !shown
+  view:
+    column:
+      button "Card" press=toggle testId="card"
+      if shown:
+        Card()
+component Card:
+  mutation outcome as shape string
+  action send(link: string):
+    send outcome = share(title="Word", url=link)
+  view:
+    column:
+      button "Share" press=send("https://example.com/word") testId="share"
+      text (failed(outcome) ? "failed" : pending(outcome) ? "open" : outcome ?? "none") testId="outcome"
+"#;
+    let sharing = r#"test "a person's answer":
+  answer call "share" with "cancelled"
+  defer call "share"
+  tap "share"
+  expect text "outcome" == "open"
+  expect sent share.2 == "https://example.com/word"
+  release call "share"
+  expect text "outcome" == "cancelled"
+  expect text "outcome" == "handoff" // wrong
+test "a card that left gets no answer":
+  answer call "share" with "cancelled"
+  defer call "share"
+  tap "share"
+  tap "card"
+  tap "card"
+  release call "share"
+  expect text "outcome" == "none"
+  expect no failures
+  expect text "outcome" == "cancelled" // wrong
+test "a share that fails":
+  fail call "share" as unavailable times 1
+  tap "share"
+  expect text "outcome" == "failed"
+  expect sent share times == 1
+  expect text "outcome" == "none" // wrong
+"#;
     let packages = r#""packages":["@exact/in-app-browser"]"#;
     let near = r#"import { getCurrentPosition } from "@exact/location";
 export async function near(label: string): Promise<{ text: string }> {
@@ -309,6 +353,7 @@ test "the function runs while its reply waits":
         (&format!("{grants},{streams}"), feed, "", listening),
         (grants, caller, functions, calls),
         (packages, reader, "", reading),
+        (grants, sharer, "", sharing),
         (packages, links, "", opening),
         (located, finder, near, finding),
     ] {

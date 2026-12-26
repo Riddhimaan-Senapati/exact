@@ -893,7 +893,8 @@ pub(crate) fn ask<E: crate::Carries + crate::Resolved + crate::Provenance>(
         }
         let replies: Vec<_> = asked
             .into_iter()
-            .flat_map(|asked| {
+            .flat_map(|mut asked| {
+                asked.source = crate::test_faults::source_word(&asked.source).into();
                 let capability = (asked.epoch, asked.ticket);
                 if let Some(reply) = asked.saved {
                     return vec![(capability, reply)];

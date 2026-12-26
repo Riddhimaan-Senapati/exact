@@ -128,7 +128,7 @@ fn committed(browser: &mut dyn Browser, step: &Step) -> Result<(), Problem> {
         }
     }
     let source = source.and_then(|name| {
-        let row = plan.sources.iter().find(|s| plan.str(s.name) == name)?;
+        let row = crate::test_faults::source_named(plan, &name)?;
         Some((name, row))
     });
     if let Some((name, row)) = source {

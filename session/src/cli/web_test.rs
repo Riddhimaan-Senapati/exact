@@ -629,7 +629,7 @@ fn call_step(
 
 /// The value that the source itself would return in JavaScript.
 fn returned(plan: &Plan, source: &str, bytes: &[u8]) -> Result<Value, String> {
-    let row = plan.sources.iter().find(|s| plan.str(s.name) == source);
+    let row = crate::test_faults::source_named(plan, source);
     let shape = Shape::from_plan(plan, row.ok_or("no such source")?.ty)?;
     let value = exact_plan::Value::from_bytes(bytes).map_err(|e| e.to_string())?;
     exact_js_value::to_json(&value, &shape)

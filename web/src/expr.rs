@@ -853,6 +853,10 @@ fn lower_ops(
                             None => pick(plan.has_send_keys(), "undefined,").into(),
                         };
                         statements.push_str(&format!("moduleSend({key}{id},{call});"));
+                    } else if crate::outbound::sent(plan, i) {
+                        let data = crate::outbound::data(plan, &args)?;
+                        statements
+                            .push_str(&format!("send({id},{},[{data}]{keyed});", quote(name)));
                     } else if plan.facts.app_module.has_source(name) {
                         let args = crate::app_data::esm::source_arguments(plan, name, &args)?;
                         statements

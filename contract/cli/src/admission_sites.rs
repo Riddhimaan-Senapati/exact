@@ -428,6 +428,7 @@ pub(crate) fn check_saved_host_support(
     errors.extend(pressed_child_refusal(plan, target, None));
     errors.extend(second_press_refusal(plan, target, None));
     errors.extend(middle_ellipsis_refusals(plan, target, None));
+    errors.extend(crate::share::refusals(plan, target, None));
     errors.extend(route_result_refusal(plan, target, None));
     errors.extend(value_refusals(plan, target, None));
     if exact_core_plan::lists::uses_section_reorder(plan) {
@@ -536,6 +537,7 @@ impl SourceMap {
         errors.extend(second_press_refusal(full, target, Some(map)));
         errors.extend(route_result_refusal(full, target, Some(sites)));
         errors.extend(middle_ellipsis_refusals(full, target, Some(map)));
+        errors.extend(crate::share::refusals(full, target, Some(map)));
         errors.extend(value_refusals(full, target, Some(map)));
         let refusal = |id, span, message| {
             CompileError::from(contract_lower::LowerError { id, message, span })
@@ -972,7 +974,7 @@ impl SourceMap {
     }
 
     /// Each authored call once, including uses of an imported alias.
-    fn call_sites(
+    pub(crate) fn call_sites(
         &self,
         plan: &Plan,
         actions: impl Iterator<Item = ActionsId>,

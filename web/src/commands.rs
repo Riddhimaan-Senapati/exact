@@ -68,6 +68,8 @@ pub(crate) struct Selection {
     pub(crate) field_command: Cell<bool>,
     pub(crate) block_moves: Cell<bool>,
     pub(crate) outbound: bool,
+    /// A mutation takes the outcome of a `share`.
+    share_send: bool,
     copy_text: bool,
     blur: bool,
     event_commands: bool,
@@ -95,6 +97,10 @@ pub(crate) fn enabled(plan: &Plan) -> bool {
 }
 pub(crate) fn browser(plan: &Plan) -> bool {
     selected(plan).browser
+}
+/// Whether the request transport carries the script of `share`, for a mutation and for commands.
+pub(crate) fn sends_share(plan: &Plan) -> bool {
+    selected(plan).share_send
 }
 /// Whether a synchronous handler reaches an activation-requiring browser command
 /// (`openWindow` / `focus`). `showModal` requires no transient user activation under the
@@ -379,6 +385,7 @@ pub(crate) fn selected<'a>(plan: &'a Plan) -> &'a Selection {
                 }
             }
             if instruction.op != Opcode::Command {
+                seen.share_send |= crate::outbound::sent(plan, &instruction);
                 continue;
             }
             let name = plan.str(exact_plan::StrId(instruction.args[0] as u32));
@@ -1171,7 +1178,7 @@ pub(crate) fn wire(
     {
         script.push_str(include_str!("popover-tab.js"));
     }
-    if selection.outbound {
+    if selection.outbound && !selection.share_send {
         script.push_str(&crate::outbound::script(plan));
     }
     if selection.copy_text {

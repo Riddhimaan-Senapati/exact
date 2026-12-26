@@ -183,7 +183,10 @@ pub(crate) fn late_presses(plan: &Plan) -> [String; 3] {
         Opcode::Command => {
             crate::commands::needs_activation(plan, plan.str(StrId(i.args[0] as u32)))
         }
-        Opcode::Send => modules.needs_press(plan, plan.str(StrId(i.args[1] as u32))),
+        Opcode::Send => {
+            crate::outbound::sent(plan, i)
+                || modules.needs_press(plan, plan.str(StrId(i.args[1] as u32)))
+        }
         _ => false,
     };
     let sites = |event, late| {

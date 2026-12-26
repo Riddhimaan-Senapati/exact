@@ -4341,6 +4341,22 @@ component A:
 3:11 [type-share-argument] `share` takes named arguments: `share(title=…, text=…, url=…)`
 ```
 
+### `type-share-outcome`
+
+```contract
+component A:
+  mutation shared as shape bool
+  action go:
+    send shared = share(url="https://example.com")
+  view:
+    button press=go:
+      text "a"
+```
+
+```text
+4:5 [type-share-outcome] `share` answers `"completed"`, `"cancelled"` or `"handoff"`: declare `mutation outcome as shape string`
+```
+
 ### `type-sound-undeclared`
 
 ```contract
@@ -10682,6 +10698,12 @@ Rebuild the plan for … to read exactPage().platform
 ```text
 `android` cannot share pictures or files yet. Share text with `text=` or a link with `url=`, or share pictures only where the `canSharePictures` field of `exactPage()` is true and files only where `canShareFiles` is.
 `…` cannot share files yet. Share them only where the `canShareFiles` field of `exactPage()` is true. It is false here, even with `fs.read`. Share text with `text=` or a picture with `files=["#id"]`.
+```
+
+### `share-outcome-target`
+
+```text
+`…` cannot answer `send … = share(…)` yet. Only the web says how a share ended. ….
 ```
 
 ### `style-undrawn`
