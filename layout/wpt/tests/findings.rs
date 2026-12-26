@@ -29,6 +29,21 @@ fn zoomed_float_wrap_keeps_the_target_on_the_next_line() {
     }
 }
 
+#[test]
+fn seeded_body_flex_column_align_self_center_admits_fixed_inline_children() {
+    let page = r#"<style>
+        html, body { margin: 0 }
+        body { display: flex; flex-direction: column }
+        .content { align-self: center }
+        .content > div { width: 400px; display: inline-block }
+    </style>
+    <div id="t" class="content" data-offset-x="0">
+        <div data-offset-x="0">X</div><div>X</div><div>X</div>
+        <div>X</div><div>X</div>
+    </div>"#;
+    admit(page, CHECK);
+}
+
 mod alignment;
 pub(crate) mod auto_placement;
 mod baselines;

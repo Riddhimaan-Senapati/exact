@@ -550,6 +550,11 @@ impl Build<'_, '_, '_> {
                             !self.subtree_needs_text_metrics(*id)
                                 || (self.styles[*id].font.ready(self.doc)
                                     && atomic(self.styles[*id].display))
+                                || (self.styles[*id].display == Display::InlineBlock
+                                    && matches!(
+                                        self.computed[*id].style.size[0],
+                                        LengthValue::Px(_)
+                                    ))
                         }
                     });
                     if !all_atoms_safe {
@@ -628,7 +633,28 @@ impl Build<'_, '_, '_> {
                         self.fixed_grids[*id] =
                             grid_labels::independent(self.doc, self.computed, *id);
                     }
-                    let independent = labels_fit || local_scroll && self.plain_text_block(*id);
+                    let independent = labels_fit
+                        || local_scroll && self.plain_text_block(*id)
+                        || ((self.styles[*id].display == Display::InlineBlock
+                            && matches!(self.computed[*id].style.size[0], LengthValue::Px(_)))
+                            || (self.styles[*id].display == Display::Block
+                                && self.doc.elements[*id].children.iter().all(
+                                    |child| match child {
+                                        Child::Text(text) => css_whitespace(text),
+                                        Child::Element(child_id) => {
+                                            self.styles[*child_id].display == Display::InlineBlock
+                                                && matches!(
+                                                    self.computed[*child_id].style.size[0],
+                                                    LengthValue::Px(_)
+                                                )
+                                        }
+                                    },
+                                ))
+                                && crate::compare::only_local_geometry(
+                                    self.doc,
+                                    |_| false,
+                                    |_| true,
+                                ));
                     self.node(*id, Some(key), independent)?;
                     if self.doc.elements[*id].name == "br"
                         && self.styles[*id].clear == ClearSide::None
