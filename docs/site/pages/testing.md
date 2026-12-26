@@ -345,7 +345,9 @@ test "Sign out after loading the profile":
 ```
 
 Use the name in `app.json`’s `auth.secret` or one declared with
-`secret.keep`. Seeding `auth.secret` makes `exactAccount` return
+`secret.keep` in [one plain string or template literal](typescript.md#what-a-function-can-use)
+(without `+`, `join`, a constant, `clock` or `crypto.random`). Seeding
+`auth.secret` makes `exactAccount` return
 `signed-in` with subject `fixture`. Otherwise it returns `signed-out`.
 An explicit `answer call` takes precedence. By default `exactSignIn`
 returns cancelled and `exactSignOut` removes the account secret.
