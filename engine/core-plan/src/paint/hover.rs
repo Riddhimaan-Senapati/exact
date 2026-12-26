@@ -1,6 +1,8 @@
 //! The look that an element takes while a pointer is over it. The compiler accepts only literals in
 //! a `:hover` block, so each look is read once for all mounts of its node.
-use super::{literal_declaration, node_bindings, Declaration, PaintField, PaintValue};
+use super::{
+    literal_declaration, literal_token, node_bindings, Declaration, PaintField, PaintValue,
+};
 use crate::{vocab::StyleId, BindingKey, StyleLink};
 use alloc::{boxed::Box, collections::BTreeMap, vec};
 use exact_core::{scene_delta::TextNode, style_ir::StyleValue, CoreSession};
@@ -65,8 +67,9 @@ impl Looks {
             for id in row.bindings.iter() {
                 let b = p.binding(id);
                 let value = crate::literal_value(p, &b);
-                let declaration =
-                    value.and_then(|v| literal_declaration(p, &v, |v| parse(p, &b, v)));
+                let declaration = value.and_then(|v| {
+                    literal_declaration(p, &v, literal_token(p, &v), |v| parse(p, &b, v))
+                });
                 let Some(declaration) = declaration else {
                     continue;
                 };
