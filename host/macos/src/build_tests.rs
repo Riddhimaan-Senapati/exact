@@ -201,6 +201,23 @@ fn seeded_workspace_and_popover_readers_match_the_release_archive() {
 }
 
 #[test]
+fn seeded_the_updates_setting_links_every_expression() {
+    let plan = contract::compile(include_str!("../../../apps/hello/app.contract")).unwrap();
+    for any in [false, true] {
+        let mut config = super::MacosAppConfig::defaults_for("Hello");
+        config.any_expression = any;
+        let (selected, _) = super::preview_recipe_args(&plan, &config, true).unwrap();
+        let mut archive = selected.archive_plan.clone();
+        let links = archive
+            .emit_links(&plan, true, None, &mut Default::default())
+            .unwrap();
+        assert_eq!(links.contains("lower: exact_core_eval::lower"), any);
+        // An update that a build with the setting signs asks for it by name.
+        assert_eq!(selected.capabilities().contains("core.any_expression"), any);
+    }
+}
+
+#[test]
 fn only_an_app_that_sets_font_smoothing_builds_its_reader() {
     let config = super::MacosAppConfig::defaults_for("Smooth");
     for (style, enabled) in [("", false), (" -webkit-font-smoothing=\"auto\"", true)] {
@@ -343,6 +360,24 @@ fn smoothed_text_typechecks_without_a_field() {
     let selected = super::select_for_plan(&plan, &config, true);
     assert!(selected.archive_plan.font_smoothing && !selected.field);
     typecheck_host(&config, selected);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn buttons_in_the_designs_accent_typecheck_without_an_accent_color() {
+    let dir = tempfile::tempdir().unwrap();
+    let forma = "forma tint\n\ntheme\n  AccentColor = light-dark(#0b6b3a, #7fe0a8)\n";
+    fs::write(dir.path().join("app.forma"), forma).unwrap();
+    for style in ["filled", "prominent-glass"] {
+        let source =
+            format!("component App:\n  view:\n    button \"Go\" buttonStyle=\"{style}\"\n");
+        fs::write(dir.path().join("app.contract"), source).unwrap();
+        let app = super::compile_presented_app(dir.path(), None, false).unwrap();
+        let mut config = super::MacosAppConfig::defaults_for("Tint");
+        let selected = app.select(&mut config, true);
+        assert!(selected.button_tint && !selected.scene_admission, "{style}");
+        typecheck_host(&config, selected);
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -544,6 +579,7 @@ fn bundle_plan_keeps_source_and_delivery_digests_distinct() {
         serde_json::from_slice(&fs::read(dir.path().join("delivery-assets.json")).unwrap())
             .unwrap();
     assert_eq!(manifest["plan.bin"]["bytes"], frame.len());
+    assert_eq!(manifest["vectors.bin"]["bytes"], 4);
     assert_eq!(
         manifest["plan.bin"]["sha256"],
         serde_json::json!(Sha256::digest(&frame).as_slice())
@@ -590,6 +626,20 @@ fn delivery_records_the_host_features_a_plan_selects() {
     // An installed app without the code would drop the text, so the plan must ask for it.
     let subtitle = features(include_str!("../tests/subtitle/app.contract"), &config);
     assert!(has(&subtitle, "header_subtitle") && !has(&text, "header_subtitle"));
+
+    // The plan names a drawing and a font stack by number, so the app has to take the drawings
+    // from the update, and the update has to keep the app's font table.
+    let drawn = view("svg width=24 height=24 viewBox=\"0 0 24 24\":\n      path d=\"M5 12h14\"");
+    assert!(has(&drawn, "vectors-file") && !has(&text, "vectors-file"));
+    let table = |family: &str| {
+        let list = view(&format!("text \"Hello\" font-family=\"{family}\""));
+        let table = list
+            .into_iter()
+            .find(|n| n.starts_with("file:font-stacks.json#"));
+        table.unwrap()
+    };
+    assert_ne!(table("Georgia, serif"), table("Courier, monospace"));
+    assert!(!text.iter().any(|n| n.starts_with("file:")));
 
     // An installed app without the code would read the reordered items by frame.
     let ordered = view("column:\n      text \"Hello\" order=-1");
@@ -760,6 +810,28 @@ fn macos_keeps_the_raw_plan_when_framing_would_grow_it() {
     assert_eq!(crate::bundle_plan::compress(tight.clone()), tight);
 }
 
+/// The numbers of an update's plan point into the drawings of the same release.
+#[test]
+fn a_mac_app_with_updates_draws_from_the_release_it_runs() {
+    let source = "component App:\n  view:\n    svg width=24 height=24 viewBox=\"0 0 24 24\":\n      path d=\"M5 12h14\"\n";
+    let plan = contract::compile(source).unwrap();
+    let config = super::MacosAppConfig::defaults_for("drawn");
+    let selected = super::select_for_plan(&plan, &config, true);
+    for delivery in [false, true] {
+        let (_, swift) = crate::links::emit_with_updates(&selected, delivery, false, false);
+        assert!(swift.contains("MacVectorStore(data: macVectorData())"));
+        let (_, read) = swift.split_once("func macVectorData() -> Data {").unwrap();
+        let (read, _) = read.split_once("\n}\n").unwrap();
+        let release = read.find("DeliveryHost.planFile(\"vectors.bin\"");
+        let bundle = read.find("Bundle.main").unwrap();
+        assert_eq!(release.is_some_and(|at| at < bundle), delivery, "{read}");
+        // The host reads the file with the plan and drops a release that lacks it.
+        let pinned = swift
+            .contains("func deliveryPlanFiles(_: DeliveryHost) -> [String] { [\"vectors.bin\"] }");
+        assert_eq!(pinned, delivery);
+    }
+}
+
 #[test]
 fn source_apps_share_the_dynamic_template_only_when_writable() {
     let temp = tempfile::tempdir().unwrap();
@@ -909,7 +981,7 @@ fn missing_native_features_prevent_reuse() {
     assert!(host.video);
     assert!(host.dialog_commands);
     assert!(host.field_selection);
-    assert!(!host.archive_plan.delivery_check);
+    assert_eq!(host.archive_plan.uikit, Default::default());
     assert!(host.archive_plan.appkit_host);
     assert!(host.capabilities().contains("core.bound_path"));
     assert!(host.capabilities().contains("core.select_control"));
@@ -929,6 +1001,9 @@ fn missing_native_features_prevent_reuse() {
         missing,
         ["core.clipboard_writer", "core.mac_table", "prepare_editor"]
     );
+    app.widen("14.0");
+    assert_eq!(app.archive_plan.uikit, Default::default());
+    assert!(app.capabilities().contains("core.mac_table"));
     app.reader_navigations.push(1);
     assert!(app.capabilities().contains("reader"));
 }

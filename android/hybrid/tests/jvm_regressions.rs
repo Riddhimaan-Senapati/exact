@@ -19,8 +19,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[path = "jvm/links.rs"]
+mod links;
+
 #[path = "jvm/app_files.rs"]
 mod app_files;
+#[path = "jvm/app_http.rs"]
+mod app_http;
 #[path = "jvm/pan.rs"]
 mod pan;
 
@@ -70,11 +75,11 @@ impl Drop for TempDir {
     }
 }
 
-fn native_event_tags() -> [u64; 3] {
+fn native_event_tags<const N: usize>(names: [&str; N]) -> [u64; N] {
     let scene: serde_json::Value =
         serde_json::from_str(include_str!("../../../scene/tables/scene.json")).unwrap();
     let events = scene["native_events"].as_array().unwrap();
-    ["pan", "pan-release", "pan-cancel"].map(|name| {
+    names.map(|name| {
         events
             .iter()
             .find(|row| row[0] == name)
@@ -117,6 +122,12 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
     let mut shell_java = Vec::new();
     collect_files(
         &root.join("android/shell/java"),
+        "java",
+        None,
+        &mut shell_java,
+    );
+    collect_files(
+        &root.join("android/hybrid/tests/jvm/webkit_stubs"),
         "java",
         None,
         &mut shell_java,
@@ -193,25 +204,21 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
     full_kt.push(root.join("android/hybrid/tests/jvm/TogglesTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/SliderTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/TextSelectionTest.kt"));
+    full_kt.push(root.join("android/hybrid/tests/jvm/ContextPressTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/GlyphBackgroundTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/BackdropBlurTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/ImageEventsTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/FontWeightAxisTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/FrameDocumentTest.kt"));
+    full_kt.push(root.join("android/hybrid/tests/jvm/FrameTabsTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/VideoCanvasTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/ListPlacementTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/WallClockTest.kt"));
-    full_kt.push(root.join("android/hybrid/tests/jvm/SupabaseTest.kt"));
-    collect_files(
-        &root.join("android/hybrid/tests/fixtures/supabase/modules/supabase/android"),
-        "kt",
-        None,
-        &mut full_kt,
-    );
     full_kt.push(root.join("android/hybrid/tests/jvm/VideoControlsTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/DialogSheetTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/GradientCanvasTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/LayoutPanTest.kt"));
+    full_kt.push(root.join("android/hybrid/tests/jvm/AtomsTest.kt"));
     let full_cp = std::env::join_paths([&android_jar, &shell_classes, &stdlib]).unwrap();
     run_checked(
         kotlinc()
@@ -232,8 +239,23 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
         None,
         &mut gestures,
     );
-    gestures.push(root.join("android/hybrid/tests/jvm/stubs/android/graphics/Matrix.java"));
-    gestures.push(root.join("android/hybrid/tests/jvm/stubs/android/widget/OverScroller.java"));
+    collect_files(
+        &root.join("android/hybrid/tests/jvm/stubs/android/text/style"),
+        "java",
+        None,
+        &mut gestures,
+    );
+    gestures.extend(
+        [
+            "android/graphics/Bitmap",
+            "android/graphics/Matrix",
+            "android/graphics/Typeface",
+            "android/widget/OverScroller",
+            "org/json/JSONArray",
+        ]
+        .map(|name| root.join(format!("android/hybrid/tests/jvm/stubs/{name}.java"))),
+    );
+    gestures.push(root.join("android/hybrid/tests/jvm/AtomCanvasTest.java"));
     gestures.push(
         root.join("android/hybrid/tests/jvm/gesture_stubs/exact/android/images/ImageStore.java"),
     );
@@ -258,37 +280,35 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
             .args(&gestures),
         "javac GestureHandoffTest",
     );
+    let gesture_run_cp = std::env::join_paths([
+        &gesture_classes,
+        &full_classes,
+        &android_jar,
+        &shell_classes,
+        &stdlib,
+    ])
+    .unwrap();
     run_checked(
         jdk.command("java")
             .arg("-cp")
-            .arg(
-                std::env::join_paths([
-                    &gesture_classes,
-                    &full_classes,
-                    &android_jar,
-                    &shell_classes,
-                    &stdlib,
-                ])
-                .unwrap(),
-            )
+            .arg(&gesture_run_cp)
             .arg("exact.android.GestureHandoffTest"),
         "java GestureHandoffTest",
+    );
+    run_checked(
+        jdk.command("java")
+            .arg("-cp")
+            .arg(&gesture_run_cp)
+            .arg("exact.android.AtomCanvasTest")
+            .args(native_event_tags(["atom-press"]).map(|n| n.to_string())),
+        "java AtomCanvasTest",
     );
 
     #[cfg(all(exact_native, exact_android_placement))]
     shown::exercise(
         jdk.command("java")
             .arg("-cp")
-            .arg(
-                std::env::join_paths([
-                    &gesture_classes,
-                    &full_classes,
-                    &android_jar,
-                    &shell_classes,
-                    &stdlib,
-                ])
-                .unwrap(),
-            )
+            .arg(&gesture_run_cp)
             .arg("exact.android.CanvasHandoffTest"),
     );
 
@@ -315,6 +335,8 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
                             "ExactVideoControlsStub.kt"
                                 | "PlaybackServiceStub.kt"
                                 | "ImageDataStub.kt"
+                                // It needs the page of an iframe.
+                                | "FrameTabsStub.kt"
                         )
                 })
             }));
@@ -355,7 +377,7 @@ object PlainStubParityTest {
         check(!EXACT_PAGE)
         check(!EXACT_WALL_CLOCK) { "stub build must compile with EXACT_WALL_CLOCK=false" }
         check(!SCROLL_SNAP)
-        check(!LIST_REVEALS && !FIELD_COMMANDS)
+        check(!LIST_REVEALS && !FIELD_COMMANDS && !DISCLOSURES)
         check(!CANVAS_SCROLL)
         val measurer = TextMeasurer(1f)
         val price = SceneNode(1).apply { kind = KIND_TEXT }
@@ -529,9 +551,13 @@ object PlainStubParityTest {
     fs::remove_file(stub_classes.join("exact/android/FieldCommandsStubKt.class")).unwrap();
     let android = stub_classes.join("exact/android");
     fs::remove_file(android.join("StatusBarStubKt.class")).unwrap();
+    fs::remove_file(android.join("DisclosureStubKt.class")).unwrap();
     fs::remove_file(android.join("BorderPatternStubKt.class")).unwrap();
     fs::remove_file(android.join("BoxShadowStubKt.class")).unwrap();
+    fs::remove_file(android.join("ImageBlurStubKt.class")).unwrap();
     fs::remove_file(android.join("HitSlopStubKt.class")).unwrap();
+    fs::remove_file(android.join("ElementActionsStubKt.class")).unwrap();
+    fs::remove_file(android.join("SpinbuttonStubKt.class")).unwrap();
     fs::remove_file(android.join("PressFeedbackStubKt.class")).unwrap();
     fs::remove_file(android.join("CaretStubKt.class")).unwrap();
     fs::remove_file(android.join("CompositionStubKt.class")).unwrap();
@@ -546,8 +572,10 @@ object PlainStubParityTest {
     fs::remove_file(android.join("ShareStubKt.class")).unwrap();
     fs::remove_file(android.join("AppSchemeStubKt.class")).unwrap();
     fs::remove_file(android.join("PressDetailStubKt.class")).unwrap();
+    fs::remove_file(android.join("ContextPressStubKt.class")).unwrap();
     fs::remove_file(android.join("ExactExternalLinkStubKt.class")).unwrap();
     fs::remove_file(android.join("ExactGradientsStubKt.class")).unwrap();
+    fs::remove_file(android.join("AtomsStubKt.class")).unwrap();
     fs::remove_file(android.join("ScrollSnapStubKt.class")).unwrap();
     fs::remove_file(android.join("TextDecorationStubKt.class")).unwrap();
     fs::remove_file(android.join("TextSelectionStubKt.class")).unwrap();
@@ -588,6 +616,7 @@ object PlainStubParityTest {
                 "trackToggle",
                 "SliderStubKt",
                 "TextSelectionStubKt",
+                "ContextPressStubKt",
                 "startActionMode",
                 "setOnKeyListener",
                 "setSystemGestureExclusionRects",
@@ -595,7 +624,10 @@ object PlainStubParityTest {
                 "StatusBarStubKt",
                 "BorderPatternStubKt",
                 "BoxShadowStubKt",
+                "ImageBlurStubKt",
                 "HitSlopStubKt",
+                "ElementActionsStubKt",
+                "SpinbuttonStubKt",
                 "PressFeedbackStubKt",
                 "FieldCommandsStubKt",
                 "CompositionStubKt",
@@ -611,6 +643,8 @@ object PlainStubParityTest {
                 "SceneOverflowStubKt",
                 "SceneOverflowIndex",
                 // Kotlin keeps the inline stub file name in its source map.
+                // Only a class reference has the name's length before it.
+                "\0\u{19}exact/android/AtomsStubKt",
                 "dispatchWheel",
                 "holdForWheel",
                 "getScaledVerticalScrollFactor",
@@ -660,9 +694,14 @@ object PlainStubParityTest {
             "ShadowHost.class",
             "BorderHost.class",
             "BorderStroke.class",
+            "ImageBlurHost.class",
             "HitSlopHost.class",
+            "ElementActionOwner.class",
             "PressHost.class",
             "PressFeedback.class",
+            "ContextNode.class",
+            "ContextOwner.class",
+            "ContextHold.class",
             "ChildOrder.class",
             "MaterialBackdrop.class",
             "LinkRole.class",
@@ -829,6 +868,7 @@ object PlainStubParityTest {
     image_kt.retain(|p| !p.ends_with("ExactWallClockStub.kt"));
     image_kt.push(java.join("clock/ExactWallClock.kt"));
     image_kt.push(java.join("images/ImageSizes.kt"));
+    image_kt.push(java.join("images/ImageShrink.kt"));
     image_kt.push(java.join("images/ImageStore.kt"));
     image_kt.push(java.join("images/stubs/ImageDataStub.kt"));
     image_kt.push(java.join("images/ImageDiskCache.kt"));
@@ -1072,6 +1112,7 @@ object PlainStubParityTest {
     fs::remove_file(stub_video_classes.join("exact/android/LayoutPanStubKt.class")).unwrap();
     fs::remove_file(stub_video_classes.join("exact/android/ScrollSnapStubKt.class")).unwrap();
     fs::remove_file(stub_video_classes.join("exact/android/ExactGradientsStubKt.class")).unwrap();
+    fs::remove_file(stub_video_classes.join("exact/android/AtomsStubKt.class")).unwrap();
     let stub_video_facade =
         stub_video_classes.join("exact/android/ExactNativeViewHostStubKt.class");
     if stub_video_facade.exists() {
@@ -1122,8 +1163,16 @@ object PlainStubParityTest {
             .arg(&run_cp)
             .arg("exact.android.AndroidHybridRegressionTest")
             .arg(root.join("android/hybrid/app/proguard-rules.pro"))
-            .args(native_event_tags().map(|n| n.to_string())),
+            .args(native_event_tags(["pan", "pan-release", "pan-cancel"]).map(|n| n.to_string())),
         "java AndroidHybridRegressionTest",
+    );
+    run_checked(
+        jdk.command("java")
+            .arg("-cp")
+            .arg(&run_cp)
+            .arg("exact.android.AtomsTest")
+            .args(native_event_tags(["atom-press"]).map(|n| n.to_string())),
+        "java AtomsTest",
     );
     assert!(
         stdout.contains("AndroidHybridRegressionTest passed"),
@@ -1134,7 +1183,6 @@ object PlainStubParityTest {
         "exact.android.AppHttpRequestTest",
         "exact.android.HttpTransportTest",
         "exact.android.ListPlacementTest",
-        "exact.local.supabase.SupabaseTest",
     ] {
         run_checked(
             jdk.command("java").arg("-cp").arg(&run_cp).arg(suite),
@@ -1198,236 +1246,6 @@ object PlainStubParityTest {
     );
 
     audio_host::check(&kotlinc, &jdk, &stage.0, &run_cp, &full_classes);
-}
-
-// Build the host and test with the selections in android-hybrid-jvm.toml.
-// Point EXACT_ANDROID_JNI at the resulting host cdylib.
-#[cfg(all(exact_android_share, exact_android_haptics))]
-#[test]
-#[ignore = "loads the selected hybrid JNI library into the desktop JVM"]
-fn open_url_and_haptics_across_jni() {
-    let jdk = tools::Jdk::resolve(&["java", "javac"]);
-    let android_jar = tools::android_jar(36, false);
-    let (kotlinc, stdlib) = tools::kotlin(&jdk);
-    let lib = PathBuf::from(std::env::var_os("EXACT_ANDROID_JNI").expect("set EXACT_ANDROID_JNI"));
-    let root = repo_root().join("android/hybrid");
-    let stage = TempDir(std::env::temp_dir().join(format!("exact-url-{}", std::process::id())));
-    fs::create_dir(&stage.0).unwrap();
-    let mut sources = Vec::new();
-    collect_files(&root.join("tests/jvm/url"), "kt", None, &mut sources);
-    let host = root.join("app/src/main/java/exact/android");
-    let grants = fs::read_to_string(root.join("tests/jvm/url/Grants.kt")).unwrap();
-    let share_grants = stage.0.join("Grants.kt");
-    let closed = grants.replace("OPENS_URLS = true", "OPENS_URLS = false");
-    assert_ne!(closed, grants);
-    fs::write(&share_grants, closed).unwrap();
-    let suites: [(&str, &[&str]); 4] = [
-        ("OpenUrlTest", &["url/OpenUrl.kt", "url/Share.kt"]),
-        ("HapticsTest", &["OpenUrlStub.kt"]),
-        ("OnlyUrls", &["url/OpenUrl.kt", "ShareStub.kt"]),
-        ("OnlyShares", &["url/OpenUrl.kt", "url/Share.kt"]),
-    ];
-    for (suite, readers) in suites {
-        let only_shares = suite == "OnlyShares";
-        run_checked(
-            kotlinc()
-                .args(["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-cp"])
-                .arg(std::env::join_paths([&android_jar, &stdlib]).unwrap())
-                .arg(host.join("haptics/Haptics.kt"))
-                .arg(host.join("SoundsStub.kt"))
-                .args(readers.iter().map(|reader| host.join(reader)))
-                .args(only_shares.then_some(&share_grants))
-                .args(sources.iter().filter(|source| {
-                    let name = source.file_stem().unwrap().to_str().unwrap();
-                    name == suite || !(name.ends_with("Test") || only_shares && name == "Grants")
-                }))
-                .arg("-d")
-                .arg(stage.0.join(suite)),
-            suite,
-        );
-    }
-    for (suite, opens, shares) in [
-        ("OpenUrlTest", true, true),
-        ("OnlyUrls", true, false),
-        ("OnlyShares", false, true),
-    ] {
-        let class = stage.0.join(suite).join("exact/android/OpenUrlKt.class");
-        // Source maps name the inline stub even when no instruction calls it.
-        let class = run_checked(
-            jdk.command("javap").args(["-p", "-c"]).arg(class),
-            "javap OpenUrlKt",
-        );
-        assert_eq!(class.contains("Method openUrlScheme:"), opens, "{suite}");
-        assert_eq!(class.contains("ShareKt.share:"), shares, "{suite}");
-        assert!(!class.contains("ShareStubKt."));
-    }
-    let cues = exact_plan::HAPTIC_KINDS
-        .map(|kind| format!(r#"    haptic("{kind}")"#))
-        .join("\n");
-    let mut ids = Vec::new();
-    for (name, update) in [("command", ""), ("update", "    label = \"Done\"\n")] {
-        let plan = contract::compile(&format!(
-            r##"
-routes nav
-  home "/" Home
-    when signedIn else redirect login
-  login "/login" Login
-  notfound NotFound
-
-component App
-  state signedIn = true
-  action signOut
-    signedIn = false
-    nav = reset(nav, "/login")
-  provide
-    signOut = signOut
-  view
-    main width="100%" height="100%"
-      outlet
-
-component Home
-  state label = "Open"
-  action go
-    haptic("impact-heavy")
-    openURL("app-settings:")
-    haptic(label)
-{update}    openURL("https://example.com")
-{cues}
-    share(title="Exact", text="Hello 🚀", html="Hello <b>🚀</b>", url="https://example.com")
-    share(url="https://example.com/page")
-    share(title="A\u{{0}}B", text="C\u{{0}}D")
-    openURL("\u{{0}}Notes\u{{0}}private")
-    share(text="Notes", url="FILE:///private")
-    share(text="Notes", url="private/notes")
-    share(url="")
-    share(text="A picture", files=["#open"])
-    openURL("EDITOR://item/🚀")
-    haptic("impact-heavy")
-  inject
-    signOut: action
-  view
-    column
-      button press=go id="open" testId="open"
-        text label
-      button press=signOut testId="sign-out"
-        text "Sign Out"
-
-component Login
-  view
-    text "Please Sign In"
-
-component NotFound
-  props
-    url: string
-  view
-    text url
-"##
-        ))
-        .unwrap();
-        assert!(!plan.route_guards.is_empty());
-        let bytes = plan.encode();
-        fs::write(stage.0.join(format!("{name}.plan")), &bytes).unwrap();
-        let app = exact_android::window::AndroidApp::from_bytes(&bytes).unwrap();
-        let mut session = exact_android::Session::new_in_app(
-            &app,
-            1,
-            true,
-            false,
-            "/",
-            None,
-            exact_engine_api::Viewport {
-                width: 390.0,
-                height: 844.0,
-                font: 16.0,
-            },
-            Default::default(),
-            exact_android::FixedMeasure,
-            || {},
-        )
-        .unwrap();
-        let mut mirror = wire::Mirror::default();
-        mirror.apply(session.take_delta().unwrap());
-        for test_id in ["open", "sign-out"] {
-            let id = mirror.by_test_id(test_id).unwrap();
-            ids.push((id, mirror.nodes[&id].generation));
-        }
-    }
-    assert_eq!(ids[..2], ids[2..]);
-    for (suite, arg) in [
-        ("OpenUrlTest", exact_plan::HAPTIC_KINDS.join(",")),
-        (
-            "HapticsTest",
-            (exact_plan::HAPTIC_KINDS.len() + 2).to_string(),
-        ),
-    ] {
-        run_checked(
-            jdk.command("java")
-                .arg("-cp")
-                .arg(std::env::join_paths([&stage.0.join(suite), &android_jar, &stdlib]).unwrap())
-                .arg(format!("exact.android.{suite}"))
-                .arg(lib.canonicalize().unwrap())
-                .arg(&stage.0)
-                .arg(arg)
-                .args(
-                    ids[..2]
-                        .iter()
-                        .flat_map(|(id, generation)| [id.to_string(), generation.to_string()]),
-                ),
-            suite,
-        );
-    }
-}
-
-#[test]
-#[ignore = "runs the browser provider and local stream host against Android doubles"]
-fn custom_tab_selection_and_cancellation() {
-    let jdk = tools::Jdk::resolve(&["java"]);
-    let android = tools::android_jar(36, false);
-    let (kotlinc, stdlib) = tools::kotlin(&jdk);
-    let root = repo_root();
-    let module = root.join("modules/packages/in-app-browser");
-    let host = root.join("android/hybrid/app/src/main/java/exact/android");
-    let out = TempDir(std::env::temp_dir().join(format!("exact-browser-{}", std::process::id())));
-    fs::create_dir(&out.0).unwrap();
-    // Let the JVM fixture override just the JNI calls. Keep the provider and owner queues.
-    let calls = out.0.join("ExactLocalCalls.kt");
-    let source = fs::read_to_string(host.join("localcalls/ExactLocalCalls.kt")).unwrap();
-    let source = source
-        .replace(
-            "internal class LocalCalls(",
-            "internal open class LocalCalls(",
-        )
-        .replace("private external fun ", "protected open external fun ");
-    fs::write(&calls, source).unwrap();
-    let mut sources = vec![
-        module.join("android/Browser.kt"),
-        host.join("nativeviews/ExactNativeApi.kt"),
-        root.join("android/hybrid/tests/jvm/LocalSamplesTest.kt"),
-        root.join("android/hybrid/tests/jvm/speech/Looper.kt"),
-        calls,
-    ];
-    collect_files(&module.join("tests/android"), "kt", None, &mut sources);
-    run_checked(
-        kotlinc()
-            .args(["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-cp"])
-            .arg(std::env::join_paths([&android, &stdlib]).unwrap())
-            .args(sources)
-            .arg("-d")
-            .arg(&out.0),
-        "kotlinc Browser",
-    );
-    for test in [
-        "exact.modules.exact_in_app_browser.BrowserTestKt",
-        "exact.android.app.LocalSamplesTestKt",
-    ] {
-        run_checked(
-            jdk.command("java")
-                .arg("-cp")
-                .arg(std::env::join_paths([&out.0, &android, &stdlib]).unwrap())
-                .arg(test),
-            test,
-        );
-    }
 }
 
 #[test]

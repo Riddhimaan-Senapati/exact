@@ -15,6 +15,15 @@ import UIKit
   _ session: some UIView, _ scene: Snapshot, _ update: ((UInt32) -> String?) -> Void
 ) {}
 
+// Painted apps with routes link ListPlace.swift.
+private func placeAtList(
+  _: some UIViewController, _ bar: UInt32, _ outlet: UInt32, in target: UIView,
+  on session: some UIView
+) -> Bool { false }
+
+// Apps with `inert` link InertTabs.swift.
+@inline(__always) private func hideInertTabs(_: some NSObject) {}
+
 private final class TabBarHostAssocKey {
   static let token = TabBarHostAssocKey()
 }
@@ -26,18 +35,30 @@ private final class TabBarHostAssocKey {
 /// immediately, while a shared outlet keeps the outgoing preview until commit.
 @MainActor
 final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationControllerDelegate {
-  private struct ItemSpec: Equatable {
+  #if REMOTE_TAB_ICONS
+    enum Icon: Equatable {
+      case local(String)
+      case remote(Photo)
+    }
+  #else
+    typealias Icon = String
+  #endif
+
+  struct ItemSpec: Equatable {
     let node: UInt32
     let ordinal: UInt32
     let title: String
-    let symbol: String
+    /// What VoiceOver says: the authored label, or else the title.
+    let label: String
+    let symbol: Icon
     let badge: String
     let disabled: Bool
     let isSearch: Bool
     let untitled: Bool
+    let inert: Bool
     var identifier: String?
 
-    // A symbol can be unavailable on an older OS. Keep the tab visible in that case.
+    // Keep the name visible while a photo loads or a symbol is unavailable.
     func barTitle(for image: UIImage?) -> String {
       untitled && image != nil ? "" : title
     }
@@ -56,18 +77,18 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
     }
   #endif
 
-  private weak var sessionView: SessionView?
-  private var tabController: UITabBarController?
+  weak var sessionView: SessionView?
+  private(set) var tabController: UITabBarController?
   private var appliedMinimize: UInt32 = 0
   private weak var mountParent: UIView?
   private var underKeyboard: CGFloat = 0
   private var barNode: UInt32 = 0
   private var outletNode: UInt32 = 0
-  private var currentItems: [ItemSpec] = []
+  var currentItems: [ItemSpec] = []
   #if COLOUR_SCOPES
     private var currentScope: TabScopePair?
   #endif
-  private var slotControllers: [UIViewController] = []
+  var slotControllers: [UIViewController] = []
   private var selectedTabIndex: Int = 0
   private weak var adoptedNav: UINavigationController?
   private var adoptedSecondaryNavs: [UINavigationController] = []
@@ -77,6 +98,10 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
   private var hidden = false
   private var updating = false
   private var pendingSelectionToken: UInt64 = 0
+  #if REMOTE_TAB_ICONS
+    var iconSlot: Slot?
+    var iconLoads: [UInt32: IconLoad] = [:]
+  #endif
 
   private static func assocKey() -> UnsafeRawPointer {
     UnsafeRawPointer(Unmanaged.passUnretained(TabBarHostAssocKey.token).toOpaque())
@@ -115,6 +140,11 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
   }
 
   func accessibleChrome() -> [UIView] {
+    hideInertTabs(self)
+    return shownChrome()
+  }
+
+  func shownChrome() -> [UIView] {
     guard let tbc = tabController else { return [] }
     if let selected = tbc.selectedViewController as? UINavigationController,
       selected === tbc.moreNavigationController
@@ -172,6 +202,12 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
       return
     }
 
+    #if REMOTE_TAB_ICONS
+      for (id, load) in iconLoads where !items.contains(where: { $0.symbol == .remote(load.photo) })
+      {
+        cancelIcon(id, restoring: session)
+      }
+    #endif
     barNode = bar.node
     outletNode = bar.outlet
     pendingSelectionToken &+= 1
@@ -236,6 +272,9 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
         default: tbc.tabBarMinimizeBehavior = .automatic
         }
       }
+    #endif
+    #if REMOTE_TAB_ICONS
+      syncIcons(tbc, session, rebuild: structureChanged)
     #endif
     syncTabBarScope(
       barNode: bar.node, outletNode: bar.outlet, snapshot: snapshot, tbc: tbc, on: session)
@@ -308,10 +347,19 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
 
   func layout(on session: SessionView) {
     guard let tbc = tabController else { return }
-    var targetBounds = mountParent?.bounds ?? tbc.view.superview?.bounds ?? session.bounds
+    #if REMOTE_TAB_ICONS
+      if let iconSlot, iconSlot != Slot(tbc.traitCollection) {
+        syncIcons(tbc, session, rebuild: false)
+      }
+    #endif
+    let target = mountParent ?? tbc.view.superview ?? session
+    var targetBounds = target.bounds
     // Tabs inside another view keep the size that the scene gives that view.
-    underKeyboard = tbc.view.superview === session ? keyboardCover(session) : 0
+    underKeyboard = target === session ? keyboardCover(session) : 0
     targetBounds.size.height += underKeyboard
+    if let holder = tbc.view.superview, holder !== target {
+      targetBounds = holder.convert(targetBounds, from: target)
+    }
     if tbc.view.frame != targetBounds {
       tbc.view.frame = targetBounds
     }
@@ -353,6 +401,7 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
         view.frame = CGRect(origin: .zero, size: sz)
       }
     }
+    hideInertTabs(self)
   }
 
   private func rebuildTabController(on session: SessionView) {
@@ -428,6 +477,10 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
   }
 
   func teardown(restoringSession session: SessionView?) {
+    #if REMOTE_TAB_ICONS
+      iconSlot = nil
+      for id in iconLoads.keys { cancelIcon(id, restoring: session) }
+    #endif
     let releasedAccessory = accessoryNode
     releaseAccessory()
     if let session, releasedAccessory != 0, session.views[releasedAccessory] != nil {
@@ -636,18 +689,34 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
       let raw = stringBytes {
         exact_snapshot_side_text(snapshot.raw, SceneTable.tabbaritem.rawValue, UInt64(cid), $0)
       }
-      let (title, symbol, badge) = decodeTabBarItemSpec(raw)
-      specs.append(
-        ItemSpec(
-          node: cid,
-          ordinal: row.ordinal,
-          title: title,
-          symbol: symbol,
-          badge: badge,
-          disabled: (row.flags & (1 << 1)) != 0,
-          isSearch: (row.flags & (1 << 2)) != 0,
-          untitled: (row.flags & (1 << 3)) != 0,
-          identifier: tabTestIdentifier(session, cid)))
+      let (title, source, badge) = decodeTabBarItemSpec(raw)
+      let authored: ExactSceneLabel? = snapshot.row(cid, .label)
+      let label = authored == nil ? "" : snapshot.name(cid)
+      #if REMOTE_TAB_ICONS
+        let symbol: Icon
+        if let id = snapshot.children(cid).first(where: {
+          (snapshot.row($0, .covered) as ExactSceneCovered?)?.whole == 1
+        }), let node = snapshot.node(id) {
+          symbol = .remote(Photo(id: id, generation: node.generation, source: source))
+        } else {
+          symbol = .local(source)
+        }
+      #else
+        let symbol = source
+      #endif
+      let spec = ItemSpec(
+        node: cid,
+        ordinal: row.ordinal,
+        title: title,
+        label: label.isEmpty ? title : label,
+        symbol: symbol,
+        badge: badge,
+        disabled: (row.flags & (1 << 1)) != 0,
+        isSearch: (row.flags & (1 << 2)) != 0,
+        untitled: (row.flags & (1 << 3)) != 0,
+        inert: (row.flags & (1 << 4)) != 0,
+        identifier: tabTestIdentifier(session, cid))
+      specs.append(spec)
     }
     specs.sort { $0.ordinal < $1.ordinal }
     return specs
@@ -703,6 +772,9 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
     #endif
 
     mountParent = mountTarget
+    if routeSibling == nil, placeAtList(tbc, barNode, outlet, in: mountTarget, on: session) {
+      return
+    }
     // The scene assigns a paint rank to the outlet. Its native replacement must share it.
     tbc.view.layer.zPosition = routeSibling?.layer.zPosition ?? 0
     let insertInTarget = {
@@ -752,7 +824,12 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
     let traits = tbc.traitCollection
     let points: CGFloat =
       traits.userInterfaceIdiom == .pad && traits.horizontalSizeClass == .regular ? 17 : 23
-    func tabImage(_ source: String) -> UIImage? {
+    func tabImage(_ source: Icon) -> UIImage? {
+      #if REMOTE_TAB_ICONS
+        guard case .local(let source) = source else {
+          return session.symbolImage("photo", points: points)
+        }
+      #endif
       guard source.hasPrefix("assets/") else {
         return session.symbolImage(source, points: points)
       }
@@ -825,7 +902,7 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
           if #available(iOS 18.4, *) {
             tab.isEnabled = !spec.disabled
           }
-          tab.accessibilityLabel = spec.title
+          tab.accessibilityLabel = spec.label
           tab.accessibilityIdentifier = spec.identifier
           vc.tabBarItem.accessibilityIdentifier = spec.identifier
           return tab
@@ -834,7 +911,7 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
         if let barItems = authoredItems(in: tbc) {
           for (idx, spec) in items.enumerated() where idx < barItems.count {
             barItems[idx].accessibilityIdentifier = spec.identifier
-            barItems[idx].accessibilityLabel = spec.title
+            barItems[idx].accessibilityLabel = spec.label
           }
         }
       }
@@ -847,10 +924,10 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
         }
         let title = spec.barTitle(for: tab.image)
         if tab.title != title { tab.title = title }
-        if prev.title != spec.title {
-          tab.accessibilityLabel = spec.title
+        if prev.label != spec.label {
+          tab.accessibilityLabel = spec.label
           if let barItems = authoredItems(in: tbc), idx < barItems.count {
-            barItems[idx].accessibilityLabel = spec.title
+            barItems[idx].accessibilityLabel = spec.label
           }
         }
         if prev.badge != spec.badge {
@@ -879,7 +956,7 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
           let img = tabImage(spec.symbol)
           vc.tabBarItem = UITabBarItem(
             title: spec.barTitle(for: img), image: img, tag: Int(spec.node))
-          vc.tabBarItem.accessibilityLabel = spec.title
+          vc.tabBarItem.accessibilityLabel = spec.label
           vc.tabBarItem.badgeValue = spec.badge.isEmpty ? nil : spec.badge
           vc.tabBarItem.isEnabled = !spec.disabled
           vc.tabBarItem.accessibilityIdentifier = spec.identifier
@@ -895,7 +972,7 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
           }
           let title = spec.barTitle(for: item.image)
           if item.title != title { item.title = title }
-          if prev.title != spec.title { item.accessibilityLabel = spec.title }
+          if prev.label != spec.label { item.accessibilityLabel = spec.label }
           if prev.badge != spec.badge {
             item.badgeValue = spec.badge.isEmpty ? nil : spec.badge
           }

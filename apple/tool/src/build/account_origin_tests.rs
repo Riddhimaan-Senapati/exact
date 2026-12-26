@@ -984,6 +984,12 @@ fn associated_domains_resident_refusal_names_a_supported_link() {
             link,
         ),
         (
+            "appGroups",
+            "group.org.example.shared",
+            r#"text "Test""#,
+            link,
+        ),
+        (
             "associatedDomains",
             "applinks:example.org",
             r#"video "assets/tour.mp4" aria-label="Tour""#,
@@ -1126,4 +1132,52 @@ fn a_build_by_path_admits_the_account_product_in_place_of_the_core() {
     let resident = resident.to_string();
     let command = "`exact build ios --sdk simulator`";
     assert!(resident.contains(command), "{resident}");
+}
+
+#[test]
+fn account_origin_keeps_the_authored_profile_photo() -> Result<()> {
+    let app = account_app_with(&[
+        (
+            "component Notebook:",
+            "routes nav:\n  tab home \"/\"\n  tab profile \"/profile\"\ncomponent Notebook:",
+        ),
+        (
+            "  view:\n    column:",
+            r#"  action pick(tab: string):
+    nav = select(nav, tab)
+  view:
+    column:
+      main:
+        for e in stack(nav) key=e.id:
+          column navigationKey=`${e.id}`:
+            text "Notes"
+      row role="tablist":
+        button role="tab" press=pick("home"):
+          image "symbol:house" width=22 height=22
+          text "Home"
+        button role="tab" press=pick("profile"):
+          image "https://example.org/me.png" width=22 height=22
+          text "Profile""#,
+        ),
+    ]);
+    let dir = app.path();
+    let ((plan, _), origin) = origin::compile_for_build(
+        None,
+        &dir.join("app.contract"),
+        origin::Target::Standalone(dir, false),
+        false,
+        |errors| contract::format_compile_errors(&errors).into(),
+    )?;
+    assert!(origin.as_ref().unwrap().account.is_some());
+    assert!(exact_core_link::native_tabs(&plan, true).remote_icons);
+    let mut own = core_product::Selected::of(&BuildAction::Link);
+    own.configure_plan_providers(
+        &plan,
+        &serde_json::Value::Null,
+        (false, false, origin.is_some()),
+    )?;
+    let hosts =
+        swift_link::select_opt_in_hosts(&plan, dir, false, false, false, &mut Vec::new(), &own)?;
+    assert!(!hosts.remote_tab_icons && !hosts.native_tab_bar);
+    Ok(())
 }

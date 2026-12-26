@@ -62,7 +62,7 @@ final class LinkMenu: UIContextMenuInteraction {
         guard delivered, let host, let applied = host.snapshot, valid(applied) else {
           return complete([])
         }
-        complete(menuElements(host, applied, menu, valid: valid))
+        complete(menuElements(host, applied, menu, of: self.id, valid: valid))
       }
     }
     let preview = PreviewID { [weak self] link, scene in link === self && valid(scene) }
@@ -151,13 +151,9 @@ extension SessionView: UIContextMenuInteractionDelegate {
       let preview = configuration.identifier as? LinkMenu.PreviewID, preview.matches(link, scene),
       let view = link.view, let target = linkPreviewTarget(view)
     else { return nil }
-    let parameters: UIPreviewParameters
-    if let lift = linkLiftParameters(scene, link.id, view) {
-      parameters = lift
-    } else {
-      parameters = UIPreviewParameters()
-      parameters.backgroundColor = .clear
-    }
+    let plain = UIPreviewParameters()
+    plain.backgroundColor = .clear
+    let parameters = linkLiftParameters(scene, link.id, view) ?? plain
     return UITargetedPreview(view: view, parameters: parameters, target: target)
   }
 

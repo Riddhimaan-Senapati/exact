@@ -100,6 +100,7 @@ web-pictures = ["reads", "picture-preview", "exact-linux-api/local-photos"]
 # Run the native modules that an app's own program links. A provider can call
 # these parts of `windows-sys` (LLP 1271.008).
 modules = [
+    "shell",
     "display/services",
     "windows-sys/Win32_Graphics_Dwm",
     "windows-sys/Win32_Graphics_GdiPlus",
@@ -143,7 +144,7 @@ artwork = ["web-pictures", "system-codecs", "display/artwork", "dep:exact-vector
 # Text scale, high contrast and the window's state (LLP 1271.005 D4).
 appearance = ["system-theme", "display/contrast", "windows-sys/Win32_UI_Accessibility"]
 # An app that goes on while its window is hidden (LLP 1271.005 D6).
-resident = ["appearance", "place", "shell", "display/kept-window"]
+resident = ["appearance", "full-screen", "place", "shell", "display/full-screen", "display/kept-window"]
 # Icons in the notification area and the menu bar (LLP 1271.005 D7 and D8).
 tray = ["artwork", "forms", "outside", "resident", "display/status-item", "windows-sys/Win32_Globalization"]
 bitmap-wrap = ["display/bitmap-wrap"]

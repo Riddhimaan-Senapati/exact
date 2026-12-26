@@ -427,9 +427,6 @@ pub(super) fn open(
     let inline_symbol = node.node_type == NodeType::Image && tag == "svg";
     let decorative =
         inline_symbol && props::artwork::symbol_control(plan, site).initial(runner, node);
-    if node.node_type == NodeType::Image {
-        census.record_image(site.0 as usize, decorative);
-    }
     let mut symbol = None;
     let mut region_link = None;
     let mut img_src_at = None;
@@ -449,6 +446,13 @@ pub(super) fn open(
             continue;
         }
         let mut attribute = || {
+            // A canvas and a view print the same element.
+            if id == PropId::InputMode && node.node_type == NodeType::View {
+                return Err(needs(
+                    "property inputMode is not supported on a view; put it on an input, textarea or canvas"
+                        .into(),
+                ));
+            }
             props::attribute_at(plan, runner, node, id, value, (tag, namespace), ids).map_err(needs)
         };
         let result = (|| -> Result<(), Box<Diagnostic>> {

@@ -162,13 +162,13 @@ fn placement(text: &str) -> Option<(RECT, bool)> {
     usable.then_some((bounds, maximized == 1))
 }
 
-/// Remember the place of a window that is about to close.
-pub(super) unsafe fn leave(hwnd: HWND, file: &std::path::Path) {
-    let mut now = WINDOWPLACEMENT {
+/// Remember the place of a window that is about to close: `before` while it fills its monitor.
+pub(super) unsafe fn leave(hwnd: HWND, file: &std::path::Path, before: Option<WINDOWPLACEMENT>) {
+    let mut now = before.unwrap_or(WINDOWPLACEMENT {
         length: size_of::<WINDOWPLACEMENT>() as u32,
         ..Default::default()
-    };
-    if GetWindowPlacement(hwnd, &mut now) == 0 {
+    });
+    if before.is_none() && GetWindowPlacement(hwnd, &mut now) == 0 {
         return;
     }
     let r = now.rcNormalPosition;
@@ -317,6 +317,15 @@ pub(super) unsafe fn handle(port: &Port, message: u32, w: usize, l: isize) -> Op
     if let Some(answer) = super::resident::handle(port, message, w) {
         return Some(answer);
     }
+    #[cfg(feature = "resident")]
+    if let Some(screen) = &port.screen {
+        match message {
+            // SAFETY: Windows lends this structure for the duration of the message.
+            WM_WINDOWPOSCHANGING => screen.hold(port, &mut *(l as *mut WINDOWPOS)),
+            WM_DISPLAYCHANGE => screen.follow(hwnd),
+            _ => (),
+        }
+    }
     let minimum = match kind {
         WindowKind::Framed { minimum, .. } => Some(minimum),
         WindowKind::Overlay => {
@@ -332,6 +341,13 @@ pub(super) unsafe fn handle(port: &Port, message: u32, w: usize, l: isize) -> Op
             // SAFETY: Windows lends this structure for the duration of the message.
             let info = &mut *(l as *mut MINMAXINFO);
             info.ptMinTrackSize = POINT { x: w, y: h };
+        }
+        #[cfg(feature = "modules")]
+        WM_SIZING => return super::shape::sizing(hwnd, w, l, outer(hwnd, minimum?)?),
+        #[cfg(feature = "modules")]
+        WM_NCDESTROY => {
+            super::hold_shape(hwnd, 0.);
+            return None;
         }
         WM_MOUSEMOVE => {
             if port.moved.lock().unwrap().replace((x, y)).is_none() {

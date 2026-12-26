@@ -390,10 +390,11 @@ class SceneBoxView: SceneLayerNode {
     }
     if let first = window?.sheetParent ?? window?.parent {
       for w in sequence(first: first, next: \.sheetParent) {
-        if let s = w.contentView as? SessionView { return s }
+        if let s = w.contentView as? SessionView ?? pageBesideSidebar(w) { return s }
       }
     }
-    return NSApp?.windows.lazy.compactMap { $0.contentView as? SessionView }
+    return NSApp?.windows.lazy
+      .compactMap { $0.contentView as? SessionView ?? pageBesideSidebar($0) }
       .first { $0.views[nodeId] === self }
   }
 
@@ -498,7 +499,7 @@ func macControlSize(_ raw: UInt32) -> NSControl.ControlSize {
 /// AppKit owns caption layout and highlighting. The enclosing control stays
 /// the only hit target, responder and accessibility element.
 final class MacButtonFace: SceneBitmapView {
-  let cell = NSButtonCell(textCell: "")
+  let cell = newMacButtonCell()
   var reported: (UInt32, UInt32, String, NSSize)?
   var selectedBezel = false
   var titleInk: ExactSceneTextColour?
@@ -524,7 +525,7 @@ final class MacButtonFace: SceneBitmapView {
   // The push bezel has a fixed height even when the button has ample space.
   // Use the cell's own metrics so a later smaller caption can restore it.
   func fitBezel() {
-    guard cell.isBordered else { return }
+    guard cell.isBordered, !fitMacStack(cell) else { return }
     if cell.bezelStyle != .push { cell.bezelStyle = .push }
     let bezel = NSRect(origin: .zero, size: cell.cellSize)
     func reachesEdge(_ rect: NSRect) -> Bool {
@@ -717,6 +718,7 @@ class SceneControlView: MacInterestControl {
   override func mouseDown(with event: NSEvent) {
     guard !isDisabled && !pointerEventsNone else { return }
     enclosingSessionView()?.flushPendingFocusOut()
+    focusMacList(self)
     setPressed(true)
   }
 
@@ -844,3 +846,6 @@ final class SceneProgressView: SceneBoxView {
     setAccessibilityValue(nil)
   }
 }
+
+// An app whose tabs can be a sidebar links the concrete overload.
+@inline(__always) private func pageBesideSidebar<T>(_: T) -> SessionView? { nil }

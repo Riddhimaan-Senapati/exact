@@ -160,6 +160,7 @@ impl SwiftHooks {
             out.push_str(
                 "@MainActor @inline(__always) func applyTransformOnlyHook(_ view: SessionView, _ revision: SceneRevision, _ tables: UInt64, _ whole: Bool) -> Bool { view.tryApplyTransformOnly(revision, tables: tables, whole: whole) }\n\
                  @MainActor @inline(__always) func applyTransformDeltaHook(_ view: SessionView, _ revision: SceneRevision) { view.applyTransformDelta(revision) }\n\
+                 @MainActor @inline(__always) func cornerCurveHook(_ view: SessionView, _ id: UInt32) -> CALayerCornerCurve { view.cornerCurve(id) }\n\
                  @MainActor @inline(__always) func syncTransformHook(_ view: SessionView, _ id: UInt32) { view.syncTransform(id) }\n\
                  @MainActor @inline(__always) func retireTransformHook(_ view: SessionView, _ id: UInt32) { view.retireTransform(id) }\n\
                  @MainActor @inline(__always) func resetRecycledTransform(_ view: SessionView, _ id: UInt32, _ child: UIView) { view.resetRecycledTransformView(id, child) }\n\
@@ -172,6 +173,13 @@ impl SwiftHooks {
             r"@MainActor @inline(__always)
 func withTabHints(_ host: SessionView, _ scene: Snapshot, _ update: ((UInt32) -> String?) -> Void) {
   update { host.controlHint($0, scene) }
+}
+",
+        );
+        out.when(
+            self.remote_tab_icons,
+            "@MainActor func tabShowsImage(_ host: SessionView, _ id: UInt32) -> Bool {
+  (host.snapshot?.row(id, .covered) as ExactSceneCovered?)?.whole == 1
 }
 ",
         );
@@ -239,6 +247,7 @@ func withTabHints(_ host: SessionView, _ scene: Snapshot, _ update: ((UInt32) ->
             self.delivery != DeliveryHooks::None && !shared_delivery => [DELIVERY_HOOKS];
             self.delivery == DeliveryHooks::Origin => [ORIGIN_DELIVERY_HOOKS];
             self.delivery == DeliveryHooks::Account => [account_delivery_hooks()];
+            self.delivery != DeliveryHooks::None && self.vectors => [PLAN_FILE_HOOKS];
         }
         if let Some(hooks) = &self.auth {
             out.push_str(hooks);
@@ -459,7 +468,7 @@ func withTabHints(_ host: SessionView, _ scene: Snapshot, _ update: ((UInt32) ->
         writeln!(out, "  @inline(__always) func isPoolableView(_ vt: UIView.Type) -> Bool {{ vt == {label}.self || vt == PlatformBox.self || vt == PlatformControl.self }}").unwrap();
         methods! { out, "@inline(__always) ";
             self.colour_scopes, "canPoolLayer(_ layer: CALayer) -> Bool" =>
-                "guard let s = layer as? ScopedPaintLayer else { return false }; s.traitOwner = nil; return true",
+                "guard let s = layer as? ScopedPaintLayer else { return false }; s.traitOwner = nil; s.paintedTraits = nil; return true",
                 "type(of: layer) == CALayer.self";
             self.appearance, "detachRecycledLayer(_ id: UInt32) -> CALayer?" => "layers.removeValue(forKey: id)", "nil";
             self.appearance, "adoptRecycledLayer(_ id: UInt32, _ layer: CALayer)" => "layers[id] = layer";
