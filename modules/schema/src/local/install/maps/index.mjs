@@ -69,7 +69,9 @@ class MapView {
     style.textContent = css + `
       .maplibregl-ctrl-bottom-left, .maplibregl-ctrl-bottom-right {
         bottom: var(--map-bottom, 0px);
-      }`;
+      }/*layers*/
+      [data-overlaps] { visibility: hidden }
+      [data-picture] { display: grid; border: 0; padding: 0; background: none }/*layers*/`;
     const container = element.ownerDocument.createElement('div');
     container.style.height = '100%';
     root.append(style, container);
@@ -266,33 +268,28 @@ class MapView {
   /*layers*/
   // Hide a marker that one with a higher priority covers, as MapKit does.
   separate = () => {
-    const pins = [...this.markers.values()].sort((a, b) => b.priority - a.priority || 0);
-    const ranked = pins.at(-1)?.priority < Infinity;
-    if (!ranked && !this.ranked) return;
-    this.ranked = ranked;
-    const boxes = pins.map(pin => pin.getElement().getBoundingClientRect());
+    if (!this.order) return;
+    const boxes = this.order.map(pin => pin.getElement().getBoundingClientRect());
     const kept = [];
-    pins.forEach((pin, i) => {
+    this.order.forEach((pin, i) => {
+      const button = pin.getElement();
       const { left, right, top, bottom } = boxes[i];
       const covered = pin.priority < Infinity
         && kept.some(b => left < b.right && b.left < right && top < b.bottom && b.top < bottom);
-      if (!covered) kept.push(boxes[i]);
-      const visibility = covered ? 'hidden' : '';
-      const { style } = pin.getElement();
-      if (style.visibility !== visibility) style.visibility = visibility;
-      if (covered) pin.getElement().blur();
+      if (button.toggleAttribute('data-overlaps', covered)) button.blur();
+      else kept.push(boxes[i]);
     });
   };
 
   picture(image) {
     if (image == null) return;
-    if (!Object.hasOwn(this.images, image)) {
-      throw Error(`Add ${image} to the app and write its path in the source. On the web a marker image is a file under assets/`);
-    }
-    return this.images[image];
+    if (Object.hasOwn(this.images, image)) return this.images[image];
+    throw Error(`Add ${image} to the app and write its path in the source. On the web a marker image is a file under assets/`);
   }
 
   setMarkers(pins) {
+    const doc = this.host.ownerDocument;
+    let ranked = false;
     for (const [id, pin] of this.markers) {
       if (!pins.has(id)) {
         pin.getElement().onclick = null;
@@ -304,7 +301,7 @@ class MapView {
       const offset = [offsetX ?? 0, offsetY ?? 0];
       let pin = this.markers.get(id);
       if (!pin) {
-        const button = this.host.ownerDocument.createElement('button');
+        const button = doc.createElement('button');
         button.type = 'button';
         button.onclick = () => this.events.emit('markerpress', id);
         pin = new maplibre.Marker({ element: button }).setLngLat(point).addTo(this.map);
@@ -313,28 +310,26 @@ class MapView {
       if (!same(pin.offset, offset)) pin.setOffset(pin.offset = offset);
       pin.priority = collisionPriority ?? Infinity;
       const button = pin.getElement();
+      if (pin.priority < Infinity) ranked = true;
+      else if (this.order) button.removeAttribute('data-overlaps');
       const text = label.trim() || id;
-      const picture = button.querySelector('img');
+      const picture = button.firstElementChild;
+      button.toggleAttribute('data-picture', !!src);
       // MapLibre centers the button on the place and cannot change that later.
       button.style.translate = src && anchor === 'bottom' ? '0 -50%' : '';
       if (src) {
-        const shown = picture ?? this.host.ownerDocument.createElement('img');
+        const shown = picture ?? doc.createElement('img');
         const scale = /@([23])x\.\w+$/.exec(image)?.[1] ?? 1;
         shown.alt = '';
         shown.onload = this.separate;
-        shown.style.cssText = 'display:block;zoom:' + 1 / scale;
+        shown.style.zoom = 1 / scale;
         if (shown.getAttribute('src') !== src) shown.src = src;
-        if (!picture) {
-          button.replaceChildren(shown);
-          button.style.cssText += ';border:0;padding:0;background:none';
-        }
-      } else if (picture || button.textContent !== text) {
-        button.textContent = text;
-        for (const name of ['border', 'padding', 'background']) button.style[name] = '';
-      }
+        if (!picture) button.replaceChildren(shown);
+      } else if (button.textContent !== text) button.textContent = text;
       const name = title?.trim() || text;
-      if (button.getAttribute('aria-label') !== name) button.setAttribute('aria-label', name);
+      if (button.ariaLabel !== name) button.ariaLabel = name;
     }
+    this.order = ranked ? [...this.markers.values()].sort((a, b) => b.priority - a.priority) : null;
     this.separate();
   }
 

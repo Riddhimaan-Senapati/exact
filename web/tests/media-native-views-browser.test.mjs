@@ -1087,23 +1087,32 @@ test('an unused preview adds no layers to the published camera', () => {
   }
 });
 
+// The callback runs in the page and mounts its published map.
+async function onMapPage(path, scenario) {
+  await openUrl(`http://127.0.0.1:${server.port}/${path}`, 'window.metro?.layers.length === 3');
+  return evaluate(`(async () => {
+    const asset = performance.getEntriesByType('resource').find(r => r.name.includes('/exact-pkg/local/maps/'));
+    const standard = ${path.startsWith('places/')};
+    const View = (await import(asset.name)).roster[standard ? 'Map' : 'map-view'].view;
+    const mount = (props, emit = () => {}, images) => new View({
+      element: document.body, implementation: {styleUrl: '/style.json', images}, props, events: {emit},
+    });
+    return (${scenario})(mount, standard);
+  })()`);
+}
+
 for (const site of ['metro', 'places']) {
   test(site + ' overlays change in place and the view retires its price button', async () => {
-    await openUrl(`http://127.0.0.1:${server.port}/${site}/?edit`, 'window.metro?.layers.length === 3');
-    const result = await evaluate(`(async () => {
-      const asset = performance.getEntriesByType('resource').find(r => r.name.includes('/exact-pkg/local/maps/'));
-      const standard = '${site}' === 'places';
-      const View = (await import(asset.name)).roster[standard ? 'Map' : 'map-view'].view;
+    const result = await onMapPage(`${site}/?edit`, async (mount, standard) => {
       const center = {latitude: 10, longitude: 20};
       const east = {...center, longitude: 21};
       const north = {...center, latitude: 11};
       const line = {id: 'metro', coordinates: [center, east], color: '#000000', width: 2, zIndex: 0};
-      const implementation = {styleUrl: '/style.json'};
-      const props = {...(standard ? {zoom: 13} : {...implementation, zoomLevel: 13}), center, polylines: [line],
+      const props = {...(standard ? {zoom: 13} : {styleUrl: '/style.json', zoomLevel: 13}), center, polylines: [line],
         polygons: [{...line, coordinates: [center, east, north], fillColor: '#ffffff', zIndex: 0}],
         markers: [{id: 'flat', coordinate: center, label: '$249'}]};
       const emitted = [];
-      const view = new View({element: document.body, implementation, props, events: {emit: (...args) => emitted.push(args)}});
+      const view = mount(props, (...args) => emitted.push(args));
       await Promise.resolve();
       const {map} = view;
       const {layers: [fill, stroke, route], pin} = map;
@@ -1134,7 +1143,7 @@ for (const site of ['metro', 'places']) {
       return {order, rejected, invalidPadding, unchanged, retained, points: source.geometry.coordinates, paint: route.paint,
         emitted: emitted.map(([name]) => name),
         released: pin.onclick === null && !pin.isConnected && view.markers.size === 0};
-    })()`);
+    });
     expect(result.order).toEqual(['fill', 'line', 'line', true]);
     expect(result.rejected).toEqual(['unavailable', 'Give MapPolyline two distinct points']);
     expect(result.invalidPadding).toEqual(['unavailable', expect.stringContaining('cameraPaddingBottom')]);
@@ -1148,14 +1157,10 @@ for (const site of ['metro', 'places']) {
 }
 
 test('standard map wraps bounds and ignores both echoes after two pans', async () => {
-  await openUrl(`http://127.0.0.1:${server.port}/places/?camera`, 'window.metro?.layers.length === 3');
-  const result = await evaluate(`(async () => {
-    const asset = performance.getEntriesByType('resource').find(r => r.name.includes('/exact-pkg/local/maps/'));
-    const View = (await import(asset.name)).roster.Map.view;
+  const result = await onMapPage('places/?camera', mount => {
     const regions = [];
     const props = {center: {latitude: 0, longitude: 0}, zoom: -1};
-    const view = new View({element: document.body, props, implementation: {styleUrl: '/style.json'},
-      events: {emit: (_, region) => regions.push(region)}});
+    const view = mount(props, (_, region) => regions.push(region));
     const {map} = view;
     const low = map.camera.zoom;
     view.setProps({...props, zoom: 23});
@@ -1176,18 +1181,14 @@ test('standard map wraps bounds and ignores both echoes after two pans', async (
     move(0, 0, -200, 200);
     view.destroy();
     return {low, high, stayed, returned, bounds: regions.map(({bounds: b}) => [b.west, b.east])};
-  })()`);
+  });
   expect(result).toEqual({low: 0, high: 22, stayed: true, returned: true, bounds: [[170, -170], [160, 180], [-180, 180]]});
 });
 
 test('standard map accepts an immediate return and a camera change during a gesture', async () => {
-  await openUrl(`http://127.0.0.1:${server.port}/places/?return`, 'window.metro?.layers.length === 3');
-  const result = await evaluate(`(async () => {
-    const asset = performance.getEntriesByType('resource').find(r => r.name.includes('/exact-pkg/local/maps/'));
-    const View = (await import(asset.name)).roster.Map.view;
+  const result = await onMapPage('places/?return', mount => {
     const at = (longitude, zoom) => ({center: {latitude: 10, longitude}, zoom});
-    const view = new View({element: document.body, props: at(10, 5), implementation: {styleUrl: '/style.json'},
-      events: {emit() {}}});
+    const view = mount(at(10, 5));
     const {map} = view;
     const jump = map.jumpTo.bind(map);
     map.jumpTo = camera => { jump(camera); map.moveend() };
@@ -1203,7 +1204,7 @@ test('standard map accepts an immediate return and a camera change during a gest
     view.setProps(at(60, 12));
     view.destroy();
     return {home, duringDrag: map.camera};
-  })()`);
+  });
   expect(result).toEqual({home: {center: [20, 10], zoom: 8}, duringDrag: {center: [60, 10], zoom: 12}});
 });
 
@@ -1225,52 +1226,42 @@ test('standard map draws packaged pictures and changes one in place', async () =
 });
 
 test('standard map hides a covered marker until there is room', async () => {
-  await openUrl(`http://127.0.0.1:${server.port}/places/?room`, 'window.metro?.layers.length === 3');
-  const result = await evaluate(`(async () => {
-    const asset = performance.getEntriesByType('resource').find(r => r.name.includes('/exact-pkg/local/maps/'));
-    const View = (await import(asset.name)).roster.Map.view;
+  const result = await onMapPage('places/?room', mount => {
     const coordinate = {latitude: 10, longitude: 20};
     const props = more => ({center: coordinate, zoom: 13, markers: [
       {id: 'station', coordinate, label: 'Central Station', collisionPriority: 1, ...more},
       {id: 'flat', coordinate, label: '$249'}]});
     const emitted = [];
     const double = 'assets/shop' + '@2x.png';
-    const view = new View({element: document.body, props: props(), implementation: {styleUrl: '/style.json', images: {'assets/shop.png': '/shop.png', [double]: '/shop.png'}},
-      events: {emit: (...args) => emitted.push(args)}});
-    const root = view.host.shadowRoot;
-    const [station, price] = ['station', 'flat'].map(id => view.markers.get(id).getElement());
-    const seen = () => [station, price].map(button => getComputedStyle(button).visibility);
-    const states = [seen()];
-    view.setProps(props({offsetX: 300}));
-    states.push(seen());
+    const view = mount(props(), (...args) => emitted.push(args),
+      {'assets/shop.png': '/shop.png', [double]: '/shop.png'});
+    const first = view.markers.get('station'), station = first.getElement(), price = view.markers.get('flat').getElement();
+    const visible = () => [station, price].filter(b => getComputedStyle(b).visibility === 'visible').map(b => b.ariaLabel);
+    const focus = () => station.getRootNode().activeElement === station;
+    const update = fields => { view.setProps(props(fields)); return visible() };
+    const pan = x => { station.style.left = x + 'px'; view.map.render(); return visible() };
+    const atPrice = visible(), beside = update({offsetX: 300});
     station.focus();
-    const focused = [root.activeElement === station];
-    view.setProps(props({collisionPriority: 2}));
-    states.push(seen());
-    focused.push(root.activeElement === station);
-    station.style.left = '300px';
-    view.map.render();
-    states.push(seen());
-    station.style.left = '0';
-    view.map.render();
-    view.setProps(props({collisionPriority: undefined}));
-    states.push(seen());
-    const first = view.markers.get('station');
-    const look = () => [station.childElementCount, station.textContent, station.style.translate, station.querySelector('img')?.style.zoom ?? ''];
-    const looks = [];
-    for (const image of ['assets/shop.png', double, undefined]) {
-      view.setProps(props({collisionPriority: undefined, image, anchor: 'bottom'}));
-      looks.push(look());
-    }
+    const states = {
+      atPrice, beside, focused: focus(),
+      ranked: update({collisionPriority: 2}), blurred: !focus(),
+      afterPan: pan(300), afterReturn: pan(0), required: update({collisionPriority: undefined}),
+    };
+    const looks = ['assets/shop.png', double, undefined].map(image => {
+      update({collisionPriority: undefined, image, anchor: 'bottom'});
+      return [station.childElementCount, station.textContent, station.style.translate, station.querySelector('img')?.style.zoom ?? ''];
+    });
     const kept = view.markers.get('station') === first && station.isConnected;
-    view.setProps(props({collisionPriority: 1000}));
-    view.setProps(props({image: 'assets/none.png'}));
+    update({collisionPriority: 1000});
+    update({image: 'assets/none.png'});
     view.destroy();
-    return {states, focused, looks, kept, emitted: emitted.map(([name, why]) => name + ': ' + why.slice(0, 26))};
-  })()`);
-  const [both, one] = [['visible', 'visible'], ['hidden', 'visible']];
-  expect(result.states).toEqual([one, both, one, both, both]);
-  expect(result.focused).toEqual([true, false]);
+    return {states, looks, kept, emitted: emitted.map(([name, why]) => name + ': ' + why.slice(0, 26))};
+  });
+  const both = ['Central Station', '$249'], one = ['$249'];
+  expect(result.states).toEqual({
+    atPrice: one, beside: both, focused: true, ranked: one, blurred: true,
+    afterPan: both, afterReturn: one, required: both,
+  });
   expect(result.looks).toEqual([[1, '', '0px -50%', '1'], [1, '', '0px -50%', '0.5'], [0, 'Central Station', '', '']]);
   expect(result.kept).toBe(true);
   expect(result.emitted).toEqual(['unavailable: Use a collisionPriority fr', 'unavailable: Add assets/none.png to the']);
