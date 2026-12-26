@@ -129,6 +129,7 @@ public final class GestureHandoffTest {
     }
 
     public static void main(String[] args) throws ReflectiveOperationException {
+        WindowBarsTest.run();
         movingCanvas();
         measuredWidth();
         var c = begin();
@@ -162,6 +163,8 @@ public final class GestureHandoffTest {
         PressFeedbackTest.run();
         KeyframesTest.run();
         KeyboardDismissalTest.run();
+        PullRefreshTest.run();
+        KeySurfaceTest.run();
         System.out.println("GestureHandoffTest passed");
     }
 }
