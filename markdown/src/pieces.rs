@@ -368,19 +368,38 @@ pub fn pieces(source: &str) -> Vec<Piece> {
 /// The pieces with `atoms` recognized: each atom one piece whose text is its
 /// label, its runs of white space one space (LLP 1045.000 D4, D6).
 pub fn pieces_with(source: &str, atoms: &Atoms) -> Vec<Piece> {
-    flatten(source, atoms, &analyze_for_pieces(source, atoms, false))
+    flatten(
+        source,
+        atoms,
+        &analyze_for_pieces(source, atoms, false),
+        false,
+    )
+}
+
+/// [`pieces_with`] for a reader that maps its text back to the source: each
+/// character reference is a piece of its own, over its whole source, so every
+/// other piece counts the same offsets as its source within a line.
+pub fn pieces_mapped(source: &str, atoms: &Atoms) -> Vec<Piece> {
+    flatten(
+        source,
+        atoms,
+        &analyze_for_pieces(source, atoms, false),
+        true,
+    )
 }
 
 /// The pieces of a cell of [`Segment::Table`](crate::Segment::Table) drawn
-/// apart from its table, where `\|` is a pipe even in a code span (GFM §4.10).
+/// apart from its table, where `\|` is a pipe even in a code span (GFM §4.10),
+/// cut as [`pieces_mapped`] cuts them.
 pub fn pieces_cell(cell: &str, atoms: &Atoms) -> Vec<Piece> {
-    flatten(cell, atoms, &analyze_for_pieces(cell, atoms, true))
+    flatten(cell, atoms, &analyze_for_pieces(cell, atoms, true), true)
 }
 
 pub(crate) fn flatten(
     source: &str,
     atoms: &Atoms,
     analysis: &crate::style::Analysis,
+    mapped: bool,
 ) -> Vec<Piece> {
     let offsets = crate::offsets::Offsets::new(source);
     let mut out: Vec<Piece> = Vec::with_capacity(analysis.blocks.len() * 2);
@@ -392,7 +411,7 @@ pub(crate) fn flatten(
     let mut remaining_hidden = analysis.hidden.as_slice();
     let mut remaining_replaced = analysis.replaced.as_slice();
     let mut remaining_atoms = analysis.atoms.as_slice();
-    let mut references = analysis.references.iter().peekable();
+    let mut remaining_references = analysis.references.as_slice();
     for (n, block) in blocks.iter().enumerate() {
         let (kind, depth, quote) = (&block.kind, block.depth as usize, block.quote as usize);
         // Spacing: none inside a run of list items or code lines, a short line
@@ -502,11 +521,12 @@ pub(crate) fn flatten(
         let mut hidden = block_ranges(&mut remaining_hidden, &range, |r| r);
         let mut replaced = block_ranges(&mut remaining_replaced, &range, |r| &r.0);
         let mut found = block_ranges(&mut remaining_atoms, &range, |a| &a.range);
+        let mut references = block_ranges(&mut remaining_references, &range, |r| &r.0);
         if spans.is_empty()
             && hidden.is_empty()
             && replaced.is_empty()
             && found.is_empty()
-            && references.peek().is_none_or(|(r, _)| r.start >= range.end)
+            && references.is_empty()
         {
             if range.start < range.end {
                 push_text_run(
@@ -542,9 +562,13 @@ pub(crate) fn flatten(
         for (r, _) in replaced {
             cuts.extend([r.start, r.end]);
         }
+        for (r, _) in references {
+            cuts.extend([r.start, r.end]);
+        }
         cuts.retain(|&c| c >= range.start && c <= range.end);
         cuts.sort_unstable();
         cuts.dedup();
+        let mut apart = false;
         for pair in cuts.windows(2) {
             let (start, end) = (pair[0], pair[1]);
             // All range endpoints are cuts. The first unexpired range is
@@ -553,6 +577,7 @@ pub(crate) fn flatten(
             advance_ranges(&mut replaced, start, |r| &r.0);
             advance_ranges(&mut spans, start, |s| &s.0);
             advance_ranges(&mut found, start, |a| &a.range);
+            advance_ranges(&mut references, start, |r| &r.0);
             if let Some(a) = found
                 .first()
                 .filter(|a| a.range.start <= start && end <= a.range.end)
@@ -597,35 +622,24 @@ pub(crate) fn flatten(
             let span = spans
                 .first()
                 .filter(|(r, _, _)| r.start <= start && end <= r.end);
-            // A reference is a piece of its own, so that in every other piece
-            // the text and its source keep the same offsets. An atom's or a
-            // hidden range's are passed over.
-            while references.next_if(|(r, _)| r.start < start).is_some() {}
-            let (mut at, mut apart) = (start, false);
-            while at < end {
-                let mut utf8 = [0; 4];
-                let next = references.peek().map_or(end, |(r, _)| r.start.min(end));
-                let read = references.next_if(|(r, _)| r.start == at);
-                let (text, to) = match read {
-                    Some((r, c)) => (&*c.encode_utf8(&mut utf8), r.end),
-                    None => (&source[at..next], next),
-                };
-                push_text_run(
-                    &mut out,
-                    text,
-                    &bars,
-                    list,
-                    mono,
-                    scale,
-                    weight,
-                    role,
-                    indent,
-                    span,
-                    offsets.range16(&(at..to)),
-                    apart || read.is_some(),
-                );
-                (at, apart) = (to, read.is_some());
-            }
+            let read = references.first().filter(|(r, _)| r.start == start);
+            let mut utf8 = [0; 4];
+            let text = read.map_or(&source[start..end], |(_, c)| c.encode_utf8(&mut utf8));
+            push_text_run(
+                &mut out,
+                text,
+                &bars,
+                list,
+                mono,
+                scale,
+                weight,
+                role,
+                indent,
+                span,
+                offsets.range16(&(start..end)),
+                mapped && (apart || read.is_some()),
+            );
+            apart = read.is_some();
         }
         push_newline(&mut out, indent, 1.0);
     }

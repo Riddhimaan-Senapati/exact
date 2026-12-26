@@ -53,7 +53,7 @@ pub fn reply_runs(source: &str) -> Option<Vec<ReplyRun>> {
     {
         return literal();
     }
-    let pieces = flatten(source, &atoms, &analysis);
+    let pieces = flatten(source, &atoms, &analysis, false);
     if !(1..=32).contains(&pieces.len()) {
         return literal();
     }

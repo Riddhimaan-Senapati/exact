@@ -15,8 +15,9 @@ const MAX_LEN: usize = 10;
 /// The character that the reference at the start of `text` stands for, and the
 /// reference's length in bytes, all of them ASCII (CommonMark 0.31.2 §2.5).
 pub(crate) fn reference(text: &str) -> Option<(char, usize)> {
-    let end = text.bytes().take(MAX_LEN).position(|b| b == b';')?;
-    let name = text[..end].strip_prefix('&')?;
+    let text = text.strip_prefix('&')?;
+    let end = text.bytes().take(MAX_LEN - 1).position(|b| b == b';')?;
+    let name = &text[..end];
     let c = if let Some(number) = name.strip_prefix('#') {
         let hex = number.starts_with('x') || number.starts_with('X');
         let (digits, radix, max) = if hex {
@@ -40,7 +41,7 @@ pub(crate) fn reference(text: &str) -> Option<(char, usize)> {
             rest.next().filter(|_| rest.as_str().is_empty())
         })?
     };
-    Some((c, end + 1))
+    Some((c, end + 2))
 }
 
 /// `target` with its references read, and its backslash escapes if `escapes`.

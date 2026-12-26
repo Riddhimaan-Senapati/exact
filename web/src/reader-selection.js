@@ -8,11 +8,9 @@ function readerSelection(node,local,source){
       let last=0;
       for(const [length,a,b] of node._ranges){
         if(i<length||(i===length&&end)){
-          // A character reference draws one character, such as `<` for `&lt;`,
-          // so both its ends are exact.
-          const whole=length<3&&i%length===0;
-          if(source&&(a==null||b-a!==length&&!whole))return;
-          return a==null?last:whole&&i?b:Math.min(a+i,b);
+          // A character reference draws one character, so only its ends have a place.
+          if(source&&(a==null||b-a!==length&&length>2))return;
+          return a==null?last:i<length?Math.min(a+i,b):b;
         }
         i-=length;
         if(b!=null)last=b;

@@ -828,7 +828,7 @@ impl Scanner<'_> {
         let end = (h..hi)
             .find(|&k| self.ch(k).is_whitespace() || matches!(self.ch(k), '<' | '>'))
             .unwrap_or(hi);
-        let j = self.trim(false, h, end, false);
+        let j = self.trim(h, end, false);
         (j > h).then(|| {
             if i >= self.url.code_end
                 && (!self.cm_stack.is_empty() || self.gfm_url_end(i, hi) != Some(j))
@@ -1125,8 +1125,8 @@ impl Scanner<'_> {
         }
     }
 
-    /// Trims trailing URL punctuation (`gfm` also strips `&[A-Za-z0-9]+;` entities).
-    fn trim(&self, gfm: bool, lo: usize, mut end: usize, all: bool) -> usize {
+    /// Trims the punctuation and character references at the end of a URL (GFM §6.9).
+    fn trim(&self, lo: usize, mut end: usize, all: bool) -> usize {
         let d = |c: &(usize, char)| isize::from(c.1 == ')') - isize::from(c.1 == '(');
         let mut parens = usize::MAX;
         if !all {
@@ -1134,14 +1134,14 @@ impl Scanner<'_> {
         }
         while end > lo {
             match self.ch(end - 1) {
-                ';' if gfm => {
+                ';' => {
                     let s = end - 1;
                     end = match (lo..s).rev().find(|&k| !self.ch(k).is_ascii_alphanumeric()) {
                         Some(k) if k + 1 < s && self.ch(k) == '&' => k,
                         _ => s,
                     };
                 }
-                '?' | '!' | '.' | ',' | ':' | ';' | '*' | '_' | '~' | '\'' | '"' => end -= 1,
+                '?' | '!' | '.' | ',' | ':' | '*' | '_' | '~' | '\'' | '"' => end -= 1,
                 ')' if parens > 0 => (parens, end) = (parens - 1, end - 1),
                 _ => break,
             }
@@ -1378,15 +1378,15 @@ impl Scanner<'_> {
                     _ => k += 1,
                 }
             }
-            let fl = self.trim(true, h, k, true);
+            let fl = self.trim(h, k, true);
             let u = &mut self.url;
             (u.end, u.is_fn, u.floor, u.next_ws) = (k, is_fn, fl, ws);
         }
         let (tok_hi, fl) = (self.url.end, self.url.floor);
         debug_assert!(tok_hi >= h && fl >= h);
         let auth_hi = |bound: usize| if self.url.is_fn { tok_hi } else { bound };
-        let j = (fl > h && self.valid_auth(h, auth_hi(fl), fl))
-            .then(|| self.trim(true, h, tok_hi, false))?;
+        let j =
+            (fl > h && self.valid_auth(h, auth_hi(fl), fl)).then(|| self.trim(h, tok_hi, false))?;
         debug_assert!(j >= fl && j <= tok_hi && !matches!(self.ch(j - 1), '*' | '_' | '~'));
         (j == fl || self.valid_auth(h, auth_hi(j), j)).then_some(j)
     }

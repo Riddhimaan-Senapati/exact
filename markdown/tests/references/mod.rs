@@ -97,6 +97,10 @@ fn an_address_is_the_one_its_references_spell() {
         assert_eq!(href(source), target, "{source}");
     }
     assert_eq!(drawn("<https://e.org/?a&amp;b>"), "https://e.org/?a&b");
+    // GFM ends a bare URL before the references that close it.
+    let closed = "&quot; https://e.org/a&nbsp;&gt;&nosuch;.";
+    assert_eq!(href(closed), "https://e.org/a");
+    assert_eq!(drawn(closed), "\" https://e.org/a\u{a0}>&nosuch;.");
     // A host refuses an address by what this returns, so a scheme cannot hide.
     let plain = "[x](javascript:alert(1))";
     for hidden in [
@@ -127,11 +131,21 @@ fn a_figure_reads_the_references_of_its_address() {
     assert_eq!(spoken(&alt), r"see Q&A \&lt;");
 }
 
-/// A piece's text and source keep the same offsets, except a reference's own.
+/// One link stays one run, so a host makes one link of it.
 #[test]
-fn a_reference_is_a_piece_over_its_whole_source() {
+fn a_reference_joins_the_text_around_it() {
+    let runs = pieces("a&lt;b [Q&amp;A](u)");
+    let texts: Vec<_> = runs.iter().map(|p| p.text.as_str()).collect();
+    assert_eq!(texts, ["a<b ", "Q&A"]);
+    assert_eq!(runs[1].source, Some(Range::new(8, 15)));
+}
+
+/// A mapped piece's text and source keep the same offsets, except a reference's own.
+#[test]
+fn a_mapped_reference_is_a_piece_over_its_whole_source() {
     let source = "🌊 10&nbsp;km &lt;&gt; **a&amp;b**";
-    let runs = pieces(source);
+    let runs = pieces_mapped(source, &Atoms::default());
+    assert_eq!(spoken(&runs), plain(source));
     let mut read = Vec::new();
     for p in &runs {
         let written = utf16(source, p.source.unwrap());
