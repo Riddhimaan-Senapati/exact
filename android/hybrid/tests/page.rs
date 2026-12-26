@@ -179,7 +179,13 @@ component App:
             button "Sidebar" press=turn testId="turn"
             input value=wide input=type aria-label="Width" testId="wide"
 "#;
-    let plan = contract::compile(source).unwrap().encode();
+    // Android delivers keys to a box only in a build that links their receiver.
+    let source = if cfg!(all(exact_native, exact_key_routes)) {
+        source.to_owned()
+    } else {
+        source.replace(" tabindex=0 keydown=key", "")
+    };
+    let plan = contract::compile(&source).unwrap().encode();
     let wide = Viewport {
         width: 1024.,
         ..viewport()
@@ -207,8 +213,7 @@ component App:
     let edit = |session: &mut Session, (revision, node, generation), value: &str| {
         session.text(revision, node, generation, value.into(), 1)
     };
-    // Android delivers keys only in a build that links their receiver.
-    #[cfg(all(exact_native, exact_own_spinbutton))]
+    #[cfg(all(exact_native, exact_key_routes))]
     let key = |session: &mut Session, (revision, node, generation), value: &str| {
         let kind = exact_scene::NativeEvent::Key as u32;
         session.native_event(revision, node, generation, kind, value.into(), 1)
@@ -217,9 +222,9 @@ component App:
     let steps: &[(&str, Send, &str, f32)] = &[
         ("turn", press, "", 0.),
         ("turn", press, "", 320.),
-        #[cfg(all(exact_native, exact_own_spinbutton))]
+        #[cfg(all(exact_native, exact_key_routes))]
         ("detail", key, "[\nBracketLeft\nfalse\nfalse", 0.),
-        #[cfg(all(exact_native, exact_own_spinbutton))]
+        #[cfg(all(exact_native, exact_key_routes))]
         ("detail", key, "[\nBracketLeft\nfalse\nfalse", 320.),
         ("wide", edit, "280", 280.),
         ("wide", edit, "", 320.),
