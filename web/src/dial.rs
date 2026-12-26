@@ -13,6 +13,11 @@ pub(crate) fn enabled(plan: &Plan) -> bool {
     !plan.dials.is_empty()
 }
 
+/// Whether derive `id` is the value of a dial, which the page computes at each turn.
+pub(crate) fn evaluates(plan: &Plan, id: usize) -> bool {
+    plan.dials.iter().any(|dial| dial.value.0 as usize == id)
+}
+
 /// The text of token `index` in `tuple`, when it follows a dial.
 fn formula<'a>(plan: &'a Plan, index: usize, tuple: u32) -> Option<&'a str> {
     let row = &plan.theme[index];
@@ -104,9 +109,10 @@ fn kept(plan: &Plan, census: &Census, dial: &DialsRow) -> Option<u32> {
 
 /// The script that gives each kept dial its saved value before the first paint. It
 /// computes the value with the dial's own derive, as the page does when it starts. A
-/// page with sign-in keeps a value for each account, so it waits for the account.
+/// page with sign-in keeps a value for each account, so it waits for the account. The
+/// markup of a request goes into a published document, which has the script.
 pub(crate) fn head(plan: &Plan, census: &Census) -> Result<String, String> {
-    if crate::admission::auth::declared(plan) {
+    if census.markup_only || crate::admission::auth::declared(plan) {
         return Ok(String::new());
     }
     let mut rows = Vec::new();

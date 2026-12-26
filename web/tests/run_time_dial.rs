@@ -386,6 +386,60 @@ fn a_kept_dial_is_read_in_the_head_of_every_document() {
     }
 }
 
+/// A dial that no page sets yet, in an app with a page for each document of a list.
+const UNSET_APP: &str = r##"routes nav:
+  home "/" render=build
+  doc "/docs/:slug" render=build pages=["one"]
+  notfound render=build
+
+component App:
+  state count = 0
+  action more:
+    count = count + 1
+  derive route = top(nav)
+  view:
+    column background-color="bg.page" color="text.primary":
+      row background-color="primary.fill" testId="row":
+        text route.url testId="text"
+      if route.name == "home":
+        button `More ${count}` press=more
+"##;
+
+/// The page computes each dial when it starts, also where nothing sets or shows its value.
+#[test]
+fn a_dial_that_nothing_sets_is_published() {
+    let temp = tempfile::tempdir().unwrap();
+    for (name, design, scripts) in [("fixed", DESIGN, 0), ("kept", &kept(), 3)] {
+        let source = app(&temp.path().join(name), design, UNSET_APP);
+        let out = temp.path().join(format!("{name}-site"));
+        publish(&source, &out, false, None);
+        let pages = documents(&out);
+        assert_eq!(pages.len(), 3);
+        let found = pages.iter().filter(|(_, html)| head_script(html).is_some());
+        assert_eq!(found.count(), scripts, "{name}");
+    }
+}
+
+/// An embedded app keeps no state, so its files name neither the storage nor the key.
+#[test]
+fn an_embedded_app_keeps_no_dial() {
+    let temp = tempfile::tempdir().unwrap();
+    let out = temp.path().join("embed");
+    let built = exact_static_web::build_embed(
+        &exact_static_web::Build {
+            app: app(&temp.path().join("app"), &kept(), APP),
+            out: out.clone(),
+            development: false,
+            fragment: None,
+        },
+        &Default::default(),
+    );
+    assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+    let script = std::fs::read_to_string(out.join("index.js")).unwrap();
+    assert!(script.contains("--exact-dial-hue"));
+    assert!(!script.contains("localStorage") && !script.contains(KEY));
+}
+
 /// `app.json` cannot give a dial another key: the head reads only its own.
 #[test]
 fn a_kept_dial_has_no_declared_settings_key() {
@@ -476,6 +530,7 @@ fn run_time_dial_publications() {
         ("crowd", DESIGN, CROWD_APP),
         ("kept", &kept(), APP),
         ("kept-routed", &kept(), ROUTED_APP),
+        ("kept-unset", &kept(), UNSET_APP),
         ("kept-parts", &kept(), PARTS_APP),
         ("kept-request", &kept(), REQUEST_APP),
         ("kept-policy", &kept(), &policed),

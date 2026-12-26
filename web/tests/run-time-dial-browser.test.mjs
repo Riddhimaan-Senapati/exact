@@ -372,6 +372,8 @@ const PAGES = [
   ['kept-true', '/'],
   // It has no slider.
   ['kept-routed-false', '/about'],
+  // Nothing in the app sets the dial.
+  ['kept-unset-false', '/'],
   // A server rendered it for the request.
   ['kept-request-false', '/products/7'],
   ['kept-policy-false', '/'],
