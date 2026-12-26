@@ -5318,7 +5318,8 @@
       "cursor",
       "content_visibility",
       "contain_intrinsic_height",
-      "direction"
+      "direction",
+      "mode"
     ],
     "heading": [
       "line_height",

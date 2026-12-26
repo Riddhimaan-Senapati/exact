@@ -1,5 +1,5 @@
 //! Which designs with axes each native host takes.
-use super::{finding, run};
+use super::run;
 
 const HOSTS: [&str; 5] = ["ios", "macos", "android", "linux", "windows"];
 
@@ -32,10 +32,13 @@ const COLOUR: &str = "  surface.page = light-dark(#ffffff, #000000)
 
 #[test]
 fn every_native_host_takes_an_axis_that_changes_colours() {
-    for host in HOSTS {
-        let report = check(host, COLOUR, "");
-        assert_eq!(report.exit_code, 0, "{host}: {:?}", report.findings);
-    }
+    let pin = " -exact-mode=\"dark-style=dim\"";
+    let cases = HOSTS.into_iter().flat_map(|host| [(host, ""), (host, pin)]);
+    let refused: Vec<_> = cases
+        .map(|(host, view)| (host, view, check(host, COLOUR, view)))
+        .filter(|(_, _, report)| report.exit_code != 0)
+        .collect();
+    assert!(refused.is_empty(), "{refused:#?}");
 }
 
 #[test]
@@ -63,22 +66,6 @@ fn a_native_host_names_each_other_token_that_an_axis_changes() {
         };
         assert!(
             report.findings.iter().any(named),
-            "{host}: {:?}",
-            report.findings
-        );
-    }
-}
-
-#[test]
-fn a_native_host_refuses_a_pinned_mode() {
-    for host in HOSTS {
-        let report = check(host, COLOUR, " -exact-mode=\"dark-style=dim\"");
-        assert_eq!(report.exit_code, 1, "{host}");
-        let refused = |f: &exact_diag::Diagnostic| {
-            f.actual.as_deref() == Some("style.mode") || f.message.contains("the style `mode`")
-        };
-        assert!(
-            report.findings.iter().any(refused),
             "{host}: {:?}",
             report.findings
         );

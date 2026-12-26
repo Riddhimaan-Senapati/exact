@@ -151,7 +151,7 @@ component App:
         text "Always Black"
 ```
 
-`axes` and `setMode` work on every host. In a native app, a mode changes only colour tokens. If a `when` line changes a length, a number or a shadow, `exact check` names the token and refuses the app on iOS, Android, macOS, Linux and Windows. `-exact-mode` works only on the web. On every host, the app opens in the default modes. An axis cannot be named `scheme`, `contrast` or `color-scheme`, because the host sets those.
+`axes`, `setMode` and `-exact-mode` work on every host. In a native app, a mode changes only colour tokens. If a `when` line changes a length, a number or a shadow, `exact check` names the token and refuses the app on iOS, Android, macOS, Linux and Windows. The app opens in the default modes. An axis cannot be named `scheme`, `contrast` or `color-scheme`, because the host sets those.
 
 ## Dials
 

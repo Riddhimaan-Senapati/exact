@@ -970,6 +970,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
                         | GlassTint
                         | TintColor
                         | ColorScheme
+                        | Mode
                         | AccentColor
                         | CaretColor
                         | PositionType

@@ -260,3 +260,82 @@ fn an_edited_design_keeps_the_mode() {
     present(&mut app.engine, &mut app.scene);
     assert_eq!(app.background("bar"), [0xffffffff, 0x223344ff]);
 }
+
+/// A pin holds its subtree in a mode on the axes it names. An inner pin wins on its own axis,
+/// and text that inherits its colour takes the colour of the mode around it.
+#[test]
+fn a_pin_holds_its_subtree_in_a_mode() {
+    let design = "forma modes
+
+axes
+  dark-style = black | dim  under scheme=dark
+  brand = blue | green
+
+theme
+  surface.page = light-dark(#ffffff, #000000)
+    when dark-style=dim: light-dark(#ffffff, #15202b)
+  accent.fill = #1d9bf0
+    when brand=green: #00ba7c
+";
+    let box_of = |id: &str| {
+        format!("column background-color=\"surface.page\" border-top=\"1px solid accent.fill\" testId=\"{id}\" height=10")
+    };
+    let source = format!(
+        r#"component App:
+  state preview = "dark-style=dim"
+  action choose(pin: string):
+    preview = pin
+  action dim:
+    setMode("dark-style", "dim")
+  action green:
+    setMode("brand", "green")
+  view:
+    column color="surface.page":
+      {window}
+      column -exact-mode="dark-style=dim":
+        {dim}
+        text "Inherited" testId="text"
+        column -exact-mode="brand=green dark-style=black":
+          {inner}
+      column -exact-mode=(preview == "" ? "" : "dark-style=dim"):
+        {chosen}
+      button "None" press=choose("") testId="none"
+      button "Dim" press=dim testId="set-dim"
+      button "Green" press=green testId="set-green"
+"#,
+        window = box_of("window"),
+        dim = box_of("dim"),
+        inner = box_of("inner"),
+        chosen = box_of("chosen"),
+    );
+    let mut app = Shown::open(&compile(design, &source));
+    let shown = |app: &mut Shown| {
+        let text = app.node("text");
+        let ink = app.scene.row::<exact_scene::TextColour>(text).unwrap().0;
+        assert_eq!([ink.light, ink.dark], [0xffffffff, 0x15202bff]);
+        ["window", "dim", "inner", "chosen"].map(|id| {
+            let node = app.node(id);
+            let (paint, _) = app.scene.row::<exact_scene::Paint>(node).unwrap();
+            [paint.background_dark, paint.top_dark]
+        })
+    };
+    const BLACK: u32 = 0x000000ff;
+    const DIM: u32 = 0x15202bff;
+    const BLUE: u32 = 0x1d9bf0ff;
+    const GREEN: u32 = 0x00ba7cff;
+    let (pinned, inner) = ([DIM, BLUE], [BLACK, GREEN]);
+    assert_eq!(shown(&mut app), [[BLACK, BLUE], pinned, inner, pinned]);
+    app.press("none");
+    assert_eq!(
+        shown(&mut app),
+        [[BLACK, BLUE], pinned, inner, [BLACK, BLUE]]
+    );
+    app.press("set-green");
+    let pinned = [DIM, GREEN];
+    assert_eq!(
+        shown(&mut app),
+        [[BLACK, GREEN], pinned, inner, [BLACK, GREEN]]
+    );
+    app.press("set-dim");
+    assert_eq!(shown(&mut app), [pinned, pinned, inner, pinned]);
+}

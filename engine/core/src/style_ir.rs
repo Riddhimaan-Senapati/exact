@@ -128,6 +128,8 @@ impl StylePropId {
     pub const ORDER: Self = Self(101);
     pub const OVERSCROLL_BEHAVIOR_Y: Self = Self(102);
     pub const TEXT_FIT: Self = Self(103);
+    /// The modes that a box pins, as [`modes::Modes::pin`] packs them.
+    pub const MODE: Self = Self(104);
     const INLINE_MASK: u128 =
         (1u128 << Self::INSET_INLINE_END.0) - (1u128 << (Self::PAD_INLINE_START.0 - 1));
     const LAST_SHARED: Self = if cfg!(exact_item_order) {
@@ -141,7 +143,9 @@ impl StylePropId {
     };
 
     const OVERSCROLLS: bool = cfg!(any(not(exact_core_product), exact_host_appkit));
-    const LAST: Self = if cfg!(exact_text_fit) {
+    const LAST: Self = if cfg!(exact_theme_modes) {
+        Self::MODE
+    } else if cfg!(exact_text_fit) {
         Self::TEXT_FIT
     } else if Self::OVERSCROLLS {
         Self::OVERSCROLL_BEHAVIOR_Y
@@ -154,6 +158,8 @@ impl StylePropId {
         match self {
             Self::OVERSCROLL_BEHAVIOR_Y => Self::OVERSCROLLS,
             Self::TEXT_FIT => cfg!(exact_text_fit),
+            #[cfg(exact_theme_modes)]
+            Self::MODE => true,
             _ => self.0 >= 0x8000 || (Self::WIDTH.0..=Self::LAST_SHARED.0).contains(&self.0),
         }
     }
@@ -363,6 +369,8 @@ impl StylePropId {
             Self::TEXT_FIT => {
                 matches!(v, Factor(n) if f32::from_bits(n) > 0. && f32::from_bits(n) <= 100.)
             }
+            #[cfg(exact_theme_modes)]
+            Self::MODE => matches!(v, Keyword(_)),
             Self::OPACITY => matches!(
                 v,
                 Factor(bits) if f32::from_bits(bits).is_finite()
@@ -1250,6 +1258,8 @@ impl ComputedStyle {
             (p, v) if p.scroll_spacing() => self.set_extension(p, v)?,
             #[cfg(exact_text_fit)]
             (P::TEXT_FIT, v) => self.set_extension(p, v)?,
+            #[cfg(exact_theme_modes)]
+            (P::MODE, v) => self.set_extension(p, v)?,
             #[cfg(exact_grid_rows)]
             (P::GRID_ROWS, v) => self.set_extension(p, v)?,
             #[cfg(exact_item_order)]

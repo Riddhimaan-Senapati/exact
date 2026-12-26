@@ -363,6 +363,11 @@ fn set(
             }))
         };
     }
+    #[cfg(exact_theme_modes)]
+    if id == K::Mode {
+        let pin = exact_core_plan::modes::pin(plan, value.as_str()?);
+        return Some(Declaration::Set(pin));
+    }
     if id == K::ControlSize || id == K::ControlCornerStyle {
         let prop = if id == K::ControlSize {
             StylePropId::CONTROL_SIZE

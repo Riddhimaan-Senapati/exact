@@ -143,6 +143,7 @@ macro_rules! admission {
                     StyleId::FontStyle => Some("FONT_STYLE"),
                     StyleId::FontVariantNumeric => Some("FONT_VARIANT_NUMERIC"),
                     StyleId::FontFamily => Some("FONT_FAMILY"),
+                    StyleId::Mode if modes => Some("MODE"),
                     _ => None,
                 };
                 if let Some(prop) = text {

@@ -30,6 +30,11 @@ impl Modes {
         self.inks.get(row + usize::from(mode)).copied()
     }
 
+    /// What a box declares to show its subtree in `mode` on the axes of `mask`.
+    pub fn pin(mask: u8, mode: u8) -> StyleValue {
+        StyleValue::Keyword(u16::from_le_bytes([mode & mask, mask]))
+    }
+
     /// Give a box computed under `parent` its mode, and its text the colour of that mode.
     pub(crate) fn resolve(
         &self,
@@ -37,6 +42,10 @@ impl Modes {
         parent: Option<&ComputedStyle>,
     ) -> Result<(), CoreFault> {
         style.mode = parent.map_or(self.window, |p| p.mode);
+        if let Some(StyleValue::Keyword(pin)) = style.extension(StylePropId::MODE) {
+            let [mode, mask] = pin.to_le_bytes();
+            style.mode = style.mode & !mask | mode;
+        }
         let token = style.ink;
         if token != 0 {
             let value = self.ink(token, style.mode).ok_or(MalformedStyle)?;

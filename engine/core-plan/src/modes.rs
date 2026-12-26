@@ -86,6 +86,19 @@ fn set(p: &Plan, mode: u8, name: &str, value: &str) -> Option<u8> {
     Some(mode & !axis.mask | (at << axis.shift) as u8)
 }
 
+/// The modes that `-exact-mode` pins, `axis=value` for each axis it names. A pin the design
+/// does not declare pins nothing, as on the web.
+pub fn pin(p: &Plan, text: &str) -> StyleValue {
+    let mut words = text.split([' ', ',']).filter(|word| !word.is_empty());
+    let pinned = words.try_fold((0, 0), |(mask, mode), word| {
+        let (name, value) = word.split_once('=')?;
+        let axis = axes(p).find(|axis| axis.name == name && mask & axis.mask == 0)?;
+        Some((mask | axis.mask, set(p, mode, name, value)?))
+    });
+    let (mask, mode) = pinned.unwrap_or_default();
+    Modes::pin(mask, mode)
+}
+
 /// Whether a mode changes this token, and the engine can follow it.
 pub fn follows(row: &ThemeRow) -> bool {
     row.kind == 0 && row.slices.len != 0
