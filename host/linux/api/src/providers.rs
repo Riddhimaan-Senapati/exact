@@ -102,7 +102,7 @@ impl ReminderLinks {
         {
             "other native modules and views"
         } else if self.features.len() > 1 && uses(&|package| package == clipboard::PACKAGE_ID) {
-            "readText and the other calls of @exact/clipboard from an app with collections or app.ts"
+            "any clipboard call but writeText from an app with collections or app.ts"
         } else {
             return Ok(());
         };

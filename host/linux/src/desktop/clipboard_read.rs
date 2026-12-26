@@ -1,4 +1,4 @@
-//! Answer the calls of `@exact/clipboard` in the window that sent them (LLP 1172.008 E3).
+//! Answer the clipboard package in the window that sent the call (LLP 1172.008 E3).
 use crate::providers::{Json, Notice, Package, Sender};
 use exact_module_schema::local::clipboard::{CHANGES, MAX_READ_BYTES, READ_TEXT};
 use futures_channel::mpsc::{unbounded, UnboundedReceiver};
