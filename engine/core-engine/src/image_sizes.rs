@@ -275,6 +275,11 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         {
             return false;
         }
+        let node = self.plan.node(exact_plan::NodesId(current - 1));
+        if exact_core_plan::presentation::has_frame_sizing(&self.plan, &node, "auto") {
+            // A current measurement can still deliver load, even when it leaves the height alone.
+            return true;
+        }
         let Some(session) = self.session.as_mut() else {
             return false;
         };

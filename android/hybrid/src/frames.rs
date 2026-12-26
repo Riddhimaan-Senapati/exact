@@ -39,7 +39,8 @@ impl Session {
             let tab = partition.is_some() || origins.is_some();
             buf.extend_from_slice(b"EXWF");
             push_u32(buf, id);
-            let fits = exact_core_plan::presentation::fits_document(plan, &node);
+            let fits =
+                exact_core_plan::presentation::has_frame_sizing(plan, &node, "content-height");
             let mut flags = u8::from(scripts) | u8::from(fits) << 7;
             for id in node.handlers.iter() {
                 let event = plan.handler(id).event;

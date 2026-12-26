@@ -302,6 +302,7 @@ extension ExactMacAppDelegate {
       read("answer") == "first ✓" && read("finished") == "1"
     }
     let guest = host.testIds.first { $0.value == "guest" }!.key
+    precondition(host.snapshot?.node(guest)?.height == 150)
     let box = host.views[guest] as! ExactWebViewReader
     let oldGuest = box.subviews.first as! WKWebView
     precondition(oldGuest === blank)

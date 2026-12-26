@@ -884,20 +884,15 @@ impl SourceMap {
         for &span in &sites.grid_reorder {
             errors.push(crate::collection::grid_refusal(target, span).into());
         }
-        let unfitted = sites.frame_sizing.iter().filter(|_| target != "android");
-        for &span in unfitted {
-            let own = if matches!(target, "macos" | "linux" | "windows") {
-                " Without `height`, a document of the app already sets the height of its `iframe` there."
-            } else {
-                ""
+        if !matches!(target, "android" | "macos") {
+            let hint = match target {
+                "linux" | "windows" => " Without `height`, a document of the app already sets the height of its `iframe` there.",
+                _ => "",
             };
-            errors.push(refusal(
-                "lower-attr-tag",
-                span,
-                format!(
-                    "`{target}` does not support `frame-sizing`. Omit `frame-sizing` or target web or Android.{own}"
-                ),
-            ));
+            errors.extend(sites.frame_sizing.iter().map(|&span| refusal(
+                "lower-attr-tag", span,
+                format!("`{target}` does not support `frame-sizing`. Omit `frame-sizing` or target web, Android or macOS.{hint}"),
+            )));
         }
         if !matches!(target, "ios" | "macos") {
             for &span in &sites.button_subtitles {

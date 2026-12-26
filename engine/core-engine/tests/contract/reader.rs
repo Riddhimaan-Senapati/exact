@@ -51,17 +51,23 @@ fn reader_policy_and_height_follow_the_shown_frame() {
 /// A document has a height. Its frame keeps the width of an `iframe` and has no natural ratio.
 #[test]
 fn a_document_height_leaves_the_width_of_its_frame_alone() {
-    let plan = contract::compile(
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.contract");
+    std::fs::write(&path,
         r#"component App:
   view:
     column width=600 flex-shrink=0 align-items="flex-start":
       iframe "/message.html" sandbox="" max-height=240
       iframe "/message.html" sandbox="" border-width=10 border-style="solid"
-      iframe "/message.html" sandbox="" width="100%" max-height=240
+      iframe "/message.html" sandbox="" width="100%" frame-sizing="content-height" max-height=240
+      iframe "/message.html" sandbox="" frame-sizing="auto"
+      iframe "/message.html" sandbox="" frame-sizing="content-height" height=80
       iframe "/message.html" sandbox="" width=300 box-sizing="border-box" border-width=10 border-style="solid"
 "#,
-    )
-    .unwrap();
+    ).unwrap();
+    let plan = contract::CompileSession::for_target(Some("macos"))
+        .compile_path(&path)
+        .unwrap();
     let (mut engine, mut scene) = open_reader(&plan);
     let frames = scene
         .item(scene.tables().roots[0])
@@ -72,13 +78,18 @@ fn a_document_height_leaves_the_width_of_its_frame_alone() {
         let row = scene.item(node).unwrap().node;
         (row.width, row.height)
     };
+    let sizes = [
+        (300., 240.),
+        (320., 500.),
+        (600., 240.),
+        (300., 150.),
+        (300., 80.),
+        (300., 500.),
+    ];
+    assert_eq!(frames.len(), sizes.len());
     // The host measures again whenever the frame changes, so a second report has to change nothing.
     for _ in 0..2 {
-        for (&node, expected) in
-            frames
-                .iter()
-                .zip([(300., 240.), (320., 500.), (600., 240.), (300., 500.)])
-        {
+        for (&node, expected) in frames.iter().zip(sizes) {
             let row = scene.item(node).unwrap().node;
             let target = exact_scene::Target::new(scene.header.revision, node, row.generation);
             let resource = engine.webview_policy(12, target).unwrap();

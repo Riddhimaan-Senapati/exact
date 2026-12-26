@@ -401,7 +401,7 @@ fn gesture_refusal(tag: &str, a: &Attr) -> Option<LowerError> {
 
 /// CSS sizing of an embedded document (LLP 1241).
 pub const FRAME_SIZING: &str = "frame-sizing";
-/// Reserved dataset key for frames that request the document's height.
+/// Reserved dataset key for frames whose sizing differs from the host's default.
 pub const FRAME_SIZING_KEY: &str = "exact-frame-sizing";
 /// Opt into the web Markdown editor's block menu.
 pub const BLOCK_HANDLES: &str = "-exact-block-handles";
@@ -691,7 +691,11 @@ impl Lowerer<'_> {
                         if let Some(sites) = &mut self.sites {
                             sites.frame_sizing.insert(a.span);
                         }
-                        if value != "auto" {
+                        let default = match self.cx.shortcut_platform {
+                            Some("macos") => "content-height",
+                            _ => "auto",
+                        };
+                        if value != default {
                             words.push(a);
                         }
                     }

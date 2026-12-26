@@ -83,7 +83,7 @@ fn exercise_reader(worker: bool) {
         text "Reset"
       text `${loads}` testId="loads"
       text last testId="last"
-      iframe src=body sandbox="" width="100%" testId="inline" load=reveal navigate=went
+      iframe src=body sandbox="" width="100%" testId="inline" frame-sizing="content-height" load=reveal navigate=went
       if showing:
         iframe "/message.html" sandbox="" width="100%" testId="message"
       button press=start testId="start":
@@ -93,7 +93,7 @@ fn exercise_reader(worker: bool) {
       text answer testId="answer"
       text `${finished}` testId="finished"
       if active:
-        iframe `data:text/html;charset=utf-8,${encodeURIComponent(letter)}` sandbox="allow-scripts" message=heard close=closed load=finishedLoad testId="guest" width=320 height=64
+        iframe `data:text/html;charset=utf-8,${encodeURIComponent(letter)}` sandbox="allow-scripts" message=heard close=closed load=finishedLoad testId="guest" width=320 frame-sizing="auto"
       button press=begin testId="begin":
         text "Begin"
       button press=again testId="again":

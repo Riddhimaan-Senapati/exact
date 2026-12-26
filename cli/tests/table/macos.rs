@@ -221,7 +221,7 @@ fn frame_sizing_names_the_targets_that_take_it() {
             if error.message.contains("`frame-sizing`") {
                 assert!(error
                     .message
-                    .contains("Omit `frame-sizing` or target web or Android."));
+                    .contains("Omit `frame-sizing` or target web, Android or macOS."));
                 let own = error.message.contains("a document of the app");
                 assert_eq!(own, host != "ios", "{host}");
                 assert_eq!(error.actual.as_deref(), Some("[lower-attr-tag]"));
@@ -230,7 +230,11 @@ fn frame_sizing_names_the_targets_that_take_it() {
                 lines.push(range.line);
             }
         }
-        let refused: &[usize] = if host == "android" { &[] } else { &[7, 8] };
+        let refused: &[usize] = if matches!(host, "android" | "macos") {
+            &[]
+        } else {
+            &[7, 8]
+        };
         assert_eq!(lines, refused, "{host} {:?}", out.findings);
         assert!(out
             .findings
