@@ -556,3 +556,39 @@ fn a_refusal_gives_both_models_reasons_and_every_line() {
         "A test cannot run `list` (app.contract:7). Use an eager list inside a windowed row.";
     assert_eq!(rows.matches(named).count(), 2, "{rows}");
 }
+
+#[test]
+fn plain_drags_scroll_the_named_port_and_deliver_its_actions() {
+    let source = r#"component App:
+  state top = 0
+  state stops = 0
+  action moved(x: number, y: number):
+    top = y
+  action stop:
+    stops = stops + 1
+  view:
+    column:
+      scroll width=200 height=80 scroll=moved scrollend=stop testId="port":
+        column width=200 height=300 flex-shrink=0
+      scroll width=100 height=60 overflow-x="auto" overflow-y="hidden" testId="strip":
+        row:
+          column width=200 height=50 flex-shrink=0 testId="tile"
+"#;
+    passes(
+        source,
+        r#"test "move, clamp and return":
+  clock settle
+  tap "port" drag 0 -120
+  expect state top == 120
+  expect state stops == 1
+  tap "port" drag 0 300
+  expect state top == 0
+  expect state stops == 2
+  tap "strip" drag -40 0
+  expect layout "tile" left == layout "strip" left - 40
+"#,
+    );
+    assert!(
+        unknown(source, "test \"across\":\n  tap \"port\" drag 30 0\n").contains("needs a host")
+    );
+}

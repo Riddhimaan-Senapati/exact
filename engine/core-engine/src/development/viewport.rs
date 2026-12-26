@@ -237,6 +237,20 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         Ok((bound || mapped).then_some(mount))
     }
 
+    /// Windowed lists take vertical input even when their rows scroll horizontally.
+    pub fn test_scroll_horizontal(&self, node: u32) -> Option<bool> {
+        let session = self.session.as_ref().filter(|_| self.authored_test())?;
+        let id = session.reader().resolve(node)?;
+        let (Kind::Scroll, _) = self.view.sites.site(session.core(), id)? else {
+            return None;
+        };
+        if SELECT & exact_core_plan::WINDOWS != 0 && session.observed_window_position(id).is_some()
+        {
+            return Some(false);
+        }
+        Some(session.core().computed_style(id)?.horizontal_scroll())
+    }
+
     pub(crate) fn authored_touch(&mut self, touch: Touch, writes: &mut Vec<Write>) -> Verdict {
         let (phase, local, client) = (touch.phase, touch.offset, touch.client);
         if self.pointer_mount(touch.node) != Ok(Some(touch.mount))
