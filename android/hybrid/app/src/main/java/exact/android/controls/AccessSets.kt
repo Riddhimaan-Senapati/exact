@@ -186,6 +186,11 @@ internal fun SceneState.describeAccessSet(info: AccessibilityNodeInfo, node: Sce
     val pressable = node.role == ROLE_OPTION || node.role == ROLE_TREEITEM || node.role == ROLE_ROW
     if (pressable || isCell(node.role)) {
         info.className = "android.view.View"
+        // TalkBack reads a plain view's text and then the texts in it. A description stands for both.
+        if (info.contentDescription == null && node.kind != KIND_TEXT) {
+            info.contentDescription = info.text
+            info.text = null
+        }
     }
     var row = 0
     var column = 0

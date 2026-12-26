@@ -59,6 +59,12 @@ internal fun testAccessSets() {
     scene.nodes[2]!!.reset(2)
     expectSame(null, scene.nodes[2]!!.accessSet, "a recycled node keeps nothing")
 
+    // TalkBack reads the text of a view that is no button, and then the texts in it.
+    add(6, 3, ROLE_NONE).apply { kind = KIND_TEXT; text = "Cherry" }
+    scene.nodes[3]!!.children = intArrayOf(6)
+    val cherry = ax.createAccessibilityNodeInfo(3)!!
+    expectSame(listOf(null, "Cherry"), listOf(cherry.text, cherry.contentDescription), "an option's name is read once")
+
     // A virtualized list numbers its own rows, around the elements of the app.
     scene.nodes.clear()
     add(1, 0, ROLE_NONE, 2)

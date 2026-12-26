@@ -840,7 +840,6 @@ internal class CanvasAccessibility(
         if (TOGGLES && node.isToggle && Build.VERSION.SDK_INT >= 30) info.stateDescription = node.stateWords(view.context)
         if (SLIDERS && node.kind == KIND_RANGE) scene.describeSlider(info, node)
         applyLinkRole(info, node, view)
-        if (ACCESS_SETS) scene.describeAccessSet(info, node)
         val focused = axFocusedId == virtualViewId && axFocusedGeneration == node.generation
         info.isAccessibilityFocused = focused
         info.addAction(
@@ -874,6 +873,7 @@ internal class CanvasAccessibility(
         if (node.label.isNotEmpty()) {
             info.contentDescription = node.label
         }
+        if (ACCESS_SETS) scene.describeAccessSet(info, node)
         if (INLINE_ATOMS && !node.isDisabled && !node.isPointerNone) node.describeAtoms(info)
         if (info.isClickable) {
             info.addAction(AccessibilityAction.ACTION_CLICK)
