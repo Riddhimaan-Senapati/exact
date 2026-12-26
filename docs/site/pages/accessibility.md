@@ -149,7 +149,7 @@ On Android, TalkBack says "3 of 200" for that option:
 - TalkBack counts all the items of a tree in one sequence. It does not use `aria-posinset` and `aria-setsize` there, because they count within one level.
 - Android has no way to say that an element is read-only, so `aria-readonly` is silent.
 
-On Linux, an `option` or a `treeitem` without a position also has the number of its row in a virtualized list. In a GTK window, the screen reader gets `aria-multiselectable` and `aria-readonly`. GTK 4.20 and earlier do not pass on the position, the size and the role description.
+On Linux, an `option` or a `treeitem` without a position also has the number of its row in a virtualized list. In a GTK window, the screen reader gets `aria-multiselectable` and `aria-readonly`. GTK 4.20 and earlier do not pass on the position, the size and the role description. [A window that the app draws itself](platforms/linux.md#run-and-build-the-app) on Wayland passes on all three, and the size only when all the items in one element have the same one.
 
 Windows refuses the nine attributes. `exact check` warns about each one that a host never passes on: all nine on iOS and macOS, `aria-readonly` on Android, and the row and column numbers on Linux. Put what people need to know there in the `aria-label` of the item, such as "Apple, 3 of 200".
 

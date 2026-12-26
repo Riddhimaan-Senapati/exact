@@ -1,15 +1,15 @@
-use super::{semantics::mount, *};
+use super::{
+    semantics::{button_window, mount},
+    *,
+};
 use gtk4::ffi::{self, GtkAccessibleRelation as Kind};
+use gtk4::AccessibleRole as Ar;
 
 fn days(rows: &str, actions: Vec<Action>) -> Vec<Frame> {
     let plan = contract::compile(&format!(
         r#"component App:
-  state total = 200
-  action forget:
-    total = -1
   view:
     column width=240 height=300:
-      button "Forget" press=forget height=20
 {rows}"#
     ))
     .unwrap();
@@ -28,7 +28,7 @@ fn facts(frame: &Frame, name: &str) -> exact_core_engine::WidgetFacts {
 fn an_option_has_its_own_numbers_or_those_of_its_virtualized_row() {
     let frames = days(
         r#"      column role="listbox" aria-label="Days":
-        row role="option" aria-label="Day 3" aria-posinset=3 aria-setsize=total height=20
+        row role="option" aria-label="Day 3" aria-posinset=3 aria-setsize=200 height=20
       list role="listbox" aria-label="Years" virtualized=true estimated-item-height=20 height=200:
         for i in range(500) key=i:
           row role="option" aria-label=`Year ${i}` height=20
@@ -107,4 +107,52 @@ fn gtk_has_the_numbers_of_an_own_grid_until_the_app_removes_them() {
         "Fourth",
         &[(ffi::GTK_ACCESSIBLE_RELATION_COL_INDEX, Has::ColIndex, 5)],
     );
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn numbers_leave_a_widget_with_the_attribute_or_the_row() {
+    let plan = contract::compile(
+        r#"component App:
+  state step = 1
+  action advance:
+    step = step + 1
+  view:
+    column width=240 height=300:
+      button "Advance" testId="advance" press=advance height=20
+      column role="list" aria-label="Rows" height=200:
+        if step == 1:
+          column role="listitem" aria-posinset=1 height=20
+        if step == 3:
+          column role="listitem" height=20
+      column role="option" aria-label="Kept" aria-posinset=(2 - step) height=20
+"#,
+    )
+    .unwrap();
+    let host = Host::boot(plan, "/", (), (), (240, 300)).unwrap();
+    let advance = target(&host, "advance");
+    let actions = [
+        Action::Presented(1),
+        Action::Press(advance),
+        Action::Presented(2),
+        Action::Press(advance),
+        Action::End,
+    ];
+    let mut frames = replies(host, actions).into_iter();
+    let mut state = button_window(mpsc::channel().0);
+    let mut positioned = |role: Ar| {
+        state.present(frames.next().unwrap()).unwrap();
+        let shown = state.widgets.values().map(|n| &n.widget);
+        let mut of_role = shown.filter(|w| w.accessible_role() == role);
+        let position = gtk4::AccessibleRelation::PosInSet;
+        of_role
+            .next()
+            .map(|w| gtk4::test_accessible_has_relation(w, position))
+    };
+    assert_eq!(positioned(Ar::ListItem), Some(true));
+    // 0 is no position.
+    assert_eq!(positioned(Ar::Option), Some(false));
+    // A new row can take the widget of the one that left.
+    assert_eq!(positioned(Ar::ListItem), Some(false));
+    state.window.destroy();
 }

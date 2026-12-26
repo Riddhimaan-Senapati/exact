@@ -345,8 +345,7 @@ impl Shown {
         };
         // The node that contains each placed control, by its position in `nodes`.
         let mut owners: Vec<Option<usize>> = Vec::with_capacity(model.placed.len());
-        // AT-SPI reads the size of a set from an element that contains its members.
-        let mut add = |hit: Hit, mut node: Node, r: Rect, owner: Option<usize>, set: usize| {
+        let mut add = |hit: Hit, mut node: Node, r: Rect, owner: Option<usize>| {
             let id = previous.get(&hit).copied().unwrap_or_else(|| allocate(1));
             let origin = (f64::from(r.x), f64::from(r.y));
             let size = (f64::from(r.w), f64::from(r.h));
@@ -382,13 +381,9 @@ impl Shown {
                 field.expose(&mut node, editor, runs, &mut nodes);
                 self.fields.insert(target, field);
             }
-            let above = match owner {
-                Some(at) => &mut nodes[at].1,
-                None => &mut root,
-            };
-            above.push_child(id);
-            if set > 0 {
-                above.set_size_of_set(set);
+            match owner {
+                Some(at) => nodes[at].1.push_child(id),
+                None => root.push_child(id),
             }
             self.seen.insert(hit, id);
             nodes.push((id, node));
@@ -407,7 +402,7 @@ impl Shown {
                     (Hit::Tool(tool), node)
                 }
             };
-            add(hit, node, r, None, 0);
+            add(hit, node, r, None);
         }
         // A new node with live text is read aloud once.
         for (i, (_, urgent, message)) in model.frame.live.iter().enumerate() {
@@ -418,8 +413,11 @@ impl Shown {
                 Live::Polite
             });
             let hit = Hit::Said(model.frame.receipt.id, i);
-            add(hit, node, Rect::new(0, 0, 0, 0), None, 0);
+            add(hit, node, Rect::new(0, 0, 0, 0), None);
         }
+        // The size of the sets in each element, or none where they differ. AT-SPI gives an
+        // element's size to everything inside it, so the window never has one.
+        let mut sizes: HashMap<usize, Option<usize>> = HashMap::new();
         // A button is read by its own name, without the labels inside it.
         let mut inside_button = vec![false; model.placed.len()];
         for (at, p) in model.placed.iter().enumerate() {
@@ -435,6 +433,9 @@ impl Shown {
                 continue;
             }
             if let Some(data) = c.port.as_ref().and_then(|p| p.program.as_ref()) {
+                let node = describe(model, c).unwrap_or_else(|| Node::new(Role::List));
+                let list = add(Hit::Control(c.target), node, p.clip, owner);
+                sizes.insert(list, Some(data.rows.len()));
                 let h = data.height;
                 let top = model.top(c.target);
                 for i in data.visible(top, p.rect.h) {
@@ -442,14 +443,22 @@ impl Shown {
                     node.set_position_in_set(i);
                     let r = Rect::new(p.rect.x, p.rect.y + i as i32 * h - top, p.rect.w, h);
                     let hit = Hit::Row(c.target, i);
-                    add(hit, node, r.intersect(p.clip), owner, data.rows.len());
+                    add(hit, node, r.intersect(p.clip), Some(list));
                 }
                 continue;
             }
             if let Some(node) = describe(model, c) {
-                let size = c.meta.widget.as_ref().map_or(0, |facts| facts.size.max(0));
-                let hit = Hit::Control(c.target);
-                owners[at] = Some(add(hit, node, p.clip, owner, size as usize));
+                owners[at] = Some(add(Hit::Control(c.target), node, p.clip, owner));
+                let size = c.meta.widget.as_ref().map_or(0, |facts| facts.size.max(0)) as usize;
+                if let Some(owner) = owner.filter(|_| size > 0) {
+                    let set = sizes.entry(owner).or_insert(Some(size));
+                    *set = set.filter(|other| *other == size);
+                }
+            }
+        }
+        for (at, size) in sizes {
+            if let Some(size) = size {
+                nodes[at].1.set_size_of_set(size);
             }
         }
         group_fields(&mut root, &mut nodes, !self.fields.is_empty());
