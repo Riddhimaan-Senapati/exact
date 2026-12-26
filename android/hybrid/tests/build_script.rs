@@ -979,6 +979,11 @@ echo "$f"
             "scroll/PullRefresh.kt",
         ),
         (
+            "KeySurfaceStub.kt",
+            "has_key_routes",
+            "keyboard/KeySurface.kt",
+        ),
+        (
             "DisclosureStub.kt",
             "has_disclosures",
             "fields/Disclosure.kt",
@@ -988,11 +993,14 @@ echo "$f"
             "has_route_sheets",
             "dialogs/RouteSheets.kt",
         ),
+        ("NodeViewsStub.kt", "has_keyboard", "order/NodeViews.kt"),
+        ("NodeViewsStub.kt", "has_frames", "order/NodeViews.kt"),
     ] {
         for (value, expected) in [("0", base), ("1", alternate)] {
             let output = std::process::Command::new("/bin/sh")
                 .args(["-c", &select])
                 .env("base", base)
+                .envs([("has_keyboard", "0"), ("has_frames", "0")])
                 .env(flag, value)
                 .output()
                 .unwrap();
