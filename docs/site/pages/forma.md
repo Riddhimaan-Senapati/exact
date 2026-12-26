@@ -230,7 +230,7 @@ For a stylesheet with `:root` and `.dark`, run `contract forma import shadcn the
 | `--destructive` | Keep the host's destructive action styling. Check a custom warning fill against its own label colour. |
 | `--accent` | Use it for a hover background. Keep the platform tint separate. |
 
-Run `contract forma check .` after merging. The host chooses the light or dark value. Reserve axes for extra modes the web app selects itself.
+Run `contract forma check .` after merging. The host chooses the light or dark value. Reserve axes for extra modes the app selects itself.
 
 ## Commands
 
