@@ -273,6 +273,7 @@ fn scan_content(
                 out,
                 need_constructs,
                 need_construct_href,
+                true,
             );
         }
     } else {
@@ -283,6 +284,7 @@ fn scan_content(
             out,
             need_constructs,
             need_construct_href,
+            block.cell,
         );
     }
 }
@@ -312,14 +314,19 @@ pub(crate) fn analyze_with(source: &str, reveal: Option<B>, atoms: &Atoms) -> An
     )
 }
 
-pub(crate) fn analyze_for_pieces(source: &str, atoms: &Atoms) -> Analysis {
+/// `cell` says that `source` is the text of one table cell.
+pub(crate) fn analyze_for_pieces(source: &str, atoms: &Atoms, cell: bool) -> Analysis {
     let has_atoms = !atoms.is_empty();
+    let mut blocks = block::scan(source);
+    for block in &mut blocks {
+        block.cell = cell;
+    }
     analyze(
         source,
         &(0..source.len()),
         None,
         atoms,
-        block::scan(source),
+        blocks,
         has_atoms,
         has_atoms,
     )

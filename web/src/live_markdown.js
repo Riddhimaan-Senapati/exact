@@ -39,7 +39,7 @@ function patchMarkdown(node,{text,key/*mapped{*/,mapped/*}else{*//*}mapped*//*at
   const preview=node.parentElement,range=preview?._sourceRange;
   if(liveReader&&node._markdown!==undefined&&range)
     queueMicrotask(()=>clearSource(preview,range));/*}else{*//*}preview*/
-  const children=liveReader&&liveMarkdown(text,key/*mapped{*/,mapped/*}else{*//*}mapped*//*editor{*/,links,tables/*}else{*//*}editor*//*atoms{*/,node._atoms/*}else{*//*}atoms*/);
+  const children=liveReader&&liveMarkdown(text,key/*mapped{*/,mapped/*}else{*//*}mapped*//*editor{*/,links,tables,false/*}else{*//*}editor*//*atoms{*/,node._atoms/*}else{*//*}atoms*/);
   node._markdown=liveReader?text:undefined;
   node._text=null;
   /*editor{*/if(children&&links===1){
@@ -74,9 +74,9 @@ function leaves(rows){return rows.flatMap(row=>row.children?leaves(row.children)
 function tablePieces(text,key,links,parts/*atoms{*/,atoms/*}else{*//*}atoms*/){
   let pos=0,count=0;
   const next=()=>{const n=parts.getUint32(pos,true);pos+=4;return n};
-  function piece(){
+  function piece(cell){
     const a=next(),b=next(),source=text.slice(a,b),id='p'+pos+'-'+key;
-    const runs=liveMarkdown(source,id,links/*atoms{*/,false,atoms,a/*}else{*//*}atoms*/)??[{tag:'span',key:id,attrs:{},text:source,range:[0,b-a]}];
+    const runs=liveMarkdown(source,id,links,false,cell/*atoms{*/,atoms,a/*}else{*//*}atoms*/)??[{tag:'span',key:id,attrs:{},text:source,range:[0,b-a]}];
     const texts=leaves(runs);
     count+=Math.max(1,texts.length);
     for(const run of texts)run.range=run.range.map(n=>n+a);
@@ -86,7 +86,7 @@ function tablePieces(text,key,links,parts/*atoms{*/,atoms/*}else{*//*}atoms*/){
   const out=[];
   while(pos<parts.byteLength){
     const n=next();
-    if(!n)out.push(...piece());
+    if(!n)out.push(...piece(false));
     else{
       const rows=[],width=parts.getUint32(pos,true),at=parts.getUint32(pos+4,true);
       const line=text.slice(text.indexOf('\n',at)+1).split('\n',1)[0];
@@ -96,7 +96,7 @@ function tablePieces(text,key,links,parts/*atoms{*/,atoms/*}else{*//*}atoms*/){
       for(let r=0;r<n;r++){
         const cells=[],size=next();
         for(let c=0;c<width;c++){
-          const runs=c<size?piece():[],style='text-align:'+align[c]+';';
+          const runs=c<size?piece(true):[],style='text-align:'+align[c]+';';
           const cell=r===0?box('th',runs,{style,scope:'col'}):box('td',runs,{style});
           cell.key+='-'+c;
           cells.push(cell);
@@ -125,7 +125,7 @@ function atomTables(text,kinds,faces,press){
   /*theme{*/const ink={/*ink*/},css=color=>ink[color.trim()]??color;/*}else{*//*}theme*/
   return [kinds,JSON.stringify(rows.map(([source,label,,title,color,backgroundColor,direction,ariaLabel])=>
     ({source,label,title,color:/*theme{*/css(color)/*}else{*/color/*}theme*/,backgroundColor:/*theme{*/css(backgroundColor)/*}else{*/backgroundColor/*}theme*/,direction,ariaLabel}))),press];
-}/*}else{*//*}atoms*/function liveMarkdown(text,key/*mapped{*/,mapped/*}else{*//*}mapped*//*editor{*/,links,tables/*}else{*//*}editor*//*atoms{*/,atoms,base=0/*}else{*//*}atoms*/){
+}/*}else{*//*}atoms*/function liveMarkdown(text,key/*mapped{*/,mapped/*}else{*//*}mapped*//*editor{*/,links,tables,cell/*}else{*//*}editor*//*atoms{*/,atoms,base=0/*}else{*//*}atoms*/){
   /*editor{*/const limit=links||tables?65536:16384;/*}else{*//*}editor*/
   if(text.length>/*editor{*/limit/*}else{*/16384/*}editor*/)return;
   try{
@@ -146,7 +146,7 @@ function atomTables(text,kinds,faces,press){
       if(!at)return;
       new Uint8Array(reader.memory.buffer,at,input.length).set(input);
     }/*}else{*//*}atoms*/
-    const start=reader.parse(/*mapped{*/mapped/*}else{*//*editor{*/links/*}else{*//*atoms{*/0/*}else{*//*}atoms*//*}editor*//*}mapped*//*atoms{*/,split,keys,atoms?.[2]?base:-1/*}else{*//*}atoms*/);
+    const start=reader.parse(/*mapped{*/mapped/*}else{*//*editor{*/links+(cell?4:0)/*}else{*//*atoms{*/0/*}else{*//*}atoms*//*}editor*//*}mapped*//*atoms{*/,split,keys,atoms?.[2]?base:-1/*}else{*//*}atoms*/);
     if(start){
       const view=new DataView(reader.memory.buffer,start,reader.size());
       const decode=new TextDecoder(),open=[];

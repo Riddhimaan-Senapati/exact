@@ -306,6 +306,8 @@ struct Scanner<'a> {
     url: UrlEnd,
     need_constructs: bool,
     need_construct_href: bool,
+    /// The content is a table cell's, where `\|` is a pipe even in code and URLs.
+    cell: bool,
     out: &'a mut Out,
 }
 
@@ -401,6 +403,7 @@ fn index_code(cs: &[(usize, char)], closes: &mut [usize], next: &mut Vec<usize>)
 }
 
 /// Scans one block's content ranges reusing `scratch` buffers across blocks.
+/// `cell` says that the content is one table cell.
 pub(crate) fn scan_with(
     source: &str,
     content: &[B],
@@ -408,6 +411,7 @@ pub(crate) fn scan_with(
     out: &mut Out,
     need_constructs: bool,
     need_construct_href: bool,
+    cell: bool,
 ) {
     let Some(end) = content.last().map(|r| r.end) else {
         return;
@@ -491,6 +495,7 @@ pub(crate) fn scan_with(
         url: UrlEnd::default(),
         need_constructs,
         need_construct_href,
+        cell,
         out,
     }
     .scan(0, hi, 0);
@@ -663,6 +668,17 @@ impl Scanner<'_> {
             let c = self.ch(i);
             let prev = if i == lo { ' ' } else { self.ch(i - 1) };
             let next = match c {
+                // The cell takes the second backslash, and the first then escapes the pipe.
+                '\\' if self.cell
+                    && i + 2 < hi
+                    && self.ch(i + 1) == '\\'
+                    && self.ch(i + 2) == '|' =>
+                {
+                    self.out
+                        .hidden
+                        .push((self.pos(i)..self.pos(i + 2), self.pos(i)..self.pos(i + 3)));
+                    Some(i + 3)
+                }
                 '\\' if i + 1 < hi && self.ch(i + 1).is_ascii_punctuation() => {
                     self.out
                         .hidden
@@ -724,6 +740,21 @@ impl Scanner<'_> {
         }
     }
 
+    /// Hides the backslash of each `\|` in `inner`, text that keeps its other
+    /// backslashes, and returns the text without them. GFM §4.10 (example 200)
+    /// unescapes a cell's pipes before it reads the cell's inline content.
+    fn cell_pipes(&mut self, inner: &B, outer: &B) -> Option<String> {
+        let text = self.source.get(inner.clone()).filter(|_| self.cell)?;
+        let before = self.out.hidden.len();
+        self.out
+            .hidden
+            .extend(text.match_indices("\\|").map(|(at, _)| {
+                let at = inner.start + at;
+                (at..at + 1, outer.clone())
+            }));
+        (self.out.hidden.len() > before).then(|| text.replace("\\|", "|"))
+    }
+
     fn code_close(&mut self, i: usize, len: usize, hi: usize) -> Option<usize> {
         if self.closes[i] == usize::MAX {
             // URLs and link targets can skip an opener seen by the bracket
@@ -754,7 +785,9 @@ impl Scanner<'_> {
                 to -= 1;
             }
             let outer = self.pos(i)..self.pos(j + len);
-            self.construct(CODE, outer, self.pos(from)..self.pos(to), None);
+            let inner = self.pos(from)..self.pos(to);
+            self.cell_pipes(&inner, &outer);
+            self.construct(CODE, outer, inner, None);
             return Some(j + len);
         }
         Some(i + len)
@@ -763,10 +796,11 @@ impl Scanner<'_> {
     fn autolink(&mut self, i: usize, hi: usize, end: &mut AutolinkEnd) -> Option<usize> {
         let (c, scheme) = end.find(self.source, &self.cs[..hi], i)?;
         let (inner, outer) = (self.pos(i + 1)..self.pos(c), self.pos(i)..self.pos(c + 1));
+        let unescaped = self.cell_pipes(&inner, &outer);
         let href = if scheme {
-            Href::Range(inner.clone())
+            unescaped.map_or_else(|| Href::Range(inner.clone()), Href::Owned)
         } else {
-            let t = &self.source[inner.clone()];
+            let t = unescaped.as_deref().unwrap_or(&self.source[inner.clone()]);
             let mut s = String::with_capacity(7 + t.len());
             s.push_str("mailto:");
             s.push_str(t);
@@ -795,8 +829,9 @@ impl Scanner<'_> {
     fn push_link(&mut self, i: usize, j: usize) -> usize {
         debug_assert!(!matches!(self.ch(j - 1), '*' | '_' | '~'));
         let range = self.pos(i)..self.pos(j);
+        let unescaped = self.cell_pipes(&range, &range);
         self.out.marks.push(Mark {
-            href: Some(Href::Range(range.clone())),
+            href: Some(unescaped.map_or_else(|| Href::Range(range.clone()), Href::Owned)),
             range,
             flags: LINK,
         });

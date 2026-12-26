@@ -785,6 +785,10 @@ component LinkTool:
     const start=table.indexOf('10');
     await show('selected',start+'/'+(start+2));
 
+    const pipes='| Shell |\n| --- |\n| 😀 `a \\|\\| b` |';
+    await field.fill(pipes);
+    expect(await reader.locator('td').allTextContents()).toEqual(['😀 a || b']);
+
     const mixed=readFileSync(join(fixture,'table-and-image.md'),'utf8').trimEnd();
     await field.fill(mixed);
     expect(await reader.locator('table').count()).toBe(1);
