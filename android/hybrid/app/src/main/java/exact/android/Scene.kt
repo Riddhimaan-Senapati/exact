@@ -605,6 +605,7 @@ class SceneState : ElementActionOwner() {
             val oldTextFlags = node.textFlags
             val oldMaxLines = node.maxLines
             val oldLetterSpacing = node.letterSpacing
+            val oldLanguage = if (TEXT_LANGUAGE) node.language else ""
             val oldLineHeight = node.lineHeight
             val oldTextAlign = node.textAlign
             val oldOpacity = node.opacity
@@ -720,7 +721,10 @@ class SceneState : ElementActionOwner() {
                 node.radiusBL = buf.float
             }
 
-            if (mask and MASK_TEXT_STYLE != 0) node.readTextStyle(buf)
+            if (mask and MASK_TEXT_STYLE != 0) {
+                node.readTextStyle(buf)
+                if (TEXT_LANGUAGE) node.readLanguage(buf, this)
+            }
 
             if ((mask and MASK_CLIP) != 0) {
                 node.clipEnabled = buf.get().toInt() != 0
@@ -911,6 +915,7 @@ class SceneState : ElementActionOwner() {
                 oldTextFlags != node.textFlags ||
                 oldMaxLines != node.maxLines ||
                 oldLetterSpacing != node.letterSpacing ||
+                (TEXT_LANGUAGE && oldLanguage != node.language) ||
                 oldLineHeight != node.lineHeight ||
                 oldTextAlign != node.textAlign
             if (isNew ||
