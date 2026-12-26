@@ -129,8 +129,8 @@ type Step = (&'static str, Mirror, Vec<u8>);
 fn cards() -> Vec<Step> {
     let presses = [
         "start", "card-2", "back", "card-2", "back", "card-1", "back", "card-2", "again", "back",
-        "back", "card-0", "back", "still", "flip", "flip", "back", "open", "box", "box", "back",
-        "card-3", "back",
+        "back", "card-2", "back", "card-2", "back", "card-0", "back", "still", "flip", "flip",
+        "back", "open", "box", "box", "back", "card-3", "back",
     ];
     steps(CARDS, &presses)
 }
