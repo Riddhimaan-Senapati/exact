@@ -75,8 +75,8 @@ private fun membersOf(group: Int): IntArray? = when (group) {
 
 /** TalkBack finds a collection and an item only among the elements that the canvas exposes. */
 internal val SceneNode.inAccessSet: Boolean
-    get() = membersOf(role) != null || isCell(role) || role == ROLE_LISTITEM || role == ROLE_ARTICLE ||
-        role == ROLE_TREEITEM || !accessSet?.role.isNullOrEmpty()
+    get() = membersOf(role) != null || isCell(role) || role == ROLE_ROW || role == ROLE_LISTITEM ||
+        role == ROLE_ARTICLE || role == ROLE_TREEITEM || !accessSet?.role.isNullOrEmpty()
 
 private fun SceneState.groupOf(node: SceneNode): SceneNode? {
     var above = nodes[node.parentId]

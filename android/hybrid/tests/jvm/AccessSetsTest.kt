@@ -113,5 +113,11 @@ internal fun testAccessSets() {
 
     expectSame(null, info(1).collectionInfo, "a plain box")
     expectSame(null, info(1).collectionItemInfo, "a plain box")
-    for (id in listOf(2, 8)) check(ax.createAccessibilityNodeInfo(id) != null) { "TalkBack does not find node $id" }
+    scene.nodes[6]!!.flags = FLAG_AX_SELECTED
+    fun found(id: Int) = checkNotNull(ax.createAccessibilityNodeInfo(id)) { "TalkBack does not find node $id" }
+    for (id in listOf(2, 8)) found(id)
+    val week = found(6).collectionItemInfo!!
+    expectSame(listOf(11, true), listOf(week.rowIndex, week.isSelected), "a selected row without a press")
+    write(2, 0, 0, 41, 9)
+    expectSame(41, found(2).collectionInfo!!.rowCount, "a count that changed while the grid was shown")
 }
