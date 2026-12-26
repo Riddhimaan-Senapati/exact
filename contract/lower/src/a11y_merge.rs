@@ -78,26 +78,36 @@ pub(crate) fn mark_merged_view(nodes: &mut [Node], span: Span) -> Result<(), Low
     Ok(())
 }
 
-/// Give an element one stop for a screen reader, named by its author or by the text of its
-/// `children`. An element that holds a control stays as it is.
+/// Make an element one stop for a screen reader: a group named by the text of its `children`.
+/// Hosts pass by a box without a role, so an element with another role stays as it is, and so
+/// does one that its author named or that holds a control.
 pub(crate) fn one_stop(attrs: &mut Vec<Attr>, children: &mut [Node], span: Span) {
     let operated = Node::walk(children).any(|n| {
         matches!(n, Node::Element { tag, attrs, .. }
             if kind(tag, attrs).is_some() || attrs.iter().any(|a| a.name == "press"))
     });
-    if operated {
+    let role = attrs.iter().rfind(|a| a.name == "role");
+    let grouped = matches!(role.map(|a| &a.value), Some(Expr::Str(role, _)) if role == "group");
+    let named = attrs
+        .iter()
+        .any(|a| matches!(a.name.as_str(), "aria-label" | "aria-labelledby"));
+    if operated || named || role.is_some() && !grouped {
         return;
     }
     let Ok(Some(value)) = extract_nodes(children, span, None) else {
         return;
     };
-    if own_label(attrs).is_none() {
+    let mut imply = |name: &str, value| {
         attrs.push(Attr {
-            name: "aria-label".into(),
+            name: name.into(),
             value,
             span,
             written: false,
         });
+    };
+    imply("aria-label", value);
+    if !grouped {
+        imply("role", Expr::Str("group".into(), span));
     }
 }
 

@@ -83,17 +83,16 @@ pub(super) fn laid_out(row: &Node, class: ClassRows<'_>) -> Option<Node> {
         return None;
     };
     let linked = tag == "link";
+    let align = class
+        .written(attrs)
+        .into_iter()
+        .rfind(|a| a.name == "align-items");
     if whole {
         // HTML lets a `div` stand around a group in a `dl`.
-        let align = class.written(attrs);
         let boxed = Node::Element {
             tag: "row".into(),
             positional: Vec::new(),
-            attrs: align
-                .into_iter()
-                .rfind(|a| a.name == "align-items")
-                .into_iter()
-                .collect(),
+            attrs: align.iter().cloned().collect(),
             children: std::mem::take(children),
             span: *span,
             instance: *instance,
@@ -113,6 +112,10 @@ pub(super) fn laid_out(row: &Node, class: ClassRows<'_>) -> Option<Node> {
     };
     if !whole {
         described(box_tag, box_attrs, native, *box_span);
+        let own = class.written(box_attrs);
+        if !own.iter().any(|a| a.name == "align-items") {
+            box_attrs.extend(align);
+        }
     }
     let mut sheet = box_rows(Expr::Number(1.0, *box_span), *box_span);
     sheet.push(Attr {

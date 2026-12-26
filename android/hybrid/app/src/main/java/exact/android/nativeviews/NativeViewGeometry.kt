@@ -979,7 +979,7 @@ internal fun computeNativeViewTraversalNeighbors(
             }
             waitingForNext.add(id)
             lastNative = id
-        } else if (!node.inert && CanvasAccessibility.isExposableNode(node) &&
+        } else if (!node.inert && CanvasAccessibility.exposes(scene, node) &&
             (exposedCanvasIds == null || exposedCanvasIds.contains(id))
         ) {
             if (waitingForNext.isNotEmpty()) {

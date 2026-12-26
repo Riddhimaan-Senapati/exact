@@ -2,7 +2,7 @@
 use super::*;
 use exact_core_plan::StyleColumn;
 use exact_engine_api::Event;
-use exact_scene::Authored;
+use exact_scene::{Authored, Role};
 
 const LONG: &str = "a small animal with fur, four legs and a tail that lives with people";
 
@@ -88,6 +88,20 @@ impl App {
             .row::<Authored>(node)
             .is_some_and(|(row, _)| row.state & exact_scene::state::HIDDEN != 0)
     }
+
+    /// Whether VoiceOver stops at a box whose contents are silent, by the rules of
+    /// `passiveGroup` on UIKit and of `Snapshot.tier` on AppKit.
+    fn apple_stop(&mut self, id: &str, column: StyleColumn) -> bool {
+        let node = node_id(&mut self.0, id);
+        let role = self.1.role(node).unwrap_or(Role::None);
+        let scene: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../scene/tables/scene.json")).unwrap();
+        let access = &scene["roles"][role as usize]["uikit"];
+        match column {
+            StyleColumn::Ios => access["named"] == true && access["element"] == false,
+            _ => role != Role::None && self.1.row::<exact_scene::Label>(node).is_some(),
+        }
+    }
 }
 
 #[test]
@@ -147,9 +161,57 @@ fn a_pair_is_one_stop_that_follows_its_value() {
             // The link's chevron adds nothing.
             assert_eq!(app.name("linked"), format!("Meaning {value}"));
         }
+        for id in ["plain", "led-pair", "Two"] {
+            assert!(app.apple_stop(id, column), "{id}");
+        }
         for id in ["plain", "led"] {
             assert!(app.hidden(&format!("{id}-title")), "{id}");
             assert!(app.hidden(&format!("{id}-value")), "{id}");
         }
     }
+}
+
+#[test]
+fn a_name_or_role_of_the_author_adds_nothing() {
+    for attr in [
+        "aria-label=\"Word\"",
+        "aria-labelledby=\"heading\"",
+        "role=\"note\"",
+    ] {
+        let app = APP
+            .replace(
+                "dl testId=\"plain\"",
+                &format!("dl {attr} testId=\"plain\""),
+            )
+            .replace(
+                "      button \"Save\"",
+                "      text \"Word\" id=\"heading\"\n      button \"Save\"",
+            );
+        let mut app = App::open(&compile(&app), StyleColumn::Ios, 390., 17.);
+        assert!(
+            !app.hidden("plain-title") && !app.hidden("plain-value"),
+            "{attr}"
+        );
+        let node = node_id(&mut app.0, "plain");
+        assert_ne!(app.1.role(node), Some(Role::Group), "{attr}");
+        assert_ne!(app.1.name(node).as_deref(), Some("Meaning, Cat"), "{attr}");
+    }
+}
+
+#[test]
+fn a_pair_takes_the_alignment_of_its_row() {
+    let row = "row testId=\"led\"";
+    let title = "text \"Meaning\" testId=\"led-title\"";
+    let tall = APP.replace(title, &format!("{title} font-size=30"));
+    let offset = |source: &str| {
+        let mut app = App::open(&compile(source), StyleColumn::Mac, 900., 13.);
+        app.frame("led-dd").1 - app.frame("led-dt").1
+    };
+    let start = " align-items=\"flex-start\"";
+    let started = tall.replace(row, &format!("{row}{start}"));
+    assert!(offset(&tall) > 0.);
+    assert_eq!(offset(&started), 0.);
+    let pair = "dl testId=\"led-pair\"";
+    let own = started.replace(pair, &format!("{pair} align-items=\"center\""));
+    assert_eq!(offset(&own), offset(&tall));
 }

@@ -168,7 +168,7 @@ pub(crate) fn value_row(
         if !text {
             return Err((
                 child.span(),
-                "a value-row needs its title and value as direct text children",
+                "a value-row needs its title and value as direct text children or as the `dt` and `dd` of one `dl`",
             ));
         }
         count += 1;
