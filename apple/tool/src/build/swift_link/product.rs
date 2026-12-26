@@ -121,7 +121,7 @@ pub(super) fn link_and_finalize(
     world::link_if_selected(
         &root(),
         ctx.app_dir,
-        (ctx.app_worlds, ctx.surface_calls),
+        (ctx.app_worlds, ctx.given),
         simulator,
         ctx.out,
         &mut args,
