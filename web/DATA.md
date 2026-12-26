@@ -133,7 +133,7 @@ component App:
         button "Share" press=send disabled=pending(outcome)
       if failed(outcome):
         text "The link was not shared."
-      elif outcome == "cancelled":
+      elif (outcome ?? "") == "cancelled":
         text "You closed the share sheet."
 ```
 
