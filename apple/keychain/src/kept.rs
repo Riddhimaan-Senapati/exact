@@ -2,10 +2,10 @@
 //! generic password in the app's `exact.secrets` service, readable after the device's first
 //! unlock and never moved to another device. A write takes the store's lease first, so a write
 //! that names what its call saw changes nothing after another writer, in this process or another.
-//! A locked Keychain can report a kept item absent, so once the store has held its lease an
-//! absent item before first unlock is refused, never read as `None`. An app can show a failure, so
-//! no message holds a name or a value. Each starts with the code that `exact-secrets` gives its
-//! cause (D1), which this crate restates because an app without sign-in cannot link that one (P9).
+//! A locked Keychain can report a kept item absent, so the store answers `None` or removes an item
+//! only once the Keychain has shown that it is unlocked. An app can show a failure, so no message
+//! holds a name or a value. Each starts with the code that `exact-secrets` gives its cause (D1),
+//! which this crate restates because an app without sign-in cannot link that one (P9).
 
 use crate::{
     identity, keep_readable, open_lease_directory, open_lease_file, write_item, Item, SecOps,
@@ -15,14 +15,12 @@ use std::fmt;
 use std::fs::{self, File, TryLockError};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// The Keychain service of the kept names, under the app's bundle identifier.
 const SERVICE: &str = "exact.secrets";
-/// The record the store adds in its lease service once it has held its lease. An item that
-/// exists answers `errSecInteractionNotAllowed` before first unlock; a missing one may answer
-/// absent, so this record tells a locked device from an absent name.
+/// An item in a service of its own that holds nothing. Reading or adding it shows whether the
+/// Keychain is unlocked.
 const MARK: &str = "lease.mark";
 /// The empty file a held lease keeps in its directory, so the directory cannot be removed.
 const LEASE_FILE: &str = "lease";
@@ -41,7 +39,6 @@ pub struct KeptStore<S> {
     service: String,
     marks: String,
     lease: PathBuf,
-    marked: AtomicBool,
 }
 
 impl<S> fmt::Debug for KeptStore<S> {
@@ -86,17 +83,21 @@ impl<S: SecOps> KeptStore<S> {
             marks: format!("{service}/lease"),
             service,
             lease: directory.join(format!(".{app_id}.{SERVICE}.lease")),
-            marked: AtomicBool::new(false),
         })
     }
 
     /// The value kept as `name`, `None` when nothing is kept.
     pub fn read(&self, name: &str) -> Result<Option<String>, String> {
-        match self.ops.copy(self.item(name)?) {
+        let item = self.item(name)?;
+        let copied = match self.ops.copy(item) {
+            // The device can be unlocked after this answer, so only a later one means absent.
+            Err(ITEM_NOT_FOUND) => self.unlocked().and_then(|()| self.ops.copy(item)),
+            copied => copied,
+        };
+        match copied {
             Ok(bytes) => String::from_utf8(bytes)
                 .map(Some)
                 .map_err(|_| format!("{IO}: keychain read: not UTF-8")),
-            Err(ITEM_NOT_FOUND) if self.locked() => Err(refusal(INTERACTION_NOT_ALLOWED, "read")),
             Err(ITEM_NOT_FOUND) => Ok(None),
             Err(status) => Err(refusal(status, "read")),
         }
@@ -116,6 +117,11 @@ impl<S: SecOps> KeptStore<S> {
             if self.read(name)?.as_deref() != seen {
                 return Ok(false);
             }
+        }
+        if value.is_none() {
+            // A removal of an absent item succeeds, so a locked Keychain must not report one.
+            self.unlocked()
+                .map_err(|status| refusal(status, "forget"))?;
         }
         let held = || lease.held(&self.lease);
         write_item(&self.ops, item, value, held, refusal).map(|()| true)
@@ -140,30 +146,32 @@ impl<S: SecOps> KeptStore<S> {
         }
     }
 
-    /// Whether the Keychain is locked before first unlock, as the store's own mark answers.
-    fn locked(&self) -> bool {
-        self.ops.copy(self.mark_item()) == Err(INTERACTION_NOT_ALLOWED)
-    }
-
-    /// Adds the mark once per handle. A mark that cannot be added only leaves a later absent
-    /// read before first unlock answered as absent.
-    fn mark(&self) {
-        if self.marked.load(Ordering::Relaxed) {
-            return;
-        }
+    /// Fails with the status that keeps the Keychain closed, `INTERACTION_NOT_ALLOWED` before
+    /// first unlock. Then the mark cannot be read, and cannot be added when it is missing. The
+    /// first call that needs it adds it, and it stays for the later ones.
+    fn unlocked(&self) -> Result<(), i32> {
         let mark = self.mark_item();
-        let marked = match self.ops.copy(mark) {
-            Err(ITEM_NOT_FOUND) => matches!(self.ops.add(mark, b"1"), Ok(()) | Err(DUPLICATE_ITEM)),
-            copied => copied.is_ok(),
+        let read = match self.ops.copy(mark) {
+            Err(ITEM_NOT_FOUND) => match self.ops.add(mark, b"1") {
+                Err(DUPLICATE_ITEM) => self.ops.copy(mark).map(drop),
+                added => added,
+            },
+            read => read.map(drop),
         };
-        self.marked.store(marked, Ordering::Relaxed);
+        // An item that is there and reads absent is behind a lock.
+        read.map_err(|status| match status {
+            ITEM_NOT_FOUND => INTERACTION_NOT_ALLOWED,
+            status => status,
+        })
     }
 
     /// What a refusal of the lease's files means: before first unlock when data protection
-    /// refused them and the mark answers so; an ordinary failure otherwise.
+    /// refused them and the Keychain is locked; an ordinary failure otherwise.
     fn refused(&self, error: io::Error, what: &str) -> String {
         match error.kind() {
-            ErrorKind::PermissionDenied if self.locked() => format!("{LOCKED}: {what}: {error}"),
+            ErrorKind::PermissionDenied if self.unlocked() == Err(INTERACTION_NOT_ALLOWED) => {
+                format!("{LOCKED}: {what}: {error}")
+            }
             _ => format!("{IO}: {what}: {error}"),
         }
     }
@@ -183,7 +191,6 @@ impl<S: SecOps> KeptStore<S> {
             open_lease_file(&self.lease.join(LEASE_FILE))
                 .and_then(|file| keep_readable(&file))
                 .map_err(|e| self.refused(e, "keep the kept-secret lease file"))?;
-            self.mark();
             return Ok(Lease {
                 _anchor: anchor,
                 identity: locked,

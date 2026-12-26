@@ -310,6 +310,7 @@ fn simulator_plan(app: &Path) -> Result<classify::PlanClassification> {
             manifest: &HostPackManifest::default_for(sdk),
             part_pin: None,
         }),
+        keeps_secrets: false,
     })
     .map_err(|e| Failure::finding(e.message, &["exact", "check", "ios"]))
 }
@@ -346,7 +347,7 @@ pub(super) fn check_swift(
 /// Neither development host, with or without the app's Swift, links a secret store, so
 /// `exact:secrets` needs the app's own link.
 fn check_kept_secrets(app: &Path) -> Result<()> {
-    if !exact_js_ts_build::calls::imports_secrets(app) {
+    if !super::keeps_secrets(app) {
         return Ok(());
     }
     let command = ["exact", "build", "ios", "--sdk", "simulator"];

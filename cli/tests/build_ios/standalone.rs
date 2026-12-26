@@ -279,3 +279,62 @@ component App:
     fs::write(dir.join("app.json"), manifest.to_string()).unwrap();
     refuses("check ios", "action");
 }
+
+#[test]
+fn an_app_that_keeps_secrets_needs_a_standalone_ios_link() {
+    let app = TempDir::new().unwrap();
+    let dir = app.path();
+    fs::write(
+        dir.join("app.contract"),
+        "component App:\n  resource kept = load() as shape string else empty()\n  view:\n    text kept\n",
+    )
+    .unwrap();
+    let module = |import: &str| {
+        let text =
+            format!("{import}\nexport async function load(): Promise<string> {{ return \"\" }}\n");
+        fs::write(dir.join("app.ts"), text).unwrap();
+    };
+    let keep = r#"import { read } from "exact:secrets"
+export const grants = "secret.keep totp.entries"
+void read"#;
+    make_host_pack(&dir.join("pack"), SdkTarget::Simulator);
+    let manifest = r#"{"app": {"id": "org.example.vault", "name": "Vault"}}"#;
+    for named in [false, true] {
+        if named {
+            fs::write(dir.join("app.json"), manifest).unwrap();
+        }
+        module(keep);
+        for sdk in ["simulator", "device --unsigned"] {
+            let build = mobile(dir, &format!("build ios --plan --sdk {sdk}"), false);
+            assert_eq!(build["exit_code"], 0, "{build}");
+            assert_eq!(build["result"]["build_mode"], "local-xcode");
+        }
+        for command in [
+            "check ios --host-pack pack --sdk simulator",
+            "build ios --host-pack pack --sdk simulator",
+            "build ios --host-pack pack --sdk simulator --plan",
+            "build ios --allow-unpinned-host-pack --sdk simulator",
+            "build ios --profile app-drop --sdk device --unsigned",
+            #[cfg(not(windows))]
+            "build ios --sdk device --sign-identity test --provisioning-profile test.mobileprovision",
+        ] {
+            let refused = mobile(dir, command, false);
+            assert_eq!(refused["exit_code"], 1, "{command}: {refused}");
+            let message = refused["findings"][0]["message"].as_str().unwrap();
+            let expected = "exact:secrets needs a standalone iOS";
+            assert!(message.contains(expected), "{command}: {message}");
+        }
+    }
+    let group = |release: &serde_json::Value| {
+        let signed = release["result"]["entitlements"].as_str().unwrap();
+        signed.contains("<key>keychain-access-groups</key>")
+            && signed.contains("$(AppIdentifierPrefix)org.example.vault")
+    };
+    let plan = "build ios --release --unsigned --plan";
+    let release = mobile(dir, plan, false);
+    assert!(group(&release), "{release}");
+    module("");
+    let release = mobile(dir, plan, false);
+    let signed = release["result"]["entitlements"].as_str().unwrap();
+    assert!(!signed.contains("keychain-access-groups"), "{release}");
+}

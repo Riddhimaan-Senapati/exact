@@ -614,16 +614,7 @@ fn secret_refusal(
     // An iOS app that keeps a secret is linked with the Keychain store, which applies no
     // presence policy yet, so a grant that asks for one is refused (LLP 1172.009.000 D5).
     if host == "ios" {
-        let mut protected = kept.iter().filter_map(|line| {
-            let mut words = line.split_whitespace().skip(1);
-            let name = words.next()?;
-            words.next().map(|policy| (name, policy))
-        });
-        let (name, policy) = protected.next()?;
-        let message = format!(
-            "ios cannot apply the `{policy}` policy of `{name}` yet. Remove the policy from its \
-             `secret.keep` grant."
-        );
+        let message = secrets::unapplied_policy(host, &kept)?;
         return Some(refuse("contract-module-target-unsupported", message, site));
     }
     let message =

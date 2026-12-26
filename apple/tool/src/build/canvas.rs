@@ -24,6 +24,7 @@ pub(super) struct Configuration {
     pub(super) app_http: bool,
     pub(super) app_upload: bool,
     pub(super) app_download: bool,
+    pub(super) app_secrets: bool,
     pub(super) button_hints: bool,
     pub(super) press_detail: bool,
     pub(super) popover_side: bool,
@@ -124,6 +125,7 @@ impl Configuration {
             app_http: false,
             app_upload: false,
             app_download: false,
+            app_secrets: false,
             button_hints: crate::selection::control_hints(plan),
         }
     }
@@ -133,11 +135,12 @@ impl Configuration {
             app_http,
             app_upload,
             app_download,
+            app_secrets,
             ..
         } = host
         {
             (self.app_http, self.app_upload) = (app_http, app_upload);
-            self.app_download = app_download;
+            (self.app_download, self.app_secrets) = (app_download, app_secrets);
         }
         if matches!(host, Host::Resident(_)) {
             self.markdown = true;
@@ -155,6 +158,7 @@ pub(super) enum Host {
         app_http: bool,
         app_upload: bool,
         app_download: bool,
+        app_secrets: bool,
     },
     Resident(ResidentKind),
 }

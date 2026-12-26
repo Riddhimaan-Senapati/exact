@@ -1,6 +1,6 @@
 use contract::SourceMap;
 use exact_diag::{Applicability, Diagnostic, Fix, Range};
-use exact_js_ts_build::{calls, PublicEnv};
+use exact_js_ts_build::{calls, PublicEnv, Reservations};
 use exact_plan::Plan;
 use std::{fs, path::Path};
 
@@ -43,6 +43,20 @@ pub(super) fn admit_origin(plan: &Plan, map: &SourceMap) -> super::Result<()> {
     }
 }
 
+/// Hold the grants of a precompiled module to the rules that the build of `app.ts` applies. The
+/// module can be older than the names that `app.json` and the plan reserve now, and its grants
+/// alone select the store.
+fn admit_kept(kept: &[String], reserved: &Reservations, actor: &[String]) -> Result<(), String> {
+    reject_if!(!actor.is_empty() => "A dataActor cannot load `exact:secrets`.");
+    let names = kept
+        .iter()
+        .filter_map(|line| line.split_whitespace().nth(1));
+    reserved
+        .admit(kept, (), names.map(|name| (name.to_owned(), ())))
+        .map_err(|refusal| refusal.message)?;
+    exact_js_ts_build::unapplied_policy("ios", kept).map_or(Ok(()), Err)
+}
+
 /// Select one byte stream for both the delivery manifest and the installed carrier.
 pub(super) fn resolve(
     dir: &Path,
@@ -54,6 +68,16 @@ pub(super) fn resolve(
     let sidecar = dir.join("app.ibc");
     let sources = exact_core_plan::app_sources(plan);
     let authored = !resident && dir.join("app.ts").is_file();
+    let manifest = map.admitted_manifest().map(|(m, _)| m);
+    let actor = manifest.map_or_else(Vec::new, |m| m.data_actor());
+    // The account door keeps its own secrets. `exact:secrets` keeps the other names.
+    let reserved = || -> Result<_, String> {
+        let auth = manifest.map(|m| m.auth()).transpose()?.flatten();
+        Ok(Reservations {
+            auth: auth.map(|auth| auth.secret),
+            headers: exact_core_plan::secret_header_names(plan),
+        })
+    };
     if authored && !sources.is_empty() {
         let declarations = map
             .publication_declarations(plan, true, false)?
@@ -68,17 +92,6 @@ pub(super) fn resolve(
             env.include_reads(dir, "share.ts")
                 .map_err(|e| format!("share.ts: {e}"))?;
         }
-        let manifest = map.admitted_manifest().map(|(m, _)| m);
-        let actor = manifest.map_or_else(Vec::new, |m| m.data_actor());
-        // The account door keeps its own secrets. `exact:secrets` keeps the other names.
-        let reserved = exact_js_ts_build::Reservations {
-            auth: manifest
-                .map(|m| m.auth())
-                .transpose()?
-                .flatten()
-                .map(|auth| auth.secret),
-            headers: exact_core_plan::secret_header_names(plan),
-        };
         return calls::compile_app_keeping_secrets(
             dir,
             &declarations.text,
@@ -86,14 +99,18 @@ pub(super) fn resolve(
             !development,
             &env,
             &actor,
-            &reserved,
+            &reserved()?,
         )
         .map(Some);
     }
     if !authored && sidecar.is_file() {
-        return fs::read(&sidecar)
-            .map(Some)
-            .map_err(|e| format!("read {}: {e}", sidecar.display()));
+        let bytes = fs::read(&sidecar).map_err(|e| format!("read {}: {e}", sidecar.display()))?;
+        let kept = exact_js_ibex::secret_grants(&bytes).unwrap_or_default();
+        if !kept.is_empty() {
+            admit_kept(&kept, &reserved()?, &actor)
+                .map_err(|why| format!("app.ibc keeps a secret this app cannot give it. {why}"))?;
+        }
+        return Ok(Some(bytes));
     }
     if !sources.is_empty() && !(development && resident) {
         let flavor = if development {

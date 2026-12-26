@@ -38,6 +38,27 @@ fn check_standalone(
     let arg = |name| request.args.get(name).and_then(|_| request.string(name));
     // A check that names no host pack also serves the store build of a sign-in app.
     let linked = request.verb == "build" || arg("host-pack").is_some();
+    let flag = |name| request.flags.get(name) == Some(&true);
+    let standalone = matches!(host, "ios" | "macos" | "preview")
+        && arg("host-pack").is_none()
+        && !flag("export-host-pack")
+        && !flag("allow-unpinned-host-pack")
+        && std::env::var_os("EXACT_TOOLCHAIN_ROOT").is_none();
+    let release = flag("release");
+    let direct = direct_profile(request);
+    let source_ios = standalone && direct && arg("sign-identity").is_none();
+    let prebuilt = |name| {
+        format!("{name} needs a standalone iOS development build with the direct profile. Run `exact build ios --sdk simulator` or `exact build ios --sdk device --unsigned` from source and sign device bundles separately.")
+    };
+    // An app needs no app.json to keep a secret.
+    if host == "ios"
+        && linked
+        && !release
+        && !source_ios
+        && exact_apple_tool::build::keeps_secrets(map.compiled_app_root())
+    {
+        return Err(prebuilt("exact:secrets"));
+    }
     let Some((manifest, _)) = map.admitted_manifest().filter(|(m, _)| {
         m.json.get("controls").is_some()
             || !m.data_actor().is_empty()
@@ -49,15 +70,6 @@ fn check_standalone(
     }) else {
         return Ok(None);
     };
-    let flag = |name| request.flags.get(name) == Some(&true);
-    let standalone = matches!(host, "ios" | "macos" | "preview")
-        && arg("host-pack").is_none()
-        && !flag("export-host-pack")
-        && !flag("allow-unpinned-host-pack")
-        && std::env::var_os("EXACT_TOOLCHAIN_ROOT").is_none();
-    let release = flag("release");
-    let direct = direct_profile(request);
-    let source_ios = standalone && direct && arg("sign-identity").is_none();
     if manifest.json.get("controls").is_some()
         && host != "preview"
         && (host != "ios" || !source_ios || release)
@@ -73,7 +85,7 @@ fn check_standalone(
         ]
         .into_iter();
         if let Some((name, _)) = features.find(|(_, used)| *used) {
-            return Err(format!("{name} needs a standalone iOS development build with the direct profile. Run `exact build ios --sdk simulator` or `exact build ios --sdk device --unsigned` from source and sign device bundles separately."));
+            return Err(prebuilt(name));
         }
     }
     if manifest.json.get("share_target").is_some() && !matches!(host, "web" | "preview") {

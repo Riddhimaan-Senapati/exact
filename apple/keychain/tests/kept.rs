@@ -110,6 +110,99 @@ fn before_first_unlock_a_kept_name_is_unavailable_even_when_absent() {
     assert_eq!(store.read("never.kept"), Ok(None));
 }
 
+/// The refusal of a read, whose text starts with the code of its cause.
+fn refused(store: &KeptStore<impl SecOps>, code: &str) {
+    let read = store.read("totp.entries");
+    assert!(
+        matches!(read, Err(ref m) if m.starts_with(code)),
+        "{read:?}"
+    );
+}
+
+#[test]
+fn before_first_unlock_a_store_that_never_wrote_answers_nothing_absent() {
+    let (ops, dir) = (Double::default(), tempfile::tempdir().unwrap());
+    let store = store(&ops, dir.path());
+    ops.locked.store(true, Ordering::SeqCst);
+    refused(&store, "secret EUNAVAILABLE_LOCKED: ");
+    let removed = store.write("totp.entries", None, None);
+    assert!(removed.is_err(), "{removed:?}");
+    ops.locked.store(false, Ordering::SeqCst);
+    assert_eq!(store.read("totp.entries"), Ok(None));
+    let items = ops.items.lock().unwrap().len();
+    assert_eq!(store.read("other.name"), Ok(None));
+    assert_eq!(ops.items.lock().unwrap().len(), items, "one mark serves");
+}
+
+/// A locked Keychain that reports a kept item absent and is unlocked right after that answer.
+struct Unlocking(Double, AtomicBool);
+
+impl SecOps for Unlocking {
+    fn copy(&self, item: Item) -> Result<Vec<u8>, i32> {
+        if self.1.swap(false, Ordering::SeqCst) {
+            return Err(ITEM_NOT_FOUND);
+        }
+        self.0.copy(item)
+    }
+    fn add(&self, item: Item, data: &[u8]) -> Result<(), i32> {
+        self.0.add(item, data)
+    }
+    fn update(&self, item: Item, data: &[u8]) -> Result<(), i32> {
+        self.0.update(item, data)
+    }
+    fn delete(&self, item: Item) -> Result<(), i32> {
+        self.0.delete(item)
+    }
+}
+
+#[test]
+fn an_unlock_during_a_read_finds_the_kept_value() {
+    let (ops, dir) = (Double::default(), tempfile::tempdir().unwrap());
+    store(&ops, dir.path())
+        .write("totp.entries", None, Some(KEY))
+        .unwrap();
+    let ops = Unlocking(ops, AtomicBool::new(true));
+    let store = KeptStore::in_directory(ops, "com.exact.vault", dir.path()).unwrap();
+    assert_eq!(store.read("totp.entries"), Ok(Some(KEY.into())));
+}
+
+/// A Keychain without the store's mark, which refuses to add it with `status`.
+struct Unmarked(Double, i32);
+
+impl SecOps for Unmarked {
+    fn copy(&self, item: Item) -> Result<Vec<u8>, i32> {
+        self.0.copy(item)
+    }
+    fn add(&self, item: Item, data: &[u8]) -> Result<(), i32> {
+        match item.account {
+            "lease.mark" => Err(self.1),
+            _ => self.0.add(item, data),
+        }
+    }
+    fn update(&self, item: Item, data: &[u8]) -> Result<(), i32> {
+        self.0.update(item, data)
+    }
+    fn delete(&self, item: Item) -> Result<(), i32> {
+        self.0.delete(item)
+    }
+}
+
+#[test]
+fn a_store_that_cannot_be_marked_answers_nothing_absent() {
+    for (status, code) in [
+        (DUPLICATE_ITEM, "secret EUNAVAILABLE_LOCKED: "),
+        (MISSING_ENTITLEMENT, "secret EUNAVAILABLE: "),
+        (-50, "secret EIO: "),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let ops = Unmarked(Double::default(), status);
+        let store = KeptStore::in_directory(ops, "com.exact.vault", dir.path()).unwrap();
+        refused(&store, code);
+        assert_eq!(store.write("totp.entries", None, Some(KEY)), Ok(true));
+        assert_eq!(store.read("totp.entries"), Ok(Some(KEY.into())));
+    }
+}
+
 /// A Keychain that refuses each change to a kept item with `status`, and notes whether the lease
 /// was locked when the change was asked.
 struct Refusing {

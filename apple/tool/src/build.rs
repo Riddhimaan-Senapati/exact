@@ -125,6 +125,14 @@ pub fn app_secrets(ibc: Option<&[u8]>) -> bool {
     ibc.is_some_and(|bytes| exact_js_ibex::secret_grants(bytes).is_ok_and(|l| !l.is_empty()))
 }
 
+/// Whether the app in `dir` keeps secrets, in `app.ts` or in the `app.ibc` that stands for it.
+pub fn keeps_secrets(dir: &Path) -> bool {
+    if dir.join("app.ts").is_file() {
+        return exact_js_ts_build::calls::imports_secrets(dir);
+    }
+    app_secrets(fs::read(dir.join("app.ibc")).ok().as_deref())
+}
+
 mod page;
 mod products;
 pub mod range_frames;
@@ -412,6 +420,7 @@ fn build_at(
                 app_http,
                 app_upload,
                 app_download,
+                app_secrets: own.config.app_secrets,
             },
             false,
             plan,

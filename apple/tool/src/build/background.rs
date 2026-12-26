@@ -75,7 +75,7 @@ pub(in crate::build) fn prepare(
         .filter(|name| !handler_names.contains(*name))
         .map(|name| (*name).to_owned())
         .collect();
-    exact_js_ibex::IbexAppCarrier::verify_partition(plan, bytes, &other_sources).map_err(|e| {
+    exact_js_ibex::IbexAppCarrier::verify_keeping(plan, bytes, &other_sources).map_err(|e| {
         format!("background_tasks bundled `app.ibc` failed export verification: {e}")
     })?;
     Ok(tasks)

@@ -242,6 +242,7 @@ fn build_ios(
             manifest,
             part_pin: pin.as_ref(),
         }),
+        keeps_secrets: exact_apple_tool::build::keeps_secrets(&request.cwd),
     }) {
         Ok(c) => c,
         Err(e) if e.code == "stamp.compile-failed" => {
@@ -494,7 +495,7 @@ fn build_admitted(request: &Request) -> Outcome {
     }
     // The prebuilt iOS hosts keep no secrets (LLP 1172.009.000 P9).
     let standalone = contract::Manifest::needs_standalone_build(&manifest, host_str, release)
-        || host_str == "ios" && !release && exact_js_ts_build::calls::imports_secrets(&request.cwd);
+        || host_str == "ios" && !release && exact_apple_tool::build::keeps_secrets(&request.cwd);
     if standalone {
         let mut target = request.clone();
         target.host = Some(host_str);

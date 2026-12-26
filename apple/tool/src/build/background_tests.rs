@@ -150,6 +150,55 @@ fn declared_tasks_deduplicate_physical_slots_and_emit_pre_scene_hook() {
     assert!(!out_mod.contains("invoke: exact_ibex_carrier_call"));
 }
 
+#[test]
+fn a_handler_beside_a_module_that_keeps_secrets_or_sends_is_verified() {
+    let plan = sample_plan();
+    let mut manifest = contract::Manifest::default();
+    manifest.json = serde_json::json!({
+        "background_tasks": [{ "id": "vehicle", "kind": "refresh", "handler": "refreshVehicle" }]
+    });
+    for (import, grant) in [
+        ("exact:secrets", "secret.keep totp.entries"),
+        ("exact:http", "net.fetch https://api.example.test"),
+    ] {
+        let keeps = import == "exact:secrets";
+        let name = if keeps { "read" } else { "fetch" };
+        let source = |handler: &str| {
+            format!(
+                "import {{ {name} }} from \"{import}\";\nfunction {handler}() {{ return true; }}\nfunction other() {{ return {name}(\"totp.entries\"); }}\nexport {{ {handler}, other }};"
+            )
+        };
+        let bytes = |handler: &str| {
+            let text = source(handler);
+            let range = text.rfind("export {").unwrap()..text.len();
+            let bindings = [handler, "other"].map(|n| (n.to_owned(), n.to_owned()));
+            let input = exact_js_ibex_compile::BundleInput::admit(&text, range.clone(), &bindings);
+            let input = input.unwrap();
+            let input = if keeps {
+                input.with_secrets()
+            } else {
+                input.with_http()
+            };
+            let module =
+                exact_js_ibex_compile::compile_bundle("app.bundle.mjs", &input, Some(range));
+            let (module, lines) = (module.unwrap(), [grant.to_owned()]);
+            if keeps {
+                module.with_secret_grants(&lines).bytes
+            } else {
+                module.with_fetch_grants(&lines).bytes
+            }
+        };
+        let verify = |ibc: &[u8]| prepare("com.example.dash", &manifest, &plan, Some(ibc), false);
+        assert_eq!(
+            verify(&bytes("refreshVehicle")).unwrap().len(),
+            1,
+            "{import}"
+        );
+        let missing = verify(&bytes("renamed")).unwrap_err().to_string();
+        assert!(missing.contains("refreshVehicle"), "{import}: {missing}");
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn emitted_background_hook_typechecks_against_ios_simulator_sdk_embedded_and_separate() {

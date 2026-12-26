@@ -203,3 +203,57 @@ export async function keep(): Promise<string> {{
     let plain = resolve(dir, &plan, &map, false, false).unwrap().unwrap();
     assert!(!super::super::app_secrets(Some(&plain)));
 }
+
+#[test]
+fn a_precompiled_module_keeps_only_names_the_app_leaves_free() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let write = |name: &str, bytes: &[u8]| fs::write(dir.join(name), bytes).unwrap();
+    write(
+        "app.json",
+        br#"{"app":{"id":"dev.exact.vault","name":"Vault"},"auth":{"kind":"oauth2-pkce","issuer":"https://id.example.test","authorizationEndpoint":"https://id.example.test/authorize","tokenEndpoint":"https://id.example.test/token","clientId":"vault","scopes":["openid"],"callback":"dev.exact.vault:/oauth","secret":"auth.session"},"grants":["secret.keep api.token"]}"#,
+    );
+    write(
+        "app.contract",
+        br#"source profile() -> string:
+  url "https://api.example.test/me"
+  header "Authorization" "Bearer {secret:api.token}"
+component App:
+  resource me = profile() as shape string
+  resource kept = load() as shape string
+  view:
+    column:
+      text me
+      text kept
+"#,
+    );
+    let (plan, map) = contract::compile_path_mapped(&dir.join("app.contract")).unwrap();
+    let source = "export function load() { return ''; }";
+    let admit = |lines: &[&str]| {
+        let lines: Vec<_> = lines.iter().map(|line| line.to_string()).collect();
+        let module = exact_js_ibex_compile::compile_module("app.bundle.mjs", source).unwrap();
+        write("app.ibc", &module.with_secret_grants(&lines).bytes);
+        resolve(dir, &plan, &map, false, false)
+    };
+    let bytes = admit(&["secret.keep totp.entries"]).unwrap().unwrap();
+    assert!(super::super::app_secrets(Some(&bytes)));
+    assert!(super::super::keeps_secrets(dir));
+    for (line, reason) in [
+        ("secret.keep api.token", "reserved by a request header"),
+        (
+            "secret.keep auth.session",
+            "reserved by app.json auth.secret",
+        ),
+        (
+            "secret.keep other user-presence",
+            "`user-presence` policy of `other`",
+        ),
+        ("secret.hold other", "held for one launch"),
+    ] {
+        let refused = admit(&["secret.keep totp.entries", line]).unwrap_err();
+        assert!(refused.contains(reason), "{line}: {refused}");
+        assert!(refused.contains("app.ibc"), "{refused}");
+    }
+    assert!(!super::super::app_secrets(admit(&[]).unwrap().as_deref()));
+    assert!(!super::super::keeps_secrets(dir));
+}
