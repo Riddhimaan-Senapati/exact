@@ -657,12 +657,16 @@ it refuses [`wakelock`](#keep-the-screen-on).
 Add `controls=true` to a `video` element to show playback controls on the
 web, iOS, Android and macOS. If the app declares an origin collection,
 `exact check macos` requires you to omit `controls` or set it to the
-literal `false`. On iOS, macOS and Android, remote videos use `http` or
-`https` URLs, and bundled video files must be `.mp4` or `.m4v`. A video
-can also play a file that native code in the app put in its
-`app:/data/`, `app:/cache/` or `app:/tmp/` folder, such as
-`app:/data/movie.mp4`. On iOS and Android, `audio` can too. Save the
-file before you set `src`, because saving it later does not start the
+literal `false`.
+
+On iOS, macOS and Android, remote videos use `http` or `https` URLs.
+Bundled video files can be `.mp4` or `.m4v`, and on iOS and macOS also
+`.mov`. For Android, bundle an `.mp4` or `.m4v` file instead of a `.mov`.
+
+On iOS, macOS and Android, a video can also play a file that native code
+in the app put in its `app:/data/`, `app:/cache/` or `app:/tmp/` folder,
+such as `app:/data/movie.mp4`. On iOS and Android, `audio` can too. Save
+the file before you set `src`, because saving it later does not start the
 player.
 
 ```contract
@@ -937,9 +941,11 @@ of the state type, with `null` for an absent one:
 On macOS, Android and Linux, and in an iOS app that declares an origin
 collection, the token is absent and the list is empty. Linux refuses an app
 that also calls a URL source, and Windows refuses `exactActivities()`.
-`exact dev` does not read the token, and a prebuilt host pack refuses an app
-with `live_activities`: run `exact build ios`. In `exact test`, give each field that
-the app declares except `linked`:
+`exact dev` does not read the token, and the prebuilt hosts that
+`exact build ios` stamps refuse an app with `live_activities`:
+[build a standalone app](../docs/site/pages/platforms/ios.md#build-a-standalone-simulator-app)
+from a clone instead. In `exact test`, give each field that the app declares
+except `linked`:
 
 ```contract-test
 answer fetch "https://api.example.com/push-starts" with 200 true
