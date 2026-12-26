@@ -135,6 +135,7 @@ pub fn keeps_secrets(dir: &Path) -> bool {
     app_secrets(fs::read(dir.join("app.ibc")).ok().as_deref())
 }
 
+mod activities;
 mod page;
 mod products;
 pub mod range_frames;
@@ -901,6 +902,15 @@ fn build_at(
             || session_archive.is_some_and(|archive| archive.page)
             || canvas_config.is_some_and(|canvas| canvas.page);
         own.emit_page(page, worker_engine, &mut header, &mut registry);
+        let activities = session_archive.is_some_and(|archive| archive.activities)
+            || canvas_config.is_some_and(|canvas| canvas.activities);
+        own.emit_activities(
+            activities,
+            worker_engine,
+            app_dir,
+            &manifest,
+            (&mut header, &mut registry),
+        )?;
         if hooks.field && own.config.range_frames {
             let prefix = origin.as_ref().map(origin::Origin::view_prefix);
             let prefix = prefix
