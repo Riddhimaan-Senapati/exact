@@ -137,7 +137,7 @@ pub fn format_refusal_guidance(raw: &str) -> (Option<String>, Option<String>) {
         (FILTER_VALUE, link::UIKIT_FILTER_REPAIR),
         ("value.style.background_image", r#"On iOS and macOS, use one to four literal linear or radial gradients on a view, with percentage stops. On Android, use one linear gradient, as in background-image="linear-gradient(white, black)"."#),
         ("value.style.text_shadow", "Apply `text-shadow` to a single text label. Use `drop-shadow()` on a container."),
-        ("value.style.field_sizing", "use literal `field-sizing=\"content\"` on a textarea with `value` and an `input` handler that updates it, or use fixed sizing"),
+        ("value.style.field_sizing", "use literal `field-sizing=\"content\"` on a `textarea`, or on Android on an `input` with `-exact-text-axis=\"vertical\"`. Give it `value` and an `input` handler that updates it, or use fixed sizing"),
         ("value.style.resize", "use literal `resize=\"none\"` on a textarea or omit `resize` to leave sizing to layout"),
         ("value.style.scroll_behavior", r#"On iOS, set `scroll-behavior` to the literal "auto" or "smooth" on a `scroll`."#),
         ("style.scroll_behavior", "Omit `scroll-behavior` on this host. Use `scrollLeft` or `scrollTop` for an immediate update."),
@@ -457,44 +457,6 @@ pub fn picture_refusal(plan: &Plan) -> Option<(&'static str, &'static str)> {
     Some(("command.requestPictureInPicture", repair))
 }
 
-/// The id that each `playbackLevel` reads, or none where the app computes it.
-fn playback_levels(plan: &Plan) -> impl Iterator<Item = Option<&str>> {
-    use exact_plan::{bytecode::instructions_of, Opcode, StrId};
-    use modules::media::{PACKAGE_ID, PLAYBACK_LEVEL};
-    let source = plan.modules.iter().find_map(|m| {
-        let package = modules::provider_interface(plan.str(m.package));
-        (package == PACKAGE_ID && plan.str(m.declared) == PLAYBACK_LEVEL)
-            .then(|| plan.str(plan.sources[m.source.0 as usize].name))
-    });
-    let readers = plan.resources.iter();
-    readers
-        .filter(move |r| source == Some(plan.str(r.source)))
-        .map(|r| {
-            let mut id = None;
-            for arg in r.args.iter() {
-                for ins in instructions_of(plan.read_code_at(plan.args[arg.0 as usize].expr).0) {
-                    let ins = ins.ok()?;
-                    match ins.op {
-                        Opcode::Str if id.is_none() => {
-                            id = Some(plan.str(StrId(ins.args[0] as u32)));
-                        }
-                        Opcode::Record | Opcode::Return => {}
-                        _ => return None,
-                    }
-                }
-            }
-            id
-        })
-}
-
-/// Whether a node can have this id. A computed id can be any.
-fn may_have_id(plan: &Plan, node: &NodesRow, id: Option<&str>) -> bool {
-    last_prop(plan, node, PropId::Id).is_some_and(|own| {
-        let own = exact_core_plan::native_tables::literal_string(plan, own.expr);
-        id.zip(own).is_none_or(|(id, own)| id == own)
-    })
-}
-
 pub(crate) fn playback(
     plan: &Plan,
     manifest: &serde_json::Value,
@@ -520,11 +482,8 @@ pub(crate) fn playback(
         "command.fastSeek",
         "Give fastSeek the id of a video or an audio.",
     ));
-    let levels: Vec<_> = playback_levels(plan).collect();
-    reject_if!(levels.iter().any(|id| !players().any(|n| may_have_id(plan, &n, *id))) => (
-        "module.playbackLevel",
-        "playbackLevel needs a sound. Pass the id of an audio.",
-    ));
+    let audio_level = exact_core_plan::native_tables::reads_audio_level(plan, modules::reads_level)
+        .map_err(|repair| ("module.playbackLevel", repair))?;
     let policy = unlinked_video_policy(plan);
     let events = unlinked_video_events(plan);
     let picture = unlinked_video_picture(plan);
@@ -564,7 +523,7 @@ pub(crate) fn playback(
                 !n.handlers.is_empty() || last_prop(plan, &n, PropId::CurrentTime).is_some()
             }),
         audio_ticks: players().any(|n| ticks(&n)),
-        audio_level: !levels.is_empty(),
+        audio_level,
         video_seek: video_seek.is_some(),
         video_reports: events.is_some(),
         video_ticks: plan.nodes.iter().any(|n| !is_audio(&n) && ticks(&n)),
