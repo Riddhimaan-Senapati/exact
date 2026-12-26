@@ -178,7 +178,7 @@ class VerticalInputTest {
         mount()
         val keyboard = field.onCreateInputConnection(EditorInfo())!!
         keyboard.setComposingText("かな", 1)
-        heard()
+        heard("input かな")
         keyboard.commitText("仮名", 1)
         heard("input 仮名")
         keyboard.commitText("\n", 1)
