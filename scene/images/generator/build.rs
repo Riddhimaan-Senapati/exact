@@ -848,14 +848,11 @@ fn main() {
         }
         generate_pair(native, &format!("-{catalogue}"));
     }
-    select_standalone(&mut table, |name| {
-        !runtime.native && env::var_os(format!("CARGO_CFG_EXACT_{}", name.to_uppercase())).is_some()
-    });
+    select_standalone(&mut table, |name| !runtime.native && optional::named(name));
     runtime.filter(&mut table);
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
         for feature in ["sdui", "text_language", "scroll_clip"] {
-            let cfg = format!("CARGO_CFG_EXACT_{}", feature.to_uppercase());
-            if env::var_os(cfg).is_none() {
+            if !optional::named(feature) {
                 omit(&mut table, &["tables"], feature);
             }
         }
@@ -1146,10 +1143,7 @@ fn generate(table: &Value, suffix: &str) {
     let tables = literal["tables"].as_array_mut().unwrap();
     let all = tables.len();
     // A build that names its features keeps their tables without the colour roles.
-    let named = ["text_language", "scroll_clip"].map(|feature| {
-        let cfg = format!("CARGO_CFG_EXACT_{}", feature.to_uppercase());
-        env::var_os(cfg).map(|_| feature)
-    });
+    let named = ["text_language", "scroll_clip"].map(|f| optional::named(f).then_some(f));
     tables.retain(|r| {
         r["sparse_extension"] != true || named.iter().flatten().any(|f| r["feature"] == *f)
     });
