@@ -772,6 +772,10 @@ impl Lowerer<'_> {
                     );
                 }
                 let command_key = contract_analyze::shortcut_modifier(self.cx.shortcut_platform);
+                let shortcut_host = match self.profile {
+                    crate::Profile::Terminal => Some("terminal"),
+                    _ => self.cx.shortcut_platform,
+                };
                 let mut computed_keys = None;
                 let rewritten = match values::prop_syntax(&a.name, prop) {
                     _ if prop == PropId::AccessibilityKeyShortcuts => {
@@ -780,7 +784,7 @@ impl Lowerer<'_> {
                             if !matches!(v, Expr::Str(..) | Expr::None(_)) {
                                 computed_keys = command_key;
                             }
-                            crate::menus::shortcut(v, command_key)
+                            crate::menus::shortcut(v, command_key, shortcut_host)
                         })?;
                         Some(value)
                     }

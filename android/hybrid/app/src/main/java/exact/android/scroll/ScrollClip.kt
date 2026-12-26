@@ -5,7 +5,7 @@ import java.nio.ByteBuffer
 internal const val SCROLL_CLIP = true
 
 /** How far past its edges a scroller draws its content, in dp. Touches keep the edges. */
-open class ScrollClipNode : DecoratedNode() {
+open class ScrollClipNode : AccessSetNode() {
     internal var clipPastX = 0f
     internal var clipPastY = 0f
 }

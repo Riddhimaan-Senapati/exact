@@ -708,6 +708,7 @@ fn main() {
         "audio",
         "hatches",
         "field_decorations",
+        "access_sets",
         "native",
         "geometry_observers",
         "host_appkit",
@@ -818,6 +819,9 @@ fn main() {
     }
     if env::var_os("CARGO_CFG_EXACT_FIELD_DECORATIONS").is_none() {
         omit(&mut table, &["tables", "records"], "field_decorations");
+    }
+    if env::var_os("CARGO_CFG_EXACT_ACCESS_SETS").is_none() {
+        omit(&mut table, &["tables"], "access_sets");
     }
     let mut vectors_base = table.clone();
     omit(&mut vectors_base, &["tables"], "tier2_text");
@@ -969,6 +973,8 @@ pub(crate) fn selected_android(mut source: Value, runtime: &Runtime) -> Value {
     let mut selected = runtime.catalogue(&source);
     omit(&mut selected, &["tables"], "audio");
     omit(&mut selected, &["tables", "records"], "field_decorations");
+    #[cfg(not(exact_access_sets))]
+    omit(&mut selected, &["tables"], "access_sets");
     omit(&mut selected, &["tables"], "hatches");
     runtime.filter(&mut selected);
     #[cfg(all(target_os = "android", not(exact_sdui)))]
@@ -1155,9 +1161,15 @@ fn generate(table: &Value, suffix: &str) {
 }
 fn generate_catalogue(table: &Value, suffix: &str, colours: bool) {
     let mut version = table["version"].as_u64().unwrap();
-    for feature in
-        ["audio", "hatches", "shortcuts", "advisory", "markdown_labels", "field_decorations"]
-    {
+    for feature in [
+        "audio",
+        "hatches",
+        "shortcuts",
+        "advisory",
+        "markdown_labels",
+        "field_decorations",
+        "access_sets",
+    ] {
         if list(&table["tables"]).iter().any(|row| row["feature"] == feature) {
             version |= table[format!("{feature}_version_bit")].as_u64().unwrap();
         }
