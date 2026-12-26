@@ -1042,6 +1042,7 @@ class ExactCanvasView(context: android.content.Context) : android.view.View(cont
             .arg(root.join("app/src/main/java/exact/android/ExactTransformsStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/ExactGradientsStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/AtomsStub.kt"))
+            .arg(root.join("app/src/main/java/exact/android/TextLanguageStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/FieldDecorationsStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/ExactBackdropBlurStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/CanvasEffects.kt"))
