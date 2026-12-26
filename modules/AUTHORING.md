@@ -141,6 +141,7 @@ key a sentence in `apple.permissions` explaining how the app uses the data.
 | [`global-shortcuts`](https://exact.expo.dev/docs/platforms/windows#hear-a-shortcut-in-any-program) | Windows | `device.global-shortcuts` | None |
 | [`maps`](#draw-routes-and-areas-on-the-web) | web | None | None |
 | [`midi`](#read-notes-from-a-midi-keyboard) | Standalone iOS, Android, web | `device.midi` | None |
+| [`reading-text`](#put-readings-above-a-sentence) | web | None | None |
 | `reminders` | iOS 17+, macOS 14+ | `reminders.write` | `NSRemindersFullAccessUsageDescription` |
 | `scanner` | iOS, macOS | None for image bytes | None |
 | [`screen-capture`](https://exact.expo.dev/docs/platforms/windows#take-a-picture-of-every-display) | Windows | `device.screen-capture` | None |
@@ -2606,6 +2607,10 @@ idle, so a page that goes offline later can still show their views and call
 their operations. If the connection is lost before that, the view shows
 “View unavailable. Retry”. Load a file that the module fetches itself, such as
 a font or a WebAssembly binary, before the person needs it offline.
+
+A view also shows “View unavailable. Retry” when its `constructor` or
+`setProps` throws. Each time a view shows it, the browser console has the
+error.
 
 To run a worker of the app’s `modules/web`, write `import { moduleURL } from "exact:modules"`
 and `new Worker(moduleURL("worker.mjs"), { type: "module" })`. In the worker,
