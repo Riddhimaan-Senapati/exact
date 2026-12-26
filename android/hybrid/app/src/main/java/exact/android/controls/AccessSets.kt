@@ -85,8 +85,17 @@ internal val SceneNode.isListItem: Boolean get() = role == ROLE_LISTITEM
 /** The engine's own rows of a virtualized list box, tree or grid are list items too, and no item of it. */
 internal fun SceneState.isInPlainList(node: SceneNode): Boolean = node.isListItem && groupOf(node) != null
 
-/** Whether a node without a press takes its name from the text in it, as an option does. */
-internal val SceneNode.isNamedByText: Boolean get() = isCell(role) || isTreeItem
+/** Whether a cell or a tree item takes its name from the text in it. A control inside it says its own name. */
+internal fun SceneState.isNamedByText(node: SceneNode): Boolean =
+    (isCell(node.role) || node.isTreeItem) && !holdsControl(node)
+
+private fun SceneState.holdsControl(node: SceneNode): Boolean = node.children.any { id ->
+    val child = nodes[id]
+    child != null && !child.isAxHidden && !child.isTreeItem && (
+        child.isPressable || child.isEditable || child.isScrollable || child.kind == KIND_NATIVE_VIEW ||
+            child.kind == KIND_FRAME || child.kind == KIND_VIDEO || holdsControl(child)
+        )
+}
 
 /** An item inside another one in a tree has a name of its own. */
 internal val SceneNode.isTreeItem: Boolean get() = role == ROLE_TREEITEM
@@ -180,7 +189,7 @@ private fun selectionModeOf(group: SceneNode): Int = when (group.accessSet?.mult
 internal fun SceneState.accessSetClassOf(node: SceneNode): String? = when {
     isGrid(node.role) -> "android.widget.GridView"
     node.role == ROLE_TREE -> "android.widget.ListView"
-    node.role != ROLE_OPTION && node.role != ROLE_ROW && !node.isNamedByText -> null
+    node.role != ROLE_OPTION && node.role != ROLE_ROW && !isCell(node.role) && !node.isTreeItem -> null
     groupOf(node) == null -> null
     else -> "android.view.View"
 }
@@ -209,6 +218,10 @@ internal fun SceneState.describeAccessSet(info: AccessibilityNodeInfo, node: Sce
         if (info.contentDescription == null && node.kind != KIND_TEXT) {
             info.contentDescription = info.text
             info.text = null
+        }
+        // Without this, TalkBack reads a row of plain cells as one stop, and passes by an item inside another.
+        if ((isCell(node.role) || node.isTreeItem) && (info.contentDescription ?: info.text) != null) {
+            info.isScreenReaderFocusable = true
         }
     }
     var row = 0

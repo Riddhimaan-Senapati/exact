@@ -62,8 +62,6 @@ internal fun testAccessSets() {
     expectSame(listOf(-1, 1, CollectionInfo.SELECTION_MODE_MULTIPLE), group(2), "a list box without a total")
     expectSame(listOf(42, 0), place(5), "an option far into it")
     expectSame("day picker", info(2).extras.getCharSequence("AccessibilityNodeInfo.roleDescription"), "the name of its role")
-    scene.nodes[2]!!.reset(2)
-    expectSame(null, scene.nodes[2]!!.accessSet, "a recycled node keeps nothing")
 
     // TalkBack reads the text of a view that is no button, and then the texts in it.
     add(6, 3, ROLE_NONE).apply { kind = KIND_TEXT; text = "Cherry" }
@@ -75,6 +73,8 @@ internal fun testAccessSets() {
     expectSame(0, group(2)[0], "a list box of no options that shows some")
     for (id in 3..5) write(id, null, 200)
     expectSame(listOf(200, 2), listOf(group(2)[0], place(5)[0]), "a size without a position")
+    scene.nodes[2]!!.reset(2)
+    expectSame(null, scene.nodes[2]!!.accessSet, "a recycled node keeps nothing")
 
     // A virtualized list numbers its own rows, around the elements of the app.
     scene.nodes.clear()
@@ -116,6 +116,8 @@ internal fun testAccessSets() {
     named(8, 4, "Apples")
     expectSame(listOf(null, "Fruits"), name(3), "a tree item without the items inside it")
     expectSame(listOf(null, "Apples"), name(4), "a tree item inside another")
+    fun stopsAlone(id: Int) = ax.createAccessibilityNodeInfo(id)!!.isScreenReaderFocusable
+    expectSame(listOf(true, true, false), listOf(3, 4, 6).map(::stopsAlone), "each tree item with a name is a stop")
     scene.nodes[4]!!.flags = FLAG_AX_HIDDEN
     expectSame(3, group(2)[0], "a hidden item does not count")
 
@@ -144,6 +146,12 @@ internal fun testAccessSets() {
     named(10, 4, "Monday")
     expectSame(listOf(null, "4"), name(8), "a cell without a press")
     expectSame(listOf(null, "Monday"), name(4), "a header without a press")
+    expectSame(listOf(true, false), listOf(8, 6).map(::stopsAlone), "a cell is a stop, and not its row")
+    add(11, 7, ROLE_NONE, 12, flags = FLAG_PRESSABLE)
+    named(12, 11, "Delete")
+    scene.nodes[7]!!.children = intArrayOf(11)
+    expectSame(listOf(null, null), name(7), "a cell with a control")
+    expectSame(false, stopsAlone(7), "only the control in a cell is a stop")
 
     expectSame(null, info(1).collectionInfo, "a plain box")
     expectSame(null, info(1).collectionItemInfo, "a plain box")

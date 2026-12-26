@@ -128,6 +128,7 @@ public class AccessibilityNodeInfo {
     private boolean checked = false;
     private boolean selected = false;
     private boolean heading = false;
+    private boolean screenReaderFocusable = false;
     private boolean scrollable = false;
     private boolean editable = false;
     private boolean visibleToUser = true;
@@ -187,6 +188,8 @@ public class AccessibilityNodeInfo {
     public void setSelected(boolean b) { selected = b; }
     public boolean isHeading() { return heading; }
     public void setHeading(boolean b) { heading = b; }
+    public boolean isScreenReaderFocusable() { return screenReaderFocusable; }
+    public void setScreenReaderFocusable(boolean b) { screenReaderFocusable = b; }
     public boolean isScrollable() { return scrollable; }
     public void setScrollable(boolean b) { scrollable = b; }
     public boolean isEditable() { return editable; }

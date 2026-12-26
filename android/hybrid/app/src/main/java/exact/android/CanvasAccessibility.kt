@@ -858,7 +858,7 @@ internal class CanvasAccessibility(
             info.text = if (INLINE_PARAGRAPHS) scene.paragraphText(node) else node.text
         } else if (node.isPressable ||
             (isSemanticRole(node.role) && !isLiveOrContainer) ||
-            ACCESS_SETS && node.isNamedByText ||
+            ACCESS_SETS && scene.isNamedByText(node) ||
             ((node.isAxLive || isLiveContainerRole(node.role)) && virtualChildren.isNullOrEmpty())
         ) {
             val sb = StringBuilder()
