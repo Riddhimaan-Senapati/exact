@@ -187,7 +187,7 @@ internal class RefreshIndicator(val generation: Int) {
         val span = MAX_ARC - MIN_ARC
         val head = span * brush.ease.getInterpolation(minOf(1f, way * 2f))
         val tail = span * brush.ease.getInterpolation(maxOf(0f, way * 2f - 1f))
-        // Each cycle begins where the arc before it closed.
+        // Each cycle begins where the arc before it closed. The step of MIN_ARC halfway is the platform's.
         start += cycles * (span - MIN_ARC) + if (way < 0.5f) 0f else tail - MIN_ARC
         turn += (1f - span + 0.6f) * (cycles + way)
         brush.ring(canvas, ink, 1f, (start + turn) % 1f, head - tail + MIN_ARC, 0f)
@@ -226,6 +226,8 @@ internal class RefreshBrush {
 open class PullRefreshHost : SelectHost() {
     /** By the id of the scroller: a whole delta replaces the nodes. */
     internal val indicators = HashMap<Int, RefreshIndicator>()
+    /** The drag has sent its indicator back. The rest of its way down stretches no edge. */
+    internal var pullEnded = false
     internal val refreshBrush by lazy(LazyThreadSafetyMode.NONE, ::RefreshBrush)
 }
 
@@ -242,18 +244,16 @@ private fun SceneState.indicate(node: SceneNode) =
  * `refresh`, is at its top. Returns the scroller that takes the drag.
  */
 internal fun SceneState.beginPull(
-    canvas: ExactCanvasView, hit: CanvasHitResult?, lock: ExactCanvasView.ScrollAxisLock, dx: Float, dy: Float, fingers: Int,
+    hit: CanvasHitResult?, lock: ExactCanvasView.ScrollAxisLock, dx: Float, dy: Float, fingers: Int,
 ): ExactCanvasView.ScrollAxisLock {
+    pullEnded = false
     if (hit == null || fingers != 1 || dy <= 0f || horizontalDrag(dx, dy)) return lock
     for (index in hit.scrollables.indices) {
         val node = hit.scrollerAt(index, this, ExactCanvasView.SCROLL_AXIS_Y) ?: continue
         if (node.scrollY > scrollStart(node, false)) return lock
         if (node.flags and FLAG_REFRESH == 0) continue
         if (!node.hearsRefresh || indicatorOf(node)?.waiting == true) return lock
-        indicate(node).apply {
-            inset = canvas.coveredTop(this@beginPull, node)
-            begin()
-        }
+        indicate(node).begin()
         // A sideways scroller can have taken a drag that no other scroller wants.
         return if (lock.axis == ExactCanvasView.SCROLL_AXIS_Y) lock
             else ExactCanvasView.ScrollAxisLock(node.id, ExactCanvasView.SCROLL_AXIS_Y)
@@ -263,8 +263,9 @@ internal fun SceneState.beginPull(
 
 /** The finger moved down [by]. Returns what is left of that for the scroll offset of [node]. */
 internal fun SceneState.pull(node: SceneNode, by: Float): Float {
-    val indicator = indicators.values.find { it.pulled } ?: return by
-    if (indicator.over == 0f && node.scrollY > scrollStart(node, false)) return by
+    val indicator = indicators.values.find { it.pulled }
+    if (indicator?.over ?: 0f == 0f && node.scrollY > scrollStart(node, false)) return by
+    if (indicator == null) return if (pullEnded) minOf(by, 0f) else by
     return indicator.pull(by, SystemClock.uptimeMillis())
 }
 
@@ -278,6 +279,7 @@ internal fun SceneState.releasePull(canvas: ExactCanvasView): Boolean {
 
 internal fun SceneState.cancelPull(canvas: ExactCanvasView) {
     val indicator = indicators.values.find { it.pulled } ?: return
+    pullEnded = true
     indicator.goBack(SystemClock.uptimeMillis())
     canvas.invalidate()
 }
@@ -295,13 +297,13 @@ internal fun SceneState.refreshSettlement(canvas: ExactCanvasView, id: Int, wire
     val indicator = indicators[id] ?: return null
     return {
         indicator.waiting = false
-        showRefreshing(canvas)
+        showRefreshing()
         canvas.invalidate()
     }
 }
 
 /** Gives each scroller the indicator that the app asks for. */
-internal fun SceneState.showRefreshing(canvas: ExactCanvasView) {
+internal fun SceneState.showRefreshing() {
     val now = SystemClock.uptimeMillis()
     indicators.entries.removeAll { nodes[it.key]?.generation != it.value.generation }
     for (id in scrollableIds) {
@@ -311,17 +313,16 @@ internal fun SceneState.showRefreshing(canvas: ExactCanvasView) {
             if (shown?.rests == true && !shown.waiting) shown.shrink(now)
         } else if (shown?.rests != true) {
             val indicator = indicate(node)
-            if (shown == null) indicator.inset = canvas.coveredTop(this, node)
             indicator.rest(now, hidden = !indicator.pulled)
         }
     }
 }
 
-/** How much of the scroller the system bars and a cutout cover, in dp from its top. */
-private fun ExactCanvasView.coveredTop(scene: SceneState, node: SceneNode): Float {
-    val insets = rootWindowInsets ?: return 0f
+/** How much of the scroller the system bars and a cutout cover, in dp from its top, if that is known. */
+private fun ExactCanvasView.coveredTop(scene: SceneState, node: SceneNode): Float? {
+    val insets = rootWindowInsets ?: return null
     val place = FieldPlacement()
-    if (!place.resolve(scene, node, renderRootOverride, density, ::restingTransform)) return 0f
+    if (!place.resolve(scene, node, renderRootOverride, density, ::restingTransform)) return null
     val bars = if (Build.VERSION.SDK_INT >= 30) {
         insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()).top
     } else {
@@ -336,6 +337,8 @@ private fun ExactCanvasView.coveredTop(scene: SceneState, node: SceneNode): Floa
 /** Returns whether the indicator needs another frame. */
 internal fun SceneState.drawRefresh(view: ExactCanvasView, canvas: Canvas, node: SceneNode, w: Float, h: Float): Boolean {
     val indicator = indicatorOf(node) ?: return false
+    // Only the canvas that draws the scroller knows its window, and the insets can come after the scene.
+    view.coveredTop(this, node)?.let { indicator.inset = it }
     val moving = ValueAnimator.areAnimatorsEnabled()
     val save = canvas.save()
     canvas.clipRect(0f, 0f, w, h)
@@ -353,6 +356,6 @@ internal fun SceneState.offerRefresh(info: AccessibilityNodeInfo, node: SceneNod
 
 internal fun SceneState.refreshByAction(canvas: ExactCanvasView, node: SceneNode, action: Int): Boolean {
     if (action != AX_REFRESH || !node.hearsRefresh || indicatorOf(node)?.waiting == true) return false
-    ask(canvas, node, indicate(node).apply { inset = canvas.coveredTop(this@refreshByAction, node) })
+    ask(canvas, node, indicate(node))
     return true
 }

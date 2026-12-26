@@ -26,7 +26,7 @@ final class PullRefreshTest {
     private final List<Integer> asked = new ArrayList<>();
     private final SceneState scene = new SceneState();
     private final SceneNode list = scroller(3, 1);
-    private final ExactCanvasView canvas;
+    private ExactCanvasView canvas;
     private final int slop;
     private long now = 1000;
 
@@ -43,7 +43,13 @@ final class PullRefreshTest {
         list.setHeight(700);
         list.setContentHeight(2000);
         list.setTextColor(ACCENT);
-        canvas = new ExactCanvasView(context, scene, new TextMeasurer(1, null, null),
+        canvas = canvas(context);
+        slop = canvas.getTouchSlop$main();
+        at(0);
+    }
+
+    private ExactCanvasView canvas(Context context) {
+        var canvas = new ExactCanvasView(context, scene, new TextMeasurer(1, null, null),
                 new ImageStore(), new ExactVectorRenderer(new AssetManager()), new ExactThemeState(),
                 (revision, id, generation) -> Unit.INSTANCE, (id, y) -> Unit.INSTANCE,
                 (revision, id, generation, kind, value) -> {
@@ -51,8 +57,7 @@ final class PullRefreshTest {
                     return Unit.INSTANCE;
                 }, () -> Unit.INSTANCE);
         canvas.setSizeForTest(400, 700);
-        slop = canvas.getTouchSlop$main();
-        at(0);
+        return canvas;
     }
 
     private SceneNode scroller(int id, int parent) {
@@ -209,6 +214,9 @@ final class PullRefreshTest {
         second.pull(200);
         second.send(ACTION_POINTER_DOWN, 80, 300, true);
         second.send(ACTION_MOVE, 80, 400, true);
+        check(second.canvas.getContext().edgePulls == 0, "the edge stretched under the returning indicator");
+        second.send(ACTION_MOVE, 80, 370, true);
+        check(second.list.getScrollY() == 30, "the rows no longer follow the finger");
         second.lift();
         second.asks(0, "a second finger");
 
@@ -269,6 +277,18 @@ final class PullRefreshTest {
         rail.asks(1, "over a sideways scroller of a short page");
     }
 
+    private static void aShortListObeysTouchAction() {
+        String[] actions = {"auto", "none", "pan-x", "pan-y"};
+        for (int touch = 0; touch < actions.length; touch++) {
+            var test = new PullRefreshTest();
+            test.list.setContentHeight(20);
+            test.list.setMotion$main(new CanvasMotion(0, 0, touch, 0, 0, 1, null, null, null, 0, 0, 0, null, 0, 1));
+            test.pull(200);
+            test.lift();
+            test.asks(touch == 0 || touch == 3 ? 1 : 0, "a short list with touch-action " + actions[touch]);
+        }
+    }
+
     private static void showsWhatTheAppStarts() {
         var test = new PullRefreshTest();
         test.refreshing(true);
@@ -327,6 +347,29 @@ final class PullRefreshTest {
         test.shows("below the bar", RESTING + 20, 1);
     }
 
+    private static void theFirstSceneCanComeBeforeTheInsets() {
+        var test = new PullRefreshTest();
+        test.refreshing(true);
+        test.canvas.rootInsetsForTest = new WindowInsets(Insets.of(0, 30, 0, 0));
+        test.at(400);
+        test.shows("insets after the first scene", RESTING + 30, 1);
+    }
+
+    /** The page and a sheet share the scene, and the page hears of an update first. */
+    private static void restsBelowTheStatusBarInASheet() {
+        var sheet = new PullRefreshTest();
+        sheet.scene.getNodes().get(1).setFlags(FLAG_DIALOG_ROOT);
+        sheet.canvas.rootInsetsForTest = new WindowInsets(Insets.of(0, 30, 0, 0));
+        sheet.refreshing(true);
+        var own = sheet.canvas(sheet.canvas.getContext());
+        own.setRenderRootOverride(1);
+        own.rootInsetsForTest = sheet.canvas.rootInsetsForTest;
+        own.onSceneUpdated();
+        sheet.canvas = own;
+        sheet.at(400);
+        sheet.shows("in a sheet", RESTING + 30, 1);
+    }
+
     private static void answersToAnAccessibilityAction() {
         var test = new PullRefreshTest();
         var provider = test.canvas.getAccessibilityNodeProvider();
@@ -357,10 +400,13 @@ final class PullRefreshTest {
         returnsWithoutATrigger();
         startsOnlyAtTheTop();
         anInnerScrollerGoesFirst();
+        aShortListObeysTouchAction();
         showsWhatTheAppStarts();
         drawsTheRing();
         answersToAnAccessibilityAction();
         SdkLevel.at(30, PullRefreshTest::restsBelowTheStatusBar);
+        SdkLevel.at(30, PullRefreshTest::theFirstSceneCanComeBeforeTheInsets);
+        SdkLevel.at(30, PullRefreshTest::restsBelowTheStatusBarInASheet);
         SystemClock.setUptimeMillisForTest(1000);
         System.out.println("PullRefreshTest passed");
     }

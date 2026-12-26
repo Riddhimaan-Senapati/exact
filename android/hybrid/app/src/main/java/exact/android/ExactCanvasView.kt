@@ -225,7 +225,7 @@ class ExactCanvasView(
         }
         ripple.dropDeadTarget(scene, renderRootOverride)
         if (PRESS_FEEDBACK) press?.sceneUpdated()
-        if (PULL_REFRESH) scene.showRefreshing(this)
+        if (PULL_REFRESH) scene.showRefreshing()
         invalidate()
         ax.onSceneUpdated()
         reports.sendPending(renderRootOverride, capturedScroll, movingScroll)
@@ -1131,7 +1131,7 @@ class ExactCanvasView(
                         cancelActivePress()
                         return true
                     }
-                    if (PULL_REFRESH) lock = scene.beginPull(this, downHit, lock, x - downX, y - downY, event.pointerCount)
+                    if (PULL_REFRESH) lock = scene.beginPull(downHit, lock, x - downX, y - downY, event.pointerCount)
                     if (lock.nodeId != 0) {
                         activeScrollId = lock.nodeId
                         activeScrollAxis = lock.axis
