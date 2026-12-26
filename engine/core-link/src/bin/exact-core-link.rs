@@ -27,6 +27,7 @@ const QUERIES: &[&str] = &[
     "--has-date-picker",
     "--has-dialogs",
     "--has-disclosures",
+    "--has-drag-timelines",
     "--has-field-commands",
     "--has-field-decorations",
     "--has-field-sizing",
@@ -98,6 +99,7 @@ const QUERIES: &[&str] = &[
     "--has-toggles",
     "--has-transforms",
     "--has-vectors",
+    "--has-vertical-input",
     "--has-video",
     "--has-video-controls",
     "--has-video-policy",
@@ -175,6 +177,7 @@ fn main() {
                 "--has-scroll-snap" => native_tables::uses_scroll_snap(&plan),
                 "--has-press-detail" => plan.reads_mouse_record(),
                 "--has-list-placement" => exact_core_plan::lists::places(&plan),
+                "--has-drag-timelines" => exact_core_link::plan_uses_drag_timelines(&plan),
                 "--has-keyframes" => exact_core_link::plan_uses_entry_keyframes(&plan),
                 "--has-layout-motion" => {
                     exact_core_plan::presentation::uses_layout_motion(&plan)
@@ -252,6 +255,7 @@ fn main() {
                 "--has-popovers" => bindings.iter().any(|b| b.is_prop(PropId::Popover)),
                 "--has-composition" => exact_core_link::plan_uses_composition(&plan),
                 "--has-field-sizing" => exact_core_link::plan_uses_growing_textarea(&plan),
+                "--has-vertical-input" => exact_core_link::plan_uses_vertical_input(&plan),
                 "--has-paragraphs" => exact_core_link::plan_uses_paragraphs(&plan),
                 "--has-media-seek" => exact_core_plan::uses_media_seek(&plan),
                 "--has-player-events" => native_tables::uses_player_events(&plan),
