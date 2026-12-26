@@ -4,7 +4,7 @@ import kotlin.math.abs
 
 internal const val SNAP_CHANGES = true
 
-private const val SCROLL_SNAP_CHANGE = 66
+private const val SCROLL_SNAP_CHANGE = 67
 private const val NOTHING = "0,0,0,0"
 
 internal fun snapChanges(scene: SceneState, report: (Int, Int, String) -> Unit) = SnapChanges(scene, report)
