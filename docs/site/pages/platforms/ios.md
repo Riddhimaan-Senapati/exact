@@ -40,7 +40,7 @@ The development host cannot do everything a built app can. `exact dev ios` stops
 - Swift files outside a declared module.
 - `keychainGroups`, `appGroups` or `associatedDomains` under `host.ios` in an app without its own Swift or Rust module. The error names the build to run instead.
 - An `app.ts` that imports [`exact:secrets`](../typescript.md#keep-a-secret). The error names the build to run instead.
-- `wakelock`, `scroll-start="end"` on a virtualized list, [declared sounds](../contract-grammar.md#theme-font-sound-and-other-resources), collections or declared game worlds.
+- `wakelock`, `scroll-start="end"` on a virtualized list, [declared sounds](../contract-grammar.md#theme-font-sound-and-other-resources), collections, declared game worlds or `surfaces`.
 - The [`resize` and `intersect` events](../contract-grammar.md#scrolling-and-layout) of an element. For the size of the window alone, read `exactViewport()`. To load more rows, use `reachend` on a virtualized list. `exact check ios` also refuses both events in an app that uses a collection, draws a canvas or declares a game world.
 - Text styles that need the standalone text renderer, such as `text-wrap="balance"` and `shape-outside`. `exact check ios` warns about each one and gives its line, and `--strict` leaves the warnings out because a standalone app draws them. `overflow-wrap="anywhere"` works on a `text` that is not inside another `text` or a `button`.
 
@@ -153,7 +153,7 @@ The device and Simulator templates support HTTP data sources, links, menus, dial
 
 An app whose `app.json` has an `auth` block needs no host pack. In a [clone](../start.md#install-exact) on a Mac with Xcode, `exact build ios` links it from source for `--sdk simulator`, the default for such an app, or `--sdk device --unsigned`. See [Keep records per account](../sign-in.md#keep-records-per-account). An app whose `app.ts` imports [`exact:secrets`](../typescript.md#keep-a-secret) is built the same way, and the build gives it its private Keychain group.
 
-In other apps, an `app.ts` without the module SDK, Swift files outside a module, collections, canvas worlds, `wakelock` or `delivery.json` can still require a native build. When stamping is refused, `exact build ios` stops with `build.stamp-refused` and names the blockers. Run `exact build ios --plan --json` to inspect them in advance. For an app with its own module, `exact check ios` warns when `exact dev ios` cannot run it, names the reasons and gives the command for a standalone build.
+In other apps, an `app.ts` without the module SDK, Swift files outside a module, collections, canvas worlds, `surfaces`, `wakelock` or `delivery.json` can still require a native build. When stamping is refused, `exact build ios` stops with `build.stamp-refused` and names the blockers. Run `exact build ios --plan --json` to inspect them in advance. For an app with its own module, `exact check ios` warns when `exact dev ios` cannot run it, names the reasons and gives the command for a standalone build.
 
 A stamped app keeps one scene on iPad. When a button calls `openWindow`, the route opens in the current window. A route with [`split`](../navigation.md#show-a-list-beside-its-detail) also shows one screen at a time, in this app and in `exact dev ios`. To try a second scene or a split in the iPad Simulator, build a standalone `core` app from the root of the clone.
 
