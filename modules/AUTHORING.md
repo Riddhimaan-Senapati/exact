@@ -2453,11 +2453,10 @@ embedded profile before publishing the app in
 A failed build leaves the previous output intact. Keep the signed copy
 private because it contains the profile.
 
-Use Xcode’s Devices and Simulators window to install the app. This path
-is **unverified on a physical iPhone** until a device test installs and
-launches the app, upgrades it in place and confirms the saved data survives.
-Its tests sign with a self-signed identity and a synthetic profile, so no
-Apple-issued development certificate or iOS profile has been through it.
+Install with `devicectl` or Xcode’s Devices and Simulators window.
+To test an upgrade, save some test data. Install a new build over the first
+and check that the data survives, as it did in the [TrackProbe reporter’s iPhone test](https://github.com/expo/exact/issues/6806#issuecomment-7950878852).
+The SDK tests use a self-signed identity and a synthetic profile.
 
 #### Sign externally
 
