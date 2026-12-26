@@ -173,9 +173,10 @@ pub use sites::{
     alert_checkboxes, bound_overflow, bound_overflows, button_box, canvas_keyboard, clock_minutes,
     cuts_middle, disclosures, enclosing_row, file_inputs, follows_box_around, gaps_lines, handles,
     hosts_spinbutton, is_own_spinbutton, key_surfaces, keyboard_dismissal, mount_parents,
-    needs_clips, needs_date_picker, needs_slider_text, needs_switch, needs_toggle, node_bindings,
-    own_spinbutton, permanent_title, plain_line, pressed_look, pressed_row, pressed_rows,
-    range_input, range_inputs, scroll_drags, shrinks_one_line, sizing_titles, BindingKey, Site,
+    needs_clips, needs_date_picker, needs_slider_text, needs_switch, needs_time_picker,
+    needs_toggle, node_bindings, own_spinbutton, permanent_title, plain_line, pressed_look,
+    pressed_row, pressed_rows, range_input, range_inputs, scroll_drags, shrinks_one_line,
+    sizing_titles, BindingKey, Site,
 };
 pub use sites::{
     button, button_metrics_eligible_nodes, button_size, button_size_binding, button_sizes,
@@ -294,7 +295,9 @@ pub use links::{
     TEXT_ROOT, THEME, TIMERS, UNREAD_ROWS, VIEWPORT_MINIMA, WAKELOCK, WINDOWS,
 };
 pub(crate) use links::{forest, held};
-pub use regions::{paragraph_regions, select_mounts, DescriptionMargins, RegionLinks, RegionTree};
+pub use regions::{
+    option_groups, paragraph_regions, select_mounts, DescriptionMargins, RegionLinks, RegionTree,
+};
 pub use theme::{
     colour_with as theme_colour_with, css_colours as theme_css_colours,
     fixed_literal as theme_fixed_literal, fixed_number as theme_fixed_number,

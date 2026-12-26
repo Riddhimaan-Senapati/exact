@@ -271,6 +271,8 @@ test "a course is picked"
 - In a test or a drive, `type` picks an option by its `value`; a tap does not open the menu.
 - An option whose `value` is `""` stands for none chosen ("None", "Choose…"). Two to five
   short options are a `choice` (a segmented control).
+- On the web, `optgroup label="Installed"` around some of the options puts them under a
+  heading in the menu, and its `disabled` disables them all. The other hosts refuse it.
 - A `select` is no wider than what holds it (an implied `max-width: 100%`), however long its
   options. Beside a label in a row it keeps its width until the row is full: let the row
   wrap (`flex-wrap="wrap"`), or give the select `min-width=0` to shrink with the row.
@@ -1627,6 +1629,12 @@ selected text. Write the button directly after its `input` or `textarea`, give t
 system's commands and Markdown's Format, in document order. The button also stays in the page, where
 the keyboard and assistive technology reach it.
 
+`-exact-menu="selection only"` shows the action in that menu alone. The page has no button and no
+gap for it, and Tab and VoiceOver do not find one there. VoiceOver reads the action in the menu.
+Give the button `aria-keyshortcuts` when a person with a hardware keyboard needs the action often,
+and put it inside `if` to take the action away. A Contract test taps it by its `testId`. Without
+`only`, a button that `display="none"` hides is not in the menu either.
+
 The menu offers the action while the field has one unbroken selection and no input method is
 composing. Choosing it runs `press` if the field still has the same text and selection. The handler
 can take the selection as a `TextRange`. A press in the page gives the field's current selection,
@@ -1668,7 +1676,7 @@ component App
   view
     column
       input id="word" bind=word aria-label="Word"
-      button "Edit Reading" aria-controls="word" -exact-menu="selection" press=ask
+      button "Edit Reading" aria-controls="word" -exact-menu="selection only" press=ask
       match asked
         some(range)
           input submit=submit aria-label=`Reading of ${range.start}–${range.end}`
