@@ -103,7 +103,7 @@ still fails with `InvalidStateError`.
 
 To choose the delays yourself, leave `reconnect` out. Set a state in `closed`,
 and refresh the resource from a task that waits longer each time. This also
-works for server-sent events on iOS and macOS.
+works for server-sent events on iOS, macOS and Android.
 
 ```contract
 type Book = { price: number }

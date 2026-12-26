@@ -13,8 +13,15 @@ import java.util.concurrent.Future
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
-/** The host declares it beside its owner thread. */
-internal interface OwnerGate : Executor
+/** What the reader uses of the activity. */
+internal interface ExactActivity {
+    val owner: Executor
+    val sessionHandle: Long
+
+    fun nowMs(): Long
+
+    fun drainOwner()
+}
 
 private const val OPEN = 0
 private const val BYTES = 1

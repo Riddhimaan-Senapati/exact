@@ -584,7 +584,7 @@ component App:
         };
         let [event, events] = ["event", "events"].map(|p| format!("https://example.test/{p}"));
         assert_eq!(rows(""), (vec![event, events.clone()], false));
-        assert_eq!(rows("event heard - - 1000 0"), (vec![events], true));
+        assert_eq!(rows("event heard - - 1000 0 0"), (vec![events], true));
     }
 
     #[test]

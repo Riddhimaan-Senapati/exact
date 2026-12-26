@@ -14,6 +14,7 @@ import android.widget.FrameLayout
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import exact.android.images.*
+import exact.android.orientation.*
 import exact.android.power.*
 import java.io.FileDescriptor
 import java.io.PrintWriter
@@ -103,12 +104,7 @@ open class ExactActivity : PlaybackLevelActivity() {
     private val wallClock: WallClockSlot? =
         if (EXACT_WALL_CLOCK) wallClockHost(this, owner, { sessionHandle }, { nowMs() }) { drainOwner() } else null
 
-    private val streams: StreamSlot? = if (EVENT_STREAMS) {
-        eventStreams(
-            owner, presentations::postDelayed, presentations::removeCallbacks, { preloadCache.rewriteOrigin(it) },
-            { sessionHandle }, ::nowMs, { drainOwner() },
-        )
-    } else null
+    private var streams: StreamSlot? = null
 
     private val themeState = ExactThemeState()
 
@@ -156,6 +152,7 @@ open class ExactActivity : PlaybackLevelActivity() {
         }
         if (EXACT_LOCAL_CALLS) localCalls?.restoreRequests(savedInstanceState)
         if (EXACT_WALL_CLOCK) wallClock?.register()
+        if (ORIENTATION_LOCK) bindOrientation { owner.scheduleDrain { drainOwner() } }
         if (EXACT_REDUCED_MOTION) bindMotion(owner, { sessionHandle }, ::nowMs) { drainOwner() }
         bootStartMs = SystemClock.uptimeMillis()
 
@@ -167,6 +164,7 @@ open class ExactActivity : PlaybackLevelActivity() {
         }
         keptStore = ExactKeptStore { cacheDir }
         preloadCache = ExactPreloadCache(assets::open)
+        if (EVENT_STREAMS) streams = eventStreams(this, preloadCache::rewriteOrigin)
         val reserved = preloadCache.startExlsPreload(httpTransport, keptStore::execute)
         postBoot {
             Native.ensureLoaded()
@@ -344,6 +342,10 @@ open class ExactActivity : PlaybackLevelActivity() {
             }
         }
         if (SHARED_ELEMENTS) scene.shared.view = canvasView
+        if (EXIT_MOTION) {
+            scene.exits.view = canvasView
+            scene.exits.sheet = { if (::dialogHost.isInitialized) dialogHost.sheetCanvasFor(it) else null }
+        }
         scene.layoutMotion.onFrame {
             canvasView.layoutFrame()
             if (::dialogHost.isInitialized) {
@@ -1058,6 +1060,7 @@ open class ExactActivity : PlaybackLevelActivity() {
         val delta = themeState.drainScheme({ themeState.setDark(h, it, nowMs()) }) {
             if (SCREEN_WAKE) takeWakeDelta(h) else Native.takeDelta(h)
         }
+        if (ORIENTATION_LOCK) exchangeOrientation(h)
         val flightSeq = if (delta != null) Native.inFlightSeq(h) else 0L
         if (flightSeq > lastIssuedFlightSeq) lastIssuedFlightSeq = flightSeq
         val err = Native.lastError(h)
@@ -1403,6 +1406,10 @@ open class ExactActivity : PlaybackLevelActivity() {
         if (SHARED_ELEMENTS) {
             scene.shared.clear()
             scene.shared.view = null
+        }
+        if (EXIT_MOTION) {
+            scene.exits.clear()
+            scene.exits.view = null
         }
         deadlineWake.onDestroy()
         if (EXACT_WALL_CLOCK) wallClock?.onDestroy()

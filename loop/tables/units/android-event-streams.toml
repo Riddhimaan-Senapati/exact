@@ -1,5 +1,5 @@
-check = "env EXACT_EVENT_STREAMS='event record opened closed 1000 1' RUSTFLAGS='--cfg exact_android_canvas --cfg exact_native --cfg exact_event_streams --cfg exact_android_open_url' cargo test -p exact-android --features app-modules --test event_streams"
-builds = "Links the Android host with the rows of one declared stream, which cargo binds at compile time."
+check = "env EXACT_EVENT_STREAMS='event record opened closed 1000 1 0\nline record opened closed 1000 1 1' RUSTFLAGS='--cfg exact_android_canvas --cfg exact_native --cfg exact_event_streams --cfg exact_android_open_url' cargo test -p exact-android --features app-modules --test event_streams"
+builds = "Links the Android host with the rows of two declared streams, which cargo binds at compile time."
 exclusive = ["build-directory"]
 gate = false
 package = "exact-android"
@@ -8,4 +8,4 @@ paths = [
     "engine/core-engine/src/data/events.rs",
     "engine/core-engine/src/data/event_decoder.rs",
 ]
-reason = "Checks the commands and inputs of a declared stream in the Android session: one connection, a turn for each event in order, a growing wait after silence, and a new connection for a new argument (LLP 1016.000 D11)."
+reason = "Checks the commands and inputs of a declared stream in the Android session: one connection, a turn for each event or NDJSON line in order, a growing wait after silence, and a new connection for a new argument (LLP 1016.000 D11)."

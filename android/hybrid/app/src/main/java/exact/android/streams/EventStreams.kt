@@ -1,5 +1,7 @@
 package exact.android
 
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -21,19 +23,14 @@ internal object StreamNative {
     @JvmStatic external fun input(handle: Long, id: Long, kind: Int, status: Int, data: ByteArray, nowMs: Long)
 }
 
-internal fun eventStreams(
-    owner: OwnerGate,
-    later: (Runnable, Long) -> Boolean,
-    forget: (Runnable) -> Unit,
-    address: (String) -> String,
-    handle: () -> Long,
-    nowMs: () -> Long,
-    onTurn: () -> Unit,
-) = EventStreams(owner, later, forget, address) { id, kind, status, data ->
-    val session = handle()
-    if (session != 0L) {
-        StreamNative.input(session, id, kind, status, data, nowMs())
-        onTurn()
+internal fun eventStreams(host: ExactActivity, address: (String) -> String): EventStreams {
+    val timers = Handler(Looper.getMainLooper())
+    return EventStreams(host.owner, timers::postDelayed, timers::removeCallbacks, address) { id, kind, status, data ->
+        val session = host.sessionHandle
+        if (session != 0L) {
+            StreamNative.input(session, id, kind, status, data, host.nowMs())
+            host.drainOwner()
+        }
     }
 }
 

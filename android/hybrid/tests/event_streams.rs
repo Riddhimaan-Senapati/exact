@@ -1,5 +1,6 @@
 //! The commands and inputs of a declared stream (LLP 1016.000 D11). Compile it with
-//! `EXACT_EVENT_STREAMS='event record opened closed 1000 1'`.
+//! these two rows, which `loop/tables/units/android-event-streams.toml` sets:
+//! `event record opened closed 1000 1 0` and `line record opened closed 1000 1 1`.
 #![cfg(exact_event_streams)]
 
 use exact_android::{FixedMeasure, Session};
@@ -76,7 +77,11 @@ struct App {
 
 impl App {
     fn new() -> Self {
-        let plan = contract::compile(CONTRACT).unwrap();
+        Self::with(CONTRACT)
+    }
+
+    fn with(source: &str) -> Self {
+        let plan = contract::compile(source).unwrap();
         let viewport = Viewport {
             width: 390.0,
             height: 844.0,
@@ -164,4 +169,21 @@ fn a_changed_argument_replaces_the_connection_and_its_event() {
     let late = StreamInput::Bytes(b"data: \"late\"\n\n");
     app.session.stream_input(1, late, 2);
     assert_eq!(app.shown(), " open|a|");
+}
+
+#[test]
+fn each_line_of_an_ndjson_source_is_a_turn() {
+    let header = "\"https://127.0.0.1:4433/{room}\"\n  header \"Accept\" \"application/x-ndjson\"";
+    let lines = CONTRACT
+        .replace("\"https://127.0.0.1:4433/{room}\"", header)
+        .replace("event", "line");
+    let mut app = App::with(&lines);
+    let opened = commands(&mut app.session, 0);
+    let request = "https://127.0.0.1:4433/one\0Accept\0application/x-ndjson".to_owned();
+    assert_eq!(opened, [Command::Start(1, 1000, 0, request)]);
+    let open = StreamInput::Open(200, "application/x-ndjson");
+    app.session.stream_input(1, open, 0);
+    let two = StreamInput::Bytes(b"\"a\"\n\"b\"\n");
+    app.session.stream_input(1, two, 0);
+    assert_eq!(app.shown(), "b open|a|b|");
 }
