@@ -43,7 +43,14 @@ mod drive;
 #[cfg(not(exact_core_no_std))]
 #[doc(hidden)]
 pub mod identifiers;
-#[cfg(any(exact_text_language, all(target_os = "macos", not(exact_core_product))))]
+// An archive whose colours are all literal has no language table either.
+#[cfg(any(
+    exact_text_language,
+    all(
+        target_os = "macos",
+        not(any(exact_core_product, exact_no_scene_colours))
+    )
+))]
 mod language;
 #[cfg(not(exact_core_product))]
 #[doc(hidden)]
