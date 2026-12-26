@@ -2,6 +2,7 @@ package exact.local.documents
 
 import android.app.Activity
 import android.content.ClipData
+import android.content.ContentResolver
 import android.content.Intent
 import android.content.pm.ProviderInfo
 import android.database.Cursor
@@ -40,6 +41,11 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadow.api.Shadow
+import org.robolectric.shadows.ShadowContentResolver
+import org.robolectric.shadows.ShadowParcelFileDescriptor
 
 // The build generates these from module.contract.
 data class ChosenDocument(val id: String, val name: String, val mime: String, val folder: Boolean,
@@ -52,11 +58,15 @@ private const val AUTHORITY = "dev.exact.notes.documents"
 class Shelf : DocumentsProvider() {
     lateinit var root: File
     var loading = false
+    /** What this provider answers instead of the columns that a query asks for. */
+    var columns: Array<String>? = null
     private var pipes = 0
     /** The bytes of this file go through a pipe, as from a cloud provider. `send` fills the pipe of a read. */
     var piped: String? = null
     var send: (File) -> Unit = {}
     val received = LinkedBlockingQueue<String>()
+    /** What the provider knows of the size before it sends anything. */
+    var size = -1L
     /** How the provider ends the pipe. */
     var failure: String? = null
 
@@ -66,7 +76,7 @@ class Shelf : DocumentsProvider() {
     }
     private fun file(id: String) = File(root, id).canonicalFile.also { require(it.startsWith(root.canonicalFile)) }
     private fun id(file: File) = file.relativeTo(root.canonicalFile).path
-    private fun rows(names: Array<String>?, files: List<File>) = MatrixCursor(names).apply {
+    private fun rows(names: Array<String>?, files: List<File>) = MatrixCursor(columns ?: names).apply {
         for (file in files) newRow()
             .add(Document.COLUMN_DOCUMENT_ID, id(file))
             .add(Document.COLUMN_DISPLAY_NAME, file.name)
@@ -110,7 +120,7 @@ class Shelf : DocumentsProvider() {
             }
         }
         return object : ParcelFileDescriptor(near) {
-            override fun getStatSize() = -1L
+            override fun getStatSize() = size
             override fun canDetectErrors() = true
             override fun checkError() { failure?.let { throw IOException(it) } }
         }
@@ -128,8 +138,41 @@ class Shelf : DocumentsProvider() {
     override fun deleteDocument(id: String) = check(file(id).deleteRecursively())
 }
 
+/** Lets a test act before a grant is kept and after one is given back. */
+@Implements(ContentResolver::class)
+class Grants : ShadowContentResolver() {
+    @Volatile var changing = {}
+
+    @Implementation
+    override fun takePersistableUriPermission(uri: Uri, mode: Int) {
+        changing()
+        super.takePersistableUriPermission(uri, mode)
+    }
+
+    @Implementation
+    override fun releasePersistableUriPermission(uri: Uri, mode: Int) {
+        super.releasePersistableUriPermission(uri, mode)
+        changing()
+    }
+}
+
+/** Asks the provider's descriptor for the size, as Android does. Robolectric asks the file. */
+@Implements(ParcelFileDescriptor::class)
+class Sized : ShadowParcelFileDescriptor() {
+    private var wrapped: ParcelFileDescriptor? = null
+
+    @Implementation
+    override fun __constructor__(wrapped: ParcelFileDescriptor) {
+        super.__constructor__(wrapped)
+        this.wrapped = wrapped
+    }
+
+    @Implementation
+    override fun getStatSize(): Long = wrapped?.statSize ?: super.getStatSize()
+}
+
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [29, 36], manifest = Config.NONE)
+@Config(sdk = [29, 36], manifest = Config.NONE, shadows = [Grants::class, Sized::class])
 class DocumentsTest {
     private val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
     private val resolver = activity.contentResolver
@@ -229,6 +272,26 @@ class DocumentsTest {
         assertEquals("offline", refused { readText(it, chosen.id) }.message)
         assertTrue(call { writeText(it, chosen.id, "up") })
         assertEquals("up", shelf.received.poll(20, SECONDS))
+    }
+
+    @Test
+    fun `a document that is known to be too long is not fetched`() {
+        val chosen = pick(file("cloud.md").name)
+        shelf.piped = "cloud.md"
+        shelf.size = (16L shl 20) + 1
+        shelf.send = { it.writeText("x") }
+        assertEquals("The document is longer than 16 MiB", refused { readBytes(it, chosen.id) }.message)
+    }
+
+    @Test
+    fun `a provider can answer other columns than the ones asked for`() {
+        file("notes/a.md", "text")
+        shelf.columns = arrayOf(Document.COLUMN_MIME_TYPE, Document.COLUMN_FLAGS, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_DOCUMENT_ID)
+        val folder = pickFolder("notes")
+        assertEquals(listOf("notes", true, "readwrite"), listOf(folder.name, folder.folder, folder.access))
+        val note = call { listFolder(it, folder.id) }.documents.single()
+        assertEquals(ChosenDocument(note.id, "a.md", "text/markdown", false, "readwrite", null, null), note)
+        assertEquals("text", call { readText(it, note.id) })
     }
 
     @Test
@@ -338,6 +401,40 @@ class DocumentsTest {
         resolver.releasePersistableUriPermission(single("old1"), 1)
         assertEquals("kept", call { keepDocument(it, note.id) })
         assertEquals("kept", call { keepDocument(it, note.id) })
+    }
+
+    @Test
+    fun `no other document takes the last place meanwhile`() {
+        val limit = if (Build.VERSION.SDK_INT >= 30) 512 else 128
+        for (i in 1 until limit) resolver.takePersistableUriPermission(single("old$i"), 1)
+        val mine = pick(file("mine.md").name)
+        val other = pick(file("other.md").name)
+        val grants = Shadow.extract<Grants>(activity.applicationContext.contentResolver)
+        val answers = LinkedBlockingQueue<String>()
+        fun meanwhile() {
+            grants.changing = {
+                grants.changing = {}
+                start { answers.add(keepDocument(it, other.id)) }
+                val end = System.nanoTime() + SECONDS.toNanos(20)
+                while (answers.isEmpty() && !waits()) {
+                    check(System.nanoTime() < end) { "The other call neither ended nor waited" }
+                    Thread.sleep(50)
+                }
+            }
+        }
+        meanwhile()
+        assertEquals("kept", call { keepDocument(it, mine.id) })
+        assertEquals("full", answers.poll(20, SECONDS))
+        // A renamed file gives its place back before it takes it again.
+        meanwhile()
+        val renamed = call { renameDocument(it, mine.id, "renamed.md") }
+        assertEquals("full", answers.poll(20, SECONDS))
+        assertTrue(resolver.persistedUriPermissions.any { it.uri.toString() == renamed.id })
+        assertEquals(limit, resolver.persistedUriPermissions.size)
+    }
+
+    private fun waits() = Thread.getAllStackTraces().any { (thread, calls) ->
+        thread.state == Thread.State.BLOCKED && calls.any { it.className == "exact.local.documents.Documents" }
     }
 
     @Test

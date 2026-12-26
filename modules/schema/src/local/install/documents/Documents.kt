@@ -80,18 +80,23 @@ suspend fun readBytes(context: ExactModuleContext, id: String): ByteArray {
         stop.setOnCancelListener { runCatching(file::close) }
         // This stream reports a provider that ends its pipe with an error.
         ParcelFileDescriptor.AutoCloseInputStream(file).use { input ->
-            val out = ByteArrayOutputStream(file.statSize.coerceIn(0, MAX_READ.toLong()).toInt())
+            // A pipe has no size.
+            val size = file.statSize.coerceAtLeast(0)
+            checkLength(size)
+            val out = ByteArrayOutputStream(size.toInt())
             val part = ByteArray(64 shl 10)
             while (true) {
                 val count = input.read(part)
                 if (count < 0) break
-                check(out.size() + count <= MAX_READ) { "The document is longer than 16 MiB" }
+                checkLength(out.size() + count.toLong())
                 out.write(part, 0, count)
             }
             out.toByteArray()
         }
     }
 }
+
+private fun checkLength(length: Long) = check(length <= MAX_READ) { "The document is longer than 16 MiB" }
 
 /** A write that has started goes on when the page that asked for it closes. */
 suspend fun writeBytes(context: ExactModuleContext, id: String, data: ByteArray): Boolean = context.work(id) {
@@ -113,8 +118,9 @@ suspend fun listFolder(context: ExactModuleContext, id: String): FolderListing =
     checkNotNull(resolver.query(children(folder), COLUMNS, Bundle.EMPTY, null)).use { rows ->
         check(rows.count <= MAX_LISTED) { "The folder holds more than $MAX_LISTED documents" }
         val found = ArrayList<ChosenDocument>(rows.count)
+        val ids = rows.getColumnIndexOrThrow(Document.COLUMN_DOCUMENT_ID)
         while (rows.moveToNext()) {
-            val child = DocumentsContract.buildDocumentUriUsingTree(folder, rows.getString(0))
+            val child = DocumentsContract.buildDocumentUriUsingTree(folder, rows.getString(ids))
             found.add(rows.document(child, writable))
         }
         FolderListing(
@@ -142,7 +148,7 @@ suspend fun renameDocument(context: ExactModuleContext, id: String, name: String
     if (picked && renamed != old) {
         chosen.add(renamed)
         // The provider passes on the grant but not that the app kept it.
-        if (kept) {
+        if (kept) synchronized(resolver) {
             runCatching { resolver.releasePersistableUriPermission(old, READ or WRITE) }
             keep(renamed)
         }
@@ -322,19 +328,20 @@ private class Documents(private val app: Context) : AutoCloseable {
         .filter { it.pathSegments.firstOrNull() in setOf("tree", "document") }
         .map(::root)
 
-    fun keep(document: Uri): String {
+    /** The sessions of an app share the resolver and the limit, so its lock keeps the count true until the grant. */
+    fun keep(document: Uri): String = synchronized(resolver) {
         // Android would drop the oldest grant for one above its limit.
         val limit = if (Build.VERSION.SDK_INT >= 30) 512 else 128
-        if (document !in persisted() && resolver.persistedUriPermissions.size >= limit) return "full"
+        if (document !in persisted() && resolver.persistedUriPermissions.size >= limit) return@synchronized "full"
         for (mode in listOf(READ or WRITE, READ)) {
             try {
                 resolver.takePersistableUriPermission(grant(document), mode)
-                return "kept"
+                return@synchronized "kept"
             } catch (_: SecurityException) {
                 // The provider offered less, or nothing that lasts.
             }
         }
-        return "refused"
+        "refused"
     }
 
     fun writable(document: Uri): Boolean =
@@ -355,14 +362,20 @@ private class Documents(private val app: Context) : AutoCloseable {
         return row ?: ChosenDocument(document.toString(), "", "", false, "none", null, null)
     }
 
+    /** A provider can answer other columns than the ones asked for, in its own order. */
+    private fun <T> Cursor.value(column: String, read: Cursor.(Int) -> T): T? {
+        val at = getColumnIndex(column)
+        return if (at < 0 || isNull(at)) null else read(at)
+    }
+
     fun Cursor.document(uri: Uri, writable: Boolean): ChosenDocument {
-        val mime = getString(2).orEmpty()
-        val flags = getInt(3)
+        val mime = value(Document.COLUMN_MIME_TYPE, Cursor::getString).orEmpty()
+        val flags = value(Document.COLUMN_FLAGS, Cursor::getInt) ?: 0
         val folder = mime == Document.MIME_TYPE_DIR
         val writes = if (folder) Document.FLAG_DIR_SUPPORTS_CREATE else Document.FLAG_SUPPORTS_WRITE
         return ChosenDocument(
             id = uri.toString(),
-            name = getString(1).orEmpty(),
+            name = value(Document.COLUMN_DISPLAY_NAME, Cursor::getString).orEmpty(),
             mime = mime,
             folder = folder,
             access = when {
@@ -371,8 +384,8 @@ private class Documents(private val app: Context) : AutoCloseable {
                 writable && flags and writes != 0 -> "readwrite"
                 else -> "read"
             },
-            size = if (folder || isNull(4)) null else getLong(4),
-            modifiedMs = if (isNull(5)) null else getLong(5).toDouble(),
+            size = if (folder) null else value(Document.COLUMN_SIZE, Cursor::getLong),
+            modifiedMs = value(Document.COLUMN_LAST_MODIFIED, Cursor::getLong)?.toDouble(),
         )
     }
 }
