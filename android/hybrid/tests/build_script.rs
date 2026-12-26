@@ -976,6 +976,11 @@ echo "$f"
             "keyboard/KeyboardDismissal.kt",
         ),
         (
+            "ScrollDragsStub.kt",
+            "has_scroll_drags",
+            "scroll/ScrollDrags.kt",
+        ),
+        (
             "PullRefreshStub.kt",
             "has_pull_refresh",
             "scroll/PullRefresh.kt",
