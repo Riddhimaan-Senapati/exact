@@ -73,6 +73,11 @@ fn recovery_is_selected_by_the_group_that_can_lose_its_stop() {
             "button \"Open\"\n      button \"Save\"",
             Some(Keys::Roving),
         ),
+        (
+            "menu",
+            "select aria-label=\"Kind\":\n        option \"A\" value=\"a\"",
+            Some(Keys::Roving),
+        ),
         ("group", r#"button "One" disabled=gone tabindex=0"#, None),
     ];
     for (role, children, expected) in cases {
@@ -151,6 +156,9 @@ fn a_toolbar_or_a_grid_without_authored_keys_gets_its_keys() {
         (toolbar("button \"One\"\n        text \"Two\" role=\"button\" press=pick"), true, false),
         (toolbar("for n in [1, 2] key=n:\n          button `${n}`"), true, false),
         (toolbar("button \"One\"\n        text \"Two\""), false, false),
+        (toolbar("button \"One\"\n        input type=\"checkbox\" aria-label=\"Two\""), true, false),
+        // The arrows stay with a select and a slider, so one button has nowhere to go.
+        (toolbar("button \"One\"\n        select aria-label=\"Two\":\n          option \"A\" value=\"a\"\n        input type=\"range\" aria-label=\"Three\""), false, false),
         (toolbar("button \"One\"\n        button \"Two\" keydown=hear"), false, false),
         (toolbar("button \"One\"\n        button \"Two\"\n        input aria-label=\"Find\" keydown=hear"), true, false),
         (toolbar(&format!("column keydown=hear:\n          {}", two.replace('\n', "\n  "))), false, false),

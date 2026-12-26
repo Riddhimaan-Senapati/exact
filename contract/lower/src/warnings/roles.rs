@@ -207,7 +207,7 @@ pub(crate) fn unsupplied(view: &[Node], target: Option<&str>) -> Vec<LowerError>
         let Some(role @ ("toolbar" | "grid")) = literal(attrs, "role") else {
             return;
         };
-        if has(attrs, "toolbarPlacement")
+        if role == "toolbar" && has(attrs, "toolbarPlacement")
             || !unkeyed(attrs, children, span, &controlled)
             || !seen.insert(span)
         {

@@ -251,6 +251,15 @@ fn only_the_web_supplies_the_keys_of_a_toolbar_and_a_grid() {
                 "{host} {role}: {:?}",
                 out.findings
             );
+            // Only a toolbar can be a native bar.
+            let placed = source(&format!("{written} toolbarPlacement=\"bottom\""));
+            let out = run_app(&format!("exact check {host}"), &placed);
+            assert_eq!(
+                finding(&out, id).is_some(),
+                role == "grid" && !matches!(host, "web" | "ios"),
+                "{host} {role}: {:?}",
+                out.findings
+            );
             // An arm of another host is not this one's.
             let arm = format!(
                 "if page.platform == \"web\":\n  {}",

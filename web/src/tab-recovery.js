@@ -67,7 +67,10 @@ function update(p){
     const {entry}=rules[p.role];
     let stop=live.includes(active)?active:null;
     /*panels{*//*}else{*/if(!stop&&p.role==='toolbar')stop=/*widgets{*/supplied(p)&&live.find(n=>n===old&&n.tabIndex===0)||/*}else{*//*}widgets*/live.find(n=>n.tabIndex===0);/*}panels*/
-    const chosen=!stop&&entry&&live.find(n=>/*grid{*/(p.role==='grid'?n.closest(`[${entry}]`):n)?/*}else{*/n/*}grid*/.getAttribute(entry)==='true');
+    const chosen=!stop&&entry&&live.find(n=>/*grid{*/{
+        if(p.role==='grid')n=n.closest(`[${entry}]`);
+        return p.contains(n)&&n.getAttribute(entry)==='true';
+    }/*}else{*/n.getAttribute(entry)==='true'/*}grid*/);
     if(!take&&chosen)stop=chosen;
     /*replace{*/
     if(!stop&&prev?.id&&!old.isConnected){

@@ -3,7 +3,7 @@ use crate::control::Inert;
 use crate::events::Template;
 use crate::{expr, plan::Plan, projection::props};
 use exact_kernel_style::{NodeType, PropId, RoleAxis, ROLE_KEYS};
-use exact_plan::{ArmsId, NodesId};
+use exact_plan::{ArmsId, NodesId, NodesRow};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -166,6 +166,14 @@ fn grid_cell(plan: &Plan, site: usize, roles: &BTreeSet<String>) -> bool {
         )
 }
 
+/// Whether a control uses the arrows itself or takes no focus, as a select, a slider or a
+/// progress bar does. A toolbar passes these over, as `widgets` in `tab-recovery.js` does.
+fn own_arrows(plan: &Plan, site: usize, node: &NodesRow) -> bool {
+    node.node_type == NodeType::Control as u8
+        && props::direct(plan, site, PropId::Type)
+            .is_some_and(|kind| !matches!(kind, "button" | "checkbox"))
+}
+
 pub(crate) fn select_arms(plan: &Plan, mut arms: BTreeMap<u32, usize>) -> Selection {
     if !crate::plan::has_prop(plan.bindings.iter(), PropId::AccessibilityRole)
         && !crate::plan::has_prop(plan.bindings.iter(), PropId::AccessibilityElementsHidden)
@@ -235,8 +243,9 @@ pub(crate) fn select_arms(plan: &Plan, mut arms: BTreeMap<u32, usize>) -> Select
             }
             lists.insert(id as u32, roles);
         } else {
-            let stop =
-                button || crate::press_keys::widget(plan, &node) || grid_cell(plan, id, &roles);
+            let stop = button && !own_arrows(plan, id, &node)
+                || crate::press_keys::widget(plan, &node)
+                || grid_cell(plan, id, &roles);
             if focusable || stop || handles_keys {
                 members.push(Member {
                     site: id,
@@ -326,7 +335,8 @@ pub(crate) fn select_arms(plan: &Plan, mut arms: BTreeMap<u32, usize>) -> Select
             node.arm,
             MemberPath {
                 // A field keeps its own keys.
-                owned: !(member.stop
+                owned: !(button
+                    || member.stop
                     || handles_keys && node.node_type != NodeType::TextInput as u8),
                 ..Default::default()
             },

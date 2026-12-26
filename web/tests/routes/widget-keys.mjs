@@ -55,6 +55,14 @@ export const widgetKeys = ({node, focus, key, canceled, settle, walk}) => {
       await focus(p, 'day-3');
       await key(p, 'ArrowUp', 'Mo');
     },
+    async 'Up and Down pass a row that ends before the column'(p) {
+      await p.evaluate(`${node('day-5')}.remove()`);
+      await focus(p, 'day-8');
+      await moves(p, ['ArrowUp', 'day-2'], ['ArrowDown', 'day-8']);
+      await p.evaluate(`${node('day-8')}.remove()`);
+      await focus(p, 'day-2');
+      assert.equal(await canceled(p, 'ArrowDown', 'day-2'), false, 'no row below has the column');
+    },
     async 'a grid mirrors Left and Right from right to left'(p) {
       await reverse(p, 'day-4');
       await focus(p, 'day-4');
@@ -67,6 +75,10 @@ export const widgetKeys = ({node, focus, key, canceled, settle, walk}) => {
       await focus(p, 'day-7');
       await key(p, 'Enter', 'day-7');
       await settle(p);
+      await focus(p, 'before');
+      await focus(p, 'name-alpha');
+      await key(p, 'Tab', 'day-7', 8);
+      await p.evaluate(`document.querySelector('main').ariaSelected='true'`);
       await focus(p, 'before');
       await focus(p, 'name-alpha');
       await key(p, 'Tab', 'day-7', 8);
@@ -85,6 +97,7 @@ export const widgetKeys = ({node, focus, key, canceled, settle, walk}) => {
       assert.equal(await canceled(p, 'PageDown', 'open-alpha'), false);
       assert.equal(await p.evaluate(`${node('heard')}.textContent`), 'PageDown');
       await key(p, 'ArrowDown', 'open-beta');
+      assert.equal(await p.evaluate(`${node('heard')}.textContent`), 'ArrowDown', 'the arrow bubbles as in any page');
     },
     async 'a removed row gives the focus to the same column of the next'(p) {
       await focus(p, 'delete-beta');

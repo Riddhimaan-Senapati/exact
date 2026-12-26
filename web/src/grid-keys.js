@@ -5,7 +5,7 @@ function rows(p){
         return [...r.querySelectorAll(rules.grid.selector)].filter(c=>c.closest('[role=row],tr')===r).map(c=>{
             const col=+c.ariaColIndex||next,held=inside(c,p);
             next=col+(c.colSpan||1);
-            return {col,stops:c.matches(widgets)||!held.length?[c,...held]:held};
+            return {col,end:next,stops:c.matches(widgets)||!held.length?[c,...held]:held};
         });
     });
 }
@@ -15,7 +15,7 @@ function around(all,n){
     const row=line(all[r]),c=row.indexOf(n);
     const {col,stops}=all[r].find(cell=>cell.stops.includes(n)),k=stops.indexOf(n);
     const column=rows=>rows.map(row=>{
-        const found=row.findLast(cell=>cell.col<=col)?.stops;
+        const found=row.find(cell=>cell.col<=col&&col<cell.end)?.stops;
         return found?.[k]??found?.[0];
     });
     return {row,left:row.slice(0,c).reverse(),right:row.slice(c+1),
