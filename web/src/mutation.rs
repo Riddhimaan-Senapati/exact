@@ -914,7 +914,6 @@ pub(crate) fn script(
         )?;
     }
     dom = First::compare(&first, plan.facts.replies.patch(dom, cold_patch)?)?;
-    dom = crate::decorations::patch(plan, dom)?;
     if let Some(rebind) = row_hooks.rebind.take() {
         page.region_edits
             .push(Edit::at(head.len(), &row_hooks.binding, rebind));

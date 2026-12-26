@@ -530,7 +530,7 @@ impl<'a> NodeContext<'a> {
                     }
                     if prop == PropId::DecorationStyles {
                         let table = props::direct(plan, node_site, prop).unwrap_or("{}");
-                        match crate::decorations::paints(plan, node_site, table) {
+                        match crate::decorations::paints(plan, census, node_site, table) {
                             Ok(paints) => editor.push_str(&format!(",paints:{paints}")),
                             Err(why) => census.refuse(&site, why),
                         }

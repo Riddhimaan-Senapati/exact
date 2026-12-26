@@ -5,7 +5,8 @@
 use crate::events::Template;
 use crate::plan::Plan;
 use crate::projection::{props, styles};
-use exact_kernel_style::{PropId, StyleId, StyleTable, TextDecorationLine};
+use exact_kernel_style::{style, PropId, StyleId, StyleTable, TextDecorationLine};
+use exact_plan_kernel_helpers::bridge;
 use sha2::{Digest, Sha256};
 
 pub(crate) fn used(plan: &Plan) -> bool {
@@ -14,13 +15,22 @@ pub(crate) fn used(plan: &Plan) -> bool {
 
 /// The highlight of each layer that a name of `table` paints, as a script reads them. The page
 /// gets the rule of each highlight.
-pub(crate) fn paints(plan: &Plan, site: usize, table: &str) -> Result<String, String> {
+pub(crate) fn paints(
+    plan: &Plan,
+    census: &mut crate::census::Census,
+    site: usize,
+    table: &str,
+) -> Result<String, String> {
     let node = plan.node(exact_plan::NodesId(site as u32));
     if !props::has_prop(plan, site, PropId::Value)
         || !crate::events::handles(plan, &node, exact_plan::EventKind::Input)
     {
         return Err("Use `decorations` on a field with `value` and an `input` handler.".into());
     }
+    let _profiles = style::profiled::declarations(
+        (plan.profiles.iter()).map(|r| (plan.str(r.name), plan.str(r.src), plan.str(r.intent))),
+    );
+    let _theme = style::theme::bind(&bridge::theme_table(plan));
     let table = StyleTable::decode(table).map_err(|e| format!("decorations: {e}"))?;
     let mut rules = plan.facts.part_rules.borrow_mut();
     let mut out = String::from("{");
@@ -29,7 +39,10 @@ pub(crate) fn paints(plan: &Plan, site: usize, table: &str) -> Result<String, St
         if style.text_shadow.shadow().is_some() {
             return Err(format!("A field cannot draw the `text-shadow` of its `decorations`. Remove it from `decoration {name}`."));
         }
-        let colour = |id| styles::value(style, id, styles::Printer::Color, plan);
+        let mut colour = |id| {
+            census.paired_paint |= styles::paired_value(style.get(id));
+            styles::value(style, id, styles::Printer::Color, plan)
+        };
         let mut layers = String::new();
         let mut layer = |key: char, declaration: String| {
             let digest = format!("{:x}", Sha256::digest(&declaration));
@@ -62,17 +75,6 @@ pub(crate) fn paints(plan: &Plan, site: usize, table: &str) -> Result<String, St
         out.push_str(&format!("{}:{{{layers}}},", crate::resource::quote(name)));
     }
     Ok(out + "}")
-}
-
-/// Bring the paint of a field up to its row, once the row's attributes have set its text.
-pub(crate) fn patch(plan: &Plan, mut dom: String) -> Result<String, String> {
-    if used(plan) {
-        dom.before(
-            "if(row.text!==undefined){",
-            "if(row.decorations)syncDecorations(node,row);",
-        )?;
-    }
-    Ok(dom)
 }
 
 pub(crate) fn emit(plan: &Plan, js: &mut String) {

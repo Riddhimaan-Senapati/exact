@@ -100,6 +100,25 @@ class FieldDecorationsTest {
         assertEquals(listOf("oh hi @sam", "oh hi @sams"), sent)
     }
 
+    /** The DOM, the web's script and the engine give a range the text typed at its start, not at its end. */
+    @Test fun textAtTheStartOfARangeJoinsItUntilTheAppAnswers() {
+        answer("hi @sam", mention(3, 7))
+        assertTrue(edit.requestFocus())
+        edit.text!!.insert(3, "x")
+        assertEquals("...RRRRR", painted())
+        answer("hi x@sam", mention(4, 8))
+        assertEquals("....RRRR", painted())
+    }
+
+    @Test fun aSelectionMadeBeforeTheAppAnswersShowsThroughTheBackgroundAfterwards() {
+        answer("hi @sam", mention(3, 7))
+        assertTrue(edit.requestFocus())
+        edit.text!!.insert(0, "oh ")
+        edit.setSelection(7, 9)
+        answer("oh hi @sam", mention(6, 10))
+        assertEquals("......RrrR", painted())
+    }
+
     @Test fun aCompositionKeepsItsRegionItsCaretAndItsPaint() {
         answer("hi ")
         assertTrue(edit.requestFocus())

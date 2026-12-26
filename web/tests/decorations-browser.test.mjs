@@ -195,6 +195,54 @@ test('a check names what a host cannot paint',()=>{
   }finally{rmSync(dir,{recursive:true,force:true});}
 },30000);
 
+const small=({declares='decoration mention color="#d52052"',before='',record='value=note',spans='[TextDecorationSpan(name="mention", start=3, end=7)]'}={})=>`${declares}
+component App:
+  state note = "hi @sam"
+  action typed(value: string):
+    note = value
+  action replace:
+    note = "oh, @kim"
+  view:
+    column:
+${before}
+      input value=note input=typed aria-label="Note" decorations=TextDecorations(${record}, spans=${spans})
+      button "Replace" press=replace
+`;
+
+test('a decoration takes the colours of the theme and of a profile',()=>open(small({declares:`theme:
+  ink="light-dark(#112233, #ddeeff)"
+color-profile --press src="assets/press.icc"
+decoration mention color="ink" background-color="color(--press 1 0 0)"`}),async(page,field)=>{
+  await until(async()=>(await painted(field)).length,'paint');
+  expect((await painted(field)).at(-1)).toEqual(['@sam','color: light-dark(rgb(17, 34, 51), rgb(221, 238, 255));']);
+  // Chromium does not draw profile colours, so read the rule itself.
+  expect(await page.content()).toContain('{background-color:color(--press 1 0 0)}');
+}),30000);
+
+test('a page whose only colour pair is in a decoration follows the dark scheme',()=>open(small({declares:'decoration mention color="light-dark(#d52052, #ff85ad)"'}),async page=>{
+  expect(await page.evaluate(()=>getComputedStyle(document.documentElement).colorScheme)).toBe('light dark');
+}),30000);
+
+test('a long page paints its field as it opens',()=>open(small({before:Array.from({length:80},(_,i)=>`      text "Line ${i}"`).join('\n')}),async(page,field)=>{
+  await until(async()=>(await painted(field)).length,'paint before the first gesture');
+  expect(await painted(field)).toEqual([['@sam','color: rgb(213, 32, 82);']]);
+}),30000);
+
+test('the ranges of a text that the app replaces are the ones it computed',()=>open(small({spans:'[TextDecorationSpan(name="mention", start=note.indexOf("@"), end=note.length)]'}),async(page,field)=>{
+  await until(async()=>(await painted(field)).length,'paint');
+  await page.getByRole('button',{name:'Replace'}).click();
+  expect(await field.inputValue()).toBe('oh, @kim');
+  expect((await painted(field)).map(([run])=>run)).toEqual(['@kim']);
+}),30000);
+
+test('a range keeps whole characters when a neighbour shares half of one',()=>open(small({record:'value="😎😀 hi"',spans:'[TextDecorationSpan(name="mention", start=2, end=4)]'}),async(page,field)=>{
+  // Text at the start of a range joins it.
+  for(const [text,run] of [['😎😀 hi','😀'],['😀 hi','😀'],['😎😎😀 hi','😎😀'],['x😎😀 hi','😀']]){
+    await field.fill(text);
+    expect((await painted(field)).map(([run])=>run)).toEqual([run]);
+  }
+}),30000);
+
 // The cases of `kernel/schema/src/decorations.rs`.
 test('ranges of an earlier text follow the change to the current one',()=>open(`decoration mention color="#d52052"
 component App:
