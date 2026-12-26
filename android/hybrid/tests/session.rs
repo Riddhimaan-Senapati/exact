@@ -5,11 +5,11 @@ use exact_scene::flag;
 #[path = "../compile/child_order.rs"]
 mod child_order;
 
+#[path = "session/route_results.rs"]
+mod route_results;
 #[cfg(all(exact_native, exact_geometry_observers))]
 #[path = "session/sizes.rs"]
 mod sizes;
-#[path = "session/route_results.rs"]
-mod route_results;
 mod wire;
 
 #[cfg(not(all(exact_native, exact_geometry_observers)))]
