@@ -5,13 +5,16 @@ import android.app.AlertDialog
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
 import android.content.DialogInterface
+import android.os.Build
 import android.os.Looper
 import android.provider.Settings
 import android.view.KeyEvent
 import android.widget.TimePicker
+import android.window.OnBackInvokedCallback
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.time.LocalDate
+import java.util.Locale
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -35,7 +38,7 @@ class TimePickerTest {
 
     private fun hours(setting: String) {
         Settings.System.putString(activity.contentResolver, Settings.System.TIME_12_24, setting)
-        scene.followClock(activity)
+        scene.followReader(activity)
     }
 
     private fun mount(value: String, dated: Boolean, min: Long? = null, max: Long? = null, step: Int = 0): SceneNode {
@@ -66,6 +69,19 @@ class TimePickerTest {
     private fun TimePickerDialog.time() = clock().run { "$hour:$minute" }
     private fun DatePickerDialog.day() = datePicker.run { "$year-${month + 1}-$dayOfMonth" }
 
+    /** Go back as the system does: through the window's dispatcher from API 33, and with the key before. */
+    private fun AlertDialog.goBack() {
+        if (Build.VERSION.SDK_INT < 33) {
+            for (action in intArrayOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
+                dispatchKeyEvent(KeyEvent(action, KeyEvent.KEYCODE_BACK))
+            }
+            return
+        }
+        val views: Any = ReflectionHelpers.callInstanceMethod(window!!.decorView, "getViewRootImpl")
+        val dispatcher: Any = ReflectionHelpers.callInstanceMethod(views, "getOnBackInvokedDispatcher")
+        ReflectionHelpers.callInstanceMethod<OnBackInvokedCallback>(dispatcher, "getTopCallback").onBackInvoked()
+    }
+
     // The space before AM differs between Unicode releases.
     private fun plain(text: String) = text.replace(' ', ' ')
 
@@ -85,6 +101,28 @@ class TimePickerTest {
         hours("12")
         assertEquals("Jan 9, 2027, 12:30 AM", plain(scene.nodes.getValue(7).text))
         assertEquals("—", mount("2027-01-09", true).text)
+    }
+
+    @Test
+    @Config(sdk = [36])
+    fun a_button_follows_the_language_of_the_reader() {
+        val before = Locale.getDefault()
+        try {
+            hours("24")
+            val time = mount("2027-01-09T20:05", true)
+            val date = SceneNode(8).apply { kind = KIND_BUTTON; label = "Due"; text = "2027-01-09" }
+            scene.nodes[date.id] = date
+            val bounds = ByteBuffer.allocate(8).putInt(Int.MIN_VALUE).putInt(Int.MIN_VALUE).flip() as ByteBuffer
+            scene.readPicker(date, bounds, false)
+            assertEquals("Due, Jan 9, 2027", date.label)
+            assertFalse(scene.followReader(activity))
+            Locale.setDefault(Locale.GERMANY)
+            assertTrue(scene.followReader(activity))
+            assertEquals("Due, 09.01.2027", date.label)
+            assertEquals("Reminder, 9. Jan. 2027, 20:05", time.label)
+        } finally {
+            Locale.setDefault(before)
+        }
     }
 
     @Test
@@ -115,8 +153,7 @@ class TimePickerTest {
         first.updateDate(2027, 0, 9)
         first.ok()
         val clock = shown<TimePickerDialog>()
-        clock.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK))
-        clock.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK))
+        clock.goBack()
         val again = shown<DatePickerDialog>()
         assertEquals("2027-1-9", again.day())
         again.ok()

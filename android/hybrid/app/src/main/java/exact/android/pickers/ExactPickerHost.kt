@@ -3,6 +3,8 @@ package exact.android
 import android.app.Activity
 import android.app.DatePickerDialog
 import android.app.Dialog
+import android.content.Context
+import android.text.format.DateFormat
 import java.nio.ByteBuffer
 import java.time.DateTimeException
 import java.time.LocalDate
@@ -26,6 +28,7 @@ open class ExactPickerHost {
     internal val pickers = HashMap<Int, Picker>()
     internal var activePicker: PickerRequest? = null
     internal var clock24 = false
+    internal var captionLocale: Locale? = null
 
     internal fun clearPickers(hardReset: Boolean) {
         if (hardReset) dismissPicker()
@@ -51,6 +54,26 @@ open class ExactPickerHost {
     internal fun reconcilePicker() {
         if (activePicker?.live?.invoke() == false) dismissPicker()
     }
+}
+
+/** Name the buttons again after the reader changes the language, or the 12 or 24 hour clock. */
+internal fun SceneState.followReader(context: Context): Boolean {
+    val locale = Locale.getDefault()
+    val hours = TIME_PICKERS && DateFormat.is24HourFormat(context)
+    if (locale == captionLocale && hours == clock24) return false
+    captionLocale = locale
+    clock24 = hours
+    var changed = false
+    for ((id, picker) in pickers) {
+        val node = nodes[id] ?: continue
+        val old = node.text
+        val text = picker.caption(locale, hours)?.takeIf { it != old } ?: continue
+        node.text = text
+        if (node.label.isNotEmpty()) node.label = node.label.removeSuffix(old) + text
+        markEnclosingRowDirty(id)
+        changed = true
+    }
+    return changed
 }
 
 internal data class PickerValue(val raw: String, val min: LocalDate?, val max: LocalDate?) : Picker {

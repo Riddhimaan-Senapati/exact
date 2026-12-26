@@ -252,6 +252,38 @@ fn a_displayed_picker_is_held_to_its_bounds_and_step() {
             0.,
             &[("08:01", true)],
         ),
+        // A step of one day leaves one time, and a longer one is no step.
+        (
+            Kind::Time,
+            r#"min="08:00" step="86400""#,
+            1440.,
+            &[("08:00", true), ("08:01", false)],
+        ),
+        (
+            Kind::Time,
+            r#"min="08:00" step="86460""#,
+            0.,
+            &[("08:01", true)],
+        ),
+        // 2^24 minutes after 1970, and a longer step that is held to it.
+        (
+            Kind::DateTimeLocal,
+            r#"step="1006632960""#,
+            16_777_216.,
+            &[("2001-11-24T20:16", true), ("2001-11-24T20:17", false)],
+        ),
+        (
+            Kind::DateTimeLocal,
+            r#"step="1006633020""#,
+            16_777_216.,
+            &[("2001-11-24T20:16", true), ("2001-11-24T20:17", false)],
+        ),
+        (
+            Kind::DateTimeLocal,
+            r#"step="2147483649""#,
+            16_777_216.,
+            &[("2001-11-24T20:16", true)],
+        ),
         (
             Kind::DateTimeLocal,
             half_hours,

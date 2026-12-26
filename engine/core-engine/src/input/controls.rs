@@ -211,8 +211,13 @@ pub(crate) fn limit(
         PropId::Step if cfg!(exact_native) && kind != Kind::Date => {
             // The whole minutes among steps of 90 seconds are 3 minutes apart.
             let seconds = text.parse::<u32>().ok()?;
+            // A time has no step above one day.
+            if kind == Kind::Time && seconds > 86_400 {
+                return None;
+            }
             let shared = (1..=60).rev().find(|n| seconds % n == 0 && 60 % n == 0)?;
-            (seconds > shared).then_some(i64::from(seconds / shared))
+            // The scene row holds the step as a float, which is exact up to 2^24.
+            (seconds > shared).then(|| i64::from(seconds / shared).min(1 << 24))
         }
         PropId::Step => None,
         _ => time_units(kind, text),

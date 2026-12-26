@@ -167,6 +167,7 @@ internal fun testTimeValues() {
         Triple(any.copy(step = 10), "08:05", "08:10"),
         Triple(night, "23:30", "23:30"), Triple(night, "01:00", "01:00"),
         Triple(night, "03:00", "02:00"), Triple(night, "22:00", "23:00"),
+        Triple(night.copy(max = 60), "12:00", "23:00"),
         Triple(stay, "2027-01-08T00:30", "2027-01-08T23:30"), Triple(stay, "2027-01-09T00:30", "2027-01-09T00:30"),
         Triple(stay, "2027-01-09T01:01", "2027-01-09T01:00"),
         Triple(stay.copy(max = stay.min!! - 1), "2027-01-10T12:00", "2027-01-10T12:00"),
@@ -176,5 +177,16 @@ internal fun testTimeValues() {
     )) {
         val at = LocalDateTime.parse(if (value.dated) asked else "1970-01-01T$asked")
         requireHybridEquals(kept, value.nearest(at)?.let(value::text), "$value at $asked")
+    }
+    for (raw in listOf("12:30:45", "12:30:00", "8:30", "2027-01-09T00:30")) {
+        requireHybridEquals(null, any.copy(raw = raw).caption(Locale.US, false), "no time in $raw")
+    }
+    for (raw in listOf("2027-01-09T00:30:45", "2027-01-09t00:30", "2027-01-09", "12:30")) {
+        requireHybridEquals(null, stay.copy(raw = raw).caption(Locale.US, false), "no date and time in $raw")
+    }
+    // Current versions of java.time know the letter B, and none knows b.
+    val evening = LocalDateTime.parse("2027-01-09T20:05")
+    for ((value, caption) in listOf(any to "8:05 PM", stay to "Jan 9, 2027, 8:05 PM")) {
+        requireHybridEquals(caption, value.named(evening, "h:mm b", Locale.US).replace('\u202f', ' '), "refused pattern")
     }
 }

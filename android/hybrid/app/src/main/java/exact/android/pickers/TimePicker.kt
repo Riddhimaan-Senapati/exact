@@ -3,8 +3,9 @@ package exact.android
 import android.app.Activity
 import android.app.Dialog
 import android.app.TimePickerDialog
-import android.content.Context
+import android.os.Build
 import android.text.format.DateFormat
+import android.window.OnBackInvokedDispatcher
 import java.nio.ByteBuffer
 import java.time.DateTimeException
 import java.time.LocalDate
@@ -12,6 +13,7 @@ import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
 import java.util.Locale
 import kotlin.math.abs
 
@@ -28,24 +30,6 @@ internal fun readTime(node: SceneNode, buf: ByteBuffer): Picker {
     return TimeValue(node.text, dated, bound(), bound(), buf.int)
 }
 
-/** Name the buttons again after the reader changes between the 12 and 24 hour clock. */
-internal fun SceneState.followClock(context: Context): Boolean {
-    val next = DateFormat.is24HourFormat(context)
-    if (next == clock24) return false
-    clock24 = next
-    var changed = false
-    for ((id, picker) in pickers) {
-        val node = nodes[id] ?: continue
-        val old = node.text
-        val text = (picker as? TimeValue)?.caption(Locale.getDefault(), next) ?: continue
-        node.text = text
-        if (node.label.isNotEmpty()) node.label = node.label.removeSuffix(old) + text
-        markEnclosingRowDirty(id)
-        changed = true
-    }
-    return changed
-}
-
 /**
  * A wall time, or a date with one. Its bounds are minutes since midnight or since 1970-01-01T00:00,
  * and its step is in minutes, or 0.
@@ -55,16 +39,18 @@ internal data class TimeValue(
 ) : Picker {
     private val parsed = try {
         val at = if (dated) LocalDateTime.parse(raw) else LocalTime.parse(raw).atDate(LocalDate.ofEpochDay(0))
-        at.takeIf { it.year in 1..9999 }
+        // Java also reads seconds, which the engine refuses.
+        at.takeIf { it.year in 1..9999 && text(it) == raw }
     } catch (_: DateTimeException) {
         null
     }
 
     // Match the engine: a time range can run past midnight, and a date ignores a maximum before its minimum.
+    // The later span is first, so that it wins when both are as near.
     private val spans = when {
         min == null || max == null || min <= max -> listOf(span(min, max))
         dated -> listOf(span(min, null))
-        else -> listOf(span(null, max), span(min, null))
+        else -> listOf(span(min, null), span(null, max))
     }
 
     private fun span(from: Long?, to: Long?): LongRange {
@@ -92,8 +78,18 @@ internal data class TimeValue(
 
     override fun caption(locale: Locale, clock24: Boolean): String? = parsed?.let {
         val fields = (if (dated) "yMMMd" else "") + if (clock24) "Hm" else "hm"
-        DateTimeFormatter.ofPattern(DateFormat.getBestDateTimePattern(locale, fields), locale).format(it)
+        named(it, DateFormat.getBestDateTimePattern(locale, fields), locale)
     }
+
+    /** Android's patterns can have letters that its `java.time` does not know. */
+    fun named(at: LocalDateTime, pattern: String, locale: Locale): String = try {
+        DateTimeFormatter.ofPattern(pattern, locale)
+    } catch (_: IllegalArgumentException) {
+        val short = FormatStyle.SHORT
+        val style = if (dated) DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, short)
+        else DateTimeFormatter.ofLocalizedTime(short)
+        style.withLocale(locale)
+    }.format(at)
 
     override fun dialog(activity: Activity, theme: Int, show: (Dialog) -> Unit, commit: (String) -> Unit): Dialog {
         val now = LocalDateTime.now()
@@ -104,12 +100,20 @@ internal data class TimeValue(
             { _, hour, minute -> nearest(at.toLocalDate().atTime(hour, minute))?.let { commit(text(it)) } },
             at.hour, at.minute, DateFormat.is24HourFormat(activity),
         ) {
-            // The system calls this for the key and for the gesture. Cancel and a tap outside close the dialog.
+            // Cancel and a tap outside do not come here, and close the dialog.
             @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
             override fun onBackPressed() {
                 if (back == null) return super.onBackPressed()
                 back()
                 dismiss()
+            }
+        }.apply {
+            // From API 33 the window's dispatcher gets the key and the gesture.
+            if (back != null && Build.VERSION.SDK_INT >= 33) {
+                onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) {
+                    @Suppress("DEPRECATION")
+                    onBackPressed()
+                }
             }
         }
         if (!dated) return clock(open, null)
