@@ -321,6 +321,7 @@ pub(super) fn check_swift(
     map: &contract::SourceMap,
 ) -> Result<()> {
     use exact_apple_stamp::plist::{bundle_id_override, sanitize_bundle_stem};
+    check_kept_secrets(app)?;
     exact_apple_stamp::clipboard_writer(plan, &manifest.json).map_err(Failure::check)?;
     let packages = plan.package_extensions();
     if manifest.json.get("protocol_handlers").is_some()
@@ -339,11 +340,11 @@ pub(super) fn check_swift(
     }
     let unused = classify::unused_local_packages(app, manifest, &packages, map.used_elsewhere());
     reject_loose_swift(app, app, unused)?;
-    check_link_fields(app, manifest)?;
-    check_kept_secrets(app)
+    check_link_fields(app, manifest)
 }
 
-/// The resident host links no secret store, so `exact:secrets` needs the app's own link.
+/// Neither development host, with or without the app's Swift, links a secret store, so
+/// `exact:secrets` needs the app's own link.
 fn check_kept_secrets(app: &Path) -> Result<()> {
     if !exact_js_ts_build::calls::imports_secrets(app) {
         return Ok(());
@@ -351,7 +352,7 @@ fn check_kept_secrets(app: &Path) -> Result<()> {
     let command = ["exact", "build", "ios", "--sdk", "simulator"];
     Err(Failure::finding(
         format!(
-            "The resident host cannot keep secrets for `exact:secrets`. On macOS with Xcode, run `{}` from the app directory.",
+            "The development host cannot keep secrets for `exact:secrets`. On macOS with Xcode, run `{}` from the app directory.",
             command.join(" ")
         ),
         &command,

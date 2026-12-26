@@ -209,21 +209,39 @@ fn a_resident_app_copies_text_only_with_its_grant() {
     }
 }
 
+/// An app without Swift opens in the resident host and one with a Swift module in the module host.
 #[test]
-fn a_resident_app_cannot_keep_secrets() {
+fn a_development_host_cannot_keep_secrets() {
     let app = tempfile::tempdir().unwrap();
-    let keep = "export const grants = 'secret.keep totp.entries';\nimport { read } from \"exact:secrets\";\nexport async function load() { return await read(\"totp.entries\") ?? \"\"; }\n";
-    for (source, kept) in [(keep, true), ("export const hello = 1;\n", false)] {
-        fs::write(app.path().join("app.ts"), source).unwrap();
-        let checked = check_kept_secrets(app.path());
-        assert_eq!(checked.is_err(), kept, "{source}");
-        if let Err(error) = checked {
-            assert!(
-                error
-                    .to_string()
-                    .contains("exact build ios --sdk simulator"),
-                "{error}"
-            );
-        }
+    let dir = app.path();
+    let write = |name: &str, text: &str| {
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    write("app.contract", "component App:\n  resource kept = load() as shape string else empty()\n  view:\n    text kept\n");
+    for (file, text) in exact_module_schema::local::install::files("storage").unwrap() {
+        write(&format!("modules/storage/{file}"), &text);
+    }
+    let plain = r#"{"app":{"id":"com.exact.vault","name":"Vault"}}"#;
+    let swift = r#"{"app":{"id":"com.exact.vault","name":"Vault"},"packages":["local/storage"],"grants":["storage.files"]}"#;
+    let keep = r#"import { read } from "exact:secrets";
+export const grants = "secret.keep totp.entries";
+"#;
+    let load = r#"export async function load(): Promise<string> { return "" }"#;
+    let files = r#"import { listFiles } from "local/storage";
+export async function load(): Promise<string> { return (await listFiles({cache: false})).join() }"#;
+    for (manifest, load) in [(plain, load), (swift, files)] {
+        write("app.json", manifest);
+        write("app.ts", load);
+        let unkept = Resident::preflight_interactive("vault", dir);
+        let refused = |preview: &Result<InteractivePreview>| {
+            let why = preview.as_ref().err().map(ToString::to_string);
+            why.is_some_and(|why| why.contains("exact build ios --sdk simulator"))
+        };
+        assert!(!refused(&unkept), "{manifest}: {unkept:?}");
+        write("app.ts", &format!("{keep}{load}\nvoid read;"));
+        let kept = Resident::preflight_interactive("vault", dir);
+        assert!(refused(&kept), "{manifest}: {kept:?}");
     }
 }

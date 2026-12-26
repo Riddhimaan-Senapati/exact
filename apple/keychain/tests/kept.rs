@@ -3,9 +3,11 @@
 //! kept name is unavailable even when the locked Keychain reports it absent.
 use exact_apple_keychain::{
     Item, KeptStore, SecOps, DUPLICATE_ITEM, INTERACTION_NOT_ALLOWED, ITEM_NOT_FOUND,
+    MISSING_ENTITLEMENT,
 };
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::fs::{File, TryLockError};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -97,7 +99,7 @@ fn before_first_unlock_a_kept_name_is_unavailable_even_when_absent() {
     for name in ["totp.entries", "never.kept"] {
         let read = store.read(name);
         assert!(
-            matches!(read, Err(ref m) if m.starts_with("unavailable before first unlock") && !m.contains(KEY)),
+            matches!(read, Err(ref m) if m.starts_with("secret EUNAVAILABLE_LOCKED: ")),
             "{name}: {read:?}"
         );
     }
@@ -106,6 +108,75 @@ fn before_first_unlock_a_kept_name_is_unavailable_even_when_absent() {
     ops.locked.store(false, Ordering::SeqCst);
     assert_eq!(store.read("totp.entries"), Ok(Some(KEY.into())));
     assert_eq!(store.read("never.kept"), Ok(None));
+}
+
+/// A Keychain that refuses each change to a kept item with `status`, and notes whether the lease
+/// was locked when the change was asked.
+struct Refusing {
+    items: Double,
+    status: i32,
+    lease: PathBuf,
+    leased: Arc<Mutex<Vec<bool>>>,
+}
+
+impl Refusing {
+    fn change(&self) -> Result<(), i32> {
+        // A lock on a directory opened afresh excludes every other one, whichever process has it.
+        let lock = File::open(&self.lease).unwrap().try_lock();
+        let held = matches!(lock, Err(TryLockError::WouldBlock));
+        self.leased.lock().unwrap().push(held);
+        Err(self.status)
+    }
+}
+
+impl SecOps for Refusing {
+    fn copy(&self, item: Item) -> Result<Vec<u8>, i32> {
+        self.items.copy(item)
+    }
+    fn add(&self, item: Item, data: &[u8]) -> Result<(), i32> {
+        self.items.add(item, data)
+    }
+    fn update(&self, _: Item, _: &[u8]) -> Result<(), i32> {
+        self.change()
+    }
+    fn delete(&self, _: Item) -> Result<(), i32> {
+        self.change()
+    }
+}
+
+#[test]
+fn a_refused_change_is_leased_keeps_the_item_and_names_nothing() {
+    for (status, code) in [
+        (INTERACTION_NOT_ALLOWED, "secret EUNAVAILABLE_LOCKED: "),
+        (MISSING_ENTITLEMENT, "secret EUNAVAILABLE: "),
+        (-50, "secret EIO: "),
+    ] {
+        let (items, dir) = (Double::default(), tempfile::tempdir().unwrap());
+        let name = "totp.entries";
+        assert_eq!(
+            store(&items, dir.path()).write(name, None, Some(KEY)),
+            Ok(true)
+        );
+        let lease = dir.path().join(".com.exact.vault.exact.secrets.lease");
+        let leased = Arc::default();
+        let refusing = Refusing {
+            items: items.clone(),
+            status,
+            lease: lease.clone(),
+            leased: Arc::clone(&leased),
+        };
+        let refusing = KeptStore::in_directory(refusing, "com.exact.vault", dir.path()).unwrap();
+        for value in [Some("GEZDGNBVGY3TQOJQ"), None] {
+            let why = refusing.write(name, Some(Some(KEY)), value).unwrap_err();
+            assert!(why.starts_with(code), "{why}");
+            for secret in [name, KEY, "GEZDGNBVGY3TQOJQ"] {
+                assert!(!why.contains(secret), "{why}");
+            }
+        }
+        assert_eq!(*leased.lock().unwrap(), [true, true]);
+        assert!(File::open(&lease).unwrap().try_lock().is_ok(), "released");
+        assert_eq!(store(&items, dir.path()).read(name), Ok(Some(KEY.into())));
+    }
 }
 
 #[test]

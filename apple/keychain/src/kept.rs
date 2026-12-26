@@ -3,7 +3,9 @@
 //! unlock and never moved to another device. A write takes the store's lease first, so a write
 //! that names what its call saw changes nothing after another writer, in this process or another.
 //! A locked Keychain can report a kept item absent, so once the store has held its lease an
-//! absent item before first unlock is refused, never read as `None`. No message names a value.
+//! absent item before first unlock is refused, never read as `None`. An app can show a failure, so
+//! no message holds a name or a value. Each starts with the code that `exact-secrets` gives its
+//! cause (D1), which this crate restates because an app without sign-in cannot link that one (P9).
 
 use crate::{
     identity, keep_readable, open_lease_directory, open_lease_file, write_item, Item, SecOps,
@@ -24,6 +26,10 @@ const SERVICE: &str = "exact.secrets";
 const MARK: &str = "lease.mark";
 /// The empty file a held lease keeps in its directory, so the directory cannot be removed.
 const LEASE_FILE: &str = "lease";
+const LOCKED: &str = "secret EUNAVAILABLE_LOCKED";
+const UNAVAILABLE: &str = "secret EUNAVAILABLE";
+const IO: &str = "secret EIO";
+const INVALID: &str = "secret EINVAL";
 /// How long a write waits for another holder of the lease.
 const WAIT: Duration = Duration::from_secs(2);
 /// How many times a lease opens its directory again when it was replaced under the lock.
@@ -46,15 +52,15 @@ impl<S> fmt::Debug for KeptStore<S> {
     }
 }
 
-/// What a failed Security call on kept name `name` means. Before first unlock the Keychain is
-/// unavailable, and a process without the Keychain entitlement may not use it.
-fn refusal(status: i32, op: &str, name: &str) -> String {
-    let message = format!("keychain {op} {name}: OSStatus {status}");
-    match status {
-        INTERACTION_NOT_ALLOWED => format!("unavailable before first unlock: {message}"),
-        MISSING_ENTITLEMENT => format!("unavailable: {message}"),
-        _ => message,
-    }
+/// What a failed Security call means. Before first unlock the Keychain is locked, and a process
+/// without the Keychain entitlement may not use it.
+fn refusal(status: i32, op: &str) -> String {
+    let code = match status {
+        INTERACTION_NOT_ALLOWED => LOCKED,
+        MISSING_ENTITLEMENT => UNAVAILABLE,
+        _ => IO,
+    };
+    format!("{code}: keychain {op}: OSStatus {status}")
 }
 
 impl<S: SecOps> KeptStore<S> {
@@ -63,7 +69,7 @@ impl<S: SecOps> KeptStore<S> {
     pub fn for_app(ops: S, app_id: &str) -> Result<Self, String> {
         let home = std::env::var_os("HOME")
             .filter(|home| Path::new(home).is_absolute())
-            .ok_or("no home directory to lease kept secrets in")?;
+            .ok_or_else(|| format!("{UNAVAILABLE}: no home directory to lease kept secrets in"))?;
         let root = Path::new(&home).join("Library/Application Support");
         Self::in_directory(ops, app_id, &root.join(app_id))
     }
@@ -72,7 +78,7 @@ impl<S: SecOps> KeptStore<S> {
     /// keeps its own root. Handles that must exclude each other share the directory.
     pub fn in_directory(ops: S, app_id: &str, directory: &Path) -> Result<Self, String> {
         if app_id.is_empty() || app_id.starts_with('.') || app_id.contains(['/', '\0']) {
-            return Err("name the app by its bundle identifier".into());
+            return Err(format!("{INVALID}: name the app by its bundle identifier"));
         }
         let service = format!("{app_id}/{SERVICE}");
         Ok(Self {
@@ -89,12 +95,10 @@ impl<S: SecOps> KeptStore<S> {
         match self.ops.copy(self.item(name)?) {
             Ok(bytes) => String::from_utf8(bytes)
                 .map(Some)
-                .map_err(|_| format!("keychain read {name}: not UTF-8")),
-            Err(ITEM_NOT_FOUND) if self.locked() => {
-                Err(refusal(INTERACTION_NOT_ALLOWED, "read", name))
-            }
+                .map_err(|_| format!("{IO}: keychain read: not UTF-8")),
+            Err(ITEM_NOT_FOUND) if self.locked() => Err(refusal(INTERACTION_NOT_ALLOWED, "read")),
             Err(ITEM_NOT_FOUND) => Ok(None),
-            Err(status) => Err(refusal(status, "read", name)),
+            Err(status) => Err(refusal(status, "read")),
         }
     }
 
@@ -114,16 +118,13 @@ impl<S: SecOps> KeptStore<S> {
             }
         }
         let held = || lease.held(&self.lease);
-        write_item(&self.ops, item, value, held, |status, op| {
-            refusal(status, op, name)
-        })
-        .map(|()| true)
+        write_item(&self.ops, item, value, held, refusal).map(|()| true)
     }
 
     fn item<'a>(&'a self, name: &'a str) -> Result<Item<'a>, String> {
         if !exact_grants::valid_name(name) {
             return Err(format!(
-                "`{name}` is not a valid secret name ([a-z0-9._-]{{1,64}})"
+                "{INVALID}: a secret name is 1 to 64 of a-z, 0-9, `.`, `_` and `-`"
             ));
         }
         Ok(Item {
@@ -162,10 +163,8 @@ impl<S: SecOps> KeptStore<S> {
     /// refused them and the mark answers so; an ordinary failure otherwise.
     fn refused(&self, error: io::Error, what: &str) -> String {
         match error.kind() {
-            ErrorKind::PermissionDenied if self.locked() => {
-                format!("unavailable before first unlock: {what}: {error}")
-            }
-            _ => format!("{what}: {error}"),
+            ErrorKind::PermissionDenied if self.locked() => format!("{LOCKED}: {what}: {error}"),
+            _ => format!("{IO}: {what}: {error}"),
         }
     }
 
@@ -190,7 +189,7 @@ impl<S: SecOps> KeptStore<S> {
                 identity: locked,
             });
         }
-        Err("the kept-secret lease directory keeps being replaced; leave the app's support directory to the app".into())
+        Err(format!("{IO}: the kept-secret lease directory keeps being replaced; leave the app's support directory to the app"))
     }
 }
 
@@ -204,10 +203,10 @@ fn wait(anchor: &File, deadline: Instant) -> Result<(), String> {
                 std::thread::sleep(remaining.min(Duration::from_millis(10)));
             }
             Err(TryLockError::WouldBlock) => {
-                return Err("another writer holds the kept-secret lease".into());
+                return Err("secret EBUSY: another writer holds the kept-secret lease".into());
             }
             Err(TryLockError::Error(e)) => {
-                return Err(format!("lock the kept-secret lease: {e}"));
+                return Err(format!("{IO}: lock the kept-secret lease: {e}"));
             }
         }
     }
@@ -224,7 +223,9 @@ impl Lease {
     /// handle can lock the directory now there, so this lease acts no more.
     fn held(&self, path: &Path) -> Result<(), String> {
         if identity(&fs::symlink_metadata(path)) != self.identity {
-            return Err("the kept-secret lease directory was replaced while held".into());
+            return Err(format!(
+                "{IO}: the kept-secret lease directory was replaced while held"
+            ));
         }
         Ok(())
     }

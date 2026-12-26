@@ -901,7 +901,6 @@ fn secrets_follow_what_each_local_module_exports() {
             probe("", "(await import(\"exact:secrets\")).read(\"totp.entries\")"),
             Some("android"),
             Some((import, "probe.ts", 3)),
-
         ),
     ] {
         let app = crate::diagnostics::App::new("secret-exports");

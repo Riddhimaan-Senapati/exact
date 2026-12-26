@@ -942,7 +942,6 @@ grow = [
   [22, "Let signed updates use any expression, by a setting."],
   [9, "Show a page in an `iframe` on the Linux desktop."],
   [7, "Blur images on Android and keep detail in thumbnails."],
-  [1, "Build an iOS app whose app.ts keeps secrets as a standalone app (LLP 1172.009.000 §4 stage 3)."],
 ]
 
 [[piece]]
@@ -3524,7 +3523,6 @@ grow = [
   [54, "Complete the controls of the search field in an iOS header."],
   [17, "Show a page or a Mac window full screen from a press."],
   [3, "Match the corners and footers of UIKit's inset-grouped lists."],
-  [13, "Read the secret.keep names from a compiled plan for the Apple build (LLP 1172.009.000 §4 stage 3)."],
 ]
 
 [[piece]]
@@ -3677,7 +3675,6 @@ grow = [
   [20, "An app can send an app file, or a range of it, as a request body without holding it in memory."],
   [6, "Read private keyword names and for await headers as JavaScript does in admission. Admission splits JavaScript into tokens before it looks for forbidden calls."],
   [22, "Admission asks the parsed module whether a package reads a host global inside a function, because its token scan cannot tell the body of a method from a block."],
-  [32, "Find an exact:secrets import and keep its secret.keep lines in the compiled app (LLP 1172.009.000 §4 stage 3)."],
 ]
 
 [[piece]]
@@ -6806,7 +6803,6 @@ grow = [
   [146, "Replace a text range only while its text is unchanged."],
   [2, "Complete the controls of the search field in an iOS header."],
   [32, "Show a page or a Mac window full screen from a press."],
-  [1, "Build the macOS host without the Keychain store for app.ts secrets (LLP 1172.009.000 §4 stage 3)."],
 ]
 
 [[piece]]
