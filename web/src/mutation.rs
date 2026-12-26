@@ -784,6 +784,7 @@ pub(crate) fn script(
     js.push_str(&crate::media::runtime(plan, page.cold));
     js.push_str(crate::wall_time::elements(plan));
     crate::live_replies::emit(plan, &callbacks, &mut js);
+    crate::decorations::emit(plan, &mut js);
     // Timers and stream callbacks can be the only callers of a field command.
     let commands = crate::commands::selected(plan);
     if commands.fields {
@@ -913,6 +914,7 @@ pub(crate) fn script(
         )?;
     }
     dom = First::compare(&first, plan.facts.replies.patch(dom, cold_patch)?)?;
+    dom = crate::decorations::patch(plan, dom)?;
     if let Some(rebind) = row_hooks.rebind.take() {
         page.region_edits
             .push(Edit::at(head.len(), &row_hooks.binding, rebind));

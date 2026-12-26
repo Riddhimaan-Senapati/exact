@@ -299,6 +299,7 @@ class SceneState : ElementActionOwner() {
         if (HIT_SLOP) removeHitSlop(node)
         if (PRESS_FEEDBACK) removePress(node)
         if (INLINE_ATOMS) removeAtoms(node)
+        if (FIELD_DECORATIONS) node.removeDecorations()
         if (ELEMENT_ACTIONS) forgetElementActions(node)
         if (nodePool.size < 512) {
             node.reset(0)
@@ -1031,6 +1032,7 @@ class SceneState : ElementActionOwner() {
             if (EXACT_NATIVE_VIEWS_ENABLED && trackNativeViews) nvLayoutTouched = true
         }
         if (INLINE_ATOMS) readAtoms(buf)
+        if (FIELD_DECORATIONS) readDecorations(buf)
         applyEffectTails(buf, whole)
         dialogTailHook?.invoke(buf)
         val commands = if (LIST_REVEALS || FIELD_COMMANDS) readSceneCommands(buf) else null

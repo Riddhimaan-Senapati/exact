@@ -27,6 +27,7 @@ const QUERIES: &[&str] = &[
     "--has-dialogs",
     "--has-disclosures",
     "--has-field-commands",
+    "--has-field-decorations",
     "--has-field-sizing",
     "--has-font-typography",
     "--has-fonts",
@@ -137,6 +138,7 @@ fn main() {
                 }
                 "--has-media-artwork" => exact_core_link::plan_uses_media_artwork(&plan),
                 "--has-atom-faces" => exact_core_plan::atom_faces(&plan),
+                "--has-field-decorations" => exact_core_plan::field_decorations(&plan),
                 "--has-atom-press" => exact_core_plan::atom_press(&plan),
                 "--has-audio" => native_tables::uses_audio(&plan),
                 "--has-transforms" => exact_core_link::plan_uses_android_transforms(&plan),
