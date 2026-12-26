@@ -1,5 +1,5 @@
 //! The commands and inputs of a declared stream (LLP 1016.000 D11). Compile it with
-//! these two rows, which `loop/tables/units/android-event-streams.toml` sets:
+//! these two rows, which `loop/tables/units/android-app-http.toml` sets:
 //! `event record opened closed 1000 1 0` and `line record opened closed 1000 1 1`.
 #![cfg(exact_event_streams)]
 
