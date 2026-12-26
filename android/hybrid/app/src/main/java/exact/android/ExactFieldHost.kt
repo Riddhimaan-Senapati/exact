@@ -499,6 +499,8 @@ internal class ExactFieldHost(
             }
             reconcileEngineText(binding, node.fieldText)
 
+            if (FIELD_DECORATIONS) syncDecorations(binding)
+
             if (isNewBinding) {
                 installListeners(binding)
             }
@@ -783,6 +785,7 @@ internal class ExactFieldHost(
                 if (FIELD_COMPOSITION) finishComposition(binding)
                 maybeReleaseHeldEngineText(binding)
             }
+            if (FIELD_DECORATIONS) syncDecorations(binding)
         }
         edit.setOnFocusChangeListener { _, hasFocus ->
             val target = scene.nodes[id]
@@ -815,6 +818,7 @@ internal class ExactFieldHost(
                     canvasView.revealField(current)
                 }
             }
+            if (FIELD_DECORATIONS) syncDecorations(binding)
             if (target != null && !target.inert && !target.isDisabled) {
                 val shouldSend = !target.hasFieldPolicy ||
                     (if (hasFocus) target.listensFieldFocus else target.listensFieldBlur)
@@ -1207,6 +1211,7 @@ internal class ExactFieldHost(
             // The app replaced the text, so what was typed before is no longer its change.
             binding.changeStart = null
             setEditTextSafely(binding, value, preserveCursor = binding.view.hasFocus())
+            if (FIELD_DECORATIONS) syncDecorations(binding)
         }
     }
 
