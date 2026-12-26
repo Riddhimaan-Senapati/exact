@@ -48,7 +48,7 @@ final class SnapChangesTest {
                 (revision, id, generation) -> Unit.INSTANCE, (id, y) -> Unit.INSTANCE,
                 (revision, id, generation, kind, value) -> {
                     heard.add(switch (kind) {
-                        case 66 -> name(value);
+                        case 67 -> name(value);
                         case CanvasTouchMathKt.SCROLL_ENDED -> "rest";
                         default -> throw new AssertionError("kind " + kind);
                     });

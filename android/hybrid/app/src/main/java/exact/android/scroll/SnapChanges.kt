@@ -63,13 +63,12 @@ internal class SnapChanges(
 internal fun SceneState.snappedTo(node: SceneNode, across: Boolean): SceneNode? {
     val port = snapPorts[node.id] ?: return null
     if (port.axes and (if (across) 1 else 2) == 0) return null
-    val leading = if (across) port.left else port.top
-    val length = if (across) node.shownWidth - leading - port.right else node.shownHeight - leading - port.bottom
+    val length = port.length(node, across)
     if (length <= 0f) return null
     val maximum = if (across) node.maxScrollX else node.maxScrollY
     val offset = when {
         across -> node.scrollX
-        LIST_PLACEMENT -> placements.shownScrollY(this, node)
+        LIST_PLACEMENT -> placements.shownScrollY(this, node, node.scrollY)
         else -> node.scrollY
     }
     val forward = if (across && node.leftward) -1f else 1f
@@ -77,9 +76,10 @@ internal fun SceneState.snappedTo(node: SceneNode, across: Boolean): SceneNode? 
     var start = 0f
     var distance = Float.POSITIVE_INFINITY
     for ((id, area) in snapAreas[node.id] ?: return null) {
-        if (area.align(across) == 0) continue
-        val away = abs(area.target(across, leading, length, maximum, offset) - offset)
-        val from = forward * area.start(across, leading)
+        val stop = port.stop(area, across, length, offset)
+        if (stop.isNaN()) continue
+        val away = abs(stop.coerceIn(0f, maximum) - offset)
+        val from = forward * ((if (across) area.x else area.y) - port.leading(across))
         if (away < distance || away == distance && (from < start || from == start && id < first)) {
             first = id
             start = from
