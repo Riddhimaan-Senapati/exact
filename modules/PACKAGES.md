@@ -396,10 +396,6 @@ camera and works without the view. iOS and the web read all 13 today.
 An iOS app with collections, Canvas drawers or `worlds` cannot call it, and
 `exact check` says so.
 
-| Operation | Options | Result | Grants |
-|---|---|---|---|
-| `getSupportedFormats` | none | `BarcodeFormat[]` | none |
-
 ```contract
 use getSupportedFormats, BarcodeFormat from "@exact/barcode-scanner"
 
