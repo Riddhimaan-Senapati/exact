@@ -196,7 +196,7 @@ pub(super) fn keys(
 
 /// A toolbar or a grid without keys of its own, for a target that supplies none. UIKit
 /// refuses both roles itself.
-pub(super) fn unsupplied(view: &[Node], target: Option<&str>) -> Vec<LowerError> {
+pub(crate) fn unsupplied(view: &[Node], target: Option<&str>) -> Vec<LowerError> {
     let Some(host) = target.filter(|host| !matches!(*host, "web" | "ios")) else {
         return Vec::new();
     };
