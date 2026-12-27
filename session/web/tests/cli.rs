@@ -8,7 +8,15 @@ mod walk;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+/// The command line of this checkout, which the first test to ask for it builds.
 fn binary() -> PathBuf {
+    static BUILD: std::sync::Once = std::sync::Once::new();
+    BUILD.call_once(|| {
+        let build = Command::new(env!("CARGO"))
+            .args(["build", "--quiet", "-p", "exact-cli", "--bins"])
+            .status();
+        assert!(build.unwrap().success());
+    });
     let exe = std::env::current_exe().unwrap();
     let dir = exe.parent().unwrap();
     let profile =
@@ -150,11 +158,6 @@ fn an_old_bun_is_named_before_the_app_is_published() {
 
 #[test]
 fn notes_cli_web() {
-    assert!(Command::new(env!("CARGO"))
-        .args(["build", "--quiet", "-p", "exact-cli", "--bins"])
-        .status()
-        .unwrap()
-        .success());
     let scratch = tempfile::Builder::new()
         .prefix("exwc-")
         .tempdir_in("/tmp")
@@ -313,11 +316,6 @@ fn notes_four_rows_web() {
 }
 
 fn four_rows(name: &str) {
-    assert!(Command::new(env!("CARGO"))
-        .args(["build", "--quiet", "-p", "exact-cli", "--bins"])
-        .status()
-        .unwrap()
-        .success());
     let scratch = tempfile::Builder::new()
         .prefix("ex-four-")
         .tempdir_in("/tmp")
@@ -342,11 +340,6 @@ fn four_rows(name: &str) {
 
 #[test]
 fn hello_screen_and_presented_rows() {
-    assert!(Command::new(env!("CARGO"))
-        .args(["build", "--quiet", "-p", "exact-cli", "--bins"])
-        .status()
-        .unwrap()
-        .success());
     let scratch = tempfile::Builder::new()
         .prefix("ex-hello-")
         .tempdir_in("/tmp")

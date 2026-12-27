@@ -50,12 +50,20 @@ pub(crate) fn reads(plan: &Plan, body: exact_plan::Code) -> bool {
     })
 }
 
-pub(crate) fn action_sample(reads_clock: bool, frame: bool) -> &'static str {
-    if reads_clock && frame {
-        "const $clockAt=frameNow-$clockOrigin;"
+/// The time that a task reads. An interactive session keeps the reading for the next input.
+pub(crate) fn action_sample(plan: &Plan, reads_clock: bool, frame: bool) -> String {
+    let now = choose(frame, "frameNow", "c.now()");
+    let (origin, keep) = if plan.facts.development {
+        (
+            "r._exactClockOrigin",
+            "r._exactClockRead=[$clockAt,globalThis.exactSessionMoved?.()??0];",
+        )
     } else {
-        pick(reads_clock, "const $clockAt=c.now()-$clockOrigin;")
-    }
+        ("$clockOrigin", "")
+    };
+    optional(reads_clock, || {
+        format!("const $clockAt={now}-{origin};{keep}")
+    })
 }
 
 pub(crate) fn action_clock(plan: &Plan) -> bool {
@@ -159,7 +167,7 @@ pub(crate) fn wire(
                 "repeat:true,"
             },
             crate::window_mode::argument(plan),
-            action_sample(timer_clock, t.frame),
+            action_sample(plan, timer_clock, t.frame),
             crate::expr::lower(plan, body, &scope)?
         ));
         let gate = resource::expr(plan, t.gate)?;
@@ -323,10 +331,16 @@ fn elapsed_runtime(plan: &Plan, mut runtime: String) -> Result<String, String> {
             return Ok(runtime);
         }
     }
-    // An interactive session counts only what `exact clock` moved, as the engine does.
+    // An input of an interactive session reads the last time that a task read, plus what
+    // `exact clock` moved since. The next task counts on from there. Until a task reads the
+    // time, an input reads what the engine does.
     let moved = pick(
         plan.facts.development,
-        "if(globalThis.exactSessionCold&&!globalThis.exactClock)return (globalThis.exactSessionMoved?.()??0)-$movedAtLoad;",
+        concat!(
+            "if(globalThis.exactSessionCold&&!globalThis.exactClock){",
+            "const moved=globalThis.exactSessionMoved?.()??0,[read,from]=r._exactClockRead??[0,$movedAtLoad],at=read+moved-from;",
+            "r._exactClockRead=[at,moved];r._exactClockOrigin=performance.now()-at;return at;}",
+        ),
     );
     runtime.push_if(
         plan.facts.development,

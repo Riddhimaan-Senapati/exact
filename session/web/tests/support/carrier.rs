@@ -159,7 +159,7 @@ impl Running {
         if seed == "delayed-body-unsafe" {
             let anchor = "&&!!document.body?.sessionHost";
             assert_eq!(source.matches(anchor).count(), 1);
-            source = source.replace(anchor, "&&!!${surface}");
+            source = source.replace(anchor, "&&!!document.body.sessionHost");
         }
         let helper = scratch.path().join("helper.mjs");
         std::fs::write(&helper, source).unwrap();
@@ -524,6 +524,46 @@ fn delayed_body_refuses_the_unsafe_poll_seed() {
         .unwrap_err()
         .message
         .contains("Cannot read properties of null"));
+}
+
+/// A link can leave the app. Back returns to it.
+#[test]
+fn a_document_without_the_app_refuses_by_name() {
+    let app = tempfile::tempdir().unwrap();
+    let source = r#"component App:
+  view:
+    column:
+      text "Here" testId="here"
+"#;
+    let manifest = r#"{"name":"Away","app":{"id":"org.example.away","name":"Away"}}"#;
+    std::fs::write(app.path().join("app.contract"), source).unwrap();
+    std::fs::write(app.path().join("app.json"), manifest).unwrap();
+    let mut run = Running::app("", app.path());
+    let open = || Record::Open("/".into());
+    run.host.send(open()).result.unwrap();
+    run.probe("(location.href='about:blank',true)");
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while run.raw(json!({"probe":"1"}))["noApp"] != true && std::time::Instant::now() < limit {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    for record in [
+        open(),
+        Record::Press("here".into()),
+        Record::Texts("here".into()),
+        Record::Url,
+        Record::Clock { by_ms: Some(10.) },
+    ] {
+        let refusal = run.host.send(record.clone()).result.unwrap_err();
+        assert_eq!(refusal.id, "session.refused", "{record:?}: {refusal:?}");
+        assert!(
+            refusal.message.contains("a document without the app"),
+            "{record:?}: {refusal:?}"
+        );
+    }
+    run.host.send(Record::Back).result.unwrap();
+    let shown = run.host.send(Record::Texts("here".into())).result.unwrap();
+    assert!(matches!(shown, Answered::Texts(texts) if texts == ["Here"]));
+    run.host.send(Record::Close).result.unwrap();
 }
 
 #[path = "unrouted.rs"]

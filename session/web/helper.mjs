@@ -18,17 +18,25 @@ let moved=0,clockScript;
 let parkedDecisions=new Map(),restoring=Promise.resolve(),recoveryDocument;
 const session=randomBytes(6).readUIntBE(0,6),emit=value=>process.stdout.write(JSON.stringify(value)+'\n');
 const call=(method,params={},timeoutMs)=>cdp.send(method,params,page,timeoutMs);
+const NO_APP='The page shows a document without the app. '+(authored?'A test goes on only in the pages of the app.':
+  'Run `exact back web`, or `exact close web` and open a URL again.');
 async function evaluate(expression,contextId,timeoutMs){
   const result=await call('Runtime.evaluate',{expression,contextId,awaitPromise:true,returnByValue:true},timeoutMs);
+  if(result.exceptionDetails?.exception?.description?.startsWith('Error: '+NO_APP))throw new NoApp(NO_APP);
   if(result.exceptionDetails)throw Error(result.exceptionDetails.text+': '+JSON.stringify(result.exceptionDetails.exception));
   return result.result.value;
 }
-const surface='document.body.sessionHost';
+const surface='exactSessionSurface()';
 async function settle(){
   await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
   return evaluate(surface+'.frame()');
 }
-function coldDocument(held,authored){
+function coldDocument(held,authored,noApp){
+  self.exactSessionSurface=()=>{
+    const host=document.body?.sessionHost;
+    if(!host)throw Error(noApp);
+    return host;
+  };
   if(held)self.exactSessionHeld=true;
   self.exactSessionDocument=crypto.randomUUID();
   self.exactSessionCold=true;
@@ -274,6 +282,7 @@ async function moveClock(by){
   const step=by===null?'settle':'+'+by;
   by??=await evaluate('exactSessionClock.next()');
   if(by===null)return moved;
+  await evaluate(surface+'.frame()');
   const start=moved;
   // A timer can open another document. That one starts at the end of the step.
   await carryClock(start+by);
@@ -305,7 +314,7 @@ async function fresh(carried=0){
   await call('Runtime.enable');
   await call('Runtime.addBinding',{name:'exactSessionRestore'});
   const held=!!process.env.EXACT_SESSION_HOLD_PRESENTATION;
-  await call('Page.addScriptToEvaluateOnNewDocument',{source:`(${coldDocument})(${held},${authored})`+
+  await call('Page.addScriptToEvaluateOnNewDocument',{source:`(${coldDocument})(${held},${authored},${JSON.stringify(NO_APP)})`+
     (authored?`;(${holdRequests})()`:'')});
   clockScript=undefined;
   if(!authored)await carryClock(carried);
@@ -456,6 +465,7 @@ async function stop(){
   }
   closing=true;
 }
+class NoApp extends Error {}
 class InputRefusal extends Error {
   constructor(verb,id,reason,missing){
     super(verb+' `'+id+'`: '+reason);
@@ -634,7 +644,7 @@ async function check(question){
       const tree=await call('Accessibility.getPartialAXTree',{objectId,fetchRelatives:false}).catch(error=>({error}));
       // The name belongs to the target only if the page still shows this node.
       const {result:{value:current}}=await call('Runtime.callFunctionOn',{objectId,
-        functionDeclaration:`function(){return document.body.sessionHost.node(${id})===this}`,returnByValue:true});
+        functionDeclaration:`function(){return exactSessionSurface().node(${id})===this}`,returnByValue:true});
       if(!current)continue;
       if(tree.error)throw tree.error;
       const [{ignored,name}]=tree.nodes;
@@ -647,7 +657,7 @@ async function check(question){
 // Take the reading synchronously with the revision that qualifies it. Wait
 // for presentation, never for a particular assertion value.
 async function presented(documentId,op,value,check,textGeometry){
-  const host=document.body.sessionHost;
+  const host=exactSessionSurface();
   // Even a synchronous export needs its module graph on first use.
   if(host.waitForAppModule)await host.waitForAppModule();
   for(let attempt=0;attempt<8;attempt++){
@@ -1005,7 +1015,7 @@ async function settleTraversal(destination){
     }catch(error){if(!documentMoved(error))throw error;}
     await new Promise(resolve=>setTimeout(resolve,10));
   }
-  throw Error('The destination has no development session surface; reopen the page');
+  throw new NoApp('The destination has no development session surface; reopen the page');
 }
 // `false` if the app has no entry so far from the current one.
 async function traverse(by){
@@ -1204,7 +1214,7 @@ async function act(record,receipt){
     const {verdict}=await evaluate(surface+'.frame()');
     return {input:{verdict,through:'platform'}};
   }
-  const kind=op==='type'?'input':'click',before=(await evaluate(surface+'.frame()')).input?.[kind]?.serial||0;
+  const kind=op==='type'?'input':'click',before=op==='back'?0:(await evaluate(surface+'.frame()')).input?.[kind]?.serial||0;
   let secureType;
   switch(op){
     case 'scroll': {
@@ -1498,7 +1508,7 @@ try{
       if(closing)break;
     }catch(error){
       if(error instanceof InputRefusal)emit({inputRefusal:error.message,missingInput:error.missing,at,...receipt});
-      else emit({error:String(error),setting:error.setting,at,recoveryPending:error.recoveryPending||undefined,staleSelection:error.staleSelection||undefined,...receipt});
+      else emit({error:String(error),noApp:error instanceof NoApp||undefined,setting:error.setting,at,recoveryPending:error.recoveryPending||undefined,staleSelection:error.staleSelection||undefined,...receipt});
     }
   }
 }catch(error){emit({error:String(error)});process.exitCode=1;}
