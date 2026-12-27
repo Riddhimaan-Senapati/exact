@@ -262,6 +262,7 @@ const PLACES: &[(&str, Place, &[&str])] = &[
         &[
             "view_regions",
             "scroll_padding",
+            "pane_size",
             "glyph_lines",
             "glyph_lines_styled",
             "button_symbol_missing",
@@ -280,6 +281,7 @@ const PLACES: &[(&str, Place, &[&str])] = &[
             "set_text",
             "set_text_runs",
             "set_and_retain_style",
+            "move_box",
             "set_markdown",
             "set_text_reservation",
             "set_button_symbol",

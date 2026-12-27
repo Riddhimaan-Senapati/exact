@@ -125,7 +125,34 @@ fn installed(check: impl Fn(&str, &Packages)) {
     else {
         panic!()
     };
-    check("macos", &macos(&plan, app).unwrap());
+    let encoder = app.join("modules/window-capture/macos/Encoder.swift");
+    let selected = macos(&plan, app).unwrap();
+    assert!(!selected.providers[0].sources.contains(&encoder));
+    check("macos", &selected);
+    fs::rename(encoder.with_extension("swift.in"), &encoder).unwrap();
+    let provider = encoder.with_file_name("Provider.swift");
+    let mut source = fs::read_to_string(&provider).unwrap();
+    let guide = fs::read_to_string(root().join("modules/AUTHORING.md")).unwrap();
+    let (_, section) = guide.split_once("### Encode the window on macOS").unwrap();
+    let (_, example) = section.split_once("```swift\n").unwrap();
+    let start = source.find("let frames =").unwrap();
+    let end = source.find("capture.choose()").unwrap();
+    source.replace_range(start..end, example.split_once("```").unwrap().0);
+    let color = section
+        .split('`')
+        .find(|s| s.starts_with("options.colorSpaceName ="))
+        .unwrap();
+    source.insert_str(
+        source.find("options.pixelFormat").unwrap(),
+        &format!("{color}\n"),
+    );
+    source.push_str(
+        "\nfunc receive(_ sample: WindowEncoder.Sample) {}\nfunc finish(_ error: Error?) {}\n",
+    );
+    fs::write(provider, source).unwrap();
+    let selected = macos(&plan, app).unwrap();
+    assert!(selected.providers[0].sources.contains(&encoder));
+    check("macos", &selected);
 }
 
 fn dictionary_app() -> (tempfile::TempDir, Packages) {
@@ -190,6 +217,20 @@ fn selects_each_device_provider_and_purpose() {
 #[ignore = "hourly: compiles the installed Swift device providers"]
 fn builds_device_providers_for_both_apple_hosts() {
     installed(compile);
+}
+
+/// The provider reaches the coordinator that the app links, which an installed host lacks.
+#[test]
+fn an_app_with_background_calls_is_linked_whole() {
+    let app = root().join("modules/packages/background/tests/feeds");
+    let contract::PortCompiled::Ordinary(plan, _) =
+        contract::compile_path_ported_for_target(&app.join("app.contract"), "ios").unwrap()
+    else {
+        panic!()
+    };
+    let packages = ios(&plan, &app).unwrap();
+    assert!(packages.has_module("ExactBackground"));
+    assert!(!packages.can_reuse_host());
 }
 
 #[cfg(target_os = "macos")]
@@ -348,6 +389,7 @@ component App:
             host_target: Target::MacArm64,
             host_env: Default::default(),
             development_host: None,
+            keeps_secrets: false,
         })
     };
     fs::write(&entry, contract).unwrap();
@@ -487,6 +529,89 @@ fn seeded_window_capture_keeps_only_the_newest_waiting_frame() {
     let fixture = include_str!("../../../tests/WindowCaptureTest.swift");
     let provider = provider_source("window-capture");
     run_provider(fixture, &format!("{frame}\n{provider}"));
+}
+
+#[cfg(target_os = "macos")]
+fn window_encoder_source() -> String {
+    let files = local::install::files("window-capture").unwrap();
+    let source = |name| &files.iter().find(|(path, _)| path == name).unwrap().1;
+    format!(
+        "{}\n{}",
+        source("macos/Frame.swift"),
+        source("macos/Encoder.swift.in")
+    )
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn window_capture_decodes_from_a_requested_keyframe_while_encoding_continues() {
+    run_provider(
+        include_str!("../../../tests/WindowEncoderTest.swift"),
+        &window_encoder_source(),
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn seeded_window_capture_survives_a_reset_without_an_output_callback() {
+    let (source, _) = include_str!("../../../tests/WindowEncoderTest.swift")
+        .split_once("@main")
+        .unwrap();
+    let encoder = window_encoder_source()
+        .replace("VTCompressionSessionEncodeFrame(", "acceptFrame(")
+        .replace("VTCompressionSessionCompleteFrames(", "failDrain(");
+    let reset = r#"
+func acceptFrame(
+  _ session: VTCompressionSession, imageBuffer: CVImageBuffer,
+  presentationTimeStamp: CMTime, duration: CMTime, frameProperties: CFDictionary?,
+  infoFlagsOut: UnsafeMutablePointer<VTEncodeInfoFlags>?, outputHandler: VTCompressionOutputHandler
+) -> OSStatus {
+  noErr
+}
+
+func failDrain(_ session: VTCompressionSession, untilPresentationTimeStamp: CMTime) -> OSStatus {
+  kVTInvalidSessionErr
+}
+
+@main struct Main {
+  static func main() async throws {
+    let encoder = try WindowEncoder { _ in fatalError("unexpected sample") }
+    weak var pool: CVPixelBufferPool?
+    pool = encoder.pool
+    Source(device: MTLCreateSystemDefaultDevice()!).send(0, to: encoder)
+    precondition(pool != nil && encoder.dropped == 0)
+    do {
+      try await encoder.stop()
+      fatalError("lost the drain error")
+    } catch let failure as WindowEncoder.Failure {
+      precondition(failure.status == kVTInvalidSessionErr && pool == nil)
+    }
+  }
+}"#;
+    run_provider(&format!("{source}{reset}"), &encoder);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn window_capture_refuses_an_encoder_without_hardware_acceleration() {
+    // Simulate a software encoder by querying a property the session sets to false.
+    let encoder = window_encoder_source().replace(
+        "kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder",
+        "kVTCompressionPropertyKey_AllowFrameReordering",
+    );
+    run_provider(
+        r#"@main struct Main {
+  static func main() throws {
+    do {
+      _ = try WindowEncoder { _ in }
+      fatalError("accepted software encoding")
+    } catch let failure as WindowEncoder.Failure {
+      precondition(failure.status == kVTCouldNotFindVideoEncoderErr)
+    }
+  }
+}"#,
+        &encoder,
+    );
 }
 
 #[cfg(target_os = "macos")]

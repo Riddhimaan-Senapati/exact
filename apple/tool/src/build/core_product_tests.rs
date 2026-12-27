@@ -337,8 +337,14 @@ fn dynamic_recipe_is_isolated_from_per_app_core_products() {
         "exact_vector_clips",
         "exact_vector_gradients",
         "exact_file_input",
+        "exact_mac_file_drops",
         "exact_file_cancel",
         "exact_slider_neutral",
+        "exact_select_push",
+        "exact_slider_thumbless",
+        "exact_select_wheel",
+        "exact_slider_limits",
+        "exact_suggestions",
         "exact_arrangement",
         "exact_date_input",
         "exact_color_input",
@@ -411,6 +417,20 @@ fn the_first_compile_of_each_macos_host_says_that_it_takes_minutes() {
         assert_eq!(first.contains("text"), tier2, "{first}");
         assert_eq!(first_host(&plan, temp.path()), None);
     }
+}
+
+#[test]
+fn a_macos_host_that_is_compiled_again_says_which_features_changed() {
+    let recipe = |flag: &str| format!("rustc --cfg=exact_core_links {flag}\nlinks");
+    let (plain, focus) = (recipe(""), recipe("--cfg=exact_mac_focus"));
+    assert_eq!(host_again(None, &focus), None);
+    assert_eq!(host_again(Some(&focus), &focus), None);
+    for (last, now) in [(&plain, &focus), (&focus, &plain)] {
+        let why = host_again(Some(last), now).unwrap();
+        assert!(why.contains("other features (mac focus)."), "{why}");
+    }
+    let why = host_again(Some(&plain), &(plain.clone() + " of a scroller")).unwrap();
+    assert!(why.contains("the app's expressions changed."), "{why}");
 }
 
 #[test]
@@ -958,6 +978,7 @@ fn bar_menu_reader_only_enters_selected_products() {
         own.config.header_default = enabled;
         own.config.uikit.leading_titles = !enabled;
         own.config.title_segments = enabled;
+        own.config.uikit.shared_elements = enabled;
         let plan = own.ios_plan(false, ("rust-native", "aarch64-apple-ios", "session"), true);
         let args = core_archive_recipe("out", &plan, Some("links.rs")).unwrap();
         let selected = |flag: &str| args.iter().any(|arg| arg.contains(flag));
@@ -965,6 +986,56 @@ fn bar_menu_reader_only_enters_selected_products() {
         assert_eq!(selected("exact_bar_menus"), enabled);
         assert_eq!(selected("exact_leading_titles"), !enabled);
         assert_eq!(selected("exact_title_segments"), enabled);
+        assert_eq!(selected("exact_shared_elements"), enabled);
+    }
+}
+
+#[test]
+fn only_a_field_with_a_list_links_suggestions() {
+    let fixture = include_str!("../../tests/navigation/search_title.contract");
+    let dir = tempfile::tempdir().unwrap();
+    let date = include_str!("../../tests/date_suggestions.contract");
+    for (source, fields, dates) in [
+        (fixture.to_owned(), true, false),
+        (fixture.replace(" list=\"cities\"", ""), false, false),
+        (date.to_owned(), false, true),
+        (
+            date.replace(r#" list="days" -exact-list-only=limited"#, ""),
+            false,
+            false,
+        ),
+    ] {
+        let enabled = fields || dates;
+        let app = contract::compile(&source).unwrap();
+        crate::admit::admit_ios_plan(&app, dir.path(), false).unwrap();
+        let session = crate::build::session_archive::SessionArchive::for_plan(&app, false, None);
+        assert_eq!(session.is_some_and(|s| s.suggestions), enabled);
+        let mut own = Selected::of(&BuildAction::LinkOwn(Own::Core));
+        let mut sources = Vec::new();
+        let hooks = swift_link::select_opt_in_hosts(
+            &app,
+            dir.path(),
+            false,
+            false,
+            false,
+            &mut sources,
+            &own,
+        )
+        .unwrap();
+        own.config.suggestions = hooks.suggestions;
+        let plan = own.ios_plan(false, ("rust-native", "aarch64-apple-ios", "session"), true);
+        let args = core_archive_recipe("out", &plan, Some("links.rs")).unwrap();
+        assert_eq!(
+            args.iter().any(|a| a.contains("exact_suggestions")),
+            enabled
+        );
+        for (file, linked) in [
+            ("Suggestions.swift", enabled),
+            ("FieldSuggestions.swift", fields),
+            ("DateSuggestions.swift", dates),
+        ] {
+            assert_eq!(sources.iter().any(|p| p.ends_with(file)), linked, "{file}");
+        }
     }
 }
 
@@ -1093,12 +1164,17 @@ component App:
 "#,
     )
     .unwrap();
+    let time = contract::compile("component App:\n  view:\n    time datetime=0\n").unwrap();
+    let interval =
+        contract::compile("component App:\n  view:\n    progress start=0 end=1\n").unwrap();
     let catalog =
         contract::compile_path(&root().join("semantics/corpus/localized/texts.contract")).unwrap();
     for (app, selected) in [
         (&hello, false),
         (&viewport, false),
         (&wall, true),
+        (&time, true),
+        (&interval, true),
         (&place, true),
         (&catalog, true),
     ] {
@@ -1186,6 +1262,24 @@ fn ios_products_link_control_measurements_and_markdown_runs_independently() {
             "{flag} in {dev:?}"
         );
     }
+}
+
+#[test]
+fn the_activity_bridge_needs_the_standard_library_even_without_a_resource() {
+    let source = r#"type Started = { id: string }
+type Fast = { left: number }
+component App:
+  mutation sent as shape Started
+  action start:
+    send sent = startActivity("fast", Fast(left=3))
+  view:
+    button "Start" press=start
+"#;
+    let plan = contract::compile(source).unwrap();
+    let own = registered_product(&plan, Own::Core, false, false);
+    let archive = own.ios_plan(false, ("rust", "aarch64-apple-ios", "session"), false);
+    assert!(archive.uikit.activities);
+    assert!(!archive.uses_no_std());
 }
 
 #[test]

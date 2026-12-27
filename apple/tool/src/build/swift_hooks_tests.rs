@@ -494,7 +494,7 @@ fn textarea_hooks_are_absent_by_default_and_selected_only_for_textarea_plans_124
     for editor in [&plain, &wired] {
         assert!(!editor.contains("func retireTextArea("));
         assert!(!editor.contains("func disposeTextArea("));
-        assert!(editor.contains(&super::text_input_hints(false, false)));
+        assert!(editor.contains(&super::text_input_hints(false, false, false)));
         assert!(editor.contains(super::TEXT_INPUT_ALIGNMENT));
         assert!(editor.contains(super::TEXT_INPUT_DIRECTION));
     }
@@ -1241,4 +1241,23 @@ fn viewport_scroll_selects_the_gesture_base_and_editor_reveal() {
             assert!(links.contains(&format!("typealias PlatformScroll = {expected}")));
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_batch_between_display_frames_keeps_the_next_rows_coming() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("Later.swift");
+    let fixture = include_str!("../../tests/navigation/Later.swift");
+    std::fs::write(&source, format!("{fixture}\n{}", super::LATER_ROWS_HOOK)).unwrap();
+    let bin = dir.path().join("later");
+    assert!(std::process::Command::new("xcrun")
+        .args(["swiftc", "-parse-as-library"])
+        .arg(source)
+        .arg("-o")
+        .arg(&bin)
+        .status()
+        .unwrap()
+        .success());
+    assert!(std::process::Command::new(bin).status().unwrap().success());
 }

@@ -198,6 +198,15 @@ impl Intrinsic {
                         item.content_question(s, &self.c, ctx, self.input.env, None)
                     } else {
                         let mut space = item.base_space(s, &self.c, self.input.env);
+                        // The column's height is the room for the item's lines, as in the layout.
+                        if let Some(height) = self
+                            .c
+                            .orthogonal_room()
+                            .filter(|_| orthogonal && self.c.main == 1)
+                        {
+                            let room = i64::from(height.raw()) - item.margin_sum(&self.c, 1);
+                            space.available[0] = Available::Definite(unit(room).max(ZERO));
+                        }
                         let kind = if orthogonal && !item.fits_inline_bounds() {
                             QuestionKind::Measure(space)
                         } else {
@@ -770,7 +779,7 @@ fn simple_flex_intrinsic(
                 writing: Writing::default(),
                 epoch: cinfo.epoch,
                 env,
-                ignore_preferred_inline_size: auto_min && csize.is_some(),
+                ignore_preferred_inline_size: auto_min && (csize.is_some() || cs.fits_content()),
                 ignore_inline_bounds: auto_min
                     && cbasis.is_none()
                     && (!cs.min_size[0].is_auto() || !cs.max_size[0].is_auto()),
