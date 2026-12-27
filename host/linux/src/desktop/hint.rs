@@ -18,9 +18,20 @@ struct State {
     keys: bool,
     /// Focus, not the pointer, asked for the current hint.
     by_focus: bool,
+    /// Where the pointer was last, in the window.
+    at: Option<(f64, f64)>,
     timer: Option<glib::SourceId>,
     asked: Option<Target>,
     scrolls: Vec<(gtk4::Adjustment, glib::SignalHandlerId)>,
+}
+
+impl State {
+    /// Whether GTK sent the event itself, at the place where the pointer already was. A move that
+    /// GTK reads between two events also has no time.
+    fn rests(&self, motion: &gtk4::EventControllerMotion) -> bool {
+        let at = position(motion);
+        motion.current_event_time() == 0 && (self.at.is_none() || self.at == at)
+    }
 }
 
 pub(super) struct Hints {
@@ -113,6 +124,17 @@ impl Hints {
             glib::Propagation::Proceed
         });
         window.add_controller(wheel);
+        let motion = gtk4::EventControllerMotion::new();
+        motion.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let weak = Rc::downgrade(self);
+        let follow = move |motion: &gtk4::EventControllerMotion, _: f64, _: f64| {
+            if let Some(hints) = weak.upgrade() {
+                hints.state.borrow_mut().at = position(motion);
+            }
+        };
+        motion.connect_enter(follow.clone());
+        motion.connect_motion(follow);
+        window.add_controller(motion);
         let weak = Rc::downgrade(self);
         window.connect_is_active_notify(move |window| {
             if let Some(hints) = weak.upgrade().filter(|_| !window.is_active()) {
@@ -132,6 +154,15 @@ impl Hints {
                 .current_event_device()
                 .is_some_and(|d| d.source() == gdk::InputSource::Touchscreen);
             if let Some(hints) = weak.upgrade().filter(|_| !touch) {
+                let mut state = hints.state.borrow_mut();
+                let hint = state.timer.is_some() || state.asked.is_some();
+                // GTK can first tell of a pointer that rested here before the window opened after
+                // the first key. The hint of the focus stays.
+                if state.by_focus && hint && state.rests(motion) {
+                    state.pointer = Some(target);
+                    return;
+                }
+                drop(state);
                 hints.enter(motion.widget(), target, false);
             }
         });
@@ -285,6 +316,10 @@ impl Hints {
         self.popover.set_pointing_to(Some(&around));
         self.popover.popup();
     }
+}
+
+fn position(motion: &gtk4::EventControllerMotion) -> Option<(f64, f64)> {
+    motion.current_event()?.position()
 }
 
 /// Whether part of the button lies outside this scroller.

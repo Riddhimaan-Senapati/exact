@@ -180,6 +180,7 @@ mod tests {
         assert_eq!(read().unwrap().unwrap().len(), MAX_READ_BYTES);
         clipboard.set_text(&"a".repeat(MAX_READ_BYTES + 1));
         assert!(read().unwrap_err().contains("more than 1 MiB"));
+        window.close();
     }
 
     /// An app that owns the clipboard and has stopped answering.
@@ -227,6 +228,22 @@ mod tests {
         }
     }
 
+    /// Shows the window and gives it the focus. A display without a window manager gives a new
+    /// window none once another test has moved the focus.
+    fn focus(window: &Window) {
+        let title = format!("Clipboard-{}-{:p}", std::process::id(), window.as_ptr());
+        window.set_title(Some(&title));
+        window.present();
+        until("the window", || window.is_mapped());
+        if !gdk::Display::default().unwrap().backend().is_wayland() {
+            let mut xdotool = std::process::Command::new("xdotool");
+            let window = ["search", "--sync", "--onlyvisible", "--name", &title];
+            let status = xdotool.args(window).arg("windowfocus").status();
+            assert!(status.unwrap().success());
+        }
+        until("the focus", || window.is_active());
+    }
+
     fn edit(_: &str, _: &str, _: &Fields) -> Result<editor::Action, String> {
         let editor = editor::Editor {
             title: "Edit".into(),
@@ -265,8 +282,7 @@ mod tests {
         let page = gtk4::ScrolledWindow::new();
         root.set_child(Some(&page));
         window.set_child(Some(&root));
-        window.present();
-        until("the window", || window.is_active() && window.is_mapped());
+        focus(&window);
         let card = Rc::new(DialogSlot::new(&root));
         let serve = |calls: &mut _| {
             let inbox = editor::Inbox::connect(calls, &factories, &registry).unwrap();
@@ -303,8 +319,7 @@ mod tests {
         assert!(editing(), "the read closed the dialog");
         end(serving);
         until("the dialog's end", || !editing());
-        // Without a window manager, no window has the focus now.
-        window.present();
+        focus(&window);
 
         // A press inside a dialog of the page reads too.
         let serving = serve(&mut calls);
@@ -322,6 +337,7 @@ mod tests {
         end(serving);
         pause(LIMIT * 2);
         assert!(replies().is_empty(), "the read outlived its window");
+        window.close();
     }
 
     /// Names the file where a second process of this test writes what it reads.
@@ -398,7 +414,7 @@ mod tests {
             let inbox = editor::Inbox::connect(&mut calls, &[], &registry).unwrap();
             let foreground = calls.foreground.clone();
             let window = Window::new();
-            window.present();
+            focus(&window);
             let none = None::<&ContentProvider>;
             window.clipboard().set_content(none).unwrap();
             let card = Rc::new(DialogSlot::new(&gtk4::Overlay::new()));
@@ -446,6 +462,7 @@ mod tests {
     impl Drop for Page {
         fn drop(&mut self) {
             end(self.serving.take().unwrap());
+            self.window.close();
         }
     }
 
@@ -554,16 +571,14 @@ mod tests {
         page.shows("offered", "text");
 
         let other = Window::new();
-        other.present();
-        until("the other window", || {
-            other.is_active() && !page.window.is_active()
-        });
+        focus(&other);
+        until("the page loses it", || !page.window.is_active());
         clipboard.set_content(None::<&ContentProvider>).unwrap();
         while glib::MainContext::default().iteration(false) {}
         assert_eq!(page.text("offered").as_deref(), Some("text"));
 
         other.destroy();
-        page.window.present();
+        focus(&page.window);
         page.shows("offered", "nothing");
     }
 }
