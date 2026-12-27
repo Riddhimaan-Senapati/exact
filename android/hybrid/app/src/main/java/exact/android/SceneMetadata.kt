@@ -23,7 +23,9 @@ class ReorderListMeta(
     val group: String,
     val totalCount: Int,
     val slots: ArrayList<ReorderSlotMeta> = ArrayList(16),
-)
+) {
+    var tiles = false
+}
 
 class ReorderHandleMeta(
     val handleNode: Int,
@@ -609,6 +611,10 @@ internal fun SceneState.rebuildGestureAncestors() {
         markAncestors(it)
         // A box in motion moves and clips its children, so no recording of it can be kept.
         if (nodes[it]?.children?.isNotEmpty() == true) gestureAncestors.add(it)
+    }
+    if (EXIT_MOTION) exits.forEachParent {
+        markAncestors(it)
+        gestureAncestors.add(it)
     }
     for (id in motionIds) {
         val m = nodes[id]?.motion ?: continue

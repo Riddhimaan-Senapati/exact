@@ -242,6 +242,7 @@ fn build_ios(
             manifest,
             part_pin: pin.as_ref(),
         }),
+        keeps_secrets: exact_apple_tool::build::keeps_secrets(&request.cwd),
     }) {
         Ok(c) => c,
         Err(e) if e.code == "stamp.compile-failed" => {
@@ -492,7 +493,9 @@ fn build_admitted(request: &Request) -> Outcome {
     if let Some(Err(why)) = packages.map(|m| m.check_files(&request.cwd, host_str)) {
         return Outcome::refused(vec![Diagnostic::new(ids::CHECK_FINDING, why)]);
     }
-    let standalone = contract::Manifest::needs_standalone_build(&manifest, host_str, release);
+    // The prebuilt iOS hosts keep no secrets (LLP 1172.009.000 P9).
+    let standalone = contract::Manifest::needs_standalone_build(&manifest, host_str, release)
+        || host_str == "ios" && !release && exact_apple_tool::build::keeps_secrets(&request.cwd);
     if standalone {
         let mut target = request.clone();
         target.host = Some(host_str);
@@ -903,6 +906,7 @@ fn publish_web(options: &exact_static_web::Build, toolchain: &str) -> exact_op::
         toolchain,
         previous: None,
         app_source_maps: false,
+        surfaces: Some(crate::web_surfaces::compile),
     };
     // Compressing every file is slow, so only the largest page is measured.
     let mut envelope = exact_static_web::build_recorded_with_measure(
