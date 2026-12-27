@@ -161,28 +161,22 @@ private class PlatformLines(private val layout: Layout) : ShownLines {
 
 /** A range of UTF-16 offsets in one text. Neither end splits a character or an atom, or crosses the other. */
 internal class SelectedText private constructor(
-    var text: String, var start: Int, var end: Int, private val atom: ((Int) -> IntRange?)?,
+    var text: String, start: Int, end: Int, private val atom: ((Int) -> IntRange?)?,
 ) {
     private val characters = BreakIterator.getCharacterInstance().also { it.setText(text) }
-    private val wordStart: Int
-    private var wordEnd: Int
 
-    init {
-        start = edge(start, back = true)
-        end = edge(end, back = false)
-        wordStart = start
-        wordEnd = end
-    }
+    var start = edge(start, back = true)
+    var end = edge(end, back = false)
+    private var wordStart = this.start
+    private var wordEnd = this.end
 
     private fun edge(offset: Int, back: Boolean): Int {
         if (INLINE_ATOMS) atom?.invoke(offset)?.let { return if (back) it.first else it.last }
-        return character(offset, back)
-    }
-
-    private fun character(offset: Int, back: Boolean): Int = when {
-        characters.isBoundary(offset) -> offset
-        back -> characters.preceding(offset)
-        else -> characters.following(offset)
+        return when {
+            characters.isBoundary(offset) -> offset
+            back -> characters.preceding(offset)
+            else -> characters.following(offset)
+        }
     }
 
     fun move(first: Boolean, offset: Int) {
@@ -192,8 +186,13 @@ internal class SelectedText private constructor(
 
     /** Add what lies between the pressed word and [offset]. */
     fun extend(offset: Int) {
-        start = minOf(wordStart, edge(offset, back = true))
-        end = maxOf(wordEnd, edge(offset, back = false))
+        // A handle or a paragraph break can trim the word we first pressed.
+        if (wordStart < start || wordEnd > end) {
+            wordStart = start
+            wordEnd = end
+        }
+        start = edge(minOf(wordStart, offset), back = true)
+        end = edge(maxOf(wordEnd, offset), back = false)
     }
 
     fun all() {
@@ -203,22 +202,15 @@ internal class SelectedText private constructor(
 
     /** Stay on the same characters while the text changes behind them. */
     fun follow(next: String): Boolean {
-        if (next == text) {
-            if (INLINE_ATOMS) snap()
-            return true
-        }
-        if (!next.regionMatches(0, text, 0, end)) return false
-        text = next
-        characters.setText(next)
-        end = edge(end, back = false)
-        wordEnd = edge(wordEnd, back = false)
-        return true
-    }
-
-    /** Another face can turn selected text into an atom. */
-    private fun snap() {
+        if (next != text) {
+            if (!next.regionMatches(0, text, 0, end)) return false
+            text = next
+            characters.setText(next)
+        } else if (!INLINE_ATOMS) return true
+        // A new face or an appended accent can join characters at either end.
         start = edge(start, back = true)
         end = edge(end, back = false)
+        return true
     }
 
     override fun toString() = text.substring(start, end)
