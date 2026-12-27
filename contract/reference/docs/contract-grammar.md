@@ -505,10 +505,9 @@ Exact 3 runtimes do not yet execute all of them:
   `frame`, `measure` and `langOf` answer on every host. On the web, iOS, macOS, Android
   and Linux, `langOf` reads the nearest
   [`lang`](../../../docs/site/pages/contract-grammar.md#the-language-of-a-text).
-  `exact check windows` and `contract build --target tvos` refuse `lang`. Put the section
-  in a component and give each of those targets
-  [its own file](../../../docs/site/pages/contract.md#use-another-file-on-one-platform)
-  without `lang`, where `langOf` then gives the page's language.
+  `exact check windows` and `contract build --target tvos` refuse `lang`. Omit it in
+  [platform-specific files](../../../docs/site/pages/contract.md#use-another-file-on-one-platform).
+  On Windows, `langOf` gives the page's language.
   `formatTime`, `formatDate`, `formatDateRange`, `formatDuration`, `formatNumber`, `formatDay`
   and `relativeTime` use the selected table on every host.
 - **Static web compiler (`web/`)** — For expressions that run in the browser,

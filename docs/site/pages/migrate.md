@@ -108,14 +108,14 @@ cargo run --locked -p exact-cli --bin exact -- check ios ../my-app/app.contract
 
 Exact 3 has 23 `@exact/*` packages: `auth-session`, `background`, `barcode-scanner`, `clipboard`, `contacts`, `device`, `dictionary`, `in-app-browser`, `keyboard`, `local-auth`, `local-network`, `local-server`, `location`, `maps`, `media`, `notifications`, `oauth`, `passkeys`, `photos`, `shader`, `sign-in`, `translation` and `webview`.
 
-Check [which operations run on each host](../../@main/modules/PACKAGES.md#where-packages-run) before porting a package call. The web runs selected operations. Adding a grant cannot enable a missing operation.
+Check [which operations run on each host](../../@main/modules/PACKAGES.md#where-packages-run) before porting a package call. Adding a grant cannot enable a missing operation.
 
-- **Copy text:** The web, iOS, Android, macOS and Linux support `writeText` from `@exact/clipboard` as a statement.
-- **Read copied text:** Standalone iOS, macOS and Android apps without collections, Linux apps without collections or `app.ts`, and web apps support `readText` from a button press.
-- **Copy other content:** The same Android and Linux apps and the web support `writeHtml`. Linux and the web also support `writeUrl`. On Android and the web, `app.ts` can call `writePng`. Only Linux supports `clipboardKinds`.
-- **Reminders:** Standalone iOS, macOS and Android apps without collections, and Linux apps that meet the [Linux notification requirements](../../@main/modules/PACKAGES.md#exactnotifications), support `scheduleLocal` and `cancelLocal`. The web supports `scheduleLocal` and refuses `cancelLocal`.
+- **Copy text.** The web, iOS, Android, macOS and Linux support `writeText` from `@exact/clipboard` as a statement.
+- **Read copied text.** Call `readText` from a button press on the web or in standalone iOS, macOS and Android apps without collections. Linux supports it in apps without collections or `app.ts`.
+- **Copy other content.** The web and the same Android and Linux apps support `writeHtml`. The web also supports `writeUrl`. On Linux, apps without collections or `app.ts` can also use `writeUrl` and `clipboardKinds`. On Android and the web, `app.ts` can call `writePng`.
+- **Reminders.** Standalone iOS, macOS and Android apps without collections support `scheduleLocal` and `cancelLocal`. So do [Linux apps with these limits](../../@main/modules/PACKAGES.md#exactnotifications). Only iOS, macOS and Android can [set a time](../../@main/modules/PACKAGES.md#remind-at-a-set-time). The web supports `scheduleLocal` for immediate reminders and refuses `cancelLocal`.
 
-On iOS, an app that calls `readText`, `scheduleLocal` or `cancelLocal` must also omit Canvas drawers, `surfaces` and `worlds`.
+To use `readText`, `scheduleLocal` or `cancelLocal` on iOS, leave out Canvas drawers in `data/`. If the app declares `surfaces` or `worlds` on iOS or macOS, build from an Exact checkout.
 
 On the web, record audio with `@exact/media`. Standalone iOS, macOS and Android apps without collections can use the same calls. On iOS the app must also omit Canvas drawers, `surfaces` and `worlds`.
 

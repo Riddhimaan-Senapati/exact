@@ -31,11 +31,11 @@ This app passes `exact check` on the web, iOS, macOS, Android, Linux and Windows
 
 | Function | Returns | Hosts |
 | --- | --- | --- |
-| `frame(id)` | The element's box as the person sees it, with scrolling and transforms applied | All five, Windows |
-| `measure("id")` | The element's height. See [Natural height](#natural-height). The `id` must be a literal. | All five, Windows |
+| `frame(id)` | The element's box as the person sees it, with scrolling and transforms applied | All six |
+| `measure("id")` | The element's height. See [Natural height](#natural-height). The `id` must be a literal. | All six |
 | `rangeFrame(id, start, end)` | The box around some of a text field's characters | Web, iOS and macOS |
 | `querySelectorAll(selector)` | The `id`s of the elements that carry a word you declared | Web |
-| `langOf(id)` | The language of the text there. See [the language of a section](contract.md#the-language-of-a-section) | All five, Windows |
+| `langOf(id)` | The language of the text there. See [the language of a section](contract.md#the-language-of-a-section) | All six |
 | `scrollMetrics(id)` | Where a scroller is and how much it holds. See [Is there more below?](#is-there-more-below) | Web, iOS and macOS |
 | `elementFromPoint(x, y)` | The `id` of the element in front at a point. See [What is under the pointer?](#what-is-under-the-pointer) | Web |
 | `elementsFromPoint(x, y)` | The `id`s of all elements at a point, front to back | Web |
@@ -134,7 +134,7 @@ component App:
           text "Placed under the button"
 ```
 
-It passes on all five hosts and Windows. The panel is an ordinary element, so a press outside does not close it, as it closes a [popover](interactions.md#popovers). Measure only for a layout that a popover cannot give you, or for Linux, which has menus but no other popovers.
+This example passes `exact check` on all six hosts. The panel is an ordinary element, so a press outside does not close it, as it closes a [popover](interactions.md#popovers). Measure only for a layout that a popover cannot give you, or for Linux, which has menus but no other popovers.
 
 ## Put a toolbar over selected text
 
