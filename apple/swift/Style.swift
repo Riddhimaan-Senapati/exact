@@ -120,7 +120,24 @@ final class SceneScroll: SceneScrollBase {
     }
   }
   override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-    sceneHit(self, point, event)
+    let hit = sceneHit(self, point, event)
+    // Pass non-control touches through a non-overflowing sidebar scroll (<= 340pt wide)
+    // on wide layouts so the underlying page UIScrollView handles drag and momentum natively.
+    if let hit, (event?.type ?? .touches) == .touches, let win = window, win.bounds.width >= 745,
+      bounds.width <= 340
+    {
+      let tol = 1.0 / max(1.0, traitCollection.displayScale)
+      let inset = adjustedContentInset
+      let maxY = contentSize.height + inset.top + inset.bottom - bounds.height
+      let maxX = contentSize.width + inset.left + inset.right - bounds.width
+      if maxY <= tol && maxX <= tol {
+        let onControl = sequence(first: hit, next: \.superview).prefix { $0 !== self }.contains {
+          $0 is UIControl || $0 is UITextField || $0 is UITextView
+        }
+        if !onControl { return nil }
+      }
+    }
+    return hit
   }
   private var searchesForFocus: Bool {
     hasReorderGrips(self)
