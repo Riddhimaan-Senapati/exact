@@ -106,6 +106,30 @@ fn seeded_tab_stops_at_a_scroll_view_before_what_is_in_it() {
 }
 
 #[test]
+fn seeded_a_paragraph_and_the_links_in_it_are_stops() {
+    let mut display = page(
+        r##"      text testId="words" tabindex=0:
+        text "Read "
+        text "one" testId="one" press=check("one", true) role="button"
+        text " or "
+        text "two" testId="two" press=check("two", true) role="button" tabindex=-1
+      button "End" testId="end"
+"##,
+    );
+    assert_eq!(tabs(&mut display, false, 3), ["words", "one", "end"]);
+    assert_eq!(tabs(&mut display, true, 2), ["one", "words"]);
+    for part in ["one", "two"] {
+        let shown = display.host.presented().unwrap();
+        let node = display.host.find(part);
+        let mut controls = shown.controls.iter();
+        let rect = controls.find(|c| Some(c.node) == node).unwrap().rect;
+        press(&mut display, rect.x + 1, rect.y + 1);
+        assert_eq!(focused(&display), part);
+    }
+    assert_eq!(log(&display), "one two");
+}
+
+#[test]
 fn seeded_an_index_that_follows_state_moves_the_stop() {
     let mut display = page(
         r##"      button "Move" testId="move" press=move

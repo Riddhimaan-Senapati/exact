@@ -114,6 +114,10 @@ pub(super) struct Sites<const SELECT: u32> {
     pointer: bool,
     /// The boxes with a corner that follows the box around, and the code for them.
     pub(super) concentric: core::cell::Cell<Option<Box<Concentric>>>,
+    /// The style whose changes alone publish only a transform: `translate`, where the plan
+    /// computes one. Snap points read the boxes that it moves.
+    #[cfg(exact_native)]
+    pub moves: Option<u16>,
     #[cfg(exact_accent_roles)]
     accents: Option<Box<accents::Accents>>,
     #[cfg(exact_native)]
@@ -553,7 +557,8 @@ impl<const SELECT: u32> Sites<SELECT> {
         #[cfg(all(exact_native, any(exact_host_appkit, target_os = "ios")))]
         if presentation.grouped_edges != 0 {
             let mut record = exact_scene::Site::new(node, site.declaration);
-            record.grouped_edges = presentation.grouped_edges;
+            record.grouped_edges =
+                helpers::grouped_edges(presentation.grouped_edges, computed_style.as_deref());
             side(sides, record);
         }
         #[cfg(exact_geometry_observers)]
@@ -689,10 +694,14 @@ impl<const SELECT: u32> Sites<SELECT> {
         #[cfg(all(exact_native, exact_list_selection))]
         let bound_list = kind == Kind::Scroll && self.bound_list(site.declaration);
         #[cfg(all(exact_native, target_os = "ios"))]
-        let leading_edge = presentation.grouped_edges != 0;
+        let leading_edge =
+            presentation.grouped_edges & !exact_core_plan::presentation::GROUPED_TITLE != 0;
         #[cfg(all(exact_native, target_os = "ios", exact_list_selection))]
         let leading_edge = leading_edge || bound_list;
-        #[cfg(all(exact_native, target_os = "ios"))]
+        #[cfg(all(exact_native, exact_host_appkit))]
+        let leading_edge =
+            presentation.grouped_edges & exact_core_plan::presentation::GROUPED_TITLE != 0;
+        #[cfg(all(exact_native, any(exact_host_appkit, target_os = "ios")))]
         let rtl = rtl
             || (leading_edge
                 && row
@@ -1012,6 +1021,8 @@ impl<const SELECT: u32> Sites<SELECT> {
         if kind == Kind::Video {
             let fit = paint.as_ref().map_or(0, |p| p.object_fit);
             crate::carried::publish_media(sides, node, &row.properties, fit).map_err(fault)?;
+            #[cfg(all(exact_canvas_images, exact_video_poster))]
+            crate::carried::publish_poster(sides, node, &row.properties, fit).map_err(fault)?;
         }
         #[cfg(exact_native)]
         if let Some(payload) = crate::carried::native_view_payload(kind, &row.properties) {
@@ -1164,9 +1175,22 @@ impl<const SELECT: u32> Sites<SELECT> {
         if let Some(text) = advice {
             insert(sides, exact_scene::AdvisoryTitle::new(node), text);
         }
+        #[cfg(any(
+            exact_scroll_zoom,
+            not(any(target_os = "android", target_os = "ios", exact_no_scene_colours))
+        ))]
+        if let Some(max) = carried_ref
+            .filter(|_| kind == Kind::Scroll)
+            .and_then(|set| carried::number(set, PropId::MaxZoom))
+        {
+            side(
+                sides,
+                exact_scene::ScrollZoom::new(node, max.max(1.) as f32),
+            );
+        }
         #[cfg(all(exact_native, exact_host_appkit))]
         if let Some(carried) = carried_ref {
-            crate::carried::keyboard_hints(carried, node, sides).map_err(fault)?;
+            crate::carried::keyboard_hints(carried, node, role, sides).map_err(fault)?;
         }
         #[cfg(exact_native)]
         if let Some(carried) = carried_ref {
