@@ -492,16 +492,15 @@ fi
 if [ "$has_text_decoration" = 1 ]; then
     rustflags="--cfg exact_text_decoration $rustflags"
 fi
-if [ "$has_hover_look" = 1 ]; then
-    rustflags="--cfg exact_hover_look $rustflags"
-fi
+# Scene rows that the app and its link tool are both built with.
+scene_cfg=""
+if [ "$has_hover_look" = 1 ]; then scene_cfg="$scene_cfg --cfg exact_hover_look"; fi
 if [ "$has_text_language" = 1 ]; then
     has_font_typography=1
-    rustflags="--cfg exact_text_language $rustflags"
+    scene_cfg="$scene_cfg --cfg exact_text_language"
 fi
-if [ "$has_scroll_clip" = 1 ]; then
-    rustflags="--cfg exact_scroll_clip $rustflags"
-fi
+if [ "$has_scroll_clip" = 1 ]; then scene_cfg="$scene_cfg --cfg exact_scroll_clip"; fi
+rustflags="$rustflags$scene_cfg"
 # A pill stands among styled runs, and its icon can be a picture that only the running app names.
 if [ "$has_atoms" = 1 ]; then
     has_images=1
@@ -562,6 +561,7 @@ for option in \
     "$has_motion_transaction:--cfg exact_motion_transaction" \
     "$has_audio_level:--cfg exact_audio_level" \
     "$has_field_commands:--cfg exact_field_commands" \
+    "$has_event_facts:--cfg exact_event_facts" \
     "$has_focus_pairs:--cfg exact_focus_pairs" \
     "$has_list_reveals:--cfg exact_list_reveals" \
     "$has_invokers:--cfg exact_invokers" \
@@ -589,6 +589,7 @@ for option in \
     "$has_text_selection:--cfg exact_android_selection" \
     "$has_sizing_titles:--cfg exact_sizing_titles" \
     "$has_popover_anchor:--cfg exact_popover_anchor" \
+    "$has_dialog_backdrop:--cfg exact_dialog_backdrop" \
     "$has_context:--cfg exact_context_events"
 do
     if [ "${option%:*}" = 1 ]; then
@@ -645,21 +646,16 @@ for option in \
     "$has_shared_settings:shared_settings" \
     "$has_swipe_rows:swipe_rows" \
     "$has_swipe_toggles:swipe_toggles" \
-    "$has_wakelock:wakelock"
+    "$has_wakelock:wakelock" \
+    "$has_transforms:transforms" \
+    "$has_gradients:gradients" \
+    "$has_background_layers:background_layers" \
+    "$has_backdrop_blur:backdrop_blur"
 do
     if [ "${option%%:*}" = 1 ]; then
         rustflags="--cfg exact_${option#*:} $rustflags"
     fi
 done
-if [ "$has_transforms" = "1" ]; then
-    rustflags="--cfg exact_transforms $rustflags"
-fi
-if [ "$has_gradients" = "1" ]; then
-    rustflags="--cfg exact_gradients $rustflags"
-fi
-if [ "$has_backdrop_blur" = "1" ]; then
-    rustflags="--cfg exact_backdrop_blur $rustflags"
-fi
 if [ "$has_hrefs" = "1" ]; then
     rustflags="--cfg exact_hrefs $rustflags"
 fi
@@ -743,7 +739,7 @@ jni_exports="Java_exact_android_Native_*; Java_exact_android_WindowScheme_*;"
 for option in \
     "$has_dialogs:dialogs:Java_exact_android_DialogNative_*;" \
     "$has_popovers:popovers:Java_exact_android_PopoverNative_dismissPopover;" \
-    "$has_keyframes:keyframes:Java_exact_android_KeyframesNative_play;" \
+    "$has_keyframes:keyframes:Java_exact_android_KeyframesNative_*;" \
     "$has_layout_motion:layout:Java_exact_android_LayoutNative_*;" \
     "$has_exit_motion:exit:Java_exact_android_ExitNative_*;" \
     "$has_ibc:ibc:Java_exact_android_IbexNative_*;" \
@@ -820,9 +816,7 @@ fi
 if [ "$has_colour_roles" != "1" ]; then
     link_cfg="$link_cfg --cfg exact_no_scene_colours"
 fi
-if [ "$has_hover_look" = "1" ]; then
-    link_cfg="$link_cfg --cfg exact_hover_look"
-fi
+link_cfg="$link_cfg$scene_cfg"
 selection="${has_images}-${has_vectors}-${has_tier2}-${has_fonts}-${has_font_typography}-${has_scene_admission}-${has_colour_roles}-${has_text_language}-${has_scroll_clip}-${has_hover_look}-${has_placement}"
 if [ "$has_open_url" = 1 ]; then
     link_cfg="$link_cfg --cfg exact_android_open_url"
@@ -1042,6 +1036,7 @@ for f in "$host_dir"/*.kt; do
         ImageBlurStub.kt) [ "$has_image_blur" = 0 ] || f="$host_dir/paint/ImageBlur.kt" ;;
         BoxShadowStub.kt) [ "$has_shadows" = 0 ] || f="$host_dir/paint/BoxShadow.kt" ;;
         ContextPressStub.kt) [ "$has_context" = 0 ] || f="$host_dir/press/ContextPress.kt" ;;
+        EventFactsStub.kt) [ "$has_event_facts" = 0 ] || f="$host_dir/press/EventFacts.kt" ;;
         PressDetailStub.kt) [ "$has_press_detail" = 0 ] || f="$host_dir/press/PressDetail.kt" ;;
         HoverLookStub.kt) [ "$has_hover_look" = 0 ] || f="$host_dir/hover/HoverLook.kt" ;;
         PressFeedbackStub.kt) [ "$has_press" = 0 ] || f="$host_dir/press/PressFeedback.kt" ;;
@@ -1065,6 +1060,7 @@ for f in "$host_dir"/*.kt; do
         ScrollZoomStub.kt) [ "$has_scroll_zoom" = 0 ] || f="$host_dir/scroll/ScrollZoom.kt" ;;
         ScrollSnapStub.kt) [ "$has_scroll_snap" = 0 ] || f="$host_dir/scroll/ScrollSnap.kt" ;;
         PopoverAnchorStub.kt) [ "$has_popover_anchor" = 0 ] || f="$host_dir/dialogs/PopoverAnchor.kt" ;;
+        DialogBackdropStub.kt) [ "$has_dialog_backdrop" = 0 ] || f="$host_dir/dialogs/DialogBackdrop.kt" ;;
         PopoverStub.kt) [ "$has_popovers" = 0 ] || f="$host_dir/dialogs/Popover.kt" ;;
         RouteSheetsStub.kt) [ "$has_route_sheets" = 0 ] || f="$host_dir/dialogs/RouteSheets.kt" ;;
         SharedElementsStub.kt) [ "$has_shared_elements" = 0 ] || f="$host_dir/motion/SharedElements.kt" ;;
@@ -1227,6 +1223,10 @@ for f in "$host_dir"/*.kt; do
     done
     set -- "$@" "$f"
 done
+case "$has_gradients$has_background_layers" in
+    10) set -- "$@" "$host_dir/gradients/BackgroundLayersStub.kt" ;;
+    11) set -- "$@" "$host_dir/gradients/BackgroundLayers.kt" ;;
+esac
 if [ "$has_key_routes$has_key_shortcuts" != 00 ]; then
     set -- "$@" "$host_dir/keyboard/KeyNames.kt"
 fi

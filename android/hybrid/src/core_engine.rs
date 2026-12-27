@@ -247,6 +247,8 @@ fn check_presenters(plan: &Plan) -> Result<(), String> {
         "Android transforms require --cfg exact_native --cfg exact_transforms"
     } else if !(native && cfg!(exact_gradients)) && link::plan_uses_gradient(plan) {
         "Android linear backgrounds require --cfg exact_native --cfg exact_gradients"
+    } else if !cfg!(exact_background_layers) && link::plan_uses_background_layers(plan) {
+        "Android radial and layered backgrounds require --cfg exact_background_layers"
     } else if !(native && cfg!(exact_field_decorations)) && exact_core_plan::field_decorations(plan)
     {
         "Android decorations require --cfg exact_native --cfg exact_field_decorations"
@@ -267,6 +269,11 @@ fn check_presenters(plan: &Plan) -> Result<(), String> {
         && link::plan_uses_focus_pairs(plan)
     {
         "An action that takes a FocusEvent requires --cfg exact_native --cfg exact_focus_pairs"
+    } else if cfg!(target_os = "android")
+        && !(native && cfg!(exact_event_facts))
+        && plan.reads_event_facts()
+    {
+        "This action reads a field of its event that requires --cfg exact_native --cfg exact_event_facts"
     } else if !(native && cfg!(exact_geometry_observers)) && link::plan_uses_resize(plan) {
         "Android resize requires --cfg exact_native --cfg exact_geometry_observers"
     } else if !(native && cfg!(exact_field_sizing)) && link::plan_uses_growing_textarea(plan) {

@@ -67,7 +67,7 @@ pub use reach::{instruction, kinds, Reach};
 pub mod reader;
 mod style;
 mod style_entries;
-pub use style::{app_accent, font_stack, loaded_input};
+pub use style::{app_accent, font_stack, loaded_input, record_texts};
 use style_entries::style_entries;
 mod terminal;
 pub mod tier2;
@@ -583,6 +583,7 @@ fn link_product<const EMIT: bool>(
         if has("resource.exactTime")
             || has("resource.exactDelivery")
             || has("resource.exactActivities")
+            || has("resource.placedWidgets")
             || (!terminal_surface && has("resource.exactSurface"))
             || activity
         {

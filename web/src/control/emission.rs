@@ -173,6 +173,10 @@ row_hooks! {
     menu_pointer: bool = false,
     character: bool = false,
     primary: bool = false,
+    /// The other fields of a pointer event that only an app that reads them has.
+    pointer_fields: String = String::new(),
+    /// A pointer action reads `isPrimary`.
+    every_pointer: bool = false,
     /// An element that is no field hears `paste`.
     paste_outside: bool = false,
     paste_html: bool = false,
@@ -190,10 +194,16 @@ row_hooks! {
     pan_switch: bool = false,
     fieldset: bool = false,
     source_selection: bool = false,
+    /// A styled editor has a `select`.
+    formats: bool = false,
     /// A `select multiple` has a `change`.
     choices: bool = false,
     /// A field sends the presses on its atoms.
     field_press: bool = false,
+    /// A text that reports its selection can draw tables.
+    tables: bool = false,
+    /// A field gives ranges that a later edit takes back.
+    ranges: bool = false,
     retain_events: bool = false,
     control_dispatch: Option<bool> = None,
     window_rows: bool = false,
