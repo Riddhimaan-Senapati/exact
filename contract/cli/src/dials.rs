@@ -63,6 +63,7 @@ pub(crate) fn expand(
                             low: line.low,
                             high: line.high,
                             step: line.step,
+                            persist: d.persist,
                             span: Span::at(d.name.line, d.name.col, d.name.col, design.source_id),
                         });
                     } else {
@@ -96,7 +97,7 @@ pub(crate) fn refusals(
     host: &str,
     map: Option<&crate::SourceMap>,
 ) -> Vec<CompileError> {
-    if host == "web" || plan.dials.is_empty() {
+    if matches!(host, "web" | "linux" | "android" | "windows") || plan.dials.is_empty() {
         return Vec::new();
     }
     let design = map.and_then(|map| {
@@ -113,9 +114,6 @@ pub(crate) fn refusals(
     let shown = match host {
         "ios" => "iOS",
         "macos" => "macOS",
-        "android" => "Android",
-        "linux" => "Linux",
-        "windows" => "Windows",
         "preview" => "the preview",
         other => other,
     };

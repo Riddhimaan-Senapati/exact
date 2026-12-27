@@ -75,6 +75,18 @@ internal fun testRoundedBoxClips() {
     val primitives = CanvasPrimitives(
         1f, TextMeasurer(1f), ExactVectorRenderer(Resources.getSystem().assets), ExactThemeState(),
     )
+    val square = SceneNode(1).apply { bgColor = -1 }
+    val scene = SceneState()
+    val edges = object : Canvas() {
+        var fills = 0
+        override fun drawRect(left: Float, top: Float, right: Float, bottom: Float, paint: Paint) {
+            check(!paint.isAntiAlias) { "a square background must stop at the same pixel as its clip" }
+            fills++
+        }
+    }
+    check(primitives.tryDrawSimpleLeaf(edges, scene, square, 0f, 0f, 64f, 12.25f))
+    primitives.drawBackground(edges, scene, square, 64f, 12.25f, false)
+    check(edges.fills == 2)
     val canvas = object : Canvas() {
         var clips = 0
         var borders = 0
@@ -89,6 +101,8 @@ internal fun testRoundedBoxClips() {
         }
     }
     val box = SceneNode(1).apply {
+        width = 64f
+        height = 64f
         radiusTL = 32f
         radiusBL = 32f
         clipH = 64f
@@ -103,8 +117,42 @@ internal fun testRoundedBoxClips() {
             primitives.clipChildren(canvas, box, 64f, 64f, true)
             primitives.drawBorders(canvas, box, 64f, 64f, true)
         }
-        requireHybridEquals(if (right == 32f) 1 else 2, canvas.clips, "clip count for right border $right")
+        requireHybridEquals(1, canvas.clips, "clip count for right border $right")
         requireHybridEquals(1, canvas.borders, "draw count for right border $right")
+    }
+    // The inner corner is 46 by 44, though the box inside the border is only 26 wide.
+    val uneven = SceneNode(1).apply {
+        width = 60f
+        height = 120f
+        borderLeft = 4f
+        borderTop = 6f
+        borderRight = 30f
+        radiusTL = 50f
+        clipEnabled = true
+        clipX = borderLeft
+        clipY = borderTop
+        clipW = 26f
+        clipH = 114f
+        children = intArrayOf(2)
+    }
+    check(scene.outsideRoundedClip(uneven, 28f, 8f, 120f)) { "the child takes a press on the border" }
+    check(!scene.outsideRoundedClip(uneven, 28f, 13f, 120f)) { "the child misses a press inside the border" }
+    // A 30 by 10 corner beside a 10 by 30 one.
+    val ellipses = SceneNode(1).apply {
+        width = 80f
+        height = 60f
+        radiusTL = 30f
+        radiusTR = 10f
+        radiiY = floatArrayOf(10f, 30f, 0f, 0f)
+        clipEnabled = true
+        clipW = width
+        clipH = height
+        children = intArrayOf(2)
+    }
+    for ((x, y, outside) in listOf(
+        Triple(3f, 3f, true), Triple(8f, 4f, false), Triple(77f, 3f, true), Triple(76f, 8f, false),
+    )) {
+        requireHybridEquals(outside, scene.outsideRoundedClip(ellipses, x, y, 60f), "a press at ($x, $y)")
     }
 }
 
@@ -322,7 +370,9 @@ internal fun testLabelInsets() {
     fun checkRun(glyphs: Boolean, end: Int) {
         val pixels = Bitmap.createBitmap(104, 24, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(pixels)
-        canvas.drawLabel(label, 2f, label.shownWidth * 2f, label.shownHeight * 2f, overflows = {
+        canvas.drawLabel(label, 2f, label.shownWidth * 2f, label.shownHeight * 2f, clip = {
+            error("the label does not clip")
+        }, overflows = {
             error("only nowrap text is cut")
         }, drawGlyphs = {
             if (glyphs) canvas.drawRect(38f, 6f, 104f, 8f, paint)
@@ -404,7 +454,9 @@ internal fun testNowrapInk() {
         val pixels = Bitmap.createBitmap(110, 20, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(pixels)
         val end = label.shownWidth * 2f
-        canvas.drawLabel(label, 2f, end, 20f, overflows = { primitives.overflows(scene, label, it, -1) }, drawGlyphs = {
+        canvas.drawLabel(label, 2f, end, 20f, clip = {
+            primitives.clipChildren(canvas, label, end, 20f, hasRadius = false)
+        }, overflows = { primitives.overflows(scene, label, it, -1) }, drawGlyphs = {
             if (glyphs) canvas.drawRect(0f, 0f, end + 8f, 20f, paint)
             glyphs
         }) {
@@ -425,7 +477,13 @@ internal fun testNowrapInk() {
     line("four")
     check(!cuts()) { "the ink of a line that fits" }
     label.clipEnabled = true
-    check(cuts()) { "a label that hides its overflow" }
+    label.clipW = 20f
+    label.clipH = 10f
+    for (flags in listOf(64, 64 or 128, 0)) {
+        label.textFlags = flags
+        check(cuts()) { "a label that hides its overflow, with the flags $flags" }
+    }
+    label.textFlags = 64
     label.clipEnabled = false
     line("fives")
     check(cuts()) { "a line wider than its box" }
@@ -438,12 +496,14 @@ internal fun testNowrapInk() {
     check(!cuts()) { "a box fitted to its line" }
     line("four")
     label.layoutSample = doubleArrayOf(0.0, 0.0, 15.0, 10.0)
-    check(cuts()) { "a box that animates cuts its text" }
+    check(cuts()) { "a box that changes size cuts its text" }
+    label.layoutSample = doubleArrayOf(9.0, 0.0, 20.0, 10.0)
+    check(!cuts()) { "a box that only moves" }
     label.layoutSample = null
 
     // The runs of a paragraph are laid out on a device only.
     label.children = intArrayOf(2)
-    label.cachedLayout = StaticLayout.Builder.obtain("", 0, 0, TextPaint(), 1).build()
+    label.cachedLayout = StaticLayout.Builder.obtain("", 0, 0, TextPaint().apply { color = -1 }, 1).build()
     label.cachedLayoutWidthPx = 40
     label.singleLineWidthPx = 41f
     check(cuts()) { "a paragraph wider than its box" }
@@ -659,7 +719,7 @@ internal fun testNativeViewAndVideoGeometryProjectionParity() {
     val ancestors = computeNativeViewAncestorsGeometry(nvScene, ids)
 
     val videoOrder = ArrayList<Int>()
-    ExactVideoHost.collectVideoPaintOrder(videoScene, ids, ancestors, videoOrder)
+    collectVideoPaintOrder(videoScene, ids, ancestors, videoOrder)
     val nvOrder = ArrayList<Int>()
     collectNativeViewPaintOrderGeometry(nvScene, ids, ancestors, nvOrder)
     requireHybridEquals(videoOrder, nvOrder, "video and native-view paint order match")

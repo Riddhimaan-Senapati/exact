@@ -495,6 +495,8 @@ impl Modules {
             .values()
             .all(|api| api["streams"][media::PLAYBACK_LEVEL].is_null());
         let mut runtime = select_template(include_str!("modules.js"), "streams", has_streams);
+        // `answers` stands inside `local`, so it is chosen first.
+        runtime = select_template(&runtime, "answers", command_answers(plan));
         runtime = select_template(&runtime, "local", local)
             .replace("/*pinned*/\n", &split::pinned(!modules.split.is_empty()));
         runtime = select_template(&runtime, "keyed", reads_a_player);
@@ -596,10 +598,14 @@ impl Modules {
         }
     }
 
-    /// The app's web module and the scripts that it imports statically, by their published paths.
+    /// The app's web module, the entries of its packages and the scripts that they import
+    /// statically, by their published paths.
     pub(crate) fn opening_scripts(&self, files: &BTreeMap<String, Vec<u8>>) -> BTreeSet<String> {
         let mut found = BTreeSet::new();
-        let mut left: Vec<String> = self.loaders.get("app").cloned().into_iter().collect();
+        // No setting can name a file under `exact-pkg/local/`.
+        let entries = self.loaders.values();
+        let entries = entries.filter(|path| !path.starts_with("exact-pkg/local/"));
+        let mut left: Vec<String> = entries.cloned().collect();
         while let Some(path) = left.pop() {
             let source = files.get(&path).map(|bytes| String::from_utf8_lossy(bytes));
             let Some(source) = source.filter(|_| found.insert(path.clone())) else {
@@ -657,10 +663,6 @@ impl Modules {
             .filter(|name| self.has_operation(name) && !self.uses_module_request(plan, name))
             .map(str::to_owned)
             .collect()
-    }
-
-    pub(crate) fn waits(&self, extension: &str) -> bool {
-        WAITS.contains(&extension) && waits(&self.loaders, extension)
     }
 
     pub(crate) fn uses_module_request(&self, plan: &Plan, name: &str) -> bool {
@@ -827,6 +829,14 @@ fn resolve_interface_provider(
     Ok(Some(resolved))
 }
 
+/// Whether the app sends a view command that answers. Its reply names a target that is gone.
+pub(crate) fn command_answers(plan: &exact_plan::Plan) -> bool {
+    plan.modules.iter().any(|row| {
+        let substitute = serde_json::from_str::<Value>(plan.str(row.substitute));
+        substitute.is_ok_and(|doc| doc["viewCommand"].is_object() && doc["effect"] != true)
+    })
+}
+
 pub(crate) fn resource(plan: &Plan, row: &ResourcesRow) -> bool {
     plan.facts
         .modules
@@ -907,6 +917,10 @@ pub(crate) fn runtime(plan: &Plan, census: &crate::census::Census) -> String {
         _ => (mounted.into(), "$modHost?.destroy();"),
     };
     let call = crate::test_hooks::operation_call(plan, "ext", "args", call, "entry");
+    let refused = match command_answers(plan) {
+        true => "e?.cause==='targetGone'?e.cause:'Refused'",
+        false => "'Refused'",
+    };
     if host {
         init.push_str(&module_host(plan, census));
     }
@@ -932,7 +946,7 @@ pub(crate) fn runtime(plan: &Plan, census: &crate::census::Census) -> String {
     format!(
         "{init}function moduleSend({key}idx,ext,op,args,command){{send(idx,[ext,op,command],args{sent});}}\
         function moduleStart(entry){{const {{module:[ext,op,command],args}}=entry.request,{{capability}}=entry;const signal=(entry.controller??=new AbortController()).signal;{share}\
-        {call}.then(v=>{{if(!signal.aborted)complete(capability,{{status:200,body:JSON.stringify(v??null)}});}}).catch(e=>{{if(!signal.aborted)complete(capability,{{kind:'Refused',message:String(e?.message??e)}});}});}}\
+        {call}.then(v=>{{if(!signal.aborted)complete(capability,{{status:200,body:JSON.stringify(v??null)}});}}).catch(e=>{{if(!signal.aborted)complete(capability,{{kind:{refused},message:String(e?.message??e)}});}});}}\
         addEventListener('pagehide',e=>{{if(!e.persisted){stop}}});"
     )
 }
@@ -1080,11 +1094,16 @@ fn move_directory(assets: &mut BTreeMap<String, Vec<u8>>, from: &str) -> String 
     to
 }
 
-/// The name in the app's folder of a file that was published from `modules/web` or from the list
-/// `assets` of `app.json`.
+/// The name that an app has for a published file: its place in the app's folder if it comes from
+/// `modules/web` or the list `assets` of `app.json`, or `@exact/<package>/<file>`.
 pub(crate) fn source_name(app: &Path, published: &str) -> Option<String> {
-    let name = published.strip_prefix(APP_FILES)?;
     let digest = |part: &str| part.len() == 12 && part.bytes().all(|b| b.is_ascii_hexdigit());
+    if let Some(path) = published.strip_prefix("exact-pkg/") {
+        let (package, path) = path.split_once('/')?;
+        let (_, file) = path.split_once('/').filter(|(part, _)| digest(part))?;
+        return (package != "local").then(|| format!("@exact/{package}/{file}"));
+    }
+    let name = published.strip_prefix(APP_FILES)?;
     let moved = name.split_once('/').filter(|(part, _)| digest(part));
     let name = moved.map_or(name, |(_, rest)| rest);
     let own = format!("modules/web/{name}");

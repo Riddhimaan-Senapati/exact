@@ -16,11 +16,15 @@
 -keep class exact.android.ChildOrder
 -keep class exact.android.ShareKt
 -keep class exact.android.MaterialBackdrop
+-keep class exact.android.BoundShapes
+-keep class exact.android.BoundDashes
 -keep class exact.android.GestureController$StyleSlot
 -keep class exact.android.ProgressKt
 -keep class exact.android.TogglesKt
 -keep class exact.android.SliderKt
 -keep class exact.android.SpinbuttonKt
+-keep class exact.android.StateWordsKt
+-keep class exact.android.DescriptionKt
 -keep class exact.android.ExactPickerHost
 -keep class exact.android.TimePickerKt
 -keep class exact.android.SelectHost
@@ -45,13 +49,22 @@
     public native <methods>;
     public java.lang.String setting(java.lang.String, java.lang.String, int);
 }
+-keep class exact.android.orientation.OrientationNative {
+    public static native <methods>;
+}
 -keep class exact.android.power.WakeNative {
     public static native <methods>;
 }
 -keep class exact.android.WallClockNative {
     public static native <methods>;
 }
+-keep class exact.android.CornerNative {
+    public static native <methods>;
+}
 -keep class exact.android.MotionNative {
+    public static native <methods>;
+}
+-keep class exact.android.StreamNative {
     public static native <methods>;
 }
 -keep class exact.android.PageNative {
@@ -62,6 +75,10 @@
 }
 -keep class exact.android.SchemeNative {
     public static native <methods>;
+}
+-keep class exact.modules.exact_clipboard.ExactClipboardSanitizer {
+    public static native byte[] sanitizeHtml(byte[]);
+    public static native byte[] plainText(byte[]);
 }
 -keep class exact.android.ClipboardNative {
     public static native <methods>;
@@ -77,6 +94,12 @@
     public static native <methods>;
 }
 -keep class exact.android.PlacementNative {
+    public static native <methods>;
+}
+-keep class exact.android.ExitNative {
+    public static native <methods>;
+}
+-keep class exact.android.KeyNative {
     public static native <methods>;
 }
 -keep class exact.android.KeyframesNative {
@@ -122,6 +145,13 @@
 }
 -keep class dev.exact.shell.ExactWorldGlyphs {
     *;
+}
+-keep class dev.exact.shell.ExactAppSurface {
+    private static native <methods>;
+    private void onNativeMessage();
+}
+-keep class exact.android.SurfaceNative {
+    public static native <methods>;
 }
 -keep class exact.android.ExactNativeViewHost
 -keep class exact.android.ExactModule

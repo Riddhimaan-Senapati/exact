@@ -132,6 +132,7 @@ fn legacy_native_identity_matrix() {
             | NativeEvent::PointerDown
             | NativeEvent::PointerMove
             | NativeEvent::PointerUp
+            | NativeEvent::PointerCancel
             | NativeEvent::Wheel
             | NativeEvent::HistorySwipe
             | NativeEvent::DragStart
@@ -145,11 +146,16 @@ fn legacy_native_identity_matrix() {
             | NativeEvent::ScrollDragStart
             | NativeEvent::ScrollDragEnd
             | NativeEvent::DocumentScroll
+            | NativeEvent::ScrollSnapChange
+            | NativeEvent::AccessibilityFocus
             | NativeEvent::Play
             | NativeEvent::Pause
             | NativeEvent::Ended
             | NativeEvent::MediaError
             | NativeEvent::TimeUpdate
+            | NativeEvent::Capture
+            | NativeEvent::Waiting
+            | NativeEvent::Playing
             | NativeEvent::DurationChange
             | NativeEvent::PictureEnter
             | NativeEvent::PictureLeave

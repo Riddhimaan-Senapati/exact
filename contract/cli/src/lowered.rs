@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 mod host_checks;
 mod selected;
 pub(crate) use host_checks::word;
-use host_checks::{icon_rows, multiple_selects, selection_actions, sidebar_tabs};
+use host_checks::{alternates, icon_rows, multiple_selects, selection_actions, sidebar_tabs};
 pub(crate) use selected::CheckedSelection;
 use selected::{compile_loaded_lowered_with_holes, declare_inferred_types};
 
@@ -399,6 +399,7 @@ fn compile_loaded_once(
         .and_then(|()| sidebar_tabs(&file, host))
         .and_then(|()| multiple_selects(&file, host))
         .and_then(|()| icon_rows(&file, host))
+        .and_then(|()| alternates(&file))
         .and_then(|()| crate::text_ranges::refuse(&file, host))
         .map_err(|e| vec![sources.resolve(e.into())])?;
     if let Some(host) = host.filter(|h| *h != "web") {
@@ -472,22 +473,25 @@ fn compile_loaded_once(
             related: Box::new([]),
         }]);
     }
-    if let Err(error) = manifest.check_sockets(&file, sources.allow_web_options) {
+    if let Err(error) = manifest.check_sockets(&file, host, sources.allow_web_options) {
         return Err(vec![sources.resolve(error.into())]);
     }
     let tests = host.is_none() && (cx.authored_test || capture == CaptureSites::Verification);
     let streams = manifest.json.get("event_streams").is_some();
-    let apple = matches!(host, Some("ios" | "macos"));
-    if streams && apple {
+    let native = matches!(
+        host,
+        Some("ios" | "macos" | "android" | "linux" | "windows")
+    );
+    if streams && native {
         manifest
             .event_streams(file.components.first())
             .map_err(|message| invalid_manifest(message, &app_root.join("app.json")))?;
     }
-    if streams && !tests && !sources.allow_web_options && !apple {
+    if streams && !tests && !sources.allow_web_options && !native {
         return Err(vec![CompileError {
             pass: "app",
             id: "event-stream-target".into(),
-            message: "Only web, iOS and macOS builds read event_streams. For Android, Linux, Windows or a terminal, remove the declaration and read a separate source that answers once.".into(),
+            message: "This target does not read event_streams. Remove the declaration and read a separate source that answers once.".into(),
             file: Some(app_root.join("app.json").into()),
             span: Span::default(),
             related: Box::new([]),
@@ -507,6 +511,20 @@ fn compile_loaded_once(
             };
             let source = &file.sources[at];
             streamed.push(at);
+            let serving = source.lines.iter().find(|l| l.key == "origin");
+            if let (Some(line), Some(host)) = (serving, host.filter(|_| native)) {
+                let known = &exact_plan::page::PLATFORMS;
+                let closes =
+                    |gate| contract_syntax::platform_closes(&file, root, gate, host, known);
+                if !resource.gate.as_ref().is_some_and(closes) {
+                    let error = contract_lower::LowerError {
+                        id: "source-line",
+                        message: format!("Event stream `{}` cannot open `{}` on `{host}`, where no server serves the app. Remove `origin serving` and write an absolute `url`, such as `https://api.example.com/events`.", resource.name, source.name),
+                        span: line.span,
+                    };
+                    return Err(vec![sources.resolve(error.into())]);
+                }
+            }
             let live = contract_syntax::SourceForm::Live.word();
             if let Some(line) = source.lines.iter().find(|l| l.key == live) {
                 let error = contract_lower::LowerError {
@@ -725,6 +743,18 @@ fn compile_loaded_once(
                 return Err(vec![sources.resolve(err.into())]);
             }
         }
+        if let Some(target) = host.filter(|target| *target != "ios") {
+            if plan
+                .resources
+                .iter()
+                .any(|row| plan.str(row.source) == exact_plan::PLACED_WIDGETS)
+            {
+                return Err(vec![crate::placed::refusal(
+                    format!("`placedWidgets` is unavailable on {target}. Remove the resource or build for iOS."),
+                    Default::default(),
+                )]);
+            }
+        }
         if let Some(target) = answers {
             plan.bind_page_target(target)
                 .map_err(|why| invalid_manifest(why.to_owned(), path))?;
@@ -783,6 +813,15 @@ fn compile_loaded_once(
                 Some(manifest),
                 host,
             ));
+            let ships_ios = || manifest.json.pointer("/host/ios").is_some();
+            if host.map_or_else(ships_ios, |host| host == "ios") {
+                let layouts = &exact_core_plan::presentation::PANE_LAYOUTS;
+                let panes = contract_analyze::check_arranged_panes(&file, layouts);
+                own.extend(panes.into_iter().map(|e| CompileError {
+                    pass: "warning",
+                    ..e.into()
+                }));
+            }
             let fallbacks = contract_lower::var_tokens::fallback_warning(&sources.var_fallbacks);
             own.extend(fallbacks.map(CompileError::warning));
             // A workspace's policy bounds what its compiler reads.

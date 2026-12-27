@@ -65,6 +65,11 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         self.session.is_some()
     }
 
+    /// The height of the window's viewport, as the host last reported it.
+    pub fn viewport_height(&self) -> f32 {
+        self.window.layout_env().viewport[1]
+    }
+
     /// The decoded plan this engine runs.
     pub fn plan(&self) -> &Plan {
         &self.plan
@@ -202,7 +207,43 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     ) -> Value {
         let [x, y] = release.client.map(f64::from);
         let offset = Self::release_offset(view, session, node, release);
-        exact_core_plan::mouse_record(release.modifiers, x, y, release.detail.into(), offset)
+        let record =
+            exact_core_plan::mouse_record(release.modifiers, x, y, release.detail.into(), offset);
+        Self::press_facts(view, session, node, release.modifiers, Some(offset), record)
+    }
+
+    /// Adds the fields that this app reads to the record of a press with a pointer. `at` is
+    /// its place in the padding box.
+    pub(super) fn press_facts(
+        view: &PublicationState<SELECT>,
+        session: &Session<DATA, SELECT>,
+        node: u32,
+        flags: u8,
+        at: Option<[f64; 2]>,
+        record: Value,
+    ) -> Value {
+        if !exact_core_plan::EVENT_FACTS {
+            return record;
+        }
+        let scene = view.scene.snapshot();
+        let reader = session.reader();
+        let slot = |node| view.numbers.resolve(&reader, node);
+        let [left, top] = scene.padding_edge(node);
+        let travel =
+            |port| slot(port).map_or([0.; 2], |slot| Self::travel(session, &view.numbers, slot));
+        let hears = |child| {
+            let style = slot(child).and_then(|slot| reader.extended(slot));
+            style.and_then(|style| style.interactive) != Some(false)
+        };
+        let inner = at.map_or(node, |[x, y]| {
+            scene.innermost(node, [x + left, y + top], travel, hears)
+        });
+        match slot(inner) {
+            Some(inner) => {
+                exact_core_plan::with_facts(record, session.press_facts(inner, Some(flags)))
+            }
+            None => record,
+        }
     }
 
     /// The place of a pointer in the padding box of an element.
@@ -371,6 +412,12 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     /// Read a scalar resource's settled value by its declared Contract name.
     pub fn resource_by_name(&self, name: &str) -> Option<&Value> {
         self.session.as_ref()?.resource_by_name(name)
+    }
+
+    /// Whether the resource `name` shows an answer for its present arguments.
+    pub fn resource_is_current(&self, name: &str) -> bool {
+        let shown = (self.session.as_ref()).and_then(|session| session.resource_snapshot(name));
+        shown.is_some_and(|(_, _, current, _, _)| current)
     }
 
     /// Return `(resource_name, failure_message)` for every failed resource.
@@ -713,6 +760,12 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         self.session.as_ref()?.display_site(slot).1
     }
 
+    /// The instant of a published `time` node, in Unix milliseconds, and its format.
+    pub fn live_time(&self, node: u32) -> Option<(f64, &'static str)> {
+        let slot = self.view.numbers.id(node)?;
+        self.session.as_ref()?.live_time(slot)
+    }
+
     /// Pair a revision with the mounted nodes whose test identifiers the host needs
     /// to replace. An identifier can change without changing any scene table.
     /// Pass the host's previous names for dynamic bindings. Literal names
@@ -808,18 +861,20 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         self.push_input(event, secure, false, None, clock_arm::PostedOrder::Arrival)
     }
 
-    /// Kept turn records starting at `from` or the oldest record still kept.
+    /// Kept turn records starting at `from` or the oldest record still kept. A clock turn's
+    /// writes are only in `turns`.
     pub fn call_turn_heads(&self, from: u64) -> impl Iterator<Item = &Turn> + '_ {
         self.call_turns(from)
     }
 
-    /// Kept turn records starting at `from` or the oldest record still kept.
+    /// The heads of the kept turn records, as `call_turn_heads` gives them.
     pub fn call_turns(&self, from: u64) -> impl Iterator<Item = &Turn> + '_ {
-        let offset = usize::try_from(from.saturating_sub(self.log.forgotten)).unwrap_or(usize::MAX);
+        let offset =
+            usize::try_from(from.saturating_sub(self.log.forgotten())).unwrap_or(usize::MAX);
         self.log.turns.get(offset..).unwrap_or_default().iter()
     }
 
-    /// The newest kept turn record, if any.
+    /// The head of the newest kept turn record, if any.
     pub fn latest_turn(&self) -> Option<&Turn> {
         self.log.turns.last()
     }

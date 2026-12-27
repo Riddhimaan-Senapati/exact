@@ -6,12 +6,15 @@ use super::{
 };
 use crate::{Item, Run};
 use alloc::borrow::Cow;
-use alloc::{string::String, vec::Vec};
+use alloc::{rc::Rc, string::String, vec::Vec};
 use exact_core::keyed::instances::{Context, Instances, LocalWrites};
 use exact_core::keyed::schedule::{Group, Site, MAX_KEYED_DEPTH};
-use exact_core::keyed::tree::Node;
+use exact_core::keyed::tree::{Leaves, Node, Refreshed, REFRESHES};
 use exact_core_eval::{ReadSite, Scope, Trap};
 use exact_plan::{ArmsId, NodesId, Opcode, Plan, RegionKind, Value};
+
+#[path = "gated_lists.rs"]
+mod lists;
 
 /// How a node stands at a gate.
 #[derive(Clone, Copy, PartialEq)]
@@ -111,6 +114,15 @@ struct Walk<'a, G> {
     /// How many rows a list of the root has at least when the hook keeps it. The root keeps
     /// each such list ([`Sole::roots`]).
     least: Option<usize>,
+    /// The list that fills the part being rendered, while only conditions enclose it.
+    list: Option<List>,
+}
+
+#[derive(Default)]
+struct List {
+    /// The list as the part's last render left it.
+    prior: Option<Rc<Leaves<Value>>>,
+    next: Option<(Leaves<Value>, Option<Refreshed<Value>>)>,
 }
 
 /// A whole render, as [`Forest::render`], through `gate`.
@@ -138,6 +150,7 @@ pub fn render<G: Gate>(
         row_region: None,
         holder: least.map(|_| 0),
         least,
+        list: None,
     };
     walk.append(
         (forest.tree.root, Cow::Borrowed("")),
@@ -180,6 +193,7 @@ pub fn occurrence<G: Gate>(
         row_region,
         holder: None,
         least: None,
+        list: None,
     };
     let earlier = scope.reads().map(core::mem::take);
     let mut frame = Item {
@@ -421,8 +435,10 @@ impl<G: Gate> Walk<'_, G> {
         let needs_parent = slots.call.is_some() || self.inside_panel;
         let (holder, least) = (self.holder, self.least);
         self.holder = least.and(holder);
+        let refreshes = least.is_some() && self.refreshes(region, run);
         let keep = run.hook.as_deref_mut().filter(|keep| {
             holder.is_some()
+                && !refreshes
                 && keep.keeps(p, region, needs_parent)
                 && (sole || self.gate.beside() && keep.beside(region))
         });
@@ -464,10 +480,18 @@ impl<G: Gate> Walk<'_, G> {
     ) -> Result<(), Trap> {
         let (forest, p) = (self.forest, self.p);
         let children = forest.tree.children(at);
-        let available = !children.is_empty() && scope.siblings().is_some();
-        // An item and its chain of conditions own one span. Only the
-        // selected container's children start a new sibling list.
-        let split = available && matches!(at, Group::Node(_));
+        // An empty arm must still retire the children it had before.
+        let parts = (!children.is_empty() || matches!(at, Group::Arm(_)))
+            .then(|| scope.siblings())
+            .flatten();
+        let split = parts.is_some();
+        if let (Group::Arm(_), Some((parts, _))) = (at, parts) {
+            parts.enter_arm(&prefix);
+        }
+        let enclosing = match at {
+            Group::Node(_) if REFRESHES => self.list.take(),
+            _ => None,
+        };
         for (position, &packed) in children.iter().enumerate() {
             // Only the final sibling can extend the arm address in place.
             let mut path = match &mut prefix {
@@ -489,8 +513,11 @@ impl<G: Gate> Walk<'_, G> {
             // One of the root's lists is a site among its siblings: it can stand as they do.
             let among = split && list.is_some() && self.least.is_some();
             let mut subject = None;
-            if among && run.reuse(scope, position, &path, rows.len(), false) {
-                continue;
+            if among {
+                if run.reuse(scope, position, &path, rows.len(), false) {
+                    continue;
+                }
+                self.enter(scope, position);
             }
             if let Some(region) = list {
                 let sole = children.len() == 1 && matches!(at, Group::Node(_));
@@ -498,14 +525,18 @@ impl<G: Gate> Walk<'_, G> {
                     Some(unkept) => (path, subject) = unkept,
                     None => {
                         if among {
+                            self.list = None;
                             run.finish(scope, position, rows.len(), false);
                         }
                         continue;
                     }
                 }
             }
-            if split && !among && run.reuse(scope, position, &path, rows.len(), false) {
-                continue;
+            if split && !among {
+                if run.reuse(scope, position, &path, rows.len(), false) {
+                    continue;
+                }
+                self.enter(scope, position);
             }
             // Only a condition's contents stand among the node's own children.
             let holder = self.holder;
@@ -517,20 +548,35 @@ impl<G: Gate> Walk<'_, G> {
                 Site::Branch(i) => forest
                     .region_exec(p, i)
                     .and_then(|region| {
+                        let start = (run.budget.0, rows.len());
+                        let mut list = subject.take();
+                        let mut leaves = None;
+                        if self.leaves(i, run) {
+                            let items = match list.take() {
+                                Some(items) => items,
+                                None => region.subject(p, scope, &mut run.scratch)?,
+                            };
+                            if self.refresh(i, &region, &path, &items, scope, context, run)? {
+                                return Ok(());
+                            }
+                            run.budget.0 = start.0;
+                            leaves = Some(items.clone());
+                            list = Some(items);
+                        }
                         let subject_pc = region.subject.return_pc();
                         let split_rows = split && region.key.is_some();
                         let mut selected = None;
                         let mut guard = split_rows.then(|| forest.empty_guard(i, p)).flatten();
                         let spec = &p.regions[i as usize];
-                        let forward = |arm| forest.forwards(arm);
-                        let forward_row = split_rows && forward(ArmsId(spec.arms.start));
                         let is_when = spec.kind == RegionKind::When;
-                        let split_when = available && is_when;
+                        // A match can bind a new value even if it selects the same arm.
+                        let forward =
+                            split && (is_when || forest.forwards(ArmsId(spec.arms.start)));
                         let watch_row = is_when.then_some(self.row_region).flatten();
                         region.visit(
                             p,
                             scope,
-                            (i, &path, watch_row, subject.take()),
+                            (i, &path, watch_row, list),
                             run,
                             |branch, prefix, frame, run| {
                                 let row = frame.index.filter(|_| split_rows);
@@ -562,11 +608,7 @@ impl<G: Gate> Walk<'_, G> {
                                 } else {
                                     self.first_branch.get_or_insert(branch);
                                 }
-                                if forward_row || split_when {
-                                    frame.outer.siblings().unwrap().0.enter_arm(&prefix);
-                                    frame.forward_siblings = forward_row
-                                        || spec.arms.iter().nth(branch).is_some_and(forward);
-                                }
+                                frame.forward_siblings = forward;
                                 let at = Arm {
                                     region: i,
                                     branch,
@@ -585,7 +627,12 @@ impl<G: Gate> Walk<'_, G> {
                                 }
                                 Ok(())
                             },
-                        )
+                        )?;
+                        if let Some(items) = leaves {
+                            let spent = run.budget.0 - start.0;
+                            self.hold(i, &path, items, spent, &rows[start.1..]);
+                        }
+                        Ok(())
                     })
                     .map_err(|e| e.at(ReadSite::Region(i)))?,
                 Site::Use(id) => self.descend(true, |this| {
@@ -601,8 +648,7 @@ impl<G: Gate> Walk<'_, G> {
                     )?;
                     let child = call.frame.context.clone();
                     let next_slots = ScopePath::enter(&call.link);
-                    call.frame.forward_siblings =
-                        available && call.can_split && single_node(forest, call.body).is_some();
+                    call.frame.forward_siblings = split && call.can_split;
                     let result = this.append(
                         (call.body, Cow::Owned(call.path)),
                         &mut call.frame,
@@ -643,7 +689,15 @@ impl<G: Gate> Walk<'_, G> {
             }
             if split {
                 run.finish(scope, position, rows.len(), false);
+                let held = self.list.take().filter(|_| REFRESHES);
+                if let Some((leaves, refreshed)) = held.and_then(|l| l.next) {
+                    let (parts, _) = scope.siblings().unwrap();
+                    parts.hold(position, leaves, refreshed);
+                }
             }
+        }
+        if enclosing.is_some() {
+            self.list = enclosing;
         }
         Ok(())
     }

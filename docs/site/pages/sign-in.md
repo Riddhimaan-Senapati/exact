@@ -6,7 +6,7 @@ The sign-in flow depends on the host.
 
 - **iOS** signs in with OAuth 2.0 and PKCE, in an app that keeps its records per account (see [Keep records per account](#keep-records-per-account)). The host stores the tokens in the Keychain.
 - **The web** can use a public OAuth client on a static site or a server-managed cookie session. The page never sees a token (see [Sign in on the web](#sign-in-on-the-web)).
-- **Linux** supports a local provider for testing with an account-partitioned collection. Use `http://127.0.0.1:<port>` as the issuer, `/oauth/authorize` and `/oauth/token` on that issuer as the endpoints and `<app.id>:/oauth` as the callback. The only API request allowed is `GET <issuer>/api/me` with `Authorization: Bearer {secret:<auth.secret>}`. Linux can also [sign in with a user name and password](#sign-in-with-a-password-on-linux).
+- **Linux** supports a local provider for testing with an account-partitioned collection. Use `http://127.0.0.1:<port>` as the issuer, `/oauth/authorize` and `/oauth/token` on that issuer as the endpoints and `<app.id>:/oauth` as the callback. The only API request allowed is `GET <issuer>/api/me` with `Authorization: Bearer {secret:<auth.secret>}`, and a [declared stream](../../@main/web/DATA.md#follow-a-declared-stream). Linux can also [sign in with a user name and password](#sign-in-with-a-password-on-linux).
 - **macOS** can build an [account app](#try-sign-in-on-macos), whose [windows share the sign-in](windows.md#share-an-account-between-windows). The AppKit flow is **unverified for distribution**.
 - **Android** can [sign in and read an account](#sign-in-on-android) for the current activity using a browser Auth Tab.
 
@@ -64,6 +64,9 @@ component Note(id: string):
 
 - A guard also covers the routes indented under its route.
 - A sign-out clears what the root holds about the person and calls `reset` in the same action. The browser's Back then opens none of the last person's screens. In an app without `partition account`, `reset` also deletes every answer that `keep` stored, and public content is stored again when it next loads. On iOS, macOS and Android it does so from any window, also without a connection.
+- Give every resource of the root that is asked with the person's token or ID a `when` that is false while nobody is signed in, as in `resource orders = getOrders(token) when token != ""`. Signing out then removes its answer at once. Without the `when`, the next person sees the last one's answer until a new one arrives. `exact check` names such resources (`lower-signed-out-answer`).
+- An action that switches from one person to another, with no moment signed out between them, shows the first one's answer until the new one arrives. If the request has the token or ID as an argument, `current(orders)` is false meanwhile.
+- Call `reset` only for a sign-in and a sign-out. [To move between screens](contract.md#move-between-screens), use `select`, `open` or `go`.
 - A guard chooses the screen and protects no data. The server must still check who asks before it answers.
 - If the guard reads a resource with `keep`, the last answer opens the guarded screen at the next launch and in a new window when the server cannot be reached. An answer 401 or 403 from the server deletes it, and the guard refuses. In an app without `partition account`, `reset` deletes it too. A state of the app, such as `locked`, does not: it starts at its declared value in the next window, which then opens the screen. Let the server or a sign-out with `reset` end the access.
 - Keep what a person types [where the next person cannot see it](forms.md).

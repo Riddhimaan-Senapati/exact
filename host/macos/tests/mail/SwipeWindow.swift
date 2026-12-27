@@ -65,6 +65,41 @@ extension ExactMacAppDelegate {
     let card = view("card")
     let home = card.frame.minX
     let start = point(card, 150)
+    let recorder = PressRecorder.install()
+    func toggle(_ on: Bool) {
+      let before = card.frame
+      check(host.performAccessiblePress(find("cues")!), "missing switch")
+      until("the cue setting") {
+        host.snapshot?.sideText(find("card")!, .gesture).contains(
+          on ? "haptic=both" : "haptic=none") == true
+      }
+      check(card.frame == before, "changing cues moved the held card")
+    }
+    for sign: CGFloat in [-1, 1] {
+      recorder.patterns = []
+      drag(start, sign * 90)
+      send(.leftMouseDragged, NSPoint(x: start.x + sign * 30, y: start.y))
+      end(start, sign * 30)
+      until("the card at rest") { card.frame.minX == home }
+      check(recorder.patterns == [.alignment, .alignment], "missing paired cues")
+      check(text("score") == "0", "a return graded the card")
+    }
+    recorder.patterns = []
+    drag(start, 30)
+    toggle(false)
+    send(.leftMouseDragged, NSPoint(x: start.x + 90, y: start.y))
+    toggle(true)
+    check(recorder.patterns.isEmpty, "a silent crossing replayed")
+    send(.leftMouseDragged, NSPoint(x: start.x + 30, y: start.y))
+    check(recorder.patterns == [.alignment], "missing return after enabling cues")
+    send(.leftMouseDragged, NSPoint(x: start.x + 90, y: start.y))
+    toggle(false)
+    end(start, 90)
+    until("the silent release") { text("score") == "1" && card.frame.minX == home }
+    swipe("card", -90)
+    until("the silent left swipe") { text("score") == "0" && card.frame.minX == home }
+    check(recorder.patterns == [.alignment, .alignment], "a silent swipe played a cue")
+    toggle(true)
     drag(start, 40)
     check(abs(card.frame.minX - home - 40) < 6, "the card moved \(card.frame.minX - home)")
     end(start, 40)
@@ -160,6 +195,30 @@ extension ExactMacAppDelegate {
     logs("B")
     swipe("inner", -90, at: 150)
     logs("L")
+
+    // With `cancel-press=knee` the button keeps its press until the drag reaches the knee.
+    let flashcard = view("flashcard")
+    let show = point(view("show"), 150)
+    func review(_ stops: [CGFloat], _ more: String, line: Int = #line) {
+      send(.leftMouseDown, show)
+      for x in stops {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        send(.leftMouseDragged, NSPoint(x: show.x + x, y: show.y))
+      }
+      end(show, stops.last ?? 0)
+      logs(more, line: line)
+      until("the flashcard back") { flashcard.frame.minX == home }
+    }
+    review([], "A")
+    review([20, 40], "A")
+    review([20, 40, 0], "A")
+    for side: CGFloat in [1, -1] {
+      review([20, 90, 20].map { $0 * side }, "")
+      review([20, 90].map { $0 * side }, side > 0 ? "R" : "L")
+      review([90 * side], side > 0 ? "R" : "L")
+    }
+    // Nothing is left of a drag that crossed the knee.
+    review([], "A")
 
     // `commit` leaves the card away. It takes clicks where it is shown.
     let stay = view("stay")

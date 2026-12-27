@@ -17,6 +17,7 @@ use std::rc::Rc;
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 
+pub mod arrays;
 pub(crate) mod local;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub use local::HostlessCarrier;
@@ -60,6 +61,7 @@ pub struct IbexAppCarrier {
     retire_replacements: usize,
     pub(crate) install_http: Option<Box<InstallHttp>>,
     services: Services,
+    arrays: bool,
 }
 
 /// A resource can call the same source as a mutation. Match both operands of each
@@ -99,6 +101,18 @@ impl HttpTransport for Unsent {
         _: &mut dyn FnMut(usize) -> Result<(), CarrierError>,
     ) -> Result<HttpResponse<Box<dyn std::io::Read>>, CarrierError> {
         Err(CarrierError::Transport("a check sends nothing".into()))
+    }
+}
+
+struct Unkept;
+
+impl crate::capsec_secrets::SecretStore for Unkept {
+    fn read(&self, _: &str) -> Result<Option<String>, String> {
+        Err("a check reads no secret".into())
+    }
+
+    fn write(&self, _: &str, _: Option<Option<&str>>, _: Option<&str>) -> Result<bool, String> {
+        Err("a check keeps no secret".into())
     }
 }
 
@@ -185,7 +199,17 @@ impl IbexAppCarrier {
             retire_replacements: 0,
             install_http: None,
             services: Services::default(),
+            arrays: false,
         })
+    }
+
+    /// Bytes of a local call cross beside its plan value, in the encoding of [`arrays`]. The
+    /// host's module providers must read it and answer in it.
+    pub fn with_local_arrays(self) -> Self {
+        Self {
+            arrays: true,
+            ..self
+        }
     }
 
     /// Verify bytecode structure, plan source shapes, and that `ibc_bytes` exports every
@@ -208,6 +232,14 @@ impl IbexAppCarrier {
     pub fn verify_sending(plan: &Plan, ibc_bytes: &[u8], native: &[String]) -> Result<(), String> {
         let carrier = Self::from_plan(plan.clone(), ibc_bytes.to_vec(), EngineConfig::default())?;
         let carrier = carrier.with_http_transport(std::sync::Arc::new(Unsent))?;
+        carrier.verify_exports(native)
+    }
+
+    /// As [`Self::verify_partition`], for a host that gives `exact:secrets` a store and
+    /// `exact:http` no transport.
+    pub fn verify_keeping(plan: &Plan, ibc_bytes: &[u8], native: &[String]) -> Result<(), String> {
+        let carrier = Self::from_plan(plan.clone(), ibc_bytes.to_vec(), EngineConfig::default())?;
+        let carrier = carrier.with_secret_store(std::sync::Arc::new(Unkept))?;
         carrier.verify_exports(native)
     }
 

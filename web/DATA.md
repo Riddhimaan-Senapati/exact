@@ -260,9 +260,9 @@ For an editor buffer, `exact check --strict --stdin` checks preview admission ag
 
 For a feed that needs a subscription on open, [declare a WebSocket source](../contract/reference/docs/recipes/socket-ticket.md) and send a JSON message from the opening action.
 
-The web, iOS and macOS read server-sent events. Only the web reads a WebSocket. Android, Linux and Windows refuse `event_streams`, so give them a separate source that answers once.
+The web, iOS, macOS, Android, Linux and Windows read server-sent events and [NDJSON](#read-a-json-value-from-each-line). All of them except Android also read WebSocket streams. An app with a stream needs its own [Linux presenters](../docs/site/pages/platforms/linux.md#install-the-tools) or [Windows program](../docs/site/pages/platforms/windows.md#install-the-tools).
 
-The [reply viewer](tests/fixtures/live-replies/app.contract) follows a same-origin GET. In an iOS or macOS app, use a full URL and a standalone build. In [app.json](tests/fixtures/live-replies/app.json), `event_streams.event.on_event` names the root action that runs once per decoded event. Set `idle_ms` to the longest expected gap between bytes. Send a comment heartbeat to keep an otherwise quiet connection open. Read the stream in a root resource of a standalone page without routes. The source is a GET without a body or its own `Accept` header. Optional `on_open` and `on_end` callbacks take no arguments. Callbacks cannot refresh resources. To fetch paginated history alongside a stream, declare a separate resource with `pages`.
+The [reply viewer](tests/fixtures/live-replies/app.contract) follows a same-origin GET. In an iOS or macOS app, use a full URL and a standalone build. In an Android app, use a full URL and build from an Exact checkout on macOS or Linux. In a Linux or Windows app, use a full `https:` URL, or `http://127.0.0.1` with a port for a server on the same computer. `exact check` refuses a stream with `origin serving` for all of these apps. If only the web page of an iOS, macOS or Android app follows the stream, keep the path and gate the resource with `when page.platform == "web"`. In [app.json](tests/fixtures/live-replies/app.json), `event_streams.event.on_event` names the root action that runs once per decoded event. Set `idle_ms` to the longest expected gap between bytes. Send a comment heartbeat to keep an otherwise quiet connection open. Read the stream in a root resource of a standalone page without routes. The source is a GET without a body. It sets an `Accept` header only to read NDJSON. Optional `on_open` and `on_end` callbacks take no arguments. Callbacks cannot refresh resources. To fetch paginated history alongside a stream, declare a separate resource with `pages`.
 
 For the example, send HTTP 200 with Content-Type `text/event-stream`. End each record with a blank line.
 
@@ -333,7 +333,71 @@ An `on_end` action that changes an argument opens the next connection at once, s
 
 A malformed event stops this reader. Earlier commits remain visible. Refresh the resource to open the stream again. Use a new snapshot or a separate history request to recover a gap. The example preserves order within one connection. It offers no replay guarantee.
 
-On iOS, the system suspends an app in the background and closes its connections. If the app returns after `idle_ms`, the stream has ended with `failure(event).code` equal to `timeout`, or `reconnect` opens the next connection.
+On iOS and Android, the system can suspend an app in the background and close its connections. If the app returns after `idle_ms`, the stream has ended with `failure(event).code` equal to `timeout`, or `reconnect` opens the next connection.
+
+On Android, when the app returns to the foreground or the default network becomes available, Exact starts a pending retry immediately. The time to connect still depends on the network and server. If the attempt fails, the next delay follows the same growing schedule.
+
+On Linux and Windows, a stream follows no redirect and sends no cookies. Its source can set literal headers and headers from arguments, but no `{secret:NAME}` except in a Linux app with an account. A Linux app with a stream cannot also have sample rows, a collection without an account, Rust packages or queries, live activities, build facts, signed updates, server regions or a game. A Windows app with a stream cannot have sample rows.
+
+In a Linux app whose collection has an [account partition](../docs/site/pages/sign-in.md#keep-records-per-account), use server-sent events or NDJSON over HTTP. Linux account apps cannot open WebSocket streams. An HTTP stream can send the sign-in credential that `auth.secret` names, as in `header "Authorization" "Bearer {secret:auth.access_token}"`. The URL of such a stream must be at `auth.issuer`. Open it with `when account.state == "signed-in"`. When the person signs out or another account signs in, the connection closes, and the next account opens its own. A stream does not refresh an expired credential by itself. It opens again with the new one after another request has refreshed it, if `reconnect` is on.
+
+### Read a JSON value from each line
+
+Some servers answer with one JSON value on each line, as [NDJSON](https://github.com/ndjson/ndjson-spec), in place of server-sent events. Name that format in the source, and declare the resource in `event_streams` as before:
+
+```contract
+type Part = { type: string, text: string? }
+type Line = { n: number?, ev: Part?, end: string? }
+source events(run: string, from: number, token: string) -> Line:
+  url "https://api.example.com/runs/{run}/events?from={from}"
+  header "Authorization" "Bearer {token}"
+  header "Accept" "application/x-ndjson"
+component App:
+  state run = "a"
+  state token = "example"
+  state from = 1
+  state next = 1
+  state open = true
+  state down = false
+  state tries = 0
+  state reply = ""
+  resource line = events(run) with from, token when open && !down as shape Line?
+  action record:
+    tries = 0
+    match line:
+      case some(l):
+        reply = reply + (match l.ev { case some(e) => e.text ?? "", case none => "" })
+        next = match l.n { case some(n) => n + 1, case none => next }
+        open = l.end == none
+      case none:
+        reply = ""
+  action closed:
+    down = true
+  action again:
+    tries = tries + 1
+    from = next
+    down = false
+  task retry when down key=tries:
+    after(min(30000, 1000 * pow(2, tries)), again)
+  action stop:
+    open = false
+  view:
+    column:
+      text reply
+      button "Stop" press=stop
+```
+
+```json
+{"event_streams": {"line": {"on_event": "record", "on_end": "closed"}}}
+```
+
+`record` runs once for each line, in order, also when one read brings several. The server must send HTTP 200 with `Content-Type: application/x-ndjson`, because iOS and macOS can hold back an answer of another type until the connection closes. End each line with LF or CRLF, and keep it within 64 KiB. Send an empty line to keep a quiet connection open.
+
+In this example, each line has a number and the server can start from any of them. When a connection drops, `closed` closes the gate, and `again` opens the next connection after the last line that arrived. A line that the connection cut in half fails the stream, so the next connection asks for it again. `reconnect` repeats the same request instead, with the old `from`, so with it the app would have to skip the lines that it has.
+
+`stop`, a change to `run` and leaving the page close the connection.
+
+The token is an argument, because `event_streams` takes no `auth` block on iOS and macOS, and a `{secret:…}` header needs one there. Do not write a real token in the source, which a site publishes.
 
 ## Preview a selected Markdown document
 
@@ -363,7 +427,7 @@ A button takes one row field as its action argument. Its label, `aria-expanded` 
 
 A client-routed page can read a transcript from a serving source, even with no buttons or editor. Use a resource gate to wait for startup. An event stream needs an app without routes, or one whose pages are [documents of their own](AUTHORING.md#when-a-page-ships-script). There, each page that shows what the stream changes opens its own connection. Snapshots and fragments exclude both the live reader and event streams.
 
-The publisher includes the shared Rust reader only for a changing binding. The bundled server uses the recorded script digests and `'wasm-unsafe-eval'` on this page. On an external host use its recorded `reader_policies` header. If the reader is unavailable the original text stays visible. The reader formats up to 16 KiB of UTF-8. In a longer text, the lines after the last one that fits show their source. A link or an image in the part that fits keeps the whole text literal. Use typed runs for feeds.
+The publisher includes the shared Rust reader only for a changing binding. In a release of an app with routes and without `client_shell`, the pages load it from one file, `/assets/reader.<hash>.wasm`, so the browser fetches it once if the host lets it keep `/assets/`. A policy with `connect-src` or `default-src` must allow `'self'`. The bundled server uses the recorded script digests and `'wasm-unsafe-eval'` on this page. On an external host use its recorded `reader_policies` header. If the reader is unavailable the original text stays visible. The reader formats up to 16 KiB of UTF-8. In a longer text, the lines after the last one that fits show their source. A link or an image in the part that fits keeps the whole text literal. Use typed runs for feeds.
 
 ### Quote across a Markdown preview
 
@@ -438,7 +502,7 @@ component Recipients:
 
 Here the first edit draws `@ada` as “Ada”. With `role="none"` the label reads inline. Pressing the pill selects its source. Copying that selection writes `@ada` as plain text. The field's `select` handler receives a `MarkdownSelection` with that source in `atom` and all formatting commands unavailable.
 
-For a Markdown field, add `markup="markdown"`. This also allows link atoms. Both kinds of field use the styled editor automatically on the web. Keep the source, declarations and face keys within 128 KiB combined. If the editor cannot load, the field shows the source. Use `color` and `backgroundColor` on each face to style the label and pill. The web field draws text labels only.
+For a Markdown field, add `markup="markdown"`. This also allows link atoms. Both kinds of field use the styled editor automatically on the web. Keep the source, declarations and face keys within 128 KiB combined. If the editor cannot load, the field shows the source. Use `color` and `backgroundColor` on each face to style the label and pill. Both take the name of a fixed theme color, as in [read text](#open-something-from-a-label-in-a-message). The web field draws text labels only.
 
 To run an action when a person presses a pill, add `atompress=pressed` to the field, with `action pressed(e: AtomEvent)`. The press leaves the focus and the selection as they are. A pill with `role="none"` still selects its source. [Press a pill](../docs/site/pages/contract-grammar.md#press-a-pill) lists the fields of the event.
 

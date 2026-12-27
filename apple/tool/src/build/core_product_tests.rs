@@ -339,6 +339,9 @@ fn dynamic_recipe_is_isolated_from_per_app_core_products() {
         "exact_file_input",
         "exact_file_cancel",
         "exact_slider_neutral",
+        "exact_slider_thumbless",
+        "exact_slider_limits",
+        "exact_suggestions",
         "exact_arrangement",
         "exact_date_input",
         "exact_color_input",
@@ -411,6 +414,20 @@ fn the_first_compile_of_each_macos_host_says_that_it_takes_minutes() {
         assert_eq!(first.contains("text"), tier2, "{first}");
         assert_eq!(first_host(&plan, temp.path()), None);
     }
+}
+
+#[test]
+fn a_macos_host_that_is_compiled_again_says_which_features_changed() {
+    let recipe = |flag: &str| format!("rustc --cfg=exact_core_links {flag}\nlinks");
+    let (plain, focus) = (recipe(""), recipe("--cfg=exact_mac_focus"));
+    assert_eq!(host_again(None, &focus), None);
+    assert_eq!(host_again(Some(&focus), &focus), None);
+    for (last, now) in [(&plain, &focus), (&focus, &plain)] {
+        let why = host_again(Some(last), now).unwrap();
+        assert!(why.contains("other features (mac focus)."), "{why}");
+    }
+    let why = host_again(Some(&plain), &(plain.clone() + " of a scroller")).unwrap();
+    assert!(why.contains("the app's expressions changed."), "{why}");
 }
 
 #[test]
@@ -958,6 +975,7 @@ fn bar_menu_reader_only_enters_selected_products() {
         own.config.header_default = enabled;
         own.config.uikit.leading_titles = !enabled;
         own.config.title_segments = enabled;
+        own.config.uikit.shared_elements = enabled;
         let plan = own.ios_plan(false, ("rust-native", "aarch64-apple-ios", "session"), true);
         let args = core_archive_recipe("out", &plan, Some("links.rs")).unwrap();
         let selected = |flag: &str| args.iter().any(|arg| arg.contains(flag));
@@ -965,6 +983,7 @@ fn bar_menu_reader_only_enters_selected_products() {
         assert_eq!(selected("exact_bar_menus"), enabled);
         assert_eq!(selected("exact_leading_titles"), !enabled);
         assert_eq!(selected("exact_title_segments"), enabled);
+        assert_eq!(selected("exact_shared_elements"), enabled);
     }
 }
 
@@ -1150,6 +1169,7 @@ fn ios_products_link_control_measurements_and_markdown_runs_independently() {
         "list listStyle=\"inset-grouped\":\n      section:\n        row:\n          text \"Map\"",
     );
     let markdown = app(r#"text "**bold**" markup="markdown""#);
+    let card = contract::compile("component App:\n  state open = false\n  action go:\n    open = false\n  action changed(e: ToggleEvent):\n    open = e.newState == \"open\"\n  view:\n    scroll height=100:\n      row delete=go toggle=changed:\n        text \"Eggs\"\n").unwrap();
     let cases = [
         (
             app("label:\n      text \"Name\"\n      input"),
@@ -1159,6 +1179,7 @@ fn ios_products_link_control_measurements_and_markdown_runs_independently() {
         (toggle, "exact_switch_control"),
         (list, "exact_grouped_rows"),
         (markdown, "exact_apple_markdown"),
+        (card, "exact_swipe_toggles"),
     ];
     let plain = native_archive_args(&hello, true);
     for (app, expected) in &cases {
@@ -1184,6 +1205,24 @@ fn ios_products_link_control_measurements_and_markdown_runs_independently() {
             "{flag} in {dev:?}"
         );
     }
+}
+
+#[test]
+fn the_activity_bridge_needs_the_standard_library_even_without_a_resource() {
+    let source = r#"type Started = { id: string }
+type Fast = { left: number }
+component App:
+  mutation sent as shape Started
+  action start:
+    send sent = startActivity("fast", Fast(left=3))
+  view:
+    button "Start" press=start
+"#;
+    let plan = contract::compile(source).unwrap();
+    let own = registered_product(&plan, Own::Core, false, false);
+    let archive = own.ios_plan(false, ("rust", "aarch64-apple-ios", "session"), false);
+    assert!(archive.uikit.activities);
+    assert!(!archive.uses_no_std());
 }
 
 #[test]

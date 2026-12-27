@@ -90,10 +90,10 @@ others are called as functions.
 | `encodeURIComponent(text)` | String | `encodeURIComponent("a b&c")` is `"a%20b%26c"` |
 | `encodeRouteSegment(text)` | String; routing's checked segment encoding | `encodeRouteSegment("a b")` is `"a%20b"` |
 | `open(router, location)` | Router | `top(open(nav, "/item/7")).name` is `"item"` |
-| `push(router, location)` | Router; same top URL does not add a visit. On every host but the web, `push(nav, path(...), result=action)` names the action that receives a value from `back(nav, result=value)`. It must be the only statement in its action. See [Move between screens](../../../docs/site/pages/contract.md#move-between-screens). | `depth(push(nav, "/item/7"))` is `2` |
+| `push(router, location)` | Router; same top URL does not add a visit. `push(nav, path(...), result=action)` names the action that receives a value from `back(nav, result=value)`. It must be the only statement in its action. See [Move between screens](../../../docs/site/pages/contract.md#move-between-screens). | `depth(push(nav, "/item/7"))` is `2` |
 | `replace(router, location)` | Router. Changes the top location. A different route, path parameter or query value marked `identity` creates a new visit. At the root, a different route is refused and the router stays unchanged. On the web a new visit resets positions. In the same visit and tab the router leaves scrolling alone. If the app reads `fragment(entry)`, a new fragment can request a jump. See [Move between screens](../../../docs/site/pages/contract.md#move-between-screens) for filters and welcome screens. | `top(replace(push(nav, "/item/7"), "/item/8")).url` is `"/item/8"` |
 | `reset(router, location)` | Router; replaces the whole active stack with the canonical chain for `location` | `depth(reset(push(nav, "/item/7"), "/"))` is `1` |
-| `back(router)` | Router. On every host but the web, `back(nav, result=value)` returns a value to the screen that pushed this one with `result=`. It must be the only statement in its action. | `depth(back(push(nav, "/item/7")))` is `1` |
+| `back(router)` | Router. `back(nav, result=value)` returns a value to the screen that pushed this one with `result=`. It must be the only statement in its action. | `depth(back(push(nav, "/item/7")))` is `1` |
 | `select(router, tabName)` | Router | `nav = select(nav, "search")`, in an action, shows the `search` tab |
 | `go(router, location)` | Router; the top, a pop to it on the selected stack, another tab whose top it is, or else a push onto the selected stack, whatever tab declares its route (into the route's declared tab: `open`) | `top(go(nav, "/item/7")).name` is `"item"` |
 | `stack(router)` | `Entry[]` | `stack(push(nav, "/item/7")).length` is `2` |
@@ -443,16 +443,22 @@ A child that also owns a data resource or a task has fewer places:
 - With a data resource, do not use a component `key=` or a `some` or `none`
   arm. In a row, use one `for` that is not virtualized, and put no `if`,
   `match` or second `for` around the loop or around the child in its row.
-- With a task, use the child only at a fixed place, under an `if` or in a
-  `match` arm other than `some` and `none`.
+- With a task, keep the child outside route screens. Use it only at a fixed
+  place, under an `if`, in a `match` arm other than `some` and `none`, or in a
+  tab panel as described below.
+- A tab panel can hold a child with a data resource or a task when the panel is
+  outside every other tab panel, no `for`, `if` or `match` surrounds the panel
+  or the child, and neither the child nor a component around it has a `key=`.
 
 If the child unmounts during a send, the session keeps the accepted write
 until it finishes or the session ends. Unmounting clears the mutation's
 result and status. A late reply cannot run that send's handlers, even if
 the child appears again.
 
-The mutation's `refreshes` can name only the child's own resources, which
-request nothing while the child is hidden.
+The mutation's `refreshes` can name only the child's own resources. Under
+an `if` or view `match` arm, those resources request nothing while the
+child is hidden. In a tab panel, they do not wait for the tab to be
+selected and continue while another tab is selected.
 
 To refresh a root resource after the child closes, declare the mutation in
 the root component and pass the action that sends it as a prop.
@@ -609,7 +615,7 @@ A role expression can have several results. At least one must allow the attribut
 
 `aria-actions` takes the literal ids of one or more buttons, separated by spaces. Each is a `button` with `press` in the same component. Use the attribute on a `text`, a `button`, a `link`, a box with `role="group" a11y-merge=true` or an element with a widget role. Put the named button beside a merged box, not inside it, so the box stays a single stop on iOS and Android. iOS, macOS and Android offer each press as an accessibility action on that element, the web writes the attribute, and the other targets refuse it.
 
-`aria-details` takes the literal ids of one or more `dl` elements in the same component, separated by spaces. It goes on the same elements as `aria-actions`. iOS and macOS offer each term with its description on demand, the web writes the attribute, and the other targets refuse it.
+`aria-details` takes the literal ids of one or more `dl` elements in the same component, separated by spaces. It goes on the same elements as `aria-actions`. iOS and macOS offer each term with its description on demand, Linux and the web lead a screen reader to the list, and the other targets refuse the attribute.
 
 `speak-as` on a `text`, or on a `text` inside one, takes `"spell-out"`, `"literal-punctuation"` or `"normal"`. iOS and macOS tell the screen reader, the web writes the CSS property, and the other targets refuse it.
 
@@ -702,7 +708,7 @@ list. If the list still lacks focus when `j` arrives, the key step fails.
 | Form | Rule | Example |
 | --- | --- | --- |
 | `tap "<id>" [contextmenu] [expect refusal]` | Presses the control, or opens its context menu. In a hostless test, a press on a control without a `press` handler toggles a checkbox or switch that has `bind`, `input` or `change`, or selects a radio that has `input` or `change`. With no such `testId`, a press takes the one control with that accessible name. A disabled control or a refused action fails the step, or passes it with `expect refusal`. | `tap "save" expect refusal` |
-| `tap "<id>" drag DX DY [from X Y] [press MS] [over MS] [hold MS]` | One finger's drag, from the node's middle or a point from its top left, for a node with its own `pointerdown`, `pointermove` or `pointerup` action. The clock moves by `press` and `over` before the move and by `hold` before the release. A node without such an action makes the test `unknown`. | `tap "talk" drag 0 -80 press 1500 hold 100` |
+| `tap "<id>" drag DX DY [from X Y] [press MS] [over MS] [hold MS]` | One finger's drag, from the node's middle or a point from its top left, for a node with its own `pointerdown`, `pointermove` or `pointerup` action. Without one, a `scroll` or `list` scrolls by a drag along its axis that names no point and no time, if a finger in its middle would scroll it and do nothing else. It would not if the overflow on that axis is `hidden`, `clip` or `visible`, if another element covers the box or takes the drag inside it, or if the box or an element under the finger has a drag, pan or pointer action, `refresh`, `scrollsnapchange`, `scroll-snap-type`, `touch-action` or `keyboardDismissMode`. The clock moves by `press` and `over` before the move and by `hold` before the release. Any other drag makes the test `unknown`. | `tap "talk" drag 0 -80 press 1500 hold 100` |
 | `tap "@browser" dismissed` | Answers the one `openBrowser` call that is waiting with the action `"dismissed"`. In a test with this step, such a call waits if the source takes one string and returns `type BrowserResult = { action: string }`. | `tap "@browser" dismissed` |
 | `scroll "<id>"` | Scrolls the views around the node until it shows, without pressing it. A missing or hidden node fails the step. | `scroll "older"` |
 | `type "<id>" "<text>" [append] [expect refusal]` | Replaces the control's value, or adds to its end. In a hostless test, a checkbox or switch takes `"true"`, `"on"` or `"1"` for on and `"false"`, `"off"` or `"0"` for off. A radio takes its own `value`, or `"on"` without one. A `select` takes the value of an enabled `option`, or the option's text if it has no `value`. A range takes a finite number, clamps it to its bounds and snaps it to its step unless `step="any"`. For these controls, repeating the value that `checked` or `value` already shows runs neither `input` nor `change`. | `type "draft" " and bread" append expect refusal` |

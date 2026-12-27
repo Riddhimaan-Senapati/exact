@@ -6,12 +6,14 @@ import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
 import android.text.method.KeyListener
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
@@ -89,7 +91,7 @@ internal class ExactFieldHost(
     private val axManager = context.getSystemService(AccessibilityManager::class.java)
 
     init {
-        if (FIELD_MOTION) canvasView?.fieldHost = this
+        if (FIELD_MOTION || EXIT_MOTION) canvasView?.fieldHost = this
     }
 
     internal open class ExactEditText(context: Context) : InputEditText(context) {
@@ -169,10 +171,19 @@ internal class ExactFieldHost(
             super.onFocusChanged(focused, direction, previous)
         }
 
+        /**
+         * Each Enter ends an `input`. TextView types a line break for one with a modifier, and before
+         * API 30 for the one of the number pad.
+         */
+        private fun inputKey(event: KeyEvent): KeyEvent = if (!isSingleLine || !event.isEnter) returnKey(event) else KeyEvent(
+            event.downTime, event.eventTime, event.action, KeyEvent.KEYCODE_ENTER, event.repeatCount, 0,
+            event.deviceId, event.scanCode, event.flags, event.source,
+        )
+
         // A keyboard can hold the press back while it edits, and let the release through.
         override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
             if (event.isEnter && event.repeatCount == 0) enterDown = true
-            val sent = returnKey(event)
+            val sent = inputKey(event)
             val handled = super.onKeyDown(sent.keyCode, sent)
             if (enterDown && event.downTime == earlyRelease) onKeyUp(keyCode, KeyEvent.changeAction(event, KeyEvent.ACTION_UP))
             return handled
@@ -185,7 +196,7 @@ internal class ExactFieldHost(
             val moves = enterDown && binding?.acceptsSubmit != true
             enterDown = false
             if (!moves) return true
-            val sent = returnKey(event)
+            val sent = inputKey(event)
             return super.onKeyUp(sent.keyCode, sent)
         }
 
@@ -307,8 +318,22 @@ internal class ExactFieldHost(
             }
 
             override fun finishComposingText() = super.finishComposingText().also { changed() }
-            override fun commitText(text: CharSequence?, newCursorPosition: Int) =
-                super.commitText(text, newCursorPosition).also { changed() }
+            override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+                // Gboard takes Enter on a number pad and sends a line break. In an `input` it is still Enter.
+                if (text?.toString() == "\n" && binding?.run { !isMultiline || isVertical } == true) return pressEnter()
+                return super.commitText(text, newCursorPosition).also { changed() }
+            }
+
+            private fun pressEnter(): Boolean {
+                val now = SystemClock.uptimeMillis()
+                return intArrayOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP).all { action ->
+                    sendKeyEvent(KeyEvent(
+                        now, now, action, KeyEvent.KEYCODE_ENTER, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0,
+                        KeyEvent.FLAG_SOFT_KEYBOARD or KeyEvent.FLAG_KEEP_TOUCH_MODE,
+                    ))
+                }
+            }
+
             override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
                 composes()
                 return super.setComposingText(text, newCursorPosition).also { changed() }
@@ -328,10 +353,7 @@ internal class ExactFieldHost(
 
     internal inner class FieldBinding(val id: Int, val view: GrowingEditText, val defaultKeyListener: KeyListener?) : CompositionBinding(), FieldSettlement {
         var generation: Int = Int.MIN_VALUE
-        var leftPx: Int = Int.MIN_VALUE
-        var topPx: Int = Int.MIN_VALUE
-        var widthPx: Int = -1
-        var heightPx: Int = -1
+        val bounds = FrameLayout.LayoutParams(0, 0, Gravity.LEFT or Gravity.TOP)
         var bgColor: Int = 0
         var bgColorSet: Boolean = false
         var radiusPx: Float = -1f
@@ -378,6 +400,7 @@ internal class ExactFieldHost(
             val hit = canvasView.hitTest(x, y, id)
             if (hit.fieldId != id) return false
             if (TEXT_SELECTION && !scene.leaveSelection(canvasView, x * density, y * density)) return false
+            if (SWIPE_ROWS) canvasView.swipes?.closeRows()
             rootLayout.captureDown(view, scene, canvasView, event, hit)
             return true
         }
@@ -440,7 +463,12 @@ internal class ExactFieldHost(
             val node = scene.nodes[id] ?: continue
             val binding = bindings[id]
             if (place(node, cv.renderRootOverride, density) != (binding != null)) return sync(cv.isDarkMode)
-            if (binding != null) syncGeometry(binding, node, density)
+            if (binding == null) continue
+            syncGeometry(binding, node, density)
+            if (KEYFRAMES && node.hasKeyframes && binding.bgColorSet && binding.bgColor != node.bgColor) {
+                binding.bgColor = node.bgColor
+                (binding.view.background as GradientDrawable).setColor(node.bgColor)
+            }
         }
         if (LAYOUT_MOTION && ExactPredictiveBack.ENABLED && predictiveBackFrame != null) refreshPredictiveBackTransforms()
     }
@@ -502,13 +530,20 @@ internal class ExactFieldHost(
 
             if (promptOnly) {
                 val fieldH = node.height.coerceAtLeast(44f)
-                syncPromptGeometry(binding, promptStackY, fieldH, density)
+                binding.position(
+                    0,
+                    (promptStackY * density).roundToInt(),
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    (fieldH * density).roundToInt().coerceAtLeast(1),
+                )
                 binding.view.alpha = placement.alpha
                 promptStackY += fieldH + 8f
             } else {
                 syncGeometry(binding, node, density)
             }
-            syncVisualStyle(binding, node, axHidden, darkMode, density)
+            if ((HOVER_LOOK || KEYFRAMES && node.hasKeyframes) && canvasView != null) {
+                canvasView.withLooks { syncVisualStyle(binding, node, axHidden, darkMode, density) }
+            } else syncVisualStyle(binding, node, axHidden, darkMode, density)
             syncTraitsAndPolicy(binding, node, forceApply = isNewBinding)
             if (EXACT_FIELD_SIZING_ENABLED) syncGrowingField(node, binding.view, density)
             if (SINGLE_LINE_INPUTS || binding.isMultiline) {
@@ -578,12 +613,24 @@ internal class ExactFieldHost(
     ) {
         if (!ExactPredictiveBack.ENABLED) return
         val hadActive = predictiveBackFrame != null
+        val wasOver = predictiveBackFrame?.over == true
         predictiveBackFrame = frame
         predictiveBackOutgoingRootId = if (frame != null) outgoingRootId else 0
         predictiveBackOutAbsXPx = if (frame != null) outgoingAbsXPx else 0f
         predictiveBackOutAbsYPx = if (frame != null) outgoingAbsYPx else 0f
         if (frame == null && !hadActive) return
+        if (wasOver || frame?.over == true) syncTransforms()
         refreshPredictiveBackTransforms()
+    }
+
+    /**
+     * How much an old page that goes away shows of this field. Fields are over the canvas and so over
+     * that page, except inside a scroller, where the canvas draws them.
+     */
+    private fun uncovered(id: Int): Float {
+        val frame = predictiveBackFrame
+        if (!ExactPredictiveBack.ENABLED || frame == null || !frame.over || placement.port != 0) return 1f
+        return if (ExactPredictiveBack.isDescendantOrSelf(scene, id, predictiveBackOutgoingRootId)) frame.incomingAlpha else 1f
     }
 
     fun clearPredictiveBackTransform() {
@@ -598,13 +645,15 @@ internal class ExactFieldHost(
         val density = context.resources.displayMetrics.density
         for ((id, binding) in bindings) {
             val edit = binding.view
+            val bounds = binding.bounds
             if (frame != null &&
+                !frame.over &&
                 outId != 0 &&
-                binding.leftPx != Int.MIN_VALUE &&
+                bounds.height > 0 &&
                 ExactPredictiveBack.isDescendantOrSelf(scene, id, outId)
             ) {
-                edit.pivotX = predictiveBackOutAbsXPx + frame.pivotXPx - binding.leftPx.toFloat()
-                edit.pivotY = predictiveBackOutAbsYPx + frame.pivotYPx - binding.topPx.toFloat()
+                edit.pivotX = predictiveBackOutAbsXPx + frame.pivotXPx - bounds.leftMargin.toFloat()
+                edit.pivotY = predictiveBackOutAbsYPx + frame.pivotYPx - bounds.topMargin.toFloat()
                 edit.scaleX = frame.outgoingScale
                 edit.scaleY = frame.outgoingScale
                 edit.translationX = frame.outgoingTxPx
@@ -618,10 +667,10 @@ internal class ExactFieldHost(
                     scene = scene,
                     fieldNodeId = id,
                     outgoingRootId = outId,
-                    fieldLeftPx = binding.leftPx,
-                    fieldTopPx = binding.topPx,
-                    fieldWidthPx = binding.widthPx,
-                    fieldHeightPx = binding.heightPx,
+                    fieldLeftPx = bounds.leftMargin,
+                    fieldTopPx = bounds.topMargin,
+                    fieldWidthPx = bounds.width,
+                    fieldHeightPx = bounds.height,
                     density = density,
                     outClip = scratch,
                     frame = frame,
@@ -688,6 +737,8 @@ internal class ExactFieldHost(
                     }
                     current?.view?.clipAccessibilityBounds(info)
                     current?.view?.describeInput(info)
+                    if (DESCRIPTIONS) scene.nodes[id]?.describe(info)
+                    if (TEXT_LANGUAGE) info.contentDescription = info.contentDescription?.let { scene.nodes[id]?.spoken(it) ?: it }
                     val testId = current?.testId.orEmpty()
                     if (testId.isNotEmpty()) info.viewIdResourceName = "$packageName:id/$testId"
                     if (current?.isReadonly == true) {
@@ -759,7 +810,7 @@ internal class ExactFieldHost(
         recordEngineText(binding, node.fieldText)
         bindings[id] = binding
         setEditTextSafely(binding, node.fieldText, preserveCursor = false)
-        rootLayout.addView(edit)
+        rootLayout.addView(edit, binding.bounds)
         if (NODE_VIEWS) canvasView?.nodeViews?.set(id, edit)
         if (NATIVE_CONTROLS) edit.standFor(id)
         return binding
@@ -769,6 +820,8 @@ internal class ExactFieldHost(
         val id = binding.id
         val edit = binding.view
         edit.binding = binding
+        // An alert has no canvas of its own.
+        if (KEY_SURFACES) (canvasView ?: (context as? ExactActivity)?.canvasView)?.let { edit.hearKeys(it, id) }
         if (CANVAS_SCROLL && rootLayout is FieldScrollLayout && canvasView != null) {
             // The canvas draws editors inside scroll ports.
             edit.setOnScrollChangeListener { _, _, _, _, _ ->
@@ -919,7 +972,7 @@ internal class ExactFieldHost(
         val lPx = (placement.x * density).roundToInt()
         val tPx = (placement.y * density).roundToInt()
         val edit = binding.view
-        edit.alpha = placement.alpha
+        edit.alpha = placement.alpha * uncovered(node.id)
         if (rootLayout is FieldScrollLayout) {
             rootLayout.assignPort(edit, placement.port)
             if (placement.port != 0) {
@@ -944,21 +997,18 @@ internal class ExactFieldHost(
             (edit.viewportClip ?: Rect()).apply { set(left, top, right, bottom) }
         }
         if (!edit.backPreview) edit.clipBounds = edit.viewportClip
-        if (binding.leftPx != lPx || binding.topPx != tPx || binding.widthPx != wPx || binding.heightPx != hPx) {
-            val resized = binding.widthPx != wPx || binding.heightPx != hPx
-            binding.leftPx = lPx
-            binding.topPx = tPx
-            binding.widthPx = wPx
-            binding.heightPx = hPx
-            val lp = (binding.view.layoutParams as? FrameLayout.LayoutParams)
-                ?: FrameLayout.LayoutParams(wPx, hPx)
-            lp.width = wPx
-            lp.height = hPx
-            lp.leftMargin = lPx
-            lp.topMargin = tPx
-            // Measuring an editor scrolls its text back to the caret. A move alone does not need it.
-            if (resized || edit.parent !== rootLayout) edit.layoutParams = lp else rootLayout.requestLayout()
-        }
+        binding.position(lPx, tPx, wPx, hPx)
+    }
+
+    private fun FieldBinding.position(left: Int, top: Int, width: Int, height: Int) {
+        val resized = bounds.width != width || bounds.height != height
+        if (!resized && bounds.leftMargin == left && bounds.topMargin == top) return
+        bounds.width = width
+        bounds.height = height
+        bounds.leftMargin = left
+        bounds.topMargin = top
+        // Measuring an editor scrolls its text back to the caret. A move alone does not need it.
+        if (resized || view.parent !== rootLayout) view.layoutParams = bounds else rootLayout.requestLayout()
     }
 
     /** The field of an alert has no canvas. Accessibility services reach it while the alert is in front. */
@@ -1029,6 +1079,7 @@ internal class ExactFieldHost(
             binding.contentDesc = desc
             edit.contentDescription = desc.ifEmpty { null }
         }
+        if (DESCRIPTIONS && !axHidden) node.tellDescription(edit)
         val fSize = if (node.fontSize > 0f) node.fontSize else 14f
         if (binding.fontSize != fSize) {
             binding.fontSize = fSize
@@ -1061,7 +1112,8 @@ internal class ExactFieldHost(
             binding.hintColor = hColor
             edit.setHintTextColor(hColor)
         }
-        val bg = resolveFieldBackground(node, darkMode)
+        // A transparent frame is a colour in its own right. The resting field already has its surface.
+        val bg = if (KEYFRAMES && node.hasKeyframes) node.bgColor else resolveFieldBackground(node, darkMode)
         val rad = node.radiusTL * density
         val bPx = if (node.borderTop > 0f && node.borderColorTop != 0) {
             (node.borderTop * density).roundToInt().coerceAtLeast(1)
@@ -1100,7 +1152,7 @@ internal class ExactFieldHost(
         }
         if (!edit.isLayoutRequested || (SINGLE_LINE_INPUTS && !binding.isMultiline)) return
         // Let EditText use extended padding to hide a partial second line.
-        val limit = textareaLineLimit(edit, binding.heightPx - top - inset)
+        val limit = textareaLineLimit(edit, binding.bounds.height - top - inset)
         if (edit.maxLines != limit) edit.maxLines = limit
     }
 

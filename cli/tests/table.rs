@@ -4,6 +4,10 @@
 
 #[path = "table/android.rs"]
 mod android;
+#[path = "table/android_location.rs"]
+mod android_location;
+#[path = "table/android_pointer.rs"]
+mod android_pointer;
 #[path = "table/authored.rs"]
 mod authored;
 #[path = "table/clipboard.rs"]
@@ -40,6 +44,8 @@ mod run_time_dial;
 mod signing;
 #[path = "table/states.rs"]
 mod states;
+#[path = "table/streams.rs"]
+mod streams;
 mod support;
 #[path = "table/undescribed.rs"]
 mod undescribed;
@@ -192,12 +198,11 @@ fn macos_check_uses_appkit_for_pointer_handlers_and_text_fields() {
     assert_eq!(mac.verdict, Verdict::Pass, "{:?}", mac.findings);
     let (ios, _) = run("exact check ios", files);
     let (android, _) = run("exact check android", files);
-    for other in [&ios, &android] {
-        assert_eq!(
-            finding_sites(other, "handlers.event.pointerdown"),
-            [("app.contract", 6)]
-        );
-    }
+    assert_eq!(
+        finding_sites(&ios, "handlers.event.pointerdown"),
+        [("app.contract", 6)]
+    );
+    assert!(finding(&android, "handlers.event.pointerdown").is_none());
     assert_eq!(
         finding_sites(&ios, "style.caret_color"),
         [("app.contract", 7)]
@@ -209,6 +214,16 @@ fn finding<'a>(out: &'a Envelope, key: &str) -> Option<&'a exact_diag::Diagnosti
     out.findings
         .iter()
         .find(|f| f.actual.as_deref() == Some(key))
+}
+
+/// `out` as on a machine with the Android build's own TypeScript driver.
+fn with_android_driver(mut out: Envelope) -> Envelope {
+    out.findings.retain(|found| {
+        !found
+            .message
+            .starts_with("An Android build of this app will stop.")
+    });
+    out
 }
 
 fn finding_sites<'a>(out: &'a Envelope, key: &str) -> Vec<(&'a str, usize)> {
@@ -459,7 +474,6 @@ fn the_reopen_schema_admits_scoped_text_verification() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn the_test_operation_describes_a_mixed_suite() {
     let app = b"component App:\n  view:\n    text \"Hello\" testId=\"greeting\"\n";
@@ -631,11 +645,7 @@ fn every_verb_passes_with_an_envelope_its_schema_accepts() {
         let (envelope, _scratch) = run(line, files);
         let verb = envelope.verb.clone().unwrap();
         covered.insert(verb.clone());
-        if cfg!(not(unix)) && verb == "test" {
-            assert_eq!(envelope.verdict, Verdict::Usage);
-            assert_eq!(envelope.exit_code, Verdict::Usage.exit_code());
-            assert_eq!(envelope.findings[0].id, "cli.host-unsupported");
-        } else if envelope.verdict != Verdict::Pass || envelope.exit_code != 0 {
+        if envelope.verdict != Verdict::Pass || envelope.exit_code != 0 {
             failures.push(format!(
                 "`{line}`: {:?}\n{:#?}",
                 envelope.verdict, envelope.findings
@@ -914,6 +924,43 @@ fn a_host_that_cannot_skip_transitions_names_the_command_and_what_works_there() 
             findings.contains("motion") && findings.contains(works),
             "{host}: {findings}"
         );
+    }
+}
+
+#[test]
+fn a_host_that_cannot_report_the_end_of_a_motion_names_what_works_there() {
+    let source = r#"component App:
+  state away = false
+  action next:
+    focus("next")
+  action grade:
+    away = true
+    motion("card", then=next)
+  view:
+    column:
+      button "Grade" press=grade
+      button "Next" id="next" press=grade
+      box id="card" width=48 height=48 opacity=(away ? 0 : 1) transition="opacity 200ms ease"
+"#;
+    let app = br#"{"app":{"id":"com.example.deck","name":"Deck"}}"#;
+    for (host, works) in [
+        ("web", None),
+        ("ios", Some("a gated task's `after(ms, action)`")),
+        ("macos", Some("a gated task's `after(ms, action)`")),
+        ("android", Some("a gated task's `after(ms, action)`")),
+        ("linux", Some("a gated task's `after(ms, action)`")),
+        ("windows", Some("do what `next` does in this action")),
+    ] {
+        let files: [(&str, &[u8]); 2] = [("app.contract", source.as_bytes()), ("app.json", app)];
+        let out = run(&format!("exact check {host} app.contract"), &files).0;
+        let findings = format!("{:?}", out.findings);
+        assert_eq!(out.exit_code == 0, works.is_none(), "{host}: {findings}");
+        if let Some(works) = works {
+            assert!(
+                findings.contains("motion") && findings.contains(works),
+                "{host}: {findings}"
+            );
+        }
     }
 }
 

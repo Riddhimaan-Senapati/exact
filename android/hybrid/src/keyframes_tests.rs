@@ -1,5 +1,5 @@
 use super::*;
-
+use crate::gestures::HybridGestureSession;
 use exact_scene::motion::{encode_base64_motion, encode_base64_wire};
 
 const BOX: u64 = 1 << 32 | 3;
@@ -120,6 +120,36 @@ fn fill_pause_and_an_endless_list_follow_css() {
 }
 
 #[test]
+fn a_fill_is_interpolated_over_the_resting_one_and_returns_to_it() {
+    const GREY: u32 = 0xFF80_8080;
+    let mut flash = enter();
+    for (stop, rgba) in flash.stops.iter_mut().zip([0xFF00_00FF, 0x0000_FFFF]) {
+        stop.background = Some([rgba; 2]);
+    }
+    let mut session = rested();
+    assert_eq!(session.sample_fill(BOX, GREY), GREY);
+    play(&mut session, std::slice::from_ref(&flash), 0., false);
+    for (now, fill) in [
+        (0.05, GREY),
+        (0.1, 0xFFFF_0000),
+        (0.2, 0xFF80_0080),
+        (0.25, 0xFF40_00BF),
+        (0.4, GREY),
+    ] {
+        shown(&mut session, now);
+        assert_eq!(session.sample_fill(BOX, GREY), fill, "at {now}");
+    }
+    // A list that stops halfway leaves the resting fill, a translucent one with all its bits.
+    const FAINT: u32 = 0x0180_4020;
+    let mut session = rested();
+    play(&mut session, &[flash], 0., false);
+    shown(&mut session, 0.2);
+    assert_eq!(session.sample_fill(BOX, FAINT), 0xFF80_0080);
+    assert_eq!(session.play_keyframes(BOX, "", 0.2, false), Some(false));
+    assert_eq!(session.sample_fill(BOX, FAINT), FAINT);
+}
+
+#[test]
 fn a_missing_end_takes_both_resting_factors() {
     let grow = || {
         let mut wire = enter();
@@ -230,7 +260,10 @@ component App:
             assert_eq!(flags & !128, 16 | 32 | 256);
             let wire = (flags & 128 != 0).then(|| {
                 let len = word(take(4)) as usize;
-                let motion = decode_base64_wire(std::str::from_utf8(take(len)).unwrap()).unwrap();
+                let motion = exact_scene::motion::decode_base64_wire(
+                    std::str::from_utf8(take(len)).unwrap(),
+                )
+                .unwrap();
                 (motion.enter[0].duration_ms, motion.enter[0].stops.len())
             });
             (tx, wire)
@@ -371,7 +404,7 @@ component App:
             let len = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
             let text = std::str::from_utf8(bytes.get(at + 4..(at + 4).checked_add(len)?)?).ok()?;
             text.starts_with("RVhLQ")
-                .then(|| decode_base64_wire(text).ok())?
+                .then(|| exact_scene::motion::decode_base64_wire(text).ok())?
         });
         let timeline = texts.last().expect("no keyframes").timeline.unwrap();
         assert_eq!((timeline.range, timeline.scope.len()), ([0., -64.], 0));

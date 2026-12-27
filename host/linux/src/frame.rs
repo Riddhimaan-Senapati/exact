@@ -41,12 +41,22 @@ impl Rect {
     }
 
     /// The smallest rectangle that holds both.
-    #[cfg(any(feature = "wayland-desktop", feature = "frames"))]
-    pub(crate) fn span(self, other: Self) -> Self {
+    #[cfg(any(feature = "wayland-desktop", feature = "frames", feature = "places"))]
+    pub fn span(self, other: Self) -> Self {
         let (x, y) = (self.x.min(other.x), self.y.min(other.y));
         let right = (self.x + self.w).max(other.x + other.w);
         let bottom = (self.y + self.h).max(other.y + other.h);
         Self::new(x, y, right - x, bottom - y)
+    }
+
+    /// The place of this part in `whole`, measured from the right edge in place of the left if
+    /// `rtl` is set.
+    pub(crate) fn mirror(self, whole: Self, rtl: bool) -> Self {
+        let x = whole.x + whole.w - (self.x - whole.x) - self.w;
+        Self {
+            x: if rtl { x } else { self.x },
+            ..self
+        }
     }
 
     pub fn is_empty(self) -> bool {

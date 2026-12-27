@@ -786,6 +786,20 @@ component App:
             assert!(expected.insert("prop.atomFaces".into()));
             assert!(expected.insert("table.sounds".into()));
         }
+        for key in [
+            "style.font_variant_caps",
+            "style.symbol_variant",
+            "style.allows_tightening",
+        ] {
+            assert_eq!(lookup(key).is_some(), apple, "{key}");
+            assert!(apple || expected.remove(key), "{key}");
+        }
+        if host == AdmissionHost::UIKit && crate::support::KEYBOARD_ACCESSORY {
+            assert!(expected.insert("prop.keyboardAccessory".into()));
+        }
+        if apple && crate::support::WRITING_SUGGESTIONS {
+            assert!(expected.insert("prop.writingSuggestions".into()));
+        }
         for key in ["stdlib.rangeFrame", "stdlib.scrollMetrics"] {
             expected.remove(key);
             assert_eq!(lookup(key).is_some(), apple, "{key}");
@@ -817,6 +831,9 @@ component App:
                 expected.insert("prop.typeSelect".into());
             }
             assert!(matches!(lookup("style.resize"), Some(Lower::Metadata)));
+        }
+        if !matches!(host, AdmissionHost::AppKit | AdmissionHost::UIKit) {
+            assert!(expected.insert("table.dials".into()));
         }
         if host == AdmissionHost::Portable {
             for edge in ["top", "right", "bottom", "left"] {
@@ -888,6 +905,11 @@ fn image_errors_require_a_provider_and_an_image_target() {
     let mut driver = images;
     driver.property_mask |= IMAGE_ERRORS;
     let iframe = contract::compile(&source.replace("image \"", "iframe src=\"")).unwrap();
+    let file = source.replace(
+        "image \"https://example.com/photo.png\"",
+        "input type=\"file\" aria-label=\"Import\"",
+    );
+    let file = contract::compile(&file).unwrap();
     let canvas = source.replace("image \"", "canvas surface=meter() aria-label=\"");
     let canvas = contract::compile(&canvas).unwrap();
     for (host, links) in [
@@ -907,13 +929,16 @@ fn image_errors_require_a_provider_and_an_image_target() {
             inspect(&iframe).missing.get("handlers.error-target"),
             Some(&1)
         );
-        use AdmissionHost::{AppKit, Gtk, UIKit};
-        let surfaces = matches!(host, UIKit | AppKit | Gtk);
+        use AdmissionHost::Gtk;
+        let refused = inspect(&file).missing;
+        assert_eq!(refused.contains_key("handlers.file-error"), host != Gtk);
+        assert!(!refused.contains_key("handlers.error-target"));
+        let draws = host != AdmissionHost::Portable;
         assert_eq!(
             inspect(&canvas)
                 .missing
                 .contains_key("handlers.error-target"),
-            !surfaces
+            !draws
         );
     }
     for (host, links) in [

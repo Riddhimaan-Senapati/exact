@@ -526,7 +526,7 @@ component Notes:
     };
     refuse(&bundled, "bundled `app.ibc`");
     let window = "supports plain windows";
-    let inputs = "Remove delivery.json";
+    let inputs = "Remove delivery.json, app.ts, worlds, surfaces and host.macos.store from";
     let native = "supports plain text";
     for file in ["delivery.json", "app.ts"] {
         refuse(&[account[0], account[1], (file, b"")], inputs);
@@ -549,6 +549,7 @@ component Notes:
             window,
         ),
         ("/worlds", json!({"game":"game"}), inputs),
+        ("/surfaces", json!({"meter":"meter_view::Meter"}), inputs),
         ("/host/macos/store", json!(true), inputs),
     ] {
         let mut config: serde_json::Value = serde_json::from_slice(manifest).unwrap();
@@ -1276,6 +1277,42 @@ component App:
                 );
                 assert!(!dir.0.join("stage").exists() && !dir.0.join("origin").exists());
             }
+        }
+    }
+}
+
+/// An update cannot bring a widget, so `exact push` names the one that needs a new binary.
+#[test]
+fn an_ios_update_with_another_widget_is_refused_by_its_name() {
+    for (listed, refused) in [("1", false), ("2", true)] {
+        let (mut f, bootstrap) = ios_fixture();
+        let name = |digest: &str| format!("{}card#{digest}", exact_delivery::IOS_WIDGET);
+        let mut boot: serde_json::Value = serde_json::from_slice(&bootstrap).unwrap();
+        let mut installed = f.envelope.linked_capabilities.clone();
+        installed.insert(name("1"));
+        boot["linked_capabilities"] = serde_json::json!(installed);
+        f.envelope.linked_capabilities.insert(name(listed));
+        let state = [("evolution.json", STATE)];
+        let now = f.root.issued_at + 15;
+        let pair = Pair::signed(
+            &f,
+            now,
+            boot.to_string().into_bytes(),
+            [(1, &state), (2, &state)],
+        );
+        let (out, _) = super::run(CHECK, &pair.inputs());
+        assert_eq!(
+            out.verdict == Verdict::Findings,
+            refused,
+            "{:?}",
+            out.findings
+        );
+        if refused {
+            let why = &out.findings[0].message;
+            assert!(
+                why.contains("widget card, which only a new binary can change"),
+                "{why}"
+            );
         }
     }
 }

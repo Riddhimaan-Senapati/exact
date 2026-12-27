@@ -1,5 +1,6 @@
 //! Prepare the graph, work and mounted scene in the same core turn.
 use super::*;
+use exact_core::SmallSort;
 use exact_core_data::cell;
 use exact_core_eval::ResourcePart;
 
@@ -22,6 +23,13 @@ fn pair_modal_blurs(commands: &mut [(String, Vec<Value>)]) {
     }
 }
 
+pub(super) fn mode_pin(field: Field) -> bool {
+    matches!(
+        field,
+        Field::Style(exact_core::style_ir::StylePropId::MODE, _)
+    )
+}
+
 impl StyleTarget {
     pub(super) fn publish(
         &self,
@@ -33,6 +41,11 @@ impl StyleTarget {
         refused: &crate::field::RefusedStyle,
     ) -> Result<(), CoreFault> {
         let Self(site, field, forms, view, binding) = self;
+        // A refused pin inherits the enclosing mode, even when every
+        // authored alternative pins an axis.
+        if value.is_none() && mode_pin(*field) {
+            return turn.set_style_value(*site, exact_core::style_ir::StylePropId::MODE, None);
+        }
         let value = value.ok_or(CoreFault::TypeMismatch)?;
         let result = forms.publish(
             value,
@@ -212,6 +225,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         #[cfg(exact_route_results)]
         let mut opening = None;
         let mut turn_did_reset = false;
+        let mut turn_asked = Vec::new();
         let mut pane_styles_before = None;
         let mut settled_view = state.settled.clone();
         let mut refuse = |error, fault| {
@@ -456,7 +470,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 }
             }
             if did_reset && !self.plan.route_guards.is_empty() {
-                settled_view = Default::default();
+                settled_view.clean = None;
+                settled_view.end_answers(&self.plan);
             }
             if let (true, Some(mutations)) = (DATA, &mutation_changes) {
                 staging.mutations::<SELECT>(turn, mutations, &observing, context, &mut locals)?;
@@ -476,7 +491,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     });
                 let live = reply.map(|(resource, value)| (resource, value, true));
                 for (resource, answer, is_live) in owed.chain(live) {
-                    if !state.route_guards.is_empty() {
+                    if !state.route_guards.is_empty() && !state.guards_ask {
                         settled_view.resources.insert(resource);
                     }
                     if SELECT & crate::PAGINATED != 0
@@ -676,7 +691,11 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     let (value, pc) = match outcome {
                         Err(e)
                             if e.refused()
-                                && matches!(binding.target, Destination::Property(_, f, _) if f.unsets_on_refusal()) =>
+                                && match &binding.target {
+                                    Destination::Property(_, f, _) => f.unsets_on_refusal(),
+                                    Destination::Style(style) => mode_pin(style.1),
+                                    _ => false,
+                                } =>
                         {
                             (None, 0)
                         }
@@ -777,7 +796,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 }
                 if writes.reset {
                     did_reset = true;
-                    settled_view.resources.clear();
+                    settled_view.end_answers(&self.plan);
                 }
             }
             let data::Staging {
@@ -789,12 +808,15 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 commands.retain(|(cmd, _)| cmd != "openWindow");
             }
             turn_did_reset = did_reset;
+            if did_reset {
+                turn_asked.extend(questions.keys().copied());
+            }
 
             turn.table_work().count(|c| c.bindings_run += runs as u64);
             let mut region_reads = None;
             if let Some(region) = &state.region {
                 use exact_core_regions::template::Sole;
-                let mut changed: BTreeSet<usize> = candidate.changes.keys().copied().collect();
+                let mut changed = exact_core::small_set(candidate.changes.keys().copied());
                 if clock_changed {
                     changed.insert(clock);
                 }
@@ -988,6 +1010,15 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     }
                 }
             }
+            #[cfg(exact_dials)]
+            if let Some(inks) = &state.dials {
+                crate::dials::stage(&self.plan, turn, inks, paint_rows, |id| {
+                    let slot = state.derives[id.0 as usize]?.slot.0 as usize;
+                    let settled = || &state.graph.slots[slot].value;
+                    let value = candidate.changes.get(&slot);
+                    value.unwrap_or_else(settled).as_number()
+                })?;
+            }
             if let Some(columns) = state.columns::<SELECT>() {
                 (columns.store.lines)(turn, &mut journal);
             }
@@ -1083,6 +1114,12 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                                 .names_search
                                 .zip(id.as_str())
                                 .is_some_and(|(names, id)| names(&self.plan, id)) =>
+                        {
+                            true
+                        }
+                        // A dialog that goes away in this turn has closed.
+                        ("close" | "hidePopover", [id, ..])
+                            if id.as_str().is_some_and(|id| turn.unmounts(id)) =>
                         {
                             true
                         }
@@ -1284,7 +1321,13 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         if turn_did_reset && !self.plan.route_guards.is_empty() {
             self.discard_launches();
         }
-        Ok(self.rested(written))
+        #[cfg(exact_dials)]
+        crate::dials::refill(&mut self.styles, &self.core);
+        let written = self.rested(written);
+        if DATA {
+            self.ask_guards(turn_did_reset, &turn_asked);
+        }
+        Ok(written)
     }
 }
 
@@ -1320,6 +1363,6 @@ pub(super) fn region_refusal(plan: &Plan, e: Trap) -> ActionError {
 pub(super) fn last_writes(writes: &mut Vec<(SlotsId, Value)>) {
     // Stable sorting keeps the final write first within each slot.
     writes.reverse();
-    writes.sort_by_key(|&(id, _)| id);
+    writes.small_sort_by_key(|&(id, _)| id);
     writes.dedup_by_key(|(id, _)| *id);
 }

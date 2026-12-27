@@ -64,7 +64,7 @@ pub fn native_tabs(p: &Plan, photos: bool) -> NativeTabs {
 }
 
 /// Follows the engine's projection. A bound value counts for every word it can take.
-fn select_tab_bars(p: &Plan, photos: bool, include: impl Fn(NodesId) -> bool) -> NativeTabs {
+pub fn select_tab_bars(p: &Plan, photos: bool, include: impl Fn(NodesId) -> bool) -> NativeTabs {
     use exact_core_plan::native_tables::{bundled_tab_icon, remote_tab_icon};
     let mut found = NativeTabs::default();
     if p.routes.iter().filter(|r| r.tab).nth(1).is_none() {
@@ -201,6 +201,11 @@ pub fn plan_uses_button_face(p: &Plan) -> bool {
             exact_kernel_style::generated::button_style(name).is_some()
         })
     })
+}
+
+/// Whether the app needs the device's time or place while it runs.
+pub fn plan_uses_android_wall_clock(p: &Plan) -> bool {
+    exact_origin_state::time::reads_wall_clock(p) || exact_core_plan::shows_time(p)
 }
 
 pub fn plan_uses_android_progress(p: &Plan) -> bool {
@@ -347,8 +352,34 @@ pub fn plan_uses_accent_color(p: &Plan) -> bool {
     binds_style(p, &[StyleId::AccentColor])
 }
 
+/// Whether an `accent-color` in `p` can reach a colour role. A product reads a role only by a name
+/// or a metric in its plan.
+pub(crate) fn follows_accent(p: &Plan) -> bool {
+    use exact_kernel_style::style::{metrics, roles};
+    let follows = |name: &str| {
+        roles::role(name).is_some_and(|id| {
+            [false, true]
+                .iter()
+                .any(|&mac| roles::takes_accent(id, mac))
+        })
+    };
+    let named = |text: &str| {
+        follows(text)
+            || metrics::sheet(text).is_some_and(|sheet| {
+                crate::METRIC_COLUMNS.iter().any(|&column| {
+                    matches!(sheet.value(column), metrics::MetricValue::Text(name) if follows(name))
+                })
+            })
+    };
+    plan_uses_accent_color(p) && p.strings.iter().any(named)
+}
+
 pub fn plan_uses_head(p: &Plan) -> bool {
     p.nodes.iter().any(|n| n.node_type == NodeType::Head as u8)
+}
+
+pub fn plan_uses_status_bar_style(p: &Plan) -> bool {
+    p.bindings.iter().any(|b| b.is_prop(PropId::StatusBarStyle))
 }
 
 pub fn plan_uses_hit_slop(p: &Plan) -> bool {
@@ -373,10 +404,11 @@ pub fn binds_style(p: &Plan, styles: &[StyleId]) -> bool {
 /// Only baked colours can name a role. The release parser for open values reads sRGB pairs.
 pub fn plan_paints_accent(p: &Plan) -> bool {
     use crate::style::{ios_literal, metric_literal_colours};
-    use exact_core_plan::paint::PaintValue::Accent;
+    use exact_core_plan::paint::PaintValue::{Accent, AccentRole};
     use exact_core_plan::{guarded_forms, literal_value, Declaration, Declaration::Paint};
     let accent = |d: Declaration| {
-        (d.in_modes().iter()).any(|d| matches!(d, Paint(op) if matches!(op.value, Accent(_))))
+        let tints = |d: &_| matches!(d, Paint(op) if matches!(op.value, Accent(_) | AccentRole(_)));
+        d.in_modes().iter().any(tints)
     };
     p.bindings.iter().any(|b| {
         let field = b.style_id().and_then(|id| field(id.name()));
@@ -398,9 +430,10 @@ pub fn plan_paints_accent(p: &Plan) -> bool {
 /// decides, these are the tokens of the design and the names in the expression. A role that the
 /// design replaces or that follows the tint is no system colour.
 pub fn system_backgrounds(p: &Plan) -> std::collections::BTreeSet<u8> {
+    use crate::style::{parse_with_roles, Roles};
     use exact_core_plan::{guarded_forms, literal_value, paint::PaintValue, Declaration::Paint};
     use exact_kernel_style::style::roles;
-    let read = |p: &Plan, b: &BindingsRow, v: &Value| crate::style::parse_with_roles(p, b, v, true);
+    let read = |p: &Plan, b: &BindingsRow, v: &Value| parse_with_roles(p, b, v, Roles::Scene);
     let _batch = crate::style::theme_batch::enter(p);
     let mut found = Vec::new();
     for b in p.bindings.iter() {
@@ -548,7 +581,7 @@ pub fn plan_uses_colour_roles(p: &Plan) -> bool {
         PaintField::{Fill, Stroke},
         PaintValue,
     };
-    use crate::style::{parse_with_roles, parse_with_roles_and_themes};
+    use crate::style::{parse_with_roles, parse_with_roles_and_themes, Roles};
     use crate::Declaration::{Clear, Paint, Set};
     use exact_core::style_ir::StyleValue::{Color, ColorPair, Factor, Keyword};
     #[cfg(exact_theme_modes)]
@@ -565,9 +598,8 @@ pub fn plan_uses_colour_roles(p: &Plan) -> bool {
                 return false;
             }
             #[cfg(exact_theme_modes)]
-            if modes::follows(&row) {
-                let mut tuples = 0..row.slices.len as usize;
-                return tuples.any(|t| !crate::style::own_colour(modes::slice(p, &row, t)));
+            if modes::follows(p, &row) {
+                return modes::slices(p, &row).any(|text| !crate::style::own_colour(text));
             }
             let fixed = if row.kind == 0 {
                 crate::style::theme_colour_value(p, trimmed)
@@ -584,7 +616,7 @@ pub fn plan_uses_colour_roles(p: &Plan) -> bool {
         if v.as_str().is_some_and(theme_needs_role) {
             return None;
         }
-        let (decl, read) = parse_with_roles_and_themes(p, b, v, true)?;
+        let (decl, read) = parse_with_roles_and_themes(p, b, v, Roles::Scene)?;
         (!read.iter().any(|name| theme_needs_role(name))).then_some(decl)
     };
     let ink = |d: &crate::Declaration| match d {
@@ -626,7 +658,7 @@ pub fn plan_uses_colour_roles(p: &Plan) -> bool {
 
     let silent = |b: &BindingsRow, v: &Value| {
         matches!(
-            parse_with_roles(p, b, v, true),
+            parse_with_roles(p, b, v, Roles::Scene),
             Some(Clear | Set(Keyword(0 | 1)))
         )
     };
@@ -649,7 +681,10 @@ pub fn plan_uses_colour_roles(p: &Plan) -> bool {
                 return false;
             }
             let inset = binding_literal_value(p, &style).is_some_and(|v| {
-                matches!(parse_with_roles(p, &style, &v, true), Some(Set(Keyword(3))))
+                matches!(
+                    parse_with_roles(p, &style, &v, Roles::Scene),
+                    Some(Set(Keyword(3)))
+                )
             });
             let fallback = fixed_text || inset;
             let Some(ink) = edge.ink else {
@@ -806,6 +841,13 @@ pub fn plan_uses_composition(p: &Plan) -> bool {
     plan_uses_composition_start(p) || plan_uses_composition_end(p) || p.reads_composing()
 }
 
+/// Whether an action of `p` takes the `FocusEvent`, which names the other element of the move.
+pub fn plan_uses_focus_pairs(p: &Plan) -> bool {
+    use exact_plan::EventKind::{Blur, Focus, Focusin, Focusout};
+    let focus = |h: &&exact_plan::HandlersRow| matches!(h.event, Focus | Blur | Focusin | Focusout);
+    p.takes_record(p.handlers.iter().filter(focus), 0, |_| true)
+}
+
 /// Whether `p` declares any editor with literal `field-sizing="content"` (`LLP 1245.001`, `P9`).
 pub fn plan_uses_growing_textarea(p: &Plan) -> bool {
     p.nodes
@@ -890,8 +932,11 @@ pub fn plan_uses_standalone_translate(p: &Plan) -> bool {
 }
 
 /// Select the Android transform table when a painted node reads a translation or planar angle.
+/// A box with a gesture needs it only if its translation can have a percentage.
 pub fn plan_uses_android_transforms(plan: &Plan) -> bool {
+    let mut bindings = plan.bindings.iter().enumerate();
     plan_uses_standalone_translate(plan)
+        || bindings.any(|(i, b)| crate::style::moves_by_percent(plan, i, &b, true))
         || exact_core_plan::presentation::uses_planar_rotation(plan)
 }
 

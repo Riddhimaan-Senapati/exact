@@ -2,11 +2,14 @@ package exact.android
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.ColorFilter
+import android.graphics.PixelFormat
+import android.graphics.RenderNode
+import android.graphics.drawable.Drawable
+import android.view.ViewGroup
 import java.lang.ref.WeakReference
 import java.nio.ByteBuffer
 import kotlin.math.abs
-import kotlin.math.max
-import kotlin.math.min
 
 internal const val SHARED_ELEMENTS = true
 
@@ -23,7 +26,7 @@ private class Look(val x: Float, val y: Float, val width: Float, val height: Flo
     /** The same element on a page that the preview of Back has scaled and moved. */
     fun on(page: FloatArray): Look {
         val (scale, dx, dy) = page
-        return Look(x * scale + dx, y * scale + dy, width * scale, height * scale, FloatArray(4) { radii[it] * scale }, background)
+        return Look(x * scale + dx, y * scale + dy, width * scale, height * scale, FloatArray(8) { radii[it] * scale }, background)
     }
 }
 
@@ -43,6 +46,12 @@ internal class SharedElements {
 
     /** The canvas, whose preview of Back also moves the pages. */
     var view: ExactCanvasView? = null
+        set(value) {
+            layer?.let { (field?.parent as? ViewGroup)?.overlay?.remove(it) }
+            layer = null
+            field = value
+        }
+    private var layer: FlightLayer? = null
 
     /** The page that a Back gesture let go: its scale, and the offset that places it, in dp. */
     var held: FloatArray? = null
@@ -81,7 +90,7 @@ internal class SharedElements {
         holders = now
         // Read each start first, while the flights that end here still show how their element looks.
         val starts = ArrayList<Pair<Int, Look>>()
-        if (!whole && !(MOTION_TRANSACTION && scene.still) && (held != null || view?.predictiveBack?.isActive != true)) {
+        if (!whole && !(MOTION_TRANSACTION && scene.still) && (held != null || view?.predictiveBack?.let { it.isActive && !it.sliding } != true)) {
             for ((name, holder) in now) {
                 val old = before[name] ?: continue
                 if (holder == null || holder.id == old.id && holder.generation == old.generation) continue
@@ -90,10 +99,15 @@ internal class SharedElements {
         }
         prune(scene)
         for ((id, from) in starts) fly(scene, checkNotNull(scene.nodeById(id)), from)
-        if (held != null && flying) view?.letGoOfPage()
-        held = null
         leaving.clear()
         pictures.keys.retainAll(names.values.toSet())
+    }
+
+    /** Once the boxes have begun to move, forget the flights that had nothing to animate. */
+    fun settle(scene: SceneState) {
+        prune(scene)
+        if (flying && (held != null || view?.predictiveBack?.sliding == true)) view?.letGoOfPage()
+        held = null
     }
 
     /** Forget the flights that have ended or whose element no longer shows its name. */
@@ -107,14 +121,16 @@ internal class SharedElements {
     private fun fly(scene: SceneState, node: SceneNode, from: Look) {
         val to = look(scene, node.id) ?: return
         if (!scene.isCanvasOnly(node)) return
-        val flight = Flight(node.shownX + from.x - to.x, node.shownY + from.y - to.y, from)
+        val start = if (node.kind == KIND_TEXT && scene.layoutMotion.hasTransition(node.id)) node.leadingAt(from) else from
+        val flight = Flight(node.shownX + start.x - to.x, node.shownY + start.y - to.y, start)
         flights[node.id] = flight
-        scene.layoutMotion.fly(node, flight.x, flight.y, from.width, from.height, EASE)
+        if (layer == null) layer = view?.let { raise(scene, it) }
+        scene.layoutMotion.fly(node, flight.x, flight.y, start.width, start.height, EASE)
     }
 
     /** End every flight at once. */
     fun land(scene: SceneState) {
-        for (id in flights.keys) scene.layoutMotion.remove(id)
+        for (id in flights.keys) scene.layoutMotion.land(id)
         flights.clear()
     }
 
@@ -133,6 +149,12 @@ internal class SharedElements {
         return ready
     }
 
+    /** Draw the flying elements with the canvas, or above its page once they have a layer there. */
+    fun paint(scene: SceneState, canvas: Canvas, view: ExactCanvasView) {
+        val layer = layer
+        if (layer == null) view.drawFlights(scene, canvas) else if (canvas.isHardwareAccelerated) layer.record()
+    }
+
     /**
      * Draw the flying elements. Each keeps the width of its layout and is scaled to the box it has now, so what it
      * holds grows with it. Its height, corners and background change on the way.
@@ -143,7 +165,7 @@ internal class SharedElements {
             val box = node.layoutSample ?: continue
             if (node.width <= 0f || node.shownWidth <= 0f) continue
             val at = scene.origin(node)
-            val radii = floatArrayOf(node.radiusTL, node.radiusTR, node.radiusBR, node.radiusBL)
+            val radii = node.radii()
             val background = node.bgColor
             val (width, height) = box[2] to box[3]
             val shown = flight.look(node)
@@ -154,7 +176,7 @@ internal class SharedElements {
             try {
                 box[2] = node.width.toDouble()
                 box[3] = height / scale
-                node.wear(FloatArray(4) { shown.radii[it] / scale }, shown.background)
+                node.wear(FloatArray(8) { shown.radii[it] / scale }, shown.background)
                 body(node, node.width * density, (box[3] * density).toFloat())
             } finally {
                 box[2] = width
@@ -183,13 +205,62 @@ internal class SharedElements {
     }
 }
 
-private fun SceneNode.radii() = floatArrayOf(radiusTL, radiusTR, radiusBR, radiusBL)
+private fun ExactCanvasView.drawFlights(scene: SceneState, canvas: Canvas) =
+    scene.shared.draw(scene, canvas, primitives.density) { node, width, height ->
+        drawNodeBody(canvas, node, width, height, childrenCanCache = false, childCacheDepth = 1)
+    }
+
+/** Draws the flying elements over the fields of the page, which are views above the canvas. */
+private class FlightLayer(private val scene: SceneState, private val canvasView: ExactCanvasView) : Drawable() {
+    /** What the canvas drew last. A new recording shows without another drawing of the page. */
+    private val picture = RenderNode("flights")
+
+    fun record() {
+        picture.setPosition(0, 0, canvasView.width, canvasView.height)
+        val canvas = picture.beginRecording()
+        try {
+            canvasView.drawFlights(scene, canvas)
+        } finally {
+            picture.endRecording()
+        }
+    }
+
+    override fun draw(canvas: Canvas) {
+        canvas.save()
+        canvas.translate(canvasView.x, canvasView.y)
+        if (canvas.isHardwareAccelerated) canvas.drawRenderNode(picture) else canvasView.drawFlights(scene, canvas)
+        canvas.restore()
+    }
+
+    override fun setAlpha(alpha: Int) {}
+    override fun setColorFilter(filter: ColorFilter?) {}
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity() = PixelFormat.TRANSLUCENT
+}
+
+private fun raise(scene: SceneState, canvasView: ExactCanvasView): FlightLayer? {
+    val page = canvasView.parent as? ViewGroup ?: return null
+    return FlightLayer(scene, canvasView).also {
+        page.overlay.add(it)
+        page.invalidate()
+    }
+}
+
+private fun SceneNode.radii() = radii(FloatArray(8))
+
+/** The element as it is laid out, with the middle of its leading edge where the other one had it. */
+private fun SceneNode.leadingAt(other: Look): Look {
+    val left = if (flags and FLAG_LAYOUT_RTL != 0) other.x + other.width - width else other.x
+    return Look(left, other.y + (other.height - height) / 2, width, height, radii(), bgColor)
+}
 
 private fun SceneNode.wear(radii: FloatArray, background: Int) {
     radiusTL = radii[0]
-    radiusTR = radii[1]
-    radiusBR = radii[2]
-    radiusBL = radii[3]
+    radiusTR = radii[2]
+    radiusBR = radii[4]
+    radiusBL = radii[6]
+    val down = FloatArray(4) { radii[2 * it + 1] }
+    radiiY = down.takeIf { (0..3).any { i -> down[i] != radii[2 * i] } }
     bgColor = background
 }
 
@@ -202,7 +273,7 @@ private fun Flight.look(node: SceneNode, x: Float = 0f, y: Float = 0f): Look {
     val way = end[side] - start[side]
     val part = if (way == 0f) 1f else ((shown[side] - start[side]) / way).coerceIn(0f, 1f)
     val radii = node.radii()
-    for (i in 0..3) radii[i] = from.radii[i] + (radii[i] - from.radii[i]) * part
+    for (i in radii.indices) radii[i] = from.radii[i] + (radii[i] - from.radii[i]) * part
     return Look(x, y, shown[2], shown[3], radii, mix(from.background, node.bgColor, part))
 }
 
@@ -217,15 +288,6 @@ private fun mix(from: Int, to: Int, part: Float): Int {
     return (Math.round(a + b) shl 24) or channel(16) or channel(8) or channel(0)
 }
 
-private inline fun SceneState.anyAbove(node: SceneNode, test: (SceneNode) -> Boolean): Boolean {
-    var at: SceneNode? = node
-    while (at != null) {
-        if (test(at)) return true
-        at = nodeById(at.parentId)
-    }
-    return false
-}
-
 /** Whether the element belongs to a page in view. A dialog has a window of its own. */
 private fun SceneState.isPresented(node: SceneNode) = !anyAbove(node) { it.isCovered || it.isDialogRoot }
 
@@ -233,39 +295,4 @@ private fun SceneState.isPresented(node: SceneNode) = !anyAbove(node) { it.isCov
 private fun SceneState.isCanvasOnly(node: SceneNode): Boolean = when (node.kind) {
     KIND_FIELD, KIND_VIDEO, KIND_FRAME, KIND_NATIVE_VIEW -> false
     else -> !(NATIVE_CONTROLS && node.nativeControl) && node.children.all { id -> nodeById(id)?.let(::isCanvasOnly) != false }
-}
-
-/** The top left corner of the element in the window, in dp. */
-private fun SceneState.origin(node: SceneNode): FloatArray {
-    var x = 0f
-    var y = 0f
-    anyAbove(node) {
-        if (it !== node && it.isScrollable) {
-            x -= it.scrollX
-            y -= shownScrollY(it)
-        }
-        x += it.shownX + transforms.dx(it) + (columnOf(it.id)?.colX ?: 0f)
-        y += it.shownY + transforms.dy(it)
-        false
-    }
-    return floatArrayOf(x, y)
-}
-
-/** Whether the boxes that clip the element leave any of it in view. */
-private fun SceneState.isInView(node: SceneNode, x: Float, y: Float): Boolean {
-    var left = x
-    var top = y
-    var right = x + node.shownWidth
-    var bottom = y + node.shownHeight
-    anyAbove(node) {
-        if (it !== node && (it.isScrollable || it.clipEnabled || it.parentId == 0)) {
-            val (boxX, boxY) = origin(it)
-            left = max(left, boxX)
-            top = max(top, boxY)
-            right = min(right, boxX + it.shownWidth)
-            bottom = min(bottom, boxY + it.shownHeight)
-        }
-        false
-    }
-    return right - left >= 1f && bottom - top >= 1f
 }

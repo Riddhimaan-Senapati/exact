@@ -268,22 +268,24 @@ export function modules(rows = {}, bound = {}, views = {}, events = {}, options 
       return entry.impl[op](args[0], signal);
     });
     /*}else{*//*}waits*/
+    // Calls take turns. A cancelled call may never settle, so it gives up its turn at once.
     /*login{*/const login = extension === "app" && options.login?.();
-    /*}else{*//*}login*/const run = callQueue.then(async () => {
+    /*}else{*//*}login*/const turn = callQueue, run = turn.then(async () => {
+      // app.ts can give up on this call while it is queued, or while its package loads.
+      signal?.throwIfAborted();
       /*login{*/if (login) login.signal.throwIfAborted();
       /*}else{*//*}login*/const entry = await ensure(extension);
       /*login{*/if (login) login.signal.throwIfAborted();
       /*}else{*//*}login*/if (!entry || destroyed) throw new Error("module-destroyed");
       const fn = entry.impl?.[op];
       if (typeof fn !== "function") throw new Error(`module-operation-missing: ${extension}.${op}`);
-      // app.ts gave up on this call while it was queued.
       signal?.throwIfAborted();
       return signal ? fn(args[0], signal) : fn(...args);
     });
     /*reads{*/
     // The browser can ask the person before it reads the clipboard. Later calls must not wait for that.
     if (extension === "clipboard" && op === "readText") return run;
-    /*}else{*//*}reads*/callQueue = run.catch(() => {});
+    /*}else{*//*}reads*/callQueue = turn.then(() => signal ? signal.aborted || Promise.race([run, new Promise(done => signal.addEventListener("abort", done, {once: true}))]) : run).catch(() => {});
     return run;
   };
   /*typed{*/
@@ -294,7 +296,7 @@ export function modules(rows = {}, bound = {}, views = {}, events = {}, options 
     if (command) {
       const matches = [...mountedViews].filter(([node, s]) => node.isConnected &&
         s.tag === command.tag && JSON.parse(s.propsJson)["@exact:id"] === options.target);
-      if (matches.length !== 1) throw Error("missing or ambiguous view command target");
+      if (matches.length !== 1) throw Error("missing or ambiguous view command target"/*answers{*/, {cause: "targetGone"}/*}else{*//*}answers*/);
       target = [...matches[0], matches[0][1].revision];
     }
     /*}else{*//*}local*/const entry = await ensure(extension);
@@ -303,11 +305,17 @@ export function modules(rows = {}, bound = {}, views = {}, events = {}, options 
       const [node, s, revision] = target;
       if (revision !== s.revision || !s.ready || s.destroyed || mountedViews.get(node) !== s || !node.isConnected ||
           node.closest("[inert],[hidden],[aria-hidden=true]") || !node.getClientRects().length)
-        throw Error("view command target retired or hidden");
+        throw Error("view command target retired or hidden"/*answers{*/, {cause: "targetGone"}/*}else{*//*}answers*/);
       const {target: _, ...args} = options;
       const schema = s.mod.__exact.commands?.[s.viewName]?.[command.command];
       if (!schema) throw Error("unknown view command");
-      return s.instance.command(command.command, mapFields(s.mod.__exact, schema, args, false));
+      /*answers{*/if (Array.isArray(schema)) {
+        const answer = await s.instance.command(command.command, mapFields(s.mod.__exact, schema[0], args, false));
+        // The view can go away while its command waits. Another one may stand in its place.
+        if (s.destroyed || mountedViews.get(node) !== s) throw Error("view command target retired", {cause: "targetGone"});
+        return convert(s.mod.__exact, schema[1], answer, true);
+      }
+      /*}else{*//*}answers*/return s.instance.command(command.command, mapFields(s.mod.__exact, schema, args, false));
     }
     /*}else{*//*}local*/const {impl, mod} = entry, api = mod.__exact/*streams{*/ ?? standardStreams[extension]/*}else{*//*}streams*/;
     const fn = impl?.[op];

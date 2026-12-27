@@ -157,6 +157,13 @@ fn seeded_sources(
         "a limited textarea must insert its own paste",
     );
     seed(
+        "split-grapheme",
+        "FieldGraphemes.swift",
+        "guard events & 32 != 0",
+        "guard !$active, events & 32 != 0",
+        "paste Aか\u{3099} kept Aか",
+    );
+    seed(
         "late-mark",
         "Links.swift",
         "limitMark { super.setMarkedText($0, selectedRange: $1) }",
@@ -171,10 +178,24 @@ fn seeded_sources(
         "only a changed smart typing setting must refresh editor 1",
     );
     seed(
+        "kept-spaces",
+        "Links.swift",
+        "|| input.smartInsertDeleteType != spacing",
+        "|| !$active && input.smartInsertDeleteType != spacing",
+        "only a changed smart typing setting must refresh editor 1",
+    );
+    seed(
+        "kept-predictions",
+        "Links.swift",
+        "(input.inlinePredictionType == .no) != off",
+        "(input.inlinePredictionType == .no) != off, !$active || off",
+        "editor 1 has the wrong writing suggestions for 1",
+    );
+    seed(
         "secure-quotes",
         "Links.swift",
-        "r.secure != 0 ? 3 : r.substitutions_off",
-        "r.secure != 0 && !$active ? 3 : r.substitutions_off",
+        "r.secure != 0 ? 19 : r.substitutions_off",
+        "r.secure != 0 && !$active ? 19 : r.substitutions_off",
         "reapplying identical secure input traits must not reload the keyboard",
     );
     seed(
@@ -367,6 +388,14 @@ fn seeded_sources(
         "($active ? .left : textAlignment($0.alignment - 1))",
         ("alignment", "textarea lost its right alignment"),
         ("field-alignment", "field lost its right alignment"),
+    );
+    editor(
+        "Links.swift",
+        "input",
+        "oldView !== inputView",
+        "!$active && oldView !== inputView",
+        ("input-mode", "textarea missed the switch to keyboard 1"),
+        ("field-input-mode", "input missed the switch to keyboard 1"),
     );
     editor(
         "Links.swift",
@@ -624,7 +653,7 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
         .unwrap();
     let links = dir.join("Links.swift");
     let methods = [
-        text_input_hints(true, true).as_str(),
+        text_input_hints(true, true, true).as_str(),
         TEXT_INPUT_ALIGNMENT,
         TEXT_INPUT_DIRECTION,
     ]
@@ -716,7 +745,11 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
     ]
     .map(|file| swift.join(file))
     .to_vec();
+    sources.push(manifest.join("../keyboard/LeavingField.swift"));
+    sources.push(manifest.join("../fonts/FaceOptionsStub.swift"));
     sources.push(manifest.join("../controls/FieldLength.swift"));
+    sources.push(manifest.join("../controls/FieldLimit.swift"));
+    sources.push(manifest.join("../controls/FieldGraphemes.swift"));
     sources.push(manifest.join("../controls/FieldPaste.swift"));
     sources.push(manifest.join("tests/s2_textarea/Length.swift"));
     sources.push(manifest.join("tests/s2_textarea/Normalization.swift"));

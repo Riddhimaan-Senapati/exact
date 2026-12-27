@@ -442,6 +442,37 @@ fn router_without_native_header_typechecks_with_minimal_scene() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn a_plain_route_sheet_typechecks_with_its_scene_header() {
+    let config = super::MacosAppConfig::defaults_for("Picker");
+    let source = r#"routes nav:
+  edit "/" Editor:
+    pick "/pick" modal Picker
+component App:
+  view:
+    main navigationKey=`${top(nav).id}`:
+      outlet
+component Editor:
+  state deck = "Inbox"
+  action choose(value: string):
+    deck = value
+  action show:
+    nav = push(nav, path("pick"), result=choose)
+  view:
+    button deck press=show
+component Picker:
+  action select:
+    nav = back(nav, result="Travel")
+  view:
+    button "Travel" press=select
+"#;
+    let plan = contract::compile(source).unwrap();
+    let selected = super::select_for_plan(&plan, &config, true);
+    assert!(selected.route_sheets);
+    typecheck_host(&config, selected);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn account_links_typecheck_with_host_sources() {
     let dir = super::root().join("apps/notes/release");
     let titled = tempfile::tempdir().unwrap();
@@ -932,6 +963,7 @@ fn compiled_plan_and_app_bindings_decide_reuse() {
     for (file, text, binding) in [
         ("delivery.json", "", "delivery"),
         ("app.json", actor, "data_actor"),
+        ("app.ts", "import { read } from \"exact:secrets\";\nexport const grants = \"secret.keep totp.entries\";\nexport const probe = () => read(\"totp.entries\");\n", "secrets"),
     ] {
         fs::write(dir.join(file), text).unwrap();
         let (_, report) = requirements(&app, &config, dir, false);
@@ -1384,4 +1416,33 @@ component App:
             .1
             .contains("services.registerPickedFiles"));
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn exact_build_compiles_in_the_folder_of_the_app_for_every_output() {
+    use super::{build_artifacts, MacosBuildOptions, ReleaseOptions, DEFAULT_OUT};
+    let app = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let write = |name: &str, text: &str| fs::write(app.path().join(name), text).unwrap();
+    write("app.contract", "component App:\n  view:\n    text \"Hi\"\n");
+    write("app.json", r#"{"app":{"id":"dev.example.hi","name":"Hi"}}"#);
+    // The build refuses this file after it has chosen where to compile.
+    write("delivery.json", "{}");
+    let options = MacosBuildOptions {
+        release: true,
+        unsigned: true,
+        out_dir: Some(out.path().into()),
+        ..Default::default()
+    };
+    let caches = app.path().join(DEFAULT_OUT).join("work/.mac-build.lock");
+    for shares_caches in [false, true] {
+        let release = ReleaseOptions {
+            shares_caches,
+            ..Default::default()
+        };
+        assert!(build_artifacts(app.path(), &options, &release).is_err());
+        assert_eq!(caches.exists(), shares_caches);
+    }
+    assert!(out.path().join("work/.mac-build.lock").exists());
 }

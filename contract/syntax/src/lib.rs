@@ -73,15 +73,17 @@ pub use midi::MidiStep;
 pub use module_decl::{ModuleDecl, ModuleKind, PlatformWords};
 pub use normalize_vnext::sizing::{check_style_name, sized_components};
 pub use normalize_vnext::{
-    normalize_merged, normalize_selected, BOUND_DIALOG_CLOSE, BOUND_DIALOG_SET, COMPUTED_SIZE,
-    EXACT_RM_RESOURCE, EXACT_RM_SHAPE, STYLE_PROPS, STYLE_SHORTHANDS,
+    normalize_merged, normalize_selected, BOUND_DIALOG_CLOSE, BOUND_DIALOG_SET, BOUND_DIALOG_VALUE,
+    COMPUTED_SIZE, EXACT_RM_RESOURCE, EXACT_RM_SHAPE, STYLE_PROPS, STYLE_SHORTHANDS,
 };
 pub use notfound::implicit_notfound;
 pub use parser::{
     is_launch, is_reserved, parse, parse_source, parse_source_all, parse_source_partial,
     parse_source_partial_raw, same_launch, Partial, SyntaxError,
 };
-pub use platform_arms::{platform_view, select_platform};
+pub use platform_arms::{
+    compares_platform, platform_closes, platform_view, select_platform, select_platform_files,
+};
 pub use sequence::Sequence;
 pub use share::share_calls;
 pub use spans::VisitSpans;
@@ -186,6 +188,7 @@ impl std::fmt::Display for Span {
 /// `syntax-call-ambiguous`).
 pub const HOST_COMMANDS: &[&str] = &[
     "blur",
+    "copyImage",
     "copyText",
     "deliveryActivate",
     "deliveryCheck",
@@ -235,7 +238,7 @@ pub const HOST_COMMANDS: &[&str] = &[
     // `replyMessage(e.id, text)` answers the document that sent the `FrameMessage` `e`.
     "replyMessage",
     // @ref LLP 1020.002 D7 — WebDriver BiDi's `browsingContext.captureScreenshot`:
-    // a picture of the frame's guest into an `app:/` file, answered by `capture=`.
+    // a picture of a canvas or a frame's guest into an `app:/` file, answered by `capture=`.
     "captureScreenshot",
     // @ref LLP 1020.002 D11 — `<webview>.openDevTools()`: the platform's inspector for the
     // frame's guest, in a window of its own.

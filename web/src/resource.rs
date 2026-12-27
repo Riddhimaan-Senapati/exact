@@ -145,6 +145,7 @@ fn transactional_fact(plan: &Plan) -> bool {
         // Two reads with fixed arguments trade an answer when a gate opens.
         || sources::shares_answers(plan) && plan.resources.iter().any(|r| !r.gate.is_empty())
         || !sources::failures(plan).current.is_empty()
+        || sources::failures(plan).message
         || plan
             .resources
             .iter()
@@ -285,6 +286,7 @@ impl<'a> NodeContext<'a> {
         crate::projection::nodes::input_attributes(plan, node_id, tag, role, |name, value| {
             attrs.push(format!("'{name}':'{value}'"));
         });
+        census.sides.pair |= crate::live_replies::pairs_face_colors(plan, id);
         let mut editor = crate::live_replies::editor(plan, id, tag, &mut attrs);
         let mut style_parts = crate::bindings::styles::Parts::default();
         let (mut split_key, mut split_width, mut split_ask) = (None, None, String::new());
@@ -299,7 +301,7 @@ impl<'a> NodeContext<'a> {
         let level = shape.map(|(_, site)| site.level);
         let site_expr = || level.map_or_else(|| id.to_string(), |level| format!("s[{level}]"));
         if let Some((name, paint)) = census.pointer.marker(id as u32) {
-            census.paired_paint |= paint.paired;
+            census.sides |= paint.sides;
             attrs.push(format!("'{name}':{}", site_expr()));
         }
         let mut pin = String::new();
@@ -863,8 +865,17 @@ impl<'a> NodeContext<'a> {
             {
                 let (prefix, early) =
                     events::parameters(plan, &h, event, window.is_some(), read.as_deref())?;
-                capture = props::idref::field::read_authored(plan, &early);
-                body = props::idref::field::read_authored(plan, &prefix) + &body;
+                let authored = props::idref::field::authored(plan);
+                capture = props::idref::field::read_authored(authored.clone(), &early);
+                body = props::idref::field::read_authored(authored, &prefix) + &body;
+            }
+            if h.event == EventKind::Press {
+                let label = crate::press_keys::label(plan, &node);
+                if shape.is_some() {
+                    body.insert_str(0, label);
+                } else {
+                    capture.insert_str(0, label);
+                }
             }
             let mode_arg = crate::window_mode::argument(plan);
             press = if let Some((shapes, _)) = shape {
@@ -953,6 +964,9 @@ impl<'a> NodeContext<'a> {
         } else if let Some(markup) = crate::static_pages::live_node_markup(plan, id, census)? {
             census.layout_defaults.markdown.include(&markup);
             Some(format!("children:{}", markup.rows(id)))
+        } else if crate::option_lines::has(plan, id) && tag != "select" {
+            plan.facts.live_rows.borrow_mut().lines = true;
+            text.map(|t| format!("...{}('{id}'+k,{t})", crate::option_lines::ROW))
         } else {
             text.map(|t| crate::live_replies::content(plan, id, t))
         };
@@ -966,8 +980,12 @@ impl<'a> NodeContext<'a> {
                         crate::drawing::children(plan, &node, id, scope, census, children);
                     let blank = tag == "select" && !crate::projection::nodes::several(plan, id);
                     let children = if blank {
+                        let button = crate::control_emission::optional(
+                            crate::option_lines::has(plan, id),
+                            || crate::option_lines::button_row(id) + ",",
+                        );
                         format!(
-                            "[{{tag:'option',key:'b{id}'+k,attrs:{{'data-control-blank':'',role:'none',hidden:'',disabled:''}},text:''}},...{children}]"
+                            "[{button}{{tag:'option',key:'b{id}'+k,attrs:{{'data-control-blank':'',role:'none',hidden:'',disabled:''}},text:''}},...{children}]"
                         )
                     } else {
                         children
@@ -1255,7 +1273,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
         .iter()
         .map(|r| {
             plan.fetch_named(plan.str(r.source))
-                .ok_or("resource needs a declared source")
+                .ok_or(sources::UNDECLARED)
         })
         .collect::<Result<Vec<_>, _>>()?;
     let simple_get = fetches.iter().all(|f| {

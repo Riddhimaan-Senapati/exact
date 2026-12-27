@@ -589,6 +589,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     pub fn end_kept(&mut self) {
         if let Some(state) = self.state.as_mut() {
             state.end_kept();
+            state.settled.clean = None;
+            state.settled.end_answers(&self.plan);
         }
     }
     /// Whether the answer to `cap` may be kept: no `reset` came after its request.
@@ -610,6 +612,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     }
 
     pub fn take_http(&mut self) -> Vec<IssuedHttp> {
+        #[cfg(exact_live_reads)]
+        self.pause_feeds();
         self.data_mut().map_or_else(Vec::new, |d| d.take_http())
     }
 

@@ -450,6 +450,7 @@ pub(crate) struct OwnerPolicy {
     pub vertical_bar: bool,
     pub sidebar: bool,
     pub bar_width: bool,
+    pub bar_guide: bool,
     pub view_geometry: bool,
     pub document_regions: bool,
     pub inspector: bool,
@@ -458,6 +459,7 @@ pub(crate) struct OwnerPolicy {
     pub reorder_credit: bool,
     pub section_reorder: bool,
     pub element_scroll: bool,
+    pub resize_end: bool,
     pub smooth_end: bool,
     pub smooth_row: bool,
     pub scroll_policy: bool,
@@ -543,9 +545,12 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
         insets,
         reloadable: false,
         bar_width,
+        bar_guide: exact_core_plan::geometry_bar_guide(plan),
         vertical_bar,
         sidebar,
-        view_geometry: exact_core_plan::geometry_view(plan) || selection::view_region_styles(plan),
+        view_geometry: exact_core_plan::geometry_view(plan)
+            || selection::view_region_styles(plan)
+            || selection::readable_rows(plan),
         arrangement,
         route_bar: hatch("navigation-bar"),
         edge_bar: selection::scroll_edge_bar(plan),
@@ -582,10 +587,14 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
         scroll_indicators: selection::scroll_indicators(plan),
         scroll_drag_start: selection::scroll_drag_start(plan),
         scroll_changes: listens(exact_plan::EventKind::Scroll),
-        scroll_completion: listens(exact_plan::EventKind::Scrollend),
+        scroll_completion: listens(exact_plan::EventKind::Scrollend)
+            || exact_core_plan::presentation::has_swipe_toggles(plan),
         reorder_credit: insets.scroll_credit && has(PropId::ReorderFor),
         section_reorder: exact_core_plan::lists::uses_section_reorder(plan),
         element_scroll: exact_core_link::plan_uses_element_scroll(plan),
+        resize_end: exact_core_plan::any_command(plan, |name, n| {
+            name == "scrollIntoView" && n == 4
+        }),
         smooth_end: selection::smooth_end_reveal(plan),
         smooth_row: selection::smooth_row_reveal(plan),
         keep_height: owner_keyboard
@@ -836,7 +845,7 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
     let drag = hooks.hrefs && hooks.drag_links;
     swift_sources! { out;
         hooks.hrefs && (hooks.drag_links || hooks.spring_links) => [include_str!("../../../swift/LinkHit.swift")];
-        hooks.hrefs && (hooks.drag_links || hooks.menu_interactions) => [include_str!("../../../swift/LinkPreview.swift")];
+        hooks.menu_interactions || (hooks.hrefs && hooks.drag_links) => [include_str!("../../../swift/LinkPreview.swift")];
         drag => [
             include_str!("../../../motion/LocalTransfer.swift"),
             include_str!("../../../swift/LinkOffer.swift"),
@@ -863,6 +872,14 @@ class RouteStack: UINavigationController {
 }
 "#] else "typealias RouteStack = UINavigationController\n";
         hooks.route_zoom => [include_str!("../../../swift/RouteZoom.swift")];
+        hooks.shared_elements => [include_str!("../../../motion/SharedElements.swift")];
+        hooks.shared_elements && hooks.images => [r#"
+/// Until it has its own pixels, an image shows those of the one that it shares a name with.
+func lendPixels(_ view: UIView, from source: UIView) {
+  guard let view = view as? SceneImageView, view.displayedImage == nil else { return }
+  view.displayedImage = (source as? SceneImageView)?.displayedImage
+}
+"#];
         route_bar => [include_str!("../../../panes/RouteBar.swift")]
             else "typealias WindowScreen = ClockScreen\n";
         hooks.page_grounds && hooks.appearance => [include_str!("../../../swift/ClockScreen.swift")]
@@ -1054,16 +1071,21 @@ fn no_chrome_badges(out: &mut String) {
 }
 
 /// Give isolated fold tests the same hooks as a linked app.
-pub fn emit_fold_hooks(appearance: bool) -> String {
+pub fn emit_fold_hooks(appearance: bool, scroll: bool) -> String {
     let mut out = String::from("import UIKit\n");
     let hooks = super::SwiftHooks {
         fold_env: true,
+        scroll,
+        native_hints: scroll,
         typography: true,
         appearance,
         ..Default::default()
     };
     hooks.emit_fold_hooks_body(&mut out);
     hooks.emit_scroll_links(&mut out);
+    if scroll {
+        out += super::super::list_placement::WINDOWED;
+    }
     out
 }
 
@@ -1119,8 +1141,19 @@ impl super::SwiftHooks {
             self.snap && (dynamic || exact_core_plan::presentation::has_swipe_groups(plan));
         sources.swift(self.swipe_actions, "list-placement/SwipeRow");
         sources.swift(self.swipe_actions, "swift/SwipeActions");
+        let rests = dynamic || exact_core_plan::presentation::has_swipe_toggles(plan);
+        sources.swift(self.snap && self.row_recycle && rests, "swift/SwipeRest");
+        sources.swift(
+            self.snap && self.row_recycle && self.appearance,
+            "list-placement/PageReuse",
+        );
         if self.grouped_rows {
             sources.push(crate::root().join("apple/swift/GroupedLines.swift"));
+            sources.swift(true, "list-placement/GroupedTitle");
+            sources.swift(
+                dynamic || selection::readable_rows(plan),
+                "list-placement/ReadableLines",
+            );
             self.delete_rows =
                 self.snap && (dynamic || exact_core_plan::presentation::has_grouped_delete(plan));
             sources.swift(self.delete_rows, "swift/DeleteDismissal");
@@ -1170,7 +1203,7 @@ public func exactUIKitGroupedInsets(
             }
         } else {
             out.push_str(r#"struct GroupedLines {
-  @inline(__always) func apply(_ host: SessionView, _ snapshot: Snapshot, _ touched: Set<UInt32>, _ ancestors: Set<UInt32>) {}
+  @inline(__always) func apply(_ host: SessionView, _ snapshot: Snapshot, _ touched: Set<UInt32>, _ ancestors: Set<UInt32>, _ sites: some Sequence<ExactSceneSite>) {}
   @inline(__always) func retire(_ id: UInt32, _ departing: Bool) {}
 }
 "#);
@@ -1350,7 +1383,8 @@ pub(crate) fn attach_effect_hosts(
         hooks.vector_colours = exact_vector::uikit_system_colors(plan);
     }
     hooks.vector_motion = enabled(exact_vector::uikit_moves);
-    hooks.vector_loops = enabled(exact_vector::has_loops);
+    hooks.vector_loops =
+        enabled(|plan| exact_vector::has_loops(plan, exact_vector::Catalogue::Uikit));
     if !canvas && reloadable {
         hooks.background_colours = crate::build::system_colours::all();
     } else if !canvas {

@@ -82,7 +82,9 @@ extension SessionView {
     let subtitle = buttonSubtitle(self, snapshot, id, ids, face)
     let title = subtitle?.title ?? (caption.first != nil ? caption.title : nil)
     let titleNode = caption.first ?? id
-    let explicitFont = snapshot.font(titleNode) != nil ? platformFont(titleNode) : nil
+    let traits = traitCollection
+    let explicitFont =
+      snapshot.font(titleNode) != nil ? measuredTitleFont(platformFont(titleNode), traits) : nil
     // Two lines of different colours paint themselves over the colour of the button.
     let inkNode = subtitle?.sharesInk == false ? nil : caption.first
     let ink = snapshot.buttonTitleInk(inkNode, button: id)
@@ -116,7 +118,6 @@ extension SessionView {
     #else
       let (imageKey, hasSymbolTint) = (ButtonImageKey.none, false)
     #endif
-    let traits = traitCollection
     var signature = ButtonFaceSignature(
       face: face, disabledStyled: disabledStyled, isSelected: isSelected, isRtl: isRtl,
       title: title.map(ButtonText.init), titleFont: explicitFont, titleInk: inkKey,
@@ -131,6 +132,8 @@ extension SessionView {
     if button.configuration != nil, button.faceSignature == signature { return }
     button.faceSignature = signature
     var config = buttonConfiguration(style: style, size: size)
+    // The metrics of a control size are captured with UIKit's own font.
+    if size == 0 { applyMeasuredTitleFont(&config, traits) }
     applyButtonFaceOverrides(&config, on: button, face: face, isRtl: isRtl)
     if let title { config.title = title }
     let isGlassStyle = (9...12).contains(style)
@@ -176,7 +179,7 @@ extension SessionView {
     func measuredButtonFace(_ id: UInt32, _ button: SceneButton) -> CGSize? {
       guard let snapshot, button.configuration != nil else { return nil }
       button.updateConfiguration()
-      let fit = button.sizeThatFits(CGSize(width: 4096, height: 4096))
+      var fit = button.sizeThatFits(CGSize(width: 4096, height: 4096))
       guard fit.width.isFinite, fit.height.isFinite, fit.width > 0, fit.height > 0 else {
         return nil
       }
@@ -189,6 +192,12 @@ extension SessionView {
         if face.flags & 2 != 0 { authoredX += CGFloat(face.insetRight) }
         if face.flags & 4 != 0 { authoredY += CGFloat(face.insetBottom) }
         if face.flags & 8 != 0 { authoredX += CGFloat(face.insetLeft) }
+        if face.cornerStyle == 7 {
+          // UIKit keeps its native insets. Layout adds the authored edges around the leaf.
+          let side = fit.height + max(authoredX, authoredY)
+          fit.width = side
+          fit.height = side
+        }
       }
       let scale = max(1, button.traitCollection.displayScale)
       let width = ceil(max(0, fit.width - authoredX) * scale - 1e-4) / scale

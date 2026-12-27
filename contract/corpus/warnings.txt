@@ -98,6 +98,13 @@ component App:
       link "Next" href=path("read", next)
       button "Answer" press=answer
 ---
+== lower-border-no-style
+component App:
+  state name = ""
+  view:
+    column:
+      input bind=name aria-label="Name" border-width=1 border-color="-exact-separator"
+---
 == lower-button-stacks
 component App:
   action send:
@@ -374,6 +381,24 @@ component App:
         text "No connection. Try again."
       text note
 ---
+== lower-signed-out-answer
+type Orders = { title: string }
+source getOrders(token: string) -> Orders:
+  url "https://notes.example/orders?of={token}"
+routes nav:
+  tab home "/"
+  login "/login"
+component App:
+  state token = "" persist
+  resource orders = getOrders(token) as shape Orders
+  action signOut():
+    token = ""
+    nav = reset(nav, "/login")
+  view:
+    column navigationKey=`${top(nav).id}`:
+      text orders.title
+      button "Sign out" press=signOut
+---
 == lower-stale-answer
 source oneNote(id: string) -> string:
   url "https://notes.example/notes/{id}"
@@ -470,6 +495,13 @@ component App:
       column flex=1:
         scroll flex=1:
           text "body"
+---
+== lower-view-no-height
+component App:
+  view:
+    column flex=1:
+      text "Results"
+      result-rows width="100%" flex=1
 ---
 == lower-row-above-tabs
 routes nav:
@@ -570,11 +602,26 @@ component App:
       for a in actions key=a.label:
         image a.icon alt=a.label
 ---
+== lower-symbol-variant
+component App:
+  view:
+    image "symbol:star-fill" -exact-symbol-variant="fill"
+---
 == lower-text-px-width
 component App:
   view:
     column width=120 padding=8:
       text "Hello"
+---
+== lower-saved-size
+type Entry = {
+  id: string,
+  text: string,
+}
+component App:
+  state journal: Entry[] = [] persist
+  view:
+    text "Journal"
 ---
 == lower-unheard-failure
 type Sent = { ok: bool }

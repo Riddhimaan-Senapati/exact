@@ -263,7 +263,7 @@ fn android_takes_a_cards_delete_and_no_authored_swipe_group() {
     }
 }
 
-/// LLP 1263.004 D14: only Android reports a row's swipe, and it reports nothing else as `toggle`.
+/// LLP 1263.004 D14: Android, iOS and macOS report a row's swipe. Android reports nothing else as `toggle`.
 #[test]
 fn a_swipes_toggle_is_named_on_each_host_that_does_not_report_it() {
     use AdmissionHost::*;
@@ -271,8 +271,8 @@ fn a_swipes_toggle_is_named_on_each_host_that_does_not_report_it() {
     let popover = "column id=\"menu\" popover=\"auto\" toggle=changed:\n        text \"Menu\"";
     for (view, host, refused) in [
         (row, AndroidCanvas, None),
-        (row, UIKit, Some("handlers.swipe-toggle")),
-        (row, AppKit, Some("handlers.swipe-toggle")),
+        (row, UIKit, None),
+        (row, AppKit, None),
         (row, Gtk, Some("handlers.event.toggle")),
         (popover, AndroidCanvas, Some("handlers.toggle-target")),
         (popover, UIKit, Some("handlers.toggle-target")),
@@ -381,7 +381,7 @@ fn orientationlock_requires_its_own_consumer_and_a_wired_host() {
             let admission = links.admit_on(host, &plan, |_, _| {}).unwrap();
             let allowed = linked
                 && support::ORIENTATION_ROWS
-                && matches!(host, AdmissionHost::UIKit | AdmissionHost::Portable);
+                && !matches!(host, AdmissionHost::AppKit | AdmissionHost::Gtk);
             assert_eq!(
                 admission.missing.contains_key("prop.orientationlock"),
                 !allowed,
@@ -575,59 +575,22 @@ fn android_pan_needs_one_drag_owner() {
 }
 
 #[test]
-fn a_native_host_refuses_a_swipe_that_cancels_a_press_at_its_knee() {
+fn every_host_admits_a_swipe_that_cancels_a_press_at_its_knee() {
     use AdmissionHost::*;
-    let refused = |gesture: &str, host| {
-        let source = format!(
-            r#"component App:
+    let source = r#"component App:
   state n = 0
-  state held = "swipe(both, cancel-press=knee)"
   action more:
     n = n + 1
   view:
-    column:
-      text "cancel-press=knee"
-      column gesture="swipe(left)" data-note="cancel-press=knee":
-        button "More" press=more
-      column gesture={gesture}
-"#
-        );
-        // An unread state still keeps its text in the plan.
-        let source = match gesture {
-            "held" => source,
-            _ => source.replace(", cancel-press=knee)\"\n  action", ")\"\n  action"),
-        };
-        let plan = contract::compile(&source).unwrap();
-        let mut sites = 0;
-        let gaps = DYNAMIC.admit_on(host, &plan, |at, key| {
-            let named = matches!(at, AdmissionSite::NodeBinding(..));
-            sites += usize::from(named && key == presentation::CANCEL_PRESS);
-        });
-        let count = gaps
-            .unwrap()
-            .missing
-            .get(presentation::CANCEL_PRESS)
-            .copied();
-        (count.unwrap_or(0), sites)
-    };
-    for host in [Gtk, UIKit, AppKit, AndroidCanvas, AndroidHybrid] {
-        for (gesture, expected) in [
-            (r#""swipe(both, knee=64)""#, (0, 0)),
-            (r#""swipe(both, cancel-press=knee)""#, (1, 1)),
-            (
-                r#"(n > 1 ? "swipe(left, cancel-press = knee)" : "pan")"#,
-                (1, 1),
-            ),
-            ("`swipe(both, cancel-press=knee, commit=${n})`", (1, 1)),
-            ("held", (1, 0)),
-        ] {
-            assert_eq!(refused(gesture, host), expected, "{} {gesture}", host as u8);
-        }
+    column gesture="swipe(both, cancel-press=knee)" swiperight=more:
+      button "More" press=more
+"#;
+    let plan = contract::compile(source).unwrap();
+    for host in [Gtk, AndroidCanvas, AndroidHybrid, UIKit, AppKit, Portable] {
+        let gaps = DYNAMIC.admit_on(host, &plan, |_, _| ()).unwrap();
+        let gesture = |key: &&String| key.starts_with("prop.gesture");
+        assert_eq!(gaps.missing.keys().find(gesture), None, "{}", host as u8);
     }
-    assert_eq!(
-        refused(r#""swipe(both, cancel-press=knee)""#, Portable),
-        (0, 0)
-    );
 }
 
 #[test]
@@ -641,13 +604,13 @@ fn only_a_host_that_plays_a_swipe_cue_takes_the_choice() {
     let built = "`swipe(both, haptic=${n > 1 ? \"both\" : \"none\"})`";
     for (gesture, refused) in [
         (r#""swipe(both)""#, &[][..]),
-        (both, &[UIKit, AppKit, Gtk]),
-        (none, &[UIKit]),
-        (bound, &[UIKit, AppKit, Gtk]),
-        (quiet, &[UIKit]),
-        (cut, &[UIKit]),
-        (built, &[UIKit, AppKit, Gtk]),
-        (r#""swipe(both, haptic=outward)""#, &[UIKit, AppKit, Gtk]),
+        (both, &[Gtk]),
+        (none, &[]),
+        (bound, &[Gtk]),
+        (quiet, &[]),
+        (cut, &[]),
+        (built, &[Gtk]),
+        (r#""swipe(both, haptic=outward)""#, &[Gtk]),
     ] {
         let source =
             format!("component App:\n  state n = 0\n  view:\n    column gesture={gesture}\n");
@@ -960,6 +923,27 @@ fn android_controls_cannot_present_motion_on_an_overlay() {
     }
 }
 
+/// An Android host flies a shared element that has no layout transition of its own (LLP 1013.000).
+#[test]
+fn a_shared_element_tells_android_that_it_turns_its_motion_off() {
+    let bits = |attributes: &str, host| {
+        let source = format!("component App:\n  view:\n    text \"Find\" {attributes}\n");
+        let plan = contract::compile(&source).unwrap();
+        let rows = presentation::resolve_for(&plan, None, host);
+        rows.iter()
+            .map(|(_, row)| row.transitions)
+            .collect::<Vec<_>>()
+    };
+    let none = r#"-exact-layout-transition="none""#;
+    let shared = format!("sharedElement=\"label\" {none}");
+    for host in [AdmissionHost::AndroidCanvas, AdmissionHost::AndroidHybrid] {
+        assert_eq!(bits(&shared, host), [16]);
+        assert!(bits(none, host).is_empty());
+        assert!(bits("sharedElement=\"label\"", host).is_empty());
+    }
+    assert!(bits(&shared, AdmissionHost::UIKit).is_empty());
+}
+
 #[test]
 fn page_target_needs_a_declared_platform_and_a_matching_provider() {
     let source = r#"type Facts = { platform: string }
@@ -1042,6 +1026,24 @@ fn an_android_host_links_the_key_route_for_a_tab_stop_that_hears_keys() {
         ("canvas tabindex=0", (false, false)),
         (
             "input keydown=hear tabindex=0 inputmode=\"text\" aria-label=\"A\"",
+            (true, false),
+        ),
+        ("input aria-label=\"A\"", (false, false)),
+        ("canvas tabindex=0 keyup=hear", (true, false)),
+        (
+            "column keydown=hear:\n        input aria-label=\"A\"",
+            (false, false),
+        ),
+        (
+            "column keycapture=hear:\n        input aria-label=\"A\"",
+            (true, false),
+        ),
+        (
+            "column keycapture=hear:\n        text last\n      input aria-label=\"A\"",
+            (false, false),
+        ),
+        (
+            "input type=\"checkbox\" keydown=hear aria-label=\"A\"",
             (false, false),
         ),
     ] {
@@ -1070,6 +1072,26 @@ fn an_android_host_links_the_key_route_for_a_tab_stop_that_hears_keys() {
             (true, links.1),
             "{body}"
         );
+    }
+}
+
+/// An app with native views on Linux compiles this crate with `exact_native`.
+#[test]
+fn seeded_desktop_hosts_stop_a_key_and_no_press() {
+    for host in [AdmissionHost::Portable, AdmissionHost::Gtk] {
+        for (handler, param, refused) in [("keydown", "(k: string)", false), ("press", "", true)] {
+            let plan = contract::compile(&format!(
+                "component App:\n  state last = \"\"\n  action stop{param}:\n    last = \"x\"\n    stopPropagation()\n  view:\n    column:\n      button \"Go\" {handler}=stop\n      text last\n"
+            ))
+            .unwrap();
+            let report = DYNAMIC.admit_on(host, &plan, |_, _| {}).unwrap();
+            assert_eq!(
+                report.missing.contains_key("command.stopPropagation"),
+                refused,
+                "{handler}: {:?}",
+                report.missing
+            );
+        }
     }
 }
 
@@ -1102,4 +1124,69 @@ component Home
         );
         assert_eq!(report.used.get("routes.render.cached"), Some(&1));
     }
+}
+
+#[test]
+fn only_linux_keeps_a_dragged_item_in_the_app() {
+    use AdmissionHost::*;
+    let plan = |offer: &str, action: &str| {
+        contract::compile(&format!(
+            r#"component App:
+  state done = ""
+  action finish{action}
+  view:
+    link href="/a" draggable=true dataTransfer=DataTransfer({offer}) dragend=finish:
+      text done
+"#
+        ))
+        .unwrap()
+    };
+    let private = r#"type="x-exact/card", data="a", effectAllowed="move""#;
+    let public = r#"text="A", type="x-exact/card", data="a""#;
+    let reads = "(e: DragEvent):\n    done = e.dropEffect";
+    let plain = ":\n    done = \"yes\"";
+    let (item, record) = ("value.prop.dataTransfer", "handlers.dragend-event");
+    for (offer, action, keys) in [
+        (private, reads, vec![record, item]),
+        (private, plain, vec![item]),
+        (public, reads, vec![record]),
+        (public, plain, vec![]),
+    ] {
+        let plan = plan(offer, action);
+        for host in [UIKit, AppKit, AndroidCanvas, AndroidHybrid, Gtk, Portable] {
+            let mut sites = Vec::new();
+            let admitted = DYNAMIC.admit_on(host, &plan, |_, key| sites.push(key.to_owned()));
+            let missing = admitted.unwrap().missing;
+            let expected = if matches!(host, Gtk | Portable) {
+                vec![]
+            } else {
+                keys.clone()
+            };
+            let ours: Vec<_> = missing
+                .keys()
+                .map(String::as_str)
+                .filter(|key| [item, record].contains(key))
+                .collect();
+            assert_eq!(ours, expected, "{} {offer} {action}", host as u8);
+            assert!(expected.iter().all(|key| sites.iter().any(|s| s == key)));
+        }
+    }
+}
+
+/// The canvas refuses the bit on every other element.
+#[test]
+fn only_a_scroll_that_zooms_keeps_manipulation() {
+    let touches = |zoom: &str| {
+        let source = format!(
+            r#"component App:
+  view:
+    scroll height=200 {zoom} touch-action="manipulation":
+      button "Next" touch-action="manipulation"
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        let rows = presentation::resolve(&plan);
+        rows.iter().map(|(_, row)| row.touch).sum::<u32>()
+    };
+    assert_eq!([touches("-exact-max-zoom=4"), touches("")], [32, 0]);
 }

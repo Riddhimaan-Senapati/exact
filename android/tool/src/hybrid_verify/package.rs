@@ -48,8 +48,9 @@ pub(crate) fn package(
     .with_version_env()?;
     let expected = resolve_expectations(&opts)?;
     if assets.is_some() {
-        check_resources(stage, plan.ok_or("Missing Android plan")?, installed)?;
-        link(sdk, dir, &expected, &opts)?;
+        let plan = plan.ok_or("Missing Android plan")?;
+        check_resources(stage, plan, installed)?;
+        link(sdk, dir, &expected, &opts, plan)?;
     } else {
         let pack = stage.ok_or("Missing Android stage")?;
         io(
@@ -236,20 +237,24 @@ fn compile_only_classes(src: &Path) -> impl Iterator<Item = &'static str> {
     let placement = src.join("PlacementStub.kt").is_file();
     let commands =
         src.join("FieldCommandsStub.kt").is_file() && src.join("ListRevealsStub.kt").is_file();
-    "ImageEventsStubKt images/ImageResultsStubKt images/ImageDataStubKt images/ImageSizesStubKt images/ImageSizesStub
-        InlineControlsStubKt LinkRoleStubKt ExactControlsStubKt RoundedClipsStubKt VirtualHitTestStubKt
-        StatusBarStubKt BorderPatternStubKt BoxShadowStubKt ImageBlurStubKt HitSlopStubKt KeyframesStubKt PressFeedbackStubKt ElementActionsStubKt AccessSetsStubKt SharedElementsStubKt SharedElementsStub NodeViewsStubKt TapPositionsStubKt
-        PressDetailStubKt ContextPressStubKt ExactExternalLinkStubKt ExactProtocolStubKt
-        SettingsStubKt WheelScrollStubKt ScrollSnapStubKt PullRefreshStubKt LayoutPanStubKt PopoverAnchorStubKt PopoverStubKt RouteSheetsStubKt RouteZoomStubKt TextBoxStubKt TextSelectionStubKt TextDecorationStubKt TextDecorationKt TextLanguageStubKt ScrollClipStubKt
-        ExactDocumentActivityStubKt orientation/ScreenActivityStubKt power/WakeActivityStubKt ShareStubKt HapticsStubKt SoundsStubKt OpenUrlStubKt ExactGradientsStubKt AtomsStubKt AppSchemeStubKt
-         SelectMenuStubKt ExactBackdropBlurStubKt CanvasEffectsKt
-         ExactPickerHostStubKt TimePickerStubKt CaretStubKt CompositionStubKt DisclosureStubKt FieldLengthStubKt FieldDecorationsStubKt FieldCommandsStubKt ProgressStubKt TogglesStubKt SliderStubKt SpinbuttonStubKt ChildOrderStubKt MaterialBackdropStubKt SceneOverflowStubKt ListRevealsStubKt PlacementStubKt
-        ScrollDragsStubKt FieldSchemeStubKt ExactDynamicPaletteStubKt
-         ExactLocalCallsStubKt ExactAudioHostStubKt PlaybackLevelStubKt ExactWallClockStubKt PreferredLanguagesStubKt OffsetWakeStubKt ExactPageStubKt PlayerReportsStubKt MediaSeekStubKt MotionTransactionStubKt WindowSchemeStubKt MotionPreferenceStubKt KeyboardMotionStubKt KeyboardDismissalStubKt KeySurfaceStubKt ShortcutsStubKt
-        RustSourcesStubKt AppHttpStubKt AppUploadStubKt AppDownloadStubKt
-         ExactNativeViewHostStubKt ExactFrameHostStubKt GrowingFieldStubKt VerticalInputStubKt InputEditTextStubKt DeliveryStubKt"
-        .split_whitespace()
-        .chain(src.join("ExactFrameHostStub.kt").is_file().then_some("ExactFrameHost"))
+    include_str!("../../../hybrid/compile/compile-only.txt")
+        .lines()
+        .map(|path| {
+            path.strip_suffix(".class")
+                .expect("compile-only class path")
+        })
+        .chain([
+            "images/ImageSizesStubKt",
+            "images/ImageSizesStub",
+            "ExactFrameHostStubKt",
+            "PlacementStubKt",
+            "ExactNativeViewHostStubKt",
+        ])
+        .chain(
+            src.join("ExactFrameHostStub.kt")
+                .is_file()
+                .then_some("ExactFrameHost"),
+        )
         .chain(placement.then_some("PlacementStub"))
         .chain(placement.then_some("PlacementNative"))
         .chain(commands.then_some("SceneCommandsKt"))
@@ -267,6 +272,7 @@ fn link(
     dir: &Path,
     expected: &HybridExpectation,
     opts: &HybridVerifyOptions,
+    plan: &Plan,
 ) -> Result<()> {
     let manifest = expected
         .manifest
@@ -281,6 +287,9 @@ fn link(
     let mut xml = hybrid_manifest(expected.min_sdk)
         .replace("EXACT_PACKAGE", &expected.package)
         .replace("EXACT_APP_NAME", &label);
+    if rtl_locale(plan) {
+        xml = with_rtl(&xml);
+    }
     let app = opts.app_dir.as_deref();
     let icon = stage_icon(
         app.ok_or("Missing Android app directory")?,

@@ -16,6 +16,7 @@ use contract_types::Checked;
 use exact_kernel_style::StyleId;
 use std::collections::BTreeSet;
 
+mod borders;
 mod byte_bound;
 mod clock;
 mod container;
@@ -39,9 +40,11 @@ pub(crate) mod roles;
 mod root_replace;
 mod routeless_header;
 mod rows;
+mod saved_size;
 mod screens;
 mod scroll_bound;
 mod shared_then;
+mod signed_out_answer;
 mod sounds;
 mod stale_answer;
 mod states;
@@ -135,6 +138,8 @@ pub(crate) fn with_text_styles(
                     let said = crate::symbols::aliases(cx, source, &mut platform, &mut symbols);
                     out.extend(said);
                 }
+                let variant = image.and_then(|source| crate::symbols::variant(source, attrs));
+                out.extend(variant.filter(|_| fresh));
                 out.extend(roles::button(tag, children).filter(|_| fresh));
                 out.extend(roles::dialog_role(tag, attrs, span).filter(|_| fresh));
                 out.extend(roles::level_without_heading(tag, attrs).filter(|_| fresh));
@@ -223,7 +228,9 @@ pub(crate) fn with_text_styles(
     // @ref LLP 1240.002 D4 — gating a `keep` resource on `!pending(r)` / `r is Ok` hides commit 0.
     launch::keep_gated_by_pending(root, &mut out);
     stale_answer::check(checked, &mut out);
+    signed_out_answer::check(checked, &mut out);
     first_page::check(checked, &mut out);
+    saved_size::check(checked, &mut out);
     unheard_failure::check(checked, &mut out);
     byte_bound::check(checked, &mut out);
     shared_then::check(checked, &mut out);
@@ -233,6 +240,7 @@ pub(crate) fn with_text_styles(
     container::flex_on_block(&root.view, &checked.file.styles, &mut out);
     width::text_px_width(&root.view, &styles, lowered, &mut out);
     svg::use_foreign_object(&root.view, &mut out);
+    borders::check(&root.view, &checked.file.styles, &mut out);
     if cx.ios_target {
         plain_field::check(root, &checked.file.styles, &mut out);
     }
@@ -906,7 +914,7 @@ fn one_scheme(
             s.name.clone(),
         ))
     });
-    let why = "Leave the accent unsaid (the platform's; a brand is an `app.forma`), or write it as a role or one `light-dark(light, dark)` pair on `accent-color`. A forced `color-scheme` is no repair: the app then has no dark mode (docs/contract-for-agents.md, \"Colours: say a role, not a value\")";
+    let why = "Leave the accent unsaid (the platform's; a brand is an `app.forma`), or write it as a role or one `light-dark(light, dark)` pair on `accent-color`. For one colour on purpose, name an `app.forma` token such as `paper = #ffffff  scheme=fixed`. A forced `color-scheme` is no repair: the app then has no dark mode (docs/site/pages/styles.md)";
     // `#fff` on `color` stays; `#fff`, `#eee` on `background-color` stay.
     let shown = |s: &Site| {
         let mut shown: Vec<String> = s.colours.iter().take(3).map(|c| format!("`{c}`")).collect();

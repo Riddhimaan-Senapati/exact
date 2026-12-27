@@ -126,9 +126,14 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
         (plan.app_http, "exact_app_http"),
         (plan.app_upload, "exact_app_upload"),
         (plan.app_download, "exact_app_download"),
+        (plan.app_secrets, "exact_app_secrets"),
         (plan.worlds, "exact_apple_world"),
         (actor, "exact_data_actor"),
         (streams, "exact_event_streams"),
+        (
+            super::streams::sockets(&plan.event_streams),
+            "exact_socket_streams",
+        ),
         (plan.tier2, TIER2_TEXT),
         (plan.control_label, "exact_control_label"),
         (plan.switch_control, "exact_switch_control"),
@@ -147,6 +152,7 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
         (plan.uikit.section_reorder, "exact_section_reorder"),
         (plan.root_settings, "exact_root_settings"),
         (plan.uikit.watch_state, "exact_watch_state"),
+        (plan.uikit.widget_values, "exact_widget_values"),
         (plan.wall_clock, "exact_wall_clock"),
         (plan.uikit.page, "exact_page"),
         (plan.uikit.activities, "exact_activities"),
@@ -184,6 +190,7 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
             (plan.uikit.leading_titles, "exact_leading_titles"),
             (plan.header_default, "exact_header_default"),
             (plan.title_segments, "exact_title_segments"),
+            (plan.uikit.shared_elements, "exact_shared_elements"),
             (plan.uikit.shortcut_rows, "exact_shortcuts"),
             (plan.invokers, "exact_invokers"),
             (plan.uikit.arrangement, "exact_arrangement"),
@@ -192,10 +199,12 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
             (plan.file_cancel, "exact_file_cancel"),
             (plan.slider_text, "exact_slider_text"),
             (plan.slider_neutral, "exact_slider_neutral"),
+            (plan.uikit.slider_thumbless, "exact_slider_thumbless"),
             (plan.bound_path, "exact_bound_path"),
             (plan.uikit.vector_clips, "exact_vector_clips"),
             (plan.uikit.vector_gradients, "exact_vector_gradients"),
             (plan.field_length, "exact_field_length"),
+            (plan.field_graphemes, "exact_field_graphemes"),
             (plan.uikit.field_decorations, "exact_field_decorations"),
             (plan.inline_atoms, "exact_inline_atoms"),
             (plan.atom_press, "exact_atom_press"),
@@ -208,6 +217,7 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
             ),
             (plan.playback.video_policy, "exact_video_policy"),
             (plan.playback.picture, "exact_video_picture"),
+            (plan.playback.part, "exact_video_part"),
             (plan.playback.now_playing(), "exact_now_playing"),
             (plan.wakelock, "exact_wakelock"),
             (plan.sounds, "exact_sounds"),
@@ -251,12 +261,14 @@ pub(super) fn ios_dynamic_recipe(
         (true, "exact_leading_titles"),
         (true, "exact_header_default"),
         (true, "exact_title_segments"),
+        (true, "exact_shared_elements"),
         (true, "exact_arrangement"),
         (true, "exact_sizing_titles"),
         (true, "exact_button_subtitles"),
         (true, "exact_date_input"),
         (true, "exact_color_input"),
         (true, "exact_field_length"),
+        (true, "exact_field_graphemes"),
         (true, "exact_popover_side"),
         (true, "exact_text_popover"),
         (true, "exact_popover_anchor"),
@@ -273,22 +285,31 @@ pub(super) fn ios_dynamic_recipe(
         ),
         (true, IOS_DEVELOPMENT),
         (true, "exact_modal_blur"),
+        (true, "exact_copy_image"),
         (true, "exact_share_html"),
         (true, "exact_reveal_results"),
         (true, "exact_text_ranges"),
         (true, "exact_range_frames"),
         (true, "exact_scroll_metrics"),
+        (true, "exact_swipe_toggles"),
         (true, "exact_text_language"),
         (true, "exact_key_routes"),
         (true, "exact_context_events"),
         (true, "exact_press_detail"),
         (true, "exact_advisory"),
+        (true, "exact_access_options"),
+        (true, "exact_access_focus"),
         (true, "exact_file_input"),
         (true, "exact_file_cancel"),
         (true, "exact_slider_neutral"),
+        (true, "exact_slider_thumbless"),
+        (true, "exact_slider_limits"),
+        (true, "exact_suggestions"),
         (true, "exact_composition"),
         (true, "exact_paste"),
         (true, "exact_paste_html"),
+        (true, "exact_keyboard_accessory"),
+        (true, "exact_writing_suggestions"),
         (true, "exact_switch_control"),
         (true, "exact_grouped_rows"),
         (true, "exact_control_label"),
@@ -299,6 +320,7 @@ pub(super) fn ios_dynamic_recipe(
         (host.config.app_http, "exact_app_http"),
         (host.config.app_upload, "exact_app_upload"),
         (host.config.app_download, "exact_app_download"),
+        (host.config.app_secrets, "exact_app_secrets"),
     ]));
     catalogue_flags(&mut flags, catalogue, host.config.images);
     if flags.contains(&"exact_native") {
@@ -324,6 +346,7 @@ pub(super) fn dynamic_archive(
     let dir = out.join(DYNAMIC_DIRECTORY);
     let target = catalogue::target(options.simulator);
     let mut args = ios_dynamic_recipe(archive_path(&dir)?, target, (catalogue, piece), host);
+    push_quick(&mut args, host.quick);
     let cargo = catalogue::device_cargo(&root(), &dir, &mut args)?;
     run_archive(cargo, &args, library)
 }
@@ -356,9 +379,11 @@ pub struct UIKitFeatures {
     pub(super) later_rows: bool,
     pub(super) delivery_check: bool,
     pub(super) field_decorations: bool,
+    pub(super) keyboard_accessory: bool,
     pub(super) orientationlock: bool,
     pub(super) bar_menus: bool,
     pub(super) leading_titles: bool,
+    pub(super) shared_elements: bool,
     pub(super) shortcut_rows: bool,
     pub(super) press_detail: bool,
     pub(super) arrangement: bool,
@@ -377,9 +402,12 @@ pub struct UIKitFeatures {
     /// The plan reads the push-to-start token.
     pub(super) activities: bool,
     pub(super) button_metrics: bool,
+    pub(super) slider_thumbless: bool,
+    pub(super) access_focus: bool,
     pub(super) sheet_return: bool,
     pub(super) modal_blur: bool,
     pub(super) watch_state: bool,
+    pub(super) widget_values: bool,
 }
 
 /// Shared single-archive Apple Core-product recipe plan (`LLP 1252` D1.2, `P11`).
@@ -389,6 +417,8 @@ pub struct CoreArchivePlan {
     pub target: String,
     pub deployment_target: Option<String>,
     pub development: bool,
+    /// The build stays on this machine ([`push_quick`]).
+    pub quick: bool,
     pub catalogue: String,
     pub piece: String,
     pub images: bool,
@@ -408,10 +438,14 @@ pub struct CoreArchivePlan {
     pub appkit_host: bool,
     /// A virtualized AppKit list presents a local WebKit document on the worker.
     pub mac_reader: bool,
+    /// An iOS app has documents of its own in an `iframe` (LLP 1253.002).
+    pub reader: bool,
     pub reader_links: bool,
     pub reader_place: bool,
     pub mac_table: bool,
     pub mac_type_select: bool,
+    /// A toolbar or a grid is one Tab stop and takes the arrow keys.
+    pub mac_key_groups: bool,
     /// An AppKit box moves under a drag and sends `swipeleft` or `swiperight`.
     pub mac_swipes: bool,
     pub font_smoothing: bool,
@@ -420,9 +454,11 @@ pub struct CoreArchivePlan {
     pub mac_paragraph_menus: bool,
     pub mac_file_drops: bool,
     pub paste: bool,
+    pub writing_suggestions: bool,
     pub paste_html: bool,
     pub composition: bool,
     pub field_length: bool,
+    pub field_graphemes: bool,
     pub popover_side: bool,
     pub text_popover: bool,
     pub popover_anchor: bool,
@@ -434,7 +470,7 @@ pub struct CoreArchivePlan {
     pub mac_focus: bool,
     pub mac_characters: bool,
     pub mac_text_export: bool,
-    pub mac_frames: bool,
+    pub document_commands: bool,
     pub mac_export_check: bool,
     pub markdown_runs: bool,
     pub geometry_observers: bool,
@@ -446,6 +482,8 @@ pub struct CoreArchivePlan {
     pub app_http: bool,
     pub app_upload: bool,
     pub app_download: bool,
+    /// The bytecode keeps secrets, so the session links the Keychain store.
+    pub app_secrets: bool,
     /// The `app.ts` sources that share one retained realm (LLP 1192 D1).
     pub data_actor: Vec<String>,
     /// The rows of `event_streams`, from `Manifest::native_streams`.
@@ -457,6 +495,7 @@ pub struct CoreArchivePlan {
     /// The windows of a signed-in app share its account origin (LLP 1172.009.001).
     pub account_windows: bool,
     pub clipboard_writer: bool,
+    pub copy_image: bool,
     /// The plan binds `wakelock`: the archive compiles its holders (`exact_wakelock`) and
     /// the app links `Wakelock.swift`.
     pub wakelock: bool,
@@ -474,10 +513,13 @@ pub struct CoreArchivePlan {
     pub file_cancel: bool,
     pub slider_text: bool,
     pub slider_neutral: bool,
+    pub slider_limits: bool,
+    pub suggestions: bool,
     pub bound_path: bool,
     pub sizing_titles: bool,
     pub button_subtitles: bool,
     pub button_hints: bool,
+    pub access_options: bool,
     pub date_picker: bool,
     pub color_well: bool,
     pub control_label: bool,
@@ -496,6 +538,7 @@ pub struct CoreArchivePlan {
     pub text_ranges: bool,
     pub range_frames: bool,
     pub scroll_metrics: bool,
+    pub swipe_toggles: bool,
     pub text_language: bool,
     pub root_settings: bool,
     /// A plan that opens a second window or scene and persists root state: its
@@ -583,6 +626,8 @@ impl CoreArchivePlan {
             && !self.bundle_version
             && !self.root_settings
             && !self.uikit.button_metrics
+            && !self.uikit.widget_values
+            && !self.uikit.activities
             && !self.images
             && !self.worlds
             && !self.tier2
@@ -606,8 +651,8 @@ pub fn core_archive_recipe(
 ) -> Result<Vec<String>> {
     admit(plan.development, &plan.catalogue, &plan.piece)?;
     let screen = plan.wakelock || plan.uikit.orientationlock;
-    reject_if!(links_path.is_none() && !plan.mac_dynamic(links_path) && (plan.playback.needs_own_app() || plan.uikit.hatches || screen || plan.sounds || plan.uikit.shortcut_rows || plan.uikit.field_decorations || plan.inline_atoms) =>
-        "Generate per-app links for media playback, hatches, shortcuts, field decorations, atom faces, sounds, wakelock or orientationlock.".into());
+    reject_if!(links_path.is_none() && !plan.mac_dynamic(links_path) && (plan.playback.needs_own_app() || plan.uikit.hatches || screen || plan.sounds || plan.reader || plan.uikit.shortcut_rows || plan.uikit.field_decorations || plan.inline_atoms) =>
+        "Generate per-app links for media playback, hatches, shortcuts, field decorations, atom faces, an iframe, sounds, wakelock or orientationlock.".into());
     let mut args = recipe_for_plan(directory, plan, links_path);
     if plan.debug_info {
         args.extend(strings(&[
@@ -627,6 +672,8 @@ pub(super) fn plan_cfgs(plan: &CoreArchivePlan) -> impl Iterator<Item = &'static
     cfgs([
         (plan.select_control, "exact_select_control"),
         (plan.button_hints, "exact_advisory"),
+        (plan.access_options, "exact_access_options"),
+        (plan.uikit.access_focus, "exact_access_focus"),
         (plan.uikit.press_detail, "exact_press_detail"),
         (plan.localized, "exact_localized"),
         (plan.bundle_version, "exact_bundle_version"),
@@ -643,13 +690,17 @@ pub(super) fn plan_cfgs(plan: &CoreArchivePlan) -> impl Iterator<Item = &'static
         (mac && plan.mac_characters, "exact_mac_characters"),
         (mac && plan.mac_table, "exact_mac_table"),
         (mac && plan.mac_type_select, "exact_mac_type_select"),
+        (mac && plan.mac_key_groups, "exact_mac_key_groups"),
         (mac && plan.mac_swipes, "exact_mac_swipes"),
         (mac && plan.font_smoothing, "exact_font_smoothing"),
         (plan.list_selection, "exact_list_selection"),
         (plan.pane_choice, "exact_pane_choice"),
         (plan.range_frames, "exact_range_frames"),
         (plan.scroll_metrics, "exact_scroll_metrics"),
+        (plan.swipe_toggles, "exact_swipe_toggles"),
         (plan.text_language, "exact_text_language"),
+        (plan.slider_limits, "exact_slider_limits"),
+        (plan.suggestions, "exact_suggestions"),
     ])
 }
 
@@ -675,6 +726,7 @@ fn host_cfgs(
         ),
         (plan.shared_settings, SHARED_SETTINGS),
         (plan.markdown_runs, "exact_apple_markdown"),
+        (plan.copy_image, "exact_copy_image"),
         (plan.share_html, "exact_share_html"),
         (plan.reveal_results, "exact_reveal_results"),
         (plan.text_ranges, "exact_text_ranges"),
@@ -686,14 +738,17 @@ fn host_cfgs(
         (mac && plan.mac_file_drops, "exact_mac_file_drops"),
         (plan.paste, "exact_paste"),
         (plan.paste_html, "exact_paste_html"),
+        (plan.uikit.keyboard_accessory, "exact_keyboard_accessory"),
+        (plan.writing_suggestions, "exact_writing_suggestions"),
         (mac && plan.mac_split_resize, "exact_mac_split_resize"),
         (mac && plan.mac_replacements, "exact_mac_replacements"),
         (mac && plan.mac_text_export, "exact_mac_text_export"),
-        (mac && plan.mac_frames, "exact_mac_frames"),
+        (plan.document_commands, "exact_document_commands"),
         (mac && plan.mac_export_check, "exact_mac_export_check"),
         (mac && plan.mac_reader, "exact_mac_reader"),
-        (mac && plan.reader_links, "exact_reader_links"),
-        (mac && plan.reader_place, "exact_reader_place"),
+        (!mac && plan.reader, "exact_reader"),
+        (plan.reader_links, "exact_reader_links"),
+        (plan.reader_place, "exact_reader_place"),
         (mac && inputs && plan.app_modules, "exact_mac_modules"),
         (
             mac && calls && plan.data_actor.is_empty(),
@@ -713,7 +768,39 @@ pub fn build_target_core_archive(
     let (_, library) = admit(plan.development, &plan.catalogue, &plan.piece)?;
     fs::create_dir_all(out)?;
     let (cargo, args) = archive_command(out, plan, links_source)?;
-    run_archive(cargo, &args, library)
+    let recipe = out.join("host-recipe");
+    let inputs = args.join(" ") + "\n" + links_source.unwrap_or_default();
+    if plan.appkit_host {
+        if let Some(why) = host_again(fs::read_to_string(&recipe).ok().as_deref(), &inputs) {
+            eprintln!("{why}");
+        }
+    }
+    let archive = run_archive(cargo, &args, library)?;
+    if plan.appkit_host {
+        fs::write(recipe, inputs)?;
+    }
+    Ok(archive)
+}
+
+/// What to say before a macOS host is compiled again for another recipe than the last time.
+/// The links of a release hold the app's expressions, literal values among them.
+pub(super) fn host_again(last: Option<&str>, inputs: &str) -> Option<String> {
+    let last = last.filter(|last| *last != inputs)?;
+    let names = |text: &str| -> std::collections::BTreeSet<_> {
+        let recipe = text.lines().next().unwrap_or_default();
+        let words = recipe.split(|c: char| !c.is_alphanumeric() && !"_-".contains(c));
+        let flags = words.filter_map(|word| word.strip_prefix("exact_"));
+        flags.map(|flag| flag.replace('_', " ")).collect()
+    };
+    let (old, new) = (names(last), names(inputs));
+    let changed: Vec<_> = old.symmetric_difference(&new).map(String::as_str).collect();
+    let why = match changed.is_empty() {
+        true => "the app's expressions changed".to_owned(),
+        false => format!("the app uses other features ({})", changed.join(", ")),
+    };
+    Some(format!(
+        "exact: compiling the macOS host again, because {why}. This can take a few minutes"
+    ))
 }
 
 /// What to say before the first compile of a macOS host, which is silent for minutes.
@@ -740,6 +827,7 @@ pub(super) fn archive_command(
         eprintln!("{first}");
     }
     let mut args = core_archive_recipe(archive_path(&directory)?, plan, generated.as_deref())?;
+    push_quick(&mut args, plan.quick);
     let mut cargo = catalogue::device_cargo(&root(), &directory, &mut args)?;
     if let Some(store) = &plan.mac_store {
         if let Some(package) = &plan.mac_store_package {

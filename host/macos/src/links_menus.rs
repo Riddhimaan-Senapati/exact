@@ -53,6 +53,12 @@ func holdFocusEquivalent(_ host: SessionView, _ event: NSEvent) -> Bool {
   return (nextPart(), nextPart(), nextPart())
 }
 "#]);
+    hooks! { swift, selected.menu_alternates;
+        "macMenuAlternate(_ snapshot: Snapshot, _ id: UInt32) -> Bool" => [r#"{
+  let placement = decodeLenPrefixed3(snapshot.sideText(id, .menucommand)).0
+  return placement.hasSuffix(" alternate") || placement.hasSuffix(" alternate only")
+}"#], "false";
+    }
     if selected.nav_chrome {
         swift_sources!(swift; selected.search_menu => [include_str!("../swift/SearchMenu.swift")]
             else "@inline(__always) func isMacSearchCommand(_: Snapshot, _: UInt32) -> Bool { false }\n\
@@ -247,6 +253,14 @@ func holdFocusEquivalent(_ host: SessionView, _ event: NSEvent) -> Bool {
   mutating func mount(_ alert: NSAlert, _ dialog: UInt32, _ scene: Snapshot) {}
   mutating func sync(_ dialog: UInt32, _ scene: Snapshot) -> Bool { true }
   func commit(_ host: SessionView) -> Bool { true }
+}
+"#
+        },
+        if selected.alert_icon {
+            include_str!("../swift/AlertIcon.swift")
+        } else {
+            r#"struct MacAlertIcon {
+  @inline(__always) mutating func sync(_ alert: NSAlert?, _ dialog: UInt32, _ scene: Snapshot, _ host: SessionView?) {}
 }
 "#
         },

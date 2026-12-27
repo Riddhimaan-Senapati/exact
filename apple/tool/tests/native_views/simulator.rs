@@ -109,6 +109,17 @@ fn check_product_on(
 }
 
 #[test]
+#[ignore = "reads the documents of an app in an owned iOS simulator"]
+fn a_reader_shows_the_documents_of_an_app() -> exact_apple_tool::Result<()> {
+    check_native_fixture(
+        "reader",
+        "reader/app.contract",
+        "testReader",
+        include_str!("../reader/Observe.swift"),
+    )
+}
+
+#[test]
 #[ignore = "opens the system dictionary of an owned iOS simulator"]
 fn the_system_dictionary_closes_with_its_route() -> exact_apple_tool::Result<()> {
     check_native_fixture(
@@ -149,6 +160,28 @@ fn map_reports_a_pan_and_a_camera_change_across_the_date_line() -> exact_apple_t
         "../../../modules/packages/maps/tests/places/app.contract",
         "testMapCamera",
         include_str!("../../../../modules/packages/maps/tests/places/Observe.swift"),
+    )
+}
+
+#[test]
+#[ignore = "answers the paste prompts of an owned iOS simulator"]
+fn a_press_reads_the_clipboard_after_the_person_allows_it() -> exact_apple_tool::Result<()> {
+    check_native_fixture(
+        "clipboard-read",
+        "../../../modules/packages/clipboard/tests/paste/app.contract",
+        "testPaste",
+        include_str!("../../../../modules/packages/clipboard/tests/paste/Observe.swift"),
+    )
+}
+
+#[test]
+#[ignore = "copies addresses for a menu on an owned iOS simulator"]
+fn a_menu_finds_an_address_without_a_paste_prompt() -> exact_apple_tool::Result<()> {
+    check_native_fixture(
+        "clipboard-article",
+        "../../../modules/packages/clipboard/tests/article/app.contract",
+        "testArticle",
+        include_str!("../../../../modules/packages/clipboard/tests/article/Observe.swift"),
     )
 }
 
@@ -198,6 +231,7 @@ fn seeded_map_registration_requires_a_placed_view_and_its_schema() {
             exact_pkg_media::schema,
             exact_pkg_notifications::schema,
             exact_pkg_in_app_browser::schema,
+            exact_pkg_clipboard::schema,
             exact_pkg_contacts::schema,
             exact_pkg_device::schema,
             exact_pkg_local_auth::schema,

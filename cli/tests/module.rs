@@ -1,11 +1,16 @@
 use exact_op::Verdict;
 use std::fs;
 
+#[path = "module/compiler.rs"]
+mod compiler;
+
 #[path = "module/installed.rs"]
 mod installed;
 #[cfg(unix)]
 #[path = "module/opened.rs"]
 mod opened;
+#[path = "module/platform.rs"]
+mod platform;
 
 /// The TypeScript build itself admits the import and its grant.
 #[cfg(unix)]

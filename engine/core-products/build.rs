@@ -73,6 +73,7 @@ fn main() {
         ("live-font", "fixtures", "live-font"),
         ("grouped-button", "fixtures", "grouped-button"),
         ("list", "fixtures", "list-product"),
+        ("optional-footer", "fixtures", "optional-footer"),
         ("display-fill", plan, "display-length-fill"),
         ("display-nested", plan, "display-length-nested"),
         ("route", "fixtures", "route-product"),
@@ -100,13 +101,21 @@ fn main() {
     for (name, plan) in fixtures.chain(selection_cases::length_aliases(&output)) {
         let native = matches!(
             name,
-            "line-clamp" | "grouped-button" | "direct" | "alias" | "override"
+            "line-clamp" | "grouped-button" | "optional-footer" | "direct" | "alias" | "override"
         );
+        if name == "optional-footer" {
+            let mac = emit_appkit(&plan, false, false, true, false).unwrap();
+            fs::write(output.join("optional-footer.mac.rs"), mac).unwrap();
+            let android = exact_core_link::emit_android(&plan).unwrap();
+            fs::write(output.join("optional-footer.android.rs"), android).unwrap();
+        }
         if name == "grouped-button" {
             let mac = emit_appkit(&plan, false, false, true, false).unwrap();
             fs::write(output.join("grouped-button.mac.rs"), mac).unwrap();
             let mac = emit_appkit_development(&plan, false, false, true, false).unwrap();
             fs::write(output.join("grouped-button.mac-development.rs"), mac).unwrap();
+            let ios = emit_uikit_development(&plan, false, false, true, false).unwrap();
+            fs::write(output.join("grouped-button.ios-development.rs"), ios).unwrap();
         }
         write(name, "links", plan, native);
     }
@@ -118,6 +127,9 @@ fn main() {
         fs::write(output.join(format!("{name}.android.rs")), android).unwrap();
         write(name, "links", plan, true);
     }
+    println!("cargo:rerun-if-changed=fixtures/dials");
+    let dials = contract::compile_path("fixtures/dials/app.contract".as_ref()).unwrap();
+    write("dials", "links", dials, false);
     for (name, plan) in android_cases::products() {
         let links = exact_core_link::emit_android(&plan).unwrap_or_else(|e| panic!("{name}: {e}"));
         fs::write(output.join(format!("{name}.links.rs")), links).unwrap();

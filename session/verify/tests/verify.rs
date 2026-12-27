@@ -2,7 +2,10 @@
 //! receipt states every fact once, each claim's evidence is no stronger than its walk, and a
 //! false claim's counterexample is replayed by a fresh session to the walk's state. Each
 //! check is a function; a `seeded_` test runs it on a seeded piece and must see it refuse.
-use exact_engine_api::Engine;
+use exact_engine_api::{CallFailureKind, CapabilityInfo, Engine, Kind, Reply};
+use exact_session::cli::{AppBuilder, TypeScriptInput};
+use exact_session::test_driver::{NativeAnswers, SuitePlan};
+use exact_session::Issued;
 use exact_session_verify::api::{
     CoverageOutcome, Evidence, ExecutionOutcome, Fact, Merge, Outcome, Receipt, Walked,
 };
@@ -664,4 +667,255 @@ fn seeded_unmapped_entry_keeps_termination_open() {
     };
     assert!(obligation.contains("widget `bounds`") && obligation.contains("source map"), "{claim}");
     states_every_fact(&observed).unwrap();
+}
+
+#[test]
+fn a_package_shape_needs_no_provider_but_a_call_does_even_before_the_walk_makes_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    let write = |path: &str, text: &str| std::fs::write(app.join(path), text).unwrap();
+    std::fs::create_dir_all(app.join("node_modules/meter")).unwrap();
+    write("app.json", r#"{"app":{"id":"test.reading","name":"Reading"},"packages":["meter"]}"#);
+    write("package.json", r#"{"name":"reading","dependencies":{"meter":"1.0.0"}}"#);
+    write("node_modules/meter/package.json", r#"{"name":"meter","exports":"./exact.json"}"#);
+    write(
+        "node_modules/meter/exact.json",
+        r#"{"kind":"interface","name":"meter","shapes":{"Reading":{"label":"string"}},"names":[{"send":"inspect","answers":"Reading"}]}"#,
+    );
+    let source = r#"use Reading from "meter"
+component App:
+  state sample: Reading = Reading(label="Ready")
+  view:
+    text sample.label
+"#;
+    let opts = Options { depth: 0, ..Options::default() };
+    write("app.contract", source);
+    let shape = receipt(app, &opts);
+    assert!(
+        shape.world().iter().any(|s| s.contains("interface `meter` declares names")),
+        "{shape}"
+    );
+    assert!(!shape.to_string().contains("protocol-coverage: not proven"), "{shape}");
+    write(
+        "app.contract",
+        r#"use Reading, inspect from "meter"
+component App:
+  mutation result as shape Reading
+  action read:
+    send result = inspect()
+  view:
+    button "Read" press=read
+"#,
+    );
+    let Err(exact_session_verify::Refusal::Unsupported(why)) =
+        verify(app, &opts, exact_session::built_carrier(), None)
+    else {
+        panic!("the host-only operation must still require a provider")
+    };
+    assert!(why.contains("call to `inspect` from `meter`"), "{why}");
+
+    std::fs::create_dir_all(app.join("modules/desk")).unwrap();
+    write("app.json", r#"{"app":{"id":"test.desk","name":"Desk"},"packages":["local/desk"]}"#);
+    write("modules/desk/module.contract", "module:\n  async ask() -> string\n");
+    write("app.contract", LOCAL);
+    let call = receipt(app, &opts);
+    assert!(
+        call.world().iter().any(|s| s.contains("not modeled: native module `local/desk`")),
+        "{call}"
+    );
+    assert!(call.to_string().contains("protocol-coverage: not proven"), "{call}");
+}
+
+/// Stands in for the TypeScript build of an `app.ts` that exports `quote`.
+fn quote(_: TypeScriptInput) -> Result<Vec<u8>, String> {
+    use exact_js_ibex_compile::{compile_bundle, BundleInput};
+    let script = "function quote() { return \"A\"; }\nexport { quote };";
+    let range = script.find("export").unwrap()..script.len();
+    let names = [("quote".into(), "quote".into())];
+    let bundle = BundleInput::admit(script, range.clone(), &names).unwrap();
+    Ok(compile_bundle("app.ts", &bundle, Some(range)).unwrap().bytes)
+}
+
+/// A call, a view, a surface or an import in `app.ts` puts a package in scope. Its types and an
+/// operation that nothing calls do not.
+#[test]
+fn a_schema_package_is_in_scope_only_when_the_app_uses_it() {
+    let view = |uses: &str, node: &str| format!("{uses}\ncomponent App:\n  view:\n    {node}\n");
+    let ask = "module:\n  async ask() -> string\n";
+    let gauge = "module:\n  view desk-gauge:\n    prop level: number\n";
+    let notifications = format!("{}/notifications", "@exact");
+    let shader = format!("{}/shader", "@exact");
+    let desk = "local/desk";
+    let cases = [
+        (
+            &*notifications,
+            "",
+            view(&format!("use PushSubscription from \"{notifications}\""), "text \"A\""),
+            false,
+        ),
+        (desk, ask, view("use ask from \"local/desk\"", "text \"A\""), false),
+        (
+            &notifications,
+            "",
+            format!(
+                "use cancelLocal from \"{notifications}\"\ncomponent App:\n  action cancel:\n    cancelLocal(id=\"a\")\n  view:\n    button \"Cancel\" press=cancel\n"
+            ),
+            true,
+        ),
+        (
+            desk,
+            gauge,
+            view("use desk-gauge as desk-dial from \"local/desk\"", "desk-dial level=2 width=100 height=100"),
+            true,
+        ),
+        (
+            &shader,
+            "",
+            view(&format!("use ShaderState from \"{shader}\""), "text \"A\""),
+            false,
+        ),
+        (
+            &shader,
+            "",
+            view(
+                &format!("use shader as wgsl from \"{shader}\""),
+                "canvas surface=wgsl(src=\"assets/fog.wgsl\") width=100 height=100",
+            ),
+            true,
+        ),
+        (
+            desk,
+            ask,
+            "component App:\n  resource said = quote() as shape string else empty()\n  view:\n    text said\n"
+                .into(),
+            true,
+        ),
+    ];
+    for (package, module, source, in_scope) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path();
+        let write = |path: &str, text: &str| std::fs::write(app.join(path), text).unwrap();
+        let manifest =
+            format!(r#"{{"app":{{"id":"test.desk","name":"Desk"}},"packages":["{package}"]}}"#);
+        write("app.json", &manifest);
+        if !module.is_empty() {
+            std::fs::create_dir_all(app.join("modules/desk")).unwrap();
+            write("modules/desk/module.contract", module);
+        }
+        if source.contains("quote()") {
+            write(
+                "app.ts",
+                "import { ask } from \"local/desk\";\nexport const quote = async (): Promise<string> => await ask();\n",
+            );
+        }
+        write("app.contract", &source);
+        let build = AppBuilder { typescript: quote, rust: |_, _| Ok(None), web: |_| false };
+        let r = receipt(app, &Options { depth: 0, build: Some(build), ..Options::default() });
+        let has = |line: String| r.world().iter().any(|s| s.contains(&line));
+        assert_eq!(has(format!("not modeled: native module `{package}`")), in_scope, "{source}{r}");
+        assert_eq!(has(format!("interface `{package}` declares names")), !in_scope, "{source}{r}");
+    }
+}
+
+/// Calls `quote`, `load` or `upload` of an app whose `app.ts` asks `local/desk`. The last two
+/// ask it when their `fetch` fails.
+fn desk(native: Option<NativeAnswers>) -> impl Fn(&str) -> Option<Reply> {
+    fn build(_: TypeScriptInput) -> Result<Vec<u8>, String> {
+        use exact_js_ibex_compile::{compile_bundle, BundleInput};
+        let script = r#"import { fetch } from "exact:http";
+let finish;
+function quote() {
+  __exact_turn_host("local/desk#ask", "{}");
+  return new Promise(resolve => { finish = resolve; });
+}
+function load() {
+  try { return fetch("https://api.example.test/item"); } catch { return quote(); }
+}
+function upload() {
+  const init = { method: "PUT", exactBodyFrom: "app:/tmp/a" };
+  try { return fetch("https://api.example.test/item", init); } catch { return quote(); }
+}
+function __exactLocalPump() {
+  const reply = __exact_turn_host("poll", "");
+  if (!reply) return false;
+  if (reply.slice(2, 3) !== "+") throw Error("no desk");
+  finish(JSON.parse(reply.slice(3)));
+  return true;
+}
+export { quote, load, upload, __exactLocalPump };"#;
+        let range = script.find("export").unwrap()..script.len();
+        let names = ["quote", "load", "upload", "__exactLocalPump"];
+        let names = names.map(|name| (name.into(), name.into()));
+        let bundle = BundleInput::admit(script, range.clone(), &names).unwrap().with_http();
+        let module = compile_bundle("app.ts", &bundle, Some(range)).unwrap();
+        let grants = ["net.fetch https://api.example.test", "fs.read app:/tmp"].map(String::from);
+        Ok(module.with_fetch_grants(&grants).bytes)
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    let write = |path: &str, text: &str| std::fs::write(app.join(path), text).unwrap();
+    std::fs::create_dir_all(app.join("modules/desk")).unwrap();
+    write("app.json", r#"{"app":{"id":"test.desk","name":"Desk"},"packages":["local/desk"]}"#);
+    write("modules/desk/module.contract", "module:\n  async ask() -> string\n");
+    let mut script = "import { ask } from \"local/desk\";\n".to_string();
+    let (mut mutations, mut sends) = (String::new(), String::new());
+    for name in ["quote", "load", "upload"] {
+        script += &format!("export const {name} = async (): Promise<string> => await ask();\n");
+        mutations += &format!("  mutation {name}d as shape string\n");
+        sends += &format!("    send {name}d = {name}()\n");
+    }
+    write("app.ts", &script);
+    let view = "  view:\n    button \"Go\" press=go\n";
+    write("app.contract", &format!("component App:\n{mutations}  action go:\n{sends}{view}"));
+    let (plan, map) = contract::CompileSession::for_target(None)
+        .compile_path_for_verification(&app.join("app.contract"))
+        .unwrap();
+    let builder = AppBuilder { typescript: build, rust: |_, _| Ok(None), web: |_| false };
+    let suite = SuitePlan::verification(&plan, map, Some(builder), None);
+    let worker = match native {
+        Some(native) => suite.module_worker_with_native(app, native),
+        None => suite.module_worker(app),
+    };
+    let worker = worker.unwrap().unwrap();
+    move |source| {
+        let capability =
+            CapabilityInfo { ticket: 1, session: 1, generation: 1, owner: 1, kind: Kind::OneShot };
+        let issued = Issued { capability, target: format!("{source}d") };
+        worker(issued, source.into(), exact_plan::Value::list(vec![]).to_bytes())
+    }
+}
+
+/// Answers `call 0`, `call 1` and so on.
+fn counting() -> NativeAnswers {
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    Box::new(move |request| {
+        assert_eq!((&*request.package, &*request.operation), ("local/desk", "ask"));
+        let call = calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(exact_plan::Value::str(&format!("call {call}")).to_bytes())
+    })
+}
+
+fn called(text: &str) -> Option<Reply> {
+    Some(Reply::Called(Ok(exact_plan::Value::str(text).to_bytes())))
+}
+
+#[test]
+fn a_provider_answers_package_calls_from_app_ts() {
+    let reply = desk(None)("quote");
+    assert!(
+        matches!(&reply, Some(Reply::Called(Err(why))) if why.kind == CallFailureKind::Unavailable),
+        "{reply:?}"
+    );
+    let ask = desk(Some(counting()));
+    assert_eq!(ask("quote"), called("call 0"));
+    assert_eq!(ask("quote"), called("call 1"));
+}
+
+#[test]
+fn a_function_whose_request_is_withheld_does_not_reach_the_provider() {
+    let ask = desk(Some(counting()));
+    assert_eq!(ask("load"), None);
+    assert_eq!(ask("upload"), None);
+    assert_eq!(ask("quote"), called("call 0"));
 }
