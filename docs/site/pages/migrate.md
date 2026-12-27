@@ -113,11 +113,10 @@ Check [which operations run on each host](../../@main/modules/PACKAGES.md#where-
 - **Copy text.** The web, iOS, Android, macOS and Linux support `writeText` from `@exact/clipboard` as a statement.
 - **Read copied text.** Call `readText` from a button press on the web or in standalone iOS, macOS and Android apps without collections. Linux supports it in apps without collections or `app.ts`.
 - **Copy other content.** The web and the same Android and Linux apps support `writeHtml`. The web also supports `writeUrl`. On Linux, apps without collections or `app.ts` can also use `writeUrl` and `clipboardKinds`. On Android and the web, `app.ts` can call `writePng`.
-- **Reminders.** Standalone iOS, macOS and Android apps without collections support `scheduleLocal` and `cancelLocal`. So do [Linux apps with these limits](../../@main/modules/PACKAGES.md#exactnotifications). Only iOS, macOS and Android can [set a time](../../@main/modules/PACKAGES.md#remind-at-a-set-time). The web supports `scheduleLocal` for immediate reminders and refuses `cancelLocal`.
+- **Reminders.** Standalone iOS, macOS and Android apps without collections support `scheduleLocal` and `cancelLocal`. Linux supports both with or without a [device-local collection](data.md#check-which-hosts-run-it), subject to the [Linux notification requirements](../../@main/modules/PACKAGES.md#exactnotifications). Only iOS, macOS and Android can [set a time](../../@main/modules/PACKAGES.md#remind-at-a-set-time). The web supports `scheduleLocal` for immediate reminders and refuses `cancelLocal`.
+- **Record audio.** Use `@exact/media` on the web or in standalone iOS, macOS and Android apps without collections.
 
-To use `readText`, `scheduleLocal` or `cancelLocal` on iOS, leave out Canvas drawers in `data/`. If the app declares `surfaces` or `worlds` on iOS or macOS, build from an Exact checkout.
-
-On the web, record audio with `@exact/media`. Standalone iOS, macOS and Android apps without collections can use the same calls. On iOS the app must also omit Canvas drawers, `surfaces` and `worlds`.
+On iOS, leave out Canvas drawers in `data/` to read the clipboard, schedule or cancel reminders, or record audio. For `surfaces` or `worlds` on iOS or macOS, build from an Exact checkout.
 
 For a [live voice meter](../../@main/modules/PACKAGES.md#show-a-live-recording-level), import `audioLevel` from `@exact/media` and declare `resource level = audioLevel() as shape number`. The active recorder supplies a peak from 0 to 1 every 60 ms. The level returns to 0 on stop. Keep the history in the view and clear it when starting a new recording.
 
@@ -156,7 +155,7 @@ To compare the next screen with a safe-area guide on the first one, write `remem
 
 ## Migrate an SVG chart to iOS
 
-iOS and macOS draw a `for` loop inside an `svg`, as the web does. Give each series a stable ID as its key. The order of the list is the paint order. A series that stays in the list keeps its shapes when you add, remove or move another one.
+iOS, macOS, Android, Linux and Windows draw a `for` loop inside an `svg`, as the web does. Give each series a stable ID as its key. The order of the list is the paint order. A series that stays in the list keeps its shapes when you add, remove or move another one.
 
 ```contract
 type Series = { id: string, d: string }
@@ -171,20 +170,7 @@ component App:
 
 The `opacity` and `clip-path` of a group apply to all its series together. On iOS, define a `clipPath` or gradient beside the loop, because a definition inside a loop is refused. The chart keeps its size when the list is empty.
 
-`exact check` refuses a `for` inside an `svg` on Android, Linux and Windows. If the items share one fill and stroke style, [draw them as one `path`](contract-grammar.md#svg) whose `d` a `fn` computes from the list. For independent paths, move the loop outside the `svg`:
-
-```contract
-type Series = { id: string, d: string }
-component App:
-  state series = [Series(id="sales", d="M0 0L10 10"), Series(id="costs", d="M0 10L10 0")]
-  view:
-    column width=20 height=20 position="relative":
-      for s in series key=s.id:
-        svg position="absolute" inset=0 width=20 height=20 viewBox="0 0 20 20":
-          path d=s.d stroke="#127654" fill="none"
-```
-
-The column keeps the chart's size. Give every SVG the original dimensions, `viewBox` and `preserveAspectRatio` so the paths line up in list order. Paths that share a clip, blending or group opacity belong in one drawing, because splitting them can change how overlaps look.
+If the items share one fill and stroke style, you can also [draw them as one `path`](contract-grammar.md#svg) whose `d` a `fn` computes from the list.
 
 ## Shade the inside of an SVG stroke on the web
 
