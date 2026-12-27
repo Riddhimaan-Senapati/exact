@@ -9,8 +9,20 @@ exclusive = ["build-directory"]
 gate = true
 platform = "linux"
 linux_budget_ms = 1300
-package = "exact-linux"
-block_on_dependency_change = true
-paths = ["host/linux"]
+paths = [
+  "canvas",
+  "canvas-painter",
+  "delivery",
+  "engine",
+  "gpu",
+  "host/linux",
+  "js",
+  "kernel/schema",
+  "modules/rust-runtime",
+  "plan",
+  "scene",
+  "trust",
+  "vector",
+]
 
 reason = "A changed entry point or constructor cannot leave one runner behind. DOCS_RS keeps the GTK crates and the canvas shaders from looking for native tools."
