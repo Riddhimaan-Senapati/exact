@@ -28,12 +28,13 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
         }
         self.companion
             .node(node)?
-            .input_name
+            .preferences
+            .as_ref()?
+            .radio_group
             .as_deref()
-            .filter(|name| !name.is_empty())
     }
 
-    pub(super) fn radio_stops(&self, stops: &mut Vec<(usize, u32)>, back: bool) {
+    pub(super) fn radio_stops<T>(&self, stops: &mut Vec<(T, u32)>, back: bool) {
         use exact_scene::{state, Authored};
         let mut groups = std::collections::HashMap::new();
         for &(_, node) in stops.iter() {
