@@ -1527,9 +1527,10 @@ Slider part colours must be 6- or 8-digit hex literals (`#RRGGBB` or `#RRGGBBAA`
 
 | State | Hosts |
 | --- | --- |
-| `:hover`, `:focus-visible` | Web. The other hosts accept the block and show the resting style. |
+| `:hover` | Web, Android, Linux. Android and Linux draw every row but `box-shadow` and `outline`. iOS and macOS accept the block and show the resting style. |
+| `:focus-visible` | Web. The other hosts accept the block and show the resting style. |
 | `:active` | Web, iOS, macOS, Android. iOS, macOS and Android take `background-color`, `opacity` and `scale` only (`color` and `cursor` are web-only). Linux and Windows refuse the block. |
-| `#name:` in one of these three | Web, and in `:active` iOS and Android, with the rows of the line above. In `:active`, macOS accepts the same rows as iOS and Android and shows the child's resting style, and Linux and Windows refuse the block. In `:hover` and `:focus-visible`, the other hosts accept it and show the resting style. |
+| `#name:` in one of these three | Web. In `:hover` also Android and Linux. In `:active` also iOS and Android, with the rows of the line above; macOS accepts the same rows and shows the child's resting style, and Linux and Windows refuse the block. In `:hover` and `:focus-visible`, the other hosts accept it and show the resting style. |
 | `:disabled`, `:checked` | All five |
 
 A native control draws its own states, so most state blocks need an element that you style yourself, such as a `button` with `appearance="none"` (`lower-state-target`). Native buttons and list rows still accept `:active`, and native controls accept `:focus-visible` with `outline*` rows. `:hover` and `:focus-visible` require literal rows (`lower-state-literal`), while `:active`, `:disabled` and `:checked` accept expressions on an element (inside a plain `style`, all rows are literals).
@@ -1700,9 +1701,9 @@ Android sends `keydown` and `keycapture` only from a focused `canvas` or `view` 
 
 | Event | On | Values | Record | Hosts |
 | --- | --- | --- | --- | --- |
-| `pointerdown`, `pointerup`, `pointermove` | Any element | | `PointerEvent` | Web, macOS. Windows: any element but a range, a text field and text inside other text. Linux: `pointerdown` and `pointerup` on an `input` with `type="range"` |
-| `pointercancel` | Any element | | `PointerEvent` | Web. Linux: on an `input` with `type="range"` |
-| `hover` | Any element | `hovered: bool` | [`HoverEvent`](interactions.md#place-a-card-beside-the-hovered-element) | All five. Only the web, iOS and macOS send the record. The other hosts refuse it. |
+| `pointerdown`, `pointerup`, `pointermove` | Any element | | `PointerEvent` | Web, macOS. Windows: any element but a text field and text inside other text. Linux: `pointerdown` and `pointerup` on an `input` with `type="range"` |
+| `pointercancel` | Any element | | `PointerEvent` | Web. Windows: as `pointerdown`. Linux: on an `input` with `type="range"` |
+| `hover` | Any element | `hovered: bool` | [`HoverEvent`](interactions.md#place-a-card-beside-the-hovered-element) | All five. Only the web, iOS and macOS send the record. The other hosts refuse it. Windows refuses it on text inside other text. |
 | `contextmenu` | Any element | | `PointerEvent` | All five. Only the web, iOS, macOS and Android send the record. |
 | `dblclick` | Any element | | `TapEvent` | All five. Every host except macOS needs a matching `gesture`. macOS refuses the record. |
 | `longpress` | Any element | | | All five. The web, iOS and Android need a matching `gesture`. Linux needs `gesture="long-press(…); pan; sequence(0, 1)"`. macOS accepts it and does not send it. |
