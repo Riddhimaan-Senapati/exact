@@ -546,7 +546,7 @@ component App:
 
 #[test]
 fn pencil_interaction_requires_the_ios_provider() {
-    let app = repo_root().join("modules/packages/pencil/tests");
+    let app = repo_root().join("modules/packages/pencil/tests/ink");
     contract::preflight(&app, Some("ios")).unwrap();
     for host in ["android", "macos", "web", "linux", "windows", "tvos"] {
         let errors = contract::preflight(&app, Some(host)).unwrap_err();
@@ -565,7 +565,7 @@ fn pencil_interaction_requires_the_ios_provider() {
 fn pencil_interaction_delivers_typed_gestures() -> exact_apple_tool::Result<()> {
     use exact_apple_tool::{build::native_views::local, run, run_swift, strings};
     let package = repo_root().join("modules/packages/pencil");
-    let app = package.join("tests");
+    let app = package.join("tests/ink");
     let built = contract::compile_path_for_build(
         &app.join("app.contract"),
         Default::default(),
@@ -612,7 +612,7 @@ fn pencil_interaction_delivers_typed_gestures() -> exact_apple_tool::Result<()> 
         out.display().to_string(),
         out.join("ExactPencilBindings.swift").display().to_string(),
         package.join("swift/Pencil.swift").display().to_string(),
-        app.join("Gestures.swift").display().to_string(),
+        package.join("tests/Gestures.swift").display().to_string(),
         "-o".into(),
         probe.display().to_string(),
     ]);
