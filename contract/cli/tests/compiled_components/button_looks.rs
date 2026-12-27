@@ -122,6 +122,10 @@ fn an_arm_that_a_call_excludes_has_no_say_in_a_button() {
         ("beside a title", format!("text label\nif big:\n  {custom}"), true),
         ("taken arm custom", format!("if big:\n  text label\nelse:\n  {custom}"), false),
         ("live condition", format!("if n > 0:\n  {custom}\nelse:\n  text label"), false),
+        ("excluded progress", "if big:\n  progress value=0.5\nelse:\n  text label".into(), true),
+        ("excluded spinner", "if big:\n  progress\nelse:\n  text label".into(), true),
+        ("written constant", "if false:\n  view:\n    progress value=0.5\nelse:\n  text label".into(), true),
+        ("live progress", "if n > 0:\n  progress value=0.5\nelse:\n  text label".into(), false),
         ("shrinking title", "if big:\n  text label white-space=\"nowrap\" text-fit=\"shrink 90%\"\nelse:\n  text label".into(), true),
     ] {
         looks(name, "", &card(&face), expected);

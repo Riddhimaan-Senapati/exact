@@ -272,6 +272,8 @@ pub(crate) fn face_counts(
             Node::Let { body, .. } => face_counts(lower, body, badge)?,
             // Only captions receive these defaults. A symbol takes its own tint and size.
             Node::WithStyle { attrs, body, span } => {
+                let omitted = lower.without_inherited(attrs);
+                let attrs = omitted.as_deref().unwrap_or(attrs);
                 if let Some(a) = attrs.iter().find(|a| !takes("text", a)) {
                     return err(
                         "lower-button-style-attr",
