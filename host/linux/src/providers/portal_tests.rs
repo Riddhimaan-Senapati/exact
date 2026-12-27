@@ -43,6 +43,19 @@ fn seeded_linux_portal_replaces_and_withdraws_only_its_session() {
             .unwrap();
         let (send, calls) = mpsc::channel();
         let delayed = std::cell::RefCell::new(None);
+        let docked = send.clone();
+        let _dock = bus.subscribe_to_signal(
+            None,
+            Some("com.canonical.Unity.LauncherEntry"),
+            Some("Update"),
+            None,
+            None,
+            gio::DBusSignalFlags::NONE,
+            move |signal| {
+                let sent = (signal.signal_name.to_owned(), signal.parameters.clone());
+                docked.send(sent).unwrap();
+            },
+        );
         let _registration = bus
             .register_object("/org/freedesktop/portal/desktop", &info)
             .method_call(move |_, _, _, _, method, args, reply| {
@@ -144,13 +157,18 @@ fn exercise(bus: gio::DBusConnection, calls: mpsc::Receiver<(String, Variant)>) 
     fs::write(
         &entry,
         format!(
-            r#"use scheduleLocal as post, cancelLocal as dismiss from "{package}"
+            r#"use scheduleLocal as post, cancelLocal as dismiss, setAppBadge, clearAppBadge from "{package}"
 routes nav:
   home "/":
     note "/notes/:id"
 component App:
   action cancel:
     dismiss(id="one")
+  action count:
+    setAppBadge(count=2)
+    setAppBadge(count=12)
+  action uncount:
+    clearAppBadge()
   action route:
     post(id="one", title="Review", tapUrl=path("note", "42"))
   action remind:
@@ -162,6 +180,8 @@ component App:
     column:
       button "Remind" press=remind testId="post"
       button "Open" press=route testId="route"
+      button "Count" press=count testId="count"
+      button "Clear" press=uncount testId="uncount"
       button "Cancel" press=cancel testId="cancel"
       button "Replace" press=replace testId="replace"
 "#
@@ -257,6 +277,34 @@ component App:
     };
     let removed = || next("RemoveNotification").get::<(String,)>().unwrap().0;
     Package::with_reminders(&bytes, |_| Ok(())).unwrap();
+    // The last number of a turn reaches the dock and the status item.
+    Package::with_reminders(&bytes, |package| {
+        let mut services = services(package);
+        let mut counts = services.badges();
+        let links = exact_linux_api::providers::links(&plan);
+        let mut host = crate::Host::<Services, ()>::boot_product(
+            plan.clone(),
+            "/",
+            services,
+            (),
+            (480, 360),
+            links,
+        )
+        .unwrap();
+        host.frame().unwrap();
+        for (button, count) in [("count", 12i64), ("uncount", 0)] {
+            host.press(host.find(button).unwrap()).unwrap();
+            let args = next("Update");
+            let (app, fields) = args.get::<(String, BTreeMap<String, Variant>)>().unwrap();
+            assert_eq!(app, "application://org.example.notes.desktop");
+            assert_eq!(fields["count"].get(), Some(count));
+            assert_eq!(fields["count-visible"].get(), Some(count > 0));
+            assert_eq!(i64::from(counts.try_recv().unwrap()), count);
+            assert!(counts.try_recv().is_err());
+        }
+        Ok(())
+    })
+    .unwrap();
     Package::with_reminders(&bytes, |package| {
         let mut session = services(package);
         let pending = queue(&mut session, 6, "unposted", "Pending", None);

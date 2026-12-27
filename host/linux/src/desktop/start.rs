@@ -106,6 +106,8 @@ pub fn run_providers(
         return Err("Linux clipboard writer and application disagree".into());
     }
     let editors = editor::Inbox::connect(&mut calls, factories, &views)?;
+    #[cfg(all(feature = "notifications", feature = "tray"))]
+    let badges = Some(calls.badges());
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--verify")) {
         return Ok(());
     }
@@ -147,6 +149,10 @@ pub fn run_providers(
             options.hint_delays = app.hint_delays;
             options.editors = editors;
             options.reminders = receiver;
+            #[cfg(feature = "tray")]
+            {
+                options.badges = badges;
+            }
             return window(app.name.clone(), options, move |font, channels| {
                 origin::run(
                     data_dir(&app)?,
@@ -168,6 +174,8 @@ pub fn run_providers(
         settings: settings::open(&plan, || data_dir(&app)),
         #[cfg(feature = "notifications")]
         reminders: receiver,
+        #[cfg(all(feature = "notifications", feature = "tray"))]
+        badges,
         #[cfg(all(feature = "notifications", feature = "commands"))]
         commands: commands.then(|| commands::Policy::read(&plan)),
         #[cfg(feature = "tray")]

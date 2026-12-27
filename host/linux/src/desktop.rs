@@ -784,6 +784,9 @@ pub use start::{present, run};
 struct Options {
     #[cfg(feature = "notifications")]
     reminders: Option<reminders::Receiver>,
+    /// The numbers of `setAppBadge`, for the status item.
+    #[cfg(all(feature = "notifications", feature = "tray"))]
+    badges: Option<futures_channel::mpsc::UnboundedReceiver<u32>>,
     #[cfg(feature = "wayland-desktop")]
     first: Option<direct::First>,
     #[cfg(feature = "wayland-desktop")]
@@ -1096,7 +1099,12 @@ async fn session(
         let quit = port.as_ref().map_or(quit, |port| Box::new(port.quit()));
         #[cfg(not(feature = "commands"))]
         let kept = Rc::default();
-        tray::Tray::new(&window, &ground, input.clone(), spec, kept, quit)
+        let tray = tray::Tray::new(&window, &ground, input.clone(), spec, kept, quit);
+        #[cfg(feature = "notifications")]
+        if let Some(counts) = options.badges {
+            tray.follow_badge(counts);
+        }
+        tray
     });
     // A pending kinetic scroll can still ask for its frame clock in the
     // same main-loop iteration. Keep the window mapped until the loop exits.

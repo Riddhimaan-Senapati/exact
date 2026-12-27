@@ -424,7 +424,7 @@ fn second_window(panel: &Panel) {
 }
 
 /// Run an app in this thread and its panel in another.
-fn with_panel(operate: fn(&glib::MainContext), run: impl FnOnce()) {
+fn with_panel(operate: impl FnOnce(&glib::MainContext) + Send + 'static, run: impl FnOnce()) {
     if std::env::var_os(AGAIN).is_some() {
         return run();
     }
@@ -618,28 +618,113 @@ fn operate_collection(context: &glib::MainContext) {
 }
 
 #[cfg(feature = "origin")]
+fn run_collection(root: &std::path::Path, change: impl FnOnce(&mut Options)) {
+    let (app, envelope) = origin::tests::compiled(root, NOTES);
+    let mut options = Options::collection(&app.id, true, envelope.plan(), false);
+    change(&mut options);
+    let store = root.join("data");
+    window(app.name.clone(), options, move |font, channels| {
+        origin::run(
+            store,
+            app,
+            envelope,
+            Default::default(),
+            font,
+            channels,
+            false,
+            #[cfg(any(feature = "script", feature = "notifications"))]
+            None,
+        )
+    })
+    .unwrap();
+}
+
+#[cfg(feature = "origin")]
 #[test]
 #[ignore = "requires a GTK display and a session bus"]
 fn seeded_a_status_item_keeps_a_collection_without_its_window() {
     let root = tempfile::tempdir().unwrap();
-    let (app, envelope) = origin::tests::compiled(root.path(), NOTES);
-    let options = Options::collection(&app.id, true, envelope.plan(), false);
-    let store = root.path().join("data");
-    let run = || {
-        window(app.name.clone(), options, move |font, channels| {
-            origin::run(
-                store,
-                app,
-                envelope,
-                Default::default(),
-                font,
-                channels,
-                false,
-                #[cfg(any(feature = "script", feature = "notifications"))]
-                None,
-            )
-        })
-        .unwrap();
+    with_panel(operate_collection, || run_collection(root.path(), |_| ()));
+}
+
+/// What a panel reads for the number: the state, the title, and the corner of the icon.
+#[cfg(all(feature = "origin", feature = "notifications"))]
+impl Panel {
+    fn count(&self) -> (String, String, Vec<[u8; 4]>) {
+        let drawn: Vec<Pixels> = self.read("OverlayIconPixmap").get().unwrap();
+        let attention = (
+            self.read("AttentionIconName"),
+            self.read("AttentionIconPixmap"),
+        );
+        assert_eq!(attention, (self.read("IconName"), self.read("IconPixmap")));
+        let middle = |(width, height, bytes): &Pixels| {
+            let at = ((height / 2 * width + width / 2) * 4) as usize;
+            bytes[at..at + 4].try_into().unwrap()
+        };
+        let text = |name| self.read(name).get().unwrap();
+        (
+            text("Status"),
+            text("Title"),
+            drawn.iter().map(middle).collect(),
+        )
+    }
+}
+
+#[cfg(all(feature = "origin", feature = "notifications"))]
+#[test]
+#[ignore = "requires a GTK display and a session bus"]
+fn seeded_a_panel_shows_and_clears_the_number_on_the_icon() {
+    let root = tempfile::tempdir().unwrap();
+    let (badge, counts) = unbounded();
+    let operate = move |context: &glib::MainContext| {
+        let mut panel = Panel::new(context);
+        let told = Rc::new(RefCell::new(Vec::new()));
+        let heard = told.clone();
+        let _signals = panel.bus.subscribe_to_signal(
+            None,
+            Some(ITEM),
+            None,
+            None,
+            None,
+            gio::DBusSignalFlags::NONE,
+            move |signal| heard.borrow_mut().push(signal.signal_name.to_owned()),
+        );
+        // Without a panel the number shows nowhere and the window stays.
+        badge.unbounded_send(12).unwrap();
+        panel.until("page", |_| on_gtk(|w| says(w, "Hide")));
+        panel.window(true);
+        panel.open();
+        panel.until("the number", |p| {
+            p.read("Status").str() == Some("NeedsAttention")
+        });
+        let (_, title, dot) = panel.count();
+        assert!(title.ends_with(" (12)"), "{title}");
+        let red = [255, 191, 28, 40];
+        assert_eq!(dot, [red; 2]);
+        panel.put_away();
+        panel.window(false);
+        told.borrow_mut().clear();
+        badge.unbounded_send(0).unwrap();
+        let all = ["NewTitle", "NewOverlayIcon", "NewStatus"];
+        panel.until("signals", |_| told.borrow().len() == 3);
+        assert_eq!(*told.borrow(), all);
+        let name = title.strip_suffix(" (12)").unwrap();
+        assert_eq!(panel.count(), ("Active".into(), name.into(), vec![]));
+        // One digit is in the picture, and the same number again changes nothing.
+        badge.unbounded_send(1).unwrap();
+        badge.unbounded_send(1).unwrap();
+        panel.until("signals", |_| told.borrow().len() == 6);
+        assert_ne!(panel.count().2, [red; 2]);
+        panel.rest();
+        assert_eq!(told.borrow().len(), 6);
+        // The next panel reads the number too.
+        panel.quit();
+        panel.window(true);
+        panel.open();
+        assert_eq!(panel.count().0, "NeedsAttention");
+        panel.put_away();
+        panel.click("Leave");
     };
-    with_panel(operate_collection, run);
+    let run = || run_collection(root.path(), |options| options.badges = Some(counts));
+    with_panel(operate, run);
 }

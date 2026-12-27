@@ -25,6 +25,9 @@ const INTERFACES: &str = r#"<node>
   <property name="WindowId" type="i" access="read"/>
   <property name="IconName" type="s" access="read"/>
   <property name="IconPixmap" type="a(iiay)" access="read"/>
+  <property name="OverlayIconPixmap" type="a(iiay)" access="read"/>
+  <property name="AttentionIconName" type="s" access="read"/>
+  <property name="AttentionIconPixmap" type="a(iiay)" access="read"/>
   <property name="ToolTip" type="(sa(iiay)ss)" access="read"/>
   <property name="ItemIsMenu" type="b" access="read"/>
   <property name="Menu" type="o" access="read"/>
@@ -34,6 +37,8 @@ const INTERFACES: &str = r#"<node>
   <method name="Scroll"><arg type="i"/><arg type="s"/></method>
   <method name="ProvideXdgActivationToken"><arg type="s"/></method>
   <signal name="NewTitle"/><signal name="NewIcon"/><signal name="NewToolTip"/>
+  <signal name="NewAttentionIcon"/><signal name="NewOverlayIcon"/>
+  <signal name="NewStatus"><arg type="s"/></signal>
 </interface>
 <interface name="com.canonical.dbusmenu">
   <property name="Version" type="u" access="read"/>
@@ -156,6 +161,31 @@ fn render(draw: impl Fn(&cairo::Context, f64) -> Option<()>) -> Vec<Pixels> {
         pixels(surface)
     };
     SIDES.into_iter().filter_map(one).collect()
+}
+
+/// The number that a panel lays over a corner of the icon. A corner holds one digit, so a larger
+/// number is a dot. The title has each number.
+#[cfg(feature = "notifications")]
+fn overlay(count: u32) -> Vec<Pixels> {
+    render(|cr, side| {
+        let half = side / 2.0;
+        cr.arc(half, half, half, 0.0, std::f64::consts::TAU);
+        cr.set_source_rgb(0.75, 0.11, 0.16);
+        cr.fill().ok()?;
+        if count < 10 {
+            let digit = count.to_string();
+            cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
+            cr.set_font_size(side * 0.8);
+            let ink = cr.text_extents(&digit).ok()?;
+            cr.move_to(
+                half - ink.x_bearing() - ink.width() / 2.0,
+                half - ink.y_bearing() - ink.height() / 2.0,
+            );
+            cr.set_source_rgb(1.0, 1.0, 1.0);
+            cr.show_text(&digit).ok()?;
+        }
+        Some(())
+    })
 }
 
 /// Cairo stores premultiplied native words.
@@ -324,6 +354,9 @@ struct Shared {
     kept: Rc<Cell<bool>>,
     restores: Cell<u16>,
     hidden: Cell<bool>,
+    /// The number that `setAppBadge` put on the app's icon, and its picture.
+    badge: Cell<u32>,
+    overlay: RefCell<Vec<Pixels>>,
     token: RefCell<Option<String>>,
     quit: Box<dyn Fn()>,
     /// Go on without the paint of this frame, or of any frame.
@@ -331,6 +364,13 @@ struct Shared {
 }
 
 impl Shared {
+    fn status(&self) -> &'static str {
+        match self.badge.get() {
+            0 => "Active",
+            _ => "NeedsAttention",
+        }
+    }
+
     fn show(&self) {
         // Wayland raises a window only for the token of the person's click.
         if let Some(token) = self.token.take() {
@@ -434,11 +474,16 @@ impl Export {
         match name {
             "Category" => text("ApplicationStatus"),
             "Id" => text(&shared.spec.id),
-            "Title" => text(&status.button.name),
-            "Status" => text("Active"),
+            "Title" => match shared.badge.get() {
+                0 => text(&status.button.name),
+                count => text(&format!("{} ({count})", status.button.name)),
+            },
+            "Status" => text(shared.status()),
             "WindowId" => 0i32.to_variant(),
-            "IconName" => text(item.name.unwrap_or_default()),
-            "IconPixmap" => item.pixels.to_variant(),
+            // A panel shows only the attention icon while an item needs attention.
+            "IconName" | "AttentionIconName" => text(item.name.unwrap_or_default()),
+            "IconPixmap" | "AttentionIconPixmap" => item.pixels.to_variant(),
+            "OverlayIconPixmap" => shared.overlay.borrow().to_variant(),
             "ToolTip" => ("", Vec::<Pixels>::new(), &status.tip, "").to_variant(),
             "ItemIsMenu" => (!status.acts).to_variant(),
             _ => ObjectPath::try_from(MENU_PATH).unwrap().to_variant(),
@@ -527,13 +572,12 @@ impl Export {
     fn replace(&self, item: Item) {
         let old = self.item.replace(item);
         let new = self.item.borrow();
+        let icon = (old.name, &old.pixels) != (new.name, &new.pixels);
         for (signal, changed) in [
             ("NewTitle", old.status.button.name != new.status.button.name),
             ("NewToolTip", old.status.tip != new.status.tip),
-            (
-                "NewIcon",
-                (old.name, &old.pixels) != (new.name, &new.pixels),
-            ),
+            ("NewIcon", icon),
+            ("NewAttentionIcon", icon),
         ] {
             if changed {
                 self.emit(ITEM_PATH, ITEM, signal, None);
@@ -643,6 +687,8 @@ impl Tray {
             kept,
             restores: Cell::default(),
             hidden: Cell::default(),
+            badge: Cell::default(),
+            overlay: RefCell::default(),
             token: RefCell::default(),
             quit,
             skip_paint: Box::new(skip_paint),
@@ -670,12 +716,40 @@ impl Tray {
         }
     }
 
-    /// Show the items of the frame with this receipt.
+    /// Show each number that the app puts on its icon.
+    #[cfg(feature = "notifications")]
+    pub fn follow_badge(&self, mut counts: futures_channel::mpsc::UnboundedReceiver<u32>) {
+        let (shared, items) = (Rc::downgrade(&self.shared), Rc::downgrade(&self.items));
+        glib::spawn_future_local(async move {
+            while let Some(count) = counts.next().await {
+                let (Some(shared), Some(items)) = (shared.upgrade(), items.upgrade()) else {
+                    return;
+                };
+                if shared.badge.replace(count) == count {
+                    continue;
+                }
+                let drawn = if count == 0 {
+                    Vec::new()
+                } else {
+                    overlay(count)
+                };
+                shared.overlay.replace(drawn);
+                for placed in items.borrow().iter() {
+                    let emit = |signal, args| placed.export.emit(ITEM_PATH, ITEM, signal, args);
+                    emit("NewTitle", None);
+                    emit("NewOverlayIcon", None);
+                    emit("NewStatus", Some(&(shared.status(),).to_variant()));
+                }
+            }
+        });
+    }
+
     /// Let the next close request close the window, not hide it.
     pub fn release(&self) {
         self.shared.kept.set(false);
     }
 
+    /// Show the items of the frame with this receipt.
     pub fn update(&mut self, next: Vec<Item>, receipt: u64) {
         let same = |p: &Placed, item: &Item| {
             key(&p.export.item.borrow().status.button) == key(&item.status.button)
