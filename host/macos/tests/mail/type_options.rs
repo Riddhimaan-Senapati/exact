@@ -20,6 +20,11 @@ fn type_options_on_appkit() {
         text font-size=20 testId="runs":
           text "Read "
           text "Later" font-variant-caps="normal"
+      button "Show" commandfor="test" command="show-modal" testId="show"
+      dialog id="test" role="alertdialog" aria-label="Test" testId="alert" -exact-symbol-variant="fill":
+        image "symbol:star" alt="Favourite"
+        text "Saved"
+        button "Close" command="close" commandfor="test"
       row -exact-symbol-variant=(mode == "on" ? "fill" : "none"):
         image "symbol:star" font-size=24 color="#ff0000" testId="star"
         image "symbol:sf/folder.badge.plus" font-size=24 color="#ff0000" testId="badge"
@@ -32,6 +37,10 @@ fn type_options_on_appkit() {
         image "symbol:star-fill" font-size=24 color="#ff0000" testId="star-fill"
         image "symbol:sf/folder.fill.badge.plus" font-size=24 color="#ff0000" testId="badge-fill"
       text "Wednesday" font-size=17 white-space="nowrap" testId="word"
+      text "Wednesday" user-select="text" width=87.5 font-size=17 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="reader" -exact-allows-tightening=(mode == "on" ? "false" : "true")
+      text user-select="text" width=88 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="tracked":
+        text "Wed"
+        text "nesday" letter-spacing=1
       Cut(name="auto", tighten="auto", spacing=0)
       Cut(name="no", tighten="false", spacing=0)
       Cut(name="yes", tighten="true", spacing=0)

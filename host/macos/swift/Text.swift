@@ -765,6 +765,10 @@ final class SceneTextView: MacTextBox, MacTextRaster, MacBorderSurface, MacAcces
   {
     let style = label.lineHeight.map(macParagraphStyle) ?? NSMutableParagraphStyle()
     style.alignment = label.alignment
+    if label.ellipsis {
+      style.allowsDefaultTighteningForTruncation =
+        label.tightening ?? (label.spacing == 0 && !hasSpacedRun(label.runs))
+    }
     if label.clips { style.lineBreakMode = .byClipping }
     if label.runs.joined != nil, let styled = label.runs.attributed(style, color, dark ?? isDark) {
       return strutted(styled, label.font as CTFont)
@@ -1234,3 +1238,5 @@ class SceneBitmapView: SceneDrawingView {
 
 // A paragraph with an element that hears the pointer links the concrete overload.
 @MainActor @inline(__always) private func hoverHit<T>(_: T, _: NSPoint) -> Bool { false }
+
+@inline(__always) private func hasSpacedRun<T>(_: T) -> Bool { false }

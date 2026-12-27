@@ -2,7 +2,19 @@ import UIKit
 
 extension MultilineLineHeightMain {
   static func faceOptions() {
-    let (view, label) = (SessionView(), TypographyLabel())
+    final class Label: TypographyLabel {
+      var suppliedStyle: NSParagraphStyle?
+      override var attributedText: NSAttributedString? {
+        willSet {
+          if let text = newValue, text.length > 0 {
+            suppliedStyle =
+              text.attribute(.paragraphStyle, at: 0, effectiveRange: nil)
+              as? NSParagraphStyle
+          }
+        }
+      }
+    }
+    let (view, label) = (SessionView(), Label())
     label.textColor = .black
     let format = UIGraphicsImageRendererFormat()
     format.scale = 2
@@ -51,6 +63,11 @@ extension MultilineLineHeightMain {
         descriptor: base.fontDescriptor.addingAttributes([.featureSettings: settings]), size: 20)
       for text in ["Read Later 11 読む", "Read Later"] {
         let expected = (text as NSString).size(withAttributes: [.font: font]).width
+        let style = ExactSceneResolvedStyle(size: 20, numeric: UInt32(numeric), ligatures: 2)
+        let key = MeasurementFont(style, UnsafeBufferPointer(start: nil, count: 0))
+        let combined = key.resolve()
+        let width = (text as NSString).size(withAttributes: [.font: combined]).width
+        check(abs(width - expected) < 1, "small capitals with ligatures disabled measure \(width)")
         for worker in [false, true] {
           let width = measured(text, UInt32(numeric), worker: worker)
           check(
@@ -89,6 +106,15 @@ extension MultilineLineHeightMain {
     }
     check(!keeps(drawn(2, natural / 2)), "tightened letters fit in half the room")
     check(keeps(drawn(2, natural + 10)), "tightened letters change a line that fits")
+
+    for value: UInt32 in [1, 2, 1, 2] {
+      _ = drawn(value, natural, spacing: 0.25)
+      check(
+        label.suppliedStyle?.allowsDefaultTighteningForTruncation == (value == 2),
+        "tightened style \(value)")
+    }
+    view.resetRecycledTypography(label)
+    check(!label.allowsDefaultTighteningForTruncation, "tightened after recycling")
 
     // A symbol takes the filled form that the system has.
     let load = { (name: String) in UIImage(systemName: name).map { _ in name } }

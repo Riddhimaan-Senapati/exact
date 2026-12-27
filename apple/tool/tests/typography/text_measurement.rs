@@ -255,7 +255,7 @@ fn text_measurement_resolves_family_stretch_optical_variations_and_features() {
     let seeded_tm = tm_src
         .replacen("switch family {", "switch UInt32(0) {", 1)
         .replacen(
-            "guard !key.usesPlainSystemFont else { return base }",
+            "guard !key.usesPlainSystemFont else { return font }",
             "guard false else { return base }",
             1,
         );
@@ -303,7 +303,15 @@ fn text_measurement_resolves_family_stretch_optical_variations_and_features() {
     let label_harness_path = tmp.path().join("LabelHarness.swift");
     let label_bin = tmp.path().join("text_measure_label_check");
     fs::write(&tml_path, &tml_src).unwrap();
-    fs::write(&label_harness_path, include_str!("LabelWidths.swift")).unwrap();
+    fs::write(
+        &label_harness_path,
+        concat!(
+            include_str!("LabelWidths.swift"),
+            "\n",
+            include_str!("../../../fonts/FaceOptionsStub.swift")
+        ),
+    )
+    .unwrap();
     compile_swift(
         &[&tm_path, &tml_path, &ts_path, &label_harness_path],
         &[],

@@ -38,7 +38,7 @@ func wholeLines(_ total: CGFloat, _ line: CGFloat, _ gap: CGFloat) -> CGFloat {
 func lineAttributes(
   _ font: UIFont, _ height: CGFloat?, _ alignment: NSTextAlignment,
   _ mode: NSLineBreakMode = .byWordWrapping, _ spacing: CGFloat = 0,
-  _ direction: NSWritingDirection = .natural, hyphenate: Bool = false
+  _ direction: NSWritingDirection = .natural, hyphenate: Bool = false, tightening: Bool = false
 ) -> [NSAttributedString.Key: Any] {
   let (p, tab) = (NSMutableParagraphStyle(), (" " as NSString).size(withAttributes: [.font: font]))
   (p.alignment, p.lineBreakMode, p.baseWritingDirection, p.tabStops, p.defaultTabInterval) = (
@@ -47,6 +47,7 @@ func lineAttributes(
   var attributes: [NSAttributedString.Key: Any] = [
     .font: font, .paragraphStyle: p, .baselineOffset: 0,
   ]
+  p.allowsDefaultTighteningForTruncation = tightening
   p.lineSpacing = lineRoom(height)
   if let height = fixedLine(height) {
     (p.minimumLineHeight, p.maximumLineHeight) = (height, height)
@@ -396,10 +397,12 @@ extension SessionView {
       if label.attributedText?.isEqual(to: paragraph) != true { label.attributedText = paragraph }
       return
     }
+    let tightening = tightens(row?.numeric ?? 0) ?? false
     let packed =
       UInt64(label.textAlignment.rawValue & 0xff) | (UInt64(mode.rawValue & 0xff) << 8)
       | (UInt64(dir.rawValue & 0xff) << 16) | (UInt64(dec) << 24)
       | (height != nil ? 1 << 56 : 0) | (hyphenate ? 1 << 57 : 0) | (trimmed ? 1 << 58 : 0)
+      | (tightening ? 1 << 59 : 0)
     let cache = typoCache
     var key = TypographyAttrKey(
       font: label.font, height: Double(authored ?? 0).bitPattern,
@@ -431,7 +434,8 @@ extension SessionView {
     var attributes = cache.attrs[key]
     if attributes == nil {
       attributes = lineAttributes(
-        label.font, line, label.textAlignment, mode, spacing, dir, hyphenate: hyphenate)
+        label.font, line, label.textAlignment, mode, spacing, dir, hyphenate: hyphenate,
+        tightening: tightening)
       attributes?.merge(textDecoration(dec)) { _, new in new }
       if cache.attrs.count == 128 { cache.attrs.removeAll(keepingCapacity: true) }
       cache.attrs[key] = attributes
@@ -443,6 +447,7 @@ extension SessionView {
   }
   func resetRecycledTypography(_ view: UIView) {
     guard let label = view as? UILabel else { return }
+    applyTightening(label, 0)
     if let typo = label as? TypographyLabel {
       typo.contentInsets = .zero
       typo.wrapHints = false

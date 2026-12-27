@@ -547,6 +547,14 @@ struct RecycledLabelMain {
       }
 
       do {
+        for numeric: UInt32 in [32, 2] {
+          var config = UIButton.Configuration.plain()
+          applyButtonTitleTextStyle(
+            &config, explicitFont: nil, textRow: ExactSceneTextStyle(numeric: numeric),
+            traits: btn.traitCollection, familyFont: { .systemFont(ofSize: 17) }, styledFont: { $0 })
+          check((config.titleTextAttributesTransformer != nil) == (numeric == 2),
+                "only the capitals change a button font")
+        }
         snap.faces[50] = ButtonFaceOverride(style: 4)
         snap.slops[50] = ExactSceneSlop(top: 4, left: 6, bottom: 4, right: 6)
         host.buttonFace(50)

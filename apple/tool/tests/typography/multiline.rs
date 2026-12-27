@@ -1183,7 +1183,7 @@ fn multiline_line_height_measurement_matches_rendered_label() {
         .to_string();
     assert!(failure.contains("FAIL: natural height"), "{failure}");
 
-    let no_breaks = tmt_src.replace("hyphenate: hyphenate)", "hyphenate: false)");
+    let no_breaks = tmt_src.replace("hyphenate: hyphenate", "hyphenate: false");
     assert_ne!(no_breaks, tmt_src);
     let without_breaks = tmp.path().join("without_breaks");
     fs::write(&tmt_path, no_breaks).unwrap();

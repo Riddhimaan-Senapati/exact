@@ -109,6 +109,26 @@ extension ExactMacAppDelegate {
     for (name, before) in outlined { near(ink(name), before, 1, "\(name) again") }
 
     // A line that was drawn closer still has all of its letters.
+    func readerTightens(_ name: String = "reader") -> Bool? {
+      let reader = MacParagraph.reader(view(name) as! SceneTextView)
+      let style = reader?.textStorage?.attribute(.paragraphStyle, at: 0, effectiveRange: nil)
+      return (style as? NSParagraphStyle)?.allowsDefaultTighteningForTruncation
+    }
+    let dialogs = MacDialogHost(background: false)
+    dialogs.host = host
+    host.dialogHostStorage = dialogs
+    if !window.isKeyWindow { window.becomeKey() }
+    need(host.performAccessiblePress(find("show")!), "open alert")
+    func alert() -> NSAlert? { dialogs.openAlerts[find("alert")!]?.alert }
+    until("alert") { alert()?.window.sheetParent === window }
+    let reference = NSImage(systemSymbolName: "star.fill", accessibilityDescription: "Favourite")!
+      .withSymbolConfiguration(.init(pointSize: 48, weight: .regular))!
+    let filled = alert()?.icon?.tiffRepresentation == reference.tiffRepresentation
+    alert()?.buttons[0].performClick(nil)
+    until("close alert") { dialogs.openAlerts.isEmpty }
+    need(filled, "alert icon differs from star.fill")
+    need(readerTightens() == true, "the selectable line should tighten")
+    need(readerTightens("tracked") == false, "auto tightened a run with letter spacing")
     let word = ink("word")
     func whole(_ name: String) -> Bool { abs(ink(name) - word) < word * 0.02 }
     need(view("word").bounds.width > 88, "the word fits without tightening")
@@ -119,6 +139,7 @@ extension ExactMacAppDelegate {
       need(whole(name) == tight, "\(name): \(ink(name)) of \(word)")
     }
     set("on")
+    need(readerTightens() == false, "selectable line still tightens")
     need(!whole("live"), "a live change still tightens")
     near(ink("live"), ink("no"), 1, "live")
   }
