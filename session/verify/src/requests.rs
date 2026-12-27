@@ -35,6 +35,7 @@ pub(crate) fn unobserved<E: Carries + Provenance>(
     engine: &mut E,
     released: &Released<E::Capability>,
     ctx: &walk::Context<'_>,
+    world: &World,
     target: Target,
     seed: Option<Seed>,
 ) -> Result<Option<(Target, u64)>, String> {
@@ -43,8 +44,9 @@ pub(crate) fn unobserved<E: Carries + Provenance>(
     {
         return Ok(None);
     }
-    let key = walk::observe(engine, released.key(), ctx)?.key;
-    Ok(Some((target, key)))
+    let (observed, ..) =
+        walk::observe_full(engine, released.key(), world.state_key().as_deref(), ctx)?;
+    Ok(Some((target, observed.key)))
 }
 
 #[derive(Default)]
@@ -131,7 +133,7 @@ impl Checks {
                         ));
                     }
                     self.outcomes += 1;
-                    unobserved(&mut fork, &replayed, ctx, target, seed)
+                    unobserved(&mut fork, &replayed, ctx, world, target, seed)
                 };
                 match ctx.probe(&name, run) {
                     Ok(Some((failed, key))) => {

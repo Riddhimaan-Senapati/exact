@@ -590,7 +590,7 @@ where
     observe_full(engine, work, None, ctx).map(|(obs, ..)| obs)
 }
 
-fn observe_full<E>(
+pub(crate) fn observe_full<E>(
     engine: &mut E,
     work: key::Work,
     provider: Option<&[u8]>,

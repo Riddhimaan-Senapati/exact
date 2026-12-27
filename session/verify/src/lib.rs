@@ -349,11 +349,12 @@ fn walked(
         (true, Provider::Native(open, sessions)) => {
             context.native = Some(sessions);
             let model = Arc::new(std::sync::Mutex::new(open()));
+            let state = Arc::downgrade(&model);
             let worker = suite
-                .module_worker_with_native(app, native::bind(model.clone()))
+                .module_worker_with_native(app, native::bind(model))
                 .map_err(Refusal::NoApp)?
                 .ok_or_else(|| Refusal::NoApp("no app.ts worker".into()))?;
-            World::new(Some(Box::new(native::Native { worker, model, open })))
+            World::new(Some(Box::new(native::Native { worker, model: state, open })))
         }
         (false, _) => World::new(None),
         (true, Provider::App(Some(answers))) => World::new(Some(answers)),

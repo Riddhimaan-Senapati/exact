@@ -654,7 +654,7 @@ impl Table {
         source: &str,
         provider: bool,
     ) -> Option<Result<Vec<u8>, CallFailure>> {
-        // A depleted or deferred fixture still owns its operation.
+        // A depleted fixture still owns its operation.
         if provider && !self.calls.contains_key(source) {
             return None;
         }

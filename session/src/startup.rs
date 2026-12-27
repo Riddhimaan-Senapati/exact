@@ -288,6 +288,7 @@ enum Source<'a> {
 
 impl<'a> SuitePlan<'a> {
     /// Create a new package provider for each authored session and counterexample replay.
+    /// Run sessions from this plan one at a time so the verifier reads the current model.
     pub fn with_native_sessions(
         mut self,
         open: impl Fn() -> test_driver::NativeAnswers + Send + Sync + 'static,

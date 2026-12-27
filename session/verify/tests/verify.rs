@@ -1073,3 +1073,77 @@ fn native_verification_refuses_data_actor() {
     };
     assert!(why.contains("dataActor") && why.contains("exact test"), "{why}");
 }
+
+#[test]
+fn native_replay_without_imports_confirms_a_false_property() {
+    let (dir, mut builder) = desk_app();
+    let app = dir.path();
+    builder.typescript = quote;
+    std::fs::write(app.join("app.ts"), r#"export function quote(): string { return "A"; }"#)
+        .unwrap();
+    std::fs::write(
+        app.join("app.contract"),
+        r#"component App:
+  state asked = false
+  mutation reply as shape string
+  action ask:
+    asked = true
+    send reply = quote()
+  always "never asked":
+    expect !asked
+  view:
+    button "Ask" press=ask
+"#,
+    )
+    .unwrap();
+    let opts = Options { depth: 1, build: Some(builder), ..Options::default() };
+    let receipt =
+        verify_with_native(app, &opts, exact_session::built_carrier(), || Desk(0)).unwrap();
+    assert!(
+        receipt.properties().iter().any(|p| p.to_string().contains("never asked")
+            && matches!(p.outcome(), Outcome::False { .. })),
+        "{receipt}"
+    );
+}
+
+#[test]
+fn native_failure_witness_requires_matching_model_state() {
+    // Successful delivery erases the difference. Injecting a failure skips the model call.
+    struct Initial(usize);
+    impl NativeModel for Initial {
+        fn call(
+            &mut self,
+            _: exact_session::test_driver::LocalRequest,
+        ) -> Result<Vec<u8>, exact_engine_api::CallFailure> {
+            self.0 = 0;
+            Ok(exact_plan::Value::str("ready").to_bytes())
+        }
+        fn state_key(&self) -> Vec<u8> {
+            self.0.to_le_bytes().to_vec()
+        }
+    }
+    let (dir, builder) = desk_app();
+    let app = dir.path();
+    let source = LOCAL
+        .replace("use ask from \"local/desk\"\n", "")
+        .replace("ask()", "quote()")
+        .replace("if failed(reply)", "if asked > 9:\n        if failed(reply)")
+        .replace("        text \"Failed\"", "          text \"Failed\"");
+    std::fs::write(app.join("app.contract"), source).unwrap();
+    let opts = Options { depth: 1, build: Some(builder), ..Options::default() };
+    let run = |diverge| {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let next = AtomicUsize::new(1);
+        verify_with_native(app, &opts, exact_session::built_carrier(), move || {
+            Initial(next.fetch_add(usize::from(diverge), Ordering::Relaxed))
+        })
+        .unwrap()
+    };
+    let matched = run(false);
+    assert_eq!(said(&matched, Fact::Requests).0, "false", "{matched}");
+    let different = run(true);
+    assert!(
+        matches!(different.claim(Fact::Requests).outcome(), Outcome::Unknown { obligation } if obligation.contains("does not replay")),
+        "{different}"
+    );
+}

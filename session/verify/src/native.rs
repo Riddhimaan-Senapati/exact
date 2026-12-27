@@ -47,10 +47,12 @@ impl Sessions {
         bind(model)
     }
 
-    pub fn state_key(&self) -> Result<Vec<u8>, String> {
-        let model = self.0.lock().unwrap().upgrade().ok_or("no live native model for replay")?;
-        let state = model.lock().unwrap().state_key();
-        Ok(state)
+    pub fn state_key(&self) -> Result<Option<Vec<u8>>, String> {
+        let Some(model) = self.0.lock().unwrap().upgrade() else {
+            return Ok(None);
+        };
+        let state = model.lock().map_err(|_| "native model panicked during replay")?.state_key();
+        Ok(Some(state))
     }
 }
 
@@ -60,7 +62,8 @@ pub(crate) fn bind(model: Model) -> NativeAnswers {
 
 pub(crate) struct Native {
     pub worker: ModuleWorker,
-    pub model: Model,
+    // A script without imported operations drops its provider on both paths.
+    pub model: Weak<State>,
     pub open: Open,
 }
 
@@ -78,9 +81,37 @@ impl Answers for Native {
         true
     }
     fn reset(&mut self) {
-        *self.model.lock().unwrap() = (self.open)();
+        if let Some(model) = self.model.upgrade() {
+            let fresh = (self.open)();
+            let mut state = model.lock().unwrap_or_else(|error| error.into_inner());
+            *state = fresh;
+            model.clear_poison();
+        }
     }
     fn state_key(&self) -> Option<Vec<u8>> {
-        Some(self.model.lock().unwrap().state_key())
+        Some(self.model.upgrade()?.lock().unwrap().state_key())
     }
+}
+
+#[test]
+fn native_reset_recovers_after_a_model_panic() {
+    struct Fragile(bool);
+    impl NativeModel for Fragile {
+        fn call(&mut self, _: LocalRequest) -> Result<Vec<u8>, CallFailure> {
+            unreachable!()
+        }
+        fn state_key(&self) -> Vec<u8> {
+            assert!(!self.0, "broken fork");
+            vec![1]
+        }
+    }
+    let model: Model = Arc::new(Mutex::new(Box::new(Fragile(true))));
+    let mut native = Native {
+        worker: Box::new(|_, _, _| None),
+        model: Arc::downgrade(&model),
+        open: Arc::new(|| Box::new(Fragile(false))),
+    };
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| native.state_key())).is_err());
+    native.reset();
+    assert_eq!(native.state_key(), Some(vec![1]));
 }
