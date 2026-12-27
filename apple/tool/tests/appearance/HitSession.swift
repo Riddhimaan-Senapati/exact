@@ -1119,13 +1119,15 @@ private final class PanReading: UILabel, UIScrollViewDelegate {
   weak var page: UIScrollView?
   weak var inner: UIScrollView?
   var drags = 0
+  var stops = 0
   func scrollViewWillBeginDragging(_ scrollView: UIScrollView) { drags += 1 }
+  func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { stops += 1 }
 
   override var accessibilityValue: String? {
     get {
       guard let page, let inner, page.panGestureRecognizer.view === page else { return nil }
       return
-        "\(Int(page.contentOffset.y.rounded())),\(Int(inner.contentOffset.y.rounded())),\(drags)"
+        "\(Int(page.contentOffset.y.rounded())),\(Int(inner.contentOffset.y.rounded())),\(drags),\(stops)"
     }
     set {}
   }
