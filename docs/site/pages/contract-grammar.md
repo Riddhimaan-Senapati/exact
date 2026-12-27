@@ -1569,7 +1569,7 @@ The compiler also refuses unsupported SVG tags (`textPath`, `feImage`, `hatch`, 
 An attribute is a CSS property (`padding`, `font-size`), an HTML or ARIA attribute (`href`, `aria-label`), an [event](#events), or one of Exact's own. Exact's own names start with `-exact-`, use camel case (such as `testId`), or use hyphenated names (such as `estimated-item-height` and `reach-margin`).
 
 - A length without a unit is in pixels: `padding=12`.
-- `position` takes `"static"`, `"relative"`, `"absolute"`, `"sticky"` or, on the web, [`"fixed"`](styles.md#pin-a-header-or-button-on-the-web).
+- `position` takes `"static"`, `"relative"`, `"absolute"`, `"sticky"` or, on the web and Linux, [`"fixed"`](styles.md#pin-a-header-or-button-to-the-window).
 - `data-` attributes need an entry in the `data` list of [app.json](../../@main/contract/reference/APP-JSON.md).
 - A few attributes belong to one platform and carry its name, such as `apple.allowsMagnification` on an `iframe`.
 
@@ -1864,8 +1864,8 @@ These events end a drag that resizes or moves an element:
 | --- | --- | --- | --- | --- |
 | `scroll` | `scroll`, `list` | `scrollLeft: number`, `scrollTop: number` | `ScrollEvent` | All five. On an `iframe`, [iOS and macOS with a local document](#open-a-document-where-the-person-left-it), without the `ScrollEvent`. |
 | `scrollend` | `scroll`, `list` | | | All five |
-| `scrolldragstart` | `scroll`, `list` | | | Standalone iOS, Android |
-| `scrolldragend` | `scroll`, `list` | | `ScrollDragEvent` | Android. See [when it runs](interactions.md#hold-new-rows-while-a-finger-drags-a-list). |
+| `scrolldragstart` | `scroll`, `list` | | | Standalone iOS, Android, macOS |
+| `scrolldragend` | `scroll`, `list` | | `ScrollDragEvent` | Standalone iOS, Android. See [when it runs](interactions.md#hold-new-rows-while-a-finger-drags-a-list). |
 | `scrollsnapchange` | `scroll`, `list` | | `SnapEvent` | Web, Android. See [when it runs](interactions.md#know-which-card-a-scroll-rests-on). |
 | `reachstart`, `reachend` | A virtualized `list` with one `for` | | | All five |
 | `refresh` | `scroll`, `list` | | | Web, iOS, macOS, Android. Linux accepts it without effect, so [use a button](interactions.md#pull-to-refresh) there. |
