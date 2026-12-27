@@ -336,6 +336,11 @@ fn walked(
         return Err(Refusal::Failed("a host's build of an engine with app calls is not walked: walk it as the session builds it".into()));
     }
     let journal = child::Journal::from_env()?;
+    let call_scope = match &provider {
+        Provider::Native(_) => "Each fork, authored example and replay starts with a fresh native model for package calls from app.ts.",
+        Provider::App(Some(_)) => "The walk uses supplied app answers. Authored examples cannot reuse them.",
+        Provider::App(None) => "The walk reuses carrier replies for repeated calls with the same source, arguments and target.",
+    };
     let walk_only = matches!(&provider, Provider::App(Some(_)));
     options.wanted()?;
     let mut world = match (calls, provider) {
@@ -454,7 +459,7 @@ fn walked(
         world.push("Every replay opens a new isolated collection. The walk starts signed out and cancels sign-in. Authored tests can supply account answers.".into());
     }
     if calls {
-        world.push("each app call is answered by the app's carrier once per source and arguments, and that answer is kept".into());
+        world.push(call_scope.into());
         world.push("the app-call failure world withholds carrier replies from the selected release batch onward and delivers one protocol failure".into());
         world.push("the app-call ordering world holds selected calls for late, duplicate and newer-first delivery and tries one same-identity root pair across an engine restore".into());
     }

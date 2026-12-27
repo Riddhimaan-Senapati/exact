@@ -965,6 +965,9 @@ test "explicit answer":
   answer call "ask" with "fixture"
   tap "ask"
   expect text "answer" == "fixture"
+test "replayed mismatch":
+  tap "ask"
+  expect text "answer" == "call 1"
 "#,
     )
     .unwrap();
@@ -981,5 +984,14 @@ test "explicit answer":
             .unwrap_or_else(|| panic!("{receipt}"));
         assert!(matches!(property.outcome(), Outcome::Held { .. }), "{property}");
     }
+    assert!(
+        receipt.properties().iter().any(|claim| {
+            claim.to_string().starts_with("replayed mismatch")
+                && matches!(claim.outcome(), Outcome::False { .. })
+        }),
+        "{receipt}"
+    );
+    assert!(receipt.world().iter().any(|line| line.contains("fresh native model")), "{receipt}");
+    assert!(!receipt.to_string().contains("asked once of the carrier"), "{receipt}");
     assert!(receipt.to_string().contains("protocol-coverage: not proven"), "{receipt}");
 }
