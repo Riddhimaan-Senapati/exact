@@ -920,8 +920,7 @@ class ExactDialogHost
 typealias LabelPaint = android.text.TextPaint
 class CanvasPrimitives { fun leading(node: SceneNode, paint: LabelPaint) = 0f }
 class OwnerGate { fun post(block: Runnable) = false }
-// PlacementStub.kt names it.
-enum class DrainOutcome
+internal enum class DrainOutcome { IDLE, WITHHELD, DELTA }
 class Tier2Host {
     fun clear() {}
     fun removeNode(id: Int) {}
@@ -1040,6 +1039,7 @@ class ExactCanvasView(context: android.content.Context) : android.view.View(cont
             .arg(root.join("app/src/main/java/exact/android/press/ElementActions.kt"))
             .arg(root.join("app/src/main/java/exact/android/controls/AccessSets.kt"))
             .arg(root.join("app/src/main/java/exact/android/controls/Spinbutton.kt"))
+            .arg(root.join("app/src/main/java/exact/android/controls/ButtonValue.kt"))
             .arg(root.join("app/src/main/java/exact/android/StatusBarStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/FieldLengthStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/SceneCommands.kt"))
@@ -1057,7 +1057,6 @@ class ExactCanvasView(context: android.content.Context) : android.view.View(cont
             .arg(root.join("app/src/main/java/exact/android/ExactTransformsStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/ExactGradientsStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/AtomsStub.kt"))
-            .arg(root.join("app/src/main/java/exact/android/TextLanguageStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/FieldDecorationsStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/ExactBackdropBlurStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/CanvasEffects.kt"))
@@ -1172,6 +1171,7 @@ class ExactCanvasView(context: android.content.Context) : android.view.View(cont
             .arg(root.join("tests/jvm/ElementActionsTest.kt"))
             .arg(root.join("tests/jvm/AccessSetsTest.kt"))
             .arg(root.join("tests/jvm/SpinbuttonTest.kt"))
+            .arg(root.join("tests/jvm/ButtonValueTest.kt"))
             .output()
             .expect("invoke kotlinc for JVM tests");
         assert!(
