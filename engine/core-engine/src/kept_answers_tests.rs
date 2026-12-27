@@ -831,6 +831,8 @@ fn a_reset_ends_every_kept_answer() {
         window.answer(FIRST);
         let (image, names) = window.kept(&plan).unwrap();
         assert_eq!(names, ["orders", "session"], "{case}");
+        let sizes = |window: &SignOut| window.engine.kept.as_ref().unwrap().sizes.len();
+        assert_ne!(sizes(&window), 0, "{case}");
         match case {
             // The guard of a tab that is not open refuses, and the engine resets the router.
             "a guard" => {
@@ -847,6 +849,7 @@ fn a_reset_ends_every_kept_answer() {
             _ => window.press(OUT),
         }
         assert_eq!(window.engine.url(), "/login", "{case}");
+        assert_eq!(sizes(&window), 0, "{case}");
         let (image, names) = window.kept(&plan).expect("a changed image");
         assert!(names.is_empty(), "{case}: {names:?}");
 
