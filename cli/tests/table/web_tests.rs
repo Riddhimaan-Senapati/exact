@@ -749,6 +749,12 @@ component Dial:
   clock +1000
   expect state frames == 66
   expect state frames == 67 // wrong
+test "another task keeps its own time after a frame":
+  clock +10
+  tap "go"
+  clock +25
+  expect state frames == 1
+  expect state beats == 1
 test "a child counts from its mount":
   clock +7
   tap "show"

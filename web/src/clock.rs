@@ -231,7 +231,11 @@ pub(crate) fn wire(
     let mut helper = String::from(include_str!("clock.js"));
     helper.patch("setTimeout", deadline(plan.facts.development))?;
     if plan.facts.development {
-        helper.patch(WAIT, &format!("{WAIT},Math.ceil(t.at-n)"))?;
+        // The clock of a browser test runs each task at its exact time.
+        helper.patch(
+            WAIT,
+            &format!("{WAIT},globalThis.exactClock?t.at:Math.ceil(t.at-n)"),
+        )?;
     }
     if instances {
         helper.before("const t=T.reduce", "if(clockRunning)return;")?;
@@ -261,7 +265,6 @@ pub(crate) fn wire(
                 ARM_TEST_FRAME,
             )?;
             helper.before("turn(t.f);", "if(t.frame)nextTestFrame(t);")?;
-            helper.patch(WAIT, &format!("t.frame?t.at-n:{WAIT}"))?;
             frame.before(
                 "if (hidden || !r.isConnected || document.hidden || !frameTasks",
                 "if (globalThis.exactClock) return;",

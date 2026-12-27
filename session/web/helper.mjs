@@ -18,11 +18,15 @@ let moved=0,clockScript;
 let parkedDecisions=new Map(),restoring=Promise.resolve(),recoveryDocument;
 const session=randomBytes(6).readUIntBE(0,6),emit=value=>process.stdout.write(JSON.stringify(value)+'\n');
 const call=(method,params={},timeoutMs)=>cdp.send(method,params,page,timeoutMs);
-const NO_APP='The page shows a document without the app. '+(authored?'A test goes on only in the pages of the app.':
+const LEFT='The page shows a document without the app. ';
+const NO_APP=LEFT+(authored?'A test goes on only in the pages of the app.':
   'Run `exact back web`, or `exact close web` and open a URL again.');
+const NO_SURFACE='The destination has no development session surface; reopen the page';
 async function evaluate(expression,contextId,timeoutMs){
   const result=await call('Runtime.evaluate',{expression,contextId,awaitPromise:true,returnByValue:true},timeoutMs);
-  if(result.exceptionDetails?.exception?.description?.startsWith('Error: '+NO_APP))throw new NoApp(NO_APP);
+  const why=result.exceptionDetails?.exception?.description;
+  if(why?.startsWith('Error: '+NO_APP))throw new NoApp(NO_APP);
+  if(why?.startsWith('Error: '+NO_SURFACE))throw new NoSurface(NO_SURFACE);
   if(result.exceptionDetails)throw Error(result.exceptionDetails.text+': '+JSON.stringify(result.exceptionDetails.exception));
   return result.result.value;
 }
@@ -31,10 +35,11 @@ async function settle(){
   await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
   return evaluate(surface+'.frame()');
 }
-function coldDocument(held,authored,noApp){
+function coldDocument(held,authored,origin,noApp,noSurface){
   self.exactSessionSurface=()=>{
     const host=document.body?.sessionHost;
-    if(!host)throw Error(noApp);
+    // A page of the app that did not start is broken. It is not a page outside the app.
+    if(!host)throw Error(location.origin===origin?noSurface:noApp);
     return host;
   };
   if(held)self.exactSessionHeld=true;
@@ -282,7 +287,6 @@ async function moveClock(by){
   const step=by===null?'settle':'+'+by;
   by??=await evaluate('exactSessionClock.next()');
   if(by===null)return moved;
-  await evaluate(surface+'.frame()');
   const start=moved;
   // A timer can open another document. That one starts at the end of the step.
   await carryClock(start+by);
@@ -314,7 +318,8 @@ async function fresh(carried=0){
   await call('Runtime.enable');
   await call('Runtime.addBinding',{name:'exactSessionRestore'});
   const held=!!process.env.EXACT_SESSION_HOLD_PRESENTATION;
-  await call('Page.addScriptToEvaluateOnNewDocument',{source:`(${coldDocument})(${held},${authored},${JSON.stringify(NO_APP)})`+
+  await call('Page.addScriptToEvaluateOnNewDocument',{source:`(${coldDocument})(${held},${authored},`+
+    `${JSON.stringify('http://127.0.0.1:'+server.address().port)},${JSON.stringify(NO_APP)},${JSON.stringify(NO_SURFACE)})`+
     (authored?`;(${holdRequests})()`:'')});
   clockScript=undefined;
   if(!authored)await carryClock(carried);
@@ -328,7 +333,7 @@ function initialize({epoch=0,zone='UTC',stored,calls:waits=[],accounts=[]},origi
   const {setTimeout:later,clearTimeout:cancel}=self,tasks=new Map(),calls=new Map();
   // The browser's own timers count up from 1.
   let time=0,serial=2**40;
-  function set(task,delay){tasks.set(++serial,{task,at:time+Math.max(0,delay)});return serial;}
+  function set(task,delay,at=time+Math.max(0,delay)){tasks.set(++serial,{task,at});return serial;}
   self.exactClock={timeZone:zone,now:()=>time,set,clear(id){tasks.delete(id);}};
   // Work that waits for time waits for the test. Work without a delay follows its turn.
   self.setTimeout=(task,delay,...args)=>delay>0?set(()=>task(...args),delay):later(task,delay,...args);
@@ -465,7 +470,8 @@ async function stop(){
   }
   closing=true;
 }
-class NoApp extends Error {}
+class NoSurface extends Error {}
+class NoApp extends NoSurface {}
 class InputRefusal extends Error {
   constructor(verb,id,reason,missing){
     super(verb+' `'+id+'`: '+reason);
@@ -841,7 +847,7 @@ async function keepEdit(op,value){
     }
     host.setTokens(${JSON.stringify(styles)},${JSON.stringify(sites)},${awaitingEdit.id},${JSON.stringify(css)},${JSON.stringify(dialSites)});
     return {entry};})()`).catch(error=>{
-      if(error instanceof NoApp)awaitingEdit=undefined;
+      if(error instanceof NoSurface)awaitingEdit=undefined;
       throw error;
     });
   if(!applied){
@@ -1018,7 +1024,9 @@ async function settleTraversal(destination){
     }catch(error){if(!documentMoved(error))throw error;}
     await new Promise(resolve=>setTimeout(resolve,10));
   }
-  throw new NoApp('The destination has no development session surface; reopen the page');
+  // A timer can lead out of the app.
+  if(!destination)await evaluate(surface+'.frame()');
+  throw new NoSurface(NO_SURFACE);
 }
 // `false` if the app has no entry so far from the current one.
 async function traverse(by){
@@ -1238,7 +1246,12 @@ async function act(record,receipt){
       break;
     }
     case 'back': {
-      if(!await traverse(-1))return {input:{verdict:'Accepted',through:{engine:'No previous app entry exists in browser history; no input was dispatched'}}};
+      if(!await traverse(-1)){
+        await evaluate(surface+'.frame()').catch(error=>{
+          throw error instanceof NoApp?new NoApp(LEFT+'The browser history has no page of the app before it. Run `exact close web` and open a URL again.'):error;
+        });
+        return {input:{verdict:'Accepted',through:{engine:'No previous app entry exists in browser history; no input was dispatched'}}};
+      }
       break;
     }
     case 'selected': return evaluate(`(${readSelected})(${surface},${JSON.stringify(value)},

@@ -571,6 +571,19 @@ fn a_document_without_the_app_refuses_by_name() {
     run.host.send(Record::Back).result.unwrap();
     let shown = run.host.send(Record::Texts("here".into())).result.unwrap();
     assert!(matches!(shown, Answered::Texts(texts) if texts == ["Here"]));
+
+    // Without an entry of the app before this one, back has nowhere to go.
+    run.probe("(location.replace('about:blank'),true)");
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while run.raw(json!({"probe":"1"}))["noApp"] != true && std::time::Instant::now() < limit {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let refusal = run.host.send(Record::Back).result.unwrap_err();
+    assert_eq!(refusal.id, "session.refused", "{refusal:?}");
+    assert!(
+        refusal.message.contains("exact close web") && !refusal.message.contains("exact back web"),
+        "{refusal:?}"
+    );
     run.host.send(Record::Close).result.unwrap();
 }
 
