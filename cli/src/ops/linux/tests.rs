@@ -131,6 +131,7 @@ fn presenter_verification_and_handoff_keep_their_scopes() {
         MotionWindow(Window::Script),
         ScriptHttp,
         MotionWindow(Window::ScriptHttp),
+        DataTransfer(DataWindow::Script),
         DataTransfer(DataWindow::ScriptHttp),
         Facts,
         TimedFacts,
@@ -732,6 +733,9 @@ fn open(app: &super::api::App, plan: &exact_plan::Plan, worker: &Path) -> Result
         ScriptHttp | DataTransfer(DataWindow::ScriptHttp) => {
             api::script::decode_sending::<false>(&bytes, provider).map(drop)
         }
+        DataTransfer(DataWindow::Script) => {
+            api::script::decode_window::<false>(&bytes, provider).map(drop)
+        }
         Local | Reads | Sends | LocalCommands | ReadsCommands | SendsCommands | DataTransfer(_) => {
             api::decode_desktop::<false, true>(&bytes).map(drop)
         }
@@ -1054,6 +1058,7 @@ fn seeded_every_presenter_opens_what_the_packager_accepts() {
         ("exact-linux-script-http", "context menu"),
         ("exact-linux-script-http", "text command"),
         ("exact-linux-script-http-transfer", "drag"),
+        ("exact-linux-script-transfer", "drag"),
         ("exact-linux-script-motion", "swipe and a text command"),
         ("exact-linux-updates", "translation"),
     ] {

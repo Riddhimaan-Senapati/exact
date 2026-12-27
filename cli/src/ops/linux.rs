@@ -104,6 +104,12 @@ pub(super) fn collection(
             declaration.name
         ));
     }
+    if exact_core_plan::native_tables::plan_uses_transfers(plan.plan()) {
+        return Err(format!(
+            "A Linux window with the collection `{}` cannot drag. Remove the drag sources and drop targets from the Linux entry, and move the item with a button.",
+            declaration.name
+        ));
+    }
     let root = map.compiled_app_root();
     let manifest = contract::Manifest::read(root)?;
     let streams = match plan.account_partition() {

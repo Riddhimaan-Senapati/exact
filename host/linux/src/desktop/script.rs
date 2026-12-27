@@ -26,7 +26,7 @@ pub fn run<const MOTION: bool, const TRANSFER: bool, S: Requests + Default>() ->
 {
     let provider = match S::HTTP {
         true => api::DataWindow::ScriptHttp.presenter(MOTION, TRANSFER),
-        false => api::MotionWindow::Script.presenter(MOTION),
+        false => api::DataWindow::Script.presenter(MOTION, TRANSFER),
     };
     let Some((bundle, dev, entry)) = entry::package_for::<MOTION>(provider)? else {
         return Ok(());

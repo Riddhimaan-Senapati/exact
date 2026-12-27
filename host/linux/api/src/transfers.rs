@@ -11,6 +11,15 @@ fn local_type(name: &str) -> bool {
     })
 }
 
+/// Why no presenter with transfers fits the app.
+pub(super) fn refusal(p: &Plan) -> &'static str {
+    if interactions(p, false).motion {
+        "A Linux window with gestures, transitions, animations or transforms cannot drag. Remove them from the Linux entry, or remove the drag sources and drop targets."
+    } else {
+        "A Linux window cannot drag in an app with a collection, a document store, native modules, Rust queries, live activities, signed updates, server regions or a game. Remove the drag sources and drop targets from the Linux entry, and move the item with a button."
+    }
+}
+
 pub(super) fn validate(p: &Plan) -> Result<(), String> {
     use PropId::*;
     let mut offer = false;
@@ -29,7 +38,10 @@ pub(super) fn validate(p: &Plan) -> Result<(), String> {
                 if !exact_core_plan::literal_value(p, &b)
                     .is_some_and(|v| v.as_str().is_some_and(local_type))
                 {
-                    return Err("Linux transfers require a literal x-exact/ type".into());
+                    return Err(
+                        "On Linux, a transfer type is one literal type of your app, such as `x-exact/card`"
+                            .into(),
+                    );
                 }
             }
         }
