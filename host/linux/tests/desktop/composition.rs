@@ -805,7 +805,7 @@ fn seeded_textarea_hint_stays_out_of_the_document() {
     let window = Window::builder().child(&native.widget).build();
     window.present();
     view.grab_focus();
-    let hint = || {
+    let inked = || {
         wait_for_editor_frame(&window);
         let (w, h) = (view.width(), view.height());
         let frame = gtk4::Snapshot::new();
@@ -816,17 +816,26 @@ fn seeded_textarea_hint_stays_out_of_the_document() {
             .unwrap()
             .draw(&Context::new(&image).unwrap());
         let mut ink = [false; 2];
+        let (mut min, mut max) = ([i32::MAX; 2], [i32::MIN; 2]);
         image
             .with_data(|pixels| {
-                for pixel in pixels.chunks_exact(4) {
+                for (i, pixel) in pixels.chunks_exact(4).enumerate() {
                     let [_, r, g, b] = u32::from_ne_bytes(pixel.try_into().unwrap()).to_be_bytes();
-                    ink[0] |= r > 165 && g < 100 && b < 100;
-                    ink[1] |= g > 165 && r < 100 && b < 100;
+                    let red = r > 165 && g < 100 && b < 100;
+                    let green = g > 165 && r < 100 && b < 100;
+                    ink[0] |= red;
+                    ink[1] |= green;
+                    if red || green {
+                        let at = [i as i32 % w, i as i32 / w];
+                        min = std::array::from_fn(|k| min[k].min(at[k]));
+                        max = std::array::from_fn(|k| max[k].max(at[k]));
+                    }
                 }
             })
             .unwrap();
-        ink
+        (ink, min, max)
     };
+    let hint = || inked().0;
     let accessible =
         || gtk4::test_accessible_has_property(&view, gtk4::AccessibleProperty::Placeholder);
     assert_eq!(
@@ -860,8 +869,29 @@ fn seeded_textarea_hint_stays_out_of_the_document() {
     c.meta.preferences.as_mut().unwrap().read_only = false;
     c.meta.placeholder = Some("Another line\n".repeat(40));
     native.apply(c, 0, &mut Default::default());
-    assert_eq!(hint(), [false, true]);
+    let (ink, start, _) = inked();
+    assert_eq!(ink, [false, true]);
     assert_eq!(extent(), empty);
+    c.inner = Some(Box::new(crate::desktop::worker::Inner {
+        clip: None,
+        text: [12., 24., 30., 36.],
+    }));
+    native.apply(c, 0, &mut Default::default());
+    let (ink, min, max) = inked();
+    assert_eq!(ink, [false, true]);
+    // The default margins are 8 on the left and 6 above.
+    assert_eq!(
+        min,
+        [start[0] + 28, start[1] + 6],
+        "the hint starts at the insets"
+    );
+    assert!(
+        max[0] < view.width() - 24 && max[1] < view.height() - 30,
+        "the hint ends at {max:?}"
+    );
+    c.inner = None;
+    native.apply(c, 0, &mut Default::default());
+    assert_eq!(inked().1, start);
     assert!(rx.try_iter().all(|a| !matches!(a, Action::Edit(..))));
     buffer.begin_user_action();
     buffer.insert_at_cursor("draft");
