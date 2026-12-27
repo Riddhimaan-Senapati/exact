@@ -134,7 +134,8 @@ fn drive(
     };
     let inputs = turns.iter().map(|t| t.input.to_string());
     let inputs = inputs.filter(|i| !i.starts_with("deliver")).collect();
-    let observed = observe(client, ctx)?;
+    let provider = ctx.native.as_ref().map(crate::native::Sessions::state_key).transpose()?;
+    let observed = observe_with_provider(client, ctx, provider.as_deref())?;
     let mut inputs: Vec<String> = inputs;
     if !ending.is_empty() {
         // Where a panic ends the process, this is all of the replay an earlier one reached.
@@ -153,6 +154,14 @@ fn drive(
 }
 
 pub(crate) fn observe(client: &mut Client, ctx: &Context<'_>) -> Result<key::Observed, String> {
+    observe_with_provider(client, ctx, None)
+}
+
+fn observe_with_provider(
+    client: &mut Client,
+    ctx: &Context<'_>,
+    provider: Option<&[u8]>,
+) -> Result<key::Observed, String> {
     let url = client.url();
     let writes = client.turns(0).into_iter().flat_map(|t| t.writes);
     let work: Work = (client.outstanding().into_iter())
@@ -172,7 +181,7 @@ pub(crate) fn observe(client: &mut Client, ctx: &Context<'_>) -> Result<key::Obs
     let shown = revision.and_then(|r| ctx.schema.snapshot(r, images));
     // The key is all a replay reads; what the state offers is the walk's.
     let writes = writes.map(|w| (w.slot, w.value));
-    key::observe(url, shown, writes, work, None, ctx.router, vec![])
+    key::observe(url, shown, writes, work, provider, ctx.router, vec![])
 }
 
 pub(crate) fn test_steps(inputs: &[String]) -> Result<Vec<String>, String> {

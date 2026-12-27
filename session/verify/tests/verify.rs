@@ -9,7 +9,7 @@ use exact_session::Issued;
 use exact_session_verify::api::{
     CoverageOutcome, Evidence, ExecutionOutcome, Fact, Merge, Outcome, Receipt, Walked,
 };
-use exact_session_verify::{verify, Answers, Options, Seed};
+use exact_session_verify::{verify, verify_with_native, Answers, NativeModel, Options, Seed};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -926,24 +926,24 @@ fn a_function_whose_request_is_withheld_does_not_reach_the_provider() {
     assert_eq!(ask("quote"), called("call 0"));
 }
 
+struct Desk(u32);
+impl NativeModel for Desk {
+    fn call(
+        &mut self,
+        request: exact_session::test_driver::LocalRequest,
+    ) -> Result<Vec<u8>, exact_engine_api::CallFailure> {
+        assert_eq!(request.operation, "ask");
+        let reply = format!("call {}", self.0);
+        self.0 += 1;
+        Ok(exact_plan::Value::str(&reply).to_bytes())
+    }
+    fn state_key(&self) -> Vec<u8> {
+        self.0.to_le_bytes().to_vec()
+    }
+}
+
 #[test]
 fn each_authored_case_gets_a_fresh_native_model_and_keeps_its_own_replies() {
-    use exact_session_verify::{verify_with_native, NativeModel};
-    struct Desk(u32);
-    impl NativeModel for Desk {
-        fn call(
-            &mut self,
-            request: exact_session::test_driver::LocalRequest,
-        ) -> Result<Vec<u8>, exact_engine_api::CallFailure> {
-            assert_eq!(request.operation, "ask");
-            let reply = format!("call {}", self.0);
-            self.0 += 1;
-            Ok(exact_plan::Value::str(&reply).to_bytes())
-        }
-        fn state_key(&self) -> Vec<u8> {
-            self.0.to_le_bytes().to_vec()
-        }
-    }
     let (dir, builder) = desk_app();
     let app = dir.path();
     std::fs::write(
@@ -965,6 +965,10 @@ test "explicit answer":
   answer call "ask" with "fixture"
   tap "ask"
   expect text "answer" == "fixture"
+test "depleted":
+  fail call "ask" as unavailable times 1
+  tap "ask"
+  tap "ask"
 test "replayed mismatch":
   tap "ask"
   expect text "answer" == "call 1"
@@ -976,22 +980,96 @@ test "replayed mismatch":
     assert!(missing.to_string().contains("No double for \"ask\""), "{missing}");
     let receipt =
         verify_with_native(app, &opts, exact_session::built_carrier(), || Desk(0)).unwrap();
-    for name in ["two replies", "fresh reply", "explicit answer"] {
-        let property = receipt
+    let outcome = |name: &str| {
+        receipt
             .properties()
             .iter()
             .find(|p| p.to_string().starts_with(name))
-            .unwrap_or_else(|| panic!("{receipt}"));
-        assert!(matches!(property.outcome(), Outcome::Held { .. }), "{property}");
-    }
+            .unwrap_or_else(|| panic!("{receipt}"))
+            .outcome()
+    };
     assert!(
-        receipt.properties().iter().any(|claim| {
-            claim.to_string().starts_with("replayed mismatch")
-                && matches!(claim.outcome(), Outcome::False { .. })
-        }),
+        matches!(outcome("depleted"), Outcome::Unknown { obligation }
+        if obligation.contains("No double for \"ask\"")),
         "{receipt}"
     );
+    for fact in [Fact::Requests, Fact::SingleResults] {
+        let claim = receipt.claim(fact);
+        assert!(claim.to_string().contains("fresh native model"), "{claim}");
+    }
+    for name in ["two replies", "fresh reply", "explicit answer"] {
+        assert!(matches!(outcome(name), Outcome::Held { .. }), "{receipt}");
+    }
+    assert!(matches!(outcome("replayed mismatch"), Outcome::False { .. }), "{receipt}");
     assert!(receipt.world().iter().any(|line| line.contains("fresh native model")), "{receipt}");
     assert!(!receipt.to_string().contains("asked once of the carrier"), "{receipt}");
     assert!(receipt.to_string().contains("protocol-coverage: not proven"), "{receipt}");
+}
+
+#[test]
+fn native_walk_replays_a_failure_after_two_identical_replies() {
+    struct BusyDesk(u8);
+    impl NativeModel for BusyDesk {
+        fn call(
+            &mut self,
+            _: exact_session::test_driver::LocalRequest,
+        ) -> Result<Vec<u8>, exact_engine_api::CallFailure> {
+            self.0 += 1;
+            if self.0 == 3 {
+                return Err(exact_engine_api::CallFailure::new(
+                    CallFailureKind::Unavailable,
+                    "busy",
+                ));
+            }
+            Ok(exact_plan::Value::str("ready").to_bytes())
+        }
+        fn state_key(&self) -> Vec<u8> {
+            vec![self.0]
+        }
+    }
+    let (dir, builder) = desk_app();
+    let app = dir.path();
+    let source = r#"component App:
+  state reported = false
+  mutation reply as shape string
+  action ask:
+    send reply = quote()
+  action report:
+    reported = true
+  always "desk available":
+    expect !reported
+  view:
+    column:
+      button "Ask" press=ask
+      if failed(reply):
+        button "Report" press=report
+"#;
+    std::fs::write(app.join("app.contract"), source).unwrap();
+    let opts = Options { depth: 4, build: Some(builder), ..Options::default() };
+    let receipt =
+        verify_with_native(app, &opts, exact_session::built_carrier(), || BusyDesk(0)).unwrap();
+    assert!(
+        receipt.properties().iter().any(|p| p.to_string().contains("desk available")
+            && matches!(p.outcome(), Outcome::False { .. })),
+        "{receipt}"
+    );
+}
+
+#[test]
+fn native_verification_refuses_data_actor() {
+    let (dir, builder) = desk_app();
+    let app = dir.path();
+    let manifest = r#"{
+        "app":{"id":"test.desk","name":"Desk"},
+        "packages":["local/desk"],
+        "dataActor":{"scope":"session-reset","sources":["quote"]}
+    }"#;
+    std::fs::write(app.join("app.json"), manifest).unwrap();
+    let opts = Options { depth: 1, build: Some(builder), ..Options::default() };
+    let Err(exact_session_verify::Refusal::NoApp(why)) =
+        verify_with_native(app, &opts, exact_session::built_carrier(), || Desk(0))
+    else {
+        panic!("expected a dataActor refusal");
+    };
+    assert!(why.contains("dataActor") && why.contains("exact test"), "{why}");
 }

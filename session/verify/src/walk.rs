@@ -172,6 +172,7 @@ struct Fork<E: Engine> {
 type Ran<E> = Option<Result<(Vec<Input>, Fork<E>), String>>;
 
 pub struct Context<'a> {
+    pub native: Option<crate::native::Sessions>,
     pub router: &'a str,
     pub journal: &'a Journal,
     pub urls: &'a urls::Projection<'a>,
@@ -189,7 +190,7 @@ impl<'a> Context<'a> {
         plan: &'a exact_plan::Plan,
     ) -> Self {
         let schema = key::Schema::of(plan);
-        Self { router, journal, urls, plan, schema, symmetry: None, after: vec![] }
+        Self { native: None, router, journal, urls, plan, schema, symmetry: None, after: vec![] }
     }
 
     pub fn probe<T, E: From<String>>(

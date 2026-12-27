@@ -6,7 +6,7 @@ use exact_session::{
     test_driver::{LocalRequest, NativeAnswers},
     Carrying, Issued, ModuleWorker,
 };
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 /// A verifier-owned provider for package calls made by app.ts. Requests and replies use
 /// encoded plan values. Providing answers alone does not establish protocol coverage.
@@ -25,10 +25,34 @@ pub fn verify_with_native<M: NativeModel + 'static>(
     carrying: Carrying,
     open: impl Fn() -> M + Send + Sync + 'static,
 ) -> Result<Receipt, Refusal> {
-    crate::run(app, options, carrying, crate::Provider::Native(Arc::new(move || Box::new(open()))))
+    crate::run(
+        app,
+        options,
+        carrying,
+        crate::Provider::Native(Arc::new(move || Box::new(open())), Sessions::default()),
+    )
 }
 
-type Model = Arc<Mutex<Box<dyn NativeModel>>>;
+type State = Mutex<Box<dyn NativeModel>>;
+type Model = Arc<State>;
+
+/// A suite runs one replay at a time. Only the live session owns its model.
+#[derive(Clone, Default)]
+pub(crate) struct Sessions(Arc<Mutex<Weak<State>>>);
+
+impl Sessions {
+    pub fn start(&self, open: &Open) -> NativeAnswers {
+        let model = Arc::new(Mutex::new(open()));
+        *self.0.lock().unwrap() = Arc::downgrade(&model);
+        bind(model)
+    }
+
+    pub fn state_key(&self) -> Result<Vec<u8>, String> {
+        let model = self.0.lock().unwrap().upgrade().ok_or("no live native model for replay")?;
+        let state = model.lock().unwrap().state_key();
+        Ok(state)
+    }
+}
 
 pub(crate) fn bind(model: Model) -> NativeAnswers {
     Box::new(move |request| model.lock().unwrap().call(request))

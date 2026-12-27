@@ -218,7 +218,7 @@ pub fn verify(
 
 enum Provider {
     App(Option<Box<dyn Answers>>),
-    Native(native::Open),
+    Native(native::Open, native::Sessions),
 }
 
 fn run(
@@ -265,14 +265,15 @@ fn run(
     };
     let suite = SuitePlan::verification(compiled.plan(), map, options.build, host)
         .with_offline_images(options.offline_images);
-    let suite = if let Provider::Native(open) = &provider {
+    let suite = if let Provider::Native(open, sessions) = &provider {
         if collection || !exact_core_plan::has_app_sources(compiled.plan()) {
             return Err(Refusal::NoApp(
                 "a native model requires a single app with app.ts calls".into(),
             ));
         }
         let open = open.clone();
-        suite.with_native_sessions(move || native::bind(Arc::new(std::sync::Mutex::new(open()))))
+        let sessions = sessions.clone();
+        suite.with_native_sessions(move || sessions.start(&open))
     } else {
         suite
     };
@@ -337,14 +338,16 @@ fn walked(
     }
     let journal = child::Journal::from_env()?;
     let call_scope = match &provider {
-        Provider::Native(_) => "Each fork, authored example and replay starts with a fresh native model for package calls from app.ts.",
+        Provider::Native(..) => "Each fork, authored example and replay starts with a fresh native model for package calls from app.ts.",
         Provider::App(Some(_)) => "The walk uses supplied app answers. Authored examples cannot reuse them.",
         Provider::App(None) => "The walk reuses carrier replies for repeated calls with the same source, arguments and target.",
     };
     let walk_only = matches!(&provider, Provider::App(Some(_)));
     options.wanted()?;
+    let mut context = walk::Context::new(&router, &journal, &url_projection, plan);
     let mut world = match (calls, provider) {
-        (true, Provider::Native(open)) => {
+        (true, Provider::Native(open, sessions)) => {
+            context.native = Some(sessions);
             let model = Arc::new(std::sync::Mutex::new(open()));
             let worker = suite
                 .module_worker_with_native(app, native::bind(model.clone()))
@@ -368,7 +371,6 @@ fn walked(
     }
     let program = verification_program(app);
     let sidecar_props = properties::read_sidecar(app)?;
-    let mut context = walk::Context::new(&router, &journal, &url_projection, plan);
     if let Some((file, expanded)) = &program {
         use contract_syntax::{PropertyForm, PropertyKind};
         let has_collection = plan.sources.iter().any(|s| {
@@ -564,11 +566,11 @@ fn walked(
                 // `modeled_protocols` comes from the caller of the verifier: an app cannot add to it.
                 Outcome::NotProven {
                     reason: format!(
-                        "the walk has no model of these native modules, and an app cannot supply one: {}",
+                        "no qualified protocol model for these native modules: {}",
                         cov.unmodeled_packages.join(", ")
                     ),
                 },
-                "nothing here covers these modules. Tests in app.test.contract cover the replies to their calls with `answer call`".into(),
+                "Package replies alone do not establish protocol coverage.".into(),
             ));
         }
     }
