@@ -10,7 +10,7 @@ pub fn reminders(plan: &Plan) -> bool {
         .any(|m| provider_interface(plan.str(m.package)) == NOTIFICATIONS)
 }
 
-/// Whether the app calls the clipboard, with `copyText` or with `@exact/clipboard`.
+/// Whether the app calls the clipboard package or `copyText`.
 pub fn clipboard(plan: &Plan) -> bool {
     let mut modules = plan.modules.iter();
     exact_core_plan::clipboard_writer_required(plan)
