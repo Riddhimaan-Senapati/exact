@@ -120,16 +120,25 @@ pub(super) fn collection(
         return Err("Linux updates do not support collections.".into());
     }
     let drawing = drawing::setting(root)?;
-    if api::providers::reminders(plan.plan()) {
+    let reminders = api::providers::reminders(plan.plan());
+    if reminders {
         providers::check_settings(plan.plan(), drawing.is_some())?;
-        if plan.account_partition().is_some() {
-            return Err("Use scheduleLocal or cancelLocal with a device-local collection on Linux. Omit the account partition.".into());
-        }
-        let app = providers::reminders(map, plan.plan(), dev, release, Some(bytes))?;
-        return Ok((app, plan.plan().clone()));
     }
     if drawing.is_some() {
         return Err("Linux drawings need an ordinary Contract app.".into());
+    }
+    if reminders || api::providers::clipboard(plan.plan()) {
+        if plan.account_partition().is_some() {
+            let uses = match reminders {
+                true => "scheduleLocal or cancelLocal",
+                false => "the clipboard",
+            };
+            return Err(format!(
+                "Use {uses} with a device-local collection on Linux. Omit the account partition."
+            ));
+        }
+        let app = providers::window(map, plan.plan(), dev, release, Some(bytes))?;
+        return Ok((app, plan.plan().clone()));
     }
     let script = root.join("app.ts").exists();
     if script
@@ -283,7 +292,7 @@ fn described(
     if api::providers::reminders(plan) {
         providers::check_settings(plan, drawing.is_some())?;
         return Ok((
-            providers::reminders(map, plan, dev, release.is_some(), None)?,
+            providers::window(map, plan, dev, release.is_some(), None)?,
             None,
         ));
     }

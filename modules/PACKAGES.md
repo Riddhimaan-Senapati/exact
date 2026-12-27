@@ -23,7 +23,7 @@ a host that cannot link these providers.
   and [Android](#record-video-on-android), these apps can also record
   video with sound.
 - Standalone iOS, macOS and Android apps without collections, and Linux
-  apps without collections or `app.ts`, can read the clipboard's text with
+  apps without an account collection, can read the clipboard's text with
   [`readText`](#exactclipboard). The same Android and Linux apps
   can copy HTML with `writeHtml`. Android can also mark a copy as sensitive.
   Linux can copy addresses with `writeUrl` and report changes with
@@ -536,7 +536,10 @@ paste into a text field. To receive what a person pastes into a field, use its
 Android, Linux and the web support `writeHtml`. Linux and the web support
 `writeUrl`, and only Linux supports `clipboardKinds`. On the other hosts,
 `exact check` refuses each of these calls and says what to use instead. On
-Linux, an app with collections or `app.ts` can use only `writeText`.
+Linux, an app with an account collection cannot use the clipboard. An app with
+a device-local collection can use every clipboard call, but then it can use no
+other package except `@exact/notifications`, and no network requests or remote
+images.
 
 | Operation | Options | Result | Grants |
 |---|---|---|---|
@@ -1772,9 +1775,9 @@ apps without collections support `scheduleLocal` and `cancelLocal`, and Android
 collections and an optional `app.ts` worker. Omit `app.ibc`, `rust.module.package`,
 `host.linux.updates`, `host.linux.drawing`, kept secrets and live activity
 calls such as `startActivity`. Linux reminder windows also exclude command
-controls such as checkboxes and shortcuts, clipboard writes, `exactPage`,
-network requests, remote images and other native modules or views. Without
-collections or `app.ts`, they can use [`readText`](#exactclipboard).
+controls such as checkboxes and shortcuts, `copyText`, `writeText`, `exactPage`,
+network requests, remote images and other native modules or views. They can
+use the other [clipboard calls](#exactclipboard).
 Standalone iOS apps without
 collections or Canvas drawers in `data/` support `scheduleLocal`, `cancelLocal`,
 `notificationSettings` and registration with Apple Push Notification service (APNs).

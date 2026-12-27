@@ -285,13 +285,6 @@ export async function label(name: string): Promise<string> { return (await read(
         .replace(").name;", ").name + fetch(\"https://a.test\");");
     write("app.ts", &sends);
     refused("native modules");
-    write("app.ts", calls);
-    let copies = std::fs::read_to_string(root.join("app.contract")).unwrap();
-    write(
-        "app.contract",
-        &copies.replace("    send", "    copyText(\"a\")\n    send"),
-    );
-    refused("copyText");
 }
 
 #[test]
@@ -776,7 +769,11 @@ fn with(source: &str, extra: &str) -> String {
 }
 
 /// Open a package as the program of its presenter does.
-fn open(app: &super::api::App, plan: &exact_plan::Plan, worker: &Path) -> Result<(), String> {
+pub(super) fn open(
+    app: &super::api::App,
+    plan: &exact_plan::Plan,
+    worker: &Path,
+) -> Result<(), String> {
     use super::api::{self, DataWindow, MotionWindow as Window, Provider::*};
     use sha2::{Digest, Sha256};
     let bytes = api::encode(app, plan)?;
@@ -1381,7 +1378,7 @@ fn seeded_linux_reminder_presenters_match_the_sdk() {
             fs::write(root.join("app.contract"), body).unwrap();
             super::compile(root, false, None)
         };
-        let row = super::api::providers::ReminderLinks::select(collection, script);
+        let row = super::api::providers::WindowServices::select(true, collection, script);
         assert_eq!(row.lock, lock);
         assert_eq!(row.features.contains(&"origin"), collection);
         assert_eq!(row.features.contains(&"script"), script);
@@ -1391,7 +1388,7 @@ fn seeded_linux_reminder_presenters_match_the_sdk() {
             assert!(accepted.err().unwrap().contains("EXACT_TS_TOOLS_DIR"));
         } else {
             let (app, plan, _) = accepted.unwrap();
-            let linked = super::api::providers::ReminderLinks::for_app(&app, &plan).unwrap();
+            let linked = super::api::providers::WindowServices::for_app(&app, &plan).unwrap();
             assert_eq!(linked.lock, lock);
         }
         let page = "type Page = { hasFocus: bool }\ncomponent Notes:\n  resource page = exactPage() as shape Page";
@@ -1428,14 +1425,9 @@ fn seeded_linux_reminder_presenters_match_the_sdk() {
             .replace("component Notes:", "component Notes:\n  mutation pasted as shape ClipboardText\n  action paste:\n    send pasted = readText()")
             .replace("button \"Remind\"", "button \"Paste\" press=paste\n      button \"Remind\"");
         let reading = format!("use readText, ClipboardText from \"@exact/clipboard\"\n{reading}");
-        match build(&reading).err() {
-            None => assert!(!collection && !script, "{lock} links a clipboard reader"),
-            Some(reason) => assert!(
-                reason.contains(
-                    "omit any clipboard call but writeText from an app with collections or app.ts"
-                ),
-                "{lock} gave {reason:?}"
-            ),
+        if !script || exact_js_ts_build::Tools::resolve().is_ok() {
+            let (app, plan, _) = build(&reading).unwrap();
+            open(&app, &plan, root).unwrap();
         }
     }
 }

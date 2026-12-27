@@ -214,8 +214,6 @@ pub(super) fn describe(
     if script {
         let omit = if sources.camera {
             "a module that uses the camera"
-        } else if sources.clipboard || sources.stage.files.contains_key(READER) {
-            "copyText and @exact/clipboard"
         } else if !contract::kept_secret_names(root).is_empty() {
             "kept secrets"
         } else {
@@ -250,7 +248,8 @@ pub(super) fn check_settings(plan: &Plan, drawing: bool) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn reminders(
+/// An app with reminders, or with a collection whose window uses the clipboard.
+pub(super) fn window(
     map: &contract::SourceMap,
     plan: &Plan,
     dev: bool,
@@ -258,18 +257,24 @@ pub(super) fn reminders(
     collection: Option<Vec<u8>>,
 ) -> Result<api::App, String> {
     let root = map.compiled_app_root();
+    let script = root.join("app.ts").exists();
+    let services = api::providers::WindowServices::select(
+        api::providers::reminders(plan),
+        collection.is_some(),
+        script,
+    );
+    let uses = services.uses;
     if root.join("app.ibc").exists()
         || exact_static_web::rust_snapshot::package(root)
             .map_err(|e| e.detail)?
             .is_some()
     {
-        return Err("To use scheduleLocal or cancelLocal on Linux, omit app.ibc and rust.module.package. Use app.ts for application calls.".into());
+        return Err(format!("To use {uses} on Linux, omit app.ibc and rust.module.package. Use app.ts for application calls."));
     }
     if !contract::kept_secret_names(root).is_empty() {
-        return Err("Use scheduleLocal or cancelLocal without kept secrets on Linux.".into());
+        return Err(format!("To use {uses} on Linux, omit kept secrets."));
     }
-    let script = root.join("app.ts").exists();
-    api::providers::ReminderLinks::select(collection.is_some(), script).check(plan, false)?;
+    services.check(plan, false)?;
     let linked = api::providers::Linked {
         input: Sources::collect(root, plan)?.identity(),
         collection,
@@ -399,6 +404,63 @@ component App:
 }
 
 #[test]
+fn a_window_with_app_ts_or_a_device_collection_links_the_clipboard() {
+    use api::providers::WindowServices;
+    let fixtures =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../modules/packages/clipboard/tests");
+    let scripts = exact_js_ts_build::Tools::resolve().is_ok();
+    for (name, script, lock) in [
+        ("copy", true, None),
+        ("notes", false, Some("commands-origin-Provider.lock")),
+        ("notes", true, Some("script-origin-Provider.lock")),
+    ] {
+        if script && !scripts {
+            continue;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let write = |file: &str, text: &str| fs::write(root.join(file), text).unwrap();
+        let read = |file| fs::read_to_string(fixtures.join(name).join(file)).unwrap();
+        write("app.json", &read("app.json"));
+        let mut source = read("app.contract");
+        if script {
+            write(
+                "app.ts",
+                r#"import { writeHtml } from "@exact/clipboard";
+export const share = (s: string): Promise<string> => writeHtml({ html: `<b>${s}</b>`, text: s });"#,
+            );
+            source = source.replace(
+                "  action address:",
+                "  action shared:\n    send copied = share(\"Tea\")\n  action address:",
+            );
+            source = source.replace(
+                "      button \"Copy a link\"",
+                "      button \"Share\" press=shared\n      button \"Copy a link\"",
+            );
+        }
+        let build = |source: &str| {
+            write("app.contract", source);
+            super::compile(root, false, None)
+        };
+        let (app, plan, _) = build(&source).unwrap();
+        assert_eq!(app.provider(&plan), api::Provider::Providers);
+        super::tests::open(&app, &plan, root).unwrap();
+        let services = WindowServices::for_app(&app, &plan);
+        assert_eq!(services.map(|row| row.lock), lock);
+        if lock.is_some() {
+            let refused = source.replace(
+                "component Notes:",
+                "type Page = { hasFocus: bool }\ncomponent Notes:\n  resource page = exactPage() as shape Page",
+            );
+            let reason = build(&refused).err().unwrap();
+            let wanted =
+                "To use the clipboard in an app with a collection on Linux, omit exactPage.";
+            assert_eq!(reason, wanted);
+        }
+    }
+}
+
+#[test]
 fn an_app_links_the_search_for_nearby_services() {
     let fixture =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../modules/packages/local-network/tests");
@@ -461,7 +523,7 @@ pub(super) fn link(
     };
     let mut features = extra.to_owned();
     let mut lock = lock.to_owned();
-    if let Some(row) = api::providers::ReminderLinks::for_app(app, plan) {
+    if let Some(row) = api::providers::WindowServices::for_app(app, plan) {
         for name in row.features {
             features.push_str(&format!(r#"", "{name}"#));
         }

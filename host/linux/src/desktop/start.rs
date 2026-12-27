@@ -127,26 +127,26 @@ pub fn run_providers(
         };
         (receiver, entry)
     };
-    #[cfg(all(
-        feature = "notifications",
-        any(feature = "origin", feature = "commands")
-    ))]
+    #[cfg(any(feature = "origin", feature = "commands"))]
     let commands =
-        api::providers::ReminderLinks::for_app(&app, &plan).is_some_and(|row| row.commands());
+        api::providers::WindowServices::for_app(&app, &plan).is_some_and(|row| row.commands());
     #[cfg(feature = "script")]
     if let Some(api::Payload::Providers(data)) = &app.payload {
         if let Some(module) = &data.module {
             calls.run_script(&plan, module.clone())?;
         }
     }
-    #[cfg(all(feature = "notifications", feature = "origin"))]
+    #[cfg(feature = "origin")]
     if let Some(api::Payload::Providers(data)) = &app.payload {
         if let Some(envelope) = data.envelope()? {
             let mut options = Options::collection(&app.id, commands, &plan, dev);
             options.entry = entry;
             options.hint_delays = app.hint_delays;
             options.editors = editors;
-            options.reminders = receiver;
+            #[cfg(feature = "notifications")]
+            {
+                options.reminders = receiver;
+            }
             return window(app.name.clone(), options, move |font, channels| {
                 origin::run(
                     data_dir(&app)?,
@@ -168,7 +168,7 @@ pub fn run_providers(
         settings: settings::open(&plan, || data_dir(&app)),
         #[cfg(feature = "notifications")]
         reminders: receiver,
-        #[cfg(all(feature = "notifications", feature = "commands"))]
+        #[cfg(feature = "commands")]
         commands: commands.then(|| commands::Policy::read(&plan)),
         #[cfg(feature = "tray")]
         tray: tray::Spec::read(&app.id, &plan),
