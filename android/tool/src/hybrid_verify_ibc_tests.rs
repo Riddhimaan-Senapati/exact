@@ -110,6 +110,39 @@ fn app_ibc_verified_against_compiled_plan_and_dex_p9_isolation() {
     let err = check_with(&make(plain_plan, None, false), &standalone_ibex_tools).unwrap_err();
     assert!(err.contains("leaked JNI export"), "{err}");
 
+    let with_store = |tools: &MockTools| {
+        MockTools::plain("com.exact.ibc", false).with_android_exports(&format!(
+            "{}Java_exact_android_KeptSecretsNative_install T 00001300 00000010\n",
+            tools.android_exports
+        ))
+    };
+    for (apk, tools) in [
+        (make(plain_plan, None, false), with_store(&plain_tools)),
+        (
+            make(&src_plan, Some((&valid_ibc, 0)), true),
+            with_store(&core_ibex_tools),
+        ),
+    ] {
+        let err = check_with(&apk, &tools).unwrap_err();
+        assert!(err.contains("KeptSecretsNative_install"), "{err}");
+    }
+
+    let source = r#"import { read } from "exact:secrets";
+async function greet(name) { return { message: await read("entry") ?? name }; }
+export { greet };"#;
+    let exports = source.rfind("export {").unwrap()..source.len();
+    let greet = [("greet".into(), "greet".into())];
+    let input = exact_js_ibex_compile::BundleInput::admit(source, exports.clone(), &greet)
+        .unwrap()
+        .with_secrets();
+    let kept = exact_js_ibex_compile::compile_bundle("app.bundle.mjs", &input, Some(exports))
+        .unwrap()
+        .with_secret_grants(&["secret.keep entry".into()]);
+    let apk = make(&src_plan, Some((&kept.bytes, 0)), true);
+    check_with(&apk, &with_store(&core_ibex_tools)).unwrap();
+    let err = check_with(&apk, &core_ibex_tools).unwrap_err();
+    assert!(err.contains("KeptSecretsNative_install"), "{err}");
+
     // 4. App-source plan passes in BOTH default standalone builds and --core multi-window builds.
     assert!(
         check_with(

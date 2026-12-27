@@ -42,10 +42,10 @@ The first build from a source checkout compiles the Android host, which can take
 
 ## Keep a secret
 
-An `app.ts` that imports [`exact:secrets`](../typescript.md#keep-a-secret) builds with `exact build android`. The app keeps each value in its own folder under `noBackupFilesDir`, encrypted with an AES-GCM key that the Android Keystore holds and never gives out. Android leaves that folder out of Auto Backup and device transfer, and the key stays on the device, so a copy of the folder on another device cannot be read.
+An `app.ts` that imports [`exact:secrets`](../typescript.md#keep-a-secret) builds with `exact build android`. The app keeps each value in its own file under `noBackupFilesDir`, encrypted with an AES-GCM key that the Android Keystore holds and never gives out. Android leaves the folder out of Auto Backup and device transfer, and the key stays on the device, so a copy of the folder on another device cannot be read.
 
-- `app.json` must name the app with an `app.id`. Without one, the build makes up the same package name for every app, and `exact check android` refuses the app.
-- A grant with a presence policy, such as `secret.keep totp.entries user-presence`, is refused, with any `android.strongBox` word after it, because the store does not apply them yet.
+- Set `app.id` in `app.json`. Android also accepts `host.android.applicationId` or a top-level `id`. Without an identity, apps would share a default package name, so `exact check android` refuses the app.
+- Android refuses grants that require a presence policy or StrongBox. For example, use `secret.keep totp.entries` only if the app can read the value without a prompt.
 - A store failure is an error with the code `SecretUnavailable`, such as when the Keystore refuses to open a value.
 
 ## Test the app on a device
