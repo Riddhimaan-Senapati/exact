@@ -153,8 +153,9 @@ class SceneBoxView: SceneLayerNode {
   // A resize or a new backing scale can change either the radius or the stroke.
   // If both still fit the painted face, only its frame needs to move.
   private func reuseUniformLayer(_ prev: BoxPaint, _ scale: CGFloat) -> Bool {
-    guard prev.radius >= 0, borderLayers.isEmpty, let face = fillLayer ?? layer,
-      !(face is CAShapeLayer), face.cornerRadius == min(prev.radius, cornerLimit),
+    guard prev.radius >= 0, borderLayers.isEmpty, paintedBounds == bounds || !hasLayerExtras,
+      let face = fillLayer ?? layer,
+      !(fillLayer is CAShapeLayer), face.cornerRadius == min(prev.radius, cornerLimit),
       face.borderWidth == uniformWidth(prev.paint, prev.dark, scale)
     else { return false }
     if let fill = fillLayer, fill.frame != bounds { fill.frame = bounds }
@@ -341,7 +342,7 @@ class SceneBoxView: SceneLayerNode {
     super.layout()
     if let mask = clipMaskLayer, mask.frame != bounds { mask.frame = bounds }
     guard paintedBounds != bounds else { return }
-    if !hasLayerExtras, let prev = painted, reuseUniformLayer(prev, prev.scale) { return }
+    if let prev = painted, reuseUniformLayer(prev, prev.scale) { return }
     if hasAuthoredPaint || NativeGradient.current(self) != nil { needsDisplay = true }
   }
 

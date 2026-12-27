@@ -76,7 +76,7 @@ struct MacHeaderFace: Equatable {
 struct MacGroupedLines {
   var shape: CAShapeLayer? = nil
   mutating func clear() {}
-  func paint(_ layer: CALayer, _ fill: CALayer?, _ dark: Bool) {}
+  func paint(_ layer: CALayer, _ fill: CALayer?, _ dark: Bool) { shape?.frame = layer.bounds }
 }
 
 struct MacPointerTarget {
@@ -425,6 +425,20 @@ private func checkIdleLayerParity() {
     box.displayBorder()
     precondition(box.updates == updates, "repainted unchanged \(paint.top)pt border")
   }
+
+  // The outline can stay the same while the separator still needs the new bounds.
+  box.paint = roundedBorder(2)
+  box.groupedLines.shape = CAShapeLayer()
+  box.needsDisplay = true
+  box.displayBorder()
+  box.setFrameSize(NSSize(width: 144, height: 36))
+  box.needsDisplay = false
+  window.scale = window.scale == 1 ? 2 : 1
+  box.viewDidChangeBackingProperties()
+  box.layoutSubtreeIfNeeded()
+  box.displayBorder()
+  precondition(box.groupedLines.shape?.frame == backing.bounds, "skipped separator layout")
+  box.groupedLines.shape = nil
 
   // A full pixel on each side would leave no stroke path in a one-pixel box.
   let size = box.frame.size
