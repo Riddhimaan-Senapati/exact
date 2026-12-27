@@ -69,6 +69,9 @@ impl<
             }
         }
         if self.engine.close_terminal_modal_silently(id) {
+            // The close handler can reopen the same dialog before the next frame.
+            #[cfg(feature = "dialogs")]
+            self.note_closed(id);
             self.engine.terminal_dialog_event(node, false)?;
             self.settle()?;
         }

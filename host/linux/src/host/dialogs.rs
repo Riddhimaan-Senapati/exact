@@ -51,6 +51,8 @@ impl<
         }
         // Returning the focus does not scroll the page (HTML, "close the dialog").
         let entered = !opened.is_empty();
+        // A new opening needs a frame even if the focus and stack names stayed the same.
+        self.stale |= entered;
         for id in opened {
             dialogs.serial += 1;
             dialogs.open.push(Opening {

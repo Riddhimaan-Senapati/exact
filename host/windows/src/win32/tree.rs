@@ -69,6 +69,7 @@ pub(super) fn handle(port: &Port, message: u32, w: usize, l: isize) -> Option<is
                         targets: port.targets.clone(),
                         tx: RefCell::new(Some(port.tx.clone())),
                         previous: Default::default(),
+                        exposed: RefCell::default(),
                         editor: RefCell::default(),
                     });
                     let simple = root.to_interface::<IRawElementProviderSimple>();
@@ -127,6 +128,8 @@ struct Root {
     /// None once the window has gone.
     tx: RefCell<Option<Sender<Message>>>,
     previous: RefCell<Arc<Tree>>,
+    /// Openings that have appeared in the accessible tree, including those now covered.
+    exposed: RefCell<std::collections::HashSet<Id>>,
     editor: RefCell<Option<Editor>>,
 }
 
@@ -879,20 +882,31 @@ impl IScrollItemProvider_Impl for Node_Impl {
 fn raise(root: &ComObject<Root>, active: bool, listening: bool) {
     let tree = root.watch.tree();
     let previous = root.previous.replace(tree.clone());
+    let mut exposed = root.exposed.borrow_mut();
+    let closed: Vec<_> = previous
+        .dialogs
+        .iter()
+        .copied()
+        .filter(|id| !tree.dialogs.contains(id) && exposed.remove(id))
+        .collect();
+    let opened = tree
+        .dialogs
+        .last()
+        .copied()
+        .filter(|&id| tree.at(id).is_some() && exposed.insert(id));
+    drop(exposed);
     if !listening {
         return;
     }
-    for &id in &previous.dialogs {
-        if !tree.dialogs.contains(&id) {
-            let node = ComObject::new(Node {
-                root: root.clone(),
-                id,
-                closing: true,
-            });
-            let element = node.to_interface::<IRawElementProviderSimple>();
-            unsafe {
-                let _ = UiaRaiseAutomationEvent(&element, UIA_Window_WindowClosedEventId);
-            }
+    for id in closed {
+        let node = ComObject::new(Node {
+            root: root.clone(),
+            id,
+            closing: true,
+        });
+        let element = node.to_interface::<IRawElementProviderSimple>();
+        unsafe {
+            let _ = UiaRaiseAutomationEvent(&element, UIA_Window_WindowClosedEventId);
         }
     }
     let ids = |tree: &Tree| tree.items.iter().map(|e| e.id).collect::<Vec<_>>();
@@ -921,7 +935,7 @@ fn raise(root: &ComObject<Root>, active: bool, listening: bool) {
         let turned = |property, from: VARIANT, to: VARIANT| unsafe {
             let _ = UiaRaiseAutomationPropertyChangedEvent(&element, property, &from, &to);
         };
-        if id.opening != 0 && !previous.dialogs.contains(&id) {
+        if opened == Some(id) {
             event(UIA_Window_WindowOpenedEventId);
         }
         // Windows reports the focus of the editor's own window.
