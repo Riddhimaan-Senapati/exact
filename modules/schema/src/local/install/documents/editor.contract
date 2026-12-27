@@ -3,28 +3,26 @@ use ChosenDocument, FolderListing, openDocuments, openFolder, createDocument, re
 // Edits a text file where it is, and the notes of a folder that stays chosen after a relaunch.
 component Editor:
   mutation picked as shape ChosenDocument[] then opened
-  mutation created as shape ChosenDocument[] then started
-  mutation body as shape string then show
-    on failed(e):
-      status = "Cannot read"
-  mutation saved as shape bool queue then stored
-    on failed(e):
-      status = "Not saved"
-  mutation chosen as shape ChosenDocument[] then enter
-  mutation listing as shape FolderListing
-  mutation changed as shape ChosenDocument then list
+  mutation body as shape string
+  mutation saved as shape bool
+  mutation listing as shape FolderListing then listed
+  mutation added as shape ChosenDocument then list
+  mutation renamed as shape ChosenDocument then updated
   mutation removed as shape bool then list
   mutation kept as shape string then recall
-    on failed(e):
-      status = "Cannot keep"
   mutation forgotten as shape bool then recall
   mutation recents as shape ChosenDocument[]
   state file: ChosenDocument? = none
   state folder: ChosenDocument? = none
-  state folderId = ""
-  state draft = ""
-  state status = ""
-  state loaded = false
+  state listedFolder = ""
+  state renaming = ""
+  state lastWrite: string? = none
+  state edited = false
+  derive folderId = folder?.id ?? ""
+  derive rows = listedFolder != folderId || failed(listing) ? [] : listing?.documents ?? []
+  derive draft = pending(body) || failed(body) ? none : body
+  derive busy = pending(renamed) || pending(added) || pending(removed) || pending(saved)
+  derive result = pending(saved) ? "Saving" : failed(saved) || saved != some(true) ? "Not saved" : "Saved"
   resource changes = documentChanges(id=folderId) when folderId != "" as shape number
   task launch mount:
     after(1ms, recall)
@@ -34,65 +32,57 @@ component Editor:
     send recents = keptDocuments()
   action open:
     send picked = openDocuments(types=["text/*", ".md"], multiple=false)
+  action openAll:
+    send picked = openFolder()
+  action create:
+    send picked = createDocument(name="Note.md", mime="text/markdown")
   action opened:
     match (picked ?? []).at(0):
       some(document):
-        edit(document)
+        visit(document)
       none:
-  action create:
-    send created = createDocument(name="Note.md", mime="text/markdown")
-  action started:
-    match (created ?? []).at(0):
-      some(document):
-        edit(document)
-      none:
-  action edit(document: ChosenDocument):
-    file = some(document)
-    loaded = false
-    status = "Reading"
-    send body = readText(id=document.id)
-  action show:
-    match body:
-      some(text):
-        draft = text
-        loaded = true
-        status = ""
-      none:
-        status = "Cannot read"
-  action typed(value):
-    draft = value
-  action save:
-    match file:
-      some(document):
-        send saved = writeText(id=document.id, text=draft)
-      none:
-  action stored:
-    status = saved == some(true) ? "Saved" : "Not saved"
-  action openAll:
-    send chosen = openFolder()
-  action enter:
-    match (chosen ?? []).at(0):
-      some(document):
-        browse(document)
-      none:
-  action browse(document: ChosenDocument):
-    folder = some(document)
-    folderId = document.id
-    send listing = listFolder(id=document.id)
+  action typed(value: string):
+    body = some(value)
+    edited = true
+  action save(document: ChosenDocument, text: string):
+    lastWrite = some(document.name)
+    edited = false
+    send saved = writeText(id=document.id, text=text)
+  action listed:
+    listedFolder = folderId
   action list:
     if folderId != "":
       send listing = listFolder(id=folderId)
   action add:
-    send changed = addDocument(folder=folderId, name="Note.md", mime="text/markdown")
+    send added = addDocument(folder=folderId, name="Note.md", mime="text/markdown")
   action rename(document: ChosenDocument):
-    send changed = renameDocument(id=document.id, name="Renamed.md")
+    renaming = document.id
+    send renamed = renameDocument(id=document.id, name="Renamed.md")
+  action updated:
+    match renamed:
+      some(document):
+        if file?.id == some(renaming):
+          file = some(document)
+          if draft == none:
+            send body = readText(id=document.id)
+      none:
+    match folder:
+      some(place):
+        browse(place.id == renaming ? (renamed ?? place) : place)
+      none:
+    recall()
   action remove(document: ChosenDocument):
     send removed = removeDocument(id=document.id)
+  action browse(document: ChosenDocument):
+    folder = some(document)
+    send listing = listFolder(id=document.id)
   action visit(document: ChosenDocument):
     if document.folder:
       browse(document)
     else:
-      edit(document)
+      file = some(document)
+      edited = false
+      send body = readText(id=document.id)
   action keep(document: ChosenDocument):
     send kept = keepDocument(id=document.id)
   action forget(document: ChosenDocument):
@@ -101,34 +91,45 @@ component Editor:
     scroll height="100%":
       column padding=48 gap=12:
         row gap=8:
-          button "Open" press=open
-          button "New" press=create
-          button "Folder" press=openAll
-        text (failed(picked) || failed(created) || failed(chosen) ? "Cannot open" : failed(changed) || failed(removed) ? "Cannot change" : status) testId="status"
-        match kept:
-          some(answer):
-            text answer testId="kept"
-          none:
+          button "Open" press=open disabled=pending(picked)
+          button "New" press=create disabled=pending(picked)
+          button "Folder" press=openAll disabled=pending(picked)
+        if failed(picked):
+          text "Cannot open"
+        if failed(renamed) || failed(added) || failed(removed):
+          text "Cannot change"
+        if failed(kept) || kept != none:
+          text (failed(kept) ? "Cannot keep" : kept ?? "") testId="kept"
+        if lastWrite != none:
+          text `Last save · ${lastWrite ?? ""}`
+          text result testId="status"
         match file:
           some(document):
             text `${document.name} (${document.access})` testId="file"
-            if loaded:
-              textarea value=draft input=typed aria-label="Text"
-              if document.access == "readwrite":
-                button "Save" press=save
+            match draft:
+              some(value):
+                textarea value=value testId="draft" input=typed aria-label="Text"
+                if edited:
+                  text "Unsaved edits"
+                if document.access == "readwrite":
+                  button "Save" press=save(document, value) disabled=busy
+              none:
+                text (pending(body) ? "Reading" : "Cannot read")
             button "Keep file" press=keep(document)
           none:
         match folder:
           some(place):
             text `${place.name} (${place.access})` testId="folder"
             row gap=8:
-              button "Add" press=add
+              button "Add" press=add disabled=busy
               button "Keep folder" press=keep(place)
-            for document, i in (listing?.documents ?? []) key=document.id:
+            if failed(listing) || pending(listing) || (listing?.loading ?? false):
+              text (failed(listing) ? "Cannot list folder" : "Reading folder")
+            for document, i in rows key=document.id:
               row gap=8:
                 button document.name press=visit(document) testId=`document-${i}`
-                button "Rename" press=rename(document) aria-label=`Rename ${document.name}`
-                button "Remove" press=remove(document) aria-label=`Remove ${document.name}`
+                button "Rename" press=rename(document) disabled=busy aria-label=`Rename ${document.name}`
+                button "Remove" press=remove(document) disabled=busy aria-label=`Remove ${document.name}`
           none:
         for document, i in (recents ?? []) key=document.id:
           row gap=8:

@@ -1,6 +1,41 @@
 //! Installed packages: their pins, grants, hosts and starters.
 
 use super::*;
+use std::path::Path;
+
+const UNSUPPORTED: &str = "contract-module-target-unsupported";
+
+fn grant(app: &Path, name: &str) {
+    let file = app.join("app.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    manifest["grants"] = serde_json::json!([name]);
+    fs::write(file, manifest.to_string()).unwrap();
+}
+
+#[track_caller]
+fn passes(app: &Path, args: &[&str]) {
+    let args: Vec<_> = args.iter().map(|arg| arg.to_string()).collect();
+    let out = exact_cli::run(&args, app);
+    let said = format!("{:?} {}", out.findings, out.result);
+    assert_eq!(out.verdict, Verdict::Pass, "{args:?}: {said}");
+}
+
+#[track_caller]
+fn refuses_host(app: &Path, host: &str, reason: &[&str]) {
+    let out = exact_cli::run(&["check".into(), host.into()], app);
+    let named = out.findings.iter().any(|d| {
+        reason
+            .iter()
+            .all(|word| d.id == *word || d.message.contains(word))
+    });
+    assert!(
+        out.verdict != Verdict::Pass && named,
+        "{host}: expected refusal with {reason:?}, got {:?} {:?}",
+        out.verdict,
+        out.findings
+    );
+}
 
 #[test]
 fn installed_build_checks_the_pin_before_planning_or_exporting() {
@@ -663,25 +698,16 @@ fn installed_audio_and_midi_check_on_each_playback_host() {
     .unwrap();
     fs::write(app.join("samples.json"), r#"["AAA="]"#).unwrap();
     let install = |module: &str, source: &str| {
-        let out = exact_cli::run(&["module".into(), "install".into(), module.into()], app);
-        assert_eq!(out.verdict, Verdict::Pass, "{:?}", out.findings);
+        passes(app, &["module", "install", module]);
         fs::write(app.join("app.contract"), source).unwrap();
     };
     let check = |module: &str| {
-        for host in ["ios", "android", "web", "macos", "windows", "linux"] {
-            let out = exact_cli::run(&["check".into(), host.into()], app);
-            if matches!(host, "ios" | "android" | "web") {
-                assert_eq!(out.verdict, Verdict::Pass, "{host}: {:?}", out.findings);
-            } else {
-                assert!(
-                    out.findings
-                        .iter()
-                        .any(|d| d.message.contains("contract-module-target-unsupported")
-                            && d.message.contains(&format!("modules/{module}/{host}/"))),
-                    "{host}: {:?}",
-                    out.findings
-                );
-            }
+        for host in ["ios", "android", "web"] {
+            passes(app, &["check", host]);
+        }
+        for host in ["macos", "windows", "linux"] {
+            let path = format!("modules/{module}/{host}/");
+            refuses_host(app, host, &[UNSUPPORTED, &path]);
         }
     };
     install(
@@ -694,19 +720,9 @@ fn installed_audio_and_midi_check_on_each_playback_host() {
         include_str!("../../../modules/schema/src/local/install/midi/play-along.contract"),
     );
     for host in ["ios", "android", "web"] {
-        let out = exact_cli::run(&["check".into(), host.into()], app);
-        assert_ne!(out.verdict, Verdict::Pass, "{host}: no grant");
-        assert!(
-            out.findings
-                .iter()
-                .any(|d| d.message.contains("device.midi")),
-            "{host}: {:?}",
-            out.findings
-        );
+        refuses_host(app, host, &["device.midi"]);
     }
-    let mut doc: serde_json::Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
-    doc["grants"] = serde_json::json!(["device.midi"]);
-    fs::write(&manifest, doc.to_string()).unwrap();
+    grant(app, "device.midi");
     check("midi");
 
     // The example keeps a note that comes before the first reading of the clock.
@@ -734,14 +750,7 @@ fn installed_audio_and_midi_check_on_each_playback_host() {
 "#,
     )
     .unwrap();
-    let out = exact_cli::run(&["test".into()], app);
-    assert_eq!(
-        out.verdict,
-        Verdict::Pass,
-        "{:?} {}",
-        out.findings,
-        out.result
-    );
+    passes(app, &["test"]);
 }
 
 #[test]
@@ -749,20 +758,13 @@ fn an_installed_microphone_checks_on_android_and_the_web() {
     let tmp = tempfile::tempdir().unwrap();
     let app = tmp.path();
     let write = |name: &str, text: &str| fs::write(app.join(name), text).unwrap();
-    let run = |arguments: &str| {
-        let arguments: Vec<_> = arguments.split(' ').map(String::from).collect();
-        let out = exact_cli::run(&arguments, app);
-        let said = format!("{:?} {}", out.findings, out.result);
-        (out.verdict == Verdict::Pass, said)
-    };
     write(
         "app.json",
         r#"{"app":{"id":"example.clap","name":"Clap"},"android":{"permissions":["android.permission.RECORD_AUDIO"]}}"#,
     );
     write("samples.json", r#"["AAA="]"#);
     for module in ["audio", "microphone"] {
-        let (passed, said) = run(&format!("module install {module}"));
-        assert!(passed, "{said}");
+        passes(app, &["module", "install", module]);
     }
     write(
         "app.contract",
@@ -773,16 +775,11 @@ fn an_installed_microphone_checks_on_android_and_the_web() {
         include_str!("../../../modules/schema/src/local/install/microphone/clap-along.ts"),
     );
     for host in ["android", "web"] {
-        let (passed, said) = run(&format!("check {host}"));
-        assert!(!passed && said.contains("media.microphone"), "{said}");
+        refuses_host(app, host, &["media.microphone"]);
     }
-    let manifest = fs::read_to_string(app.join("app.json")).unwrap();
-    let mut manifest: serde_json::Value = serde_json::from_str(&manifest).unwrap();
-    manifest["grants"] = serde_json::json!(["media.microphone"]);
-    write("app.json", &manifest.to_string());
+    grant(app, "media.microphone");
     for host in ["android", "web"] {
-        let (passed, said) = run(&format!("check {host}"));
-        assert!(passed, "{host}: {said}");
+        passes(app, &["check", host]);
     }
     for (host, works) in [
         ("ios", "On iOS, `local/midi` hears a keyboard"),
@@ -790,16 +787,12 @@ fn an_installed_microphone_checks_on_android_and_the_web() {
         ("windows", "This host has no microphone input."),
         ("linux", "This host has no microphone input."),
     ] {
-        let (passed, said) = run(&format!("check {host}"));
-        assert!(
-            !passed && said.contains("Remove `local/microphone`"),
-            "{host}: {said}"
-        );
-        assert!(
-            said.contains("has one for Android and the web"),
-            "{host}: {said}"
-        );
-        assert!(said.contains(works), "{host}: {said}");
+        let advice = [
+            "Remove `local/microphone`",
+            "has one for Android and the web",
+            works,
+        ];
+        refuses_host(app, host, &advice);
     }
 
     // At 8000 samples in a second, the only loud one of these three comes 0.125 ms after the first.
@@ -824,8 +817,7 @@ fn an_installed_microphone_checks_on_android_and_the_web() {
   expect no failures
 "#,
     );
-    let (passed, said) = run("test");
-    assert!(passed, "{said}");
+    passes(app, &["test"]);
 }
 
 #[test]
@@ -837,59 +829,56 @@ fn installed_documents_edit_a_file_and_a_folder_on_android_alone() {
         "app.json",
         r#"{"app":{"id":"example.editor","name":"Editor"}}"#,
     );
-    let run = |words: &[&str]| {
-        let words: Vec<_> = words.iter().map(|w| w.to_string()).collect();
-        let out = exact_cli::run(&words, app);
-        let said = format!("{:?} {}", out.findings, out.result);
-        (out.verdict == Verdict::Pass, said)
-    };
-    let (passed, said) = run(&["module", "install", "documents"]);
-    assert!(passed, "{said}");
+    passes(app, &["module", "install", "documents"]);
     write(
         "app.contract",
         include_str!("../../../modules/schema/src/local/install/documents/editor.contract"),
     );
-    let (passed, said) = run(&["check", "android"]);
-    assert!(!passed && said.contains("storage.documents"), "{said}");
-    write(
-        "app.json",
-        r#"{"app":{"id":"example.editor","name":"Editor"},"packages":["local/documents"],"grants":["storage.documents"]}"#,
-    );
-    let (passed, said) = run(&["check", "android"]);
-    assert!(passed, "{said}");
+    refuses_host(app, "android", &["storage.documents"]);
+    grant(app, "storage.documents");
+    passes(app, &["check", "android"]);
     for host in ["ios", "macos", "web", "linux", "windows"] {
-        let (passed, said) = run(&["check", host]);
-        let named = said.contains("contract-module-target-unsupported")
-            && said.contains("local/documents")
-            && said.contains(&format!("`{host}`"));
-        assert!(!passed && named, "{host}: {said}");
+        let target = format!("`{host}`");
+        refuses_host(app, host, &[UNSUPPORTED, "local/documents", &target]);
     }
 
     let document = |id: &str, folder: bool, access: &str| serde_json::json!({"id": id, "name": id, "mime": "", "folder": folder, "access": access, "size": null, "modifiedMs": null});
     let note = document("note.md", false, "readwrite");
     let gone = document("old.md", false, "none");
     let notes = document("Notes", true, "readwrite");
+    let renamed = document("Renamed.md", false, "readwrite");
+    let archive = document("Archive", true, "readwrite");
     write(
         "app.test.contract",
         &format!(
-            r#"test "a file is saved in place and a cancelled picker changes nothing":
+            r#"test "I can keep typing through a rename and save in place":
   answer call "keptDocuments" with [{gone}]
   answer call "openDocuments" with [{note}]
-  answer call "readText" with "old"
+  answer call "readText" with "Peas"
   clock +5
   expect text "recent-0" == "Kept: old.md (none)"
   tap "Open"
-  expect text "file" == "note.md (readwrite)"
-  expect state draft == "old"
-  answer call "writeText" with true
-  tap "Save"
-  expect text "status" == "Saved"
+  expect state draft == "Peas"
   answer call "openDocuments" with []
   tap "Open"
   expect text "file" == "note.md (readwrite)"
+  answer call "openFolder" with [{notes}]
+  answer call "listFolder" with {{"documents": [{note}], "loading": false}}
+  tap "Folder"
+  defer call "renameDocument"
+  answer call "renameDocument" with {renamed}
+  tap "Rename note.md"
+  type "draft" "Peas and mint"
+  answer call "listFolder" with {{"documents": [{renamed}], "loading": false}}
+  release call "renameDocument"
+  expect text "file" == "Renamed.md (readwrite)"
+  expect state draft == "Peas and mint"
+  answer call "writeText" with true
+  tap "Save"
+  expect text "status" == "Saved"
   expect no failures
 
-test "a folder is listed and kept":
+test "while the archive loads, I can't remove a file from Notes":
   answer call "keptDocuments" with []
   answer call "openFolder" with [{notes}]
   answer call "listFolder" with {{"documents": [{note}], "loading": false}}
@@ -898,12 +887,19 @@ test "a folder is listed and kept":
   expect text "document-0" == "note.md"
   tap "Keep folder"
   expect text "kept" == "full"
+  answer call "openFolder" with [{archive}]
+  defer call "listFolder"
+  answer call "listFolder" with {{"documents": [{gone}], "loading": false}}
+  tap "Folder"
+  expect text "folder" == "Archive (readwrite)"
+  expect tree missing "document-0"
+  release call "listFolder"
+  expect text "document-0" == "old.md"
   expect no failures
 "#
         ),
     );
-    let (passed, said) = run(&["test"]);
-    assert!(passed, "{said}");
+    passes(app, &["test"]);
 }
 
 /// The page of the guide. `exact-linux` runs it too.
