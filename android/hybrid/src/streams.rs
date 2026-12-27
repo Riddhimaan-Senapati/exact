@@ -1,4 +1,4 @@
-//! The connections that the host opens for `event_streams` (LLP 1016.000 D11).
+//! The connections that the host opens for `event_streams` (LLP 1016.000 D12).
 use crate::Session;
 use exact_core_engine::{StreamCommand, StreamInput};
 use exact_engine_api::Engine;

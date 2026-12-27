@@ -1,4 +1,4 @@
-//! The reader of declared streams (LLP 1016.000 D11) against servers in the test process.
+//! The reader of declared streams (LLP 1016.000 D12) against servers in the test process.
 use super::*;
 
 const HOST: &str = "app/src/main/java/exact/android";

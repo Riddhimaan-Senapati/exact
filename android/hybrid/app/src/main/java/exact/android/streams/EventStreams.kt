@@ -39,7 +39,7 @@ internal fun EventStreams.drain(handle: Long, nowMs: Long) {
 }
 
 /**
- * Carries the connections of a session's declared streams (LLP 1016.000 D11). The engine decides when
+ * Carries the connections of a session's declared streams (LLP 1016.000 D12). The engine decides when
  * each one opens and ends. Every function runs on the owner thread.
  */
 internal class EventStreams(

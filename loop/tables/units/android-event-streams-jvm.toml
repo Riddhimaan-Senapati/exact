@@ -12,4 +12,4 @@ paths = [
     "android/hybrid/tests/jvm_regressions.rs",
 ]
 
-reason = "Reads servers in the test process through the Android reader of declared streams, and refuses each seeded reader (LLP 1016.000 D11)."
+reason = "Reads servers in the test process through the Android reader of declared streams, and refuses each seeded reader (LLP 1016.000 D12)."

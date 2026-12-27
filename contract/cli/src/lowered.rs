@@ -477,17 +477,17 @@ fn compile_loaded_once(
     }
     let tests = host.is_none() && (cx.authored_test || capture == CaptureSites::Verification);
     let streams = manifest.json.get("event_streams").is_some();
-    let reads = matches!(host, Some("ios" | "macos" | "android"));
-    if streams && reads {
+    let native = matches!(host, Some("ios" | "macos" | "android" | "linux" | "windows"));
+    if streams && native {
         manifest
             .event_streams(file.components.first())
             .map_err(|message| invalid_manifest(message, &app_root.join("app.json")))?;
     }
-    if streams && !tests && !sources.allow_web_options && !reads {
+    if streams && !tests && !sources.allow_web_options && !native {
         return Err(vec![CompileError {
             pass: "app",
             id: "event-stream-target".into(),
-            message: "Only web, iOS, macOS and Android builds read event_streams. For Linux, Windows or a terminal, remove the declaration and read a separate source that answers once.".into(),
+            message: "This target does not read event_streams. Remove the declaration and read a separate source that answers once.".into(),
             file: Some(app_root.join("app.json").into()),
             span: Span::default(),
             related: Box::new([]),
