@@ -16,6 +16,7 @@ mod facts;
 mod failure_replay;
 mod failure_view;
 mod key;
+mod native;
 mod properties;
 mod replay;
 mod requests;
@@ -29,6 +30,7 @@ mod termination_tests;
 mod urls;
 mod walk;
 mod world;
+pub use native::{verify_with_native, NativeModel};
 
 pub use exact_session_verify_api as api;
 pub use served::{receipt, served, with_builder, SEED};
@@ -211,6 +213,20 @@ pub fn verify(
     carrying: Carrying,
     answers: Option<Box<dyn Answers>>,
 ) -> Result<Receipt, Refusal> {
+    run(app, options, carrying, Provider::App(answers))
+}
+
+enum Provider {
+    App(Option<Box<dyn Answers>>),
+    Native(native::Open),
+}
+
+fn run(
+    app: &Path,
+    options: &Options,
+    carrying: Carrying,
+    provider: Provider,
+) -> Result<Receipt, Refusal> {
     options.wanted()?;
     let entry = app.join("app.contract");
     // A host's own engine names its platform itself.
@@ -249,7 +265,18 @@ pub fn verify(
     };
     let suite = SuitePlan::verification(compiled.plan(), map, options.build, host)
         .with_offline_images(options.offline_images);
-    walked(app, &compiled, options, carrying, answers, &suite, collection)
+    let suite = if let Provider::Native(open) = &provider {
+        if collection || !exact_core_plan::has_app_sources(compiled.plan()) {
+            return Err(Refusal::NoApp(
+                "a native model requires a single app with app.ts calls".into(),
+            ));
+        }
+        let open = open.clone();
+        suite.with_native_sessions(move || native::bind(Arc::new(std::sync::Mutex::new(open()))))
+    } else {
+        suite
+    };
+    walked(app, &compiled, options, carrying, provider, &suite, collection)
 }
 
 /// The capability identity of the walk's engines: none of them meets another session's work.
@@ -261,7 +288,7 @@ fn walked(
     compiled: &Compiled,
     options: &Options,
     carrying: Carrying,
-    answers: Option<Box<dyn Answers>>,
+    provider: Provider,
     suite: &SuitePlan,
     collection: bool,
 ) -> Result<Receipt, Refusal> {
@@ -309,12 +336,20 @@ fn walked(
         return Err(Refusal::Failed("a host's build of an engine with app calls is not walked: walk it as the session builds it".into()));
     }
     let journal = child::Journal::from_env()?;
-    let supplied = answers.is_some();
+    let walk_only = matches!(&provider, Provider::App(Some(_)));
     options.wanted()?;
-    let mut world = match (calls, answers) {
+    let mut world = match (calls, provider) {
+        (true, Provider::Native(open)) => {
+            let model = Arc::new(std::sync::Mutex::new(open()));
+            let worker = suite
+                .module_worker_with_native(app, native::bind(model.clone()))
+                .map_err(Refusal::NoApp)?
+                .ok_or_else(|| Refusal::NoApp("no app.ts worker".into()))?;
+            World::new(Some(Box::new(native::Native { worker, model, open })))
+        }
         (false, _) => World::new(None),
-        (true, Some(answers)) => World::new(Some(answers)),
-        (true, None) => match suite.module_worker(app).map_err(Refusal::NoApp)? {
+        (true, Provider::App(Some(answers))) => World::new(Some(answers)),
+        (true, Provider::App(None)) => match suite.module_worker(app).map_err(Refusal::NoApp)? {
             Some(worker) => World::new(Some(Box::new(world::Module(worker)))),
             None => {
                 let starts = carrying(app).map_err(Refusal::NoApp)?;
@@ -381,7 +416,7 @@ fn walked(
     let mut props: Vec<Claim<String>> = vec![];
     for test in &tests {
         options.wanted()?;
-        props.push(authored::check(test, sessions, supplied && calls, &journal));
+        props.push(authored::check(test, sessions, walk_only && calls, &journal));
     }
     if !world.unanswered.is_empty() {
         let sources = Vec::from_iter(world.unanswered).join(", ");

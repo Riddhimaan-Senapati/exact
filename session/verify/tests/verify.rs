@@ -817,9 +817,7 @@ fn a_schema_package_is_in_scope_only_when_the_app_uses_it() {
     }
 }
 
-/// Calls `quote`, `load` or `upload` of an app whose `app.ts` asks `local/desk`. The last two
-/// ask it when their `fetch` fails.
-fn desk(native: Option<NativeAnswers>) -> impl Fn(&str) -> Option<Reply> {
+fn desk_app() -> (tempfile::TempDir, AppBuilder) {
     fn build(_: TypeScriptInput) -> Result<Vec<u8>, String> {
         use exact_js_ibex_compile::{compile_bundle, BundleInput};
         let script = r#"import { fetch } from "exact:http";
@@ -868,10 +866,18 @@ export { quote, load, upload, __exactLocalPump };"#;
     write("app.ts", &script);
     let view = "  view:\n    button \"Go\" press=go\n";
     write("app.contract", &format!("component App:\n{mutations}  action go:\n{sends}{view}"));
+    let builder = AppBuilder { typescript: build, rust: |_, _| Ok(None), web: |_| false };
+    (dir, builder)
+}
+
+/// Calls `quote`, `load` or `upload` of an app whose `app.ts` asks `local/desk`. The last two
+/// ask it when their `fetch` fails.
+fn desk(native: Option<NativeAnswers>) -> impl Fn(&str) -> Option<Reply> {
+    let (dir, builder) = desk_app();
+    let app = dir.path();
     let (plan, map) = contract::CompileSession::for_target(None)
         .compile_path_for_verification(&app.join("app.contract"))
         .unwrap();
-    let builder = AppBuilder { typescript: build, rust: |_, _| Ok(None), web: |_| false };
     let suite = SuitePlan::verification(&plan, map, Some(builder), None);
     let worker = match native {
         Some(native) => suite.module_worker_with_native(app, native),
@@ -918,4 +924,62 @@ fn a_function_whose_request_is_withheld_does_not_reach_the_provider() {
     assert_eq!(ask("load"), None);
     assert_eq!(ask("upload"), None);
     assert_eq!(ask("quote"), called("call 0"));
+}
+
+#[test]
+fn each_authored_case_gets_a_fresh_native_model_and_keeps_its_own_replies() {
+    use exact_session_verify::{verify_with_native, NativeModel};
+    struct Desk(u32);
+    impl NativeModel for Desk {
+        fn call(
+            &mut self,
+            request: exact_session::test_driver::LocalRequest,
+        ) -> Result<Vec<u8>, exact_engine_api::CallFailure> {
+            assert_eq!(request.operation, "ask");
+            let reply = format!("call {}", self.0);
+            self.0 += 1;
+            Ok(exact_plan::Value::str(&reply).to_bytes())
+        }
+        fn state_key(&self) -> Vec<u8> {
+            self.0.to_le_bytes().to_vec()
+        }
+    }
+    let (dir, builder) = desk_app();
+    let app = dir.path();
+    std::fs::write(
+        app.join("app.contract"),
+        LOCAL.replace("use ask from \"local/desk\"\n", "").replace("ask()", "quote()"),
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("app.test.contract"),
+        r#"test "two replies":
+  tap "ask"
+  expect text "answer" == "call 0"
+  tap "ask"
+  expect text "answer" == "call 1"
+test "fresh reply":
+  tap "ask"
+  expect text "answer" == "call 0"
+test "explicit answer":
+  answer call "ask" with "fixture"
+  tap "ask"
+  expect text "answer" == "fixture"
+"#,
+    )
+    .unwrap();
+    let opts = Options { depth: 1, build: Some(builder), ..Options::default() };
+    let missing = receipt(app, &opts);
+    assert!(missing.to_string().contains("No double for \"ask\""), "{missing}");
+    let receipt =
+        verify_with_native(app, &opts, exact_session::built_carrier(), || Desk(0)).unwrap();
+    for name in ["two replies", "fresh reply", "explicit answer"] {
+        let property = receipt
+            .properties()
+            .iter()
+            .find(|p| p.to_string().starts_with(name))
+            .unwrap_or_else(|| panic!("{receipt}"));
+        assert!(matches!(property.outcome(), Outcome::Held { .. }), "{property}");
+    }
+    assert!(receipt.to_string().contains("protocol-coverage: not proven"), "{receipt}");
 }

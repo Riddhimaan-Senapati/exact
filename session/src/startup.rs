@@ -287,6 +287,15 @@ enum Source<'a> {
 }
 
 impl<'a> SuitePlan<'a> {
+    /// Create a new package provider for each authored session and counterexample replay.
+    pub fn with_native_sessions(
+        mut self,
+        open: impl Fn() -> test_driver::NativeAnswers + Send + Sync + 'static,
+    ) -> Self {
+        self.build.native = Some(Arc::new(open));
+        self
+    }
+
     pub fn with_offline_images(mut self, offline: bool) -> Self {
         self.build.offline_images = offline;
         self
@@ -303,6 +312,7 @@ impl<'a> SuitePlan<'a> {
             source: Source::Shared(Cow::Borrowed(plan), map),
             build: SuiteBuild {
                 host,
+                native: None,
                 offline_images: false,
                 bundle: build,
                 cache: Some(Default::default()),
@@ -383,6 +393,7 @@ impl<'a> SuitePlan<'a> {
 
 #[derive(Clone, Default)]
 pub(super) struct SuiteBuild {
+    pub native: Option<Arc<dyn Fn() -> test_driver::NativeAnswers + Send + Sync>>,
     host: Option<HostEngine>,
     offline_images: bool,
     pub bundle: Option<crate::cli::AppBuilder>,
