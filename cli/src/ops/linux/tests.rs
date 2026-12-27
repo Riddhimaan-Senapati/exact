@@ -372,6 +372,63 @@ export const save = (): string => String(fetch("https://a.test/", {{}}).status);
 }
 
 #[test]
+fn a_presenter_opens_only_whole_drag_lines_that_it_can_use() {
+    if exact_js_ts_build::Tools::resolve().is_err() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
+    write(
+        "app.json",
+        r#"{"app":{"id":"org.example.mail","name":"Mail"}}"#,
+    );
+    let source = r#"component App:
+  state saved = "a.pdf"
+  mutation reply as shape string
+  action go:
+    send reply = save()
+  view:
+    column:
+      button "Save" press=go
+      link href="/" draggable=true dataTransfer=DataTransfer(files=["app:/data/mail/a.pdf"], names=["Report.pdf"]):
+        text "Report"
+"#;
+    let http = r#"import { fetch } from "exact:http";
+export const grants = `net.fetch https://a.test
+fs.read app:/data/mail`;
+export const save = (): string => String(fetch("https://a.test/", {}).status);"#;
+    let card = source.replace(
+        r#"files=["app:/data/mail/a.pdf"], names=["Report.pdf"]"#,
+        r#"text="Report""#,
+    );
+    let plain = r#"export const save = (): string => "a.pdf";"#;
+    for (source, script, runner, valid) in [
+        (source, http, "exact-linux-script-http-transfer", true),
+        (&card, http, "exact-linux-script-http-transfer", false),
+        (&card, plain, "exact-linux-script-transfer", false),
+    ] {
+        write("app.contract", source);
+        write("app.ts", script);
+        let (mut app, plan, _) = super::compile(dir.path(), false, None).unwrap();
+        assert_eq!(app.provider(&plan).runner(), runner);
+        open(&app, &plan, dir.path()).unwrap();
+        for (line, whole) in [
+            ("fs.read app:/data/mail", true),
+            ("fs.read", false),
+            ("fs.write app:/data/mail", false),
+        ] {
+            app.drag_reads = line.into();
+            let opened = open(&app, &plan, dir.path());
+            assert_eq!(
+                opened.is_ok(),
+                valid && whole,
+                "{runner} {line}: {opened:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_desktop_build_gives_its_package_the_declared_streams() {
     let dir = tempfile::tempdir().unwrap();
     let source = r#"source edits() -> string:

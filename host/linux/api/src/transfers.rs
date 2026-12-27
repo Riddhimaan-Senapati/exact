@@ -20,6 +20,32 @@ pub(super) fn refusal(p: &Plan) -> &'static str {
     }
 }
 
+/// The packager writes `fs.read` lines, and only for the presenter that opens app files.
+pub(super) fn check_reads(app: &App, p: &Plan) -> Result<(), String> {
+    use exact_grants::{Grant, GrantSet};
+    #[cfg(feature = "script")]
+    let opens = app.provider(p) == Provider::DataTransfer(DataWindow::ScriptHttp);
+    #[cfg(not(feature = "script"))]
+    let opens = false;
+    if !opens
+        || !p
+            .bindings
+            .iter()
+            .any(|b| exact_core_plan::BindingKey::is_prop(&b, PropId::TransferFiles))
+    {
+        return Err(format::DRAG_READS.into());
+    }
+    let grants = GrantSet::parse(&app.drag_reads)
+        .map_err(|e| format!("damaged `fs.read` lines of a Linux drag: {e}"))?;
+    if grants
+        .iter()
+        .any(|grant| !matches!(grant, Grant::FsRead(_)))
+    {
+        return Err("A Linux drag takes only `fs.read` lines".into());
+    }
+    Ok(())
+}
+
 pub(super) fn validate(p: &Plan) -> Result<(), String> {
     use PropId::*;
     let mut offer = false;

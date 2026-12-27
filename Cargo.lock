@@ -3297,6 +3297,7 @@ dependencies = [
  "exact-core-link",
  "exact-core-plan",
  "exact-delivery",
+ "exact-grants",
  "exact-js-ibex",
  "exact-kernel-style",
  "exact-linux-api",
