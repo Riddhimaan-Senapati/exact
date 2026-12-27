@@ -291,3 +291,37 @@ fn an_audio_preloads_everywhere_and_android_names_what_it_refuses() {
     let handlers = "On Android, omit the event handlers that this check refuses.";
     assert!(repairs.any(|repair| repair.ends_with(handlers)));
 }
+
+#[test]
+fn only_standalone_ios_admits_an_audio_range() {
+    let source = r#"component App:
+  view:
+    audio "https://example.com/lesson.mp3" startTime=12.4 endTime=13.05 playbackRate=0.5
+"#;
+    for host in ["ios", "web", "android", "macos", "linux", "windows"] {
+        let (out, _) = run(
+            &format!("exact check {host} --strict"),
+            &[
+                ("app.contract", source.as_bytes()),
+                (
+                    "app.json",
+                    br#"{"app":{"id":"org.example.player","name":"Player"}}"#,
+                ),
+            ],
+        );
+        if host == "ios" {
+            assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+        } else {
+            assert_eq!(out.exit_code, 1, "{host}");
+            for name in ["startTime", "endTime"] {
+                assert!(
+                    out.findings.iter().any(|f| f.message.contains(name)
+                        && (f.message.contains("Remove")
+                            || f.fixes.iter().any(|fix| fix.title.contains("Remove")))),
+                    "{host}: {:?}",
+                    out.findings
+                );
+            }
+        }
+    }
+}

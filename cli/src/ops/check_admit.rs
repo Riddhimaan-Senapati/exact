@@ -196,6 +196,40 @@ const TEXT_FIT_REPAIR: &str = r#"Put `text-fit` on a `text` that has a literal `
 
 const GRID_REPAIR: &str = r#"Write one literal track list, which can fit its columns to the width: `repeat(auto-fill, minmax(160px, 1fr))`. For other tracks in a wide window, put a grid for each width under an `if` that reads `exactViewport()`, not in `@media`. A `state` of type `bool` can choose between two literals, as in `(open ? "1fr 1fr" : "1fr")`, in an app that sets no `grid-column` or `grid-row`."#;
 
+/// The values that keep a computed overflow from choosing between showing and clipping.
+fn overflow_repair(plan: &Plan, sites: &BTreeSet<AdmissionSite>) -> Option<String> {
+    use exact_core_plan::BindingKey;
+    let mut scrolls = BTreeSet::new();
+    let in_scroll = |id| {
+        plan.nodes.iter().any(|node| {
+            exact_schema::NodeType::from_wire(node.node_type)
+                .is_some_and(exact_schema::NodeType::scrolls_by_default)
+                && node.bindings.iter().any(|bound| bound == id)
+        })
+    };
+    for site in sites {
+        let (AdmissionSite::Binding(id) | AdmissionSite::NodeBinding(_, id)) = *site else {
+            return None;
+        };
+        let binding = plan.binding(id);
+        let overflow = matches!(binding.style_id()?, StyleId::OverflowX | StyleId::OverflowY);
+        if !overflow || in_scroll(id) {
+            return None;
+        }
+        exact_core_plan::binding_closed_values(plan, &binding, |value| {
+            let word = value
+                .as_str()
+                .filter(|word| matches!(*word, "auto" | "scroll"));
+            scrolls.extend(word.map(|word| format!("`{word}`")));
+            Some(())
+        });
+    }
+    let scrolls = Vec::from_iter(scrolls).join(" and ");
+    (!scrolls.is_empty()).then(|| {
+        format!("Take {scrolls} out of the choice and put content that scrolls in a `scroll`. A box or a text can choose between `visible`, `hidden` and `clip`.")
+    })
+}
+
 /// The style attributes that a refusal is about. Its key names an inner feature.
 fn authored_styles(plan: &Plan, sites: &BTreeSet<AdmissionSite>) -> Option<BTreeSet<String>> {
     use exact_core_plan::BindingKey;
@@ -212,12 +246,17 @@ fn audio_repair(plan: &Plan) -> Option<String> {
     let audios = plan.nodes.iter().filter(|node| is_audio(plan, node));
     let bindings = audios.flat_map(|node| node.bindings.iter());
     let names = bindings.map(|id| plan.binding(id)).filter_map(|b| {
-        let refused = b.is_prop(PropId::CurrentTime) || !audio_takes(plan, &b);
+        let timed = [PropId::CurrentTime, PropId::StartTime, PropId::EndTime];
+        let refused = timed.iter().any(|&id| b.is_prop(id)) || !audio_takes(plan, &b);
         let name = PropId::from_wire(b.id).filter(|_| refused)?.name();
         Some(format!("`{name}`"))
     });
     let names = Vec::from_iter(names.collect::<BTreeSet<_>>()).join(", ");
     (!names.is_empty()).then(|| format!("Remove {names} from the audio. Android has no such player setting. To move the sound, use `fastSeek`."))
+}
+
+fn omit_call(host: &str) -> String {
+    format!("To keep the call on the other hosts, put it under `if page.platform != \"{host}\":`, with `resource page = exactPage() as shape Page` in the component and `type Page = {{ platform: string }}` in the file.")
 }
 
 /// A target may supply a more specific repair for the same binding.
@@ -548,11 +587,20 @@ pub(super) fn push_admission_missing(
             let names = Vec::from_iter(styles.into_iter().flatten()).join(", ");
             let hint = if computed && names.contains("grid-template") {
                 Some(GRID_REPAIR.into())
+            } else if let Some(repair) = sites
+                .filter(|_| computed)
+                .and_then(|ids| overflow_repair(ctx.plan, ids))
+            {
+                Some(repair)
             } else {
                 let audio = (host, key.as_str()) == ("android", "node.Audio");
                 let audio = audio.then(|| audio_repair(ctx.plan)).flatten();
                 (audio.or_else(|| guidance_for(key, count, sites)))
                     .or_else(|| binding_repair(key).map(String::from))
+            };
+            let hint = match key.starts_with("command.") && host != "preview" {
+                true => Some([hint, Some(omit_call(host))].into_iter().flatten().collect::<Vec<_>>().join(" ")),
+                false => hint,
             };
             let what = match names.as_str() {
                 "" => format!("`{key}` ({uses})"),
