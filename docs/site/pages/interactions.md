@@ -647,7 +647,7 @@ Without a bound menu, macOS runs the `contextmenu` action and offers the system 
 
 On Linux, omit `user-select="text"`: `exact check linux` refuses it, and `text` is already selectable unless you set `pointer-events="none"`. A right click on selectable text runs the closest `contextmenu` action and opens the bound menu. The text menu does not open, even without a bound menu. A text field keeps its own edit menu unless the field itself has a `contextmenu` action or names a menu.
 
-On Linux, an app with Rust queries, live activities, signed updates, server regions or a game cannot use `contextmenu` or `contextPopover`. Put the actions on buttons there. An app that reads `exactDelivery()` can use them only if it also reads `exactTime()`, shows a `time` with `datetime`, or has multiple `strings` tables.
+On Linux, an app with Rust queries, live activities, signed updates, server regions or a game cannot use `contextmenu` or `contextPopover`. Put the actions on buttons there.
 
 On iOS, a long press on selectable text opens the text selection menu. Keep `user-select="text"` and put **Save sentence** on a separate button. On any other element, a long press or the secondary button of a trackpad runs the nearest `contextmenu` action. It does not press a button under the finger. As in a browser, a long press gives `button` -1, `buttons` 0 and `pointerType` `"touch"`.
 
