@@ -566,7 +566,7 @@ fn walked(
                 // `modeled_protocols` comes from the caller of the verifier: an app cannot add to it.
                 Outcome::NotProven {
                     reason: format!(
-                        "no qualified protocol model for these native modules: {}",
+                        "the walk has no qualified protocol model for these native modules, and an app cannot supply one: {}",
                         cov.unmodeled_packages.join(", ")
                     ),
                 },
