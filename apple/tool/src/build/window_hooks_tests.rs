@@ -885,6 +885,7 @@ fn document_regions_follow_readers_even_without_a_mounted_controller() {
         ("env(safe-area-inset-top)", false),
         ("var(--exact-layout-margins-inset-top)", true),
         ("max(12px, env(-exact-readable-content-inset-top))", true),
+        ("var(--exact-container-margins-inset-start, 16px)", true),
     ] {
         let plan = contract::compile(&format!(
             "component App\n  view\n    main padding-top=\"{padding}\"\n      text \"Body\"\n"
@@ -921,6 +922,12 @@ fn loaded_insets_follow_style_bindings_without_a_native_chain() {
         ("env(safe-area-inset-top)", false, false, true),
         ("var(--exact-safe-area-inset-top, 100px)", true, false, true),
         ("var(--exact-layout-margins-inset-top)", true, true, true),
+        (
+            "var(--exact-container-margins-inset-end, 16px)",
+            true,
+            true,
+            true,
+        ),
     ] {
         let plan =
             contract::compile(&source.replace("max(140px, env(safe-area-inset-top))", value))
@@ -1005,5 +1012,49 @@ fn the_scenes_of_an_account_open_the_windows_that_it_asks_for() {
             .lines()
             .find(|line| line.contains("func drainWindowIntents()"));
         assert!(drain.is_some_and(|line| line.contains(drains)), "{drain:?}");
+    }
+}
+
+#[test]
+fn an_instant_element_reveal_links_resize_with_or_without_viewport_features() {
+    use super::super::SwiftHooks;
+    for (action, follows) in [
+        (
+            r#"scrollIntoView("feed", block="end", behavior="instant")"#,
+            true,
+        ),
+        (r#"scrollBy("feed", 0, 16)"#, false),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  action move():
+    {action}
+  view:
+    list id="feed" height=180:
+      button "Move" press=move
+"#
+        ))
+        .unwrap();
+        for viewport in [false, true] {
+            let mut links = String::new();
+            SwiftHooks {
+                owner: owner_policy(&plan),
+                scroll: true,
+                viewport,
+                ..Default::default()
+            }
+            .emit(&mut links);
+            let base = if viewport {
+                "ViewportScroll"
+            } else {
+                "UIScrollView"
+            };
+            assert_eq!(
+                links.contains(&format!("typealias ResizeScrollBase = {base}")),
+                follows
+            );
+            let class = if follows { "ResizeScroll" } else { base };
+            assert!(links.contains(&format!("typealias PlatformScroll = {class}")));
+        }
     }
 }

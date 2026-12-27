@@ -20,6 +20,8 @@ use exact_plan::{ActionsId, DerivesId, EventKind, Opcode, Plan, SlotsId, StrId, 
 use support::Field;
 
 mod append;
+mod event_facts;
+pub use event_facts::{with_facts, CAPS_LOCK, NUM_LOCK};
 mod host_reads;
 mod list;
 use list::forest::Payload;
@@ -296,9 +298,10 @@ mod splits;
 ))]
 mod streams;
 pub use geometry::{
-    geometry_auxiliary, geometry_bar, geometry_chrome, geometry_hierarchy, geometry_insets,
-    geometry_keyboard, geometry_keyboard_guide, geometry_keyboard_tracking, geometry_view,
-    reads_resource, GeometryInsets, NativeBand, NativeReport, NativeSnapshot, ReservedRegion,
+    geometry_auxiliary, geometry_bar, geometry_bar_guide, geometry_chrome, geometry_hierarchy,
+    geometry_insets, geometry_keyboard, geometry_keyboard_guide, geometry_keyboard_tracking,
+    geometry_view, reads_resource, GeometryInsets, NativeBand, NativeReport, NativeSnapshot,
+    ReservedRegion, ViewSample,
 };
 pub use splits::OwnerBlock;
 mod timers;

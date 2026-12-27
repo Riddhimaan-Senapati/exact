@@ -10,7 +10,6 @@ import android.view.accessibility.AccessibilityManager
 import android.widget.FrameLayout
 import java.nio.ByteBuffer
 import java.util.IdentityHashMap
-import kotlin.math.min
 import kotlin.math.roundToInt
 
 internal const val EXACT_NATIVE_VIEWS_ENABLED: Boolean = true
@@ -480,10 +479,6 @@ internal class ExactNativeViewHost private constructor(
             }
             return
         }
-        val density = context.resources.displayMetrics.density
-        val viewWidthDp = if (density > 0f) viewW / density else 0f
-        val viewHeightDp = if (density > 0f) viewH / density else 0f
-
         // Step 1: Retire only bindings whose spec was removed, node disappeared, kind changed,
         // or subtree moved out of this host. Offscreen/occluded/covered-route nodes stay alive.
         var punchInvalidationNeeded = false
@@ -508,11 +503,14 @@ internal class ExactNativeViewHost private constructor(
         val visibleIds = ArrayList<Int>(paintOrder.size)
         val visibleSet = HashSet<Int>(paintOrder.size)
         occlusionCache.clear()
-        occlusionCache.density = density
+        occlusionCache.density = context.resources.displayMetrics.density
 
         for (id in paintOrder) {
             val spec = specs[id] ?: continue
             val node = scene.nodes[id] ?: continue
+            val density = occlusionCache.density
+            val viewWidthDp = if (density > 0f) viewW / density else 0f
+            val viewHeightDp = if (density > 0f) viewH / density else 0f
             fun project(transformFor: (Int) -> GestureController.TransformState?) = projectNativeViewGeometry(
                 scene, node, rootOverride, hiddenReorderRowId, viewHeightDp, viewWidthDp, density, transformFor,
             )
@@ -575,7 +573,7 @@ internal class ExactNativeViewHost private constructor(
                     binding.container.visibility = View.VISIBLE
                 }
                 val transformFor = if (ownSurface) ::surfaceTransform else canvasView::gestureTransform
-                if (syncGeometryAndClip(binding, node, projection, density, hiddenReorderRowId, transformFor)) {
+                if (syncGeometryAndClip(binding, node, projection, hiddenReorderRowId, transformFor)) {
                     punchInvalidationNeeded = true
                 }
                 visibleIds.add(id)
@@ -952,10 +950,12 @@ internal class ExactNativeViewHost private constructor(
         binding: NativeBinding,
         node: SceneNode,
         projection: NativeViewProjection,
-        density: Float,
         hiddenReorderRowId: Int,
         transformFor: (Int) -> GestureController.TransformState?,
     ): Boolean {
+        // Android 10 can lose a float held across the first translucent row's cover calculation.
+        // Read the density of this pass from the same place as the occlusion tests.
+        val density = occlusionCache.density
         val leftPx = (projection.leftDp * density).roundToInt()
         val topPx = (projection.topDp * density).roundToInt()
         val widthPx = (projection.widthDp * density).roundToInt().coerceAtLeast(1)
@@ -968,17 +968,10 @@ internal class ExactNativeViewHost private constructor(
         binding.container.syncedWidthPx = widthPx
         binding.container.syncedHeightPx = heightPx
 
-        val maxRadius = min(projection.widthDp, projection.heightDp) * 0.5f
-        val rTL = node.radiusTL.coerceIn(0f, maxRadius) * density
-        val rTR = node.radiusTR.coerceIn(0f, maxRadius) * density
-        val rBR = node.radiusBR.coerceIn(0f, maxRadius) * density
-        val rBL = node.radiusBL.coerceIn(0f, maxRadius) * density
-        if (binding.rTLPx != rTL || binding.rTRPx != rTR || binding.rBRPx != rBR || binding.rBLPx != rBL) {
-            binding.rTLPx = rTL
-            binding.rTRPx = rTR
-            binding.rBRPx = rBR
-            binding.rBLPx = rBL
-            binding.container.applyCornerRadiiPx(rTL, rTR, rBR, rBL)
+        val radiiPx = node.fittedRadii(projection.widthDp, projection.heightDp)?.scaled(density, density)
+        if (!binding.radiiPx.contentEquals(radiiPx)) {
+            binding.radiiPx = radiiPx
+            binding.container.applyCornerRadiiPx(radiiPx)
         }
 
         val quadDp = projection.localClipQuadDp

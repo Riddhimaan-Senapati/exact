@@ -6,7 +6,7 @@ use core::any::Any;
 use exact_core::layout_seam::{LayoutDriver, ShaperAttachHook};
 use exact_core::layout_seam::{LayoutEnv, MeasurePoints, TextRequest};
 use exact_core::CoreFault;
-use exact_core_plan::{viewport_data::Sample, ActionError, NativeBand, NativeReport};
+use exact_core_plan::{viewport_data::Sample, ActionError, NativeBand, NativeReport, ViewSample};
 use exact_engine_api::{
     ContentOwnerId, EnvViewport, InsetViewport, OwnerSample, SafeAreaInsets, ViewportSample,
 };
@@ -636,6 +636,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             return Verdict::AppRefused;
         };
         let prev_env = self.window.layout_env();
+        core_env.display_corner = prev_env.display_corner;
         if let Some(window) = window {
             core_env.window_content = window.content.map(inset_edges);
             core_env.screen = window.screen.map(inset_edges);
@@ -958,6 +959,10 @@ pub(super) fn measure_points<const SELECT: u32>(
     let base = measure_style();
     let plain = measure_paragraph(base);
     Rc::new(move |r: &TextRequest<'_>| {
+        #[cfg(not(exact_core_product))]
+        if r.slider {
+            return [0., platform.slider_height(), 0.];
+        }
         let style = TextStyle {
             font_size: r.size,
             font_weight: r.weight,

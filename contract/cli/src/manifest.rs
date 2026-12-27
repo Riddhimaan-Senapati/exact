@@ -15,7 +15,7 @@ pub use web_routes::{
     admit_external_paths, external_paths, separate_routes, shared_urls_refusal,
     WEB_OUTPUT_DIRECTORIES,
 };
-pub use widgets::{Configuration, Parameter, Widget};
+pub use widgets::{Configuration, EntityKind, Parameter, Widget};
 mod activities;
 mod channels;
 pub use activities::Activity;
@@ -370,21 +370,31 @@ impl Manifest {
         Ok(())
     }
 
-    /// The declared streams as a native build gives them to its engine. One row for each:
-    /// the resource, `on_event`, `on_open`, `on_end`, `idle_ms`, `reconnect` and format
-    /// (`0` for SSE, `1` for NDJSON or `socket`). A missing action is `-`.
+    /// [`Self::stream_rows`], in a standalone app without sign-in.
     pub fn native_streams(
         &self,
         plan: &exact_plan::Plan,
         standalone: bool,
         development: bool,
     ) -> Result<String, String> {
+        let streams = self.json["event_streams"].is_object();
+        if streams && (!standalone || self.draws_in_rust() || self.json.get("auth").is_some()) {
+            return Err("event_streams needs a standalone app with no canvas, world, collection, sign-in or host pack. Remove those from this target, or read a separate source that answers once.".into());
+        }
+        self.stream_rows(plan, development)
+    }
+
+    /// The declared streams as a native build gives them to its engine. One row for each:
+    /// the resource, `on_event`, `on_open`, `on_end`, `idle_ms`, `reconnect` and format
+    /// (`0` for SSE, `1` for NDJSON or `socket`). A missing action is `-`.
+    pub fn stream_rows(
+        &self,
+        plan: &exact_plan::Plan,
+        development: bool,
+    ) -> Result<String, String> {
         let Some(streams) = self.json["event_streams"].as_object() else {
             return Ok(String::new());
         };
-        if !standalone || self.draws_in_rust() || self.json.get("auth").is_some() {
-            return Err("event_streams needs a standalone app with no canvas, world, collection, sign-in or host pack. Remove those from this target, or read a separate source that answers once.".into());
-        }
         let rows = streams.iter().map(|(name, options)| {
             let stream = <EventStream as serde::Deserialize>::deserialize(options)
                 .map_err(|error| format!("event_streams.{name}: {error}"))?;
@@ -436,8 +446,8 @@ impl Manifest {
                 message,
                 span: source.span,
             };
-            if !web && !matches!(host, Some("ios" | "macos")) {
-                return Err(fail(format!("WebSocket source `{name}` requires the web publisher or an iOS or macOS build. Use a separate HTTP source on this target.")));
+            if !web && !matches!(host, Some("ios" | "macos" | "linux" | "windows")) {
+                return Err(fail(format!("WebSocket source `{name}` needs the web publisher or an iOS, macOS, Linux or Windows build. Use a separate HTTP source on this target.")));
             }
             // The browser's constructor takes a URL and subprotocols.
             let mut headers = source.lines.iter().filter(|line| line.key == "header");

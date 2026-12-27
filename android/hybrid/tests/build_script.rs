@@ -110,27 +110,47 @@ printf '%s' "$f""#
 
 #[cfg(unix)]
 #[test]
-fn a_hover_look_selects_its_own_link_tool_and_builds_it_with_the_look() {
+fn a_scene_row_selects_its_own_link_tool_here_and_in_an_installed_toolchain() {
     let script = include_str!("../build.sh");
-    let start = script
-        .find("link_cfg=\"--cfg exact_android_canvas")
-        .unwrap();
-    let end = start + script[start..].find("\nlink_dir=").unwrap();
-    let select = &script[start..end];
-    let run = |look: u8| {
+    let part = |from: &str, to: &str| {
+        let start = script.find(from).unwrap();
+        &script[start..start + script[start..].find(to).unwrap()]
+    };
+    let rows = part("scene_cfg=\"\"", "\n# A pill");
+    let select = part("link_cfg=\"--cfg exact_android_canvas", "\nlink_dir=");
+    let key = part("    key=$(python3", "\n");
+    // `stage_android` in toolchain/pack.py installs a link tool under the digest of its flags.
+    let installed =
+        "import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())";
+    let run = |name: &str, value: u8| {
         // An unset name is empty, as an option that no plan asked for.
-        let probe = format!("has_hover_look={look}\n{select}\necho \"$link_cfg:$selection\"");
+        let probe = format!(
+            r#"has_{name}={value}
+{rows}
+{select}
+{key}
+printf '%s\n' "$link_cfg" "$selection" "$key"
+printf %s "$link_cfg" | python3 -c '{installed}'
+echo "app$rustflags""#
+        );
         let out = std::process::Command::new("/bin/sh")
             .args(["-ec", &probe])
             .output()
             .unwrap();
-        String::from_utf8(out.stdout).unwrap()
+        let said = String::from_utf8(out.stdout).unwrap();
+        <[String; 5]>::try_from(said.lines().map(str::to_owned).collect::<Vec<_>>()).unwrap()
     };
-    let [plain, look] = [0, 1].map(run);
-    let [(plain_cfg, plain_dir), (look_cfg, look_dir)] =
-        [&plain, &look].map(|line| line.split_once(':').unwrap());
-    assert_eq!(look_cfg, format!("{plain_cfg} --cfg exact_hover_look"));
-    assert_ne!(look_dir, plain_dir);
+    for name in ["text_language", "scroll_clip", "hover_look"] {
+        let [plain, with] = [0, 1].map(|value| run(name, value));
+        let flag = format!("--cfg exact_{name}");
+        for ([link, _, key, installed, app], with) in [(&plain, false), (&with, true)] {
+            assert_eq!(link.ends_with(&flag), with, "{link}");
+            assert_eq!(app.ends_with(&flag), with, "{app}");
+            assert_eq!(key, installed, "{name}");
+        }
+        assert_ne!(with[1], plain[1], "{name}");
+        assert_ne!(with[2], plain[2], "{name}");
+    }
 }
 
 #[cfg(unix)]
@@ -1022,6 +1042,11 @@ echo "$f"
         ),
         ("SwipeRowsStub.kt", "has_swipe_rows", "scroll/SwipeRows.kt"),
         (
+            "PointerInputStub.kt",
+            "has_pointer_events",
+            "press/PointerInput.kt",
+        ),
+        (
             "TileReorderStub.kt",
             "has_tile_reorder",
             "gestures/TileReorder.kt",
@@ -1047,6 +1072,17 @@ echo "$f"
             "keyboard/KeySurface.kt",
         ),
         (
+            "EventFactsStub.kt",
+            "has_event_facts",
+            "press/EventFacts.kt",
+        ),
+        (
+            "FocusStopsStub.kt",
+            "has_key_routes",
+            "keyboard/FocusStops.kt",
+        ),
+        ("FocusStopsStub.kt", "has_slider", "keyboard/FocusStops.kt"),
+        (
             "FocusPairsStub.kt",
             "has_focus_pairs",
             "fields/FocusPairs.kt",
@@ -1062,6 +1098,11 @@ echo "$f"
             "fields/Disclosure.kt",
         ),
         (
+            "DialogBackdropStub.kt",
+            "has_dialog_backdrop",
+            "dialogs/DialogBackdrop.kt",
+        ),
+        (
             "RouteSheetsStub.kt",
             "has_route_sheets",
             "dialogs/RouteSheets.kt",
@@ -1073,7 +1114,10 @@ echo "$f"
             let output = std::process::Command::new("/bin/sh")
                 .args(["-c", &select])
                 .env("base", base)
-                .envs([("has_keyboard", "0"), ("has_frames", "0")])
+                .envs(
+                    ["has_keyboard", "has_frames", "has_key_routes", "has_slider"]
+                        .map(|f| (f, "0")),
+                )
                 .env(flag, value)
                 .output()
                 .unwrap();
@@ -1197,7 +1241,7 @@ plan_answers() {{
     done
     echo
 }}
-rustflags= app_dir=app has_audio_level=0 has_event_streams=0
+rustflags= app_dir=app has_audio_level=0 has_event_streams=0 has_canvas_capture=0
 {questions}
 {flags}
 done
@@ -1414,7 +1458,7 @@ fn only_a_development_host_has_features_that_the_plan_does_not_use() {
         .unwrap();
     let probe = format!(
         r#"set -eu
-all_features=$1 profile=$2 tier=$3 root=$4 installed=0 world_game= export_kit=
+all_features=$1 profile=$2 tier=$3 root=$4 installed=0 drawn= export_kit=
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 app_dir='app with spaces'

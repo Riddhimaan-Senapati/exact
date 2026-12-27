@@ -4,6 +4,10 @@
 
 #[path = "table/android.rs"]
 mod android;
+#[path = "table/android_location.rs"]
+mod android_location;
+#[path = "table/android_pointer.rs"]
+mod android_pointer;
 #[path = "table/authored.rs"]
 mod authored;
 #[path = "table/clipboard.rs"]
@@ -194,12 +198,11 @@ fn macos_check_uses_appkit_for_pointer_handlers_and_text_fields() {
     assert_eq!(mac.verdict, Verdict::Pass, "{:?}", mac.findings);
     let (ios, _) = run("exact check ios", files);
     let (android, _) = run("exact check android", files);
-    for other in [&ios, &android] {
-        assert_eq!(
-            finding_sites(other, "handlers.event.pointerdown"),
-            [("app.contract", 6)]
-        );
-    }
+    assert_eq!(
+        finding_sites(&ios, "handlers.event.pointerdown"),
+        [("app.contract", 6)]
+    );
+    assert!(finding(&android, "handlers.event.pointerdown").is_none());
     assert_eq!(
         finding_sites(&ios, "style.caret_color"),
         [("app.contract", 7)]
@@ -211,6 +214,16 @@ fn finding<'a>(out: &'a Envelope, key: &str) -> Option<&'a exact_diag::Diagnosti
     out.findings
         .iter()
         .find(|f| f.actual.as_deref() == Some(key))
+}
+
+/// `out` as on a machine with the Android build's own TypeScript driver.
+fn with_android_driver(mut out: Envelope) -> Envelope {
+    out.findings.retain(|found| {
+        !found
+            .message
+            .starts_with("An Android build of this app will stop.")
+    });
+    out
 }
 
 fn finding_sites<'a>(out: &'a Envelope, key: &str) -> Vec<(&'a str, usize)> {
