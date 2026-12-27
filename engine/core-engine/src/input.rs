@@ -263,9 +263,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             _ => None,
         };
         // Which of its two handlers hears the end of a press is known at delivery.
-        #[cfg(exact_pointer_events)]
+        #[cfg(any(exact_host_appkit, exact_pointer_events))]
         let ends_press = matches!(kind, E::PointerUp | E::PointerCancel);
-        #[cfg(not(exact_pointer_events))]
+        #[cfg(not(any(exact_host_appkit, exact_pointer_events)))]
         let ends_press = false;
         let id = self.displayed(target, |scene, t| {
             let Some(item) = Self::mounted_item(scene, t) else {
@@ -1004,7 +1004,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             NativeEvent::ScrollSnapChange => {
                 self.dispatch_snap_change(target, request, value, writes)
             }
-            #[cfg(exact_pointer_events)]
+            #[cfg(any(exact_host_appkit, exact_pointer_events))]
             NativeEvent::PointerUp | NativeEvent::PointerCancel => {
                 self.dispatch_press_end(target, kind, value, writes)
             }

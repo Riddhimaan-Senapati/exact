@@ -1134,8 +1134,7 @@ impl Links {
                     && native_tables::PICTURE_EVENTS.iter().any(|row| row.1 == key)))
                 .or_else(|| (routes && key == "command.stopPropagation").then_some(Lower::Metadata))
                 .or_else(|| metadata((apple || authored || host == AdmissionHost::AndroidCanvas) && matches!(key,
-                    "handlers.event.pointerdown" | "handlers.event.pointermove" | "handlers.event.pointerup")))
-                .or_else(|| metadata((uikit || authored || host == AdmissionHost::AndroidCanvas) && key == "handlers.event.pointercancel"))
+                    "handlers.event.pointerdown" | "handlers.event.pointermove" | "handlers.event.pointerup" | "handlers.event.pointercancel")))
                 // A list with `bind`, which the other hosts refuse, has it.
                 .or_else(|| metadata((apple || authored) && key == "handlers.event.delete"))
                 // A range tells the start and the end of a press. The walk refuses other elements.

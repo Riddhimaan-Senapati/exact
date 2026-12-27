@@ -93,14 +93,7 @@ fn pointercancel_on_a_range_and_linux_limits() {
     };
     for host in ["web", "linux", "macos", "ios", "android", "windows"] {
         let (admitted, text) = check(host, &app(press, "gap=0"));
-        assert_eq!(
-            admitted,
-            matches!(host, "web" | "linux" | "android" | "windows" | "ios"),
-            "{host} {text}"
-        );
-        for part in ["pointercancel", "the value from its last `change`"] {
-            assert_eq!(text.contains(part), !admitted, "{host} {text}");
-        }
+        assert!(admitted, "{host} {text}");
     }
     let (admitted, text) = check("linux", &app("", press));
     assert!(!admitted && text.contains("only on an `input`"), "{text}");

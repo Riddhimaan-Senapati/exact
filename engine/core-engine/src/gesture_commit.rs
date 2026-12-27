@@ -265,7 +265,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     /// Ends the press that this element's `pointerdown` began, even when the page has since covered
     /// or disabled the element. Such a press ends as a cancelled one does: with `pointercancel`, or
     /// with `pointerup` where nothing hears that.
-    #[cfg(all(exact_native, exact_pointer_events))]
+    #[cfg(all(exact_native, any(exact_host_appkit, exact_pointer_events)))]
     pub(super) fn dispatch_press_end(
         &mut self,
         target: Target,

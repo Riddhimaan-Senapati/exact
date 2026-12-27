@@ -28,6 +28,7 @@ fn pointer_drag_input_is_selected_for_appkit_only() {
         ("pointerdown=track", true),
         ("pointermove=track", true),
         ("pointerup=track", true),
+        ("pointercancel=track", true),
     ] {
         let plan = contract::compile(&format!(
             "component App:\n  state x = 0\n  action track(e: PointerEvent):\n    x = e.clientX\n  view:\n    column width=7 height=100 {binding}\n"

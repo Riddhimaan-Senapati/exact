@@ -156,7 +156,7 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
     let event = c.last
     let offset = box.convert(event.locationInWindow, from: nil)
     let point = host.pointerRoot.convert(event.locationInWindow, from: nil)
-    let pressed = kind != .pointerup && event.type != .mouseMoved
+    let pressed = kind != .pointerup && kind != .pointercancel && event.type != .mouseMoved
     let pressure = pressed ? (event.pressure > 0 ? min(event.pressure, 1) : 0.5) : 0
     let payload =
       "\(offset.x),\(offset.y),\(point.x),\(point.y),\(pressure),\(pressed ? 1 : 0),\(macMouseModifiers(event))"
@@ -267,7 +267,9 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
     if let release { c.record(release) } else { c.velocity = .zero }
     pan(host, c, ending: true, interrupted: release == nil)
     guard held === c else { return false }
-    if c.owner?.pointerTarget.up == true { post(host, c, .pointerup) }
+    if c.owner?.pointerTarget.up == true {
+      post(host, c, release == nil ? .pointercancel : .pointerup)
+    }
     guard held === c else { return false }
     if release == nil || !track(c, 2) { cancel() }
     return true
