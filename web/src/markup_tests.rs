@@ -355,6 +355,7 @@ fn a_link_is_one_element() {
     for (source, expected) in [
         ("[plain **bold** end](/a)", "<a href=\"/a\"><span>plain </span><span style=\"font-weight:700;\">bold</span><span> end</span></a>"),
         ("[a](/a)[b](/a)", "<a href=\"/a\">a</a><a href=\"/a\">b</a>"),
+        ("[[a](/a)[b](/a)](/x)", "<a href=\"/a\">a</a><a href=\"/a\">b</a>"),
         ("[a](/a)[**b** c](/a)", "<a href=\"/a\">a</a><a href=\"/a\"><span style=\"font-weight:700;\">b</span><span> c</span></a>"),
         ("<tel:1&amp;2>", "<a href=\"tel:1&amp;2\">tel:1&amp;2</a>"),
         ("[a **b**](javascript:c)", "<span>a </span><span style=\"font-weight:700;\">b</span>"),

@@ -876,6 +876,9 @@ test('a link with a formatted label is one Tab stop in fixed and in changing Mar
         await until(async()=>JSON.stringify(await names('live'))===JSON.stringify([text]),around+' '+label);
       }
     }
+    await field.fill('[[a](https://example.org/a)[b](https://example.org/a)](https://example.org/x)');
+    await until(async()=>await live.textContent()==='ab','nested labels');
+    expect(await names('live')).toEqual(['a','b']);
     await field.fill('[a **b**](javascript:alert(1))');
     await until(async()=>await live.textContent()==='a b','refused address');
     expect(await names('live')).toEqual([]);

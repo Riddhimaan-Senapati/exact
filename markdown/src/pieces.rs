@@ -100,13 +100,19 @@ pub struct AtomPiece {
 /// links with one target.
 pub fn link_runs(links: &[crate::LinkSyntax], runs: &[Piece]) -> usize {
     let linked = |p: &Piece| p.role == Role::Link && !p.href.is_empty();
+    // Openers are sorted. The last link enclosing a run is its innermost label.
+    let label = |range: crate::Range| {
+        let opened = links.partition_point(|l| l.open.end <= range.start);
+        links[..opened]
+            .iter()
+            .rev()
+            .find(|l| range.end <= l.close.start)
+    };
     let joined = |a: &Piece, b: &Piece| {
         linked(b)
             && a.href == b.href
             && a.source.zip(b.source).is_some_and(|(a, b)| {
-                // Links are in the order of their openers.
-                let opened = links.partition_point(|l| l.open.end <= a.start);
-                a.end == b.start || links[..opened].iter().rev().any(|l| b.end <= l.close.start)
+                a.end == b.start || label(a).is_some_and(|link| label(b) == Some(link))
             })
     };
     if !runs.first().is_some_and(linked) {
