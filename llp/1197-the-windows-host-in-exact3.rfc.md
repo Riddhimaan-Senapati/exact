@@ -21,7 +21,9 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
 `exact3`'s Windows UI host owns its Win32 window class, `CreateWindowExW`, `WndProc`, and message loop directly over `windows` / `windows-sys`. (`exact3`'s standalone `game/native` harness stays governed by `LLP 1183`.)
 
 - **Shared caption.** The window reports the system buttons in client pixels.
-  A retained bitmap reserves their width against the live right edge.
+  During a drag, move the hit rectangles and the retained bitmap cutout
+  with the live right edge. Keep the full button width even when clipped.
+  Measure again when the scale or maximize state changes or the drag ends.
   Extend the system backdrop behind the left panel and the toolbar together.
   Tint the caption only when the adjacent page pixel is opaque. A transparent
   surface leaves the native caption clear. Restoring the system colour in

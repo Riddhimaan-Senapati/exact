@@ -1,4 +1,4 @@
-//! A frame of whole pixels. Pictures under a circular clip blend the rim into the frame.
+//! A frame of whole pixels. With `smooth-pictures`, pictures under a circular clip blend the rim into the frame.
 
 use crate::font;
 
@@ -311,6 +311,7 @@ impl Clip {
 
 // Only the one-pixel band at the rim needs a distance. Interior samples
 // keep the original opacity, including when a picture is partially visible.
+#[cfg(feature = "smooth-pictures")]
 fn circle_alpha(radius: f32, x: usize, y: usize, alpha: u32) -> u32 {
     let x = x as f32 + 0.5 - radius;
     let y = y as f32 + 0.5 - radius;
@@ -540,25 +541,30 @@ impl Frame {
         if w == 0 || h == 0 || w.checked_mul(h) != Some(src.pixels.len()) {
             return;
         }
-        let circle = |&(r, corners): &(Rect, Radii)| {
-            r == dest && r.w == r.h && r.w >= 2 && fitted(r, corners) == [(r.w / 2, r.h / 2); 4]
-        };
-        // Remove only the circle we blend below. Keep the rectangular crop
-        // and any independent parent clip or border.
-        let round = clip.round.as_ref().is_some_and(circle);
-        let clip = if round { Clip::to(clip.rect) } else { clip };
-        let own = mask.first().is_some_and(circle);
-        let mask = if own { &mask[1..] } else { mask };
         let width = dest.w as usize;
-        let radius = (round || own).then_some(dest.w as f32 * 0.5);
+        #[cfg(feature = "smooth-pictures")]
+        let (clip, mask, radius) = {
+            let circle = |&(r, corners): &(Rect, Radii)| {
+                r == dest && r.w == r.h && r.w >= 2 && fitted(r, corners) == [(r.w / 2, r.h / 2); 4]
+            };
+            // Remove only the circle we blend below. Keep the rectangular crop
+            // and any independent parent clip or border.
+            let round = clip.round.as_ref().is_some_and(circle);
+            let clip = if round { Clip::to(clip.rect) } else { clip };
+            let own = mask.first().is_some_and(circle);
+            let mask = if own { &mask[1..] } else { mask };
+            let radius = (round || own).then_some(dest.w as f32 * 0.5);
+            (clip, mask, radius)
+        };
         self.rows(mask, clip.within(dest), |x, y, row| {
             let dy = (y - dest.y) as usize;
             let src_y = dy * h / dest.h as usize;
             let samples = &src.pixels[src_y * w..][..w];
             for (dx, pixel) in ((x - dest.x) as usize..).zip(row) {
                 let src_x = if w == width { dx } else { dx * w / width };
-                let opacity = radius.map_or(alpha, |r| circle_alpha(r, dx, dy, alpha));
-                blend(pixel, faded(samples[src_x], opacity));
+                #[cfg(feature = "smooth-pictures")]
+                let alpha = radius.map_or(alpha, |r| circle_alpha(r, dx, dy, alpha));
+                blend(pixel, faded(samples[src_x], alpha));
             }
         });
     }

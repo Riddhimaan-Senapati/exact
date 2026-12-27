@@ -294,6 +294,18 @@ unsafe fn initial_size(hwnd: HWND) -> Result<(), String> {
     position(hwnd, rect, SWP_NOMOVE)
 }
 
+#[cfg(feature = "titlebar")]
+pub(crate) fn high_contrast() -> bool {
+    use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
+    let mut state = HIGHCONTRASTW {
+        cbSize: size_of::<HIGHCONTRASTW>() as u32,
+        ..Default::default()
+    };
+    let target = (&raw mut state).cast();
+    let read = unsafe { SystemParametersInfoW(SPI_GETHIGHCONTRAST, state.cbSize, target, 0) };
+    read != 0 && state.dwFlags & HCF_HIGHCONTRASTON != 0
+}
+
 #[cfg(any(feature = "system-theme", feature = "titlebar"))]
 pub(super) unsafe fn frame_attribute(hwnd: HWND, attribute: i32, value: u32) {
     use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;

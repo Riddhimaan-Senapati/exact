@@ -1,17 +1,13 @@
 //! Opt-in caption for a Win32 window presenting CPU frames (LLP 1197 D1).
 mod surface;
-use crate::win32::{frame_attribute, position};
-
 use std::{
     cell::Cell,
     mem::size_of,
     panic::{catch_unwind, AssertUnwindSafe},
     rc::Rc,
-    sync::{
-        atomic::{AtomicU32, AtomicU64, Ordering},
-        Arc,
-    },
+    sync::Arc,
 };
+use surface::{Caption, Change};
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::{Dwm::*, Gdi::*},
@@ -27,7 +23,6 @@ use windows_sys::Win32::{
 pub struct TitleBar {
     band: Cell<Band>,
     resizing: Cell<bool>,
-    margins: Cell<(i32, i32)>,
     cutout: Cutout,
     draggable: Box<dyn Fn(i32, i32) -> bool>,
 }
@@ -36,36 +31,13 @@ pub struct TitleBar {
 #[derive(Clone, Default)]
 pub struct Cutout(Arc<Caption>);
 
-struct Caption {
-    inset: AtomicU64,
-    color: AtomicU32,
-}
-
-impl Default for Caption {
-    fn default() -> Self {
-        Self {
-            inset: AtomicU64::new(0),
-            color: AtomicU32::new(DWMWA_COLOR_DEFAULT),
-        }
-    }
-}
-
 impl Cutout {
-    fn inset(&self) -> (i32, i32) {
-        let packed = self.0.inset.load(Ordering::Acquire);
-        ((packed >> 32) as i32, packed as u32 as i32)
-    }
-
     /// Clear the area and keep later drawing out of it. Zero pixels in the
     /// extended glass let Windows draw its own buttons.
     ///
     /// # Safety
     /// Pass a live device context for the window's client area.
     pub unsafe fn clear(&self, dc: HDC) {
-        let (reserved, height) = self.inset();
-        if height == 0 {
-            return;
-        }
         let mut clip = RECT::default();
         GetClipBox(dc, &mut clip);
         // A partial paint need not reach the right edge of the window.
@@ -76,12 +48,13 @@ impl Cutout {
         } else {
             clip.right
         };
-        let span = surface::buttons(right, reserved, clip.left..clip.right);
-        if span.is_empty() {
+        let (left, height) = self.0.bounds(right);
+        let height = height.min(clip.bottom);
+        if height <= clip.top || clip.right <= left {
             return;
         }
-        PatBlt(dc, span.start, 0, span.end - span.start, height, BLACKNESS);
-        ExcludeClipRect(dc, span.start, 0, span.end, height);
+        PatBlt(dc, left, 0, clip.right - left, height, BLACKNESS);
+        ExcludeClipRect(dc, left, 0, clip.right, height);
     }
 
     /// Continue the page's colour behind the system buttons. Before Windows 11 a window can
@@ -90,32 +63,53 @@ impl Cutout {
     /// # Safety
     /// Pass the window that shows `frame` at `width` pixels.
     pub unsafe fn tint(&self, hwnd: HWND, frame: &display::Frame, width: u32) {
-        let (reserved, height) = self.inset();
-        if height == 0 {
-            return;
-        }
-        // Windows fills the entire caption, including any transparent panel.
-        // Let the system backdrop show through and keep the host's theme.
-        let color = surface::tint(frame, width, reserved as u32).unwrap_or(DWMWA_COLOR_NONE);
-        self.set_color(hwnd, color);
+        self.update(hwnd, Change::Page(self.0.tint(frame, width)));
     }
 
-    /// Restore the system caption when the host selects high contrast.
+    /// Return the caption to the system until the next painted frame.
     ///
     /// # Safety
     /// Pass the window that owns this cutout.
     pub unsafe fn reset_tint(&self, hwnd: HWND) {
-        self.set_color(hwnd, DWMWA_COLOR_DEFAULT);
+        self.update(hwnd, Change::Page(0));
     }
 
-    unsafe fn set_color(&self, hwnd: HWND, color: u32) {
-        if self.0.color.swap(color, Ordering::Relaxed) == color {
-            return;
-        }
-        if let Some(dark) = surface::dark(color) {
-            frame_attribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, dark);
-        }
-        frame_attribute(hwnd, DWMWA_CAPTION_COLOR, color);
+    /// Set the scheme Windows uses when the page leaves the caption transparent.
+    ///
+    /// # Safety
+    /// Pass the window that owns this cutout.
+    pub unsafe fn set_dark(&self, hwnd: HWND, dark: bool) {
+        self.update(hwnd, Change::Dark(dark));
+    }
+
+    unsafe fn refresh_contrast(&self, hwnd: HWND) {
+        self.update(hwnd, Change::Contrast(crate::win32::high_contrast()));
+    }
+
+    unsafe fn update(&self, hwnd: HWND, change: Change) {
+        self.0.update(change, |color, dark| {
+            for (attribute, value) in [
+                (DWMWA_USE_IMMERSIVE_DARK_MODE, u32::from(dark)),
+                (DWMWA_CAPTION_COLOR, color.unwrap_or(DWMWA_COLOR_DEFAULT)),
+            ] {
+                crate::win32::frame_attribute(hwnd, attribute, value);
+            }
+        });
+    }
+
+    unsafe fn extend(&self, hwnd: HWND, request: Option<(i32, i32)>) -> bool {
+        let caption = captioned(hwnd).then(|| {
+            let dpi = GetDpiForWindow(hwnd);
+            border(dpi) + GetSystemMetricsForDpi(SM_CYCAPTION, dpi)
+        });
+        self.0.extend(request, caption, |(left, top)| {
+            let margins = MARGINS {
+                cxLeftWidth: left,
+                cyTopHeight: top,
+                ..Default::default()
+            };
+            DwmExtendFrameIntoClientArea(hwnd, &margins) >= 0
+        })
     }
 }
 
@@ -123,9 +117,27 @@ impl Cutout {
 struct Band {
     width: i32,
     height: i32,
-    left: i32,
+    dpi: u32,
+    zoomed: bool,
     edge: i32,
     buttons: [Option<(RECT, u32)>; 3],
+}
+
+impl Band {
+    // The new client origin can arrive before the new screen rectangles.
+    // A change of scale or frame can also change the buttons themselves.
+    fn shift(&mut self, client: RECT, dpi: u32, zoomed: bool) -> bool {
+        if dpi != self.dpi || zoomed != self.zoomed {
+            return false;
+        }
+        let delta = client.right - self.width;
+        self.width = client.right;
+        self.height = client.bottom;
+        for (rect, _) in self.buttons.iter_mut().flatten() {
+            unsafe { OffsetRect(rect, delta, 0) };
+        }
+        true
+    }
 }
 
 impl TitleBar {
@@ -144,13 +156,13 @@ impl TitleBar {
         if GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_LAYOUTRTL != 0 {
             return Err("expected a right-hand caption".into());
         }
-        if !extend(hwnd, (0, 0)) {
+        if !cutout.extend(hwnd, None) {
             return Err("could not extend the title bar".into());
         }
+        cutout.refresh_contrast(hwnd);
         let bar = Rc::new(Self {
             band: Cell::default(),
             resizing: Cell::default(),
-            margins: Cell::default(),
             cutout,
             draggable: Box::new(draggable),
         });
@@ -161,14 +173,14 @@ impl TitleBar {
             return Err("could not install the title bar".into());
         }
         let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED;
-        if position(hwnd, RECT::default(), flags).is_err() {
+        if crate::win32::position(hwnd, RECT::default(), flags).is_err() {
             if RemoveWindowSubclass(hwnd, Some(message), 0) != 0 {
                 drop(Rc::from_raw(data));
             }
             DwmExtendFrameIntoClientArea(hwnd, &MARGINS::default());
             return Err("could not resize the title bar".into());
         }
-        bar.measure(hwnd);
+        bar.measure(hwnd, false);
         Ok(bar)
     }
 
@@ -178,40 +190,39 @@ impl TitleBar {
     /// # Safety
     /// Call on the owning thread with the window passed to `install`.
     pub unsafe fn set_margins(&self, hwnd: HWND, margins: (i32, i32)) -> bool {
-        if !extend(hwnd, margins) {
-            return false;
-        }
-        self.margins.set(margins);
-        true
+        self.cutout.extend(hwnd, Some(margins))
     }
 
     /// Width reserved on the right and height of the title bar, in client pixels.
     pub fn inset(&self) -> (i32, i32) {
         let band = self.band.get();
-        (band.width - band.left, band.height)
+        let (left, height) = self.cutout.0.bounds(band.width);
+        (band.width - left, height.min(band.height))
     }
 
-    unsafe fn measure(&self, hwnd: HWND) {
+    unsafe fn measure(&self, hwnd: HWND, resizing: bool) {
         let mut client = RECT::default();
-        let mut origin = POINT::default();
-        if IsIconic(hwnd) != 0
-            || GetClientRect(hwnd, &mut client) == 0
-            || ClientToScreen(hwnd, &mut origin) == 0
-        {
+        if IsIconic(hwnd) != 0 || GetClientRect(hwnd, &mut client) == 0 {
             return;
         }
         if !captioned(hwnd) {
             self.band.set(Band::default());
-            self.cutout.0.inset.store(0, Ordering::Release);
+            self.cutout.0.reserve(0, 0);
             return;
         }
         let dpi = GetDpiForWindow(hwnd);
+        let zoomed = IsZoomed(hwnd) != 0;
+        let mut band = self.band.get();
+        if resizing && band.shift(client, dpi, zoomed) {
+            self.band.set(band);
+            return;
+        }
+        let mut origin = POINT::default();
+        if ClientToScreen(hwnd, &mut origin) == 0 {
+            return;
+        }
         let resizes = GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_THICKFRAME != 0;
-        let edge = if resizes && IsZoomed(hwnd) == 0 {
-            border(dpi)
-        } else {
-            0
-        };
+        let edge = if resizes && !zoomed { border(dpi) } else { 0 };
         // WM_GETTITLEBARINFOEX and ClientToScreen use the same DPI context.
         // DWM's group bounds can mix physical and logical pixels.
         let buttons = caption_buttons(hwnd, origin);
@@ -226,16 +237,18 @@ impl TitleBar {
                     edge + GetSystemMetricsForDpi(SM_CYCAPTION, dpi),
                 )
             });
-        let band = Band {
+        self.band.set(Band {
             buttons,
             width: client.right,
-            left: left.clamp(0, client.right),
-            height: bottom.clamp(0, client.bottom),
+            height: client.bottom,
+            dpi,
+            zoomed,
             edge,
-        };
-        self.band.set(band);
-        let packed = ((band.width - band.left) as u64) << 32 | band.height as u64;
-        self.cutout.0.inset.store(packed, Ordering::Release);
+        });
+        // A later drag can expose the rest of a button clipped by this client.
+        self.cutout
+            .0
+            .reserve(client.right.saturating_sub(left), bottom);
     }
 
     unsafe fn hit(&self, hwnd: HWND, point: LPARAM) -> LRESULT {
@@ -248,21 +261,27 @@ impl TitleBar {
             return HTCLIENT as LRESULT;
         }
         if p.y < b.edge && b.edge > 0 {
-            return match p.x {
-                ..0 => HTTOPLEFT,
-                x if x >= b.width => HTTOPRIGHT,
-                _ => HTTOP,
+            return if p.x < 0 {
+                HTTOPLEFT
+            } else if p.x >= b.width {
+                HTTOPRIGHT
+            } else {
+                HTTOP
             } as LRESULT;
         }
-        for (rect, code) in b.buttons.iter().flatten() {
-            if PtInRect(rect, p) != 0 {
-                return *code as LRESULT;
+        let (left, height) = self.cutout.0.bounds(b.width);
+        let in_row = (0..height.min(b.height)).contains(&p.y);
+        if in_row && (left..b.width).contains(&p.x) {
+            for (rect, code) in b.buttons.iter().flatten() {
+                if PtInRect(rect, p) != 0 {
+                    return *code as LRESULT;
+                }
             }
         }
         let native = DefSubclassProc(hwnd, WM_NCHITTEST, 0, point);
         if native == HTCLIENT as LRESULT
-            && (0..b.left).contains(&p.x)
-            && (0..b.height).contains(&p.y)
+            && (0..left).contains(&p.x)
+            && in_row
             // A build that unwinds must not unwind into Windows. Leave the point to the page.
             && catch_unwind(AssertUnwindSafe(|| (self.draggable)(p.x, p.y))).unwrap_or(false)
         {
@@ -277,7 +296,12 @@ unsafe fn caption_buttons(hwnd: HWND, origin: POINT) -> [Option<(RECT, u32)>; 3]
         cbSize: size_of::<TITLEBARINFOEX>() as u32,
         ..Default::default()
     };
-    SendMessageW(hwnd, WM_GETTITLEBARINFOEX, 0, (&raw mut info) as LPARAM);
+    SendMessageW(
+        hwnd,
+        WM_GETTITLEBARINFOEX,
+        0,
+        (&mut info as *mut TITLEBARINFOEX) as LPARAM,
+    );
     [(2, HTMINBUTTON), (3, HTMAXBUTTON), (5, HTCLOSE)].map(|(i, code)| {
         let mut rect = info.rgrect[i];
         // Windows still draws a disabled button, so it keeps its place.
@@ -297,16 +321,6 @@ unsafe fn captioned(hwnd: HWND) -> bool {
 
 unsafe fn border(dpi: u32) -> i32 {
     GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)
-}
-
-unsafe fn extend(hwnd: HWND, requested: (i32, i32)) -> bool {
-    let mut margins = MARGINS::default();
-    if captioned(hwnd) {
-        let dpi = GetDpiForWindow(hwnd);
-        let buttons = border(dpi) + GetSystemMetricsForDpi(SM_CYCAPTION, dpi);
-        (margins.cxLeftWidth, margins.cyTopHeight) = surface::margins(requested, buttons);
-    }
-    DwmExtendFrameIntoClientArea(hwnd, &margins) >= 0
 }
 
 unsafe extern "system" fn message(
@@ -332,37 +346,36 @@ unsafe extern "system" fn message(
         DefSubclassProc(hwnd, msg, w, l);
         // Keep the other three frame edges. A maximized window extends
         // above the work area by the thickness of its resize frame.
-        (*params).rgrc[0].top = outer.top;
-        if IsZoomed(hwnd) != 0 {
-            (*params).rgrc[0].top += border(GetDpiForWindow(hwnd));
-        }
+        let top = if IsZoomed(hwnd) != 0 {
+            border(GetDpiForWindow(hwnd))
+        } else {
+            0
+        };
+        (*params).rgrc[0].top = outer.top + top;
         return 0;
     }
     match msg {
-        // During a top-edge drag Windows can report the old screen rectangles
-        // with the new client origin. Keep the inset until both have settled.
         WM_ENTERSIZEMOVE => bar.resizing.set(true),
-        WM_SIZE if bar.resizing.get() => {}
-        WM_EXITSIZEMOVE => {
-            bar.resizing.set(false);
-            let old = bar.inset();
-            bar.measure(hwnd);
-            if bar.inset() != old {
-                InvalidateRect(hwnd, std::ptr::null(), 0);
-            }
-        }
         WM_SIZE
+        | WM_EXITSIZEMOVE
         | WM_SHOWWINDOW
         | WM_STYLECHANGED
         | WM_ACTIVATE
         | WM_THEMECHANGED
         | WM_DPICHANGED
         | WM_DWMCOMPOSITIONCHANGED
+        | WM_SYSCOLORCHANGE
         | WM_SETTINGCHANGE => {
-            if msg != WM_SIZE {
-                extend(hwnd, bar.margins.get());
+            if msg == WM_EXITSIZEMOVE {
+                bar.resizing.set(false);
             }
-            bar.measure(hwnd);
+            if matches!(msg, WM_THEMECHANGED | WM_SYSCOLORCHANGE | WM_SETTINGCHANGE) {
+                bar.cutout.refresh_contrast(hwnd);
+            }
+            if msg != WM_SIZE {
+                bar.cutout.extend(hwnd, None);
+            }
+            bar.measure(hwnd, msg == WM_SIZE && bar.resizing.get());
             InvalidateRect(hwnd, std::ptr::null(), 0);
         }
         _ => {}

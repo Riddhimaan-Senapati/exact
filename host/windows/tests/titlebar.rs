@@ -111,6 +111,7 @@ unsafe fn check_repaint(hwnd: HWND, cutout: &Cutout, client: RECT, left: i32, he
         pixels: vec![0xff40_8020; (client.right * client.bottom) as usize],
     };
     // Returning the caption colour to Windows must preserve the window theme.
+    cutout.set_dark(hwnd, true);
     for reset in [false, true, false] {
         if reset {
             cutout.reset_tint(hwnd);
@@ -231,6 +232,7 @@ fn system_buttons_and_resize_edges_answer_as_they_did_before() {
                     let left = page.right - width;
                     let reported = buttons.iter().map(|(r, _)| r.left - top.x).min();
                     assert_eq!(Some(left), reported, "{what}");
+                    let close = buttons.iter().find(|(_, code)| *code == HTCLOSE).unwrap().0;
                     for (r, code) in buttons {
                         assert!(r.bottom - top.y <= height, "{what}");
                         let (x, y) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
@@ -249,6 +251,19 @@ fn system_buttons_and_resize_edges_answer_as_they_did_before() {
                         && !zoomed
                     {
                         check_repaint(hwnd, &cutout, page, left, height);
+                        let mut window = RECT::default();
+                        assert_ne!(GetWindowRect(hwnd, &mut window), 0);
+                        let w = window.right - window.left + width;
+                        let h = window.bottom - window.top;
+                        let flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
+                        SendMessageW(hwnd, WM_ENTERSIZEMOVE, 0, 0);
+                        assert_ne!(SetWindowPos(hwnd, null_mut(), 0, 0, w, h, flags), 0);
+                        let x = (close.left + close.right) / 2;
+                        let y = (close.top + close.bottom) / 2;
+                        assert_eq!(hit(hwnd, x, y), HTCLIENT, "{what}");
+                        assert_eq!(hit(hwnd, x + width, y), HTCLOSE, "{what}");
+                        SendMessageW(hwnd, WM_EXITSIZEMOVE, 0, 0);
+                        assert_eq!(bar.inset(), (width, height), "{what}");
                     }
                     // A repaint can arrive before the new frame or the next measurement.
                     let wider = RECT {

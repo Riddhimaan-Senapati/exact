@@ -103,7 +103,7 @@ These are the system interface's own rules, from its guide to writing an app (`d
     The presenter may supply the platform selection colour for the local palette
     even when the selected box has no background colour
     (`selection_uses_the_local_palette_with_or_without_a_background`).
-  - An unbordered picture clipped to its own circle blends partially covered edge
+  - With `smooth-pictures`, an unbordered picture clipped to its own circle blends partially covered edge
     pixels. Preserve the inherited crop and the opacity of interior pixels
     (`circular_picture_blends_the_rim_without_painting_outside_the_clip`).
   - A CPU presenter can select the dark values of authored colours and neutral

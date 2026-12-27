@@ -53,7 +53,7 @@ post-attention = ["local-form", "display/post-attention"]
 local-stream = ["local-form", "display/loopback-stream", "windows-sys/Win32_System_IO"]
 local-form = ["fields", "loopback", "display/loopback-post"]
 loopback = ["display/loopback", "dep:serde_json"]
-titlebar = ["windows-sys/Win32_Graphics_Dwm", "windows-sys/Win32_UI_Controls", "windows-sys/Win32_UI_Shell"]
+titlebar = ["windows-sys/Win32_UI_Accessibility", "windows-sys/Win32_Graphics_Dwm", "windows-sys/Win32_UI_Controls", "windows-sys/Win32_UI_Shell"]
 system-theme = ["windows/UI_ViewManagement", "windows-sys/Win32_Graphics_Dwm"]
 fields = [
     "clipboard-paste",
@@ -124,7 +124,7 @@ list-seek = ["display/list-seek"]
 shortcut-menu = ["display/shortcut-menu"]
 chat = ["file-picker", "fields", "script-file", "list-seek", "text-export", "embedded-pictures"]
 embedded-pictures = ["picture-preview", "dep:base64"]
-picture-preview = ["dep:exact-linux-api", "dep:getrandom", "dep:image"]
+picture-preview = ["display/smooth-pictures", "dep:exact-linux-api", "dep:getrandom", "dep:image"]
 script-file = [
     "system-theme",
     "copy-text",

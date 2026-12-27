@@ -284,6 +284,7 @@ mod native {
         assert!(first_ink(47) > first_ink(0) + 5);
     }
 
+    #[cfg(feature = "titlebar")]
     #[test]
     fn direct_labels_share_the_backdrop_and_leave_owned_fields_to_the_editor() {
         use display::paint::Surface;
