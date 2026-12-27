@@ -7,8 +7,9 @@ cargo test --locked --release -p exact-web-routes-check --no-run &&
 cargo test --locked -p exact-static-web --test cold-entries --test routed_turn_differential --no-run
 """
 check = """
+set -e
 export CARGO_INCREMENTAL=0
-bun test web/tests/list-maximum-browser.test.mjs -t 'route slide' &&
+bun test web/tests/list-maximum-browser.test.mjs -t 'route slide'
 bun test web/tests/routes/browser.test.mjs
 """
 

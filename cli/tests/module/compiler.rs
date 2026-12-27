@@ -1,5 +1,14 @@
 //! Report a bad method call at its source through the native build and the CLI.
+use exact_apple_tool::simulator::{pin, simctl};
 use std::{fs, process::Command};
+
+struct Device(String);
+
+impl Drop for Device {
+    fn drop(&mut self) {
+        let _ = simctl(&["delete", &self.0]);
+    }
+}
 
 fn missing_method(host: &str, source: &str, text: &str) {
     let app = tempfile::tempdir().unwrap();
@@ -26,11 +35,25 @@ fn missing_method(host: &str, source: &str, text: &str) {
         .unwrap();
         let mut command = Command::new(env!("CARGO_BIN_EXE_exact"));
         command.current_dir(root).args([verb, host, "--json"]);
+        let device;
         if verb == "dev" {
             command.arg("--once");
             if host == "ios" {
                 if let Some(sim) = std::env::var_os("EXACT_SIM") {
                     command.arg("--sim").arg(sim);
+                } else {
+                    // The interactive picker excludes exact3-* harness devices.
+                    let model = pin();
+                    device = Device(
+                        simctl(&[
+                            "create",
+                            "Module compiler",
+                            model.device_type,
+                            model.runtime,
+                        ])
+                        .unwrap(),
+                    );
+                    command.arg("--sim").arg(&device.0);
                 }
             }
         } else if host == "ios" {
@@ -77,7 +100,7 @@ const SWIFT: &str =
 
 #[cfg(target_os = "macos")]
 #[test]
-#[ignore = "requires Xcode and an available simulator selected by EXACT_SIM"]
+#[ignore = "requires Xcode and an iOS simulator"]
 fn ios() {
     missing_method("ios", "ios/Reader.swift", SWIFT);
 }

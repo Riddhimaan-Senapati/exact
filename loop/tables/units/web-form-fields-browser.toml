@@ -1,5 +1,5 @@
 prepare = "bun install --frozen-lockfile"
-check = "bun test web/tests/typed-fields-browser.test.mjs web/tests/disabled-buttons-browser.test.mjs"
+check = "bun test --timeout 60000 web/tests/typed-fields-browser.test.mjs web/tests/disabled-buttons-browser.test.mjs web/tests/option-lines-browser.test.mjs web/tests/repeated-ids-browser.test.mjs web/tests/sign-out-fields-browser.test.mjs"
 
 builds = "Each test publishes its fixture through Cargo before a browser opens it."
 
@@ -13,4 +13,4 @@ paths = ["web", "apps/hello/app.json", "tools/browser", "package.json", "bun.loc
 
 requires = ["command -v bun"]
 
-reason = "Typed keys in three engines keep an unfinished date, time or number, and a disabled button that draws its own background is dimmed."
+reason = "Check unfinished values, disabled buttons, option labels, repeated row identifiers and cleared fields after sign-out in three engines."

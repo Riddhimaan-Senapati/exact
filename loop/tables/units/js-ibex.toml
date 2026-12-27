@@ -1,4 +1,8 @@
-check = "cargo test -p exact-js-ibex"
+check = """
+set -e
+cargo test -p exact-js-ibex
+cargo test -p exact-js-ibex --test conformance_1209 -- --ignored --exact the_realms_have_the_expected_normalize
+"""
 measured_ms = 7032
 budget_ms = 14100
 readings_ms = [5377, 5378, 5545, 5668, 7032]

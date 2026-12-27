@@ -180,7 +180,7 @@
   {"id": "gpu-vulkan-presentation", "check": "cargo test --offline --manifest-path gpu/vulkan/Cargo.toml --test presentation"},
   {"id": "hello-data", "check": "cargo test -p hello-data", "package": "hello-data"},
   {"id": "js-api", "check": "cargo test -p exact-js-api", "package": "exact-js-api"},
-  {"id": "js-ibex", "check": "cargo test -p exact-js-ibex", "package": "exact-js-ibex"},
+  {"id": "js-ibex", "check": "set -e\ncargo test -p exact-js-ibex\ncargo test -p exact-js-ibex --test conformance_1209 -- --ignored --exact the_realms_have_the_expected_normalize\n", "package": "exact-js-ibex"},
   {"id": "js-intl", "check": "cargo test -p exact-js-intl-catalogue", "package": "exact-js-intl-catalogue"},
   {"id": "js-intl-collator", "check": "cargo test -p exact-js-intl-collator", "package": "exact-js-intl-collator"},
   {"id": "js-intl-pack", "check": "cargo test -p exact-js-intl-pack", "package": "exact-js-intl-pack"},

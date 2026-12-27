@@ -3,7 +3,7 @@ bun install --frozen-lockfile &&
 CARGO_INCREMENTAL=0 cargo build --locked -p exact-cli --bin exact &&
 CARGO_INCREMENTAL=0 cargo test --locked -p exact-static-web --test commit-window-drawing --no-run
 """
-check = "CARGO_INCREMENTAL=0 bun test web/tests/commit-windows/browser.test.mjs"
+check = "CARGO_INCREMENTAL=0 bun test --timeout 60000 web/tests/adoption/page.test.mjs web/tests/commit-windows/browser.test.mjs web/tests/live-reads-browser.test.mjs"
 
 builds = "The suite builds its publisher, the reference publisher and the drawing fixture through Cargo."
 
@@ -17,13 +17,17 @@ paths = [
     "apps/web-fixture/feed",
     "apps/web-fixture/turn-shop",
     "cli",
+    "web/serve",
     "web/src",
     "web/tests/adoption",
+    "web/tests/auth-cookie",
     "web/tests/caltrain-home/support.mjs",
     "web/tests/commit-window-drawing.rs",
     "web/tests/commit-windows",
     "web/tests/comparison.mjs",
     "web/tests/fixtures/covered-request.contract",
+    "web/tests/fixtures/live-reads",
+    "web/tests/live-reads-browser.test.mjs",
     "web/tests/route-loading/app.json",
     "web/tests/route-loading/literal-browser.mjs",
     "web/tests/routes-browser.mjs",
@@ -31,6 +35,7 @@ paths = [
     "web/tests/routes-publication.mjs",
     "web/tests/routes-visible.mjs",
     "web/tests/support/browser.mjs",
+    "web/tests/support/route-scripts.mjs",
     "tools/browser",
     "package.json",
     "bun.lock",
@@ -38,4 +43,4 @@ paths = [
 
 requires = ["command -v bun"]
 
-reason = "Real browser faults check publication boundaries and recovery in development and release."
+reason = "Check page adoption, publication boundaries, recovery and live reads across sign-ins in real browsers."
