@@ -296,6 +296,14 @@ pub fn convert_with_overrides(
     } else {
         independent_text.extend(formatted.labels);
     }
+    if styles
+        .iter()
+        .zip(&doc.elements)
+        .any(|(s, node)| node.name == "body" && s.display == Display::Flex)
+    {
+        independent_text
+            .extend(flow::flex_body_labels(doc, &styles, &computed, generated).ok_or("body box")?);
+    }
     let mut nodes = vec![NodeKey::default(); styles.len()];
     let mut glyphs = BTreeMap::new();
     let mut buttons = BTreeMap::new();
@@ -550,11 +558,6 @@ impl Build<'_, '_, '_> {
                             !self.subtree_needs_text_metrics(*id)
                                 || (self.styles[*id].font.ready(self.doc)
                                     && atomic(self.styles[*id].display))
-                                || (self.styles[*id].display == Display::InlineBlock
-                                    && matches!(
-                                        self.computed[*id].style.size[0],
-                                        LengthValue::Px(_)
-                                    ))
                         }
                     });
                     if !all_atoms_safe {
@@ -633,28 +636,7 @@ impl Build<'_, '_, '_> {
                         self.fixed_grids[*id] =
                             grid_labels::independent(self.doc, self.computed, *id);
                     }
-                    let independent = labels_fit
-                        || local_scroll && self.plain_text_block(*id)
-                        || ((self.styles[*id].display == Display::InlineBlock
-                            && matches!(self.computed[*id].style.size[0], LengthValue::Px(_)))
-                            || (self.styles[*id].display == Display::Block
-                                && self.doc.elements[*id].children.iter().all(
-                                    |child| match child {
-                                        Child::Text(text) => css_whitespace(text),
-                                        Child::Element(child_id) => {
-                                            self.styles[*child_id].display == Display::InlineBlock
-                                                && matches!(
-                                                    self.computed[*child_id].style.size[0],
-                                                    LengthValue::Px(_)
-                                                )
-                                        }
-                                    },
-                                ))
-                                && crate::compare::only_local_geometry(
-                                    self.doc,
-                                    |_| false,
-                                    |_| true,
-                                ));
+                    let independent = labels_fit || local_scroll && self.plain_text_block(*id);
                     self.node(*id, Some(key), independent)?;
                     if self.doc.elements[*id].name == "br"
                         && self.styles[*id].clear == ClearSide::None
