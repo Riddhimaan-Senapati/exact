@@ -28,7 +28,7 @@ final class Observe: XCTestCase {
     let inward = try drag("Pinned", down: true)
     XCTAssertEqual(inward[0], pinned[0])
     XCTAssertLessThan(inward[1], 212)
-    app.buttons["Choose"].tap()
+    app.staticTexts["Short"].coordinate(withNormalizedOffset: CGVector(dx: 0.125, dy: 0.5)).tap()
     XCTAssertTrue(app.buttons["Chosen"].exists)
     let short = try drag("Short", down: false)
     XCTAssertGreaterThan(short[0], 0)
@@ -43,6 +43,12 @@ final class Observe: XCTestCase {
     let refresh = try drag("Refresh", down: true)
     XCTAssertEqual(refresh[0], 80)
     XCTAssertEqual(refresh[2], 0)
+    let right = try drag("Right", down: true, x: 0.875)
+    XCTAssertLessThan(right[0], 120)
+    XCTAssertEqual(right[1], -12)
+    XCTAssertEqual(right[2], 1)
+    XCTAssertEqual(try drag("Compact", down: false), [0, 200, 0, 0])
+    XCTAssertEqual(try drag("Guarded", down: false), [0, 200, 0, 0])
     XCTAssertEqual(try drag("Independent", down: false), [0, 200, 0, 0])
   }
 }

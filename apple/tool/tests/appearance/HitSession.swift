@@ -793,6 +793,7 @@ final class SessionView: UIView {
       let host = SessionView(frame: rect, identity: 1, exactApp: nil, isPrimary: true, rooted: true)
       GestureInput().checkLift(in: host, check)
       checkTransitions(s, check)
+      checkPagePan(check)
     }
     checkScalePivot(s, check)
     checkScrollHits(window, s, check)
@@ -1115,6 +1116,23 @@ final class SessionView: UIView {
   }
 }
 
+private final class TouchEvent: UIEvent {
+  override var type: UIEvent.EventType { .touches }
+}
+
+private final class GuardedPage: ChainScroll {
+  var coasting = false
+  override var isDecelerating: Bool { coasting || super.isDecelerating }
+  var vetoes = 0
+  override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+    if gesture === panGestureRecognizer {
+      vetoes += 1
+      return false
+    }
+    return super.gestureRecognizerShouldBegin(gesture)
+  }
+}
+
 private final class PanReading: UILabel, UIScrollViewDelegate {
   weak var page: UIScrollView?
   weak var inner: UIScrollView?
@@ -1126,6 +1144,7 @@ private final class PanReading: UILabel, UIScrollViewDelegate {
   override var accessibilityValue: String? {
     get {
       guard let page, let inner, page.panGestureRecognizer.view === page else { return nil }
+      if let guarded = page as? GuardedPage, guarded.vetoes != 1 { return nil }
       return
         "\(Int(page.contentOffset.y.rounded())),\(Int(inner.contentOffset.y.rounded())),\(drags),\(stops)"
     }
@@ -1134,19 +1153,69 @@ private final class PanReading: UILabel, UIScrollViewDelegate {
 }
 
 extension SessionView {
+  private func checkPagePan(_ check: (Bool, String) -> Void) {
+    guard #available(iOS 17, *) else { return }
+    let row = SceneBox(frame: CGRect(x: 0, y: 0, width: 360, height: 120))
+    row.traitOverrides.horizontalSizeClass = .regular
+    addSubview(row)
+    defer { row.removeFromSuperview() }
+    let page = GuardedPage(frame: row.bounds)
+    page.contentSize = CGSize(width: 360, height: 420)
+    let side = SceneScroll(frame: CGRect(x: 0, y: 0, width: 80, height: 120))
+    let button = UIButton(frame: side.bounds)
+    side.addSubview(button)
+    row.addSubview(page)
+    row.addSubview(side)
+    let event = TouchEvent()
+    let pan = page.panGestureRecognizer
+    func hit() {
+      check(side.hitTest(CGPoint(x: 20, y: 40), with: event) === button, "sidebar lost its button")
+    }
+    let original = side.gestureRecognizers ?? []
+    hit()
+    check(pan.view === side, "sidebar missed the pan")
+    _ = page.hitTest(CGPoint(x: 250, y: 40), with: event)
+    check(pan.view === page, "direct hit lost its pan")
+    hit()
+    let observer = side.gestureRecognizers?.first { $0 !== pan && !original.contains($0) }
+    observer?.touchesCancelled([], with: event)
+    check(pan.view === page, "cancelled touch kept the pan")
+    page.coasting = true
+    hit()
+    check(pan.view === page, "sidebar took a coasting pan")
+    page.coasting = false
+    for scroll in [side as UIScrollView, page] {
+      hit()
+      check(pan.view === side, "sidebar missed a fresh touch")
+      resetPagePan(scroll)
+      check(pan.view === page, "recycled view kept a pan")
+    }
+    hit()
+    let other = SceneScroll(frame: row.bounds)
+    other.contentSize = page.contentSize
+    row.insertSubview(other, at: 0)
+    hit()
+    check(pan.view === side && other.panGestureRecognizer.view === other, "sidebar took two pans")
+  }
+
   private func mountPans() {
-    let names = ["Nested", "Pinned", "Short", "Refresh", "Independent"]
+    let names = [
+      "Nested", "Pinned", "Short", "Refresh", "Right", "Compact", "Guarded", "Independent",
+    ]
     let height = floor(bounds.height / CGFloat(names.count))
     for (index, name) in names.enumerated() {
       let row = SceneBox(
         frame: CGRect(x: 0, y: CGFloat(index) * height, width: bounds.width, height: height))
-      if #available(iOS 17, *) { row.traitOverrides.horizontalSizeClass = .regular }
+      if #available(iOS 17, *) {
+        row.traitOverrides.horizontalSizeClass = name == "Compact" ? .compact : .regular
+      }
       addSubview(row)
-      let page = SceneScroll(frame: row.bounds)
+      let page: ChainScroll =
+        name == "Guarded" ? GuardedPage(frame: row.bounds) : SceneScroll(frame: row.bounds)
       let inner = SceneScroll(
         frame: CGRect(x: 0, y: 0, width: row.bounds.width / 4, height: height))
       for scroll in [page, inner] {
-        scroll.host = self
+        (scroll as? SceneScroll)?.host = self
         scroll.contentInsetAdjustmentBehavior = .never
         scroll.backgroundColor = scroll === page ? .systemGray : .systemBlue
         scroll.contentSize = CGSize(width: scroll.bounds.width, height: height + 200)
@@ -1174,6 +1243,15 @@ extension SessionView {
           UIAction { [weak button] _ in button?.setTitle("Chosen", for: .normal) },
           for: .touchUpInside)
         inner.addSubview(button)
+      case "Right":
+        inner.frame.origin.x = row.bounds.maxX - inner.bounds.width
+        inner.contentInset.top = 12
+        inner.contentOffset.y = -12
+        page.frame.size.width = inner.frame.minX - 1 / traitCollection.displayScale
+        page.contentSize.width = page.bounds.width
+        page.contentOffset.y = 120
+      case "Compact", "Guarded":
+        inner.contentOffset.y = 200
       case "Refresh":
         page.contentOffset.y = 80
         let refresh = UIRefreshControl()
@@ -1183,6 +1261,9 @@ extension SessionView {
       default:
         inner.frame.origin.x = 24
         inner.contentOffset.y = 200
+      }
+      if name == "Pinned" || name == "Refresh" {
+        inner.addSubview(SceneButtonBase(frame: CGRect(origin: .zero, size: inner.contentSize)))
       }
       let reading = PanReading(frame: row.bounds)
       reading.page = page

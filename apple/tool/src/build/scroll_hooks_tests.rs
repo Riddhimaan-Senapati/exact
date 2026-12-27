@@ -787,7 +787,7 @@ fn only_a_smooth_reveal_of_a_row_links_the_motion_that_follows_it() {
 }
 
 #[test]
-fn only_multiple_scrollers_or_a_reloadable_host_link_page_pans() {
+fn only_sibling_scrollers_or_a_reloadable_host_link_page_pans() {
     let one =
         "component App:\n  view:\n    row:\n      scroll height=120:\n        text \"Page\"\n";
     let two = format!("{one}      scroll height=120:\n        text \"Sidebar\"\n");

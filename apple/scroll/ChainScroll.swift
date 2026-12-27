@@ -4,19 +4,16 @@ import UIKit
 // native pans so it owns the drag, its velocity and all scroll delegate calls.
 class ChainScroll: ChainScrollBase {
   override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-    sharePagePan(self, super.hitTest(point, with: event), event)
+    sharePagePan(self, point, super.hitTest(point, with: event), event)
   }
 
-  private var pageTouch: PageTouch? {
+  fileprivate var pageTouch: PageTouch? {
     gestureRecognizers?.first { $0 is PageTouch } as? PageTouch
   }
 
   override func willMove(toSuperview newSuperview: UIView?) {
     if superview != nil && superview !== newSuperview {
-      pageTouch?.detach()
-      if let side = panGestureRecognizer.view as? ChainScroll, side !== self {
-        side.pageTouch?.detach()
-      }
+      resetPagePan(self)
     }
     super.willMove(toSuperview: newSuperview)
   }
@@ -35,38 +32,65 @@ class ChainScroll: ChainScrollBase {
   }
 
   override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
-    guard let pan = gesture as? UIPanGestureRecognizer, let page = pageTouch?.page,
-      pan === panGestureRecognizer || pan === page.panGestureRecognizer
+    // Over a control UIKit can ask only the pan's owner, skipping the view that borrowed it.
+    let pan = panGestureRecognizer
+    guard gesture === pan, let side = pan.view as? ChainScroll, let page = side.pageTouch?.page
     else { return super.gestureRecognizerShouldBegin(gesture) }
-    let velocity = pan.velocity(in: nil)
+    let delta = pan.translation(in: nil)
+    let direction = delta == .zero ? pan.velocity(in: nil) : delta
     let outward =
-      abs(velocity.y) > abs(velocity.x) && !canMove(velocity.y)
-      && page.canMove(velocity.y) && (velocity.y < 0 || refreshControl == nil)
-    if pan === page.panGestureRecognizer { return outward }
-    return !outward && super.gestureRecognizerShouldBegin(gesture)
+      abs(direction.y) > abs(direction.x) && !side.canMove(direction.y)
+      && page.canMove(direction.y) && (direction.y < 0 || side.refreshControl == nil)
+    let owner = outward ? page : side
+    return self === owner && super.gestureRecognizerShouldBegin(gesture)
   }
 }
 
-@MainActor func sharePagePan(_ side: ChainScroll, _ hit: UIView?, _ event: UIEvent?) -> UIView? {
-  guard event?.type == .touches, let hit, side.isScrollEnabled, side.panGestureRecognizer.isEnabled,
+@MainActor func resetPagePan(_ scroll: UIScrollView) {
+  (scroll.panGestureRecognizer.view as? ChainScroll)?.pageTouch?.detach()
+}
+
+@MainActor func sharePagePan(
+  _ side: ChainScroll, _ point: CGPoint, _ hit: UIView?, _ event: UIEvent?
+) -> UIView? {
+  guard event?.type == .touches, let hit else { return hit }
+  if let borrower = side.panGestureRecognizer.view as? ChainScroll, borrower !== side {
+    // Scene hit testing also visits the page under a sidebar to look for controls.
+    let path = sequence(first: hit, next: \.superview).prefix { $0 !== side }
+    if !borrower.bounds.contains(side.convert(point, to: borrower))
+      || path.contains(where: { $0 is UIControl })
+    {
+      borrower.pageTouch?.detach()
+    }
+    return hit
+  }
+  guard side.isScrollEnabled, side.panGestureRecognizer.isEnabled,
     side.traitCollection.horizontalSizeClass == .regular,
     let row = side.superview, !(row is UIScrollView), side.bounds.width * 2 < row.bounds.width,
-    side.frame.minY == row.bounds.minY, side.frame.height == row.bounds.height,
-    side.maximumZoomScale == 1,
-    side.frame.minX == row.bounds.minX || side.frame.maxX == row.bounds.maxX,
-    !side.isDragging, !side.isDecelerating, !side.canMove(-1) || !side.canMove(1),
+    side.maximumZoomScale == 1, !side.isDragging, !side.isDecelerating,
+    !side.canMove(-1) || !side.canMove(1), side.pageTouch == nil,
     sequence(first: hit, next: \.superview).first(where: { $0 is UIScrollView }) === side
   else { return hit }
-  let remaining = row.bounds.divided(
-    atDistance: side.frame.width, from: side.frame.minX == row.bounds.minX ? .minXEdge : .maxXEdge
-  ).remainder
+  let pixel = 1 / max(1, side.traitCollection.displayScale)
+  func matches(_ a: CGFloat, _ b: CGFloat) -> Bool {
+    abs(a - b) <= pixel + max(a.ulp, b.ulp)
+  }
+  let bounds = row.bounds
+  func fullHeight(_ frame: CGRect) -> Bool {
+    matches(frame.minY, bounds.minY) && matches(frame.maxY, bounds.maxY)
+  }
+  let left = matches(side.frame.minX, bounds.minX)
+  guard fullHeight(side.frame), left || matches(side.frame.maxX, bounds.maxX) else { return hit }
   var target: ChainScroll?
   for case let page as ChainScroll in row.subviews where page !== side {
-    guard page.frame == remaining || page.frame == row.bounds, !page.isHidden, page.alpha > 0.01,
+    let frame = page.frame
+    guard fullHeight(frame),
+      matches(frame.minX, bounds.minX) || (left && matches(frame.minX, side.frame.maxX)),
+      matches(frame.maxX, bounds.maxX) || (!left && matches(frame.maxX, side.frame.minX)),
+      !page.isHidden, page.alpha > 0.01,
       page.isUserInteractionEnabled, page.isScrollEnabled, page.panGestureRecognizer.isEnabled,
-      page.maximumZoomScale == 1,
-      !page.isTracking, !page.isDragging, page.travel.lowerBound < page.travel.upperBound,
-      page.panGestureRecognizer.view === page
+      page.maximumZoomScale == 1, !page.isTracking, !page.isDragging, !page.isDecelerating,
+      page.travel.lowerBound < page.travel.upperBound, page.panGestureRecognizer.view === page
     else { continue }
     guard target == nil else { return hit }
     target = page
@@ -90,6 +114,10 @@ private final class PageTouch: UIGestureRecognizer {
   override func canBePrevented(by other: UIGestureRecognizer) -> Bool { false }
   override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
     state = .failed
+  }
+  override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+    state = .failed
+    detach()
   }
   override func reset() {
     super.reset()

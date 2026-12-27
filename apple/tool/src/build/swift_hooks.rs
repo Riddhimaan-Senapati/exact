@@ -229,18 +229,43 @@ pub(super) struct LayoutPan {
     selection: bool,
 }
 
-pub(super) fn multiple_scrolls(plan: &exact_plan::Plan) -> bool {
+// The alternatives of a region share one position in the parent. A loop can
+// fill its position more than once, even with a single scroll declaration.
+pub(super) fn sibling_scrolls(plan: &exact_plan::Plan) -> bool {
+    use exact_core_plan::{ComponentCache, Mounts};
+    use exact_plan::RegionKind;
     use exact_schema::NodeType;
-    plan.nodes
-        .iter()
-        .filter(|node| {
-            matches!(
-                NodeType::from_wire(node.node_type),
-                Some(NodeType::ScrollView | NodeType::List)
-            )
-        })
-        .nth(1)
-        .is_some()
+    use std::collections::BTreeMap;
+
+    let scroll = |id| {
+        matches!(
+            NodeType::from_wire(plan.node(id).node_type),
+            Some(NodeType::ScrollView | NodeType::List)
+        )
+    };
+    let mut first = BTreeMap::new();
+    let mut second = |parent, arm, order| *first.entry((parent, arm)).or_insert(order) != order;
+    let mut found = false;
+    let mut cache = ComponentCache::default();
+    Mounts::new(plan, &mut cache).visit_child_sites(|child, parent, order| {
+        if found || !scroll(child) || scroll(parent) {
+            return;
+        }
+        found = second(parent, None, order);
+        let node = plan.node(child);
+        let mut position = node.order;
+        let mut scope = node.arm.filter(|_| node.parent.is_none());
+        while let Some(arm) = scope {
+            let region = plan.region(plan.arm(arm).region);
+            found |= region.kind == RegionKind::Each || second(parent, Some(arm), position);
+            if found || region.parent.is_some() {
+                break;
+            }
+            position = region.order;
+            scope = region.arm;
+        }
+    });
+    found
 }
 
 pub(super) fn layout_pan(plan: &exact_plan::Plan) -> Option<LayoutPan> {
@@ -663,7 +688,7 @@ impl SwiftHooks {
         self.emit_scroll_links(out);
         let universal = self.universal_readers();
         let mut scroll = swift(self.scroll_touch, "SceneTapScroll", "UIScrollView");
-        if self.scroll && !self.canvas && (self.owner.multiple_scrolls || self.owner.reloadable) {
+        if self.scroll && !self.canvas && (self.owner.sibling_scrolls || self.owner.reloadable) {
             let _ = writeln!(out, "typealias ChainScrollBase = {scroll}");
             out.push_str(include_str!("../../../scroll/ChainScroll.swift"));
             scroll = "ChainScroll";
