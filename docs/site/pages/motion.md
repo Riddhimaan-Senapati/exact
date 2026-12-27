@@ -38,7 +38,8 @@ component Card:
 | `height` | Yes | Yes | Yes | Not yet | On a [sheet](#resize-a-sheet) |
 | A bound `rotate` | Yes | Yes | Yes | Yes | Yes |
 | `color`, `box-shadow` | Yes | Refused | Refused | Not yet | Refused |
-| SVG `fill`, `stroke`, `stroke-dashoffset`, `r`, `cx`, `cy`, `x`, `y`, `rx`, `ry` and the `height` of a `rect` | Yes | Yes | Refused | Refused | Refused |
+| SVG `stroke-dashoffset` | Yes | Yes | Refused | Yes | Refused |
+| SVG `fill`, `stroke`, `r`, `cx`, `cy`, `x`, `y`, `rx`, `ry` and the `height` of a `rect` | Yes | Yes | Refused | Refused | Refused |
 | SVG `d` | Refused | Yes | Refused | Refused | Refused |
 | `steps()` or `linear()` easing | Yes | Refused | Refused | Not yet | Yes |
 
@@ -47,10 +48,10 @@ component Card:
 - macOS animates `scale` when the box keeps its size, or when the same list names `rotate` or `height`. It hides the box at once when a factor becomes 0. `exact check macos` refuses a literal pair with opposite signs, such as `scale="-1 1"`, because AppKit cannot mirror a view.
 - macOS turns a box about its center, also while the box moves, scales or changes size. Each property keeps its own timing, and any of them can be a spring.
 - During a `height` transition on macOS, the boxes and texts around the box move with it, and a box around it grows with it. On iOS only the box itself changes over time, and what stands below takes its new place at once.
-- Android plays `opacity`, `rotate`, `scale` and `translate` transitions. A property such as `color` or an easing such as `steps()` prevents the whole list from playing. A box with a `gesture`, or a photo moved by `transformDragFor`, moves on the gesture's spring instead.
+- Android plays `opacity`, `rotate`, `scale` and `translate` transitions. A property such as `color` or an easing such as `steps()` prevents the whole list from playing. On a box with a `gesture`, `translate`, `scale` and `rotate` take the timing that their `transition` gives, both when the app writes a value and when the finger lets go. So do `translate` and `scale` of a photo moved by `transformDragFor`. A property that the list does not name moves on the gesture's spring, and a bound `"none"` moves all three at once if another choice times one of them.
 - Android moves native text fields with a sliding or scaling panel. You can keep typing during the transition.
 - On Android, a box fading to zero stops accepting new touches at once. Video and native views take their final opacity immediately, even inside a fading box. They appear or disappear as soon as the value changes, including during a delay. A separate panel fading in over a video hides it only when the panel becomes opaque.
-- `exact check android` refuses a transition that names `opacity`, `rotate` or `translate` but cannot play (`host.android.transition.<property>`). The last entry that matches each property wins, including `all`. For example, `transition="opacity 1s, opacity 0s"` passes on a box with a `gesture` because the change is immediate.
+- `exact check android` refuses a transition that names `opacity`, `rotate`, `scale` or `translate` but cannot play (`host.android.transition.<property>`). The last entry that matches each property wins, including `all`. On a box with a `gesture` it refuses `opacity`, and on a photo moved by `transformDragFor` also `rotate`. For example, `transition="opacity 1s, opacity 0s"` passes there because the change is immediate. On such a photo it also refuses `translate` when the value has a percentage.
 - Linux draws a moving box where it is, and a press lands on it there. `exact check linux` refuses a transition of any other property by name, and a `rotate` about another axis than z. It also refuses motion on a `dialog`, a popover, a sticky box, a row that a drag reorders, an `svg` and its shapes, text inside a paragraph and a box with a `gesture`: put it on a box inside or around that one.
 - On Linux, an app with a collection, an account, Rust packages or queries, live activities or a game cannot move its boxes yet.
 
@@ -124,7 +125,7 @@ The web runs it. For the other hosts `exact check` refuses it (`command.motion.t
 
 ### Animate a drawing
 
-A `transition` on an SVG element animates the values that the same element binds. This ring for iOS follows `done`, and a change during the 400 ms goes on from what the ring shows.
+A `transition` on an SVG element animates the values that the same element binds. This ring for iOS and Android follows `done`, and a change during the 400 ms goes on from what the ring shows.
 
 ```contract
 component Ring:
@@ -141,8 +142,8 @@ component Ring:
           transition="stroke-dashoffset 400ms ease-out"
 ```
 
-- iOS, macOS, Android, Linux and Windows draw a computed `stroke-dashoffset`, and iOS alone moves it with a transition. They also draw a computed `stroke-dasharray`, which changes at once. The web takes a choice between literals for both, such as `stroke-dashoffset=(done ? 0 : 251.3)`.
-- On other hosts `exact check` names the property and the element, as in `a transition of r on <circle>`. Android accepts these names in the list of the `svg` itself and shows the change at once. Linux refuses every `transition` on an `svg`.
+- iOS, macOS, Android, Linux and Windows draw a computed `stroke-dashoffset`, and iOS and Android move it with a transition. On Android its easing is a keyword or `cubic-bezier()`. They also draw a computed `stroke-dasharray`, which changes at once. The web takes a choice between literals for both, such as `stroke-dashoffset=(done ? 0 : 251.3)`.
+- Where a host cannot move a value, `exact check` names the property and the element, as in `a transition of r on <circle>`. Android accepts these names in the list of the `svg` itself and shows the change at once. Linux refuses every `transition` on an `svg`.
 - A `fill` or `stroke` that several shapes inherit moves as the nearest element says that has a transition for it, up to the element that binds it.
 - On iOS a list on an SVG element is one literal that names its properties. `all` and `color` are refused, and a change of `currentColor` or of the theme shows at once. Reduce Motion shows every change at once.
 - On iOS the bound geometry of one shape moves as one outline, so its properties share one duration, easing and delay. A bound `width` cannot move, so it is refused beside geometry that does. A height or radius of 0 hides the shape, and a transition can start or end there.
@@ -229,7 +230,7 @@ component App:
 
 - In a keyframe, `scale="0.4 0.55"` scales width to 40% and height to 55% on the web, iOS, macOS, Android and Linux. One number scales both axes. A `rotate` in the same animation turns the scaled box, as in CSS. Use one number for every other target.
 - A node takes at most 8 animations, and a rule at most 32 keyframes. A computed value, such as a delay worked out from a row's index, is refused on every host.
-- Android plays `opacity`, `translate`, `scale` and `rotate` tracks. A box keeps its resting `background-color`, and a box that a `gesture` or `transformDragFor` moves plays no `animation`. `exact check android` warns at each of these, except with `--strict`. An animation on a covered page starts when the page shows. An endless one stops drawing while its page is covered or the app is hidden, and its clock goes on. A box that keyframes hold at zero opacity takes no press, and TalkBack skips it. Video and native views take no `opacity` from keyframes.
+- Android plays `opacity`, `translate`, `scale`, `rotate` and `background-color` tracks. A `light-dark()` colour follows the scheme of its box, also while it plays. A box that a `gesture` or `transformDragFor` moves plays no `animation`, and `exact check android` warns at it, except with `--strict`. An animation on a covered page starts when the page shows. An endless one stops drawing while its page is covered or the app is hidden, and its clock goes on. A box that keyframes hold at zero opacity takes no press, and TalkBack skips it. Video and native views take no `opacity` from keyframes.
 - The web prints CSS `@keyframes` that the browser runs, so a page with only constant animations can ship no JavaScript. iOS animates `opacity`, `translate`, `scale`, `rotate` and `background-color` tracks. macOS plays `opacity`, `translate`, `scale` and planar `rotate` tracks. Scale keyframes on macOS use the layer center. A view with a static scale of zero stays hidden. On macOS, do not run a `scale` transition or a layout transition on a view while its `scale` keyframes play: both move the layer, and the view can leave its center. A `rotate` transition there hides the `translate`, `scale` and `rotate` keyframes that already play on the same view until the turn ends. Linux plays `opacity`, `translate`, `scale`, `rotate` and `background-color` tracks, and refuses an `animation` or `-exact-exit-animation` whose `keyframes` have any other.
 
 Android check and build point to `animation` or `-exact-exit-animation` if the product cannot read every possible value. For a fixed delay, write `animation="wiggle 5000ms ease-in-out 1200ms infinite"`. To vary the delay, choose between complete strings as in the Save example.
@@ -380,7 +381,7 @@ component Banner:
 
 ### Move an element to the next screen
 
-Give a small picture and its large version the same `sharedElement` name. When you open the detail screen on Android, the picture grows from its place in the list to its place at the top. On Back it returns. The page around it changes at once.
+Give a small picture and its large version the same `sharedElement` name. When you open the detail screen, the picture grows from its place in the list to its place at the top. On Back it returns. On iOS it travels with the screen that slides, so a Back swipe carries it. On Android the page around it changes at once.
 
 ```contract
 routes nav:
@@ -418,14 +419,16 @@ component App:
 
 | Attribute | Web | iOS | macOS | Android | Linux |
 | --- | --- | --- | --- | --- | --- |
-| `sharedElement` | Refused | Not yet | Not yet | Yes | Refused |
+| `sharedElement` | Refused | Between screens | Not yet | Yes | Refused |
 
-- On iOS and macOS `exact check` warns, and the element shows in its new place at once.
-- In an app that is also for a host that refuses the attribute, write the element twice, with the attribute in the arm of `if page.platform == "android":`, where `page` comes from `exactPage()`.
+- On macOS `exact check` warns, and the element shows in its new place at once.
+- iOS moves an element between a screen and the one beneath it in the same stack, for as long as the screen slides. Cancelling a Back swipe returns the element to its place. A sheet never pairs with the screen that presents it. Two screens in the same sheet can pair. If either element has a transform, it stays on its own screen.
+- In an app that is also for a host that refuses the attribute, write the element twice, with the attribute in the arm of `if page.platform == "android" || page.platform == "ios":`, where `page` comes from `exactPage()`.
 - A name must belong to one element on each screen. While two elements of a screen have it, neither moves. In a list, put the row's id in the name.
-- The names can also be in the two arms of an `if` on one screen.
-- The element, its corners and its background change over 250 ms with the `ease` curve, and what is inside grows with it. An `-exact-layout-transition` on the element in the new place sets another time and curve. A new tap or Back turns it around from where it is. After a Back gesture it starts from where the finger left the page. An image shows the last picture of its name until its own is decoded.
-- A screen with [`navigationSource`](navigation.md#grow-a-screen-out-of-what-was-pressed) does not grow out of its card while an element flies.
+- On Android the names can also be in the two arms of an `if` on one screen. iOS shows the new arm at once.
+- On Android the screens change at once while the element moves. The element, its corners and its background change over 250 ms with the `ease` curve, and what is inside grows with it. An `-exact-layout-transition` on the element in the new place sets another time and curve. A new tap or Back turns it around from where it is. After a Back gesture it starts from where the finger left the page.
+- An image shows the last picture of its name until its own is decoded.
+- With [`navigationSource`](navigation.md#grow-a-screen-out-of-what-was-pressed) on the same screen, Android moves the element and iOS grows the screen out of its card.
 - The element appears in its new place at once when its old place is scrolled out of view, when the new one is, and when animations are off in the settings of the device. This is also so for an element in a dialog, and for one that is or holds a field, a video, a frame or another platform view.
 
 ### Move a label between two layouts
@@ -557,12 +560,12 @@ component Counter:
 
 | Feedback | Web | iOS | macOS | Android | Linux |
 | --- | --- | --- | --- | --- | --- |
-| `:active` with `scale` | Yes | Yes | Yes | Yes | Refused |
+| `:active` with `scale` | Yes | Yes | Yes | Yes | Yes |
 | `-exact-press-haptic` | Yes | Yes | Yes | Refused | Refused |
 | `:hover` with `scale` | Yes | Not yet | Not yet | Yes | Yes |
-| `:focus-visible` with `scale` | Yes | Not yet | Not yet | Not yet | Not yet |
+| `:focus-visible` with `scale` | Yes | Not yet | Not yet | Not yet | Yes |
 
-- iOS, macOS and Android play a press over 120 ms with an ease-out curve in each direction, whatever the `transition` says. The control keeps its resting touch area. On a Mac, a press shows while the mouse button is down, not for a key.
+- iOS, macOS and Android play a press over 120 ms with an ease-out curve in each direction, whatever the `transition` says. Linux follows the `transition`, and changes at once without one. The control keeps its resting touch area. On a Mac, a press shows while the mouse button is down, not for a key.
 - On iOS, a link dims while it is held, unless it has `:active` rows of its own.
 - A Mac plays cues on a trackpad with haptic feedback, and other hardware does nothing. macOS has three patterns: `selection`, `impact-light` and `impact-soft` play [`alignment`](https://developer.apple.com/documentation/appkit/nshapticfeedbackmanager/feedbackpattern), the other impacts play `generic`, and `success`, `warning` and `error` play `levelChange`. The same holds for the `haptic` action.
 - On Android, a control with `:active` paint, on itself or on [a child that it names](styles.md#a-child-in-its-parents-state), or with `-exact-press-opacity` plays that in place of the default ripple. Inside a `scroll` or `list`, the press waits a moment so that a scroll does not set it off. A quick tap still reaches the full effect. A link inside a paragraph keeps the ripple, and so does a control with glass or an opaque gradient whose `:active` changes only the fill. A native view that draws on its own surface, such as a camera preview, neither scales nor fades with a pressed control around it. A `video` or `iframe` scales with the control and does not fade.
@@ -616,6 +619,8 @@ component Chart:
 The origin is the top left of the handler's padding box, just inside the border. Pressing the label still gives the button's point. On macOS, an inline link uses the box enclosing its visible text. The offsets are logical pixels before scrolling, translation, rotation and scale, including transforms on ancestors. For the viewport point use `clientX` and `clientY`.
 
 The first mouse click gives `detail` 1 and a double click gives 2 on the second release. On Linux, a touch tap gives 1 and ends any mouse click sequence. A key or assistive activation such as TalkBack gives zero for both points and for `detail`. A tap at the origin has a positive count. A scroll that cancels the press sends nothing.
+
+On the web, Android and Linux, `e.pointerType` tells a mouse from a finger or a pen, and is `""` for a key or an assistive tool. [Other fields](contract-grammar.md#event-records) name the element under the pointer and the lock keys.
 
 Use a button in the page for position-sensitive actions. On iOS and Android, `exact check` refuses reads of the offsets and `detail` on native alert buttons. On iOS this also applies to controls such as switches and toolbar items. On macOS, native toolbar, menu and status items and native alert buttons send no pointer sample. Without a sample, both points and `detail` are zero.
 
@@ -680,7 +685,7 @@ On iOS, Android and the web, a released `pan(...)` returns the element to its `t
 
 A drag that starts on a button moves the element without pressing the button. The button can be inside the element or around it. On iOS and the web, a finger or mouse that moves less than 10 pixels can still press the button, and the release action also runs once the drag has begun (after 4 pixels, or the clause's `slop`). On iOS, a short flick that sends the element 10 points or more away does not press it, and a `swipe(...)` that does not commit does. On Android, a finger that moves past the system's touch slop presses nothing. On macOS, neither does a mouse that moves more than 4 pixels. On Linux, a drag or a swipe takes the press as soon as it begins.
 
-On iOS, macOS and the web, `cancel-press=knee` in a `swipe(...)` lets the press of a button last until the drag reaches the knee. With this flashcard, a drag that turns back after 40 pixels still shows the answer. One that goes past 64 and returns does nothing, and a release past 64 only grades:
+`cancel-press=knee` in a `swipe(...)` lets the press of a button last until the drag reaches the knee. With this flashcard, a drag that turns back after 40 pixels still shows the answer. One that goes past 64 and returns does nothing, and a release past 64 only grades:
 
 ```contract
 component Card:
@@ -696,9 +701,9 @@ component Card:
       text result
 ```
 
-A finger that drags 40 pixels presses nothing on the web, with or without the option, because the browser sends no click after it. `cancel-press` has no default. Android and Linux refuse it with `prop.gesture.cancel-press`: leave it out there. Write it in the app's source, not in text that arrives with data.
+A finger that drags 40 pixels presses nothing on the web, with or without the option, because the browser sends no click after it. `cancel-press` has no default. Write it in the app's source, not in text that arrives with data.
 
-On Android and the web, `haptic=` in a `swipe(...)` chooses the feedback at the knee. With `haptic=both`, a light tap says that a release now runs the handler, and a second one says that it no longer does. Choose the value from state to follow a setting:
+On iOS, macOS, Android and the web, `haptic=` in a `swipe(...)` chooses the feedback at the knee. With `haptic=both`, a light tap says that a release now runs the handler, and a second one says that it no longer does. Choose the value from state to follow a setting:
 
 ```contract
 component Card:
@@ -718,7 +723,7 @@ component Card:
 
 | Value | Feedback |
 | --- | --- |
-| `haptic=outward` | One cue each time the element passes the knee. It is the default on Android. |
+| `haptic=outward` | One cue each time the element passes the knee. It is the default on iOS and Android. |
 | `haptic=both` | A light tap each time the element passes the knee, and another when it comes back. |
 | `haptic=none` | None. The swipe still calls its handler. |
 
@@ -726,7 +731,7 @@ Small movements around the knee play nothing more: the next cue waits until the 
 
 A page vibrates only if you write `haptic=outward` or `haptic=both`, in a browser that has [`navigator.vibrate`](https://developer.mozilla.org/en-US/docs/Web/API/Navigator/vibrate). Chrome on Android allows it after the first tap on the page. Safari has no vibration. The settings of an Android device can turn the feedback off.
 
-iOS, macOS and Linux refuse `haptic` with `prop.gesture.haptic`. macOS and Linux play no cue for a swipe and take `haptic=none`. iOS plays the outward cue. Write the option in the app's source, not in text that arrives with data.
+On a Mac with a haptic trackpad, `both` plays the alignment pattern and `outward` plays the generic pattern. A Mac stays quiet when you omit the option. Linux accepts `haptic=none` and refuses the other values with `prop.gesture.haptic`. Write the option in the app's source so the build can select the feedback code.
 
 On macOS, hold the button of the mouse or trackpad to swipe. A two-finger swipe scrolls instead, or shows the actions of a list row or Delete on a [card with `delete`](interactions.md#let-people-swipe-a-card-to-delete-it).
 
@@ -859,7 +864,7 @@ On iOS, `apple.haptics` in `app.json` binds a cue to a [Core Haptics pattern](io
 }
 ```
 
-Gestures play cues on iOS: a swipe plays `impact-rigid` when it passes its knee, a drag plays `selection` at each detent, and a long press plays `impact-medium` as it begins. So this binding plays `snap.ahap` each time a `swipe(...)` gesture passes its knee. Android plays its own system haptics at these moments. The web plays none, unless a swipe [asks with `haptic=`](#gestures).
+On iOS a swipe plays `impact-rigid` by default as it passes its knee, so this binding plays `snap.ahap`. With [`haptic=both`](#gestures) the swipe uses `impact-light` in each direction. A drag plays `selection` at each detent and a long press plays `impact-medium` as it begins. Android plays its own system haptics at these moments. The web plays none, unless a swipe [asks with `haptic=`](#gestures).
 
 The cue keys are `selection`, `impact`, `impact-light`, `impact-medium`, `impact-heavy`, `impact-soft`, `impact-rigid`, `success`, `warning` and `error`. `impact` means `impact-medium`, so bind only one of the two. `exact check ios` reports these problems under `apple.haptics`: a key that is not a cue, a path that is not a relative `.ahap` path under `haptics/` or that is a symlink, an app with no haptic action, press haptic, gesture or game to play its cues, and a malformed pattern.
 
@@ -880,8 +885,8 @@ A pattern is `Version` 1.0 with at least one event. Event types are `HapticTrans
 | `command.motion.then` | All but the web | `motion("card", then=advance)`. |
 | `value.style.layout_transition` | Android | A layout transition on a `scroll`, a box whose `overflow` scrolls, a field, a video, a native view, a `dialog`, a popover or a `button` with children. |
 | `host.android.animation` | Android | An animation needs a literal or a choice between complete literal strings. |
-| `host.android.transition.<property>` | Android | A transition names `opacity`, `rotate` or `translate` but cannot play. |
-| `prop.gesture.haptic` | iOS, macOS, Linux | A swipe with `haptic=`. macOS and Linux take `haptic=none`. |
+| `host.android.transition.<property>` | Android | A transition names `opacity`, `rotate`, `scale` or `translate` but cannot play. |
+| `prop.gesture.haptic` | Linux | Omit `haptic` or use `haptic=none`. |
 | `value.style.press_haptic` | Android, Linux | `-exact-press-haptic`. |
 | `style-binding.computed` | iOS, macOS, Android, Linux | A computed `animation` value on iOS, a bound `transition` on Android, or a computed `touch-action` on macOS, Android or Linux. |
 | `resources.transient` | iOS, macOS, Android, Linux | `when env.reducedMotion:` in a `style` block. |

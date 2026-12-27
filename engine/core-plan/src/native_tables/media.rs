@@ -100,8 +100,9 @@ pub(crate) fn check_video(
             continue;
         }
         match PropId::from_wire(b.id) {
-            Some(Disablepictureinpicture) if matches!(host, UIKit | AppKit) => continue,
-            Some(Alpha) if host == AndroidCanvas => continue,
+            Some(Disablepictureinpicture) => continue,
+            Some(Alpha | Poster) if host == AndroidCanvas => continue,
+            Some(StartTime | EndTime) if matches!(host, UIKit | AppKit) => continue,
             Some(
                 Poster
                 | Preload
@@ -109,7 +110,6 @@ pub(crate) fn check_video(
                 | Crossorigin
                 | Controlslist
                 | Disableremoteplayback
-                | Disablepictureinpicture
                 | PreservesPitch
                 | PlaybackVisibilityThreshold
                 | StartTime
@@ -137,7 +137,17 @@ pub(crate) fn check_video(
 #[cfg(not(exact_core_product))]
 pub fn video_repair(key: &str) -> Option<alloc::string::String> {
     let name = key.strip_prefix("video.")?;
-    Some(alloc::format!("Remove `{name}` from the video."))
+    let instead = if name == "poster" {
+        " Lay an `image` over it, and hide the image when `play` arrives."
+    } else {
+        ""
+    };
+    Some(alloc::format!("Remove `{name}` from the video.{instead}"))
+}
+
+/// Whether a video shows a picture before it plays.
+pub fn video_poster(plan: &Plan) -> bool {
+    crate::binds_property(plan, PropId::Poster)
 }
 
 /// Whether the file of a video holds its own mask.
@@ -159,8 +169,17 @@ pub(crate) const PLAYER_EVENTS: [(EventKind, &str); 5] = [
     (EventKind::Durationchange, "handlers.event.durationchange"),
 ];
 
+pub const BUFFER_EVENTS: [(EventKind, &str); 2] = [
+    (EventKind::Waiting, "handlers.event.waiting"),
+    (EventKind::Playing, "handlers.event.playing"),
+];
+
 pub(crate) fn player_event(event: EventKind) -> bool {
     PLAYER_EVENTS.iter().any(|row| row.0 == event)
+}
+
+pub fn buffer_event(event: EventKind) -> bool {
+    BUFFER_EVENTS.iter().any(|row| row.0 == event)
 }
 
 /// The events of a video that floats above other apps, with their handler keys.
@@ -184,7 +203,7 @@ pub(crate) fn picture_event(event: EventKind) -> bool {
 }
 
 /// Whether the app floats a video itself or hears of it.
-#[cfg(not(any(exact_core_product, exact_core_no_std)))]
+#[cfg(not(exact_core_no_std))]
 pub fn drives_picture(plan: &Plan) -> bool {
     plan.handlers.iter().any(|h| picture_event(h.event))
         || crate::any_command(plan, |name, _| {
@@ -204,6 +223,28 @@ pub fn picture_button(plan: &Plan, named: bool) -> bool {
             && off != Some(Some(exact_plan::Value::Bool(true)))
             && (!named || off.is_some())
     })
+}
+
+/// Bindings that select the part of a video to play, including those in inactive arms.
+#[cfg(not(exact_core_product))]
+pub fn video_parts(
+    plan: &Plan,
+) -> impl Iterator<Item = (exact_plan::BindingsId, &'static str)> + '_ {
+    plan.nodes
+        .iter()
+        .filter(|node| node.node_type == NodeType::Video as u8 && !is_audio(plan, node))
+        .flat_map(|node| node.bindings.iter())
+        .filter_map(|id| {
+            let b = plan.binding(id);
+            let key = if b.is_prop(PropId::StartTime) {
+                "prop.startTime"
+            } else if b.is_prop(PropId::EndTime) {
+                "prop.endTime"
+            } else {
+                return None;
+            };
+            Some((id, key))
+        })
 }
 
 /// Whether the app listens to the player of this video or audio.
@@ -232,7 +273,8 @@ pub fn foreground_audio(plan: &Plan, node: &NodesRow) -> bool {
             .handlers
             .iter()
             .map(|id| plan.handler(id).event)
-            .all(|event| event == EventKind::Error || player_event(event))
+            // The host checks support for each event separately from the audio element.
+            .all(|event| event == EventKind::Error || player_event(event) || buffer_event(event))
         && node_bindings(plan, node).all(|b| {
             b.kind != BindingKind::Prop
                 || match crate::vocab::PropId::from_wire(b.id) {

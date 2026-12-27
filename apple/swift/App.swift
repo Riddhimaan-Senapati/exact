@@ -231,9 +231,11 @@ func sheetKeyboardDepth(_ view: SessionView, _ page: CGRect, in content: UIView?
   guard !keepsViewportHeight(view), !readsKeyboardHeight(view), let host = view.superview,
     let content, content.window === host.window, let keys = dockedKeyboardFrame(in: host)
   else { return 0 }
-  return min(page.height - 1, max(0, page.maxY - content.convert(keys, from: host).minY))
+  let top = returningSheetTop(content, host, keys) ?? content.convert(keys, from: host).minY
+  return min(page.height - 1, max(0, page.maxY - top))
 }
 
+private func returningSheetTop(_: some UIView, _: UIView, _: CGRect) -> CGFloat? { nil }
 @MainActor private func observeWallClock(_: some UIViewController) {}
 @MainActor private func hearPads(_: some UIViewController) {}
 @MainActor private func observeFrameHealth(_: some UIView) {}
@@ -301,6 +303,11 @@ class ScreenController: WindowScreen {
           sessions.enumerated().map { idx, s in s.resize(slot(idx, of: area)) }.contains(true))
       #endif
     }
+    openSessions(in: area)
+  }
+
+  /// Called at each layout that finds no session.
+  func openSessions(in area: CGRect) {
     count = CommandLine.arguments.contains("--two") ? 2 : 1
     let appDelegate = UIApplication.shared.delegate as? AppDelegate
     let sharedApp = appDelegate?.sharedExactApp()
@@ -317,7 +324,7 @@ class ScreenController: WindowScreen {
       installAppTransport(self, session)
       installIbexCarrier(self, session)
       followPage(self, session)
-      followActivities(session)
+      followPlacedWidgets(session)
       adoptLaunchedModules(self, session)
       #if !RESIDENT
         session.open(location, launching: true)
@@ -706,8 +713,8 @@ private func keepsViewportHeight(_: some UIView) -> Bool { false }
 @MainActor private func readsKeyboardHeight(_: some UIView) -> Bool { false }
 private func scheduleModalBoundsSyncHook(_: some UIView) {}
 private func installIbexCarrier<S: UIViewController, V: UIView>(_: S, _: V) {}
+@MainActor private func followPlacedWidgets(_: some UIView) {}
 @MainActor private func followPage(_: some UIViewController, _: some UIView) {}
-@MainActor private func followActivities(_: some UIView) {}
 @MainActor private func adoptLaunchedModules(_: some UIViewController, _: some UIView) {}
 private func usesOwnerViewport(_: some UIView) -> Bool { false }
 private func prepareKeyboardHost<S: UIViewController>(_: S) {}

@@ -575,57 +575,21 @@ fn android_pan_needs_one_drag_owner() {
 }
 
 #[test]
-fn android_and_linux_refuse_a_swipe_that_cancels_a_press_at_its_knee() {
+fn every_host_admits_a_swipe_that_cancels_a_press_at_its_knee() {
     use AdmissionHost::*;
-    let refused = |gesture: &str, host| {
-        let source = format!(
-            r#"component App:
+    let source = r#"component App:
   state n = 0
-  state held = "swipe(both, cancel-press=knee)"
   action more:
     n = n + 1
   view:
-    column:
-      text "cancel-press=knee"
-      column gesture="swipe(left)" data-note="cancel-press=knee":
-        button "More" press=more
-      column gesture={gesture}
-"#
-        );
-        // An unread state still keeps its text in the plan.
-        let source = match gesture {
-            "held" => source,
-            _ => source.replace(", cancel-press=knee)\"\n  action", ")\"\n  action"),
-        };
-        let plan = contract::compile(&source).unwrap();
-        let mut sites = 0;
-        let gaps = DYNAMIC.admit_on(host, &plan, |at, key| {
-            let named = matches!(at, AdmissionSite::NodeBinding(..));
-            sites += usize::from(named && key == presentation::CANCEL_PRESS);
-        });
-        let count = gaps
-            .unwrap()
-            .missing
-            .get(presentation::CANCEL_PRESS)
-            .copied();
-        (count.unwrap_or(0), sites)
-    };
-    for host in [Gtk, AndroidCanvas, AndroidHybrid] {
-        for (gesture, expected) in [
-            (r#""swipe(both, knee=64)""#, (0, 0)),
-            (r#""swipe(both, cancel-press=knee)""#, (1, 1)),
-            (
-                r#"(n > 1 ? "swipe(left, cancel-press = knee)" : "pan")"#,
-                (1, 1),
-            ),
-            ("`swipe(both, cancel-press=knee, commit=${n})`", (1, 1)),
-            ("held", (1, 0)),
-        ] {
-            assert_eq!(refused(gesture, host), expected, "{} {gesture}", host as u8);
-        }
-    }
-    for host in [UIKit, AppKit, Portable] {
-        assert_eq!(refused(r#""swipe(both, cancel-press=knee)""#, host), (0, 0));
+    column gesture="swipe(both, cancel-press=knee)" swiperight=more:
+      button "More" press=more
+"#;
+    let plan = contract::compile(source).unwrap();
+    for host in [Gtk, AndroidCanvas, AndroidHybrid, UIKit, AppKit, Portable] {
+        let gaps = DYNAMIC.admit_on(host, &plan, |_, _| ()).unwrap();
+        let gesture = |key: &&String| key.starts_with("prop.gesture");
+        assert_eq!(gaps.missing.keys().find(gesture), None, "{}", host as u8);
     }
 }
 
@@ -640,13 +604,13 @@ fn only_a_host_that_plays_a_swipe_cue_takes_the_choice() {
     let built = "`swipe(both, haptic=${n > 1 ? \"both\" : \"none\"})`";
     for (gesture, refused) in [
         (r#""swipe(both)""#, &[][..]),
-        (both, &[UIKit, AppKit, Gtk]),
-        (none, &[UIKit]),
-        (bound, &[UIKit, AppKit, Gtk]),
-        (quiet, &[UIKit]),
-        (cut, &[UIKit]),
-        (built, &[UIKit, AppKit, Gtk]),
-        (r#""swipe(both, haptic=outward)""#, &[UIKit, AppKit, Gtk]),
+        (both, &[Gtk]),
+        (none, &[]),
+        (bound, &[Gtk]),
+        (quiet, &[]),
+        (cut, &[]),
+        (built, &[Gtk]),
+        (r#""swipe(both, haptic=outward)""#, &[Gtk]),
     ] {
         let source =
             format!("component App:\n  state n = 0\n  view:\n    column gesture={gesture}\n");
@@ -701,13 +665,18 @@ component App
 
 #[cfg(exact_native)]
 #[test]
-fn a_native_drop_target_takes_one_type_of_the_app() {
+fn only_appkit_takes_file_filters_on_native_drop_targets() {
     for (accepted, gap) in [
         ("x-exact/card", None),
         ("x-exact/card, x-exact/note", Some(&1)),
         ("x-exact/card ", Some(&1)),
         ("X-Exact/card", Some(&1)),
+        ("text/plain", Some(&1)),
+        ("text/uri-list", Some(&1)),
+        ("x-exact/card,.csv", Some(&1)),
         ("files", Some(&1)),
+        ("text/csv", Some(&1)),
+        ("text/csv,.csv", Some(&1)),
         ("image/*, .csv", Some(&1)),
     ] {
         let plan = contract::compile(&format!(
@@ -727,7 +696,16 @@ fn a_native_drop_target_takes_one_type_of_the_app() {
             AdmissionHost::AndroidCanvas,
         ] {
             let missing = DYNAMIC.admit_on(host, &plan, |_, _| {}).unwrap().missing;
-            assert_eq!(missing.get("value.prop.dropAccept"), gap, "{accepted}");
+            let filter = matches!(
+                accepted,
+                "files" | "text/csv" | "text/csv,.csv" | "image/*, .csv"
+            );
+            let expected = if host == AdmissionHost::AppKit && filter {
+                None
+            } else {
+                gap
+            };
+            assert_eq!(missing.get("value.prop.dropAccept"), expected, "{accepted}");
         }
     }
 }
@@ -1062,6 +1040,24 @@ fn an_android_host_links_the_key_route_for_a_tab_stop_that_hears_keys() {
         ("canvas tabindex=0", (false, false)),
         (
             "input keydown=hear tabindex=0 inputmode=\"text\" aria-label=\"A\"",
+            (true, false),
+        ),
+        ("input aria-label=\"A\"", (false, false)),
+        ("canvas tabindex=0 keyup=hear", (true, false)),
+        (
+            "column keydown=hear:\n        input aria-label=\"A\"",
+            (false, false),
+        ),
+        (
+            "column keycapture=hear:\n        input aria-label=\"A\"",
+            (true, false),
+        ),
+        (
+            "column keycapture=hear:\n        text last\n      input aria-label=\"A\"",
+            (false, false),
+        ),
+        (
+            "input type=\"checkbox\" keydown=hear aria-label=\"A\"",
             (false, false),
         ),
     ] {
@@ -1142,4 +1138,69 @@ component Home
         );
         assert_eq!(report.used.get("routes.render.cached"), Some(&1));
     }
+}
+
+#[test]
+fn only_linux_keeps_a_dragged_item_in_the_app() {
+    use AdmissionHost::*;
+    let plan = |offer: &str, action: &str| {
+        contract::compile(&format!(
+            r#"component App:
+  state done = ""
+  action finish{action}
+  view:
+    link href="/a" draggable=true dataTransfer=DataTransfer({offer}) dragend=finish:
+      text done
+"#
+        ))
+        .unwrap()
+    };
+    let private = r#"type="x-exact/card", data="a", effectAllowed="move""#;
+    let public = r#"text="A", type="x-exact/card", data="a""#;
+    let reads = "(e: DragEvent):\n    done = e.dropEffect";
+    let plain = ":\n    done = \"yes\"";
+    let (item, record) = ("value.prop.dataTransfer", "handlers.dragend-event");
+    for (offer, action, keys) in [
+        (private, reads, vec![record, item]),
+        (private, plain, vec![item]),
+        (public, reads, vec![record]),
+        (public, plain, vec![]),
+    ] {
+        let plan = plan(offer, action);
+        for host in [UIKit, AppKit, AndroidCanvas, AndroidHybrid, Gtk, Portable] {
+            let mut sites = Vec::new();
+            let admitted = DYNAMIC.admit_on(host, &plan, |_, key| sites.push(key.to_owned()));
+            let missing = admitted.unwrap().missing;
+            let expected = if matches!(host, Gtk | Portable) {
+                vec![]
+            } else {
+                keys.clone()
+            };
+            let ours: Vec<_> = missing
+                .keys()
+                .map(String::as_str)
+                .filter(|key| [item, record].contains(key))
+                .collect();
+            assert_eq!(ours, expected, "{} {offer} {action}", host as u8);
+            assert!(expected.iter().all(|key| sites.iter().any(|s| s == key)));
+        }
+    }
+}
+
+/// The canvas refuses the bit on every other element.
+#[test]
+fn only_a_scroll_that_zooms_keeps_manipulation() {
+    let touches = |zoom: &str| {
+        let source = format!(
+            r#"component App:
+  view:
+    scroll height=200 {zoom} touch-action="manipulation":
+      button "Next" touch-action="manipulation"
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        let rows = presentation::resolve(&plan);
+        rows.iter().map(|(_, row)| row.touch).sum::<u32>()
+    };
+    assert_eq!([touches("-exact-max-zoom=4"), touches("")], [32, 0]);
 }

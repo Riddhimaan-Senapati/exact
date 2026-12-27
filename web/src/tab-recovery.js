@@ -12,11 +12,6 @@ const widgets='button,a[href],summary,input[type=checkbox],[data-exact-press]:no
 const inside=(n,p)=>[...n.querySelectorAll(widgets)].filter(w=>w.closest('[popover],dialog,'+groups)===p);
 /*}else{*//*}widgets*/
 /*grid{*//*grid-keys*//*}else{*//*}grid*/
-function takes(p,i){
-    /*widgets{*/if(/^(toolbar|grid)$/.test(p.role)&&!supplied(p))return;/*}else{*//*}widgets*/
-    const {axis,orient}=rules[p.role];
-    return axis&&(axis==='both'||!(i%2)===(axis==='vertical'||orient&&p.ariaOrientation==='vertical'));
-}
 function members(p){
     /*widgets{*/if(supplied(p))return inside(p,p);/*}else{*//*}widgets*/
     const {selector,direct}=rules[p.role];
@@ -45,9 +40,8 @@ function uniquePanel(all,stop){
 const state=new WeakMap();
 let focused=doc.activeElement;
 function update(p){
-    if(!p?.isConnected||!root.contains(p)||p.hasAttribute('data-exact-key')||/*grid{*/p.role==='grid'&&!supplied(p)||/*}else{*//*}grid*/
+    if(!p?.isConnected||!root.contains(p)||p.hasAttribute('data-exact-key')||/*grid{*/p.role==='grid'&&!supplied(p)||/*}else{*//*}grid*//*bound{*/p.role==='grid'||/*}else{*//*}bound*/
         p.closest('[data-exact-tabs]')!==mount)return;
-    /*widgets{*/if(supplied(p))p.addEventListener('keydown',arrows);/*}else{*//*}widgets*/
     /*grid{*/const grid=p.role==='grid'&&rows(p);/*}else{*//*}grid*/
     const all=/*panels{*/p.role==='tablist'?members(p):[]/*}else{*//*grid{*/grid?grid.flatMap(line):/*}else{*//*}grid*/members(p)/*}panels*/;
     const live=all.filter(eligible),active=doc.activeElement;

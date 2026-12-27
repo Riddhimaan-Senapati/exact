@@ -283,18 +283,20 @@ pub enum TouchPhase {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum FieldAction {
-    Focus,
+    /// The node and generation of the element that had the focus, if it is known.
+    Focus(Option<(Node, u32)>),
     Change(String),
-    Blur,
+    /// The node and generation of the element that takes the focus, if there is one.
+    Blur(Option<(Node, u32)>),
     Submit,
     Control(ControlEdit),
     /// The start or the end of a press on a shown range.
     #[cfg(feature = "contact-input")]
     Contact(Box<Contact>),
     Choose(Box<FieldChoice>),
-    /// The session's Picked metadata, or an empty string when the copy failed. Only the
-    /// presenting window can resolve its handles.
-    Files(String),
+    /// The session's Picked metadata, an empty string when the copy failed, or None when the
+    /// person cancelled. Only the presenting window can resolve the handles.
+    Files(Option<String>),
     Dialog(Box<DialogInput>),
     /// A pointer crossing on a shown control, including a non-pressable group.
     Hover(bool),
@@ -309,7 +311,8 @@ pub struct MouseRelease {
     pub client: [f32; 2],
     /// Present when the host places the control itself, relative to its border box.
     pub border: Option<[f32; 2]>,
-    /// Bits 0 through 3 are Shift, Control, Alt and Meta.
+    /// Bits 0 through 3 are Shift, Control, Alt and Meta, bits 4 and 5 the [`PointerType`], and
+    /// bits 6 and 7 Caps Lock and Num Lock.
     pub modifiers: u8,
     pub detail: u32,
 }
@@ -324,7 +327,7 @@ impl MouseRelease {
 
     pub fn valid(self) -> bool {
         self.detail > 0
-            && self.modifiers <= 15
+            && self.modifiers >> 4 & 3 <= PointerType::Pen as u8
             && self.client.into_iter().all(f32::is_finite)
             && self
                 .border
@@ -388,6 +391,16 @@ pub struct FieldChoice {
     pub title: String,
     pub value: String,
     pub enabled: bool,
+}
+
+impl FieldChoice {
+    /// The title and the line under it. The compiler joins the two with a tab and a line break.
+    pub fn lines(&self) -> (&str, Option<&str>) {
+        match self.title.split_once("\t\n") {
+            Some((title, line)) => (title, Some(line)),
+            None => (&self.title, None),
+        }
+    }
 }
 
 /// Milliseconds on the session clock at input admission.

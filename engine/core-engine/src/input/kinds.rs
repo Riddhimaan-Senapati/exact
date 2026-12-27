@@ -36,6 +36,7 @@ pub(crate) fn native_kind(kind: exact_scene::NativeEvent) -> Option<EventKind> {
         NativeEvent::PointerDown => EventKind::Pointerdown,
         NativeEvent::PointerMove => EventKind::Pointermove,
         NativeEvent::PointerUp => EventKind::Pointerup,
+        NativeEvent::PointerCancel => EventKind::Pointercancel,
         NativeEvent::Wheel => EventKind::Wheel,
         NativeEvent::HistorySwipe => EventKind::Historyswipe,
         NativeEvent::SwipeRight => EventKind::Swiperight,
@@ -65,8 +66,9 @@ pub(crate) fn native_kind(kind: exact_scene::NativeEvent) -> Option<EventKind> {
         }
         NativeEvent::ControlChange => EventKind::Change,
         NativeEvent::Load => EventKind::Load,
-        NativeEvent::ImageError => EventKind::Error,
+        NativeEvent::ImageError | NativeEvent::FileError => EventKind::Error,
         NativeEvent::Message => EventKind::Message,
+        NativeEvent::Capture => EventKind::Capture,
         NativeEvent::IntrinsicSize | NativeEvent::RevealEnd | NativeEvent::RangeCommit => {
             return None
         }
@@ -76,6 +78,8 @@ pub(crate) fn native_kind(kind: exact_scene::NativeEvent) -> Option<EventKind> {
         NativeEvent::CompositionStart => EventKind::Compositionstart,
         NativeEvent::CompositionEnd => EventKind::Compositionend,
         NativeEvent::AtomPress => EventKind::Atompress,
+        NativeEvent::Playing => EventKind::Playing,
+        NativeEvent::Waiting => EventKind::Waiting,
         NativeEvent::Play => EventKind::Play,
         NativeEvent::Pause => EventKind::Pause,
         NativeEvent::Ended => EventKind::Ended,
@@ -89,6 +93,7 @@ pub(crate) fn native_kind(kind: exact_scene::NativeEvent) -> Option<EventKind> {
         NativeEvent::ScrollDragEnd => EventKind::Scrolldragend,
         NativeEvent::DocumentScroll => EventKind::Scroll,
         NativeEvent::ScrollSnapChange => EventKind::Scrollsnapchange,
+        NativeEvent::AccessibilityFocus => EventKind::Accessibilityfocuschange,
         #[cfg(exact_geometry_observers)]
         NativeEvent::Resize => EventKind::Resize,
         #[cfg(exact_geometry_observers)]

@@ -54,6 +54,12 @@ pub trait Gate {
         false
     }
 
+    /// Whether the rows of `site` may stand as their last render left them. A panel gate
+    /// renders again each site that its selection reads.
+    fn may_stand(&self, _: Site) -> bool {
+        true
+    }
+
     /// How the node declared `id` stands at `path`.
     fn holds(
         &mut self,
@@ -480,10 +486,14 @@ impl<G: Gate> Walk<'_, G> {
     ) -> Result<(), Trap> {
         let (forest, p) = (self.forest, self.p);
         let children = forest.tree.children(at);
-        let available = !children.is_empty() && scope.siblings().is_some();
-        // An item and its chain of conditions own one span. Only the
-        // selected container's children start a new sibling list.
-        let split = available && matches!(at, Group::Node(_));
+        // An empty arm must still retire the children it had before.
+        let parts = (!children.is_empty() || matches!(at, Group::Arm(_)))
+            .then(|| scope.siblings())
+            .flatten();
+        let split = parts.is_some();
+        if let (Group::Arm(_), Some((parts, _))) = (at, parts) {
+            parts.enter_arm(&prefix);
+        }
         let enclosing = match at {
             Group::Node(_) if REFRESHES => self.list.take(),
             _ => None,
@@ -508,9 +518,10 @@ impl<G: Gate> Walk<'_, G> {
             let condition = list.is_none() && matches!(site, Site::Branch(_));
             // One of the root's lists is a site among its siblings: it can stand as they do.
             let among = split && list.is_some() && self.least.is_some();
+            let stands = self.gate.may_stand(site);
             let mut subject = None;
             if among {
-                if run.reuse(scope, position, &path, rows.len(), false) {
+                if run.reuse(scope, position, &path, rows.len(), false, stands) {
                     continue;
                 }
                 self.enter(scope, position);
@@ -529,7 +540,7 @@ impl<G: Gate> Walk<'_, G> {
                 }
             }
             if split && !among {
-                if run.reuse(scope, position, &path, rows.len(), false) {
+                if run.reuse(scope, position, &path, rows.len(), false, stands) {
                     continue;
                 }
                 self.enter(scope, position);
@@ -564,10 +575,10 @@ impl<G: Gate> Walk<'_, G> {
                         let mut selected = None;
                         let mut guard = split_rows.then(|| forest.empty_guard(i, p)).flatten();
                         let spec = &p.regions[i as usize];
-                        let forward = |arm| forest.forwards(arm);
-                        let forward_row = split_rows && forward(ArmsId(spec.arms.start));
                         let is_when = spec.kind == RegionKind::When;
-                        let split_when = available && is_when;
+                        // A match can bind a new value even if it selects the same arm.
+                        let forward =
+                            split && (is_when || forest.forwards(ArmsId(spec.arms.start)));
                         let watch_row = is_when.then_some(self.row_region).flatten();
                         region.visit(
                             p,
@@ -596,19 +607,21 @@ impl<G: Gate> Walk<'_, G> {
                                     }) || guard
                                         .as_mut()
                                         .is_some_and(|g| g.still_empty(p, frame, index));
-                                    if run.reuse(frame.outer, index, &prefix, rows.len(), unchanged)
-                                    {
+                                    if run.reuse(
+                                        frame.outer,
+                                        index,
+                                        &prefix,
+                                        rows.len(),
+                                        unchanged,
+                                        stands,
+                                    ) {
                                         return Ok(());
                                     }
                                     self.first_branch = None;
                                 } else {
                                     self.first_branch.get_or_insert(branch);
                                 }
-                                if forward_row || split_when {
-                                    frame.outer.siblings().unwrap().0.enter_arm(&prefix);
-                                    frame.forward_siblings = forward_row
-                                        || spec.arms.iter().nth(branch).is_some_and(forward);
-                                }
+                                frame.forward_siblings = forward;
                                 let at = Arm {
                                     region: i,
                                     branch,
@@ -648,8 +661,7 @@ impl<G: Gate> Walk<'_, G> {
                     )?;
                     let child = call.frame.context.clone();
                     let next_slots = ScopePath::enter(&call.link);
-                    call.frame.forward_siblings =
-                        available && call.can_split && single_node(forest, call.body).is_some();
+                    call.frame.forward_siblings = split && call.can_split;
                     let result = this.append(
                         (call.body, Cow::Owned(call.path)),
                         &mut call.frame,

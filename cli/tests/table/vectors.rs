@@ -158,6 +158,7 @@ fn android_draws_shapes_that_follow_data() {
         "rect x=2 y=2 width=n height=9 stroke-opacity=(n * 0.1)",
         "path d=\"M0 0L9 9\" stroke-dasharray=\"4 2\" stroke-dashoffset=n",
         "circle r=n pathLength=100 stroke-dasharray=`${n} 100`",
+        "circle r=9 stroke-dasharray=\"9\" stroke-dashoffset=n transition=\"stroke-dashoffset 1s\"",
     ] {
         android_vectors(&app(shape), true);
     }
@@ -169,8 +170,8 @@ fn android_draws_shapes_that_follow_data() {
             "literal number above 0",
         ),
         (
-            "circle r=9 stroke-dasharray=\"9\" stroke-dashoffset=n transition=\"stroke-dashoffset 1s\"",
-            "transition of stroke-dashoffset",
+            "circle r=n transition=\"r 1s\"",
+            "transition of r on <circle>",
             "target iOS",
         ),
         (
@@ -359,7 +360,8 @@ fn a_refused_svg_transition_is_named_once_with_its_element() {
             let named = f.message.split_once("a transition of ");
             let named = named.and_then(|(_, rest)| Some(rest.split_once('>')?.0));
             let lines = f.range.iter().chain(f.related.iter().map(|r| &r.range));
-            assert_eq!(f.message.contains("literal"), named.is_none(), "{f:?}");
+            let own = f.actual.as_deref() == Some("value.style.transition");
+            assert_eq!(own, named.is_none(), "{f:?}");
             said.extend(lines.map(|r| (r.line, named)));
         }
         said.sort_unstable();

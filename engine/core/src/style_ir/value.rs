@@ -43,8 +43,9 @@ pub enum Align {
     FlexEnd,
     Baseline,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Direction {
+    #[default]
     Ltr,
     Rtl,
 }
@@ -61,6 +62,8 @@ pub enum StyleValue {
     ControllerMargin(i32),
     /// Outer margin fallback and inner text inset in layout units.
     ControllerPadding(i32, i32),
+    /// The least inset of a row, which the readable margin of its list can widen.
+    ReadableInset(i32),
     Percent(i32),
     Auto,
     Color(u32),

@@ -22,7 +22,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 // Load libraries, decode the plan and run layout and network work off the UI thread (LLP 1207 Q2).
-open class ExactActivity : PlaybackLevelActivity() {
+open class ExactActivity : CaptureActivity() {
     // One FIFO for every owner result. A pending traversal can still draw a ready scene.
     private val presentations = presentationHandler(Looper.getMainLooper())
 
@@ -115,23 +115,10 @@ open class ExactActivity : PlaybackLevelActivity() {
     private val themeState = ExactThemeState()
 
     private val flushImagesRunnable = Runnable {
-        readyImageUrls.clear()
-        images.drainReadyUrls(readyImageUrls)
-        var anyDirty = false
-        for (i in 0 until readyImageUrls.size) {
-            val ids = scene.imageNodesByUrl[readyImageUrls[i]] ?: continue
-            for (id in ids) {
-                scene.nodes[id]?.let { n ->
-                    n.cachedShader = null
-                    n.cachedShaderBmp = null
-                }
-                scene.markEnclosingRowDirty(id)
-                anyDirty = true
-            }
-        }
-        if (anyDirty) {
+        if (scene.takeReadyImages(images, readyImageUrls)) {
             canvasView.invalidate()
-            if (::dialogHost.isInitialized) dialogHost.invalidateCanvases()
+            if (::dialogHost.isInitialized) dialogHost.invalidateCanvases(readyImageUrls)
+            if (INLINE_ATOMS && ::fieldHost.isInitialized) fieldHost.redrawPills(readyImageUrls)
         }
     }
 
@@ -191,10 +178,10 @@ open class ExactActivity : PlaybackLevelActivity() {
         measurer = PlanTextMeasurer(density, fonts, scene.tier2.createShaper())
 
         // Boot from a sample taken before the first inset callback.
-        windowInsets = ExactWindowInsets(this, density, ::resizeWindow)
+        windowInsets = measureWindow(this, density, ::resizeWindow)
         val initialWindow = windowInsets.current
         val bootDark = darkMode
-        if (VIEWPORT_SCHEME) themeState.startScheme(bootDark)
+        themeState.startScheme(bootDark)
         val launchSpec = resolveLaunchIntent(intent, savedInstanceState, appHost)
         isPrimaryWindow = launchSpec.isPrimary
         isRootedWindow = launchSpec.isRooted
@@ -259,10 +246,12 @@ open class ExactActivity : PlaybackLevelActivity() {
                     return@postBoot false
                 }
                 if (LIST_PLACEMENT) PlacementNative.scale(h, windowInsets.density)
+                if (VIDEO_PICTURE) offerPicture(h)
                 // `run` keeps the captures in the order of their first use, which R8 packs best.
                 run { sized = initialWindow }
                 // Before the first revision is taken: a plan without cover is laid out in the safe area.
                 syncViewportFit(h)
+                if (DISPLAY_CORNER) windowInsets.sendCorner(h, nowMs())
                 themeState.bootSession(h, bootPalette)
                 val initialWorld = worldHost.latestRecord()
                 if (initialWorld != null) {
@@ -271,21 +260,7 @@ open class ExactActivity : PlaybackLevelActivity() {
                     } catch (_: UnsatisfiedLinkError) {
                     }
                 }
-                val initialFold = foldBridge?.latestGeometry
-                if (initialFold != null && initialFold.dualScreen) {
-                    try {
-                        Native.setFoldGeometry(
-                            h,
-                            true,
-                            initialFold.horizontal,
-                            initialFold.hingeXDp,
-                            initialFold.hingeWDp,
-                            initialFold.hingeYDp,
-                            initialFold.hingeHDp,
-                        )
-                    } catch (_: UnsatisfiedLinkError) {
-                    }
-                }
+                foldBridge?.latestGeometry?.takeIf { it.dualScreen }?.send(h)
                 sessionHandle = h
                 if (APP_HTTP) installAppHttp(h, applicationContext, waker)
                 run { reserved.join() }
@@ -336,8 +311,11 @@ open class ExactActivity : PlaybackLevelActivity() {
                 if (report.resting) {
                     drainOwnerAndNotifyUi { scene.placements.delivered(scene, report) }
                 } else {
-                    drainOwner()
-                    if (report.live) postOwnerResult { scene.placements.delivered(scene, report) }
+                    val outcome = drainOwner()
+                    if (report.live) {
+                        val quiet = report.quiet(h, outcome)
+                        postOwnerResult { scene.placements.delivered(scene, report, quiet) }
+                    }
                 }
             }
         }) { node ->
@@ -373,6 +351,7 @@ open class ExactActivity : PlaybackLevelActivity() {
         if (ExactPredictiveBack.ENABLED) {
             canvasView.onPredictiveBackTransformChanged = { frame, outId, outX, outY ->
                 fieldHost.applyPredictiveBackTransform(frame, outId, outX, outY)
+                if (EXACT_VIDEO_CONTROLS_ENABLED && ::videoHost.isInitialized) videoHost.syncBars()
             }
         }
         worldHost.attach(
@@ -421,6 +400,7 @@ open class ExactActivity : PlaybackLevelActivity() {
                 videoHost.seek(node, ms)
                 if (EXACT_AUDIO) seekAudio(node, ms)
             }
+            if (VIDEO_PICTURE) readPicture(buf)
         }
         scene.videoClearHook = { hardReset ->
             if (hardReset) videoHost.resetAll() else videoHost.clear()
@@ -504,6 +484,7 @@ open class ExactActivity : PlaybackLevelActivity() {
                 canvasView.videoSpecAncestorCheck = videoHost::isAnyVideoSpecAncestor
             }
         }
+        if (CANVAS_CAPTURE) captureCanvases()
         if (WEB_FRAMES) scene.videoTailHook = ExactFrameHost(rootLayout, scene, canvasView) { rev, id, gen, kind, value ->
             dispatchGestureCommitOnOwner(canvasView, rev, id, gen, kind, value)
         }
@@ -527,27 +508,17 @@ open class ExactActivity : PlaybackLevelActivity() {
             }
         }
         if (NATIVE_CONTROLS) scene.controls = mountControls(rootLayout, scene, canvasView, this::dispatchPressOnOwner)
-        setContentView(if (NATIVE_CONTROLS) scene.controls ?: rootLayout else rootLayout)
+        val page = if (NATIVE_CONTROLS) scene.controls ?: rootLayout else rootLayout
+        setContentView(page)
+        if (VIDEO_PICTURE) bindPicture(videoHost, scene, page, { windowInsets.hold(rootLayout, it) }) { node, gen, event, value ->
+            dispatchGestureCommitOnOwner(canvasView, scene.revision, node, gen, event, value)
+        }
         canvasView.requestFocus()
         if (HAPTIC_COMMANDS) bindHaptics(owner)
         foldBridge = ExactFoldBridge(this) { geom ->
             owner.execute {
                 val h = sessionHandle
-                if (h != 0L) {
-                    try {
-                        Native.setFoldGeometry(
-                            h,
-                            geom.dualScreen,
-                            geom.horizontal,
-                            geom.hingeXDp,
-                            geom.hingeWDp,
-                            geom.hingeYDp,
-                            geom.hingeHDp,
-                        )
-                        drainOwner()
-                    } catch (_: UnsatisfiedLinkError) {
-                    }
-                }
+                if (h != 0L && geom.send(h)) drainOwner()
             }
         }.also { it.start() }
         if (EXACT_PAGE) bindPage(owner, { sessionHandle }, { nowMs() }) { drainOwner() }
@@ -563,6 +534,7 @@ open class ExactActivity : PlaybackLevelActivity() {
         targetCanvas: ExactCanvasView?,
         isSurfaceActive: () -> Boolean,
     ): ExactFieldHost {
+        val pairs = focusPairs(container, scene, targetCanvas)
         val host = ExactFieldHost(
             context = this,
             packageName = packageName,
@@ -597,11 +569,13 @@ open class ExactActivity : PlaybackLevelActivity() {
             },
             onDispatchFocus = { nodeId, rev, gen, hasFocus ->
                 val wireKind = if (hasFocus) NATIVE_EVENT_FOCUS else NATIVE_EVENT_BLUR
-                owner.execute {
-                    val h = sessionHandle
-                    if (h != 0L) {
-                        Native.nativeEvent(h, rev, nodeId, gen, wireKind, "", nowMs())
-                        drainOwner()
+                pairs.pair(nodeId, gen, hasFocus) { other ->
+                    owner.execute {
+                        val h = sessionHandle
+                        if (h != 0L) {
+                            Native.nativeEvent(h, rev, nodeId, gen, wireKind, other, nowMs())
+                            drainOwner()
+                        }
                     }
                 }
             },
@@ -684,10 +658,8 @@ open class ExactActivity : PlaybackLevelActivity() {
         deadlineWake.onResume()
         if (EXACT_WALL_CLOCK) wallClock?.onResume()
         if (DATE_PICKERS) namePickers()
-        val palette = themeState.sampleFrom(this)
-        if (VIEWPORT_SCHEME || palette != null) {
-            requestTheme(if (VIEWPORT_SCHEME || APP_SCHEME) isNightMode(resources.configuration) else darkMode, palette)
-        }
+        // The system can change the mode of a paused activity without onConfigurationChanged.
+        requestTheme(isNightMode(resources.configuration), themeState.sampleFrom(this))
         syncAuthFenceAsync()
     }
 
@@ -739,6 +711,7 @@ open class ExactActivity : PlaybackLevelActivity() {
     }
 
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (KEY_SURFACES) scene.releaseKey(event)
         // A shortcut presses its button before a game hears the key, as on every host.
         if (SHORTCUTS && scene.pressShortcut(window, event, dialogHost, this::dispatchPressOnOwner)) {
             onUserInteraction()
@@ -897,20 +870,15 @@ open class ExactActivity : PlaybackLevelActivity() {
         }
     }
 
-    // The scene has its role colours resolved, so a new palette waits for the scene drawn with it.
+    // The scene has its colours resolved, so a new scheme or palette waits for the scene drawn with it.
     private fun requestTheme(nextDark: Boolean, palette: IntArray?) {
-        val darkChanged = !VIEWPORT_SCHEME && nextDark != darkMode
-        if (!VIEWPORT_SCHEME && !APP_SCHEME) {
-            if (!darkChanged && palette == null) return
-            if (darkChanged) showTheme(nextDark, palette = null, syncingDialogs = false)
-        }
         themeState.sampleScheme(nextDark, palette != null) { dark ->
             owner.execute {
                 val h = sessionHandle
                 if (h == 0L) return@execute
                 val paletteChanged = palette != null && themeState.applyToSession(h, palette)
                 val schemeChanged = if (VIEWPORT_SCHEME) themeState.requestScheme(dark)
-                    else (APP_SCHEME || darkChanged) && Native.setDark(h, dark)
+                    else Native.setDark(h, dark) && themeState.requestScheme(dark)
                 if (schemeChanged || paletteChanged) drainOwner()
             }
         }
@@ -933,12 +901,6 @@ open class ExactActivity : PlaybackLevelActivity() {
         }
         if (darkChanged) window.applySystemBarAppearance(nextDark)
         windowInsets.padded?.let(::padSafeArea)
-    }
-
-    private fun namePickers() {
-        if (!scene.followReader(this)) return
-        canvasView.invalidate()
-        dialogHost.invalidateCanvases()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -985,6 +947,7 @@ open class ExactActivity : PlaybackLevelActivity() {
 
     private fun resizeSession(h: Long) {
         val z = sized
+        if (DISPLAY_CORNER) windowInsets.sendCorner(h, nowMs())
         val bottom = Native.resizeWindow(
             h, z.width, z.height, z.font, z.top, z.right, z.bottom, z.left, z.keyboard, nowMs(),
         )
@@ -1143,7 +1106,7 @@ open class ExactActivity : PlaybackLevelActivity() {
             val frameKind = if (delta.size >= 13) headerBuf.get().toInt() and 0xFF else 1
             val whole = frameKind == 1
             val isPosOnly = frameKind == 2
-            val scheme = if (APP_SCHEME) takeScheme(h) else if (VIEWPORT_SCHEME) themeState.takeScheme(whole) else null
+            val scheme = if (APP_SCHEME) takeScheme(h) else themeState.takeScheme(whole)
             val palette = themeState.takePalette(whole)
             val layoutWindow = sized
             postOwnerResult {
@@ -1223,10 +1186,10 @@ open class ExactActivity : PlaybackLevelActivity() {
                                 val sheet = ::dialogHost.isInitialized && dialogHost.hasOpenDialog()
                                 val sheetCanvas = if (sheet) dialogHost.topCanvas() else null
                                 if (FIELD_COMMANDS) {
+                                    val fields = if (sheet) dialogHost.topFields() else fieldHost
                                     commands.applyFieldCommands({ run, last ->
                                         run.revealOn(canvasView, sheetCanvas) { it.revealRows(run, last) }
-                                    }) { id, blur ->
-                                        val fields = if (sheet) dialogHost.topFields() else fieldHost
+                                    }, { id, anchor, edge -> fields?.selectRange(id, anchor, edge) }) { id, blur ->
                                         fields?.applyFieldCommand(id, blur)
                                         if (KEY_SURFACES) (if (sheet) sheetCanvas else canvasView)?.commandKeys(id, blur)
                                     }
@@ -1251,6 +1214,7 @@ open class ExactActivity : PlaybackLevelActivity() {
                             }
                         },
                         finishAndAcknowledge = {
+                            if (CANVAS_CAPTURE) finishCaptures(true)
                             if (!isPosOnly && ExactPredictiveBack.ENABLED) {
                                 canvasView.onPredictiveBackSceneUpdated(
                                     ::dialogHost.isInitialized && dialogHost.hasOpenDialog(),
@@ -1290,6 +1254,7 @@ open class ExactActivity : PlaybackLevelActivity() {
                         },
                     )
                 } else {
+                    if (CANVAS_CAPTURE) finishCaptures(false)
                     if (IMAGE_EVENTS && scene.revision == 0L) images.suspendImageEvents()
                     owner.post {
                         val cur = sessionHandle
@@ -1307,7 +1272,7 @@ open class ExactActivity : PlaybackLevelActivity() {
             return DrainOutcome.DELTA
         }
         val withheld = Native.hasPendingRevision(h)
-        val scheme = if (VIEWPORT_SCHEME && !APP_SCHEME) themeState.takeScheme(!withheld) else null
+        val scheme = if (APP_SCHEME) null else themeState.takeScheme(!withheld)
         val palette = themeState.takePalette(!withheld)
         if (scheme != null || palette != null) {
             postOwnerResult { if (!activityDestroyed) showTheme(scheme, palette, syncingDialogs = false) }
@@ -1344,14 +1309,8 @@ open class ExactActivity : PlaybackLevelActivity() {
         return if (withheld) DrainOutcome.WITHHELD else DrainOutcome.IDLE
     }
 
-    private fun syncSceneImages() {
-        val density = resources.displayMetrics.density
-        val lastWindow = windowInsets.current
-        val vpW = if (lastWindow.width > 0f) lastWindow.width else resources.displayMetrics.widthPixels / density
-        val vpH = if (lastWindow.height > 0f) lastWindow.height else resources.displayMetrics.heightPixels / density
-        val openCheck: (Int) -> Boolean = if (::dialogHost.isInitialized) dialogHost::isDialogOpen else { _ -> false }
-        syncSceneImageDemands(scene, images, density, vpW, vpH, openCheck)
-    }
+    private fun syncSceneImages() =
+        syncSceneImages(images, windowInsets.current, if (::dialogHost.isInitialized) dialogHost else null)
 
     private fun dispatchHttp(r: DecodedHttpRequest) {
         val scheduleOnOwner: (() -> Unit) -> Unit = { task ->

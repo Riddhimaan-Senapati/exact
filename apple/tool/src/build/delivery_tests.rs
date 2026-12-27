@@ -768,6 +768,39 @@ fn drawing(source: &str) -> (exact_plan::Plan, exact_delivery::BundleManifest) {
 }
 
 #[test]
+fn an_ios_update_needs_each_placed_widget_kind_it_reads() {
+    let source = r#"type Placed = { readAt: number? }
+component App:
+  resource first = placedWidgets(kind="forecast") as shape Placed
+  view:
+    text "Weather"
+"#;
+    let (before, installed) = drawing(source);
+    let (after, update) = drawing(&source.replace(
+        "  view:",
+        "  resource second = placedWidgets(kind=\"rain\") as shape Placed\n  view:",
+    ));
+    let mut fixture = signed::Fixture::new();
+    fixture.envelope.linked_capabilities = installed.linked_capabilities.clone();
+    let mut manifest = fixture.manifest(&[("hello.plan", &after.encode())]);
+    manifest.linked_capabilities = update.linked_capabilities.clone();
+    let candidate = fixture.signed(1, &manifest);
+    let staged = fixture
+        .open()
+        .stage_update(candidate.input(), signed::SCHEMA);
+    assert!(
+        matches!(staged, Err(exact_delivery::Error::Envelope(ref reason))
+        if reason == "capability host.ios.v1.placed:rain"),
+        "{staged:?}"
+    );
+
+    let error = check_ios_update(Some(&before), &after, &installed).unwrap_err();
+    assert!(error.contains("host.ios.v1.placed:rain"), "{error}");
+    check_ios_update(Some(&before), &after, &update).unwrap();
+    check_ios_update(Some(&after), &before, &installed).unwrap();
+}
+
+#[test]
 fn an_ios_update_brings_the_drawings_of_its_own_plan() {
     let source = "component App:\n  view:\n    column:\n      svg width=24 height=24 viewBox=\"0 0 24 24\":\n        path d=\"M5 12h14\"\n      svg width=24 height=24 viewBox=\"0 0 24 24\":\n        path d=\"M12 5v14\"\n";
     let (old, installed) = drawing(source);
@@ -906,23 +939,48 @@ const BUNDLED: [(&str, &str); 8] = [
 ];
 
 /// The files that the list of an iOS build names with a digest. An update that comes with
-/// another one is refused. The widget is of the kind `kind`, as the extension writes the name.
+/// another one is refused. The kinds are the variables of the extension that hold them.
 fn listed() -> std::collections::BTreeSet<String> {
     let app = tempfile::tempdir().unwrap();
     let source = r#"type Props = { title: string }
 type Entry = { date: number, props: Props }
+type Facts = { linked: bool }
 component App
+  resource activities = exactActivities() as shape Facts
   state card = [Entry(date=0, props=Props(title="Tea"))]
   view
-    text "Tea" font-family="Georgia, serif"
+    text `Tea ${activities.linked}` font-family="Georgia, serif"
 component Card
   props
     title: string
   view
     text title
+component Status
+  props
+    title: string
+  view
+    view slot="lockScreen"
+      text title
+    view slot="compactLeading"
+      text title
+    view slot="compactTrailing"
+      text title
+    view slot="minimal"
+      text title
+    view slot="expanded"
+      view slot="leading"
+        text title
+      view slot="trailing"
+        text title
+      view slot="center"
+        text title
+      view slot="bottom"
+        text title
 "#;
     let manifest = serde_json::json!({
         "app": {"id": "example.card", "name": "Card"},
+        "live_activities": [{"kind": "activity", "component": "Status", "state": "Props",
+            "preview": {"title": "Tea"}}],
         "widgets": [{"kind": "kind", "families": ["systemSmall"], "component": "Card",
             "props": "Props", "refresh": "card", "preview": {"title": "Tea"}}]
     });
@@ -935,7 +993,8 @@ component Card
     let list: exact_delivery::DeliveryBootstrap = serde_json::from_slice(&bytes.unwrap()).unwrap();
     let names = list.linked_capabilities.iter().filter_map(|name| {
         let (name, _digest) = name.split_once('#')?;
-        match name.strip_prefix(exact_delivery::IOS_WIDGET) {
+        let kinds = [exact_delivery::IOS_WIDGET, exact_delivery::IOS_ACTIVITY];
+        match kinds.iter().find_map(|prefix| name.strip_prefix(prefix)) {
             Some(kind) => Some(format!("{kind}.plan")),
             None => name.strip_prefix("host.ios.v1.file:").map(str::to_owned),
         }

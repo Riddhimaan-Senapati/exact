@@ -1,6 +1,6 @@
 //! The map's staging, and its view over doubles of MapLibre's classes.
 
-use super::{android_plan, set_link_inputs, stage_package, tools};
+use super::{android_plan, ran_with_kotlin, stage_package, tools};
 use crate::native_views::{check_manifests, push, stage_android_native_views};
 use std::collections::BTreeSet;
 use std::fs;
@@ -19,7 +19,7 @@ fn app(parent: &Path, source: &str, style: &str, assets: &str) -> PathBuf {
     let app = parent.join("app");
     fs::create_dir_all(app.join("assets")).unwrap();
     fs::copy(places.join(source), app.join("app.contract")).unwrap();
-    for name in ["cafe.png", "cafe-on.png"] {
+    for name in ["cafe.png", "cafe-on.png", "places.geojson"] {
         fs::copy(
             places.join("assets").join(name),
             app.join("assets").join(name),
@@ -78,6 +78,168 @@ fn a_map_needs_a_style_that_an_installed_app_can_read() {
         }
     }
     assert_eq!(records.len(), 2, "the record leaves the style out");
+}
+
+#[test]
+fn a_file_of_points_has_to_be_in_the_app() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut records = BTreeSet::new();
+    for (index, (source, assets, listed)) in [
+        ("points.contract", "[]", false),
+        ("points.contract", r#"["assets"]"#, true),
+        ("app.contract", "[]", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let app = app(&dir.path().join(index.to_string()), source, STYLE, assets);
+        let plan = android_plan(&app);
+        let checked = check_manifests(&plan, &app, 29);
+        if listed {
+            checked.unwrap();
+            records.insert(push::record(&app, &plan).unwrap());
+        } else {
+            let error = checked.unwrap_err();
+            assert!(
+                error.contains("\"assets/places.geojson\" to `assets`"),
+                "{error}"
+            );
+        }
+    }
+    assert_eq!(records.len(), 2, "the record leaves the points out");
+
+    // A path that another native view gets is not the map's to check.
+    let listed = r#"["assets/places.geojson"]"#;
+    let app = app(&dir.path().join("two"), "points.contract", STYLE, listed);
+    let edit = |file: &str, from: &str, to: &str| {
+        let text = fs::read_to_string(app.join(file)).unwrap();
+        assert_eq!(text.matches(from).count(), 1, "{file}: {from}");
+        fs::write(app.join(file), text.replace(from, to)).unwrap();
+    };
+    fs::create_dir_all(app.join("modules/film/android")).unwrap();
+    let module = "module:\n  view film-box:\n    prop src: string\n";
+    fs::write(app.join("modules/film/module.contract"), module).unwrap();
+    let kotlin = "package exact.local.film\n// fun exactModule(\n";
+    fs::write(app.join("modules/film/android/Film.kt"), kotlin).unwrap();
+    edit(
+        "app.json",
+        "\"@exact/maps\"]",
+        "\"@exact/maps\", \"local/film\"]",
+    );
+    edit(
+        "app.contract",
+        "component App:",
+        "use film-box from \"local/film\"\n\ncomponent App:",
+    );
+    let film = "      text selected\n      film-box src=\"assets/film.json\" height=40\n";
+    edit("app.contract", "      text selected\n", film);
+    check_manifests(&android_plan(&app), &app, 29).unwrap();
+}
+
+/// The paths of `src` are what the plan writes, joined or not. The map reports the others when it
+/// opens them.
+#[test]
+fn each_file_that_a_map_can_choose_has_to_be_in_the_app() {
+    const EAST: &str = r#"["assets/east.geojson"]"#;
+    const BOTH: &str = r#"["assets/east.geojson", "assets/west.geojson"]"#;
+    const WEST: Option<&str> = Some("Add \"assets/west.geojson\" to `assets`");
+    let choice = r#"("assets/" + (kind == "" ? "east.geojson" : "west.geojson"))"#;
+    let part = "`assets/${side}.geojson`";
+    let twice = r#"("assets/" + (kind == "" ? "east/" : "west/") + (kind == "" ? "east" : "west") + ".geojson")"#;
+    for (src, assets, missing) in [
+        (choice, EAST, WEST),
+        (choice, BOTH, None),
+        (
+            r#"("assets/" + (kind == "" ? "east.geojson" : "../app.json"))"#,
+            r#"["assets"]"#,
+            Some("Invalid map-points path \"assets/../app.json\""),
+        ),
+        (
+            r#"("assets/" + "../missing.json")"#,
+            r#"["assets"]"#,
+            Some("Invalid map-points path \"assets/../missing.json\""),
+        ),
+        (
+            r#"("assets/" + "./west.geojson")"#,
+            r#"["assets"]"#,
+            Some("Invalid map-points path \"assets/./west.geojson\""),
+        ),
+        (
+            r#"("assets/" + "/west.geojson")"#,
+            r#"["assets"]"#,
+            Some("Invalid map-points path \"assets//west.geojson\""),
+        ),
+        (
+            r#"("assets/" + "dir\\west.geojson")"#,
+            r#"["assets"]"#,
+            Some(r#"Invalid map-points path "assets/dir\\west.geojson""#),
+        ),
+        (
+            r#"("assets/" + (kind == "" ? "east.geojson" : "../secret.txt"))"#,
+            r#"["assets"]"#,
+            Some("Invalid map-points path \"assets/../secret.txt\""),
+        ),
+        (r#"("assets/" + area)"#, EAST, None),
+        // The condition keeps the empty start of `area` out of this path.
+        (
+            r#"(area == "" ? "assets/east.geojson" : `assets/${area}/west.geojson`)"#,
+            r#"["assets/east.geojson", "assets/west"]"#,
+            None,
+        ),
+        (part, EAST, WEST),
+        (part, BOTH, None),
+        ("(\"assets/\" + file)", EAST, WEST),
+        ("(\"assets/\" + file)", BOTH, None),
+        (
+            r#"("assets/" + (kind == "" ? "east" : "north") + ".geojson")"#,
+            r#"["assets"]"#,
+            Some("no file \"assets/north.geojson\""),
+        ),
+        // Both choices follow `kind`, so no path mixes the two sides.
+        (twice, "[\"assets/east\", \"assets/west\"]", None),
+        // The condition can keep the start of `side` out of this path.
+        (
+            r#"(side == "east" ? "assets/east.geojson" : `assets/${side}/shops.geojson`)"#,
+            EAST,
+            None,
+        ),
+        // Nothing in the plan says which file it is.
+        ("(\"assets/\" + typed)", EAST, None),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app(dir.path(), "points.contract", STYLE, assets);
+        for side in ["east", "west"] {
+            let points = app.join("assets/places.geojson");
+            fs::copy(&points, app.join(format!("assets/{side}.geojson"))).unwrap();
+            fs::create_dir(app.join("assets").join(side)).unwrap();
+            fs::copy(&points, app.join(format!("assets/{side}/{side}.geojson"))).unwrap();
+        }
+        let entry = app.join("app.contract");
+        let mut source = fs::read_to_string(&entry).unwrap();
+        for (from, to) in [
+            ("src=\"assets/places.geojson\"", &*format!("src={src}")),
+            (
+                "  state kind = \"\"\n",
+                "  state kind = \"\"\n  state side = \"east\"\n  state area = \"\"\n  state typed = \"\"\n  derive file = (kind == \"\" ? \"east.geojson\" : \"west.geojson\")\n  action turn:\n    side = \"west\"\n    area = \"west\"\n",
+            ),
+            (
+                "      text selected\n",
+                "      text selected\n      input bind=typed aria-label=\"File\"\n      button \"Turn\" press=turn\n",
+            ),
+        ] {
+            assert_eq!(source.matches(from).count(), 1, "{from}");
+            source = source.replace(from, to);
+        }
+        fs::write(&entry, source).unwrap();
+        let checked = check_manifests(&android_plan(&app), &app, 29);
+        match missing {
+            Some(expected) => {
+                let error = checked.unwrap_err();
+                assert!(error.contains(expected), "{src} {assets}: {error}");
+            }
+            None => checked.unwrap_or_else(|error| panic!("{src} {assets}: {error}")),
+        }
+    }
 }
 
 /// Each edit removes one rule of the view. The test refuses it with the message.
@@ -396,44 +558,236 @@ const SEEDS: &[(&str, &str, &str, &str)] = &[
     ),
 ];
 
+/// The same for the points of a file.
+const POINT_SEEDS: &[(&str, &str, &str, &str)] = &[
+    (
+        "MapPoints.kt",
+        "id != null && ids.add(id)",
+        "id != null",
+        "one id twice",
+    ),
+    ("MapPoints.kt", "id.ifBlank { null }", "id", "blank id"),
+    (
+        "MapPoints.kt",
+        "it % 1 == 0.0 && ",
+        "",
+        "id with a fraction",
+    ),
+    (
+        "MapPoints.kt",
+        "Place(degrees[1], degrees[0]).valid",
+        "true",
+        "latitude first",
+    ),
+    (
+        "MapPoints.kt",
+        ".takeIf { file.opt(\"type\") == \"FeatureCollection\" }",
+        "",
+        "another type",
+    ),
+    (
+        "MapPoints.kt",
+        "it.properties?.opt(filter.property) in filter.values",
+        "true",
+        "the filter shows",
+    ),
+    (
+        "MapPoints.kt",
+        "drawn.filter != set.filter",
+        "true",
+        "the same filter sent the points again",
+    ),
+    (
+        "MapPoints.kt",
+        ".withCluster(set.cluster)",
+        "",
+        "the points are not in clusters",
+    ),
+    (
+        "MapPoints.kt",
+        "if (dark) night else light",
+        "light",
+        "the dark color is",
+    ),
+    (
+        "MapPoints.kt",
+        "((value and 255) shl 24)",
+        "(255L shl 24)",
+        "the dark color is",
+    ),
+    (
+        "MapPoints.kt",
+        "if (bright) \"black\" else \"white\"",
+        "\"white\"",
+        "the dark color is",
+    ),
+    (
+        "MapPoints.kt",
+        "Build.VERSION.SDK_INT >= 31",
+        "true",
+        "the accent of an old device is",
+    ),
+    (
+        "MapPoints.kt",
+        "context.registerComponentCallbacks(scheme)",
+        "",
+        "List is empty",
+    ),
+    (
+        "MapPoints.kt",
+        "if (id.startsWith(COUNT)) ",
+        "",
+        "Exception",
+    ),
+    (
+        "MapPoints.kt",
+        "bitmap.density = context.resources.displayMetrics.densityDpi",
+        "",
+        "the number has the wrong size",
+    ),
+    (
+        "MapPoints.kt",
+        ".minByOrNull {",
+        ".maxByOrNull {",
+        "a press found another point",
+    ),
+    (
+        "MapPoints.kt",
+        "zoom(min(zoom, 22).toDouble())",
+        "zoom(map.cameraPosition.zoom)",
+        "the cluster did not open",
+    ),
+    (
+        "MapPoints.kt",
+        "takeLast(layers.size).map { it.id } != layers.map { it.id }",
+        "isEmpty()",
+        "a line lies above the points",
+    ),
+    (
+        "MapPoints.kt",
+        "set.drawn.takeIf { style.getSource(set.key) != null }",
+        "set.drawn",
+        "Style.removeLayer",
+    ),
+    (
+        "MapPoints.kt",
+        "                map?.style?.let { remove(old, it) }\n",
+        "",
+        "a file that left stayed",
+    ),
+    (
+        "MapPoints.kt",
+        "it.spots = same?.spots",
+        "",
+        "another grouping reads the file again",
+    ),
+    (
+        "MapPoints.kt",
+        "events.event(\"unavailable\", \"${set.src}: ${it.message}\")",
+        "",
+        "no single unavailable arrived",
+    ),
+    (
+        "MapPoints.kt",
+        "next.distinctBy { it.first.first }.size == next.size",
+        "true",
+        "no single unavailable arrived",
+    ),
+    (
+        "MapPoints.kt",
+        "if (set.gone) return@post",
+        "",
+        "the map did something after its end",
+    ),
+];
+
 #[test]
 #[ignore = "requires the Android SDK, Gradle, Kotlin and Java 17 or newer"]
 fn the_view_follows_the_app_and_frees_its_surface() {
-    let jdk = tools::Jdk::resolve(&["java"]);
-    set_link_inputs();
+    if ran_with_kotlin("native_views_tests::maps::the_view_follows_the_app_and_frees_its_surface") {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
-    let staged = |source| {
-        let out = dir.path().join(source);
-        let parent = dir.path().join(format!("{source}.app"));
-        stage_package(&app(&parent, source, STYLE, "[]"), &out);
-        out
-    };
     // A map without markers and paths leaves their code out.
-    let camera = staged("camera.contract");
+    let camera = staged(dir.path(), "camera.contract", "[]");
     assert!(!camera.join("MapLayers.kt").exists());
-    let places = staged("app.contract");
+    let places = staged(dir.path(), "app.contract", "[]");
+    assert!(!places.join("MapPoints.kt").exists());
+    let layers = |dir: &Path| fs::read_to_string(dir.join("MapLayers.kt")).unwrap();
+    assert_eq!(layers(&places), layers(&package().join("android")));
     let manifest = fs::read_to_string(places.join("AndroidManifest.xml")).unwrap();
     assert!(manifest.contains("android.permission.INTERNET"));
     for absent in ["_LOCATION", "WIFI", "wifi"] {
         assert!(!manifest.contains(absent), "{absent}\n{manifest}");
     }
     assert!(places.join("jni/libmaplibre.so").is_file());
-    let record = fs::read_to_string(places.join("ExactModules.json")).unwrap();
-    assert!(record.contains("@exact/maps"), "{record}");
+    let app = dir.path().join("app.contract.app/app");
+    let record = crate::inspect(&app, &android_plan(&app)).unwrap();
+    assert!(record.implementations.contains_key("@exact/maps"));
+    assert_eq!(
+        fs::read(places.join("ExactModules.json")).unwrap(),
+        serde_json::to_vec_pretty(&record).unwrap()
+    );
+    run_seeds(
+        dir.path(),
+        &places,
+        "tests/android/MapTest.kt",
+        SEEDS,
+        &[&camera],
+    );
+}
 
+#[test]
+#[ignore = "requires the Android SDK, Gradle, Kotlin and Java 17 or newer"]
+fn the_points_of_a_file_follow_the_filter_and_take_presses() {
+    if ran_with_kotlin(
+        "native_views_tests::maps::the_points_of_a_file_follow_the_filter_and_take_presses",
+    ) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let points = staged(
+        dir.path(),
+        "points.contract",
+        r#"["assets/places.geojson"]"#,
+    );
+    run_seeds(dir.path(), &points, "tests/PointsTest.kt", POINT_SEEDS, &[]);
+}
+
+/// The Kotlin sources and libraries of an example app.
+fn staged(dir: &Path, source: &str, assets: &str) -> PathBuf {
+    let out = dir.join(source);
+    let parent = dir.join(format!("{source}.app"));
+    stage_package(&app(&parent, source, STYLE, assets), &out);
+    out
+}
+
+/// Runs a test of the staged view, and once more for each seed, which the test has to refuse.
+fn run_seeds(
+    dir: &Path,
+    staged: &Path,
+    test: &str,
+    seeds: &[(&str, &str, &str, &str)],
+    beside: &[&Path],
+) {
+    let jdk = tools::Jdk::resolve(&["java"]);
+    let test = package().join(test);
+    let class = test.file_stem().unwrap().to_str().unwrap().to_owned() + "Kt";
     // Doubles take the place of the library's view. Each seed is a copy in a package of its own.
     let doubles = package().join("tests/android");
     let mut runs = vec![(String::from("exact.modules.exact_maps"), None)];
-    for (index, (file, from, to, message)) in SEEDS.iter().enumerate() {
+    for (index, (file, from, to, message)) in seeds.iter().enumerate() {
         let name = format!("seed{index}");
-        let copy = dir.path().join("seeds").join(&name);
+        let copy = dir.join("seeds").join(&name);
         fs::create_dir_all(&copy).unwrap();
-        for source in [
-            places.join("MapProvider.kt"),
-            places.join("MapLayers.kt"),
-            places.join("MapStyle.kt"),
-            doubles.join("MapTest.kt"),
-        ] {
+        let names = [
+            "MapProvider.kt",
+            "MapLayers.kt",
+            "MapPoints.kt",
+            "MapStyle.kt",
+        ];
+        let sources = names.map(|name| staged.join(name)).into_iter();
+        for source in sources.filter(|path| path.exists()).chain([test.clone()]) {
             let mut text = fs::read_to_string(&source).unwrap();
             assert!(text.starts_with(PACKAGE), "{}", source.display());
             if source.ends_with(file) {
@@ -447,7 +801,7 @@ fn the_view_follows_the_app_and_frees_its_surface() {
     }
 
     let (kotlinc, stdlib) = tools::kotlin(&jdk);
-    let mut libraries: Vec<_> = fs::read_dir(&places)
+    let mut libraries: Vec<_> = fs::read_dir(staged)
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "jar"))
@@ -474,20 +828,31 @@ fn the_view_follows_the_app_and_frees_its_surface() {
         );
     };
     // First against the library itself.
-    let classes = dir.path().join("classes");
-    let seeds = dir.path().join("seeds");
+    let classes = dir.join("classes");
+    let seeds = dir.join("seeds");
+    let others = fs::read_dir(&doubles).unwrap().map(|e| e.unwrap().path());
+    let mut tested: Vec<_> = others
+        .filter(|path| !path.ends_with("MapTest.kt"))
+        .collect();
+    tested.extend([staged.into(), alias.clone(), seeds, test]);
+    let tested: Vec<_> = tested.iter().map(PathBuf::as_path).collect();
     std::thread::scope(|threads| {
-        threads.spawn(|| compile(&[&camera, &alias], &dir.path().join("camera")));
-        threads.spawn(|| compile(&[&places, &alias], &dir.path().join("places")));
-        threads.spawn(|| compile(&[&places, &alias, &doubles, &seeds], &classes));
+        for (index, sources) in beside.iter().chain([&staged]).enumerate() {
+            let out = dir.join(format!("alone{index}"));
+            let (compile, alias) = (&compile, &alias);
+            threads.spawn(move || compile(&[sources, alias], &out));
+        }
+        threads.spawn(|| compile(&tested, &classes));
     });
     libraries.insert(0, classes);
     let classpath = std::env::join_paths(&libraries).unwrap();
+    let points = package().join("tests/points.json");
     let run = |(name, message): &(String, Option<&str>)| {
         let mut java = jdk.command("java");
         java.arg("-cp")
             .arg(&classpath)
-            .arg(format!("{name}.MapTestKt"));
+            .arg(format!("-Dpoints={}", points.display()))
+            .arg(format!("{name}.{class}"));
         let output = java.output().unwrap();
         let text = tools::diagnostic(&output.stderr);
         let expected = match message {

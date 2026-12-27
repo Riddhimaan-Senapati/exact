@@ -61,7 +61,7 @@ struct PublishedMeta {
     #[cfg(exact_delivery_check)]
     delivery_check: bool,
     #[cfg(feature = "clipboard-writer")]
-    clipboard: Vec<String>,
+    clipboard: Vec<(Option<String>, u32, u32)>,
     #[cfg(not(exact_host_appkit))]
     quiet: BTreeMap<u32, (f64, f64)>,
     #[cfg(any(exact_host_appkit, test))]
@@ -158,8 +158,6 @@ enum WorkerSignal {
         focused: bool,
         hidden: bool,
     },
-    #[cfg(any(exact_activities, test))]
-    Activities(String),
     #[cfg(all(exact_host_appkit, exact_native))]
     Shortcut(Target, ShownIdentity, u64),
     #[cfg(exact_canvas_images)]
@@ -348,18 +346,6 @@ impl WorkerCore {
                 Some(WorkerSignal::Page { focused, hidden }) => {
                     let engine = &mut self.loaded.engine;
                     match engine.set_window_visibility(focused, hidden) {
-                        Ok(true) => self.run(),
-                        Ok(false) => Verdict::Accepted,
-                        Err(_) => Verdict::CommitRefused,
-                    }
-                }
-                #[cfg(any(exact_activities, test))]
-                Some(WorkerSignal::Activities(json)) => {
-                    let changed = self.loaded.engine.try_update_host_facts(|facts| {
-                        facts.activities_json = Some(json);
-                        Ok(())
-                    });
-                    match changed {
                         Ok(true) => self.run(),
                         Ok(false) => Verdict::Accepted,
                         Err(_) => Verdict::CommitRefused,

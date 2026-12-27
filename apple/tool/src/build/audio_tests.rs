@@ -85,8 +85,11 @@ component App:
     fs::write(&source, format!("{alarm}      audio \"assets/song.mp3\"\n")).unwrap();
     let mixed = contract::compile_path(&source).unwrap();
     let errors = crate::admit_ios_plan(&mixed, app, false).unwrap_err();
-    assert_eq!(errors.len(), 1, "{errors:?}");
-    assert_eq!(errors[0].key.as_deref(), Some("host.ios.backgroundModes"));
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    for (error, named) in errors.iter().zip(["voip", "audio_session"]) {
+        assert_eq!(error.key.as_deref(), Some("host.ios.backgroundModes"));
+        assert!(error.message.contains(named), "{error:?}");
+    }
 
     write(&["audio"]);
     fs::write(&source, "component App:\n  view:\n    text \"Silent\"\n").unwrap();
@@ -144,7 +147,8 @@ fn foreground_audio_agrees_at_check_and_build() {
         ("preload=\"auto\"", false),
         ("play=finish pause=finish ended=finish error=failed", true),
         ("timeupdate=tick durationchange=tick", true),
-        ("playing=finish", false),
+        ("playing=finish", true),
+        ("waiting=finish", true),
     ] {
         let plan = contract::compile(&format!(
             r#"component App
@@ -283,6 +287,11 @@ fn a_resident_host_refuses_to_move_or_float_a_video_or_report_its_playback() {
             "paused = true",
             "pause=back",
             "to receive playback events from a video",
+        ),
+        (
+            "paused = true",
+            "startTime=2",
+            "Remove `startTime` and `endTime` from the video",
         ),
         (
             "exitPictureInPicture()",
@@ -435,6 +444,7 @@ fn a_level_names_a_sound_of_the_app() {
 
 #[test]
 fn only_audio_products_link_the_audio_row_and_player() {
+    use exact_core_plan::BindingKey;
     let dir = tempfile::tempdir().unwrap();
     let hello = contract::compile_path(&root().join("apps/hello/app.contract")).unwrap();
     let audio =
@@ -451,6 +461,20 @@ fn only_audio_products_link_the_audio_row_and_player() {
         "\"note\"",
     );
     let sought = contract::compile("component App\n  action back\n    fastSeek(\"clip\", 3)\n  view\n    column\n      video \"assets/demo.mp4\" id=\"clip\"\n      button \"Back\" press=back\n").unwrap();
+    // Contract rejects startTime on audio. Seed it in the plan to check selection independently.
+    let mut timed_audio = placed.clone();
+    timed_audio
+        .bindings
+        .to_mut()
+        .iter_mut()
+        .find(|b| b.is_prop(exact_schema::PropId::CurrentTime))
+        .unwrap()
+        .id = exact_schema::PropId::StartTime as u16;
+    assert!(exact_apple_stamp::classify::unlinked_video_part(&timed_audio).is_none());
+    let part = contract::compile(
+        "component App\n  view\n    video \"assets/demo.mp4\" startTime=2 endTime=3.5\n",
+    )
+    .unwrap();
     let watched = contract::compile("component App\n  state off = true\n  action halted\n    off = true\n  view\n    video \"assets/demo.mp4\" paused=off pause=halted\n").unwrap();
     let mixed = contract::compile("component App\n  view\n    column\n      audio \"assets/song.mp3\"\n      video \"assets/demo.mp4\" controls=true\n").unwrap();
     for (plan, sound, picture, events) in [
@@ -461,6 +485,7 @@ fn only_audio_products_link_the_audio_row_and_player() {
         (&measured, true, false, false),
         (&video, false, true, false),
         (&sought, false, true, false),
+        (&part, false, true, false),
         (&watched, false, true, false),
         (&mixed, true, true, false),
     ] {
@@ -489,9 +514,11 @@ fn only_audio_products_link_the_audio_row_and_player() {
         let playback = own.config.playback;
         let drives = playback.video_seek || playback.video_reports;
         let unlinked = core_archive_recipe("out", &archive, None).is_err();
-        assert_eq!(unlinked, sound || drives);
+        let cut = std::ptr::eq(plan, &part);
+        assert_eq!(unlinked, sound || drives || cut);
         let args = core_archive_recipe("out", &archive, Some("links.rs")).unwrap();
         assert_eq!(args.iter().any(|a| a.contains("'exact_audio'")), sound);
+        assert_eq!(args.iter().any(|a| a.contains("'exact_video_part'")), cut);
         let reports = args.iter().any(|a| a.contains("exact_audio_reports"));
         assert_eq!(reports, events || drives);
         let level = std::ptr::eq(plan, &measured);
@@ -507,6 +534,7 @@ fn only_audio_products_link_the_audio_row_and_player() {
             ("AudioReports", events),
             ("AudioLevel", level),
             ("VideoSeek", playback.video_seek),
+            ("VideoPart", cut),
             ("VideoReports", playback.video_reports),
             ("VideoReportsUIKit", playback.video_reports),
         ] {
@@ -574,8 +602,30 @@ fn background_playback_requires_a_standalone_player_and_a_playback_session() {
     foreground["host"] = serde_json::json!({});
     let mut mix = manifest.clone();
     mix["audio_session"] = "playback-mix".into();
+    let lesson =
+        compile(r#"audio "clip.mp3" currentTime=0 waiting=toggle playing=toggle"#).unwrap();
+    for (json, remote) in [(&manifest, true), (&mix, false), (&foreground, false)] {
+        let playback = check(&lesson, json, true).config.playback;
+        assert!(playback.audio_buffering && playback.audio_reports && !playback.audio_ticks);
+        assert_eq!(playback.remote_seek, remote);
+    }
+    let links = exact_core_link::dynamic(StyleColumn::Web);
+    for leaf in [r#"video "clip.mp4""#, "column"] {
+        let plan = compile(&format!("{leaf} waiting=toggle")).unwrap();
+        assert!(exact_core_link::admit_ios(&plan, false).is_err());
+        assert!(!exact_core_plan::native_tables::uses_player_events(&plan));
+        for host in [AdmissionHost::AndroidCanvas, AdmissionHost::AppKit] {
+            let missing = links.admit_on(host, &plan, |_, _| {}).unwrap().missing;
+            assert_eq!(missing.len(), 1, "{leaf}: {missing:?}");
+            assert!(missing.contains_key("handlers.event.waiting"));
+        }
+        let errors = crate::admit_ios_plan(&plan, dir.path(), true).unwrap_err();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].key.as_deref(), Some("handlers.audio-target"));
+    }
     let check_playback = |selected: &Selected, background: bool, mix: bool| {
         use exact_apple_stamp::plist::{render_info_plist, PlistOptions};
+        assert!(!selected.config.playback.remote_seek);
         let swift = selected.config.playback.swift();
         assert!(swift.contains(&format!("background = {background}")));
         assert!(swift.contains(&format!("mix = {mix}")));

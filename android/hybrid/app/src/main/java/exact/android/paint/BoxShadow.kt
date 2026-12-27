@@ -73,7 +73,7 @@ open class ShadowHost : StatusHost() {
         inset: Boolean = false,
     ) {
         val layers = shadows[n] ?: return
-        val opacity = if (overlay == null) 1f else n.opacity * (overlay.transformFor(n.id)?.opacity ?: 1f)
+        val opacity = if (overlay == null) 1f else overlay.transformFor(n.id).drawnOpacity(n.opacity)
         // The first layer is on top.
         for (i in layers.indices.reversed()) if (layers[i].inset == inset) drawLayer(canvas, p, n, layers[i], w, h, opacity)
     }
@@ -101,11 +101,12 @@ open class ShadowHost : StatusHost() {
         if (s.inset || spread != 0f) {
             val radii = p.outerRadii(n)
             insetRadii(radii, w, h, top, w - right, h - bottom, left)
+            if (s.inset) {
+                path.setInnerBox(left, top, right, bottom, radii)
+                canvas.clipPath(path)
+            }
             path.rewind()
             if (s.inset) {
-                path.addRoundRect(left, top, right, bottom, radii, Path.Direction.CW)
-                canvas.clipPath(path)
-                path.rewind()
                 // The shape is a frame. Its outer edge stays out of sight, blur included.
                 val edge = abs(x) + abs(y) + abs(spread) + 2 * s.blur * p.density + 1f
                 path.addRect(left - edge, top - edge, right + edge, bottom + edge, Path.Direction.CW)
@@ -116,10 +117,11 @@ open class ShadowHost : StatusHost() {
                 val t = if (r < spread) 1f - r / spread else 0f
                 radii[i] = (r + spread * (1f - t * t * t)).coerceAtLeast(0f)
             }
-            if (open) path.addRoundRect(
-                left - spread, top - spread, right + spread, bottom + spread, radii,
-                if (s.inset) Path.Direction.CCW else Path.Direction.CW,
-            )
+            if (open && s.inset) {
+                path.subtractInnerBox(left - spread, top - spread, right + spread, bottom + spread, radii)
+            } else if (open) {
+                path.addRoundRect(left - spread, top - spread, right + spread, bottom + spread, radii, Path.Direction.CW)
+            }
         }
         val paint = brush ?: Paint(Paint.ANTI_ALIAS_FLAG).also { brush = it }
         if (s.blur > 0f) {

@@ -38,7 +38,8 @@ fn features(view: &str) -> Vec<String> {
 
 #[test]
 fn an_update_lists_each_feature_that_its_apk_would_leave_undrawn() {
-    let own = features("text \"More\"");
+    // Text that names a feature's key does not ask for the feature.
+    let own = features("text \"Read exact-backdrop-color and exact-backdrop-filter\"");
     for (view, feature) in [
         ("box width=40 height=40 box-shadow=\"0 2px 4px #000000\"", "--has-box-shadows"),
         ("box width=40 height=40 border-width=2 border-style=\"dashed\" border-color=\"#000000\"", "--has-border-patterns"),
@@ -46,13 +47,17 @@ fn an_update_lists_each_feature_that_its_apk_would_leave_undrawn() {
         ("box width=40 height=40 filter=\"blur(4px)\"", "--has-image-blur"),
         ("button \"b\" press=go -exact-press-opacity=0.5", "--has-press-feedback"),
         ("box width=40 height=40:\n        :hover:\n          opacity=0.5", "--has-hover-look"),
+        ("dialog id=\"b\" aria-label=\"b\":\n        ::backdrop:\n          background-color=\"#00000066\"", "--has-dialog-backdrop"),
         ("text \"b\" text-decoration=\"underline\"", "--has-text-decoration"),
         ("text \"b\" text-box-trim=\"trim-both\"", "--has-text-box"),
         ("text \"b\" letter-spacing=3", "--has-font-typography"),
         ("text:\n        text \"a\"\n        text \"b\" padding-left=8", "--has-paragraphs"),
+        ("column user-select=\"text\":\n        text \"b\"", "--has-text-groups"),
         ("text \"b\" user-select=\"text\"", "--has-text-selection"),
         ("button \"b\" press=go contextmenu=go", "--has-context-menus"),
         ("text \"**b**\" markup=\"markdown\"", "--has-markdown"),
+        ("select aria-label=\"b\":\n        optgroup label=\"c\":\n          option \"d\" value=\"d\"", "--has-option-groups"),
+        ("select aria-label=\"b\":\n        option value=\"c\":\n          text \"c\"\n          text \"d\"", "--has-option-lines"),
     ] {
         assert!(!own.iter().any(|name| name == feature), "{feature}");
         assert!(features(view).iter().any(|name| name == feature), "{view}");

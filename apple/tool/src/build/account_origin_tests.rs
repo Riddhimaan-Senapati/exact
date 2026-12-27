@@ -253,6 +253,7 @@ fn an_ios_account_app_that_can_open_another_window_shares_its_origin() {
             origin: &origin,
             button_hints: false,
             access_options: false,
+            access_focus: false,
             press_detail: false,
             context_events: false,
             popover_side: false,
@@ -918,6 +919,34 @@ fn account_product_accepts_bundled_typescript_and_images_together() {
     assert!(super::selected(app.path()).unwrap_err().contains("welcome"));
 }
 
+#[test]
+fn an_account_collection_keeps_only_granted_secrets_from_app_ts() {
+    let app = account_app_with(&[
+        ("  resource account =", "  resource greeting = welcome() as shape Profile else empty(subject=\"\")\n  resource account ="),
+        ("      button \"Sign in\"", "      text greeting.subject\n      button \"Sign in\""),
+    ]);
+    let source = r#"import {read} from "exact:secrets";
+export const grants = "secret.keep totp.entries";
+export async function welcome() { return {subject: await read("totp.entries") === null ? "" : "kept"} }"#;
+    let manifest = contract::Manifest::read(app.path()).unwrap();
+    let resolve = |text: &str| {
+        fs::write(app.path().join("app.ts"), text).unwrap();
+        let action = BuildAction::LinkPath {
+            core: true,
+            out: None,
+        };
+        admit(app.path(), &manifest, action, Options::release(true))
+            .map(|(_, app)| app.origin.unwrap().account_secrets)
+            .map_err(|why| why.to_string())
+    };
+    assert!(resolve(source).unwrap());
+    let denied =
+        resolve(&source.replace("secret.keep totp.entries", "secret.keep other")).unwrap_err();
+    assert!(denied.contains("totp.entries"), "{denied}");
+    let reserved = resolve(&source.replace("totp.entries", "auth.access_token")).unwrap_err();
+    assert!(reserved.contains("reserved"), "{reserved}");
+}
+
 /// A sign-in app that keeps files of the account from `app.ts`.
 fn files_app(edits: &[(&str, &str)]) -> tempfile::TempDir {
     let mut all = vec![
@@ -1061,6 +1090,7 @@ fn associated_domains_resident_refusal_names_a_supported_link() {
             r#"text "Test""#,
             link,
         ),
+        ("mailClient", "mailto", r#"text "Test""#, link),
         (
             "associatedDomains",
             "applinks:example.org",
@@ -1068,8 +1098,11 @@ fn associated_domains_resident_refusal_names_a_supported_link() {
             "exact-apple-tool build simulator --app ./app.contract development core",
         ),
     ] {
-        let manifest = serde_json::json!({"app":{"id":"org.example.test","name":"Test"},
+        let mut manifest = serde_json::json!({"app":{"id":"org.example.test","name":"Test"},
             "host":{"ios":{(field):[value]}}});
+        if field == "mailClient" {
+            manifest["host"]["ios"] = serde_json::json!({"mailClient":true,"urlSchemes":[value]});
+        }
         fs::write(dir.join("app.json"), manifest.to_string()).unwrap();
         fs::write(
             dir.join("app.contract"),

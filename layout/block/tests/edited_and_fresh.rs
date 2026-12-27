@@ -12,6 +12,8 @@ mod asked_widths;
 mod baseline_rows;
 #[path = "edited_and_fresh/contained_edits.rs"]
 mod contained_edits;
+#[path = "edited_and_fresh/content_heights.rs"]
+mod content_heights;
 #[path = "edited_and_fresh/declined.rs"]
 mod declined;
 #[path = "edited_and_fresh/edges.rs"]
@@ -28,6 +30,8 @@ mod least_sizes;
 mod long_lists;
 #[path = "edited_and_fresh/order.rs"]
 mod order;
+#[path = "edited_and_fresh/percent_of_vertical_text.rs"]
+mod percent_of_vertical_text;
 #[path = "edited_and_fresh/random.rs"]
 mod random;
 #[path = "edited_and_fresh/records.rs"]
@@ -38,6 +42,8 @@ mod repeated_edits;
 mod scene;
 #[path = "edited_and_fresh/shown_again.rs"]
 mod shown_again;
+#[path = "edited_and_fresh/shown_items.rs"]
+mod shown_items;
 #[path = "edited_and_fresh/two_roots.rs"]
 mod two_roots;
 #[path = "edited_and_fresh/wrapping_columns.rs"]
@@ -315,6 +321,8 @@ fn turns(space: &ConstraintSpace, root: &Node, edits: &[Edit], how: Lay) -> (Vec
             &mut now,
             &mut placed,
         );
+        let proof = |&(_, id): &(NodeKey, FragmentId)| job.arena().with(id, |f| f.proof);
+        PROOFS.with_borrow_mut(|all| all.push(placed.iter().map(proof).collect()));
         // The deepest boxes first, so that those above are looked for.
         for (node, id) in placed.into_iter().rev() {
             assert_eq!(job.accepted_fragment(node), Some(id), "{node:?}");
@@ -327,6 +335,9 @@ fn turns(space: &ConstraintSpace, root: &Node, edits: &[Edit], how: Lay) -> (Vec
 std::thread_local! {
     /// How often texts were measured.
     static MEASURED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// What each layout knows of the height of each box.
+    static PROOFS: std::cell::RefCell<Vec<Vec<HeightProof>>> =
+        const { std::cell::RefCell::new(vec![]) };
     /// What the boxes of each layout were charged, with those asked only for their widths.
     static SPENT: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(vec![]) };
 }

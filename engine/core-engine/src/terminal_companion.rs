@@ -13,6 +13,7 @@ use exact_core_plan::BindingKey;
 use exact_engine_api::FieldAction;
 use exact_schema::{AxisOffer, OverflowWrap, TextMeasureRequest, WhiteSpace};
 
+mod details;
 mod facts;
 pub use facts::*;
 
@@ -232,7 +233,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     return true;
                 }
             }
-            if negative_tab_index(row) != prev.negative_tab_index
+            if carried_int(row, PropId::TabIndex) != prev.tab_index
                 || carried_bool(row, PropId::RetainFocus) != prev.retain_focus
                 || carried_str(row, PropId::Dataset) != prev.dataset
                 || menu_action(row).as_ref().map(|(t, h)| (t, *h))
@@ -276,6 +277,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 || paint.as_ref().and_then(|p| p.colour_scope()) != previous.scopes.get(&node_num).copied()
                 || reader.reader_extended(row.id).and_then(|e| e.content_insets()) != previous.insets.get(&node_num).copied()
                 || carried_bool(row, PropId::Destructive) != prev.destructive
+                || button_style(row) != prev.button_style
             {
                 return true;
             }
@@ -297,9 +299,17 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     return true;
                 }
             }
-            let next = paint.and_then(|p| p.opacity).unwrap_or(opacity);
+            let next = paint.as_ref().and_then(|p| p.opacity).unwrap_or(opacity);
             if next.to_bits() != prev.opacity.to_bits() {
                 return true;
+            }
+            #[cfg(not(any(target_os = "ios", target_os = "android", exact_no_scene_colours)))]
+            {
+                let (sites, core) = (&self.view.sites, session.core());
+                let held = sites.held_looks(core, row, site, paint.as_ref(), next);
+                if held.as_ref() != prev.held.as_deref() {
+                    return true;
+                }
             }
         }
         false
@@ -317,10 +327,12 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 let (name, args) = match cmd {
                     #[cfg(exact_mac_text_export)]
                     TextExport(..) => continue,
-                    #[cfg(all(exact_native, any(exact_android_frames, exact_mac_frames)))]
+                    #[cfg(all(exact_native, any(exact_android_frames, exact_document_commands)))]
                     Frame(..) => continue,
                     #[cfg(any(not(exact_core_product), exact_audio_reports, exact_media_seek))]
                     SeekMedia(..) => continue,
+                    #[cfg(exact_canvas_capture)]
+                    CaptureCanvas(..) => continue,
                     #[cfg(exact_motion_transaction)]
                     StillTransitions => continue,
                     #[cfg(exact_motion_results)]
@@ -382,11 +394,12 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         modal_node: Option<u32>,
         chord: &str,
     ) -> Result<bool, String> {
-        self.dispatch_display_key(node, modal_node, chord, None)
+        self.dispatch_display_key(node, modal_node, chord, None, 0)
     }
 
     /// Desktop input has a key name, separate Shift, Control, Alt and Meta
-    /// states, and a repeat flag. A terminal supplies one encoded chord.
+    /// states, and a repeat flag. A terminal supplies one encoded chord. `locks` has the bits
+    /// `CAPS_LOCK` and `NUM_LOCK`.
     ///
     /// The key goes from the focused element out, as on macOS (`dispatch_routed_key`).
     pub fn dispatch_display_key(
@@ -395,6 +408,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         modal_node: Option<u32>,
         key: &str,
         stroke: Option<([bool; 4], bool)>,
+        locks: u8,
     ) -> Result<bool, String> {
         let Some(session) = self.session.as_ref() else {
             return Ok(false);
@@ -437,6 +451,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 .position(|(_, action)| !passes.contains(action));
             route.truncate(last.map_or(route.len(), |at| at + 1));
         }
+        // The answer to an earlier key says nothing about this one.
+        let session = self.session.as_mut().expect("a session delivers the key");
+        session.drain_named_commands("preventDefault");
         let cmds_before = session.commands().len();
         let font_before = session.root_font_preference();
         let modals_before = session.open_modals().map(<[String]>::to_vec);
@@ -446,15 +463,17 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             if at > 0 && !self.key_goes_on(target, slot, modals_before.as_deref()) {
                 break;
             }
-            let turn = self
-                .session
-                .as_mut()
-                .expect("a session delivers the key")
-                .dispatch_terminal_key(slot, key, || match stroke {
-                    Some((held, repeat)) => {
-                        crate::carried::keyboard_record(key, held, ("", repeat, false))
-                    }
-                    None => crate::carried::keyboard_event(key, None).1,
+            let session = self.session.as_mut().expect("a session delivers the key");
+            let facts = session.key_facts(target, locks);
+            let turn = session
+                .dispatch_terminal_key(slot, key, || {
+                    let record = match stroke {
+                        Some((held, repeat)) => {
+                            crate::carried::keyboard_record(key, held, ("", repeat, false))
+                        }
+                        None => crate::carried::keyboard_event(key, None).1,
+                    };
+                    exact_core_plan::with_facts(record, facts)
                 })
                 .map_err(|e| format!("key dispatch failed: {e:?}"))?;
             changed.extend(turn);
@@ -504,14 +523,6 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     pub fn terminal_dialog_event(&mut self, node: u32, cancel: bool) -> Result<(), String> {
         use EventKind::{Cancel, Close};
         self.companion_event(node, if cancel { Cancel } else { Close }, None)
-    }
-
-    /// Whether an item opens the dialog (LLP 1259.003).
-    pub fn binds_dialog(&self, node: u32) -> bool {
-        let close = self
-            .mounted_node(node)
-            .and_then(|(session, id)| session.handler_row(id, EventKind::Close));
-        close.is_some_and(|row| exact_core_plan::closes_bound_dialog(&self.plan, &row))
     }
 
     pub fn terminal_handles_field(&self, node: u32, action: &FieldAction) -> bool {
@@ -675,12 +686,18 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         self.companion_event(node, EventKind::Change, Some(Value::str(text)))
     }
 
-    pub fn terminal_focus(&mut self, node: u32, entered: bool) -> Result<(), String> {
+    /// `other` is the node and generation of the other element of the move.
+    pub fn terminal_focus(
+        &mut self,
+        node: u32,
+        entered: bool,
+        other: Option<(u32, u32)>,
+    ) -> Result<(), String> {
         let Some((_, id)) = self.mounted_node(node) else {
             return Ok(());
         };
         let route = self
-            .focus_route(id, entered, None)
+            .focus_route(id, entered, self.focus_other(other, entered))
             .map_err(|e| format!("invalid focus target: {e:?}"))?;
         for (slot, event, payload) in route {
             if self.focus_listener_live(slot) {
@@ -727,8 +744,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         };
         // A mouse without a pressure sensor reports 0.5 while a button is down.
         let (buttons, pressure) = if sample.pressed { (1., 0.5) } else { (0., 0.) };
-        let primary = self.plan.names_primary().then_some(Value::Bool(true));
-        let character = self.plan.names_character().then_some(Value::NONE);
+        let session = self.session.as_ref().ok_or("no session")?;
+        let id = self.view.numbers.resolve(&session.reader(), node);
+        let facts = id.map_or_else(Vec::new, |id| session.pointer_facts(id, [0.; 2]));
         let record = super::input::pointer_record(
             "mouse",
             sample.border.map(f64::from),
@@ -737,7 +755,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             buttons,
             pressure,
             sample.modifiers,
-            [primary, character],
+            facts,
         );
         self.companion_dispatch(node, event, None, &[record])
     }
@@ -810,6 +828,69 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             return;
         }
         self.publish_turn(self.router_changed(changed));
+        #[cfg(exact_dynamic_host)]
+        self.settle_closed_dialogs(&mut Vec::new());
+    }
+
+    /// Run the `close` action of each dialog that an action closed with `close(id)`, on a
+    /// host that takes no dialog commands: no platform reports the close there.
+    #[cfg(exact_dynamic_host)]
+    pub(super) fn settle_closed_dialogs(&mut self, writes: &mut Vec<Write>) {
+        // A `close` action can open and close dialogs too. An endless chain goes on in the
+        // next turn, so that the host can still draw.
+        for _ in 0..64 {
+            if !self.run_close_actions(writes) {
+                break;
+            }
+        }
+    }
+
+    /// Returns whether an action had closed a dialog.
+    #[cfg(exact_dynamic_host)]
+    pub(super) fn run_close_actions(&mut self, writes: &mut Vec<Write>) -> bool {
+        let session = self.session.as_mut();
+        let closed = session.map_or_else(Vec::new, |s| s.take_closed_dialogs());
+        for dialog in &closed {
+            let Some(slot) = self.named_dialog(&dialog.id) else {
+                continue;
+            };
+            let session = self.session.as_ref().expect("committed session");
+            let Some(close) = session.handler_row(slot, EventKind::Close) else {
+                continue;
+            };
+            // With `bind`, the state already holds the item of the new opening (LLP 1259.003).
+            if dialog.reopened && exact_core_plan::closes_bound_dialog(&self.plan, &close) {
+                continue;
+            }
+            let refused = self.log.refused.len();
+            let verdict = self.deliver_action(slot, EventKind::Close, None, writes);
+            if verdict != Verdict::Accepted {
+                // As when a person closes it, the turn keeps what it wrote before.
+                self.log.refused.truncate(refused);
+            }
+        }
+        !closed.is_empty()
+    }
+
+    /// The dialog with this id, though another element can have the id too. Of several dialogs,
+    /// one that nothing covers comes first.
+    #[cfg(exact_dynamic_host)]
+    fn named_dialog(&self, id: &str) -> Option<exact_core::SlotId> {
+        let reader = self.session.as_ref()?.reader();
+        let named = |slot: &exact_core::SlotId| {
+            reader.get(*slot).is_some_and(|row| {
+                let name = row.properties.string(StringProperty::Id);
+                name.is_some_and(|name| name == id)
+                    && crate::input::controls::is_dialog(&row.properties)
+            })
+        };
+        let covered = |slot: &exact_core::SlotId| {
+            let held = self.view.numbers.held(*slot);
+            let node = held.or_else(|| reader.number(*slot));
+            node.is_some_and(|node| self.view.scene.snapshot().inert(node))
+        };
+        let dialogs = self.mounted_slots(&reader).filter(named);
+        dialogs.min_by_key(covered)
     }
 
     /// Drain only editor requests. Dialog effects still belong to the modal presenter.
@@ -1028,9 +1109,19 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 let control = site_info.and_then(|(_, site)| self.view.sites.control(site));
                 meta.preferences = preferences(row, control, colour);
             }
-            if let Some(opacity) = paint.and_then(|p| p.opacity) {
+            if let Some(opacity) = paint.as_ref().and_then(|p| p.opacity) {
                 meta.opacity = opacity;
             }
+            #[cfg(not(any(target_os = "ios", target_os = "android", exact_no_scene_colours)))]
+            {
+                let (core, paint) = (session.core(), paint.as_ref());
+                let looks = |(_, site)| sites.held_looks(core, row, site, paint, meta.opacity);
+                meta.held = site_info.and_then(looks).map(Box::new);
+            }
+            let holds = self.view.fades && (self.view.moves || !item.children.is_empty());
+            meta.opacity_varies = site_info.filter(|_| holds).is_some_and(|(_, site)| {
+                crate::terminal_motion::opacity_varies(&self.plan, site.declaration)
+            });
             if let Some(ext) = reader.reader_extended(slot_id) {
                 if let Some(scroll) = ext.scroll() {
                     meta.content_bottom = Some(scroll.overflow_bottom as f32 / 64.0);

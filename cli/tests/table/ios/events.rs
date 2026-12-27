@@ -59,7 +59,7 @@ fn linux_and_windows_refuse_compositionstart() {
 }
 
 #[test]
-fn pointercancel_needs_the_web_windows_or_a_range_on_linux() {
+fn pointercancel_needs_the_web_android_windows_or_a_range_on_linux() {
     let app = |handles: &str, around: &str| {
         format!(
             r#"component App:
@@ -95,7 +95,7 @@ fn pointercancel_needs_the_web_windows_or_a_range_on_linux() {
         let (admitted, text) = check(host, &app(press, "gap=0"));
         assert_eq!(
             admitted,
-            matches!(host, "web" | "linux" | "windows"),
+            matches!(host, "web" | "linux" | "android" | "windows"),
             "{host} {text}"
         );
         for part in ["pointercancel", "the value from its last `change`"] {
@@ -174,6 +174,53 @@ fn markdown_block_moves_need_a_web_or_apple_entry() {
         );
         let hint = finding(&out, key).unwrap().expected.as_deref().unwrap();
         assert!(hint.contains("web, iOS or macOS") && hint.contains("Remove"));
+    }
+}
+
+#[test]
+fn grapheme_boundary_needs_an_apple_text_limit() {
+    let check = |host: &str, field: &str| {
+        let source = format!(
+            r#"component App:
+  state draft = ""
+  action edit(value: string):
+    draft = value
+  view:
+    {field} placeholder="Draft" aria-label="Draft" value=draft input=edit -exact-maxlength-boundary="grapheme"
+"#
+        );
+        run(
+            &format!("exact check {host}"),
+            &[("app.contract", source.as_bytes())],
+        )
+        .0
+        .findings
+    };
+    for host in ["ios", "macos", "web", "android", "linux", "windows"] {
+        let errors = check(host, "textarea maxlength=2");
+        if matches!(host, "ios" | "macos") {
+            assert!(errors.is_empty(), "{host} {errors:?}");
+        } else {
+            assert!(
+                errors
+                    .iter()
+                    .any(|f| f.message.contains("Remove `-exact-maxlength-boundary`")),
+                "{host} {errors:?}"
+            );
+        }
+    }
+    for field in [
+        "input",
+        "input type=\"number\" maxlength=2",
+        "input type=\"email\" multiple=true maxlength=2",
+    ] {
+        let errors = check("ios", field);
+        assert!(
+            errors
+                .iter()
+                .any(|f| f.message.contains("-exact-maxlength-boundary")),
+            "{field} {errors:?}"
+        );
     }
 }
 
@@ -315,5 +362,43 @@ fn a_pan_that_starts_at_one_side_needs_the_web() {
                 .any(|f| f.message.contains("Set `-exact-pan-start` to `auto`")),
             "{wrong} {findings:?}"
         );
+    }
+}
+
+#[test]
+fn keyboard_accessory_needs_an_ios_textarea() {
+    for host in ["ios", "web", "android", "macos", "linux", "windows"] {
+        let (report, _) = run(
+            &format!("exact check {host}"),
+            &[
+                (
+                    "app.contract",
+                    br#"component App:
+  state words = ""
+  view:
+    textarea bind=words placeholder="Words" aria-label="Words" -exact-keyboard-accessory="done"
+"#,
+                ),
+                (
+                    "app.json",
+                    include_bytes!("../../../../apps/hello/app.json"),
+                ),
+            ],
+        );
+        assert_eq!(
+            report.exit_code,
+            i32::from(host != "ios"),
+            "{host} {report:?}"
+        );
+        if host != "ios" {
+            assert!(
+                report
+                    .findings
+                    .iter()
+                    .any(|d| d.message.contains("-exact-keyboard-accessory")
+                        && d.message.contains("Omit")),
+                "{host} {report:?}"
+            );
+        }
     }
 }

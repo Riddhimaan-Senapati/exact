@@ -15,9 +15,13 @@ use alloc::{
 pub mod app;
 #[cfg(not(exact_core_no_std))]
 pub use app::{ExactApp, NavSnapshot, WindowWaker, NAV_SNAPSHOT_SCHEMA};
+#[cfg(all(exact_native, exact_dialog_backdrop))]
+mod backdrops;
 #[cfg(any(exact_native, exact_engine_development))]
 mod bar;
 mod border;
+#[cfg(all(exact_native, exact_android_slider))]
+mod slider_parts;
 pub use border::inset_rgba;
 mod carried;
 #[cfg(not(exact_core_no_std))]
@@ -82,15 +86,19 @@ pub mod ibex_carrier;
 mod image_sizes;
 #[cfg(not(exact_core_no_std))]
 pub use image_sizes::{CaptionAxis, ImageNodeRow, VectorNodeRow};
+#[cfg(exact_canvas_capture)]
+mod canvas_capture;
 #[cfg(all(not(exact_core_no_std), feature = "typed-drag"))]
 pub mod drag;
 #[cfg(any(exact_native, all(feature = "form-controls", not(exact_core_no_std))))]
 pub mod forms;
+#[cfg(exact_canvas_capture)]
+pub use canvas_capture::CanvasCapture;
 #[cfg(not(exact_core_no_std))]
 mod host_commands;
 #[cfg(all(
     exact_native,
-    any(exact_android_frames, exact_mac_frames),
+    any(exact_android_frames, exact_document_commands),
     not(exact_core_no_std)
 ))]
 pub use host_commands::FrameCommand;
@@ -134,6 +142,10 @@ mod range_commits;
     any(not(exact_core_product), exact_text_ranges)
 ))]
 pub use range_commits::RangeCommit;
+#[cfg(all(not(exact_core_no_std), any(not(exact_core_product), exact_activities)))]
+mod activity_sends;
+#[cfg(all(not(exact_core_no_std), any(not(exact_core_product), exact_activities)))]
+pub use activity_sends::ActivitySend;
 #[cfg(exact_motion_results)]
 mod motion_results;
 #[cfg(not(exact_native))]
@@ -203,6 +215,9 @@ mod terminal_reload;
 #[cfg(not(exact_core_no_std))]
 pub use exact_core_plan::CarryReport;
 #[cfg(not(exact_core_no_std))]
+#[cfg(not(any(target_os = "android", target_os = "ios", exact_no_scene_colours)))]
+pub use publication::HeldLooks;
+#[cfg(not(exact_core_no_std))]
 pub use terminal_companion::{
     fit_field, DesktopCommand, FieldPreferences, ParagraphFacts, SnapFacts, TerminalCompanion,
     TerminalNodeMeta, TerminalSurfaceSample,
@@ -257,6 +272,16 @@ pub type Counters = (
     exact_core::demand::DemandCounters,
 );
 
+#[cfg(all(exact_native, not(exact_core_no_std)))]
+#[derive(PartialEq)]
+enum NativeDelivery {
+    Ordinary,
+    /// Ends a use of a control that took input when this was posted.
+    Finish,
+    /// A later opening of the bound dialog reached the screen first.
+    RetiredClose,
+}
+
 struct QueuedInput {
     arrival_ms: Option<f64>,
     event: Event,
@@ -264,9 +289,8 @@ struct QueuedInput {
     secure: bool,
     #[cfg(not(exact_core_no_std))]
     captured: bool,
-    /// Ends a use of a control that took input when this was posted.
     #[cfg(all(exact_native, not(exact_core_no_std)))]
-    finishes: bool,
+    delivery: NativeDelivery,
     #[cfg(not(exact_core_no_std))]
     wake: Option<(ArmedDeadline, f64)>,
     #[cfg(not(exact_core_no_std))]
@@ -1068,7 +1092,11 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         #[cfg(not(exact_core_no_std))]
         let admitted = match queued.event {
             #[cfg(exact_native)]
-            Event::Shown { input, .. } if queued.finishes && self.finishes_use(&input) => {
+            _ if queued.delivery == NativeDelivery::RetiredClose => Err(Verdict::Dropped),
+            #[cfg(exact_native)]
+            Event::Shown { input, .. }
+                if queued.delivery == NativeDelivery::Finish && self.finishes_use(&input) =>
+            {
                 Ok(*input)
             }
             event => self.admit_shown_input(event, queued.captured),

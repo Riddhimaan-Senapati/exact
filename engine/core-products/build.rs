@@ -114,6 +114,8 @@ fn main() {
             fs::write(output.join("grouped-button.mac.rs"), mac).unwrap();
             let mac = emit_appkit_development(&plan, false, false, true, false).unwrap();
             fs::write(output.join("grouped-button.mac-development.rs"), mac).unwrap();
+            let ios = emit_uikit_development(&plan, false, false, true, false).unwrap();
+            fs::write(output.join("grouped-button.ios-development.rs"), ios).unwrap();
         }
         write(name, "links", plan, native);
     }
@@ -125,6 +127,9 @@ fn main() {
         fs::write(output.join(format!("{name}.android.rs")), android).unwrap();
         write(name, "links", plan, true);
     }
+    println!("cargo:rerun-if-changed=fixtures/dials");
+    let dials = contract::compile_path("fixtures/dials/app.contract".as_ref()).unwrap();
+    write("dials", "links", dials, false);
     for (name, plan) in android_cases::products() {
         let links = exact_core_link::emit_android(&plan).unwrap_or_else(|e| panic!("{name}: {e}"));
         fs::write(output.join(format!("{name}.links.rs")), links).unwrap();

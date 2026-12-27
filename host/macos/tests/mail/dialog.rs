@@ -77,6 +77,17 @@ fn input_labels() {
 }
 
 #[test]
+#[ignore = "reads the value of a button beside its name in an AppKit window"]
+fn button_value() {
+    exercise_list_fixture(
+        false,
+        "ButtonValue",
+        include_str!("../../../../apple/tool/tests/accessibility/button-value.contract"),
+        include_str!("ButtonValueWindow.swift"),
+    );
+}
+
+#[test]
 #[ignore = "reads merged summaries in an AppKit window as their background and count change"]
 fn merged_names() {
     exercise_list_fixture(
@@ -173,7 +184,10 @@ fn press_look() {
             worker,
             "PressLook",
             include_str!("press-look.contract"),
-            include_str!("PressLook.swift"),
+            concat!(
+                include_str!("PressRecorder.swift"),
+                include_str!("PressLook.swift")
+            ),
         );
     }
 }

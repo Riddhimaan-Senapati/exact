@@ -654,6 +654,7 @@ impl CoreLayoutDriver {
             || expansion.is_some()
             || padding.is_some()
             || style.reads_controller_margins()
+            || style.reads_list_margins()
             || is_math
             || self.asides.iter().any(|held| held.id == id))
         {
@@ -1090,6 +1091,24 @@ impl LayoutDriver for CoreLayoutDriver {
             self.mark_nested_tables();
         }
         Ok(Some(shared))
+    }
+
+    fn move_box(
+        &mut self,
+        id: SlotId,
+        from: &ComputedStyle,
+        to: &Rc<ComputedStyle>,
+    ) -> Result<bool, CoreFault> {
+        unmounted!(self, "move_box");
+        let Some((key, solved)) = self.moved(id, from, to) else {
+            return Ok(false);
+        };
+        self.save_meta(id);
+        self.nodes.find_mut(&slot_key(id)).unwrap().style = to.clone();
+        system_spacing! { self.mark_spacing(id); }
+        self.set_solver_style(key, Rc::new(solved));
+        self.table_on_style(id, LayoutKind::Container);
+        Ok(true)
     }
 
     #[cfg(any(

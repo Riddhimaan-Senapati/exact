@@ -138,7 +138,7 @@ internal class NativeHandoff(private val scene: SceneState, private val canvas: 
             return 0
         }
         if (LAYOUT_PANS && hasLayoutPan(scene, id, root, dx, dy)) return HANDOFF_PAN
-        return scrollableAncestorAxes(scene, id, root)
+        return scrollableAncestorAxes(scene, id, root, down = dy > 0f)
     }
 }
 
@@ -161,10 +161,7 @@ internal class NativeBinding(
     var topPx: Int = Int.MIN_VALUE
     var widthPx: Int = -1
     var heightPx: Int = -1
-    var rTLPx: Float = -1f
-    var rTRPx: Float = -1f
-    var rBRPx: Float = -1f
-    var rBLPx: Float = -1f
+    var radiiPx: FloatArray? = null
     var alpha: Float = 1f
     var scale: Float = 1f
     var scaleY: Float = 1f
@@ -196,6 +193,11 @@ internal class NativeBinding(
         }
     }
 
+    val isOverlay get() = instance is ExactNativeInstance.WindowOverlay
+
+    /** Whether the view lies behind the canvas, which leaves a hole for it. */
+    val showsThroughCanvas get() = !isHidden && instance != null && !isOverlay
+
     /**
      * Move [canvas] from the fractional box of the node to the whole pixels of this view, so that its
      * hole shows neither the window beside the view nor the canvas over it, and cut out the boxes in
@@ -207,9 +209,14 @@ internal class NativeBinding(
         val dy = topPx - box.topDp * density
         val sx = widthPx / (box.widthDp * density)
         val sy = heightPx / (box.heightDp * density)
-        val fits = !box.isUpright() || dx == 0f && dy == 0f && sx == 1f && sy == 1f
+        val clip = if (box.isUpright()) clipRect else null
+        val fits = !box.isUpright() || clip == null && dx == 0f && dy == 0f && sx == 1f && sy == 1f
         val save = if (fits) -1 else canvas.save()
         if (!fits) canvas.translate(dx, dy)
+        // A fractional ancestor clip can clear part of a pixel outside the native viewport.
+        if (clip != null) {
+            canvas.clipRect(clip.left.toFloat(), clip.top.toFloat(), clip.right.toFloat(), clip.bottom.toFloat())
+        }
         val clipped = scratch.clipOutAll(canvas, canvasPunchExclusions, density, widthPx.toFloat(), heightPx.toFloat())
         if (fits) return clipped
         canvas.scale(sx, sy)
@@ -278,8 +285,8 @@ internal class NativeBinding(
         val h = heightPx.toFloat()
         val alpha = (opacity * 255f).roundToInt().coerceIn(0, 255)
         val save = if (alpha < 255) canvas.saveLayerAlpha(0f, 0f, w, h, alpha) else canvas.save()
-        if (maxOf(rTLPx, rTRPx, rBRPx, rBLPx) > 0.5f) {
-            val radii = floatArrayOf(rTLPx, rTLPx, rTRPx, rTRPx, rBRPx, rBRPx, rBLPx, rBLPx)
+        val radii = radiiPx
+        if (radii != null) {
             canvas.clipPath(Path().apply { addRoundRect(0f, 0f, w, h, radii, Path.Direction.CW) })
         } else {
             canvas.clipRect(0f, 0f, w, h)
