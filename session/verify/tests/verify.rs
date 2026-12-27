@@ -665,3 +665,60 @@ fn seeded_unmapped_entry_keeps_termination_open() {
     assert!(obligation.contains("widget `bounds`") && obligation.contains("source map"), "{claim}");
     states_every_fact(&observed).unwrap();
 }
+
+#[test]
+fn a_package_shape_needs_no_provider_but_a_call_does_even_before_the_walk_makes_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    let write = |path: &str, text: &str| std::fs::write(app.join(path), text).unwrap();
+    std::fs::create_dir_all(app.join("node_modules/meter")).unwrap();
+    write("app.json", r#"{"app":{"id":"test.reading","name":"Reading"},"packages":["meter"]}"#);
+    write("package.json", r#"{"name":"reading","dependencies":{"meter":"1.0.0"}}"#);
+    write("node_modules/meter/package.json", r#"{"name":"meter","exports":"./exact.json"}"#);
+    write(
+        "node_modules/meter/exact.json",
+        r#"{"kind":"interface","name":"meter","shapes":{"Reading":{"label":"string"}},"names":[{"send":"inspect","answers":"Reading"}]}"#,
+    );
+    let source = r#"use Reading from "meter"
+component App:
+  state sample: Reading = Reading(label="Ready")
+  view:
+    text sample.label
+"#;
+    let opts = Options { depth: 0, ..Options::default() };
+    write("app.contract", source);
+    let shape = receipt(app, &opts);
+    assert!(
+        shape.world().iter().any(|s| s.contains("interface `meter` declares names")),
+        "{shape}"
+    );
+    assert!(!shape.to_string().contains("protocol-coverage: not proven"), "{shape}");
+    write(
+        "app.contract",
+        r#"use Reading, inspect from "meter"
+component App:
+  mutation result as shape Reading
+  action read:
+    send result = inspect()
+  view:
+    button "Read" press=read
+"#,
+    );
+    let Err(exact_session_verify::Refusal::Unsupported(why)) =
+        verify(app, &opts, exact_session::built_carrier(), None)
+    else {
+        panic!("the host-only operation must still require a provider")
+    };
+    assert!(why.contains("call to `inspect` from `meter`"), "{why}");
+
+    std::fs::create_dir_all(app.join("modules/desk")).unwrap();
+    write("app.json", r#"{"app":{"id":"test.desk","name":"Desk"},"packages":["local/desk"]}"#);
+    write("modules/desk/module.contract", "module:\n  async ask() -> string\n");
+    write("app.contract", LOCAL);
+    let call = receipt(app, &opts);
+    assert!(
+        call.world().iter().any(|s| s.contains("not modeled: native module `local/desk`")),
+        "{call}"
+    );
+    assert!(call.to_string().contains("protocol-coverage: not proven"), "{call}");
+}

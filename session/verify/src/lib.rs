@@ -480,11 +480,35 @@ fn walked(
         Some(exact) if exact.starts_with("@exact/") => exact.to_string(),
         _ => id.to_string(),
     };
-    let mut reached_packages: BTreeSet<String> =
-        plan.modules.iter().map(|m| package(plan.str(m.package))).collect();
+    // A shape import loads every declaration in its interface. The plan records
+    // the calls, views and bound events even when the walk stops before a press.
+    let mut reached_packages: BTreeSet<String> = plan
+        .modules
+        .iter()
+        .map(|m| m.package)
+        .chain(plan.views.iter().map(|v| v.package))
+        .chain(plan.module_events.iter().map(|e| e.package))
+        .map(|id| package(plan.str(id)))
+        .collect();
     if let Some((file, _)) = &program {
+        let mut declared = BTreeSet::new();
         for m in &file.modules {
-            reached_packages.insert(m.package.clone());
+            // Data imports, surfaces and schema commands can bypass the call table.
+            if m.imported
+                || m.data_only
+                || m.handler.is_some()
+                || m.kind == contract_syntax::ModuleKind::Surface
+                || m.request.starts_with("schema:")
+            {
+                reached_packages.insert(package(&m.package));
+            } else {
+                declared.insert(package(&m.package));
+            }
+        }
+        for id in declared.difference(&reached_packages) {
+            world.push(format!(
+                "interface `{id}` declares names but has no native operation in the plan"
+            ));
         }
     }
     if !reached_packages.is_empty() || !options.modeled_protocols.is_empty() {
