@@ -734,6 +734,15 @@ pub fn invalid_handles(plan: &Plan) -> impl Iterator<Item = (u32, &'static str)>
     })
 }
 
+/// Count writes a grouped edge on its text. Row separators and titles are implied.
+fn grouped_count(b: &BindingsRow) -> bool {
+    b.written && b.is_prop(PropId::GroupedRowSeparator)
+}
+
+pub fn has_grouped_counts(plan: &Plan) -> bool {
+    plan.bindings.iter().any(|b| grouped_count(&b))
+}
+
 pub fn has_grouped_rows(plan: &Plan) -> bool {
     plan.bindings.iter().any(|b| grouped_row(&b))
 }
@@ -862,6 +871,12 @@ pub fn resolve_for(plan: &Plan, parse: Option<StyleLink>, host: AdmissionHost) -
             }
             if let Some(edges) = swipe_group(plan, &b) {
                 row.grouped_edges |= edges;
+            } else if matches!(
+                host,
+                AdmissionHost::UIKit | AdmissionHost::AppKit | AdmissionHost::Portable
+            ) && grouped_count(&b)
+            {
+                row.grouped_edges |= 1 << 11;
             } else if grouped_row(&b) {
                 row.grouped_edges |= if crate::literal_value(plan, &b) == Some(Value::Bool(false)) {
                     GROUPED_TITLE
@@ -1071,6 +1086,12 @@ pub(crate) fn may_have_dataset_key(plan: &Plan, node: &NodesRow, key: &str) -> b
     }
 }
 
+/// Whether `key` always holds the literal `value` in the dataset of `node`.
+#[cfg(not(exact_core_no_std))]
+pub(crate) fn is_dataset_value(plan: &Plan, node: &NodesRow, key: &str, value: &str) -> bool {
+    dataset_key::<true>(plan, node, key, Some(value)) == Some(DatasetKey::Present)
+}
+
 fn dataset_key<const PRESENCE: bool>(
     plan: &Plan,
     node: &NodesRow,
@@ -1135,12 +1156,6 @@ pub fn percent_knees(plan: &Plan) -> bool {
             })
         })
     })
-}
-
-/// Whether a clause of a checked gesture is a swipe.
-pub fn swipes(spec: &str) -> bool {
-    spec.split(';')
-        .any(|clause| clause.trim_start().starts_with("swipe"))
 }
 
 pub fn markdown_links(dataset: &str) -> bool {
