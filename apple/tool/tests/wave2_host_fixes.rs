@@ -473,6 +473,8 @@ mod sidebar;
 
 const CHROME_BAR_ITEMS_HARNESS: &str = concat!(
     include_str!("../../glass/ButtonConfiguration.swift"),
+    include_str!("navigation/BackTransition.swift"),
+    include_str!("../../swift/ClockScreen.swift"),
     include_str!("navigation/BarItemScene.swift"),
     include_str!("navigation/BarTitles.swift"),
 );
@@ -567,6 +569,19 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
     );
     let badge_src = fs::read_to_string(&badge_path).unwrap();
     let mut seeds = bar_item_seeds::SEEDS.to_vec();
+    seeds.push(if stdout.contains("CHROME_AUTOMATIC_CLOCK") {
+        (
+            "if #available(iOS 27, *) { return inherited }",
+            "",
+            "the bar disabled automatic clock contrast",
+        )
+    } else {
+        (
+            "return under > 0.18 ? .darkContent : .lightContent",
+            "return under > 0.18 ? .lightContent : .darkContent",
+            "a dark page hid the clock on a light strip",
+        )
+    });
     if stdout.contains("PLACED_COMMANDS_PASSED") {
         seeds.extend_from_slice(bar_item_seeds::MENU_SEEDS);
     }

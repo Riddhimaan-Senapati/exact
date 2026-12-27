@@ -51,9 +51,19 @@ pub(super) const SEEDS: &[(&str, &str, &str)] = &[
             "a page below the top changed the bar",
         ),
         (
-            "return under > 0.18 ? .darkContent : .lightContent",
-            "return under > 0.18 ? .lightContent : .darkContent",
-            "a dark page hid the clock on a light strip",
+            "if held { old.overrideUserInterfaceStyle = outerStyle(nav.view, host) }",
+            "",
+            "the departing page changed colours",
+        ),
+        (
+            "if change.isCancelled, let host, let nav, let from",
+            "if false, let host, let nav, let from",
+            "a cancelled swipe kept the next scheme",
+        ),
+        (
+            "let inherited = super.preferredStatusBarStyle",
+            "let inherited = UIStatusBarStyle.default",
+            "the bar overrode the window clock",
         ),
         (
             "style == .dark ? under > 0.3 : under < 0.1",
@@ -326,7 +336,12 @@ pub(super) const SEEDS: &[(&str, &str, &str)] = &[
             "a badge kept the colours of the app",
         ),
         (
-            "if !changed.isEmpty { refreshChromeBadges(host, nil, nil) }",
+            "if repaint || !changed.isEmpty",
+            "if !changed.isEmpty",
+            "a badge kept the colours of its page",
+        ),
+        (
+            "if repaint || !changed.isEmpty { refreshChromeBadges(host, nil, nil) }",
             "",
             "a badge kept the colours of the app",
         ),

@@ -195,8 +195,9 @@ final class SessionView: UIView {
       #if VIEWPORT
         if viewportCover { root = nil }
       #endif
-      var ground = UIColor.systemBackground
-      if let root, let paint = layers[root] ?? views[root]?.layer,
+      let page = stackGround(self)
+      var ground = page ?? UIColor.systemBackground
+      if page == nil, let root, let paint = layers[root] ?? views[root]?.layer,
         paint.superlayer === layer, !paint.isHidden, paint.opacity == 1,
         paint.mask == nil, paint.cornerRadius == 0,
         paint.frame.insetBy(dx: -0.5, dy: -0.5).contains(bounds),
@@ -205,14 +206,10 @@ final class SessionView: UIView {
       {
         ground = fill
       }
-      // As in the stack, a page's own fill wins over the root's.
-      let page = stackGround(self)
-      if let page { ground = page }
       syncClock(screen, self, over: page)
-      if host.backgroundColor != ground {
-        host.backgroundColor = ground
-        updateStatusBar(self)
-      }
+      guard host.backgroundColor != ground else { return }
+      host.backgroundColor = ground
+      updateStatusBar(self)
     }
     var objectIDs: Set<UInt32> { Set(views.keys).union(layers.keys) }
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {

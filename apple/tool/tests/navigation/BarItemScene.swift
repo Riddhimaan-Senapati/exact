@@ -209,7 +209,13 @@ func shortcutBarItem(_ scene: Snapshot, _ id: UInt32) -> Bool {
 
 final class AppDelegate: UIResponder, UIApplicationDelegate {}
 
-class ScreenController: UIViewController {
+final class BarNavigation: UINavigationController {
+  var swipe: BackTransition?
+  override var transitionCoordinator: UIViewControllerTransitionCoordinator? { swipe }
+}
+
+typealias LaunchScreen = UIViewController
+class ScreenController: ClockScreen {
   var soleSession: SessionView?
 }
 
@@ -416,7 +422,7 @@ struct ChromeBarItemsMain {
   static func checkBarItems(_ session: SessionView, _ snap: Snapshot) {
     let rootVC = UIViewController()
     let detailVC = UIViewController()
-    let nav = UINavigationController(rootViewController: rootVC)
+    let nav = BarNavigation(rootViewController: rootVC)
     nav.setViewControllers([rootVC, detailVC], animated: false)
     session.navigation[1] = nav
     session.controllers[1] = rootVC
@@ -709,12 +715,35 @@ struct ChromeBarItemsMain {
     check(pixel(profile.image, 18, 18)[2] > 200, "source change kept old pixels")
     let below = snap.kids[20]
     snap.kids[20] = [21]
-    snap.schemes[20] = .dark
-    refreshBarSchemes(session, [20])
+    let savedTag = detailVC.view.tag
+    detailVC.view.tag = 20
+    session.entryByNode[20] = snap.entries[1]
+    snap.kids[5] = [20]
+    snap.schemes[5] = .dark
+    refreshBarSchemes(session, [5])
     check(pixel(profile.image, 18, 18)[2] < 50, "a badge kept the colours of the app")
+    check(nav.view.overrideUserInterfaceStyle == .dark, "the stack missed its dark page")
+    snap.kids[5] = nil
     snap.schemes = [:]
-    refreshBarSchemes(session, [20])
+    refreshBarSchemes(session, [])
+    check(nav.view.overrideUserInterfaceStyle == .unspecified, "the stack kept a removed scope")
     check(pixel(profile.image, 18, 18)[2] > 200, "a badge kept the colours of its page")
+
+    // The same visit now uses an element under an existing dark scope.
+    snap.kids[20] = nil
+    snap.kids[30] = [21]
+    snap.schemes[30] = .dark
+    session.entryByNode[20] = nil
+    session.entryByNode[30] = ExactSceneEntry(visit: 2, node: 30, outlet: 1, column: 0)
+    detailVC.view.tag = 30
+    refreshBarSchemes(session, [])
+    check(nav.view.overrideUserInterfaceStyle == .dark, "the stack missed a replacement page")
+    check(pixel(profile.image, 18, 18)[2] < 50, "a badge missed a replacement page")
+    snap.schemes = [:]
+    refreshBarSchemes(session, [30])
+    session.entryByNode[30] = nil
+    snap.kids[30] = nil
+    detailVC.view.tag = savedTag
     snap.kids[20] = below
     let initial = UILabel()
     initial.text = "A"

@@ -48,9 +48,8 @@ import UIKit
   guard let content = page.viewIfLoaded, let stack = nav.viewIfLoaded else { return false }
   let node = UInt32(truncatingIfNeeded: content.tag)
   let style = routeStyle(host, node)
-  let had = stack.overrideUserInterfaceStyle
-  let own = had != .unspecified || style != .unspecified
-  guard had != style || content.overrideUserInterfaceStyle != style else { return own }
+  guard stack.overrideUserInterfaceStyle != style || content.overrideUserInterfaceStyle != style
+  else { return false }
   for view in [stack, content] {
     view.overrideUserInterfaceStyle = style
     // The sheet around the page is painted next, in the colours that the page has now.
@@ -58,14 +57,14 @@ import UIKit
   }
   updateStatusBar(host)
   paintFitSheet(host, node)
-  return own
+  return true
 }
 
 @MainActor func updateStatusBar(_ host: SessionView) {
   host.window?.rootViewController?.setNeedsStatusBarAppearanceUpdate()
 }
 
-/// True if the page on top has a scheme of its own, or had one.
+/// True when the top page or its stack changed scheme.
 @MainActor @discardableResult func refreshBarScheme(_ host: SessionView, _ entry: ExactSceneEntry)
   -> Bool
 {
@@ -75,17 +74,13 @@ import UIKit
   return showRouteStyle(host, nav, page)
 }
 
-/// `changed` has the elements whose scheme changed. Their colours are painted.
+// Replacing a page or removing an ancestor can change the scheme without a new scope row.
 @MainActor func refreshBarSchemes(_ host: SessionView, _ changed: Set<UInt32>) {
-  if !changed.isEmpty { refreshChromeBadges(host, nil, nil) }
   var repaint = false
   for entry in host.entryByNode.values where refreshBarScheme(host, entry) {
-    var next = Int64(entry.node)
-    while !repaint, let id = UInt32(exactly: next), let scene = host.snapshot {
-      repaint = changed.contains(id)
-      next = scene.parent(id)
-    }
+    repaint = true
   }
+  if repaint || !changed.isEmpty { refreshChromeBadges(host, nil, nil) }
   #if ROUTED_PAINT
     if repaint {
       host.navigationAncestors.removeAll()
@@ -132,13 +127,16 @@ extension ScreenController {
   // UIKit gives the status bar the scheme of the bar below it. When the pages start below
   // the status bar, the background of the window is behind it.
   override var preferredStatusBarStyle: UIStatusBarStyle {
-    guard let host = soleSession, host.frame.minY > 0, let screen = viewIfLoaded,
+    let inherited = super.preferredStatusBarStyle
+    if #available(iOS 27, *) { return inherited }
+    guard inherited == .default, let host = soleSession, host.frame.minY > 0,
+      let screen = viewIfLoaded,
       let ground = screen.backgroundColor,
       host.controllers.values.contains(where: {
         guard let stack = $0.navigationController?.viewIfLoaded else { return false }
         return stack.overrideUserInterfaceStyle != .unspecified && stack.isDescendant(of: host)
       })
-    else { return super.preferredStatusBarStyle }
+    else { return inherited }
     let under = barLuminance(ground, screen.traitCollection)
     return under > 0.18 ? .darkContent : .lightContent
   }

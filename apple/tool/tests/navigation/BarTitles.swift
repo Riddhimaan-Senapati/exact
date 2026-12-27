@@ -326,6 +326,23 @@ extension ChromeBarItemsMain {
         && page.view.overrideUserInterfaceStyle == .unspecified,
       "Back must show the scheme of the page below")
 
+    let stack = nav as! BarNavigation
+    let swipe = BackTransition(from: page, to: below, interactive: true)
+    stack.swipe = swipe
+    let outer = (stack.view.superview ?? session).traitCollection.userInterfaceStyle
+    snap.schemes = [10: outer == .dark ? .light : .dark]
+    followShownPage(session, nav, below)
+    check(page.view.overrideUserInterfaceStyle == outer, "the departing page changed colours")
+    swipe.isCancelled = true
+    swipe.complete()
+    check(
+      page.view.overrideUserInterfaceStyle == .unspecified, "the departing page kept its override")
+    check(
+      nav.view.overrideUserInterfaceStyle == .unspecified, "a cancelled swipe kept the next scheme")
+    stack.swipe = nil
+    snap.schemes = [10: .light, 20: .dark]
+    followShownPage(session, nav, below)
+
     // The bar shows another page now, but the title is for this one.
     let paper = page.view.backgroundColor
     page.view.backgroundColor = .black
@@ -357,8 +374,16 @@ extension ChromeBarItemsMain {
       return screen.preferredStatusBarStyle
     }
     session.frame.origin.y = 62
-    check(style(.white, .dark) == .darkContent, "a dark page hid the clock on a light strip")
-    check(style(.black, .light) == .lightContent, "a light page hid the clock on a dark strip")
+    screen.clock = .lightContent
+    check(style(.white, .dark) == .lightContent, "the bar overrode the window clock")
+    screen.clock = .default
+    if #available(iOS 27, *) {
+      print("CHROME_AUTOMATIC_CLOCK")
+      check(style(.white, .dark) == .default, "the bar disabled automatic clock contrast")
+    } else {
+      check(style(.white, .dark) == .darkContent, "a dark page hid the clock on a light strip")
+      check(style(.black, .light) == .lightContent, "a light page hid the clock on a dark strip")
+    }
     check(style(.black, .unspecified) == .default, "a page without a scheme changed the clock")
     stack.removeFromSuperview()
     check(style(.white, .dark) == .default, "a sheet changed the clock behind it")
