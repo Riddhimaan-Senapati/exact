@@ -250,7 +250,9 @@ than the beta still needs that reason answered.
   admit the paired grants for the port of a shipped track recorder under
   When In Use authorization. The owner waiver of 2026-12-23 releases
   relaunch: a provider granted `app.launch` may rejoin a recording that
-  the user started. Always access and background starts remain deferred.
+  the user started. It also admits the paired grants on Android, where the
+  app approves the location service itself. Always access and background
+  starts remain deferred.
   Recording on a locked physical iPhone is unverified. Withhold the
   support announcement until D7 passes and revert the waiver at beta
   exit if that evidence is missing.
