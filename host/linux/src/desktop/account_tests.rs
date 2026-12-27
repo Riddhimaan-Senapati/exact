@@ -201,6 +201,39 @@ fn a_password_opens_the_account_and_its_sheet_ends_with_the_attempt() {
     worker.join().unwrap().unwrap();
 }
 
+/// Sign-in and the profile go to the addresses that the app declares, by either grant.
+#[test]
+fn an_account_opens_at_the_declared_endpoints() {
+    let code = include_str!("../../../../apps/notes/release/app.json").to_owned();
+    for (manifest, browser) in [(code, 1), (password_manifest(), 0)] {
+        let fixture = fixture::notebook_at("/auth/v1", fixture::NOTES, &manifest, &[]).unwrap();
+        let store = Arc::new(SharedStore::new(OAuthMemoryStore::new()));
+        let authorize: Authorize = Arc::new(|step, _| match step {
+            SignInStep::Password => typed("north", exact_auth_test_idp::PASSWORD),
+            step => north(step),
+        });
+        let (input, mut pages, ended) = window_of(&fixture, &store, authorize, false, |_| {});
+        let outside = page(&mut pages);
+        input.send(Action::Presented(outside.receipt.id)).unwrap();
+        let sign_in = Action::Press(target(&outside, "Sign in").unwrap());
+        input.send(sign_in).unwrap();
+        wait_for(&input, &mut pages, |f| target(f, "Profile north").is_some());
+        input.send(Action::End).unwrap();
+        ended().unwrap();
+        let served = fixture.provider.served();
+        let served: Vec<_> = served
+            .iter()
+            .map(|r| (r.method.as_str(), r.path.as_str(), r.status))
+            .collect();
+        let asked = [
+            ("GET", "/auth/v1/oauth/authorize", 302),
+            ("POST", "/auth/v1/oauth/token", 200),
+            ("GET", "/auth/v1/api/me", 200),
+        ];
+        assert_eq!(served, asked[1 - browser..]);
+    }
+}
+
 /// A stream carries the token of the account on the screen. What the last account's connection
 /// still sends reaches nobody. The connection ends when its `when` turns false, and none opens
 /// while the records of the account cannot.
