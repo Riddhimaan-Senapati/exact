@@ -120,7 +120,7 @@ fn trips(manifest: &str) -> (App, Plan) {
 #[ignore = "requires a GTK display and a session bus"]
 fn a_second_start_asks_the_running_copy_before_it_opens_a_store() {
     let (app, plan) = trips(
-        r#"{"app":{"id":"org.example.local","name":"Trips"},"host":{"linux":{"local":{
+        r#"{"app":{"id":"org.example.trips","name":"Trips"},"host":{"linux":{"local":{
         "version":1,"url":"https://trips.example.test/trips","seed":"trips.json"}}}}"#,
     );
     assert_eq!(app.provider(&plan), Provider::LocalCommands);
