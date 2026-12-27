@@ -20,8 +20,10 @@ Where this page excludes `worlds`, leave out
   and macOS, the app must also omit `worlds`. On iOS, it must also omit
   app-defined Canvas drawers.
 - Standalone iOS, macOS and Android apps without collections can record
-  audio and read the level with [`@exact/media`](#exactmedia).
-  On iOS this requires an app without Canvas drawers or `worlds`.
+  audio and read the level with [`@exact/media`](#exactmedia). On iOS
+  and [Android](#record-video-on-android), these apps can also record
+  video with sound. On iOS, omit Canvas drawers and `worlds` for both
+  kinds of recording.
 - Standalone iOS, macOS and Android apps without collections, and Linux
   apps without collections or `app.ts`, can read the clipboard's text with
   [`readText`](#exactclipboard). On iOS, the app must also omit Canvas
@@ -41,12 +43,11 @@ Where this page excludes `worlds`, leave out
   Face ID, a fingerprint or the device passcode with
   [`@exact/local-auth`](#exactlocal-auth). On iOS, the app must also omit
   Canvas drawers and `worlds`.
-- Standalone iOS, macOS and Android apps without collections can find
+- Standalone iOS, macOS, Android and Linux apps without collections can find
   devices on the network with [`@exact/local-network`](#exactlocal-network).
   On iOS, the app must also omit Canvas drawers and `worlds`.
 - Standalone iOS apps without collections, Canvas drawers or `worlds`
-  can also record video with sound through [`@exact/media`](#exactmedia)
-  and call `scheduleLocal`, `cancelLocal`, `subscribePush` and `unsubscribePush`
+  can call `scheduleLocal`, `cancelLocal`, `subscribePush` and `unsubscribePush`
   from [`@exact/notifications`](#exactnotifications).
 - The same iOS apps, standalone macOS apps without collections and web apps
   can [show a number on the app's icon](#show-a-number-on-the-apps-icon).
@@ -71,8 +72,15 @@ Where this page excludes `worlds`, leave out
   and `host.linux.drawing`.
 
 Standalone macOS apps without collections can display a [map](#exactmaps)
-with MapKit, embed a [browser tab](#exactwebview) and [translate text](#exacttranslation)
-on the device. On iOS, the app must also omit Canvas drawers and `worlds`.
+with MapKit, embed a [browser tab](#exactwebview) and
+[translate text](#exacttranslation) on the device. Standalone iOS apps
+without collections, Canvas drawers or `worlds` can display the map and
+translate text.
+
+On the web and in standalone Android apps without collections, MapLibre
+draws the [map](#exactmaps). Set `config["@exact/maps"].styleUrl` in
+`app.json` on both hosts. On the web, also install the `maplibre-gl` npm
+package.
 
 On **Windows**, Contract cannot call any standard package.
 
@@ -108,7 +116,7 @@ Check each package's entry for browser requirements.
 | [`@exact/location`](#exactlocation) | Find where the device is | `getCurrentPosition`, `geolocationPermission` |
 | [`@exact/maps`](#exactmaps) | Draw routes, areas, markers and thousands of places and read the visible bounds | `Map` with MapLibre GL JS |
 | [`@exact/media`](#exactmedia) | Record audio or video, take photos and read the level of a playing sound | `startAudioRecording`, `stopAudioRecording`, `audioLevel`, `takePhoto`, `playbackLevel` |
-| [`@exact/notifications`](#exactnotifications) | Local reminders, push notifications and the number on the app's icon | `scheduleLocal`, `cancelLocal`, `subscribePush`, `unsubscribePush`, `pushEvents`, `setAppBadge`, `clearAppBadge` |
+| [`@exact/notifications`](#exactnotifications) | Local reminders, push notifications and the number on the app's icon | `scheduleLocal`, `subscribePush`, `unsubscribePush`, `pushEvents`, `setAppBadge`, `clearAppBadge` |
 | [`@exact/oauth`](#exactoauth) | OAuth 2.0 and OpenID Connect | Refused |
 | [`@exact/passkeys`](#exactpasskeys) | Create a passkey and sign in with it | `create`, `get`, `isSupported` |
 | [`@exact/photos`](#exactphotos) | Pick photos and videos | `pickMedia` |
@@ -493,6 +501,17 @@ a Content Security Policy, allow `worker-src 'self'`. If the server sends one
 with `exact-pkg/barcode-scanner/*/decoder.mjs`, it must allow
 `'wasm-unsafe-eval'` in `script-src`. The page itself does not need that.
 
+A site that [opens without a connection](../web/REFERENCE.md#open-without-a-connection)
+stores the decoder on the first visit. To store it once a page has used it,
+name the package in `app.json`:
+
+```json
+{"host": {"web": {"offline": {"except": ["@exact/barcode-scanner"]}}}}
+```
+
+`"@exact/barcode-scanner/zxing_reader.wasm"` names only the larger of its two
+files.
+
 ### `@exact/clipboard`
 
 The web, iOS, Android, macOS and Linux accept `writeText` as a statement.
@@ -564,6 +583,10 @@ not answer, and the app can open a dialog, copy or read again meanwhile.
 On some Macs the iOS simulator cannot show the question, and the call fails
 at once. After the first try, open Settings in the simulator, choose Apps,
 your app and Paste from Other Apps, and select Allow.
+
+To copy a mounted element on iOS or macOS, use the built-in
+[`copyImage("#chart")`](BUILTINS.md#copy-a-picture) with `clipboard.write`.
+The host takes the picture and writes the PNG.
 
 All six targets refuse a Contract import of `writePng` with
 `contract-module-bytes` because Contract cannot pass its `bytes` argument.
@@ -1043,7 +1066,7 @@ Keystore under a rule that asks for the person on every read, from an
 
 ### `@exact/local-network`
 
-On iOS, macOS and Android, finds the devices that announce a service on the
+On iOS, macOS, Android and Linux, finds the devices that announce a service on the
 local network, such as a speaker or a sensor. This is the search that Apple
 calls Bonjour and Android calls network service discovery
 ([RFC 6763](https://www.rfc-editor.org/rfc/rfc6763.html)). Other hosts refuse
@@ -1091,7 +1114,7 @@ component App:
 |---|---|
 | `"searching"` | The search runs. An empty list means that nothing has answered yet. |
 | `"denied"` | The app may not use the local network. While iOS or macOS asks the person, the answer is this or `"searching"` with an empty list. |
-| `"unavailable"` | The device has neither Wi-Fi nor a wired network, and nothing is found. |
+| `"unavailable"` | The device has neither Wi-Fi nor a wired network, and nothing is found. On Linux, also when Avahi does not run. |
 
 Each entry of `services` has these fields. The list is sorted by name.
 
@@ -1110,12 +1133,19 @@ seconds there.
 iOS and macOS ask the person when the search starts. Android asks nothing. On
 Android 17 a person can take the access away in Settings.
 
+On Linux the search uses [Avahi](https://avahi.org/), which most desktops
+install, and it asks nothing. The Debian package recommends `avahi-daemon`. The
+status is `"unavailable"` while Avahi does not run, and `"denied"` where the
+system's policy keeps the app from it. An app that posts local reminders on
+Linux cannot search too.
+
 To talk to a device that you found, call a function in `app.ts` that requests
 `http://${host}:${port}`, with the grant `net.fetch local-network`. See [Talk to
 a device on the local
 network](../docs/site/pages/typescript.md#talk-to-a-device-on-the-local-network).
 A device that speaks something other than HTTP needs an [app-owned
-module](AUTHORING.md).
+module](AUTHORING.md). On Linux every device does, because an app there cannot
+use `exact:http` beside a package.
 
 In `app.test.contract`, send the services with `answer events`.
 
@@ -1390,6 +1420,11 @@ component App:
   the file under `assets` in `app.json`. On the web, another origin has to
   allow the request with
   [CORS](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/CORS).
+  Use `/` between path segments and omit empty segments, `.` and `..`.
+  For `src=("assets/" + (east ? "east.geojson" : "west.geojson"))`, the
+  Android build checks both files even if the map starts in the east.
+  When the build cannot tell which files the map can use, the map reports
+  a missing file through `unavailable`.
 - The file is a `FeatureCollection` of `Point` features. Each has its own
   `id` beside its `geometry`, a text or a whole number. `exact check` reads a
   file of the app and refuses another shape or a missing ID. The map reports
@@ -2535,7 +2570,15 @@ The Exact 2 docs name packages that are not in this list, such as
 `@exact/widgets`. `exact check` refuses an import from one of them with
 `contract-use-standard-unavailable`. To read one foreground position on
 iOS, Android or the web, use the [location package](#exactlocation). For
-push registration on iOS or Web Push, use the
+push registration on iOS or Android, or Web Push, use the
 [notifications package](#exactnotifications). Check each package's
-[native app limits](#where-packages-run). Build an [app-owned
-module](AUTHORING.md) for the other features.
+[native app limits](#where-packages-run).
+
+To put a component in a Home Screen or Lock Screen widget on an iPhone with
+iOS 17 or later, declare
+[`widgets` in `app.json`](../contract/reference/APP-JSON.md#iphone-widgets)
+and build a standalone iOS app from source. This needs no package. The widget
+gallery shows the `preview` values. A placed widget shows the values that
+`refresh` names, which the app saves for it.
+
+Build an [app-owned module](AUTHORING.md) for the other features.

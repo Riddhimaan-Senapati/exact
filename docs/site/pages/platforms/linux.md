@@ -16,7 +16,7 @@ For example, a sound produces this message.
 Linux alpha supports static controls without tools, embedded surfaces or sounds
 ```
 
-Linux also refuses [`:active` looks](../styles.md#states) and radio buttons. The presenters below support text fields, buttons, progress bars, selects, checkboxes, switches, sliders and date, time and file inputs. See [forms and events](../interactions.md) for examples.
+Linux also refuses [`:active` looks](../styles.md#states) and radio buttons. The presenters below support text fields, buttons, progress bars, selects, checkboxes, switches, sliders and date, time, color and file inputs. See [forms and events](../interactions.md) for examples.
 
 ## Install the tools
 
@@ -48,7 +48,7 @@ An app with [drag and drop](../interactions.md#drag-and-drop) needs presenters w
 cargo install --locked --profile linux --path host/linux --features local,sends,commands,script-http,transfers,wayland-desktop --bins
 ```
 
-An app that [follows a declared stream](../../../@main/web/DATA.md#follow-a-declared-stream) needs presenters with the `event-streams` feature. Install the core presenters again with it:
+An app that [follows a declared stream](../../../@main/web/DATA.md#follow-a-declared-stream) needs presenters with the `event-streams` feature. For a [WebSocket](../../../@main/contract/reference/docs/recipes/socket-ticket.md), write `socket-streams` in its place, which reads both. Install the core presenters again with it:
 
 ```sh
 cargo install --locked --profile linux --path host/linux --features local,sends,commands,script-http,event-streams,wayland-desktop --bins
@@ -280,6 +280,8 @@ In `live` mode, the app can check for an update with `deliveryCheck()` and switc
 ```
 
 To carry state across live updates, map each transferable root `state` name to a unique, nonblank ID of at most 128 UTF-8 bytes, such as `"slots": { "filter": "filter.v1" }`. Keep the ID stable while the value has the same meaning.
+
+An update brings no font files. A live update can use the installed [`font` declarations](../styles.md#bundled-fonts) in other lists of families, and its text has them as soon as it shows. To add a font file, install a new build. A drawing app with other fonts or lists of families shows them at its next start.
 
 Linux updates exclude collections, `app.ts` and `app.ibc`. Ordinary GTK apps must be self-contained Contract apps without a Rust query worker. Live mode requires `exactDelivery()` and allows optional `exactViewport()` reads. The allowed commands are `deliveryCheck()`, `deliveryActivate()` and `setScheme(mode)`. Linux drawing apps build their own presenter, keep `"slots": {}` in live mode and can also call `reload()`.
 

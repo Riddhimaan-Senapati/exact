@@ -725,8 +725,8 @@ name. On macOS, start the program from Swift in a module of your own, with
 ## Highlight the spoken text
 
 Run `exact module install speech-synthesis`. Start speech from a button
-and pass the language of the text as a BCP 47 tag. A new call replaces
-the current utterance, even while the voice loads. The `speech` module
+and pass the language of the text as a BCP 47 tag. By default a call replaces
+all speech, even while the voice loads. The `speech` module
 is for microphone input.
 
 ```contract
@@ -747,15 +747,22 @@ component Reader:
         text `Start ${word.charIndex}, length ${word.charLength}`
 ```
 
-`speak` returns a fresh `id`. The latest sample gives that ID in
-`word.utterance`. Use `word.charIndex` and `word.charLength` to paint a
+To prepare the next sentence while the first plays, call
+`speak(text="本を読む", lang="ja-JP", queue=true)`. Each call returns a
+fresh `id`. Match `word.utterance` to that ID to highlight the sentence
+when the voice starts it, even if the voice gives no word ranges. The
+previous mark stays until the next sentence starts or the queue empties.
+`cancelSpeech()` stops the whole queue. A dictionary pronunciation can
+replace it by omitting `queue`.
+
+Use `word.charIndex` and `word.charLength` to paint a
 highlight over the original string without moving the selection. Both
 count UTF-16 code units. In `🍵を飲む`, start 2 and length 1 select `を`.
 
-Clear the highlight when the length is zero. Stop, completion and errors
-clear the ID too. The voice chooses the boundaries. Some browsers and
+Clear the word highlight when the length is zero. An empty ID means
+no sentence is highlighted. The voice chooses the boundaries. Some browsers and
 Android engines speak without reporting a usable range. On the web,
-canceling this module’s active utterance clears the window’s speech
+canceling this module’s pending speech clears the window’s speech
 queue. Calling `cancelSpeech()` while the module is idle leaves the
 queue alone.
 
@@ -818,7 +825,7 @@ starts from the normal speed again. A voice can have limits of its own:
 on iOS and macOS the slowest is about half the normal speed and the
 fastest about four times.
 
-A module installed before `rate` and `speechSynthesisEnd` were added needs
+A module installed before `queue` was added needs
 the new files. Take `local/speech-synthesis` out of `packages`, move
 `modules/speech-synthesis` away and install it again.
 
@@ -940,7 +947,7 @@ across logins. Keep credentials in the account host.
 
 ### Share files between iOS apps
 
-In both apps, name the same [App Group](https://github.com/expo/exact/blob/main/contract/reference/APP-JSON.md#share-files-between-ios-apps)
+In both apps, name the same [App Group](https://exact.expo.dev/docs/reference/app-json/hosts-and-release#share-files-between-ios-apps)
 and grant its root in `app.json`. The identifier includes the `group.`
 prefix.
 
@@ -1382,7 +1389,7 @@ value such as `card=parseId<Card>("02")` to override it.
 
 ### Read a picked file in place
 
-On iOS, pass the selected `Picked.path` to a Swift provider. This input
+On iOS and macOS, pass the selected `Picked.path` to a Swift provider. This input
 filters for ZIP archives without registering the app to open ZIP files.
 In `app.contract`, send the path to a mutation and read progress from a stream.
 
@@ -1424,7 +1431,8 @@ module:
   stream importProgress: number latest-value
 ```
 
-Put this provider in `modules/dictionary/ios/Dictionary.swift`. It counts
+Put this provider in `modules/dictionary/ios/Dictionary.swift` on iOS or
+`modules/dictionary/macos/Dictionary.swift` on macOS. It counts
 entries in a single-disk ZIP with no archive comment or ZIP64 records.
 It reads the trailer and the fixed part of each directory entry. Use
 your archive library inside `withFile` to validate and import the entries.
@@ -1487,23 +1495,35 @@ final class DictionaryModule: ExactModule {
 }
 ```
 
-The URL names a private read-only copy. Keep all reads inside the closure.
-When the call is cancelled, `Task.checkCancellation()` throws at the next
-entry. Exact waits for the closure to finish before deleting the copy.
-The picked file remains available for retry until you remove it or the
-session ends. For small files,
-`try await self.context.readFile(args.path, for: context)` returns all the
-bytes. To discard the pick, also declare `requires fs.write`, grant
-`"fs.write app:/tmp"` and call `try await self.context.removeFile(args.path, for: context)`.
+Each `withFile` call gives your library a private read-only URL. For
+`Sample.epub` the last component is `file.epub`, even if you pick two books
+with that name. The copies have separate directories. Exact keeps the final
+extension if it consists of 1 to 32 ASCII letters or digits. Otherwise the
+name is `file`. Check the contents before trusting the extension.
 
-On macOS, a Swift provider can read files dropped from Finder on a view with
-`dropAccept="x-exact/file"`. Use the same `withFile` and `readFile` calls. Pass
-the `path` of a file in the drop action's `e.files`, declare `requires fs.read` and grant
-`"fs.read app:/tmp"`.
+Keep all reads inside the closure. On cancellation, `Task.checkCancellation()`
+throws at the next entry. Exact deletes the private copy when the closure
+returns or throws. For small files, `try await self.context.readFile(args.path, for: context)`
+reads the entire pick.
 
-Leave out the `removeFile` step on macOS. `exact check macos` refuses a provider
-that declares `requires fs.write` with the `"fs.write app:/tmp"` grant. The
-session removes the copies when it closes.
+To free the selected copy after a successful import, put `let result =`
+before `try await self.context.withFile` and add these lines after the closure.
+
+```swift
+try await self.context.releasePickedFile(args.path, for: context)
+return result
+```
+
+The same read grant covers release. Pass the exact path that the current
+call received. Releasing a pick prevents new reads, lets a running
+`withFile` finish and leaves other picks available for retry. Exact removes
+the selection directory after the last release or when the session closes.
+
+On macOS, the same calls work for Finder drops on a view with
+`dropAccept="x-exact/file"`. Pass the `path` of a file in the drop action’s
+`e.files`. `exact check macos` refuses `requires fs.write`. On iOS,
+`removeFile` requires both `requires fs.write` in the module and
+`"fs.write app:/tmp"` in `app.json`.
 
 ### Keep 64-bit IDs and revisions exact
 
@@ -1775,7 +1795,7 @@ import against its own `packages` list in `app.json` and its own
 | Web | Export operations from one `web/index.mjs`, `index.js` or `index.ts`. Each receives an options object and a context with an abort signal. Export `implementation(context)` for per-session state. | Use statically resolvable imports within the app. A library that few visits need can wait for a lazy import with a literal path, as in `await import("room-client")`. The publisher keeps it in a file of its own, which the page requests at the first call. If the request fails or the file has changed, the import rejects, and the next call tries again. A release build minifies the provider and its libraries, as it does `app.ts`, and `process.env.NODE_ENV` is `"production"`; with `--dev` they stay readable. Exports keep their names, but functions and classes do not. Set an error's `name` to a string, not to `this.constructor.name`. A second output such as an extracted CSS file requires separate packaging. |
 | iOS and macOS | Put shared Swift in `apple/`, and platform-specific files in `ios/` or `macos/`. Give each selected file a distinct name. Import `ExactAppModules`, subclass `ExactModule` and implement the generated method signature. An operation, stream or published value named after a Swift keyword keeps its name, written in backticks, as in `` func `import`(context: CallContext, args: LocalMeter_ImportArgs) async throws -> String ``. The generator also puts backticks around Swift keywords used to name arguments, record types and fields, view properties or view commands, as in `` public let `default`: String ``. Wire keys and argument validation errors use the declared names without backticks. | Put a Swift package under `SDK/<Product>/Package.swift` in the platform directory. Use the product name for its directory. [Pin Swift dependencies](#pin-swift-dependencies) in `modules/Package.resolved`. Use `Resources/*.bundle` and `Frameworks/<sdk>/*.framework` for native inputs. Put Metal shaders (`.metal`) and their headers beside the Swift files. A shader in `ios/` or `macos/` includes a shared header as `"../apple/Name.h"`. The build compiles the shaders of all selected modules into the app's default library, which [`makeDefaultLibrary()`](https://developer.apple.com/documentation/metal/mtldevice/makedefaultlibrary()) and SwiftUI's [`ShaderLibrary.default`](https://developer.apple.com/documentation/swiftui/shaderlibrary) open, so give each function a name of its own. A module without Swift sources can [answer its operations in Rust](#write-a-provider-in-rust). |
 | Android | Put Kotlin sources under `android/` in the generated package. Implement a suspending function with `ExactModuleContext` first, followed by the declared arguments in order. A record type is a data class whose constructor takes its fields in the order of `module.contract`. The class path holds Kotlin's standard library without `kotlinx.coroutines`: to wait, use `suspendCoroutine` with an Android callback or a `Handler`. | Place JARs and AARs alongside the Kotlin provider. Give resource libraries distinct namespaces. A byte-identical shared archive is packaged once. A module without Kotlin sources can [answer its operations in Rust](#write-a-provider-in-rust). |
-| Linux | Put the provider in one `linux/lib.rs`. Any other file or directory in `linux/` is refused. Import the generated `super::api` module. For `async` and `read` operations, implement `Operations` on a `pub struct Provider` that implements `Default`. For `present` operations, implement `Presentations` on a `pub struct Presenter`. For a view, implement the view's `Implementation` on a `pub struct` named after the view in PascalCase, such as `ItemEntry`. Its `widget` method returns a `gtk::Widget`. | The provider builds against the `exact-linux` crate alone, and any other compiler input is refused. Keep it self-contained in `lib.rs`. A module without `linux/lib.rs` can [answer its operations in Rust](#write-a-provider-in-rust) with other crates. Use GTK from `exact_linux::desktop::views::gtk`. Operation arguments can be `bool`, `number`, `string` or `Id<T>` values, lists of them, and optional. View props must be required values of those four types, and view events take no payload or one of them. A result, also that of a view command, can be `unit`, one of those types or a record, and a record can hold lists, optional fields and other records. A Linux module can require at most one capability: `clipboard.write`, `media.camera` or `process.run`. Each operation and stream of a module that requires `process.run` takes the program as `command: string`, and the app's grant decides [which programs it may start](#run-a-command-line-tool). With another capability, a module needs at least one operation, and every operation must be `present` and return `bool` (`media.camera` also allows `string` or `Id<T>` and needs a view). A view command must use `once` and take only required `bool`, `number`, `string` or `Id<T>` arguments, none named `target`. For a stream, the function also takes a [`Sender`](#send-a-stream-from-rust). Published values are refused. An app that uses Linux modules cannot also use an `app.ts` worker, a Rust query worker or custom protocol handlers. |
+| Linux | Put the provider in one `linux/lib.rs`. Any other file or directory in `linux/` is refused. Import the generated `super::api` module. For `async` and `read` operations, implement `Operations` on a `pub struct Provider` that implements `Default`. For `present` operations, implement `Presentations` on a `pub struct Presenter`. For a view, implement the view's `Implementation` on a `pub struct` named after the view in PascalCase, such as `ItemEntry`. Its `widget` method returns a `gtk::Widget`. | The provider builds against the `exact-linux` crate alone, and any other compiler input is refused. Keep it self-contained in `lib.rs`. A module without `linux/lib.rs` can [answer its operations in Rust](#write-a-provider-in-rust) with other crates. Use GTK from `exact_linux::desktop::views::gtk`. Operation arguments can be `bool`, `number`, `string` or `Id<T>` values, lists of them, and optional. View props must be required values of those four types, and view events take no payload or one of them. A result, also that of a view command, can be `unit`, one of those types or a record, and a record can hold lists, optional fields and other records. A Linux module can require at most one capability: `clipboard.write`, `media.camera` or `process.run`. Each operation and stream of a module that requires `process.run` takes the program as `command: string`, and the app's grant decides [which programs it may start](#run-a-command-line-tool). With another capability, a module needs at least one operation, and every operation must be `present` and return `bool` (`media.camera` also allows `string` or `Id<T>` and needs a view). A view command must use `once` and take only required `bool`, `number`, `string` or `Id<T>` arguments, none named `target`. For a stream, the function also takes a [`Sender`](#send-a-stream-from-rust). Published values are refused. An app that uses Linux modules cannot also use a Rust query worker or custom protocol handlers, and [some apps cannot have an `app.ts` beside them](../docs/site/pages/typescript.md#wait-for-a-promise). |
 | Windows | Put the provider in one `windows/lib.rs`, written as for Linux. For `async` and `read` operations, implement `Operations` on a `pub struct Provider` that implements `Default`. Any other file or directory in `windows/` is refused. | Call Win32 through `super::api::windows_sys`, the [`windows-sys`](https://docs.rs/windows-sys) crate. The provider can use no other crate. A module without `windows/lib.rs` can [answer its operations in Rust](#write-a-provider-in-rust) with other crates, `windows-sys` among them. Arguments and results are those of a Linux operation. A module can require `clipboard.write` and `device` grants that the app lists. An `image` can show a file that the provider saved in `data_dir()`, as `app:/data/modules/<name>/<file>`. For a stream, the function also takes a `Sender`, and a stream can have arguments. `present` operations, published values and views are refused. The app can also have an `app.ts`, though `app.ts` cannot call the module. |
 
 On iOS, an app cannot use its own modules alongside `surfaces` or `worlds` in
@@ -1930,10 +1950,10 @@ as in `type Thumbnail = { pixels: bytes, width: number }`. In Rust they are a
 its own arrays, such as a photo of 3 MB and the module's answer of the same
 size. Keep a larger file under `context.data_dir()` and pass its name. On iOS and macOS, a module whose
 operations use `bytes` needs a provider in Swift. Linux and Windows refuse such
-a module, because `app.ts` cannot call a module there.
+a module.
 
-A provider in Rust can [send a stream](#send-a-stream-from-rust) on Android,
-Linux and Windows. On iOS and macOS, streams need Swift. Views, published values and
+A provider in Rust can [send a stream](#send-a-stream-from-rust) on iOS, macOS,
+Android, Linux and Windows. Views, published values and
 `present` operations need a provider in the host’s own folder on every host.
 
 The build needs [Rust](https://rustup.rs) and the target
@@ -2019,9 +2039,10 @@ version of the library or raise the app minimum and rebuild.
 
 ### Send a stream from Rust
 
-On Android, Linux and Windows, a provider in `rust/` can keep one connection
-open and send what arrives to the page. On iOS and macOS, write the stream in
-Swift. The check names a stream that a host refuses.
+On iOS, macOS, Android, Linux and Windows, a provider in `rust/` can keep one
+connection open and send what arrives to the page. Each subscription gets its
+own sender. When a screen leaves, use that sender’s `on_close` hook to cancel
+the subscription while other screens keep using the connection.
 
 Declare the stream in `modules/room/module.contract`, with what happens when
 messages arrive faster than the page takes them:
@@ -2035,7 +2056,7 @@ module:
 
 | Policy | When the page has not taken the values before |
 |---|---|
-| `lossless(32)` | `send` waits while 32 values wait. On Android one more can be on its way to the page. |
+| `lossless(32)` | `send` waits while 32 values wait. On iOS, macOS and Android one more can be on its way to the page. |
 | `loss-tolerant(32)` | The oldest of 32 waiting values gives way. |
 | `latest-value` | Only the newest value waits. The page takes one for each frame at most. |
 
@@ -2370,6 +2391,14 @@ suspend fun start(context: ExactModuleContext): String {
 The service has to call `startForeground` with a notification within a few
 seconds. Each [type](https://developer.android.com/develop/background-work/services/fgs/service-types)
 has its own permission. Google Play asks for the reason that an app uses it.
+
+If the module also [records on iOS](#record-a-route-on-ios), its
+`module.contract` requires `geolocation` and `geolocation.background-updates`.
+The same two `grants` in `app.json` then cover both hosts. On Android they
+approve no service or permission: keep the app’s copy of the `<service>` and
+the list in `android.permissions`. `exact check android` refuses such a module
+if neither it nor a library declares a service of the type `location`. A module
+for Android alone can leave out both requirements.
 
 A service of the type `specialUse` states its use in a
 [`<property>`](https://developer.android.com/develop/background-work/services/fgs/service-types#special-use).
@@ -4418,12 +4447,12 @@ closed](#read-new-health-samples-while-the-app-is-closed) on iOS, add
 `device.health-background`.
 
 A Swift provider that uses
-[CloudKit](https://developer.apple.com/documentation/cloudkit) on iOS declares
+[CloudKit](https://developer.apple.com/documentation/cloudkit) on iOS or macOS declares
 `requires device.cloudkit`, and the app adds `"device.cloudkit"` to `grants`.
 This needs no purpose text. The builder requests the CloudKit
 [service](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.icloud-services)
-and one container. Its name is `iCloud.` and the iOS bundle ID, which is
-`app.id` unless `host.ios.bundleId` names another. For another container, name
+and one container. Its name is `iCloud.` and the bundle ID. This defaults to
+`app.id`. Override it with `host.ios.bundleId` on iOS or `--bundle-id` on macOS. For another container, name
 it in the app's grant:
 
 ```json
@@ -4438,9 +4467,11 @@ An app has one CloudKit container. The
 is `Production` in a distribution signature and `Development` in any other.
 Deploy the schema to production in the CloudKit Console before you ship.
 Turn on iCloud for the App ID, assign it the container and
-regenerate the provisioning profile. Signing refuses a profile that does not
-allow the service, the container and the environment. The grant adds no push
-notifications. No other host accepts it: there, select
+regenerate the provisioning profile. On iOS, signing refuses a profile that
+does not allow the service, the container and the environment. On macOS, run
+`exact build macos --unsigned` and sign externally with a matching embedded
+profile. Add `--release` for `Production`. The grant adds no push
+notifications. On other hosts, select
 a module without the grant, which can reach the container through
 [CloudKit Web Services](https://developer.apple.com/library/archive/documentation/DataManagement/Conceptual/CloudKitWebServicesReference/).
 A new container requires a new native release.
@@ -4481,7 +4512,7 @@ On the Mac, a build compares the key with the container of its own bundle ID, an
 satisfy both when you pass `--bundle-id`.
 
 The app is signed for the `CloudDocuments` service, the container and its
-environment. On iOS the environment follows the signature. An iOS app can use both
+environment. On iOS the environment follows the signature. Both platforms accept both
 grants, with the same container or with two. To see what the build requests, run
 `exact build ios --plan --json` and read `entitlements`. Before you sign, turn
 on iCloud for the App ID, assign it the container and regenerate the
@@ -4722,8 +4753,8 @@ approve `geolocation` in the app's `grants` and supply a nonblank
 `apple.permissions.NSLocationWhenInUseUsageDescription`. Call
 `requestWhenInUseAuthorization()` and handle denial in the provider.
 
-**Recording while locked is unverified on a physical iPhone.** To test a
-recording that the user starts in the foreground, follow the
+For a recording that the user starts in the foreground and that goes on while
+the phone is locked, follow the
 [TrackProbe example](../apple/tool/tests/fixtures/track-probe/). Declare both
 requirements in the recording provider.
 
@@ -4767,6 +4798,21 @@ and read [`CLLocationUpdate.liveUpdates`](https://developer.apple.com/documentat
 while recording, as TrackProbe does. iOS then starts the app again if it ends
 the process during a recording. It does not for `startUpdatingLocation()`.
 Both types need `"minimumOS": "17.0"` under `host.ios`.
+
+Two things were tested, each on a different device:
+
+- **Recording while locked, on a physical iPhone.** In a report of 22 December
+  2026, an iPhone 17 with iOS 27.2.1 recorded for 14 minutes while locked, with
+  `startUpdatingLocation()` and a simulated route. In a second recording, with
+  `liveUpdates`, the app was killed and iOS started it again 3 to 4 seconds
+  later. That build had no `launch()`, so nothing was recorded until the user
+  opened the app.
+- **Resuming from `launch()`, on a simulator only.** With iOS 27.3, TrackProbe
+  went on recording in the background after it was killed. This has not been
+  tried on a locked iPhone.
+
+Before you rely on either, test your recorder on a phone with real movement,
+for as long as your users record.
 
 The mode applies to the whole app. Only the approved recorder should
 enable it. With `startUpdatingLocation()`, guard the assignment even when
@@ -4917,6 +4963,8 @@ export async function keepNights(): Promise<boolean> {
 
 [SleepProbe](../apple/tool/tests/fixtures/sleep-probe/) is the whole app. Its
 `read` returns the samples of the last day as JSON.
+Show “Access requested” when `allow()` returns because HealthKit skips
+the prompt if the person has already granted or denied access to sleep data.
 
 - Declare the handler in Contract as an iOS background task, as
   `contract/reference/APP-JSON.md` describes under "Background tasks on

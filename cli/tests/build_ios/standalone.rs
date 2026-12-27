@@ -298,6 +298,15 @@ fn a_module_that_runs_at_launch_needs_a_standalone_ios_link() {
 }
 
 #[test]
+fn sleep_probe_confirms_a_silent_access_request() {
+    let probe =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../apple/tool/tests/fixtures/sleep-probe");
+    let run = exact_cli::run(&["test", "--target", "ios"].map(String::from), &probe);
+    assert_eq!(run.exit_code, 0, "{:?}", run.findings);
+    assert_eq!(run.result["tests"].as_array().unwrap().len(), 1);
+}
+
+#[test]
 fn an_app_with_its_own_widget_bundle_needs_a_standalone_ios_link() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../apple/tool/tests/fixtures");
     let shelf = fixtures.join("widget-bundle");
@@ -454,6 +463,43 @@ component App:
         serde_json::json!({"action": "/box/missing", "params": {"text": "score"}});
     fs::write(dir.join("app.json"), manifest.to_string()).unwrap();
     refuses("check ios", "action");
+}
+
+#[test]
+fn a_macos_app_that_keeps_secrets_needs_an_identity() {
+    let app = TempDir::new().unwrap();
+    let dir = app.path();
+    fs::write(
+        dir.join("app.contract"),
+        "component App:\n  resource kept = load() as shape string else empty()\n  view:\n    text kept\n",
+    )
+    .unwrap();
+    let module = r#"import { read } from "exact:secrets"
+export const grants = "secret.keep totp.entries"
+export async function load(): Promise<string> { return (await read("totp.entries")) ?? "" }
+"#;
+    fs::write(dir.join("app.ts"), module).unwrap();
+    // macOS makes up an identifier from the folder name, which another app can share.
+    for command in ["check macos", "build macos --plan"] {
+        let refused = mobile(dir, command, false);
+        assert_eq!(refused["exit_code"], 1, "{command}: {refused}");
+        let message = refused["findings"][0]["message"].as_str().unwrap();
+        assert!(
+            message.contains("because macOS keeps each secret"),
+            "{command}: {message}"
+        );
+    }
+    let manifest = r#"{"app": {"id": "org.example.vault", "name": "Vault"}}"#;
+    fs::write(dir.join("app.json"), manifest).unwrap();
+    // The check goes on to compile `app.ts`, which this test gives no tools for.
+    let checked = mobile(dir, "check macos", false);
+    let findings = checked["findings"].as_array().unwrap();
+    assert!(
+        findings
+            .iter()
+            .all(|f| !f["message"].as_str().unwrap().contains("app identity")),
+        "{checked}"
+    );
 }
 
 #[test]
