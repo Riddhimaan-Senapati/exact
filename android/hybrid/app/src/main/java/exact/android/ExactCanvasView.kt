@@ -1,7 +1,6 @@
 package exact.android
 
 import android.content.Context
-import android.graphics.Bitmap
 import android.graphics.Canvas
 import exact.android.images.ImageStore
 import android.os.SystemClock
@@ -91,32 +90,11 @@ class ExactCanvasView(
         if (hardwareLayerRefs > 0 && --hardwareLayerRefs == 0) setLayerType(LAYER_TYPE_NONE, null)
     }
     internal var videoVisibleCheck: ((Int) -> Boolean)? = null
-    /** Draws a stacked video, and without a canvas only says whether the node is one. */
-    internal var stackedVideo: ((SceneNode, Canvas?, Float, Float) -> Boolean)? = null
-
-    private fun isStackedVideo(node: SceneNode) =
-        VIDEO_ALPHA && node.kind == KIND_VIDEO && stackedVideo?.invoke(node, null, 0f, 0f) == true
+    internal var videoPaint: VideoPaint? = null
 
     /** Whether a video has a frame to show in place of its poster. */
     internal var filmShows: ((Int) -> Boolean)? = null
 
-    private fun poster(node: SceneNode, wPx: Float, hPx: Float): Bitmap? =
-        if (VIDEO_POSTER && node.kind == KIND_VIDEO && node.imageUrl.isNotEmpty() && wPx > 0f && hPx > 0f &&
-            filmShows?.invoke(node.id) != true
-        ) picture(node, wPx, hPx) else null
-
-    /** Whether the canvas draws a video itself, so it clears no shape for the view behind it. */
-    private fun drawsVideo(node: SceneNode, wPx: Float, hPx: Float) =
-        isStackedVideo(node) || (VIDEO_POSTER && poster(node, wPx, hPx) != null)
-
-    private fun picture(node: SceneNode, wPx: Float, hPx: Float): Bitmap? {
-        val requestW = scene.keyboardMotion.imageWidth(node)?.times(density) ?: if (node.animatingLayout) node.width * density else wPx
-        val requestH = scene.keyboardMotion.imageHeight(node)?.times(density) ?: if (node.animatingLayout) node.height * density else hPx
-        val fit = if (IMAGE_BLUR) scene.imageFit(node, density) else node.objectFit
-        val ready = images.getOrFetch(node.imageUrl, ceil(requestW).toInt(), ceil(requestH).toInt(), fit)
-        val sharp = if (SHARED_ELEMENTS) scene.shared.picture(node, ready) else ready
-        return if (IMAGE_BLUR) scene.shownImage(node, sharp) else sharp
-    }
 
     internal var videoLiveSpecCheck: ((Int) -> Boolean)? = null
     internal var videoSpecAncestorCheck: ((Int) -> Boolean)? = null
@@ -630,6 +608,7 @@ class ExactCanvasView(
                 drawNodeBody(rec, row, row.width * density, row.height * density, childrenCanCache = false, childCacheDepth = 1)
             }
         } finally {
+            if (EXACT_VIDEO_ENABLED) videoPaint?.endFrame?.invoke()
             if (looks) endLooks()
             drawPbFrame = null
         }
@@ -850,6 +829,14 @@ class ExactCanvasView(
             if (s >= 0) canvas.restoreToCount(s)
             return
         }
+        if (EXACT_VIDEO_ENABLED && node.kind == KIND_VIDEO && edges.recording) {
+            val save = canvas.save()
+            // The `object-fit` of a TextureView can reach past its box.
+            canvas.clipPath(primitives.roundPath(node, wPx, hPx))
+            videoPaint?.inRow?.invoke(node, canvas, wPx, hPx)
+            canvas.restoreToCount(save)
+            return
+        }
         if (videoVisibleCheck?.invoke(node.id) == true || (WEB_FRAMES && scene.frames?.visible(node.id) == true)) {
             primitives.punchClearShape(canvas, node, wPx, hPx)
         }
@@ -910,7 +897,7 @@ class ExactCanvasView(
             } else if (hasRadius) {
                 canvas.clipPath(primitives.roundPath(node, wPx, hPx))
             }
-            stackedVideo?.invoke(node, canvas, wPx, hPx)
+            videoPaint?.stacked?.invoke(node, canvas, wPx, hPx)
             canvas.restoreToCount(save)
         } else if (PROGRESS && node.kind == KIND_PROGRESS && wPx > 0f && hPx > 0f) {
             val spin = !node.isAxValued && android.animation.ValueAnimator.areAnimatorsEnabled()
@@ -923,7 +910,7 @@ class ExactCanvasView(
             if (node.imageUrl.startsWith("exact-vec:")) {
                 primitives.drawSymbol(canvas, node, wPx, hPx, symbols, ink())
             } else {
-                val bmp = picture(node, wPx, hPx)
+                val bmp = imageBitmap(node, wPx, hPx)
                 if (bmp != null) {
                     primitives.drawFittedBitmap(canvas, bmp, node, wPx, hPx, hasRadius)
                 }
@@ -936,7 +923,9 @@ class ExactCanvasView(
             primitives.drawButtonCaption(canvas, scene, node, wPx, hPx, symbols, ink())
         }
         if (node.kind == KIND_TEXT && wPx > 0f) {
-            canvas.drawLabel(node, density, wPx, hPx, overflows = {
+            canvas.drawLabel(node, density, wPx, hPx, clip = {
+                primitives.clipChildren(canvas, node, wPx, hPx, hasRadius)
+            }, overflows = {
                 if (INLINE_ATOMS) layAtoms(node, it)
                 primitives.overflows(scene, node, it, ink())
             }, drawGlyphs = {
@@ -1003,7 +992,8 @@ class ExactCanvasView(
 
         if ((!nativeViewsEnabled || node.kind != KIND_NATIVE_VIEW) && !scene.backdrops.stopped) {
             if (BORDER_PATTERNS) primitives.strokePaint.patterns = scene.borderPattern(node)
-            primitives.drawBorders(canvas, node, wPx, hPx, hasRadius)
+            val shown = if (isOverlayLeaf) gestureTransform(node.id).drawnOpacity(node.opacity) else 1f
+            primitives.drawBorders(canvas, node, wPx, hPx, hasRadius, shown)
         }
         if (NATIVE_CONTROLS) buttons?.draw(canvas, node, wPx, hPx)
 
