@@ -708,7 +708,12 @@ fn recycled_and_transitioned_labels_clear_stale_attributed_text_with_w1_seeds() 
     fs::write(&text_style_path, &text_style_src).unwrap();
     fs::write(&button_path, &button_src).unwrap();
     fs::write(&control_path, &control_src).unwrap();
-    fs::write(&harness_path, RECYCLED_LABEL_HARNESS).unwrap();
+    let options = include_str!("../../../fonts/FaceOptionsStub.swift");
+    fs::write(
+        &harness_path,
+        format!("{RECYCLED_LABEL_HARNESS}\n{options}"),
+    )
+    .unwrap();
     let compile_recycle = |source: &Path, out: &Path| {
         compile_swift(
             &[

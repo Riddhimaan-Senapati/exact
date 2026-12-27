@@ -251,6 +251,7 @@ class TypographyLabel: PlainTypographyLabel {
     if paint { label.textColor = textColor.resolvedColor(with: traitCollection) }
     let content = wrapHints ? attributedText.map { prewrappedLayout($0) } : attributedText
     (label.attributedText, label.numberOfLines) = (content, numberOfLines)
+    copyTightening(self, label)
     return label
   }
   override func didMoveToSuperview() {
@@ -315,6 +316,7 @@ extension SessionView {
   func cachedTypographyFont(_ base: UIFont, _ weight: UInt32, _ slant: UInt32, _ numeric: UInt32)
     -> UIFont
   {
+    let numeric = numeric & 7
     guard weight != 0 || slant != 0 || numeric != 0 else { return base }
     let (cache, key) = (
       typoCache, TypographyFontKey(base: base, weight: weight, slant: slant, numeric: numeric)
@@ -358,6 +360,7 @@ extension SessionView {
     let cached = label as? PlainTypographyLabel
     typo?.contentInsets = textInsets(id)
     let row = textStyle(id)
+    applyTightening(label, row?.numeric ?? 0)
     let authored = row.flatMap { $0.line_height_set == 0 ? nil : CGFloat($0.line_height) }
     let gap = lineRoom(authored)
     let height = fixedLine(authored)
@@ -513,17 +516,14 @@ func paragraphText(_ source: NSAttributedString, _ whitespace: UInt32) -> NSAttr
   return result
 }
 func typographyFont(_ base: UIFont, _ slant: UInt32, _ numeric: UInt32) -> UIFont {
-  guard slant != 0 || numeric != 0 else { return base }
+  guard slant != 0 || numeric & 7 != 0 else { return base }
   let traits = base.fontDescriptor.symbolicTraits.union(
     slant == SceneKernelFontStyle.italic.rawValue ? .traitItalic : [])
   guard var descriptor = base.fontDescriptor.withSymbolicTraits(traits) else {
     preconditionFailure("platform font has no requested traits; provide a matching descriptor")
   }
-  if numeric == SceneKernelFontVariantNumeric.tabularnums.rawValue {
-    let t: [UIFontDescriptor.FeatureKey: Int] = [
-      .type: kNumberSpacingType, .selector: kMonospacedNumbersSelector,
-    ]
-    descriptor = descriptor.addingAttributes([.featureSettings: [t]])
+  if numeric & 7 != 0 {
+    descriptor = descriptor.addingAttributes([.featureSettings: fontFeatures(numeric)])
   }
   return UIFont(descriptor: descriptor, size: base.pointSize)
 }

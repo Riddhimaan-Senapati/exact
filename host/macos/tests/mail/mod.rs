@@ -20,6 +20,7 @@ mod selection;
 mod smoothing;
 mod store;
 mod text_label;
+mod type_options;
 mod unbound;
 mod video;
 mod zoom;
