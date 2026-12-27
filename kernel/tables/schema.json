@@ -2584,10 +2584,11 @@
       "default": "horizontal-tb"
     },
     "TextWrapStyle": {
-      "_comment": "@ref LLP 1001 §6: CSS text-wrap-style, auto or balance; balance is bounded to six lines by the native breakers.",
+      "_comment": "@ref LLP 1001 §6: CSS text-wrap-style, auto, balance, or pretty; balance is bounded to six lines by the native breakers and pretty falls back to auto on native hosts.",
       "values": [
         "auto",
-        "balance"
+        "balance",
+        "pretty"
       ],
       "default": "auto"
     },
