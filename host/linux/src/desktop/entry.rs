@@ -28,6 +28,7 @@ impl LaunchUrl {
     }
 
     #[cfg(any(
+        feature = "account",
         feature = "signed-updates",
         feature = "notifications",
         feature = "tray"

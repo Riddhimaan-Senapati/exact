@@ -154,10 +154,8 @@ fn exercise(bus: gio::DBusConnection, calls: mpsc::Receiver<(String, Variant)>) 
         "packages":[package], "grants":["notifications.deliver"]
     });
     fs::write(root.join("app.json"), manifest.to_string()).unwrap();
-    fs::write(
-        &entry,
-        format!(
-            r#"use scheduleLocal as post, cancelLocal as dismiss, setAppBadge, clearAppBadge from "{package}"
+    let source = format!(
+        r#"use scheduleLocal as post, cancelLocal as dismiss, setAppBadge, clearAppBadge from "{package}"
 routes nav:
   home "/":
     note "/notes/:id"
@@ -185,14 +183,15 @@ component App:
       button "Cancel" press=cancel testId="cancel"
       button "Replace" press=replace testId="replace"
 "#
-        ),
-    )
-    .unwrap();
-    let contract::PortCompiled::Ordinary(plan, _) =
-        contract::compile_path_ported_for_target(&entry, "linux").unwrap()
-    else {
-        panic!()
+    );
+    let compile = |source: &str| {
+        fs::write(&entry, source).unwrap();
+        match contract::compile_path_ported_for_target(&entry, "linux").unwrap() {
+            contract::PortCompiled::Ordinary(plan, _) => plan,
+            _ => panic!(),
+        }
     };
+    let plan = compile(&source);
     let binding = |source: &[u8]| {
         local::linux_providers(root, &plan, source, |_| {
             Some(exact_pkg_notifications::schema())
@@ -212,13 +211,14 @@ component App:
     let (_, plan) =
         exact_linux_api::providers::decode(&data, Sha256::digest(&data).into()).unwrap();
     let bytes = serde_json::to_vec(&schema).unwrap();
-    let services = |package| {
+    let serve = |plan: &Plan, package| {
         let grants = SessionGrants {
             capabilities: capabilities.clone(),
             ..Default::default()
         };
-        Services::start(&plan, vec![package], grants, Some(root), Target::Linux).unwrap()
+        Services::start(plan, vec![package], grants, Some(root), Target::Linux).unwrap()
     };
+    let services = |package| serve(&plan, package);
     let failure = || {
         Package::with_reminders(&bytes, |package| {
             let mut session = services(package);
@@ -277,13 +277,15 @@ component App:
     };
     let removed = || next("RemoveNotification").get::<(String,)>().unwrap().0;
     Package::with_reminders(&bytes, |_| Ok(())).unwrap();
-    // The last number of a turn reaches the dock and the status item.
+    // The last number of a turn reaches the dock and the status item. No reminder opens a path.
+    let unrouted = compile(&source.replace(r#", tapUrl=path("note", "42")"#, ""));
+    assert!(!local::routed_reminders(&unrouted));
     Package::with_reminders(&bytes, |package| {
-        let mut services = services(package);
+        let mut services = serve(&unrouted, package);
         let mut counts = services.badges();
-        let links = exact_linux_api::providers::links(&plan);
+        let links = exact_linux_api::providers::links(&unrouted);
         let mut host = crate::Host::<Services, ()>::boot_product(
-            plan.clone(),
+            unrouted.clone(),
             "/",
             services,
             (),

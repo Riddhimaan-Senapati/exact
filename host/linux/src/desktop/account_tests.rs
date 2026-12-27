@@ -75,6 +75,28 @@ fn seeded_account_open_observes_close_and_latest_size() {
     );
 }
 
+#[cfg(all(feature = "tray", feature = "commands"))]
+#[test]
+#[ignore = "requires a GTK display and a session bus"]
+fn seeded_a_relaunched_account_app_shows_its_hidden_window() {
+    let auth = api::account::AuthConfig {
+        grant: api::account::Grant::Password,
+        issuer: "https://notes.example".into(),
+        authorization_endpoint: String::new(),
+        token_endpoint: "https://notes.example/token".into(),
+        client_id: "notes".into(),
+        scopes: Vec::new(),
+        callback_uri: String::new(),
+        access_secret: "auth.access_token".into(),
+    };
+    tray::tests::keep_an_account_app(
+        "desktop::account::tests::seeded_a_relaunched_account_app_shows_its_hidden_window",
+        |with_url, window| {
+            browser::launch("dev.exact.account", auth, None, with_url, |_| window()).unwrap()
+        },
+    );
+}
+
 fn north(step: &SignInStep) -> Result<Proof, AuthError> {
     granted(step, "north")
 }

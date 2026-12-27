@@ -188,6 +188,7 @@ pub(super) fn launch(
     id: &str,
     auth: api::account::AuthConfig,
     callback: Option<&str>,
+    with_url: bool,
     start: impl FnOnce(Browser) -> Result<(), String> + 'static,
 ) -> Result<(), String> {
     let bus_id = format!("org.exact3.Login.{id}");
@@ -235,11 +236,14 @@ pub(super) fn launch(
     });
     app.register(gio::Cancellable::NONE)
         .map_err(|_| "Cannot register the desktop sign-in receiver")?;
-    #[cfg(feature = "tray")]
-    if callback.is_none() && app.is_remote() && super::tray::show_running() {
-        return Ok(());
-    }
     if callback.is_none() && app.is_remote() {
+        if with_url {
+            return Err("Close the running Linux app before launching with --url.".into());
+        }
+        #[cfg(feature = "tray")]
+        if super::tray::show_running() {
+            return Ok(());
+        }
         return Err(format!(
             "Close the running copy of {id} before starting another build."
         ));

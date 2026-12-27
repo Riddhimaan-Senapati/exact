@@ -271,14 +271,23 @@ fn windows() -> usize {
     })
 }
 
+/// Set in a process that launches the app again, to its `--url` or to nothing.
 const AGAIN: &str = "EXACT_TRAY_AGAIN";
 
+/// The URL that this process was launched with.
+fn entry() -> LaunchUrl {
+    let args = std::env::var_os(AGAIN).filter(|args| !args.is_empty());
+    let args = args.map_or(vec![], |path| vec!["--url".into(), path]);
+    LaunchUrl::split(&args).unwrap().0
+}
+
 /// Launch the app again, as a launcher does. That process has to end by itself.
-fn relaunch(panel: &Panel, test: &str) {
+fn again(panel: &Panel, test: &str, url: &str) -> std::process::Output {
     let mut again = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "--ignored", test])
-        .env(AGAIN, "1")
+        .args(["--exact", "--ignored", "--nocapture", test])
+        .env(AGAIN, url)
         .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
     let mut ended = None;
@@ -288,7 +297,22 @@ fn relaunch(panel: &Panel, test: &str) {
         ended = again.try_wait().unwrap();
     }
     let _ = again.kill();
-    assert!(ended.expect("the second launch goes on").success());
+    assert!(ended.is_some(), "the second launch goes on");
+    again.wait_with_output().unwrap()
+}
+
+/// A launch shows the hidden window, but one with a URL is refused and leaves it hidden.
+fn relaunch(panel: &Panel, test: &str) {
+    let refused = again(panel, test, "/");
+    let reason = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        !refused.status.success() && reason.contains("--url"),
+        "{reason}"
+    );
+    assert_eq!(windows(), 0);
+    let shown = again(panel, test, "");
+    let reason = String::from_utf8_lossy(&shown.stderr);
+    assert!(shown.status.success(), "{reason}");
     panel.window(true);
     assert_eq!(windows(), 1);
 }
@@ -300,7 +324,8 @@ fn operate(context: &glib::MainContext) {
     panel.until("attempt", |_| on_gtk(|w| says(w, "Tried 1")));
     panel.window(true);
     let test = "desktop::tray::tests::seeded_a_status_item_keeps_the_app_without_its_window";
-    relaunch(&panel, test);
+    assert!(again(&panel, test, "").status.success());
+    panel.window(true);
     panel.open();
     panel.put_away();
     panel.window(false);
@@ -464,8 +489,7 @@ fn seeded_a_status_item_keeps_the_app_without_its_window() {
     let ink = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="M0 0h16v16H0z"/></svg>"#;
     std::fs::write(assets.join("ink.svg"), ink).unwrap();
     let app = api::describe(root.path(), &plan, false).unwrap();
-    let run =
-        || windows::run::<false, _>(app, plan, LaunchUrl::default(), false, |_| Ok(())).unwrap();
+    let run = || windows::run::<false, _>(app, plan, entry(), false, |_| Ok(())).unwrap();
     with_panel(operate, run);
 }
 
@@ -621,6 +645,7 @@ fn operate_collection(context: &glib::MainContext) {
 fn run_collection(root: &std::path::Path, change: impl FnOnce(&mut Options)) {
     let (app, envelope) = origin::tests::compiled(root, NOTES);
     let mut options = Options::collection(&app.id, true, envelope.plan(), false);
+    options.entry = entry();
     change(&mut options);
     let store = root.join("data");
     window(app.name.clone(), options, move |font, channels| {
@@ -645,6 +670,30 @@ fn run_collection(root: &std::path::Path, change: impl FnOnce(&mut Options)) {
 fn seeded_a_status_item_keeps_a_collection_without_its_window() {
     let root = tempfile::tempdir().unwrap();
     with_panel(operate_collection, || run_collection(root.path(), |_| ()));
+}
+
+/// `launch` starts an app with an account, given whether `--url` came with it and the window to run.
+#[cfg(feature = "account")]
+pub(in crate::desktop) fn keep_an_account_app(
+    test: &'static str,
+    launch: impl FnOnce(bool, Box<dyn FnOnce() -> Result<(), String>>),
+) {
+    let root = tempfile::tempdir().unwrap();
+    let store = root.path().to_owned();
+    let operate = move |context: &glib::MainContext| {
+        let mut panel = Panel::new(context);
+        panel.open();
+        panel.put_away();
+        panel.window(false);
+        relaunch(&panel, test);
+        panel.put_away();
+        panel.click("Leave");
+    };
+    let window = Box::new(move || {
+        run_collection(&store, |_| ());
+        Ok(())
+    });
+    with_panel(operate, || launch(entry().explicit(), window));
 }
 
 /// What a panel reads for the number: the state, the title, and the corner of the icon.

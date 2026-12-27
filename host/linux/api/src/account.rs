@@ -1,9 +1,10 @@
 //! Account packages bind one application, login configuration and origin (LLP 1231.000 D24).
 use super::*;
-pub use exact_auth_oauth::{AuthConfig, Grant};
 use exact_auth_oauth::{
-    AuthError, HttpsTokenTransport, LoopbackHttpTransport, TokenResponse, TokenTransport,
+    parse_endpoint, AuthError, HttpsTokenTransport, LoopbackHttpTransport, TokenResponse,
+    TokenTransport,
 };
+pub use exact_auth_oauth::{AuthConfig, Grant};
 use exact_plan::collection::{Admission, CollectionPlan, ORIGIN};
 use url::Url;
 
@@ -51,7 +52,7 @@ pub fn at_issuer(issuer: &str, address: &str) -> bool {
         .strip_prefix(issuer)
         .is_some_and(|path| path.starts_with('/'))
         && !address.contains("{secret:")
-        && Url::parse(address).is_ok_and(|url| url.origin().ascii_serialization() == issuer)
+        && parse_endpoint(address).is_some_and(|url| url.origin().ascii_serialization() == issuer)
 }
 
 pub fn profile_matches(body: &[u8], expected: &str) -> bool {

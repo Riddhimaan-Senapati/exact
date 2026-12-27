@@ -210,6 +210,8 @@ fn seeded_https_account_binds_one_origin_for_the_login_and_profile() {
         "https://notes.example/v2/profile",
         "https://other.example:8443/v2/profile",
         "https://notes.example:8443/v2/{secret:auth.access_token}",
+        "https://notes.example:8443/v2\\\\profile",
+        "https://notes.example:8443/v2/pro\\tfile",
     ] {
         assert!(
             profile(refused).is_err() || read(refused).is_err(),

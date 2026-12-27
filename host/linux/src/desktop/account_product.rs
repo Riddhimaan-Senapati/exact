@@ -102,7 +102,8 @@ fn run_with(provider: api::Provider, commands: bool) -> Result<(), String> {
     #[cfg(feature = "script")]
     let script = record.module.map(|module| (plan, module));
     let package_api::Account { auth, envelope, .. } = *record;
-    browser::launch(&app.id, auth.clone(), callback, move |browser| {
+    let with_url = entry.explicit();
+    browser::launch(&app.id, auth.clone(), callback, with_url, move |browser| {
         let root = data_root()?.join("accounts");
         let config = DoorConfig {
             second_client: None,

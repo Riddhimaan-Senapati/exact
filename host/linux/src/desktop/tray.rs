@@ -896,4 +896,4 @@ fn refresh(shared: &Shared, items: &RefCell<Vec<Placed>>) {
 
 #[cfg(all(test, feature = "commands"))]
 #[path = "tray_tests.rs"]
-mod tests;
+pub(super) mod tests;

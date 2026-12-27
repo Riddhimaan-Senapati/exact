@@ -164,7 +164,9 @@ fn argument(value: &Value) -> Result<Json, String> {
     Ok(match value {
         Value::Bool(b) => Json::Bool(*b),
         // An `int` of the schema refuses a fraction, also `3.0`. A `number` takes both.
-        Value::Number(n) if *n as i32 as f64 == *n => Json::from(*n as i32),
+        Value::Number(n) if n.fract() == 0. && n.abs() < (1u64 << 53) as f64 => {
+            Json::from(*n as i64)
+        }
         Value::Number(n) if n.is_finite() => Json::from(*n),
         Value::Option(value) => value.as_deref().map_or(Ok(Json::Null), argument)?,
         Value::List(items) => items.iter().map(argument).collect::<Result<_, _>>()?,
@@ -521,8 +523,7 @@ impl Services {
             let data_dir = if schema.kind == exact_module_schema::ModuleKind::AppLocal {
                 let slug = exact_module_schema::local::slug(package)?;
                 app_dir.map(|dir| Arc::<Path>::from(dir.join("modules").join(slug)))
-            } else if package == NOTIFICATIONS && exact_module_schema::local::routed_reminders(plan)
-            {
+            } else if package == NOTIFICATIONS {
                 app_dir.map(Arc::from)
             } else {
                 None
