@@ -75,7 +75,8 @@ fn property_program(
     let (mut file, mut sources) = crate::sources::load_in(cx, path, &src, root)?;
     contract_lower::check_collection_port(&file).map_err(|e| sources.resolve(e.into()))?;
     if let Some(mut selected) = sources.selected.take().filter(|_| !whole) {
-        crate::lowered::infer_selected_types(&mut selected, &file);
+        let strings = crate::strings::load_in(root, path, cx.policy.as_mut())?;
+        crate::lowered::infer_selected_types(&mut selected, &file, strings);
         file = *selected;
     }
     let expanded = expand(&file).map_err(|e| sources.resolve(e.into()))?;

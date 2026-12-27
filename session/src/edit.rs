@@ -208,6 +208,8 @@ pub(crate) struct StyleTarget<'a> {
     pub platform: Option<&'a str>,
     /// Makes the compiler session that builds the page for `platform`.
     pub compiler: fn(Option<&str>) -> contract::CompileSession,
+    /// The edited page replays edits to `app.contract` alone.
+    pub entry_only: bool,
 }
 
 impl<'a> StyleTarget<'a> {
@@ -225,6 +227,7 @@ impl<'a> StyleTarget<'a> {
             call: selected.and_then(|site| site.call.as_ref()),
             platform: None,
             compiler: contract::CompileSession::for_target,
+            entry_only: true,
         }
     }
 }
@@ -779,10 +782,9 @@ pub(crate) fn check_target<'a>(
     value: impl Into<StyleChange<&'a str>>,
     host: Option<&str>,
 ) -> Result<Edit, Refusal> {
-    let (platform, compiler) = (target.platform, target.compiler);
+    let (platform, compiler, entry_only) = (target.platform, target.compiler, target.entry_only);
     let edit = locate_in_with(app, target, property, value, &[], None, host)?;
-    // The portable preview replays edits to the entry alone.
-    if platform.is_none() {
+    if entry_only {
         edit.entry_only()?;
     }
     compile(&edit, "compile edit preflight", |entry, texts| {
@@ -859,6 +861,7 @@ fn locate_in_with<'a>(
         call,
         platform,
         compiler,
+        entry_only: _,
     } = selection;
     let value = value.into();
     let app = app

@@ -3,6 +3,7 @@
 //! schema, a false claim is a `verify.false` finding with the commands that replay it, the
 //! app's files are left as they were, and the session's checkpoint does not move. Each app is
 //! a copy, so that the session each test starts is its own.
+use exact_session::api::{Code, Op};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -370,6 +371,10 @@ fn a_target_selects_the_files_that_open_edit_and_verify_use() {
             let edited = run_any(&app.0, words);
             assert_eq!(edited["exit_code"], 0, "{edited}");
         }
+        // An edit that would not compile either is refused for its file first.
+        let words = ["set-style", "clear", "--property", "padding", "--value=-5"];
+        let elsewhere = run_any(&app.0, &words);
+        assert_eq!(elsewhere["findings"][0]["id"], "session.no-target", "{elsewhere}");
         assert!(read("app.contract").contains(&format!("padding={value} ")));
         assert!(read("app.forma").contains(&ink));
         assert_eq!(shown(), opened);
@@ -389,7 +394,11 @@ fn a_target_selects_the_files_that_open_edit_and_verify_use() {
     }
     assert_eq!(["link.ios.contract", "link.macos.contract"].map(read), sources);
 
-    for words in [&["open", "web", "/", "--target=ios"][..], &["verify", "--target=mac"]] {
+    for words in [
+        &["open", "web", "/", "--target=ios"][..],
+        &["open", "ios", "/", "--target=macos"],
+        &["verify", "--target=mac"],
+    ] {
         let envelope = run_any(&app.0, words);
         assert_eq!(envelope["findings"][0]["id"], "cli.argument-malformed", "{envelope}");
     }
@@ -424,6 +433,12 @@ component Link:
     assert_eq!(refused(&["verify", "--target=mac"]), "cli.argument-malformed");
     let receipt = run(&app.0, &["verify", "--target=macos", "--depth", "1"]);
     assert_eq!(receipt["result"]["platform"], "macos", "{receipt}");
+    // An unknown name starts no engine, so the session still takes the platform of its first open.
+    let dir = exact_session::default_dir(&app.0.canonicalize().unwrap()).unwrap();
+    let client = exact_session::client::Client::connect(&dir).unwrap();
+    let unknown = client.call(Op::RunAs("mac".into())).unwrap_err();
+    assert_eq!(unknown.code, Code::Malformed, "{unknown:?}");
+    drop(client);
     for words in [
         &["open", "/", "--target=macos"][..],
         &["set-style", "platform", "--property", "padding", "--value", "12"],

@@ -384,25 +384,33 @@ fn native(source: &str, call: &str, json: &str) -> (Receipt, String) {
     (r, text)
 }
 
-/// The walk compiles for no host, so the lowering check expects that compile's shortcut labels on
-/// every machine.
+/// The lowering check expects the shortcut labels of the walk's own compile on every machine: those
+/// of its target, or of a program for no host.
 #[test]
 fn a_shortcut_label_validates_without_a_host() {
     let dir = tempfile::tempdir().unwrap();
     let source = r#"component App:
   state said = ""
+  state chord = "Mod+J"
   derive label = formatShortcut("Mod+K")
+  derive chosen = formatShortcut(chord)
   action say:
     said = formatShortcut("Mod+S")
+    chord = "Mod+L"
   view:
     column:
       button "Say" press=say
       text label
+      text chosen
       text said
 "#;
     std::fs::write(dir.path().join("app.contract"), source).unwrap();
-    let r = receipt(dir.path(), &Options { strict_lowering: true, ..Options::default() });
-    assert!(r.world().iter().any(|line| line.contains("VM lowering validated")), "{r}");
+    for platform in [None, Some("macos"), Some("windows"), Some("linux"), Some("web")] {
+        let options = Options { platform, strict_lowering: true, ..Options::default() };
+        let r = receipt(dir.path(), &options);
+        let validated = r.world().iter().any(|line| line.contains("VM lowering validated"));
+        assert!(validated, "{platform:?}: {r}");
+    }
 }
 
 /// No app can answer for native code, so a call to it keeps no claim open, whether an app or

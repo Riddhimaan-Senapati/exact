@@ -121,7 +121,7 @@ verbs = 57 # Serve editor sessions over LSP (LLP 1209.009 D3).
 # +51 covers the app folder that `check`, `test` and `verify` take.
 # The LSP command adds 435 bytes for its help page and list entry (LLP 1209.009 D3).
 # +135 names the platforms that `test --target` takes (LLP 1172.025 A4).
-# +243 covers `--target` on `open` and `verify` (LLP 1172.025 A4).
+# +250 covers `--target` on `open` and `verify` (LLP 1172.025 A4).
 help_bytes = 51650
 
 [[flag]]

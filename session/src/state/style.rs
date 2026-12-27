@@ -105,10 +105,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             target.platform = Some(platform);
             target.compiler = contract::CompileSession::for_test;
         }
-        // The preview replays edits to the entry alone, on each platform.
-        let edit = crate::edit::check_target(&app, target, property, value, None)
-            .and_then(|edit| edit.entry_only().map(|()| edit));
-        let edit = match edit {
+        let edit = match crate::edit::check_target(&app, target, property, value, None) {
             Ok(edit) => edit,
             Err(r) => return refused(r),
         };
