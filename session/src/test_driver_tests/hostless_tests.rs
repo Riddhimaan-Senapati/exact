@@ -562,6 +562,7 @@ fn plain_drags_scroll_the_named_port_and_deliver_its_actions() {
     let source = r#"component App:
   state top = 0
   state stops = 0
+  derive ns = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"]
   action moved(x: number, y: number):
     top = y
   action stop:
@@ -570,6 +571,9 @@ fn plain_drags_scroll_the_named_port_and_deliver_its_actions() {
     column:
       scroll width=200 height=80 scroll=moved scrollend=stop testId="port":
         column width=200 height=300 flex-shrink=0
+      list width=200 height=80 virtualized=true estimated-item-height=40 scrollend=stop testId="rows":
+        for n in ns key=n:
+          text n height=40 testId=`row-${n}`
       scroll width=100 height=60 overflow-x="auto" overflow-y="hidden" testId="strip":
         row:
           column width=200 height=50 flex-shrink=0 testId="tile"
@@ -584,6 +588,9 @@ fn plain_drags_scroll_the_named_port_and_deliver_its_actions() {
   tap "port" drag 0 300
   expect state top == 0
   expect state stops == 2
+  tap "rows" drag 0 -60
+  expect state stops == 3
+  expect layout "row-2" top == layout "rows" top + 20
   tap "strip" drag -40 0
   expect layout "tile" left == layout "strip" left - 40
 "#,
@@ -591,4 +598,19 @@ fn plain_drags_scroll_the_named_port_and_deliver_its_actions() {
     assert!(
         unknown(source, "test \"across\":\n  tap \"port\" drag 30 0\n").contains("needs a host")
     );
+}
+
+#[test]
+fn a_drag_that_the_box_answers_itself_needs_a_host() {
+    let tile = "  column width=200 height=300 flex-shrink=0";
+    let boxes = [
+        "scroll width=200 height=80 refresh=flip testId=\"port\":",
+        "scroll width=200 height=80 scrolldragstart=flip testId=\"port\":",
+        "scroll width=200 height=80 scroll-snap-type=\"y mandatory\" testId=\"port\":",
+    ];
+    for port in boxes {
+        let source = app(["", "", &format!("{port}\n{tile}")]);
+        let said = unknown(&source, "test \"pull\":\n  tap \"port\" drag 0 60\n");
+        assert!(said.contains("needs a host"), "{port}: {said}");
+    }
 }

@@ -1,5 +1,6 @@
 //! The presentation work owed by an authored test without a native view.
 use super::*;
+use exact_core::style_ir::literal::scroll_snap_type_axes;
 use exact_core_plan::native_tables::scroll_edges;
 use exact_engine_api::{Touch, TouchPhase};
 use exact_plan::Value;
@@ -237,18 +238,36 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         Ok((bound || mapped).then_some(mount))
     }
 
-    /// Windowed lists take vertical input even when their rows scroll horizontally.
+    /// The axis along which a plain drag scrolls this box. `None` if the box also answers the
+    /// finger itself: a pull, a drag event or the snap after the release needs a host.
     pub fn test_scroll_horizontal(&self, node: u32) -> Option<bool> {
         let session = self.session.as_ref().filter(|_| self.authored_test())?;
         let id = session.reader().resolve(node)?;
         let (Kind::Scroll, _) = self.view.sites.site(session.core(), id)? else {
             return None;
         };
+        let style = session.core().computed_style(id)?;
+        let follows_finger = [
+            EventKind::Refresh,
+            EventKind::Scrolldragstart,
+            EventKind::Scrolldragend,
+            EventKind::Scrollsnapchange,
+        ];
+        let (snap_x, snap_y, _) = scroll_snap_type_axes(style.snap());
+        if snap_x
+            || snap_y
+            || follows_finger
+                .iter()
+                .any(|&e| session.handler(id, e).is_some())
+        {
+            return None;
+        }
+        // Windowed lists take vertical input even when their rows scroll horizontally.
         if SELECT & exact_core_plan::WINDOWS != 0 && session.observed_window_position(id).is_some()
         {
             return Some(false);
         }
-        Some(session.core().computed_style(id)?.horizontal_scroll())
+        Some(style.horizontal_scroll())
     }
 
     pub(crate) fn authored_touch(&mut self, touch: Touch, writes: &mut Vec<Write>) -> Verdict {
