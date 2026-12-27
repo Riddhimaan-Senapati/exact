@@ -99,7 +99,7 @@ pub(crate) fn control_args(
         }
         _ => {
             let text = Value::str(value);
-            let record = control_event(&text, false);
+            let record = control_event(&text, node_kind == Some(Kind::Radio));
             (text, record)
         }
     })

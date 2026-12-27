@@ -478,17 +478,31 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         edit: ControlEdit,
     ) -> Option<(String, &'static [exact_plan::EventKind])> {
         use exact_plan::EventKind::Change;
-        let (value, events): (f64, &[_]) = match (self.form_state(node)?, edit) {
-            (FormState::Toggle { checked, .. }, ControlEdit::Toggle) => {
-                return Some(((!checked).to_string(), &COMMITTED));
-            }
-            (FormState::Range { .. }, ControlEdit::Adjust { value, commit }) => {
-                (value, &COMMITTED[..1 + usize::from(commit)])
-            }
-            (FormState::Range { .. }, ControlEdit::Commit(value)) => (value, &[Change]),
-            _ => return None,
-        };
-        value.is_finite().then(|| (value.to_string(), events))
+        self.form_row(node, |kind, properties| {
+            let state = FormState::read(kind, properties)?;
+            let (value, events): (f64, &[_]) = match (state, edit) {
+                (FormState::Toggle { checked, .. }, ControlEdit::Toggle) => {
+                    let value = if kind == Kind::Radio {
+                        if checked {
+                            return None;
+                        }
+                        properties
+                            .owned(StringProperty::Value)
+                            .ok()?
+                            .unwrap_or_else(|| "on".into())
+                    } else {
+                        (!checked).to_string()
+                    };
+                    return Some((value, &COMMITTED[..]));
+                }
+                (FormState::Range { .. }, ControlEdit::Adjust { value, commit }) => {
+                    (value, &COMMITTED[..1 + usize::from(commit)])
+                }
+                (FormState::Range { .. }, ControlEdit::Commit(value)) => (value, &[Change]),
+                _ => return None,
+            };
+            value.is_finite().then(|| (value.to_string(), events))
+        })
     }
 
     pub fn edit_control(&mut self, node: u32, edit: ControlEdit) -> Result<bool, String> {

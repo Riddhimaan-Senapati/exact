@@ -470,6 +470,10 @@ impl<
                 self.press(focus)?;
             }
         } else if held.types() && !held.shift {
+            #[cfg(feature = "toggles")]
+            if self.radio_key(name)? {
+                return Ok(self.after());
+            }
             let line = font::LINE as f32;
             match name {
                 "ArrowDown" => self.scroll_by(|_| line),

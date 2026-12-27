@@ -678,7 +678,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             }
         }
         // An authored direction sets the inline start of text, progress and a button's caption, and
-        // the side at which a slider, a stepper, a switch and a select begin.
+        // the starting side of controls and the direction of radio navigation.
         let directed = matches!(
             kind,
             Kind::Text
@@ -686,6 +686,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                 | Kind::Progress
                 | Kind::Button
                 | Kind::Switch
+                | Kind::Radio
                 | Kind::Range
                 | Kind::Stepper
                 | Kind::Select

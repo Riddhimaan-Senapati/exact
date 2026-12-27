@@ -55,7 +55,7 @@ fn seeded_radio_groups_follow_names_and_report_a_new_value_once() {
       input type="radio" name="size" value="m" disabled=true change=pick aria-label="Medium"
       label:
         input type="radio" name="size" value="l" checked=(size == "l") change=pick testId="large"
-        text "Large"
+        text "Large" testId="caption"
       text `${size} ${changes}`
 "#,
     );
@@ -92,6 +92,10 @@ fn seeded_radio_groups_follow_names_and_report_a_new_value_once() {
     assert!(display.deliver(request, |frame, _| Ok(frame)).unwrap());
     show(&mut display);
     assert_eq!(said(&watch), "l 4");
+    click(&mut display, "small");
+    let [x, y, w, h] = bounds(&display, "caption");
+    press(&mut display, x + w / 2, y + h / 2);
+    assert_eq!(said(&watch), "l 6");
 }
 
 fn read(display: &mut Display<Standard>) -> Watch {
@@ -483,4 +487,83 @@ fn a_long_title_of_a_right_to_left_select_is_cut_at_its_left() {
     assert!(cut != blank, "the title goes on to the left edge");
     let ([first, _], [start, _]) = (shown("Small", "ltr"), shown(long, "ltr"));
     assert!(first == start, "the other direction keeps the left edge");
+}
+
+#[test]
+fn radio_arrows_follow_shortcuts_and_cancelable_keydown() {
+    let mut display = open(
+        r#"component App:
+  state log = ""
+  action hear(k: string):
+    if k == "ArrowUp":
+      log = "kept"
+      preventDefault()
+    if k == "ArrowDown":
+      log = "heard"
+  action shortcut:
+    log = "shortcut"
+  action pick(v: string):
+    log = `${log} ${v}`
+  view:
+    column keydown=hear:
+      input type="radio" name="size" checked=true aria-label="Small"
+      input type="radio" name="size" value="large" change=pick aria-label="Large"
+      button "Next" aria-keyshortcuts="ArrowRight" press=shortcut
+      text log
+"#,
+    );
+    let watch = read(&mut display);
+    key(&mut display, "Tab");
+    let log = ["ArrowRight", "ArrowUp", "ArrowDown"].map(|arrow| {
+        key(&mut display, arrow);
+        said(&watch)
+    });
+    assert_eq!(log, ["shortcut", "kept", "heard large"]);
+}
+
+#[test]
+fn rtl_radio_arrows_send_input_in_reading_order() {
+    let mut display = open(
+        r#"component App:
+  state size = "s"
+  action pick(v: string):
+    size = v
+  view:
+    column direction="rtl":
+      input type="radio" name="size" value="s" checked=(size == "s") input=pick aria-label="Small"
+      input type="radio" name="size" value="m" checked=(size == "m") input=pick aria-label="Medium"
+      input type="radio" name="size" value="l" checked=(size == "l") input=pick aria-label="Large"
+      text size
+"#,
+    );
+    let watch = read(&mut display);
+    key(&mut display, "Tab");
+    key(&mut display, "ArrowRight");
+    assert_eq!(said(&watch), "l");
+    key(&mut display, "ArrowLeft");
+    assert_eq!(said(&watch), "s");
+}
+
+#[test]
+fn sole_enabled_radio_takes_an_arrow_only_to_select_itself() {
+    let mut display = open(
+        r#"component App:
+  state picked = "none"
+  action pick(v: string):
+    picked = v
+  view:
+    scroll width=200 height=200:
+      column width=200 height=600:
+        input type="radio" name="size" checked=(picked == "on") change=pick aria-label="Small"
+        input type="radio" name="size" disabled=true aria-label="Large"
+        text picked
+"#,
+    );
+    let watch = read(&mut display);
+    key(&mut display, "Tab");
+    key(&mut display, "ArrowDown");
+    assert_eq!(said(&watch), "on");
+    assert_eq!(display.host.presented().unwrap().scrollers[0].offset, 0.);
+    key(&mut display, "ArrowDown");
+    assert!(display.host.presented().unwrap().scrollers[0].offset > 0.);
 }

@@ -35,14 +35,10 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
     }
 
     pub(super) fn radio_stops<T>(&self, stops: &mut Vec<(T, u32)>, back: bool) {
-        use exact_scene::{state, Authored};
         let mut groups = std::collections::HashMap::new();
         for &(_, node) in stops.iter() {
             if let Some(group) = self.radio_group(node) {
-                let checked = self
-                    .snapshot
-                    .row::<Authored>(node)
-                    .is_some_and(|(row, _)| row.state & state::CHECKED != 0);
+                let checked = self.radio_checked(node);
                 let choice = groups.entry(group).or_insert((node, false));
                 if checked || back && !choice.1 {
                     *choice = (node, checked);
@@ -57,7 +53,16 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
         });
     }
 
-    fn radio_key(&mut self, node: u32, key: &str) -> Result<bool, String> {
+    fn radio_checked(&self, node: u32) -> bool {
+        self.snapshot
+            .row::<exact_scene::Authored>(node)
+            .is_some_and(|(row, _)| row.state & exact_scene::state::CHECKED != 0)
+    }
+
+    pub(super) fn radio_key(&mut self, key: &str) -> Result<bool, String> {
+        let Some(node) = self.live_focus().filter(|&n| !self.inert(n)) else {
+            return Ok(false);
+        };
         let forward = match key {
             "ArrowDown" => true,
             "ArrowUp" => false,
@@ -71,7 +76,7 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
         let Some(at) = order.iter().position(|&id| id == node) else {
             return Ok(false);
         };
-        let next = (1..order.len())
+        let next = (1..=order.len())
             .map(|step| {
                 let offset = if forward { step } else { order.len() - step };
                 order[(at + offset) % order.len()]
@@ -85,22 +90,24 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
                         .as_ref()
                         .is_some_and(|p| p.controls.iter().any(|c| c.node == id))
             });
-        if let Some(next) = next {
-            self.focus_by_key(next);
-            self.press(next)?;
+        let Some(next) = next else {
+            return Ok(false);
+        };
+        if next == node && self.radio_checked(node) {
+            return Ok(false);
         }
+        self.focus_by_key(next);
+        self.press(next)?;
         Ok(true)
     }
 
-    /// A focused control takes its own keys before the page hears them.
+    /// A focused select takes its own keys before the page hears them.
     pub(super) fn choice_key(&mut self, key: &str, held: Held) -> Result<bool, String> {
         let Some(node) = self.live_focus().filter(|&n| !self.inert(n)) else {
             return Ok(false);
         };
-        match self.kind(node) {
-            Some(Kind::Radio) if held == Held::default() => return self.radio_key(node, key),
-            Some(Kind::Select) => {}
-            _ => return Ok(false),
+        if self.kind(node) != Some(Kind::Select) {
+            return Ok(false);
         }
         let alt = Held {
             alt: true,
