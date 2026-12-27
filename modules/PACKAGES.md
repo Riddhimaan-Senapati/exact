@@ -735,8 +735,8 @@ by asking to read it. In a test, answer it with
   `host.linux.updates`, `host.linux.drawing`, `host.linux.local`,
   `host.linux.workspace`, `worlds`, `surfaces`, live activity calls such as
   `startActivity`, gestures, transitions or animations, `openWindow`,
-  `exactPage`, or command controls such as checkboxes, selects, menus and
-  shortcuts.
+  `exactPage`, `exactViewport`, `exactTime`, `exactDelivery`, or command
+  controls such as checkboxes, selects and shortcuts. Menus are accepted.
 
 On Linux, an app that calls `scheduleLocal` or `cancelLocal` cannot use
 `writeText` or `copyText`. Without collections or `app.ts`, it can use
