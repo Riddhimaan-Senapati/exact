@@ -231,6 +231,22 @@ internal object VideoPlaybackTest {
         view().surfaceTextureListener.onSurfaceTextureDestroyed(SurfaceTexture())
         expect(false, "a view that lost its surface")
         clip.host.onDestroy()
+
+        val story = Clip { row(BACKGROUND) }
+        story.player.prepare()
+        val shown = story.layout.getChildAt(0) as TextureView
+        val surfaces = shown.surfaceTextureListener
+        surfaces.onSurfaceTextureUpdated(SurfaceTexture())
+        story.host.onPause()
+        surfaces.onSurfaceTextureDestroyed(SurfaceTexture())
+        story.row(BACKGROUND or PAUSED)
+        surfaces.onSurfaceTextureAvailable(SurfaceTexture(), 100, 100)
+        story.host.onResume()
+        check(MediaPlayer.latest === story.player && !story.canvas.filmShows!!(1)) { "a new surface has no frame yet" }
+        // A MediaPlayer that has started seeks to its position when it gets a surface, also while it is paused.
+        surfaces.onSurfaceTextureUpdated(SurfaceTexture())
+        check(story.canvas.filmShows!!(1)) { "the poster covers a film that was paused in the background" }
+        story.host.onDestroy()
     }
 
     private fun events() {
