@@ -345,6 +345,53 @@ fn mounted_field(c: &Control, tx: mpsc::Sender<Action>) -> (Native, Widget) {
 
 #[gtk4::test]
 #[ignore = "requires a GTK display"]
+fn seeded_textarea_padding_moves_the_text_without_an_edit() {
+    let plan = contract::compile(
+        r#"component Note:
+  state wide = false
+  action toggle:
+    wide = !wide
+  view:
+    column:
+      button "Change" press=toggle testId="change"
+      textarea value="North pier" aria-label="Body" height=100
+        padding-top=(wide ? 12 : 0) padding-right=(wide ? 24 : 0)
+        padding-bottom=(wide ? 8 : 0) padding-left=(wide ? 36 : 0)
+"#,
+    )
+    .unwrap();
+    let host: Host = Host::boot(plan, "/", (), (), (300, 260)).unwrap();
+    let button = target(&host, "change");
+    let frames = replies(
+        host,
+        [Action::Presented(1), Action::Press(button), Action::End],
+    );
+    let field = |i: usize| frames[i].controls.iter().find(|c| c.multiline).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let (mut native, editor) = mounted_field(field(0), tx);
+    let view = editor.downcast::<gtk4::TextView>().unwrap();
+    let buffer = view.buffer();
+    buffer.select_range(&buffer.iter_at_offset(2), &buffer.iter_at_offset(6));
+    let margins = || {
+        [
+            view.top_margin(),
+            view.right_margin(),
+            view.bottom_margin(),
+            view.left_margin(),
+        ]
+    };
+    assert_eq!(margins(), [6, 8, 0, 8]);
+    native.apply(field(1), 0, &mut Default::default());
+    assert_eq!(margins(), [12, 24, 8, 36]);
+    native.apply(field(0), 0, &mut Default::default());
+    assert_eq!(margins(), [6, 8, 0, 8]);
+    let (a, b) = buffer.selection_bounds().unwrap();
+    assert_eq!((a.offset(), b.offset()), (2, 6));
+    assert!(rx.try_iter().all(|a| !matches!(a, Action::Edit(..))));
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
 fn seeded_field_font_size_changes_without_an_edit() {
     let mut frames = replies(note(), [Action::End]);
     for multiline in [false, true] {
