@@ -892,7 +892,7 @@ The `view` of any other component, such as a route's screen, can hold several to
 
 ```contract
 routes nav:
-  home "/" Home
+  home "/" render=build Home
 
 component App:
   view:
