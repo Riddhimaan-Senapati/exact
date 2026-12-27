@@ -1,7 +1,8 @@
 //! A local package that only some hosts use (LLP 1258.003 D4).
 
+use super::run;
 use exact_module_schema::local::Release;
-use exact_op::{Envelope, Verdict};
+use exact_op::Verdict;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::Path;
@@ -52,9 +53,10 @@ fn manifest(app: &Path, more: Value) {
     fs::write(app.join("app.json"), all.to_string()).unwrap();
 }
 
-fn run(app: &Path, line: &str) -> Envelope {
-    let args: Vec<_> = line.split(' ').map(str::to_owned).collect();
-    exact_cli::run(&args, app)
+fn omit_view_on(app: &Path, host: &str) -> String {
+    let source = SOURCE.replace("\"android\"", &format!("{host:?}"));
+    fs::write(app.join("app.contract"), &source).unwrap();
+    source
 }
 
 /// What `host` selects, as its receipt has it.
@@ -84,11 +86,7 @@ fn a_host_that_never_shows_a_view_selects_nothing_of_its_package() {
     assert_eq!(run(app, "check android").verdict, Verdict::Pass);
     assert_ne!(run(app, "check ios").verdict, Verdict::Pass);
 
-    fs::write(
-        app.join("app.contract"),
-        SOURCE.replace("\"android\"", "\"web\""),
-    )
-    .unwrap();
+    omit_view_on(app, "web");
     assert!(!selects(&release(app, "web")));
 }
 
@@ -96,8 +94,7 @@ fn a_host_that_never_shows_a_view_selects_nothing_of_its_package() {
 fn a_reachable_view_without_a_provider_is_refused_where_it_is_used() {
     let dir = shop();
     let app = dir.path();
-    let source = SOURCE.replace("\"android\"", "\"web\"");
-    fs::write(app.join("app.contract"), &source).unwrap();
+    let source = omit_view_on(app, "web");
     let out = run(app, "check android");
     let [finding] = &out.findings[..] else {
         panic!("{:?}", out.findings);
@@ -114,8 +111,7 @@ fn link_keeps_a_package_that_no_arm_of_the_host_uses() {
     let dir = shop();
     let app = dir.path();
     let omitted = release(app, "android");
-    let linked = json!({"grants": ["media.camera"], "link": [PACKAGE]});
-    manifest(app, linked.clone());
+    manifest(app, json!({"grants": ["media.camera"], "link": [PACKAGE]}));
     // Nothing on Android uses it, so app.json is the place to change.
     let out = run(app, "check android");
     assert_eq!(out.text.lines().next(), Some("app.json:0: check.finding"));
@@ -130,11 +126,7 @@ fn link_keeps_a_package_that_no_arm_of_the_host_uses() {
     // An update shows the view on Android. Only the binary that holds the package takes it.
     manifest(app, json!({"grants": ["media.camera"]}));
     assert!(!selects(&release(app, "android")));
-    fs::write(
-        app.join("app.contract"),
-        SOURCE.replace("\"android\"", "\"web\""),
-    )
-    .unwrap();
+    omit_view_on(app, "web");
     let update = release(app, "android");
     retained.check(&update).unwrap();
     let refused = omitted.check(&update).unwrap_err();
@@ -142,4 +134,18 @@ fn link_keeps_a_package_that_no_arm_of_the_host_uses() {
         refused.contains("is not linked in this artifact"),
         "{refused}"
     );
+}
+
+#[test]
+fn partitioning_an_android_frame_adds_webkit_to_its_receipt() {
+    let dir = shop();
+    let app = dir.path();
+    let frame = r#"iframe src="https://example.com/" height=200"#;
+    for (partition, linked) in [("", false), (r#" partition="persist:work""#, true)] {
+        let source = format!("{SOURCE}      {frame}{partition}\n");
+        fs::write(app.join("app.contract"), source).unwrap();
+        let android = release(app, "android");
+        let webkit = android.implementations.contains_key("@exact/webview");
+        assert_eq!(webkit, linked, "{partition}");
+    }
 }

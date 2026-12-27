@@ -21,6 +21,17 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+type Pinned = (ModuleSchema, BTreeMap<String, String>);
+
+fn pin<'a>(id: &str, schema: ModuleSchema, texts: impl IntoIterator<Item = &'a str>) -> Pinned {
+    let mut hash = Sha256::new();
+    for text in texts {
+        hash.update(Sha256::digest(text));
+    }
+    let digest = format!("{:x}", hash.finalize());
+    (schema, [(id.into(), digest)].into())
+}
+
 const RUNTIME: &str = include_str!("../../../modules/android-runtime/ExactModules.kt");
 const API: &str = "package exact.android.app\n\nimport exact.android.*\n\n";
 /// How the generated entry calls the bindings of a provider.

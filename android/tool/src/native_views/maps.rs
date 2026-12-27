@@ -3,10 +3,9 @@
 use super::{libraries::Libraries, protocol, Result};
 use exact_core_plan::BindingKey;
 use exact_module_schema::local::maps::Level;
-use exact_module_schema::{local, ModuleSchema, Target};
+use exact_module_schema::{local, Target};
 use exact_schema::PropId;
-use sha2::{Digest, Sha256};
-use std::{borrow::Cow, collections::BTreeMap, path::Path};
+use std::{borrow::Cow, path::Path};
 
 pub(super) const ID: &str = local::MAPS;
 pub(super) const KOTLIN_PACKAGE: &str = "exact.modules.exact_maps";
@@ -131,18 +130,12 @@ fn packed(config: &serde_json::Value, file: &str) -> Result<()> {
 }
 
 /// The package's row in the release record, with the digest of its sources, library and style address.
-pub(super) fn record(
-    plan: &exact_plan::Plan,
-    style: &str,
-) -> (ModuleSchema, BTreeMap<String, String>) {
+pub(super) fn record(plan: &exact_plan::Plan, style: &str) -> super::Pinned {
     let level = Level::of(plan);
-    let mut hash = Sha256::new();
-    for (_, text) in linked(level).iter().chain(&PROJECT).chain(&REVIEWED) {
-        hash.update(Sha256::digest(text));
-    }
-    hash.update(Sha256::digest(style));
-    let digest = format!("{:x}", hash.finalize());
-    (local::maps::projected(level), [(ID.into(), digest)].into())
+    let sources = linked(level);
+    let files = sources.iter().chain(&PROJECT).chain(&REVIEWED);
+    let texts = files.map(|file| file.1).chain([style]);
+    super::pin(ID, local::maps::projected(level), texts)
 }
 
 pub(super) fn link(libraries: &mut Libraries, dir: &Path, min_sdk: u32) -> Result<()> {

@@ -3,7 +3,6 @@
 use super::{libraries::Libraries, library, maps, scanner, webkit, write, Result};
 use exact_module_schema::{local, Target};
 use exact_pkg_notifications as notifications;
-use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -32,27 +31,32 @@ pub(crate) fn recorded(plan: &exact_plan::Plan) -> BTreeSet<&str> {
     ids
 }
 
-/// The release record. It ties the APK to the libraries of this package too.
+/// Report the surface of the APK, including the case where it links no modules.
+pub fn inspect(app: &Path, plan: &exact_plan::Plan) -> Result<local::Release> {
+    release(app, plan)?.map_or_else(|| local::inspect(app, plan, Target::Android), Ok)
+}
+
+/// Bytes to stamp into an APK that links modules.
 pub(crate) fn record(app: &Path, plan: &exact_plan::Plan) -> Result<Option<Vec<u8>>> {
+    let bytes = release(app, plan)?.as_ref().map(serde_json::to_vec_pretty);
+    bytes.transpose().map_err(|e| e.to_string())
+}
+
+fn release(app: &Path, plan: &exact_plan::Plan) -> Result<Option<local::Release>> {
     let mut linked = Vec::new();
     if let Some(id) = provider(plan) {
         let schema = local::reminder_provider(plan, id, notifications::schema())?;
         let settings =
             std::fs::read_to_string(app.join(SETTINGS)).map_err(|e| format!("{SETTINGS}: {e}"))?;
         let files = notifications::ANDROID_PUSH_PROJECT.map(|(_, text)| text);
-        let mut hash = Sha256::new();
-        for text in [
+        let texts = [
             notifications::ANDROID_PUSH_SOURCE,
             notifications::ANDROID_PUSH_MANIFEST,
             &settings,
         ]
         .into_iter()
-        .chain(files)
-        {
-            hash.update(Sha256::digest(text));
-        }
-        let digest = format!("{:x}", hash.finalize());
-        linked.push((schema, [(notifications::PACKAGE_ID.into(), digest)].into()));
+        .chain(files);
+        linked.push(super::pin(notifications::PACKAGE_ID, schema, texts));
     }
     if webkit::used(plan) {
         linked.push(webkit::record());
@@ -64,9 +68,7 @@ pub(crate) fn record(app: &Path, plan: &exact_plan::Plan) -> Result<Option<Vec<u
         let style = maps::style(&crate::hybrid_verify::app_config(app)?, app)?;
         linked.push(maps::record(plan, &style));
     }
-    let record = local::release_record(app, plan, Target::Android, linked)?;
-    let bytes = record.map(|record| serde_json::to_vec_pretty(&record));
-    bytes.transpose().map_err(|e| e.to_string())
+    local::release_record(app, plan, Target::Android, linked)
 }
 
 /// The app's client in `google-services.json`, as the

@@ -136,6 +136,7 @@ pub use hybrid_verify::{
     check_hybrid_entries, check_play_input, hybrid_settings, minimum_sdk, parse_verify_hybrid_args,
     stage_icon, verify_hybrid_apk, HybridSizes, HybridVerifyOptions,
 };
+pub use native_views::push::inspect as inspect_modules;
 pub use native_views::{
     check_manifests, library::build_rust_modules, stage_android_native_views, stage_hybrid,
 };

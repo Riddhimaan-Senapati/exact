@@ -9,6 +9,11 @@ mod opened;
 #[path = "module/platform.rs"]
 mod platform;
 
+fn run(app: &std::path::Path, line: &str) -> exact_op::Envelope {
+    let args: Vec<_> = line.split(' ').map(str::to_owned).collect();
+    exact_cli::run(&args, app)
+}
+
 /// The TypeScript build itself admits the import and its grant.
 #[cfg(unix)]
 #[test]
@@ -789,9 +794,7 @@ component App:
 fn inspect_shows_background_audio_only_when_requested() {
     let dir = tempfile::tempdir().unwrap();
     let app = dir.path();
-    let run = |args: &[&str]| {
-        exact_cli::run(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>(), app)
-    };
+    let run = |line: &str| run(app, line);
     let manifest = app.join("app.json");
     fs::write(
         &manifest,
@@ -803,8 +806,8 @@ fn inspect_shows_background_audio_only_when_requested() {
         "component App:\n  view:\n    text \"Alarm\"\n",
     )
     .unwrap();
-    assert_eq!(run(&["module", "new", "alarm"]).verdict, Verdict::Pass);
-    let inspect = || run(&["module", "inspect", "ios"]);
+    assert_eq!(run("module new alarm").verdict, Verdict::Pass);
+    let inspect = || run("module inspect ios");
     let plain = inspect();
     assert_eq!(plain.verdict, Verdict::Pass, "{:?}", plain.findings);
     assert!(!plain.text.contains("UIBackgroundModes"));
@@ -827,10 +830,8 @@ fn push_checks_signed_package_siblings_and_refuses_changed_provider_code() {
         r#"{"app":{"id":"app.shop","name":"Shop"}}"#,
     )
     .unwrap();
-    let run = |args: &[&str]| {
-        exact_cli::run(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>(), app)
-    };
-    assert_eq!(run(&["module", "new", "barcode"]).verdict, Verdict::Pass);
+    let run = |line: &str| run(app, line);
+    assert_eq!(run("module new barcode").verdict, Verdict::Pass);
     fs::write(
         app.join("modules/barcode/module.contract"),
         "module:\n  async read() -> string\n  async sibling() -> string\n",
@@ -842,49 +843,39 @@ fn push_checks_signed_package_siblings_and_refuses_changed_provider_code() {
         let receipt = local::release(app, &plan, Target::Ios).unwrap().unwrap();
         fs::write(app.join(name), receipt).unwrap();
     };
-    let command = [
-        "push",
-        "--check",
-        "--recovery",
-        "linked.json",
-        "--candidate",
-        "candidate.json",
-    ];
+    let command = "push --check --recovery linked.json --candidate candidate.json";
     save("read", "linked.json");
-    let inspect = ["module", "inspect", "ios", "--receipt", "candidate.json"];
+    let inspect = "module inspect ios --receipt candidate.json";
     // An ambiguous web provider must not poison the selected native target.
     fs::write(
         app.join("modules/barcode/web/index.ts"),
         "export function read() {}",
     )
     .unwrap();
-    assert_ne!(run(&["module", "inspect", "web"]).verdict, Verdict::Pass);
-    let linked = run(&inspect);
+    assert_ne!(run("module inspect web").verdict, Verdict::Pass);
+    let linked = run(inspect);
     assert_eq!(linked.verdict, Verdict::Pass, "{:?}", linked.findings);
     assert_eq!(
         fs::read(app.join("candidate.json")).unwrap(),
         fs::read(app.join("linked.json")).unwrap()
     );
-    assert_ne!(run(&inspect).verdict, Verdict::Pass);
-    assert_ne!(
-        run(&["module", "inspect", "windows"]).verdict,
-        Verdict::Pass
-    );
+    assert_ne!(run(inspect).verdict, Verdict::Pass);
+    assert_ne!(run("module inspect windows").verdict, Verdict::Pass);
     save("sibling", "candidate.json");
-    assert_eq!(run(&command).verdict, Verdict::Pass);
+    assert_eq!(run(command).verdict, Verdict::Pass);
     fs::write(app.join("modules/barcode/ios/Barcode.swift"), "// changed").unwrap();
     save("sibling", "candidate.json");
-    assert_ne!(run(&command).verdict, Verdict::Pass);
+    assert_ne!(run(command).verdict, Verdict::Pass);
     fs::write(
         app.join("app.contract"),
         "component App:\n  view:\n    text \"Dropped\"\n",
     )
     .unwrap();
     fs::remove_file(app.join("candidate.json")).unwrap();
-    assert_eq!(run(&inspect).verdict, Verdict::Pass);
-    assert_eq!(run(&command).verdict, Verdict::Pass);
+    assert_eq!(run(inspect).verdict, Verdict::Pass);
+    assert_eq!(run(command).verdict, Verdict::Pass);
     assert_ne!(
-        run(&["push", "--candidate", "candidate.json"]).verdict,
+        run("push --candidate candidate.json").verdict,
         Verdict::Pass
     );
 }

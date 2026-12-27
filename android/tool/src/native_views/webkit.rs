@@ -3,8 +3,7 @@
 
 use super::{libraries::Libraries, Result};
 use exact_module_schema::{ModuleKind, ModuleSchema};
-use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, path::Path};
+use std::path::Path;
 
 /// The release record names the library by the package of the web view.
 pub(super) const ID: &str = "@exact/webview";
@@ -26,7 +25,7 @@ pub(super) fn used(plan: &exact_plan::Plan) -> bool {
 }
 
 /// The library serves an element, so it adds no call or view to the record.
-pub(super) fn record() -> (ModuleSchema, BTreeMap<String, String>) {
+pub(super) fn record() -> super::Pinned {
     let schema = ModuleSchema {
         package_id: ID.into(),
         kind: ModuleKind::FirstParty,
@@ -44,14 +43,7 @@ pub(super) fn record() -> (ModuleSchema, BTreeMap<String, String>) {
         views: vec![],
         activation_roots: vec![],
     };
-    let mut hash = Sha256::new();
-    for (_, text) in PROJECT {
-        hash.update(Sha256::digest(text));
-    }
-    (
-        schema,
-        [(ID.into(), format!("{:x}", hash.finalize()))].into(),
-    )
+    super::pin(ID, schema, PROJECT.map(|file| file.1))
 }
 
 pub(super) fn link(libraries: &mut Libraries, dir: &Path, min_sdk: u32) -> Result<()> {

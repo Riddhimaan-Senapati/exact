@@ -69,7 +69,10 @@ fn a_map_needs_a_style_that_an_installed_app_can_read() {
         let checked = check_manifests(&plan, &app, 29);
         let Some(expected) = expected else {
             checked.unwrap();
-            records.insert(push::record(&app, &plan).unwrap());
+            let record = push::record(&app, &plan).unwrap().unwrap();
+            let inspected = push::inspect(&app, &plan).unwrap();
+            assert_eq!(record, serde_json::to_vec_pretty(&inspected).unwrap());
+            records.insert(record);
             continue;
         };
         let staged = stage_android_native_views(&plan, &app, &dir.path().join("out")).map(drop);

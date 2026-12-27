@@ -2,8 +2,7 @@
 
 use super::{libraries::Libraries, Result};
 use exact_module_schema::{local, ModuleSchema};
-use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, path::Path};
+use std::path::Path;
 
 pub(super) const ID: &str = local::scanner::PACKAGE_ID;
 pub(super) const KOTLIN_PACKAGE: &str = "exact.modules.exact_barcode_scanner";
@@ -41,13 +40,10 @@ pub(super) fn sources(schema: &ModuleSchema) -> &'static [(&'static str, &'stati
 }
 
 /// The package's row in the release record, with the digest of its sources and library.
-pub(super) fn record(plan: &exact_plan::Plan) -> Result<(ModuleSchema, BTreeMap<String, String>)> {
-    let mut hash = Sha256::new();
-    for (_, text) in SOURCES.iter().chain(&PROJECT).chain(&REVIEWED) {
-        hash.update(Sha256::digest(text));
-    }
-    let digest = format!("{:x}", hash.finalize());
-    Ok((local::scanner::linked(plan)?, [(ID.into(), digest)].into()))
+pub(super) fn record(plan: &exact_plan::Plan) -> Result<super::Pinned> {
+    let files = SOURCES.iter().chain(&PROJECT).chain(&REVIEWED);
+    let schema = local::scanner::linked(plan)?;
+    Ok(super::pin(ID, schema, files.map(|file| file.1)))
 }
 
 pub(super) fn link(libraries: &mut Libraries, dir: &Path, min_sdk: u32) -> Result<()> {
