@@ -99,7 +99,7 @@ final class FadedHolesTest {
         list.setOpacity(0.5f);
         list.setBgColor(0xff00ffff);
         list.setImageUrl("assets/cover.png");
-        list.setObjectFit(FIT_CONTAIN);
+        list.setObjectFit(SceneMetadataKt.FIT_CONTAIN);
         canvas.setVideoAncestorCheck(id -> id == 1);
         canvas.setVideoVisibleCheck$main(id -> true);
         canvas.setVideoPreLayerPunch((c, node, w, h, d, vh, hidden, transform, punch) -> punch.invoke(c, list, 400f, 700f));
