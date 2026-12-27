@@ -28,7 +28,7 @@ fn work_checkpoint(local: &Option<Live>, hosts: &hosts::Running, host: &str) -> 
 }
 
 /// The session's one thread that touches the engine.
-pub(super) fn serve(begun: Begun, mut local: Option<Live>, demand: Option<&Deferred>) {
+pub(super) fn serve(mut begun: Begun, mut local: Option<Live>, demand: Option<&Deferred>) {
     let inbox = &begun.inbox;
     let mut hosts = hosts::Running::new(
         begun.hosts.clone(),
@@ -63,6 +63,11 @@ pub(super) fn serve(begun: Begun, mut local: Option<Live>, demand: Option<&Defer
                 && handles::Handles::target(op).is_none()
                 && !matches!(op, Op::StartVerify(_) | Op::Handles | Op::WaitHandle { .. })
             {
+                let platform = match op {
+                    Op::RunAs(name) => crate::platform(name),
+                    _ => None,
+                };
+                begun.compile_mode = CompileMode::development(platform);
                 match demand.expect("deferred engine")(&begun) {
                     Ok(engine) => local = Some(engine),
                     Err(why) => {

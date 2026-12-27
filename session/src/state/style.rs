@@ -100,8 +100,14 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         if let Err(error) = self.check_saved_design() {
             return compile(error);
         }
-        let target = crate::edit::StyleTarget::new(test_id, selected.as_ref(), expect);
-        let edit = match crate::edit::check_target(&app, target, property, value, None) {
+        let target = crate::edit::StyleTarget {
+            platform: self.mode.platform(),
+            ..crate::edit::StyleTarget::new(test_id, selected.as_ref(), expect)
+        };
+        // The preview replays edits to the entry alone, on each platform.
+        let edit = crate::edit::check_target(&app, target, property, value, None)
+            .and_then(|edit| edit.entry_only().map(|()| edit));
+        let edit = match edit {
             Ok(edit) => edit,
             Err(r) => return refused(r),
         };
@@ -152,7 +158,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             }
             _ => None,
         };
-        let mut session = contract::CompileSession::for_target(None);
+        let mut session = self.mode.compiler();
         session.set_contract_overlays(texts);
         let replay_design = saved_design.is_some();
         if let Some((path, text)) = saved_design {

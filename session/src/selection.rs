@@ -300,7 +300,7 @@ impl<E: Carries + Resolved + Provenance> State<E> {
 
     fn authored(&self) -> Result<&crate::authored::Sources, String> {
         self.authored
-            .get_or_init(|| crate::authored::Sources::preview(self.app.as_deref()))
+            .get_or_init(|| self.preview_sources())
             .as_ref()
             .ok_or("the engine has no app source; open in an app directory")?
             .as_ref()

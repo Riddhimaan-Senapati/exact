@@ -9,7 +9,9 @@ use exact_session::Issued;
 use exact_session_verify::api::{
     CoverageOutcome, Evidence, ExecutionOutcome, Fact, Merge, Outcome, Receipt, Walked,
 };
-use exact_session_verify::{verify, verify_with_native, Answers, NativeModel, Options, Seed};
+use exact_session_verify::{
+    verify, verify_with_native, Answers, NativeModel, Options, Refusal, Seed,
+};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -1055,6 +1057,83 @@ fn native_walk_replays_a_failure_after_two_identical_replies() {
     );
 }
 
+/// Each platform calls its own command, and the Android arm is one that no other host can run.
+#[test]
+fn a_walk_requires_only_the_calls_that_its_platform_reaches() {
+    let app = tempfile::tempdir().unwrap();
+    let write = |name: &str, text: &str| std::fs::write(app.path().join(name), text).unwrap();
+    write(
+        "app.json",
+        r#"{"app":{"id":"test.arms","name":"Arms"},
+            "packages":["@exact/in-app-browser","@exact/dictionary"]}"#,
+    );
+    write(
+        "app.contract",
+        r#"use { openBrowser, BrowserResult } from "@exact/in-app-browser"
+use { hasDefinition } from "@exact/dictionary"
+type Host = { platform: string }
+component App:
+  resource host = exactPage() as shape Host
+  mutation page as shape BrowserResult
+  mutation known as shape bool
+  state wide = false
+  action browse:
+    send page = openBrowser(url="https://example.com")
+  action find:
+    send known = hasDefinition(term="tide")
+  action widen:
+    wide = !wide
+  view:
+    column:
+      if host.platform == "macos":
+        button "Browse" press=browse testId="browse"
+      elif host.platform == "ios":
+        button "Find" press=find testId="find"
+      elif host.platform == "android":
+        text "Down" writing-mode="vertical-rl" testId="down"
+      if wide:
+        text "Wide" testId="wide"
+      else:
+        text "Narrow" testId="narrow"
+      button "Widen" press=widen testId="widen"
+"#,
+    );
+    let ordinary = r#"test "both sides":
+  expect tree has "narrow"
+  tap "widen"
+  expect tree has "wide"
+"#;
+    const BROWSE: &str = r#"test "browse":
+  answer call "openBrowser" with {"dismissed":true}
+  tap "browse"
+  expect tree has "browse"
+"#;
+    write("app.test.contract", ordinary);
+    let on = |platform| receipt(app.path(), &Options { platform, ..Options::default() });
+    for (platform, called) in
+        [(Some("macos"), "openBrowser"), (Some("ios"), "hasDefinition"), (None, "")]
+    {
+        let receipt = on(platform);
+        let text = receipt.to_string();
+        for call in ["openBrowser", "hasDefinition"] {
+            let named = text.contains(&format!("left the calls to {call} waiting"));
+            assert_eq!(named, call == called, "{platform:?}: {text}");
+        }
+        assert_eq!(walk(&receipt, Fact::NoRuntimeError).unwrap().states, 2, "{text}");
+        let both = receipt.properties().iter().find(|p| p.to_string().contains("both sides"));
+        assert!(matches!(both.unwrap().outcome(), Outcome::Held { .. }), "{text}");
+    }
+
+    // A test answers only the calls that its platform reaches.
+    write("app.test.contract", &format!("{ordinary}{BROWSE}"));
+    let receipt = on(Some("macos"));
+    let browsed = receipt.properties().iter().find(|p| p.to_string().starts_with("browse:"));
+    assert!(matches!(browsed.unwrap().outcome(), Outcome::Held { .. }), "{receipt}");
+    let ios = Options { platform: Some("ios"), ..Options::default() };
+    let refused = verify(app.path(), &ios, exact_session::built_carrier(), None);
+    assert!(matches!(refused, Err(Refusal::NoApp(why)) if why.contains("openBrowser")));
+}
+
 #[test]
 fn native_verification_refuses_data_actor() {
     let (dir, builder) = desk_app();
@@ -1066,7 +1145,7 @@ fn native_verification_refuses_data_actor() {
     }"#;
     std::fs::write(app.join("app.json"), manifest).unwrap();
     let opts = Options { depth: 1, build: Some(builder), ..Options::default() };
-    let Err(exact_session_verify::Refusal::NoApp(why)) =
+    let Err(Refusal::NoApp(why)) =
         verify_with_native(app, &opts, exact_session::built_carrier(), || Desk(0))
     else {
         panic!("expected a dataActor refusal");
@@ -1160,7 +1239,7 @@ component App:
   resource page = exactPage() as shape Page
   state count = 0
   action save():
-    if page.platform == "macos":
+    if count == 0:
       saveFile("doc", text="A", suggestedName="a.txt")
     else:
       share(text="A")
@@ -1181,6 +1260,14 @@ component App:
     let listed = text.lines().find(|line| line.starts_with("host-commands: not proven"));
     let listed = listed.unwrap_or_else(|| panic!("{r}"));
     assert!(listed.contains("`saveFile`") && listed.contains("`share`"), "{listed}");
+    // The branch of another platform leaves its command out.
+    let platform = source.replace("if count == 0:", "if page.platform == \"macos\":");
+    std::fs::write(app.join("app.contract"), platform).unwrap();
+    let r = receipt(app, &Options { platform: Some("macos"), depth: 2, ..Options::default() });
+    let text = r.to_string();
+    let listed = text.lines().find(|line| line.starts_with("host-commands: not proven"));
+    let listed = listed.unwrap_or_else(|| panic!("{r}"));
+    assert!(listed.contains("`saveFile`") && !listed.contains("`share`"), "{listed}");
     // Another construct that the walk cannot run still refuses the app.
     let drawn = source.replace("      text `${count}`", "      box -exact-material=\"thin\"");
     std::fs::write(app.join("app.contract"), drawn).unwrap();

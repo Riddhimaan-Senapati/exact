@@ -41,17 +41,22 @@ pub fn check_suggestions_path(
 pub fn load_program(
     path: &Path,
 ) -> Result<(contract_syntax::File, contract_syntax::Expanded), Vec<CompileError>> {
-    property_program(path, contract_syntax::expand)
+    let mut session = crate::CompileSession::new();
+    session.with_cx(|cx| property_program(cx, path, contract_syntax::expand))
 }
 
-/// Load a verification program without retaining expanded callers.
+/// Load a verification program without retaining expanded callers. It is the program that
+/// `session` compiles: the files of its target, without the arms of other platforms.
 pub fn load_program_for_verification(
+    session: &mut crate::CompileSession,
     path: &Path,
 ) -> Result<(contract_syntax::File, contract_syntax::Expanded), Vec<CompileError>> {
-    property_program(path, contract_syntax::inline::expand_for_verification)
+    let expand = contract_syntax::inline::expand_for_verification;
+    session.with_cx(|cx| property_program(cx, path, expand))
 }
 
 fn property_program(
+    cx: &mut crate::cx::CompileCx<'_>,
     path: &Path,
     expand: fn(
         &contract_syntax::File,
@@ -62,10 +67,14 @@ fn property_program(
     // (`docs/agent-pitfalls.md`); the device runner passes the test file as typed.
     let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let path = canonical.as_path();
-    let src = crate::read_source(path)?;
+    let src = crate::read_source_in(cx, path)?;
     let root = path.parent().unwrap_or_else(|| Path::new("."));
-    let (file, sources) = crate::sources::load(path, &src, root)?;
+    let (mut file, mut sources) = crate::sources::load_in(cx, path, &src, root)?;
     contract_lower::check_collection_port(&file).map_err(|e| sources.resolve(e.into()))?;
+    if let Some(mut selected) = sources.selected.take() {
+        crate::lowered::infer_selected_types(&mut selected, &file);
+        file = *selected;
+    }
     let expanded = expand(&file).map_err(|e| sources.resolve(e.into()))?;
     Ok((file, expanded))
 }
