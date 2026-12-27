@@ -156,7 +156,7 @@ mod tests {
     use std::{cell::Cell, future::Future, pin::Pin, rc::Rc, sync::Arc, time::Instant};
 
     #[gtk4::test]
-    #[ignore = "requires a GTK display"]
+    #[ignore = "requires a GTK display with xdotool"]
     fn the_window_reads_text_of_at_most_one_mebibyte() {
         let window = Window::new();
         window.present();
@@ -220,7 +220,7 @@ mod tests {
         glib::MainContext::default().block_on(glib::timeout_future(time));
     }
 
-    fn until(what: &str, done: impl Fn() -> bool) {
+    fn until(what: &str, mut done: impl FnMut() -> bool) {
         let end = Instant::now() + Duration::from_secs(20);
         while !done() {
             assert!(Instant::now() < end, "waited too long for {what}");
@@ -238,8 +238,11 @@ mod tests {
         if !gdk::Display::default().unwrap().backend().is_wayland() {
             let mut xdotool = std::process::Command::new("xdotool");
             let window = ["search", "--sync", "--onlyvisible", "--name", &title];
-            let status = xdotool.args(window).arg("windowfocus").status();
-            assert!(status.unwrap().success());
+            let mut xdotool = xdotool.args(window).arg("windowfocus").spawn().unwrap();
+            until("xdotool", || {
+                let ended = xdotool.try_wait().unwrap();
+                ended.inspect(|status| assert!(status.success())).is_some()
+            });
         }
         until("the focus", || window.is_active());
     }
@@ -267,7 +270,7 @@ mod tests {
     }
 
     #[gtk4::test]
-    #[ignore = "requires a GTK display"]
+    #[ignore = "requires a GTK display with xdotool"]
     fn a_silent_owner_holds_up_no_dialog_and_ends_with_its_limit_or_the_window() {
         const LIMIT: Duration = Duration::from_millis(1500);
         let app = Pasting::new();
@@ -467,7 +470,7 @@ mod tests {
     }
 
     #[gtk4::test]
-    #[ignore = "requires a GTK display"]
+    #[ignore = "requires a GTK display with xdotool"]
     #[cfg(feature = "clipboard-rich")]
     fn another_app_reads_each_kind_and_the_page_follows_them() {
         if let Some(file) = std::env::var_os(READER) {
@@ -531,7 +534,7 @@ mod tests {
     }
 
     #[gtk4::test]
-    #[ignore = "requires a GTK display"]
+    #[ignore = "requires a GTK display with xdotool"]
     #[cfg(all(feature = "clipboard", feature = "clipboard-rich"))]
     fn a_press_reads_and_writes_the_clipboard_in_its_order() {
         if let Some(file) = std::env::var_os(READER) {
@@ -562,7 +565,7 @@ mod tests {
     }
 
     #[gtk4::test]
-    #[ignore = "requires a GTK display"]
+    #[ignore = "requires a GTK display with xdotool"]
     #[cfg(feature = "clipboard-rich")]
     fn the_page_learns_the_kinds_when_its_window_becomes_active_again() {
         let page = Page::open("copy");
