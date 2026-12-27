@@ -690,6 +690,7 @@ component App:
         let (mut session, mut shown) = opened(&[]);
         deliver(&mut session, &ready);
         session.take_kept().unwrap();
+        assert_eq!(session.kept.as_ref().unwrap().sizes.len(), 2);
         let (_, buttons) = apply_and_texts(&mut session, &mut shown);
         session.post(Event::Press { node: buttons[0] });
         assert_eq!(session.run(), Verdict::Accepted);
@@ -699,6 +700,7 @@ component App:
             shows(&texts, &["login", "none", "stale"]);
             let image = engine.take_kept().expect("the kept answers are gone");
             assert!(image.is_empty());
+            assert!(engine.kept.as_ref().unwrap().sizes.is_empty());
             // Asking again brings back nothing while the answer is on its way.
             engine.post(Event::Press { node: buttons[0] });
             assert_eq!(engine.run(), Verdict::Accepted);
