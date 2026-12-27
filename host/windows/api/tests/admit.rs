@@ -651,6 +651,31 @@ fn seeded_keydown_needs_the_standard_program() {
     }
     let message = on("text:\n        text \"A\" tabindex=0");
     assert!(message.contains("no focus to a `text` inside"), "{message}");
+    // A screen reader reads what is in these as one element.
+    for around in [
+        "button press=hear(\"\")",
+        "link href=\"/\"",
+        "row role=\"option\" press=hear(\"\")",
+    ] {
+        let within = |element| on(&format!("{around}:\n        text \"A\"\n        {element}"));
+        for element in [
+            "box tabindex=0",
+            "text \"B\" tabindex=-1",
+            "progress value=0.5 aria-label=\"P\" tabindex=0",
+        ] {
+            let message = within(element);
+            assert!(
+                message.contains("a part of a button"),
+                "{around} {element}: {message}"
+            );
+        }
+    }
+    let row = "row role=\"option\" press=hear(\"\"):\n        text \"A\"\n        ";
+    assert_eq!(on(&format!("{row}button \"B\" tabindex=-1")), "");
+    assert_eq!(
+        on("label:\n        text \"A\" tabindex=0\n        input"),
+        ""
+    );
     for event in ["keyup", "keycapture"] {
         let message = refused(&page(event));
         let expected = format!("deliver `{event}` yet");

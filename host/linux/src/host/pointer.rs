@@ -495,15 +495,8 @@ impl<
     }
 
     /// Press `node` as a click or a tap does. A field is not pressed: with no keyboard to
-    /// type on, the system's keyboard is put up for it. A click on an element that only
-    /// takes the focus presses the control around it.
+    /// type on, the system's keyboard is put up for it.
     fn activate(&mut self, node: u32, x: f32, y: f32, held: Held) -> Result<(), String> {
-        let node = if self.enabled(node) && self.container(node) {
-            let mut around = std::iter::successors(Some(node), |&id| self.snapshot.parent(id));
-            around.find(|&id| self.pressable(id)).unwrap_or(node)
-        } else {
-            node
-        };
         if self.enabled(node) && self.editable(node) {
             if matches!(self.keys, Keys::Keypad(_)) {
                 self.ask_keyboard(node);

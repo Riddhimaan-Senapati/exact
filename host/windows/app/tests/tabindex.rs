@@ -22,8 +22,6 @@ fn page(body: &str) -> Display<Standard> {
   state log = ""
   state on = false
   state at = 0
-  action say(what: string):
-    log = `${{log}}${{what}} `
   action hear(k: string):
     log = `${{log}}key:${{k}} `
   action move:
@@ -137,11 +135,9 @@ fn seeded_a_press_or_a_command_gives_a_box_the_keys() {
 }
 
 #[test]
-fn seeded_a_click_goes_through_a_focus_target_to_its_control() {
+fn seeded_a_click_goes_through_a_focus_target_to_its_label() {
     let mut display = page(
-        r##"      row role="button" aria-label="Row" press=say("row") height=30:
-        box testId="inner" tabindex=0 width=40 height=20
-      column tabindex=0 testId="around":
+        r##"      column tabindex=0 testId="around":
         label:
           text "Agree" testId="agree"
           input type="checkbox" checked=on change=check("box")
@@ -150,19 +146,10 @@ fn seeded_a_click_goes_through_a_focus_target_to_its_control() {
           input type="checkbox" checked=on change=check("again")
 "##,
     );
-    click(&mut display, "inner");
-    assert_eq!(
-        (focused(&display).as_str(), log(&display).as_str()),
-        ("inner", "row")
-    );
     let [x, y, w, h] = bounds(&display, "agree");
     press(&mut display, x + w / 2, y + h / 2);
     click(&mut display, "again");
-    assert_eq!(log(&display), "row box again");
-    // Enter presses only the element that has the focus.
-    click(&mut display, "inner");
-    key(&mut display, "Enter");
-    assert_eq!(log(&display), "row box again row");
+    assert_eq!(log(&display), "box again");
 }
 
 #[test]

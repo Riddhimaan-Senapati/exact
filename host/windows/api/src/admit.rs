@@ -237,7 +237,6 @@ const PROPS: &[PropId] = {
         SemanticTag,
         Disabled,
         Inert,
-        TabIndex,
         DisabledStyled,
         FontShorthand,
         Href,
@@ -518,6 +517,29 @@ impl Report<'_> {
         kind == NodeType::Text && around.any(|n| n == NodeType::Text as u8)
     }
 
+    /// Why an element would not take the focus that its `tabindex` asks for.
+    fn unfocusable(&self, kind: NodeType, node: &NodesRow) -> Option<&'static str> {
+        if self.run(kind, node) {
+            return Some(RUN_FOCUS);
+        }
+        // These take the focus without a `tabindex` too.
+        let control = match kind {
+            NodeType::Pressable | NodeType::TextInput | NodeType::WebView => true,
+            NodeType::Control => literal(self.plan, node, PropId::Type) != Some("progress"),
+            _ => false,
+        };
+        let presses = |id: &NodesId| {
+            let around = self.plan.node(*id);
+            let mut handlers = around.handlers.iter().map(|id| self.plan.handler(id).event);
+            let mut bindings = around.bindings.iter().map(|id| self.plan.binding(id));
+            around.node_type == NodeType::Pressable as u8
+                || handlers.any(|event| event == EventKind::Press)
+                || bindings.any(|b| b.is_prop(PropId::Href))
+        };
+        let around = exact_core_plan::ancestor_nodes(self.plan, node.parent, node.arm);
+        (!control && around.iter().any(presses)).then_some(INNER_FOCUS)
+    }
+
     /// Whether a key can come to an element: it, or one inside it, can have the focus.
     fn hears_keys(&self, kind: NodeType, node: &NodesRow) -> bool {
         let mut bindings = node.bindings.iter().map(|id| self.plan.binding(id));
@@ -632,8 +654,10 @@ impl Report<'_> {
             }
             match STATUS.iter().find(|p| binding.is_prop(**p)) {
                 Some(prop) => self.status(node, *prop, site),
-                None if binding.is_prop(PropId::TabIndex) && self.run(kind, node) => {
-                    self.refuse(RUN_FOCUS.into(), Some(site))
+                None if binding.is_prop(PropId::TabIndex) => {
+                    if let Some(why) = self.unfocusable(kind, node) {
+                        self.refuse(why.into(), Some(site));
+                    }
                 }
                 None => self.binding(kind, &binding, site),
             }
@@ -860,6 +884,9 @@ const UNFOCUSED: &str =
 
 const RUN_FOCUS: &str =
     "Windows gives no focus to a `text` inside another `text`. Put `tabindex` on the outer `text`, or put this `text` beside it in a `row`.";
+
+const INNER_FOCUS: &str =
+    "Windows gives no focus of its own to a part of a button, a link or an element with `press`. A screen reader reads those as one. Put `tabindex` on the outer element, or put this element beside it.";
 
 const FIELD_POINTER: &str =
     "Windows does not send `pointerdown`, `pointermove`, `pointerup` or `pointercancel` from a text field, because the field takes the mouse while it has the focus. Use `input` and `change`.";
