@@ -100,7 +100,10 @@ impl Hints {
         let weak = Rc::downgrade(self);
         press.connect_pressed(move |_, _, _, _| {
             if let Some(hints) = weak.upgrade() {
-                hints.state.borrow_mut().keys = false;
+                let mut state = hints.state.borrow_mut();
+                state.keys = false;
+                state.rests = false;
+                drop(state);
                 hints.dismiss();
             }
         });
@@ -110,6 +113,7 @@ impl Hints {
         let weak = Rc::downgrade(self);
         wheel.connect_scroll(move |_, _, _| {
             if let Some(hints) = weak.upgrade() {
+                hints.state.borrow_mut().rests = false;
                 hints.dismiss();
             }
             glib::Propagation::Proceed
@@ -211,6 +215,7 @@ impl Hints {
         let mut state = self.state.borrow_mut();
         state.timer = Some(timer);
         state.by_focus = by_focus;
+        state.rests &= by_focus;
         let source = if by_focus {
             &mut state.focus
         } else {
@@ -258,7 +263,6 @@ impl Hints {
             adjustment.disconnect(id);
         }
         let mut state = self.state.borrow_mut();
-        state.rests = false;
         if let Some(timer) = state.timer.take() {
             timer.remove();
         }

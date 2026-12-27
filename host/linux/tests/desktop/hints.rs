@@ -416,6 +416,28 @@ fn a_keyboard_hint_opens_in_a_window_under_a_resting_pointer() {
         desk.hover(&one).await;
         desk.expect("the pointer comes in", Some("About One")).await;
     });
+    // Escape does not lose a pointer that has not moved. A press does.
+    for (then, moved) in [
+        (["key", "Escape"], Some("About One")),
+        (["click", "1"], None),
+    ] {
+        on_a_window([Some(50), Some(0)], move |desk| async move {
+            let one = desk.button("One");
+            one.grab_focus();
+            desk.input(&["key", "Tab"]).await;
+            desk.expect("Tab", Some("About Two")).await;
+            let over = gtk4::StateFlags::PRELIGHT;
+            desk.until("the late enter", || one.state_flags().contains(over))
+                .await;
+            desk.input(&then).await;
+            desk.expect(then[0], None).await;
+            desk.input(&["mousemove_relative", "3", "2"]).await;
+            glib::timeout_future(Duration::from_millis(200)).await;
+            desk.expect("a move over One", moved).await;
+            // The next window finds the pointer over its first button.
+            desk.hover(&one).await;
+        });
+    }
 }
 
 #[gtk4::test]
