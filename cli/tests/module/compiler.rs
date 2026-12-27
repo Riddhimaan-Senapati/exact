@@ -1,12 +1,12 @@
 //! Report a bad method call at its source through the native build and the CLI.
-use exact_apple_tool::simulator::{pin, simctl};
+use exact_apple_tool::simulator::{dispose, pin, simctl};
 use std::{fs, process::Command};
 
 struct Device(String);
 
 impl Drop for Device {
     fn drop(&mut self) {
-        let _ = simctl(&["delete", &self.0]);
+        let _ = dispose(&self.0);
     }
 }
 
@@ -39,7 +39,8 @@ fn missing_method(host: &str, source: &str, text: &str) {
         if verb == "dev" {
             command.arg("--once");
             if host == "ios" {
-                if let Some(sim) = std::env::var_os("EXACT_SIM") {
+                let sim = std::env::var("EXACT_SIM").unwrap_or_default();
+                if !sim.trim().is_empty() {
                     command.arg("--sim").arg(sim);
                 } else {
                     // The interactive picker excludes exact3-* harness devices.

@@ -18,6 +18,9 @@ builds = "Compile the publisher and both route profiles before the browser fixtu
 exclusive = ["build-directory", "browser", "bun-install"]
 
 gate = false
+# defects-web-chrome runs this candidate hourly on Linux.
+daily = true
+hourly_seconds = 1730.0
 
 package = "exact-web-routes-check"
 

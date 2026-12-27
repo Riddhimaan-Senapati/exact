@@ -19,6 +19,7 @@ requires = [
     'test "$EXACT_WINDOWS_DESKTOP" = 1',
     'test "$EXACT_WINDOWS_GPU" = 1',
     "command -v cargo.exe",
+    "where.exe ffmpeg",
     "rustc.exe -vV | grep -q 'host: .*windows-msvc'",
 ]
 
