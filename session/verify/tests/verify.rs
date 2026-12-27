@@ -1069,16 +1069,18 @@ fn native_walk_replays_a_failure_after_two_identical_replies() {
 #[test]
 fn a_walk_requires_only_the_calls_that_its_platform_reaches() {
     let app = tempfile::tempdir().unwrap();
-    let write = |name: &str, text: &str| std::fs::write(app.path().join(name), text).unwrap();
+    let write = |name: &str, text: &str| {
+        std::fs::write(app.path().join(name), text.replace("{scope}", "@exact")).unwrap()
+    };
     write(
         "app.json",
         r#"{"app":{"id":"test.arms","name":"Arms"},
-            "packages":["@exact/in-app-browser","@exact/dictionary"]}"#,
+            "packages":["{scope}/in-app-browser","{scope}/dictionary"]}"#,
     );
     write(
         "app.contract",
-        r#"use { openBrowser, BrowserResult } from "@exact/in-app-browser"
-use { hasDefinition } from "@exact/dictionary"
+        r#"use { openBrowser, BrowserResult } from "{scope}/in-app-browser"
+use { hasDefinition } from "{scope}/dictionary"
 type Host = { platform: string }
 component App:
   resource host = exactPage() as shape Host
