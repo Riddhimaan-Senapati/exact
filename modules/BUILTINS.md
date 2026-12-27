@@ -855,6 +855,34 @@ component App:
 Seeks stay inside the range. Omit both times for normal playback and
 set `currentTime` to the position where the lesson should resume.
 
+- `loop=true` repeats the range without sending `ended`.
+- The compiler refuses a literal negative `startTime`, a literal
+  `endTime` of 0 or less, and a literal `endTime` at or before a literal
+  `startTime`. When the app computes such a time, the sound stops and
+  `error` fires.
+- The web, Android, macOS, Linux and Windows refuse both times on
+  `audio`. To play the whole file on the web and Android, put the range
+  in a branch for iOS:
+
+```contract
+type Page = { platform: string }
+
+component App:
+  state paused = true
+  resource page = exactPage() as shape Page
+  action play:
+    paused = false
+  action halted:
+    paused = true
+  view:
+    column:
+      if page.platform == "ios":
+        audio "assets/chapter.wav" id="lesson" startTime=12.4 endTime=13.05 paused=paused pause=halted ended=halted
+      else:
+        audio "assets/chapter.wav" id="lesson" paused=paused pause=halted ended=halted
+      button "Play" press=play
+```
+
 On iOS and the web, use `waiting=waitForData playing=resume` to show
 a spinner while the sound buffers. A slow start sends `play`, then
 `waiting`, then `playing` when the sound starts. A later stall sends

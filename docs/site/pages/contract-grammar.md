@@ -886,7 +886,30 @@ An action with an empty body does nothing. The compiler works out what an action
 
 ## Views
 
-A `view` holds exactly one root element (`lower-one-root`). The root cannot be an `if`, a `for` or a `match` (`lower-root-region`): put those in a `column` or a `main`.
+The root component's `view` holds exactly one element (`lower-one-root`). That element cannot be an `if`, a `for`, a `match` or a component call with `key=` (`lower-root-region`): put those in a `column` or a `main`. If the root `view` is only a call to another component, such as `Shell()`, that component's `view` follows the same two rules.
+
+The `view` of any other component, such as a route's screen, can hold several top-level nodes:
+
+```contract
+routes nav:
+  home "/" Home
+
+component App:
+  view:
+    main:
+      outlet
+
+component Home:
+  view:
+    text "Home"
+    button "Add"
+```
+
+Put one element around those nodes when the component is:
+
+- A row of a `list virtualized=true` (`lower-collection-template`).
+- Called with `key=` (`lower-component-key`).
+- Sized by its caller through a `style: sizing?` parameter (`syntax-sizing-place`).
 
 ```text
 node         = element | use-node | if-node | for-node | match-node | let-node
