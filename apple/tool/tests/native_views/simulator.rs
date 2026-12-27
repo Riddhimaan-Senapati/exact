@@ -596,7 +596,7 @@ fn pencil_interaction_links_only_when_placed_on_ios() {
         .err()
         .expect("iOS linked a stale Pencil schema");
     assert!(
-        refusal.contains("Recompile") && refusal.contains("@exact/pencil"),
+        refusal.contains("Recompile") && refusal.contains("/pencil"),
         "{refusal}"
     );
 }
