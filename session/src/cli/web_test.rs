@@ -1026,7 +1026,6 @@ impl<'a> Action<'a> {
                 browser
                     .ask(&json!({"reload":true}))
                     .map_err(|why| Problem::browser("reload", why))?;
-                journal.reloaded();
                 requests.reload();
                 inputs.push("reload".into());
                 Self::Open(url).execute(browser, journal, requests, inputs, remembered)?;

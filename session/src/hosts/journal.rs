@@ -147,9 +147,6 @@ impl TestJournal {
     pub fn resized(&mut self, width: f64, height: f64) {
         self.stepped(format_args!("resize {width}x{height}"));
     }
-    pub fn reloaded(&mut self) {
-        self.stepped(format_args!("reload"));
-    }
     fn stepped(&mut self, step: std::fmt::Arguments<'_>) {
         self.count += 1;
         self.digest = crate::digest_fmt(self.digest, step);

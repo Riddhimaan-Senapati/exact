@@ -424,6 +424,7 @@ fn inputs_and_tasks_read_one_clock() {
       text `${started}` testId="started"
       text `${elapsed}` testId="elapsed"
       text `${stopped}` testId="stopped"
+      time datetime=NOW format="relative"
       button "Start" press=start testId="start"
       button "Stop" press=stop testId="stop"
 "#;
@@ -433,25 +434,33 @@ fn inputs_and_tasks_read_one_clock() {
     while run.probe("performance.now()").as_f64() < Some(1000.) && Instant::now() < limit {
         std::thread::sleep(Duration::from_millis(50));
     }
-    let pressed = Instant::now();
-    run.host.send(Record::Press("start".into())).result.unwrap();
-    while read(&mut run, "elapsed") == 0. && Instant::now() < limit {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let elapsed = read(&mut run, "elapsed");
-    let passed = pressed.elapsed().as_secs_f64() * 1000.;
-    assert_eq!(read(&mut run, "started"), 0.);
-    assert!((20. ..=passed).contains(&elapsed), "{elapsed} of {passed}");
+    // The steps before the first reading count in the document that saw them, not after a reload.
+    run.clock(Some(5000.));
+    for moved in [5000., 0.] {
+        if moved == 0. {
+            run.arrive("location.reload()");
+            run.host.send(Record::Open("/".into())).result.unwrap();
+        }
+        let pressed = Instant::now();
+        run.host.send(Record::Press("start".into())).result.unwrap();
+        while read(&mut run, "elapsed") == 0. && Instant::now() < limit {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let elapsed = read(&mut run, "elapsed");
+        let passed = pressed.elapsed().as_secs_f64() * 1000.;
+        assert_eq!(read(&mut run, "started"), moved);
+        assert!((20. ..=passed).contains(&elapsed), "{elapsed} of {passed}");
 
-    run.clock(Some(10_000.));
-    run.host.send(Record::Press("stop".into())).result.unwrap();
-    let passed = 10_000. + pressed.elapsed().as_secs_f64() * 1000.;
-    let [elapsed, stopped] = ["elapsed", "stopped"].map(|id| read(&mut run, id));
-    assert!(elapsed >= 10_000., "{elapsed}");
-    assert!(
-        (elapsed..=passed).contains(&stopped),
-        "{stopped}, {elapsed} of {passed}"
-    );
+        run.clock(Some(10_000.));
+        run.host.send(Record::Press("stop".into())).result.unwrap();
+        let passed = 10_000. + pressed.elapsed().as_secs_f64() * 1000.;
+        let [elapsed, stopped] = ["elapsed", "stopped"].map(|id| read(&mut run, id));
+        assert!(elapsed >= 10_000., "{elapsed}");
+        assert!(
+            (elapsed..=passed).contains(&stopped),
+            "{stopped}, {elapsed} of {passed}"
+        );
+    }
     run.host.send(Record::Close).result.unwrap();
 }
 

@@ -338,6 +338,62 @@ fn four_rows(name: &str) {
     walk::close_only(&app, &dir, &["web"]).unwrap();
 }
 
+/// A link leads to a server that does not answer, so the browser shows its own error page.
+#[test]
+fn back_returns_from_a_page_without_the_app() {
+    let gone = std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .unwrap();
+    let scratch = tempfile::tempdir_in("/tmp").unwrap();
+    let app = scratch.path();
+    let source = format!(
+        r#"component App:
+  view:
+    column:
+      text "Here" testId="here"
+      link "Leave" href="http://{gone}/" testId="leave"
+"#
+    );
+    let manifest = r#"{"name":"Away","app":{"id":"org.example.away","name":"Away"}}"#;
+    std::fs::write(app.join("app.contract"), source).unwrap();
+    std::fs::write(app.join("app.json"), manifest).unwrap();
+    let _cleanup = Cleanup(vec![exact_session::default_dir(app).unwrap()]);
+    assert_eq!(
+        exact(app, &["open", "web", "/"]).unwrap()["verdict"],
+        "pass"
+    );
+    exact(app, &["press", "web", "leave"]).unwrap();
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while exact(app, &["show", "web"]).unwrap()["verdict"] == "pass" {
+        assert!(std::time::Instant::now() < limit, "the page stayed");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let style = [
+        "set-style",
+        "web",
+        "here",
+        "--property",
+        "opacity",
+        "--value",
+        "0.5",
+    ];
+    for words in [&["requests", "web"][..], &["select", "web", "here"], &style] {
+        let refusal = exact(app, words).unwrap();
+        let finding = &refusal["findings"][0];
+        assert_eq!(finding["id"], "session.refused", "{refusal}");
+        assert!(
+            finding["message"]
+                .as_str()
+                .unwrap()
+                .contains("exact back web"),
+            "{refusal}"
+        );
+    }
+    assert_eq!(exact(app, &["back", "web"]).unwrap()["verdict"], "pass");
+    let shown = exact(app, &["select", "web", "here"]).unwrap();
+    assert_eq!(shown["verdict"], "pass", "{shown}");
+}
+
 #[test]
 fn hello_screen_and_presented_rows() {
     let scratch = tempfile::Builder::new()

@@ -102,9 +102,9 @@ impl Running {
   }}
 {anchor}"#));
                 if seed.ends_with("unchecked") {
-                    let guard = "if(self.exactSessionDocument!==${JSON.stringify(documentId)}||!host)return false;";
+                    let guard = "if(self.exactSessionDocument!==${JSON.stringify(documentId)})return false;";
                     assert_eq!(source.matches(guard).count(), 1);
-                    source = source.replace(guard, "if(!host)return false;");
+                    source = source.replace(guard, "");
                 }
             }
             "delayed-body" | "delayed-body-unsafe" => source = source.replace(
@@ -552,6 +552,14 @@ fn a_document_without_the_app_refuses_by_name() {
         Record::Texts("here".into()),
         Record::Url,
         Record::Clock { by_ms: Some(10.) },
+        Record::SelectNode(SelectionCandidate::Target(
+            exact_session_host::selection::Target::TestId("here".into()),
+        )),
+        Record::SetStyle {
+            test_id: "here".into(),
+            property: "opacity".into(),
+            value: "0.5".to_owned().into(),
+        },
     ] {
         let refusal = run.host.send(record.clone()).result.unwrap_err();
         assert_eq!(refusal.id, "session.refused", "{record:?}: {refusal:?}");

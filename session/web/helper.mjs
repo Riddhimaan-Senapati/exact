@@ -831,8 +831,8 @@ async function keepEdit(op,value){
   const selection=value.held_selection?selectedFrame:null;
   selectedFrame=undefined;
   awaitingEdit={id:value.offer,document:documentId};
-  const applied=await evaluate(`(()=>{const host=document.body?.sessionHost;
-    if(self.exactSessionDocument!==${JSON.stringify(documentId)}||!host)return false;
+  const applied=await evaluate(`(()=>{const host=${surface};
+    if(self.exactSessionDocument!==${JSON.stringify(documentId)})return false;
     const entry=navigation.currentEntry?.id;
     if(${!!value.held_selection}){
       const selected=${JSON.stringify(selection??null)},at=host.selectionRevision();
@@ -840,7 +840,10 @@ async function keepEdit(op,value){
         ||selected.at.applied!==at.applied||selected.at.presented!==at.presented)return false;
     }
     host.setTokens(${JSON.stringify(styles)},${JSON.stringify(sites)},${awaitingEdit.id},${JSON.stringify(css)},${JSON.stringify(dialSites)});
-    return {entry};})()`);
+    return {entry};})()`).catch(error=>{
+      if(error instanceof NoApp)awaitingEdit=undefined;
+      throw error;
+    });
   if(!applied){
     awaitingEdit=undefined;
     if(value.held_selection){
@@ -1038,8 +1041,7 @@ async function selectNode(candidate){
   if(!booted)return {at,result:{Ok:{selection_read:{Err:'not_mounted'}}}};
   selectedFrame=undefined;
   const picked=await evaluate(`(async()=>{
-    const host=document.body?.sessionHost;
-    if(!host)return null;
+    const host=${surface};
     const before=host.selectionRevision();
     if(before.applied!==before.presented)
       await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
