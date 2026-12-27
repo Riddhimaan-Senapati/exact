@@ -238,8 +238,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         Ok((bound || mapped).then_some(mount))
     }
 
-    /// The axis along which a plain drag scrolls this box. `None` if the box also answers the
-    /// finger itself: a pull, a drag event or the snap after the release needs a host.
+    /// The axis along which a plain drag scrolls this box. `None` if a finger may not scroll it, or
+    /// if the box also answers the finger: a pull, a drag event or a snap needs a host.
     pub fn test_scroll_horizontal(&self, node: u32) -> Option<bool> {
         let session = self.session.as_ref().filter(|_| self.authored_test())?;
         let id = session.reader().resolve(node)?;
@@ -263,11 +263,18 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             return None;
         }
         // Windowed lists take vertical input even when their rows scroll horizontally.
-        if SELECT & exact_core_plan::WINDOWS != 0 && session.observed_window_position(id).is_some()
-        {
-            return Some(false);
-        }
-        Some(style.horizontal_scroll())
+        let windowed = SELECT & exact_core_plan::WINDOWS != 0
+            && session.observed_window_position(id).is_some();
+        let horizontal = !windowed && style.horizontal_scroll();
+        // A command still scrolls hidden (1) overflow. Clip is 4.
+        let shut = matches!(style.overflow[usize::from(!horizontal)], 1 | 4);
+        let touch_action = exact_core_plan::vocab::StyleId::TouchAction as u16;
+        let mut bindings = self.plan.node(session.node_site(id)?).bindings.iter();
+        let limits_touch = bindings.any(|id| {
+            let binding = self.plan.binding(id);
+            binding.kind == exact_plan::BindingKind::Style && binding.id == touch_action
+        });
+        (!shut && !limits_touch && style.interactive() != Some(false)).then_some(horizontal)
     }
 
     pub(crate) fn authored_touch(&mut self, touch: Touch, writes: &mut Vec<Write>) -> Verdict {

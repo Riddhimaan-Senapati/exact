@@ -577,6 +577,9 @@ fn plain_drags_scroll_the_named_port_and_deliver_its_actions() {
       scroll width=100 height=60 overflow-x="auto" overflow-y="hidden" testId="strip":
         row:
           column width=200 height=50 flex-shrink=0 testId="tile"
+      scroll width=100 height=60 overflow-x="auto" overflow-y="hidden" direction="rtl" testId="left":
+        row:
+          column width=200 height=50 flex-shrink=0 testId="end"
 "#;
     passes(
         source,
@@ -593,6 +596,9 @@ fn plain_drags_scroll_the_named_port_and_deliver_its_actions() {
   expect layout "row-2" top == layout "rows" top + 20
   tap "strip" drag -40 0
   expect layout "tile" left == layout "strip" left - 40
+  expect layout "end" left == layout "left" left - 100
+  tap "left" drag 40 0
+  expect layout "end" left == layout "left" left - 60
 "#,
     );
     assert!(
@@ -601,12 +607,16 @@ fn plain_drags_scroll_the_named_port_and_deliver_its_actions() {
 }
 
 #[test]
-fn a_drag_that_the_box_answers_itself_needs_a_host() {
+fn a_drag_that_does_more_or_less_than_scroll_needs_a_host() {
     let tile = "  column width=200 height=300 flex-shrink=0";
     let boxes = [
         "scroll width=200 height=80 refresh=flip testId=\"port\":",
         "scroll width=200 height=80 scrolldragstart=flip testId=\"port\":",
         "scroll width=200 height=80 scroll-snap-type=\"y mandatory\" testId=\"port\":",
+        "scroll width=200 height=80 overflow=\"hidden\" testId=\"port\":",
+        "scroll width=200 height=80 overflow=\"clip\" testId=\"port\":",
+        "scroll width=200 height=80 pointer-events=\"none\" testId=\"port\":",
+        "scroll width=200 height=80 touch-action=\"none\" testId=\"port\":",
     ];
     for port in boxes {
         let source = app(["", "", &format!("{port}\n{tile}")]);
