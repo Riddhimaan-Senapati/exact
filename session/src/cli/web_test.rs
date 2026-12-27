@@ -1015,6 +1015,7 @@ impl<'a> Action<'a> {
                 browser
                     .ask(&json!({"resize":{"width":width,"height":height}}))
                     .map_err(|why| Problem::browser("resize", why))?;
+                journal.resized(width, height);
                 inputs.push(format!("resize {width}x{height}"));
                 requests.serve(browser, journal, true)?;
             }
@@ -1025,6 +1026,7 @@ impl<'a> Action<'a> {
                 browser
                     .ask(&json!({"reload":true}))
                     .map_err(|why| Problem::browser("reload", why))?;
+                journal.reloaded();
                 requests.reload();
                 inputs.push("reload".into());
                 Self::Open(url).execute(browser, journal, requests, inputs, remembered)?;

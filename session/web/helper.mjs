@@ -624,14 +624,24 @@ function readCheck(host,question,textGeometry){
   return {found:{Ok:kind==='name'||node===document.activeElement}};
 }
 async function check(question){
-  const {found,unavailable}=await observe('check',question);
-  if(question.name===undefined||found.Err)return {found,unavailable};
-  const {result}=await call('Runtime.evaluate',{expression:`${surface}.node(${JSON.stringify(question.name)})`});
-  try{
-    const {nodes:[{ignored,name}]}=await call('Accessibility.getPartialAXTree',{objectId:result.objectId,fetchRelatives:false});
-    return {found:!ignored&&name?.value?{Ok:name.value}:
-      {Err:'no accessible control has test ID '+JSON.stringify(question.name)}};
-  }finally{await call('Runtime.releaseObject',{objectId:result.objectId});}
+  const id=JSON.stringify(question.name);
+  for(let attempt=0;attempt<8;attempt++){
+    const {found,unavailable}=await observe('check',question);
+    if(question.name===undefined||found.Err)return {found,unavailable};
+    const {result:{objectId}}=await call('Runtime.evaluate',{expression:`${surface}.node(${id})`});
+    if(!objectId)continue;
+    try{
+      const tree=await call('Accessibility.getPartialAXTree',{objectId,fetchRelatives:false}).catch(error=>({error}));
+      // The name belongs to the target only if the page still shows this node.
+      const {result:{value:current}}=await call('Runtime.callFunctionOn',{objectId,
+        functionDeclaration:`function(){return document.body.sessionHost.node(${id})===this}`,returnByValue:true});
+      if(!current)continue;
+      if(tree.error)throw tree.error;
+      const [{ignored,name}]=tree.nodes;
+      return {found:!ignored&&name?.value?{Ok:name.value}:{Err:'no accessible control has test ID '+id}};
+    }finally{await call('Runtime.releaseObject',{objectId});}
+  }
+  throw Error('The page replaced the node with test ID '+id+' during each of 8 readings');
 }
 
 // Take the reading synchronously with the revision that qualifies it. Wait
