@@ -1,0 +1,153 @@
+import UIKit
+
+@MainActor private final class PointerSequence {
+  weak var active: PointerInput?
+  var id: UInt32 = 0
+}
+
+@MainActor private let pointerKey = unsafeBitCast(PointerSequence.self, to: UnsafeRawPointer.self)
+
+@MainActor func interruptPointer(_ host: SessionView) {
+  (objc_getAssociatedObject(host, pointerKey) as? PointerSequence)?.active?.cancel()
+}
+
+@MainActor private func pointerInput(_ view: UIView) -> PointerInput? {
+  view.gestureRecognizers?.first { $0 is PointerInput } as? PointerInput
+}
+
+@MainActor func hasPointer(_ view: UIView) -> Bool { pointerInput(view) != nil }
+
+@MainActor func pointerView(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
+  (snapshot.row(id, .pointertarget) as ExactScenePointerTarget?) != nil
+}
+
+@MainActor func applyPointer(
+  _ host: SessionView, _ snapshot: Snapshot, _ view: UIView, _ id: UInt32, _ enabled: Bool
+) {
+  let old = pointerInput(view)
+  guard enabled, let row: ExactScenePointerTarget = snapshot.row(id, .pointertarget) else {
+    if let old {
+      old.cancel()
+      view.removeGestureRecognizer(old)
+    }
+    return
+  }
+  view.isUserInteractionEnabled = true
+  if old?.node == id { return }
+  if let old {
+    old.cancel()
+    view.removeGestureRecognizer(old)
+  }
+  let sequence = objc_getAssociatedObject(host, pointerKey) as? PointerSequence ?? PointerSequence()
+  objc_setAssociatedObject(host, pointerKey, sequence, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+  view.addGestureRecognizer(PointerInput(host, sequence, id, row))
+}
+
+/// Observe the control's own tracking. When a scroll wins, UIKit resets the observer.
+@MainActor private final class PointerInput: UIGestureRecognizer {
+  weak var host: SessionView?
+  let contacts: PointerSequence
+  let node: UInt32
+  let row: ExactScenePointerTarget
+  private var finger: UITouch?
+  private var target: NativeTarget?
+  private var point = ""
+  private var pressure: CGFloat = 0
+  private var device = 0
+  private var frame: CADisplayLink?
+
+  init(
+    _ host: SessionView, _ contacts: PointerSequence, _ node: UInt32, _ row: ExactScenePointerTarget
+  ) {
+    self.host = host
+    self.contacts = contacts
+    self.node = node
+    self.row = row
+    super.init(target: nil, action: nil)
+    cancelsTouchesInView = false
+    delaysTouchesEnded = false
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(cancel), name: UIApplication.willResignActiveNotification,
+      object: nil)
+  }
+
+  private func sample(_ touch: UITouch) {
+    let local = touch.location(in: view)
+    let client = touch.location(in: host)
+    point = "\(local.x),\(local.y),\(client.x),\(client.y)"
+    pressure =
+      touch.maximumPossibleForce > 0 && touch.force > 0
+      ? min(1, touch.force / touch.maximumPossibleForce) : 0.5
+  }
+
+  private func post(_ event: SceneNativeEvent, ending: Bool = false) {
+    guard let host, let target else { return }
+    let payload = "\(point),\(ending ? 0 : pressure),\(ending ? 0 : 1),\(device),\(contacts.id)"
+    host.nativeInput(target, event, value: payload)
+  }
+
+  override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+    guard contacts.active == nil, let touch = touches.first, let hit = touch.view,
+      sequence(first: hit, next: \.superview).first(where: hasPointer) === view,
+      let snapshot = host?.snapshot, let input = snapshot.nativeTarget(node)
+    else { return }
+    contacts.active = self
+    contacts.id = contacts.id == .max ? 1 : contacts.id + 1
+    finger = touch
+    target = input
+    device = touch.type == .pencil ? 32 : touch.type == .indirectPointer ? 0 : 16
+    sample(touch)
+    let transform: ExactSceneTransform? = snapshot.row(node, .transform)
+    if (transform?.touch_action ?? 0) & 3 == 1 { state = .began }
+    if row.down != 0 { post(.pointerdown) }
+  }
+
+  override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+    guard let finger, touches.contains(finger) else { return }
+    sample(finger)
+    if row.motion != 0 && frame == nil {
+      frame = CADisplayLink(target: self, selector: #selector(flush))
+      frame?.add(to: .main, forMode: .common)
+    }
+  }
+
+  @objc private func flush() {
+    guard let frame else { return }
+    frame.invalidate()
+    self.frame = nil
+    post(.pointermove)
+  }
+
+  private func finish(_ event: SceneNativeEvent) {
+    guard finger != nil else { return }
+    finger = nil
+    if row.up != 0 { post(event, ending: true) }
+    contacts.active = nil
+    target = nil
+  }
+
+  override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+    guard let finger, touches.contains(finger) else { return }
+    flush()
+    sample(finger)
+    finish(.pointerup)
+    state = state == .possible ? .failed : .ended
+  }
+
+  override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+    if let finger, touches.contains(finger) { cancel() }
+  }
+
+  @objc func cancel() {
+    guard finger != nil else { return }
+    frame?.invalidate()
+    frame = nil
+    finish(.pointercancel)
+    (view as? UIControl)?.cancelTracking(with: nil)
+  }
+
+  override func reset() {
+    cancel()
+    super.reset()
+  }
+}

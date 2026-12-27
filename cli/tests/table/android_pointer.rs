@@ -22,7 +22,7 @@ fn android_hears_a_pointer_except_where_another_view_or_paragraph_takes_it() {
     let talk = format!("button \"Talk\" {handlers}");
     let range = format!("input type=\"range\" aria-label=\"Level\" {handlers}");
     let text = format!("text \"Talk\" {handlers}");
-    for host in ["web", "android"] {
+    for host in ["web", "android", "ios"] {
         for body in [&talk, &range, &text] {
             let out = check(host, body);
             assert!(out.findings.is_empty(), "{host}: {:?}", out.findings);
@@ -39,12 +39,5 @@ fn android_hears_a_pointer_except_where_another_view_or_paragraph_takes_it() {
         let hint = found.expected.as_deref().unwrap();
         assert!(hint.contains("on the outer `text`"), "{hint}");
         assert!(found.range.is_some(), "{body}");
-    }
-    let ios = check("ios", &talk);
-    for event in ["pointerdown", "pointermove", "pointerup"] {
-        let found = finding(&ios, &format!("handlers.event.{event}"))
-            .unwrap_or_else(|| panic!("{event}: {:?}", ios.findings));
-        let hint = found.expected.as_deref().unwrap();
-        assert!(hint.contains("`longpress` for a hold"), "{hint}");
     }
 }

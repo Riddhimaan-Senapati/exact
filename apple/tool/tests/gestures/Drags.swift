@@ -1,6 +1,43 @@
 import XCTest
 
 final class Observe: XCTestCase {
+  func testPointer() throws {
+    let subject = XCUIApplication(bundleIdentifier: "PRODUCT_IDENTIFIER")
+    subject.launch()
+    defer { subject.terminate() }
+    func expect(_ label: String) {
+      XCTAssertTrue(
+        subject.staticTexts[label].waitForExistence(timeout: 4), subject.debugDescription)
+    }
+    let talk = subject.buttons["Talk"]
+    XCTAssertTrue(talk.waitForExistence(timeout: 5))
+    talk.press(forDuration: 0.4)
+    expect("Events DUP")
+    let draw = subject.buttons["Draw"]
+    let origin = draw.frame
+    let middle = CGVector(dx: 0.5, dy: 0.5)
+    let start = draw.coordinate(withNormalizedOffset: middle)
+    start.press(forDuration: 0.2, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -65)))
+    expect("Moved")
+    expect("Events DUPDU")
+    XCTAssertEqual(draw.frame, origin)
+    subject.buttons["Interrupt"].press(forDuration: 1)
+    expect("Sheet DUPDUS")
+    subject.launch()
+    XCTAssertTrue(talk.waitForExistence(timeout: 5))
+    let center = CGPoint(x: talk.frame.midX, y: talk.frame.midY)
+    let second = CGPoint(x: center.x + 50, y: center.y)
+    try touches([
+      [(center, 0), (center, 0.3)],
+      [(second, 0.1), (CGPoint(x: second.x + 10, y: second.y), 0.4), (second, 0.5)],
+    ])
+    expect("Events DU")
+    let down = talk.coordinate(withNormalizedOffset: middle)
+    down.press(forDuration: 0.1, thenDragTo: down.withOffset(CGVector(dx: 0, dy: -135)))
+    expect("Events DUDC")
+    XCTAssertLessThan(draw.frame.minY, origin.minY)
+  }
+
   func testChoiceActivates() {
     let app = XCUIApplication(bundleIdentifier: "PRODUCT_IDENTIFIER")
     app.launch()

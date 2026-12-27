@@ -1411,7 +1411,7 @@ mod contact;
     )
 ))]
 pub(super) fn pointer_record(
-    pointer: &str,
+    (pointer, id): (&str, f64),
     [x, y]: [f64; 2],
     [client_x, client_y]: [f64; 2],
     button: f64,
@@ -1424,7 +1424,7 @@ pub(super) fn pointer_record(
     let mut fields = Vec::with_capacity(13);
     fields.extend([x, y, button, buttons, pressure].map(Value::Number));
     fields.push(Value::str(pointer));
-    fields.extend([1., client_x, client_y].map(Value::Number));
+    fields.extend([id, client_x, client_y].map(Value::Number));
     fields.extend([1, 2, 4, 8].map(|mask| Value::Bool(flags & mask != 0)));
     fields.extend(optional);
     Value::record(fields)

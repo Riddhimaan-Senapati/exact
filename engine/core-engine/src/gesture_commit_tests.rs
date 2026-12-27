@@ -57,7 +57,7 @@ fn pointer_records_refuse_invalid_edges_and_coordinates() {
     );
     let click = |pointer, button, buttons, flags, character| {
         super::super::pointer_record(
-            pointer,
+            (pointer, 1.),
             [3., 4.],
             [5., 6.],
             button,
@@ -99,7 +99,7 @@ fn pointer_records_refuse_invalid_edges_and_coordinates() {
     ] {
         let at = ([3., 4.], [5., 6.]);
         let record = super::super::pointer_record(
-            "mouse",
+            ("mouse", 1.),
             at.0,
             at.1,
             0.,

@@ -22,6 +22,10 @@ extension SessionView {
       #endif
       #if HOVER
         let interactive = enabled && acceptsPointerInput(view, n)
+      #elseif FIELD
+        let editable = n.flags & SceneFlag.editable != 0
+        let interactive =
+          enabled && (view is UITextField ? editable : !isNonInteractiveTextView(view))
       #else
         let interactive = enabled && !isNonInteractiveTextView(view)
       #endif
@@ -32,15 +36,10 @@ extension SessionView {
         let showEnabled = n.kind == SceneKind.field.rawValue ? enabled : available
         if control.isEnabled != showEnabled { control.isEnabled = showEnabled }
       }
-      #if FIELD && !HOVER
-        if view is UITextField {
-          let fieldOn = enabled && n.flags & SceneFlag.editable != 0
-          if view.isUserInteractionEnabled != fieldOn { view.isUserInteractionEnabled = fieldOn }
-        }
-      #endif
       applyTextAreaGate(self, view, enabled: enabled, node: n)
       applyTextSelection(self, id, view, enabled)
       applyKeySurface(self, view, n, enabled: enabled)
+      applyPointer(self, snapshot, view, id, enabled)
       let readoutHidden = chromeReadoutInert(self, id, snapshot)
       let inertValue = readoutHidden ?? effectiveInert(id)
       #if ACCESSIBILITY_HIDDEN
@@ -973,6 +972,7 @@ private func noteListPlacementsHook<T: UIView, R>(_: T, _: R) {}
 private func refreshFitDetents(_: some UIView, _: Set<UInt32>, _: Set<UInt32>) {}
 @inline(__always) func publishShownInputs<T>(_: T, _: UnsafeMutableRawPointer?) {}
 private func retainDepartingDialogLayers(_: some UIView, replaced _: [UInt32], animated _: Bool) {}
+@MainActor private func applyPointer<T>(_: some UIView, _: T, _: UIView, _: UInt32, _: Bool) {}
 private func applyKeySurface(_: some UIView, _: UIView, _: ExactSceneNode, enabled _: Bool) {}
 private func applyTextSelection(_: some UIView, _: UInt32, _: UIView, _: Bool) {}
 private func refreshTextSelection(_: some UIView) {}
