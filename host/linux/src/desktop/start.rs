@@ -12,6 +12,9 @@ pub fn run_sends() -> Result<(), String> {
     if provider != app.provider(&plan) || (dev && !app.dev) {
         return Err("wrong Linux host or launch mode".into());
     }
+    let Some(entry) = entry.first(&plan, dev)? else {
+        return Ok(());
+    };
     let catalogue = vector::decode(&app)?;
     let options = Options::single(&app, &plan, entry, dev);
     with_sends(app, plan, (), catalogue, options)
@@ -112,6 +115,9 @@ pub fn run_providers(
         return entry::check_surfaces(&app);
     }
     fonts::load(&plan)?;
+    let Some(entry) = entry.first(&plan, dev)? else {
+        return Ok(());
+    };
     #[cfg(feature = "notifications")]
     let (receiver, entry) = {
         let mut entry = entry;
@@ -219,6 +225,9 @@ pub fn run<const MOTION: bool, H: Http + 'static>(
         return Ok(());
     };
     let (app, plan) = bundle.open::<MOTION>(provider, dev, &entry)?;
+    let Some(entry) = entry.first(&plan, dev)? else {
+        return Ok(());
+    };
     #[cfg(feature = "commands")]
     if provider.base() == api::Provider::Commands {
         return windows::run::<MOTION, _>(app, plan, entry, dev, |_| Ok(()));

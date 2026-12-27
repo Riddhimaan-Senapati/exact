@@ -178,6 +178,9 @@ struct Job {
     key: u64,
     queued: bool,
     superseded: bool,
+    /// The number that the status item shows once the call has succeeded.
+    #[cfg(feature = "notifications")]
+    badge: Option<(u32, futures_channel::mpsc::UnboundedSender<u32>)>,
     context: Context,
     operation: String,
     arguments: Fields,
@@ -239,6 +242,8 @@ impl Session {
             key,
             queued,
             superseded: false,
+            #[cfg(feature = "notifications")]
+            badge: None,
             context: Context {
                 call,
                 data_dir: export.data_dir.clone(),
@@ -348,6 +353,12 @@ impl Worker {
                                 Err("provider panicked".into())
                             })
                         };
+                        #[cfg(feature = "notifications")]
+                        if let Some((count, badge)) = job.badge.filter(|_| reply.is_ok()) {
+                            if !job.superseded {
+                                let _ = badge.unbounded_send(count);
+                            }
+                        }
                         if *job.context.answers_later.get_mut() {
                             continue;
                         }
@@ -827,12 +838,9 @@ impl Calls for Services {
 
     #[cfg(feature = "notifications")]
     fn flush_reminders(&mut self) {
-        for job in self.reminders.drain(..) {
-            if let Some(count) = notifications::badge(&job.operation, &job.arguments) {
-                if let Some(badge) = self.badge.as_ref().filter(|_| !job.superseded) {
-                    let _ = badge.unbounded_send(count);
-                }
-            }
+        for mut job in self.reminders.drain(..) {
+            job.badge =
+                notifications::badge(&job.operation, &job.arguments).zip(self.badge.clone());
             self.gate.dispatch(NOTIFICATIONS, job);
         }
     }

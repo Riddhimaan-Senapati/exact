@@ -81,11 +81,20 @@ fn run_with(provider: api::Provider, commands: bool) -> Result<(), String> {
     if dev && !app.dev {
         return Err("Use a development build for --dev".into());
     }
+    let callback = arg.filter(|_| !dev);
+    // The browser starts a process with its answer, which goes to the copy that asked.
+    let entry = match callback {
+        Some(_) => entry,
+        None => match entry.first(&plan, dev)? {
+            Some(entry) => entry,
+            None => return Ok(()),
+        },
+    };
     let mut options = Options::collection(&app.id, commands, &plan, dev);
+    options.entry = entry.clone();
     options.hint_delays = app.hint_delays;
     #[cfg(feature = "event-streams")]
     options.streams.clone_from(&app.streams);
-    let callback = arg.filter(|_| !dev);
     let system = installed(&app.id) == path;
     if !system && callback.is_some() {
         return Err("Only the installed app receives browser links".into());
@@ -102,8 +111,7 @@ fn run_with(provider: api::Provider, commands: bool) -> Result<(), String> {
     #[cfg(feature = "script")]
     let script = record.module.map(|module| (plan, module));
     let package_api::Account { auth, envelope, .. } = *record;
-    let with_url = entry.explicit();
-    browser::launch(&app.id, auth.clone(), callback, with_url, move |browser| {
+    browser::launch(&app.id, auth.clone(), callback, move |browser| {
         let root = data_root()?.join("accounts");
         let config = DoorConfig {
             second_client: None,

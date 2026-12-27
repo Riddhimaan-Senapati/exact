@@ -283,7 +283,16 @@ fn entry() -> LaunchUrl {
 
 /// Launch the app again, as a launcher does. That process has to end by itself.
 fn again(panel: &Panel, test: &str, url: &str) -> std::process::Output {
-    let mut again = std::process::Command::new(std::env::current_exe().unwrap())
+    again_from(&std::env::current_exe().unwrap(), panel, test, url)
+}
+
+fn again_from(
+    program: &std::path::Path,
+    panel: &Panel,
+    test: &str,
+    url: &str,
+) -> std::process::Output {
+    let mut again = std::process::Command::new(program)
         .args(["--exact", "--ignored", "--nocapture", test])
         .env(AGAIN, url)
         .stdout(std::process::Stdio::null())
@@ -465,8 +474,7 @@ fn with_panel(operate: impl FnOnce(&glib::MainContext) + Send + 'static, run: im
     run();
     panel.join().unwrap();
     // The next launch opens a window of its own.
-    let bus = Launches(connect().unwrap());
-    assert!(bus.claim(&Launches::name().unwrap()));
+    assert!(Launches::first(false).unwrap().unwrap().is_some());
 }
 
 #[test]
@@ -489,7 +497,11 @@ fn seeded_a_status_item_keeps_the_app_without_its_window() {
     let ink = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="M0 0h16v16H0z"/></svg>"#;
     std::fs::write(assets.join("ink.svg"), ink).unwrap();
     let app = api::describe(root.path(), &plan, false).unwrap();
-    let run = || windows::run::<false, _>(app, plan, entry(), false, |_| Ok(())).unwrap();
+    let run = || {
+        if let Some(entry) = entry().first(&plan, false).unwrap() {
+            windows::run::<false, _>(app, plan, entry, false, |_| Ok(())).unwrap();
+        }
+    };
     with_panel(operate, run);
 }
 
@@ -644,8 +656,21 @@ fn operate_collection(context: &glib::MainContext) {
 #[cfg(feature = "origin")]
 fn run_collection(root: &std::path::Path, change: impl FnOnce(&mut Options)) {
     let (app, envelope) = origin::tests::compiled(root, NOTES);
+    if let Some(entry) = entry().first(envelope.plan(), false).unwrap() {
+        show_collection(root, app, envelope, entry, change).unwrap();
+    }
+}
+
+#[cfg(feature = "origin")]
+fn show_collection(
+    root: &std::path::Path,
+    app: api::App,
+    envelope: exact_plan::collection::CollectionPlan,
+    entry: LaunchUrl,
+    change: impl FnOnce(&mut Options),
+) -> Result<(), String> {
     let mut options = Options::collection(&app.id, true, envelope.plan(), false);
-    options.entry = entry();
+    options.entry = entry;
     change(&mut options);
     let store = root.join("data");
     window(app.name.clone(), options, move |font, channels| {
@@ -661,7 +686,6 @@ fn run_collection(root: &std::path::Path, change: impl FnOnce(&mut Options)) {
             None,
         )
     })
-    .unwrap();
 }
 
 #[cfg(feature = "origin")]
@@ -672,11 +696,41 @@ fn seeded_a_status_item_keeps_a_collection_without_its_window() {
     with_panel(operate_collection, || run_collection(root.path(), |_| ()));
 }
 
-/// `launch` starts an app with an account, given whether `--url` came with it and the window to run.
+/// A launch while the first copy has no window yet. That window answers it, and stays the only one.
+#[cfg(feature = "origin")]
+#[test]
+#[ignore = "requires a GTK display and a session bus"]
+fn seeded_a_status_item_answers_a_launch_before_the_window_opens() {
+    let root = tempfile::tempdir().unwrap();
+    let (app, envelope) = origin::tests::compiled(root.path(), NOTES);
+    let (named, wait) = mpsc::channel();
+    let operate = move |context: &glib::MainContext| {
+        wait.recv().unwrap();
+        let panel = Panel::new(context);
+        let test =
+            "desktop::tray::tests::seeded_a_status_item_answers_a_launch_before_the_window_opens";
+        let second = again(&panel, test, "");
+        let reason = String::from_utf8_lossy(&second.stderr);
+        assert!(second.status.success(), "{reason}");
+        panel.window(true);
+        assert_eq!(windows(), 1);
+        on_gtk(|w| w.close());
+    };
+    with_panel(operate, || {
+        let Some(entry) = entry().first(envelope.plan(), false).unwrap() else {
+            return;
+        };
+        named.send(()).unwrap();
+        std::thread::sleep(Duration::from_secs(2));
+        show_collection(root.path(), app, envelope, entry, |_| ()).unwrap();
+    });
+}
+
+/// `launch` starts an app with an account, given the window to run.
 #[cfg(feature = "account")]
 pub(in crate::desktop) fn keep_an_account_app(
     test: &'static str,
-    launch: impl FnOnce(bool, Box<dyn FnOnce() -> Result<(), String>>),
+    launch: impl FnOnce(Box<dyn FnOnce() -> Result<(), String>>),
 ) {
     let root = tempfile::tempdir().unwrap();
     let store = root.path().to_owned();
@@ -685,15 +739,30 @@ pub(in crate::desktop) fn keep_an_account_app(
         panel.open();
         panel.put_away();
         panel.window(false);
+        // Another build of the app has a file of its own.
+        let program = std::env::current_exe().unwrap();
+        let folder = tempfile::tempdir_in(program.parent().unwrap()).unwrap();
+        let build = folder.path().join("build");
+        std::fs::hard_link(program, &build).unwrap();
+        for url in ["", "/"] {
+            let refused = again_from(&build, &panel, test, url);
+            let reason = String::from_utf8_lossy(&refused.stderr);
+            assert!(!refused.status.success(), "{reason}");
+            assert!(reason.contains("another build"), "{reason}");
+        }
+        panel.window(false);
         relaunch(&panel, test);
         panel.put_away();
         panel.click("Leave");
     };
-    let window = Box::new(move || {
-        run_collection(&store, |_| ());
-        Ok(())
+    with_panel(operate, || {
+        let (app, envelope) = origin::tests::compiled(&store, NOTES);
+        if let Some(entry) = entry().first(envelope.plan(), false).unwrap() {
+            launch(Box::new(move || {
+                show_collection(&store, app, envelope, entry, |_| ())
+            }));
+        }
     });
-    with_panel(operate, || launch(entry().explicit(), window));
 }
 
 /// What a panel reads for the number: the state, the title, and the corner of the icon.

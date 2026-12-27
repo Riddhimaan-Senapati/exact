@@ -143,6 +143,14 @@ fn call(
     }
 }
 
+struct Refusing;
+
+impl Service for Refusing {
+    fn invoke(&mut self, _: &Context, _: &str, _: &Fields) -> Result<Json, String> {
+        Err("Unavailable: no bus".into())
+    }
+}
+
 fn exercise(bus: gio::DBusConnection, calls: mpsc::Receiver<(String, Variant)>) {
     let dir = tempfile::tempdir().unwrap();
     let root = &dir.path().join("org.example.notes");
@@ -301,12 +309,40 @@ component App:
             assert_eq!(app, "application://org.example.notes.desktop");
             assert_eq!(fields["count"].get(), Some(count));
             assert_eq!(fields["count-visible"].get(), Some(count > 0));
-            assert_eq!(i64::from(counts.try_recv().unwrap()), count);
+            let shown = glib::MainContext::new().block_on(glib::future_with_timeout(
+                LIMIT,
+                futures_util::StreamExt::next(&mut counts),
+            ));
+            assert_eq!(shown.unwrap().map(i64::from), Some(count));
             assert!(counts.try_recv().is_err());
         }
         Ok(())
     })
     .unwrap();
+    // A number that the call did not put on the icon does not reach the status item either.
+    let refusing = Package::linked(&bytes, || Box::new(Refusing)).unwrap();
+    let mut refused = serve(&unrouted, refusing);
+    let mut counts = refused.badges();
+    let result = call(
+        &mut refused,
+        1,
+        "setAppBadge",
+        &[("count", Value::Number(5.))],
+    );
+    refused.flush_reminders();
+    assert_eq!(result().unwrap_err(), "Unavailable: no bus");
+    let _cancelled = call(
+        &mut refused,
+        2,
+        "setAppBadge",
+        &[("count", Value::Number(6.))],
+    );
+    refused.cancel(2);
+    refused.flush_reminders();
+    let last = call(&mut refused, 3, "clearAppBadge", &[]);
+    refused.flush_reminders();
+    last().unwrap_err();
+    assert!(counts.try_recv().is_err());
     Package::with_reminders(&bytes, |package| {
         let mut session = services(package);
         let pending = queue(&mut session, 6, "unposted", "Pending", None);

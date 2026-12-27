@@ -105,6 +105,9 @@ fn run_presenter(
     if dev && !app.dev {
         return Err("wrong Linux host or launch mode".into());
     }
+    let Some(entry) = entry.first(plan.plan(), dev)? else {
+        return Ok(());
+    };
     let catalogue = vector::decode(&app)?;
     let mut options = Options::collection(&app.id, commands, plan.plan(), dev);
     #[cfg(feature = "wayland-desktop")]

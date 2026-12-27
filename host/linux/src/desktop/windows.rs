@@ -345,10 +345,8 @@ where
     #[cfg(feature = "tray")]
     let mut tray = tray::Spec::read(&app.id, &plan);
     #[cfg(feature = "tray")]
-    if let Some(spec) = tray.as_mut().filter(|_| !dev) {
-        if !spec.first(&entry)? {
-            return Ok(());
-        }
+    if let Some(spec) = &mut tray {
+        spec.launches = entry.launches();
     }
     let catalogue = vector::decode(&app)?;
     let routes = if exact_core_link::plan_uses_open_window(&plan) {

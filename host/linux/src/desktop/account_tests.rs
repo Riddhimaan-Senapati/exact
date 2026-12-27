@@ -91,9 +91,7 @@ fn seeded_a_relaunched_account_app_shows_its_hidden_window() {
     };
     tray::tests::keep_an_account_app(
         "desktop::account::tests::seeded_a_relaunched_account_app_shows_its_hidden_window",
-        |with_url, window| {
-            browser::launch("dev.exact.account", auth, None, with_url, |_| window()).unwrap()
-        },
+        |window| browser::launch("dev.exact.account", auth, None, |_| window()).unwrap(),
     );
 }
 
@@ -223,7 +221,7 @@ fn a_password_opens_the_account_and_its_sheet_ends_with_the_attempt() {
     worker.join().unwrap().unwrap();
 }
 
-/// Sign-in and the profile go to the addresses that the app declares, by either grant.
+/// Sign-in, renewal and the profile go to the addresses that the app declares, by either grant.
 #[test]
 fn an_account_opens_at_the_declared_endpoints() {
     let code = include_str!("../../../../apps/notes/release/app.json").to_owned();
@@ -242,6 +240,14 @@ fn an_account_opens_at_the_declared_endpoints() {
         wait_for(&input, &mut pages, |f| target(f, "Profile north").is_some());
         input.send(Action::End).unwrap();
         ended().unwrap();
+        // The next launch renews the access that ended.
+        fixture.provider.expire_access();
+        let no_login: Authorize = Arc::new(|_, _| panic!("repeated sign-in"));
+        let (input, mut pages, ended) = window_of(&fixture, &store, no_login, false, |_| {});
+        wait_for(&input, &mut pages, |f| target(f, "Profile north").is_some());
+        input.send(Action::End).unwrap();
+        ended().unwrap();
+        assert_eq!(fixture.provider.refreshes(), 1);
         let served = fixture.provider.served();
         let served: Vec<_> = served
             .iter()
@@ -249,6 +255,9 @@ fn an_account_opens_at_the_declared_endpoints() {
             .collect();
         let asked = [
             ("GET", "/auth/v1/oauth/authorize", 302),
+            ("POST", "/auth/v1/oauth/token", 200),
+            ("GET", "/auth/v1/api/me", 200),
+            ("GET", "/auth/v1/api/me", 401),
             ("POST", "/auth/v1/oauth/token", 200),
             ("GET", "/auth/v1/api/me", 200),
         ];

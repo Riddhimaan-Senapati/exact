@@ -207,8 +207,7 @@ pub(super) struct Spec {
     pub id: String,
     /// The menu ends with a row that ends the app.
     pub quit: bool,
-    /// Hears a later launch of this executable, which shows the hidden window.
-    launches: Option<Launches>,
+    pub launches: Option<Launches>,
 }
 
 /// A connection of its own, so that closing it takes back what it offers.
@@ -224,33 +223,70 @@ fn connect() -> Result<DBusConnection, glib::Error> {
 const APPLICATION: &str = "org.freedesktop.Application";
 const APPLICATION_PATH: &str = "/org/exact3/Window";
 
-/// The connection of the copy that a later launch asks to show its window. Closing it gives
-/// the name back at once, also while the last writes of the app go on.
-pub(super) struct Launches(DBusConnection);
+/// Closed at once, also while the last writes of the app go on, so that the name is free for the
+/// next launch.
+struct Owned(DBusConnection);
 
-impl Drop for Launches {
+impl Drop for Owned {
     fn drop(&mut self) {
-        self.0.close(gio::Cancellable::NONE, |_| {});
+        let _ = self.0.flush_sync(gio::Cancellable::NONE);
+        let _ = self.0.close_sync(gio::Cancellable::NONE);
     }
 }
 
+/// The name of the copy that runs from this executable, and what later launches ask of it. Each
+/// asks for the window, with the activation token that its launcher gave it.
+pub(super) struct Launches {
+    bus: Owned,
+    asked: futures_channel::mpsc::UnboundedReceiver<Option<String>>,
+}
+
 impl Launches {
-    fn call(&self, to: &str, path: &str, method: (&str, &str), args: Variant) -> Option<Variant> {
-        let (none, quiet) = (gio::Cancellable::NONE, gio::DBusCallFlags::NO_AUTO_START);
-        let (interface, method) = method;
-        self.0
-            .call_sync(
-                Some(to),
-                path,
-                interface,
-                method,
-                Some(&args),
-                None,
-                quiet,
-                5000,
-                none,
+    /// Take the name, or let the copy that has it show its window and return nothing. That copy
+    /// may still be opening. Without a session bus no window can hide, and the app starts.
+    pub fn first(with_url: bool) -> Result<Option<Option<Self>>, String> {
+        let (Ok(launches), Some(name)) = (Self::listen(), Self::name()) else {
+            return Ok(Some(None));
+        };
+        for _ in 0..3 {
+            match launches.claim(&name) {
+                Err(_) => break,
+                Ok(true) => return Ok(Some(Some(launches))),
+                Ok(false) if with_url => {
+                    return Err("Close the running Linux app before launching with --url.".into())
+                }
+                Ok(false) => {}
+            }
+            match launches.show(&name) {
+                Ok(()) => return Ok(None),
+                Err(e) if e.matches(gio::IOErrorEnum::TimedOut) => {
+                    return Err("This app is open already, but does not answer. Wait for its window, or end its process.".into());
+                }
+                // That copy has just ended, and the name is free.
+                Err(_) => {}
+            }
+        }
+        Ok(Some(None))
+    }
+
+    /// Answer before the name can be found. The window comes later.
+    fn listen() -> Result<Self, glib::Error> {
+        let bus = Owned(connect()?);
+        let node = gio::DBusNodeInfo::for_xml(INTERFACES)?;
+        let (ask, asked) = unbounded();
+        bus.0
+            .register_object(
+                APPLICATION_PATH,
+                &node.lookup_interface(APPLICATION).unwrap(),
             )
-            .ok()
+            .method_call(move |_, _, _, _, _, args, reply| {
+                let data: Option<Properties> = args.child_value(0).get();
+                let token = data.and_then(|data| data.get("activation-token")?.get());
+                let _ = ask.unbounded_send(token);
+                reply.return_value(None);
+            })
+            .build()?;
+        Ok(Self { bus, asked })
     }
 
     /// The name of the copy that runs from this executable. Another build has its own.
@@ -261,57 +297,56 @@ impl Launches {
         Some(format!("org.exact3.Window.p{sum}"))
     }
 
+    fn call(
+        &self,
+        to: &str,
+        path: &str,
+        (interface, method): (&str, &str),
+        args: Variant,
+    ) -> Result<Variant, glib::Error> {
+        let (none, quiet) = (gio::Cancellable::NONE, gio::DBusCallFlags::NO_AUTO_START);
+        let (to, args) = (Some(to), Some(&args));
+        self.bus
+            .0
+            .call_sync(to, path, interface, method, args, None, quiet, 5000, none)
+    }
+
     /// Whether this is the first copy, which now has the name.
-    fn claim(&self, name: &str) -> bool {
+    fn claim(&self, name: &str) -> Result<bool, glib::Error> {
         const DO_NOT_QUEUE: u32 = 4;
         let args = (name, DO_NOT_QUEUE).to_variant();
         let bus = "org.freedesktop.DBus";
-        let reply = self.call(bus, "/org/freedesktop/DBus", (bus, "RequestName"), args);
-        reply.and_then(|reply| reply.child_value(0).get()) == Some(1u32)
+        let reply = self.call(bus, "/org/freedesktop/DBus", (bus, "RequestName"), args)?;
+        Ok(reply.child_value(0).get() == Some(1u32))
     }
 
-    /// Ask the copy with this name for its window. It answers once the window shows.
-    fn show(&self, name: &str) -> bool {
-        // Wayland raises a window only for the token that the launcher gave this process.
+    /// Ask the copy with this name for its window.
+    fn show(&self, name: &str) -> Result<(), glib::Error> {
+        // GTK takes the token from the environment.
+        let display = gtk4::init().ok().and_then(|()| gdk::Display::default());
         #[allow(deprecated)]
-        let token = gdk::Display::default().and_then(|d| d.startup_notification_id());
+        let token = display.and_then(|d| d.startup_notification_id());
         let token = token.map(|token| ("activation-token", token.as_str().to_variant()));
         let args = (token.into_iter().collect::<HashMap<_, _>>(),).to_variant();
-        let method = (APPLICATION, "Activate");
-        self.call(name, APPLICATION_PATH, method, args).is_some()
+        self.call(name, APPLICATION_PATH, (APPLICATION, "Activate"), args)
+            .map(drop)
     }
 
-    fn answer(&self, shared: &Rc<Shared>) -> Result<(), glib::Error> {
-        let node = gio::DBusNodeInfo::for_xml(INTERFACES)?;
-        let shared = Rc::downgrade(shared);
-        self.0
-            .register_object(
-                APPLICATION_PATH,
-                &node.lookup_interface(APPLICATION).unwrap(),
-            )
-            .method_call(move |_, _, _, _, _, args, reply| {
-                if let Some(shared) = shared.upgrade() {
-                    let data: Option<Properties> = args.child_value(0).get();
-                    let token = data.and_then(|data| data.get("activation-token")?.get());
-                    shared.token.replace(token);
-                    shared.window.unminimize();
-                    shared.show();
-                }
-                reply.return_value(None);
-            })
-            .build()?;
-        Ok(())
+    /// Show the window for each launch, also for one that came before the window.
+    fn follow(self, shared: &Rc<Shared>) -> Owned {
+        let (shared, mut asked) = (Rc::downgrade(shared), self.asked);
+        glib::spawn_future_local(async move {
+            while let Some(token) = asked.next().await {
+                let Some(shared) = shared.upgrade() else {
+                    return;
+                };
+                shared.token.replace(token);
+                shared.window.unminimize();
+                shared.show();
+            }
+        });
+        self.bus
     }
-}
-
-/// Show the window of the copy that runs already. False without one.
-#[cfg(feature = "account")]
-pub(super) fn show_running() -> bool {
-    let bus = gtk4::init()
-        .ok()
-        .and_then(|()| connect().ok().map(Launches));
-    let name = Launches::name();
-    bus.zip(name).is_some_and(|(bus, name)| bus.show(&name))
 }
 
 impl Spec {
@@ -327,22 +362,6 @@ impl Spec {
             quit: !plan.bindings.iter().any(|b| removes(&b)),
             launches: None,
         })
-    }
-
-    /// A person looks for a hidden window by opening the app again. False when the app runs
-    /// already, and its window now shows. Without a session bus no window can hide.
-    pub fn first(&mut self, entry: &LaunchUrl) -> Result<bool, String> {
-        let (Ok(bus), Some(name)) = (connect().map(Launches), Launches::name()) else {
-            return Ok(true);
-        };
-        if bus.claim(&name) {
-            self.launches = Some(bus);
-        } else if entry.explicit() {
-            return Err("Close the running Linux app before launching with --url.".into());
-        } else if bus.show(&name) {
-            return Ok(false);
-        }
-        Ok(true)
     }
 }
 
@@ -655,6 +674,8 @@ pub(super) fn ask(tray: Option<&Tray>, ask: Ask) {
 
 pub(super) struct Tray {
     shared: Rc<Shared>,
+    /// Holds the name of this copy.
+    _launches: Option<Owned>,
     items: Rc<RefCell<Vec<Placed>>>,
     failed: bool,
 }
@@ -664,10 +685,11 @@ impl Tray {
         window: &Window,
         ground: &Ground,
         input: Sender<Action>,
-        spec: Spec,
+        mut spec: Spec,
         kept: Rc<Cell<bool>>,
         quit: Box<dyn Fn()>,
     ) -> Self {
+        let launches = spec.launches.take();
         let (ground, tx) = (ground.downgrade(), input.clone());
         let skip_paint = move |receipt: Option<u64>| {
             let Some(ground) = ground.upgrade() else {
@@ -694,9 +716,6 @@ impl Tray {
             skip_paint: Box::new(skip_paint),
         });
         let shown = Rc::downgrade(&shared);
-        if let Some(Err(error)) = shared.spec.launches.as_ref().map(|bus| bus.answer(&shared)) {
-            eprintln!("Opening the app again will not show its window: {error}");
-        }
         window.connect_visible_notify(move |_| {
             if let Some(shared) = shown.upgrade() {
                 shared.follow();
@@ -710,6 +729,7 @@ impl Tray {
             glib::Propagation::Proceed
         });
         Self {
+            _launches: launches.map(|launches| launches.follow(&shared)),
             shared,
             items: Rc::default(),
             failed: false,

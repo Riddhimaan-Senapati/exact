@@ -934,10 +934,8 @@ fn window(
     }
     gtk4::init().map_err(|e| e.to_string())?;
     #[cfg(feature = "tray")]
-    if let Some(spec) = options.tray.as_mut().filter(|_| !options.dev) {
-        if !spec.first(&options.entry)? {
-            return Ok(());
-        }
+    if let Some(spec) = &mut options.tray {
+        spec.launches = options.entry.launches();
     }
     glib::MainContext::default().block_on(session(name, options, launch))
 }
