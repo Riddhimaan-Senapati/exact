@@ -917,7 +917,7 @@ impl Options {
 
 fn window(
     name: String,
-    options: Options,
+    #[cfg_attr(not(feature = "tray"), allow(unused_mut))] mut options: Options,
     launch: impl FnOnce(text::Font, worker::Channels) -> Result<(), String> + Send + 'static,
 ) -> Result<(), String> {
     #[cfg(feature = "wayland-desktop")]
@@ -930,6 +930,12 @@ fn window(
         }
     }
     gtk4::init().map_err(|e| e.to_string())?;
+    #[cfg(feature = "tray")]
+    if let Some(spec) = options.tray.as_mut().filter(|_| !options.dev) {
+        if !spec.first(&options.entry)? {
+            return Ok(());
+        }
+    }
     glib::MainContext::default().block_on(session(name, options, launch))
 }
 
@@ -1412,6 +1418,9 @@ async fn session(
             Either::Right((None, _)) => break Err("desktop worker closed".to_string()),
         }
     };
+    // The app no longer answers its icon or a later launch.
+    #[cfg(feature = "tray")]
+    drop(state.tray.take());
     #[cfg(feature = "notifications")]
     if let Some(task) = listener {
         task.abort();

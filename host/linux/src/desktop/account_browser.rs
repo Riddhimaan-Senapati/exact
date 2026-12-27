@@ -235,6 +235,10 @@ pub(super) fn launch(
     });
     app.register(gio::Cancellable::NONE)
         .map_err(|_| "Cannot register the desktop sign-in receiver")?;
+    #[cfg(feature = "tray")]
+    if callback.is_none() && app.is_remote() && super::tray::show_running() {
+        return Ok(());
+    }
     if callback.is_none() && app.is_remote() {
         return Err(format!(
             "Close the running copy of {id} before starting another build."

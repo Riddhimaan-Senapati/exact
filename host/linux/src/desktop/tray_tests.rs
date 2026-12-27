@@ -271,17 +271,47 @@ fn windows() -> usize {
     })
 }
 
+const AGAIN: &str = "EXACT_TRAY_AGAIN";
+
+/// Launch the app again, as a launcher does. That process has to end by itself.
+fn relaunch(panel: &Panel, test: &str) {
+    let mut again = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "--ignored", test])
+        .env(AGAIN, "1")
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut ended = None;
+    let start = Instant::now();
+    while ended.is_none() && start.elapsed() < Duration::from_secs(20) {
+        panel.rest();
+        ended = again.try_wait().unwrap();
+    }
+    let _ = again.kill();
+    assert!(ended.expect("the second launch goes on").success());
+    panel.window(true);
+    assert_eq!(windows(), 1);
+}
+
 fn operate(context: &glib::MainContext) {
     let mut panel = Panel::new(context);
     panel.until("page", |_| hide());
     // The page shows the attempt only after the window has answered it.
     panel.until("attempt", |_| on_gtk(|w| says(w, "Tried 1")));
     panel.window(true);
+    let test = "desktop::tray::tests::seeded_a_status_item_keeps_the_app_without_its_window";
+    relaunch(&panel, test);
     panel.open();
+    panel.put_away();
+    panel.window(false);
+    relaunch(&panel, test);
+    panel.until("page of the relaunch", |_| {
+        on_gtk(|w| says(w, "Back 1 visible"))
+    });
     panel.put_away();
     panel.click("Show __window");
     panel.window(true);
-    panel.until("returned page", |_| on_gtk(|w| says(w, "Back 1 visible")));
+    panel.until("returned page", |_| on_gtk(|w| says(w, "Back 2 visible")));
     rows(&panel);
     icon(&panel);
     disabled(&panel);
@@ -395,6 +425,9 @@ fn second_window(panel: &Panel) {
 
 /// Run an app in this thread and its panel in another.
 fn with_panel(operate: fn(&glib::MainContext), run: impl FnOnce()) {
+    if std::env::var_os(AGAIN).is_some() {
+        return run();
+    }
     gtk4::init().unwrap();
     let panel = std::thread::spawn(move || {
         let context = glib::MainContext::new();
@@ -406,6 +439,9 @@ fn with_panel(operate: fn(&glib::MainContext), run: impl FnOnce()) {
     });
     run();
     panel.join().unwrap();
+    // The next launch opens a window of its own.
+    let bus = Launches(connect().unwrap());
+    assert!(bus.claim(&Launches::name().unwrap()));
 }
 
 #[test]
@@ -428,9 +464,9 @@ fn seeded_a_status_item_keeps_the_app_without_its_window() {
     let ink = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="M0 0h16v16H0z"/></svg>"#;
     std::fs::write(assets.join("ink.svg"), ink).unwrap();
     let app = api::describe(root.path(), &plan, false).unwrap();
-    with_panel(operate, || {
-        windows::run::<false, _>(app, plan, LaunchUrl::default(), false, |_| Ok(())).unwrap();
-    });
+    let run =
+        || windows::run::<false, _>(app, plan, LaunchUrl::default(), false, |_| Ok(())).unwrap();
+    with_panel(operate, run);
 }
 
 #[test]
@@ -564,6 +600,12 @@ fn operate_collection(context: &glib::MainContext) {
     let mut panel = Panel::new(context);
     panel.open();
     panel.put_away();
+    panel.window(false);
+    relaunch(
+        &panel,
+        "desktop::tray::tests::seeded_a_status_item_keeps_a_collection_without_its_window",
+    );
+    panel.put_away();
     panel.click("Add");
     panel.until("the new note's tip", |p| p.tip() == "1 added");
     panel.window(false);
@@ -583,7 +625,7 @@ fn seeded_a_status_item_keeps_a_collection_without_its_window() {
     let (app, envelope) = origin::tests::compiled(root.path(), NOTES);
     let options = Options::collection(&app.id, true, envelope.plan(), false);
     let store = root.path().join("data");
-    with_panel(operate_collection, || {
+    let run = || {
         window(app.name.clone(), options, move |font, channels| {
             origin::run(
                 store,
@@ -598,5 +640,6 @@ fn seeded_a_status_item_keeps_a_collection_without_its_window() {
             )
         })
         .unwrap();
-    });
+    };
+    with_panel(operate_collection, run);
 }

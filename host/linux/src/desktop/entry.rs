@@ -27,7 +27,11 @@ impl LaunchUrl {
         Ok((Self(Some(path.into())), &[]))
     }
 
-    #[cfg(any(feature = "signed-updates", feature = "notifications"))]
+    #[cfg(any(
+        feature = "signed-updates",
+        feature = "notifications",
+        feature = "tray"
+    ))]
     pub fn explicit(&self) -> bool {
         self.0.is_some()
     }
