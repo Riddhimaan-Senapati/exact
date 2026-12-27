@@ -543,3 +543,87 @@ component App:
         include_str!("PhotoPicker.swift"),
     )
 }
+
+#[test]
+fn pencil_interaction_requires_the_ios_provider() {
+    let app = repo_root().join("modules/packages/pencil/tests");
+    contract::preflight(&app, Some("ios")).unwrap();
+    for host in ["android", "macos", "web", "linux", "windows", "tvos"] {
+        let errors = contract::preflight(&app, Some(host)).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.remedy.contains("pencil-interaction")
+                    && error.remedy.contains("tool buttons")),
+            "{host}: {errors:?}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "runs the generated Pencil provider on an iPad simulator"]
+fn pencil_interaction_delivers_typed_gestures() -> exact_apple_tool::Result<()> {
+    use exact_apple_tool::{build::native_views::local, run, run_swift, strings};
+    let package = repo_root().join("modules/packages/pencil");
+    let app = package.join("tests");
+    let built = contract::compile_path_for_build(
+        &app.join("app.contract"),
+        Default::default(),
+        Some("ios"),
+    )
+    .unwrap();
+    let plan = built.compiled.0.unwrap().0;
+    let temp = tempfile::tempdir()?;
+    let out = temp.path();
+    let sdk = run(
+        "xcrun",
+        &strings(&["--sdk", "iphonesimulator", "--show-sdk-path"]),
+    )?;
+    let triple = "arm64-apple-ios17.0-simulator";
+    local::ios(&plan, &app)?.attach(
+        &local::Build {
+            out,
+            cache: out,
+            resources: out,
+            sdk: &sdk,
+            sdk_name: "iphonesimulator",
+            triple,
+            has_exact_modules: false,
+        },
+        &mut vec![],
+    )?;
+    let probe = out.join("probe");
+    let mut args = strings(&[
+        "--sdk",
+        "iphonesimulator",
+        "swiftc",
+        "-parse-as-library",
+        "-swift-version",
+        "6",
+        "-target",
+        triple,
+        "-lExactAppModules",
+        "-lExactModules",
+    ]);
+    args.extend([
+        "-I".into(),
+        out.display().to_string(),
+        "-L".into(),
+        out.display().to_string(),
+        out.join("ExactPencilBindings.swift").display().to_string(),
+        package.join("swift/Pencil.swift").display().to_string(),
+        app.join("Gestures.swift").display().to_string(),
+        "-o".into(),
+        probe.display().to_string(),
+    ]);
+    run_swift(&args, out)?;
+    let mut device = Simulator::pad("i11569-pencil")?;
+    let result = device.run_probe(&probe);
+    device.delete()?;
+    let output = result?;
+    assert!(
+        output.status.success() && output.stdout.starts_with(b"passed"),
+        "{output:?}"
+    );
+    Ok(())
+}
