@@ -126,17 +126,25 @@ fn a_game_beside_a_surface_keeps_its_world_view() {
     let rows = rows.map(|(name, row)| (name.into(), row.into()));
     let selector = drawn_selector(&BTreeMap::from(rows));
     assert!(selector.contains(r#"{ ["meter"].contains(name) }"#));
-    let hooks = super::swift_hooks::SwiftHooks {
-        worlds: true,
-        surfaces: true,
-        world_selector: selector,
-        ..Default::default()
-    };
-    let mut out = String::new();
-    hooks.emit(&mut out);
-    let choice = "drawsSurface(worldSurface(snapshot?.row(id, .site))) ? SurfaceView.self : WorldView.self }";
-    assert!(out.contains(choice), "{out}");
-    assert!(out.contains("func isSpokenSurface("));
+    for (games, view) in [
+        (vec![], "WorldView"),
+        (vec!["garden".into()], "TwoContactWorldView"),
+    ] {
+        let mut out = String::new();
+        super::swift_hooks::SwiftHooks {
+            worlds: true,
+            surfaces: true,
+            world_selector: selector.clone(),
+            contact_surfaces: games,
+            ..Default::default()
+        }
+        .emit(&mut out);
+        let site = "drawsSurface(worldSurface(snapshot?.row(id, .site)))";
+        let choice = format!("{site} ? SurfaceView.self : {view}.self }}");
+        assert!(out.contains(&choice), "{out}");
+        assert!(out.contains("typealias SurfaceBase = WorldView\n"), "{out}");
+        assert!(out.contains("func isSpokenSurface("));
+    }
 }
 
 #[cfg(unix)]
