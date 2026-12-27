@@ -61,10 +61,17 @@ impl<
             return Ok(());
         }
         if request {
+            #[cfg(feature = "dialogs")]
+            let opening = self.dialog_opening(id);
             self.prevented = false;
             self.engine.terminal_dialog_event(node, true)?;
             self.settle()?;
             if self.prevented {
+                return Ok(());
+            }
+            // The cancel handler can replace the opening before dismissal.
+            #[cfg(feature = "dialogs")]
+            if self.dialog_opening(id) != opening {
                 return Ok(());
             }
         }

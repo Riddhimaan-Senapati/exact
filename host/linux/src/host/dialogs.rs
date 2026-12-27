@@ -42,13 +42,23 @@ impl<
             (part.as_deref() == Some("actions")).then_some(last.node)
         });
         let now = &self.companion.open_modals;
-        let old = &mut dialogs.open;
-        let same = old.iter().zip(now).take_while(|(a, b)| a.id == **b).count();
-        let opened = &now[same..];
-        let mut focus = self.focus;
-        if let Some(opening) = old.drain(same..).next() {
-            focus = opening.before;
-        }
+        // Surviving openings stay in order. If a covered one closes, the next
+        // survivor inherits its return focus without losing its own identity.
+        let mut kept = 0;
+        let mut restore = None;
+        dialogs.open.retain_mut(|opening| {
+            if now.get(kept) != Some(&opening.id) {
+                restore.get_or_insert(opening.before);
+                return false;
+            }
+            if let Some(before) = restore.take() {
+                opening.before = before;
+            }
+            kept += 1;
+            true
+        });
+        let opened = &now[kept..];
+        let mut focus = restore.unwrap_or(self.focus);
         // Returning the focus does not scroll the page (HTML, "close the dialog").
         let entered = !opened.is_empty();
         // A new opening needs a frame even if the focus and stack names stayed the same.
@@ -131,6 +141,11 @@ impl<
             .iter()
             .flat_map(|d| &d.open)
             .map(|o| (o.id.as_str(), o.serial))
+    }
+
+    pub(super) fn dialog_opening(&self, id: &str) -> Option<u64> {
+        self.dialog_openings()
+            .find_map(|(name, serial)| (name == id).then_some(serial))
     }
 
     pub fn request_dialog_close(&mut self, node: u32, opening: u64) -> Result<(), String> {

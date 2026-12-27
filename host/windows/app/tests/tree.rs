@@ -350,6 +350,59 @@ fn a_queued_close_cannot_dismiss_a_later_opening() {
 }
 
 #[test]
+fn closing_a_covered_dialog_preserves_the_active_opening() {
+    let mut display = open(
+        r#"component App:
+  action stack:
+    showModal("under")
+    showModal("ask")
+  action dismiss:
+    close("under")
+  view:
+    column:
+      button "Stack" press=stack
+      dialog id="under" aria-label="Under":
+        button "Cancel" command="close" commandfor="under"
+      dialog id="ask" aria-label="Confirm":
+        button "Done" command="close" commandfor="ask"
+        button "Dismiss lower" press=dismiss
+"#,
+    );
+    let watch = read(&mut display);
+    act(&mut display, &watch, "Stack", Action::Focus);
+    act(&mut display, &watch, "Stack", Action::Press);
+    act(&mut display, &watch, "Dismiss lower", Action::Focus);
+    let active = named(&watch.tree(), "Confirm").id;
+    let queued = display.targets().act(active, Action::CloseDialog);
+    act(&mut display, &watch, "Dismiss lower", Action::Press);
+    assert_eq!(named(&watch.tree(), "Confirm").id, active);
+    assert!(named(&watch.tree(), "Dismiss lower").focused);
+    display.deliver(queued, |frame, _| Ok(frame)).unwrap();
+    assert!(named(&watch.tree(), "Stack").focused);
+}
+
+#[test]
+fn a_close_request_ends_when_cancel_replaces_the_opening() {
+    let mut display = open(
+        r#"component App:
+  action replace:
+    close("ask")
+    showModal("ask")
+  view:
+    column:
+      button "Ask" command="show-modal" commandfor="ask"
+      dialog id="ask" aria-label="Confirm" cancel=replace:
+        button "Done" command="close" commandfor="ask"
+"#,
+    );
+    let watch = read(&mut display);
+    act(&mut display, &watch, "Ask", Action::Press);
+    let old = named(&watch.tree(), "Confirm").id;
+    act(&mut display, &watch, "Confirm", Action::CloseDialog);
+    assert_ne!(named(&watch.tree(), "Confirm").id, old);
+}
+
+#[test]
 fn a_close_handler_can_reopen_without_accepting_an_old_close() {
     let mut display = open(
         r#"component App:
