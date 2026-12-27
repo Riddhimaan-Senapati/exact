@@ -112,11 +112,11 @@ Check [which operations run on each host](../../@main/modules/PACKAGES.md#where-
 
 - **Copy text.** The web, iOS, Android, macOS and Linux support `writeText` from `@exact/clipboard` as a statement. iOS refuses it with `surfaces`, `worlds` or Canvas drawers in `data/`, and macOS refuses it with collections. Linux refuses it in the same apps as [`copyText`](../../@main/modules/BUILTINS.md#copy-text), such as apps with collections or `app.ts`.
 - **Read copied text.** Call `readText` from a button press on the web or in standalone iOS, macOS and Android apps without collections. Linux supports it in apps without collections or `app.ts`.
-- **Copy other content.** The web and the same Android and Linux apps support `writeHtml`. The web also supports `writeUrl`. On Linux, apps without collections or `app.ts` can also use `writeUrl` and `clipboardKinds`. On Android and the web, `app.ts` can call `writePng`.
+- **Copy other content.** The web and the same iOS, macOS, Android and Linux apps support `writeHtml`. The web and the same iOS, macOS and Linux apps support `writeUrl`. Those iOS, macOS and Linux apps can also read `clipboardKinds`. On Android and the web, `app.ts` can call `writePng`.
 - **Reminders.** Standalone iOS, macOS and Android apps without collections support `scheduleLocal` and `cancelLocal`. Linux supports both with or without a [device-local collection](data.md#check-which-hosts-run-it), subject to the [Linux notification requirements](../../@main/modules/PACKAGES.md#exactnotifications). Only iOS, macOS and Android can [set a time](../../@main/modules/PACKAGES.md#remind-at-a-set-time). The web supports `scheduleLocal` for immediate reminders and refuses `cancelLocal`.
 - **Record audio.** Use `@exact/media` on the web or in standalone iOS, macOS and Android apps without collections.
 
-To read the clipboard, schedule or cancel reminders, or record audio on iOS, leave out Canvas drawers in `data/`. To do any of these with `surfaces` or `worlds` on iOS or macOS, build the app [from an Exact checkout](platforms/ios.md#link-the-whole-app-from-a-checkout).
+To read the clipboard, copy HTML or links, use `clipboardKinds`, schedule or cancel reminders, or record audio on iOS, leave out Canvas drawers in `data/`. To do any of these with `surfaces` or `worlds` on iOS or macOS, build the app [from an Exact checkout](platforms/ios.md#link-the-whole-app-from-a-checkout).
 
 For a [live voice meter](../../@main/modules/PACKAGES.md#show-a-live-recording-level), import `audioLevel` from `@exact/media` and declare `resource level = audioLevel() as shape number`. The active recorder supplies a peak from 0 to 1 every 60 ms. The level returns to 0 on stop. Keep the history in the view and clear it when starting a new recording.
 
