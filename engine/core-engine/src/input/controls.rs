@@ -51,14 +51,17 @@ pub(crate) fn control_args(
     node_kind: Option<Kind>,
     value: &str,
     properties: impl FnOnce() -> Option<Properties>,
-) -> Option<(Value, Value)> {
-    Some(match node_kind {
+) -> Result<(Value, Value), Verdict> {
+    Ok(match node_kind {
         Some(Kind::Checkbox | Kind::Switch) => {
             let value = value.trim();
             let checked = value == "1"
                 || value.eq_ignore_ascii_case("true")
                 || value.eq_ignore_ascii_case("on");
-            (Value::Bool(checked), toggle_event(&properties()?, checked))
+            (
+                Value::Bool(checked),
+                toggle_event(&properties().ok_or(Verdict::CommitRefused)?, checked),
+            )
         }
         #[cfg(any(
             not(exact_core_product),
@@ -67,17 +70,29 @@ pub(crate) fn control_args(
         ))]
         Some(Kind::File) => {
             // The open picker holds the count. The input can turn single before the files arrive.
-            let files = picked_files(value, true)?;
+            let files = picked_files(value, true).ok_or(Verdict::CommitRefused)?;
             (files, control_event(&Value::str(""), false))
         }
         Some(Kind::Range | Kind::Stepper) => {
-            let parsed = value.trim().parse::<f64>().ok().filter(|v| v.is_finite())?;
-            let sanitized = properties()
-                .map(|row| {
-                    let (min, max, step) = crate::carried::range_bounds_from_props(&row);
-                    crate::carried::sanitize_range_value(min, max, step, parsed)
-                })
-                .unwrap_or(parsed);
+            let parsed = value
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite())
+                .ok_or(Verdict::CommitRefused)?;
+            let sanitized = if let Some(row) = properties() {
+                let (min, max, step) = crate::carried::range_bounds_from_props(&row);
+                let value = crate::carried::sanitize_range_value(min, max, step, parsed);
+                #[cfg(all(exact_native, exact_slider_limits))]
+                let value = match crate::carried::slider_limits(&row) {
+                    Some((low, high)) if low > high => return Err(Verdict::Dropped),
+                    Some((low, high)) => value.clamp(low, high),
+                    None => value,
+                };
+                value
+            } else {
+                parsed
+            };
             let sanitized = if sanitized == 0.0 { 0.0 } else { sanitized };
             let text = Value::str(&format!("{sanitized}"));
             (Value::Number(sanitized), control_event(&text, false))
@@ -189,8 +204,13 @@ pub(super) fn settles_text(kind: Kind) -> bool {
 }
 
 /// `#rrggbb`, the value of a colour input.
-#[cfg(any(not(exact_core_product), exact_date_input, exact_color_input))]
-fn simple_color(text: &str) -> bool {
+#[cfg(any(
+    not(exact_core_product),
+    exact_date_input,
+    exact_color_input,
+    all(feature = "form-controls", not(exact_core_no_std))
+))]
+pub(crate) fn simple_color(text: &str) -> bool {
     text.strip_prefix('#').is_some_and(|hex| {
         hex.len() == 6 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     })
@@ -213,8 +233,7 @@ fn valid_settled_text(kind: Kind, text: &str, properties: Option<&Properties>) -
     }
 }
 
-/// A `min` or `max` in its kind's unit, or the minutes between the times a native picker offers.
-/// Linux offers every minute.
+/// A picker limit in days for dates or minutes for times.
 #[cfg(any(not(exact_core_product), exact_date_input))]
 pub(crate) fn limit(
     kind: Kind,
@@ -223,20 +242,38 @@ pub(crate) fn limit(
 ) -> Option<i64> {
     let text = crate::carried::column_text(set, id)?;
     text.with_str(|text| match id {
-        PropId::Step if cfg!(exact_native) && kind != Kind::Date => {
-            // The whole minutes among steps of 90 seconds are 3 minutes apart.
-            let seconds = text.parse::<u32>().ok()?;
-            // A time has no step above one day.
-            if kind == Kind::Time && seconds > 86_400 {
-                return None;
-            }
-            let shared = (1..=60).rev().find(|n| seconds % n == 0 && 60 % n == 0)?;
-            // The scene row holds the step as a float, which is exact up to 2^24.
-            (seconds > shared).then(|| i64::from(seconds / shared).min(1 << 24))
+        PropId::Step => {
+            let supported = if cfg!(exact_native) {
+                kind != Kind::Date
+            } else {
+                cfg!(feature = "form-controls") && matches!(kind, Kind::Date | Kind::Time)
+            };
+            supported.then(|| step_units(kind, text)).flatten()
         }
-        PropId::Step => None,
         _ => time_units(kind, text),
     })
+}
+
+/// The days between the dates that a `step` allows, or the minutes between the times. `None`
+/// allows each one.
+#[cfg(any(
+    not(exact_core_product),
+    exact_date_input,
+    all(feature = "form-controls", not(exact_core_no_std))
+))]
+pub(crate) fn step_units(kind: Kind, text: &str) -> Option<i64> {
+    let step = text.parse::<u32>().ok()?;
+    if kind == Kind::Date {
+        return (step > 1).then_some(step.into());
+    }
+    // A time has no step above one day.
+    if kind == Kind::Time && step > 86_400 {
+        return None;
+    }
+    // The whole minutes among steps of 90 seconds are 3 minutes apart.
+    let shared = (1..=60).rev().find(|n| step % n == 0 && 60 % n == 0)?;
+    // A scene row holds the step as a float, which is exact up to 2^24.
+    (step > shared).then(|| i64::from(step / shared).min(1 << 24))
 }
 
 /// Minutes in a day.
@@ -819,7 +856,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         };
         let mut events = self.control_events(id, kinds.contains(&EventKind::Change));
         events.0 &= kinds.contains(&EventKind::Input);
-        let Some((payload, record)) = self.control_value(id, &value) else {
+        let Ok((payload, record)) = self.control_value(id, &value) else {
             return Verdict::Dropped;
         };
         if events == (false, false) {
@@ -999,7 +1036,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     Some(text) => ["true", "false", "on", "off", "1", "0"]
                         .iter()
                         .any(|word| text.trim().eq_ignore_ascii_case(word))
-                        .then(|| parse(text))
+                        .then(|| parse(text).ok())
                         .flatten(),
                     None => {
                         let next = SELECT & exact_core_plan::CARRIED == 0
@@ -1028,11 +1065,11 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     .enabled_option(id, text, None)
                     .map(|chosen| (chosen, text));
                 (
-                    option.and_then(|_| parse(text)),
+                    option.and_then(|_| parse(text).ok()),
                     "a `select` takes the value of an enabled `option`",
                 )
             }
-            Kind::Range | Kind::Stepper => (parse(text?), "a range takes a finite number"),
+            Kind::Range | Kind::Stepper => match parse(text?) { Err(Verdict::Dropped) => return Some(Verdict::Dropped), args => (args.ok(), "a range takes a finite number"), },
             _ => return None,
         };
         let Some((payload, record)) = args else {

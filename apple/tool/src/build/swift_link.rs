@@ -21,20 +21,21 @@ impl crate::admit::Playback {
     pub fn swift(self) -> String {
         // AVPlayer's automatic policy can continue an audio-only file in a video element.
         let video_policy = self.video_policy || self.background || self.picture;
-        let mut out = format!("enum MediaPlayback {{\n  static let background = {}\n  static let mix = {}\n  static let videoPolicy = {}\n  static let audioReports = {}\n  static let audioTicks = {}\n  static let videoTicks = {}\n  static let audioLevel = {}\n}}\n",
-            self.background, !self.exclusive, video_policy, self.audio_reports, self.audio_ticks, self.video_ticks, self.audio_level);
+        let mut out = format!("enum MediaPlayback {{\n  static let background = {}\n  static let mix = {}\n  static let videoPolicy = {}\n  static let audioReports = {}\n  static let audioBuffering = {}\n  static let remoteSeek = {}\n  static let audioTicks = {}\n  static let videoTicks = {}\n  static let audioLevel = {}\n}}\n",
+            self.background, !self.exclusive, video_policy, self.audio_reports, self.audio_buffering, self.remote_seek, self.audio_ticks, self.video_ticks, self.audio_level);
         crate::swift_sources! { out;
             self.now_playing() => [include_str!("../../../video/NowPlaying.swift")]
             else "import AVFoundation
 struct StoryPlayback {
   func source(_ raw: String, _ flags: UInt32) -> String { raw }
   func follow(_ player: AVPlayer?) {}
+  func allowSeeking(_ enabled: Bool, _ seek: @escaping (Double, Bool) -> Void) {}
 }
 ";
             self.now_playing() && self.artwork => [include_str!("../../../video/NowPlayingArtwork.swift")];
             self.now_playing() && !self.artwork => ["import MediaPlayer
 struct NowPlayingArtwork {
-  func at(_ address: String, loaded: () -> Void) -> MPMediaItemArtwork? { nil }
+  func at(_ address: String, retry: Bool = false, loaded: () -> Void) -> MPMediaItemArtwork? { nil }
 }
 "];
         }
@@ -474,6 +475,13 @@ pub(super) fn select_opt_in_hosts(
         || exact_core_plan::needs_slider_text(plan)
         || exact_core_plan::own_spinbutton(plan);
     hooks.slider_neutral = hooks.slider && (reloadable || exact_core_plan::slider_neutral(plan));
+    hooks.slider_thumbless =
+        hooks.slider && (reloadable || exact_core_plan::slider_thumbless(plan));
+    hooks.slider_limits = hooks.slider && (reloadable || exact_core_plan::slider_limits(plan));
+    hooks.suggestions = !canvas
+        && (reloadable || exact_core_plan::suggests(plan, exact_core_plan::SuggestionKind::Text));
+    sources.swift(hooks.suggestions, "search/FieldSuggestions");
+    sources.swift(hooks.suggestions, "scene/Suggestions");
     sources.swift(hooks.switch_control, "swift/Switch");
     sources.swift(hooks.switch_control, "controls/SwitchSurround");
     sources.swift(
@@ -544,11 +552,24 @@ pub(super) fn select_opt_in_hosts(
     hooks.line_room = reloadable || selection::line_room(plan);
     sources.swift(hooks.refresh, "refresh/RefreshHost");
     sources.swift(hooks.native_tab_bar, "tabs/TabBarHost");
+    sources.swift(hooks.native_tab_bar, "tabs/TabBarLayout");
     sources.swift(hooks.remote_tab_icons, "tabs/TabPhotos");
     let sidebar = hooks.native_tab_bar && (reloadable || link::plan_uses_sidebar_tabs(plan));
     sources.swift(sidebar, "tabs/SidebarTabs");
     let inert = hooks.native_tab_bar && (reloadable || super::prebuilt::authored_inert(plan));
     sources.swift(inert, "tabs/InertTabs");
+    let menus = hooks.native_tab_bar
+        && (reloadable || own.config.uikit.bar_menus && selection::tab_menus(plan));
+    sources.swift(menus, "tabs/TabMenus");
+    sources.sidebar_delegate(menus);
+    let context = hooks.native_tab_bar && (reloadable || selection::tab_contexts(plan));
+    let drops = hooks.native_tab_bar
+        && (reloadable
+            || selection::hrefs(plan)
+                && selection::local_drops(plan)
+                && selection::tab_drops(plan));
+    sources.swift(drops, "tabs/TabDrops");
+    sources.swift(menus || context || drops, "tabs/TabContext");
     sources.swift(hooks.custom_fonts, "fonts/FontsHost");
     sources.swift(hooks.font_lines, "fonts/NormalBox");
     sources.swift(hooks.font_lines, "fonts/NormalLine");
@@ -873,8 +894,11 @@ pub(super) fn compile_and_link(
         ]));
     }
     paths::link_paths(if separate { &mut link } else { &mut args });
-    let combined =
-        simulator && !separate && !ctx.compile_only && ctx.manifest.json.get("controls").is_none();
+    let combined = simulator
+        && !separate
+        && !ctx.compile_only
+        && ctx.manifest.json.get("controls").is_none()
+        && ctx.own.placed_widgets.is_none();
     let incremental = if combined && ctx.combined_simulator {
         let help = run("xcrun", &strings(&["swiftc", "-help-hidden"]))?;
         help.split_whitespace()
@@ -1061,7 +1085,10 @@ pub(super) fn compile_and_link(
             "tool/tests/dialog_access/Witness",
         );
         if hooks.window_host && ctx.resident.is_none() {
-            sources.group("tool/tests/navigation", &["Walk", "WalkFieldReturn"]);
+            sources.group(
+                "tool/tests/navigation",
+                &["Walk", "WalkDrive", "WalkFieldReturn"],
+            );
             sources.sdk_swift(true, "tool/tests/navigation/WalkBars", ctx.sdk)?;
         }
         if hooks.native_callback_acceptance {

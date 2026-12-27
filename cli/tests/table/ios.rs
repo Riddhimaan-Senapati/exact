@@ -1,4 +1,4 @@
-use super::{finding, finding_sites, run, Files};
+use super::{finding, finding_sites, run, with_android_driver, Files};
 
 #[path = "ios/events.rs"]
 mod events;
@@ -60,6 +60,36 @@ fn native_targets_shrink_one_line_of_plain_text() {
         assert_eq!(&title[range.start..range.end], "text-fit", "{host}");
         let repair = error.expected.as_deref().unwrap_or(&error.message);
         assert!(repair.contains("text-overflow"), "{host}: {repair}");
+    }
+}
+
+#[test]
+fn a_timer_that_waits_names_the_hosts_that_run_it() {
+    let source = |timer: &str| {
+        format!("component App:\n  state n = 0\n  task beat when n < 9:\n    {timer}\n  action tick:\n    n = n + 1\n  view:\n    text `${{n}}`\n")
+    };
+    for host in ["ios", "android", "macos", "linux"] {
+        let check = |timer: &str| {
+            let source = source(timer);
+            let command = format!("exact check {host}");
+            run(&command, &[("app.contract", source.as_bytes())]).0
+        };
+        for wait in ["frame", "update", "scrollend", "idle"] {
+            let out = check(&format!("after(1, tick, wait={wait})"));
+            if (host, wait) == ("macos", "update") {
+                assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+                continue;
+            }
+            let repair = out.findings[0].expected.as_deref().unwrap_or_default();
+            assert!(
+                repair.contains(&format!("`wait={wait}`")),
+                "{host}: {repair}"
+            );
+        }
+        for instead in ["after(1, tick)", "every(frame, tick)"] {
+            let out = check(instead);
+            assert_eq!(out.exit_code, 0, "{host} {instead}: {:?}", out.findings);
+        }
     }
 }
 
@@ -810,7 +840,7 @@ export const grants = "net.fetch https://api.example.test";"#;
         "exact build ios --plan",
         "exact build android --plan",
     ] {
-        let (out, _) = run(cmd, files);
+        let out = with_android_driver(run(cmd, files).0);
         assert_eq!(out.exit_code, 0, "{cmd}: {:?}", out.findings);
         let skipped =
             cmd.starts_with("exact check") && exact_js_ts_build::Tools::resolve().is_err();

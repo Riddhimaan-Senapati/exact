@@ -355,13 +355,13 @@ A screen under another one stays mounted and its values stay up to date. Nobody 
 
 On Android, Back on the first screen of any tab leaves the app.
 
-A screen that opens or closes on Android slides a short way in the reading direction while the old screen fades out and the new one fades in. On Android 14 and later, a Back gesture moves the screen with the finger instead, where the screen can follow it. The change shows at once in these cases:
+A screen that opens or closes on Android slides a short way in the reading direction while the old screen fades out and the new one fades in. On Android 14 and later, a Back gesture moves the screen with the finger instead, where the screen can follow it. If one of the two screens has a text field, a video, a frame or another native view, the new screen is in its place at once, and the old one slides away over it without that view. The change shows at once in these cases:
 
 - The action replaces the screen, selects another tab or goes back more than one screen, or it sets `motion(transition="none")`.
 - One of the two screens is a sheet, a `modal` or a column of its own.
-- One of them has a text field, a video, a frame or another native view.
+- The screen under the one that closes gets its first text field, video, frame or other native view in the same change.
 - The screen that closes has a `translate`, a `rotate` or a `scale` of its own, or another place than the screen under it.
-- Animations are off in the settings of the device.
+- Animations are off in the settings of the device, or the person explores the screen by touch, as with TalkBack.
 
 On the web, Back and Forward put the page and each `scroll`, `list` or `overflow="auto"` box where the reader left it. Write `scroll-restoration="manual"` on a box that your app places itself, such as a carousel with a bound `scrollLeft`.
 
@@ -398,6 +398,7 @@ So the example has a native tab bar on iOS and a drawn row on the Mac. Without t
 - `appearance="none"` on the `tablist` keeps your own drawing on iOS.
 - iOS does not show a row between the pages and its tab bar, such as "No connection" or a player. The bar covers the row, and its space stays empty. Write `navigationTabAccessory=true` on the row, and iOS 26 and later show it in a capsule above the tabs. For an earlier iOS, put the row inside each page.
 - `toolbarPlacement="sidebar-adaptable"` on the `tablist` asks for a sidebar. On iOS 18 and later a person can turn the tab bar of a wide iPad window into one and back. iPadOS picks the one that shows first. The selected tab and the screens in it stay, also if other tabs come, go or change their names. A narrow window and an iPhone keep the ordinary bar.
+- A long press or a secondary click on a tab opens the menu that its [`contextPopover`](interactions.md#open-a-menu-from-a-tab) names, and a tab with `dropAccept` [takes what is dragged](interactions.md#drop-on-a-tab), in the bar and in the sidebar.
 - To hide a tab, set `display="none"` on it. An `if` around it changes which tabs exist.
 
 On macOS the same word moves a tab bar whose tabs each have a symbol or bundled PNG out of the page and into the sidebar of the window, with their images, badges and order. The page gets the rest of the width. The arrow keys choose a tab. The button in the toolbar, **View > Show Sidebar** and Control-Command-S hide the sidebar and show it again. The main window and each [named window](windows.md#three-ways-to-open-one) remember the width of their sidebar and whether it was hidden. A page that hides the `tablist` hides the sidebar with it, and the button too.

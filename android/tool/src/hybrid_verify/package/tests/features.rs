@@ -74,6 +74,27 @@ fn only_a_drag_listener_selects_the_drag_reports() {
 }
 
 #[test]
+fn only_a_row_with_delete_selects_the_code_that_closes_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = crate::workspace().unwrap().join(android::KOTLIN);
+    for (row, swipes) in [("", false), (" delete=remove", true)] {
+        let plan = contract::compile(&format!(
+            "component App:\n  state shown = true\n  action remove:\n    shown = false\n  view:\n    column:\n      if shown:\n        row height=48{row}:\n          text \"Oats\"\n"
+        ))
+        .unwrap();
+        let features = Features::for_plan(&plan);
+        let sources = features.kotlin_sources(&root, dir.path()).unwrap();
+        let has = |name: &str| sources.iter().any(|p| p.ends_with(name));
+        assert_eq!(has("scroll/SwipeRows.kt"), swipes, "{row}");
+        assert_eq!(has("SwipeRowsStub.kt"), !swipes, "{row}");
+        // The row closes at the stop of its content.
+        assert_eq!(has("scroll/ScrollSnap.kt"), swipes, "{row}");
+        let flag = "--cfg=exact_swipe_rows";
+        assert_eq!(features.link_flags.contains(&flag), swipes, "{row}");
+    }
+}
+
+#[test]
 fn only_a_grid_of_tiles_selects_the_tile_reorder() {
     let dir = tempfile::tempdir().unwrap();
     let root = crate::workspace().unwrap().join(android::KOTLIN);
@@ -165,6 +186,8 @@ fn seeded_source_selects_visuals_independently() {
         let has = |name: &str| sources.iter().any(|p| p.ends_with(name));
         assert_eq!(has("ExactGradientsStub.kt"), !gradient);
         assert_eq!(has("gradients/ExactGradients.kt"), gradient);
+        assert_eq!(has("gradients/BackgroundLayersStub.kt"), gradient);
+        assert!(!has("gradients/BackgroundLayers.kt"));
         assert_eq!(has("Tier2HostStub.kt"), !tier2);
         for name in [
             "Tier2Shaper.kt",
@@ -182,17 +205,32 @@ fn seeded_source_selects_visuals_independently() {
         format!("{PARAGRAPH}\n      text \"Title\" text-wrap=\"balance\""),
         format!("{PARAGRAPH} background-image=\"linear-gradient(#fff, #000)\""),
         r##"text "Title" background-image="linear-gradient(#fff, #000)""##.into(),
-        r##"view background-image="radial-gradient(#fff, #000)""##.into(),
+        r##"view background-image="conic-gradient(#fff, #000)""##.into(),
     ] {
         check_resource_plan(None, &hello_plan(dir.path(), &body)).unwrap_err();
     }
-    for image in [
-        "radial-gradient(#fff, #000)",
-        "linear-gradient(#fff, #000), linear-gradient(#000, #fff)",
+    for (image, layered) in [
+        ("linear-gradient(#fff, #000)", false),
+        ("radial-gradient(#fff, #000)", true),
+        (
+            "linear-gradient(#fff, #000), linear-gradient(#000, #fff)",
+            true,
+        ),
     ] {
         let body = format!("view background-image=\"{image}\"");
-        let refusal = check_resource_plan(None, &hello_plan(dir.path(), &body)).unwrap_err();
-        assert!(refusal.contains("one linear gradient"), "{refusal}");
+        let plan = hello_plan(dir.path(), &body);
+        check_resource_plan(None, &plan).unwrap();
+        let features = Features::for_plan(&plan);
+        let flag = "--cfg=exact_background_layers";
+        assert_eq!(features.link_flags.contains(&flag), layered, "{image}");
+        let sources = features.kotlin_sources(&root, dir.path()).unwrap();
+        let has = |file: &str| sources.iter().any(|path| path.ends_with(file));
+        assert_eq!(has("gradients/BackgroundLayers.kt"), layered, "{image}");
+        assert_eq!(
+            has("gradients/BackgroundLayersStub.kt"),
+            !layered,
+            "{image}"
+        );
     }
 }
 
@@ -448,6 +486,32 @@ fn a_context_menu_selects_the_long_press_and_the_place_it_reports() {
         assert_eq!(has("press/ContextPress.kt"), selected);
         assert_eq!(has("ContextPressStub.kt"), !selected);
         assert_eq!(has("gestures/TapPositions.kt"), selected);
+    }
+}
+
+#[test]
+fn a_pointer_handler_selects_the_hold_and_the_place_it_reports() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = crate::workspace().unwrap().join(android::KOTLIN);
+    for (event, selected) in [
+        ("press", false),
+        ("pointerdown", true),
+        ("pointermove", true),
+        ("pointerup", true),
+        ("pointercancel", true),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  state n = 0\n  action go:\n    n = n + 1\n  view:\n    button `${{n}}` {event}=go\n"
+        ))
+        .unwrap();
+        let features = Features::for_plan(&plan);
+        let flag = features.link_flags.contains(&"--cfg=exact_pointer_events");
+        assert_eq!(flag, selected, "{event}");
+        let sources = features.kotlin_sources(&root, dir.path()).unwrap();
+        let has = |name: &str| sources.contains(&root.join(name));
+        assert_eq!(has("press/PointerInput.kt"), selected, "{event}");
+        assert_eq!(has("PointerInputStub.kt"), !selected, "{event}");
+        assert_eq!(has("gestures/TapPositions.kt"), selected, "{event}");
     }
 }
 
@@ -741,11 +805,15 @@ fn each_box_feature_ships_only_its_own_reader() {
 }
 
 #[test]
-fn only_aria_actions_ship_the_actions_of_an_element() {
+fn aria_actions_and_a_rows_delete_ship_the_actions_of_an_element() {
     let dir = tempfile::tempdir().unwrap();
     let app = dir.path();
     let root = crate::workspace().unwrap().join(android::KOTLIN);
-    for (actions, ships) in [("", false), (r#" aria-actions="reset""#, true)] {
+    for (actions, ships) in [
+        ("", false),
+        (r#" aria-actions="reset""#, true),
+        ("\n      row delete=reset:\n        text \"Row\"", true),
+    ] {
         let source = format!(
             r#"component App:
   state quantity = 2
@@ -777,6 +845,7 @@ fn only_an_apps_own_set_ships_its_collection() {
         (r#"role="group""#, false),
         (r#"role="list""#, false),
         (r#"role="tree""#, true),
+        (r#"role="table""#, true),
         (r#"role=(open ? "grid" : "group")"#, true),
         (r#"role="group" aria-roledescription="slide""#, true),
     ] {
@@ -796,6 +865,48 @@ fn only_an_apps_own_set_ships_its_collection() {
         let has = |name: &str| sources.iter().any(|p| p.ends_with(name));
         assert_eq!(has("controls/AccessSets.kt"), ships, "{attributes}");
         assert_eq!(has("AccessSetsStub.kt"), !ships, "{attributes}");
+    }
+    let table = "table:\n      tr:\n        td:\n          text \"One\"";
+    let sources = Features::for_plan(&hello_plan(app, table))
+        .kotlin_sources(&root, app)
+        .unwrap();
+    assert!(sources
+        .iter()
+        .any(|p| p.ends_with("controls/AccessSets.kt")));
+}
+
+#[test]
+fn only_an_app_with_two_states_ships_their_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    let root = crate::workspace().unwrap().join(android::KOTLIN);
+    for (control, ships) in [
+        (r#"text "One""#, false),
+        (r#"button "One" role="tab""#, false),
+        (r#"button "One" role="checkbox" aria-checked=on"#, true),
+        (r#"button "One" role="radio" aria-checked=on"#, true),
+        (
+            r#"button "One" role="custom checkbox" aria-checked=on"#,
+            true,
+        ),
+        (r#"button "One" role="Switch" aria-checked=on"#, true),
+        (r#"button "One" role=(on ? "switch" : "button")"#, true),
+        (r#"input type="radio" value="a" aria-label="One""#, true),
+    ] {
+        let source = format!("component App:\n  state on = true\n  view:\n    {control}\n");
+        write_contract(app, &source);
+        let plan = android::compile(app, Some(app), false).unwrap();
+        let sources = Features::for_plan(&plan)
+            .kotlin_sources(&root, app)
+            .unwrap();
+        let has = |name: &str| sources.iter().any(|p| p.ends_with(name));
+        assert_eq!(has("controls/StateWords.kt"), ships, "{control}");
+        assert_eq!(has("StateWordsStub.kt"), !ships, "{control}");
+        for (class, right) in [("StateWordsKt", ships), ("StateWordsStubKt", false)] {
+            let dex = [format!("exact.android.{class}")].into();
+            let verdict = crate::hybrid_verify::jni::verify(&plan, false, &dex, "");
+            assert_eq!(verdict.is_ok(), right, "{control}, {class}: {verdict:?}");
+        }
     }
 }
 
@@ -852,13 +963,15 @@ fn only_an_own_spinbutton_ships_its_steps() {
 }
 
 #[test]
-fn only_a_button_with_a_value_ships_its_reader() {
+fn a_value_and_a_description_ship_their_readers() {
     let dir = tempfile::tempdir().unwrap();
     let app = dir.path();
     let root = crate::workspace().unwrap().join(android::KOTLIN);
-    for (attribute, ships) in [
-        ("title=reading", false),
-        ("-exact-accessibility-value=reading", true),
+    for (attribute, value, description) in [
+        ("title=reading", false, false),
+        ("-exact-accessibility-value=reading", true, false),
+        ("aria-describedby=\"note\"", false, true),
+        ("aria-description=reading", false, true),
     ] {
         let source = format!(
             r#"component App:
@@ -866,7 +979,9 @@ fn only_a_button_with_a_value_ships_its_reader() {
   action edit:
     reading = "b"
   view:
-    button "Edit" press=edit {attribute}
+    column:
+      button "Edit" press=edit {attribute}
+      text "Opens the reading" id="note"
 "#
         );
         write_contract(app, &source);
@@ -875,12 +990,17 @@ fn only_a_button_with_a_value_ships_its_reader() {
             .kotlin_sources(&root, app)
             .unwrap();
         let has = |name: &str| sources.iter().any(|p| p.ends_with(name));
-        assert_eq!(has("controls/ButtonValue.kt"), ships);
-        assert_eq!(has("ButtonValueStub.kt"), !ships);
-        for (class, right) in [("ButtonValueKt", ships), ("ButtonValueStubKt", false)] {
-            let dex = [format!("exact.android.{class}")].into();
-            let verdict = crate::hybrid_verify::jni::verify(&plan, false, &dex, "");
-            assert_eq!(verdict.is_ok(), right, "{attribute}, {class}: {verdict:?}");
+        for (class, ships) in [("ButtonValue", value), ("Description", description)] {
+            assert_eq!(has(&format!("controls/{class}.kt")), ships, "{attribute}");
+            assert_eq!(has(&format!("{class}Stub.kt")), !ships, "{attribute}");
+            for (class, right) in [
+                (format!("{class}Kt"), ships),
+                (format!("{class}StubKt"), false),
+            ] {
+                let dex = [format!("exact.android.{class}")].into();
+                let verdict = crate::hybrid_verify::jni::verify(&plan, false, &dex, "");
+                assert_eq!(verdict.is_ok(), right, "{attribute}, {class}: {verdict:?}");
+            }
         }
     }
 }
@@ -1140,5 +1260,22 @@ fn only_an_animation_on_a_drag_links_the_code_that_follows_one() {
         let has = ["keyframes", "drag_timelines"]
             .map(|part| linked.contains(&&*format!("--cfg=exact_android_{part}")));
         assert_eq!(has, flags, "{animation} on {timeline}");
+    }
+}
+
+#[test]
+fn only_a_run_time_dial_limits_the_paints_kept_for_its_colours() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = crate::workspace().unwrap().join(android::KOTLIN);
+    for runtime in ["", " runtime"] {
+        let design = format!("forma tints\n\ndials\n  hue: number = 295  in 0..360  step=1{runtime}\n\ntheme\n  ink = oklch(0.6 0.1 hue)\n");
+        std::fs::write(dir.path().join("app.forma"), design).unwrap();
+        let plan = hello_plan(dir.path(), r#"text "Title" color="ink""#);
+        let sources = Features::for_plan(&plan)
+            .kotlin_sources(&root, dir.path())
+            .unwrap();
+        let has = |name: &str| sources.iter().any(|p| p.ends_with(name));
+        assert_eq!(has("DialPaintsStub.kt"), runtime.is_empty());
+        assert_eq!(has("text/DialPaints.kt"), !runtime.is_empty());
     }
 }

@@ -7,6 +7,7 @@ import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.media.AudioAttributes
 import android.media.MediaPlayer
+import android.view.Gravity
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
@@ -537,6 +538,11 @@ internal class ExactVideoHost(
         }
     }
 
+    /** The bars of the controls lie above the canvas. Each comes into view as the old page over it goes. */
+    fun syncBars() {
+        for (binding in bindings.values) binding.controls?.syncGeometry(binding.view, binding.clipRect)
+    }
+
     private fun watchPlayback(binding: VideoBinding, spec: VideoSpec, forceRebuild: Boolean) {
         if (PLAYER_REPORTS && binding.spec !== spec) {
             reports?.watch(binding.nodeId, binding.generation, spec.src, spec.flags) { playhead(binding.nodeId) }
@@ -747,6 +753,7 @@ internal class ExactVideoHost(
             binding.widthPx = wPx
             binding.heightPx = hPx
             val lp = FrameLayout.LayoutParams(wPx, hPx)
+            lp.gravity = Gravity.LEFT or Gravity.TOP
             lp.leftMargin = lPx
             lp.topMargin = tPx
             binding.view.layoutParams = lp

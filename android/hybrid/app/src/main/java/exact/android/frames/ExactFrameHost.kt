@@ -6,6 +6,7 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.net.Uri
 import android.util.Log
+import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
@@ -150,7 +151,7 @@ internal class ExactFrameHost(
     private inner class Mount(node: SceneNode, val page: FrameDocument) : FrameLayout(root.context) {
         private val idAtMount = node.id
         private val token = node.inputIdentity()
-        private val corners = Path()
+        private val corners = BoxPath()
         private val clip = Rect()
         private val radii = FloatArray(8) { Float.NaN }
         private val next = FloatArray(8)
@@ -170,7 +171,7 @@ internal class ExactFrameHost(
             // With this height WebView lays the document out for its content, not for the view.
             val height = if (page.fits) LayoutParams.WRAP_CONTENT else LayoutParams.MATCH_PARENT
             addView(web, LayoutParams(LayoutParams.MATCH_PARENT, height))
-            root.addView(this, root.indexOfChild(canvas), LayoutParams(1, 1))
+            root.addView(this, root.indexOfChild(canvas), LayoutParams(1, 1, Gravity.LEFT or Gravity.TOP))
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
             canvas.nodeViews[idAtMount] = this
             if (FOCUS_PAIRS) tag = idAtMount
@@ -340,7 +341,7 @@ internal class ExactFrameHost(
             if (layoutParams.width == w && layoutParams.height == h) return
             // The engine drops a report for a width that it has left.
             if (layoutParams.width != w) fitted = ""
-            layoutParams = LayoutParams(w, h)
+            layoutParams = LayoutParams(w, h, Gravity.LEFT or Gravity.TOP)
             radii[0] = Float.NaN
         }
 
@@ -363,18 +364,11 @@ internal class ExactFrameHost(
                 ((p.localClipBottomDp - n.borderTop) * d).roundToInt().coerceIn(0, h),
             )
             clipBounds = clip
-            fun corner(i: Int, r: Float, x: Float, y: Float) {
-                next[i] = (r - x).coerceAtLeast(0f) * d
-                next[i + 1] = (r - y).coerceAtLeast(0f) * d
-            }
-            corner(0, n.radiusTL, n.borderLeft, n.borderTop)
-            corner(2, n.radiusTR, n.borderRight, n.borderTop)
-            corner(4, n.radiusBR, n.borderRight, n.borderBottom)
-            corner(6, n.radiusBL, n.borderLeft, n.borderBottom)
+            n.radii(next, d)
+            insetRadii(next, n.shownWidth * d, n.shownHeight * d, n.borderTop * d, n.borderRight * d, n.borderBottom * d, n.borderLeft * d)
             if (radii.contentEquals(next)) return
             next.copyInto(radii)
-            corners.rewind()
-            corners.addRoundRect(0f, 0f, w.toFloat(), h.toFloat(), radii, Path.Direction.CW)
+            corners.setInnerBox(0f, 0f, w.toFloat(), h.toFloat(), radii)
             invalidate()
         }
 

@@ -155,7 +155,7 @@ pub(super) fn record_flex_child_obs(
         !it.is_container()
             || given[1]
             || !height_is_definite
-            || stands_at_content_height(ctx.tree, ctx.arena, it.node)
+            || stands_at_content_height(ctx.tree, ctx.arena, it.node, a == 1)
     );
     // Where the content of an item only had to allow the width it has, a record holds that.
     let mut allows = false;
@@ -183,7 +183,7 @@ pub(super) fn record_flex_child_obs(
         // that of a container than the base size. `U::MAX` stands for the item's own maximum,
         // which is then its target.
         let fits = (it.tried.get())
-            .or(it.is_container().then_some(it.base))
+            .or((it.is_container() && it.min_content_main <= it.base).then_some(it.base))
             .filter(|_| !it.obs_content_main() && !it.has_ratio());
         debug_assert!(fits.is_none() || it.basis_definite());
         // Where the item's own size or maximum is no more than that, its content can be over it.

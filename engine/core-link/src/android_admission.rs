@@ -18,9 +18,6 @@ pub fn check_android_source_plan(plan: &Plan) -> Result<(), String> {
     }) {
         return Err("Set background-image on a view containing the text or image.".into());
     }
-    if crate::plan_uses_background_layers(plan) {
-        return Err("Android draws a background-image of one linear gradient. Replace the radial gradient or the extra layers, as in background-image=\"linear-gradient(white, black)\".".into());
-    }
     let looks = || plan.looks.iter().flat_map(|look| look.bindings.iter());
     if looks().any(|id| plan.binding(id).is_style(BoxShadow)) {
         return Err("Android draws no box-shadow in a state block such as :hover. Set box-shadow on the view itself.".into());
@@ -147,6 +144,7 @@ pub fn check_android_commands(
     plan: &Plan,
     fields: bool,
     reveals: bool,
+    captures: bool,
 ) -> Result<(), &'static str> {
     let mut check = Ok(());
     exact_core_plan::any_command(plan, |name, arity| {
@@ -158,6 +156,9 @@ pub fn check_android_commands(
             ("scrollIntoView", 4 | 7) if reveals => Ok(()),
             ("scrollIntoView", _) => {
                 Err("Use element or keyed scrollIntoView with --cfg exact_list_reveals")
+            }
+            ("captureScreenshot", _) if !captures => {
+                Err("captureScreenshot requires --cfg exact_native --cfg exact_canvas_capture")
             }
             _ => Ok(()),
         };
@@ -175,11 +176,12 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = PresenterRef
     use exact_motion::{Property, Transitions};
     use std::collections::BTreeMap;
 
-    #[derive(PartialEq, Eq, PartialOrd, Ord)]
+    #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
     enum Gap {
         Transition(Property),
         OpenTransition,
         OpenAnimation,
+        OpenBackground,
         HitSlop,
         InitialColour,
         Input(String),
@@ -187,6 +189,7 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = PresenterRef
         Frame(String),
         FrameCommand(String),
         Decorations(String),
+        Atoms(String),
         Seek,
         Picture,
         PictureOptions,
@@ -239,12 +242,16 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = PresenterRef
             }
         }
     }
-    if let Err(error) = crate::check_decorations(p, exact_core_plan::AdmissionHost::AndroidCanvas) {
+    use exact_core_plan::vocab::PropId;
+    let decorations = crate::check_decorations(p, exact_core_plan::AdmissionHost::AndroidCanvas);
+    for (prop, result) in [
+        (PropId::Decorations, decorations.map_err(Gap::Decorations)),
+        (PropId::AtomFaces, crate::check_atoms(p).map_err(Gap::Atoms)),
+    ] {
+        let Err(gap) = result else { continue };
         for (i, node) in p.nodes.iter().enumerate() {
-            let decorations = exact_core_plan::vocab::PropId::Decorations;
-            if exact_core_plan::node_bindings(p, &node).any(|b| b.is_prop(decorations)) {
-                let site = AdmissionSite::Node(NodesId(i as u32));
-                record(Gap::Decorations(error.clone()), site);
+            if exact_core_plan::node_bindings(p, &node).any(|b| b.is_prop(prop)) {
+                record(gap.clone(), AdmissionSite::Node(NodesId(i as u32)));
             }
         }
     }
@@ -307,6 +314,14 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = PresenterRef
             {
                 record(Gap::OpenAnimation, site);
             }
+        } else if b.is_style(StyleId::BackgroundImage) {
+            // Admission names a listed value that Android cannot draw.
+            let any = |_: &Plan, _: &BindingsRow, _: &_| Some(exact_core_plan::Declaration::Clear);
+            if crate::literal_value(p, &b).is_none()
+                && exact_core_plan::guarded_forms::<{ crate::STYLE_CHOICES }>(p, &b, any).is_none()
+            {
+                record(Gap::OpenBackground, site);
+            }
         } else if b.id == StyleId::Transition as u16 {
             // One entry the row cannot carry drops the whole list.
             let plays = |property| {
@@ -351,6 +366,11 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = PresenterRef
                 "host.android.animation".into(),
                 "Android cannot read every value of this animation.".into(),
                 "Write a complete animation string as a literal or choose between complete literal strings.".into(),
+            ),
+            Gap::OpenBackground => (
+                "host.android.background-image".into(),
+                "Android cannot read every value of this `background-image`.".into(),
+                "Write one complete linear gradient as a literal, or choose between complete literals, as in `background-image=(on ? \"linear-gradient(red, blue)\" : \"none\")`.".into(),
             ),
             Gap::OpenTransition => (
                 "host.android.transition".into(),
@@ -405,6 +425,11 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = PresenterRef
                 "host.android.iframe".into(),
                 message,
                 r#"Use an HTTPS source with a `partition`, or an HTTPS or data:text/html source with sandbox="" or sandbox="allow-scripts". It takes the load, navigate, currententrychange, navigatesuccess and navigateerror handlers, and message with `messageOrigins`."#.into(),
+            ),
+            Gap::Atoms(message) => (
+                "prop.atomFaces".into(),
+                message,
+                "Omit `atoms` and `atomFaces` to keep the plain text.".into(),
             ),
             Gap::Decorations(message) => (
                 "prop.decorations".into(),

@@ -26,7 +26,7 @@ nothing.
 | [`setLocale`](../contract/reference/docs/contract-grammar.md#formatting-by-locale) | Live standalone pages | Yes | Yes | Yes | Yes | Yes |
 | `haptic` | Yes | Yes | Yes | Yes | Accepted | No |
 | `wakelock` attribute | No | Yes | Yes | Yes | No | No |
-| `orientationlock` attribute | No | Yes | Yes | No | No | No |
+| `orientationlock` attribute | [In full screen](#lock-the-orientation-of-a-web-page) | Yes | Yes | No | No | No |
 | `video` element | Yes | Yes | Yes | Yes | No | No |
 | `audio` element | Yes | Standalone only | Yes | No | No | No |
 | Live activities | No | [Built from source](#show-a-live-activity) | Accepted | Accepted | Yes | Accepted, but `exactActivities` is refused |
@@ -105,6 +105,10 @@ person's own choice in system settings. Android, Linux and the web follow
 `formatLocale`, which includes that choice on Android 14 and later. A
 browser that does not report week data gives 7.
 
+An iOS app with an account collection reads the local clock, time zone and
+calendar settings each time it mounts a view, including after a change of
+account. Changes to those settings take effect on the next mount.
+
 ### Viewport fields
 
 | Field | Type | Measured on | Value elsewhere |
@@ -112,7 +116,7 @@ browser that does not report week data gives 7.
 | `width`, `height` | `number` | All | |
 | `safeAreaTop`, `safeAreaRight`, `safeAreaBottom`, `safeAreaLeft` | `number` | Web, iOS, Android, macOS | 0 |
 | `keyboardHeight` | `number` | Web, iOS, Android | 0 |
-| `prefersColorScheme` | `string` | Web, iOS, macOS | `"light"` |
+| `prefersColorScheme` | `string` | Web, iOS, macOS, Linux | `"light"` |
 | `prefersReducedMotion` | `bool` | Web, iOS, macOS, Android, Linux | `false` |
 | `prefersReducedTransparency` | `bool` | Web, iOS, macOS | `false` |
 | `prefersContrast` | `string` | Web, iOS, macOS | `"no-preference"` |
@@ -121,9 +125,9 @@ browser that does not report week data gives 7.
 | `screenReader` | `string` | iOS and macOS (`"on"` or `"off"`) | `"unknown"` |
 | `accessibilityTextSize` | `bool` | iOS | `false` |
 | `arrangementAvailable` | `bool` | iOS 27.1 or later | `false` |
-| `devicePosture` | `string` | Web, iOS, Android | `"continuous"` |
-| `horizontalViewportSegments`, `verticalViewportSegments` | `number` | Web, iOS, Android | 1 |
-| `segments` | list of `x`, `y`, `width` and `height` | Web, iOS, Android | Empty |
+| `devicePosture` | `string` | Web, iOS 27.1 or later, Android | `"continuous"` |
+| `horizontalViewportSegments`, `verticalViewportSegments` | `number` | Web, iOS 27.1 or later, Android | 1 |
+| `segments` | list of `x`, `y`, `width` and `height` | Web, iOS 27.1 or later, Android | Empty |
 | `devicePixelRatio` | `number?` | Web | `none` |
 | `displayMode` | `string` | Web, macOS, Linux and Windows (`"fullscreen"` or `"browser"`) | `"standalone"` on iOS, `"browser"` on Android |
 | `fullscreen` | `bool` | Web, macOS, Linux, Windows | `false` |
@@ -136,6 +140,10 @@ browser that does not report week data gives 7.
 | `colorGamut` | `string` | None | `"srgb"`. The web refuses it |
 | `dynamicRange` | `string` | None | `"standard"`. The web refuses it |
 | `gpuTier` | `string` | None | `"unknown"`. The web refuses it |
+
+On iOS, build with the iOS 27.1 SDK or later to read fold posture and
+viewport segments. With an older SDK, even on a newer device, the app
+reports `"continuous"`, one segment on each axis and an empty `segments` list.
 
 `pointer` and `hover` describe the main input. `anyPointer` lists `"coarse"`,
 then `"fine"`, for each kind of pointer that is present, and `anyHover` is
@@ -192,8 +200,8 @@ On iOS, `visibilityState` is `"hidden"` while the window's
 is in the background: the person went to the Home Screen or another app, or
 locked the screen. `hasFocus` is `true` while the scene is active. A call or
 Control Center over the app makes it `false` and leaves the page `"visible"`.
-In an iOS app that declares an origin collection, both keep the value in the
-last column.
+An app with an account collection reads the scene state each time it mounts
+a view and follows that scene while the view is open.
 
 On macOS, `visibilityState` is `"hidden"` and `hasFocus` is `false` in these
 cases:
@@ -486,12 +494,36 @@ component App:
     button "Copy code" press=copy
 ```
 
+## Copy a picture
+
+On iOS and macOS, `copyImage("#chart")` copies the same picture as
+`share(files=["#chart"])` without opening the share sheet. Add
+`"grants": ["clipboard.write"]` to `app.json`. No package import is needed.
+
+```contract
+component App:
+  action copy:
+    copyImage("#chart")
+  view:
+    column:
+      scroll height=100:
+        column id="chart" height=240 flex-shrink=0:
+          text "12 reviewed"
+      button "Copy Chart" -exact-menu="edit" press=copy
+```
+
+Give the ID to the content inside the scroller. The PNG includes the whole
+mounted element, even the part below the scroll area. The menu command stays
+outside the picture. If the element is hidden, missing or no longer mounted,
+the previous clipboard item stays in place.
+
 ## Read the HTML of a paste
 
 On iOS, macOS and the web, a `paste=` handler can read the HTML that the reader copied beside
 its text, such as the address of a link. `e.html` is `none` for a copy
-without HTML, for one over 1 MiB, and for Paste and Match Style. The field
-still inserts plain text.
+without HTML, for one over 1 MiB, and for Paste and Match Style. On macOS,
+it is also `none` when the pasteboard holds several items. Use `e.text` to
+read their combined text. The field still inserts plain text.
 
 ```contract
 component App:
@@ -626,8 +658,8 @@ element and a `data/Cargo.toml` file.
 
 ## Lock the screen orientation
 
-In a standalone iOS app or an Android app, set `orientationlock` on an
-element to request an orientation while the element is displayed on a
+In a standalone iOS app, an Android app or a web page in full screen, set
+`orientationlock` on an element to request an orientation while the element is displayed on a
 visible route. The system can decline to rotate.
 
 ```contract
@@ -667,17 +699,52 @@ there, Exact ignores it.
 `exact check ios` also refuses `orientationlock` in the same apps where
 it refuses [`wakelock`](#keep-the-screen-on).
 
+### Lock the orientation of a web page
+
+A browser locks the screen only for a page in full screen, and mostly on
+Android. Enter [full screen](../docs/site/pages/windows.md#show-the-window-full-screen)
+from a press:
+
+```contract
+type Window = { fullscreen: bool }
+
+component App:
+  resource view = exactViewport() as shape Window
+  action toggle:
+    if view.fullscreen:
+      exitFullscreen()
+    else:
+      requestFullscreen()
+  view:
+    column orientationlock="landscape":
+      button (view.fullscreen ? "Leave full screen" : "Full screen") press=toggle
+```
+
+The page asks for the orientation when it enters full screen, follows each
+change of the request there, and releases the lock when it leaves. `"current"`
+keeps the orientation the screen has when full screen begins. While
+[one element](../docs/site/pages/migrate.md#keep-custom-video-controls-in-full-screen-on-the-web)
+has the screen, only the requests on it, inside it and on a sheet above it
+count. Outside full screen the attribute does nothing, and `orientation` in
+`app.json` does not limit the request. Computers and Safari do not lock the screen, and other
+browsers can decline. The console then says why and the page stays as it is, so
+lay it out for both orientations.
+
 ## Play video and audio
 
 Add `controls=true` to a `video` element to show playback controls on the
 web, iOS, Android and macOS. If the app declares an origin collection,
 `exact check macos` requires you to omit `controls` or set it to the
-literal `false`. On iOS, macOS and Android, remote videos use `http` or
-`https` URLs, and bundled video files must be `.mp4` or `.m4v`. A video
-can also play a file that native code in the app put in its
-`app:/data/`, `app:/cache/` or `app:/tmp/` folder, such as
-`app:/data/movie.mp4`. On iOS and Android, `audio` can too. Save the
-file before you set `src`, because saving it later does not start the
+literal `false`.
+
+On iOS, macOS and Android, remote videos use `http` or `https` URLs.
+Bundled video files can be `.mp4` or `.m4v`, and on iOS and macOS also
+`.mov`. For Android, bundle an `.mp4` or `.m4v` file instead of a `.mov`.
+
+On iOS, macOS and Android, a video can also play a file that native code
+in the app put in its `app:/data/`, `app:/cache/` or `app:/tmp/` folder,
+such as `app:/data/movie.mp4`. On iOS and Android, `audio` can too. Save
+the file before you set `src`, because saving it later does not start the
 player.
 
 ```contract
@@ -771,6 +838,12 @@ Android. On iOS, bind `src`, `paused`, `autoplay`, `loop`, `muted`,
 `ended`, `error`, `timeupdate` and `durationchange`. On iOS and Android,
 either omit `controls` or set it to the literal `false`.
 
+On iOS and the web, use `waiting=waitForData playing=resume` to show
+a spinner while the sound buffers. A slow start sends `play`, then
+`waiting`, then `playing` when the sound starts. A later stall sends
+`waiting` once and `playing` when the sound resumes. Clear the spinner
+on `pause`, `ended` and `error` too.
+
 iOS pauses the player when headphones come off, during a call and when
 another app takes over the sound. `pause` then fires, as it does after
 your own `paused=true`. Handle it so that the button shows Play:
@@ -829,7 +902,7 @@ changes and when a new `src` is ready. Keep it apart from the state that
 player.
 
 On Android, bind `src`, `paused`, `autoplay`, `loop`, `muted`, `volume`,
-`playbackRate` and `metadata`, and handle the same events. `exact check`
+`playbackRate` and `metadata`. Omit `waiting` and `playing` there. `exact check`
 refuses `currentTime` there. Call `fastSeek` instead, also before the
 sound has loaded. Playback pauses while another page covers the element,
 and `pause` does not fire. A modal sheet leaves it playing, and an `audio`
@@ -875,6 +948,14 @@ With `playback`, the last audible background player to start takes
 Now Playing and the system Play and Pause buttons. This works with or
 without video controls. On iOS, setting `paused=true` on that audio or
 video keeps system Play available.
+
+On iOS, give a seekable `audio` with a known duration a nonnegative
+`currentTime` to offer the Lock Screen skip buttons and scrubber.
+Use `currentTime=0` to start at the beginning or `currentTime=start` as
+in the chapter above. The player requests 15-second skips and uses the
+interval or position the system sends. A move updates Now Playing and
+fires `timeupdate` even while paused. Play resumes at the chapter’s
+`playbackRate`. Omit `currentTime` to keep just the playback buttons.
 
 Set `metadata` for what the system's controls show. Without a title, they
 show the app name, or the page title on the web. `artwork` is one picture:
@@ -1022,7 +1103,9 @@ activity. An iOS app that declares an origin collection cannot start one yet.
 A server can ask iOS to start a Live Activity while the app is closed. It
 needs the app's push-to-start token and the names of what it starts. Add
 `"push": true` to the entry in `live_activities`, and read both with
-`exactActivities()`.
+`exactActivities()`. Both push examples use the `Fast` type and `FastActivity`
+component [above](#show-a-live-activity). Add the server's origin to
+`grants` in `app.json`, here `"grants": ["https://api.example.com"]`.
 
 ```contract
 type PushStart = {
@@ -1052,14 +1135,13 @@ component App:
   task register when token != "" key=token:
     after(1, save)
   view:
-    text (token == "" ? "No token yet" : "The server has the token")
+    text (token == "" ? "No token yet" : "Token available")
 ```
 
-- `pushToStartToken` is a hex string. iOS 17.2 or later gives it, up to a
-  minute or more after the first launch, and the app reads each new one while
-  it runs. It is absent before that and while Live Activities are off for the
-  app. The task of the example runs again for each new token, so the server
-  always has the last one.
+- On iOS 17.2 or later, `pushToStartToken` is a hex string. It can take a
+  minute or more to arrive on first launch. It is absent until then and
+  while Live Activities are off for the app. The task runs again for each
+  new token.
 - `pushToStartActivities` has one item for each entry with `"push": true`.
   `shape` changes when a field of the entry's `state` type changes, and
   `generation` when anything that the activity draws changes.
@@ -1071,14 +1153,17 @@ component App:
 The server sends [a push of type
 `liveactivity`](https://developer.apple.com/documentation/activitykit/starting-and-updating-live-activities-with-activitykit-push-notifications)
 to the token, with the topic `<bundle id>.push-type.liveactivity`. Copy an
-item of `pushToStartActivities` into `attributes`. `state` holds every field
-of the state type, with `null` for an absent one:
+item of `pushToStartActivities` into `attributes`. On iOS 18 or later,
+`"input-push-token": 1` in the start requests a token for later updates.
+Omit that key on iOS 17. `state` holds every field of the
+state type, with `null` for an absent one.
 
 ```json
 {
   "aps": {
     "timestamp": 1767052800,
     "event": "start",
+    "input-push-token": 1,
     "attributes-type": "ExactActivityAttributes",
     "attributes": {
       "kind": "fast",
@@ -1087,26 +1172,108 @@ of the state type, with `null` for an absent one:
     },
     "content-state": {
       "shape": "<shape>",
-      "state": { "endsAt": 1767110400000, "note": null }
+      "state": { "endsAt": 1767078000000, "done": 0 }
     },
-    "alert": { "title": "Fast started", "body": "16 hours to go" }
+    "alert": { "title": "Fast started", "body": "7 hours to go" }
   }
 }
 ```
 
-On macOS, Android and Linux, and in an iOS app that declares an origin
-collection, the token is absent and the list is empty. Linux refuses an app
-that also calls a URL source, and Windows refuses `exactActivities()`.
-`exact dev` does not read the token, and a prebuilt host pack refuses an app
-with `live_activities`: run `exact build ios`. In `exact test`, give each field that
-the app declares except `linked`:
+In `exact test`, give each field that the app declares except `linked`.
 
 ```contract-test
 answer fetch "https://api.example.com/push-starts" with 200 true
-test "The server gets the token"
+test "The server gets the push-to-start token"
   answer source "exactActivities" with {"frequentPushesEnabled": true, "pushToStartToken": "a1", "pushToStartActivities": [{"kind": "fast", "generation": "g", "shape": "s"}]}
   clock +10
   expect fetch "https://api.example.com/push-starts" method POST times == 1
+```
+
+### Update an activity by push on iOS
+
+For an entry with `"push": true`, read `activities[].token` from
+`exactActivities()` whether the app or a push started the activity.
+Once the server has this token, it can update or end that activity while
+the app is closed. This example sends the server the id, token and state
+shape for one fast.
+
+```contract
+type PushStart = { kind: string, generation: string, shape: string }
+
+type Running = {
+  id: string,
+  kind: string,
+  activityState: string,
+  token: string?,
+}
+
+type Activities = {
+  activities: Running[],
+  pushToStartActivities: PushStart[],
+}
+
+source saveActivity(id: string, token: string, shape: string) -> bool:
+  url "https://api.example.com/activities"
+  method "POST"
+  body json
+
+component App:
+  resource activities = exactActivities() as shape Activities
+  mutation saved as shape bool
+  derive fast = first(activities.activities.slice(0, 32).filter(a => a.kind == "fast" && a.activityState == "active"))
+  derive id = match fast { case some(a) => a.id, case none => "" }
+  derive token = match fast { case some(a) => a.token ?? "", case none => "" }
+  derive start = first(activities.pushToStartActivities.slice(0, 32).filter(a => a.kind == "fast"))
+  derive shape = match start { case some(a) => a.shape, case none => "" }
+  action save:
+    send saved = saveActivity(id, token, shape)
+  task register when token != "" && shape != "" key=token:
+    after(1, save)
+  view:
+    text (token == "" ? "No token yet" : "Token available")
+```
+
+The token is absent until ActivityKit issues it. The task sends each new
+hex token to the server. Replace the previous token for that id. An entry
+without `"push": true` has no token.
+
+Send the push to this token with the same topic and push type as for a start.
+Use the `shape` from the installed app and include every field of the state.
+Set `timestamp` to the current Unix time in seconds. Here the progress bar
+is halfway through a seven-hour fast.
+
+```json
+{
+  "aps": {
+    "timestamp": 1767065400,
+    "event": "update",
+    "content-state": {
+      "shape": "<shape>",
+      "state": { "endsAt": 1767078000000, "done": 0.5 }
+    }
+  }
+}
+```
+
+To end the activity, set `event` to `end` and include its final state.
+An optional `dismissal-date` gives the Unix time in seconds when iOS should
+remove the activity from the Lock Screen. Use a later `timestamp` for each
+push so iOS can ignore updates that arrive out of order.
+
+On macOS, Android and Linux, and in an iOS app that declares an origin
+collection, both tokens are absent and `pushToStartActivities` is empty. Linux
+refuses an app that also calls a URL source, and Windows refuses `exactActivities()`.
+`exact dev` reads neither token, and a prebuilt host pack refuses an app
+with `live_activities`. Run `exact build ios`.
+
+To test registration, supply the id and token of a running activity.
+
+```contract-test
+answer fetch "https://api.example.com/activities" with 200 true
+test "The server gets the update token"
+  answer source "exactActivities" with {"activities":[{"id":"one","kind":"fast","activityState":"active","token":"a1"}],"pushToStartActivities":[{"kind":"fast","generation":"g","shape":"s"}]}
+  clock +10
+  expect request POST "https://api.example.com/activities" {"id":"one","token":"a1","shape":"s"}
 ```
 
 ## Read a game world

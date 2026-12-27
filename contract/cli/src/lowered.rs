@@ -743,6 +743,18 @@ fn compile_loaded_once(
                 return Err(vec![sources.resolve(err.into())]);
             }
         }
+        if let Some(target) = host.filter(|target| *target != "ios") {
+            if plan
+                .resources
+                .iter()
+                .any(|row| plan.str(row.source) == exact_plan::PLACED_WIDGETS)
+            {
+                return Err(vec![crate::placed::refusal(
+                    format!("`placedWidgets` is unavailable on {target}. Remove the resource or build for iOS."),
+                    Default::default(),
+                )]);
+            }
+        }
         if let Some(target) = answers {
             plan.bind_page_target(target)
                 .map_err(|why| invalid_manifest(why.to_owned(), path))?;
@@ -801,6 +813,15 @@ fn compile_loaded_once(
                 Some(manifest),
                 host,
             ));
+            let ships_ios = || manifest.json.pointer("/host/ios").is_some();
+            if host.map_or_else(ships_ios, |host| host == "ios") {
+                let layouts = &exact_core_plan::presentation::PANE_LAYOUTS;
+                let panes = contract_analyze::check_arranged_panes(&file, layouts);
+                own.extend(panes.into_iter().map(|e| CompileError {
+                    pass: "warning",
+                    ..e.into()
+                }));
+            }
             let fallbacks = contract_lower::var_tokens::fallback_warning(&sources.var_fallbacks);
             own.extend(fallbacks.map(CompileError::warning));
             // A workspace's policy bounds what its compiler reads.

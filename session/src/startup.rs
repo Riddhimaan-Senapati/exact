@@ -164,7 +164,7 @@ pub(super) fn start_chosen(
     carrying: Carrying,
     calls: fn(&CoreEngine, &Path) -> bool,
 ) -> Result<Started, String> {
-    begin_prepared(Some(app), dir, hosts, move |app| {
+    begin_session(Some(app), dir, hosts, case.is_some(), move |app| {
         let carriers = carrying.into();
         let plan = prepare(app.expect("app session"), data, mode, &carriers, suite)?;
         let case = case
@@ -323,12 +323,30 @@ impl<'a> SuitePlan<'a> {
     }
 
     pub fn module_worker(&self, app: &Path) -> Result<Option<carried::ModuleWorker>, String> {
+        self.worker(app, None)
+    }
+
+    /// As [`Self::module_worker`], with `native` answering the package calls from app.ts. The
+    /// caller owns the provider's state: it resets the state on replay and includes it in the
+    /// walk's state key. A provider makes no claim about protocol coverage.
+    pub fn module_worker_with_native(
+        &self,
+        app: &Path,
+        native: test_driver::NativeAnswers,
+    ) -> Result<Option<carried::ModuleWorker>, String> {
+        self.worker(app, Some(native))
+    }
+
+    fn worker(
+        &self,
+        app: &Path,
+        native: Option<test_driver::NativeAnswers>,
+    ) -> Result<Option<carried::ModuleWorker>, String> {
         let Source::Shared(plan, map) = &self.source else {
             return Err("missing suite plan".into());
         };
         map.admit_hostless_calls()?;
-        self.build
-            .worker(app, plan, map, None, CompileMode::Verification)
+        self.build.worker(app, plan, map, native)
     }
 
     /// `None` when only one session may open the build.

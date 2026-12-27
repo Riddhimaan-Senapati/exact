@@ -1,5 +1,5 @@
 //! What `exact check ios` says about the app that `exact dev ios` runs.
-use super::{finding, run};
+use super::{finding, run, with_android_driver};
 
 #[test]
 fn ios_admits_http_sources_and_app_code_beside_swift() {
@@ -95,7 +95,9 @@ fn ios_warns_about_the_styles_its_development_app_refuses() {
 #[test]
 fn phone_checks_compile_app_ts_for_named_sources() {
     let contract = b"component App:\n  resource answer = pick(1) as shape string else empty()\n  view:\n    text answer\n";
-    let check = |cmd, entry: &[u8]| run(cmd, &[("app.contract", contract), ("app.ts", entry)]).0;
+    let check = |cmd, entry: &[u8]| {
+        with_android_driver(run(cmd, &[("app.contract", contract), ("app.ts", entry)]).0)
+    };
     let bad =
         b"const rows = [\"a\", \"b\"];\nexport function pick(n: number) { return rows[n]!; }\n";
     let preview = check("exact check --strict", bad);
@@ -134,5 +136,42 @@ export function pick(_: number) {
                 admitted.findings
             );
         }
+    }
+}
+
+#[test]
+fn the_ios_build_and_check_warn_once_about_an_unrecognized_arrangement() {
+    let app = br#"routes nav:
+  home "/"
+component App:
+  view:
+    main navigationKey=`${top(nav).id}`:
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}`:
+          column hatch="arranged-panes" data-pane-layout="overaly" flex=1:
+            scroll flex=1:
+              text "Transcript"
+            scroll flex=1:
+              text "Player"
+"#;
+    let manifest = br#"{"app":{"id":"org.example.panes","name":"Panes"},"host":{"ios":{}},"hatches":{"arranged-panes":["ios"]},"data":["pane-layout"]}"#;
+    let files: &[(&str, &[u8])] = &[("app.json", manifest), ("app.contract", app)];
+    for command in [
+        "exact check ios",
+        "exact build ios --plan",
+        "exact build ios --release --plan",
+    ] {
+        let (out, _scratch) = run(command, files);
+        let panes: Vec<_> = out
+            .findings
+            .iter()
+            .filter(|d| d.actual.as_deref() == Some("[analyze-arranged-panes]"))
+            .collect();
+        let [warning] = panes.as_slice() else {
+            panic!("{command}: {:?}", out.findings)
+        };
+        assert_eq!(warning.severity, exact_diag::Severity::Warning);
+        assert!(warning.message.contains("Did you mean `overlay`?"));
+        assert_eq!(warning.range.as_ref().unwrap().line, 8);
     }
 }

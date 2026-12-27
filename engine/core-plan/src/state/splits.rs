@@ -8,6 +8,7 @@
 //! O(1) with no splits, presentation requests, modal bounds or mounted owners, unless a
 //! page covers another: the page below leaves the flow of its outlet here too.
 use super::State;
+use exact_core::SmallSort;
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -71,6 +72,7 @@ struct OwnerPolicy {
     // The app places the end of the page in the box around it. The controller can reach
     // further, under a tab bar that the app draws below the outlet.
     boxed: bool,
+    page: bool,
 }
 
 impl OwnerPolicy {
@@ -172,9 +174,28 @@ impl SavedPane {
                 .map(|_| Auto),
             Some(Keyword(1)),
             Some(Length(width)),
-            height.map(|h| if self.policy.boxed { Auto } else { Length(h) }),
+            height.map(|h| self.page_height(h)),
             height.filter(|_| self.policy.boxed).map(Length),
         ]
+    }
+
+    fn page_height(&self, available: i32) -> StyleValue {
+        use StyleValue::{Auto, Length};
+        if let (true, Some(StyleOperand::Value(own))) = (self.policy.page, self.props[7]) {
+            match own.length(available) {
+                // A filling page still ends at its outlet, above a sibling tab bar.
+                Ok(Some(size)) if self.policy.boxed && size >= available => return Auto,
+                Ok(Some(size)) => return Length(size.max(0).min(available)),
+                // Font and environment lengths need the live layout context.
+                Err(_) => return own,
+                Ok(None) => {}
+            }
+        }
+        if self.policy.boxed {
+            Auto
+        } else {
+            Length(available)
+        }
     }
 
     fn apply(
@@ -183,7 +204,7 @@ impl SavedPane {
         slot: SlotId,
         previous: [Option<StyleValue>; 9],
     ) -> Result<(), CoreFault> {
-        let next = self.overrides();
+        let mut next = self.overrides();
         for (i, prop) in PANE_PROPS.into_iter().enumerate() {
             if previous[i].is_none() && next[i].is_none() {
                 continue;
@@ -192,6 +213,13 @@ impl SavedPane {
             let live = turn.inline_style_value(slot, prop);
             if previous[i].is_none() || live != previous[i].map(StyleOperand::Value) {
                 self.props[i] = live;
+                // A percentage on a page uses the content area left by the controller.
+                if prop == StylePropId::HEIGHT && self.policy.page {
+                    next[i] = self
+                        .allocation()
+                        .and_then(|a| a.3)
+                        .map(|h| self.page_height(h));
+                }
             }
             let value = next[i].map(StyleOperand::Value).or(self.props[i]);
             if live != value {
@@ -474,13 +502,14 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
                     style.insets[2] == StyleValue::Length(0)
                         && (pinned || style.height == StyleValue::Auto)
                 }));
-        let boxed = modal_route.is_none()
+        let page = modal_route.is_none()
             && owner.is_some_and(|block| block.minimum_margins.is_some())
             && self.reader().get(slot).is_some_and(|row| {
                 row.properties
                     .string(exact_core::scene_delta::StringProperty::NavigationKey)
                     .is_some()
-            })
+            });
+        let boxed = page
             && self.core.computed_style(slot).is_some_and(|style| {
                 // An earlier report covers the position that the app wrote.
                 let out = match (pane.owner, pane.props[0]) {
@@ -498,11 +527,12 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
             scroll_bar: binding.0,
             ignored: self.ignored_edges(slot),
             boxed,
+            page,
         };
         let owner = owner.map(|o| o.with_title_scroll(binding.1));
         let previous = pane.overrides();
         let policy_changed = pane.policy != policy;
-        let reboxed = pane.policy.boxed != boxed;
+        let reboxed = pane.policy.boxed != boxed || pane.policy.page != page;
         let changed =
             pane.set_owner(owner, policy) || reboxed || pane.intrinsic_height != intrinsic_height;
         if changed {
@@ -670,7 +700,7 @@ fn covered_pages(
         };
         (page.visit_id, (at, sheet))
     };
-    let places: BTreeMap<_, _> = projected.iter().enumerate().map(place).collect();
+    let places = exact_core::small_map(projected.iter().enumerate().map(place));
     let mut tops = BTreeMap::new();
     for (_, visit, outlet) in pages {
         if let Some(&(at, sheet)) = places.get(visit).filter(|p| (start..end).contains(&p.0)) {
@@ -907,7 +937,7 @@ pub(super) fn route_columns(
     };
     if modal_bounds.len() > 1 {
         let mut active: Vec<_> = groups().collect();
-        active.sort_unstable();
+        active.small_sort();
         modal_bounds.retain(|group, _| active.binary_search(group).is_ok());
     } else {
         modal_bounds.retain(|&group, _| groups().any(|g| g == group));
@@ -1032,7 +1062,7 @@ pub(super) fn route_columns(
     }
 
     let saved = &mut state.split_saved_styles.saved;
-    visit_bounds.sort_unstable_by_key(|&(visit, _)| visit);
+    visit_bounds.small_sort_by_key(|&(visit, _)| visit);
     for (&(slot, visit, outlet), covered) in outlet_keyed.iter().zip(covered) {
         let entry = visit_bounds.binary_search_by_key(&visit, |&(v, _)| v).ok();
         let width = compact
