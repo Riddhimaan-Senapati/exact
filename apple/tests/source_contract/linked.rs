@@ -206,6 +206,7 @@ fn build_source(root: &Path) -> String {
     let mut out = fs::read_to_string(root.join("tool/src/build.rs")).unwrap();
     out += &fs::read_to_string(root.join("swift/NoTestIdentifiers.swift")).unwrap();
     out += &fs::read_to_string(root.join("swift/NoLeftwardScrolls.swift")).unwrap();
+    out += &fs::read_to_string(root.join("fonts/FaceOptionsStub.swift")).unwrap();
     out += &fs::read_to_string(root.join("image-pipeline/SymbolVariantStub.swift")).unwrap();
     for entry in fs::read_dir(root.join("tool/src/build")).unwrap() {
         let path = entry.unwrap().path();

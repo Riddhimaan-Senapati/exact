@@ -126,8 +126,7 @@ final class TextMeasurementResources {
       if let hit = attributes[style] { return content(hit) }
       var built = lineAttributes(
         font, height, textAlignment(p.alignment), settings.1, CGFloat(run.style.spacing),
-        rtl ? .rightToLeft : .leftToRight, hyphenate: hyphenate,
-        tightening: tightens(run.style.numeric) ?? false)
+        rtl ? .rightToLeft : .leftToRight, hyphenate: hyphenate)
       // boundingRect shortens line fragments for a positive offset. The
       // baseline is measured separately. Keep UILabel's attributes intact.
       if useBounds, height != nil { built[.baselineOffset] = 0 }
