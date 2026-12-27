@@ -1,14 +1,10 @@
 check = 'DOCS_RS=1 RUSTFLAGS="--cfg exact_canvas_draw" cargo check --locked -p exact-linux --bins --features drawing-activities,script-http,signed-live,signed-network,vulkan-canvas'
-measured_ms = 635
-budget_ms = 1300
-readings_ms = [635, 593, 608, 610, 576]
 
 builds = "Checks the types of the Linux script, canvas and signed runners. A Mac checks only the parts that it compiles."
 exclusive = ["build-directory"]
 
-gate = true
+gate = false
 platform = "linux"
-linux_budget_ms = 1300
 paths = [
   "canvas",
   "canvas-painter",

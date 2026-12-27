@@ -1,5 +1,5 @@
 //! Processor readings and byte-preserving row updates.
-use crate::gate::{build_command, checks_types, prepare_part_only_builds};
+use crate::gate::{build_command, prepare_part_only_builds};
 use crate::process::{command_output, shell, Output};
 use crate::units::{file_unit, Unit, Units};
 
@@ -14,11 +14,7 @@ pub(crate) fn reading(
     mut execute: impl FnMut(&str, bool, bool) -> Result<Output, String>,
 ) -> Result<Output, String> {
     let build = build_command(&unit.check);
-    let only_builds = build.as_deref() == Some(&unit.check);
-    // The first run compiles the changed crates. The second finds them compiled.
-    let compiles = unit.gate() && checks_types(&unit.check);
-    let build = build.or_else(|| compiles.then(|| unit.check.clone()));
-    let check_steps = if only_builds {
+    let check_steps = if build.as_deref() == Some(&unit.check) {
         Vec::new()
     } else if unit.gate() {
         crate::hourly::artifacts::chained_bun_steps(&unit.check)
@@ -38,7 +34,7 @@ pub(crate) fn reading(
             (s.to_owned(), building, false, false)
         })
         .into_iter()
-        .chain(build.as_deref().map(|s| (s.to_owned(), true, only_builds, only_builds)))
+        .chain(build.as_deref().map(|s| (s.to_owned(), true, s == unit.check, s == unit.check)))
         .chain(
             check_steps
                 .into_iter()

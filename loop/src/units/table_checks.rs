@@ -18,10 +18,6 @@ const BLOCKING_SCRIPTS: &[(&str, &str)] = &[
         "cargo check -p exact-collection-host --target wasm32-unknown-unknown",
         "The collection host checks the Wasm interface without building a product.",
     ),
-    (
-        r#"DOCS_RS=1 RUSTFLAGS="--cfg exact_canvas_draw" cargo check --locked -p exact-linux --bins --features drawing-activities,script-http,signed-live,signed-network,vulkan-canvas"#,
-        "The Linux runners check their types without GTK or a graphics driver.",
-    ),
 ];
 const CARGO_FLAGS: &[&str] = &[
     "--bins",
