@@ -14,7 +14,7 @@ const START: &str = "if(document.prerendering)document.addEventListener('prerend
 
 const ARM_TEST_FRAME: &str = "if(t.frame)armTestFrame(t,n);";
 /// The delay of the timer that `clock.js` sets.
-const WAIT: &str = "Math.min(2147483647,Math.ceil(t.at-n))";
+const WAIT: &str = "Math.min(2**31-1,Math.ceil(t.at-n))";
 
 /// The timer that a deadline of the app sets. A development session finds the next deadline by it.
 pub(crate) fn deadline(development: bool) -> &'static str {
@@ -225,6 +225,9 @@ pub(crate) fn wire(
         .replace(HOOKS[2], &release)
         .replace(HOOKS[3], retire(frames))
         .replace(HOOKS[1], &prepare);
+    // `s` is the deadline that the timeout `h` waits for, or -1. A turn that does not move it leaves `h`
+    // alone, and a `change` task (`d` is 0) whose key changes again keeps its place. Otherwise turns
+    // that follow each other faster than a timeout comes due would put off every task.
     let mut helper = String::from(include_str!("clock.js"));
     helper.patch("setTimeout", deadline(plan.facts.development))?;
     if plan.facts.development {
@@ -253,7 +256,10 @@ pub(crate) fn wire(
         if plan.facts.development {
             // The clock of a browser test has no display. A frame task runs on it at 60 Hz from
             // the time it was armed, as on the engine.
-            helper.after("t.at=k===null?Infinity:n+t.d;", ARM_TEST_FRAME)?;
+            helper.after(
+                "t.at=k===null?Infinity:t.at>n||t.d?n+t.d:t.at;",
+                ARM_TEST_FRAME,
+            )?;
             helper.before("turn(t.f);", "if(t.frame)nextTestFrame(t);")?;
             helper.patch(WAIT, &format!("t.frame?t.at-n:{WAIT}"))?;
             frame.before(
@@ -276,7 +282,10 @@ pub(crate) fn wire(
     if instances {
         let mut rows = String::from(include_str!("clock-instances.js"));
         if frames && plan.facts.development {
-            rows.after("t.at = key === null ? Infinity : n + t.d;", ARM_TEST_FRAME)?;
+            rows.after(
+                "t.at = key === null ? Infinity : t.at > n || t.d ? n + t.d : t.at;",
+                ARM_TEST_FRAME,
+            )?;
         }
         let own = || plan.timers.iter().skip(root);
         if own().any(|t| t.keyed) {
