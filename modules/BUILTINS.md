@@ -701,8 +701,8 @@ component App:
 The web also accepts `poster`, `preload`, `crossorigin`, `controlslist`,
 `disableremoteplayback`, `disablepictureinpicture`, `preservesPitch`,
 `playbackVisibilityThreshold`, `startTime` and `endTime` on `video`.
-`exact check` refuses them for iOS, macOS and Android, except that iOS and
-macOS accept `disablepictureinpicture`.
+`exact check` refuses them for iOS, macOS and Android, except that Android
+accepts `poster` and iOS and macOS accept `disablepictureinpicture`.
 
 `startTime` and `endTime` play one part of a file on the web. A character
 can keep all its moves in one file and go from one to the next:
