@@ -81,7 +81,7 @@ pub use canvas::typecheck_caltrain_canvas_inputs;
 pub(crate) use world::manifest_range;
 pub use world::{check_worlds, link_swift_product, world_surface_selector};
 pub use world_target::build_target_world_archive_with_options;
-pub(crate) mod button_metrics;
+pub mod button_metrics;
 mod captured_inputs;
 pub use captured_inputs::{emit_installers, CapturedInputs, LinkSelection};
 #[cfg_attr(not(unix), path = "build/catalogue_remote.rs")]
@@ -879,13 +879,8 @@ fn build_at(
             sources.push(root().join("apple/worker/CoreTextMeasure.swift"));
         }
         if own.config.uikit.button_metrics {
-            button_metrics::emit(
-                &plan,
-                worker_engine,
-                &mut sources,
-                &mut header,
-                &mut registry,
-            );
+            let buttons = button_metrics::content(&plan);
+            buttons.emit(worker_engine, &mut sources, &mut header, &mut registry);
         }
         own.emit_wall_clock(session_archive, worker_engine, &mut header, &mut registry);
         let account_page = account && origin.as_ref().is_some_and(|o| o.archive.page);
@@ -1256,11 +1251,9 @@ fn build_at(
         hooks.select_menus(&mut registry, &mut sources, chrome, menus, contexts);
         hooks.select_list_paint(&plan, dynamic_core || ordinary_resident, &mut sources);
         sources.element_actions();
-        if own.packages.push_notifications() {
-            let environment = swift(simulator || development, "sandbox", "production");
-            registry += &format!("let exactPushEnvironment = {environment:?}\n");
-            sources.push(root().join("modules/packages/notifications/swift/PushDelegate.swift"));
-        }
+        let sandbox = simulator || development;
+        own.packages
+            .link_notifications(sandbox, &mut registry, &mut sources);
         hooks.emit(&mut registry);
         own.link_companions(app_dir, &manifest, &plan, &mut registry, &mut sources)?;
         let haptic_commands = own.select_haptic_commands(&plan, &hooks);
