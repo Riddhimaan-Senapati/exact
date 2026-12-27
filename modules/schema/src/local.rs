@@ -6,6 +6,8 @@ use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[path = "../../packages/background/src/identity.rs"]
+pub mod background;
 #[path = "../../packages/in-app-browser/src/identity.rs"]
 pub mod browser;
 #[path = "../../packages/clipboard/src/identity.rs"]
@@ -715,6 +717,26 @@ pub fn vapid_encoding(key: &str) -> bool {
 }
 
 pub const NOTIFICATIONS: &str = "@exact/notifications";
+
+impl ModuleSchema {
+    /// Use a slice-specific remedy when a target excludes several different features.
+    pub fn slice_refusal(&self, row: &TargetSupport, slice: &str) -> Option<String> {
+        let reason = row.refusal_for_slice(slice)?;
+        if self.package_id != local::NOTIFICATIONS || !row.supported {
+            return Some(reason);
+        }
+        Some(match slice {
+            "settings" => "Remove notificationSettings() or use iOS or macOS.",
+            "dismiss" => "Remove cancelLocal() on the web. iOS, macOS, Android and Linux support it.",
+            "badge" if row.target == Target::Android => "Android has no call that sets the number on an icon. A launcher counts the notifications.",
+            "badge" => "Use iOS, macOS or the web to set the number on an icon.",
+            "push" => "Use iOS, Android or the web for push registration.",
+            "events" => "Remove pushEvents() or use Android or the web.",
+            _ => return Some(reason),
+        }.into())
+    }
+}
+
 /// The options of `scheduleLocal` that only some hosts take. A plan records whether a call
 /// passes them.
 pub const REMINDER_PATH: &str = "tapUrl";
@@ -770,6 +792,7 @@ pub const SCHEDULE: &str = "scheduleLocal";
 pub const CANCEL: &str = "cancelLocal";
 pub const SUBSCRIBE: &str = "subscribePush";
 const UNSUBSCRIBE: &str = "unsubscribePush";
+const NOTIFICATION_SETTINGS: &str = "notificationSettings";
 const BADGE: (&str, &[&str]) = ("badge", &["setAppBadge", "clearAppBadge"]);
 
 /// A scoped name after `local/` is reserved for a linked provider.
@@ -782,6 +805,7 @@ pub fn provider_interface(id: &str) -> &str {
             | NOTIFICATIONS
             | MAPS
             | webview::PACKAGE_ID
+            | background::PACKAGE_ID
             | browser::PACKAGE_ID
             | clipboard::PACKAGE_ID
             | contacts::PACKAGE_ID
@@ -809,7 +833,8 @@ pub fn standalone_apple_calls(plan: &exact_plan::Plan) -> impl Iterator<Item = (
         let id = plan.str(m.package);
         let name = plan.str(m.declared);
         match provider_interface(id) {
-            browser::PACKAGE_ID
+            background::PACKAGE_ID
+            | browser::PACKAGE_ID
             | contacts::PACKAGE_ID
             | device::PACKAGE_ID
             | local_auth::PACKAGE_ID
@@ -887,6 +912,7 @@ pub fn reads_level(package: &str, declared: &str) -> bool {
 /// Whether the target's host links a provider for this call of a standard package.
 pub fn links_call(package: &str, slice: &str, declared: &str, target: &str) -> bool {
     match (package, slice, declared) {
+        (background::PACKAGE_ID, background::SYNC, _) => target == "ios",
         (media::PACKAGE_ID, media::VIDEO, media::MUTE_VIDEO) => target == "ios",
         (media::PACKAGE_ID, media::VIDEO, media::START_VIDEO | media::STOP_VIDEO)
         | (media::PACKAGE_ID, media::PLAYBACK, media::PLAYBACK_LEVEL) => {
@@ -931,6 +957,7 @@ pub fn links_call(package: &str, slice: &str, declared: &str, target: &str) -> b
         }
         (NOTIFICATIONS, "push", SUBSCRIBE | UNSUBSCRIBE) => matches!(target, "ios" | "android"),
         (NOTIFICATIONS, "events", PUSH_EVENTS) => target == "android",
+        (NOTIFICATIONS, "settings", NOTIFICATION_SETTINGS) => matches!(target, "ios" | "macos"),
         (NOTIFICATIONS, slice, name) if slice == BADGE.0 && BADGE.1.contains(&name) => {
             matches!(target, "ios" | "macos")
         }
@@ -959,6 +986,20 @@ fn apple_only(schema: &mut ModuleSchema, (binding, min_os): (&str, Option<&str>)
             }
         })
         .collect();
+}
+
+pub fn background_provider(
+    plan: &exact_plan::Plan,
+    id: &str,
+    schema: ModuleSchema,
+) -> Result<ModuleSchema, String> {
+    linked_slice(
+        plan,
+        id,
+        schema,
+        &[(background::SYNC, background::CALLS)],
+        include_bytes!("../../registry/declarations/background.json"),
+    )
 }
 
 pub fn browser_provider(

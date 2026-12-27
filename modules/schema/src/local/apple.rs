@@ -661,7 +661,9 @@ pub fn apple_provider(
         local_network_schema,
         location_schema,
         passkeys_schema,
+        background_schema,
     ): (
+        impl FnOnce() -> ModuleSchema,
         impl FnOnce() -> ModuleSchema,
         impl FnOnce() -> ModuleSchema,
         impl FnOnce() -> ModuleSchema,
@@ -731,7 +733,8 @@ pub fn apple_provider(
             .ok_or_else(|| format!("No browser provider for {}", target.as_str()))?;
         let sources = paths.iter().map(|path| folder.join(path)).collect();
         (schema, folder, sources)
-    } else if let package @ (clipboard::PACKAGE_ID
+    } else if let package @ (background::PACKAGE_ID
+    | clipboard::PACKAGE_ID
     | contacts::PACKAGE_ID
     | device::PACKAGE_ID
     | dictionary::PACKAGE_ID
@@ -741,6 +744,7 @@ pub fn apple_provider(
     | passkeys::PACKAGE_ID) = provider_interface(id)
     {
         let schema = match package {
+            background::PACKAGE_ID => background_provider(plan, id, background_schema()),
             clipboard::PACKAGE_ID => clipboard_provider(plan, id, clipboard_schema(), target),
             contacts::PACKAGE_ID => contacts_provider(plan, id, contacts_schema()),
             device::PACKAGE_ID => device_provider(plan, id, device_schema()),
@@ -792,6 +796,7 @@ pub fn apple_provider(
         if target == Target::Ios {
             allowed.push(("push", &[SUBSCRIBE, UNSUBSCRIBE]));
         }
+        allowed.push(("settings", &[NOTIFICATION_SETTINGS]));
         let schema = linked_slice(
             plan,
             id,
@@ -809,6 +814,9 @@ pub fn apple_provider(
         } else {
             vec![folder.join("PushOnly.swift")]
         };
+        if calls(NOTIFICATION_SETTINGS) {
+            sources.push(folder.join("SettingsProvider.swift"));
+        }
         if calls(CANCEL) {
             sources.push(folder.join("CancelProvider.swift"));
         }
@@ -831,8 +839,8 @@ pub fn apple_provider(
         } else if id == MAPS_PROVIDER {
             use sha2::{Digest, Sha256};
             let digest = Sha256::digest(include_bytes!("../../../registry/declarations/maps.json"));
-            let layers = maps::has_layers(plan);
-            let prefix = if layers { maps::OVERLAYS } else { maps::CAMERA };
+            let level = maps::Level::of(plan);
+            let prefix = level.prefix();
             let expected = format!("{prefix}{digest:x}");
             let mut views = plan.views.iter().filter(|v| plan.str(v.package) == id);
             if views
@@ -849,7 +857,7 @@ pub fn apple_provider(
                     "{MAPS} needs the matching MapProvider.swift. Reinstall the Apple toolchain with the MapKit provider."
                 ).into());
             }
-            if layers
+            if level != maps::Level::Camera
                 && fs::read(folder.join("swift/MapLayers.swift"))
                     .as_deref()
                     .ok()
@@ -857,7 +865,15 @@ pub fn apple_provider(
             {
                 return Err(format!("Reinstall {MAPS} with the matching MapLayers.swift.").into());
             }
-            (maps::projected(maps::Level::of(plan)), folder)
+            if level.has_points()
+                && fs::read(folder.join("swift/MapPoints.swift"))
+                    .as_deref()
+                    .ok()
+                    != Some(maps::SWIFT_POINTS)
+            {
+                return Err(format!("Reinstall {MAPS} with the matching MapPoints.swift.").into());
+            }
+            (maps::projected(level), folder)
         } else {
             (load(app, id, target)?, app.join("modules").join(slug(id)?))
         };
