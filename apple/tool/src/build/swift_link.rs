@@ -134,6 +134,7 @@ impl swift_hooks::SwiftHooks {
         let enabled = required
             || self.apple_backdrop
             || self.colour_scopes
+            || self.file_drops
             || self.hover
             || self.pointer_events
             || self.context_events
@@ -350,6 +351,7 @@ pub(super) fn switch_hooks(colour_scopes: bool) -> String {
 impl swift_hooks::SwiftHooks {
     pub(super) fn needs_shown_input(&self, dialogs: bool) -> bool {
         dialogs
+            || self.file_drops
             || self.native_views
             || self.reader.is_some()
             || self.playback.reports()
@@ -361,6 +363,7 @@ impl swift_hooks::SwiftHooks {
         self.press_detail
             || self.alerts
             || self.hrefs
+            || self.file_drops
             || self.hover
             || self.pointer_events
             || self.context_events
@@ -465,6 +468,7 @@ pub(super) fn select_opt_in_hosts(
         color_well: selection::color_well(plan, canvas, reloadable),
         control_label: reloadable || selection::control_label(plan),
         switch_control: selection::switch_control(plan, canvas, reloadable),
+        file_drops: !canvas && (reloadable || selection::file_drops(plan)),
         file_picker: selection::file_picker(plan, canvas, reloadable),
         picked_files: own.packages.picked_files && own.packages.calls,
         date_picker: selection::DatePickers::select(plan, canvas, reloadable),
@@ -514,7 +518,8 @@ pub(super) fn select_opt_in_hosts(
         && (reloadable
             || exact_core_plan::file_inputs(plan)
                 .any(|id| handles(plan, &plan.node(id), exact_plan::EventKind::Cancel)));
-    sources.swift(hooks.file_picker, "scene/PickedFiles");
+    sources.swift(hooks.file_picker || hooks.file_drops, "scene/PickedFiles");
+    sources.swift(hooks.file_drops, "motion/FileDrop");
     sources.swift(hooks.file_picker, "swift/FilePicker");
     sources.swift(hooks.date_picker.any(), "scene/PickerValue");
     sources.swift(hooks.date_picker.day, "swift/DatePicker");
