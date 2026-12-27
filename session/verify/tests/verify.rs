@@ -1134,6 +1134,38 @@ component App:
     assert!(matches!(refused, Err(Refusal::NoApp(why)) if why.contains("openBrowser")));
 }
 
+/// The route's scroller stands in the arm of another platform, so the program is compiled whole.
+#[test]
+fn a_program_compiled_whole_is_compared_whole() {
+    let app = tempfile::tempdir().unwrap();
+    let source = r#"routes nav:
+  home "/"
+type Host = { platform: string }
+component App:
+  resource host = exactPage() as shape Host
+  state count = 0
+  action more:
+    if host.platform == "macos":
+      count = min(count + 1, 2)
+    else:
+      count = min(count + 2, 4)
+  view:
+    main navigationKey="root" navigationBack="back" width="100%" height="100%":
+      for e in stack(nav) key=e.id:
+        column navigationKey=e.id navigationScroll="feed" width="100%" height="100%":
+          button "More" press=more testId="more"
+          if host.platform == "macos":
+            scroll id="feed" flex=1 min-height=0:
+              text "Feed"
+"#;
+    std::fs::write(app.path().join("app.contract"), source).unwrap();
+    for platform in [None, Some("ios"), Some("macos")] {
+        let receipt = receipt(app.path(), &Options { platform, depth: 2, ..Options::default() });
+        let text = receipt.to_string();
+        assert!(!text.contains("vm-lowering:"), "{platform:?}: {text}");
+    }
+}
+
 #[test]
 fn native_verification_refuses_data_actor() {
     let (dir, builder) = desk_app();

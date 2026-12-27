@@ -283,6 +283,7 @@ type Host = { platform: string }
 
 component App:
   resource host = exactPage() as shape Host
+  state seen = 0
   view:
     column:
       text host.platform testId="platform" padding=4 color="ink"
@@ -358,7 +359,10 @@ fn a_target_selects_the_files_that_open_edit_and_verify_use() {
         let value = (padding + 10).to_string();
         let ink = format!("#0000{value:0>2}");
         for words in [
-            &["set-style", "platform", "--property", "padding", "--value", &value][..],
+            &["wait", "--state", "seen == 0", "--within", "5000"][..],
+            &["set-style", "platform", "--property", "padding", "--value", "3"],
+            &["select", "platform"],
+            &["set-style", "--property", "padding", "--value", &value],
             &["set-token", "ink", "--value", &ink],
         ] {
             let edited = run_any(&app.0, words);
@@ -387,6 +391,81 @@ fn a_target_selects_the_files_that_open_edit_and_verify_use() {
         let envelope = run_any(&app.0, words);
         assert_eq!(envelope["findings"][0]["id"], "cli.argument-malformed", "{envelope}");
     }
+}
+
+/// A target needs neither the files nor the checks of the other platforms that `app.json` names,
+/// and an edit takes the package calls of its files.
+#[test]
+fn a_target_leaves_out_the_faults_of_other_platforms() {
+    let app = Copy::of("tests/apps/unnamed", "target-hosts");
+    let write = |name: &str, text: &str| std::fs::write(app.0.join(name), text).unwrap();
+    write(
+        "app.json",
+        r#"{"app":{"id":"test.links","name":"Links"},"host":{"ios":{},"macos":{}},
+            "packages":["@exact/in-app-browser"]}"#,
+    );
+    write("app.contract", PLATFORM_APP);
+    write("app.forma", "forma links\n\ntheme\n  ink = #000000\n");
+    write("link.contract", &format!("use Gone from \"./gone.contract\"\n{}", link("Shared", 1)));
+    let browse = r#"use { openBrowser, BrowserResult } from "@exact/in-app-browser"
+
+component Link:
+  mutation page as shape BrowserResult
+  action browse:
+    send page = openBrowser(url="https://example.com")
+  view:
+    button "Browse" press=browse testId="browse"
+"#;
+    write("link.macos.contract", browse);
+    let refused = |words: &[&str]| run_any(&app.0, words)["findings"][0]["id"].clone();
+    assert_eq!(refused(&["verify"]), "check.finding");
+    assert_eq!(refused(&["verify", "--target=mac"]), "cli.argument-malformed");
+    let receipt = run(&app.0, &["verify", "--target=macos", "--depth", "1"]);
+    assert_eq!(receipt["result"]["platform"], "macos", "{receipt}");
+    for words in [
+        &["open", "/", "--target=macos"][..],
+        &["set-style", "platform", "--property", "padding", "--value", "12"],
+    ] {
+        let envelope = run_any(&app.0, words);
+        assert_eq!(envelope["exit_code"], 0, "{envelope}");
+    }
+    let edited = std::fs::read_to_string(app.0.join("app.contract")).unwrap();
+    assert_eq!(edited, PLATFORM_APP.replace("padding=4", "padding=12"));
+}
+
+/// Only the web and the native hosts open a socket, so an edit must compile for the target too.
+#[test]
+fn an_edit_as_the_web_keeps_a_socket() {
+    let app = Copy::of("tests/apps/unnamed", "target-socket");
+    let write = |name: &str, text: &str| std::fs::write(app.0.join(name), text).unwrap();
+    write(
+        "app.json",
+        r#"{"app":{"id":"test.feed","name":"Feed"},
+            "grants":["net.websocket wss://stream.example.com"],
+            "event_streams":{"last":{"on_event":"record"}}}"#,
+    );
+    let source = r#"type Book = { price: number }
+source book() -> Book:
+  url "wss://stream.example.com/ws"
+
+component App:
+  resource last = book() as shape Book?
+  state status = "Connecting"
+  action record:
+    status = "Live"
+  view:
+    text status testId="status" padding=4
+"#;
+    write("app.contract", source);
+    for words in [
+        &["open", "/", "--target=web"][..],
+        &["set-style", "status", "--property", "padding", "--value", "12"],
+    ] {
+        let envelope = run_any(&app.0, words);
+        assert_eq!(envelope["exit_code"], 0, "{envelope}");
+    }
+    let edited = std::fs::read_to_string(app.0.join("app.contract")).unwrap();
+    assert_eq!(edited, source.replace("padding=4", "padding=12"));
 }
 
 #[test]

@@ -30,7 +30,8 @@ pub fn verify(given: &Request) -> Outcome {
         Ok(request) => request,
         Err(refusal) => return Outcome::refused(vec![refusal]),
     };
-    if let Some(out) = super::check::configured(request, "app.contract", false) {
+    let only = request.string("target");
+    if let Some(out) = super::check::configured(request, "app.contract", false, only) {
         if out.result["ok"] != true {
             return Outcome::refused(out.findings);
         }

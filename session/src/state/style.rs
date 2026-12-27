@@ -100,10 +100,11 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         if let Err(error) = self.check_saved_design() {
             return compile(error);
         }
-        let target = crate::edit::StyleTarget {
-            platform: self.mode.platform(),
-            ..crate::edit::StyleTarget::new(test_id, selected.as_ref(), expect)
-        };
+        let mut target = crate::edit::StyleTarget::new(test_id, selected.as_ref(), expect);
+        if let Some(platform) = self.mode.platform() {
+            target.platform = Some(platform);
+            target.compiler = contract::CompileSession::for_test;
+        }
         // The preview replays edits to the entry alone, on each platform.
         let edit = crate::edit::check_target(&app, target, property, value, None)
             .and_then(|edit| edit.entry_only().map(|()| edit));

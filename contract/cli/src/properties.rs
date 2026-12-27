@@ -42,22 +42,25 @@ pub fn load_program(
     path: &Path,
 ) -> Result<(contract_syntax::File, contract_syntax::Expanded), Vec<CompileError>> {
     let mut session = crate::CompileSession::new();
-    session.with_cx(|cx| property_program(cx, path, contract_syntax::expand))
+    session.with_cx(|cx| property_program(cx, path, false, contract_syntax::expand))
 }
 
 /// Load a verification program without retaining expanded callers. It is the program that
-/// `session` compiles: the files of its target, without the arms of other platforms.
+/// `session` compiled: the files of its target, without the arms of other platforms unless that
+/// compile took the whole program.
 pub fn load_program_for_verification(
     session: &mut crate::CompileSession,
     path: &Path,
 ) -> Result<(contract_syntax::File, contract_syntax::Expanded), Vec<CompileError>> {
     let expand = contract_syntax::inline::expand_for_verification;
-    session.with_cx(|cx| property_program(cx, path, expand))
+    let whole = session.took_whole;
+    session.with_cx(|cx| property_program(cx, path, whole, expand))
 }
 
 fn property_program(
     cx: &mut crate::cx::CompileCx<'_>,
     path: &Path,
+    whole: bool,
     expand: fn(
         &contract_syntax::File,
     ) -> Result<contract_syntax::Expanded, contract_syntax::SyntaxError>,
@@ -71,7 +74,7 @@ fn property_program(
     let root = path.parent().unwrap_or_else(|| Path::new("."));
     let (mut file, mut sources) = crate::sources::load_in(cx, path, &src, root)?;
     contract_lower::check_collection_port(&file).map_err(|e| sources.resolve(e.into()))?;
-    if let Some(mut selected) = sources.selected.take() {
+    if let Some(mut selected) = sources.selected.take().filter(|_| !whole) {
         crate::lowered::infer_selected_types(&mut selected, &file);
         file = *selected;
     }
