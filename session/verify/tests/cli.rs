@@ -409,16 +409,18 @@ fn a_target_selects_the_files_that_open_edit_and_verify_use() {
 #[test]
 fn a_target_leaves_out_the_faults_of_other_platforms() {
     let app = Copy::of("tests/apps/unnamed", "target-hosts");
-    let write = |name: &str, text: &str| std::fs::write(app.0.join(name), text).unwrap();
+    let write = |name: &str, text: &str| {
+        std::fs::write(app.0.join(name), text.replace("{scope}", "@exact")).unwrap()
+    };
     write(
         "app.json",
         r#"{"app":{"id":"test.links","name":"Links"},"host":{"ios":{},"macos":{}},
-            "packages":["@exact/in-app-browser"]}"#,
+            "packages":["{scope}/in-app-browser"]}"#,
     );
     write("app.contract", PLATFORM_APP);
     write("app.forma", "forma links\n\ntheme\n  ink = #000000\n");
     write("link.contract", &format!("use Gone from \"./gone.contract\"\n{}", link("Shared", 1)));
-    let browse = r#"use { openBrowser, BrowserResult } from "@exact/in-app-browser"
+    let browse = r#"use { openBrowser, BrowserResult } from "{scope}/in-app-browser"
 
 component Link:
   mutation page as shape BrowserResult
