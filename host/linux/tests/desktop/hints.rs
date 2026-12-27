@@ -296,6 +296,10 @@ impl Desk {
     /// Move the pointer off `button`. GTK drops a move that comes back within one frame.
     async fn leave(&self, button: &Widget) {
         self.input(&["mousemove", "--window", "%1", "2", "2"]).await;
+        self.left(button).await;
+    }
+
+    async fn left(&self, button: &Widget) {
         let over = gtk4::StateFlags::PRELIGHT;
         self.until("the pointer leaves", || {
             !button.state_flags().contains(over)
@@ -403,6 +407,14 @@ fn a_keyboard_hint_opens_in_a_window_under_a_resting_pointer() {
         desk.leave(&one).await;
         desk.hover(&one).await;
         desk.expect("the pointer moves", Some("About One")).await;
+        // It can also come from outside of the window, in one move.
+        desk.input(&["mousemove", "1200", "1000"]).await;
+        desk.left(&one).await;
+        one.grab_focus();
+        desk.input(&["key", "Tab"]).await;
+        desk.expect("Tab again", Some("About Two")).await;
+        desk.hover(&one).await;
+        desk.expect("the pointer comes in", Some("About One")).await;
     });
 }
 
