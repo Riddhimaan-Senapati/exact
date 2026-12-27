@@ -63,6 +63,11 @@ fn a_bundle_that_cannot_be_built_is_refused_with_its_edit() {
         (own(), &[swift, "ios/Widgets/Assets.car"], "Rename this one"),
         (
             own(),
+            &[swift, "ios/Widgets/_CodeSignature/x.json"],
+            "Rename this one",
+        ),
+        (
+            own(),
             &[swift, "ios/Widgets/notes.METAL"],
             "does not compile",
         ),
@@ -83,6 +88,11 @@ fn a_bundle_that_cannot_be_built_is_refused_with_its_edit() {
         ),
         (with("widgets"), &[swift], "Move the widgets into"),
         (with("controls"), &[swift], "Move the controls into"),
+        (
+            json!({"host": {"ios": {"widgetBundle": "ios/Widgets"}}, "controls": []}),
+            &[swift],
+            "Move the controls into",
+        ),
         (outside, &[swift], "../Widgets"),
     ] {
         let (app, manifest) = app(manifest, files);

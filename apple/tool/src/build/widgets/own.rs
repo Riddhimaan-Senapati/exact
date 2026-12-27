@@ -81,7 +81,6 @@ impl Files {
                         "Use a file for Swift and a folder for a catalog or resource bundle.",
                     );
                 }
-                _ if kind.is_dir() => self.read(&path, false)?,
                 _ if ["Assets.car", "Metadata.appintents", "_CodeSignature", NAME]
                     .iter()
                     .any(|reserved| name.eq_ignore_ascii_case(reserved)) =>
@@ -90,6 +89,7 @@ impl Files {
                         "The build reserves this name for the extension. Rename this one.",
                     )
                 }
+                _ if kind.is_dir() => self.read(&path, false)?,
                 _ => self.copied.push(path),
             }
         }
@@ -102,7 +102,7 @@ fn files(app: &Path, manifest: &contract::Manifest) -> Result<Option<Files>> {
     let_or_return!(Some(name) = manifest.json.pointer("/host/ios/widgetBundle") => Ok(None));
     let name = name.as_str().unwrap_or_default();
     for key in ["widgets", "controls"] {
-        if manifest.json[key].get(0).is_some() {
+        if manifest.json.get(key).is_some() {
             return Err(Failure::check(format!(
                 "Both {key} and host.ios.widgetBundle define the widget extension. Move the {key} into `{name}`, or remove host.ios.widgetBundle."
             )));
