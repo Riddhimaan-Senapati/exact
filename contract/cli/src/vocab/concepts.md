@@ -459,11 +459,12 @@ component App
 More: `contract vocab navigation-stack` (a list, its detail, a create sheet, a delete alert)
 
 ## confirm: ask before what can't be undone (delete, close, cancel)
-names: confirmation, alert, alertdialog, delete-confirmation, Alert, showModal, prompt, rename, action sheet, action-sheet, actionSheet, ActionSheetIOS, showActionSheetWithOptions, UIAlertController
+names: confirmation, alert, alertdialog, delete-confirmation, Alert, showModal, prompt, rename, action sheet, action-sheet, actionSheet, ActionSheetIOS, showActionSheetWithOptions, UIAlertController, NSAlert.icon, dialogIcon
 
 A `dialog role="alertdialog"`: its `aria-label` the question, a `text` the message, each action
 a `button` with `press` that also closes it, and one Cancel (a closing button with no
-`press`). It is iOS's alert, the web's modal `dialog`, macOS's alert. Open it from an action
+`press`). It is iOS's alert, the web's modal `dialog`, macOS's alert, where one `image` in it
+replaces the app's icon. Open it from an action
 with `showModal(id)` (an action that asks first), or from a button with
 `commandfor=id command="show-modal"`. It takes no `open`: in HTML `open` alone shows a dialog
 non-modally, and a dialog that state holds open is not available yet.
@@ -740,14 +741,15 @@ also waits for a choice. A string such as `swipeTrailing="reset delete"`
 keeps its reveal-only behavior. VoiceOver offers each enabled button as a
 custom action on the content.
 
-On Android, `toggle=` on a row with `delete=` says when Delete opens and closes:
-`toggle=swiped(item)` with `action swiped(item: string, event: ToggleEvent)`, where
-`event.newState` is `"open"` or `"closed"`. The other hosts refuse it there.
+On iOS, Android and macOS, `toggle=` on a row with `delete=` says when Delete opens
+and closes: `toggle=swiped(item)` with `action swiped(item: string, event: ToggleEvent)`,
+where `event.newState` is `"open"` or `"closed"`. On iOS and macOS it also works on a
+`scroll` with `SwipeActions`. The other hosts refuse it on both.
 
 More: `contract vocab list-rows` (search, filter, the long-press menu)
 
 ## task: a timer, once or repeating (every, after)
-names: every, after, timer, interval, setInterval, setTimeout, debounce
+names: every, after, timer, interval, setInterval, setTimeout, debounce, autosave
 
 `every(ms, action)` repeats, `after(ms, action)` fires once and `every(frame, action)`
 ticks each frame. The action takes no parameters. A computed `ms` is read when the
@@ -767,10 +769,11 @@ component App
 
 - Store `performanceNow()` in state. A derive does not update as time passes.
   Missed ticks fire once on resume. In tests, advance time with `clock +N`.
-- A new key in `Card() key=x` restarts state and timers. A keyed `for` row keeps
-  a stateful child's timers when it moves. Omit scheduling options in rows.
-  Hiding an unkeyed child with `if` or view `match` stops its timer but keeps
-  its state. Keep tasks outside option arms, tabs and routes.
+- A new key in `Card() key=x` restarts state and timers. A keyed row keeps its
+  timers as it moves. An unkeyed child hidden by `if` or view `match` stops its
+  timer, not its state.
+- A route's screen, tab panel or option arm cannot own a task. Put task and
+  state in the root. A screen reads them by `inject`.
 
 More: `contract vocab timers timer-in-a-component`
 
@@ -1980,7 +1983,7 @@ component App
   commits, not by the clock.
 
 ## titlebar: a row beside the Mac's traffic lights
-names: titlebar-area, titlebar-area-x, titlebar-area-y, titlebar-area-width, titlebar-area-height, title-bar, traffic-lights, trafficLightPosition, window-controls-overlay, hiddenInset
+names: titlebar-area, titlebar-area-x, titlebar-area-y, titlebar-area-width, titlebar-area-height, title-bar, traffic-lights, trafficLightPosition, window-controls-overlay, hiddenInset, drag-window, drag-region, isMovableByWindowBackground, windowBackgroundDragBehavior
 
 Window Controls Overlay's `env(titlebar-area-x|y|width|height)` is the part of the title
 bar the page may draw in, beside the window's controls. On the Mac, under
@@ -2011,6 +2014,8 @@ component App
 ```
 
 - Nothing moves the traffic lights or sets the row's height: the title bar is AppKit's.
+- `app-region="drag"` on a box below the title bar moves the Mac window by the box's empty
+  space. Its controls and selectable text keep their own drag.
 - More: docs/site/pages/contract-grammar.md (lengths).
 
 ## share: share text, a link or a picture of an element

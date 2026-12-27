@@ -946,7 +946,10 @@ fn may_read_body(p: &Plan, b: BindingsRow) -> bool {
 }
 
 fn parse_literal_op(rows: &PaintRows, p: &Plan, b: &BindingsRow, v: &Value) -> Option<Op> {
-    literal_declaration(p, v, |value| {
+    let token = literal_token(p, v);
+    #[cfg(exact_accent_roles)]
+    let token = token.filter(|row| rows.accent != Some(row.name));
+    literal_declaration(p, v, token, |value| {
         rows.metric
             .and_then(|(m, col)| m(p, b, value, col))
             .or_else(|| (rows.parse)(p, b, value))
@@ -954,22 +957,26 @@ fn parse_literal_op(rows: &PaintRows, p: &Plan, b: &BindingsRow, v: &Value) -> O
     .and_then(Op::from)
 }
 
-/// What `parse` answers for a literal or for the value of the token that it names.
-fn literal_declaration(
-    p: &Plan,
-    v: &Value,
-    parse: impl Fn(&Value) -> Option<Declaration>,
-) -> Option<Declaration> {
-    // A replacement plan can give a token a different linked hex value.
-    // Only fall back to the name when the product has no alias for its CSS.
+/// The token that a literal names, unless its value follows the mode.
+fn literal_token<'p>(p: &'p Plan, v: &Value) -> Option<&'p exact_plan::ThemeRow> {
     let token = v
         .as_str()
         .and_then(|s| crate::theme::entry(p, s))
         .filter(|row| row.kind != 2);
     #[cfg(exact_theme_modes)]
     let token = token.filter(|row| !crate::modes::follows(row));
-    #[cfg(exact_accent_roles)]
-    let token = token.filter(|row| rows.accent != Some(row.name));
+    token
+}
+
+/// What `parse` answers for the value of `token`, or for `v` without one.
+fn literal_declaration(
+    p: &Plan,
+    v: &Value,
+    token: Option<&exact_plan::ThemeRow>,
+    parse: impl Fn(&Value) -> Option<Declaration>,
+) -> Option<Declaration> {
+    // A replacement plan can give a token a different linked hex value.
+    // Only fall back to the name when the product has no alias for its CSS.
     let resolved = token.map(|row| Value::str(p.str(row.value)));
     let value = resolved.as_ref().unwrap_or(v);
     parse(value).or_else(|| token.filter(|r| r.kind == 0).and_then(|_| parse(v)))
