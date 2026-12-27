@@ -17,6 +17,7 @@ extension SessionView {
       worked("gates", id)
       let available = n.flags & SceneFlag.disabled == 0
       let enabled = available && !inputInert(id)
+      applyPointer(self, snapshot, view, id, enabled)
       #if FIELD_CHANGE && (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS)
         if !enabled { cancelFieldChange(id) }
       #endif
@@ -39,7 +40,6 @@ extension SessionView {
       applyTextAreaGate(self, view, enabled: enabled, node: n)
       applyTextSelection(self, id, view, enabled)
       applyKeySurface(self, view, n, enabled: enabled)
-      applyPointer(self, snapshot, view, id, enabled)
       let readoutHidden = chromeReadoutInert(self, id, snapshot)
       let inertValue = readoutHidden ?? effectiveInert(id)
       #if ACCESSIBILITY_HIDDEN
@@ -368,6 +368,7 @@ extension SessionView {
     #else
       try snapshot.apply(revision)
     #endif
+    pointerGates(revision, snapshot, &gates)
     snapshot.updateGrid(revision, traitCollection.displayScale, &geometry)
     syncSharedElements(self, applying: true)
     defer { syncSharedElements(self, applying: false) }
@@ -973,7 +974,6 @@ private func noteListPlacementsHook<T: UIView, R>(_: T, _: R) {}
 private func refreshFitDetents(_: some UIView, _: Set<UInt32>, _: Set<UInt32>) {}
 @inline(__always) func publishShownInputs<T>(_: T, _: UnsafeMutableRawPointer?) {}
 private func retainDepartingDialogLayers(_: some UIView, replaced _: [UInt32], animated _: Bool) {}
-@MainActor private func applyPointer<T>(_: some UIView, _: T, _: UIView, _: UInt32, _: Bool) {}
 private func applyKeySurface(_: some UIView, _: UIView, _: ExactSceneNode, enabled _: Bool) {}
 private func applyTextSelection(_: some UIView, _: UInt32, _: UIView, _: Bool) {}
 private func refreshTextSelection(_: some UIView) {}

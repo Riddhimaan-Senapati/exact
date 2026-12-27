@@ -852,7 +852,7 @@ fn repairs() -> impl Iterator<Item = (&'static str, &'static str)> {
         #[cfg(not(exact_core_product))]
         ("handlers.selectionchange-target", "On iOS, `selectionchange` works on an `input` or `textarea`. On Android it works on a `text` with `user-select=\"text\"` and no link, `tabindex` or `press` of its own"),
         #[cfg(not(exact_core_product))]
-        ("handlers.pointer-source", "Android sends no pointer events from a text field, an `iframe`, a native view or a `text` inside another `text`. For a field use `focus`, `input` and `change`. For a word in a paragraph, put the handlers on the outer `text`"),
+        ("handlers.pointer-source", "Android and iOS send no pointer events from a text field, an `iframe`, a native view or a `text` inside another `text`. For a field use `focus`, `input` and `change`. For a word in a paragraph, put the handlers on the outer `text`"),
         #[cfg(not(exact_core_product))]
         (crate::support::LIST_SELECTION, "Remove `bind` and toggle selected IDs in app state, or build a virtualized list for iOS or macOS"),
         ("list.window-unlinked", "Regenerate the product links with the virtual-window entry"),

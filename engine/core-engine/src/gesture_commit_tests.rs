@@ -344,3 +344,34 @@ fn a_pan_release_hands_its_event_only_to_an_action_that_takes_it() {
         );
     }
 }
+
+#[test]
+#[cfg(exact_pointer_events)]
+fn contact_ids_are_nonzero_u32s_and_preserve_the_optional_character_slot() {
+    let parse = |id: &str, character| {
+        parse_core_gesture_commit(
+            NativeEvent::PointerDown,
+            &format!("3,4,5,6,0.5,1,16,{id}"),
+            [0.; 2],
+            [true, character],
+        )
+    };
+    for id in ["0", "-1", "1.5", "4294967296", "NaN"] {
+        assert!(parse(id, true).is_none(), "{id}");
+    }
+    for (id, character) in [(1, false), (42, true), (u32::MAX, true)] {
+        let expected = super::super::pointer_record(
+            ("touch", f64::from(id)),
+            [3., 4.],
+            [5., 6.],
+            0.,
+            1.,
+            0.5,
+            16,
+            [Value::Bool(true)]
+                .into_iter()
+                .chain(character.then_some(Value::NONE)),
+        );
+        assert_eq!(parse(&id.to_string(), character), Some(vec![expected]));
+    }
+}

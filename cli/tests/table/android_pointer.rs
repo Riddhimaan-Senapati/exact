@@ -1,7 +1,7 @@
 use super::{finding, run};
 
 #[test]
-fn android_hears_a_pointer_except_where_another_view_or_paragraph_takes_it() {
+fn android_and_ios_hear_a_pointer_except_where_another_view_or_paragraph_takes_it() {
     let check = |host: &str, body: &str| {
         let source = format!(
             "component App:\n  state talking = false\n  action start(e: PointerEvent):\n    talking = e.buttons == 1\n  action discard(e: PointerEvent):\n    talking = false\n  view:\n    column:\n      {body}\n"
@@ -28,16 +28,18 @@ fn android_hears_a_pointer_except_where_another_view_or_paragraph_takes_it() {
             assert!(out.findings.is_empty(), "{host}: {:?}", out.findings);
         }
     }
-    for body in [
-        "input aria-label=\"Name\" pointerdown=start",
-        "iframe src=\"https://example.test\" title=\"Page\" height=100 pointerup=discard",
-        "text:\n        text \"Hold \"\n        text \"this\" pointermove=start",
-    ] {
-        let out = check("android", body);
-        let found = finding(&out, "handlers.pointer-source")
-            .unwrap_or_else(|| panic!("{body}: {:?}", out.findings));
-        let hint = found.expected.as_deref().unwrap();
-        assert!(hint.contains("on the outer `text`"), "{hint}");
-        assert!(found.range.is_some(), "{body}");
+    for host in ["ios", "android"] {
+        for body in [
+            "input aria-label=\"Name\" pointerdown=start",
+            "iframe src=\"https://example.test\" title=\"Page\" height=100 pointerup=discard",
+            "text:\n        text \"Hold \"\n        text \"this\" pointermove=start",
+        ] {
+            let out = check(host, body);
+            let found = finding(&out, "handlers.pointer-source")
+                .unwrap_or_else(|| panic!("{body}: {:?}", out.findings));
+            let hint = found.expected.as_deref().unwrap();
+            assert!(hint.contains("on the outer `text`"), "{hint}");
+            assert!(found.range.is_some(), "{body}");
+        }
     }
 }

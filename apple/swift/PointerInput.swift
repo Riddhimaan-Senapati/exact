@@ -1,14 +1,24 @@
 import UIKit
 
-@MainActor private final class PointerSequence {
+@MainActor private final class PointerSequence: NSObject {
   weak var active: PointerInput?
   var id: UInt32 = 0
+
+  override init() {
+    super.init()
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(interrupt), name: UIApplication.willResignActiveNotification,
+      object: nil)
+  }
+
+  @objc func interrupt() { active?.cancel() }
+  deinit { NotificationCenter.default.removeObserver(self) }
 }
 
 @MainActor private let pointerKey = unsafeBitCast(PointerSequence.self, to: UnsafeRawPointer.self)
 
 @MainActor func interruptPointer(_ host: SessionView) {
-  (objc_getAssociatedObject(host, pointerKey) as? PointerSequence)?.active?.cancel()
+  (objc_getAssociatedObject(host, pointerKey) as? PointerSequence)?.interrupt()
 }
 
 @MainActor private func pointerInput(_ view: UIView) -> PointerInput? {
@@ -21,25 +31,48 @@ import UIKit
   (snapshot.row(id, .pointertarget) as ExactScenePointerTarget?) != nil
 }
 
+@MainActor func detachPointer(_ view: UIView) {
+  guard let input = pointerInput(view) else { return }
+  input.cancel()
+  view.removeGestureRecognizer(input)
+}
+
+extension SessionView {
+  func pointerGates(_ revision: SceneRevision, _ snapshot: Snapshot, _ gates: inout Set<UInt32>) {
+    for row in revision.pointer_targets { gates.insert(row.node) }
+    for row in revision.effects where pointerView(snapshot, row.node) { gates.insert(row.node) }
+    for removal in revision.removals
+    where removal.table == SceneTable.pointertarget.rawValue
+      || removal.table == SceneTable.effect.rawValue
+    {
+      gates.insert(UInt32(truncatingIfNeeded: removal.key))
+    }
+  }
+}
+
 @MainActor func applyPointer(
   _ host: SessionView, _ snapshot: Snapshot, _ view: UIView, _ id: UInt32, _ enabled: Bool
 ) {
-  let old = pointerInput(view)
-  guard enabled, let row: ExactScenePointerTarget = snapshot.row(id, .pointertarget) else {
-    if let old {
-      old.cancel()
-      view.removeGestureRecognizer(old)
-    }
+  guard enabled, let row: ExactScenePointerTarget = snapshot.row(id, .pointertarget),
+    (snapshot.row(id, .effect) as ExactSceneEffect?)?.interactive != 0
+  else {
+    detachPointer(view)
     return
   }
-  view.isUserInteractionEnabled = true
-  if old?.node == id { return }
-  if let old {
-    old.cancel()
-    view.removeGestureRecognizer(old)
+  if let input = pointerInput(view) {
+    if input.node == id {
+      input.row = row
+      return
+    }
+    detachPointer(view)
   }
-  let sequence = objc_getAssociatedObject(host, pointerKey) as? PointerSequence ?? PointerSequence()
-  objc_setAssociatedObject(host, pointerKey, sequence, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+  let sequence: PointerSequence
+  if let existing = objc_getAssociatedObject(host, pointerKey) as? PointerSequence {
+    sequence = existing
+  } else {
+    sequence = PointerSequence()
+    objc_setAssociatedObject(host, pointerKey, sequence, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+  }
   view.addGestureRecognizer(PointerInput(host, sequence, id, row))
 }
 
@@ -48,7 +81,7 @@ import UIKit
   weak var host: SessionView?
   let contacts: PointerSequence
   let node: UInt32
-  let row: ExactScenePointerTarget
+  var row: ExactScenePointerTarget
   private var finger: UITouch?
   private var target: NativeTarget?
   private var point = ""
@@ -66,9 +99,6 @@ import UIKit
     super.init(target: nil, action: nil)
     cancelsTouchesInView = false
     delaysTouchesEnded = false
-    NotificationCenter.default.addObserver(
-      self, selector: #selector(cancel), name: UIApplication.willResignActiveNotification,
-      object: nil)
   }
 
   private func sample(_ touch: UITouch) {
@@ -138,12 +168,13 @@ import UIKit
     if let finger, touches.contains(finger) { cancel() }
   }
 
-  @objc func cancel() {
+  func cancel() {
     guard finger != nil else { return }
     frame?.invalidate()
     frame = nil
     finish(.pointercancel)
     (view as? UIControl)?.cancelTracking(with: nil)
+    if state == .began || state == .changed { state = .cancelled }
   }
 
   override func reset() {
