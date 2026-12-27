@@ -2287,7 +2287,7 @@ To put a component in a Home Screen or Lock Screen widget on an iPhone with
 iOS 17 or later, declare
 [`widgets` in `app.json`](../contract/reference/APP-JSON.md#iphone-widgets)
 and build a standalone iOS app from source. This needs no package. The widget
-gallery shows the `preview` values, but a placed widget shows only the app's
-name because it cannot read values from the app.
+gallery shows the `preview` values. A placed widget shows the values that
+`refresh` names, which the app saves for it.
 
 Build an [app-owned module](AUTHORING.md) for the other features.
