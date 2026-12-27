@@ -502,11 +502,13 @@ Exact 3 runtimes do not yet execute all of them:
 - **Native core evaluator (`engine/core-eval/` and `engine/core-plan/`):**
   `elementFromPoint`, `elementsFromPoint`, `querySelectorAll` and `sharedFiles` are not yet
   wired into the core evaluator. `rangeFrame` and `scrollMetrics` answer on iOS and macOS.
-  `frame`, `measure` and `langOf` answer on every host. On the web, Android and Linux,
-  `langOf` reads the nearest
-  [`lang`](../../../docs/site/pages/contract-grammar.md#the-language-of-a-text). `exact check`
-  refuses `lang` for iOS, macOS and Windows. Leave it out for those hosts, where `langOf`
-  then gives the page's language.
+  `frame`, `measure` and `langOf` answer on every host. On the web, iOS, macOS, Android
+  and Linux, `langOf` reads the nearest
+  [`lang`](../../../docs/site/pages/contract-grammar.md#the-language-of-a-text).
+  `exact check windows` and `contract build --target tvos` refuse `lang`. Put the section
+  in a component and give each of those targets
+  [its own file](../../../docs/site/pages/contract.md#use-another-file-on-one-platform)
+  without `lang`, where `langOf` then gives the page's language.
   `formatTime`, `formatDate`, `formatDateRange`, `formatDuration`, `formatNumber`, `formatDay`
   and `relativeTime` use the selected table on every host.
 - **Static web compiler (`web/`)** — For expressions that run in the browser,

@@ -66,7 +66,7 @@ Where this page excludes `worlds`, leave out
   Canvas drawers and `worlds`.
 - Standalone macOS and Android apps without collections can call
   `scheduleLocal` and `cancelLocal`. Those Android apps can also call
-  `subscribePush` and `unsubscribePush`.
+  `subscribePush` and `unsubscribePush`, and read `pushEvents`.
 - On Linux, ordinary apps and device-local collections can call
   `scheduleLocal` and `cancelLocal` with or without `app.ts`. Omit `host.linux.updates`
   and `host.linux.drawing`.
@@ -1846,8 +1846,8 @@ also shows while the app is in front.
 `exact check` refuses `at` and `daily` for Linux and the web, where a reminder
 shows when the call runs. Windows has no `scheduleLocal`. An app that also ships
 for one of them makes the call under
-`if page.platform == "ios" || page.platform == "android":`, as
-[Call a package on some platforms only](#call-a-package-on-some-platforms-only)
+`if page.platform == "ios" || page.platform == "macos" || page.platform == "android":`,
+as [Call a package on some platforms only](#call-a-package-on-some-platforms-only)
 shows.
 
 For `scheduleLocal` on Android, explain `android.permission.POST_NOTIFICATIONS`
@@ -2100,7 +2100,7 @@ its package name, which is `host.android.applicationId` or `app.id`. Save the
 `google-services.json` that Firebase gives you beside `app.json`, and explain
 `android.permission.POST_NOTIFICATIONS` under `permissions`. The build needs
 Gradle on `PATH` and downloads Firebase once. Only an app that calls
-`subscribePush` or `unsubscribePush` contains it.
+`subscribePush` or `unsubscribePush`, or reads `pushEvents`, contains it.
 
 `subscribePush()` asks for permission if needed and returns the registration
 token of this phone. Firebase can
