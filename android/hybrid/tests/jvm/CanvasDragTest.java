@@ -28,6 +28,8 @@ abstract class CanvasDragTest {
     final List<Integer> commits = new ArrayList<>();
     final List<String> rests = new ArrayList<>();
     final List<String> presses = new ArrayList<>();
+    /** What each element said, with its id. */
+    final List<String> said = new ArrayList<>();
     long time;
 
     CanvasDragTest(boolean sheetGesture) {
@@ -57,6 +59,8 @@ abstract class CanvasDragTest {
                     if (kind == 0) presses.add(value);
                     else commits.add(kind);
                     if (kind == 255) rests.add(value);
+                    if (kind == 0) said.add("press " + id);
+                    if (kind == 255) said.add(id + ":" + value);
                     return Unit.INSTANCE;
                 },
                 () -> { moves.add(list.getReportOffset()); return Unit.INSTANCE; });
