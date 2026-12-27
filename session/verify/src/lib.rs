@@ -480,8 +480,8 @@ fn walked(
         Some(exact) if exact.starts_with("@exact/") => exact.to_string(),
         _ => id.to_string(),
     };
-    // A shape import loads every declaration in its interface. The plan records
-    // the calls, views and bound events even when the walk stops before a press.
+    // Importing a type loads every declaration of its interface. The plan has the calls, views
+    // and events that the app and its `app.ts` use, including those the walk does not reach.
     let mut reached_packages: BTreeSet<String> = plan
         .modules
         .iter()
@@ -493,13 +493,8 @@ fn walked(
     if let Some((file, _)) = &program {
         let mut declared = BTreeSet::new();
         for m in &file.modules {
-            // Data imports, surfaces and schema commands can bypass the call table.
-            if m.imported
-                || m.data_only
-                || m.handler.is_some()
-                || m.kind == contract_syntax::ModuleKind::Surface
-                || m.request.starts_with("schema:")
-            {
+            // A surface has no row in the plan.
+            if m.kind == contract_syntax::ModuleKind::Surface {
                 reached_packages.insert(package(&m.package));
             } else {
                 declared.insert(package(&m.package));
