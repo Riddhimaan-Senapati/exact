@@ -501,6 +501,8 @@ impl<
             .filter_map(|&(node, _)| Some((place(node)?, node)))
             .collect();
         stops.sort_unstable();
+        #[cfg(feature = "toggles")]
+        self.radio_stops(&mut stops, back);
         let from = self.focus.and_then(place);
         let next = match (from, back) {
             (Some(from), false) => stops.iter().find(|stop| stop.0 > from).or(stops.first()),

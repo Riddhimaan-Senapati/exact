@@ -224,6 +224,8 @@ pub struct TerminalNodeMeta {
     pub head_title: Option<String>,
     pub live: Option<String>,
     pub dataset: Option<String>,
+    #[cfg(feature = "painted-range")]
+    pub input_name: Option<String>,
     pub has_gesture: bool,
     pub height_drag: bool,
     pub height_owner: bool,
@@ -538,6 +540,10 @@ pub(super) fn carried_metadata(row: &TextNode, meta: &mut TerminalNodeMeta) -> b
     }
     meta.live = carried_str(row, PropId::AccessibilityLive);
     meta.dataset = carried_str(row, PropId::Dataset);
+    #[cfg(feature = "painted-range")]
+    {
+        meta.input_name = carried_str(row, PropId::Name);
+    }
     meta.height_drag = carried_str(row, PropId::HeightDragFor).is_some();
     meta.head_title = carried_str(row, PropId::HeadTitle);
     meta.aria_keyshortcuts = carried_str(row, PropId::AccessibilityKeyShortcuts);

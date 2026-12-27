@@ -232,6 +232,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     return true;
                 }
             }
+            #[cfg(feature = "painted-range")]
+            if carried_str(row, PropId::Name) != prev.input_name {
+                return true;
+            }
             if negative_tab_index(row) != prev.negative_tab_index
                 || carried_bool(row, PropId::RetainFocus) != prev.retain_focus
                 || carried_str(row, PropId::Dataset) != prev.dataset

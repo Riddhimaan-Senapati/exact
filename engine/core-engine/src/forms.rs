@@ -535,7 +535,7 @@ impl FormState {
     ) -> Option<Self> {
         use exact_core::scene_delta::columns::Value;
         match kind {
-            exact_scene::Kind::Checkbox | exact_scene::Kind::Switch => {
+            exact_scene::Kind::Checkbox | exact_scene::Kind::Switch | exact_scene::Kind::Radio => {
                 let set = properties.carried();
                 let checked = set.as_ref().is_some_and(|c| {
                     matches!(c.get(PropId::Checked as u16), Some(Value::Bool(true)))

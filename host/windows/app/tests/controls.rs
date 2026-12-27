@@ -39,6 +39,61 @@ const PAGE: &str = r##"component App:
 "##;
 const ACCENT: u32 = 0x0067c0;
 
+#[test]
+fn seeded_radio_groups_follow_names_and_report_a_new_value_once() {
+    let mut display = open(
+        r#"component App:
+  state size = "l"
+  state changes = 0
+  action pick(v: string):
+    size = v
+    changes = changes + 1
+  view:
+    column gap=8 align-items="start":
+      input type="radio" name="size" value="s" checked=(size == "s") change=pick aria-label="Small" testId="small"
+      input type="radio" name="other" checked=true aria-label="Other"
+      input type="radio" name="size" value="m" disabled=true change=pick aria-label="Medium"
+      label:
+        input type="radio" name="size" value="l" checked=(size == "l") change=pick testId="large"
+        text "Large"
+      text `${size} ${changes}`
+"#,
+    );
+    let watch = read(&mut display);
+    let focused = || {
+        let tree = watch.tree();
+        let radio = tree.items.iter().find(|e| e.focused).unwrap();
+        assert_eq!(radio.kind, Kind::Radio);
+        assert_ne!(radio.state & exact_scene::state::CHECKED, 0);
+        radio.name.clone()
+    };
+    key(&mut display, "Tab");
+    assert_eq!(focused(), "Other");
+    key(&mut display, "Tab");
+    assert_eq!(focused(), "Large");
+    key(&mut display, "ArrowRight");
+    assert_eq!(focused(), "Small");
+    assert_eq!(said(&watch), "s 1");
+    assert_eq!(count(&display, "large", ACCENT), 0);
+    key(&mut display, " ");
+    assert_eq!(said(&watch), "s 1");
+    key(&mut display, "ArrowLeft");
+    assert_eq!(said(&watch), "l 2");
+    click(&mut display, "small");
+    assert_eq!(said(&watch), "s 3");
+    assert!(count(&display, "small", ACCENT) > 30);
+    let tree = watch.tree();
+    let large = tree
+        .items
+        .iter()
+        .find(|e| e.name == "Large" && e.kind == Kind::Radio)
+        .unwrap();
+    let request = display.targets().act(large.id, Action::Press);
+    assert!(display.deliver(request, |frame, _| Ok(frame)).unwrap());
+    show(&mut display);
+    assert_eq!(said(&watch), "l 4");
+}
+
 fn read(display: &mut Display<Standard>) -> Watch {
     let watch = display.targets().watch();
     send(display, Input::Expose);
@@ -54,6 +109,32 @@ fn said(watch: &Watch) -> String {
 fn key(display: &mut Display<Standard>, name: &'static str) {
     send(display, Input::Stroke(name, Held::default(), false));
     show(display);
+}
+
+#[test]
+fn radio_group_tracks_a_changed_name_and_skips_the_group_on_tab() {
+    let mut display = open(
+        r#"component App:
+  state picked = ""
+  action pick(v: string):
+    picked = v
+  view:
+    column gap=8 align-items="start":
+      input type="radio" name="a" value="first" checked=(picked == "first") change=pick aria-label="First"
+      input type="radio" name=(picked == "" ? "a" : "b") value="second" checked=(picked == "second") change=pick aria-label="Second"
+      input type="radio" name="b" change=pick aria-label="Third"
+      text picked
+"#,
+    );
+    let watch = read(&mut display);
+    key(&mut display, "Tab");
+    key(&mut display, "ArrowDown");
+    assert_eq!(said(&watch), "second");
+    key(&mut display, "ArrowDown");
+    assert_eq!(said(&watch), "on");
+    key(&mut display, "Tab");
+    key(&mut display, " ");
+    assert_eq!(said(&watch), "first");
 }
 
 #[test]

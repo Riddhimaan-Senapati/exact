@@ -845,7 +845,10 @@ impl<const SELECT: u32> Sites<SELECT> {
             flags
         };
         #[cfg(all(feature = "painted-range", not(any(exact_native, exact_core_no_std))))]
-        if matches!(kind, Kind::Range | Kind::Checkbox | Kind::Switch) {
+        if matches!(
+            kind,
+            Kind::Range | Kind::Checkbox | Kind::Switch | Kind::Radio
+        ) {
             use crate::forms::FormState;
             match FormState::read(kind, &row.properties) {
                 Some(FormState::Range {
