@@ -483,6 +483,10 @@ if [ "$has_atoms" = 1 ]; then
     has_paragraphs=1
     rustflags="--cfg exact_inline_atoms --cfg exact_markdown_labels $rustflags"
 fi
+if [ "$has_video_poster" = 1 ]; then
+    has_images=1
+    rustflags="--cfg exact_video_poster $rustflags"
+fi
 if [ "$has_field_decorations" = 1 ]; then
     rustflags="--cfg exact_field_decorations $rustflags"
 fi
@@ -1132,6 +1136,7 @@ for f in "$host_dir"/*.kt; do
         "$has_motion_transaction:motion/MotionTransaction.kt" \
         "$has_audio_level:audio/PlaybackLevel.kt" \
         "$has_video_alpha:video/VideoAlpha.kt" \
+        "$has_video_poster:video/VideoPoster.kt" \
         "$has_dialogs:ExactDialogHostStub.kt" \
         "$has_routes:ExactPredictiveBackStub.kt" \
         "$has_local_calls:ExactLocalCallsStub.kt" \

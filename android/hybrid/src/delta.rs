@@ -949,7 +949,9 @@ impl Session {
                         .is_some_and(|(src, _)| src.kind == 2);
                     (sym, !sym)
                 } else {
-                    (false, false)
+                    // The colour of a video does not tint its poster.
+                    let poster = cfg!(exact_video_poster) && n.kind == Kind::Video as u32;
+                    (false, poster)
                 };
                 #[cfg(not(exact_canvas_images))]
                 let (_is_symbol, is_raster_image) = (false, false);

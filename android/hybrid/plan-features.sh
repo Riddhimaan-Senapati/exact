@@ -110,6 +110,7 @@ read_plan_features() {
         has_video_alpha:--has-video-alpha \
         has_video_controls:--has-video-controls \
         has_video_policy:--has-video-policy \
+        has_video_poster:--has-video-poster \
         has_wakelock:--has-wakelock \
         has_wall_clock:--has-wall-clock \
         material_sp:--material-sp \

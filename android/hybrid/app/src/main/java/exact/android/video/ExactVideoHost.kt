@@ -99,6 +99,10 @@ internal class ExactVideoHost(
         var rotation: Float = 0f
         var clipRect: Rect? = null
         var surfaceReady: Boolean = false
+        /** The player has drawn a frame. */
+        var framed: Boolean = false
+        /** The video has played or was moved, which ends HTML's poster. */
+        var begun: Boolean = false
     }
 
     private val specs = HashMap<Int, VideoSpec>(4)
@@ -121,6 +125,7 @@ internal class ExactVideoHost(
             scene.videoControls = { id -> bindings[id]?.controls }
         }
         if (VIDEO_ALPHA) canvasView.stackedVideo = ::drawStacked
+        if (VIDEO_POSTER) canvasView.filmShows = { id -> bindings[id]?.run { framed && begun } == true }
     }
 
     fun clear() {
@@ -286,10 +291,18 @@ internal class ExactVideoHost(
         savedPositions.at(nodeId)?.move(ms)
     }
 
+    private fun leavePoster(binding: VideoBinding) {
+        if (VIDEO_POSTER && !binding.begun) {
+            binding.begun = true
+            canvasView.invalidate()
+        }
+    }
+
     private fun seek(binding: VideoBinding, mp: MediaPlayer, ms: Int) {
         binding.completed = !binding.started && atEnd(ms, mp.duration)
         if (PLAYER_REPORTS) reports?.moves(binding.nodeId, ms)
         mp.seekTo(ms.toLong(), MediaPlayer.SEEK_CLOSEST)
+        leavePoster(binding)
     }
 
     private fun rebuildAncestors() {
@@ -551,6 +564,7 @@ internal class ExactVideoHost(
 
             override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
                 binding.surfaceReady = false
+                if (VIDEO_POSTER) binding.framed = false
                 val liveSpec = specs[id]
                 val liveNode = scene.nodes[id]
                 val retain = !destroyed &&
@@ -570,7 +584,13 @@ internal class ExactVideoHost(
                 return true
             }
 
-            override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+            override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
+                // Before the player is ready, this is a late frame of the last file.
+                if (VIDEO_POSTER && binding.prepared && !binding.framed) {
+                    binding.framed = true
+                    canvasView.postInvalidateOnAnimation()
+                }
+            }
         }
         // Insert behind canvasView so canvas overlays render above the playing video.
         val canvasIndex = rootLayout.indexOfChild(canvasView).coerceAtLeast(0)
@@ -709,6 +729,7 @@ internal class ExactVideoHost(
             binding.completed = binding.ended && atEnd(clamped, dur)
             if (PLAYER_REPORTS) reports?.moves(binding.nodeId, clamped)
             mp.seekTo(clamped)
+            leavePoster(binding)
         }
     }
 
@@ -774,6 +795,7 @@ internal class ExactVideoHost(
         mp.start()
         binding.started = true
         binding.ended = false
+        leavePoster(binding)
         if (PLAYER_REPORTS) reportState(binding.nodeId)
         applyRate(binding, mp)
         if (BACKGROUND_PLAYBACK) syncStory(binding, mp)
@@ -1054,6 +1076,7 @@ internal class ExactVideoHost(
                     if (plan.seekToMs != null) {
                         if (PLAYER_REPORTS) reports?.moves(binding.nodeId, plan.seekToMs, back = true)
                         player.seekTo(plan.seekToMs.toLong(), MediaPlayer.SEEK_CLOSEST)
+                        if (plan.seekToMs > 0) leavePoster(binding)
                     }
                     if (plan.shouldStart) {
                         start(binding, player)
@@ -1139,6 +1162,11 @@ internal class ExactVideoHost(
         binding.hasAppliedPlayback = false
         binding.appliedRate = 1f
         binding.started = false
+        if (VIDEO_POSTER) {
+            binding.framed = false
+            binding.begun = false
+            canvasView.invalidate()
+        }
         if (VIDEO_ALPHA && binding.spec.stacked) {
             // The view keeps the last frame of this player, and the next file can have another size.
             binding.videoHeight = 0

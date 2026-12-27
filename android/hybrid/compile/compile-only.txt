@@ -99,6 +99,7 @@ TimePickerStubKt.class
 TogglesStubKt.class
 VerticalInputStubKt.class
 VideoAlphaStubKt.class
+VideoPosterStubKt.class
 VirtualHitTestStubKt.class
 WheelScrollStubKt.class
 WindowSchemeStubKt.class

@@ -20,7 +20,7 @@ pub fn check(
     let app = root.join("app/src/main/java/exact/android");
     let source = std::fs::read_to_string(root.join("tests/jvm/VideoPlaybackTest.kt")).unwrap();
     // The control bar is a constant of the build, so an app without it runs other branches. The
-    // stacked video is another, and one build has both.
+    // stacked video and the poster are others, and one build has them all.
     for controls in [true, false] {
         let out = scratch.join(format!("video-controls-{controls}"));
         std::fs::create_dir_all(&out).unwrap();
@@ -47,6 +47,7 @@ pub fn check(
             .arg(app.join("video/ExactVideoHost.kt"))
             .arg(app.join("video/VideoGeometry.kt"))
             .args(controls.then(|| app.join("video/VideoAlpha.kt")))
+            .args(controls.then(|| app.join("video/VideoPoster.kt")))
             .arg(app.join("media/PlaybackService.kt"))
             .arg(app.join("media/PlayerReports.kt"))
             .arg(app.join("media/MediaSeek.kt"))

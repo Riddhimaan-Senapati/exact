@@ -170,6 +170,7 @@ const FLAGS: &[(&str, Predicate)] = &[
             .iter()
             .any(|b| b.is_prop(PropId::AudiovisualBackgroundPlaybackPolicy))
     }),
+    ("--has-video-poster", native_tables::video_poster),
     ("--has-wakelock", features::wakelock_required),
     (
         "--has-wall-clock",
