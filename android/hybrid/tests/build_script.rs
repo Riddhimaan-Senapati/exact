@@ -1293,6 +1293,7 @@ touch "$stage/AndroidManifest.xml"
 host_tool() {{
     test "$1 $2 $3" = "exact-android-tool check-hybrid-entries --play-input"
     test -f "$4/AndroidManifest.xml"
+    cp -R "$4" "$tmp/checked"
     test ! -e "$tmp/play input"
 }}
 cat > "$tools/llvm-objcopy" <<'SH'
@@ -1309,6 +1310,7 @@ done
 printf stale > "$stage/unstripped/unused.so"
 {script}
 play_input="$tmp/play input"
+diff -r "$tmp/checked" "$play_input"
 for name in libexact_android.so libexact_surface.so libexact_delivery.so; do
     cmp "$stage/unstripped/$name" "$play_input/debug/arm64-v8a/$name.dbg"
 done
@@ -1361,71 +1363,57 @@ test "$4 $5" = "--pg-conf $nv_stage/src/layouts.pro"
         .success());
 }
 
-/// The script of `package-apk.sh` that packages what `assets` in `app.json` lists.
 #[cfg(unix)]
 #[test]
-fn the_build_stages_the_files_that_an_app_lists() {
+fn the_update_seals_just_the_files_and_libraries_the_app_uses() {
     let script = include_str!("../package-apk.sh");
-    let (_, listed) = script
-        .split_once("# The files that `assets` in app.json lists")
-        .unwrap();
-    let (listed, _) = listed.split_once("delivery_assets\n").unwrap();
-    let root = std::env::temp_dir().join(format!("exact-listed-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    let probe = format!(
-        r#"set -e
-app_dir=$1/app stage=$1/stage
-mkdir -p "$app_dir/assets/words/nl" "$stage/assets"
-cd "$app_dir/assets"
-for file in words/en.wav words/nl/een.txt words/.note one.json draft.json; do echo data > $file; done
-echo '{{"assets":["assets/words","assets/one.json"]}}' > ../app.json
-#{listed}
-cd "$stage/assets"
-test "$(find . -type f | sort | tr '\n' ' ')" = "./app_assets/one.json ./app_assets/words/en.wav ./app_assets/words/nl/een.txt "
-rm -r app_assets "$app_dir/app.json"
-#{listed}
-test ! -e app_assets
-"#
-    );
-    let status = std::process::Command::new("/bin/sh")
-        .args(["-c", &probe, "sh"])
-        .arg(&root)
-        .status()
-        .unwrap();
-    std::fs::remove_dir_all(&root).unwrap();
-    assert!(status.success());
-}
-
-/// The markers of a map take their pictures from the APK, also in an app without an `image`.
-#[cfg(unix)]
-#[test]
-fn a_map_with_markers_packages_the_pictures() {
-    let script = include_str!("../package-apk.sh");
-    let (_, pictures) = script.split_once("has_pictures=$has_images\n").unwrap();
-    let (pictures, _) = pictures
-        .split_once("# The files that `assets` in app.json lists")
-        .unwrap();
-    let root = tempfile::tempdir().unwrap();
+    let assets = &script[script.find("has_pictures=$has_images\n").unwrap()..];
     let probe = format!(
         r#"set -eu
-app_dir=$1/app stage=$1/stage nv_stage=$1/nv
+app_dir='word cards' lib=lib/arm64-v8a
 has_images=0 has_video=0 has_audio=0 has_fonts=0 has_sounds=0 has_background_playback=0 has_media_artwork=0
-mkdir -p "$app_dir/assets" "$nv_stage/src"
-touch "$app_dir/assets/shop.png" "$app_dir/assets/notes.txt"
-has_pictures=$has_images
-{pictures}
-test ! -e "$stage"
-touch "$nv_stage/src/MapLayers.kt"
-{pictures}
-test "$(ls "$stage/assets/app_assets")" = shop.png
+
+delivery_assets() {{
+    diff -r "want/$stage" "$stage"
+    : > "$stage/assets/seal"
+}}
+# Take the files at the handoff. The Play export itself has its own test.
+root=$PWD
+mkdir -p android/hybrid
+echo 'mv "$stage" "$play_input"' > android/hybrid/play-input.sh
+check() {{
+    stage=$1 nv_stage=$2 play_input=$1.out
+    mkdir -p "$stage/assets" "$stage/$lib"
+    (
+{assets}
+    )
+    : > "want/$stage/assets/seal"
+    diff -r "want/$stage" "$play_input"
+}}
+
+files="$app_dir/assets"
+mkdir -p "$files/words/nl" want/listed/assets "want/listed/$lib"
+for p in words/nl/een.txt words/en.wav one.json; do echo "$p" > "$files/$p"; done
+cp -R "$files" want/listed/assets/app_assets
+touch "$files/words/.note" "$files/draft.json"
+
+mkdir -p want/map/assets/app_assets "want/map/$lib" module/src/jni
+echo marker > "$files/shop.png"
+echo compass > module/src/jni/libcompass.so
+cp "$files/shop.png" want/map/assets/app_assets/
+cp module/src/jni/libcompass.so "want/map/$lib/"
+touch module/src/MapLayers.kt
+
+check map module
+echo '{{"assets":["assets/words","assets/one.json"]}}' > "$app_dir/app.json"
+check listed no-module
 "#
     );
-    let status = std::process::Command::new("/bin/sh")
-        .args(["-c", &probe, "sh"])
-        .arg(root.path())
-        .status()
-        .unwrap();
-    assert!(status.success());
+    let dir = tempfile::tempdir().unwrap();
+    let mut sh = std::process::Command::new("/bin/sh");
+    sh.current_dir(dir.path()).args(["-c", &probe]);
+    let status = sh.status().unwrap();
+    assert!(status.success(), "package script returned {status}");
 }
 
 #[cfg(unix)]
