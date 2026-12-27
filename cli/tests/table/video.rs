@@ -81,12 +81,10 @@ fn native_video_checks_every_unsupported_binding() {
     let options = [BROWSER, PLAYER].concat();
     for host in ["ios", "macos", "android"] {
         let mut options = options.clone();
-        let taken = if host == "android" {
-            "poster"
-        } else {
-            "disablepicture"
-        };
-        options.retain(|option| !option.starts_with(taken));
+        options.retain(|option| !option.starts_with("disablepicture"));
+        if host == "android" {
+            options.retain(|option| !option.starts_with("poster"));
+        }
         refused(host, &options);
         let playback = "muted=true loop=true playsinline=true autoplay=true paused=off volume=0.5 playbackRate=1.25 currentTime=2";
         let out = check(host, &[playback]);
@@ -96,7 +94,7 @@ fn native_video_checks_every_unsupported_binding() {
 
 #[test]
 fn a_video_can_keep_the_system_from_floating_it() {
-    for host in ["ios", "macos"] {
+    for host in ["ios", "macos", "android"] {
         for value in ["true", "false", "off"] {
             let out = check(host, &[&format!("disablepictureinpicture={value}")]);
             assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
