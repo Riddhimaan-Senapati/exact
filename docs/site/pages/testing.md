@@ -854,7 +854,7 @@ exact verify --target macos
 exact open / --target macos
 ```
 
-- `exact verify` walks the Mac's files and runs the authored tests on them. The commands it prints for a false claim open the app with `--target=macos`.
+- `exact verify` walks the Mac's files and runs the authored tests on them. If `app.json` names several platforms, it checks the Mac alone. The commands it prints for a false claim open the app with `--target=macos`.
 - `exact show`, `exact inspect`, `exact set-token` and the other commands that name no host act on the platform the session opened with.
 - A session keeps its platform. To switch, or to go back to no target, run `exact close` first.
 - `exact open web` and `exact open ios` run on those hosts and refuse `--target`.
