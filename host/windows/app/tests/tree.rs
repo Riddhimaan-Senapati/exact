@@ -336,6 +336,31 @@ fn seeded_a_client_can_complete_a_journey_without_the_pointer() {
 }
 
 #[test]
+fn a_queued_close_cannot_dismiss_a_later_opening() {
+    let mut display = open(PAGE);
+    let watch = read(&mut display);
+    act(&mut display, &watch, "Ask", Action::Press);
+    let old = named(&watch.tree(), "Sure?").id;
+    let queued = display.targets().act(old, Action::CloseDialog);
+    act(&mut display, &watch, "Sure?", Action::CloseDialog);
+    act(&mut display, &watch, "Ask", Action::Press);
+    assert!(watch.tree().at(old).is_none());
+    display.deliver(queued, |frame, _| Ok(frame)).unwrap();
+    named(&watch.tree(), "Sure?");
+}
+
+#[test]
+fn a_dialog_can_require_an_explicit_button_to_close() {
+    let page = PAGE.replace("dialog id=", "dialog closedby=\"none\" id=");
+    let mut display = open(&page);
+    let watch = read(&mut display);
+    act(&mut display, &watch, "Ask", Action::Press);
+    act(&mut display, &watch, "Sure?", Action::CloseDialog);
+    act(&mut display, &watch, "Yes", Action::Press);
+    named(&watch.tree(), "People");
+}
+
+#[test]
 fn seeded_no_reader_means_no_tree() {
     let mut display = open(PAGE);
     let places = |display: &Display<Standard>| display.host.presented().unwrap().places.len();

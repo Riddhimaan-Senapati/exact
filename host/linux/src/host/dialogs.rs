@@ -3,14 +3,20 @@ use super::*;
 
 #[derive(Default)]
 pub(super) struct Dialogs {
-    /// Each open dialog, with the focus it took over.
-    open: Vec<(String, Option<u32>)>,
+    open: Vec<Opening>,
+    serial: u64,
     /// The dialog that the current press began outside.
     outside: Option<String>,
     /// The dialogs that actions closed since the last frame, by `id`.
     pub(super) closed: Vec<String>,
     /// The box that holds the topmost alert's buttons.
     pub(super) actions: Option<u32>,
+}
+
+struct Opening {
+    id: String,
+    before: Option<u32>,
+    serial: u64,
 }
 
 impl<
@@ -33,16 +39,21 @@ impl<
         });
         let now = &self.companion.open_modals;
         let old = &mut self.dialogs.open;
-        let same = old.iter().zip(now).take_while(|(a, b)| a.0 == **b).count();
+        let same = old.iter().zip(now).take_while(|(a, b)| a.id == **b).count();
         let opened = now[same..].to_vec();
         let mut focus = self.focus;
-        if let Some((_, before)) = old.drain(same..).next() {
-            focus = before;
+        if let Some(opening) = old.drain(same..).next() {
+            focus = opening.before;
         }
         // Returning the focus does not scroll the page (HTML, "close the dialog").
         let entered = !opened.is_empty();
         for id in opened {
-            self.dialogs.open.push((id.clone(), focus));
+            self.dialogs.serial += 1;
+            self.dialogs.open.push(Opening {
+                id: id.clone(),
+                before: focus,
+                serial: self.dialogs.serial,
+            });
             focus = self.find(&id).and_then(|dialog| self.first_stop(dialog));
         }
         if focus != self.focus {
@@ -74,7 +85,7 @@ impl<
             let dialog = self.find(id);
             if dialog.is_none_or(|dialog| node != dialog && !self.inside(node, dialog)) {
                 // A dialog that has just opened returns the focus to `node`.
-                return self.dialogs.open.iter().all(|(kept, _)| kept != id);
+                return self.dialogs.open.iter().all(|kept| kept.id != *id);
             }
         }
         self.follow_dialogs();
@@ -93,9 +104,27 @@ impl<
         if !self.dialogs.closed.iter().any(|closed| closed == id) {
             return;
         }
-        if let Some((name, _)) = self.dialogs.open.iter_mut().find(|(open, _)| open == id) {
-            name.clear();
+        if let Some(open) = self.dialogs.open.iter_mut().find(|open| open.id == id) {
+            open.id.clear();
         }
+    }
+
+    /// A dialog can close and reopen without replacing its scene node.
+    pub fn dialog_openings(&self) -> impl Iterator<Item = (&str, u64)> {
+        self.dialogs.open.iter().map(|o| (o.id.as_str(), o.serial))
+    }
+
+    pub fn request_dialog_close(&mut self, node: u32, opening: u64) -> Result<(), String> {
+        let Some(top) = self.dialogs.open.last() else {
+            return Ok(());
+        };
+        if top.serial == opening
+            && self.find(&top.id) == Some(node)
+            && self.companion.open_modals.last() == Some(&top.id)
+        {
+            self.back()?;
+        }
+        Ok(())
     }
 
     /// The field marked `autofocus`, or the first control, in reading order.
