@@ -56,6 +56,7 @@ final class SessionView: UIView {
     return false
   }
   func placement(_ id: UInt32) -> (UIView, CGRect)? { snapshot?.node(id).map { (self, $0.frame) } }
+  func isStructure(_ id: UInt32) -> Bool { false }
   func accessibleContent(_ root: UInt32?, forAutomation: Bool = false) -> [Any] { [] }
   func refuse(_ message: String) {}
   func notifyExternalHrefCompleted(_ destination: String, _ opened: Bool) {}
@@ -71,6 +72,10 @@ final class SessionView: UIView {
   func open(_ location: String, launching: Bool = false) {
     guard !started else { return }
     started = true
+    if CommandLine.arguments.contains("--vertical-pans") {
+      mountPans()
+      return
+    }
     // Each fault owns its scene and controllers. Never race a relaunch against app exit.
     var cases = argument("--hit-cases")!.split(separator: ",").makeIterator()
     var reports: [String: [String]] = [:]
@@ -1106,6 +1111,84 @@ final class SessionView: UIView {
           finish()
         }
       }
+    }
+  }
+}
+
+private final class PanReading: UILabel, UIScrollViewDelegate {
+  weak var page: UIScrollView?
+  weak var inner: UIScrollView?
+  var drags = 0
+  func scrollViewWillBeginDragging(_ scrollView: UIScrollView) { drags += 1 }
+
+  override var accessibilityValue: String? {
+    get {
+      guard let page, let inner, page.panGestureRecognizer.view === page else { return nil }
+      return
+        "\(Int(page.contentOffset.y.rounded())),\(Int(inner.contentOffset.y.rounded())),\(drags)"
+    }
+    set {}
+  }
+}
+
+extension SessionView {
+  private func mountPans() {
+    let names = ["Nested", "Pinned", "Short", "Refresh", "Independent"]
+    let height = floor(bounds.height / CGFloat(names.count))
+    for (index, name) in names.enumerated() {
+      let row = SceneBox(
+        frame: CGRect(x: 0, y: CGFloat(index) * height, width: bounds.width, height: height))
+      if #available(iOS 17, *) { row.traitOverrides.horizontalSizeClass = .regular }
+      addSubview(row)
+      let page = SceneScroll(frame: row.bounds)
+      let inner = SceneScroll(
+        frame: CGRect(x: 0, y: 0, width: row.bounds.width / 4, height: height))
+      for scroll in [page, inner] {
+        scroll.host = self
+        scroll.contentInsetAdjustmentBehavior = .never
+        scroll.backgroundColor = scroll === page ? .systemGray : .systemBlue
+        scroll.contentSize = CGSize(width: scroll.bounds.width, height: height + 200)
+      }
+      row.addSubview(page)
+      row.addSubview(inner)
+      switch name {
+      case "Nested":
+        page.addSubview(inner)
+        page.contentOffset.y = 80
+        inner.frame.origin.y = 80
+        inner.contentInset.top = 12
+        inner.contentOffset.y = -12
+      case "Pinned":
+        inner.contentInset.bottom = 12
+        inner.contentOffset.y = 212
+      case "Short":
+        inner.contentSize.height = height
+        page.frame = row.bounds.divided(atDistance: inner.bounds.width, from: .minXEdge).remainder
+        page.contentSize.width = page.bounds.width
+        let button = UIButton(type: .system)
+        button.frame = inner.bounds
+        button.setTitle("Choose", for: .normal)
+        button.addAction(
+          UIAction { [weak button] _ in button?.setTitle("Chosen", for: .normal) },
+          for: .touchUpInside)
+        inner.addSubview(button)
+      case "Refresh":
+        page.contentOffset.y = 80
+        let refresh = UIRefreshControl()
+        refresh.addAction(
+          UIAction { [weak refresh] _ in refresh?.endRefreshing() }, for: .valueChanged)
+        inner.refreshControl = refresh
+      default:
+        inner.frame.origin.x = 24
+        inner.contentOffset.y = 200
+      }
+      let reading = PanReading(frame: row.bounds)
+      reading.page = page
+      reading.inner = inner
+      page.delegate = reading
+      reading.textAlignment = .center
+      reading.text = name
+      row.addSubview(reading)
     }
   }
 }

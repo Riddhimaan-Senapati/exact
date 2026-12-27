@@ -228,6 +228,20 @@ pub(super) struct LayoutPan {
     selection: bool,
 }
 
+pub(super) fn multiple_scrolls(plan: &exact_plan::Plan) -> bool {
+    use exact_schema::NodeType;
+    plan.nodes
+        .iter()
+        .filter(|node| {
+            matches!(
+                NodeType::from_wire(node.node_type),
+                Some(NodeType::ScrollView | NodeType::List)
+            )
+        })
+        .nth(1)
+        .is_some()
+}
+
 pub(super) fn layout_pan(plan: &exact_plan::Plan) -> Option<LayoutPan> {
     use exact_core_plan::presentation::{hears_pan, resolve};
     use exact_core_plan::{handles, mount_parents, node_bindings, selection_binding};
@@ -641,6 +655,11 @@ impl SwiftHooks {
         self.emit_scroll_links(out);
         let universal = self.universal_readers();
         let mut scroll = swift(self.scroll_touch, "SceneTapScroll", "UIScrollView");
+        if self.scroll && !self.canvas && (self.owner.multiple_scrolls || self.owner.reloadable) {
+            let _ = writeln!(out, "typealias ChainScrollBase = {scroll}");
+            out.push_str(include_str!("../../../scroll/ChainScroll.swift"));
+            scroll = "ChainScroll";
+        }
         if self.scroll && self.viewport {
             let _ = writeln!(out, "typealias ViewportScrollBase = {scroll}");
             scroll = "ViewportScroll";
