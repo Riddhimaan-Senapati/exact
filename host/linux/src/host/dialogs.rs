@@ -127,7 +127,7 @@ impl<
                 && self.inside(node, dialog)
                 && self.displayed(node)
                 && !self.companion.authored_inert(&self.snapshot, node)
-                && !meta.is_some_and(|m| m.negative_tab_index)
+                && !meta.is_some_and(|m| m.negative_tab_index())
         };
         let order = self.snapshot.all_reading_order();
         let stops: Vec<u32> = order.iter().copied().filter(takes).collect();

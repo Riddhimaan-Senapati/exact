@@ -171,7 +171,8 @@ impl<
         // A page behind a dialog has no box.
         let open = pages
             .iter()
-            .filter(|page| !page.rect.is_empty() && !self.inert(page.node));
+            .filter(|page| !page.rect.is_empty() && !self.inert(page.node))
+            .filter(|page| self.tab_index(page.node).is_none_or(|index| index >= 0));
         stops.extend(open.map(|page| (page.node, page.rect)));
         stops
     }

@@ -520,5 +520,7 @@ fn describe<C: Sources>(host: &Host<C>, node: u32) -> Option<(Kind, String)> {
         Kind::Group => live || !name.trim().is_empty(),
         _ => true,
     };
-    speaks.then_some((kind, name))
+    // A reader follows the focus, so what can take it is there without a name too.
+    let stops = meta.is_some_and(|m| m.tab_index.is_some());
+    (speaks || stops).then_some((kind, name))
 }

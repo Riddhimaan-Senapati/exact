@@ -426,12 +426,24 @@ impl<
         let hit = controls.rposition(|c| c.covers(x, y));
         let hit = hit.map(|at| (at, frame.controls[at].node));
         #[cfg(feature = "toggles")]
-        let hit = hit.or_else(|| {
-            let label = frame.labels.iter().rfind(|c| c.covers(x, y))?;
-            let mut controls = frame.controls.iter();
-            let at =
-                controls.position(|c| !c.pointer_ignored && self.inside(c.node, label.node))?;
-            Some((at, label.node))
+        let hit = hit.filter(|&(_, node)| !self.container(node)).or_else(|| {
+            // A box or a text that only takes the focus leaves a press to the label that is
+            // in it or around it.
+            let near = |label: u32| {
+                hit.is_none_or(|(_, node)| {
+                    label == node || self.inside(label, node) || self.inside(node, label)
+                })
+            };
+            let mut labels = frame.labels.iter();
+            let label = labels.rfind(|c| c.covers(x, y) && near(c.node));
+            let labelled = label.and_then(|label| {
+                let mut controls = frame.controls.iter();
+                let at = controls.position(|c| {
+                    !c.pointer_ignored && !self.container(c.node) && self.inside(c.node, label.node)
+                })?;
+                Some((at, label.node))
+            });
+            labelled.or(hit)
         });
         #[cfg(feature = "pointer-events")]
         let hit = hit.filter(|&(at, node)| {
@@ -483,8 +495,15 @@ impl<
     }
 
     /// Press `node` as a click or a tap does. A field is not pressed: with no keyboard to
-    /// type on, the system's keyboard is put up for it.
+    /// type on, the system's keyboard is put up for it. A click on an element that only
+    /// takes the focus presses the control around it.
     fn activate(&mut self, node: u32, x: f32, y: f32, held: Held) -> Result<(), String> {
+        let node = if self.enabled(node) && self.container(node) {
+            let mut around = std::iter::successors(Some(node), |&id| self.snapshot.parent(id));
+            around.find(|&id| self.pressable(id)).unwrap_or(node)
+        } else {
+            node
+        };
         if self.enabled(node) && self.editable(node) {
             if matches!(self.keys, Keys::Keypad(_)) {
                 self.ask_keyboard(node);

@@ -237,6 +237,7 @@ const PROPS: &[PropId] = {
         SemanticTag,
         Disabled,
         Inert,
+        TabIndex,
         DisabledStyled,
         FontShorthand,
         Href,
@@ -442,6 +443,7 @@ const STANDARD: &[&str] = &[
     "shapes that follow state",
     "pointer targets",
     "key targets",
+    "focus targets",
     "event streams",
 ];
 
@@ -518,9 +520,14 @@ impl Report<'_> {
 
     /// Whether a key can come to an element: it, or one inside it, can have the focus.
     fn hears_keys(&self, kind: NodeType, node: &NodesRow) -> bool {
+        let mut bindings = node.bindings.iter().map(|id| self.plan.binding(id));
+        let stops = bindings.any(|b| b.is_prop(PropId::TabIndex));
         match kind {
+            // The document in it takes the keys.
+            NodeType::WebView => false,
+            _ if stops => true,
             // A `press` or an `href` gives these no focus, as it does a `button` and a `link`.
-            NodeType::Text | NodeType::Image | NodeType::Svg | NodeType::WebView => false,
+            NodeType::Text | NodeType::Image | NodeType::Svg => false,
             NodeType::Control => literal(self.plan, node, PropId::Type) != Some("progress"),
             _ => true,
         }
@@ -625,6 +632,9 @@ impl Report<'_> {
             }
             match STATUS.iter().find(|p| binding.is_prop(**p)) {
                 Some(prop) => self.status(node, *prop, site),
+                None if binding.is_prop(PropId::TabIndex) && self.run(kind, node) => {
+                    self.refuse(RUN_FOCUS.into(), Some(site))
+                }
                 None => self.binding(kind, &binding, site),
             }
         }
@@ -846,7 +856,10 @@ const HINT: &str =
     "Windows shows a hint as text in a tooltip of the system. Put only `text` in the element that `interestfor` names, or show a picture and a control in a `dialog`.";
 
 const UNFOCUSED: &str =
-    "Windows sends `keydown` from the element that has the focus and to those around it. This element never has the focus. Put `keydown` on a field, a button or the root of the page.";
+    "Windows sends `keydown` from the element that has the focus and to those around it. This element never has the focus. Put `keydown` on a field, a button or the root of the page, or give an element other than an `iframe` a `tabindex`.";
+
+const RUN_FOCUS: &str =
+    "Windows gives no focus to a `text` inside another `text`. Put `tabindex` on the outer `text`, or put this `text` beside it in a `row`.";
 
 const FIELD_POINTER: &str =
     "Windows does not send `pointerdown`, `pointermove`, `pointerup` or `pointercancel` from a text field, because the field takes the mouse while it has the focus. Use `input` and `change`.";

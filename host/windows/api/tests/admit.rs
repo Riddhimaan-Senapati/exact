@@ -643,6 +643,14 @@ fn seeded_keydown_needs_the_standard_program() {
     ] {
         assert_eq!(on(element), "");
     }
+    for element in [
+        "text \"A\"",
+        "image \"https://example.com/a.png\" alt=\"A\"",
+    ] {
+        assert_eq!(on(&format!("{element} tabindex=0 keydown=hear")), "");
+    }
+    let message = on("text:\n        text \"A\" tabindex=0");
+    assert!(message.contains("no focus to a `text` inside"), "{message}");
     for event in ["keyup", "keycapture"] {
         let message = refused(&page(event));
         let expected = format!("deliver `{event}` yet");

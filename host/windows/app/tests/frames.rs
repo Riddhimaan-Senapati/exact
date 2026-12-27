@@ -310,6 +310,7 @@ fn seeded_tab_goes_through_the_documents_of_a_page() {
   view:
     column:
       iframe src="pages/links.html" sandbox="" width=300 height=60 testId="links"
+      iframe src="pages/empty.html" sandbox="" tabindex=-1 width=300 height=60
       box inert=true:
         iframe src="pages/empty.html" sandbox="" width=300 height=60
 "#;
