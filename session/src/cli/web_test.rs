@@ -3,21 +3,26 @@ use super::*;
 use crate::hosts::journal::TestJournal;
 use crate::state::CALL;
 use crate::test_driver::{
+    authored_test_ids,
     clock::{unsettled, SETTLE_ROUNDS},
+    expect,
     fetch::{mismatch, selector},
     interval, launch as launching,
     layout::Layouts,
+    missing_hint,
     unarranged::Unarranged,
     undeclared_call, Request as Issued, TestResult,
 };
 use crate::test_faults::{
-    browser_calls, sends, DeferredReplies, DeferredSends, Faults, Hit, Release,
+    browser_calls, renamed, sends, DeferredReplies, DeferredSends, Faults, Hit, Release,
 };
 use contract_syntax::{Span, Step, TapForm, TestDecl};
-use exact_engine_api::{CallFailure, CapabilityInfo, Reply, Ticket, Work};
+use exact_diag::Severity;
+use exact_engine_api::{CallFailure, CapabilityInfo, FailureKind, Reply, Ticket, Work};
 use exact_js_value::Shape;
 pub use exact_plan::Plan;
 use exact_session_host::Host;
+use std::cell::LazyCell;
 use std::collections::BTreeMap;
 
 mod checks;
@@ -83,6 +88,9 @@ pub struct PageRequest {
     pub stream: bool,
     /// A package call that `app.ts` makes, which no deferral holds.
     pub imported: bool,
+    /// A `fetch` in the page that the app has no record of, and whether a function of `app.ts` was
+    /// running. `None` for a request or call of the app.
+    pub awaited: Option<bool>,
 }
 
 /// Why a case has no page. `setting` is the `Step::kind` of the launch line that the browser refused.
@@ -96,7 +104,38 @@ impl From<String> for Unset {
     }
 }
 
-pub type Publish<'a> = dyn Fn(&Path, &Path) -> Result<Box<dyn Browser>, String> + 'a;
+/// Why an app has no published page.
+#[derive(Debug)]
+pub enum Unpublished {
+    /// The web build refuses the app.
+    Refused(Vec<Diagnostic>),
+    Failed(String),
+}
+impl<T: Into<String>> From<T> for Unpublished {
+    fn from(why: T) -> Self {
+        Self::Failed(why.into())
+    }
+}
+/// One line for each error, with its place.
+impl std::fmt::Display for Unpublished {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let findings = match self {
+            Self::Refused(findings) => findings,
+            Self::Failed(why) => return f.write_str(why),
+        };
+        f.write_str("The web build refused the app.")?;
+        for finding in findings.iter().filter(|f| f.severity == Severity::Error) {
+            f.write_str("\n")?;
+            if let Some(at) = &finding.range {
+                write!(f, "{}:{}:{}: ", at.file, at.line, at.column)?;
+            }
+            write!(f, "[{}] {}", finding.id, finding.message)?;
+        }
+        Ok(())
+    }
+}
+
+pub type Publish<'a> = dyn Fn(&Path, &Path) -> Result<Box<dyn Browser>, Unpublished> + 'a;
 
 #[derive(Default)]
 struct Row {
@@ -199,7 +238,7 @@ fn preflight<'a>(
                 if index < launch.len()
                     && matches!(
                         name.as_str(),
-                        "prefers-color-scheme" | "prefers-reduced-motion"
+                        "prefers-color-scheme" | "prefers-reduced-motion" | "pointer"
                     ) =>
             {
                 continue
@@ -328,11 +367,34 @@ impl Requests {
             rest = true;
             let work = request.work;
             let call = work.method == CALL;
+            let mut table = self.faults.lock();
+            let reply = match request.awaited.filter(|_| request.live) {
+                None => None,
+                // The page itself loads a file, such as a sound, or `app.ts` asks while it loads.
+                Some(false) if !table.replies_to(&work) => {
+                    let skip = json!({"skip_request": work.capability.ticket});
+                    let skipped = browser.ask(&skip);
+                    skipped.map_err(|e| Problem::browser("requests", e))?;
+                    continue;
+                }
+                Some(_) => {
+                    let scripted = table.scripted(&work);
+                    // The function fails as it would on a lost connection.
+                    Some(scripted.unwrap_or_else(|| Reply::Failed {
+                        kind: FailureKind::Network,
+                        message: table.missing_reply(&work),
+                    }))
+                }
+            };
             if !call {
                 self.batch
                     .push((work.method.clone(), work.url.clone(), work.body.clone()));
             }
-            let mut table = self.faults.lock();
+            if reply.is_some() {
+                drop(table);
+                self.pass(browser, journal, (work, reply))?;
+                continue;
+            }
             if request.stream || !request.live {
                 table.observe_fetch(&work);
                 continue;
@@ -438,7 +500,7 @@ impl Requests {
                 self.sends.release(slot)
             }
             _ => {
-                let (selector, times) = selector(step);
+                let (selector, times) = selector(step, &self.faults);
                 let Some(times) = times else {
                     self.replies.defer(selector.clone()).map_err(Failed)?;
                     self.faults.lock().defers(selector, step.span());
@@ -611,7 +673,7 @@ fn returned(plan: &Plan, source: &str, bytes: &[u8]) -> Result<Value, String> {
 
 /// Which calls wait for the runner: each one, or those of the sources that the case answers or
 /// defers.
-fn held_calls(test: &TestDecl) -> Value {
+fn held_calls(test: &TestDecl, plan: Option<&Plan>) -> Value {
     let holds = |s: &Step| {
         matches!(
             s,
@@ -624,9 +686,11 @@ fn held_calls(test: &TestDecl) -> Value {
     let names = test.steps.iter().filter_map(|step| match step {
         Step::AnswerCall { source, .. }
         | Step::FailCall { source, .. }
-        | Step::DeferCall { source, .. } => Some(source),
+        | Step::DeferCall { source, .. } => Some(source.as_str()),
         _ => None,
     });
+    let renamed = plan.map(renamed).unwrap_or_default();
+    let names = names.map(|name| renamed.get(name).copied().unwrap_or(name));
     json!(names.collect::<Vec<_>>())
 }
 
@@ -652,6 +716,7 @@ fn settings(browser: &dyn Browser, launch: &[Step]) -> Result<Value, (Span, Prob
                     (name.as_str(), value.as_str()),
                     ("prefers-color-scheme", "dark" | "light")
                         | ("prefers-reduced-motion", "reduce" | "no-preference")
+                        | ("pointer", "coarse" | "fine")
                 ) {
                     return Err((
                         *span,
@@ -660,7 +725,11 @@ fn settings(browser: &dyn Browser, launch: &[Step]) -> Result<Value, (Span, Prob
                         )),
                     ));
                 }
-                media.push(json!({"name":name,"value":value}));
+                if name == "pointer" {
+                    config["touch"] = json!(value == "coarse");
+                } else {
+                    media.push(json!({"name":name,"value":value}));
+                }
             }
             Step::Stored { name, value, span } => {
                 let item = browser.stored(name, value).map_err(|why| (*span, why))?;
@@ -682,11 +751,15 @@ pub(super) struct Case<'a> {
     pub test: &'a TestDecl,
 }
 
+/// The errors of a refused web build go to `findings`, once for all tests.
 pub(super) fn run(
     publish: &Publish,
     app: &Path,
     tests: &[Case<'_>],
+    findings: &mut Vec<Diagnostic>,
 ) -> impl Iterator<Item = (TestResult, Vec<String>)> {
+    let known_ids = LazyCell::new(|| authored_test_ids(app, Some("web")));
+    let hint = |target: &str| missing_hint(target, &known_ids);
     let mut rows: Vec<_> = tests.iter().map(|_| Row::default()).collect();
     let mut published = None;
     let mut last = 0;
@@ -709,8 +782,17 @@ pub(super) fn run(
             } else {
                 app
             };
-            let browser = publish(root, &dir.path().join("web"))?;
-            Ok::<_, String>((browser, dir))
+            match publish(root, &dir.path().join("web")) {
+                Ok(browser) => Ok((browser, dir)),
+                Err(Unpublished::Failed(why)) => Err(why),
+                Err(Unpublished::Refused(mut found)) => {
+                    for range in found.iter_mut().filter_map(|f| f.range.as_mut()) {
+                        name_source(range, root, app, source);
+                    }
+                    findings.append(&mut found);
+                    Err("the web build refused the app, so no page opened".to_owned())
+                }
+            }
         });
         let (browser, _) = match session {
             Ok(session) => session,
@@ -722,7 +804,7 @@ pub(super) fn run(
         let (launch, _) = Step::split_launch(&test.steps);
         let config = match settings(&**browser, launch) {
             Ok(mut settings) => {
-                let calls = held_calls(test);
+                let calls = held_calls(test, browser.plan().ok());
                 if calls != json!([]) {
                     settings["calls"] = calls;
                 }
@@ -742,7 +824,11 @@ pub(super) fn run(
             result.unknown = Some((span, format!("Browser setup: {why}")));
             continue;
         }
-        let mut remembered = Remembered::default();
+        let mut remembered = Remembered {
+            screenshots: BTreeMap::new(),
+            layouts: Layouts::default(),
+            hint: &hint,
+        };
         let mut journal = TestJournal::new(&config);
         let mut requests = Requests::new(test);
         let mut finished = true;
@@ -769,6 +855,7 @@ pub(super) fn run(
             let burst = std::mem::take(&mut requests.burst);
             requests.burst = burst && !matches!(step, Action::Burst(false));
             let turn = input || matches!(step, Action::Open(_) | Action::Reload(_));
+            let independent = step.is_independent();
             let done = requests
                 .serve(browser, &mut journal, false)
                 .and_then(|()| {
@@ -792,9 +879,12 @@ pub(super) fn run(
                     false => Ok(()),
                 });
             if let Err(problem) = done {
+                let mismatch = matches!(problem, Problem::Failed(_));
                 problem.record(span, result);
-                finished = false;
-                break;
+                if !(independent && mismatch) {
+                    finished = false;
+                    break;
+                }
             }
         }
         requests.report(finished, result);
@@ -832,10 +922,11 @@ pub(super) fn run(
 }
 
 /// What one test keeps for later checks, by name.
-#[derive(Default)]
 struct Remembered<'a> {
     screenshots: BTreeMap<&'a str, Vec<u8>>,
     layouts: Layouts<Problem>,
+    /// What may be meant by a test ID that no node has.
+    hint: &'a dyn Fn(&str) -> String,
 }
 
 #[derive(Clone)]
@@ -859,13 +950,22 @@ impl Problem {
 
     fn record(self, span: Span, result: &mut TestResult) {
         match self {
-            Self::Failed(why) => result.failures.push((span, format!("{span}: {why}"))),
+            Self::Failed(why) => result.failures.push((span, why)),
             Self::Incomplete(why) => result.unknown = Some((span, why)),
         }
     }
 }
 
 impl<'a> Action<'a> {
+    /// Whether later steps can run after this one finds a mismatch.
+    fn is_independent(&self) -> bool {
+        match self {
+            Self::Check(step) => !matches!(step, Step::RememberLayout { .. }),
+            Self::Screenshot(.., within) => within.is_some(),
+            _ => matches!(self, Self::Requests(_) | Self::Text(..) | Self::Tree(..)),
+        }
+    }
+
     fn execute(
         self,
         browser: &mut dyn Browser,
@@ -875,10 +975,12 @@ impl<'a> Action<'a> {
         remembered: &mut Remembered<'a>,
     ) -> Result<(), Problem> {
         use Problem::{Failed, Incomplete};
+        let mut absent = false;
         let mut send = |record, stage: &str| {
             let unavailable = |why| Problem::browser(stage, why);
             let answer = journal.send(browser, record);
             let result = answer.result.map_err(|e| {
+                absent = e.id == ids::SESSION_NO_TARGET.name;
                 if e.id == ids::SESSION_NO_TARGET.name || e.id == ids::SESSION_REFUSED.name {
                     Failed(e.message)
                 } else {
@@ -949,9 +1051,8 @@ impl<'a> Action<'a> {
                         "could not find {id:?} in the browser tree"
                     )));
                 };
-                if present != expected {
-                    let state = if present { "still mounted" } else { "missing" };
-                    return Err(Failed(format!("{id:?} is {state}")));
+                if let Some(why) = expect::tree(id, expected, present) {
+                    return Err(Failed(why));
                 }
             }
             Self::Screenshot(id, rect, name, within) => {
@@ -986,14 +1087,15 @@ impl<'a> Action<'a> {
                 }
             }
             Self::Text(id, expected) => {
-                let Hosted::Texts(parts) = send(Record::Texts(id.into()), "expect text")? else {
-                    return Err(Incomplete(format!("could not read text for {id:?}")));
+                let actual = match send(Record::Texts(id.into()), "expect text") {
+                    Ok(Hosted::Texts(parts)) => Some(parts.concat()),
+                    Ok(_) => return Err(Incomplete(format!("could not read text for {id:?}"))),
+                    Err(Failed(_)) if absent => None,
+                    Err(problem) => return Err(problem),
                 };
-                let actual = parts.concat();
-                if actual != expected {
-                    return Err(Failed(format!(
-                        "expected text {id:?} to be {expected:?}, got {actual:?}"
-                    )));
+                let hint = || (remembered.hint)(id);
+                if let Some(why) = expect::text(id, expected, actual.as_deref(), hint) {
+                    return Err(Failed(why));
                 }
             }
         }
@@ -1017,6 +1119,35 @@ fn rgba(encoded: &str, width: u32, height: u32) -> Result<Vec<u8>, Box<dyn std::
     Ok(pixels)
 }
 
+/// The folder that holds what a component file may import.
+fn component_root(parent: &Path) -> &Path {
+    let mut folders = parent.ancestors();
+    (folders.find(|p| p.join("app.contract").is_file())).unwrap_or(parent)
+}
+
+/// Turn a place in the published copy `root` into one in the files of the app or component `app`.
+fn name_source(range: &mut exact_diag::Range, root: &Path, app: &Path, source: &str) {
+    let copied = Path::new(&range.file);
+    // The build names some files from the parent of the app's folder.
+    let own = root
+        .file_name()
+        .and_then(|folder| copied.strip_prefix(folder).ok());
+    let own = own.filter(|own| root.join(own).is_file()).unwrap_or(copied);
+    let named = if !app.is_file() {
+        app.join(own)
+    } else if own == Path::new("app.contract") {
+        // `standalone` writes other import paths, which moves the bytes after them.
+        let text = std::fs::read_to_string(root.join(own)).unwrap_or_default();
+        for at in [&mut range.start, &mut range.end] {
+            *at = (*at + source.len()).saturating_sub(text.len());
+        }
+        app.to_owned()
+    } else {
+        component_root(app.parent().unwrap_or(app)).join(own)
+    };
+    range.file = named.display().to_string();
+}
+
 // A development publication reads app.contract. Keep the selected component
 // first and resolve its relative imports from the original directory.
 fn standalone(entry: &Path, source: &str, dir: &Path) -> Result<(), String> {
@@ -1024,10 +1155,7 @@ fn standalone(entry: &Path, source: &str, dir: &Path) -> Result<(), String> {
     use std::fs;
     let io = |e: std::io::Error| e.to_string();
     let parent = entry.parent().unwrap().canonicalize().map_err(io)?;
-    let root = parent
-        .ancestors()
-        .find(|p| p.join("app.contract").is_file())
-        .unwrap_or(&parent);
+    let root = component_root(&parent);
     let mut text = source.to_owned();
     if root != parent {
         let tokens = Lexer::tokenize(source, 1).map_err(|e| e.message)?;

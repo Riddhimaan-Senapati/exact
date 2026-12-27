@@ -140,23 +140,26 @@ export function staticPublication(dist) {
     throw error;
   }
   const {exit_code: status, artifacts, result, receipt, verb} = envelope ?? {};
-  const out = receipt?.input?.out;
-  if (receipt?.tool !== 'exact-static-web' || verb !== 'build' || typeof out !== 'string' || !out) {
+  // `exact build web` names the folder in its result, and the files as artifacts alone.
+  const site = receipt?.tool === 'exact' && result?.target === 'web';
+  const out = site ? result.bundle : receipt?.input?.out;
+  if (!site && receipt?.tool !== 'exact-static-web' || verb !== 'build' || typeof out !== 'string' || !out) {
     throw Error('The build envelope must describe a static web build');
   }
-  if (status !== 0 || !Array.isArray(artifacts) || !Array.isArray(result?.files)) {
+  if (status !== 0 || !Array.isArray(artifacts) || !site && !Array.isArray(result?.files)) {
     throw Error('A successful static web build envelope is required');
   }
   const root = realpathSync(dist);
-  const names = new Set(result.files.map(({file}) => file));
+  const prefix = out.replace(/\/+$/, '') + '/';
+  const listing = site ? artifacts.map(({path}) => String(path).slice(prefix.length)) : result.files.map(({file}) => file);
+  const names = new Set(listing);
   if (!names.size) throw Error('The build envelope has an empty inventory');
-  if (names.size !== result.files.length) throw Error('The build envelope must record every file once');
+  if (names.size !== listing.length) throw Error('The build envelope must record every file once');
   for (const file of names) {
     if (typeof file !== 'string' || /[\\\0]/.test(file) || file.split('/').some(part => !part || part === '.' || part === '..')) {
       throw Error('The build envelope names a file outside the publication');
     }
   }
-  const prefix = out.replace(/\/+$/, '') + '/';
   const files = new Map(artifacts.map(({path, revision}) => {
     const file = typeof path === 'string' && path.startsWith(prefix) && path.slice(prefix.length);
     if (!names.has(file) || !/^[0-9a-f]{64}$/.test(revision)) {
@@ -166,12 +169,23 @@ export function staticPublication(dist) {
   }));
   if (files.size !== names.size || files.size !== artifacts.length) throw Error('The build envelope must record every artifact once');
 
-  const routed = files.has('routes.json');
-  if (routed !== !!lstatSync(resolve(root, 'routes.json'), {throwIfNoEntry: false})) {
+  const listed = files.has('routes.json');
+  if (listed !== !!lstatSync(resolve(root, 'routes.json'), {throwIfNoEntry: false})) {
     throw Error('The publication directory and envelope disagree about routes.json');
   }
+  const checked = file => {
+    const path = resolve(root, file);
+    if (realpathSync(path) !== path) throw Error('Invalid publication file ' + file);
+    const bytes = readFileSync(path);
+    if (sha256(bytes) !== files.get(file)) throw Error('Publication file has changed: ' + file);
+    return bytes;
+  };
+  const table = listed ? JSON.parse(checked('routes.json')) : [];
+  const rows = Array.isArray(table) ? table : Object.entries(table).map(([url, document]) => ({url, document}));
+  // A site with a table of redirects alone has its documents found by file.
+  const routed = listed && !(rows.length && rows.every(row => row.redirect));
 
-  // A publication without a route table records each document's authored status.
+  // A publication whose table lists no documents records each authored status here.
   const statuses = new Map(Object.entries(result.statuses ?? {}));
   for (const [file, status] of statuses) {
     if (routed || !files.has(file) || !HTML.test(file) || !Number.isInteger(status) || status < 100 || status > 999) {
@@ -194,8 +208,10 @@ export function staticPublication(dist) {
   }
   const localWorkers = result.local_workers ?? false;
   const holds = directory => [...files.keys()].some(file => file.startsWith(directory));
-  if (localWorkers !== false && (localWorkers !== true || !holds('exact-pkg/local/')
-      || !holds('exact-app-modules/') && !holds('exact-pkg/barcode-scanner/'))) {
+  // A world whose build is not finished has only its marker.
+  const worlds = [...files.keys()].some(file => /^worlds\/([0-9a-f]{64}\/worker\.mjs|ready\/[0-9a-f]{64}\.json)$/.test(file));
+  if (localWorkers !== false && (localWorkers !== true || !worlds && (!holds('exact-pkg/local/')
+      || !holds('exact-app-modules/') && !holds('exact-pkg/barcode-scanner/')))) {
     throw Error('Invalid recorded local workers');
   }
   const policies = new Map(Object.entries(result.regions?.policies ?? reader ?? {}));
@@ -214,13 +230,8 @@ export function staticPublication(dist) {
       throw Error('Invalid recorded policy for ' + file);
     }
   }
-  const checked = file => {
-    const path = resolve(root, file);
-    if (realpathSync(path) !== path) throw Error('Invalid publication file ' + file);
-    const bytes = readFileSync(path);
-    if (sha256(bytes) !== files.get(file)) throw Error('Publication file has changed: ' + file);
-    return bytes;
-  };
+  // A game's bundle can hold pages of its own. The app does not open them and records no policy for them.
+  const gamePage = file => /^worlds\/[0-9a-f]{64}\//.test(file) && HTML.test(file) && !policies.has(file);
   const inventoried = (file, source) => {
     if (!files.has(file)) throw Error(source + ' is missing from the publication inventory: ' + file);
     return files.get(file);
@@ -262,8 +273,6 @@ export function staticPublication(dist) {
     } else if (!single) checkPaths(checked(continuation.slice(1)).toString('utf8'));
   }
 
-  const table = routed ? JSON.parse(checked('routes.json')) : [];
-  const rows = Array.isArray(table) ? table : Object.entries(table).map(([url, document]) => ({url, document}));
   const exact = new Map(), decoded = new Map(), redirects = new Map(), paths = new Map(), shapes = [];
   const servedBy = new Map();
   let missing = {document: '404.html', status: 404};
@@ -303,7 +312,7 @@ export function staticPublication(dist) {
   }
 
   for (const file of names) {
-    if (!HTML.test(file)) continue;
+    if (!HTML.test(file) || gamePage(file)) continue;
     const all = [...pageScripts(checked(file).toString('utf8'))];
     const scripts = all.filter(({linked}) => !linked);
     const policy = policies.get(file);
@@ -449,7 +458,9 @@ export function staticPublication(dist) {
     if (!row && webRequestURL(target)) {
       const local = decodeURIComponent(pathname).slice(1);
       const file = routed || files.has(local) ? local : (local && local.replace(/\/$/, '') + '/') + 'index.html';
-      if (files.has(file) && (!routed || !HTML.test(file))) row = {document: file, status: statuses.get(file)};
+      // Beside pages with a policy, one without it would run any script on their origin.
+      const refused = policies.size > 0 && gamePage(file);
+      if (files.has(file) && (!routed || !HTML.test(file)) && !refused) row = {document: file, status: statuses.get(file)};
     }
     if (!row && (path === '/' || !path.endsWith('/'))) row = selectRow(shapes, parts);
     row ??= missing;

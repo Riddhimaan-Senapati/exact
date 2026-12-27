@@ -824,6 +824,36 @@ fn seeded_pointer_count_and_point_belong_to_the_pressed_button() {
     assert_eq!(text(&host, "result"), "1 10 15");
 }
 
+/// A display has no lock keys, so they are off.
+#[test]
+fn a_press_names_its_element_and_its_pointer() {
+    let mut host = support::boot(
+        r#"component App:
+  state result = ""
+  action pick(e: MouseEvent):
+    result = `${e.target} ${e.pointerType}${e.getModifierState("CapsLock") ? " caps" : ""}`
+  view:
+    column:
+      button press=pick testId="save" id="save" appearance="none" height=48 width=200:
+        text "Save" id="label" width=80 height=30
+      text result testId="result"
+"#,
+        (320, 200),
+    );
+    let save = shown(&host, "save");
+    let edge = (save.x as f32 + 1., save.y as f32 + 1.);
+    let label = (save.x as f32 + 20., save.y as f32 + 24.);
+    click(&mut host, label);
+    assert_eq!(text(&host, "result"), "label mouse");
+    finger(&mut host, label, &[]);
+    assert_eq!(text(&host, "result"), "label touch");
+    click(&mut host, edge);
+    assert_eq!(text(&host, "result"), "save mouse");
+    host.press(host.find("save").unwrap()).unwrap();
+    host.frame().unwrap();
+    assert_eq!(text(&host, "result"), "save ");
+}
+
 #[cfg(feature = "dialogs")]
 #[test]
 fn seeded_click_uses_the_centered_dialog() {
@@ -836,6 +866,46 @@ fn seeded_click_uses_the_centered_dialog() {
     let r = shown(&host, "yes");
     click(&mut host, ((r.x + 5) as f32, (r.y + 6) as f32));
     assert_eq!(text(&host, "log"), "5 6");
+}
+
+fn right_to_left_rail(snap: &str) -> Host {
+    let source = format!(
+        r#"component App
+  view
+    column direction="rtl" width=320
+      scroll display="flex" flex-direction="row" width=160 height=50 overflow-x="auto" overflow-y="hidden" scroll-snap-type="{snap}"
+        for i in range(4) key=i
+          button `Card ${{i}}` appearance="none" width=100 height=50 flex-shrink=0 scroll-snap-align="start" testId=`card-${{i}}`
+"#
+    );
+    support::boot(&source, (320, 200))
+}
+
+#[test]
+fn a_right_to_left_rail_starts_at_its_right_edge() {
+    let host = right_to_left_rail("none");
+    // The port ends at 320, and its content continues to the left.
+    assert_eq!(shown(&host, "card-0").x, 220);
+    assert_eq!(shown(&host, "card-1").x, 120);
+}
+
+#[cfg(feature = "pointing")]
+#[test]
+fn a_right_to_left_rail_scrolls_to_its_last_card() {
+    use exact_linux::bars::Axis;
+    let mut host = right_to_left_rail("none");
+    host.wheel_turn(240., 20., Axis::Across, -45.).unwrap();
+    host.frame().unwrap();
+    assert_eq!(shown(&host, "card-0").x, 265);
+    host.wheel_turn(240., 20., Axis::Across, -900.).unwrap();
+    host.frame().unwrap();
+    assert_eq!(shown(&host, "card-3").x, 160);
+
+    // A card rests with its right edge at the right of the port.
+    let mut host = right_to_left_rail("x mandatory");
+    host.wheel_turn(240., 20., Axis::Across, -120.).unwrap();
+    host.frame().unwrap();
+    assert_eq!(shown(&host, "card-1").x, 220);
 }
 
 #[cfg(feature = "pointing")]
@@ -860,4 +930,29 @@ fn seeded_click_after_scrolling_sideways() {
     assert_eq!(shown(&host, "chart").x, -45);
     click(&mut host, (30., 20.));
     assert_eq!(text(&host, "log"), "30 75");
+}
+
+/// A slider that sets a dial of the design draws the page in the colour of its value.
+#[cfg(feature = "slider")]
+#[test]
+fn a_dragged_slider_moves_the_colours_that_follow_its_dial() {
+    let boot = |plan| {
+        let mut host: Host = Host::boot(plan, "/", (), (), (320, 100)).unwrap();
+        host.frame().unwrap();
+        host
+    };
+    let page = |host: &Host| host.presented().unwrap().frame.pixel(310, 90);
+    let mut host = boot(support::dial::app());
+    assert_eq!(page(&host), page(&boot(support::dial::fixed(295))));
+    for (part, hue) in [(0.5, 180), (1., 360), (0., 0)] {
+        let track = shown(&host, "hue");
+        let y = track.y as f32 + track.h as f32 / 2.;
+        // The press starts elsewhere on the track, and the release past its end counts as the end.
+        host.pointer_down(track.x as f32 + track.w as f32 * 0.25, y)
+            .unwrap();
+        let x = track.x as f32 + track.w as f32 * part;
+        host.pointer_up(x, y).unwrap();
+        host.frame().unwrap();
+        assert_eq!(page(&host), page(&boot(support::dial::fixed(hue))), "{hue}");
+    }
 }

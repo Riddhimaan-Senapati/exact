@@ -85,15 +85,17 @@ fn seeded_capture_keys_select_editor_commands_in_order() {
         command_sources(&plan),
         expected.map(|file| crate::root().join(file))
     );
-    // A resident host can receive a range commit with any later plan.
-    let ranges = [
+    // A resident host can receive these with any later plan.
+    let answers = [
+        "apple/selection/SelectionResult.swift",
+        "apple/selection/AnswerSelection.swift",
         "apple/selection/EditorText.swift",
         "apple/selection/RangeCommits.swift",
     ];
     for plan in [&plan, &plain] {
         let commands = super::select(plan, false, false, true).unwrap();
         assert!(commands.field && commands.field_drain);
-        assert_eq!(commands.editor_sources, [&expected[..], &ranges].concat());
+        assert_eq!(commands.editor_sources, [&expected[..], &answers].concat());
         let mut sources = Vec::new();
         assert!(!commands.link_modal_blur(false, &mut sources));
         assert!(sources.is_empty());
@@ -286,6 +288,53 @@ fn uikit_accepts_only_the_undirected_range() {
 }
 
 #[test]
+fn only_a_selection_that_names_an_action_links_its_answer() {
+    let plan = contract::compile(
+        &selection_source(", then=moved").replace(
+            "  action move:",
+            "  state last = \"\"\n  action moved(outcome: string, start: number, end: number):\n    last = outcome\n  action move:",
+        ),
+    )
+    .unwrap();
+    check_editor(
+        &plan,
+        "command.setSelectionRange",
+        &[
+            "FieldRangeUIKit.swift",
+            "SelectionResult.swift",
+            "AnswerSelection.swift",
+        ],
+    );
+    let commands = select(&plan, false, false, false).unwrap();
+    assert!(commands.selection_results && !commands.reveal_results);
+    // The answer reaches the engine as a native event.
+    assert!(crate::selection::native_hints(&plan));
+    for (host, admits) in [
+        (AdmissionHost::AppKit, true),
+        (AdmissionHost::UIKit, true),
+        (AdmissionHost::Portable, false),
+        (AdmissionHost::AndroidCanvas, false),
+        (AdmissionHost::Gtk, false),
+    ] {
+        let report = exact_core_link::DYNAMIC
+            .admit_on(host, &plan, |_, _| {})
+            .unwrap();
+        let missing = report
+            .missing
+            .contains_key("command.setSelectionRange.then");
+        assert_eq!(missing, !admits, "{:?}", report.missing);
+    }
+    // No field could answer.
+    let plan = contract::compile(
+        "component App:\n  state last = \"\"\n  action moved(outcome: string, start: number, end: number):\n    last = outcome\n  action move:\n    setSelectionRange(\"none\", 1, 2, then=moved)\n  view:\n    button press=move:\n      text last\n",
+    )
+    .unwrap();
+    let (key, message) = select(&plan, false, false, false).err().unwrap();
+    assert_eq!(key, "command.setSelectionRange.then");
+    assert!(message.contains("needs an `input` or a `textarea`"));
+}
+
+#[test]
 fn a_share_without_a_field_selects_one_acknowledged_command_drain() {
     let plan = contract::compile(
         r#"component App:
@@ -315,6 +364,7 @@ fn a_share_without_a_field_selects_one_acknowledged_command_drain() {
         &sources,
         &[
             "FieldCommands.swift",
+            "MountedPicture.swift",
             "ShareRequest.swift",
             "Share.swift",
             "Excerpt.swift",
@@ -353,10 +403,12 @@ fn a_share_without_a_field_selects_one_acknowledged_command_drain() {
             &sources,
             &[
                 "FieldCommands.swift",
+                "MountedPicture.swift",
                 "ShareRequest.swift",
                 "Share.swift",
                 "Plain.swift",
                 "Reveal.swift",
+                "RevealOffset.swift",
                 "OpenURL.swift",
             ],
         );
@@ -391,7 +443,10 @@ fn a_reveal_without_fields_or_sharing_selects_the_session_drain() {
         &mut registry,
     );
     assert!(!registry.contains("applyWindowScheme"));
-    assert_sources(&sources, &["Reveal.swift", "FieldCommands.swift"]);
+    assert_sources(
+        &sources,
+        &["Reveal.swift", "RevealOffset.swift", "FieldCommands.swift"],
+    );
     assert!(header.contains("exact_session_take_host_commands"));
     assert!(registry.contains("exact_session_acknowledge_host_commands"));
 }
@@ -515,7 +570,7 @@ fn only_a_reveal_that_names_an_action_links_the_observer_of_scroll_views() {
             &mut String::new(),
             &mut String::new(),
         );
-        let mut expected = vec!["Reveal.swift", "FieldCommands.swift"];
+        let mut expected = vec!["Reveal.swift", "RevealOffset.swift", "FieldCommands.swift"];
         if observer {
             expected.extend(["RevealResults.swift", "RevealFollowing.swift"]);
         }
@@ -542,5 +597,49 @@ fn only_a_reveal_that_names_an_action_links_the_observer_of_scroll_views() {
                 report.missing
             );
         }
+    }
+}
+
+#[test]
+fn only_a_callable_image_copy_needs_the_grant_and_capture() {
+    for (button, reachable) in [
+        ("text \"Chart\"", false),
+        ("button \"Copy\" press=copy", true),
+    ] {
+        let plan = contract::compile(&format!(
+            r##"component App:
+  action copy:
+    copyImage("#chart")
+  view:
+    {button} id="chart"
+"##
+        ))
+        .unwrap();
+        let select_writer =
+            |manifest: &serde_json::Value| crate::build::clipboard::select(&plan, manifest, true);
+        let granted = serde_json::json!({"grants":["clipboard.write"]});
+        assert_eq!(select_writer(&granted), Ok(reachable));
+        if reachable {
+            let why = select_writer(&serde_json::Value::Null).unwrap_err();
+            assert!(why.contains("copyImage") && why.contains("clipboard.write"));
+        }
+        exact_core_link::admit_ios(&plan, false).unwrap();
+        let commands = select(&plan, false, false, false).unwrap();
+        let mut sources = Vec::new();
+        emit(
+            None,
+            commands,
+            &mut sources,
+            &mut String::new(),
+            &mut String::new(),
+        );
+        assert_sources(
+            &sources,
+            if reachable {
+                &["MountedPicture.swift"]
+            } else {
+                &[]
+            },
+        );
     }
 }

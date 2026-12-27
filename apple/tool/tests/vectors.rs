@@ -505,3 +505,9 @@ mod gradients;
 
 #[path = "vectors/motion.rs"]
 mod motion;
+
+#[path = "vectors/dashes.rs"]
+mod dashes;
+
+#[path = "vectors/loops.rs"]
+mod loops;

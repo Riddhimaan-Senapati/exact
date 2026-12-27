@@ -83,7 +83,7 @@ struct MacHeaderFace: Equatable {
 }
 
 struct MacGroupedLines {
-  var shape: CAShapeLayer? = nil
+  var active: Bool { false }
   mutating func clear() {}
   func paint(_ layer: CALayer, _ fill: CALayer?, _ dark: Bool) {}
 }
@@ -100,6 +100,7 @@ enum NativeGradient {
 }
 
 struct MacSmoothing: Hashable { func apply(to _: CGContext?) {} }
+struct TextLanguage: Hashable {}
 extension SceneTextView {
   func drawPills(
     _: MacLabel, _: NSAttributedString, _: [CTLine], _: [CGPoint], shortened: Bool, height: CGFloat,
@@ -137,7 +138,12 @@ extension SceneTextView {
 }
 
 func macTabRank(_ snapshot: Snapshot, _ id: UInt32) -> Int? { nil }
+struct MacKeyGroups {
+  func asked(_: UInt32, _: Snapshot) -> Bool? { nil }
+  static func move(_: NSEvent, _: SessionView?, in _: NSWindow?) -> Bool { false }
+}
 func macRetainsFocus(_ snapshot: Snapshot, _ id: UInt32) -> Bool { false }
+func focusMacList(_ row: SceneControlView) {}
 func forwardBoxWheelToScrollOwner(_ view: NSView, _ event: NSEvent) -> Bool { false }
 func removeAppMaterialFromBox(_ view: SceneBoxView) {}
 func macBackdropRadius(_ box: SceneBoxView) -> CGFloat? { nil }
@@ -145,10 +151,21 @@ func appContextClick(_ box: SceneBoxView) -> Bool { false }
 func appContextTextHit(_ text: SceneTextView, _ point: NSPoint) -> Bool { false }
 func isLocalDropHit(_ box: SceneBoxView) -> Bool { false }
 func macHitsEveryBox() -> Bool { false }
+enum MacWindowRegion {
+  case around
+  var hits: Bool { false }
+}
+func clearMacAccessValue(_ box: SceneBoxView) {}
+func hasMacButtonSpinner(_ face: MacButtonFace?) -> Bool { false }
+func macMovesWindow(_ hit: NSView?, unless taker: NSView? = nil) -> Bool? { nil }
 func paintMacChoice(_ view: SceneControlView, _ layer: CALayer, _ pressed: Bool) {}
 func macButtonBezel(_ style: UInt32) -> MacButtonFaceSpec.Bezel { .push }
+func newMacButtonCell() -> NSButtonCell { NSButtonCell(textCell: "") }
+func fitMacStack(_ cell: NSButtonCell) -> Bool { false }
 func macApplyButtonAccent(_ face: MacButtonFace, _ accent: Bool, _ disabled: Bool) {}
 func macReturnPresses(_ view: SceneControlView) -> Bool { false }
+func drawMacPress(_ control: SceneControlView, _ pressed: Bool) {}
+func forgetMacPress(_ control: SceneControlView) {}
 func bindDragLink(_ view: SceneControlView, _ a: Any?, _ b: Any?) {}
 func macWhitespaceIsNowrap(_ w: UInt32) -> Bool { w == 1 }
 func macWhitespaceWraps(_ w: UInt32) -> Bool { w != 1 }
@@ -175,6 +192,7 @@ final class SessionView: NSView {
   var editorData: SessionView { self }
   weak var glyphAnchor: MacGlyphTextView?
   var snapshot: Snapshot? = Snapshot()
+  var keyGroups = MacKeyGroups()
   var views: [UInt32: NSView] = [:]
   var blocked = false
   func acceptsMacEditor(_ node: ExactSceneNode, _ scene: Snapshot) -> Bool { !blocked }

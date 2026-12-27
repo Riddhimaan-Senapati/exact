@@ -104,12 +104,13 @@ class NativeTabsTest {
 
     @Test fun onlyTheProjectedRowMovesToMaterial() {
         root.sync()
-        check(!row.nativeControl && root.childCount == 1)
+        check(!row.nativeControl && scene.isDrawn(row) && root.childCount == 1)
         scene.tabBar = row.id
         root.sync()
         layout(0)
         val bar = root.getChildAt(1) as BottomNavigationView
         check(row.nativeControl && page.bottom == bar.top && bar.bottom == root.height)
+        check(!scene.isDrawn(row)) { "A page that slides would leave the bar behind" }
         check(bar.selectedItemId == 10 && bar.menu.getItem(0).icon != null)
         val next = bar.findViewById<View>(20)
         scene.nodes.getValue(20).testId = "tab-week"
@@ -159,6 +160,33 @@ class NativeTabsTest {
         check(posted.size == 1)
         posted.removeFirst()()
         check(sent == listOf(30)) { "Expected only the spoken tab, got $sent" }
+    }
+
+    @Test fun aHeldKeySelectsItsTabOnRelease() {
+        scene.tabBar = row.id
+        root.sync()
+        layout(0)
+        val tab = root.getChildAt(1).findViewById<View>(20)
+        check(tab.requestFocusFromTouch())
+        // A tab that moves drops its press, so the window lays out first.
+        shadowOf(Looper.getMainLooper()).idle()
+        for (code in listOf(KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_SPACE)) {
+            SystemClock.sleep(2)
+            val start = SystemClock.uptimeMillis()
+            fun key(action: Int, repeat: Int = 0) =
+                root.dispatchKeyEvent(KeyEvent(start, SystemClock.uptimeMillis(), action, code, repeat))
+            key(KeyEvent.ACTION_DOWN)
+            for (repeat in 1..3) {
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ViewConfiguration.getLongPressTimeout().toLong()))
+                key(KeyEvent.ACTION_DOWN, repeat)
+            }
+            check(tab.isPressed && posted.isEmpty())
+            key(KeyEvent.ACTION_UP)
+            shadowOf(Looper.getMainLooper()).idle()
+            check(posted.size == 1 && !tab.isPressed) { "${KeyEvent.keyCodeToString(code)} sent ${posted.size} presses" }
+            posted.removeFirst()()
+        }
+        check(sent == listOf(20, 20))
     }
 
     /** The engine paints a symbol after its caption. A button's parts have empty frames. */

@@ -73,6 +73,7 @@ impl Browser for Web {
             live: request["live"] == true,
             stream: request["stream"] == true,
             imported: request["imported"] == true,
+            awaited: request["awaited"].as_bool(),
             work,
         }))
     }
@@ -106,7 +107,11 @@ impl Browser for Web {
 }
 
 impl Web {
-    pub fn launch_test(app: &Path, dir: &Path, cancel: Arc<AtomicBool>) -> Result<Self, String> {
+    pub fn launch_test(
+        app: &Path,
+        dir: &Path,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<Self, Unpublished> {
         if cancel.load(Ordering::Relaxed) {
             return Err("Test interrupted".into());
         }

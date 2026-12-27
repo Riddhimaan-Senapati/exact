@@ -41,12 +41,22 @@ impl Rect {
     }
 
     /// The smallest rectangle that holds both.
-    #[cfg(any(feature = "wayland-desktop", feature = "frames"))]
-    pub(crate) fn span(self, other: Self) -> Self {
+    #[cfg(any(feature = "wayland-desktop", feature = "frames", feature = "places"))]
+    pub fn span(self, other: Self) -> Self {
         let (x, y) = (self.x.min(other.x), self.y.min(other.y));
         let right = (self.x + self.w).max(other.x + other.w);
         let bottom = (self.y + self.h).max(other.y + other.h);
         Self::new(x, y, right - x, bottom - y)
+    }
+
+    /// The place of this part in `whole`, measured from the right edge in place of the left if
+    /// `rtl` is set.
+    pub(crate) fn mirror(self, whole: Self, rtl: bool) -> Self {
+        let x = whole.x + whole.w - (self.x - whole.x) - self.w;
+        Self {
+            x: if rtl { x } else { self.x },
+            ..self
+        }
     }
 
     pub fn is_empty(self) -> bool {
@@ -68,7 +78,7 @@ impl Rect {
 
 /// Each painted edge and its inverse use the same whole-pixel rounding.
 /// Staging and input can refer to different grids until presentation succeeds.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Grid {
     layout: (u32, u32),
     pixels: (u32, u32),
@@ -122,7 +132,7 @@ impl Grid {
         Rect::new(x, y, self.x(r.x + r.w) - x, self.y(r.y + r.h) - y)
     }
 
-    pub(crate) fn radii(self, radii: Radii) -> Radii {
+    pub fn radii(self, radii: Radii) -> Radii {
         if self.layout == self.pixels {
             return radii;
         }

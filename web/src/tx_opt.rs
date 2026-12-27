@@ -23,7 +23,7 @@ pub(crate) fn release_single_session(
         && census.embed.is_none()
         && !census.edit_only
         && !census.split_regions
-        && !crate::window_mode::enabled(plan)
+        && !crate::window_mode::repaints(plan)
         && (tx_split || large() || shared_columns(plan, census))
 }
 
@@ -70,7 +70,7 @@ pub(crate) fn no_delivery_routed(plan: &Plan, development: bool, cold: bool) -> 
         && plan.timers.is_empty()
         && !crate::commands::enabled(plan)
         && !plan.facts.drawings.enabled()
-        && !crate::window_mode::enabled(plan)
+        && !crate::window_mode::repaints(plan)
 }
 
 /// True when the cold view of `plan` (under `plan.facts.route_arms`) carries at least one
@@ -135,6 +135,17 @@ pub(crate) fn apply_write(plan: &Plan, development: bool) -> &'static str {
     }
 }
 
+/// The function that reads a mutation's answer. app.ts and HTTP can answer the same mutation, so
+/// its caller says which one did.
+fn mutation_decoder(plan: &Plan, mutation: usize) -> Result<String, String> {
+    use crate::resource::sources::{decode_app, sends_app};
+    let row = &plan.mutations[mutation];
+    let app = sends_app(plan, mutation).then_some("app");
+    let decode = decode_app(plan, row.ty, plan.str(row.name), app)?;
+    let takes = choose(decode.contains("$fields("), "(v,app)", "v");
+    Ok(format!("{takes}=>{decode}"))
+}
+
 /// Emit one mutation row literal (compact form when `newest_only_no_resources`).
 fn mutation_row(
     plan: &Plan,
@@ -146,7 +157,7 @@ fn mutation_row(
 ) -> String {
     if newest_only_no_resources(plan, development) {
         format!(
-            "{{get value(){{return s{slot}}},set value(v){{s{slot}=v}},pending:false,failure:null,active:[],{handlers},due:Infinity,decode:v=>{dec}}},",
+            "{{get value(){{return s{slot}}},set value(v){{s{slot}=v}},pending:false,failure:null,active:[],{handlers},due:Infinity,decode:{dec}}},",
         )
     } else {
         let refresh = &plan.mutation_refreshes
@@ -162,7 +173,7 @@ fn mutation_row(
             "retired:0,",
         );
         format!(
-            "{{get value(){{return s{slot}}},set value(v){{s{slot}=v}},mode:{mode},{retired}pending:false,failure:null,active:[],waiting:[],{handlers},due:Infinity,next:Infinity,stalled:null,concluded:0,refresh:[{refs}],decode:v=>{dec}}},",
+            "{{get value(){{return s{slot}}},set value(v){{s{slot}=v}},mode:{mode},{retired}pending:false,failure:null,active:[],waiting:[],{handlers},due:Infinity,next:Infinity,stalled:null,concluded:0,refresh:[{refs}],decode:{dec}}},",
         )
     }
 }
@@ -410,6 +421,7 @@ pub(crate) fn defer_nav_eligible(
         // Window commands and reuse messages need the URL codec before the first link.
         && !crate::route_window::enabled(plan)
         && plan.route_guards.is_empty()
+        && plan.facts.route_options.fresh.is_none()
         && plan.redirects.is_empty()
         && plan.query_params.is_empty()
         // A link that changes on the page needs the codec to tell whether a route matches it.
@@ -508,7 +520,7 @@ let routeHref=r=>{{{external}if(typeof r!='string'||/\\p{{Cc}}/u.test(r)||(r=r.r
 const current=()=>record??=readRecord();\
 function readRecord(){{const s=historyEntry().getState();if(!s)return {{}};if(typeof s.scope==='string'&&s.scope.startsWith(scopeKey))return s;const {{scope,router,visitState,focus,focusVisit,focusFrame,scroll,kept,at,left,...host}}=s;return host;}}\
 const routeAddress=()=>location.pathname+location.search;{open}\
-const start=current(),routeScope=start.scope||scopeKey+crypto.randomUUID();\
+const start=current(),routeScope=start.scope||scopeKey+Math.random();\
 let nav={TX_COLD_NAV_MARK};\
 if(start.router?.stack?.at(-1)?.[2]===routeAddress())nav={restore_router};\
 if(start.scope){{const at=historyEntry().index;for(const e of navigation.entries()){{const s=e.index===at?start:e.getState();const next=s?.router?.next;if(s?.scope===routeScope&&next>nav.next)nav.next=next;}}}}\
@@ -759,12 +771,11 @@ pub(crate) fn build_nav_module(plan: &Plan) -> Result<String, String> {
           if(r.contains(node))trace(node);
           return path;
         }
-        const publication=routeScope.slice(0,-36);
         let left=r._left;
         r._left=false;
         if(left){
           const {key,node}=left;
-          left={key,publication,at:Date.now(),focus:routeTrace(node),focusVisit:routeTop()[0]",
+          left={key,publication:scopeKey,at:Date.now(),focus:routeTrace(node),focusVisit:routeTop()[0]",
     );
     tail_part.patch("focus=routePath(node)", "focus=routeTrace(node)")?;
     // Back can recreate a visit with a new ID. Its frame identifies which key to update.
@@ -812,7 +823,7 @@ pub(crate) fn build_nav_module(plan: &Plan) -> Result<String, String> {
         "let node=routeNode(record.focus",
         &format!(
             "const key=historyEntry().key,\
-from=left?.key===key?left:navigation.entries().map(e=>e.getState()?.left).filter(l=>l?.key===key&&l.publication===publication&&!(l.at<=record.at)).sort((a,b)=>b.at-a.at)[0];\
+from=left?.key===key?left:navigation.entries().map(e=>e.getState()?.left).filter(l=>l?.key===key&&l.publication===scopeKey&&!(l.at<=record.at)).sort((a,b)=>b.at-a.at)[0];\
 if(from){{const {{focus,focusVisit,focusFrame{scroll}}}=from;if(from===left)left=null;\
 {save}({{focus,focusVisit,focusFrame{scroll}}});record={read};}}\
 let node=routeNode(record.focus"
@@ -983,6 +994,8 @@ fn mutation_handler(
     let owner = plan.slot(plan.mutations[index].slot).owner;
     let mut scope = crate::expr::Scope::at_arm(plan, owner);
     scope.instances = owner.is_some();
+    // The handler takes the row list of a routed page. No view function binds `v` around it.
+    scope.flat = scope.uses_route_frames(plan);
     let body = census.action_expression(plan, id, &scope, &format!("mutation:{index}"));
     let params = match (
         plan.action(id).params.len,
@@ -1101,7 +1114,7 @@ pub(crate) fn emit_source_tables(
         if plan.send_key_type(id).is_some() {
             handlers.push_str(",keys:[]");
         }
-        let dec = crate::resource::decode(plan, row.ty, "v", Some(plan.str(row.name)))?;
+        let dec = mutation_decoder(plan, mutation_id)?;
         js.push_str(&mutation_row(plan, development, row, slot, &handlers, &dec));
     }
     Ok(reply_source)
@@ -1129,9 +1142,9 @@ pub(crate) fn emit_sibling_mutation_registration(
     let mut muts = Vec::new();
     for m in route.mutations {
         let row = &plan.mutations[m];
-        let dec = crate::resource::decode(plan, row.ty, "v", Some(plan.str(row.name)))?;
+        let dec = mutation_decoder(plan, m)?;
         let then_fn = mutation_handler(plan, census, m, row.then);
-        muts.push(format!("[{m},v=>{dec},{then_fn}]"));
+        muts.push(format!("[{m},{dec},{then_fn}]"));
     }
     let mut registration = format!(
         "regionRegisterMutations([{}],[{}]);",
@@ -1146,7 +1159,9 @@ pub(crate) fn emit_sibling_mutation_registration(
         if used.get() && !common.contains(name) {
             let source = include_str!("mutation.js");
             let start = source.find(&format!("function {name}(")).expect("decoder");
-            registration.extend(source[start..].split("/*}else{*/").next());
+            let decoder = source[start..].split("/*}else{*/").next();
+            registration
+                .extend(decoder.map(|js| crate::resource::sources::engine_words(plan, js.into())));
         }
     }
     if registration.contains("urlEncode(") && !common.contains("urlEncode") {

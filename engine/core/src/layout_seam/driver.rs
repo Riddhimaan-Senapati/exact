@@ -14,6 +14,9 @@ pub struct ViewRegions {
     pub measured_edges: u16,
     pub generation: u32,
     pub measured: Option<alloc::rc::Rc<[[i32; 4]; 4]>>,
+    /// Whether rows keep to the readable content guide of this view, and the insets of the guide.
+    pub reads_guide: bool,
+    pub guide: Option<[i32; 4]>,
 }
 
 /// A mounted measurement can wait for publication while the style changes.
@@ -22,6 +25,7 @@ pub struct ViewReport {
     pub generation: u32,
     pub edges: u16,
     pub bands: Option<[[i32; 4]; 4]>,
+    pub guide: Option<[i32; 4]>,
 }
 
 impl ViewRegions {
@@ -527,6 +531,16 @@ pub trait LayoutDriver: core::any::Any {
         self.set_style(id, style)?;
         Ok(None)
     }
+    /// Share `to`, which differs from `from` only in its insets, and move the box. `from` is the
+    /// value the session holds. `false` changes nothing: the box needs `set_and_retain_style`.
+    fn move_box(
+        &mut self,
+        _id: SlotId,
+        _from: &ComputedStyle,
+        _to: &alloc::rc::Rc<ComputedStyle>,
+    ) -> Result<bool, CoreFault> {
+        Ok(false)
+    }
     /// One part of the text edit. While it answers `false`, repeat with the same arguments.
     fn set_text(&mut self, id: SlotId, text: &str) -> Result<bool, CoreFault>;
     /// Whether the host measures a text leaf as rendered Markdown.
@@ -562,6 +576,16 @@ pub trait LayoutDriver: core::any::Any {
         &mut self,
         _id: SlotId,
         _size: Option<(f32, f32)>,
+    ) -> Result<(), CoreFault> {
+        Ok(())
+    }
+    /// Update or clear the first baseline that a native view reported with its size, in points
+    /// from its top.
+    #[cfg(any(not(exact_core_product), exact_native))]
+    fn set_native_baseline(
+        &mut self,
+        _id: SlotId,
+        _baseline: Option<f32>,
     ) -> Result<(), CoreFault> {
         Ok(())
     }

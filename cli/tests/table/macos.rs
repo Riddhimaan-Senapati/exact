@@ -197,7 +197,99 @@ fn alert_checkbox_has_a_targeted_plain_dialog_remedy() {
 }
 
 #[test]
-fn frame_sizing_is_specific_to_web_previews() {
+fn ios_refuses_find_without_a_document() {
+    let source = br#"component App:
+  state target = "chapter"
+  action search:
+    openFind(target)
+  view:
+    button "Find" press=search
+"#;
+    let (out, _) = run("exact check ios", &[("app.contract", source)]);
+    assert_eq!(out.exit_code, 1);
+    assert!(
+        out.findings
+            .iter()
+            .any(|f| f.message.contains("`openFind` needs an `iframe`")),
+        "{:?}",
+        out.findings
+    );
+}
+
+#[test]
+fn ios_and_macos_open_find_in_a_document() {
+    let source = r#"component App:
+  action search():
+    openFind("chapter")
+  view:
+    column:
+      button "Find" press=search
+      iframe "data:text/html,Hello" id="chapter" sandbox="" height=300
+"#;
+    let files: Files = &[
+        ("app.contract", source.as_bytes()),
+        (
+            "app.json",
+            br#"{"app":{"id":"org.example.reader","name":"Reader"}}"#,
+        ),
+    ];
+    for host in ["ios", "macos"] {
+        let (out, _) = run(&format!("exact check {host} --strict"), files);
+        assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
+    }
+    // The web takes no `data:` address.
+    let page = source.replace("data:text/html,Hello", "https://example.org/chapter");
+    let files: Files = &[("app.contract", page.as_bytes()), files[1]];
+    for host in ["web", "android", "linux", "windows"] {
+        let (out, _) = run(&format!("exact check {host}"), files);
+        assert_eq!(out.exit_code, 1, "{host}");
+        let named = out.findings.iter().any(|f| f.message.contains("openFind"));
+        assert!(named, "{host}: {:?}", out.findings);
+        if matches!(host, "android" | "linux") {
+            let refusal = finding(&out, "command.openFind").unwrap();
+            assert!(refusal.message.contains("iOS and macOS"), "{refusal:?}");
+        }
+    }
+}
+
+#[test]
+fn ios_and_macos_open_a_document_at_a_place_and_report_the_next() {
+    let source = r#"component App:
+  state place = 0
+  action moved(left: number, top: number):
+    place = top
+  view:
+    column:
+      text `${place}`
+      iframe "data:text/html,Hello" sandbox="" PLACE height=300
+"#;
+    let manifest = br#"{"app":{"id":"org.example.reader","name":"Reader"}}"#;
+    for (place, word) in [("scrollTop=place", "scrolltop"), ("scroll=moved", "scroll")] {
+        let app = source.replace("PLACE", place);
+        let page = app.replace("data:text/html,Hello", "https://example.org/chapter");
+        for host in ["ios", "macos"] {
+            let (out, _) = run(
+                &format!("exact check {host} --strict"),
+                &[("app.contract", app.as_bytes()), ("app.json", manifest)],
+            );
+            assert_eq!(out.exit_code, 0, "{host}: {place}: {:?}", out.findings);
+        }
+        for host in ["web", "ios", "android", "linux", "windows"] {
+            let (out, _) = run(
+                &format!("exact check {host}"),
+                &[("app.contract", page.as_bytes()), ("app.json", manifest)],
+            );
+            assert_eq!(out.exit_code, 1, "{host}: {place}");
+            // No web page works on iOS yet.
+            let word = if host == "ios" { "iframe" } else { word };
+            let named = |f: &exact_diag::Diagnostic| f.message.to_lowercase().contains(word);
+            assert!(out.findings.iter().any(named), "{host}: {:?}", out.findings);
+        }
+    }
+}
+
+#[test]
+fn frame_sizing_names_the_targets_that_take_it() {
     let source = r#"component App:
   state count = 0
   action pick(e: MouseEvent):
@@ -220,19 +312,25 @@ fn frame_sizing_is_specific_to_web_previews() {
     ];
     let (web, _) = run("exact check web --strict", files);
     assert_eq!(web.exit_code, 0, "{:?}", web.findings);
-    for host in ["macos", "ios", "android", "linux"] {
+    for host in ["macos", "ios", "android", "linux", "windows"] {
         let (out, _) = run(&format!("exact check {host}"), files);
         assert_eq!(out.exit_code, 1, "{host}");
         let mut lines = Vec::new();
         for error in &out.findings {
-            if error.message.contains("Omit `frame-sizing` or target web") {
+            if error.message.contains("`frame-sizing`") {
+                assert!(error
+                    .message
+                    .contains("Omit `frame-sizing` or target web or Android."));
+                let own = error.message.contains("a document of the app");
+                assert!(own, "{host}");
                 assert_eq!(error.actual.as_deref(), Some("[lower-attr-tag]"));
                 let range = error.range.as_ref().unwrap();
                 assert_eq!(&source[range.start..range.end], "frame-sizing");
                 lines.push(range.line);
             }
         }
-        assert_eq!(lines, [7, 8], "{host} {:?}", out.findings);
+        let refused: &[usize] = if host == "android" { &[] } else { &[7, 8] };
+        assert_eq!(lines, refused, "{host} {:?}", out.findings);
         assert!(out
             .findings
             .iter()
@@ -310,20 +408,22 @@ fn focus_within_requires_a_host_that_knows_both_elements() {
     column focusout=left
       input aria-label="Search"
 "#;
-    let web = check_focus("web", source);
-    assert_eq!(web.verdict, Verdict::Pass, "{:?}", web.findings);
     let compare = source
         .replace("state open = true", "state last: FocusEvent? = none")
         .replace("!e.within", "last != some(e)")
         .replace("open = false", "last = some(e)");
-    for host in ["ios", "macos", "android", "linux", "windows"] {
+    for host in ["web", "android", "linux"] {
+        for source in [source, &compare] {
+            let out = check_focus(host, source);
+            assert_eq!(out.verdict, Verdict::Pass, "{host} {:?}", out.findings);
+        }
+    }
+    for host in ["ios", "macos", "windows"] {
         let out = check_focus(host, source);
         let error = finding(&out, "[focus-within-target]").unwrap();
         let range = error.range.as_ref().unwrap();
         assert_eq!(&source[range.start..range.end], "within");
-        assert!(
-            error.message.contains("FocusEvent.within") && error.message.contains("target web")
-        );
+        assert!(error.message.contains("Target web, Android or Linux"));
         if host != "windows" {
             let out = check_focus(host, &compare);
             assert!(finding(&out, "[focus-within-target]").is_some());
@@ -363,6 +463,94 @@ fn a_character_range_requires_a_host_that_measures_text() {
         let out = check_focus(host, &plain);
         assert!(finding(&out, "[character-range-target]").is_none());
     }
+}
+
+#[test]
+fn a_field_of_an_event_requires_a_host_that_sends_it() {
+    let app = |record: &str, node: &str, read: &str| {
+        let key = if record == "KeyboardEvent" {
+            "key: string, "
+        } else {
+            ""
+        };
+        format!(
+            r#"component App
+  state seen = ""
+  action hear({key}e: {record})
+    seen = `${{{read}}}`
+  view
+    column
+      {node}=hear
+      text seen
+"#
+        )
+    };
+    let locks = [
+        r#"e.getModifierState("CapsLock")"#,
+        r#"e.getModifierState("NumLock")"#,
+    ];
+    let sent = ["web", "android", "linux"];
+    for (record, node, reads, hosts) in [
+        (
+            "KeyboardEvent",
+            r#"input id="a" aria-label="A" keydown"#,
+            ["e.target", "e.defaultPrevented"].as_slice(),
+            &sent[..],
+        ),
+        (
+            "MouseEvent",
+            r#"button "Go" id="go" press"#,
+            &["e.target", "e.defaultPrevented", "e.pointerType"],
+            &sent,
+        ),
+        (
+            "PointerEvent",
+            r#"view id="pad" width=40 height=40 pointerdown"#,
+            &[
+                "e.target",
+                "e.width",
+                "e.height",
+                "e.movementX",
+                "e.movementY",
+            ],
+            &sent[..1],
+        ),
+    ] {
+        for read in reads.iter().chain(&locks) {
+            let source = app(record, node, read);
+            for host in ["web", "android", "linux", "ios", "macos", "windows"] {
+                let out = check_focus(host, &source);
+                let refused = finding(&out, "[event-field-target]");
+                assert_eq!(refused.is_none(), hosts.contains(&host), "{host} {read}");
+                if let Some(error) = refused {
+                    let name = format!("{record}.{}", &read[2..]);
+                    assert!(error.message.contains(&name), "{}", error.message);
+                    let range = error.range.as_ref().unwrap();
+                    let written = read[2..].split('(').next().unwrap();
+                    assert_eq!(&source[range.start..range.end], written);
+                }
+            }
+        }
+        // The four modifiers are fields of every host.
+        let source = app(record, node, r#"e.getModifierState("Shift")"#);
+        for host in ["ios", "macos", "windows"] {
+            assert!(finding(&check_focus(host, &source), "[event-field-target]").is_none());
+        }
+    }
+    let alert = r#"component App
+  state seen = ""
+  action hear(e: MouseEvent)
+    seen = e.pointerType
+  view
+    column
+      dialog id="prompt" role="alertdialog" aria-label="Prompt"
+        button "Confirm" press=hear commandfor="prompt" command="close"
+      button "Ask" commandfor="prompt" command="show-modal"
+      text seen
+"#;
+    let out = check_focus("android", alert);
+    let error = finding(&out, "[event-field-target]").unwrap();
+    assert!(error.message.contains("native"), "{}", error.message);
 }
 
 #[test]
@@ -606,7 +794,7 @@ fn macos_locates_unpresented_roles_and_field_types_before_packaging() {
     hex = next
   view:
     column role="marquee" aria-label="Steps":
-      input type="color" value=hex aria-label="Text color" change=picked
+      input type="month" value=hex aria-label="Text color" change=picked
       column role=(hex == "" ? "group" : "marquee"):
         text hex
       input type="file" aria-label="Upload"
@@ -621,7 +809,7 @@ fn macos_locates_unpresented_roles_and_field_types_before_packaging() {
     let (check, _) = run("exact check macos --strict", files);
     let keys = [
         ("host.macos.unpresented-role.marquee", &[6, 8, 14][..]),
-        ("host.macos.unpresented-field.color", &[7][..]),
+        ("host.macos.unpresented-field.month", &[7][..]),
         ("host.macos.unpresented-control.radio", &[11][..]),
         ("host.macos.time-precision", &[12][..]),
         ("host.macos.time-step", &[12][..]),
@@ -659,8 +847,8 @@ fn macos_locates_unpresented_roles_and_field_types_before_packaging() {
         .replace("type=\"radio\"", "type=\"date\"")
         .replace(" min=\"2027\" step=\"90\"", "")
         .replace(" step=\"7\"", "");
-    for ty in ["text", "email", "password"] {
-        let app = shown.replace("type=\"color\"", &format!("type=\"{ty}\""));
+    for ty in ["text", "email", "password", "color"] {
+        let app = shown.replace("type=\"month\"", &format!("type=\"{ty}\""));
         let (out, _) = run(
             "exact check macos --strict",
             &[("app.contract", app.as_bytes())],
@@ -1012,7 +1200,7 @@ fn native_checks_and_builds_refuse_an_icon_that_cannot_be_decoded() {
         drop(writer);
         file
     };
-    let icons = r#""icons":[{"src":"assets/icon.png"}]"#;
+    let icons = r#""icons":[{"src":"assets/icon.png","sizes":"1024x1024"}]"#;
     let findings = |command: &str, icons: &str, png: &[u8]| {
         let manifest = format!(r#"{{"app":{{"id":"org.example.kiln","name":"Kiln"}},{icons}}}"#);
         let files: Files = &[

@@ -149,9 +149,9 @@ fn is_flex_column(s: &BoxStyle) -> bool {
 fn excuses(s: &BoxStyle) -> [bool; 2] {
     let fills = is_flex_column(s)
         && s.flex_wrap == FlexWrap::Nowrap
-        && (s.flex_basis == LengthValue::Auto || s.flex_basis.is_percentage())
-        && (s.size[1] == LengthValue::Auto || is_full_height(s))
-        && s.max_size[1] == LengthValue::Auto;
+        && (s.flex_basis.is_auto() || s.flex_basis.is_percentage())
+        && (s.size[1].is_auto() || is_full_height(s))
+        && s.max_size[1].is_auto();
     [fills, fills && keeps_item_full(s)]
 }
 
@@ -176,6 +176,9 @@ fn self_only_style_change(
                 != (new_s.align_content == AlignContent::Normal))
         || (old_s.display != Display::Block && !old_s.display.is_flex_or_grid())
         || !old_s.same_outer(new_s, false)
+        // A flex container's parent goes by whether its row gap reads its height. The number of
+        // lengths that do does not show it: grid rows count too, and have no effect here.
+        || old_s.gap[1].reads_basis(calc) != new_s.gap[1].reads_basis(calc)
     {
         return false;
     }
@@ -399,6 +402,21 @@ impl SimpleTree {
         }
     }
 
+    /// Take a style that changes only where `k` is placed. `false` changes nothing.
+    fn place_only(&mut self, k: NodeKey, style: &alloc::rc::Rc<BoxStyle>, local: bool) -> bool {
+        let parent = self.parent(k);
+        let Some(p) = parent.filter(|&p| self.is_placement_only(k, p, style)) else {
+            return false;
+        };
+        let turn = self.turn;
+        let node = self.node_mut(k);
+        node.style = style.clone();
+        node.style_epoch = turn;
+        self.touch_mode(p, local);
+        self.bump_natural_gen();
+        true
+    }
+
     #[inline]
     fn adjust_maybe_crossed(
         &mut self,
@@ -469,8 +487,7 @@ impl SimpleTree {
     fn direction_decides_readers(&self, k: NodeKey) -> bool {
         self.children(k).iter().any(|&c| {
             let basis = self.style(c).flex_basis;
-            basis != LengthValue::Auto
-                && (basis.reads_basis(&self.calc) || may_read_basis(self, c, 1))
+            !basis.is_auto() && (basis.reads_basis(&self.calc) || may_read_basis(self, c, 1))
         })
     }
 
@@ -478,7 +495,7 @@ impl SimpleTree {
     fn has_given_height(&self, k: NodeKey) -> bool {
         let s = self.style(k);
         s.size[1].is_nonneg_finite_px()
-            && (s.flex_basis == LengthValue::Auto
+            && (s.flex_basis.is_auto()
                 || !self
                     .parent(k)
                     .is_some_and(|p| is_flex_column(self.style(p))))
@@ -715,9 +732,7 @@ impl SimpleTree {
         let local = crossed.is_some();
         let resized = self.style(k).same_but_for_pixels(&style);
         // Where a flex basis stands in for a pixel height, `notify_block_reader` has more to do.
-        if resized
-            && (style.flex_basis == LengthValue::Auto || !style.size[1].is_nonneg_finite_px())
-        {
+        if resized && (style.flex_basis.is_auto() || !style.size[1].is_nonneg_finite_px()) {
             #[cfg(debug_assertions)]
             self.assert_same_summary(k, &style);
             let turn = self.turn;
@@ -729,6 +744,13 @@ impl SimpleTree {
                 self.touch_local(p);
             }
             return StyleChangeKind::AffectsParent;
+        }
+        // Pixel insets read no basis, so a box that only moved has the dependencies it had.
+        let pixels = |v: LengthValue| matches!(v, LengthValue::Px(_));
+        let moved = core::iter::zip(self.style(k).inset, style.inset)
+            .all(|(a, b)| a == b || pixels(a) && pixels(b));
+        if moved && self.place_only(k, &style, local) {
+            return StyleChangeKind::PlacementOnly;
         }
         let readers = self.height_readers(k);
         let excused = excuses(self.style(k));
@@ -742,18 +764,8 @@ impl SimpleTree {
             && self.calc.expressions.is_empty())
         .then(|| self.style_meta(&style));
         let new = cached_meta.map_or_else(|| style.dependencies(&self.calc), |m| m.0);
-        if old == new {
-            if let Some(p) = self.parent(k) {
-                if self.is_placement_only(k, p, &style) {
-                    let turn = self.turn;
-                    let node = self.node_mut(k);
-                    node.style = style;
-                    node.style_epoch = turn;
-                    self.touch_mode(p, local);
-                    self.bump_natural_gen();
-                    return StyleChangeKind::PlacementOnly;
-                }
-            }
+        if old == new && !moved && self.place_only(k, &style, local) {
+            return StyleChangeKind::PlacementOnly;
         }
         let old_h = Self::style_hints(self.style(k), &self.calc, &old);
         let new_h =
@@ -1217,12 +1229,11 @@ impl SimpleTree {
                     || s.block.is_some()
                     || s.leaf_sizing.is_replaced()
                         && (s.size[0].is_auto_or_intrinsic()
+                            || s.size[0].is_stretch()
                             || s.size[0].reads_basis(calc)
                             || s.has_intrinsic_bounds(0)
-                            || s.flex_basis != LengthValue::Auto
-                            // The least width that a row shrinks it to follows its height.
-                            || s.flex_shrink != 0. && s.automatic_content_minimum(0))
-                        && (s.size[1] == LengthValue::Auto || deps.reads_basis(1, false))
+                            || !s.flex_basis.is_auto())
+                        && (s.size[1].is_auto() || deps.reads_basis(1, false))
                     || (matches!(s.display, Display::Flex | Display::InlineFlex)
                         && s.flex_direction.is_column()
                         && s.flex_wrap != FlexWrap::Nowrap)

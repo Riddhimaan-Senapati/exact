@@ -638,6 +638,25 @@ fn account_development_sites_belong_to_the_shown_mount() {
     }
 }
 
+/// A route may ask for something as it opens, and nothing else would send it.
+#[test]
+fn a_location_that_a_view_opens_wakes_the_host() {
+    use exact_apple_account_origin::{exact_account_view_free, exact_account_view_open};
+
+    let world = World::new();
+    let mut host = world.launch(Startup::Active);
+    host.sign_in("acct-a");
+    let wakes = host.signal.count();
+    let url = "/notes/other";
+    // SAFETY: the origin outlives the view, which is freed here, and `url` lives through the call.
+    unsafe {
+        let view = AccountOrigin::view((&mut host.origin).into());
+        assert!(exact_account_view_open(view, url.as_ptr(), url.len()));
+        exact_account_view_free(view);
+    }
+    assert!(host.signal.count() > wakes);
+}
+
 #[test]
 fn every_change_of_login_shows_a_new_mount_and_a_retired_one_is_refused() {
     let world = World::new();
@@ -1404,4 +1423,32 @@ fn app_source_globals_are_local_to_the_login() {
     host.sign_in(ACCOUNTS[1]);
     assert_eq!(host.account().1, ACCOUNTS[1]);
     check(&mut host);
+}
+
+#[cfg(all(target_vendor = "apple", exact_root_settings))]
+#[test]
+fn a_preference_follows_its_account_across_restarts() {
+    use exact_plan::Value;
+    let world = World::with_theme();
+    let mut keys = Vec::new();
+    let mut host = signed_out_cold(&world);
+    let check = |host: &mut Host, expected: &str| {
+        assert_eq!(host.engine().slot("theme"), Some(&Value::str(expected)));
+    };
+    for (account, chosen) in [("acct-a", "dark"), ("acct-b", "light")] {
+        host.sign_in(account);
+        keys.push(ClearTheme(host.origin.partition().unwrap()));
+        check(&mut host, "auto");
+        host.type_draft(chosen);
+        host.press("choose");
+        check(&mut host, chosen);
+        drop(host);
+        world.let_go();
+        host = world.launch(Startup::Active);
+        check(&mut host, chosen);
+        host.press("sign-out");
+        check(&mut host, "auto");
+    }
+    host.sign_in("acct-a");
+    check(&mut host, "dark");
 }

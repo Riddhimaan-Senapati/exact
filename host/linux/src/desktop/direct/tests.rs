@@ -115,6 +115,10 @@ fn seeded_keyboard_uses_each_shared_keymap_from_the_start() {
         map.masks(0, 0, 1, 0);
         assert!(map.shift());
         assert!(!map.translate(41).reserved);
+        for (locked, bits) in [(2, 64), (16, 128), (18, 192), (5, 0)] {
+            map.masks(0, 0, locked, 0);
+            assert_eq!(map.locks(), bits, "locked {locked}");
+        }
         map.masks(0, 0, 0, 0);
         assert!(!map.shift());
         assert_eq!(file.stream_position().unwrap(), offset);
@@ -295,5 +299,10 @@ fn seeded_dialog_retains_native_presentation() {
             "      scroll document height=90:\n        text \"Long\"\n"
         )));
         assert!(!supports(&plan(dialog)));
+        for command in ["requestFullscreen", "exitFullscreen"] {
+            let action = format!("component Page:\n  action turn:\n    {command}()\n");
+            let plan = format!("{prefix}{page}").replacen("component Page:\n", &action, 1);
+            assert!(!supports(&contract::compile(&plan).unwrap()), "{command}");
+        }
     }
 }

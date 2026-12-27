@@ -1084,11 +1084,12 @@ impl<P: Into<Motion> + 'static> Session<P> {
             self.engine.take_canvas_with_display(&mut self.display)?
         };
         let Some(frame) = frame else {
+            self.dirty |= crate::host::Media::follow(&mut self.media, &self.engine)?;
             return Ok(());
         };
         self.scene.apply(&frame.scene)?;
         if let Some(media) = self.media.as_deref_mut() {
-            *media = self.engine.image_and_vector_rows()?;
+            media.read(&self.engine)?;
         }
         self.backings.retain(|&(node, generation), _| {
             self.scene
@@ -1314,7 +1315,7 @@ impl<P: Into<Motion> + 'static> Backend for Session<P> {
         Ok(None)
     }
     #[cfg(feature = "commands")]
-    fn pick_files(&mut self, target: Target, wire: &str) -> Result<bool, String> {
+    fn pick_files(&mut self, target: Target, wire: Option<&str>) -> Result<bool, String> {
         let delivered = self.engine.pick_files(target.node, wire)?;
         if delivered {
             self.settle()?;
@@ -1409,7 +1410,7 @@ impl FieldEvents {
     ) -> Result<(), String> {
         let current = |t: Target| engine.node_generation(t.node) == Some(t.generation);
         match action {
-            Action::Editor(t, serial, entered) if current(t) => {
+            Action::Editor(t, serial, entered, other) if current(t) => {
                 if entered {
                     if self.active.is_some_and(|(_, n)| n >= serial) {
                         return Ok(());
@@ -1421,9 +1422,9 @@ impl FieldEvents {
                     }
                     self.active = None;
                 }
-                engine.terminal_focus(t.node, entered)?;
+                engine.terminal_focus(t.node, entered, other)?;
             }
-            Action::FieldKey(t, key)
+            Action::FieldKey(t, key, locks)
                 if current(t)
                     && self.active.is_some_and(|(active, _)| active == t)
                     && display
@@ -1431,7 +1432,7 @@ impl FieldEvents {
                         .get(&t.node)
                         .is_some_and(|m| m.has_key && !m.secure) =>
             {
-                engine.dispatch_terminal_key(Some(t.node), None, &key)?;
+                engine.dispatch_display_key(Some(t.node), None, &key, None, locks)?;
             }
             Action::Hover(t, over)
                 if current(t)
@@ -1458,9 +1459,12 @@ impl Display {
         let tx = input.clone();
         let keys = gtk4::EventControllerKey::new();
         keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
-        keys.connect_key_pressed(move |_, key, _, mods| {
+        keys.connect_key_pressed(move |keys, key, _, mods| {
             if let Some(name) = field_key(key, mods) {
-                let _ = tx.send(Action::FieldKey(target, name));
+                let locks = keys
+                    .current_event()
+                    .map_or(0, |event| native::aim::locks(&event));
+                let _ = tx.send(Action::FieldKey(target, name, locks));
             }
             glib::Propagation::Proceed
         });

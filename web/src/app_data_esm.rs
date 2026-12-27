@@ -3,7 +3,7 @@ use crate::control_emission::{choose, optional, pick};
 use crate::diagnostic::{reject_if, Refused};
 use crate::events::Template;
 use crate::{plan::Plan, resource::quote};
-use exact_js_ts_build::{GrantedCapabilities, MapWriter};
+use exact_js_ts_build::{GrantExport, GrantedCapabilities, MapWriter};
 use exact_plan::{ResourcesRow, TypeKind, TypesId};
 use oxc_ast::{ast, AstKind};
 use oxc_span::{GetSpan, SourceType, Span};
@@ -211,10 +211,11 @@ pub(crate) fn prepare(
         if let Some(error) = parsed.diagnostics.first() {
             return Err(format!("{name} failed to parse: {error}").into());
         }
-        if modules.is_empty() {
-            exact_js_ts_build::app_grant_export(&parsed.program, &mut grants)
-                .map_err(|e| e.message)?;
-        }
+        let granted = match modules.is_empty() {
+            true => exact_js_ts_build::app_grant_export(&parsed.program, &mut grants)
+                .map_err(|e| e.located(&name, source))?,
+            false => None,
+        };
         let semantic = oxc_semantic::SemanticBuilder::new()
             .with_build_nodes(true)
             .build(&parsed.program)
@@ -244,15 +245,15 @@ pub(crate) fn prepare(
         };
         if !type_only {
             let mut positions = maps.as_ref().map(|_| MapWriter::default());
-            let module = transpile_and_admit(&semantic, grants, link, positions.as_mut()).map_err(
-                |reason| {
-                    if modules.is_empty() {
-                        reason
-                    } else {
-                        format!("{name}: {reason}")
-                    }
-                },
-            )?;
+            let module =
+                transpile_and_admit(&semantic, (grants, granted), link, positions.as_mut())
+                    .map_err(|reason| {
+                        if modules.is_empty() {
+                            reason
+                        } else {
+                            format!("{name}: {reason}")
+                        }
+                    })?;
             if let (Some(maps), Some(positions)) = (&mut maps, positions) {
                 maps.push(positions.finish(&name));
             }
@@ -532,7 +533,7 @@ fn check_object_pattern_purity(
 
 fn transpile_and_admit(
     semantic: &oxc_semantic::Semantic<'_>,
-    grants: GrantedCapabilities,
+    (grants, granted): (GrantedCapabilities, Option<GrantExport>),
     mut resolve_import: impl FnMut(&str, Vec<String>) -> Result<String, String>,
     positions: Option<&mut MapWriter>,
 ) -> Result<(String, BTreeSet<String>), String> {
@@ -603,7 +604,13 @@ fn transpile_and_admit(
                     }
                 }
                 ast::Declaration::VariableDeclaration(v) => {
-                    check_top_const_decls(v, &mut consts)?;
+                    let start = decl.span.start as usize;
+                    if granted.as_ref().is_some_and(|g| g.range.start == start) {
+                        // Its value has been read, so it is constant.
+                        consts.insert("grants".to_owned());
+                    } else {
+                        check_top_const_decls(v, &mut consts)?;
+                    }
                     for d in &v.declarations {
                         if let ast::BindingPattern::BindingIdentifier(id) = &d.id {
                             exports.insert(id.name.as_str().to_owned());
@@ -1031,7 +1038,8 @@ pub(crate) fn resource_row(plan: &Plan, row: &ResourcesRow) -> Result<String, St
     let source_name = plan.str(row.source);
     let encoded_args = arguments(plan, row)?;
     let gates = crate::resource::sources::gates(plan, row)?;
-    let decode = crate::resource::decode(plan, row.ty, "v", Some(plan.str(row.name)))?;
+    let app = crate::resource::sources::app_reply(plan, row);
+    let decode = crate::resource::sources::decode_app(plan, row.ty, plan.str(row.name), app)?;
     // Use the same provider lookup as the dispatcher. Loading app.ts does
     // not make package operations exports of that module on a refresh.
     // A page can close this gate. Calls sharing its module also need to
@@ -1079,10 +1087,10 @@ pub(crate) fn runtime(plan: &Plan) -> String {
     let mut providers = Vec::new();
     for name in &module.exports {
         if let Some(row) = plan.module_named(name) {
-            let extension = quote(plan.str(row.extension));
+            let extension = quote(crate::modules::row_name(plan, row));
             let operation = quote(plan.str(row.declared));
             providers.push(format!(
-                "[{}]:(...a)=>$modHost.call({extension},{operation},a).then(answer)",
+                "[{}]:(a,signal)=>$modHost.call({extension},{operation},a?[a]:[],signal).then(answer)",
                 quote(name)
             ));
         }
@@ -1218,9 +1226,12 @@ pub(crate) fn runtime(plan: &Plan) -> String {
         }
     });
     let misfit = crate::resource::sources::misfit(plan);
+    let fields = optional(crate::resource::sources::app_records(plan), || {
+        crate::resource::sources::engine_words(plan, crate::resource::sources::APP_FIELDS.into())
+    });
     // Rollback replaces the pending row. Mark its spent answer before the recovery snapshot.
     format!(
-        "{stream}function $appMessage(e){{try{{return String(e?.message??e)}}catch{{return 'module failure'}}}}\
+        "{stream}{fields}function $appMessage(e){{try{{return String(e?.message??e)}}catch{{return 'module failure'}}}}\
          function $appCode(e){{try{{for(let o=e,n=0;o&&(typeof o==='object'||typeof o==='function')&&n<32;n++,o=Object.getPrototypeOf(o)){{const d=Object.getOwnPropertyDescriptor(o,'code');if(d)return 'value' in d&&typeof d.value==='string'&&/^[\\x21-\\x7e]{{1,64}}$/.test(d.value)?d.value:'error';}}}}catch{{}}return 'error';}}\
          let $appMod=null,$appModP=null,{counter}$appPending=[];\
          {dispatch}{loader}\
@@ -1313,6 +1324,25 @@ pub(crate) fn wire(plan: &Plan, mut runtime: String, delivery: bool) -> Result<S
                 let call = crate::test_hooks::source_call(plan, "appSource", "args", call, "entry");
                 runtime.patch(original, &call)?;
             }
+        }
+        let exports = &plan.facts.app_module.exports;
+        let packages = exports.iter().any(|name| plan.module_named(name).is_some());
+        if packages && runtime.contains("async function appMutationStart(") {
+            // A cancelled mutation aborts its package call.
+            runtime.patch(
+                "const call = module[appSource];",
+                "const run=module[appSource],\
+                 call=Object.hasOwn($packageCalls,appSource)?options=>run(options,(entry.controller??=new AbortController()).signal):run;",
+            )?;
+        }
+        if crate::resource::sources::app_records(plan)
+            && runtime.contains("function appMutationReply(")
+        {
+            let app = choose(packages, "!Object.hasOwn($packageCalls,source)", "1");
+            runtime.patch(
+                ".decode(reply.value)",
+                &format!(".decode(reply.value,{app})"),
+            )?;
         }
         if crate::resource::sources::keyed(plan) {
             runtime.after("function gates(){", "$appPending=[];")?;

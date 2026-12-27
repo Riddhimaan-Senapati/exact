@@ -16,10 +16,12 @@ use exact_plan::{Items, Plan, RoutePresentation, Value};
 pub use exact_route::{
     active_split_layout, back, compute_column_rects, encode_uri_component, go, open,
     project_stacks_for_viewport, project_stacks_with_presentation_requests, replace_entity, reset,
-    top, ActiveSplitLayout, ColumnRect, Entry, HingeRect, ProjectedVisit, Router, SplitSpec,
-    StackPresentation, Table, ViewportGeometry, WidthClass, PLACEHOLDER_VISIT_BIT,
+    top, ActiveSplitLayout, ColumnRect, Entry, HingeRect, PaneRequest, ProjectedVisit, Router,
+    SplitPanes, SplitSpec, StackPresentation, Table, ViewportGeometry, WidthClass, PANES,
+    PLACEHOLDER_VISIT_BIT,
 };
 use exact_route::{loc, Tab};
+use exact_sort::SmallSort;
 
 /// Admit a document load or restore from outside the app on the web.
 /// A fragment belongs to the browser and is not passed here; supply the path and query.
@@ -310,7 +312,7 @@ impl Routes {
             exact_route::CheckedTable::new(route_table(p), indexed).map_err(|e| e.message)?;
         let names: Vec<String> = table.param_names().into_iter().map(str::to_owned).collect();
         let mut param_order: Vec<usize> = (0..names.len()).collect();
-        param_order.sort_by(|&a, &b| names[a].cmp(&names[b]));
+        param_order.small_sort_by(|&a, &b| names[a].cmp(&names[b]));
         let queries = p
             .query_params
             .iter()
@@ -356,7 +358,7 @@ impl Routes {
                 default_value: (!raw_default.is_empty()).then(|| Box::from(raw_default)),
             });
         }
-        typed_params.sort_by_key(|tp| tp.route_index);
+        typed_params.small_sort_by_key(|tp| tp.route_index);
         let mut presentations = Vec::with_capacity(p.routes.len());
         let mut detents = Vec::with_capacity(p.routes.len());
         for r in &p.routes {
