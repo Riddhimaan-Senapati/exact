@@ -626,7 +626,10 @@ fn run_case<T>(
             );
             result.unknown = Some((table.active_step, reason));
         } else {
-            result.failures = table.unmet();
+            // A test that stopped did not reach the steps that its other answers wait for.
+            if result.unknown.is_none() {
+                result.failures = table.unmet();
+            }
             if let Err(why) = steps {
                 table.error(why);
             }
