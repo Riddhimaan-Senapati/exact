@@ -20,7 +20,12 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 #[cfg(all(feature = "form-controls", not(exact_core_no_std)))]
 mod desktop {
     use super::*;
+    use exact_plan::EventKind;
     use exact_scene::Snapshot;
+
+    /// What a file input's `error` action gets when the chosen files could not be copied.
+    /// It names no path and no error of the system.
+    pub(crate) const COPY_FAILED: &str = "copy-failed";
 
     /// The options for the next file dialog. As in a browser, a change leaves an open one alone.
     #[derive(Clone, Debug, PartialEq, Eq)]
@@ -118,6 +123,33 @@ mod desktop {
     }
 
     pub use exact_engine_api::FieldChoice as Choice;
+    fn text(scene: &Snapshot, node: u32) -> &str {
+        let row = scene.row::<exact_scene::Text>(node);
+        row.map_or("", |(_, text)| text)
+    }
+
+    /// The options of a `select` or a `datalist`.
+    pub fn options(scene: &Snapshot, node: u32) -> Option<Vec<Choice>> {
+        let options = scene.item(node)?.children.iter().map(|&child| {
+            let item = scene.item(child)?;
+            let title = text(scene, child);
+            let label = scene.row::<exact_scene::Label>(child);
+            let label = label.map_or(title, |(_, label)| label);
+            let value = label.split_once('\0').map_or(label, |(value, _)| value);
+            Some(Choice {
+                node: child,
+                generation: item.node.generation,
+                title: title.to_owned(),
+                value: value.to_owned(),
+                // The host judges the select, so an option answers only for itself.
+                enabled: item.node.flags
+                    & (exact_scene::flag::DISABLED | exact_scene::flag::AUTHOREDINERT)
+                    == 0,
+            })
+        });
+        options.collect()
+    }
+
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct Choices {
         pub options: Vec<Choice>,
@@ -129,32 +161,11 @@ mod desktop {
             if Kind::of(control.node.kind) != Some(Kind::Select) {
                 return None;
             }
-            let text = |id| {
-                scene
-                    .row::<exact_scene::Text>(id)
-                    .map_or("", |(_, text)| text)
-            };
-            let mut options = Vec::new();
-            for &child in &control.children {
-                let item = scene.item(child)?;
-                let title = text(child);
-                let label = scene.row::<exact_scene::Label>(child);
-                let label = label.map_or(title, |(_, label)| label);
-                let value = label.split_once('\0').map_or(label, |(value, _)| value);
-                options.push(Choice {
-                    node: child,
-                    generation: item.node.generation,
-                    title: title.to_owned(),
-                    value: value.to_owned(),
-                    // The host judges the select, so an option answers only for itself.
-                    enabled: item.node.flags
-                        & (exact_scene::flag::DISABLED | exact_scene::flag::AUTHOREDINERT)
-                        == 0,
-                });
-            }
+            let options = options(scene, node)?;
+            let value = text(scene, node);
             let selected = options
                 .iter()
-                .position(|c| c.value == text(node))
+                .position(|c| c.value == value)
                 .or_else(|| options.iter().position(|c| c.enabled))
                 .or_else(|| (!options.is_empty()).then_some(0));
             Some(Self { options, selected })
@@ -209,6 +220,7 @@ mod desktop {
     }
     impl CoreEngine {
         /// Import metadata travels through the same Picked decoder as native control events.
+        /// An empty `value` reports a failed copy: `false` means that no action heard of it.
         pub fn pick_files(&mut self, node: u32, value: &str) -> Result<bool, String> {
             let Some(target) = self.form_target(node) else {
                 return Ok(false);
@@ -219,7 +231,18 @@ mod desktop {
             {
                 return Ok(false);
             }
-            if self.change_control(target, value, true)? {
+            if value.is_empty() {
+                let kind = EventKind::Error;
+                let listener = self
+                    .live_native_slot(target, true)
+                    .filter(|&id| self.session.as_ref().unwrap().handler(id, kind).is_some());
+                let Some(id) = listener else {
+                    return Ok(false);
+                };
+                self.dispatch_control(id, kind, &[Value::str(COPY_FAILED)])?;
+                return Ok(true);
+            }
+            if self.change_control(target, value, &COMMITTED)? {
                 return Ok(true);
             }
             // A file button can display its selection without an app handler.
@@ -236,20 +259,17 @@ mod desktop {
             let Some(target) = self.choice_target(node, choice)? else {
                 return Ok(false);
             };
-            self.change_control(target, &choice.value, true)
+            self.change_control(target, &choice.value, &COMMITTED)
         }
 
         pub(super) fn change_control(
             &mut self,
             target: Target,
             value: &str,
-            commit: bool,
+            events: &[EventKind],
         ) -> Result<bool, String> {
             let mut delivered = false;
-            for kind in [exact_plan::EventKind::Input, exact_plan::EventKind::Change] {
-                if !commit && kind == exact_plan::EventKind::Change {
-                    break;
-                }
+            for &kind in events {
                 let Some(id) = self.live_native_slot(target, true) else {
                     break;
                 };
@@ -264,29 +284,41 @@ mod desktop {
                 let Some((payload, record)) = self.control_value(id, value) else {
                     break;
                 };
-                let sample = self.sample_turn_clock();
-                let changed = self
-                    .session
-                    .as_mut()
-                    .unwrap()
-                    .dispatch_at_args(id, kind, &[payload, record], sample)
-                    .map_err(|e| format!("control dispatch failed: {e:?}"))?;
-                // Nothing on Android commits window requests and resets after this.
-                #[cfg(exact_native)]
-                {
-                    let windows = self.project_changes(&changed, false);
-                    self.apply_changes(windows);
-                }
-                #[cfg(not(exact_native))]
-                self.after_companion_event(&changed);
+                self.dispatch_control(id, kind, &[payload, record])?;
                 delivered = true;
             }
             Ok(delivered)
         }
+
+        fn dispatch_control(
+            &mut self,
+            id: exact_core::SlotId,
+            kind: EventKind,
+            args: &[Value],
+        ) -> Result<(), String> {
+            let sample = self.sample_turn_clock();
+            let changed = self
+                .session
+                .as_mut()
+                .unwrap()
+                .dispatch_at_args(id, kind, args, sample)
+                .map_err(|e| format!("control dispatch failed: {e:?}"))?;
+            // Nothing on Android commits window requests and resets after this.
+            #[cfg(exact_native)]
+            {
+                let windows = self.project_changes(&changed, false);
+                self.apply_changes(windows);
+            }
+            #[cfg(not(exact_native))]
+            self.after_companion_event(&changed);
+            Ok(())
+        }
     }
 }
+#[cfg(all(feature = "form-controls", exact_dynamic_host, not(exact_native)))]
+pub(crate) use desktop::COPY_FAILED;
 #[cfg(all(feature = "form-controls", not(exact_core_no_std)))]
-pub use desktop::{Choice, Choices, FileInput, Picker};
+pub use desktop::{options, Choice, Choices, FileInput, Picker};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum FormState {
     Toggle {
@@ -304,6 +336,11 @@ pub enum FormState {
 #[cfg(all(feature = "form-controls", not(exact_core_no_std)))]
 pub use exact_engine_api::ControlEdit;
 
+/// What an edit that ends at once sends.
+#[cfg(all(feature = "form-controls", not(exact_core_no_std)))]
+pub(crate) const COMMITTED: [exact_plan::EventKind; 2] =
+    [exact_plan::EventKind::Input, exact_plan::EventKind::Change];
+
 #[cfg(all(feature = "form-controls", not(exact_core_no_std)))]
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     CoreEngine<DATA, EDITS, ROUTES, SELECT>
@@ -317,40 +354,91 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         ))
     }
 
-    pub fn form_state(&self, node: u32) -> Option<FormState> {
+    fn form_row<R>(
+        &self,
+        node: u32,
+        read: impl FnOnce(Kind, &exact_core::scene_delta::Properties) -> Option<R>,
+    ) -> Option<R> {
         let target = self.form_target(node)?;
         let session = self.session.as_ref()?;
         let slot = session.shown_target(&self.view.numbers, node, target.generation)?;
         let (kind, _) = self.view.sites.site(session.core(), slot)?;
         let reader = session.reader();
-        FormState::read(kind, &reader.get(slot)?.properties)
+        read(kind, &reader.get(slot)?.properties)
     }
-    pub(super) fn control_edit(&self, node: u32, edit: ControlEdit) -> Option<(String, bool)> {
-        match (self.form_state(node)?, edit) {
+
+    pub fn form_state(&self, node: u32) -> Option<FormState> {
+        self.form_row(node, FormState::read)
+    }
+
+    /// The id of the `datalist` that a control names.
+    pub fn suggestion_list(&self, node: u32) -> Option<String> {
+        self.form_row(node, |_, properties| {
+            let set = properties.carried()?;
+            let id = crate::carried::column_text(set.as_ref(), PropId::List)?;
+            Some(id.with_str(str::to_owned))
+        })
+    }
+
+    /// The value of an edit and the events that it sends.
+    pub(super) fn control_edit(
+        &self,
+        node: u32,
+        edit: ControlEdit,
+    ) -> Option<(String, &'static [exact_plan::EventKind])> {
+        use exact_plan::EventKind::Change;
+        let (value, events): (f64, &[_]) = match (self.form_state(node)?, edit) {
             (FormState::Toggle { checked, .. }, ControlEdit::Toggle) => {
-                Some(((!checked).to_string(), true))
+                return Some(((!checked).to_string(), &COMMITTED));
             }
-            (FormState::Range { .. }, ControlEdit::Adjust { value, commit })
-                if value.is_finite() =>
-            {
-                Some((value.to_string(), commit))
+            (FormState::Range { .. }, ControlEdit::Adjust { value, commit }) => {
+                (value, &COMMITTED[..1 + usize::from(commit)])
             }
-            _ => None,
-        }
+            (FormState::Range { .. }, ControlEdit::Commit(value)) => (value, &[Change]),
+            _ => return None,
+        };
+        value.is_finite().then(|| (value.to_string(), events))
     }
 
     pub fn edit_control(&mut self, node: u32, edit: ControlEdit) -> Result<bool, String> {
         let Some(target) = self.form_target(node) else {
             return Ok(false);
         };
-        let Some((value, commit)) = self.control_edit(node, edit) else {
+        let Some((value, events)) = self.control_edit(node, edit) else {
             return Ok(false);
         };
-        self.change_control(target, &value, commit)
+        self.change_control(target, &value, events)
     }
 }
 
 impl FormState {
+    /// The nearest value that a range can hold.
+    #[cfg(feature = "form-controls")]
+    pub fn stop(&self, value: f64) -> f64 {
+        match *self {
+            Self::Range { min, max, step, .. } => {
+                crate::carried::sanitize_range_value(min, max, step, value)
+            }
+            Self::Toggle { .. } => value,
+        }
+    }
+
+    /// The suggestions that a range can hold, in order. Any other one has no place on its track.
+    #[cfg(all(feature = "form-controls", not(exact_core_no_std)))]
+    pub fn marks(&self, suggestions: &[Choice]) -> Vec<f64> {
+        let Self::Range { min, max, .. } = *self else {
+            return Vec::new();
+        };
+        let enabled = suggestions.iter().filter(|c| c.enabled);
+        let numbers = enabled.filter_map(|c| c.value.trim().parse::<f64>().ok());
+        let mut marks: Vec<_> = numbers
+            .filter(|n| (min..=max).contains(n) && (self.stop(*n) - n).abs() < 1e-9)
+            .collect();
+        marks.sort_by(f64::total_cmp);
+        marks.dedup();
+        marks
+    }
+
     pub(super) fn read(
         kind: Kind,
         properties: &exact_core::scene_delta::Properties,

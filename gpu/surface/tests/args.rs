@@ -13,12 +13,17 @@ struct Terminal {
     argued: Vec<Args>,
     unsent: usize,
     draws: usize,
+    waker: Option<Waker>,
 }
 impl Surface for Terminal {
     const ARGS: &'static [Arg] = DECLARED;
     const PIPELINES: &'static [Pipeline] = &[];
-    fn new(_cx: &mut Cx) -> Result<Self, Refusal> {
-        Ok(Self::default())
+    fn new(cx: &mut Cx) -> Result<Self, Refusal> {
+        let waker = Some(cx.waker());
+        Ok(Self {
+            waker,
+            ..Self::default()
+        })
     }
     fn device(&mut self, _gpu: &mut Gpu<'_>) -> Result<(), Refusal> {
         Ok(())
@@ -108,13 +113,29 @@ fn a_message_without_room_is_full_and_the_ones_before_it_arrive() {
 }
 
 #[test]
+fn a_thread_sends_without_a_draw_also_while_the_surface_is_hidden() {
+    let mut stage = mounted();
+    let waker = stage.surface().waker.clone().unwrap();
+    for (hidden, text) in [(false, "title"), (true, "ended")] {
+        stage.hide(hidden);
+        stage.run(FRAME).unwrap();
+        let (draws, waker) = (stage.surface().draws, waker.clone());
+        let thread = std::thread::spawn(move || waker.send(text));
+        assert_eq!(thread.join().unwrap(), Ok(()));
+        stage.run(FRAME).unwrap();
+        assert_eq!(stage.surface().draws, draws);
+        assert_eq!(messages(&mut stage), [text]);
+    }
+}
+
+#[test]
 fn a_host_that_takes_no_message_holds_up_no_send() {
     let told = Arc::new(AtomicUsize::new(0));
     let count = told.clone();
     let link = Link::new(Arc::new(move || {
         count.fetch_add(1, SeqCst);
     }));
-    let mut runner = Runner::<Terminal>::new(|| {}, link.clone()).unwrap();
+    let mut runner = Runner::<Terminal>::new(|| {}, link.clone(), || Box::new(Boxes)).unwrap();
     let (done, unsent) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         runner.input(Input::Message(&",".repeat(MAX_MESSAGES)));

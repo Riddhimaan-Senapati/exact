@@ -24,13 +24,13 @@ nothing.
 | `saveFile` | With an app module | No | No | Text only | No | Text only |
 | `setScheme` | Yes | Yes | Yes | Yes | Yes | Yes |
 | [`setLocale`](../contract/reference/docs/contract-grammar.md#formatting-by-locale) | Live standalone pages | Yes | Yes | Yes | Yes | Yes |
-| `haptic` | Yes | Yes | Yes | Accepted | Accepted | No |
+| `haptic` | Yes | Yes | Yes | Yes | Accepted | No |
 | `wakelock` attribute | No | Yes | Yes | Yes | No | No |
-| `orientationlock` attribute | No | Yes | No | No | No | No |
+| `orientationlock` attribute | No | Yes | Yes | No | No | No |
 | `video` element | Yes | Yes | Yes | Yes | No | No |
 | `audio` element | Yes | Standalone only | Yes | No | No | No |
-| Live activities | No | Accepted | Accepted | Accepted | Yes | Accepted, but `exactActivities` is refused |
-| Account sign-in | Yes | Yes | Yes | One window (unverified) | Yes | No |
+| Live activities | No | [Push-to-start token](#start-an-activity-by-push-on-ios) | Accepted | Accepted | Yes | Accepted, but `exactActivities` is refused |
+| Account sign-in | Yes | Yes | Yes | Yes (unverified) | Yes | No |
 
 ## Read the time, the screen and the page
 
@@ -62,13 +62,17 @@ component App:
   and display preferences.
 - `exactPage()` gives the platform and whether the page is visible or has
   focus. On the web, it also tells you whether the browser is online.
-  In a view, `if page.platform == "web":` keeps its content out of the
-  other hosts' builds. In an attribute or a derive, a build has only its
-  host's value of `page.platform == "web" ? a : b`.
+  In a view or an action, `if page.platform == "web":` keeps its content or
+  its statements out of the other hosts' builds. In an attribute or a derive,
+  a build has only its host's value of `page.platform == "web" ? a : b`.
 
-  Write only that comparison, with `==` or `!=`. A longer condition such as
-  `page.platform == "web" && wide` keeps the content in every build. Put
-  `if wide:` inside the platform `if` instead.
+  Write the comparison with `==` or `!=`, or as a `case` of
+  `match page.platform:`. You can add a condition with `&&`, as in
+  `if page.platform == "web" && wide:`. To name two hosts, join two
+  comparisons with `||`, as in
+  `page.platform == "ios" || page.platform == "macos"`.
+
+  Use this for [a package that some hosts lack](PACKAGES.md#call-a-package-on-some-platforms-only).
 
   `exact test`, `exact open` and `exact verify` answer `"web"` on every
   machine. [`exact test --target ios`](../docs/site/pages/testing.md#run-the-tests-as-another-platform)
@@ -109,9 +113,11 @@ browser that does not report week data gives 7.
 | `safeAreaTop`, `safeAreaRight`, `safeAreaBottom`, `safeAreaLeft` | `number` | Web, iOS, Android, macOS | 0 |
 | `keyboardHeight` | `number` | Web, iOS, Android | 0 |
 | `prefersColorScheme` | `string` | Web, iOS, macOS | `"light"` |
-| `prefersReducedMotion` | `bool` | Web, iOS, Android | `false` |
-| `prefersReducedTransparency` | `bool` | Web, iOS | `false` |
-| `prefersContrast` | `string` | Web, iOS | `"no-preference"` |
+| `prefersReducedMotion` | `bool` | Web, iOS, macOS, Android, Linux | `false` |
+| `prefersReducedTransparency` | `bool` | Web, iOS, macOS | `false` |
+| `prefersContrast` | `string` | Web, iOS, macOS | `"no-preference"` |
+| `differentiateWithoutColor` | `bool` | iOS, macOS | `false` |
+| `showBorders` | `bool` | iOS 26.1 and macOS 26.1 or later | `false` |
 | `screenReader` | `string` | iOS and macOS (`"on"` or `"off"`) | `"unknown"` |
 | `accessibilityTextSize` | `bool` | iOS | `false` |
 | `arrangementAvailable` | `bool` | iOS 27.1 or later | `false` |
@@ -179,7 +185,7 @@ instead of reading it. Standalone iOS, macOS and Android apps without
 collections can also follow the network with `networkChanges()` from
 [`@exact/device`](PACKAGES.md#exactdevice) and [ask the server again after a
 reconnect](PACKAGES.md#send-again-after-a-reconnect). On iOS, the app must
-also omit Canvas drawers and `worlds`.
+also omit Canvas drawers, `surfaces` and `worlds`.
 
 On iOS, `visibilityState` is `"hidden"` while the window's
 [scene](https://developer.apple.com/documentation/uikit/uiscene/activationstate-swift.enum)
@@ -513,7 +519,8 @@ component App:
   open a tab or window.
 - On Android, it opens as a separate task. macOS and Linux open a window.
 - On iOS, an iPad app built with the standalone `core` host opens a second
-  scene. Any other iOS app opens the route in the current window. See
+  scene. An app that `exact build ios` stamps onto a prebuilt host and any
+  app on an iPhone open the route in the current window. See
   [Build the app](../docs/site/pages/platforms/ios.md#build-the-app).
 
 ## Save a file
@@ -564,6 +571,9 @@ Selection and impacts request one pulse, success and warning request two,
 and error requests three. The browser and device decide whether to
 vibrate.
 
+On macOS, the command plays one of three trackpad patterns, on a Mac that has
+a haptic trackpad.
+
 On Android, the command plays the closest system effect. It needs no
 permission and follows the phone's touch feedback setting.
 
@@ -597,15 +607,15 @@ app has focus. Hiding, fully covering or minimizing the window withdraws
 its request.
 
 On iOS and macOS, `exact check` refuses `wakelock` if the app declares an
-origin collection or has a nonempty `worlds` object in `app.json`. On iOS,
-it also refuses `wakelock` if the app has both a `canvas` element and a
-`data/Cargo.toml` file.
+origin collection or has a nonempty `surfaces` or `worlds` object in
+`app.json`. On iOS, it also refuses `wakelock` if the app has both a `canvas`
+element and a `data/Cargo.toml` file.
 
 ## Lock the screen orientation
 
-In a standalone iOS app, set `orientationlock` on an element to request
-an orientation while the element is displayed on a visible route. iOS
-can decline to rotate.
+In a standalone iOS app or an Android app, set `orientationlock` on an
+element to request an orientation while the element is displayed on a
+visible route. The system can decline to rotate.
 
 ```contract
 component App:
@@ -615,17 +625,23 @@ component App:
 ```
 
 `"portrait"` and `"landscape"` each allow both rotations. Add `-primary`
-or `-secondary` to pick one. `"natural"` requests upright portrait.
-`"current"` keeps the orientation the screen has when the request begins.
-If iOS hasn't reported one yet, Exact waits for the first reading.
-`"any"` adds no restriction. Hiding the element, removing it or setting
-`"none"` withdraws the request.
+or `-secondary` to pick one. `"natural"` requests upright portrait on iOS.
+On Android it requests the display's natural orientation, which is landscape
+on many tablets. `"current"` keeps the orientation the screen has when the
+request begins. If the system hasn't reported one yet, Exact waits for the
+first reading. `"any"` adds no restriction. Hiding the element, removing it
+or setting `"none"` withdraws the request.
 
-Requests can only narrow the orientations the app and device allow.
-On iPhone, `orientation` in `app.json` limits that set. On iPad, the app
-allows all four orientations by default. If no allowed orientation
-satisfies every visible request, the app ignores the requests until
-the conflict clears.
+Requests can only narrow the orientations the app and device allow. On
+iPhone and Android, `orientation` in `app.json` limits that set. On iPad, the
+app allows all four orientations by default. If no allowed orientation
+satisfies every visible request, the app ignores the requests until the
+conflict clears.
+
+Android ignores requests in split screen. [From Android
+16](https://developer.android.com/about/versions/16/behavior-changes-16), it
+also ignores them on displays at least 600dp wide, such as a tablet or an
+unfolded foldable. Lay the screen out for both orientations there.
 
 If `app.json` sets `orientation` to `"landscape"`, `exact check` rejects
 the portrait example above with `orientationlock-outside-manifest`.
@@ -683,10 +699,50 @@ component App:
 ```
 
 The web also accepts `poster`, `preload`, `crossorigin`, `controlslist`,
-`disableremoteplayback`, `disablepictureinpicture`, `preservesPitch` and
-`playbackVisibilityThreshold` on `video`. `exact check` refuses them for
-iOS, macOS and Android, except that iOS and macOS accept
-`disablepictureinpicture`.
+`disableremoteplayback`, `disablepictureinpicture`, `preservesPitch`,
+`playbackVisibilityThreshold`, `startTime` and `endTime` on `video`.
+`exact check` refuses them for iOS, macOS and Android, except that iOS and
+macOS accept `disablepictureinpicture`.
+
+`startTime` and `endTime` play one part of a file on the web. A character
+can keep all its moves in one file and go from one to the next:
+
+```contract
+component App:
+  state from = 0
+  state to = 2.5
+  state repeats = true
+  action idle:
+    from = 0
+    to = 2.5
+    repeats = true
+  action wave:
+    from = 2.5
+    to = 5
+    repeats = false
+  view:
+    column:
+      video "assets/character.mp4" muted=true autoplay=true startTime=from endTime=to loop=repeats ended=idle
+      button "Wave" press=wave
+```
+
+The wave starts when the idle part ends. `ended` fires then, and the
+action sets the idle part as the next one, so the character never stops.
+
+Both are positions in the file, in seconds. The part starts with the
+picture that the file shows at `startTime` and ends with the last one
+before `endTime`. Without `startTime` the part starts with the file, and
+without `endTime` it ends with it. Do not add `controls`, because they
+show the whole file.
+
+- While the video plays, a new part starts when the current one ends. A
+  part that starts where the last one ended goes on without a cut.
+  Before any other part, the last frame can stay for a frame or two.
+- To start the new part at once, also call `fastSeek` with a time in it.
+- `loop=true` repeats the part until you set a new one.
+- `ended` fires each time a part ends and does not repeat. If no other
+  part is set by then, the video first pauses on the last frame. It goes
+  on when you set a new part.
 
 A person can [float a video](../web/INTERACTIONS.md#float-a-video) above
 other apps on the web, iOS and macOS.
@@ -723,9 +779,9 @@ Playback resumes on return.
 To follow the sound, take the position from `timeupdate`. It fires about
 four times a second while the sound plays, and once after a move and at a
 pause. `durationchange` gives the length. Both are in seconds. On the
-web and in a standalone iOS app, `fastSeek` moves an `audio` or a `video`
-each time it runs and leaves a paused one paused. A standalone Mac app
-moves a `video` with it:
+web, on Android and in a standalone iOS app, `fastSeek` moves an `audio`
+or a `video` each time it runs and leaves a paused one paused. A
+standalone Mac app moves a `video` with it:
 
 ```contract
 component App:
@@ -756,10 +812,14 @@ player.
 
 On Android, bind `src`, `paused`, `autoplay`, `loop`, `muted`, `volume`,
 `playbackRate` and `metadata`, and handle the same events. `exact check`
-refuses `currentTime` there. Playback pauses while another page covers the
-element, and `pause` does not fire. A modal sheet leaves it playing, and an
-`audio` in a `dialog` plays only while the dialog is open.
+refuses `currentTime` there. Call `fastSeek` instead, also before the
+sound has loaded. Playback pauses while another page covers the element,
+and `pause` does not fire. A modal sheet leaves it playing, and an `audio`
+in a `dialog` plays only while the dialog is open.
 A bundled file must be `.mp3`, `.m4a`, `.aac`, `.wav`, `.flac` or `.ogg`.
+
+On the web, iOS and Android, a level bar or a mouth can
+[follow how loud the sound is](PACKAGES.md#show-the-level-of-a-playing-sound).
 
 ### Keep listening in the background
 
@@ -835,6 +895,102 @@ read the running activities with `exactActivities()`. Linux shows each
 local (non-push) activity in a desktop window. The [Caltrain
 example](../apps/caltrain/app.contract) uses all four.
 
+### Start an activity by push on iOS
+
+A server can ask iOS to start a Live Activity while the app is closed. It
+needs the app's push-to-start token and the names of what it starts. Add
+`"push": true` to the entry in `live_activities`, and read both with
+`exactActivities()`.
+
+An iOS build does not contain what draws an activity yet, so an activity
+that a push starts shows nothing, and `linked` is `false`. Use the token to
+prepare your server.
+
+```contract
+type PushStart = {
+  kind: string,
+  generation: string,
+  shape: string,
+}
+
+type Activities = {
+  linked: bool,
+  frequentPushesEnabled: bool,
+  pushToStartToken: string?,
+  pushToStartActivities: PushStart[],
+}
+
+source savePushStart(token: string, activities: PushStart[]) -> bool:
+  url "https://api.example.com/push-starts"
+  method "POST"
+  body json
+
+component App:
+  resource activities = exactActivities() as shape Activities
+  mutation saved as shape bool
+  derive token = activities.pushToStartToken ?? ""
+  action save:
+    send saved = savePushStart(token, activities.pushToStartActivities)
+  task register when token != "" key=token:
+    after(1, save)
+  view:
+    text (token == "" ? "No token yet" : "The server has the token")
+```
+
+- `pushToStartToken` is a hex string. iOS 17.2 or later gives it, up to a
+  minute or more after the first launch, and the app reads each new one while
+  it runs. It is absent before that and while Live Activities are off for the
+  app. The task of the example runs again for each new token, so the server
+  always has the last one.
+- `pushToStartActivities` has one item for each entry with `"push": true`.
+  `shape` changes when a field of the entry's `state` type changes, and
+  `generation` when anything that the activity draws changes.
+- `frequentPushesEnabled` tells whether the person allows frequent updates.
+  iOS asks for them only with `"frequent": true` in the entry.
+- The build signs the `aps-environment` entitlement. A development build
+  takes pushes from the sandbox server of APNs.
+
+The server sends [a push of type
+`liveactivity`](https://developer.apple.com/documentation/activitykit/starting-and-updating-live-activities-with-activitykit-push-notifications)
+to the token, with the topic `<bundle id>.push-type.liveactivity`. Copy an
+item of `pushToStartActivities` into `attributes`. `state` holds every field
+of the state type, with `null` for an absent one:
+
+```json
+{
+  "aps": {
+    "timestamp": 1767052800,
+    "event": "start",
+    "attributes-type": "ExactActivityAttributes",
+    "attributes": {
+      "kind": "fast",
+      "generation": "<generation>",
+      "shape": "<shape>"
+    },
+    "content-state": {
+      "shape": "<shape>",
+      "state": { "endsAt": 1767110400000, "note": null }
+    },
+    "alert": { "title": "Fast started", "body": "16 hours to go" }
+  }
+}
+```
+
+On macOS, Android and Linux, and in an iOS app that declares an origin
+collection, the token is absent and the list is empty. Linux refuses an app
+that also calls a URL source, and Windows refuses `exactActivities()`.
+`exact dev` does not read the token, and a prebuilt host pack refuses an app
+with `live_activities`: run `exact build ios`. In `exact test`, give each field that
+the app declares except `linked`:
+
+```contract-test
+answer fetch "https://api.example.com/push-starts" with 200 true
+test "The server gets the token"
+  answer source "exactActivities" with {"frequentPushesEnabled": true, "pushToStartToken": "a1", "pushToStartActivities": [{"kind": "fast", "generation": "g", "shape": "s"}]}
+  clock +10
+  expect fetch "https://api.example.com/push-starts" method POST times == 1
+```
+
 ## Read a game world
 
 On a website that mounts a game, `exactSurface("world")` reads the HUD
@@ -859,7 +1015,9 @@ game](../web/AUTHORING.md#mount-a-built-game).
   Android](../docs/site/pages/sign-in.md#sign-in-on-android).
 - On iOS, macOS and Linux, the app needs an `auth` block with
   `"kind": "oauth2-pkce"` and an account-partitioned origin collection.
-  A macOS account app has one window, and its sign-in is [unverified for
+  Linux also takes [`"kind":
+  "password"`](../docs/site/pages/sign-in.md#sign-in-with-a-password-on-linux).
+  On macOS, sign-in is [unverified for
   distribution](../docs/site/pages/sign-in.md#try-sign-in-on-macos). See
   the [Notes example](../docs/site/pages/notes.md).
 
@@ -869,4 +1027,5 @@ game](../web/AUTHORING.md#mount-a-built-game).
 target. On standalone iOS, Android and web, install
 [the audio module](AUTHORING.md#schedule-short-sounds) for short timed
 sequences and [the MIDI module](AUTHORING.md#read-notes-from-a-midi-keyboard)
-for the notes of a keyboard.
+for the notes of a keyboard. On Android and the web,
+[the microphone module](AUTHORING.md#hear-the-microphone) gives live samples.

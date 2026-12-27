@@ -9,8 +9,7 @@ use core::cell::RefCell;
 use exact_core_eval::ResourcePart;
 
 mod geometry;
-pub use geometry::geometry_record;
-pub(super) use geometry::Geometry;
+pub use geometry::{geometry_record, Geometry, RangeReader};
 
 /// A session's host preferences for declared root `state ... persist` values.
 /// Return `None` for absent or unreadable settings. Saves follow accepted turns.
@@ -100,28 +99,34 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
 
     /// What this turn can read from the last layout. A hook can evaluate write arguments
     /// outside the admitted plan, so it can read all of it.
-    pub fn layout_reads(&self, plan: LayoutReads) -> LayoutReads {
-        let hooked = self.state.as_ref().is_some_and(|s| s.action_hook.is_some());
+    pub fn layout_reads(&self) -> LayoutReads {
+        let Some(state) = self.state.as_ref() else {
+            return LayoutReads::default();
+        };
+        let hooked = state.action_hook.is_some();
         LayoutReads {
-            any: plan.any || hooked,
-            langs: plan.langs || hooked,
+            any: state.layout_reads.any || hooked,
+            langs: state.layout_reads.langs || hooked,
+            #[cfg(any(exact_scroll_metrics, not(exact_core_product)))]
+            scrollers: state.layout_reads.scrollers || hooked,
         }
     }
 
-    /// Install each element's border box `[x, y, width, height]` and viewport override
-    /// from one publication for `measure(id)` and `frame(id)` during action evaluation, and
-    /// each element's `lang` for `langOf(id)`.
-    pub fn set_action_frames(
-        &mut self,
-        layout: BTreeMap<String, [f64; 4]>,
-        transformed: BTreeMap<String, [f64; 4]>,
-        langs: Vec<(String, Option<String>)>,
-    ) {
+    /// Install what actions can measure in one publication.
+    pub fn set_action_geometry(&mut self, geometry: Geometry) {
         if let Some(state) = self.state.as_mut() {
-            state.geometry_frames.frames = layout;
-            state.geometry_frames.transformed = transformed;
-            state.geometry_frames.langs = langs;
+            state.action_geometry = Some(Box::new(geometry));
         }
+    }
+
+    /// Accept each selection of an editor once, in the host's order.
+    #[cfg(any(exact_selection_events, not(exact_core_product)))]
+    pub fn observe_selection(&mut self, revision: u64) -> bool {
+        self.state.as_mut().is_some_and(|state| {
+            let newer = revision > state.selection_revision;
+            state.selection_revision = state.selection_revision.max(revision);
+            newer
+        })
     }
 
     /// Enable account mode (`exactAccount` caching and sealed header handles) on this session.
@@ -475,14 +480,16 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         &self,
         slot: SlotId,
     ) -> Option<(exact_plan::NodesId, Option<&Context<Value>>)> {
-        if let Some((id, ctx)) = self.occurrence(slot) {
-            return Some((exact_plan::NodesId(*id), Some(ctx)));
-        }
-        let id = self
-            .mounted
-            .node(slot)
-            .or_else(|| self.core.declaration(slot).map(exact_plan::NodesId))?;
-        Some((id, None))
+        let (id, ctx) = if let Some((id, ctx)) = self.occurrence(slot) {
+            (exact_plan::NodesId(*id), Some(ctx))
+        } else {
+            let id = self
+                .mounted
+                .node(slot)
+                .or_else(|| self.core.declaration(slot).map(exact_plan::NodesId))?;
+            (id, None)
+        };
+        (id.0 != crate::lists::VIEW).then_some((id, ctx))
     }
 
     fn evaluate_mounted(
@@ -616,7 +623,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let mut dynamic = Vec::new();
         let mut prepared = BTreeMap::new();
         let mut rows = Vec::new();
-        let theme = crate::theme::SessionTheme::of(links.theme, p);
+        let theme = crate::theme::SessionTheme::of(&links, p);
         let datasets = core::cell::OnceCell::new();
         let mut labels = Vec::new();
         #[cfg(exact_positions)]
@@ -630,10 +637,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             }) {
                 continue;
             }
-            let resolved = self
-                .mounted_context(slot)
-                .filter(|(id, _)| id.0 != crate::lists::VIEW);
-            let (node_id, ctx) = match resolved {
+            let (node_id, ctx) = match self.mounted_context(slot) {
                 Some(site) => site,
                 None if !stateful && slot.generation == 0 => {
                     let Some(&id) = order.get(slot.slot as usize) else {
@@ -764,6 +768,12 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 .and_then(|s| s.region.as_ref()?.descriptions),
             &refused,
         );
+        #[cfg(exact_theme_modes)]
+        let modes = {
+            let window = self.core.modes().window;
+            let parse = links.styles.map(|unit| unit.parse);
+            crate::theme::in_batch(&links, p, || crate::modes::open(p, parse, window))
+        };
         let mounted = &mut self.mounted;
         let mut journal = Vec::new();
         #[cfg(exact_positions)]
@@ -771,6 +781,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         self.core
             .turn(|turn| {
                 turn.with_baked_styles(baked, |turn| {
+                    #[cfg(exact_theme_modes)]
+                    turn.set_modes(modes)?;
                     for (slot, id) in mounted_slots {
                         turn.set_body_paint(
                             slot,

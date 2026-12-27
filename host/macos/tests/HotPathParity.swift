@@ -22,6 +22,8 @@ func macEditsSettled(_ host: SessionView, includingModules: Bool = true) -> Bool
 let macHasTabRanks = false
 let macGroupedLineInset: CGFloat = 10
 let macValuedMask: UInt32 = 1
+func macShowsBorders() -> Bool { false }
+@MainActor func observeMacBorders(_ changed: @escaping @MainActor () -> Void) -> NSObject? { nil }
 
 struct MacBackground {
   var active = false
@@ -133,6 +135,7 @@ enum MacParagraph {
 }
 
 struct MacEditorIdle { mutating func activity() {} }
+struct MacPress { func refresh(_ host: SessionView) {} }
 struct MacScrollGeometry { func schedule(_ h: SessionView, node: UInt32) {} }
 final class MacRowImages { var active = false }
 
@@ -151,7 +154,7 @@ final class SceneTextView: SceneIdentifiedView, MacAccessibilityLeaf {
     text: String, font: NSFont, lightInk: UInt32, darkInk: UInt32, hasInk: Bool,
     alignment: NSTextAlignment, decoration: UInt32, spacing: Float, lineHeight: CGFloat?,
     clamp: Int, ellipsis: Bool, keepsEnd: Bool, whitespace: UInt32, paint: ExactScenePaint?,
-    runs: MacInlineRuns, insets: NSEdgeInsets, smoothing: MacSmoothing
+    runs: MacInlineRuns, insets: NSEdgeInsets, smoothing: MacSmoothing, language: TextLanguage
   ) {
     configurations += 1
   }
@@ -211,6 +214,7 @@ final class SessionView: NSView {
   var updateFonts = MacUpdateFonts()
   var batchRecycleAllowed: Bool?
   var editorIdle = MacEditorIdle()
+  var press = MacPress()
   var scrollGeometry = MacScrollGeometry()
 
   func flushPendingFocusOut() {}
@@ -235,6 +239,11 @@ func macBackdropRadius(_ box: SceneBoxView) -> CGFloat? { nil }
 func appContextClick(_ box: SceneBoxView) -> Bool { false }
 func isLocalDropHit(_ box: SceneBoxView) -> Bool { false }
 func macHitsEveryBox() -> Bool { false }
+enum MacWindowRegion {
+  case around
+  var hits: Bool { false }
+}
+func macMovesWindow(_ hit: NSView?, unless taker: NSView? = nil) -> Bool? { nil }
 func paintMacChoice(_ view: SceneControlView, _ layer: CALayer, _ pressed: Bool) {
   guard view.choiceSelected else { return }
   layer.backgroundColor = packedCGColor(pressed ? 0x1E64_F052 : 0x1E64_F029)
@@ -242,6 +251,8 @@ func paintMacChoice(_ view: SceneControlView, _ layer: CALayer, _ pressed: Bool)
   layer.borderWidth = 2
 }
 func macReturnPresses(_ control: SceneControlView) -> Bool { false }
+func drawMacPress(_ control: SceneControlView, _ pressed: Bool) {}
+func forgetMacPress(_ control: SceneControlView) {}
 func bindDragLink(_ view: SceneControlView, _ node: ExactSceneNode?, _ snapshot: Snapshot?) {}
 func bindSpringLink(_ view: SceneControlView, _ node: ExactSceneNode, _ snapshot: Snapshot) {}
 func syncMacChoice(_ view: SceneControlView, _ snapshot: Snapshot) {}
@@ -249,8 +260,14 @@ final class TestBackdrop: NSView {}
 func isAppBackdropSubview(_ v: NSView) -> Bool { v is TestBackdrop }
 func isFormControlSceneKind(_ kind: UInt32) -> Bool { false }
 func macHeaderCovered(_ s: Snapshot, _ id: UInt32) -> Bool { false }
+func macInStatusBar(_ s: Snapshot, _ id: UInt32) -> Bool { false }
 func macTabRanksChanged(_ r: Revision, _ before: Snapshot) -> Bool { false }
 func macListStopsChanged(_ r: Revision, _ before: Snapshot) -> Bool { false }
+func macPaneHidden(_ e: ExactSceneEntry) -> Bool { false }
+func macPaneSuccessor(_ e: [ExactSceneEntry], _ v: Set<UInt32>, _ f: (UInt32) -> Bool) -> UInt32? {
+  nil
+}
+@MainActor func enterMacPage(_ h: SessionView, _ page: UInt32, _ target: UInt32) -> Bool { false }
 func restoreMacCovers(_ h: SessionView, _ s: Snapshot, _ r: Revision, _ i: inout [UInt32]) {}
 func refreshShownAuthority(_ s: UnsafeMutableRawPointer, _ snap: Snapshot) {}
 func syncAppDialogs(_ h: SessionView, _ s: Snapshot, _ r: Revision) {}
@@ -270,6 +287,10 @@ func appRowRecycleContainsOld(_ plan: Int, _ id: UInt32) -> Bool { false }
 @MainActor func retireAppBoxShadow(_ h: SessionView, _ id: UInt32) { h.shadows.retire(id) }
 func addGlyphTextTouched(_ set: inout Set<UInt32>, _ r: Revision) {}
 func addVectorTouched(_ set: inout Set<UInt32>, _ r: Revision, _ s: Snapshot) {}
+struct TextLanguage: Hashable {}
+func textLanguage(_ s: Snapshot, _ id: UInt32) -> TextLanguage { TextLanguage() }
+func withLanguages(_ nodes: [UInt32], _ r: Revision) -> [UInt32] { nodes }
+func showLanguage(_ f: MacButtonFace, _ s: Snapshot, _ id: UInt32) {}
 func isAppToolbarChromeNode(_ s: Snapshot, _ id: UInt32) -> Bool { false }
 func nameMacText(_ view: NSView, _ s: Snapshot, _ id: UInt32) {}
 func macSuppressesFocusRing(_ flags: UInt32) -> Bool { false }
@@ -278,6 +299,8 @@ func macHasTitle(_ s: Snapshot, _ id: UInt32) -> Bool { false }
 func applyMacTitle(_ v: NSView, _ s: Snapshot, _ id: UInt32) {}
 func macHasPointerTarget(_ s: Snapshot, _ id: UInt32) -> Bool { false }
 func applyMacPointerTarget(_ v: NSView, _ s: Snapshot, _ id: UInt32) {}
+func macWindowRegion(_ s: Snapshot, _ id: UInt32) -> MacWindowRegion { .around }
+func applyMacWindowRegion(_ v: NSView, _ s: Snapshot, _ id: UInt32) {}
 func syncMacLeafPad(_ v: NSView, _ s: Snapshot, _ id: UInt32, _ n: ExactSceneNode) {}
 func appDialogRowsChanged(_ r: Revision) -> Bool { !r.dialogs.isEmpty }
 func appRemovesDialog(_ row: ExactSceneRemoval) -> Bool { row.table == SceneTable.sheet.rawValue }
@@ -336,7 +359,7 @@ func isMacVideoView(_ v: NSView) -> Bool { false }
 func makeMacVideoView(_ id: UInt32) -> NSView { NSView() }
 func isWorldSceneKind(_ k: UInt32) -> Bool { false }
 func isMacWorldView(_ v: NSView) -> Bool { false }
-func makeMacWorldView() -> NSView { NSView() }
+func makeMacWorldView(_ id: UInt32, _ snapshot: Snapshot) -> NSView { NSView() }
 func macFormControlView(_: UInt32, _: NSView?, _: UInt32, _: Snapshot) -> NSView? { nil }
 func hasGlyphLinesRow(_ s: Snapshot, _ id: UInt32) -> Bool { false }
 func isMacGlyphTextView(_ v: NSView) -> Bool { false }
@@ -397,6 +420,7 @@ func configureMacFormControlView(
 ) -> Bool { false }
 func macFocusTargetView(_ v: NSView) -> NSView { v }
 func macTabKeyView(_ v: NSView?) -> NSView? { nil }
+func macNativeKeyView(_ v: NSView) -> NSView? { nil }
 func revealMacKeyView(_ host: SessionView, expecting field: NSView) {}
 func appSearchField(_ host: SessionView, _ id: UInt32) -> NSTextField? { nil }
 func focusAppSearchField(_ host: SessionView, _ id: UInt32, _ notify: Bool) -> Bool? { nil }
@@ -436,9 +460,6 @@ func resolveMacFont(
   _ size: CGFloat, _ weight: UInt32, _ slant: UInt32, _ numeric: UInt32, _ family: UInt32
 ) -> NSFont { NSFont.systemFont(ofSize: size) }
 func macClippedRowImage(_ v: NSView) -> Bool { false }
-func snapMacScrollTarget(_ h: SessionView, _ id: UInt32, _ sc: SceneScrollView, _ p: CGPoint)
-  -> CGPoint
-{ p }
 func queryAppScrollQuiet(
   _ s: UnsafeMutableRawPointer, _ id: UInt32, _ lo: UnsafeMutablePointer<Double>,
   _ hi: UnsafeMutablePointer<Double>

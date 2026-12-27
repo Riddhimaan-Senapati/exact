@@ -106,7 +106,7 @@ fn every_actor_source_reaches_the_worker() {
 }
 
 #[test]
-fn seeded_intersection_follows_the_standalone_uikit_plan() {
+fn seeded_intersection_follows_the_uikit_plan() {
     let source = r#"component App:
   state last = -1
   action seen(i: number, e: IntersectionObserverEntry):
@@ -121,27 +121,23 @@ fn seeded_intersection_follows_the_standalone_uikit_plan() {
           text `Row ${i}`
 "#;
     let dir = tempfile::tempdir().unwrap();
-    for (binding, key) in [
-        (" intersect=seen(i)", Some("handlers.event.intersect")),
-        (" resize=sized", Some("handlers.event.resize")),
-        ("", None),
+    for (binding, listens) in [
+        (" intersect=seen(i)", true),
+        (" resize=sized", true),
+        ("", false),
     ] {
-        let listens = key.is_some();
         let plan = contract::compile(&source.replace(" intersect=seen(i)", binding)).unwrap();
-        crate::admit::admit_ios_plan(&plan, dir.path(), false).unwrap();
-        let origin = crate::admit::admit_ios_plan(&plan, dir.path(), true);
-        assert_eq!(origin.is_err(), listens);
-        if let Err(errors) = origin {
-            assert!(errors
-                .iter()
-                .any(|error| error.key.as_deref() == key
-                    && error.message.contains("standalone UIKit")));
-        }
-        let mut selected = Selected::of(&BuildAction::Link);
-        selected
-            .select_app_providers(&plan, &serde_json::Value::Null, true)
-            .unwrap();
-        assert_eq!(selected.config.geometry_observers, listens);
+        let [selected, collection] = [false, true].map(|origin| {
+            crate::admit::admit_ios_plan(&plan, dir.path(), origin).unwrap();
+            let mut selected = Selected::of(&BuildAction::Link);
+            selected
+                .configure_plan_providers(&plan, &serde_json::Value::Null, (false, false, origin))
+                .unwrap();
+            assert_eq!(selected.config.geometry_observers, listens);
+            selected
+        });
+        // An app with a collection keeps the archive of its collection.
+        assert_eq!([selected.is_core(), collection.is_core()], [listens, false]);
         // Scrolling moves an element without a change of its size.
         assert_eq!(
             crate::selection::reports(&plan),
@@ -179,7 +175,7 @@ fn seeded_intersection_follows_the_standalone_uikit_plan() {
         let mut shared = Selected::of(&BuildAction::LinkOwn(Own::DynamicCore));
         assert_eq!(
             shared
-                .select_app_providers(&plan, &serde_json::Value::Null, true)
+                .configure_plan_providers(&plan, &serde_json::Value::Null, (false, false, false))
                 .is_err(),
             listens
         );
@@ -630,12 +626,13 @@ fn a_store_build_of_a_fixed_text_compiles_the_text_session() {
     let literal = "component App:\n  view:\n    text \"Other text\"\n";
     let boxes = "component App:\n  view:\n    box:\n      text \"Other text\"\n";
     // Every feature beside the text needs links that the text session does not hold.
-    let selections: [(&str, &str, fn(&mut Selected)); 7] = [
+    let selections: [(&str, &str, fn(&mut Selected)); 8] = [
         ("text", literal, |_| {}),
         ("box", boxes, |_| {}),
         ("updates", literal, |s| s.config.uikit.delivery_check = true),
         ("world", literal, |s| s.set_worlds(true)),
         ("watch", literal, |s| s.config.uikit.watch_state = true),
+        ("widget", literal, |s| s.config.uikit.widget_values = true),
         ("background", literal, |s| s.background_tasks = true),
         ("observed", literal, |s| s.observed = true),
     ];
@@ -683,13 +680,30 @@ fn the_slot_parent_decides_whether_a_link_needs_inline_controls() {
     let titles = button_metrics::content(&plan).titles;
     assert_eq!(titles, [((1, 2), ["Save".to_owned()].into())].into());
     let inline = |plan: &exact_plan::Plan| {
-        swift_link::text_sources(&mut Vec::new(), false, false, plan, false).0
+        swift_link::text_sources(&mut Vec::new(), false, false, plan, None).0
     };
     assert!(!inline(&plan));
     // Contract only permits explicit runs in a paragraph. A decoded plan can use a slot.
     let parent = plan.component_slots[0].parent.unwrap();
     plan.nodes.to_mut()[parent.0 as usize].node_type = exact_schema::NodeType::Text as u8;
     assert!(inline(&exact_plan::Plan::decode(&plan.encode()).unwrap()));
+}
+
+#[test]
+fn a_reloadable_host_links_symbols_and_hover_in_text_only_with_their_views() {
+    let plan = contract::compile("component App:\n  view:\n    text \"Hi\"\n").unwrap();
+    for linked in [false, true] {
+        let hooks = swift_hooks::SwiftHooks {
+            images: linked,
+            hover: linked,
+            ..Default::default()
+        };
+        let mut sources = Vec::new();
+        swift_link::text_sources(&mut sources, true, true, &plan, Some(&hooks));
+        for file in ["fonts/RunSymbol.swift", "hover/InlineHover.swift"] {
+            assert_eq!(sources.iter().any(|s| s.ends_with(file)), linked, "{file}");
+        }
+    }
 }
 
 #[test]
@@ -799,6 +813,7 @@ fn ios_dynamic_archives_link_gestures_with_and_without_app_modules() {
         host.config.uikit.sheet_return = host.module_host;
         host.config.app_http = host.module_host;
         host.config.app_upload = host.module_host;
+        host.config.app_download = host.module_host;
         for piece in ["session", "inputs"] {
             let args = ios_dynamic_recipe(
                 "out",
@@ -819,6 +834,11 @@ fn ios_dynamic_archives_link_gestures_with_and_without_app_modules() {
             assert_eq!(
                 args.iter().any(|arg| arg.contains("exact_app_upload")),
                 host.config.app_upload,
+                "{piece}"
+            );
+            assert_eq!(
+                args.iter().any(|arg| arg.contains("exact_app_download")),
+                host.config.app_download,
                 "{piece}"
             );
             let features: Vec<_> = args
@@ -992,6 +1012,31 @@ fn only_a_page_that_builds_all_its_rows_gets_the_far_ones_later() {
 }
 
 #[test]
+fn only_an_app_that_can_scroll_to_the_left_links_that_start() {
+    use exact_core_plan::lists::scrolls_left;
+    for (attrs, links) in [
+        ("", false),
+        (" direction=\"ltr\"", false),
+        (" direction=\"rtl\"", true),
+        (" direction=(turned ? \"rtl\" : \"ltr\")", true),
+        (
+            " display=\"flex\" flex-direction=\"column\" flex-wrap=\"wrap\"",
+            false,
+        ),
+        (
+            " display=\"flex\" flex-direction=\"column\" flex-wrap=\"wrap-reverse\"",
+            true,
+        ),
+    ] {
+        let source = format!(
+            "component App:\n  state turned = false\n  view:\n    scroll height=40 overflow-x=\"auto\"{attrs}:\n      text \"One\"\n"
+        );
+        let plan = contract::compile(&source).unwrap();
+        assert_eq!(scrolls_left(&plan), links, "{attrs}");
+    }
+}
+
+#[test]
 fn only_an_app_with_the_systems_gap_links_its_distances() {
     for (gap, links) in [("8", false), ("\"-exact-system\"", true)] {
         let source = format!(
@@ -1088,9 +1133,24 @@ fn field_defaults_select_a_per_app_reader_outside_the_shared_catalogue() {
 #[test]
 fn live_options_link_only_for_changing_menus_or_reload() {
     let dir = tempfile::tempdir().unwrap();
-    for (body, live) in [
-        ("option \"Calm\"", false),
-        ("for m in [\"Calm\"] key=m:\n        option m", true),
+    let lines = "option value=\"calm\":\n        text \"Calm\"\n        text \"Slow\"";
+    let group = |options| format!("optgroup label=\"Quiet\":\n        {options}");
+    for (body, live, groups, two) in [
+        ("option \"Calm\"".into(), false, false, false),
+        (
+            "for m in [\"Calm\"] key=m:\n        option m".into(),
+            true,
+            false,
+            false,
+        ),
+        (lines.into(), false, false, true),
+        (group("option \"Calm\""), false, true, false),
+        (
+            group("for m in [\"Calm\"] key=m:\n          option m"),
+            true,
+            true,
+            false,
+        ),
     ] {
         let plan = contract::compile(&format!(
             "component App:\n  view:\n    select aria-label=\"Mood\":\n      {body}\n"
@@ -1111,8 +1171,15 @@ fn live_options_link_only_for_changing_menus_or_reload() {
             .unwrap();
             let mut swift = String::new();
             hooks.emit(&mut swift);
-            let expected = live || resident || dynamic;
-            assert!(swift.contains(&format!("linksLiveOptions() -> Bool {{ {expected} }}")));
+            for (name, used) in [
+                ("LiveOptions", live),
+                ("OptionGroups", groups),
+                ("OptionLines", two),
+            ] {
+                let expected = used || resident || dynamic;
+                let flag = format!("links{name}() -> Bool {{ {expected} }}");
+                assert!(swift.contains(&flag), "{body}: {flag}");
+            }
         }
     }
 }

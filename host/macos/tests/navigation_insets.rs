@@ -8,6 +8,14 @@ use std::{path::Path, sync::LazyLock};
 #[path = "scroll/sources.rs"]
 mod scroll_sources;
 
+#[cfg(target_os = "macos")]
+#[path = "links/dashes.rs"]
+mod dashes;
+
+#[cfg(target_os = "macos")]
+#[path = "links/loops.rs"]
+mod loops;
+
 static NAVIGATION: LazyLock<exact_plan::Plan> = LazyLock::new(|| {
     let source =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/apple-navigation/app.contract");
@@ -136,6 +144,7 @@ fn appkit_reuses_unchanged_row_drawing_at_both_scales() {
         include_str!("../../../apple/selection/GlyphLayout.swift"),
         include_str!("../swift/GlyphText.swift"),
         "struct MacGlyphMark { var range: Range<Int>? { nil } }",
+        "func macMovesWindow(_ hit: NSView?) -> Bool? { nil }",
         include_str!("RowDrawing.swift"),
         include_str!("RowCacheIdle.swift"),
     ]
@@ -241,6 +250,7 @@ fn appkit_navigation_scroll_keeps_native_range_and_indicator_clearance() {
         include_str!("LineWheel.swift"),
         include_str!("SheetClearance.swift"),
         include_str!("ZoomScroll.swift"),
+        include_str!("LeftwardScroll.swift"),
         include_str!("ListPlacementRows.swift"),
         include_str!("RevealEnds.swift"),
     ];
@@ -284,6 +294,7 @@ fn layout_transitions_follow_the_scroll_clip() {
         include_str!("../../../apple/transform/TransitionTiming.swift"),
         include_str!("../swift/LayoutViewport.swift"),
         include_str!("../swift/Transform.swift"),
+        include_str!("../swift/Pose.swift"),
         include_str!("../swift/Transitions.swift"),
         include_str!("ClippedTransitions.swift"),
     ]

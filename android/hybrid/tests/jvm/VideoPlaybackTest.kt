@@ -1,6 +1,7 @@
 package exact.android
 
 import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.media.AudioManager
@@ -24,6 +25,7 @@ internal object VideoPlaybackTest {
     private const val CONTROLS = 1 shl 5
     private const val BACKGROUND = 1 shl 6
     private const val TICKS = 1 shl 8
+    private const val STACKED = 1 shl 9
 
     class Clip(beforeShown: Clip.() -> Unit = { row(PAUSED) }) {
         val scene = SceneState()
@@ -52,7 +54,8 @@ internal object VideoPlaybackTest {
         private fun show() {
             scene.roots = intArrayOf(1)
             host.sync()
-            val view = layout.getChildAt(0) as TextureView
+            val shown = layout.getChildAt(0)
+            val view = (if (shown is FrameLayout) shown.getChildAt(0) else shown) as TextureView
             view.surfaceTextureListener.onSurfaceTextureAvailable(SurfaceTexture(), 100, 100)
             player = MediaPlayer.latest
         }
@@ -67,7 +70,7 @@ internal object VideoPlaybackTest {
 
         fun row(
             flags: Int, volume: Float = 1f, rate: Float = 1f, position: Float = -1f, whole: Boolean = false,
-            file: String = "clip.mp4",
+            file: String = "clip.mp4", seek: Int? = null,
         ) {
             val payload = if (':' in file) file else "https://example.org/$file"
             source = payload.substringBefore('\u0000')
@@ -78,6 +81,13 @@ internal object VideoPlaybackTest {
             tail.putInt(src.size).put(src).flip()
             host.applyTail(tail)
             check(!tail.hasRemaining()) { "the host left ${tail.remaining()} bytes of the row" }
+            seek?.let { host.seek(1, it) }
+            host.sync()
+        }
+
+        /** Runs `fastSeek` in a scene that changes nothing else. */
+        fun seek(ms: Int) {
+            host.seek(1, ms)
             host.sync()
         }
 
@@ -106,6 +116,8 @@ internal object VideoPlaybackTest {
         afterTheEnd()
         replayFromTheEnd()
         beforePreparation()
+        fastSeeks()
+        fastSeeksWithoutAPlayer()
         fromTheAppsFolders()
         insideAList()
         events()
@@ -113,6 +125,7 @@ internal object VideoPlaybackTest {
         eventsOfABrokenSource()
         eventsInTheBackground()
         eventsWithoutTimes()
+        if (VIDEO_ALPHA) stacked()
         if (ExactVideoControls.ENABLED) {
             fromTheControls()
             levelsFromTheControls()
@@ -129,6 +142,43 @@ internal object VideoPlaybackTest {
         val still = clip.canvas.edges.behind.single()
         check(still(2) && !still(3)) { "the list that shows the video, and no other, stays still" }
         clip.leaveAndReturn { check(!still(2)) { "a list whose video is off screen stretches" } }
+    }
+
+    /** The page draws the frame itself, so it needs no layer for a hole and its list can stretch. */
+    private fun stacked() {
+        val clip = Clip { row(PLAYING) }
+        val layers = clip.canvas.hardwareLayerAcquireCount
+        clip.row(PLAYING or STACKED)
+        check(layers == 1 && clip.canvas.hardwareLayerAcquireCount == 0) { "the layer of the canvas" }
+        clip.scene.nodes.getValue(1).parentId = 2
+        clip.scene.nodes[2] = SceneNode(2).apply { children = intArrayOf(1) }
+        check(!clip.canvas.edges.behind.single()(2)) { "the list of a stacked video stays still" }
+        fun saved(): Int {
+            val page = Canvas()
+            check(clip.canvas.stackedVideo!!(clip.scene.nodes.getValue(1), page, 100f, 100f)) { "no stacked video" }
+            return page.ops.count { it.op == "saveLayer" }
+        }
+        fun load() {
+            MediaPlayer.latest.width = 100
+            MediaPlayer.latest.height = 200
+            MediaPlayer.latest.prepare()
+        }
+        check(saved() == 2) { "a view without a surface is not drawn, so it never gets one" }
+        val view = (clip.layout.getChildAt(0) as FrameLayout).getChildAt(0) as TextureView
+        view.surfaceTextureListener.onSurfaceTextureAvailable(SurfaceTexture(), 100, 100)
+        check(saved() == 0) { "a video without a size draws" }
+        load()
+        check(saved() == 2) { "a loaded video draws its picture and its mask" }
+        val drawn = clip.canvas.invalidateCount
+        clip.row(PLAYING or STACKED, file = "next.mp4")
+        check(saved() == 0 && clip.canvas.invalidateCount > drawn) { "the frame of the last file stays" }
+        load()
+        clip.row(PLAYING)
+        check(clip.layout.getChildAt(0) is TextureView && clip.layout.childCount == 2) { "the holder stays behind an ordinary video" }
+        check(!clip.canvas.stackedVideo!!(clip.scene.nodes.getValue(1), Canvas(), 100f, 100f)) { "an ordinary video is drawn" }
+        clip.row(PLAYING or STACKED)
+        clip.host.onDestroy()
+        check(clip.layout.childCount == 1) { "the holder outlives its video" }
     }
 
     private fun events() {
@@ -514,6 +564,23 @@ internal object VideoPlaybackTest {
         }
         playOffScreen(75f, "start")
         playOffScreen(5f, "seek 5000 closest start")
+        val unplayed = Clip { row(PAUSED, position = 60f) }
+        unplayed.player.prepare()
+        unplayed.told("volume 1.0,1.0 seek 60000 closest", "paused at its end from the start")
+        unplayed.row(PLAYING, position = 60f)
+        unplayed.told("seek 0 start", "the first Play")
+        unplayed.row(PAUSED)
+        unplayed.row(PAUSED, position = 60f)
+        unplayed.row(PLAYING, position = 60f)
+        unplayed.told("pause seek 60000 closest seek 0 start", "Play after a bound time at the end")
+        unplayed.row(PAUSED, position = 60f)
+        unplayed.player.take()
+        unplayed.leaveAndReturn(offScreen = {
+            unplayed.row(PAUSED, position = 75f)
+            unplayed.row(PLAYING, position = 75f)
+        })
+        unplayed.player.prepare()
+        unplayed.told("volume 1.0,1.0 start", "Play at the end off screen")
     }
 
     private fun beforePreparation() {
@@ -544,6 +611,69 @@ internal object VideoPlaybackTest {
         )
         leaving.player.prepare()
         leaving.told("volume 1.0,1.0 seek 9000 closest start", "another source as the video leaves")
+    }
+
+    private fun fastSeeks() {
+        val clip = heardClip(PAUSED)
+        val heard = clip.heard
+        clip.player.finishSeek(0)
+        clip.player.take()
+        heard.expect("durationchange 60.0", "a loaded video")
+        for (run in 1..2) {
+            clip.seek(2_000)
+            clip.told("seek 2000 closest", "run $run while paused")
+            clip.player.finishSeek(2_000)
+            heard.expect("timeupdate 2.0", "run $run")
+        }
+        clip.host.seek(9, 3_000)
+        clip.host.sync()
+        clip.told("", "a scene after it, and an id of no video")
+        clip.row(PLAYING or TICKS, position = 9f, seek = 3_000)
+        clip.told("seek 9000 closest start seek 3000 closest", "with Play and a bound time")
+        clip.player.finishSeek(9_000)
+        clip.player.finishSeek(3_000)
+        heard.expect("play, timeupdate 3.0", "with Play and a bound time")
+
+        clip.player.complete()
+        clip.seek(4_000)
+        clip.told("seek 4000 closest", "a finished video waits")
+        clip.row(PAUSED or TICKS)
+        clip.row(PLAYING or TICKS)
+        clip.told("start", "Play after it")
+        clip.row(PAUSED or TICKS)
+        clip.seek(60_000)
+        clip.row(PLAYING or TICKS)
+        clip.told("pause seek 60000 closest seek 0 start", "Play at the end that a move reached")
+        clip.seek(60_000)
+        clip.told("seek 60000 closest", "a playing video ends")
+        clip.host.onDestroy()
+    }
+
+    private fun fastSeeksWithoutAPlayer() {
+        val clip = Clip {
+            row(PAUSED)
+            seek(5_000)
+        }
+        clip.seek(7_000)
+        clip.row(PLAYING)
+        clip.told("", "a player that is not ready")
+        clip.player.prepare()
+        clip.told("volume 1.0,1.0 seek 7000 closest start", "ready")
+        clip.player.position = 8_000
+        clip.leaveAndReturn { clip.seek(1_000) }
+        clip.player.prepare()
+        clip.told("volume 1.0,1.0 seek 1000 closest start", "off screen")
+        clip.row(PAUSED)
+        clip.seek(60_000)
+        clip.player.position = 59_900
+        clip.leaveAndReturn()
+        clip.player.prepare()
+        clip.row(PLAYING)
+        clip.told("volume 1.0,1.0 seek 60000 closest seek 0 start", "Play at the end after a return")
+        clip.row(PLAYING, file = "next.mp4", seek = 6_000)
+        MediaPlayer.latest.prepare()
+        check(MediaPlayer.latest.take() == "volume 1.0,1.0 seek 6000 closest start") { "with another source" }
+        clip.host.onDestroy()
     }
 
     private fun fromTheAppsFolders() {

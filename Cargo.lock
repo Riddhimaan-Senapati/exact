@@ -1480,6 +1480,8 @@ version = "0.1.0"
 dependencies = [
  "contract",
  "exact-operation",
+ "getrandom 0.4.4",
+ "httparse",
  "rustix",
  "serde",
  "serde_json",
@@ -1490,6 +1492,7 @@ dependencies = [
 name = "exact-android"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "contract",
  "contract-types",
  "exact-core",
@@ -1501,6 +1504,7 @@ dependencies = [
  "exact-core-plan",
  "exact-engine-api",
  "exact-js-api",
+ "exact-js-ibex",
  "exact-js-ibex-compile",
  "exact-layout",
  "exact-loader",
@@ -1512,6 +1516,7 @@ dependencies = [
  "exact-route",
  "exact-scene",
  "exact-schema",
+ "exact-stdlib",
  "exact-svg-parse",
  "exact-text-android",
  "exact-vector",
@@ -1607,10 +1612,12 @@ dependencies = [
  "exact-module-schema",
  "exact-native-cache",
  "exact-origin-state",
+ "exact-pkg-clipboard",
  "exact-pkg-contacts",
  "exact-pkg-device",
  "exact-pkg-in-app-browser",
  "exact-pkg-local-auth",
+ "exact-pkg-local-network",
  "exact-pkg-location",
  "exact-pkg-media",
  "exact-pkg-notifications",
@@ -1642,6 +1649,7 @@ dependencies = [
  "exact-auth-door",
  "exact-auth-oauth",
  "exact-auth-test-idp",
+ "exact-core-engine",
  "exact-engine-api",
  "exact-js-ibex",
  "exact-js-ibex-compile",
@@ -1911,6 +1919,7 @@ dependencies = [
  "exact-pkg-device",
  "exact-pkg-in-app-browser",
  "exact-pkg-local-auth",
+ "exact-pkg-local-network",
  "exact-pkg-location",
  "exact-pkg-media",
  "exact-pkg-notifications",
@@ -1973,13 +1982,16 @@ dependencies = [
  "exact-auth-test-idp",
  "exact-collection-api",
  "exact-collection-door",
+ "exact-core-engine",
  "exact-data-seam",
  "exact-engine-api",
  "exact-engine-origin",
+ "exact-origin-home",
  "exact-origin-start",
  "exact-origin-state",
  "exact-partition-writer",
  "exact-plan",
+ "exact-plan-observe",
  "exact-secrets",
  "exact-store-api",
  "exact-store-file-host",
@@ -2089,6 +2101,7 @@ dependencies = [
  "exact-module-schema",
  "exact-native-cache",
  "exact-op",
+ "exact-pkg-clipboard",
  "exact-pkg-notifications",
  "exact-plan",
  "exact-schema",
@@ -2415,6 +2428,7 @@ dependencies = [
  "exact-js-value",
  "exact-num",
  "exact-plan",
+ "exact-schema",
  "serde_json",
 ]
 
@@ -2850,6 +2864,7 @@ dependencies = [
  "base64",
  "exact-data-crypto",
  "exact-engine-api",
+ "exact-fs",
  "exact-grants",
  "exact-js-api",
  "exact-js-ibex-compile",
@@ -3394,6 +3409,7 @@ dependencies = [
  "exact-pkg-in-app-browser",
  "exact-pkg-keyboard",
  "exact-pkg-local-auth",
+ "exact-pkg-local-network",
  "exact-pkg-local-server",
  "exact-pkg-location",
  "exact-pkg-maps",
@@ -3466,6 +3482,30 @@ version = "0.1.0"
 dependencies = [
  "serde_json",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "exact-origin-home"
+version = "0.1.0"
+dependencies = [
+ "contract",
+ "contract-analyze",
+ "contract-lower",
+ "contract-syntax",
+ "contract-types",
+ "exact-collection-api",
+ "exact-collection-door",
+ "exact-core-engine",
+ "exact-engine-api",
+ "exact-engine-origin",
+ "exact-origin-start",
+ "exact-origin-state",
+ "exact-partition-writer",
+ "exact-plan",
+ "exact-store-api",
+ "exact-store-file-host",
+ "exact-store-memory",
+ "tempfile",
 ]
 
 [[package]]
@@ -3637,6 +3677,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-pkg-local-network"
+version = "0.1.0"
+dependencies = [
+ "exact-module-schema",
+]
+
+[[package]]
 name = "exact-pkg-local-server"
 version = "0.1.0"
 dependencies = [
@@ -3786,6 +3833,7 @@ dependencies = [
 name = "exact-plan-kernel-helpers"
 version = "0.1.0"
 dependencies = [
+ "exact-color",
  "exact-core-eval",
  "exact-core-plan",
  "exact-data-seam",
@@ -4129,6 +4177,7 @@ dependencies = [
  "contract-types",
  "cssparser 0.37.0",
  "exact-canvas",
+ "exact-color",
  "exact-core-engine",
  "exact-core-eval",
  "exact-core-link",
@@ -4189,6 +4238,8 @@ version = "0.1.0"
 dependencies = [
  "exact-num",
  "exact-text-tables",
+ "icu_normalizer",
+ "icu_properties",
  "libm",
 ]
 
@@ -4547,6 +4598,7 @@ dependencies = [
  "exact-svg-parse",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

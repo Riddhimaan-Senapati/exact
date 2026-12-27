@@ -1,6 +1,7 @@
 use super::{parse_nm_symbol_line, HashSet, Result};
 use exact_core_plan::{
-    lists, needs_date_picker, open_url_required, share_required, wakelock_required,
+    lists, needs_date_picker, needs_time_picker, open_url_required, orientationlock_required,
+    share_required, wakelock_required,
 };
 use exact_plan::Plan;
 
@@ -42,7 +43,18 @@ pub(super) fn product(
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn verify(plan: &Plan, calls: bool, dex: &HashSet<String>, symbols: &str) -> Result<()> {
+    bridges(plan, calls, false, dex, symbols)
+}
+
+pub(super) fn bridges(
+    plan: &Plan,
+    calls: bool,
+    all_features: bool,
+    dex: &HashSet<String>,
+    symbols: &str,
+) -> Result<()> {
     let placement = lists::places(plan);
     let settings = plan.root_settings_required();
     let wall_clock = exact_origin_state::time::reads_wall_clock(plan)
@@ -68,17 +80,40 @@ pub(crate) fn verify(plan: &Plan, calls: bool, dex: &HashSet<String>, symbols: &
         ("SpinbuttonStubKt", false, &[]),
         ("ExactPickerHost", needs_date_picker(plan), &[]),
         ("ExactPickerHostStubKt", false, &[]),
+        ("TimePickerKt", needs_time_picker(plan), &[]),
+        ("TimePickerStubKt", false, &[]),
         ("SelectHost", exact_core_link::plan_uses_select(plan), &[]),
         ("SelectMenuStubKt", false, &[]),
+        (
+            "KeyframesNative",
+            exact_core_link::plan_uses_entry_keyframes(plan),
+            &["play"],
+        ),
+        ("KeyframesStubKt", false, &[]),
+        (
+            "ExitNative",
+            exact_core_link::plan_uses_exits(plan),
+            &["play", "sample", "end"],
+        ),
+        ("ExitMotionStubKt", false, &[]),
         ("PlacementNative", placement, &["scale", "answer", "scroll"]),
         ("SettingsNative", settings, &["createApp"]),
         ("LocalCalls", calls, &["take", "complete", "sample"]),
         ("app.GeneratedLocalCalls", calls, &[]),
+        (
+            "orientation.OrientationNative",
+            orientationlock_required(plan),
+            &["observe"],
+        ),
         ("power.WakeNative", wakelock_required(plan), &["takeDelta"]),
         ("PageNative", page, &["set"]),
         ("ExactPageStubKt", false, &[]),
         ("PlayerNative", players, &["report"]),
         ("PlayerReportsStubKt", false, &[]),
+        ("MediaSeekStubKt", false, &[]),
+        ("MotionTransactionStubKt", false, &[]),
+        ("PlaybackLevelStubKt", false, &[]),
+        ("VideoAlphaStubKt", false, &[]),
         ("SchemeNative", scheme, &["take"]),
         ("AppSchemeStubKt", false, &[]),
         ("MotionNative", motion, &["set"]),
@@ -110,12 +145,12 @@ pub(crate) fn verify(plan: &Plan, calls: bool, dex: &HashSet<String>, symbols: &
     for &(class, required, methods) in classes {
         let name = format!("exact.android.{class}");
         let fix = if required { "add" } else { "remove" };
-        if dex.contains(&name) != required {
+        if dex.contains(&name) != required && (required || !all_features) {
             return Err(format!("{fix} DEX class {name}"));
         }
         for method in methods {
             let symbol = format!("Java_{}_{method}", name.replace('.', "_"));
-            if exports.contains(symbol.as_str()) != required {
+            if exports.contains(symbol.as_str()) != required && (required || !all_features) {
                 return Err(format!("{fix} JNI export {symbol}"));
             }
         }

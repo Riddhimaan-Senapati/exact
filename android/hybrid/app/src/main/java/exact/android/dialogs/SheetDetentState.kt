@@ -168,10 +168,7 @@ internal fun FrameLayout.applySheetBars(window: Window, bars: SheetBars) {
     window.applySystemBarAppearance(bars.lightStatusIcons)
     val lightIcons = bars.lightNavigationIcons
     if (Build.VERSION.SDK_INT < 30) {
-        val decor = window.decorView
-        val flags = decor.systemUiVisibility or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-        val navigation = View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
-        decor.systemUiVisibility = if (lightIcons) flags and navigation.inv() else flags or navigation
+        window.decorView.showDarkIcons(!lightIcons, View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR)
     } else if (lightIcons != bars.lightStatusIcons) {
         val navigation = WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
         window.insetsController?.setSystemBarsAppearance(if (lightIcons) 0 else navigation, navigation)
@@ -447,6 +444,10 @@ internal class SheetDetentState {
     private var reportedWidth = 0
     private var reportedHeight = 0
     private var routed = false
+    // As the route lists them. [detents] then follow their heights.
+    private var declared: List<SheetDetent> = emptyList()
+    private var askedStop = 0
+    private var askedRequest = 0
     var detents: List<SheetDetent> = listOf(SheetDetent.FitContent)
         private set
     var implicitDefault: Boolean = true
@@ -498,6 +499,7 @@ internal class SheetDetentState {
             val parsed = parseSheetDetents(detentsRaw, ordered = !routed)
             implicitDefault = detentsRaw.isBlank()
             detents = parsed
+            declared = parsed
             val preservedIdx = if (appliedRaw != null && prevSelected != null) {
                 parsed.indexOf(prevSelected)
             } else {
@@ -511,6 +513,18 @@ internal class SheetDetentState {
             changed = true
         }
         return changed
+    }
+
+    /**
+     * Select the height that a route asks for, counted from one as it lists them. Only a change of [stop] or
+     * [request] asks, so a height that the person dragged to outlives other writes.
+     */
+    fun follow(stop: Int, request: Int): Boolean {
+        if (stop == askedStop && request == askedRequest) return false
+        askedStop = stop
+        askedRequest = request
+        val asked = declared.getOrNull(stop - 1) ?: return false
+        return selectIndex(detents.indexOf(asked))
     }
 
     // Give the default handle its own space without pushing content below the window.

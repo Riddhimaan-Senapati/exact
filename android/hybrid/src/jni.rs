@@ -69,10 +69,14 @@ mod app_http;
 mod clipboard;
 #[cfg(exact_dynamic_colours)]
 mod dynamic_colours;
+#[cfg(exact_exit_motion)]
+mod exit;
 #[cfg(not(exact_no_gestures))]
 mod gestures;
 #[cfg(exact_layout_motion)]
 mod layout;
+#[cfg(exact_orientationlock)]
+mod orientation;
 #[cfg(exact_page)]
 mod page;
 #[cfg(all(exact_native, exact_android_placement))]
@@ -80,6 +84,8 @@ mod placement;
 #[cfg(all(exact_native, exact_audio_reports))]
 mod player;
 mod raw;
+#[cfg(exact_event_streams)]
+mod streams;
 #[cfg(test)]
 mod strings_tests;
 #[cfg(exact_wakelock)]
@@ -1025,20 +1031,25 @@ session_jni!(Java_exact_android_NativeMeasurement_report(
     generation: JInt,
     width: JFloat,
     height: JFloat,
+    baseline: JFloat,
 ) -> JBoolean, fallback(0) {
     let target = exact_scene::Target::new(revision as u64, node as u32, generation as u32);
+    let baseline = (!baseline.is_nan()).then_some(baseline);
     u8::from(
-        session.engine.set_native_intrinsic(target, (width, height))
+        session
+            .engine
+            .set_native_intrinsic(target, (width, height), baseline)
             == exact_engine_api::Verdict::Accepted,
     )
 });
 
 #[cfg(all(exact_native, exact_composition))]
-session_jni!(Java_exact_android_CompositionNative_finish(
+session_jni!(Java_exact_android_CompositionNative_report(
     env, session: &mut Session,
     revision: JLong,
     node: JInt,
     generation: JInt,
+    start: JBoolean,
     value: JString,
     data: JString,
     secure: JBoolean,
@@ -1051,11 +1062,28 @@ session_jni!(Java_exact_android_CompositionNative_finish(
     segment.push_str(&text);
     let event = exact_engine_api::Event::Native {
         target,
-        kind: exact_scene::NativeEvent::CompositionEnd,
+        kind: if start != 0 {
+            exact_scene::NativeEvent::CompositionStart
+        } else {
+            exact_scene::NativeEvent::CompositionEnd
+        },
         request,
         value: segment,
     };
     u8::from(session.run_displayed(revision as u64, generation as u32, event.into(), now_ms.max(0) as u64, false))
+});
+
+#[cfg(all(exact_native, exact_key_routes))]
+session_jni!(Java_exact_android_KeyNative_send(
+    env, session: &mut Session,
+    revision: JLong,
+    node: JInt,
+    generation: JInt,
+    key: JString,
+    now_ms: JLong,
+) -> JBoolean, fallback(0) {
+    let Some(key) = try_read_jstring_utf16(env, key) else { return 0 };
+    u8::from(session.key(revision as u64, node as u32, generation as u32, key, now_ms.max(0) as u64))
 });
 
 session_jni!(Java_exact_android_Native_nativeEvent(
@@ -1227,7 +1255,7 @@ session_jni!(Java_exact_android_Native_nextDeadline(
     if !out_arr.is_null() {
         let len_fn: extern "C" fn(JNIEnv, JArray) -> JSize =
             std::mem::transmute(env_fn(env, FN_GET_ARRAY_LENGTH));
-        if len_fn(env, out_arr) < 2 {
+        if len_fn(env, out_arr) < 3 {
             return 0;
         }
     }
@@ -1236,12 +1264,20 @@ session_jni!(Java_exact_android_Native_nextDeadline(
         return 0;
     };
     if !out_arr.is_null() {
-        let pair = [scheduled.delay_ms, scheduled.at_ms];
+        let answer = [scheduled.delay_ms, scheduled.at_ms, scheduled.frame_ms];
         let set: extern "C" fn(JNIEnv, JDoubleArray, JSize, JSize, *const JDouble) =
             std::mem::transmute(env_fn(env, FN_SET_DOUBLE_ARRAY_REGION));
-        set(env, out_arr, 0, 2, pair.as_ptr());
+        set(env, out_arr, 0, 3, answer.as_ptr());
     }
     scheduled.token as JLong
+});
+
+#[cfg(any(not(exact_core_product), exact_clock))]
+session_jni!(Java_exact_android_Native_presentFrames(
+    _env, session: &mut Session,
+    interval_ms: JDouble,
+) -> (), fallback(()) {
+    session.present_frames(interval_ms);
 });
 
 #[cfg(any(not(exact_core_product), exact_clock))]
@@ -1342,8 +1378,12 @@ session_jni!(Java_exact_android_LocalCalls_complete(
     env, session: &mut Session,
     id: JLong,
     reply: JByteArray,
+    target_gone: JBoolean,
     now: JLong,
 ) -> JBoolean, fallback(0) {
+    if target_gone != 0 {
+        return session.lose_command_target(id as u64, now as u64) as JBoolean;
+    }
     // Kotlin sends null for a call that failed.
     let bytes = if reply.is_null() {
         None

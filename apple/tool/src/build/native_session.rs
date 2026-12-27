@@ -230,7 +230,7 @@ impl Host {
         need.appearance = need.select_appearance(plan, false, &mut sources)
             || host.select_appearance(plan, false, &mut sources);
         let (inline, text) =
-            swift_link::text_sources(&mut sources, true, need.typography, plan, false);
+            swift_link::text_sources(&mut sources, true, need.typography, plan, None);
         let presses = need.button
             || need.control_label
             || inline
@@ -325,13 +325,15 @@ impl Host {
         hooks.tap_positions = plan.uses_tap_positions();
         hooks.percent_knees = exact_core_plan::presentation::percent_knees(plan);
         hooks.field_length = selection::field_length(plan);
-        hooks.smart_typing = hooks.field && selection::smart_typing(plan);
+        hooks.select_typing(plan, false);
         hooks.middle_ellipsis = selection::middle_ellipsis(plan);
         hooks.line_room = selection::line_room(plan);
+        hooks.scrolls_left = exact_core_plan::lists::scrolls_left(plan);
         hooks.key_releases = hooks.field_keys && selection::listens(plan, Keyup);
         let carrier = CapturedInputs::CLOCK_SHOWN;
         hooks.captured_shown = carrier.shown;
         hooks.captured_clock = hooks.clock;
+        hooks.frame_timers = selection::frame_timers(plan);
         let mut bindings = Bindings {
             header: String::new(),
             swift: String::from("import UIKit\n"),
@@ -359,6 +361,9 @@ impl Host {
         let swift = &mut bindings.swift;
         let files = &mut bindings.required_sources;
         files.swift(hooks.button, "glass/ButtonConfiguration");
+        let prominent_glass = hooks.button && exact_core_link::plan_uses_prominent_glass(plan);
+        files.swift(prominent_glass, "glass/ButtonInk");
+        files.swift(hooks.button, "swift/BoxlessControl");
         files.swift(hooks.alerts, "swift/AlertUpdate");
         files.swift(hooks.line_room, "fonts/LineRoom");
         files.swift(hooks.key_releases, "keyboard/KeyRelease");
@@ -382,8 +387,7 @@ impl Host {
             *swift += selection::separator_base(key_surface);
         }
         let disclosures = selection::disclosures(plan);
-        files.swift(disclosures, "swift/Disclosure");
-        files.swift(disclosures && hooks.field, "swift/HiddenEditor");
+        files.disclosure(disclosures, hooks.field || key_surface);
         let keys = selection::window_keys(plan) || separator;
         let receiver = hooks.gesture_commits || hooks.layout_pan.is_some();
         let receivers = [flags.field_policy, submit, keys, hooks.hover, receiver];
@@ -404,7 +408,7 @@ impl Host {
             player: self.command_drain,
             ..commands
         };
-        let answers = commands.reveal_results || commands.text_ranges;
+        let answers = commands.reveal_results || commands.selection_results || commands.text_ranges;
         sharing::emit(Some(carrier), commands, files, header, swift);
         let composition =
             hooks.field && captured_inputs::add_composition_sources(files, plan, false);

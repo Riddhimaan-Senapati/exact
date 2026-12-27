@@ -8,6 +8,8 @@ internal typealias ListLanding = () -> Pair<Float, Float>?
 internal class CanvasHitResult(
     private val rootOverride: Int = 0,
     private val wheel: Boolean = false,
+    /** Takes every element at the point, for a look that a pointer shows. Each box counts, painted or not. */
+    val over: HashSet<Int>? = null,
 ) : AtomHit() {
     var pressableId = 0
     var pressableGen = 0
@@ -17,6 +19,8 @@ internal class CanvasHitResult(
     var pressableTouchY = 0f
     var pressableW = 0f
     var pressableH = 0f
+    /** The boxes around the pressable that cut their content. */
+    val pressableClips = ArrayList<PressClip>(2)
     var scrollId = 0
     val scrollables = ArrayList<Int>(4)
     val gestures = ArrayList<Int>(4)
@@ -59,7 +63,9 @@ internal class CanvasHitResult(
 
     // The hit unwinds from child to parent. An outer policy cannot revoke an inner pan.
     fun include(node: SceneNode) {
+        if (HOVER_LOOK) over?.add(node.id)
         if (TOGGLES) meet(node)
+        if (KEY_SURFACES) meetKeys(node)
         if (CONTEXT_MENUS && contextId == 0 && node.asksContext) contextId = node.id
         val touch = if (CANVAS_SCROLL && wheel) 0 else node.motion?.touch ?: 0
         axes = axes and when (touch) {
@@ -76,7 +82,9 @@ internal class CanvasHitResult(
     private fun includeScroll(node: SceneNode) {
         if (!node.isScrollable || axes == 0) return
         if (axes == ExactCanvasView.SCROLL_AXIS_X && !node.canScrollX) return
-        if (axes == ExactCanvasView.SCROLL_AXIS_Y && !node.canScrollY) return
+        // A list too short to scroll can still be pulled to refresh.
+        val pulls = PULL_REFRESH && node.flags and FLAG_REFRESH != 0
+        if (axes == ExactCanvasView.SCROLL_AXIS_Y && !node.canScrollY && !pulls) return
         candidates.add(Candidate(node, axes))
         scrollables.add(node.id)
         if (scrollId == 0) scrollId = node.id
@@ -127,6 +135,9 @@ internal class CanvasHitResult(
         if (scrollables.isEmpty()) SceneNode.EMPTY_INTS else IntArray(scrollables.size) { scrollables[it] }
 }
 
+/** A box that cuts its content, at ([x], [y]) on the canvas. */
+internal class PressClip(val id: Int, val x: Float, val y: Float, val height: Float)
+
 internal fun hitTestScene(
     scene: SceneState,
     renderRootOverride: Int,
@@ -137,12 +148,13 @@ internal fun hitTestScene(
     hiddenReorderRowId: Int = 0,
     editorId: Int = 0,
     wheel: Boolean = false,
+    over: HashSet<Int>? = null,
 ): CanvasHitResult {
     // Android already tested the editor and its viewport clip in pixels.
     // Rounding or a layout transition can put that point outside the scene boxes.
     val fieldPath = if (editorId == 0) null else hashSetOf(editorId).also { scene.markAncestors(editorId, it) }
     if (HIT_SLOP) scene.run { indexHitSlop() }
-    val result = CanvasHitResult(rootOverride = renderRootOverride, wheel = wheel)
+    val result = CanvasHitResult(rootOverride = renderRootOverride, wheel = wheel, over = over)
     val hasActiveModal = scene.hasActiveModalEntry()
     if (renderRootOverride != 0) {
         val root = scene.nodes[renderRootOverride]
@@ -224,14 +236,16 @@ private fun hitTestNode(
     hiddenReorderRowId: Int = 0,
     fieldPath: Set<Int>? = null,
 ): Boolean {
-    if ((NATIVE_CONTROLS && node.nativeControl) || node.isCovered || (node.isDialogRoot && !allowDialogRoot) || node.opacity <= 0f ||
+    val hovers = HOVER_LOOK && out.over != null
+    if ((NATIVE_CONTROLS && node.nativeControl) || node.isCovered || (node.isDialogRoot && !allowDialogRoot) ||
+        node.unseen && !hovers ||
         (EXACT_NATIVE_VIEWS_ENABLED && hiddenReorderRowId != 0 && node.id == hiddenReorderRowId)
     ) {
         return false
     }
     if (node.inert && !hasActiveModal) return false
     val gt = transformFor(node.id)
-    if (EXACT_NATIVE_VIEWS_ENABLED && gt != null && gt.opacity <= 0f) return false
+    if ((EXACT_NATIVE_VIEWS_ENABLED || node.hasKeyframes) && node.foundOpacity(gt) <= 0f && !hovers) return false
     val effH = gt.heightOr(node.shownHeight)
     val column = scene.columnOf(node.id)
     val colX = column?.colX ?: 0f
@@ -298,6 +312,9 @@ private fun hitTestNode(
         ) {
             if (!node.inert) {
                 out.include(node)
+                if (out.pressableId != 0 && (node.isScrollable || node.clipEnabled)) {
+                    out.pressableClips.add(PressClip(node.id, sx, sy, effH))
+                }
                 if (inside && out.fieldId == 0 && out.pressableId == 0 &&
                     node.isPressable && !node.isDisabled && !node.isPointerNone
                 ) {
@@ -341,7 +358,7 @@ private fun hitTestNode(
         out.include(node)
         return true
     }
-    if (INLINE_ATOMS && out.pressAtom(node, sx, sy, nx, ny)) return true
+    if (INLINE_ATOMS && !hovers && out.pressAtom(node, sx, sy, nx, ny)) return true
     if (TEXT_SELECTION && node.isSelectable) {
         out.textId = node.id
         out.hitAny = true
@@ -349,9 +366,10 @@ private fun hitTestNode(
         return true
     }
     val pressable = (node.isPressable || SLIDERS && node.kind == KIND_RANGE) && !node.isDisabled
-    if (!node.hasGesture && !node.isReorderHandle && !node.isScrollable &&
+    if (!hovers && !node.hasGesture && !node.isReorderHandle && !node.isScrollable &&
         node.bgColor == 0 && (!EXACT_GRADIENTS_ENABLED || !scene.gradients.isPainted(node.id)) &&
-        !pressable && node.hitPolicy == 0 && !(TOGGLES && node.isToggleLabel) && !(CONTEXT_MENUS && node.asksContext)) return false
+        !pressable && node.hitPolicy == 0 && !(TOGGLES && node.isToggleLabel) && !(CONTEXT_MENUS && node.asksContext) &&
+        !(KEY_SURFACES && node.takesKeys)) return false
     if ((WEB_FRAMES || (EXACT_NATIVE_VIEWS_ENABLED && nativeViewsEnabled)) &&
         !node.hasGesture && !node.isReorderHandle && !node.isScrollable &&
         !pressable && node.hitPolicy == 0 &&

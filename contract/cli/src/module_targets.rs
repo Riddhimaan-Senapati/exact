@@ -14,7 +14,9 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+mod refusals;
 mod web_provider;
+pub use refusals::*;
 use web_provider::select_web_provider;
 pub(crate) use web_provider::source_web_providers;
 
@@ -191,143 +193,22 @@ pub fn check_plan_target(
             return Err(vec![error]);
         }
     }
+    if map.is_none() && exact_core_plan::text_language(plan) {
+        if let Some(error) = text_language_refusal(target, Span::default()) {
+            return Err(vec![error]);
+        }
+    }
+    if map.is_none() {
+        if let Some(error) = saved_suggestions_refusal(plan, target) {
+            return Err(vec![error]);
+        }
+    }
+    if map.is_none() && exact_core_plan::scroll_clip_margin(plan) {
+        if let Some(error) = scroll_clip_margin_refusal(target, Span::default()) {
+            return Err(vec![error]);
+        }
+    }
     check_target(plan, target, map.map(|m| m.parts().1), input)
-}
-
-/// What only the UIKit and AppKit hosts draw.
-pub(crate) struct AppleOnly {
-    used: fn(&Plan) -> bool,
-    pub(crate) site: fn(&contract_lower::Sites) -> Option<Span>,
-    /// What another target does, and the remedy.
-    message: &'static str,
-}
-
-pub(crate) const APPLE_ONLY: [AppleOnly; 4] = [
-    AppleOnly {
-        used: exact_core_plan::button_role,
-        site: |sites| sites.button_role,
-        message: "has no system toolbar buttons. Remove `-exact-button-role` and give the button a title",
-    },
-    AppleOnly {
-        used: exact_core_plan::default_focus,
-        site: |sites| sites.default_focus,
-        message: "cannot suggest where a screen reader starts. Remove `-exact-accessibility-default-focus`",
-    },
-    AppleOnly {
-        used: exact_core_plan::slider_neutral,
-        site: |sites| sites.neutral_value,
-        message: "fills a slider from `min`. Remove `-exact-neutral-value`",
-    },
-    AppleOnly {
-        used: exact_core_plan::needs_stepper,
-        site: |sites| sites.stepper,
-        message: "has no native stepper. Remove `appearance=\"-exact-stepper\"` to show a slider",
-    },
-];
-
-impl AppleOnly {
-    pub(crate) fn refusal(&self, target: &str, span: Span) -> Option<CompileError> {
-        (!matches!(target, "ios" | "macos")).then(|| {
-            let message = format!(
-                "`{target}` {}, or use it in an iOS or macOS entry.",
-                self.message
-            );
-            contract_lower::LowerError {
-                id: "lower-attr-tag",
-                span,
-                message,
-            }
-            .into()
-        })
-    }
-}
-
-pub(crate) fn access_actions_refusal(target: &str, span: Span) -> Option<CompileError> {
-    (!matches!(target, "web" | "ios" | "macos" | "android")).then(|| contract_lower::LowerError {
-        id: "lower-attr-tag",
-        span,
-        message: format!("`{target}` cannot offer another button's press on an element. Remove `aria-actions`. The buttons it names stay available on their own."),
-    }.into())
-}
-
-pub(crate) fn reminder_refusal(plan: &Plan, target: &str) -> Option<CompileError> {
-    (!matches!(target, "android" | "linux") && local::routed_reminders(plan)).then(|| {
-        name_error(
-            "contract-module-target-unsupported",
-            format!(
-                "Remove tapUrl from scheduleLocal on {target}. Only Android and Linux open reminder paths."
-            ),
-            Span::default(),
-        )
-    })
-}
-
-pub(crate) fn form_width_refusal(target: &str, span: Span) -> Option<CompileError> {
-    (!matches!(target, "ios" | "macos" | "web")).then(|| name_error(
-        "route-sizing",
-        format!("`{target}` cannot set a form sheet’s preferred width. Omit `width` to use the platform size."),
-        span,
-    ))
-}
-
-pub(crate) fn list_action_refusal(target: &str, span: Span) -> Option<CompileError> {
-    (!matches!(target, "ios" | "macos")).then(|| contract_lower::LowerError {
-        id: "lower-handler-type", span,
-        message: format!("`{target}` cannot complete a `ListActionEvent`. Pass the row key to an explicit button, for example `press=archive(card.id)` with `action archive(id: string)`, and send `archiveCards([id])`."),
-    }.into())
-}
-
-pub(crate) fn can_select_rows(target: &str) -> bool {
-    matches!(target, "ios" | "macos")
-}
-
-pub(crate) fn list_selection_refusal(target: &str, span: Span) -> CompileError {
-    contract_lower::LowerError {
-        id: "lower-attr-tag",
-        message: format!("List `bind` is unavailable on `{target}`. Remove `bind`, keep selected IDs in app state and use a button to toggle each row."),
-        span,
-    }.into()
-}
-
-/// Whether the plan holds a dialog bound to an item.
-pub fn binds_dialog(plan: &Plan) -> bool {
-    plan.handlers.iter().any(|h| closes_bound_dialog(plan, h))
-}
-
-/// Whether the handler clears the item of a bound dialog.
-pub fn closes_bound_dialog(plan: &Plan, handler: &exact_plan::HandlersRow) -> bool {
-    handler.event == exact_plan::EventKind::Close
-        && plan
-            .str(plan.action(handler.action).name)
-            .contains(contract_syntax::BOUND_DIALOG_CLOSE)
-}
-
-pub(crate) fn dialog_bind_refusal(target: &str, span: Span) -> CompileError {
-    contract_lower::LowerError {
-        id: "lower-attr-tag",
-        message: format!(
-            "`{target}` does not support dialog `bind`. Use an explicit confirmation view."
-        ),
-        span,
-    }
-    .into()
-}
-
-pub(crate) fn can_read_split(target: &str) -> bool {
-    matches!(target, "ios" | "macos" | "linux" | "windows" | "web")
-}
-
-pub(crate) fn package_usage<'a>(package: &str, names: impl Iterator<Item = &'a str>) -> String {
-    let calls = names.collect::<Vec<_>>();
-    if calls.is_empty() {
-        format!("`{package}`")
-    } else {
-        format!("`{package}` ({})", calls.join(", "))
-    }
-}
-
-pub(crate) fn browser_refusal(target: &str) -> String {
-    format!("`Browser` from `@exact/webview` is unavailable on `{target}`. Remove the view and its commands or build a standalone macOS app.")
 }
 
 pub(crate) fn check_target(
@@ -383,15 +264,21 @@ fn check_target_with(
     if !can_select_rows(target) && exact_core_plan::lists::uses_selection(plan) {
         return Err(vec![list_selection_refusal(target, Span::default())]);
     }
-    if target == "web" && picks_map_type(plan) {
-        let message = "`mapType` picks a MapKit look and needs iOS or macOS. On the web, the style file of `styleUrl` sets the look.";
+    if plan.pane_slots().next().is_some() {
+        let names = "`showPane`, `hidePane` and `paneHidden`";
+        if let Some(error) = pane_choice_refusal(target, names, Span::default()) {
+            return Err(vec![error]);
+        }
+    }
+    if matches!(target, "android" | "web") && picks_map_type(plan) {
+        let message = "`mapType` picks a MapKit look and needs iOS or macOS. On Android and the web, the style file of `styleUrl` sets the look.";
         return Err(vec![name_error(
             "contract-view-prop",
             message.into(),
             Span::default(),
         )]);
     }
-    if sources.is_none() && target != "web" && binds_dialog(plan) {
+    if sources.is_none() && !can_bind_dialog(target) && binds_dialog(plan) {
         return Err(vec![dialog_bind_refusal(target, Span::default())]);
     }
     let mut seen = BTreeSet::new();
@@ -401,6 +288,16 @@ fn check_target_with(
         errors.extend(list_action_refusal(target, Span::default()));
     }
     let saved = std::cell::LazyCell::new(|| encoded_use(plan, input).unwrap_or_default());
+    let at_use = |name: &str, id, message| {
+        let location = match sources {
+            Some(sources) => module_use(sources, name),
+            None => saved.get(name).cloned(),
+        };
+        let (file, [line, col, end]) = location.unwrap_or_else(|| (input.into(), [0; 3]));
+        let mut error = name_error(id, message, Span::at(line, col, end, 0));
+        error.file = Some(file.into());
+        error
+    };
     // Each reached slice is checked: a package can be admitted on a target while one of
     // its slices is refused there. A package-wide finding is reported once.
     for (pkg, name, slice, digest) in
@@ -415,6 +312,10 @@ fn check_target_with(
                 let Some(why) = package_reason.or(slice_reason) else {
                     continue;
                 };
+                // The loop below names each of its calls.
+                if pkg == CLIPBOARD && package_reason.is_none() {
+                    continue;
+                }
                 if package_reason.is_some() && !reported.insert((pkg, digest)) {
                     continue;
                 }
@@ -434,14 +335,15 @@ fn check_target_with(
             None if !reported.insert((pkg, digest)) => continue,
             None => ("contract-use-standard-unavailable", format!("cannot verify `{pkg}`'s compiled declaration; restore it or rebuild from source")),
         };
-        let location = match sources {
-            Some(sources) => module_use(sources, name),
-            None => saved.get(name).cloned(),
-        };
-        let (file, [line, col, end]) = location.unwrap_or_else(|| (input.into(), [0; 3]));
-        let mut error = name_error(id, message, Span::at(line, col, end, 0));
-        error.file = Some(file.into());
-        errors.push(error);
+        errors.push(at_use(name, id, message));
+    }
+    // Some of these share a slice with `writeText`, which these targets have.
+    for row in &plan.modules {
+        let package = local::provider_interface(plan.str(row.package));
+        if let Some(message) = clipboard_refusal(package, plan.str(row.declared), target) {
+            let name = plan.str(plan.source(row.source).name);
+            errors.push(at_use(name, "contract-module-target-unsupported", message));
+        }
     }
     errors.is_empty().then_some(()).ok_or(errors)
 }

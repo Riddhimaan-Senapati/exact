@@ -242,6 +242,36 @@ fn a_page_hears_the_release_of_the_key_it_heard() -> Result<()> {
 }
 
 #[test]
+#[ignore = "pinches and drags a canvas that Rust draws through XCTest"]
+fn a_surface_hears_fingers_and_reads_as_one_element() -> Result<()> {
+    let app = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let meter = root().join("apps/surface-meter");
+    let manifest = format!(
+        "[package]\nname = \"surface-access\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\
+         [lib]\npath = \"lib.rs\"\n[dependencies]\nmeter-view = {{ path = {meter:?} }}\n"
+    );
+    let config = r#"{ "app": { "id": "org.example.surface.access", "name": "Surface" }, "surfaces": { "meter": "meter_view::Meter" } }"#;
+    for (name, text) in [
+        ("lib.rs", ""),
+        ("Cargo.toml", &manifest),
+        ("app.json", config),
+        (
+            "app.contract",
+            include_str!("accessibility/surface.contract"),
+        ),
+    ] {
+        fs::write(app.path().join(name), text).map_err(|error| error.to_string())?;
+    }
+    observe_controls(
+        "surface-access",
+        app.path().join("app.contract").to_str().unwrap(),
+        true,
+        include_str!("accessibility/Surface.swift"),
+        "Surface",
+    )
+}
+
+#[test]
 #[ignore = "presses the corners of a rounded UIKit button through XCTest"]
 fn a_rounded_clip_shapes_where_a_button_is_pressed() -> Result<()> {
     observe_controls(
@@ -250,6 +280,42 @@ fn a_rounded_clip_shapes_where_a_button_is_pressed() -> Result<()> {
         false,
         include_str!("accessibility/HitShape.swift"),
         "HitShape",
+    )
+}
+
+#[test]
+#[ignore = "reads and taps UIKit buttons that show a spinner or have a hit slop through XCTest"]
+fn a_native_button_shows_a_spinner_and_takes_taps_in_its_slop() -> Result<()> {
+    observe_controls(
+        "button-states",
+        "apple/tool/tests/accessibility/button-states.contract",
+        false,
+        include_str!("accessibility/ButtonStates.swift"),
+        "ButtonStates",
+    )
+}
+
+#[test]
+#[ignore = "turns a UIKit page from left to right while a field has the focus"]
+fn a_changed_direction_keeps_the_focus_the_words_and_the_scroll_place() -> Result<()> {
+    observe_controls(
+        "turned",
+        "apple/tool/tests/accessibility/turned.contract",
+        false,
+        include_str!("accessibility/Turned.swift"),
+        "Turned",
+    )
+}
+
+#[test]
+#[ignore = "drags UIKit sliders and reads the pixels of controls in both directions"]
+fn controls_begin_at_the_side_at_which_lines_begin() -> Result<()> {
+    observe_controls(
+        "mirrored",
+        "apple/tool/tests/accessibility/mirrored.contract",
+        false,
+        include_str!("accessibility/Mirrored.swift"),
+        "Mirrored",
     )
 }
 
@@ -347,6 +413,74 @@ fn native_editors_keep_their_descriptions() -> Result<()> {
     device.delete()
 }
 
+/// Runs the checks of one fixture in its app, and gives what they recorded.
+fn accessibility_steps(app: &str) -> Result<serde_json::Value> {
+    let product = build::build_app_core_from(
+        Options {
+            simulator: true,
+            development: true,
+            reference: false,
+        },
+        app,
+        &root().join(format!("apple/tool/tests/accessibility/{app}.contract")),
+    )?;
+    let mut device = Simulator::named_for_automation(&format!("{app}-{}", std::process::id()))?;
+    let report = device.install(&product).and_then(|()| {
+        let arguments = ["--accessibility-suite", &format!("--{app}")];
+        device.launch_once(&product, "accessibility.json", &arguments)
+    });
+    device.delete()?;
+    let report = report?;
+    eprintln!("{report}");
+    assert_eq!(report["failures"], serde_json::json!([]), "{report}");
+    Ok(report["steps"].clone())
+}
+
+#[test]
+#[ignore = "reads the names that Voice Control takes for a button on a simulator"]
+fn a_button_takes_other_spoken_names() -> Result<()> {
+    let step = |names: &[&str], voice: &str, text: &str| {
+        serde_json::json!({
+            "names": [names, ["Plain names"], []],
+            "voice": voice, "hint": "Word audio", "bare": true, "text": text,
+        })
+    };
+    let first = ["Play pronunciation", "Listen, now: 100%", "もう一度"];
+    assert_eq!(
+        accessibility_steps("input-labels")?,
+        serde_json::json!([
+            step(&first, "Play pronunciation", "0 presses"),
+            step(&["Stop"], "Stop", "1 presses"),
+            step(&[], "Stop", "1 presses"),
+        ])
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "reads where VoiceOver's touch starts in a control on a simulator"]
+fn a_control_places_the_touch_of_voiceover() -> Result<()> {
+    let step = |share: u32, width: u32, text: &str| {
+        // The place in the plain text is later no point, so the touch returns to the middle.
+        let take = if share > 50 { [0, 20] } else { [50, 10] };
+        serde_json::json!({
+            "points": [[share, 24], [100, 8], take, [50, 22]],
+            "width": width, "text": text,
+        })
+    };
+    assert_eq!(
+        accessibility_steps("activation-point")?,
+        serde_json::json!([
+            step(80, 240, "0 presses, detail -1"),
+            // The press has no pointer, so its detail is zero.
+            step(80, 240, "1 presses, detail 0"),
+            step(25, 240, "1 presses, detail 0"),
+            step(25, 120, "1 presses, detail 0"),
+        ])
+    );
+    Ok(())
+}
+
 #[test]
 #[ignore = "activates inline controls in UIKit and taps the displayed words through XCTest"]
 fn inline_controls_follow_their_words_across_reflow() -> Result<()> {
@@ -391,6 +525,14 @@ fn inline_controls_follow_their_words_across_reflow() -> Result<()> {
                 r#"Message offers ["Unpin"] at step 2"#,
                 r#"Move a offers ["Move down"] at step 2"#,
                 "actions [[], []] at step 2"
+            ])
+        );
+        let stale = read("keeps-first-spoken")?;
+        assert_eq!(
+            stale["failures"],
+            serde_json::json!([
+                r#"the card reads 猫, Cat with ["Seen: 12 times"] at step 1"#,
+                "the box reads <Say cat> at step 1"
             ])
         );
         let observe = include_str!("accessibility/InlineSnapshot.swift")

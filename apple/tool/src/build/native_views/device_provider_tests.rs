@@ -101,6 +101,31 @@ fn installed(check: impl Fn(&str, &Packages)) {
 
     let (_app, pkg) = dictionary_app();
     check("ios", &pkg);
+
+    let capture = tempfile::tempdir().unwrap();
+    let app = capture.path();
+    for (file, content) in local::install::files("window-capture").unwrap() {
+        let path = app.join("modules/window-capture").join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+    let entry = app.join("app.contract");
+    fs::copy(
+        root().join("modules/schema/src/local/install/window-capture/example.contract"),
+        &entry,
+    )
+    .unwrap();
+    fs::write(
+        app.join("app.json"),
+        r#"{"app":{"id":"dev.exact.capture","name":"Capture"},"packages":["local/window-capture"],"grants":["device.window-capture"]}"#,
+    )
+    .unwrap();
+    let contract::PortCompiled::Ordinary(plan, _) =
+        contract::compile_path_ported_for_target(&entry, "macos").unwrap()
+    else {
+        panic!()
+    };
+    check("macos", &macos(&plan, app).unwrap());
 }
 
 fn dictionary_app() -> (tempfile::TempDir, Packages) {
@@ -171,7 +196,19 @@ fn builds_device_providers_for_both_apple_hosts() {
 #[test]
 #[ignore = "hourly: compiles the Swift passkey provider"]
 fn builds_the_passkey_provider_for_both_apple_hosts() {
-    let app = root().join("modules/packages/passkeys/tests/account");
+    compile_example("passkeys/tests/account");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "hourly: compiles the Swift search for services on the local network"]
+fn builds_the_search_for_nearby_services_for_both_apple_hosts() {
+    compile_example("local-network/tests/speakers");
+}
+
+#[cfg(target_os = "macos")]
+fn compile_example(app: &str) {
+    let app = root().join("modules/packages").join(app);
     for (host, resolve) in [("ios", ios as fn(&_, &_) -> _), ("macos", macos)] {
         let entry = app.join("app.contract");
         let contract::PortCompiled::Ordinary(plan, _) =
@@ -437,6 +474,19 @@ fn speech_stop_waits_for_the_last_words() {
 #[test]
 fn midi_notes_keep_the_time_of_their_virtual_source() {
     run_installed("midi", include_str!("../../../tests/MidiTest.swift"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn seeded_window_capture_keeps_only_the_newest_waiting_frame() {
+    let (_, frame) = local::install::files("window-capture")
+        .unwrap()
+        .into_iter()
+        .find(|(name, _)| name == "macos/Frame.swift")
+        .unwrap();
+    let fixture = include_str!("../../../tests/WindowCaptureTest.swift");
+    let provider = provider_source("window-capture");
+    run_provider(fixture, &format!("{frame}\n{provider}"));
 }
 
 #[cfg(target_os = "macos")]

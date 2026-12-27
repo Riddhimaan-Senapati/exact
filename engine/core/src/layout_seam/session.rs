@@ -68,6 +68,10 @@ pub(super) fn style_hash(s: &ComputedStyle) -> u64 {
     mix(&mut h, style_val_hash(s.padding[0]));
     mix(&mut h, style_val_hash(s.margin[0]));
     mix(&mut h, style_val_hash(s.gap[0]));
+    // Often all that tells one placed row from another.
+    if crate::keyed::tree::REFRESHES {
+        (s.insets.iter()).for_each(|&inset| mix(&mut h, style_val_hash(inset)));
+    }
     mix(
         &mut h,
         u64::from(s.border_width[0]) ^ (u64::from(s.border_width[2]) << 32),
@@ -124,6 +128,7 @@ impl LayoutRow {
             ..*self
         })
     }
+    #[cfg(test)]
     pub(super) fn output(&self) -> LayoutOutput {
         self.output_with_style(&self.style.get())
     }
@@ -171,6 +176,8 @@ impl LayoutRow {
                 2 | 4 => 0,
                 _ => style.order(),
             },
+            #[cfg(exact_theme_modes)]
+            mode: style.mode,
             text,
             appearance: style.appearance
                 | (u8::from(style.appearance != 0 && style.written(StylePropId::APPEARANCE)) << 3)
@@ -610,6 +617,16 @@ impl SessionInputs {
     }
 }
 impl CoreSession {
+    /// Give a session its design's modes before anything is mounted.
+    #[cfg(exact_theme_modes)]
+    pub fn link_modes(&mut self, modes: crate::layout_seam::Modes) {
+        self.layout.modes = Box::new(modes);
+    }
+    #[cfg(exact_theme_modes)]
+    pub fn modes(&self) -> &crate::layout_seam::Modes {
+        &self.layout.modes
+    }
+
     /// Link the declarations whose paint reads the body, including repeated mounts.
     pub fn link_body_paint(&mut self, reads: impl Fn(u32, Option<u32>) -> bool + 'static) {
         let held = self
@@ -861,8 +878,10 @@ impl CoreSession {
         let Some(row) = self.layout.rows.get(id) else {
             return Ok(());
         };
-        let parent = row.parent.and_then(|p| self.layout.rows.get(p));
-        if !parent.is_some_and(|p| p.kind == LayoutKind::Select) {
+        // An option stands in the select or in one of its groups.
+        let holder = |row: &LayoutRow| row.parent.and_then(|p| self.layout.rows.get(p));
+        let select = |row: &LayoutRow| row.kind == LayoutKind::Select;
+        if !holder(row).is_some_and(|p| select(p) || holder(p).is_some_and(select)) {
             return Ok(());
         }
         if let Some(driver) = self.layout_links.driver.as_mut() {
@@ -941,6 +960,20 @@ impl Turn<'_> {
             }
             s.layout.needs_flush = true;
             Ok(())
+        })
+    }
+    /// Replace what a native view reported: its natural size and its first baseline in points.
+    #[cfg(any(not(exact_core_product), exact_native))]
+    pub fn set_native_measurement(
+        &mut self,
+        id: SlotId,
+        size: Option<(f32, f32)>,
+        baseline: Option<f32>,
+    ) -> Result<(), CoreFault> {
+        self.set_intrinsic_size(id, size)?;
+        self.stage(|s| match s.layout_links.driver.as_mut() {
+            Some(driver) => driver.set_native_baseline(id, baseline),
+            None => Ok(()),
         })
     }
     /// Set or clear the other titles of a native button, `\n`-separated, on its caption.
@@ -1286,8 +1319,7 @@ impl Turn<'_> {
                 return Ok(InlineChanges::Clean);
             }
             let row = s.layout.edit(id, &mut s.scratch.journal)?;
-            let pixel =
-                |operand| matches!(operand, Some(StyleOperand::Value(StyleValue::Length(_))));
+            let pixel = |operand| matches!(operand, Some(StyleOperand::Value(v)) if v.is_pixels());
             let offset = run.is_some()
                 && matches!(
                     property,
@@ -1382,6 +1414,20 @@ impl Turn<'_> {
                 &mut s.layout_links.driver,
             )
         })
+    }
+    /// Show the design in `modes`, whose tokens are those of the modes in force unless the
+    /// design itself changed.
+    #[cfg(exact_theme_modes)]
+    pub fn set_modes(&mut self, modes: crate::layout_seam::Modes) -> Result<(), CoreFault> {
+        self.stage(|s| {
+            let journal = &mut s.scratch.journal;
+            s.layout
+                .set_modes(modes, journal, &mut s.layout_links.driver)
+        })
+    }
+    #[cfg(exact_theme_modes)]
+    pub fn modes(&self) -> &crate::layout_seam::Modes {
+        self.session.modes()
     }
     pub fn is_text(&self, id: SlotId) -> bool {
         self.session.layout.is_text_paragraph(id)

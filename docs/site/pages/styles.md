@@ -177,7 +177,39 @@ component App:
       button "Show" press=show
 ```
 
-The room follows the reader's text size, a `line-height` that the element sets, and a font that changes under the same text. `min-height="calc(2lh + 4px)"` adds to it. `line-clamp` stays a limit of its own: without it a longer text takes the lines it needs. In a terminal app `lh` is one row of cells. In other properties, such as `gap`, `1lh` is 16 px.
+The room follows the reader's text size, a `line-height` that the element sets, and a font that changes under the same text. `min-height="calc(2lh + 4px)"` adds to it. `line-clamp` stays a limit of its own: without it a longer text takes the lines it needs. A text that it cuts ends in an ellipsis on the web, iOS, macOS, Android and Linux. In a terminal app `lh` is one row of cells. In other properties, such as `gap`, `1lh` is 16 px.
+
+### Shrink a text to its box
+
+`text-fit="shrink 50%"` draws a text that is too large for its box at the largest size that fits, down to half of its font size.
+
+```contract
+component App:
+  state sentence = "A long flashcard sentence that wraps across lines and should shrink to fit"
+  view:
+    column width=200 gap=12 padding=16:
+      text "1,204,331 ml" font-size="2rem" white-space="nowrap" text-fit="shrink 50%"
+      text sentence font-size="1.5rem" line-clamp=2 text-fit="shrink 50%"
+      text sentence font-size="1.5rem" max-height="4rem" text-fit="shrink 50%"
+```
+
+| Host | A line with `white-space="nowrap"` | A text that wraps |
+|---|---|---|
+| iOS, macOS | shrinks | shrinks |
+| Web | shrinks | keeps its font size and is cut off |
+| Android, Linux, Windows | shrinks | `exact check` refuses `text-fit` |
+
+On iOS and macOS, a text that wraps shrinks until three things hold:
+
+- It has no more lines than its `line-clamp`.
+- It is no higher than its box, if the box has a `height` or a `max-height`. In a `column` of a fixed height, `min-height=0` on the text lets the column bound it.
+- No word is wider than the box, unless `overflow-wrap` lets a word break.
+
+A text that is still too large at the limit is cut off there. The `text` elements inside a paragraph shrink by the same share as the paragraph. `exact check` refuses `markup` and images in it. The size follows the words, the box and the reader's text size.
+
+The host measures a text that wraps 15 to 35 times to find its size, and again only when one of these changes. In a virtualized list, that happens for the rows near the screen.
+
+For a web app, choose a `font-size` that fits a text that wraps. `exact check web` names the first such text with a `line-clamp`, a `height` or a `max-height`.
 
 ### Fit a corner to the box around it
 
@@ -220,6 +252,29 @@ iOS draws one of these shadows for each element:
 - To stack two shadows, put a `drop-shadow()` on an element around the one that has the first shadow.
 - To combine a shadow with `blur()`, put the `blur()` on the inner element and the `drop-shadow()` on an element around it. iOS refuses a `blur()` around an element that has a shadow.
 - An element that clips or scrolls cannot cast either shadow. This includes `scroll`, `list` and any `overflow` other than `visible`. Put a `drop-shadow()` on an element around it.
+
+### Blur a picture
+
+Put `filter="blur(16px)"` on an `image` to blur it. This works on the web, iOS and Android. Here a button switches between the blurred picture and the sharp one:
+
+```contract
+component App:
+  state clear = false
+  action toggle:
+    clear = !clear
+  view:
+    column gap=12 padding=16:
+      image "https://example.com/cover.jpg" alt="" width=320 height=180 object-fit="cover" filter=(clear ? "none" : "blur(16px)")
+      button (clear ? "Blur" : "Show") press=toggle
+```
+
+- Write each value out, as above. `exact check` refuses a radius computed from state that changes, such as ``filter=`blur(${size}px)` ``, on the web, iOS and Android.
+- On iOS and Android, use a single `blur()` with a radius from 0px to 64px.
+- On iOS, `blur()` also works on a standalone `text` that has no handlers, padding, background or border.
+- On iOS, `blur()` also works on an empty box. The box can set only `width`, `height`, `background-color`, `align-self`, `opacity` and one `border-radius` for all corners, as a fixed length and not a percentage. Write its `filter` as one fixed value, and give it no handlers. `exact check ios` refuses `blur()` on a `button` and on a box with children.
+- Android accepts `filter` only on an `image` that is not a `symbol:` icon, and only to blur it.
+- To blur a background on iOS or Android, blur an `image` behind the content.
+- `exact check` refuses `filter` on macOS, Linux and Windows, and a terminal app cannot draw it. On macOS, Linux and Windows, use a picture file that is already blurred.
 
 ### Layer gradients behind a container
 
@@ -357,17 +412,23 @@ component App:
       text "Cut"
 ```
 
-This app passes `exact check` on the web, iOS, macOS and Android, so one style serves all four. The web draws the `:hover` and `:focus-visible` looks. The other hosts accept them and show the resting style. To show a hover look on a Mac, set a state from the element's [`hover` event](interactions.md#gestures-and-pointer-events) and choose the colour from it. Linux refuses the app for its `:active` look.
+This app passes `exact check` on the web, iOS, macOS and Android, so one style serves all four. The web and Android draw the `:hover` look, and only the web draws the `:focus-visible` look. The other hosts accept both and show the resting style. To show a hover look on a Mac, set a state from the element's [`hover` event](interactions.md#gestures-and-pointer-events) and choose the colour from it. Linux draws a `:hover` look too, but refuses this app for its `:active` look.
+
+On Android and Linux, `:hover` shows while a pointer is over the element or anything inside it, and none of your app's code runs for it. On Android the pointer is a mouse, a trackpad or a stylus, so a tap never leaves the look on. The look follows the content: when a list scrolls under a still pointer, the row that arrives takes it. A disabled element doesn't show one. While the element is pressed on Android, its `:active` rows go over its `:hover` rows.
+
+A `:hover` look appears and goes away at once, unless the element has a [`transition`](motion.md#animate-a-change-with-transition) for that property. On Android that eases `opacity` and `scale` only, and the colours change at once. A `color` in `:hover` also reaches the text inside that inherits it. Android and Linux don't draw a `:hover` block on a `text` inside another `text`.
 
 | State | Web | iOS | macOS | Android | Linux |
 | --- | --- | --- | --- | --- | --- |
-| `:hover`, `:focus-visible` | Yes | Not yet | Not yet | Not yet | Not yet |
-| `:active` with `background-color` | Yes | Yes | Not yet | Yes | Refused |
-| `:active` with `opacity` or `scale` | Yes | Yes | Not yet | Yes | Refused |
+| `:hover` with `background-color`, `color`, `border-color`, `opacity` or `scale` | Yes | Not yet | Not yet | Yes | Yes |
+| `:hover` with `box-shadow` or `outline` | Yes | Not yet | Not yet | Not yet | Not yet |
+| `:hover` with `#name:`, a child's rows | Yes | Not yet | Not yet | Yes | Yes |
+| `:focus-visible` | Yes | Not yet | Not yet | Not yet | Not yet |
+| `:active` with `background-color` | Yes | Yes | Yes | Yes | Refused |
+| `:active` with `opacity` or `scale` | Yes | Yes | Yes | Yes | Refused |
 | `:active` with `color` or `cursor` | Yes | Refused | Refused | Refused | Refused |
 | `:active` with `#name:`, a child's rows | Yes | Yes | Not yet | Yes | Refused |
-| `:disabled`, `:checked` on a literal, such as `disabled=true` | Yes | Yes | Yes | Yes | Yes |
-| `:disabled`, `:checked` on state, such as `aria-pressed=bold` | Refused | Yes | Yes | Yes | Yes |
+| `:disabled`, `:checked` | Yes | Yes | Yes | Yes | Yes |
 
 ### A child in its parent's state
 
@@ -395,7 +456,7 @@ component App:
 
 Each row restyles its own dot, and so does each use of a component. The child can be any depth inside the element, in an `if` too, but it is written in the same component and not in a `for` of its own. A name that isn't there is refused, with the names that are (`syntax-state`).
 
-A child takes the rows of `:hover`, `:focus-visible` and `:active` from the table above, as literals. `:disabled` and `:checked` are states your app knows, so choose the child's value there, as the dot's colour does here. If the child has the same state block itself, its own rows win on the web. A native control's states restyle no child, a list's row takes `:active` only, and a named child can't be a native control, a run inside a paragraph or a shape in an `svg` (`lower-state-target`). Put one of those in a `view` with the name.
+A child takes the rows of `:hover`, `:focus-visible` and `:active` from the table above, as literals. `:disabled` and `:checked` are states your app knows, so choose the child's value there, as the dot's colour does here. If the child has the same state block itself, its own rows win on the web. On Android and Linux such a child takes only the rows of its own `:hover` block. A native control's states restyle no child, a list's row takes `:active` only, and a named child can't be a native control, a run inside a paragraph or a shape in an `svg` (`lower-state-target`). Put one of those in a `view` with the name.
 
 A component that you use more than once needs a name that nothing else refers to: an `id` that `aria-labelledby` or a link points at has to be the only one on the page.
 
@@ -444,9 +505,9 @@ This app passes `exact check` on the web, iOS, Android and macOS. Linux refuses 
 | `::placeholder` | Yes | Yes | Yes | Yes | Yes |
 | `::selection`, `::slider-*` | Yes | Not yet | Not yet | Not yet | Refused |
 | `::backdrop` | Yes | Refused | Refused | Refused | Refused |
-| `::color-swatch` | Yes | Not yet | Refused | Not yet | Refused |
+| `::color-swatch` | Yes | Not yet | Not yet | Not yet | Refused |
 
-"Not yet" means that `exact check` accepts the part, but the host does not draw it. macOS refuses `input type="color"` itself. A terminal app draws a hint in its `::placeholder` colour, or the nearest one that the terminal has.
+"Not yet" means that `exact check` accepts the part, but the host does not draw it. A terminal app draws a hint in its `::placeholder` colour, or the nearest one that the terminal has.
 
 ### Dim the page behind a web dialog
 
@@ -609,12 +670,12 @@ The button is as wide as the longest of these titles and its own, in its current
 `image "symbol:<name>"` draws an icon. `color` paints it, and `font` sets its natural size: `font="-exact-title1"` follows the reader's text size. `width` and `height` size its box. A symbol comes from one of three sources:
 
 - `symbol:<role>` names an icon that each host draws from its own set, such as `add`, `search` or `heart-fill`. Run `contract vocab symbol` for the full list. An unknown role on an `image` is refused with `lower-attr-value`. In data that an image may read, such as a record's field, it warns with `lower-symbol-unknown`. Another name for a role, such as `gearshape`, warns with `lower-symbol-alias` in either place.
-- `symbol:sf/<name>` names an SF Symbol. If the name matches a Forma icon or a role, the compiler uses that icon or role and warns with `lower-symbol-alias`. For example, `symbol:sf/gearshape` becomes `symbol:settings`. For other SF Symbols, `exact check` warns with `lower-symbol-platform` about hosts listed under `host` in `app.json` that leave the image blank.
+- `symbol:sf/<name>` names an SF Symbol. If the name matches a Forma icon or a role, the compiler uses that icon or role and warns with `lower-symbol-alias`. For example, `symbol:sf/gearshape` becomes `symbol:settings`. For other SF Symbols, `exact check` warns with `lower-symbol-platform` about hosts listed under `host` in `app.json` that leave the image blank. `exact check <host>`, such as `exact check web`, limits this warning to that host.
 - `symbol:icon.<name>` is an icon token from the `icons` block of `app.forma` (see [Design tokens with Forma](forma.md)), such as `icon.split = icon(sf "rectangle.split.2x1", svg "icons/split.svg")`. `sf` names an SF Symbol, and `svg` names a file under `assets/` by its path there.
 
-On iOS and macOS, a symbol that points along the line, such as `symbol:forward-chevron`, points left under `direction="rtl"`. On Linux, `symbol:back` and `symbol:forward` turn around there too.
+On iOS and macOS, a symbol that points along the line, such as `symbol:forward-chevron`, points left under `direction="rtl"`, in a native button and in a pill too. On Linux, `symbol:back` and `symbol:forward` turn around there too.
 
-To change a symbol, write each one in the image's source, as in `image (liked ? "symbol:heart-fill" : "symbol:heart") alt=""`. Unless the app declares icons in `app.forma` or template images in `app.json`, an image on the web cannot take a changing symbol from a state or a function call, and cannot change between a symbol and a file. For the latter, use two images and an `if`.
+To change a symbol, write each one in the image's source, as in `image (liked ? "symbol:heart-fill" : "symbol:heart") alt=""`. On the web, the name can also come from [a state, a record](../../@main/web/ELEMENTS-AND-STYLES.md#text-dates-images-and-lists) or a function call. To choose between a symbol and a file, use two images and an `if`, because the web can refuse a source that lists both.
 
 This `app.forma` declares the icon for the app below:
 
@@ -634,13 +695,13 @@ component App:
       image "symbol:icon.split" aria-label="Split view" width=24 height=24 color="AccentColor"
 ```
 
-With a template SVG at `assets/icons/split.svg`, this app passes `exact check` on the web, iOS, Android, macOS and Linux. A template SVG holds filled `<path>` elements in one opaque colour under the `<svg>`'s `viewBox`, all with one `fill-rule` (`nonzero` or `evenodd`), and no stroke, transform, opacity or other element. It is at most 64 KiB. When `app.json` lists hosts under `host`, `exact check` refuses an icon that one of them cannot draw (`forma-icon-missing`): an icon with `sf` alone needs an `svg` for the web, Android and Linux.
+With a template SVG at `assets/icons/split.svg`, this app passes `exact check` on the web, iOS, Android, macOS, Linux and Windows. A template SVG holds filled `<path>` elements in one opaque colour under the `<svg>`'s `viewBox`, all with one `fill-rule` (`nonzero` or `evenodd`), and no stroke, transform, opacity or other element. It is at most 64 KiB. When `app.json` lists hosts under `host`, `exact check` refuses an icon that one of them cannot draw (`forma-icon-missing`): an icon with `sf` alone needs an `svg` for the web, Android, Linux and Windows.
 
-| Source | Web | iOS | macOS | Android | Linux |
-| --- | --- | --- | --- | --- | --- |
-| `symbol:<role>` | Yes | Yes | Yes | Yes | Yes |
-| `symbol:icon.<name>` with an `svg` | Yes | Yes | Yes | Yes | Yes |
-| `symbol:sf/<name>` with no matching icon or role | Refused | Yes | Yes | Not yet | Refused |
+| Source | Web | iOS | macOS | Android | Linux | Windows |
+| --- | --- | --- | --- | --- | --- | --- |
+| `symbol:<role>` | Yes | Yes | Yes | Yes | Yes | Yes |
+| `symbol:icon.<name>` with an `svg` | Yes | Yes | Yes | Yes | Yes | Yes |
+| `symbol:sf/<name>` with no matching icon or role | Refused | Yes | Yes | Not yet | Refused | Refused |
 
 ### Scale a symbol and badge with Dynamic Type
 
@@ -670,6 +731,10 @@ component App:
 ```
 
 The inner column has 12px of padding and 8px of margin on the right, with 4px of padding on the left. Changing the outer column to `direction="ltr"` swaps the sides.
+
+An app can compute the value, as in `direction=(arabic ? "rtl" : "ltr")`. An open page then turns when `arabic` changes. On iOS and macOS the page keeps its scroll position, and a field that a person is editing keeps the focus and the text.
+
+On the web, iOS, macOS, Android, Linux and Windows, `direction="rtl"` also mirrors sliders, progress bars and switches. A slider then has its lowest value at the right, and a drag to the left raises the value. On iOS, macOS, Linux and Windows it mirrors selects too, and from iOS 17 on the two buttons of a stepper.
 
 To set one side, use `padding-inline-start`, `padding-inline-end`, `margin-inline-start` or `margin-inline-end`. For a positioned element, use `inset-inline-start` or `inset-inline-end`. Keep each pair in one coordinate system. For example, `margin-inline-start` can share an element with `margin-top`, but either `margin-left` or `margin-right` could address the same edge.
 

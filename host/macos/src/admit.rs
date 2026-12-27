@@ -56,12 +56,13 @@ pub(crate) fn collection_product(
     let name = &collection.declaration().name;
     reject_if!(dir.join("app.ibc").is_file() =>
         "Remove bundled `app.ibc` from the macOS account collection `{name}`.");
-    reject_if!(selected.multi_window
-        || selected.workspace
+    reject_if!(selected.workspace
         || selected.keep_running
         || selected.accessory
         || crate::launches_documents(&contract::Manifest::read(dir)?.json) =>
-        "The macOS account collection `{name}` supports one window. Remove new window links, window commands, workspaces and document windows. Leave keepRunning and accessory off.");
+        "The macOS account collection `{name}` supports plain windows. Remove workspaces and document windows. Leave keepRunning and accessory off.");
+    reject_if!(selected.multi_window && selected.window_name =>
+        "The windows of the macOS account collection `{name}` have no name to read. Remove `exactPage().name`.");
     reject_if!(dir.join("delivery.json").exists()
         || dir.join("app.ts").exists()
         || config.store
@@ -203,7 +204,9 @@ pub(super) fn plan_refusals(
             if native.is_some_and(|kind| !kind.appkit_supported()) {
                 literal_string(plan, b.expr).map(|word| ("control", word))
             } else if node.node_type == NodeType::TextInput as u8 {
-                unsupported_field_type(plan, &b).map(|word| ("field", word))
+                unsupported_field_type(plan, &b)
+                    .filter(|word| *word != "color")
+                    .map(|word| ("field", word))
             } else {
                 None
             }
@@ -276,6 +279,17 @@ pub(super) fn plan_refusals(
             "Page zoom requires a standalone AppKit session with window commands",
         ));
     }
+    if is_origin && !plan.selection_actions().is_empty() {
+        out.push(keyed(
+            "command.setSelectionRange.then",
+            "setSelectionRange with then= requires a standalone Mac app",
+        ));
+    } else if !plan.selection_actions().is_empty() && !selection::native(plan, "Field") {
+        out.push(keyed(
+            "command.setSelectionRange.then",
+            "setSelectionRange with then= needs an `input` or a `textarea` in the app",
+        ));
+    }
     if is_origin && !plan.reveal_actions().is_empty() {
         out.push(keyed(
             "command.scrollIntoView.then",
@@ -324,6 +338,10 @@ pub(super) fn plan_refusals(
             out.push(keyed("command.copyText", message));
         }
     }
+    // A manifest that does not read is no fault of a stream: the build refuses it by itself.
+    let streams = contract::Manifest::read(app_dir).ok();
+    let streams = streams.and_then(|m| m.native_streams(plan, !is_origin).err());
+    out.extend(streams.map(|message| keyed("event_streams", message)));
     if is_origin {
         out.extend(check_list_placement(plan, false).err());
     }

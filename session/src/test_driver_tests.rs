@@ -17,6 +17,8 @@ impl Drop for Dir {
     }
 }
 
+#[path = "test_driver_tests/activities_tests.rs"]
+mod activities_tests;
 #[path = "test_driver_tests/burst_tests.rs"]
 mod burst_tests;
 #[path = "test_driver_tests/clock_budget_tests.rs"]
@@ -599,11 +601,10 @@ fn the_failure_test_session_omits_callers_in_verification_mode() {
     };
     check(CompileMode::Development, 2);
     check(mode, 0);
-    // `exact test` asks for no declaration, so its sessions read no sources.
     let authored = CompileMode::Authored;
     let site = |client: &mut Client, _| call(client, Op::PublishedSite("a".into()));
     let (site, _) = run(&dir.0, crate::built_carrier(), &tests[0], authored, site).unwrap();
-    assert!(matches!(site, Answer::PublishedSite(Err(_))), "{site:?}");
+    assert!(matches!(site, Answer::PublishedSite(Ok(_))), "{site:?}");
 }
 
 /// A component file run standalone (LLP 1191 S4b): `Card` owns a resource
@@ -1250,6 +1251,7 @@ test "second"
     let build = crate::cli::AppBuilder {
         typescript: |input| build(input.app, input.declarations, input.sources),
         rust: |_, _| Ok(None),
+        web: |_| false,
     };
     let mode = CompileMode::Authored;
     let plan = crate::startup::suite_source(&dir.0, mode).unwrap();

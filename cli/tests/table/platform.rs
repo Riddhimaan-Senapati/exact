@@ -22,12 +22,11 @@ component App:
 }
 
 /// A look that only the web draws, beside a control that Android cannot draw.
-const GUARDED: &str = r#"if page.platform == "web":
+const GUARDED: &str = r##"if page.platform == "web":
   button "Web" appearance="none" class=Hot press=load
 if page.platform == "ios":
-  scroll height=120 refresh=load refreshing=busy:
-    text "Pull"
-text `${loads}`"#;
+  input type="color" value="#336699" aria-label="Tint"
+text `${loads}`"##;
 
 const GUARDED_NAMES: &str = "  state loads = 0
   state busy = false
@@ -47,7 +46,7 @@ style Hot:
 #[test]
 fn a_host_admits_its_own_arms_and_no_others() {
     let guarded = app(GUARDED_NAMES, GUARDED) + HOT;
-    let pull = "host.android.pull-to-refresh";
+    let color = "host.android.unpresented-control.color";
     for command in [
         "exact check android",
         "exact build android --profile app-drop --plan",
@@ -58,7 +57,7 @@ fn a_host_admits_its_own_arms_and_no_others() {
         let out = run_app(command, &guarded);
         assert_eq!(out.exit_code, 0, "{command}: {:?}", out.findings);
     }
-    // The same attributes where Android shows them are refused where they are written.
+    // The same control where Android shows it is refused where it is written.
     let reachable = guarded.replace("== \"ios\"", "!= \"ios\"");
     for command in [
         "exact check android",
@@ -66,12 +65,12 @@ fn a_host_admits_its_own_arms_and_no_others() {
     ] {
         let out = run_app(command, &reachable);
         assert_eq!(out.exit_code, 1, "{command}");
-        assert_eq!(finding_sites(&out, pull)[0], ("app.contract", 14));
+        assert_eq!(finding_sites(&out, color)[0], ("app.contract", 14));
     }
     // A condition that can change keeps both arms, and so does the check without a host.
     let changing = guarded.replace("== \"ios\"", "== \"ios\" || busy");
     let out = run_app("exact check android", &changing);
-    assert!(finding(&out, pull).is_some(), "{:?}", out.findings);
+    assert!(finding(&out, color).is_some(), "{:?}", out.findings);
 }
 
 #[test]
@@ -213,21 +212,129 @@ fn a_check_gives_the_warnings_that_only_its_host_has() {
 }
 
 #[test]
+fn only_the_web_supplies_the_keys_of_a_toolbar_and_a_grid() {
+    let id = "[lower-role-keys]";
+    let names = "  state heard = \"\"\n  action hear(key: string):\n    heard = key\n";
+    let toolbar = "row role=ROLE:\n  button \"Bold\"\n  button \"Italic\"\ntext heard";
+    let grid =
+        "column role=ROLE:\n  row role=\"row\":\n    button \"1\" role=\"gridcell\"\ntext heard";
+    for (role, body) in [("toolbar", toolbar), ("grid", grid)] {
+        let source = |value: &str| app(names, &body.replace("ROLE", value));
+        let written = format!("\"{role}\"");
+        for host in HOSTS {
+            let out = run_app(&format!("exact check {host}"), &source(&written));
+            let warned = finding(&out, id);
+            match host {
+                "web" => assert_eq!(out.exit_code, 0, "{role}: {:?}", out.findings),
+                // UIKit refuses the role itself.
+                "ios" => assert_eq!(out.exit_code, 1, "{role}: {:?}", out.findings),
+                _ => {
+                    // An app that built with a warning before still builds.
+                    assert_eq!(out.exit_code, 0, "{host} {role}: {:?}", out.findings);
+                    let message = &warned.expect(host).message;
+                    let named = format!("Only the web gives `role={written}` one Tab stop");
+                    assert!(message.contains(&named), "{message}");
+                }
+            }
+            // The two remedies of the warning.
+            let platform = format!("(page.platform == \"web\" ? {written} : \"group\")");
+            let out = run_app(&format!("exact check {host}"), &source(&platform));
+            assert!(
+                finding(&out, id).is_none(),
+                "{host} {role}: {:?}",
+                out.findings
+            );
+            let keyed = source(&format!("{written} keydown=hear"));
+            let out = run_app(&format!("exact check {host}"), &keyed);
+            assert!(
+                finding(&out, id).is_none(),
+                "{host} {role}: {:?}",
+                out.findings
+            );
+            // Only a toolbar can be a native bar.
+            let placed = source(&format!("{written} toolbarPlacement=\"bottom\""));
+            let out = run_app(&format!("exact check {host}"), &placed);
+            assert_eq!(
+                finding(&out, id).is_some(),
+                role == "grid" && !matches!(host, "web" | "ios"),
+                "{host} {role}: {:?}",
+                out.findings
+            );
+            // An arm of another host is not this one's.
+            let arm = format!(
+                "if page.platform == \"web\":\n  {}",
+                body.replace("ROLE", &written).replace('\n', "\n  ")
+            );
+            let out = run_app(&format!("exact check {host}"), &app(names, &arm));
+            assert!(
+                finding(&out, id).is_none(),
+                "{host} {role}: {:?}",
+                out.findings
+            );
+        }
+    }
+}
+
+#[test]
+fn a_check_says_where_a_shared_element_does_not_move() {
+    let source = "component App:
+  state open = false
+  action flip:
+    open = !open
+  view:
+    main:
+      button \"Flip\" press=flip
+      if open:
+        box sharedElement=\"card\" height=200
+      else:
+        box sharedElement=\"card\" height=100
+";
+    for host in ["android", "ios", "macos"] {
+        let out = run_app(&format!("exact check {host}"), source);
+        assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
+        let found: Vec<_> = out
+            .findings
+            .iter()
+            .map(|f| (&*f.id, f.range.as_ref().unwrap().line, f.related.len()))
+            .collect();
+        let expected: &[_] = if host == "android" {
+            &[]
+        } else {
+            &[("check.warning", 9, 1)]
+        };
+        assert_eq!(found, expected, "{host}: {:?}", out.findings);
+        if host != "android" {
+            let label = source.replace("box shared", "text \"Find\" shared");
+            let label = run_app(&format!("exact check {host}"), &label);
+            let row = "keep it mounted in one row with `-exact-layout-transition`";
+            assert!(
+                format!("{:?}", label.findings).contains(row),
+                "{:?}",
+                label.findings
+            );
+            assert!(
+                !format!("{:?}", out.findings).contains(row),
+                "{:?}",
+                out.findings
+            );
+        }
+    }
+}
+
+#[test]
 fn a_shared_component_takes_the_platform_that_the_root_provides() {
     let rows = "
 component Rows(press: action):
   inject:
-    pulls: bool
+    picks: bool
   view:
-    if pulls:
-      scroll height=120 refresh=press refreshing=false:
-        text \"Pull\"
-    else:
-      button \"Load\" press=press
+    if picks:
+      input type=\"color\" value=\"#336699\" aria-label=\"Tint\"
+    button \"Load\" press=press
 ";
     let provided = |value: &str| {
         let body = "Rows(press=load)\ntext `${loads}`";
-        let names = format!("{GUARDED_NAMES}  provide:\n    pulls = {value}\n");
+        let names = format!("{GUARDED_NAMES}  provide:\n    picks = {value}\n");
         app(&names, body) + rows
     };
     for host in HOSTS {
@@ -236,7 +343,7 @@ component Rows(press: action):
         assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
     }
     let out = run_app("exact check android", &provided("loads > 0"));
-    assert!(finding(&out, "host.android.pull-to-refresh").is_some());
+    assert!(finding(&out, "host.android.unpresented-control.color").is_some());
 }
 
 #[test]
@@ -453,7 +560,7 @@ Frame():
         )
         .replace("      if page.platform == \"ios\":\n", "")
         .replace(
-            "        scroll height=120 refresh=load refreshing=busy:\n          text \"Pull\"\n",
+            "        input type=\"color\" value=\"#336699\" aria-label=\"Tint\"\n",
             "",
         )
         .replace(
@@ -478,7 +585,7 @@ Frame():
 }
 
 #[test]
-fn a_native_host_says_what_a_drag_does_to_a_press_when_it_refuses_cancel_press() {
+fn android_and_linux_say_what_a_drag_does_to_a_press_when_they_refuse_cancel_press() {
     let source = r#"component App:
   state result = ""
   action show:
@@ -491,22 +598,75 @@ fn a_native_host_says_what_a_drag_does_to_a_press_when_it_refuses_cancel_press()
       text result
 "#;
     let files = [("app.contract", source.as_bytes())];
-    for (host, does) in [
-        (
-            "ios",
-            "On iOS a swipe cancels the press when it runs its handler.",
-        ),
-        ("macos", "after a few pixels"),
-        ("android", "after a few pixels"),
-        ("linux", "after a few pixels"),
-    ] {
+    let key = "prop.gesture.cancel-press";
+    for host in ["ios", "macos"] {
         let (out, _) = run(&format!("exact check {host}"), &files);
-        let key = "prop.gesture.cancel-press";
+        assert!(finding(&out, key).is_none(), "{host}");
+    }
+    for host in ["android", "linux"] {
+        let (out, _) = run(&format!("exact check {host}"), &files);
         assert_eq!(finding_sites(&out, key), [("app.contract", 8)], "{host}");
         let hint = finding(&out, key).unwrap().expected.as_deref().unwrap();
         assert!(
-            hint.starts_with("Omit `cancel-press`.") && hint.contains(does),
+            hint.starts_with("Omit `cancel-press`.") && hint.contains("after a few pixels"),
             "{host}: {hint}"
         );
     }
+}
+
+#[test]
+fn a_host_without_a_swipe_cue_refuses_haptic_and_says_what_it_does() {
+    let source = |choice: &str| {
+        format!(
+            r#"component App:
+  state result = ""
+  action grade:
+    result = "Good"
+  view:
+    column gesture="swipe(right, haptic={choice})" swiperight=grade:
+      text result
+"#
+        )
+    };
+    let key = "prop.gesture.haptic";
+    for (host, does, takes_none) in [
+        (
+            "ios",
+            "On iOS a swipe plays one cue as it passes its knee.",
+            false,
+        ),
+        (
+            "macos",
+            "write `haptic=none`. A swipe on this host plays no cue.",
+            true,
+        ),
+        (
+            "linux",
+            "write `haptic=none`. A swipe on this host plays no cue.",
+            true,
+        ),
+    ] {
+        let check = |choice| {
+            let source = source(choice);
+            run(
+                &format!("exact check {host}"),
+                &[("app.contract", source.as_bytes())],
+            )
+            .0
+        };
+        let out = check("both");
+        assert_eq!(finding_sites(&out, key), [("app.contract", 6)], "{host}");
+        let hint = finding(&out, key).unwrap().expected.as_deref().unwrap();
+        assert!(
+            hint.starts_with("Omit `haptic`") && hint.contains(does),
+            "{host}: {hint}"
+        );
+        assert_eq!(finding(&check("none"), key).is_none(), takes_none, "{host}");
+    }
+    let source = source("both");
+    let (out, _) = run(
+        "exact check android",
+        &[("app.contract", source.as_bytes())],
+    );
+    assert!(finding(&out, key).is_none());
 }

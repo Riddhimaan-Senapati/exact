@@ -43,12 +43,61 @@ fn exercise_types(out: &str, worker: bool, rows: &str) {
     );
 }
 
+#[test]
+#[ignore = "chooses under the headings of a native pop-up button offscreen"]
+fn options_stand_under_headings_with_a_line_under_their_titles() {
+    for (out, rows) in [
+        ("target/macos-groups-window", ""),
+        ("target/macos-worker-groups", ROWS),
+    ] {
+        let app = tempfile::tempdir().unwrap();
+        let manifest = r#"{"app": {"name": "Groups", "id": "org.example.groups"}}"#;
+        std::fs::write(app.path().join("app.json"), manifest).unwrap();
+        let source = [include_str!("groups.contract"), rows].concat();
+        std::fs::write(app.path().join("app.contract"), source).unwrap();
+        exercise_window(
+            app.path(),
+            &workspace_root().join(out),
+            "Groups",
+            include_str!("GroupsWindow.swift"),
+            false,
+        );
+    }
+}
+
 /// A virtualized list puts Core on a worker.
 const ROWS: &str = r#"      list virtualized=true height=100:
         for i in range(8) key=`r${i}`:
           row height=40:
             text `Row ${i}`
 "#;
+
+#[test]
+#[ignore = "changes controls under a pushed page in an offscreen AppKit window"]
+fn controls_changed_under_a_page_work_when_it_goes() {
+    exercise_covered("target/macos-covered-window", "");
+}
+
+#[test]
+#[ignore = "changes controls under a pushed page, with Core on a worker"]
+fn controls_changed_under_a_page_work_when_it_goes_on_a_worker() {
+    exercise_covered("target/macos-worker-covered", ROWS);
+}
+
+fn exercise_covered(out: &str, rows: &str) {
+    let app = tempfile::tempdir().unwrap();
+    let manifest = r#"{"app": {"name": "Covered", "id": "org.example.covered"}}"#;
+    std::fs::write(app.path().join("app.json"), manifest).unwrap();
+    let source = [include_str!("covered.contract"), rows].concat();
+    std::fs::write(app.path().join("app.contract"), source).unwrap();
+    exercise_window(
+        app.path(),
+        &workspace_root().join(out),
+        "Covered",
+        include_str!("CoveredWindow.swift"),
+        false,
+    );
+}
 
 #[test]
 #[ignore = "exercises the native pop-up with Core on a worker"]
@@ -159,6 +208,36 @@ fn stepper_previews_while_held_and_saves_on_release() {
 }
 
 #[test]
+#[ignore = "chooses colours in the system panel over an offscreen window"]
+fn a_color_well_previews_while_open_and_saves_once() {
+    exercise_color("target/macos-color-window", false, "");
+}
+
+#[test]
+#[ignore = "chooses colours in the system panel, with Core on a worker"]
+fn a_color_well_previews_and_saves_on_a_worker() {
+    exercise_color("target/macos-worker-color", true, ROWS);
+}
+
+fn exercise_color(out: &str, worker: bool, rows: &str) {
+    let app = tempfile::tempdir().unwrap();
+    let manifest = serde_json::json!({
+        "app": {"name": "Tint", "id": "org.example.tint"},
+        "host": {"macos": {"workerEngine": worker}},
+    });
+    std::fs::write(app.path().join("app.json"), manifest.to_string()).unwrap();
+    let source = [include_str!("color.contract"), rows].concat();
+    std::fs::write(app.path().join("app.contract"), source).unwrap();
+    exercise_window(
+        app.path(),
+        &workspace_root().join(out),
+        "Tint",
+        include_str!("ColorWindow.swift"),
+        false,
+    );
+}
+
+#[test]
 #[ignore = "clicks controls that call a module in an offscreen window"]
 fn a_choice_starts_a_presenting_call_and_a_drag_does_not() {
     exercise_activation("target/macos-activation-window", false);
@@ -196,6 +275,36 @@ fn exercise_beside(out: &str, worker: bool, rows: &str) {
         &workspace_root().join(out),
         "Beside",
         include_str!("BesideWindow.swift"),
+        false,
+    );
+}
+
+#[test]
+#[ignore = "measures native fields and text areas in an offscreen window"]
+fn a_field_has_the_height_that_appkit_asks_for() {
+    exercise_fields("target/macos-fields-window", false, "");
+}
+
+#[test]
+#[ignore = "measures native fields and text areas, with Core on a worker"]
+fn a_field_has_the_height_that_appkit_asks_for_on_a_worker() {
+    exercise_fields("target/macos-worker-fields", true, ROWS);
+}
+
+fn exercise_fields(out: &str, worker: bool, rows: &str) {
+    let app = tempfile::tempdir().unwrap();
+    let manifest = serde_json::json!({
+        "app": {"name": "Fields", "id": "org.example.fields"},
+        "host": {"macos": {"workerEngine": worker}},
+    });
+    std::fs::write(app.path().join("app.json"), manifest.to_string()).unwrap();
+    let source = [include_str!("fields.contract"), rows].concat();
+    std::fs::write(app.path().join("app.contract"), source).unwrap();
+    exercise_window(
+        app.path(),
+        &workspace_root().join(out),
+        "Fields",
+        include_str!("FieldsWindow.swift"),
         false,
     );
 }

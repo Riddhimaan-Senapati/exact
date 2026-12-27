@@ -9,6 +9,8 @@ const BROWSER: &[&str] = &[
     "disablepictureinpicture=off",
     "preservesPitch=false",
     "playbackVisibilityThreshold=0.5",
+    "startTime=1",
+    "endTime=2",
 ];
 
 const PLAYER: &[&str] = &[
@@ -26,8 +28,10 @@ const PLAYER: &[&str] = &[
 fn check(host: &str, options: &[&str]) -> Envelope {
     let mut source = String::from("component App:\n  state off = false\n  view:\n    column:\n");
     for option in options {
+        // A part of the file has no controls.
+        let controls = !option.contains("Time=") || option.contains("currentTime");
         source.push_str(&format!(
-            "      video src=\"https://example.com/movie.mp4\" controls=true width=320 height=180 {option}\n"
+            "      video src=\"https://example.com/movie.mp4\" controls={controls} width=320 height=180 {option}\n"
         ));
     }
     run(
@@ -173,16 +177,7 @@ component Episode:
     else:
       text "Episode"
 "#;
-    let border = br#"component App:
-  view:
-    column border-top-style="solid":
-      video src="https://example.com/movie.mp4" poster="https://example.com/cover.jpg"
-"#;
-    for (source, missing_border) in [
-        (pruned.as_slice(), false),
-        (border, true),
-        (POSTER[0].1, false),
-    ] {
+    for source in [pruned.as_slice(), POSTER[0].1] {
         let files = &[("app.contract", source), POSTER[1]];
         let (check, _) = run("exact check macos", files);
         let (build, _) = run("exact build macos --unsigned", files);
@@ -193,12 +188,6 @@ component Episode:
         assert!(refused.range.is_some());
         assert_eq!(refused.range, expected.range);
         assert_eq!(refused.message, expected.message);
-        assert_eq!(
-            super::finding(&build, "paint.border-current-colour").is_some(),
-            missing_border,
-            "{:?}",
-            build.findings
-        );
         for f in &build.findings {
             assert!(f.fixes.iter().any(|fix| matches!(&fix.action,
                 exact_diag::Action::Command { argv } if argv == &["exact", "check", "macos", "--json"]

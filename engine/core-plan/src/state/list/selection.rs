@@ -171,6 +171,8 @@ pub(super) mod keys {
     pub const TO_END: u8 = 4;
     /// Select All.
     pub const ALL: u8 = 8;
+    /// Delete, which the list's `delete` answers.
+    pub const DELETE: u8 = 16;
 }
 
 /// What a click or a key does to the selected rows.
@@ -230,6 +232,13 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         Some(self.sampled(now, missing, |s| {
             s.invoke(action, &args, context, |_, _| Ok(()))
         }))
+    }
+
+    /// `None` if `key` is not Delete, and otherwise whether the list has a row to delete.
+    pub fn deletes_selection(&self, list: SlotId, key: u8) -> Option<bool> {
+        let selection = self.list_selection(self.list(list)?)?;
+        let held = selection.binding.held(&selection.value);
+        (key == keys::DELETE).then(|| held.is_some_and(|keys| !keys.is_empty()))
     }
 
     /// Answer a key of a focused list as AppKit's table does. The second result is the row that
@@ -346,6 +355,13 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         };
         let list = self.list_selection(list)?;
         Some(RowSelection { list, row })
+    }
+
+    /// The rows that move with the row `at`: all the selected ones, if it is one of them.
+    pub(super) fn selected_with(&self, list: &List, at: usize) -> Option<Vec<usize>> {
+        let ListSelection { binding, value, .. } = self.list_selection(list)?;
+        let rows = list.selected_positions(binding.held(&value)?);
+        rows.contains(&at).then(|| rows.into_iter().collect())
     }
 
     fn list_selection<'s>(&'s self, list: &'s List) -> Option<ListSelection<'s>> {
@@ -634,7 +650,7 @@ impl data::Staging<'_> {
                 .map(|(l, i)| Standing(l, i, Cell::default()));
             let kept: &dyn exact_core_regions::template::Kept = match &standing {
                 Some(s) => s,
-                None => &exact_core_regions::template::Fresh,
+                None => &exact_core_regions::template::Fresh(0),
             };
             let mut scope = Image::<DATA>::new(self.state, changes);
             scope.questions = Some(&self.questions);

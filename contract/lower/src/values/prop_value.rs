@@ -35,7 +35,7 @@ pub(crate) fn aria_bool_literal(value: &Expr) -> Option<Expr> {
 /// HTML's enumerated attributes with a Boolean IDL attribute.
 pub(crate) fn bool_words(prop: PropId) -> Option<(&'static str, &'static str)> {
     match prop {
-        PropId::Spellcheck => Some(("true", "false")),
+        PropId::Spellcheck | PropId::WritingSuggestions => Some(("true", "false")),
         PropId::Autocorrect => Some(("on", "off")),
         _ => None,
     }
@@ -174,11 +174,11 @@ pub(crate) fn check_prop_value(
         );
     }
     if syntax == PropSyntax::SplitWidth
-        && matches!(value, Expr::Str(s, _) if s != "none" && s != "placeholder" && !s.parse::<f64>().is_ok_and(|w| w.is_finite() && w > 0.0))
+        && matches!(value, Expr::Str(s, _) if !matches!(s.as_str(), "none" | "collapsed" | "placeholder") && !s.parse::<f64>().is_ok_and(|w| w.is_finite() && w > 0.0))
     {
         return err(
             "lower-attr-value",
-            "`navigationSplit` takes \"none\" (the stack pushes on a wide window too) or the list column's width, a positive number, on the root route; or \"placeholder\" on a box in it, which the detail pane shows while nothing is selected",
+            "`navigationSplit` takes \"none\" (the stack pushes on a wide window too) or the list column's width, a positive number, on the root route; \"collapsed\" on a pane of a split route, to hide its column; or \"placeholder\" on a box in it, which the detail pane shows while nothing is selected",
             span,
         );
     }
@@ -201,6 +201,19 @@ pub(crate) fn check_prop_value(
                         "`backgroundMaterial=\"{name}\"` is not a material; materials: {}, or `none` for no material",
                         exact_kernel_style::generated::MATERIALS.join(", ")
                     ),
+                    if matches!(value, Expr::Str(..)) { span } else { at },
+                );
+            }
+        }
+    }
+    if prop == PropId::AccessibilityActivationPoint {
+        let mut leaves = Vec::new();
+        string_leaves(value, &mut leaves);
+        for (point, at) in leaves {
+            if exact_kernel_style::activation_point::parse(point).is_none() {
+                return err(
+                    "lower-attr-value",
+                    format!("`{name}=\"{point}\"` is not a point. Write a distance from the left edge and one from the top edge, such as \"80% 50%\"."),
                     if matches!(value, Expr::Str(..)) { span } else { at },
                 );
             }

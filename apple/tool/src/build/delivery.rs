@@ -3,7 +3,7 @@ use sha2::{Digest, Sha256};
 
 pub const EXPRESSION_RECORD: &str = "linked-expressions.json";
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct LinkedValues {
     pub bodies: Vec<Vec<u8>>,
@@ -13,7 +13,7 @@ pub struct LinkedValues {
     pub any_expression: Option<AnyExpression>,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AnyExpression {
     /// The evaluator's instructions and functions. A later compiler can write one that the
@@ -269,12 +269,8 @@ fn read(app_dir: &Path) -> Result<Option<exact_delivery::DeliveryBootstrap>> {
     Ok(Some(cfg))
 }
 
-/// The code that moves the parts of a drawing, which only an app with such a drawing links.
-/// Without it a host cannot read the drawing.
-const IOS_VECTORS_MOTION: &str = "host.ios.v1.vectors-motion";
-
 /// What an update with this plan needs of the installed iOS app: that the app takes
-/// [`exact_delivery::VECTORS`] from the release, that it can move the drawings that move, and
+/// [`exact_delivery::VECTORS`] from the release, that it can read each part of the drawings, and
 /// that it bundles this very font table. A plan names both a drawing and a font stack by
 /// number, so another file of either kind shows the wrong shape or font (LLP 1172.014 E2).
 pub fn ios_needs(plan: &exact_plan::Plan) -> std::collections::BTreeSet<String> {
@@ -282,8 +278,30 @@ pub fn ios_needs(plan: &exact_plan::Plan) -> std::collections::BTreeSet<String> 
     let vectors = vectors.then(|| exact_delivery::IOS_VECTORS.to_owned());
     let fonts = exact_apple_stamp::plist::serialize_custom_font_stacks(plan);
     let fonts = fonts.map(|table| format!("host.ios.v1.{}", font_table(&table)));
-    let motion = exact_vector::uikit_moves(plan).then(|| IOS_VECTORS_MOTION.to_owned());
-    vectors.into_iter().chain(motion).chain(fonts).collect()
+    let vectors = vectors.into_iter().chain(vector_parts(plan));
+    vectors.chain(fonts).collect()
+}
+
+/// The parts of the drawing code that an app links only for its own drawings. Without one of them
+/// it cannot read a drawing that uses it.
+fn vector_parts(plan: &exact_plan::Plan) -> impl Iterator<Item = String> {
+    use exact_kernel_style::style::roles::role_of;
+    use exact_schema::NodeType::{SvgClipPath, SvgLinearGradient, SvgMask, SvgRadialGradient};
+    let has = |kinds: [exact_schema::NodeType; 2]| {
+        let mut nodes = plan.nodes.iter();
+        nodes.any(|n| kinds.iter().any(|&kind| n.node_type == kind as u8))
+    };
+    let parts = [
+        ("clips", has([SvgClipPath, SvgMask])),
+        ("gradients", has([SvgLinearGradient, SvgRadialGradient])),
+        ("moving", exact_vector::uikit_moves(plan)),
+        ("loops", exact_vector::has_loops(plan)),
+    ];
+    let parts = parts.into_iter().filter(|(_, used)| *used);
+    let colours = exact_vector::uikit_system_colors(plan).into_iter();
+    let colours = colours.filter_map(|role| Some(format!("color:{}", role_of(role - 1)?.name)));
+    let names = parts.map(|(name, _)| name.to_owned()).chain(colours);
+    names.map(|name| format!("{}-{name}", exact_delivery::IOS_VECTORS))
 }
 
 /// An update cannot bring a font file, so its table has to be the installed one.
@@ -294,10 +312,14 @@ pub fn font_table(table: &[u8]) -> String {
 pub(super) fn record_ios_needs(
     bootstrap: Option<Vec<u8>>,
     plan: &exact_plan::Plan,
+    app_dir: &Path,
+    manifest: &contract::Manifest,
 ) -> Result<Option<Vec<u8>>> {
     let_or_return!(Some(bytes) = bootstrap => Ok(None));
     let mut cfg: exact_delivery::DeliveryBootstrap = serde_json::from_slice(&bytes)?;
     cfg.linked_capabilities.extend(ios_needs(plan));
+    let widgets = super::widgets::declared::digests(app_dir, manifest, plan)?;
+    cfg.linked_capabilities.extend(widgets);
     let bytes = serde_json::to_vec(&cfg)?;
     exact_delivery::DeliveryBootstrap::parse_and_validate(&bytes)
         .map_err(|e| format!("generated delivery.json: {e}"))?;
@@ -444,8 +466,11 @@ pub(super) fn stage_bundle_assets(
     origin: Option<&origin::Origin>,
     plan: &[u8],
     ibc: Option<&[u8]>,
+    launches: bool,
 ) -> Result<()> {
-    let exls = exact_loader::exls::encode_for_plan(plan);
+    // Without this file the app reads its launch requests from the plan, where the loader
+    // leaves out a declared stream.
+    let exls = (launches.then(|| exact_loader::exls::encode_for_plan(plan))).flatten();
     write_bundle(bundle, canonical, origin, plan, ibc, exls.as_deref())?;
     fs::write(bundle.join("hello.plan"), plan)?;
     for (name, bytes) in [("launch.exls", exls.as_deref()), ("app.ibc", ibc)] {
@@ -537,6 +562,7 @@ pub(super) struct AccountArchive<'a> {
     pub archive: crate::selection::OriginArchive,
     pub origin: &'a origin::Origin,
     pub button_hints: bool,
+    pub access_options: bool,
     pub press_detail: bool,
     pub context_events: bool,
     pub popover_side: bool,
@@ -580,6 +606,10 @@ pub(super) fn archive_command(
         ),
         (account.is_some_and(|a| a.archive.localized), "-localized"),
         (
+            account.is_some_and(|a| a.archive.text_language),
+            "-language",
+        ),
+        (
             account.is_some_and(|a| a.archive.bundle_version),
             "-version",
         ),
@@ -590,6 +620,11 @@ pub(super) fn archive_command(
         (
             account.is_some_and(|a| a.archive.list_selection),
             "-list-selection",
+        ),
+        (account.is_some_and(|a| a.archive.geometry), "-geometry"),
+        (
+            account.is_some_and(|a| a.origin.account_windows),
+            "-windows",
         ),
     ])
     .collect();
@@ -611,6 +646,7 @@ pub(super) fn archive_command(
         catalogue_flags(&mut flags, catalogue, app.account_images);
         flags.extend(cfgs([
             (account.button_hints, "exact_advisory"),
+            (account.access_options, "exact_access_options"),
             (account.press_detail, "exact_press_detail"),
             (account.context_events, "exact_context_events"),
             (account.popover_side, "exact_popover_side"),
@@ -618,18 +654,21 @@ pub(super) fn archive_command(
             (account.background_layers, "exact_background_layers"),
             (account.live_options, "exact_live_options"),
             (account.archive.localized, "exact_localized"),
+            (account.archive.text_language, "exact_text_language"),
             (account.archive.bundle_version, "exact_bundle_version"),
             (
                 !(account.archive.system_spacing || development),
                 super::NO_SYSTEM_SPACING,
             ),
             (account.archive.list_selection, "exact_list_selection"),
+            (account.archive.geometry, "exact_geometry_observers"),
         ]));
         let clipboard = app.account_clipboard;
         for feature in selected([
             (clipboard, "exact-apple-session/clipboard-writer"),
             (app.account_gestures, "exact-apple-session/gestures"),
             (app.account_files, "account-files"),
+            (app.account_windows, "windows"),
             (app.account_sources && !app.account_files, "app-sources"),
         ]) {
             args.extend(strings(&["--features", feature]));

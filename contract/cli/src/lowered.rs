@@ -7,13 +7,14 @@ use super::*;
 use crate::cx::CompileCx;
 use contract_lower::{ComponentTier, DeclaredView, LowerOptions, LoweredPlan};
 use contract_syntax::ModuleKind;
+use exact_module_schema::local::{bind_provider, clipboard};
 use exact_plan::collection::{Admission, CollectionPlan, SERVED_PAGED_DIGEST};
 use std::collections::BTreeMap;
 
 mod host_checks;
 mod selected;
 pub(crate) use host_checks::word;
-use host_checks::{selection_actions, sidebar_tabs};
+use host_checks::{icon_rows, multiple_selects, selection_actions, sidebar_tabs};
 pub(crate) use selected::CheckedSelection;
 use selected::{compile_loaded_lowered_with_holes, declare_inferred_types};
 
@@ -115,8 +116,22 @@ pub(crate) fn compile_path_warned_inline(
 /// `writeText` to a command, which a session runs itself.
 pub fn answers_in_tests(package: &str, operation: &str, request: &str) -> bool {
     package.starts_with("@exact/")
-        && (package, operation) != ("@exact/clipboard", "writeText")
+        && (package, operation) != (clipboard::PACKAGE_ID, clipboard::WRITE_TEXT)
         && request.starts_with("schema:")
+}
+
+/// No package runs without a host, so its calls wait on the session's call carrier.
+/// Unit commands need a private mutation to receive a test reply.
+/// `selected` is the program without the arms of other platforms, when there are any.
+fn carry_package_calls(file: &mut File, selected: Option<&mut File>) {
+    let selected = selected.into_iter().flat_map(|file| &mut file.modules);
+    for m in file.modules.iter_mut().chain(selected) {
+        if answers_in_tests(&m.package, &m.declared, &m.request)
+            && !matches!(m.kind, ModuleKind::Event | ModuleKind::Surface)
+        {
+            bind_provider(m);
+        }
+    }
 }
 
 enum PathMode<'a> {
@@ -154,15 +169,7 @@ fn compile_path_lowered(
     let compiled = loaded.and_then(|mut file| {
         let hostless = cx.authored_test || capture == CaptureSites::Verification;
         if hostless && file.collections().is_empty() {
-            // No package runs without a host, so its calls wait on the session's call carrier.
-            // Unit commands need a private mutation to receive a test reply.
-            for m in &mut file.modules {
-                if answers_in_tests(&m.package, &m.declared, &m.request)
-                    && !matches!(m.kind, ModuleKind::Event | ModuleKind::Surface)
-                {
-                    m.package.insert_str(0, "local/");
-                }
-            }
+            carry_package_calls(&mut file, sources.selected.as_deref_mut());
         }
         let warned = warned.is_some().then_some(&mut own);
         // A language check runs before the selected host admits collections and streams.
@@ -266,7 +273,11 @@ pub(crate) fn compile_publication_in(
     })?;
     let mut own = Vec::new();
     let collect = warned.is_some().then_some(&mut own);
-    let compiled = loaded.and_then(|(file, mut sources)| {
+    let compiled = loaded.and_then(|(mut file, mut sources)| {
+        // Preflight refuses the package calls that any other target cannot run beside a collection.
+        if cx.authored_test && matches!(target, None | Some("web")) {
+            carry_package_calls(&mut file, sources.selected.as_deref_mut());
+        }
         if let Some(snapshot) = &mut cx.diagnostic_sources {
             snapshot.extend(
                 sources
@@ -381,9 +392,13 @@ fn compile_loaded_once(
     holes_out: Option<&mut TypedHoles>,
     refused: &mut sources::Refused,
 ) -> Result<(LoweredPlan, Option<SourceMap>), Vec<CompileError>> {
+    // Arms of different platforms can use different packages of one short name.
+    let every_arm = cx.selected.is_some();
     crate::search_controls::check(&file, host)
         .and_then(|()| selection_actions(&file, host))
         .and_then(|()| sidebar_tabs(&file, host))
+        .and_then(|()| multiple_selects(&file, host))
+        .and_then(|()| icon_rows(&file, host))
         .and_then(|()| crate::text_ranges::refuse(&file, host))
         .map_err(|e| vec![sources.resolve(e.into())])?;
     if let Some(host) = host.filter(|h| *h != "web") {
@@ -461,11 +476,21 @@ fn compile_loaded_once(
         return Err(vec![sources.resolve(error.into())]);
     }
     let tests = host.is_none() && (cx.authored_test || capture == CaptureSites::Verification);
-    if !tests && !sources.allow_web_options && manifest.json.get("event_streams").is_some() {
+    let streams = manifest.json.get("event_streams").is_some();
+    let native = matches!(
+        host,
+        Some("ios" | "macos" | "android" | "linux" | "windows")
+    );
+    if streams && native {
+        manifest
+            .event_streams(file.components.first())
+            .map_err(|message| invalid_manifest(message, &app_root.join("app.json")))?;
+    }
+    if streams && !tests && !sources.allow_web_options && !native {
         return Err(vec![CompileError {
             pass: "app",
             id: "event-stream-target".into(),
-            message: "Declared event_streams require the web publisher. Use a web entry or a separate one-answer source on this target.".into(),
+            message: "This target does not read event_streams. Remove the declaration and read a separate source that answers once.".into(),
             file: Some(app_root.join("app.json").into()),
             span: Span::default(),
             related: Box::new([]),
@@ -600,7 +625,7 @@ fn compile_loaded_once(
     }
     let strings = strings::load_with_manifest(&app_root, manifest).map_err(joined)?;
     let checking = holes_out.is_some();
-    let answers = host.or(cx.hostless.then_some("web"));
+    let answers = host.or(sources.hostless.then_some("web"));
     let finish = |plan: &mut Plan| -> Result<(), Vec<CompileError>> {
         if matches!(
             host,
@@ -726,6 +751,10 @@ fn compile_loaded_once(
                 &v.agent,
             );
         }
+        if !every_arm {
+            package_views::check_names(plan, &file, &sources)
+                .map_err(|e| vec![sources.resolve(e.into())])?;
+        }
         native::implementation_imports(path, &app_root, plan, &manifest.json)?;
         reach::from_manifest(path, &app_root, &file, plan, manifest, &sources)
     };
@@ -759,6 +788,11 @@ fn compile_loaded_once(
             ));
             let fallbacks = contract_lower::var_tokens::fallback_warning(&sources.var_fallbacks);
             own.extend(fallbacks.map(CompileError::warning));
+            // A workspace's policy bounds what its compiler reads.
+            #[cfg(feature = "ts-imports")]
+            if cx.policy.is_none() {
+                warned.extend(crate::module_scripts::check(&app_root));
+            }
             let compiled = compile_file_lowered_with_holes(
                 cx,
                 &file,

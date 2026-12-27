@@ -38,6 +38,9 @@ pub(super) struct Receiver {
     pub dispatched: Verdict,
     #[cfg(all(exact_native, exact_canvas_pans))]
     pub pan: Option<(Target, exact_core::SlotId)>,
+    /// The node and generation of the scroller that a finger drags.
+    #[cfg(all(exact_native, exact_scroll_drags))]
+    pub scroll_drag: Option<(u32, u32)>,
     #[cfg(exact_native)]
     pub refused: Vec<u64>,
     #[cfg(all(test, debug_assertions, exact_native))]
@@ -60,6 +63,8 @@ impl Receiver {
             dispatched: Verdict::Idle,
             #[cfg(all(exact_native, exact_canvas_pans))]
             pan: None,
+            #[cfg(all(exact_native, exact_scroll_drags))]
+            scroll_drag: None,
             #[cfg(exact_native)]
             refused: Vec::new(),
             #[cfg(all(test, debug_assertions, exact_native))]
@@ -143,9 +148,9 @@ pub(super) fn text_record<const SELECT: u32>(
     text
 }
 
-/// Whether AppKit reads the runs of this paragraph as one selectable text. Its record then tells
-/// the host so, although the paragraph has no text of its own.
-#[cfg(all(exact_native, exact_host_appkit))]
+/// Whether AppKit or Android reads the runs of this paragraph as one selectable text. Its record
+/// then tells the host so, although the paragraph has no text of its own.
+#[cfg(all(exact_native, any(exact_host_appkit, exact_android_canvas)))]
 pub(super) fn selects_runs<const SELECT: u32>(
     sites: &publication::Sites<SELECT>,
     site: exact_core_plan::Site,
@@ -223,13 +228,7 @@ pub(super) fn native_flags<const SELECT: u32>(
                 EventKind::Keycapture => flags |= flag::FIELDKEY | flag::KEYCAPTURE,
                 #[cfg(any(exact_host_appkit, exact_key_routes))]
                 EventKind::Keyup => release = true,
-                EventKind::Key => {
-                    flags |= flag::FIELDKEY;
-                    #[cfg(any(not(exact_core_product), exact_key_routes))]
-                    if site.node_type == NodeType::Canvas as u8 && opens_keyboard(&row.properties) {
-                        flags |= flag::FIELDEDITABLE;
-                    }
-                }
+                EventKind::Key => flags |= flag::FIELDKEY,
                 EventKind::Focus => flags |= flag::FIELDFOCUS,
                 EventKind::Blur => flags |= flag::FIELDBLUR,
                 _ => {}
@@ -239,6 +238,15 @@ pub(super) fn native_flags<const SELECT: u32>(
         #[cfg(any(exact_host_appkit, exact_key_routes))]
         if release && flags & flag::FIELDKEY == 0 {
             flags |= flag::KEYCAPTURE;
+        }
+        #[cfg(any(not(exact_core_product), exact_key_routes))]
+        if site.node_type == NodeType::Canvas as u8
+            && [EventKind::Key, EventKind::Keyup]
+                .into_iter()
+                .any(|event| exact_core_plan::handles(&sites.plan, &node, event))
+            && opens_keyboard(&row.properties)
+        {
+            flags |= flag::FIELDEDITABLE;
         }
     }
     (flags, preview)
@@ -328,10 +336,13 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         if request != 0 || value.len() > 64 {
             return Verdict::AppRefused;
         }
-        let Some((width, height)) = value
-            .split_once(',')
-            .and_then(|(w, h)| Some((w.parse::<f32>().ok()?, h.parse::<f32>().ok()?)))
-        else {
+        let mut numbers = value.split(',').map(|part| part.parse::<f32>().ok());
+        let (Some(Some(width)), Some(Some(height)), baseline @ (None | Some(Some(_))), None) = (
+            numbers.next(),
+            numbers.next(),
+            numbers.next(),
+            numbers.next(),
+        ) else {
             return Verdict::AppRefused;
         };
         let size = if width == 0. && height == 0. {
@@ -341,7 +352,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         } else {
             return Verdict::AppRefused;
         };
-        self.apply_native_size(target, size)
+        self.apply_native_size(target, size, baseline.flatten())
     }
 
     #[cfg(exact_native)]
@@ -349,6 +360,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         &mut self,
         target: Target,
         size: Option<(f32, f32)>,
+        baseline: Option<f32>,
     ) -> Verdict {
         let refused = &self.receiver.refused;
         let Some(id) = self.displayed(target, |scene, t| {
@@ -365,10 +377,14 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         if size.is_some_and(|(w, h)| !(w.is_finite() && h.is_finite() && w > 0. && h > 0.)) {
             return Verdict::AppRefused;
         }
+        // A baseline belongs to the size it was reported with.
+        if baseline.is_some_and(|b| !size.is_some_and(|(_, h)| (0. ..=h).contains(&b))) {
+            return Verdict::AppRefused;
+        }
         let Some(session) = self.session.as_mut() else {
             return Verdict::Ended;
         };
-        if session.set_intrinsic_size(id, size).is_err() {
+        if session.set_native_measurement(id, size, baseline).is_err() {
             return Verdict::AppRefused;
         }
         self.view.status.changed(false);
@@ -769,10 +785,20 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 .sites
                 .site(s.core(), id)
                 .is_some_and(|(k, _)| k == Kind::Scroll)
-                && s.handler(id, event).is_some()
+                && (s.handler(id, event).is_some()
+                    || cfg!(exact_scroll_drags)
+                        && event == EventKind::Scrolldragstart
+                        && s.handler(id, EventKind::Scrolldragend).is_some())
         });
         if !accepts {
             return Verdict::Dropped;
+        }
+        #[cfg(exact_scroll_drags)]
+        if event == EventKind::Scrolldragstart {
+            self.receiver.scroll_drag = Some((target.node, target.generation));
+            if self.session.as_ref().unwrap().handler(id, event).is_none() {
+                return Verdict::Accepted;
+            }
         }
         self.deliver_action(id, event, None, writes)
     }
@@ -899,6 +925,40 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         )
     }
 
+    /// Whether the event reports that a person left or closed a control that takes input now.
+    /// The app hears it even if earlier work then disables or covers the control.
+    #[cfg(exact_native)]
+    pub(super) fn finishes_live_control(&self, event: &Event) -> bool {
+        let Event::Shown {
+            revision,
+            generation,
+            input,
+        } = event
+        else {
+            return false;
+        };
+        let Event::Native { target, kind, .. } = **input else {
+            return false;
+        };
+        let field = |scene: &exact_scene::Snapshot| {
+            let item = scene.item(target.node);
+            item.is_some_and(|item| item.node.kind == Kind::Field as u32)
+        };
+        (*revision, *generation) == (target.revision, target.generation)
+            && (matches!(kind, NativeEvent::Blur | NativeEvent::Close)
+                || kind == NativeEvent::RequestClose && field(&self.view.scene.snapshot()))
+            && self
+                .displayed(target, |scene, t| self.reachable(scene, t, kind))
+                .is_some()
+    }
+
+    /// Whether an event that `finishes_live_control` accepted still names a shown control.
+    #[cfg(exact_native)]
+    pub(super) fn finishes_use(&self, input: &Event) -> bool {
+        matches!(*input, Event::Native { target, kind, .. }
+            if self.admitted(target, kind, true).is_some())
+    }
+
     pub(super) fn admit_shown_input(
         &mut self,
         event: Event,
@@ -1018,15 +1078,16 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         }
     }
     #[cfg(all(exact_native, any(not(exact_core_product), exact_composition)))]
-    pub(super) fn composition_end(
+    pub(super) fn composition(
         &mut self,
         id: SlotId,
+        kind: EventKind,
         request: u64,
         value: &str,
         writes: &mut Vec<Write>,
     ) -> Verdict {
         // The low bit marks secure text. The rest counts the UTF-8 bytes before the whole value.
-        let Some((data, settled)) = usize::try_from(request >> 1)
+        let Some((data, whole)) = usize::try_from(request >> 1)
             .ok()
             .and_then(|n| value.split_at_checked(n))
         else {
@@ -1034,8 +1095,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         };
         self.deliver_action_args(
             id,
-            EventKind::Compositionend,
-            &[Value::str(settled), Value::record(vec![Value::str(data)])],
+            kind,
+            &[Value::str(whole), Value::record(vec![Value::str(data)])],
             writes,
         )
     }

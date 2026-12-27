@@ -1,6 +1,30 @@
 //! The `StyleUnit` of a product, printed as Rust: the plan's declarations and the parts that read them.
 use super::*;
 
+/// What the paint of a product starts with where the engine resolves roles that follow `accent-color`.
+pub(super) const ACCENT_READER: &str = ".with_accent_roles(";
+
+/// One plus the colour role that a declaration keeps.
+fn colour_role(declaration: &Declaration) -> Option<u8> {
+    use paint::PaintValue::{AccentRole, Role};
+    match declaration {
+        Declaration::Set(StyleValue::ColorRole(role)) => Some(*role),
+        Declaration::Paint(op) => match op.value {
+            Role(role) | AccentRole(role) => Some(role),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// What a product answers for a kept role: its pair outside every `accent-color`, and how it follows one.
+fn accent_arm(p: &Plan, role: u8) -> Option<String> {
+    let (pair, how) = style::accent_pair(p, role)?;
+    Some(format!(
+        "{role} => Some(({pair:?}, exact_core_plan::paint::AccentUse::{how:?})),"
+    ))
+}
+
 pub(super) fn style_entries<const EMIT: bool>(
     p: &Plan,
     used_overflows: &[bool],
@@ -42,6 +66,9 @@ pub(super) fn style_entries<const EMIT: bool>(
         &METRIC_COLUMNS
     };
     let mut arms = BTreeSet::new();
+    let mut accents = BTreeSet::new();
+    let follows =
+        styles.paint.is_some_and(|paint| paint.keeps_accent_roles()) && plan_uses_accent_color(p);
     let mut theme_inputs = false;
     let mut metric_inputs = false;
     let mut open_values = BTreeSet::new();
@@ -79,6 +106,8 @@ pub(super) fn style_entries<const EMIT: bool>(
     let mut photo = false;
     let mut scale_origin = false;
     let mut root_paint = false;
+    #[cfg(exact_theme_modes)]
+    let mut inks = BTreeSet::new();
     // A declaration that can name a text style: the product links the styles' reader.
     let mut named = false;
     let mut lengths = false;
@@ -104,6 +133,9 @@ pub(super) fn style_entries<const EMIT: bool>(
         if b.kind != exact_plan::BindingKind::Style {
             photo |= b.id == exact_kernel_style::PropId::TransformDragFor as u16;
             styled |= b.id == exact_kernel_style::PropId::FontShorthand as u16;
+            if exact_core_plan::typography_style(&b) {
+                (styled, typography) = (true, true);
+            }
             continue;
         }
         if exact_core_plan::typography_style(&b) {
@@ -160,8 +192,11 @@ pub(super) fn style_entries<const EMIT: bool>(
             math_sources.push(source);
             Some(math_sources.len() as u32)
         };
-        let mut render_decl = |d: Declaration| -> Option<String> {
+        let mut render_one = |d: Declaration| -> Option<String> {
             body |= matches!(d, Declaration::Set(StyleValue::Rem(_)));
+            if let Some(role) = colour_role(&d).filter(|_| follows) {
+                accents.insert(accent_arm(p, role)?);
+            }
             let expr = match d {
                 Declaration::Set(StyleValue::Direction(d)) => format!("Set(Direction(Dir::{d:?}))"),
                 Declaration::Set(StyleValue::FlexDirection(d)) => {
@@ -190,6 +225,10 @@ pub(super) fn style_entries<const EMIT: bool>(
                     let constructor = match (op.field, op.value) {
                         (field @ (F::Background | F::Border(_)), V::Role(role)) => {
                             format!("role(exact_core_plan::paint::PaintField::{field:?}, {role})")
+                        }
+                        (field @ (F::Background | F::Border(_)), V::AccentRole(role)) => {
+                            let mark = if host == AdmissionHost::UIKit { "accent_role" } else { "role" };
+                            format!("{mark}(exact_core_plan::paint::PaintField::{field:?}, {role})")
                         }
                         (F::Background, V::Accent(c)) if host == AdmissionHost::UIKit => format!("accent_background({c:?})"),
                         (F::Border(i), V::Accent(c)) if host == AdmissionHost::UIKit => format!("accent_border({i}, {c:?})"),
@@ -274,6 +313,8 @@ pub(super) fn style_entries<const EMIT: bool>(
                     if id == StyleId::TextShadow { "text" } else { "new" }, s.layers()
                 ),
                 Declaration::Palette(p) => format!("Palette(vec!{p:?}.into())"),
+                #[cfg(any(not(exact_core_product), exact_vectors))]
+                Declaration::Dashes(d) => format!("Dashes({d:?}.into())"),
                 Declaration::Transition(list) => format!(
                     "{{ use exact_core_plan::presentation::{{CssList, TransitionTiming}}; Transition(CssList(std::borrow::Cow::Borrowed(&{:?}))) }}", list.0
                 ),
@@ -285,16 +326,27 @@ pub(super) fn style_entries<const EMIT: bool>(
                     };
                     format!("Timeline(exact_core_plan::paint::Timeline::{expr})")
                 }
-                Declaration::KeyframeAnims(a) if host == AdmissionHost::AndroidCanvas => {
-                    format!("EmptyAnim({})", a.is_exit())
-                }
                 Declaration::KeyframeAnims(a) => style::paint_values::render_anim_list(&a),
                 Declaration::EmptyAnim(is_exit) => format!("EmptyAnim({is_exit})"),
                 Declaration::PlaceholderColour(pair) => format!("PlaceholderColour({pair:?})"),
                 Declaration::MalformedHeight => "MalformedHeight".into(),
                 Declaration::Invalid(s) => format!("Invalid({s:?}.into())"),
+                #[cfg(exact_theme_modes)]
+                Declaration::Moded(_) => unreachable!("a mode has one declaration"),
             };
             Some(expr)
+        };
+        let mut render_decl = |d: Declaration| {
+            #[cfg(exact_theme_modes)]
+            if let Declaration::Moded(moded) = d {
+                let values = Vec::from(moded.values).into_iter().map(&mut render_one);
+                let values = values.collect::<Option<Vec<_>>>()?.join(", ");
+                let by = moded.by;
+                return Some(format!(
+                    "exact_core_plan::modes::Moded::declare(&{by:?}, vec![{values}])"
+                ));
+            }
+            render_one(d)
         };
         if id == StyleId::PositionArea
             && !(host == AdmissionHost::AppKit
@@ -330,6 +382,18 @@ pub(super) fn style_entries<const EMIT: bool>(
         let paint = field.is_some() || id == StyleId::PlaceholderColor;
         let mut emit = |v: &Value, d: Declaration, column: Option<StyleColumn>| -> Option<()> {
             let math = native::math_source(&d);
+            let role = colour_role(&d).is_some();
+            #[cfg(exact_theme_modes)]
+            let modes = match &d {
+                Declaration::Moded(_) => style::modes::guard(p, &b, v),
+                Declaration::Set(StyleValue::ModeColor(row, _)) => {
+                    inks.insert(*row);
+                    style::modes::guard(p, &b, v)
+                }
+                _ => String::new(),
+            };
+            #[cfg(not(exact_theme_modes))]
+            let modes = String::new();
             let expr = render_decl(d)?;
             let (rows, inputs, pattern) = if let Some(col) = column {
                 let not = if b.written { "" } else { "!" };
@@ -339,7 +403,9 @@ pub(super) fn style_entries<const EMIT: bool>(
                 let pattern = format!("{} if b.written == {}", b.id, b.written);
                 (&mut arms, &mut theme_inputs, pattern)
             };
-            for (alias, guard) in style::guards(p, &b, v, inputs)? {
+            *inputs |= !modes.is_empty();
+            for (alias, guard) in style::guards(p, &b, v, role, inputs)? {
+                let guard = guard + &modes;
                 let entry = format!("{pattern} && {guard} => Some({expr}),");
                 let key = match (&math, column) {
                     (None, _) => &entry,
@@ -512,6 +578,12 @@ pub(super) fn style_entries<const EMIT: bool>(
                     {
                         table_choices.insert(binding);
                     }
+                    if id == StyleId::Mode {
+                        open_values.insert(format!(
+                            "if b.id == {} {{ return Some(Set(exact_core_plan::modes::pin(p, v.as_str()?))); }}",
+                            b.id
+                        ));
+                    }
                     let lengths = style::open_lengths(p, &b, index, parse_fn);
                     for (v, d) in lengths.fixed {
                         if operand
@@ -580,6 +652,26 @@ pub(super) fn style_entries<const EMIT: bool>(
     }
     if !EMIT {
         return Some((String::new(), false));
+    }
+    #[cfg(exact_theme_modes)]
+    for ink in inks {
+        use exact_core_plan::modes::{slice, INK};
+        let row = &p.theme[usize::from(ink) - 1];
+        for tuple in 0..row.slices.len as usize {
+            let text = slice(p, row, tuple);
+            let declared = parse_fn(p, &INK, &Value::str(text))?;
+            if let Some(role) = colour_role(&declared).filter(|_| follows) {
+                accents.insert(accent_arm(p, role)?);
+            }
+            let Declaration::Set(value) = declared else {
+                return None;
+            };
+            let entry = format!(
+                "{} if b.written == true && v.as_str() == Some({text:?}) => Some(Set({value:?})),",
+                INK.id
+            );
+            arms.insert((true, entry));
+        }
     }
     if !styled {
         return None;
@@ -744,6 +836,14 @@ pub(super) fn style_entries<const EMIT: bool>(
         }
         if scale_origin {
             unit.push_str(".with_scale_origin()");
+        }
+        if !accents.is_empty() {
+            let accents: String = accents.into_iter().collect();
+            write!(
+                unit,
+                "{ACCENT_READER}|_, role| match role {{ {accents} _ => None }})"
+            )
+            .unwrap();
         }
         if unit == "FIXED" || unit == "BOUND" {
             format!("Some(&exact_core_plan::paint::{unit})")

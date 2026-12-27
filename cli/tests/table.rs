@@ -6,6 +6,8 @@
 mod android;
 #[path = "table/authored.rs"]
 mod authored;
+#[path = "table/clipboard.rs"]
+mod clipboard;
 #[path = "../../contract/cli/tests/it/docs/examples.rs"]
 mod examples;
 #[path = "table/ios.rs"]
@@ -22,6 +24,8 @@ mod macos;
 mod macos_build;
 #[path = "support/mobile.rs"]
 mod mobile;
+#[path = "table/modes.rs"]
+mod modes;
 #[path = "table/platform.rs"]
 mod platform;
 #[path = "table/recipes.rs"]
@@ -30,10 +34,14 @@ mod recipes;
 mod reference;
 #[path = "table/replies.rs"]
 mod replies;
+#[path = "table/run_time_dial.rs"]
+mod run_time_dial;
 #[path = "table/signing.rs"]
 mod signing;
 #[path = "table/states.rs"]
 mod states;
+#[path = "table/streams.rs"]
+mod streams;
 mod support;
 #[path = "table/undescribed.rs"]
 mod undescribed;
@@ -869,6 +877,86 @@ fn ios_check_locates_paint_without_a_product_reader() {
 }
 
 #[test]
+fn a_host_that_cannot_skip_transitions_names_the_command_and_what_works_there() {
+    let source = r#"component App:
+  state picked = false
+  action restore:
+    motion(transition="none")
+    picked = true
+  view:
+    column:
+      button "Restore" press=restore
+      box width=48 height=48 scale=(picked ? 1.2 : 1) transition="scale 200ms ease"
+"#;
+    let check = |host| {
+        run(
+            &format!("exact check {host} app.contract"),
+            &[
+                ("app.contract", source.as_bytes()),
+                (
+                    "app.json",
+                    br#"{"app":{"id":"com.example.restore","name":"Restore"}}"#,
+                ),
+            ],
+        )
+        .0
+    };
+    for host in ["web", "android"] {
+        let out = check(host);
+        assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
+    }
+    for (host, works) in [
+        ("ios", "bind `transition` to a state"),
+        ("macos", "bind `transition` to a state"),
+        ("linux", "bind `transition` to a state"),
+        ("windows", "each change already shows at once"),
+    ] {
+        let findings = format!("{:?}", check(host).findings);
+        assert!(
+            findings.contains("motion") && findings.contains(works),
+            "{host}: {findings}"
+        );
+    }
+}
+
+#[test]
+fn a_host_that_cannot_report_the_end_of_a_motion_names_what_works_there() {
+    let source = r#"component App:
+  state away = false
+  action next:
+    focus("next")
+  action grade:
+    away = true
+    motion("card", then=next)
+  view:
+    column:
+      button "Grade" press=grade
+      button "Next" id="next" press=grade
+      box id="card" width=48 height=48 opacity=(away ? 0 : 1) transition="opacity 200ms ease"
+"#;
+    let app = br#"{"app":{"id":"com.example.deck","name":"Deck"}}"#;
+    for (host, works) in [
+        ("web", None),
+        ("ios", Some("a gated task's `after(ms, action)`")),
+        ("macos", Some("a gated task's `after(ms, action)`")),
+        ("android", Some("a gated task's `after(ms, action)`")),
+        ("linux", Some("a gated task's `after(ms, action)`")),
+        ("windows", Some("do what `next` does in this action")),
+    ] {
+        let files: [(&str, &[u8]); 2] = [("app.contract", source.as_bytes()), ("app.json", app)];
+        let out = run(&format!("exact check {host} app.contract"), &files).0;
+        let findings = format!("{:?}", out.findings);
+        assert_eq!(out.exit_code == 0, works.is_none(), "{host}: {findings}");
+        if let Some(works) = works {
+            assert!(
+                findings.contains("motion") && findings.contains(works),
+                "{host}: {findings}"
+            );
+        }
+    }
+}
+
+#[test]
 fn native_command_refusals_locate_every_authored_call_once() {
     let entry = r#"use CopyButton from "./copy.contract"
 component App:
@@ -1007,30 +1095,30 @@ fn ios_style_findings_locate_only_refused_declarations() {
 #[test]
 fn module_refusals_locate_only_the_calls_that_contribute_to_each_key() {
     let entry = r#"// A clipboard action for café notes.
-use readText, writeHtml as copy, writeText, ClipboardText from "@exact/clipboard"
-use status, Availability from "instrument"
+use writeText from "@exact/clipboard"
+use stamp as style, stamp as copy, status, Availability from "instrument"
 use CopyButton from "./copy.contract"
 component App:
   resource availability = status() as shape Availability
-  mutation pasted as shape ClipboardText
+  mutation styled as shape string
   mutation copied as shape string
-  action paste:
-    send pasted = readText()
+  action first:
+    send styled = style()
   action save:
-    send copied = copy(html="entry")
+    send copied = copy()
     writeText(text="allowed")
   view:
     column:
-      button "Paste" press=paste
+      button "Style" press=first
       button "Copy" press=save
       CopyButton()
       CopyButton()
 "#;
-    let child = r#"use readText, writeHtml from "@exact/clipboard"
+    let child = r#"use stamp from "instrument"
 component CopyButton:
   mutation copied as shape string
   action save:
-    send copied = writeHtml(html="child")
+    send copied = stamp()
   view:
     button "Copy child" press=save
 "#;
@@ -1039,19 +1127,19 @@ component CopyButton:
         ("copy.contract", child.as_bytes()),
         ("package.json", br#"{"dependencies":{"instrument":"1.0.0"}}"#),
         ("node_modules/instrument/package.json", br#"{"name":"instrument","version":"1.0.0","exports":"./exact.json"}"#),
-        ("node_modules/instrument/exact.json", br#"{"kind":"interface","name":"instrument","version":"1.0.0","shapes":{"Availability":{"label":"string"}},"names":[{"source":"status","answers":"Availability"}]}"#),
-        ("app.json", br#"{"app":{"id":"org.example.notes","name":"Notes"},"packages":["@exact/clipboard","instrument"],"grants":["clipboard.write","clipboard.read"]}"#.as_slice()),
+        ("node_modules/instrument/exact.json", br#"{"kind":"interface","name":"instrument","version":"1.0.0","shapes":{"Availability":{"label":"string"}},"names":[{"source":"status","answers":"Availability"},{"send":"stamp","answers":"string"}]}"#),
+        ("app.json", br#"{"app":{"id":"org.example.notes","name":"Notes"},"packages":["@exact/clipboard","instrument"],"grants":["clipboard.write"]}"#.as_slice()),
     ];
     let call = |file, source: &str, name: &str| {
         let start = source.find(&format!("{name}(")).unwrap();
         (file, start, start + name.len())
     };
-    let read = call("app.contract", entry, "readText");
+    let first = call("app.contract", entry, "style");
     let write = call("app.contract", entry, "copy");
-    let child_write = call("copy.contract", child, "writeHtml");
+    let child_write = call("copy.contract", child, "stamp");
     let at = entry.find("resource availability").unwrap();
     let resource = ("app.contract", at, at + "resource".len());
-    let sends = [read, write, child_write];
+    let sends = [first, write, child_write];
     for host in ["--strict", "ios", "macos", "android"] {
         let (out, _) = run(&format!("exact check {host} app.contract"), &files);
 
@@ -1061,7 +1149,7 @@ component CopyButton:
             ("resource.modules", &[resource][..]),
             (
                 "completion.modules",
-                &[resource, read, write, child_write][..],
+                &[resource, first, write, child_write][..],
             ),
         ] {
             let findings = if host == "ios" && key == "send.modules" {

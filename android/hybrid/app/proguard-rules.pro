@@ -16,12 +16,15 @@
 -keep class exact.android.ChildOrder
 -keep class exact.android.ShareKt
 -keep class exact.android.MaterialBackdrop
+-keep class exact.android.BoundShapes
+-keep class exact.android.BoundDashes
 -keep class exact.android.GestureController$StyleSlot
 -keep class exact.android.ProgressKt
 -keep class exact.android.TogglesKt
 -keep class exact.android.SliderKt
 -keep class exact.android.SpinbuttonKt
 -keep class exact.android.ExactPickerHost
+-keep class exact.android.TimePickerKt
 -keep class exact.android.SelectHost
 -keep class exact.android.ExactActivity {
     public *;
@@ -44,6 +47,9 @@
     public native <methods>;
     public java.lang.String setting(java.lang.String, java.lang.String, int);
 }
+-keep class exact.android.orientation.OrientationNative {
+    public static native <methods>;
+}
 -keep class exact.android.power.WakeNative {
     public static native <methods>;
 }
@@ -51,6 +57,9 @@
     public static native <methods>;
 }
 -keep class exact.android.MotionNative {
+    public static native <methods>;
+}
+-keep class exact.android.StreamNative {
     public static native <methods>;
 }
 -keep class exact.android.PageNative {
@@ -76,6 +85,12 @@
     public static native <methods>;
 }
 -keep class exact.android.PlacementNative {
+    public static native <methods>;
+}
+-keep class exact.android.ExitNative {
+    public static native <methods>;
+}
+-keep class exact.android.KeyframesNative {
     public static native <methods>;
 }
 -keep class exact.android.LayoutNative {
@@ -137,6 +152,9 @@
 }
 -keep class exact.android.app.ExactModuleRelease_*
 -keep class exact.local.*.RustProvider {
+    native <methods>;
+}
+-keep class exact.local.*.RustStream {
     native <methods>;
 }
 -keep class exact.android.NativeMeasurement {

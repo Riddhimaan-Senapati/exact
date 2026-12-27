@@ -275,10 +275,14 @@ extension SessionView: UIScrollViewDelegate {
       let raw = previous?.raw ?? 0
       let adjusted = max(0, min(axis.maximum, raw + axis.inset))
       let rounding = 4 * max(1, abs(old), abs(raw), abs(axis.inset)).ulp
-      if !reports.applying && !ending && abs(offset - min(axis.maximum, old)) > rounding
+      if !ending && abs(offset - min(axis.maximum, old)) > rounding
         && abs(offset - adjusted) > rounding
       {
-        reports.moved[id] = node.generation
+        if reports.applying {
+          reportSwipeWrite(self, id, node.generation, scroll)
+        } else {
+          reports.moved[id] = node.generation
+        }
       }
       // A jump has no end delegate call. Its queued position is already final.
       if !active && !reports.applying {
@@ -393,8 +397,8 @@ extension SessionView: UIScrollViewDelegate {
     exact_session_scroll_interactive(session, false)
     if sent { take() }
   }
-  func resetRenewedViews(_ touched: Set<UInt32>) {
-    guard let session else { return }
+  @discardableResult func resetRenewedViews(_ touched: Set<UInt32>) -> [UInt32] {
+    guard let session else { return [] }
     var ids: [UInt32] = []
     withUnsafeMutablePointer(to: &ids) { ptr in
       exact_session_take_renewed(session, ptr) {
@@ -412,6 +416,7 @@ extension SessionView: UIScrollViewDelegate {
         if touched.contains(id) { (views[id] as? SceneImageView)?.renewed = true }
       #endif
     }
+    return ids
   }
   private func postScroll(
     _ session: UnsafeMutableRawPointer, _ identity: UInt64, _ publicationGeneration: UInt32,
@@ -449,6 +454,7 @@ private func revealListStartHook(_: some UIView, _: UIScrollView) -> Bool { true
 private func beginListGestureHook(_: some UIView, _: UIScrollView) {}
 private func resumeListPlacementsHook(_: some UIView, _: UIScrollView) {}
 private func resetAuthoredSwipe(_: some UIView, _: UIScrollView) {}
+private func reportSwipeWrite(_: some UIView, _: UInt32, _: UInt32, _: UIScrollView) {}
 private func beginSnapDrag(_: some UIView, _: UIScrollView) {}
 
 private func moveIntersections(_: some UIView, _: UInt32?) {}

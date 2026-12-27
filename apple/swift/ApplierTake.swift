@@ -3,6 +3,8 @@ import UIKit
 private func finishSelectPicks(_: some UIView) {}
 private func offerDefaultFocus(_: some UIView) {}
 private func refreshAccessActions(_: some UIView, _: Revision) {}
+private func refreshAccessDetails(_: some UIView, _: Revision) {}
+private func refreshSpokenText(_: some UIView, _: Revision?) {}
 private func flushOwnerLayout(_: some UIView, _: Revision) -> Bool { false }
 private func refreshUnpublishedPadding(_: some UIView) {}
 
@@ -109,6 +111,7 @@ extension SessionView {
     let sequence = publication.sequence
     drainImmediateCommands()
     syncScreenRequests(self)
+    saveWidgetValues(self)
     #if VIEWPORT
       let priorPlaced = placedViewport
       if error.isEmpty { placedViewport = viewport }
@@ -137,6 +140,9 @@ extension SessionView {
         refreshUnpublishedPadding(self)
         drainWorldCommands()
         guard sequence == publication.sequence else { return }
+        // An answer or a timer can open or close a window and change nothing on the screen.
+        drainWindowIntents()
+        guard hatchSessionAlive(self, session), sequence == publication.sequence else { return }
       }
       #if FIELD
         settleFields(queuedEdits)
@@ -253,6 +259,8 @@ extension SessionView {
     markDeliveryFirstPixel(self)
     syncTestIdentifiers(session)
     refreshAccessActions(self, revision)
+    refreshAccessDetails(self, revision)
+    refreshSpokenText(self, revision)
     guard hatchSessionAlive(self, session) else { return }
     renewNearbyImagesHook(self)
     takeLaterRowsHook(self, revision)
@@ -583,6 +591,7 @@ private func completeModuleCommands(_: some UIView, _: Bool) {}
 private func activateNativeModules(_: some UIView) {}
 
 @MainActor private func syncScreenRequests(_: some UIView) {}
+@MainActor private func saveWidgetValues(_: some UIView) {}
 private func sampleViewGeometry(_: some UIView) -> Bool { false }
 @MainActor @inline(__always) func settleFoldDisplay<T: UIView>(_: T) {}
 @inline(__always) private func beginHatchBorrow<T: UIView>(_: T) {}

@@ -241,6 +241,43 @@ fn seeded_a_package_that_sends_from_typescript_needs_certificates() {
 }
 
 #[test]
+fn a_desktop_build_gives_its_package_the_declared_streams() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = r#"source edits() -> string:
+  url "https://example.test/edits"
+  header "X-Token" "one"
+component App:
+  state last = ""
+  resource event = edits() as shape string else empty()
+  action record:
+    last = event
+  view:
+    text last
+"#;
+    std::fs::write(dir.path().join("app.contract"), source).unwrap();
+    let write = |streams: &str| {
+        let manifest = format!(r#"{{"app":{{"id":"org.example.feed","name":"Feed"}}{streams}}}"#);
+        std::fs::write(dir.path().join("app.json"), manifest).unwrap();
+    };
+    write(r#","event_streams":{"event":{"on_event":"record","reconnect":true}}"#);
+    let (app, plan, _) = super::compile(dir.path(), false, None).unwrap();
+    assert_eq!(app.streams, "event record - - 60000 1 0");
+    let parts = super::parts(&app, &plan);
+    assert_eq!(parts, [(super::api::STREAMS, super::api::STREAMS_REPAIR)]);
+    let package = super::super::windows::compile(dir.path(), false).unwrap();
+    assert_eq!(package.app.streams, app.streams);
+    assert_eq!(package.runner, exact_windows_api::Runner::Streams);
+    // `exact build` refuses a limit out of range.
+    write(r#","event_streams":{"event":{"on_event":"record","idle_ms":1}}"#);
+    let refused = super::compile(dir.path(), false, None).err().unwrap();
+    assert!(refused.contains("event/idle_ms"), "{refused}");
+    // Without the declaration no reader sends the header.
+    write("");
+    let refused = super::compile(dir.path(), false, None).err().unwrap();
+    assert!(refused.contains("custom headers"), "{refused}");
+}
+
+#[test]
 fn seeded_a_package_with_an_iframe_installs_its_library() {
     let dir = tempfile::tempdir().unwrap();
     for (view, page) in [
@@ -305,6 +342,35 @@ fn seeded_only_a_package_with_an_iframe_lets_its_app_start_a_sandbox() {
         if let Ok(parsed) = parsed {
             assert_eq!(parsed.stdout, b"org.example.notes\n", "{parsed:?}");
         }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn seeded_a_package_holds_the_library_of_its_surfaces() {
+    use std::{fs, process::Command};
+    let made = tempfile::tempdir().unwrap();
+    let made = made.path();
+    let manifest = r#"{"app":{"id":"org.example.meter","name":"Meter"}}"#;
+    fs::write(made.join("app.json"), manifest).unwrap();
+    let source = "component App:\n  view:\n    text \"Hello\"\n";
+    fs::write(made.join("app.contract"), source).unwrap();
+    for file in ["app", "app.exact", super::api::surfaces::FILE] {
+        fs::write(made.join(file), file).unwrap();
+    }
+    let (mut app, plan, _) = super::compile(made, false, None).unwrap();
+    for surfaces in [false, true] {
+        app.surfaces = surfaces.then(|| super::api::surfaces::Surfaces {
+            names: ["meter".to_owned()].into(),
+            sha256: String::new(),
+        });
+        let depends = super::debian_dependencies(&app, &plan, false);
+        assert_eq!(depends.contains("libvulkan1"), surfaces);
+        let package = super::debian(made, &app, "1", &depends, &plan).unwrap();
+        let list = Command::new("dpkg-deb").arg("-c").arg(package).output();
+        let list = String::from_utf8(list.unwrap().stdout).unwrap();
+        let held = list.contains("./usr/lib/org.example.meter/surface.so\n");
+        assert_eq!(held, surfaces, "{list}");
     }
 }
 
@@ -935,6 +1001,25 @@ fn seeded_linux_reminder_presenters_match_the_sdk() {
                 "{lock} with {part} gave {reason:?}"
             );
         }
+        // A press reads the clipboard beside a reminder.
+        fs::write(
+            root.join("app.json"),
+            r#"{"app":{"id":"org.example.notes","name":"Notes"},"packages":["@exact/clipboard","@exact/notifications"],"grants":["notifications.deliver","clipboard.read","clipboard.write"]}"#,
+        )
+        .unwrap();
+        let reading = source
+            .replace("component Notes:", "component Notes:\n  mutation pasted as shape ClipboardText\n  action paste:\n    send pasted = readText()")
+            .replace("button \"Remind\"", "button \"Paste\" press=paste\n      button \"Remind\"");
+        let reading = format!("use readText, ClipboardText from \"@exact/clipboard\"\n{reading}");
+        match build(&reading).err() {
+            None => assert!(!collection && !script, "{lock} links a clipboard reader"),
+            Some(reason) => assert!(
+                reason.contains(
+                    "omit any clipboard call but writeText from an app with collections or app.ts"
+                ),
+                "{lock} gave {reason:?}"
+            ),
+        }
     }
 }
 
@@ -961,6 +1046,8 @@ fn seeded_the_debian_package_has_the_rust_providers() {
         name: "Meter".into(),
         dev: false,
         world: None,
+        surfaces: None,
+        streams: String::new(),
         regions: None,
         workspace: None,
         binding: None,

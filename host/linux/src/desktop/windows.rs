@@ -403,8 +403,12 @@ where
                     #[cfg(feature = "transfers")]
                     photos: app.images.photos.clone(),
                     settings: settings.clone(),
+                    #[cfg(feature = "event-streams")]
+                    streams: app.streams.clone(),
                     #[cfg(feature = "reader")]
                     pages: pages.clone(),
+                    #[cfg(feature = "surfaces")]
+                    surfaces: surface::App::new(&app),
                     member: Some(member),
                     commands: Some(commands::Policy::read(&plan)),
                     dev: dev && id == 1,

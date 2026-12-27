@@ -52,9 +52,11 @@ mod control;
 #[path = "control/emission.rs"]
 mod control_emission;
 pub(crate) mod css_sheet;
+mod decorations;
 mod delivery;
 pub(crate) mod derive;
 pub(crate) mod diagnostic;
+mod dial;
 mod drawing;
 #[doc(hidden)]
 pub mod drawing_layout;
@@ -84,9 +86,11 @@ pub(crate) mod mode;
 pub(crate) mod modules;
 pub(crate) mod motion;
 pub(crate) mod mutation;
+mod native_caption;
 pub(crate) mod native_route;
 pub(crate) mod number_rows;
 mod option_color;
+mod option_lines;
 mod outbound;
 pub(crate) mod output;
 mod output_measure;
@@ -113,10 +117,12 @@ mod resource_heading;
 pub(crate) mod route_documents;
 pub mod route_embed;
 pub(crate) mod route_loading;
+pub(crate) mod route_results;
 mod route_scroll;
 pub(crate) mod route_window;
 pub(crate) mod routes;
 pub mod sanitize;
+mod scroll_clip;
 mod scroll_start;
 pub mod sdui;
 mod shapes;
@@ -143,6 +149,7 @@ pub(crate) mod web_persist;
 mod webmcp;
 mod window_mode;
 pub mod witness;
+pub use world::{Compile as CompileSurfaces, Module as SurfaceModule};
 mod woff2;
 pub(crate) mod world;
 
@@ -464,6 +471,7 @@ fn prepare_inner(
     let mut plan = plan::Plan::new(&compiled);
     plan.event_fields = Some(map.event_fields());
     plan.expansions = Some(&expansions);
+    plan.places = Some((map, app));
     readers.check_baked(&plan, &mut replies, map, app)?;
     plan.facts.replies = replies;
     plan.locations = Some(&locations);
@@ -477,6 +485,11 @@ fn prepare_inner(
     routes::codec::read_options(&mut plan, manifest)
         .map_err(input_error("Check web route options in app.json"))?;
     plan.facts.route_options.embedded = census.embed.is_some();
+    if census.embed.is_none() && census.fragment.is_none() && routes::declared(&plan).reset {
+        let key = route_window::app_id_hash(&plan, census.app_id.as_deref());
+        let script = concat!("<script>", include_str!("past-page.js"), "</script>");
+        plan.facts.route_options.fresh = Some(script.replace("/*app.key*/", &key));
+    }
     if standalone {
         plan.facts.route_options.sheets = map.declared_modals().iter().cloned().collect();
     }
@@ -574,6 +587,16 @@ fn prepare_inner(
         &mut assets,
         options.fragment.is_some() || snapshot.is_some(),
     )?;
+    world::Worlds::init_surfaces(
+        manifest,
+        &mut plan,
+        map,
+        census,
+        app,
+        (&mut external_inputs, &mut assets),
+        options.fragment.is_some() || snapshot.is_some(),
+        resolve,
+    )?;
     modules::Modules::init(manifest, &mut plan, map, app, census, &mut assets, resolve)?;
     for (file, bytes) in &assets {
         if let Some(path) = file.strip_prefix("exact-app-modules/") {
@@ -584,6 +607,8 @@ fn prepare_inner(
     }
     census.modules.address(&mut assets);
     plan.facts.modules = census.modules.clone();
+    // The pages' policy then lets the surfaces' worker start.
+    plan.facts.modules.local_workers |= plan.facts.worlds.has_surfaces();
     app_module.attach(&mut plan, &mut assets);
     let motion_warning = motion::check(&plan, map, app, census);
     motion::Motion::init(app, &mut plan, census, &mut assets, &mut external_inputs)
@@ -593,8 +618,7 @@ fn prepare_inner(
     texts::assets(&plan, &mut assets);
     editable_inputs.retain(|name| !external_inputs.contains_key(provenance::key(name).as_ref()));
     inputs.extend(external_inputs);
-    let literal_mode =
-        !options.development && options.fragment.is_none() && window_mode::bare(&plan).is_some();
+    let literal_mode = !options.development && standalone && window_mode::bare(&plan).is_some();
     let previews = preview::Previews::admit(&plan, manifest, map, app, standalone)?;
     let runtime = resource::Runtime {
         drag: height_drag::admit(&plan, map, app, snapshot.is_some())?,
@@ -612,6 +636,7 @@ fn prepare_inner(
         census,
     )?;
     page_scroll::admit(&plan, census, standalone, snapshot.is_some());
+    scroll_clip::admit(&plan, census);
     let preview_head =
         previews.document_head(&census.frame_sizing, options.development, &mut assets);
     let control_mode_css = std::mem::take(&mut census.mode_css);

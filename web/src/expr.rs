@@ -128,6 +128,8 @@ pub(crate) struct Scope {
     /// The body runs in a component's callback, whose last parameter is the event `e`.
     pub(crate) callback_event: bool,
     command_args: Option<exact_plan::ArgsRange>,
+    /// The actions of `then=` around this body.
+    results: Vec<u32>,
     authored_data: dataset::Scope,
     pub(crate) guarded_resource: bool,
     /// Active compiled-once component def `(def_id, props_start, props_len, carrier_region)`
@@ -840,7 +842,9 @@ fn lower_ops(
                     let key: Option<String> = send_key.take();
                     let keyed = key.as_ref().map_or(String::new(), |key| format!(",{key}"));
                     let name = plan.str(exact_plan::StrId(i.args[1] as u32));
-                    if plan.facts.modules.uses_module_request(plan, name) {
+                    if exact_plan_analysis::page::skips_command(plan, ops, at, "web") {
+                        // The branch that sends this `share` never runs on the web.
+                    } else if plan.facts.modules.uses_module_request(plan, name) {
                         let call = plan
                             .facts
                             .modules
@@ -851,6 +855,17 @@ fn lower_ops(
                             None => pick(plan.has_send_keys(), "undefined,").into(),
                         };
                         statements.push_str(&format!("moduleSend({key}{id},{call});"));
+                    } else if crate::outbound::sent(plan, i) {
+                        let data = crate::outbound::data(plan, &args)?;
+                        // A test can read each argument that the app sent, also one that the
+                        // page leaves out.
+                        let data = if plan.facts.test_hooks {
+                            args.join(",")
+                        } else {
+                            data
+                        };
+                        statements
+                            .push_str(&format!("send({id},{},[{data}]{keyed});", quote(name)));
                     } else if plan.facts.app_module.has_source(name) {
                         let args = crate::app_data::esm::source_arguments(plan, name, &args)?;
                         statements
@@ -1284,9 +1299,36 @@ fn lower_ops(
                             value.js
                         })
                         .collect::<Vec<_>>();
-                    if scope.tool && contract_lower::TOOL_SKIPS.contains(&command) {
-                        statements.push_str(&format!("$skipped.push({});", quote(command)));
-                    } else if !exact_plan_analysis::page::skips_command(plan, ops, at, "web") {
+                    let after = exact_plan::command_result(command).is_some();
+                    if scope.tool && (after || contract_lower::TOOL_SKIPS.contains(&command)) {
+                        if !after {
+                            statements.push_str(&format!("$skipped.push({});", quote(command)));
+                        }
+                    } else if exact_plan_analysis::page::skips_command(plan, ops, at, "web") {
+                        // The branch that makes the call never runs on the web.
+                    } else if command.starts_with(exact_plan::SELECTION_THEN)
+                        || command.starts_with(exact_plan::MOTION_THEN)
+                    {
+                        let action = plan.result_action(command).ok_or("the action of `then=`")?;
+                        if scope.results.contains(&action.0) {
+                            let fix = choose(
+                                command.starts_with(exact_plan::MOTION_THEN),
+                                "Use `keyframes` with `infinite` for a motion that repeats.",
+                                "Call `setSelectionRange` from an event of the field, such as `compositionend`.",
+                            );
+                            return Err(format!("The action that `then=` names cannot make the same call again. {fix}"));
+                        }
+                        let mut own = scope.for_another_action();
+                        own.results.push(action.0);
+                        let run = lower(plan, plan.action(action).body, &own)?;
+                        statements.push_str(&crate::commands::lower_result(
+                            plan,
+                            (command, action),
+                            &args,
+                            scope.command_site.as_ref(),
+                            &run,
+                        )?);
+                    } else {
                         statements.push_str(&crate::commands::lower(
                             plan,
                             command,

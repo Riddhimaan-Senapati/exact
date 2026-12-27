@@ -23,6 +23,8 @@ pub mod photos;
 mod remote;
 #[cfg(feature = "wall-clock")]
 pub mod services;
+mod streams;
+pub mod surfaces;
 pub use metadata::{check_dataset, check_dataset_for};
 #[cfg(feature = "queries")]
 pub mod live;
@@ -54,6 +56,7 @@ pub use remote::{read_url, web_link};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{fs, path::Path};
+pub use streams::{sends_headers, STREAMS, STREAMS_REPAIR};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -63,6 +66,12 @@ pub struct App {
     pub dev: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub world: Option<World>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surfaces: Option<surfaces::Surfaces>,
+    /// A line for each stream that `event_streams` declares. It starts with the resource. The build
+    /// replaces it with the row that the engine reads (LLP 1016.000 D11).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub streams: String,
     /// Restored only by the linked registry after matching the package schema.
     #[serde(skip)]
     pub regions: Option<regions::Profile>,
@@ -295,11 +304,13 @@ fn describe_inner(
             ));
         }
         for item in records {
-            vectors.insert(item.site, exact_vector::record::try_encode(&item.record)?);
+            vectors.insert(item.site, item.encode()?);
         }
     }
     let mut app = App {
         world: world::binding(&json)?,
+        surfaces: surfaces::Surfaces::declared(&json, plan),
+        streams: streams::names(&json),
         regions: regions::request(&json)?,
         images: Images::collect(root, plan)?,
         vectors,
@@ -538,6 +549,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
     #[cfg(feature = "transfers")]
     app.images.photos.check(p)?;
     let presenter = app.provider(p);
+    streams::admit(app, presenter)?;
     if exact_core_plan::native_tables::plan_uses_transfers(p) {
         #[cfg(not(feature = "transfers"))]
         return Err("Linux transfers need a transfer presenter".into());
@@ -568,7 +580,9 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
     if !DATA
         && presenter.base() != Provider::Commands
         && app.payload.is_none()
-        && (app.binding.is_some() || !viewport_only(p) || app.images.remote())
+        && (app.binding.is_some()
+            || !viewport_only(p, app.surfaces.is_some())
+            || app.images.remote())
     {
         return Err("Linux application requires a data provider".into());
     }
@@ -620,6 +634,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
         {
             return Err("a Linux game needs a self-contained Contract HUD".into());
         }
+        presenter::refuse_close(p)?;
         world.descriptor().admit(p)?;
     }
     #[cfg(feature = "providers")]
@@ -637,6 +652,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
     if app.images.remote() && app.binding.is_some() {
         return Err("a Linux local binding cannot open a network image".into());
     }
+    surfaces::admit(app, p)?;
     let links = match &app.payload {
         #[cfg(feature = "signed-live")]
         Some(Payload::Live(_)) => delivery::live_links(),
@@ -656,7 +672,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
         return Err("Linux needs native implementations of the app-owned modules. Use an entry without those packages on this host.".into());
     }
     if !p.tools.is_empty()
-        || (app.world.is_none() && !drawing && !p.surfaces.is_empty())
+        || (app.world.is_none() && app.surfaces.is_none() && !drawing && !p.surfaces.is_empty())
         || !p.sounds.is_empty()
     {
         return Err(
@@ -674,9 +690,11 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
     let mut grips = std::collections::BTreeSet::new();
     let mut photo_scales = std::collections::BTreeSet::new();
     let mut gestured = std::collections::BTreeSet::new();
+    let mut panes = std::collections::BTreeSet::new();
     let page = metadata::has_page(app.payload.as_ref());
     let hints = hints::named(p);
-    // Linux shows the resting style, so it draws no row of a hover or focus look.
+    // The style sheet of a widget draws a hover look. No look needs a row checked here: Linux
+    // draws none for the focus, and leaves out a property that it cannot draw.
     let looks = p.looks.iter().flat_map(|l| l.bindings.iter());
     let mut checked_bindings: std::collections::BTreeSet<_> = looks.map(|id| id.0).collect();
     for (site, n) in p.nodes.iter().enumerate() {
@@ -789,6 +807,13 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
                 );
             }
         }
+        let has = |prop| {
+            (n.bindings.iter().map(|id| p.binding(id)))
+                .any(|b| b.kind == BindingKind::Prop && b.id == prop as u16)
+        };
+        if has(PropId::NavigationKey) && !has(PropId::NavigationBack) {
+            panes.extend(n.bindings.iter().map(|id| id.0));
+        }
         for prop in n
             .bindings
             .iter()
@@ -856,6 +881,15 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
                 .then_some(id.0)
             }));
         }
+        if control == Some("range") {
+            let list = |id: &exact_plan::BindingsId| {
+                let b = p.binding(*id);
+                b.kind == BindingKind::Prop && b.id == PropId::List as u16
+            };
+            checked_bindings.extend(n.bindings.iter().filter(list).map(|id| id.0));
+        }
+        let ignored = |id: &exact_plan::BindingsId| surfaces::ignores(app, kind, &p.binding(*id));
+        checked_bindings.extend(n.bindings.iter().filter(ignored).map(|id| id.0));
         if kind == NodeType::Control
             && !control
                 .is_some_and(|name| matches!(name, "button" | "progress") || command_control(name))
@@ -871,7 +905,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
                     .vectors
                     .get(&(site as u32))
                     .ok_or("missing Linux vector record")?;
-                exact_vector::record::validate_runtime_wire(record)?;
+                exact_vector::shapes::Drawing::read(record)?;
                 roots += 1;
             }
             // The shared vector compiler checks the SVG vocabulary and
@@ -901,7 +935,8 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
                 | NodeType::Image
                 | NodeType::Head
         ) && !(linked && kind == NodeType::NativeView)
-            && !((app.world.is_some() || drawing) && kind == NodeType::Canvas)
+            && !((app.world.is_some() || app.surfaces.is_some() || drawing)
+                && kind == NodeType::Canvas)
         {
             if kind == NodeType::Video && !exact_core_plan::native_tables::is_audio(p, &n) {
                 return Err(VIDEO_REFUSAL.into());
@@ -944,12 +979,6 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
                 {
                     continue;
                 }
-                if style == ExitAnimation {
-                    return Err(
-                        "Linux does not play -exact-exit-animation. Remove it from the Linux entry"
-                            .into(),
-                    );
-                }
                 if matches!(
                     style,
                     BorderStyleTop
@@ -990,6 +1019,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
                         | GlassTint
                         | TintColor
                         | ColorScheme
+                        | Mode
                         | AccentColor
                         | CaretColor
                         | PositionType
@@ -1127,8 +1157,9 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
                 }
                 if prop == NavigationSplit
                     && !p.route_splits.is_empty()
-                    && exact_core_plan::literal_value(p, &b)
-                        .is_some_and(|v| v.as_str() == Some("placeholder"))
+                    && (panes.contains(&(index as u32))
+                        || exact_core_plan::literal_value(p, &b)
+                            .is_some_and(|v| v.as_str() == Some("placeholder")))
                 {
                     continue;
                 }
@@ -1188,6 +1219,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
                         | HeadStatus
                         | Loading
                         | Fetchpriority
+                        | Lang
                         | Markup
                         | AccessibilityLive
                         | Scope
@@ -1226,13 +1258,8 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
                         | ListRows
                         | ListItemKey
                         | ReachMargin
-                ) {
-                    if let Some(attr) = prop.widget_aria() {
-                        return Err(format!(
-                            "Linux does not support `{}`. Remove it for Linux.",
-                            attr.name
-                        ));
-                    }
+                ) && prop.widget_aria().is_none()
+                {
                     return Err(format!("unsupported Linux property {prop:?}"));
                 }
                 if matches!(prop, Href | Command | SemanticTag) {
@@ -1321,11 +1348,11 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
             || app.regions.is_some()
             || app.world.is_some()
             || app.payload.is_some()
-            || viewport_only(p) =>
+            || viewport_only(p, app.surfaces.is_some()) =>
         {
             Ok(())
         }
         None => network(app, p),
-        Some(local) => local.covers(p, window_sources(p, presenter)?),
+        Some(local) => local.covers(p, window_sources(app, p, presenter)?),
     }
 }

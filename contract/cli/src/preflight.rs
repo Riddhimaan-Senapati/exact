@@ -289,6 +289,16 @@ impl PackageRequirements {
         module.iter().map(|row| &row.operation).chain(interface)
     }
 
+    /// Whether the package's declaration refuses the slice on the target.
+    pub(crate) fn refuses(&self, slice: &str, target: &str) -> bool {
+        let Self::Module(module) = self else {
+            return false;
+        };
+        let slice = module.slices.get(slice);
+        module.target_refusals.contains_key(target)
+            || slice.is_some_and(|slice| slice.target_refusals.contains_key(target))
+    }
+
     fn config(&self) -> &LegacyConfig {
         match self {
             Self::Module(module) => &module.config,
@@ -304,8 +314,16 @@ pub(crate) fn admits_source(package: &str, group: &str, name: &str) -> bool {
         || group == "streams"
             && matches!(
                 (package, name),
-                (local::device::PACKAGE_ID, local::device::CHANGES)
-                    | (local::media::PACKAGE_ID, local::media::LEVEL)
+                (local::clipboard::PACKAGE_ID, local::clipboard::CHANGES)
+                    | (local::device::PACKAGE_ID, local::device::CHANGES)
+                    | (
+                        local::local_network::PACKAGE_ID,
+                        local::local_network::NEARBY
+                    )
+                    | (
+                        local::media::PACKAGE_ID,
+                        local::media::LEVEL | local::media::PLAYBACK_LEVEL
+                    )
                     | (local::NOTIFICATIONS, local::PUSH_EVENTS)
             )
 }
@@ -421,9 +439,10 @@ pub(crate) fn selected_targets<'a>(manifest: &Value, target: Option<&'a str>) ->
     )
 }
 
-/// Says that the `host` in the app's `app.json` names platforms and leaves out `target`.
-pub fn undeclared_host(app: &Path, target: &str) -> Option<String> {
-    let (manifest, ..) = Manifest::inspect(app);
+/// Says that the `host` in the `app.json` that `entry` compiles with names platforms and leaves
+/// out `target`.
+pub fn undeclared_host(entry: &Path, target: &str) -> Option<String> {
+    let (manifest, ..) = Manifest::inspect(&crate::app_root(entry).ok()?);
     let named = selected_targets(&manifest.json, None);
     (!named.is_empty() && !named.contains(&target)).then(|| {
         format!(
@@ -527,7 +546,7 @@ pub(crate) fn check_packages<'a>(
             {
                 let refused_everywhere = match metadata {
                     PackageRequirements::Module(module) => {
-                        module.operation_refused_on_all(&op.name, &targets)
+                        module.operation_refused_on_all(name, &op.name, &targets)
                     }
                     PackageRequirements::Interface(_) => false,
                 };
@@ -677,7 +696,7 @@ impl ModuleRequirements {
         )
     }
 
-    fn operation_refused_on_all(&self, op_name: &str, targets: &[&str]) -> bool {
+    fn operation_refused_on_all(&self, package: &str, op_name: &str, targets: &[&str]) -> bool {
         if targets.is_empty() {
             return false;
         }
@@ -690,7 +709,25 @@ impl ModuleRequirements {
         targets.iter().all(|target| {
             self.target_refusals.contains_key(*target)
                 || slice.target_refusals.contains_key(*target)
+                || crate::module_targets::clipboard_refusal(package, op_name, target).is_some()
         })
+    }
+
+    /// How an app keeps a call for the platforms that `refused` does not name. One that the app
+    /// builds for is the example.
+    fn on_other_platforms(manifest: &Value, refused: impl Fn(&str) -> bool) -> String {
+        let supported = |targets: &[&'static str]| {
+            let mut targets = targets.iter().copied();
+            targets.find(|target| *target != "tvos" && !refused(target))
+        };
+        let declared: Vec<_> = (MODULE_TARGETS.iter().copied())
+            .filter(|target| !manifest["host"][*target].is_null())
+            .collect();
+        supported(&declared)
+            .or_else(|| supported(MODULE_TARGETS))
+            .map_or_else(String::new, |host| {
+                format!(" To keep it on other platforms, put the call or a component with it under `if page.platform == \"{host}\":` in Contract, where `page` is the resource `exactPage()`.")
+            })
     }
 
     fn check(
@@ -729,7 +766,7 @@ impl ModuleRequirements {
             && package.operations.contains_key(local::webview::VIEW);
         for target in targets {
             if let Some(reason) = self.target_refusals.get(*target) {
-                let remedy = if browser {
+                let mut remedy = if browser {
                     crate::module_targets::browser_refusal(target)
                 } else if name == local::media::PACKAGE_ID
                     && package.operations.contains_key(local::media::LEVEL)
@@ -744,7 +781,23 @@ impl ModuleRequirements {
                     );
                     format!("Remove {usage} for `{target}` or choose a supported target. {reason}")
                 };
+                let refused = |target: &str| self.target_refusals.contains_key(target);
+                remedy += &Self::on_other_platforms(manifest, refused);
                 issues.named("contract-module-target-unsupported", pointer, name, remedy);
+            }
+            for (operation, call) in &package.operations {
+                let refusal = crate::module_targets::clipboard_refusal(name, operation, target);
+                let Some(remedy) = refusal else {
+                    continue;
+                };
+                issues.diagnostics.push(PreflightDiagnostic {
+                    code: "contract-module-target-unsupported".into(),
+                    file: issues.path.into(),
+                    pointer: pointer.into(),
+                    remedy,
+                    name: Some(name.into()),
+                    call: call.map(|(file, span)| Box::new((file.into(), span))),
+                });
             }
         }
         let mut reached = BTreeSet::new();
@@ -761,14 +814,24 @@ impl ModuleRequirements {
                     for target in targets {
                         if let Some(reason) = slice.target_refusals.get(*target) {
                             refused_targets += 1;
+                            let op = &operation.operation.name;
+                            if crate::module_targets::clipboard_refusal(name, op, target).is_some()
+                            {
+                                continue;
+                            }
+                            let refused = |target: &str| {
+                                self.target_refusals.contains_key(target)
+                                    || slice.target_refusals.contains_key(target)
+                            };
+                            let kept = Self::on_other_platforms(manifest, refused);
                             issues.diagnostics.push(PreflightDiagnostic {
                                 code: "contract-module-target-unsupported".into(),
                                 file: issues.path.into(),
                                 pointer: pointer.into(),
                                 remedy: if browser && slice_name == local::webview::BROWSER {
-                                    crate::module_targets::browser_refusal(target)
+                                    crate::module_targets::browser_refusal(target) + &kept
                                 } else {
-                                    format!("`{name}` does not support the `{slice_name}` slice on `{target}`. {reason}")
+                                    format!("`{name}` does not support the `{slice_name}` slice on `{target}`. {reason}{kept}")
                                 },
                                 name: Some(name.into()),
                                 call: call.map(|(file, span)| Box::new((file.into(), span))),
@@ -963,7 +1026,8 @@ fn check_grant(
 ) {
     match grant {
         GrantSpec::Capability { name } => {
-            if !exact_module_schema::local::approves(manifest, name) {
+            // `modules::service_types` names the type that each search needs.
+            if name != local::local_network::GRANT && !local::approves(manifest, name) {
                 issues.named(
                     "manifest-grant-missing",
                     "/grants/-",

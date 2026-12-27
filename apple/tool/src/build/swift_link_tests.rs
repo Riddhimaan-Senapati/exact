@@ -339,6 +339,10 @@ fn colour_scopes_use_loaded_controllers_only_for_routed_apps() {
                 );
                 assert_eq!(root.contains("{ nil }"), !window_host);
             }
+            assert_eq!(
+                out.contains("func barLuminance("),
+                colour_scopes && window_host
+            );
             // An app without scheme scopes or without routes has no code for them.
             assert_eq!(
                 out.contains("func refreshBarSchemes"),
@@ -346,7 +350,7 @@ fn colour_scopes_use_loaded_controllers_only_for_routed_apps() {
             );
         }
     }
-    for (colour_scopes, owner) in [(false, "host"), (true, "content")] {
+    for (colour_scopes, owner) in [(false, "host"), (true, "placed.0")] {
         let mut hooks = SwiftHooks {
             window_host: true,
             modal_sheets: true,
@@ -356,7 +360,8 @@ fn colour_scopes_use_loaded_controllers_only_for_routed_apps() {
             ..SwiftHooks::default()
         };
         hooks.owner.enabled = true;
-        assert!(emitted(hooks).contains(&format!("traits: {owner}.traitCollection")));
+        let ground = format!("pageGround(placed.1, paint, {owner}.traitCollection, in: area)");
+        assert!(emitted(hooks).contains(&ground));
     }
 }
 

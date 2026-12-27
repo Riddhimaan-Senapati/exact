@@ -162,11 +162,12 @@ apple_links!(names);
 
 pub mod appkit;
 mod canvas;
+pub use canvas::app_drawers_requested;
 #[cfg(test)]
 pub(crate) use canvas::canvas;
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) use canvas::drawing_worker;
-pub(crate) use canvas::{app_canvas, app_drawers_requested, resident_canvas, CanvasSelection};
+pub(crate) use canvas::{app_canvas, resident_canvas, CanvasSelection};
 
 pub fn swift(bytes: &[u8]) -> Result<(String, String)> {
     swift_registry(bytes).map(|(registry, _)| registry)
@@ -340,16 +341,17 @@ pub(crate) fn uikit_native_hints(plan: &Plan, list_placement: bool) -> bool {
         || exact_core_link::plan_uses_alpha_shadow(plan)
         || control_label(plan)
         || menu_commands(plan)
+        || list_placement && icon_rows(plan)
         || selection_actions(plan)
         || marked_input(plan)
-        || composition_end(plan)
+        || composition(plan)
         || paste(plan)
         || exact_core_link::plan_paints_accent(plan)
         || selects_style(plan, |id| {
             exact_core_plan::paint::field(id.name()).is_some_and(|field| field.is_timeline())
         })
         || exact_core_plan::field_decorations(plan)
-        || !plan.reveal_actions().is_empty()
+        || !plan.result_actions().is_empty()
 }
 
 // MenuCommand is in the native catalogue. A shortcut alone has a standalone row.
@@ -360,11 +362,16 @@ pub fn menu_commands(plan: &Plan) -> bool {
                 value.split_whitespace().any(|word| {
                     !matches!(
                         word,
-                        "none" | "dock" | "status" | "selection" | "search" | "separator"
+                        "none" | "dock" | "status" | "selection" | "only" | "search" | "separator"
                     )
                 })
             })
     })
+}
+
+/// Whether a button or link stands in the menu of the app's icon.
+pub fn icon_rows(plan: &Plan) -> bool {
+    exact_core_plan::native_tables::plan_uses_menu_placement(plan, "dock")
 }
 
 /// Whether a button joins the selection menu of a field.
@@ -376,22 +383,50 @@ pub(crate) fn shortcuts(plan: &Plan) -> bool {
     native_property(plan, &[PropId::AccessibilityKeyShortcuts])
 }
 
+/// Whether a button can name a button of a game controller.
+pub fn pad_buttons(plan: &Plan) -> bool {
+    exact_core_plan::names_shortcut(plan, exact_stdlib::shortcut::names_gamepad)
+}
+
+/// Whether a button can name Command-Z, with or without Shift. A computed value can name it later.
+pub(crate) fn undo_button(plan: &Plan) -> bool {
+    let undoes = |chord: &str| {
+        let parts: Vec<_> = chord.split('+').map(str::to_ascii_lowercase).collect();
+        let command = |part: &String| matches!(part.as_str(), "meta" | "command" | "cmd");
+        parts.split_last().is_some_and(|(key, held)| {
+            key == "z"
+                && held.iter().any(command)
+                && held.iter().all(|p| command(p) || p == "shift")
+        })
+    };
+    plan.nodes.iter().any(|node| {
+        node_bindings(plan, &node).any(|b| {
+            b.is_prop(PropId::AccessibilityKeyShortcuts)
+                && literal_string(plan, b.expr)
+                    .is_none_or(|keys| keys.split_whitespace().any(undoes))
+        })
+    })
+}
+
+/// Whether an app reads the texts beside an element's name. Its other spoken names travel
+/// with the description.
 pub(crate) fn control_hints(plan: &Plan) -> bool {
     use exact_scene_images::Kind::{Button, Field, Image, NativeView, Pressable, Switch};
-    plan.nodes.iter().any(|n| {
-        if !has_prop(plan, &n, PropId::AccessibilityHint) {
-            return false;
-        }
-        match native_kind(plan, &n) {
-            Some(Button | Pressable | Field | Switch | Image) => true,
-            Some(NativeView) => false,
-            _ => {
-                has_prop(plan, &n, PropId::Href)
-                    || crate::admit::last_prop(plan, &n, PropId::AccessibilityRole)
-                        .is_some_and(|b| names_role(plan, b.expr, &["link", "img", "image"]))
+    exact_core_plan::access_options(plan)
+        || plan.nodes.iter().any(|n| {
+            if !has_prop(plan, &n, PropId::AccessibilityHint) {
+                return false;
             }
-        }
-    })
+            match native_kind(plan, &n) {
+                Some(Button | Pressable | Field | Switch | Image) => true,
+                Some(NativeView) => false,
+                _ => {
+                    has_prop(plan, &n, PropId::Href)
+                        || crate::admit::last_prop(plan, &n, PropId::AccessibilityRole)
+                            .is_some_and(|b| names_role(plan, b.expr, &["link", "img", "image"]))
+                }
+            }
+        })
 }
 
 pub fn shared_native_hints(plan: &Plan) -> bool {
@@ -408,7 +443,7 @@ fn shared_hints(plan: &Plan, list_placement: bool) -> bool {
         || exact_core_plan::uses_text_selection(plan)
         || exact_core_link::plan_uses_gradient(plan)
         || window_keys(plan)
-        || fields::content_insets(plan, NodeType::Text)
+        || fields::content_insets(plan, |node| node.node_type == NodeType::Text as u8)
         || exact_core_plan::symbol_runs(plan)
         || exact_core_link::plan_uses_foreground_blur(plan)
         || plan
@@ -525,6 +560,10 @@ pub(crate) fn stepper(plan: &Plan, canvas: bool, all_controls: bool) -> bool {
     !canvas && (all_controls || exact_core_plan::needs_stepper(plan))
 }
 
+pub(crate) fn color_well(plan: &Plan, canvas: bool, all_controls: bool) -> bool {
+    !canvas && (all_controls || exact_core_plan::needs_color_well(plan))
+}
+
 /// Whether this UIKit product links `Switch.swift`.
 pub(crate) fn switch_control(plan: &Plan, canvas: bool, all_controls: bool) -> bool {
     !canvas && (all_controls || exact_core_plan::needs_switch(plan))
@@ -569,8 +608,13 @@ pub(crate) fn textarea_dismissal(plan: &Plan) -> bool {
     fields::textareas(plan).any(|node| has_prop(plan, &node, PropId::KeyboardDismissMode))
 }
 
-pub(crate) fn composition_end(plan: &Plan) -> bool {
-    field_handles(plan, EventKind::Compositionend)
+/// Whether a text field hears either end of a composition. One observer serves both.
+pub(crate) fn composition(plan: &Plan) -> bool {
+    composition_start(plan) || field_handles(plan, EventKind::Compositionend)
+}
+
+pub(crate) fn composition_start(plan: &Plan) -> bool {
+    field_handles(plan, EventKind::Compositionstart)
 }
 
 /// Whether a text field hands pasted text and files to the app.
@@ -594,6 +638,10 @@ pub(crate) fn field_selection(plan: &Plan) -> bool {
 
 pub(crate) fn smart_typing(plan: &Plan) -> bool {
     native_property(plan, &[PropId::SmartQuotes, PropId::SmartDashes])
+}
+
+pub fn writing_suggestions(plan: &Plan) -> bool {
+    native_property(plan, &[PropId::WritingSuggestions])
 }
 
 pub(crate) fn next_on_pad(plan: &Plan) -> bool {
@@ -659,6 +707,13 @@ fn gesture_carried_style(id: u32) -> bool {
         StyleId::from_bit(id),
         Some(Translate | TranslatePercent | TranslateZ | Scale | Opacity | TouchAction)
     )
+}
+/// A page of a stack paints its outer element.
+pub fn page_fills(plan: &Plan) -> bool {
+    plan.nodes.iter().any(|n| {
+        has_prop(plan, &n, PropId::NavigationKey)
+            && node_styles(plan, &n).any(|b| b.is_style(StyleId::BackgroundColor))
+    })
 }
 /// A wrapped sheet heading needs the styled presenter to centre each line.
 pub fn text_styles(plan: &Plan) -> bool {
@@ -843,9 +898,11 @@ pub(crate) fn scroll_drag_start(plan: &Plan) -> bool {
 }
 
 /// Lists read offsets for windowing and edges. Plain scrollers need reports
-/// only for authored callbacks (LLP 1172.005 E2).
+/// only for authored callbacks (LLP 1172.005 E2), such as the `toggle` of a row's swipe.
 pub fn reports(plan: &Plan) -> bool {
     has_node(plan, NodeType::List)
+        || exact_core_plan::uses_scroll_metrics(plan)
+        || exact_core_plan::presentation::has_swipe_toggles(plan)
         || plan.handlers.iter().any(|handler| {
             matches!(
                 handler.event,
@@ -890,6 +947,11 @@ pub fn clock(plan: &Plan) -> bool {
     !exact_core_plan::never_wakes(plan) || exact_core_plan::sounds_required(plan)
 }
 
+/// Wake with the display's frames for `every(frame)`.
+pub fn frame_timers(plan: &Plan) -> bool {
+    plan.timers.iter().any(|t| t.frame)
+}
+
 /// An image below a pressable control must pass the hit to that control.
 pub(crate) fn image_control_hit(plan: &Plan) -> bool {
     let mut cache = ComponentCache::default();
@@ -922,7 +984,41 @@ pub fn accessibility(plan: &Plan) -> bool {
         || accessibility_rows(plan, None)
         || exact_core_plan::presentation::has_swipe_groups(plan)
         || exact_core_plan::access_actions(plan)
+        || exact_core_plan::access_details(plan)
+        || exact_core_plan::speak_as(plan)
+        || exact_core_plan::text_language(plan)
         || separator_keys(plan)
+        // Its reader leaves out a button that only a menu shows.
+        || exact_core_plan::native_tables::plan_uses_menu_placement(plan, "only")
+}
+
+/// Whether VoiceOver reads parts of a name in a way of their own.
+pub fn spoken_ranges(plan: &Plan) -> bool {
+    exact_core_plan::speak_as(plan) || exact_core_plan::text_language(plan)
+}
+
+/// The Swift files for the actions and the details that elements offer and for the ranges that
+/// VoiceOver reads in their own way.
+pub(crate) fn element_access(plan: &Plan, reloadable: bool) -> Vec<&'static str> {
+    let parts: [(fn(&Plan) -> bool, &[&str]); 3] = [
+        (
+            exact_core_plan::access_actions,
+            &["accessibility/AccessActions"],
+        ),
+        (
+            exact_core_plan::access_details,
+            &["accessibility/AccessDetails", "scene/SceneDetails"],
+        ),
+        (
+            spoken_ranges,
+            &["accessibility/SpokenText", "scene/SceneSpeech"],
+        ),
+    ];
+    parts
+        .into_iter()
+        .filter(move |(used, _)| reloadable || used(plan))
+        .flat_map(|(_, files)| files.iter().copied())
+        .collect()
 }
 
 /// Whether an element says that the content it opens is shown.
@@ -1055,7 +1151,11 @@ pub fn markdown_labels(plan: &Plan) -> bool {
 /// Optional typography fields select a separate catalogue; unused styles change no core records.
 pub fn typography(plan: &Plan) -> bool {
     // `-exact-system` counts on the line height that a text style gives a label.
-    if markdown_labels(plan) || exact_core_plan::needs_system_spacing(plan) {
+    // Each paragraph passes its language with the attributes of its text.
+    if markdown_labels(plan)
+        || exact_core_plan::needs_system_spacing(plan)
+        || exact_core_plan::text_language(plan)
+    {
         return true;
     }
     plan.nodes.iter().any(|n| {
@@ -1112,7 +1212,7 @@ pub fn scroll_indicators(plan: &Plan) -> bool {
 pub fn snap(plan: &Plan) -> bool {
     native_style_group(plan, "snap")
 }
-pub(crate) fn press_haptics(plan: &Plan) -> bool {
+pub fn press_haptics(plan: &Plan) -> bool {
     plan.nodes.iter().any(|node| {
         node_bindings(plan, &node).any(|b| exact_core_plan::active_press_cue(plan, &b))
             && (matches!(
@@ -1218,8 +1318,9 @@ pub mod inset_readers;
 pub(crate) use inset_readers::style_reads;
 use inset_readers::{reads_local_safe_area, reads_window_safe_area};
 
+/// `scrollMetrics` leaves out what a bar covers, which only the scroll view knows.
 pub fn geometry_scroll(plan: &Plan) -> bool {
-    reads_resource(plan, "exactGeometry", &["scroll"])
+    reads_resource(plan, "exactGeometry", &["scroll"]) || exact_core_plan::uses_scroll_metrics(plan)
 }
 
 pub fn viewport(plan: &Plan) -> bool {
@@ -1285,6 +1386,14 @@ fn reads_viewport(plan: &Plan, names: &[&str]) -> bool {
 
 pub use exact_core_plan::reads_resource;
 
+pub fn color_differentiation(plan: &Plan) -> bool {
+    reads_viewport(plan, &["differentiateWithoutColor"])
+}
+
+pub fn show_borders(plan: &Plan) -> bool {
+    reads_viewport(plan, &["showBorders"])
+}
+
 /// Preferences need reports on trait changes even at a fixed window size.
 pub fn viewport_preferences(plan: &Plan) -> bool {
     reads_viewport(
@@ -1294,6 +1403,8 @@ pub fn viewport_preferences(plan: &Plan) -> bool {
             "prefersReducedMotion",
             "prefersReducedTransparency",
             "prefersContrast",
+            "differentiateWithoutColor",
+            "showBorders",
             "prefersColorScheme",
         ],
     )

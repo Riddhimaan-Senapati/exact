@@ -23,6 +23,16 @@ pub(super) fn height_release_allowed<const DATA: bool, const SELECT: u32>(
     }
 }
 
+/// Whether a condition has the layout pan of this element off (LLP 1215.003 D1). `exact check`
+/// refuses the condition on every native host, so a product does not link this.
+#[cfg(all(exact_native, not(exact_core_product)))]
+pub(crate) fn pan_off(properties: &exact_core::scene_delta::Properties) -> bool {
+    properties.carried().is_some_and(|set| {
+        crate::carried::column_text(set.as_ref(), PropId::Dataset)
+            .is_some_and(|data| data.with_str(exact_core_plan::presentation::pan_off))
+    })
+}
+
 fn parse_n(s: &str, expected: usize) -> Option<Vec<f64>> {
     if s.len() > 256 {
         return None;
@@ -200,6 +210,90 @@ mod tests;
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     CoreEngine<DATA, EDITS, ROUTES, SELECT>
 {
+    /// Ends the drag that this scroller's start began, even when the page has since covered or
+    /// disabled the scroller. `value` holds the velocity on each axis, the offsets where it will
+    /// stop and whether it still moves.
+    #[cfg(all(exact_native, exact_scroll_drags))]
+    pub(super) fn dispatch_scroll_drag_end(
+        &mut self,
+        target: Target,
+        request: u64,
+        value: &str,
+        writes: &mut Vec<Write>,
+    ) -> Verdict {
+        let Some(&[vx, vy, left, top, settling]) = parse_n(value, 5).as_deref() else {
+            return Verdict::AppRefused;
+        };
+        if request != 0 || ![0., 1.].contains(&settling) {
+            return Verdict::AppRefused;
+        }
+        let dragged = Some((target.node, target.generation));
+        if self
+            .receiver
+            .scroll_drag
+            .take_if(|d| Some(*d) == dragged)
+            .is_none()
+        {
+            return Verdict::Dropped;
+        }
+        let event = EventKind::Scrolldragend;
+        let Some(id) = self.navigable(target, NativeEvent::ScrollDragEnd) else {
+            return Verdict::Dropped;
+        };
+        let offset = |n| Value::some(Value::Number(n));
+        let release = Value::record(vec![
+            Value::Number(vx),
+            Value::Number(vy),
+            offset(left),
+            offset(top),
+            Value::Bool(settling == 1.),
+        ]);
+        self.deliver_action(id, event, Some(release), writes)
+    }
+
+    /// A scroller came to rest on other elements. `value` holds the node and the generation of the
+    /// one on the block axis and then of the one on the inline axis, or `0,0` for none.
+    #[cfg(all(exact_native, exact_snap_changes))]
+    pub(super) fn dispatch_snap_change(
+        &mut self,
+        target: Target,
+        request: u64,
+        value: &str,
+        writes: &mut Vec<Write>,
+    ) -> Verdict {
+        let mut parts = value.split(',').map(str::parse::<u32>);
+        let mut axis = || Some((parts.next()?.ok()?, parts.next()?.ok()?));
+        let (Some(block), Some(inline)) = (axis(), axis()) else {
+            return Verdict::AppRefused;
+        };
+        if request != 0 || parts.next().is_some() {
+            return Verdict::AppRefused;
+        }
+        let Some(id) = self.navigable(target, NativeEvent::ScrollSnapChange) else {
+            return Verdict::Dropped;
+        };
+        // An earlier event of this rest can have removed the element.
+        let snapped = [block, inline].map(|(node, generation)| {
+            let (_, slot) = self.shown_node(node, generation)?;
+            self.snap_target(slot)
+        });
+        let event = Value::record(snapped.map(|t| t.map_or(Value::NONE, Value::some)).into());
+        self.deliver_action(id, EventKind::Scrollsnapchange, Some(event), writes)
+    }
+
+    /// The element's authored `id` and the key of the innermost loop row around it.
+    #[cfg(all(exact_native, exact_snap_changes))]
+    fn snap_target(&self, slot: exact_core::SlotId) -> Option<Value> {
+        let core = self.session.as_ref()?.core();
+        let row = core.reader().get(slot)?;
+        let id = row.properties.owned(StringProperty::Id).ok()?;
+        let key = exact_core_plan::paint::loop_key(core, slot);
+        Some(Value::record(vec![
+            Value::str(id.as_deref().unwrap_or("")),
+            key.map_or(Value::NONE, |key| Value::some(Value::str(key))),
+        ]))
+    }
+
     /// A release can follow a movement which covered or disabled its own target
     /// before the canvas received the resulting scene.
     #[cfg(all(exact_native, exact_canvas_pans))]
@@ -291,16 +385,28 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             reader.extended(id).and_then(|ext| ext.interactive) != Some(false)
                 && self.navigable(target, kind) == Some(id)
         });
+        #[cfg(not(exact_core_product))]
+        let off = matches!(kind, NativeEvent::Pan | NativeEvent::PanRelease)
+            && slot.is_some_and(|id| {
+                let reader = session.reader();
+                reader.get(id).is_some_and(|row| pan_off(&row.properties))
+            });
+        #[cfg(exact_core_product)]
+        let off = false;
+        if off && kind == NativeEvent::Pan {
+            return Verdict::Dropped;
+        }
+        let interruption = |id| match session.handler(id, EventKind::Pancancel) {
+            Some(_) => (EventKind::Pancancel, Vec::new()),
+            None => (EventKind::Panrelease, vec![Value::Number(0.); 2]),
+        };
         #[cfg(exact_canvas_pans)]
         if let Some(id) = self.finishing_pan(target, kind) {
-            use exact_plan::EventKind::{Pancancel, Panrelease};
             self.receiver.pan = None;
-            let (event, values) = if slot.is_some() && event_kind != Pancancel {
+            let (event, values) = if slot.is_some() && !off && event_kind != EventKind::Pancancel {
                 (event_kind, args)
-            } else if session.handler(id, Pancancel).is_some() {
-                (Pancancel, Vec::new())
             } else {
-                (Panrelease, vec![Value::Number(0.); 2])
+                interruption(id)
             };
             return if session.handler(id, event).is_some() {
                 self.deliver_action_args(id, event, &values, writes)
@@ -320,6 +426,12 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         {
             return Verdict::Dropped;
         }
+        // The lift came before the host learned that the pan is off.
+        let (event_kind, args) = if off {
+            interruption(id)
+        } else {
+            (event_kind, args)
+        };
         if session.handler(id, event_kind).is_none()
             || (kind == NativeEvent::HeightRelease && !height_release_allowed(session, id))
         {

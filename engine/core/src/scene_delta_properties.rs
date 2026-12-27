@@ -222,6 +222,11 @@ impl Properties {
     pub fn style_choice_pair(&self, field: u16) -> Option<[u32; 2]> {
         self.0.as_ref()?.read(|f| f.entry::<[u32; 2], 3>(field))
     }
+    #[cfg(exact_moved_rows)]
+    pub(super) fn moved(&self, was: &Self, field: u16) -> Option<[[u32; 2]; 2]> {
+        let (now, was) = (self.0.as_ref()?, was.0.as_ref()?);
+        now.read(|now| was.read(|was| now.moved(was, field)))
+    }
     pub fn carried(&self) -> Option<Rc<dyn columns::Set>> {
         self.0.as_ref()?.read(columns::held)
     }
@@ -519,6 +524,11 @@ impl Field {
             ordinal,
             property: u8::try_from(p.0).ok()? | u8::from(written) << 7,
         })
+    }
+
+    /// Adjacent style bindings of a row settle its cascade once.
+    pub fn styles(self) -> bool {
+        matches!(self, Self::Style(..) | Self::Border { .. })
     }
 
     /// A refused text or lookup-name binding clears the value. Any other
@@ -862,6 +872,19 @@ impl Turn<'_> {
         let mut keyed = BTreeMap::<SlotId, u64>::new();
         let mut presentations = BTreeMap::new();
         let mut placeholders = BTreeSet::<SlotId>::new();
+        let mut widths = BTreeMap::new();
+        let width = |value: Option<&ColValue>| {
+            let Some(ColValue::Str(text)) = value else {
+                return None;
+            };
+            text.with_str(|text| match text {
+                "collapsed" => Some(0),
+                "none" | "placeholder" => None,
+                _ => (text.trim().parse::<f64>().ok())
+                    .filter(|w| w.is_finite() && *w > 0.)
+                    .map(|w| ((w + 0.5) as u32).max(1)),
+            })
+        };
         let mut outlets = BTreeSet::<SlotId>::new();
         let mut read = |node: &super::TextNode| {
             if let Some(Ok(visit)) = node
@@ -876,6 +899,8 @@ impl Turn<'_> {
             if let Some(set) = node.properties.carried() {
                 if matches!(set.get(split_prop), Some(ColValue::Str(t)) if *t == "placeholder") {
                     placeholders.insert(node.id);
+                } else if let Some(points) = width(set.get(split_prop)) {
+                    widths.insert(node.id, points);
                 }
                 if let Some(ColValue::Str(text)) = set.get(presentation) {
                     presentations.insert(node.id, text.clone());
@@ -900,6 +925,7 @@ impl Turn<'_> {
                     keyed.remove(id);
                     presentations.remove(id);
                     placeholders.remove(id);
+                    widths.remove(id);
                     outlets.remove(id);
                 }
                 Write::Property(id, PropertyWrite::String(StringProperty::NavigationKey, text)) => {
@@ -934,6 +960,11 @@ impl Turn<'_> {
                                 presentations.remove(id);
                             }
                         } else if col == split_prop {
+                            if let Some(points) = width(value) {
+                                widths.insert(*id, points);
+                            } else {
+                                widths.remove(id);
+                            }
                             if matches!(value, Some(ColValue::Str(t)) if *t == "placeholder") {
                                 placeholders.insert(*id);
                             } else {
@@ -949,6 +980,7 @@ impl Turn<'_> {
             keyed: keyed.into_iter().collect(),
             presentations,
             placeholders: placeholders.into_iter().collect(),
+            widths,
             outlets: outlets.into_iter().collect(),
         }
     }

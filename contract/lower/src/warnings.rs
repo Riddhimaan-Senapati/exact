@@ -35,13 +35,15 @@ mod nested_header;
 mod parts;
 mod plain_field;
 mod required_header;
-mod roles;
+pub(crate) mod roles;
 mod root_replace;
 mod routeless_header;
 mod rows;
+mod saved_size;
 mod screens;
 mod scroll_bound;
 mod shared_then;
+mod signed_out_answer;
 mod sounds;
 mod stale_answer;
 mod states;
@@ -54,7 +56,7 @@ mod transform_drag;
 mod unheard_failure;
 pub(crate) mod visits;
 mod width;
-pub(crate) use width::horizontal_flex;
+pub(crate) use width::{horizontal_flex, rows};
 
 /// At most this many warnings from one compile, and then a line that counts the rest. A blank
 /// SF Symbol's uses, `forma-unreachable` and colours that stay one scheme follow, each site
@@ -67,9 +69,11 @@ pub const MAX_WARNINGS: usize = 20;
 pub(crate) fn refusals_view(
     file: &contract_syntax::File,
     expanded: &contract_syntax::Expanded,
+    platform: Option<&str>,
 ) -> (Vec<LowerError>, Vec<described::Finding>) {
     let (mut refused, described) = names::refusals(file, expanded);
     refused.extend(required_header::refusals(&expanded.root.view, file));
+    refused.extend(crate::grouped::count::refusals(expanded, file, platform));
     (refused, described)
 }
 
@@ -83,6 +87,15 @@ pub fn warnings(checked: &Checked<'_>, platform: Option<&'static str>) -> Vec<Lo
     with_text_styles(&cx, checked, &TextStyles::new(), Vec::new())
 }
 
+/// An element's attributes over the rows of its class.
+pub(crate) fn class_rows(
+    attrs: &[contract_syntax::Attr],
+    styles: &[contract_syntax::StyleDecl],
+) -> Vec<contract_syntax::Attr> {
+    let rows = width::rows(attrs, styles).unwrap_or_default();
+    rows.into_iter().cloned().collect()
+}
+
 pub(crate) use text_styles::TextStyles;
 
 pub(crate) fn with_text_styles(
@@ -92,7 +105,7 @@ pub(crate) fn with_text_styles(
     mut out: Vec<LowerError>,
 ) -> Vec<LowerError> {
     let root = &checked.expanded.root;
-    let controlled = roles::controlled(checked);
+    let controlled = roles::controlled(&root.view);
     let ios = crate::icons::concerns_ios(cx);
     if ios {
         routeless_header::check(checked, &mut out);
@@ -212,7 +225,9 @@ pub(crate) fn with_text_styles(
     // @ref LLP 1240.002 D4 — gating a `keep` resource on `!pending(r)` / `r is Ok` hides commit 0.
     launch::keep_gated_by_pending(root, &mut out);
     stale_answer::check(checked, &mut out);
+    signed_out_answer::check(checked, &mut out);
     first_page::check(checked, &mut out);
+    saved_size::check(checked, &mut out);
     unheard_failure::check(checked, &mut out);
     byte_bound::check(checked, &mut out);
     shared_then::check(checked, &mut out);
@@ -250,6 +265,7 @@ pub(crate) fn with_text_styles(
     out.extend(platform);
     crate::control_roles::unreachable(cx, &root.view, &checked.file.styles, &mut out);
     crate::style_hosts::undrawn(cx, &root.view, &checked.file.styles, &mut out);
+    crate::style_hosts::wrapped_text_fit(cx, &root.view, &checked.file.styles, &mut out);
     one_scheme(
         root,
         &checked.file.styles,
@@ -894,7 +910,7 @@ fn one_scheme(
             s.name.clone(),
         ))
     });
-    let why = "Leave the accent unsaid (the platform's; a brand is an `app.forma`), or write it as a role or one `light-dark(light, dark)` pair on `accent-color`. A forced `color-scheme` is no repair: the app then has no dark mode (docs/contract-for-agents.md, \"Colours: say a role, not a value\")";
+    let why = "Leave the accent unsaid (the platform's; a brand is an `app.forma`), or write it as a role or one `light-dark(light, dark)` pair on `accent-color`. For one colour on purpose, name an `app.forma` token such as `paper = #ffffff  scheme=fixed`. A forced `color-scheme` is no repair: the app then has no dark mode (docs/site/pages/styles.md)";
     // `#fff` on `color` stays; `#fff`, `#eee` on `background-color` stay.
     let shown = |s: &Site| {
         let mut shown: Vec<String> = s.colours.iter().take(3).map(|c| format!("`{c}`")).collect();

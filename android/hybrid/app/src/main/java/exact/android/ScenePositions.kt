@@ -54,6 +54,8 @@ internal fun SceneState.applyPositionsDelta(
         }
     }
     if (trackNv && movedAny) nativeViewLayoutSeq++
+    if (SHARED_ELEMENTS) shared.prune(this)
+    if (MOTION_TRANSACTION) readStill(buf)
     if (layoutMotion.commit(false)) rebuildGestureAncestors()
 }
 

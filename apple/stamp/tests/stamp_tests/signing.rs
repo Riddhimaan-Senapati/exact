@@ -160,6 +160,7 @@ component App:
     manifest["grants"] = serde_json::json!([
         "device.health-read",
         "device.health-write",
+        "device.health-background",
         "device.photos-add",
         // No module requires it, so its container is not read.
         "device.cloudkit purpose.sync"
@@ -174,6 +175,10 @@ component App:
         ("device.health-read", true),
         ("device.health-write", true),
         ("device.health-read\n  requires device.health-write", true),
+        (
+            "device.health-read\n  requires device.health-background",
+            true,
+        ),
         ("device.photos-add", false),
     ] {
         fs::write(
@@ -193,6 +198,11 @@ component App:
         assert_eq!(
             product["signing_inputs"]["entitlements"].get(key),
             health.then_some(&serde_json::Value::Bool(true))
+        );
+        assert_eq!(
+            xml.contains(&format!("<key>{key}.background-delivery</key><true/>")),
+            required.ends_with("background"),
+            "{required}"
         );
     }
     manifest["grants"] = serde_json::json!(["device.cloudkit iCloud.org.example.shared"]);
@@ -475,6 +485,20 @@ fn seeded_app_groups_reach_the_app_and_its_extensions() {
         let widget = grants.widget_extension(&source);
         assert_eq!(widget.application_groups, [shared, inbox.as_str()]);
         assert!(grants.watch_app(&source).application_groups.is_empty());
+
+        // The widgets and the app share the saved values, and no other extension reads them.
+        let values = format!("group.{id}.widgets");
+        source.json["widgets"] = json!([{}]);
+        source.json["host"]["ios"]["appGroups"] = json!([shared]);
+        let grants = Entitlements::new(&source, id, sdk, true, false, false);
+        assert_eq!(
+            grants.application_groups,
+            [inbox.as_str(), values.as_str(), shared]
+        );
+        let widget = grants.widget_extension(&source);
+        assert_eq!(widget.application_groups, [values.as_str(), shared]);
+        let share = grants.share_extension(&source);
+        assert_eq!(share.application_groups, [inbox.as_str(), shared]);
     }
 }
 

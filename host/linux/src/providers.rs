@@ -4,7 +4,7 @@ use exact_js_value::{from_json, Shape};
 pub use exact_module_door::CallContext;
 pub use exact_module_schema::Target;
 use exact_module_schema::{
-    local::{linux_access, provider_interface, LinuxAccess, NOTIFICATIONS},
+    local::{clipboard, linux_access, provider_interface, LinuxAccess, NOTIFICATIONS},
     ExecutionAffinity, ModuleSchema, StreamContract, StreamDecl,
 };
 use exact_plan::{Plan, Value};
@@ -89,7 +89,7 @@ pub(crate) mod notifications;
 pub(crate) mod portal_tests;
 mod stream;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 pub(crate) use stream::Line;
 use stream::Output;
 pub use stream::Sender;
@@ -101,6 +101,8 @@ struct Export {
     access: LinuxAccess,
     fields: Vec<String>,
     present: bool,
+    /// The window reads and writes the clipboard. Nothing shows, so it holds no presentation's place.
+    reads_clipboard: bool,
     result: Shape,
     stream: Option<StreamContract>,
 }
@@ -124,7 +126,7 @@ fn arguments(names: &[String], args: &[Value]) -> Result<Fields, String> {
         .iter()
         .zip(fields)
         .map(|(key, v)| {
-            #[cfg(feature = "notifications")]
+            #[cfg(any(feature = "notifications", feature = "clipboard-rich"))]
             let v = match v {
                 Value::Option(None) => return Ok((key.clone(), Json::Null)),
                 Value::Option(Some(value)) => value,
@@ -343,7 +345,7 @@ impl Foreground {
         self.0.lock().unwrap().as_ref().map(Arc::downgrade)
     }
 
-    fn active(&self) -> bool {
+    pub(crate) fn active(&self) -> bool {
         self.0.lock().unwrap().is_some()
     }
 }
@@ -352,11 +354,12 @@ impl Foreground {
 pub enum Notice {
     #[cfg(feature = "clipboard")]
     Write(std::sync::Weak<()>, String),
+    Read(Presentation),
     Open(Presentation),
     Cancel(u64),
 }
 
-/// An operation that a person's press opened in the window.
+/// An operation that a person's press started in the window.
 pub struct Presentation {
     shared: Arc<Mutex<Session>>,
     pub package: String,
@@ -366,9 +369,17 @@ pub struct Presentation {
     pub key: u64,
     cancelled: Arc<AtomicBool>,
     pub retired: Arc<AtomicBool>,
+    #[cfg(feature = "clipboard-read")]
+    output: Option<Arc<Output>>,
 }
 
 impl Presentation {
+    /// Where the values of a stream go. The stream ends when the last sender is dropped.
+    #[cfg(feature = "clipboard-read")]
+    pub fn sender(&mut self) -> Option<Sender<Json>> {
+        self.output.take().map(|output| Sender::new(output))
+    }
+
     pub fn live(&self) -> bool {
         !self.cancelled.load(Ordering::Acquire) && !self.retired.load(Ordering::Acquire)
     }
@@ -400,6 +411,11 @@ impl Services {
     /// Whether a linked package answers `source`.
     pub fn answers(&self, source: &str) -> bool {
         self.exports.contains_key(source)
+    }
+
+    #[cfg(feature = "providers")]
+    pub(crate) fn commands_views(&self) -> bool {
+        !self.methods.is_empty()
     }
 
     /// Give the window what it presents. Without one, a presentation is refused.
@@ -434,7 +450,9 @@ impl Services {
                 Target::Linux => linux_access(&schema)?,
                 _ => LinuxAccess::Plain,
             };
-            exact_module_schema::local::check_operation_modes(plan, &schema)?;
+            if *package != clipboard::PACKAGE_ID {
+                exact_module_schema::local::check_operation_modes(plan, &schema)?;
+            }
             let streams = schema.streams.iter().map(StreamDecl::call);
             schema.operations.extend(streams.collect::<Vec<_>>());
             let data_dir = if schema.kind == exact_module_schema::ModuleKind::AppLocal {
@@ -453,12 +471,16 @@ impl Services {
                 .modules
                 .iter()
                 .filter(|m| provider_interface(plan.str(m.package)) == package)
+                .filter(|m| !exact_core_plan::clipboard_module(plan, m))
             {
                 let result = &plan.sources[row.source.0 as usize];
                 let source = plan.str(result.name);
                 #[cfg(all(target_os = "linux", any(test, feature = "providers")))]
                 if let Some((view, name)) = plan.str(row.declared).split_once('.') {
-                    let method = Method::link(&schema, view, name, plan.str(row.substitute))?;
+                    let method =
+                        Method::link(&schema, view, name, plan.str(row.substitute), || {
+                            Shape::from_plan(plan, result.ty)
+                        })?;
                     if row.live || methods.insert(source.to_owned(), method).is_some() {
                         return Err(format!("invalid Linux view command {source}"));
                     }
@@ -480,6 +502,7 @@ impl Services {
                         access,
                         fields,
                         present: op.affinity == ExecutionAffinity::Main,
+                        reads_clipboard: *package == clipboard::PACKAGE_ID,
                         result: Shape::from_plan(plan, result.ty)?,
                         stream: schema
                             .streams
@@ -569,6 +592,8 @@ impl Calls for Services {
             address,
             name: method.name.clone(),
             fields,
+            result: method.result.clone(),
+            answer: None,
         })
     }
 
@@ -597,6 +622,11 @@ impl Calls for Services {
     }
 
     fn call(&mut self, source: &str, args: &[Value], answer: Answer) {
+        // `view_command` found no view for it.
+        #[cfg(all(target_os = "linux", any(test, feature = "providers")))]
+        if self.methods.contains_key(source) {
+            return answer.complete(Err(target_gone()));
+        }
         #[cfg(all(feature = "script", feature = "notifications"))]
         if !self.exports.contains_key(source) {
             if let Some(worker) = &mut self.application {
@@ -649,7 +679,7 @@ impl Calls for Services {
                 line,
             },
         );
-        if export.present {
+        if export.present || export.reads_clipboard {
             let request = Presentation {
                 shared: self.shared.clone(),
                 package: export.package.clone(),
@@ -659,12 +689,15 @@ impl Calls for Services {
                 key,
                 cancelled: job.context.cancelled,
                 retired: self.workers[&export.package].retired.clone(),
+                #[cfg(feature = "clipboard-read")]
+                output: job.context.output,
             };
-            if !self
-                .present
-                .as_ref()
-                .is_some_and(|send| send(Notice::Open(request)))
-            {
+            let notice = if export.reads_clipboard {
+                Notice::Read(request)
+            } else {
+                Notice::Open(request)
+            };
+            if !self.present.as_ref().is_some_and(|send| send(notice)) {
                 complete(&self.shared, key, Err("editor unavailable".into()));
             }
             return;

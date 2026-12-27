@@ -1,11 +1,15 @@
 //! Single `Info.plist`, grant-derived `entitlements.plist`, and `PrivacyInfo.xcprivacy`
 //! generator shared by prebuilt development stamping and Apple release builds (`P11`, `LLP 1242` D3).
 
+mod groups;
+
 use crate::host_manifest::{RequiredPrivacyApi, SdkMetadata};
 use crate::{SdkTarget, StampError};
 use exact_module_schema::local::ios_entitlements;
 pub use exact_module_schema::{local::info_keys, Target};
 use exact_plan::Plan;
+pub use groups::share_group;
+use groups::{app_groups, declared_app_groups, widgets_group};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -231,6 +235,7 @@ const RESERVED_SWIFT_MODULES: &[&str] = &[
     "LinkPresentation",
     "MapKit",
     "MediaPlayer",
+    "MediaToolbox",
     "Metal",
     "MetalKit",
     "ObjectiveC",
@@ -857,7 +862,7 @@ pub struct Entitlements {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     apple_sign_in: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    aps_environment: Option<String>,
+    pub aps_environment: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keychain_access_groups: Vec<String>,
     #[serde(
@@ -891,23 +896,6 @@ fn keychain_groups(
     std::iter::once(identifier.to_owned())
         .chain(shared.filter(|group| group != identifier))
         .collect()
-}
-
-fn declared_app_groups(manifest: &contract::Manifest) -> impl Iterator<Item = &str> {
-    strings(&manifest.json["host"]["ios"]["appGroups"])
-}
-
-/// The group that `share_target` delivers through comes first.
-fn app_groups(manifest: &contract::Manifest, identifier: &str) -> Vec<String> {
-    let share = (manifest.json.get("share_target")).map(|_| share_group(identifier));
-    let declared = declared_app_groups(manifest)
-        .filter(|group| share.as_deref() != Some(*group))
-        .map(str::to_owned);
-    share.iter().cloned().chain(declared).collect()
-}
-
-pub fn share_group(identifier: &str) -> String {
-    format!("group.{identifier}.share")
 }
 
 impl Entitlements {
@@ -944,11 +932,22 @@ impl Entitlements {
 
     /// The share extension uses the app group for text delivery.
     pub fn share_extension(&self, manifest: &contract::Manifest) -> Self {
-        self.extension(manifest, "share", self.application_groups.clone())
+        let widgets = self.widgets_group(manifest);
+        let groups = self.application_groups.iter();
+        let groups = groups.filter(|group| Some(*group) != widgets.as_ref());
+        self.extension(manifest, "share", groups.cloned().collect())
+    }
+
+    fn widgets_group(&self, manifest: &contract::Manifest) -> Option<String> {
+        let identifier = self.application_identifier.trim_start_matches(APP_PREFIX);
+        widgets_group(manifest, identifier)
     }
 
     pub fn widget_extension(&self, manifest: &contract::Manifest) -> Self {
-        let groups = declared_app_groups(manifest).map(str::to_owned);
+        let own = self.widgets_group(manifest);
+        let shared = |group: &&str| own.as_deref() == Some(*group);
+        let declared = declared_app_groups(manifest).filter(|group| !shared(group));
+        let groups = own.iter().cloned().chain(declared.map(str::to_owned));
         self.extension(manifest, "widgets", groups.collect())
     }
 
@@ -1299,7 +1298,8 @@ fn apple_category(raw: &str) -> Option<String> {
 pub struct BackgroundTaskSpec {
     pub id: String,
     pub handler: String,
-    pub slot_identifier: String,
+    /// None for a task of kind `module`, which the app's own module runs.
+    pub slot_identifier: Option<String>,
     pub processing: bool,
     pub requires_network: bool,
     pub requires_external_power: bool,
@@ -1318,10 +1318,13 @@ pub struct IosBackgroundSlot {
 pub fn ios_background_slots(tasks: &[BackgroundTaskSpec]) -> Vec<IosBackgroundSlot> {
     let mut slots = BTreeMap::new();
     for task in tasks {
+        let Some(identifier) = &task.slot_identifier else {
+            continue;
+        };
         slots
-            .entry(task.slot_identifier.clone())
+            .entry(identifier.clone())
             .or_insert_with(|| IosBackgroundSlot {
-                identifier: task.slot_identifier.clone(),
+                identifier: identifier.clone(),
                 processing: task.processing,
                 requires_network: task.requires_network,
                 requires_external_power: task.requires_external_power,
@@ -1365,6 +1368,7 @@ pub fn physical_slot_suffix(
 enum RawBackgroundKind {
     Refresh,
     Processing,
+    Module,
 }
 
 #[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -1452,10 +1456,14 @@ pub fn background_tasks_from_manifest(
                 "background_tasks[{idx}] sets requiresExternalPower on a refresh task; use kind \"processing\""
             )));
         }
-        let slot_identifier = format!(
-            "{bundle_id}.{}",
-            physical_slot_suffix(processing, requires_network, requires_external_power)
-        );
+        let module = task.kind == RawBackgroundKind::Module;
+        if module && entry.get("constraints").is_some() {
+            return Err(invalid(format!(
+                "background_tasks[{idx}].constraints: remove them. A module runs a task of kind \"module\", not the system"
+            )));
+        }
+        let suffix = physical_slot_suffix(processing, requires_network, requires_external_power);
+        let slot_identifier = (!module).then(|| format!("{bundle_id}.{suffix}"));
         let spec = BackgroundTaskSpec {
             id: task.id,
             handler: task.handler,

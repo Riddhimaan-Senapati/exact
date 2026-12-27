@@ -54,9 +54,11 @@ mod development;
 mod dialogs;
 #[cfg(not(exact_core_no_std))]
 pub use clock_arm::PostedInputs;
+#[cfg(exact_live_streams)]
+pub use data::events::{StreamCommand, StreamInput, StreamTurn};
 #[cfg(exact_engine_development)]
 pub use development::{
-    Compiled, Declaration, Detail, Exclusion, Place, SelectionMount, SourceSites, TestStream,
+    Compiled, Declaration, Detail, Exclusion, Place, SelectionMount, SourceSites,
 };
 #[cfg(not(exact_core_no_std))]
 pub use exact_core_plan::{
@@ -132,6 +134,8 @@ mod range_commits;
     any(not(exact_core_product), exact_text_ranges)
 ))]
 pub use range_commits::RangeCommit;
+#[cfg(exact_motion_results)]
+mod motion_results;
 #[cfg(not(exact_native))]
 mod publisher;
 mod refusal;
@@ -144,6 +148,8 @@ mod reveal_results;
     any(not(exact_core_product), exact_shared_settings)
 ))]
 mod shared_settings;
+#[cfg(any(not(exact_core_product), exact_swipe_toggles))]
+mod swipe_toggles;
 #[cfg(any(exact_native, not(exact_core_no_std)))]
 mod transfer;
 #[cfg(all(feature = "development", not(exact_core_no_std)))]
@@ -185,6 +191,8 @@ pub use submit::ExternalHrefOutcome;
 #[cfg(not(exact_core_no_std))]
 mod terminal_companion;
 #[cfg(not(exact_core_no_std))]
+pub use carried::WidgetFacts;
+#[cfg(not(exact_core_no_std))]
 pub mod terminal_height;
 #[cfg(not(exact_core_no_std))]
 pub mod terminal_menus;
@@ -201,6 +209,8 @@ pub use terminal_companion::{
 };
 #[cfg(all(feature = "desktop-audio", not(exact_core_no_std)))]
 pub use terminal_companion::{AudioEvent, AudioTrack};
+#[cfg(feature = "pointer-events")]
+pub use terminal_companion::{PointerHandlers, PointerSample};
 #[cfg(not(exact_core_no_std))]
 pub use terminal_motion::MotionStyle;
 
@@ -254,6 +264,9 @@ struct QueuedInput {
     secure: bool,
     #[cfg(not(exact_core_no_std))]
     captured: bool,
+    /// Ends a use of a control that took input when this was posted.
+    #[cfg(all(exact_native, not(exact_core_no_std)))]
+    finishes: bool,
     #[cfg(not(exact_core_no_std))]
     wake: Option<(ArmedDeadline, f64)>,
     #[cfg(not(exact_core_no_std))]
@@ -423,6 +436,18 @@ impl CoreEngine {
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     CoreEngine<DATA, EDITS, ROUTES, SELECT>
 {
+    /// Ends the turn of an input that is not dispatched. A failure of the work that was due
+    /// before it is the turn's verdict.
+    fn refuse_input(&mut self, refused: Verdict, due: Verdict) -> Verdict {
+        #[cfg(not(exact_core_no_std))]
+        self.finish_timed_arrival(false);
+        if due == Verdict::Accepted {
+            refused
+        } else {
+            due
+        }
+    }
+
     // A native reveal owns both the list window seek and the post-apply scroll.
     const HOST_REVEALS: bool = cfg!(all(
         any(exact_host_appkit, exact_list_reveals, target_os = "ios"),
@@ -518,6 +543,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let window = make_window(used);
         let reply_epoch = (DATA && exact_core_plan::uses_data(plan, used)).then_some(epoch.clone());
         let sites = publication::Sites::new(shared.clone(), used, links)?;
+        let view = PublicationState::new(scene, generation, sites, used);
         let log = TurnLog {
             #[cfg(any(exact_native, exact_engine_development))]
             passwords: match input::fields::typed(SELECT) && used.contains_key("prop.type") {
@@ -552,7 +578,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             timing: ClockState::default(),
             #[cfg(feature = "ssr")]
             reply_failure: None,
-            view: PublicationState::new(scene, generation, sites),
+            view,
             kept: None,
             #[cfg(any(exact_wakelock, feature = "development"))]
             wake: wake::Holders::of(plan),
@@ -617,18 +643,20 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         }
     }
 
-    /// A widget can publish its natural size only for its accepted mount.
+    /// A widget can publish its natural size, and with it the first baseline of its text from its
+    /// top, only for its accepted mount. A size without a baseline clears the last one.
     /// Hosts must also check their instance token before forwarding a callback.
     #[cfg(exact_native)]
     pub fn set_native_intrinsic(
         &mut self,
         target: exact_scene::Target,
         size: (f32, f32),
+        baseline: Option<f32>,
     ) -> Verdict {
         if self.view.status.in_flight() {
             return Verdict::Dropped;
         }
-        self.apply_native_size(target, Some(size))
+        self.apply_native_size(target, Some(size), baseline)
     }
 
     /// Set the display grid before opening this session. Sibling scenes inherit it.
@@ -912,6 +940,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         // A product without a router holds no entry, so it has none to replace.
         self.view.entries = entries;
         if ROUTES {
+            session.pane_requests_projected();
             self.view.covered.clear();
             #[cfg(exact_native)]
             self.view.covered_headers.clear();
@@ -1012,14 +1041,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         if let Some((arm, end)) = queued.wake {
             return self.fire_deadline(arm, end);
         }
-        #[cfg(not(exact_core_no_std))]
-        let mut event = match self.admit_shown_input(queued.event, queued.captured) {
-            Ok(event) => event,
-            Err(verdict) => return verdict,
-        };
-        #[cfg(exact_core_no_std)]
-        let mut event = queued.event;
-        if self.session.is_none() && matches!(event, Event::Clock { .. }) {
+        if self.session.is_none() && matches!(queued.event, Event::Clock { .. }) {
             return Verdict::Ended;
         }
         #[cfg(not(exact_core_no_std))]
@@ -1034,7 +1056,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             if let Some(arrival) = queued.arrival_ms {
                 self.live_due(arrival);
             }
-            if let Event::Clock { by_ms } = event {
+            if let Event::Clock { by_ms } = queued.event {
                 if let Some(verdict) = self.clock_due(by_ms) {
                     #[cfg(not(exact_core_no_std))]
                     self.finish_timed_arrival(false);
@@ -1042,6 +1064,22 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 }
             }
         }
+        // The due work above can cover, disable or remove the input's target.
+        #[cfg(not(exact_core_no_std))]
+        let admitted = match queued.event {
+            #[cfg(exact_native)]
+            Event::Shown { input, .. } if queued.finishes && self.finishes_use(&input) => {
+                Ok(*input)
+            }
+            event => self.admit_shown_input(event, queued.captured),
+        };
+        #[cfg(not(exact_core_no_std))]
+        let mut event = match admitted {
+            Ok(event) => event,
+            Err(verdict) => return self.refuse_input(verdict, due_verdict),
+        };
+        #[cfg(exact_core_no_std)]
+        let mut event = queued.event;
         let input = if let Event::Shown {
             revision,
             generation,
@@ -1053,17 +1091,11 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 | Event::MousePress { node, .. }
                 | Event::Text { node, .. }
                 | Event::Field { node, .. } => node,
-                _ => {
-                    #[cfg(not(exact_core_no_std))]
-                    self.finish_timed_arrival(false);
-                    return Verdict::Dropped;
-                }
+                _ => return self.refuse_input(Verdict::Dropped, due_verdict),
             };
             let target = exact_scene::Target::new(*revision, node, *generation);
             if !self.accepts_shown(target, input) {
-                #[cfg(not(exact_core_no_std))]
-                self.finish_timed_arrival(false);
-                return Verdict::Dropped;
+                return self.refuse_input(Verdict::Dropped, due_verdict);
             }
             input.as_mut()
         } else {
@@ -1074,8 +1106,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         // A masked key cannot reproduce the action when the test reopens this turn.
         #[cfg(exact_engine_development)]
         if secure && matches!(input, Event::Key { .. }) {
-            self.finish_timed_arrival(false);
-            return Verdict::AppRefused;
+            return self.refuse_input(Verdict::AppRefused, due_verdict);
         }
         #[cfg(exact_engine_development)]
         let mut dev_aimed = self.dev_aim_input(input);
@@ -1087,8 +1118,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             let blocked = false;
             if blocked || (ROUTES && want.is_some_and(|w| self.back_top_visit() != Some(w))) {
                 self.receiver.dispatched = Verdict::Dropped;
-                self.finish_timed_arrival(false);
-                return Verdict::Dropped;
+                return self.refuse_input(Verdict::Dropped, due_verdict);
             }
         }
         #[cfg(all(feature = "app-modules", not(exact_core_no_std)))]
@@ -1306,7 +1336,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     }
 
     fn turns(&self, from: u64) -> Vec<Turn> {
-        self.log.since(from)
+        self.log.since(&self.plan, from)
     }
 
     fn next_turn_index(&self) -> u64 {
@@ -1324,7 +1354,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         }
     }
 
-    #[cfg(any(test, exact_ios_development, exact_android_diagnostics))]
+    #[cfg(any(test, exact_names_issuers, exact_android_diagnostics))]
     fn next_limit(&mut self) -> Option<String> {
         self.log.refused.iter().find_map(|(_, reason)| {
             let refusal::Reason::Action(action) = reason else {
@@ -1377,6 +1407,8 @@ mod kept_answers_tests;
 mod kept_tests;
 #[cfg(all(test, exact_live_reads))]
 mod live_read_tests;
+#[cfg(test)]
+mod measured_tests;
 #[cfg(test)]
 mod routing_tests;
 #[cfg(all(test, exact_native))]

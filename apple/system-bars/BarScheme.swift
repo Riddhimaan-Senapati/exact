@@ -51,7 +51,11 @@ import UIKit
   let had = stack.overrideUserInterfaceStyle
   let own = had != .unspecified || style != .unspecified
   guard had != style || content.overrideUserInterfaceStyle != style else { return own }
-  for view in [stack, content] { view.overrideUserInterfaceStyle = style }
+  for view in [stack, content] {
+    view.overrideUserInterfaceStyle = style
+    // The sheet around the page is painted next, in the colours that the page has now.
+    if #available(iOS 17, *) { view.updateTraitsIfNeeded() }
+  }
   updateStatusBar(host)
   paintFitSheet(host, node)
   return own
@@ -90,24 +94,19 @@ import UIKit
   #endif
 }
 
-/// The relative luminance from 0, black, to 1, white.
-private func luminance(_ color: UIColor) -> CGFloat {
-  var (r, g, b): (CGFloat, CGFloat, CGFloat) = (0, 0, 0)
-  color.getRed(&r, green: &g, blue: &b, alpha: nil)
-  let linear = [r, g, b].map { pow(min(max($0, 0), 1), 2.2) }
-  return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
-}
-
 /// A page without a background shows the app's behind its bar. A title in the scheme of the
 /// page can be unreadable there. Then the page gets the system's background instead.
 @MainActor func hidesTitle(_ host: SessionView, _ content: UIView, _ app: UIView?) -> Bool {
-  guard let app,
-    let fill = host.layers[UInt32(app.tag)]?.backgroundColor ?? app.layer.backgroundColor
+  guard let app else { return false }
+  let layer = host.layers[UInt32(app.tag)]
+  guard
+    let fill = layer?.backgroundColor.map(UIColor.init(cgColor:)) ?? app.backgroundColor
+      ?? app.layer.backgroundColor.map(UIColor.init(cgColor:))
   else { return false }
   let style = routeStyle(host, UInt32(truncatingIfNeeded: content.tag))
   guard style != .unspecified else { return false }
   // The contrast of a white or a black title is under 3:1.
-  let under = luminance(UIColor(cgColor: fill))
+  let under = barLuminance(fill, app.traitCollection)
   return style == .dark ? under > 0.3 : under < 0.1
 }
 
@@ -140,7 +139,7 @@ extension ScreenController {
         return stack.overrideUserInterfaceStyle != .unspecified && stack.isDescendant(of: host)
       })
     else { return super.preferredStatusBarStyle }
-    let under = luminance(ground.resolvedColor(with: screen.traitCollection))
+    let under = barLuminance(ground, screen.traitCollection)
     return under > 0.18 ? .darkContent : .lightContent
   }
 }

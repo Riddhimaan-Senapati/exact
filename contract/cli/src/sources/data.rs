@@ -431,12 +431,31 @@ impl Loader<'_, '_> {
             return Err(vec![needs_press(op, name, "", span)]);
         }
         let all = imported.is_some_and(|bindings| bindings.all);
+        // Some host refuses these calls, so a whole-module import brings in only those it reads.
+        let unread: BTreeSet<&str> = (declaration.iter())
+            .flat_map(|d| {
+                let operations = d["operations"].as_array().into_iter().flatten();
+                operations.filter(|op| {
+                    let slice = op["slice"].as_str().unwrap_or_default();
+                    !d["slices"][slice]["targetRefusals"].is_null()
+                })
+            })
+            .filter_map(|op| op["name"].as_str())
+            .filter(|op| {
+                let group = op.split_once('.').map_or(*op, |(group, _)| group);
+                ![WHOLE, group, *op].into_iter().any(read)
+            })
+            .collect();
         let linked = self.sources.linked_locals.contains(name);
         for module in &mut self.units[unit].file.modules {
             if linked || !name.starts_with("local/") || !module.declared.contains('.') {
                 // A whole-module import brings in only what TypeScript can call.
+                let stream = (declaration.as_ref())
+                    .is_some_and(|d| !d["streams"][module.declared.as_str()].is_null());
                 let callable = linked
-                    || !presses.contains(module.declared.as_str())
+                    || !stream
+                        && !unread.contains(module.declared.as_str())
+                        && !presses.contains(module.declared.as_str())
                         && (!name.starts_with("local/")
                             || module.kind != contract_syntax::ModuleKind::Source);
                 module.imported |= all && callable || names.contains(&module.declared);
@@ -615,7 +634,7 @@ fn secret_refusal(
 
 /// A diagnostic marks one line, so a range that spans lines ends at the first line's end.
 #[cfg(feature = "ts-imports")]
-fn line_span(text: &str, at: oxc_span::Span) -> Span {
+pub(crate) fn line_span(text: &str, at: oxc_span::Span) -> Span {
     let before = &text[..at.start as usize];
     let line = before.matches('\n').count() as u32 + 1;
     let col = before.rsplit('\n').next().unwrap_or_default().len() as u32 + 1;

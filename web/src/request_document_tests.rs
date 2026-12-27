@@ -425,6 +425,32 @@ fn the_bounds_and_refusals_of_a_document_without_scripts_hold() {
     assert!(plain.unwrap().refusal.unwrap().contains("event handlers"));
 }
 
+/// A page without the scripts of the app marks no entry, so it compares none.
+#[test]
+fn a_document_without_scripts_compares_no_mark() {
+    let server = server(
+        r#"
+routes nav:
+  home "/"
+  product "/products/:id: uint" render=request
+  notfound render=build
+component App:
+  action goHome:
+    nav = reset(nav, "/")
+  view:
+    column:
+      if top(nav).name == "home":
+        button "Reset" press=goHome
+      if top(nav).name == "product":
+        text "Lamp"
+"#,
+    );
+    let fetch = |_: Get<'_>| -> io::Result<Upstream<Cursor<Vec<u8>>>> { panic!("no request") };
+    let plain = render_compiled(&server, "/products/7", LIMITS, fetch).unwrap();
+    assert_eq!((plain.status, &plain.refusal), (200, &None));
+    assert!(server.options.fresh.is_some() && !plain.html.contains("<plaintext"));
+}
+
 /// The first values are those of the published page. The browser puts its own there, and asks for
 /// what depends on them.
 #[test]
@@ -514,4 +540,21 @@ fn an_app_without_a_request_route_keeps_its_script() {
     assert!(crate::request_answers::enabled(&Plan::new(&on), &census));
     let off = plan(&FIXTURE.replace("render=request", "render=client"));
     assert!(!crate::request_answers::enabled(&Plan::new(&off), &census));
+}
+
+/// Each request renders markup alone into a published document, which has the script already.
+#[test]
+fn the_markup_of_a_request_computes_no_head_script_of_a_kept_dial() {
+    let (_dir, request) = crate::regressions_tests::fixture(
+        "component App:\n  view:\n    row background-color=\"brand.wash\" height=8\n",
+    );
+    let design = "forma test\n\ndials\n  hue: number = 295  in 0..360  step=1  runtime persist\n\ntheme\n  brand.wash = light-dark(oklch(0.5 0.1 hue), oklch(0.8 0.1 hue))\n";
+    std::fs::write(request.app.join("app.forma"), design).unwrap();
+    let (plan, _) = contract::compile_path_mapped(&request.app.join("app.contract")).unwrap();
+    let plan = Plan::new(&plan);
+    let mut census = Census::default();
+    let published = crate::dial::head(&plan, &census).unwrap();
+    assert!(published.contains("#dial.hue"), "{published}");
+    census.markup_only = true;
+    assert_eq!(crate::dial::head(&plan, &census).unwrap(), "");
 }

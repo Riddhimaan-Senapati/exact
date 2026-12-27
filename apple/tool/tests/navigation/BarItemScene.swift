@@ -11,7 +11,8 @@ enum SceneTable: UInt32 {
   case shortcut = 7
   case menucommand = 8
   case authored = 9
-  case colourscope = 10
+  case label = 10
+  case colourscope = 11
 }
 
 enum SceneScopeScheme: UInt32 { case inherit, light, dark }
@@ -48,6 +49,7 @@ struct ExactSceneEntry {
   var node: UInt32
   var outlet: UInt32
   var column: UInt32
+  var modal_group: UInt32 = 0
 }
 
 struct ExactSceneChrome {
@@ -70,7 +72,10 @@ struct ExactSceneChromeItem {
   var header: UInt32
   var ordinal: UInt32
   var flags: UInt32
+  var results: UInt32 = 0
 }
+
+struct ExactSceneLabel {}
 
 struct ExactSceneCovered {
   var node: UInt32
@@ -132,7 +137,9 @@ func exact_snapshot_side_text(
 }
 
 final class Snapshot {
-  func name(_ id: UInt32) -> String { id == 23 ? "Restore" : id == 22 ? "Edit" : "" }
+  func name(_ id: UInt32) -> String {
+    id == 23 ? "Restore" : id == 22 ? "Edit" : id == 60 ? "Views" : ""
+  }
   var subtitles: [UInt32: String] = [:]
   func text(_ id: UInt32) -> String { subtitles[id] ?? "" }
   let store = FakeSideStore()
@@ -155,6 +162,7 @@ final class Snapshot {
     mounting + Array(chromes.keys) + Array(covered.keys)
       + chromeItems.keys.filter { !mounting.contains($0) }
   }
+  var labelled: Set<UInt32> = []
   var blockedTargets: Set<UInt32> = []
   var inertNodes: Set<UInt32> = []
   var authoredInertNodes: Set<UInt32> = []
@@ -183,12 +191,15 @@ final class Snapshot {
     case .textcolour: return colours[id] as? T
     case .paint: return paints[id] as? T
     case .menucommand: return menu[id] as? T
+    case .label: return labelled.contains(id) ? ExactSceneLabel() as? T : nil
     case .colourscope: return schemes[id].map { ExactSceneColourScope(scheme: $0.rawValue) } as? T
     case .shortcut, .authored: return nil
     }
   }
   var menu = [UInt32: ExactSceneMenuCommand]()
 }
+
+func shortcutMenuOnly(_ scene: Snapshot, _ id: UInt32) -> Bool { false }
 
 func shortcutBarItem(_ scene: Snapshot, _ id: UInt32) -> Bool {
   scene.row(id, .chromeitem) as ExactSceneChromeItem? != nil
@@ -241,10 +252,13 @@ final class SessionView: UIView {
   var modal: ExactSceneEntry?
   weak var projectedModal: UIViewController?
 
-  func packedColour(_ light: UInt32, _ dark: UInt32, in _: UITraitCollection? = nil) -> UIColor {
-    light == 0x0000_ffff ? .blue : .red
+  func packedColour(_ light: UInt32, _ dark: UInt32, in traits: UITraitCollection? = nil)
+    -> UIColor
+  {
+    if traits?.userInterfaceStyle == .dark { return .black }
+    return light == 0x0000_ffff ? .blue : .red
   }
-  func symbolImage(_ key: String, points: CGFloat) -> UIImage? {
+  func symbolImage(_ key: String, points: CGFloat = 17) -> UIImage? {
     key.isEmpty ? nil : UIImage(systemName: key)
   }
   func entryGroups() -> [UInt32: [ExactSceneEntry]] { entriesByOutlet }
@@ -693,6 +707,15 @@ struct ChromeBarItemsMain {
     picture.image = nil
     refreshChromeBadges(session, [26], [22, 25])
     check(pixel(profile.image, 18, 18)[2] > 200, "source change kept old pixels")
+    let below = snap.kids[20]
+    snap.kids[20] = [21]
+    snap.schemes[20] = .dark
+    refreshBarSchemes(session, [20])
+    check(pixel(profile.image, 18, 18)[2] < 50, "a badge kept the colours of the app")
+    snap.schemes = [:]
+    refreshBarSchemes(session, [20])
+    check(pixel(profile.image, 18, 18)[2] > 200, "a badge kept the colours of its page")
+    snap.kids[20] = below
     let initial = UILabel()
     initial.text = "A"
     initial.textColor = .white

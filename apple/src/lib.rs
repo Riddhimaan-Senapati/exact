@@ -43,6 +43,14 @@ mod drive;
 #[cfg(not(exact_core_no_std))]
 #[doc(hidden)]
 pub mod identifiers;
+#[cfg(any(
+    exact_text_language,
+    all(
+        target_os = "macos",
+        not(any(exact_core_product, exact_no_scene_colours))
+    )
+))]
+mod language;
 #[cfg(not(exact_core_product))]
 #[doc(hidden)]
 pub mod links;
@@ -69,6 +77,12 @@ mod watch_clock;
     any(test, not(feature = "captured-archive"))
 ))]
 mod watch_state;
+#[cfg(all(
+    target_vendor = "apple",
+    not(exact_core_product),
+    any(test, not(feature = "captured-archive"))
+))]
+mod widget;
 #[cfg(not(exact_core_no_std))]
 pub mod window;
 pub use exact_core_plan::NativeBand;
@@ -316,7 +330,12 @@ impl<E: Engine> SessionState<E> {
 
     /// Borrow the session engine exclusively for one platform turn.
     pub fn engine(&mut self) -> Result<&mut SessionLoader<E>, String> {
-        // The host's next call after a refused reply comes here. `exact dev ios` shows this log.
+        // The host's next call after a refused reply comes here. `exact dev macos` shows stderr.
+        #[cfg(all(target_os = "macos", any(exact_names_issuers, exact_core_development)))]
+        while let Some(why) = self.engine.as_mut().and_then(|e| e.engine.next_limit()) {
+            eprintln!("exact-macos refusal: {why}");
+        }
+        // `exact dev ios` shows this log.
         #[cfg(exact_ios_development)]
         while let Some(why) = self.engine.as_mut().and_then(|e| e.engine.next_limit()) {
             unsafe extern "C" {
@@ -810,6 +829,10 @@ pub unsafe extern "C" fn exact_session_orientationlock(
     true
 }
 
+#[cfg(any(exact_event_streams, test))]
+mod streams;
+#[cfg(any(exact_event_streams, test))]
+pub use streams::{exact_session_stream_input, exact_session_take_streams, StreamEmit};
 #[cfg(any(exact_sounds, not(exact_core_product)))]
 #[path = "sounds.rs"]
 pub mod sounds;
@@ -1014,11 +1037,16 @@ pub mod inset_readers;
 mod mac_markdown;
 #[cfg(exact_native)]
 mod native;
+#[cfg(any(exact_range_frames, not(exact_core_product)))]
+mod ranges;
 mod viewport;
 pub use exact_engine_api::{
     ContentOwnerId, ControllerMargins, LayoutRegions, NavigationClearance, OwnerSample,
     ScrollClearance, ScrollMeasurement, ScrollTerms, ViewportSample,
 };
+#[cfg(any(exact_range_frames, not(exact_core_product)))]
+#[doc(hidden)]
+pub use ranges::*;
 pub use viewport::*;
 
 #[cfg(exact_button_metrics)]
@@ -1070,8 +1098,15 @@ pub fn bundled_plan(bytes: &[u8]) -> Option<&'static [u8]> {
 #[doc(hidden)]
 pub type CoreEngine = core_product::Interim;
 pub const ROUTES_LINKED: bool = cfg!(exact_apple_canvas) || core_product::ROUTES_LINKED;
+#[cfg(any(exact_activities, all(test, not(exact_core_product))))]
+mod activities;
 #[cfg(any(exact_page, all(test, not(exact_core_product))))]
 mod page;
+#[cfg(all(
+    target_vendor = "apple",
+    any(exact_widget_values, all(test, not(exact_core_product)))
+))]
+mod widget_values;
 #[cfg(exact_host_appkit)]
 pub use core_product::PAGE_LINKED;
 

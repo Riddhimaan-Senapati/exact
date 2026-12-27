@@ -60,6 +60,11 @@ pub(super) fn closes_on_press(attrs: &[Attr]) -> bool {
         .any(|a| edge(a) && !a.written && !matches!(&a.value, Expr::Str(id, _) if id == ACTION))
 }
 
+/// Whether the build made this scroll the swipe of a row, whose actions open and close.
+pub(super) fn opens(attrs: &[Attr]) -> bool {
+    attrs.iter().any(|a| edge(a) && !a.written)
+}
+
 /// Put the first action at the outside of each group. Both hosts can then
 /// use the same child indices even when the layout direction changes.
 pub(super) fn actions(
@@ -206,11 +211,13 @@ fn suffixed(id: &Expr) -> Expr {
 }
 
 /// A row that says `delete=`, read: the row without it, the name the
-/// scroll's `swipeContent` gives it, and its Delete button.
+/// scroll's `swipeContent` gives it, its Delete button, and the `toggle` that
+/// hears the button shown and hidden.
 struct Parts {
     content: Node,
     name: Expr,
     action: Node,
+    toggle: Option<Attr>,
 }
 
 /// `node`'s parts when it says `delete=`. `sheet` makes a structural row
@@ -228,14 +235,16 @@ fn parts(node: &Node, sheet: &dyn Fn(Attr) -> Attr) -> Option<Parts> {
     else {
         return None;
     };
-    let delete = last(attrs, "delete")?;
+    let delete = last(attrs, "delete").filter(|_| row_delete(tag, attrs).is_some())?;
     let at = delete.span;
     let disabled = last(attrs, "disabled");
-    let mut own: Vec<Attr> = attrs
-        .iter()
-        .filter(|a| a.name != "delete" && a.name != "disabled")
-        .cloned()
-        .collect();
+    // A `details` and a popover keep the `toggle` of their own.
+    let toggle =
+        last(attrs, "toggle").filter(|_| tag != "details" && last(attrs, "popover").is_none());
+    let taken = |a: &Attr| {
+        matches!(a.name.as_str(), "delete" | "disabled") || a.name == "toggle" && toggle.is_some()
+    };
+    let mut own: Vec<Attr> = attrs.iter().filter(|a| !taken(a)).cloned().collect();
     let name = match last(attrs, "id") {
         Some(id) => id.value,
         None => {
@@ -298,6 +307,7 @@ fn parts(node: &Node, sheet: &dyn Fn(Attr) -> Attr) -> Option<Parts> {
         content,
         name,
         action,
+        toggle,
     })
 }
 
@@ -313,6 +323,7 @@ fn scroll(parts: Parts, rows: Vec<Attr>, trailing: &str, span: Span, instance: u
         s("swipeTrailing", trailing, span),
         s("scrollbar-width", "none", span),
     ]);
+    attrs.extend(parts.toggle);
     Node::Element {
         tag: "scroll".into(),
         positional: Vec::new(),
@@ -362,7 +373,7 @@ pub(super) fn content_matcher(name: &Expr) -> impl Fn(&[Attr]) -> bool {
 /// `swipeContent` names one of its children. That child is styled as the
 /// row and the scroll takes the row's box in the card, the sheet's rows
 /// under the author's; `None` for any other node.
-fn written(node: &Node, row: &dyn Fn(&Node) -> Node) -> Option<Node> {
+pub(crate) fn written(node: &Node, row: &dyn Fn(&Node) -> Node) -> Option<Node> {
     let Node::Element {
         tag,
         positional,
@@ -589,10 +600,16 @@ pub(crate) fn in_swipes(children: &[Node], swipe: &dyn Fn(&Node) -> Node) -> Vec
     children.iter().map(|n| expand(n, swipe)).collect()
 }
 
+/// The `delete=` that a swipe runs. On a `list` with `bind` it runs for the selected rows.
+fn row_delete<'a>(tag: &str, attrs: &'a [Attr]) -> Option<&'a Attr> {
+    let selects = tag == "list" && attrs.iter().any(|a| a.name == "bind");
+    attrs.iter().find(|a| a.name == "delete" && !selects)
+}
+
 /// Whether a child of a box, through the regions that choose or repeat it, says `delete=`.
 pub(crate) fn says(child: &Node) -> bool {
     match child {
-        Node::Element { attrs, .. } => attrs.iter().any(|a| a.name == "delete"),
+        Node::Element { tag, attrs, .. } => row_delete(tag, attrs).is_some(),
         Node::Use { .. } | Node::Children { .. } => false,
         region => region.children().any(says),
     }
@@ -626,6 +643,10 @@ pub(crate) fn card(node: &Node, class: &ClassRows) -> Node {
     else {
         return node.clone();
     };
+    // A list outside another list is no card: its `delete=` asks for a selection.
+    if tag == "list" {
+        return node.clone();
+    }
     let mut attrs = attrs.clone();
     let fixed = tags::tag(tag).map_or(&[][..], |tag| tag.fixed_styles);
     let fixed = fixed
@@ -835,13 +856,13 @@ impl At {
                     )
                 }))
             }
-            Node::Element { attrs, .. }
-                if self == Self::Row && attrs.iter().any(|a| a.name == "delete") =>
+            Node::Element { tag, attrs, .. }
+                if self == Self::Row && row_delete(tag, attrs).is_some() =>
             {
                 Cow::Owned(cell(node))
             }
-            Node::Element { attrs, .. }
-                if self == Self::Card && attrs.iter().any(|a| a.name == "delete") =>
+            Node::Element { tag, attrs, .. }
+                if self == Self::Card && row_delete(tag, attrs).is_some() =>
             {
                 let style = |name: &str| {
                     let style = styles.iter().find(|s| s.name == name)?;
@@ -906,8 +927,8 @@ pub fn expand_row_deletes(view: &[Node], styles: &[StyleDecl]) -> Vec<Node> {
                     span: *span,
                     instance: *instance,
                 };
-                if let Node::Element { attrs, .. } = &mut element {
-                    if let Some(kept) = stray(attrs) {
+                if let Node::Element { tag, attrs, .. } = &mut element {
+                    if let Some(kept) = stray(tag, attrs) {
                         *attrs = kept;
                     }
                 }
@@ -1020,8 +1041,8 @@ pub(crate) fn unplaced(
                 } => {
                     let at = w.at;
                     let row = at.row(tag);
-                    let delete = attrs.iter().find(|a| a.name == "delete");
-                    if let Some(a) = delete.filter(|_| !row && at != At::Card) {
+                    let delete = row_delete(tag, attrs);
+                    if let Some(a) = delete.filter(|_| !row && at != At::Card && tag != "list") {
                         out.push(LowerError {
                             id: "lower-delete-row",
                             message: "`delete=` is swipe to delete, for a row of a `list` or a card in a box whose children go down the page, and this element is neither, so it does nothing here: put it on a row of a grouped list's `section` or of a `list`, or on a child of a `column` or `scroll`. The web, Linux and Windows refuse it there (docs/recipes/list-rows.md)".into(),
@@ -1176,11 +1197,12 @@ fn drawn(attrs: &[Attr], styles: &[StyleDecl]) -> Vec<Attr> {
         .collect()
 }
 
-/// An element's attributes without a `delete=` that is no row's or card's,
+/// An element's attributes without a `delete=` that is no row's, card's or list's,
 /// which `lower-delete-row` names; `None` when it has none.
-pub(crate) fn stray(attrs: &[Attr]) -> Option<Vec<Attr>> {
+pub(crate) fn stray(tag: &str, attrs: &[Attr]) -> Option<Vec<Attr>> {
     // `-exact-row-look` speaks only to a grouped list's row (`grouped::row`), which took it out.
-    let gone = |a: &Attr| a.name == "delete" || a.name == crate::row_look::ROW_LOOK;
+    let gone =
+        |a: &Attr| a.name == "delete" && tag != "list" || a.name == crate::row_look::ROW_LOOK;
     attrs
         .iter()
         .any(gone)

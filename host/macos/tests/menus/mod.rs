@@ -38,6 +38,46 @@ fn status_items_follow_the_primary_window() {
     );
 }
 
+/// Presses the alert's own buttons on a window.
+#[test]
+#[ignore = "opens alerts with and without a picture on an AppKit window"]
+fn an_alert_shows_its_picture_and_the_next_one_the_app_icon() {
+    let ws = workspace_root();
+    for (name, worker) in [("Icons", true), ("IconsDirect", false)] {
+        let app = tempfile::tempdir().unwrap();
+        let assets = app.path().join("assets");
+        std::fs::create_dir(&assets).unwrap();
+        std::fs::write(
+            app.path().join("app.contract"),
+            include_str!("alert-icon.contract"),
+        )
+        .unwrap();
+        let picture = ws.join("apple/tool/tests/list/measurement/card.png");
+        std::fs::copy(picture, assets.join("cover.png")).unwrap();
+        let back = ws.join("apple/tool/tests/list/row_recycle/assets/alternate.png");
+        std::fs::copy(back, assets.join("back.png")).unwrap();
+        std::fs::write(
+            app.path().join("app.json"),
+            serde_json::json!({
+                "app": {"name": name, "id": format!("org.example.{}", name.to_lowercase())},
+                "host": {"macos": {"workerEngine": worker}}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        exercise_window(
+            app.path(),
+            &ws.join(format!("target/macos-{}", name.to_lowercase())),
+            name,
+            &format!(
+                "private let expectsWorker = {worker}\n{}",
+                include_str!("AlertIconWindow.swift")
+            ),
+            false,
+        );
+    }
+}
+
 #[test]
 #[ignore = "launches an accessory with its first window kept by an off-main status menu"]
 fn accessory_status_window_on_worker() {
@@ -133,6 +173,90 @@ fn status_icons_follow_the_source_image() {
 }
 
 #[test]
+#[ignore = "presses the buttons of made game controllers in an offscreen AppKit window"]
+fn a_controller_button_presses_the_button_that_names_it() {
+    let app = tempfile::tempdir().unwrap();
+    std::fs::write(
+        app.path().join("app.contract"),
+        r#"component App:
+  state log = "-"
+  action add(text: string):
+    log = log + text
+  view:
+    column width=400 height=300:
+      button "Good" aria-keyshortcuts="3 GamepadA" press=add("G")
+      button "Again" aria-keyshortcuts="GamepadX GamepadDPadLeft" press=add("A")
+      button "Undo grade" -exact-menu="edit" aria-keyshortcuts="GamepadLeftShoulder Meta+U" press=add("U")
+      button "Later" aria-keyshortcuts="GamepadRightTrigger" disabled=true press=add("L")
+      input aria-label="Note" testId="note"
+      button "Options" testId="options" command="show-modal" commandfor="dialog"
+      dialog id="dialog" aria-label="Options":
+        button "Next deck" aria-keyshortcuts="GamepadB" press=add("D")
+      text(log, testId="log")
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.path().join("app.json"),
+        r#"{"app":{"name":"Pads","id":"org.example.pads"}}"#,
+    )
+    .unwrap();
+    exercise_window(
+        app.path(),
+        &workspace_root().join("target/macos-pads-window"),
+        "Pads",
+        include_str!("PadWindow.swift"),
+        false,
+    );
+}
+
+/// Opens real sheets, popovers and alerts over an offscreen window and sends keys to them.
+fn dialog_keys_window(name: &str, worker: bool, contract: &str, exercise: &str) {
+    let app = tempfile::tempdir().unwrap();
+    std::fs::write(app.path().join("app.contract"), contract).unwrap();
+    std::fs::write(
+        app.path().join("app.json"),
+        serde_json::json!({
+            "app":{"name":name,"id":"org.example.keys"},
+            "host":{"macos":{"workerEngine":worker}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    exercise_window(
+        app.path(),
+        &workspace_root().join(format!("target/macos-{name}-{worker}")),
+        name,
+        &format!("{}\n{exercise}", include_str!("DialogKeys.swift")),
+        false,
+    );
+}
+
+#[test]
+#[ignore = "sends keys to AppKit sheets, popovers and alerts"]
+fn a_key_reaches_only_the_dialog_in_front() {
+    for worker in [false, true] {
+        dialog_keys_window(
+            "DialogKeys",
+            worker,
+            include_str!("dialog_keys.contract"),
+            include_str!("DialogKeysWindow.swift"),
+        );
+    }
+}
+
+#[test]
+#[ignore = "sends keys to a page, its inspector and its sheets"]
+fn a_key_reaches_only_the_page_in_front() {
+    dialog_keys_window(
+        "RouteKeys",
+        false,
+        include_str!("route_keys.contract"),
+        include_str!("RouteKeysWindow.swift"),
+    );
+}
+
+#[test]
 fn menu_names_and_sections_keep_the_existing_placement_rules() {
     let source = include_str!("app.contract");
     contract::compile(source).expect("named menu with sections and a Dock command");
@@ -152,6 +276,8 @@ fn menu_names_and_sections_keep_the_existing_placement_rules() {
         "file separator separator",
         "dock dock menu(Message)",
         "dock search",
+        "icon dock",
+        "icon search",
         "search file",
     ] {
         let bad = source.replace("separator menu(Message)", invalid);
@@ -167,6 +293,9 @@ fn dock_callback_follows_the_placement_token() {
     };
     for (placement, dock) in [
         ("dock", true),
+        ("icon", true),
+        ("separator menu(Move icon here) icon", true),
+        ("menu(Move icon here)", false),
         ("file dock", true),
         ("dock menu(Move To…)", true),
         ("menu(Move To…) dock", true),
@@ -729,5 +858,37 @@ fn tab_leaves_a_module_for_the_control_beside_it() {
         "macos-module-tab",
         include_str!("ModuleTabWindow.swift"),
         true,
+    );
+}
+
+#[test]
+#[ignore = "opens a second window of an app with a menu bar item offscreen"]
+fn a_status_button_takes_no_room_in_any_window() {
+    let app = tempfile::tempdir().unwrap();
+    let source = r#"routes nav:
+  home "/"
+  other "/other" window=new
+
+component App:
+  action another:
+    openWindow(path("other"))
+  view:
+    column gap=8:
+      text "First" height=20
+      button "Item" press=another -exact-menu="status" width=30 height=30 testId="item"
+      text "Next" height=20 testId="next"
+"#;
+    std::fs::write(app.path().join("app.contract"), source).unwrap();
+    std::fs::write(
+        app.path().join("app.json"),
+        r#"{"app":{"name":"Room","id":"org.example.room"}}"#,
+    )
+    .unwrap();
+    exercise_window(
+        app.path(),
+        &workspace_root().join("target/macos-status-room"),
+        "Room",
+        include_str!("RoomWindow.swift"),
+        false,
     );
 }
