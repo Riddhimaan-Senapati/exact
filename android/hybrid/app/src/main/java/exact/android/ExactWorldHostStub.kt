@@ -36,3 +36,9 @@ internal class ExactWorldHost {
     fun dispatchKeyEvent(event: KeyEvent): Boolean = false
     fun dispatchGenericMotionEvent(event: MotionEvent): Boolean = false
 }
+
+internal const val APP_SURFACES = false
+typealias SurfaceCanvas = KeyCanvas
+internal fun SurfaceCanvas.hasSurface(node: SceneNode) = false
+internal fun SurfaceCanvas.hasSurfaceDescendant(id: Int) = false
+internal fun SurfaceCanvas.drawSurface(canvas: android.graphics.Canvas, width: Float, height: Float, corners: android.graphics.Path?) {}

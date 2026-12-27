@@ -50,7 +50,9 @@ impl CapturedInputs {
             || exact_core_link::plan_uses_refresh(plan)
             || plan.handlers.iter().any(|h| match h.event {
                 Press | Input | Change | Key | Keyup | Keycapture | Hover | Submit => true,
-                Intersect | Resize | Scrolldragstart | Load | Error | Message | Atompress => true,
+                Accessibilityfocuschange => true,
+                Intersect | Resize | Truncationchange | Scrolldragstart | Load | Error
+                | Message | Atompress => true,
                 event => super::swift_hooks::is_gesture_commit(event),
             });
         (clock || shown || scroll || companion).then_some(Self { clock, shown })
@@ -154,6 +156,7 @@ impl CapturedInputs {
             (live_routes, session, "sheet_preferences", "void", "void *, void *, void (*)(void *, uint32_t, bool, double), void (*)(void *, uint32_t, bool, const bool *, const bool *, size_t)"),
             (live_routes, session, "route_stops", "void", "void *, void *, void (*)(void *, uint32_t, size_t, const char *, double)"),
             (self.clock, session, "live_clock", "bool", "void *, ExactNow"),
+            (self.clock, session, "present_frames", "bool", "void *, double"),
             (self.clock, session, "deadline", "bool", "void *, double, double *, double *, ExactArmedDeadline **"),
             (self.clock, publisher, "wake", "bool", "void *, const ExactArmedDeadline *, double, bool *"),
             (direct && self.shown, session, "alert_target", "bool", "void *, const ExactSceneTarget *"),
@@ -198,7 +201,7 @@ pub(super) struct DialogEntries {
 pub(super) fn dialog_header(header: &mut String, prefix: &str) {
     header.push_str(&format!(
         "bool {prefix}acknowledge_dialogs(void *, const ExactSceneAcknowledgement *, void *, void (*)(void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t));\n\
-         void {prefix}set_presented_dialogs(void *, const uint32_t *, size_t);\n"
+         void {prefix}set_presented_dialogs(void *, const uint32_t *, size_t, const void *);\n"
     ));
 }
 
@@ -235,7 +238,10 @@ impl DialogEntries {
             dialog_header(header, prefix);
             *swift += &format!(
                 "let takeDialogCommands = {prefix}acknowledge_dialogs\n\
-                 let publishDialogStack = {prefix}set_presented_dialogs\n"
+                 extension DialogHost {{\n\
+                   func publishDialogStack(_ session: UnsafeMutableRawPointer, _ open: UnsafePointer<UInt32>?, _ count: Int) {{\n\
+                     {prefix}set_presented_dialogs(session, open, count, host?.snapshot?.raw)\n\
+                   }}\n}}\n"
             );
         }
     }
@@ -291,12 +297,23 @@ pub(super) fn add_event_sources(
             || crate::selection::field_handles(plan, Focus)
             || crate::selection::field_handles(plan, Blur));
     sources.swift(observe, "swift/FieldEvents");
-    let native = observe || other_native || crate::selection::scroll_drag_start(plan);
+    let native = observe
+        || other_native
+        || crate::selection::scroll_drag_start(plan)
+        || crate::selection::accessibility_focus(plan);
     sources.swift(native, "swift/NativeInput");
     native
 }
 
 impl super::swift_hooks::SwiftHooks {
+    pub(super) fn layout_sources(&self, keyboard: bool, sources: &mut Vec<PathBuf>) {
+        sources.swift(
+            keyboard || self.viewport || self.growing_textarea,
+            "keyboard/LayoutAnimation",
+        );
+        sources.swift(self.growing_textarea, "keyboard/FieldResize");
+    }
+
     pub(crate) fn select_editors(
         &mut self,
         header: bool,
@@ -324,6 +341,7 @@ impl super::swift_hooks::SwiftHooks {
         sources.swift(scopes, "controls/SearchSegments");
         sources.swift(detail, "search/SearchResults");
         sources.swift(keyboard, "keyboard/KeyboardHost");
+        self.layout_sources(keyboard, sources);
         sources.swift(self.textarea, "swift/TextArea");
         sources.swift(self.decoration_checks, "tool/tests/fields/DecorationChecks");
         sources.swift(self.field_decorations, "controls/DecoratedTextArea");
@@ -361,6 +379,7 @@ pub(super) fn emit_field_entries(
 ) {
     let root = crate::root();
     sources.push(root.join("apple/swift/Field.swift"));
+    sources.swift(true, "keyboard/LeavingField");
     sources.swift(fields.submit, "swift/FieldSubmit");
     if fields.canvas && fields.commands {
         sources.swift(true, "swift/FieldFocus");

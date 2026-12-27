@@ -36,10 +36,13 @@ struct Open<'a> {
     places: BTreeMap<PlaceKey, &'a CompileError>,
     advice: Vec<&'static str>,
     /// Where it takes the fewest rows to pass the limit.
-    stop: Option<&'a Stop>,
+    stop: Option<(&'a Stop, String)>,
     /// Other inputs without a limit, each at some of these places and at no other.
     also: Vec<&'a str>,
 }
+
+/// Why some hundreds of rows pass the limit, and the lookup that takes one step for each row.
+const NESTED: &str = "It goes through a list again for each item, as `rows.filter(r => !ids.includes(r.id))` does. To look up ids, pass them as one text to a `fn`: `without(rows, `|${ids.join(\"|\")}|`)` with `fn without(rows: Row[], ids: string) -> Row[] = rows.filter(r => !ids.includes(`|${r.id}|`))`.";
 
 /// How many places, or other inputs, a warning names. An edit is most often at the first.
 const PLACES: usize = 6;
@@ -161,9 +164,11 @@ fn file(error: &CompileError, source: &str, app: &Path) -> String {
     inner.unwrap_or(file).display().to_string()
 }
 
-/// Replace the list-step warnings of a check with one for each input.
+/// Replace the list-step warnings of a check with one for each input that an edit can bound.
+/// `exact verify` also names the limits of the analysis ([`Termination::limits`]).
 pub(crate) fn group(
     plan: &Plan,
+    file: &contract_syntax::File,
     map: (&Sites, &Sources),
     path: &Path,
     app: &Path,
@@ -176,14 +181,12 @@ pub(crate) fn group(
         warnings.retain(|w| bound(&w.error));
         let report = Termination {
             warnings,
+            outlet_visits: !contract_lower::walks_visits(file),
             ..Termination::default()
         };
         let (alone, grouped) = report.grouped(&path.to_string_lossy(), app);
-        out.extend(
-            alone
-                .into_iter()
-                .chain(grouped.into_iter().map(|(_, error)| error)),
-        );
+        let own = grouped.into_iter().filter(|(limit, _)| !limit);
+        out.extend(alone.into_iter().chain(own.map(|(_, error)| error)));
     }
 }
 
@@ -251,8 +254,9 @@ impl Termination {
                     .insert(((line == 0, unnamed), file.clone(), line, col, site), error);
                 let rows = |stop: &Stop| stop.rows.unwrap_or(u64::MAX);
                 if let Some(stop) = &finding.stop {
-                    if entry.stop.is_none_or(|known| rows(stop) < rows(known)) {
-                        entry.stop = Some(stop);
+                    if (entry.stop.as_ref()).is_none_or(|(known, _)| rows(stop) < rows(known)) {
+                        let site = format!("{} {}", place(&file, line, col), finding.site);
+                        entry.stop = Some((stop, site));
                     }
                 }
                 if own || entry.advice.is_empty() {
@@ -271,7 +275,13 @@ impl Termination {
                 1 => String::new(),
                 n => format!("{n} places: "),
             };
-            let stop = open.stop.map(|stop| format!("{} ", stop.sentence));
+            let stop = open.stop.map(|(stop, site)| match stop.rows {
+                Some(..1000) => format!(
+                    "{} The first to get there is {site}. {NESTED} ",
+                    stop.sentence
+                ),
+                _ => format!("{} ", stop.sentence),
+            });
             let limit = self.outlet_visits && !open.editable;
             let advice = match limit {
                 true => format!("{OUTLET_VISITS} No edit of the app bounds their number."),

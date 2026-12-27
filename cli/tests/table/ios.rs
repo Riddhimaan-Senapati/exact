@@ -1,7 +1,11 @@
-use super::{finding, finding_sites, run, Files};
+use super::{finding, finding_sites, run, with_android_driver, Files};
 
+#[path = "ios/background.rs"]
+mod background;
 #[path = "ios/events.rs"]
 mod events;
+#[path = "ios/percentages.rs"]
+mod percentages;
 
 #[test]
 fn native_targets_report_each_unlinked_gap_at_its_authored_span() {
@@ -41,7 +45,7 @@ fn native_targets_report_each_unlinked_gap_at_its_authored_span() {
 fn native_targets_shrink_one_line_of_plain_text() {
     let source = |view: &str| format!("component App:\n  view:\n    {view}\n");
     let line = source(r#"text "A" white-space="nowrap" text-fit="shrink 90%""#);
-    let title = source(r#"button "A" white-space="nowrap" text-fit="shrink 90%""#);
+    let title = source(r#"button "A" id="a" white-space="nowrap" text-fit="shrink 90%""#);
     for host in ["ios", "android", "macos", "linux", "windows"] {
         let check = |source: &str| {
             run(
@@ -60,6 +64,60 @@ fn native_targets_shrink_one_line_of_plain_text() {
         assert_eq!(&title[range.start..range.end], "text-fit", "{host}");
         let repair = error.expected.as_deref().unwrap_or(&error.message);
         assert!(repair.contains("text-overflow"), "{host}: {repair}");
+        for native in [
+            r#"button "A" buttonStyle="bordered" white-space="nowrap" text-fit="shrink 90%""#,
+            r#"button appearance="auto" white-space="nowrap":
+      image "symbol:search"
+      text "A" text-fit="shrink 90%""#,
+        ] {
+            let out = check(&source(native));
+            let apple = ["ios", "macos"].contains(&host);
+            assert_eq!(out.exit_code == 0, apple, "{host}: {:?}", out.findings);
+            let fits = out.findings.iter().any(|f| {
+                let repair = f.expected.as_deref().unwrap_or(&f.message);
+                f.message.contains("text-fit") && repair.contains(r#"button appearance="none""#)
+            });
+            assert!(apple || fits, "{host}: {:?}", out.findings);
+        }
+        // UIKit and AppKit wrap this title or stack the two, and shrink neither.
+        for refused in [
+            r#"button "A" buttonStyle="bordered" text-fit="shrink 90%""#,
+            r#"button buttonStyle="bordered" flex-direction="column" white-space="nowrap" text-fit="shrink 90%":
+      text "A"
+      text "B""#,
+        ] {
+            assert_ne!(check(&source(refused)).exit_code, 0, "{host}: {refused}");
+        }
+    }
+}
+
+#[test]
+fn a_timer_that_waits_names_the_hosts_that_run_it() {
+    let source = |timer: &str| {
+        format!("component App:\n  state n = 0\n  task beat when n < 9:\n    {timer}\n  action tick:\n    n = n + 1\n  view:\n    text `${{n}}`\n")
+    };
+    for host in ["ios", "android", "macos", "linux"] {
+        let check = |timer: &str| {
+            let source = source(timer);
+            let command = format!("exact check {host}");
+            run(&command, &[("app.contract", source.as_bytes())]).0
+        };
+        for wait in ["frame", "update", "scrollend", "idle"] {
+            let out = check(&format!("after(1, tick, wait={wait})"));
+            if (host, wait) == ("macos", "update") {
+                assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+                continue;
+            }
+            let repair = out.findings[0].expected.as_deref().unwrap_or_default();
+            assert!(
+                repair.contains(&format!("`wait={wait}`")),
+                "{host}: {repair}"
+            );
+        }
+        for instead in ["after(1, tick)", "every(frame, tick)"] {
+            let out = check(instead);
+            assert_eq!(out.exit_code, 0, "{host} {instead}: {:?}", out.findings);
+        }
     }
 }
 
@@ -116,7 +174,7 @@ fn a_line_is_cut_in_its_middle_where_the_target_can_draw_it() {
     };
     let line = source(r#"text "lesson-01.pdf" white-space="nowrap""#);
     let paragraph = source(r#"text "lesson-01.pdf" line-clamp=1"#);
-    let title = source(r#"button "lesson-01.pdf" white-space="nowrap""#);
+    let title = source(r#"button "lesson-01.pdf" id="lesson" white-space="nowrap""#);
     let nowrap = r#"`white-space="nowrap"`"#;
     let other = "a `text` of its own";
     for (host, line_repair, repair) in [
@@ -294,6 +352,38 @@ fn ios_accepts_the_measured_size_of_a_container_and_a_label() {
 }
 
 #[test]
+fn a_text_says_that_it_is_cut_where_the_host_can_tell() {
+    let app = br#"component App:
+  state cut = false
+  action check(truncated: bool):
+    cut = truncated
+  view:
+    column:
+      text "A definition of several lines" line-clamp=2 truncationchange=check
+      if cut:
+        text "Show full meaning"
+"#;
+    let files: super::Files = &[
+        ("app.contract", app),
+        (
+            "app.json",
+            br#"{"app":{"id":"org.example.cards","name":"Cards"}}"#,
+        ),
+    ];
+    for host in ["ios", "android", "macos", "web", "linux", "windows"] {
+        let (out, _) = run(&format!("exact check {host}"), files);
+        let tells = !matches!(host, "linux" | "windows");
+        assert_eq!(out.exit_code == 0, tells, "{host}: {:?}", out.findings);
+        let remedy = out.findings.iter().any(|f| {
+            let hint = f.expected.as_deref().unwrap_or_default();
+            let diagnostic = format!("{} {hint}", f.message).to_lowercase();
+            diagnostic.contains("always offer the full text")
+        });
+        assert_eq!(remedy, !tells, "{host}: {:?}", out.findings);
+    }
+}
+
+#[test]
 fn module_refusal_names_only_unlinked_calls_and_explains_the_repair() {
     let entry = br#"use PhotoAsset, pickMedia as attach from "@exact/photos"
 use scheduleLocal from "@exact/notifications"
@@ -337,6 +427,99 @@ component Recorder:
         panic!("expected module help in {d:?}");
     };
     assert_eq!(argv, &["exact", "help", "module"]);
+}
+
+#[test]
+fn a_package_beside_a_canvas_drawn_in_rust_is_marked_where_it_is_used() {
+    let source = r#"use Map, MapCenter from "@exact/maps"
+use setAppBadge as count from "@exact/notifications"
+component App:
+  action go:
+    count(count=2)
+  view:
+    column:
+      button "Go" press=go
+      canvas surface=rectangle(2) width=100 height=100
+      map center=MapCenter(latitude=1, longitude=2) zoom=12 width=100 height=100
+"#;
+    let manifest = br#"{
+      "app": {"id": "org.example.beside", "name": "Beside"},
+      "packages": ["@exact/maps", "@exact/notifications"],
+      "grants": ["notifications.deliver"]
+    }"#;
+    let check = |source: &str| {
+        run(
+            "exact check ios",
+            &[
+                ("app.json", manifest),
+                ("app.contract", source.as_bytes()),
+                ("data/Cargo.toml", b""),
+            ],
+        )
+        .0
+    };
+    let plain = check(&source.replace(
+        "      canvas surface=rectangle(2) width=100 height=100\n",
+        "",
+    ));
+    assert_eq!(plain.exit_code, 0, "{:?}", plain.findings);
+    let out = check(source);
+    assert_ne!(out.exit_code, 0);
+    for (key, line, what) in [
+        ("modules.send", 5, "`setAppBadge`"),
+        ("host.ios.native-views", 10, "the `map` view"),
+    ] {
+        assert_eq!(finding_sites(&out, key), [("app.contract", line)]);
+        let repair = format!("Remove {what} or each `canvas` that `data/` draws.");
+        let found = finding(&out, key).unwrap();
+        assert_eq!(found.expected.as_deref(), Some(&*repair), "{found:?}");
+    }
+    assert_eq!(out.findings.len(), 2, "{:?}", out.findings);
+}
+
+#[test]
+fn a_module_linked_ahead_of_use_builds_with_a_world() {
+    let manifest = br#"{
+      "app": {"id": "org.example.beside", "name": "Beside"},
+      "packages": ["local/ping"],
+      "link": ["local/ping"],
+      "worlds": {"world": "exact-game-vector-swarm"}
+    }"#;
+    let files: Files<'_> = &[
+        ("app.json", manifest),
+        (
+            "app.contract",
+            b"component App:\n  view:\n    canvas surface=world() width=40 height=40\n",
+        ),
+        (
+            "modules/ping/module.contract",
+            b"module:\n  async read() -> string\n",
+        ),
+        ("modules/ping/ios/Ping.swift", b""),
+    ];
+    let (checked, _) = run("exact check ios", files);
+    assert_eq!(checked.exit_code, 0, "{:?}", checked.findings);
+    for mode in ["", " --release"] {
+        let (out, _) = run(
+            &format!("exact build ios --plan --sdk simulator{mode}"),
+            files,
+        );
+        assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+        assert_eq!(out.result["state"], "prepared");
+        assert_eq!(out.result["release"], !mode.is_empty());
+    }
+
+    let mut app: serde_json::Value = serde_json::from_slice(manifest).unwrap();
+    app.as_object_mut().unwrap().remove("link");
+    let mut unused = files.to_vec();
+    let manifest = app.to_string();
+    unused[0].1 = manifest.as_bytes();
+    let (out, _) = run("exact build ios --plan --sdk simulator", &unused);
+    assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+    assert_eq!(out.result["module_link"], false);
+    assert!(out.result["native_reasons"]
+        .as_array()
+        .is_some_and(|r| !r.is_empty()));
 }
 
 #[test]
@@ -396,169 +579,6 @@ fn refused_touch_action_keeps_the_controls_own_error() {
     let (out, _) = run("exact check ios", &[("app.contract", app)]);
     assert!(finding(&out, "host.ios.node.0.style.touch_action").is_some());
     assert!(finding(&out, "host.ios.time-step").is_some());
-}
-
-#[test]
-fn percentage_choices_name_only_inexact_literals_and_offer_admitted_values() {
-    let source = r#"component App:
-  state wide = false
-  view:
-    row(width=300):
-      column(width=wide ? "50%" : "33.333%", height=8)
-"#;
-    let check = |text: &str| run("exact check ios", &[("app.contract", text.as_bytes())]).0;
-    let out = check(source);
-    assert_eq!(out.exit_code, 1);
-    let key = "style-binding.computed";
-    let error = finding(&out, key).unwrap();
-    let range = error.range.as_ref().unwrap();
-    assert_eq!(&source[range.start..range.end], "width");
-    assert_eq!(range.line, 5);
-    assert!(error.message.contains("33.333%"), "{error:?}");
-    assert!(!error.message.contains("50%"));
-    let hint = error.expected.as_deref().unwrap();
-    assert!(
-        hint.contains("hundredths of a percent") && hint.contains("33.33%"),
-        "{hint}"
-    );
-    let (plan, _) = run(
-        "exact build ios --plan",
-        &[("app.contract", source.as_bytes())],
-    );
-    let reason = &plan.result["native_reasons"][0];
-    assert_eq!(reason["kind"], "core_engine_unsupported");
-    assert!(
-        reason["detail"].as_str().unwrap().contains(hint),
-        "{reason}"
-    );
-    for value in ["33.33%", "33.330%", "3333e-2%"] {
-        let fixed = check(&source.replace("33.333%", value));
-        assert_eq!(fixed.exit_code, 0, "{value}: {:?}", fixed.findings);
-    }
-
-    let mixed = source.replace("50%", "66.667%")
-        + "      column(overflow-x=wide ? \"hidden\" : \"scroll\")\n";
-    let out = check(&mixed);
-    let [width, overflow] = out.findings.as_slice() else {
-        panic!("{:?}", out.findings);
-    };
-    assert_eq!(width.range.as_ref().unwrap().line, 5);
-    assert!(width.related.is_empty());
-    for value in ["33.333%", "66.667%", "66.67%"] {
-        assert!(width.message.contains(value), "{width:?}");
-    }
-    assert_eq!(overflow.range.as_ref().unwrap().line, 6);
-    assert_eq!(overflow.actual.as_deref(), Some(key));
-    assert!(!overflow.message.contains("percent"));
-    assert!(overflow.expected.is_none());
-}
-
-#[test]
-fn percentage_advice_keeps_the_other_refused_choice() {
-    let source = r#"component App:
-  state wide = false
-  view:
-    column(width=wide ? "21474836.48%" : "33.333%")
-"#;
-    let check = |text: &str| run("exact check ios", &[("app.contract", text.as_bytes())]).0;
-    let out = check(source);
-    let [precision, range] = out.findings.as_slice() else {
-        panic!("{:?}", out.findings);
-    };
-    assert_eq!(precision.actual.as_deref(), Some("style-binding.computed"));
-    assert!(precision.message.contains("33.33%"));
-    assert!(!precision.message.contains("21474836.48%"));
-    assert_eq!(range.range, precision.range);
-    let rounded = check(&source.replace("33.333%", "33.33%"));
-    assert_eq!(rounded.findings.as_slice(), std::slice::from_ref(range));
-}
-
-#[test]
-fn percentage_advice_names_the_authored_shorthand_once() {
-    let source = r#"component App:
-  state wide = false
-  view:
-    column(padding=wide ? "50%" : "33.333%")
-"#;
-    let literal = source.replace(r#"wide ? "50%" : "#, "");
-    for text in [source, &literal] {
-        let files = &[("app.contract", text.as_bytes())];
-        let (check, _) = run("exact check ios", files);
-        let [error] = check.findings.as_slice() else {
-            panic!("{:?}", check.findings);
-        };
-        assert!(error.message.contains("1 occurrence"), "{error:?}");
-        assert!(error.related.is_empty());
-        if text == literal {
-            let keys: Vec<_> = std::iter::once(error)
-                .chain(&error.consequences)
-                .map(|d| d.actual.as_deref().unwrap())
-                .collect();
-            assert_eq!(
-                keys,
-                [
-                    "value.style.padding_bottom",
-                    "value.style.padding_left",
-                    "value.style.padding_right",
-                    "value.style.padding_top"
-                ]
-            );
-        }
-        let (plan, _) = run("exact build ios --plan", files);
-        let detail = plan.result["native_reasons"][0]["detail"].as_str().unwrap();
-        let rendered = exact_cli::render::envelope(&check);
-        for message in [rendered.as_str(), detail] {
-            assert!(message.contains("`padding`"), "{message}");
-            assert_eq!(message.matches("33.333%").count(), 1, "{message}");
-            assert_eq!(message.matches("33.33%").count(), 1, "{message}");
-        }
-    }
-}
-
-#[test]
-fn percentage_plan_locates_the_imported_property_in_json_and_text() {
-    let files: super::Files = &[
-        (
-            "app.contract",
-            b"use Panel from \"./Panel.contract\"\ncomponent App:\n  view:\n    Panel()\n",
-        ),
-        (
-            "Panel.contract",
-            b"component Panel:\n  view:\n    column(width=\"33.333%\")\n",
-        ),
-    ];
-    let (plan, _) = run("exact build ios --plan --json", files);
-    let reason = &plan.result["native_reasons"][0];
-    assert_eq!(reason["path"], "Panel.contract", "{reason}");
-    let text = exact_cli::render::envelope(&plan);
-    for message in [reason["detail"].as_str().unwrap(), &text] {
-        for term in ["Panel.contract:3:12", "33.333%", "33.33%"] {
-            assert_eq!(message.matches(term).count(), 1, "{message}");
-        }
-    }
-}
-
-#[test]
-fn percentage_precision_advice_excludes_out_of_range_literals() {
-    let source = r#"component App:
-  view:
-    column:
-      row max-width="1.2347e1%"
-      row max-width="21474836.48%"
-"#;
-    let (out, _) = run("exact check ios", &[("app.contract", source.as_bytes())]);
-    let [precision, range] = out.findings.as_slice() else {
-        panic!("{:?}", out.findings);
-    };
-    assert_eq!(precision.actual.as_deref(), Some("value.style.max_width"));
-    assert_eq!(precision.range.as_ref().unwrap().line, 4);
-    for term in ["max-width", "1.2347e1%", "12.35%"] {
-        assert!(precision.message.contains(term), "{precision:?}");
-    }
-    assert!(precision.related.is_empty());
-    assert_eq!(range.range.as_ref().unwrap().line, 5);
-    assert_eq!(range.actual, precision.actual);
-    assert!(range.expected.is_none());
 }
 
 #[test]
@@ -684,6 +704,40 @@ component App:
     assert!(finding(&out, microphone).is_some());
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn an_app_that_no_prebuilt_host_runs_is_told_the_command_that_does() {
+    let source = br#"use allowed from "local/where"
+component App:
+  mutation answer as shape bool
+  action locate:
+    send answer = allowed()
+  view:
+    column wakelock="screen":
+      button "Locate" press=locate
+"#;
+    let files: super::Files = &[
+        ("app.contract", source),
+        (
+            "app.json",
+            br#"{"app": {"id": "com.example.map", "name": "Map"}, "packages": ["local/where"]}"#,
+        ),
+        (
+            "modules/where/module.contract",
+            b"module:\n  async allowed() -> bool\n",
+        ),
+        ("modules/where/ios/Where.swift", b""),
+    ];
+    let (out, _) = run("exact check ios", files);
+    let warning = finding(&out, "modules").unwrap();
+    assert!(warning.message.contains("Omit `wakelock`"), "{warning:?}");
+    let commands: Vec<_> = warning.fixes.iter().map(|fix| format!("{fix:?}")).collect();
+    let [fix] = &commands[..] else {
+        panic!("{commands:?}");
+    };
+    assert!(fix.contains(r#"["exact", "dev", "ios"]"#), "{fix}");
+}
+
 #[test]
 fn stateless_fetch_grant_is_one_warning_for_checks_and_mobile_builds() {
     let contract = b"component App:\n  resource answer = probe() as shape string else empty()\n  view:\n    text answer\n";
@@ -697,7 +751,7 @@ export const grants = "net.fetch https://api.example.test";"#;
         "exact build ios --plan",
         "exact build android --plan",
     ] {
-        let (out, _) = run(cmd, files);
+        let out = with_android_driver(run(cmd, files).0);
         assert_eq!(out.exit_code, 0, "{cmd}: {:?}", out.findings);
         let skipped =
             cmd.starts_with("exact check") && exact_js_ts_build::Tools::resolve().is_err();
@@ -937,14 +991,17 @@ component App:",
                 refuse(&format!("{command} --host-pack stage"), &files, "host pack");
             } else {
                 for (key, manifest) in &drawn {
-                    refuse(
+                    let (out, _) = run(
                         &command,
                         &[
                             ("app.json", manifest.as_bytes()),
                             ("app.contract", canvas.as_bytes()),
                         ],
-                        key,
                     );
+                    assert_eq!(out.exit_code, 0, "{command} {key}: {:?}", out.findings);
+                    if command.starts_with("exact build ios") {
+                        assert_eq!(out.result["state"], "prepared");
+                    }
                 }
             }
         }
@@ -1102,6 +1159,25 @@ pub(super) const ACCOUNT: Files = &[
     ),
 ];
 
+const SIGNING: Files = &[
+    (
+        "app.json",
+        include_bytes!("../../../modules/packages/passkeys/tests/signing/app.json"),
+    ),
+    (
+        "app.contract",
+        include_bytes!("../../../modules/packages/passkeys/tests/signing/app.contract"),
+    ),
+    (
+        "app.test.contract",
+        include_bytes!("../../../modules/packages/passkeys/tests/signing/app.test.contract"),
+    ),
+    (
+        "app.ts",
+        include_bytes!("../../../modules/packages/passkeys/tests/signing/app.ts"),
+    ),
+];
+
 #[test]
 fn passkeys_answer_on_apple_hosts_android_and_the_web() {
     fn says(op: &str, files: Files, correction: &str) {
@@ -1116,17 +1192,21 @@ fn passkeys_answer_on_apple_hosts_android_and_the_web() {
     let without = whole.replace(r#"{"passkeys.rpId": "example.org"}"#, "{}");
     assert_ne!(whole, without);
     let page = [("app.json", without.as_bytes()), ACCOUNT[1]];
-    for (op, files) in [
-        ("exact check ios", ACCOUNT),
-        ("exact check macos", ACCOUNT),
-        ("exact check web", ACCOUNT),
-        ("exact check android", ACCOUNT),
-        // Only an Apple app names its domain.
-        ("exact check web", &page),
-        ("exact check android", &page),
-        ("exact test", ACCOUNT),
-    ] {
-        let (out, _) = run(op, files);
+    for (example, files) in [("account", ACCOUNT), ("signing", SIGNING)] {
+        for op in [
+            "exact check ios",
+            "exact check macos",
+            "exact check web",
+            "exact check android",
+            "exact test",
+        ] {
+            let (out, _) = run(op, files);
+            assert_eq!(out.exit_code, 0, "{example} {op}: {:?}", out.findings);
+        }
+    }
+    // Only an Apple app names its domain.
+    for op in ["exact check web", "exact check android"] {
+        let (out, _) = run(op, &page);
         assert_eq!(out.exit_code, 0, "{op}: {:?}", out.findings);
     }
     for host in ["linux", "windows"] {

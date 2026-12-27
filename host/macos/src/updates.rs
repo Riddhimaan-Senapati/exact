@@ -7,7 +7,7 @@ use exact_apple_tool::swift_sources;
 /// stays in the list: it changes which provider answers a call. A flag that only corrects AppKit
 /// is left out too: an installed app without it runs the update as before.
 const BUILD_ONLY: &str =
-    "core.development core.debug_info styled_measure keep_running hidden_title window_background accessory launch workspace menu_titles first_click bare_field password_field link_titles";
+    "core.development core.debug_info styled_measure keep_running hidden_title window_background accessory launch workspace menu_titles menu_languages menu_language_choice first_click bare_field password_field link_titles";
 
 /// The final selection's features that a delivered plan can need, the engine's native tables,
 /// which the core link emits only for a build with native hints, and the files that the plan's
@@ -42,13 +42,20 @@ pub(crate) fn host_features(
 pub(crate) fn record_host(
     bootstrap: Option<Vec<u8>>,
     selected: &super::SelectedPlan,
+    bundle: &std::path::Path,
     (plan, bytes): (&exact_plan::Plan, &[u8]),
     vectors: &[u8],
 ) -> Result<Option<Vec<u8>>, String> {
     let linked = host_features(selected, plan);
     let names = linked.iter().map(String::as_str);
     let record = |json: Vec<u8>| {
-        exact_apple_tool::build::delivery::record_mac_host(&json, names, bytes, vectors)
+        exact_apple_tool::build::delivery::record_mac_host(
+            &json,
+            names,
+            bundle,
+            (plan, bytes),
+            vectors,
+        )
     };
     let recorded = bootstrap.map(record).transpose();
     recorded.map_err(|e| format!("record Mac host features: {e:?}"))
@@ -130,5 +137,44 @@ extension ExactMacAppDelegate {
 @inline(__always) func macDeliveryRefused() {}
 @inline(__always) func closeMacUpdates(_ app: ExactMacAppDelegate) {}
 "#;
+    }
+}
+
+#[test]
+fn workspace_count_requires_the_linked_cell_for_updates() {
+    let mut config = crate::MacosAppConfig::defaults_for("notes");
+    config.workspace = Some(
+        serde_json::from_value(serde_json::json!({
+            "panes": ["a","b"], "dividers": ["d"], "rows": "r",
+            "documentField": "f", "documentTitle": "t"
+        }))
+        .unwrap(),
+    );
+    for (tail, required) in [
+        ("Count(value=128)", true),
+        (r#"time datetime=120000 format="relative""#, false),
+        (r#"text "128" font-variant-numeric="tabular-nums""#, false),
+        ("", false),
+    ] {
+        let source = format!(
+            r#"use Count from "exact:content"
+component App:
+  view:
+    list listStyle="inset-grouped" testId="r":
+      section:
+        link href="/notes":
+          text "Notes"
+          {tail}
+"#
+        );
+        let plan =
+            contract::compile_path_source(std::path::Path::new("app.contract"), &source).unwrap();
+        let selected = crate::select::select_for_plan(&plan, &config, true);
+        assert_eq!(selected.workspace_counts, required, "{tail}");
+        let features = host_features(&selected, &plan);
+        assert_eq!(
+            features.iter().any(|name| name == "workspace_counts"),
+            required
+        );
     }
 }

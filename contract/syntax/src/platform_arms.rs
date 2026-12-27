@@ -11,6 +11,9 @@ use crate::walk::Binds;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod undecided;
+pub use undecided::{undecided_platform, UndecidedPlatform};
+
 /// The source that answers with the page's facts.
 const PAGE: &str = "exactPage";
 
@@ -99,6 +102,26 @@ pub fn platform_view(file: &File, root: &Component, platform: &str, known: &[&st
     view
 }
 
+/// Whether `gate`, a condition of `root` in `file`, never holds on `platform`.
+pub fn platform_closes(
+    file: &File,
+    root: &Component,
+    gate: &Expr,
+    platform: &str,
+    known: &[&str],
+) -> bool {
+    let target = Platform {
+        name: platform,
+        known,
+    };
+    if !known.contains(&platform) || answered(file) {
+        return false;
+    }
+    let components: Vec<_> = file.components.iter().map(|c| (file, c)).collect();
+    let facts = target.known_to((file, root), &components, &Facts::new());
+    target.settles(gate, &facts) == Some(false)
+}
+
 /// Whether a module or an app source of [`PAGE`]'s name answers instead of the device.
 fn answered(file: &File) -> bool {
     let mut used = file.uses.iter().flat_map(|line| &line.names);
@@ -107,8 +130,11 @@ fn answered(file: &File) -> bool {
         || file.sources.iter().any(|source| source.name == PAGE)
 }
 
-/// The facts of `outer` under `bound` names.
-fn visible<'a>(outer: &'a Facts, bound: Binds<'_>) -> Cow<'a, Facts> {
+/// The names of `outer` under `bound` ones.
+fn visible<'a, V: Clone>(
+    outer: &'a BTreeMap<String, V>,
+    bound: Binds<'_>,
+) -> Cow<'a, BTreeMap<String, V>> {
     let mut facts = Cow::Borrowed(outer);
     if bound.iter().any(|name| outer.contains_key(name)) {
         facts.to_mut().retain(|name, _| !bound.contains(name));
@@ -282,8 +308,13 @@ impl Platform<'_> {
         }
         if changed {
             let left = owned(started(component, outside));
-            let actions = &mut component.actions;
-            actions.retain(|a| left.contains(&a.name) || !whole.contains(&a.name));
+            let unused = |name: &String| whole.contains(name) && !left.contains(name);
+            component.actions.retain(|action| !unused(&action.name));
+            // A mutation that nothing sends any more would name a removed action.
+            for mutation in &mut component.mutations {
+                mutation.then.take_if(|(action, _)| unused(action));
+                mutation.failed.take_if(|(action, _)| unused(action));
+            }
         }
         changed
     }
@@ -581,12 +612,7 @@ impl Platform<'_> {
                 break;
             };
             let value = if holds { yes } else { no };
-            let untyped = |e: &Expr| match e {
-                Expr::None(_) => true,
-                Expr::List(items, _) => items.is_empty(),
-                _ => false,
-            };
-            if !style && value.walk().any(untyped) {
+            if !style && untyped(value) {
                 break;
             }
             *expr = std::mem::replace(&mut **value, Expr::None(*span));
@@ -597,6 +623,15 @@ impl Platform<'_> {
         }
         changed
     }
+}
+
+/// Whether `value` holds `none` or `[]`, which take their type from the other alternative.
+fn untyped(value: &Expr) -> bool {
+    value.walk().any(|e| match e {
+        Expr::None(_) => true,
+        Expr::List(items, _) => items.is_empty(),
+        _ => false,
+    })
 }
 
 #[cfg(test)]
@@ -793,7 +828,10 @@ component App:
     fn an_action_that_only_a_left_out_arm_starts_goes_with_it() {
         let file = parse(&format!(
             "{DEVICE}  state due = 1
-  mutation sent as shape string then after
+  mutation sent as shape string
+    then after
+    on failed(e):
+      sorry()
   action review:
     due = due - 1
     if page.platform == \"ios\":
@@ -817,10 +855,16 @@ component App:
         button \"Show\" press=(ready ? shown : timed)
 "
         ));
-        let ios = "review: show, show: badge, after: clear, shown: show, unused: idle, timed: tick";
+        let ios = "@failed:sent: sorry, review: show, show: badge, after: clear, shown: show, unused: idle, timed: tick";
         assert_eq!(actions(&file, "ios").as_deref(), Some(ios));
         let web = "review:, unused: idle, timed: tick";
         assert_eq!(actions(&file, "web").as_deref(), Some(web));
+        // Nothing sends to the mutation, so it names none of the actions that went.
+        let selected = select_platform(&file, "web", &KNOWN, &[]).unwrap();
+        assert_eq!(
+            selected.components[0].mutations[0].continuations().count(),
+            0
+        );
     }
 
     #[test]

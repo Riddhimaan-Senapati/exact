@@ -17,6 +17,11 @@ impl<T: LayoutTree> Asking<'_, T> {
         mut q: Question,
         budget: Option<&mut Budget>,
     ) -> Result<(), LayoutRefusal> {
+        #[cfg(debug_assertions)]
+        assert!(
+            self.state.txn.undone.is_none() || self.state.deferred.roots.is_empty(),
+            "a question after a rollback, before `settle` drops the first layouts it undid"
+        );
         if !self.tree.contains(q.node) {
             return Err(LayoutRefusal::UnknownNode);
         }
@@ -181,7 +186,7 @@ impl<T: LayoutTree> Asking<'_, T> {
                 CacheInput::Intrinsic(*i)
             }
         };
-        let started = self.start(work, &q, input, caller, budget);
+        let started = self.start(work, &mut q, input, caller, budget);
         if started.is_err() {
             input.release(&self.state.arena);
         }
@@ -193,8 +198,8 @@ impl<T: LayoutTree> Asking<'_, T> {
     fn start(
         &mut self,
         work: &mut Work,
-        q: &Question,
-        input: CacheInput,
+        q: &mut Question,
+        mut input: CacheInput,
         caller: Option<Caller>,
         budget: Option<&mut Budget>,
     ) -> Result<(), LayoutRefusal> {
@@ -266,6 +271,14 @@ impl<T: LayoutTree> Asking<'_, T> {
                         return Ok(());
                     }
                 }
+            }
+            // These two find both widths, so they are asked for both, and the answer serves
+            // either question. A flex container and a text can leave out the minimum.
+            if let (Solver::Block | Solver::Grid, QuestionKind::Intrinsic(asked)) =
+                (q.solver, &mut q.kind)
+            {
+                asked.max_content_only = false;
+                input = CacheInput::Intrinsic(*asked);
             }
             let framed = if let Some(framed) = self.registry.configured_frame(q) {
                 (framed?, false)
@@ -405,6 +418,8 @@ impl<T: LayoutTree> Asking<'_, T> {
         // that they read can be older than a resize that waits: an edit then climbs further.
         let collecting = self.state.deferred.collecting.take();
         self.state.txn.framed |= collecting.is_some();
+        // The fast run records the answer. A rollback drops that record if it still waits.
+        self.state.txn.note_cached(node);
         let answer = self.answer_whole(work, q, budget);
         self.state.deferred.collecting = collecting;
         let run = core::mem::replace(&mut self.state.last_root_run_serial, last_run);

@@ -1,5 +1,6 @@
 //! The flexible lengths of a line (CSS Flexbox 1 §9.7), and the automatic minimums (§4.5) that
 //! are measured only where the line needs them.
+use super::grower::holds_zero_basis;
 use super::images::settle_images;
 use super::support::{
     fill_deferred_minimums, height_sets_width, resolve_line_flex, reveal_held_bases,
@@ -37,7 +38,9 @@ pub(super) fn auto_min_for_opt_base(
     if min <= base {
         return Some(ZERO);
     }
-    it.is_leaf().then_some(min)
+    // After an edit the general solver takes the row: what it records of such a container lets
+    // later edits stop inside it.
+    (it.is_leaf() || !cold.edits()).then_some(min)
 }
 
 /// The automatic minimum of an item where that is over `enough`, else a size from it to
@@ -81,6 +84,11 @@ pub(super) fn resolve_line(
     budget: &mut Budget,
     depth: u8,
 ) -> Option<()> {
+    // Below negative margins, a column as tall as its content has room for its items to grow, and
+    // they share it from a basis of zero otherwise than from their contents.
+    if line.hyp_sum < 0 && m.c_inner[m.a].is_none() && holds_zero_basis(items, ctx.tree) {
+        return None;
+    }
     flex_line(line, items, capacity, m, env, ctx, cold, budget, depth)?;
     if m.has_image {
         line.reads_height = !settle_images(m, items, ctx.tree, env, cold.leaf_memos)?;

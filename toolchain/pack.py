@@ -359,6 +359,8 @@ def stage_module_guide(core, tracked):
         "modules/schema/src/local/install/audio/practice.contract",
         "modules/schema/src/local/install/documents/editor.contract",
         "modules/schema/src/local/install/maps/metro.contract",
+        "modules/schema/src/local/install/microphone/clap-along.contract",
+        "modules/schema/src/local/install/microphone/clap-along.ts",
         "modules/schema/src/local/install/midi/play-along.contract",
         "modules/schema/src/local/install/reading-text/sentence.contract",
         "toolchain/README.md", "toolchain/guides/store.md",
@@ -396,9 +398,8 @@ def stage_mac_sources(core):
         "modules/packages/webview/swift/BrowserProvider.swift",
         "modules/packages/barcode-scanner/swift/*.swift",
         "modules/packages/maps/swift/*.swift",
-        "modules/packages/clipboard/swift/Module.swift",
-        "modules/packages/clipboard/swift/ReadText.swift",
-        "modules/packages/clipboard/swift/WebURL.swift",
+        "modules/packages/clipboard/swift/*.swift",
+        "modules/packages/clipboard/swift/include/*",
         "modules/packages/contacts/swift/Contacts.swift",
         "modules/packages/device/swift/*.swift",
         "modules/packages/dictionary/swift/*.swift",
@@ -505,12 +506,15 @@ def stage_android(core, directory, commit):
         if not re.fullmatch("[0-9a-f]{64}", recipe) or dest.exists():
             raise SystemExit("toolchain.android-recipe: invalid or duplicate host recipe")
         dest.mkdir(parents=True)
-        shutil.copyfile(kit / "libexact_android.so", dest / "libexact_android.so")
+        # Only the kit of an app with sounds has the second library.
+        for library in kit.glob("libexact_*.so"):
+            shutil.copyfile(library, dest / library.name)
     for name in ("android/hybrid/build.sh", "android/hybrid/delivery.sh", "android/hybrid/kotlin.sh",
                  "android/hybrid/host-products.sh", "android/hybrid/plan-features.sh",
                  "android/hybrid/play-input.sh", "android/hybrid/package-apk.sh",
                  "android/hybrid/consumer_rules.py",
                  "android/hybrid/rust-modules.sh", "android/hybrid/sounds.sh",
+                 "android/hybrid/compile/compile-only.txt",
                  "android/hybrid/compile/ExactProtocol.kt",
                  "android/hybrid/compile/ImageResultsStub.kt",
                  "modules/packages/clipboard/android/ClipboardText.kt"):

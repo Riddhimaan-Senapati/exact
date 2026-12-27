@@ -387,6 +387,17 @@ impl Lowerer<'_> {
     ) -> Result<(), LowerError> {
         let argc = arguments(argc, span)?;
         self.record_host_call(action, asm, span);
+        if let Some(sites) = self
+            .sites
+            .as_mut()
+            .filter(|_| matches!(name, "showModal" | "close"))
+        {
+            let declared = sites.actions.get(action.0 as usize).map(|a| a.instance);
+            if let Some(instance) = sites.callee.or(declared) {
+                let at = (action, asm.position() as usize);
+                sites.dialog_commands.insert(at, instance);
+            }
+        }
         if let Some(mutation) = local_effect(self.b.plan(), name) {
             asm.send(mutation, self.b.str(name), argc);
             return Ok(());
@@ -509,8 +520,14 @@ impl Lowerer<'_> {
                     args.iter().map(Some).collect()
                 };
                 if let (true, Some(Some(Expr::List(files, _)))) = (shares, args.get(3)) {
-                    share_pictures(&root.view, files)?;
+                    check_pictures(&root.view, files, false)?;
                 }
+                let activity_state = match (source.as_str(), args.first()) {
+                    ("startActivity", Some(Some(Expr::Str(kind, _)))) => {
+                        self.cx.activity_states.get(kind).cloned()
+                    }
+                    _ => None,
+                };
                 let mut types = Vec::new();
                 for (i, arg) in args.iter().enumerate() {
                     let ty = expr::compile_or_none(self, asm, *arg, scope, locals)?;
@@ -521,6 +538,14 @@ impl Lowerer<'_> {
                         crate::tagged_enums::coerce_id(asm, &ty, want);
                     }
                     if activity {
+                        if let (1, Some(want), Ty::Record(got), Some(state)) =
+                            (i, &activity_state, &ty, arg)
+                        {
+                            if want != got {
+                                return crate::error::err("type-activity-send",
+                                    format!("startActivity received {got}. Pass the {want} record declared for this activity in app.json."), state.span());
+                            }
+                        }
                         let ty = contract_types::activity_option_type(source, i).unwrap_or(ty);
                         types.push(self.ty_id(&ty)?.0.to_string());
                     }
@@ -567,8 +592,22 @@ impl Lowerer<'_> {
             }
             // A statically bound call expands to a block whose locals drop
             // before the next statement (LLP 1089 D8).
-            Stmt::Call { args, body, .. } => {
-                self.block(action, asm, body, scope, locals, Some(args.len()))?
+            Stmt::Call {
+                action: callee,
+                args,
+                body,
+                ..
+            } => {
+                let index = self.action_names.get(callee.as_str()).copied();
+                let outer = self.sites.as_mut().map(|sites| {
+                    let own = index.and_then(|i| sites.actions.get(i)).map(|a| a.instance);
+                    std::mem::replace(&mut sites.callee, own)
+                });
+                let result = self.block(action, asm, body, scope, locals, Some(args.len()));
+                if let Some(sites) = &mut self.sites {
+                    sites.callee = outer.flatten();
+                }
+                result?
             }
             // Hosts receive records positionally, so the field names are sent
             // as arguments: `observe(name, Shape(a=x), sev)` becomes
@@ -655,6 +694,12 @@ impl Lowerer<'_> {
                 }
                 let iframe = name == "postMessage"
                     && !matches!(args.get(1), Some(Expr::Str(target, _)) if self.canvas_targets.contains(target));
+                if name == "copyImage" {
+                    check_pictures(&self.root.view, args, true)?;
+                    if let Some(sites) = &mut self.sites {
+                        sites.copy_image.get_or_insert(*span);
+                    }
+                }
                 let then = expr::command_then(args);
                 let args = expr::command_args(name, args);
                 let files = match (name.as_str(), args.as_slice()) {
@@ -662,7 +707,7 @@ impl Lowerer<'_> {
                     _ => None,
                 };
                 if let Some(Expr::List(files, _)) = files {
-                    share_pictures(&self.root.view, files)?;
+                    check_pictures(&self.root.view, files, false)?;
                 }
                 if name == "scrollIntoView" {
                     crate::collection::check_reveal(self.reveal_view, &args)?;
@@ -843,7 +888,7 @@ fn share_paths(files: &Expr) -> Vec<Span> {
 
 /// Check literal picture ids only when the expanded view has a closed set
 /// of ids. Even then, only the host can tell which pictures are mounted.
-fn share_pictures(view: &[Node], files: &[Expr]) -> Result<(), LowerError> {
+fn check_pictures(view: &[Node], files: &[Expr], copy: bool) -> Result<(), LowerError> {
     let pictures = files.iter().filter_map(|file| match file {
         Expr::Str(s, span) => Some((s.strip_prefix('#')?, *span)),
         _ => None,
@@ -897,6 +942,11 @@ fn share_pictures(view: &[Node], files: &[Expr]) -> Result<(), LowerError> {
         }
     }
     match wanted.into_iter().find(|(id, _)| !ids.contains(id)) {
+        Some((id, at)) if copy => crate::err(
+            "lower-share-picture",
+            format!(r##"`copyImage("#{id}")` names no element. Give the element to copy `id="{id}"`"##),
+            at,
+        ),
         Some((id, at)) => crate::err(
             "lower-share-picture",
             format!("`files=[\"#{id}\"]` names no element: nothing in the view has `id=\"{id}\"`, so there is no element to draw. Give the element to share `id=\"{id}\"`"),

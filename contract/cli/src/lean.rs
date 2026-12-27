@@ -21,6 +21,7 @@ mod sharing;
 pub use sharing::shared_expressions;
 
 mod components;
+mod nodes;
 pub use components::{lean_components, lean_components_path};
 
 /// Compile one source text and emit `def <name> : Contract.Program`.
@@ -323,7 +324,7 @@ impl Emitter<'_> {
 
     fn program(&mut self, name: &str) -> Result<(), CompileError> {
         let root = self.root();
-        self.check_mutations()?;
+        self.check_mutations(self.root())?;
         let types = &self.checked.types;
         let ct = &types.components[0];
         let mut o = String::new();
@@ -656,18 +657,18 @@ impl Emitter<'_> {
         Ok(format!("[{}]", resources.join(",\n    ")))
     }
 
-    fn check_mutations(&self) -> Result<(), CompileError> {
-        if let Some((_, span)) = self.root.mutations.iter().find_map(|m| m.failed.as_ref()) {
+    fn check_mutations(&self, component: &Component) -> Result<(), CompileError> {
+        if let Some((_, span)) = component.mutations.iter().find_map(|m| m.failed.as_ref()) {
             return Err(refuse(
                 "Lean cannot represent `on failed(e)`. Check the handler with a hostless test",
                 *span,
             ));
         }
         let takes = |name: &str| {
-            let action = self.root.actions.iter().find(|a| a.name == name);
+            let action = component.actions.iter().find(|a| a.name == name);
             action.is_some_and(|a| !a.params.is_empty())
         };
-        let mut thens = self.root.mutations.iter().filter_map(|m| m.then.as_ref());
+        let mut thens = component.mutations.iter().filter_map(|m| m.then.as_ref());
         if let Some((_, span)) = thens.find(|(name, _)| takes(name)) {
             return Err(refuse(
                 "Lean cannot represent a `then` action that takes the answer. Check the handler with a hostless test",
@@ -1366,116 +1367,6 @@ impl Emitter<'_> {
                     *span,
                 ))
             }
-        })
-    }
-
-    /// An element's attributes: its values, and its handlers as (event,
-    /// action, curried arguments).
-    fn attrs(
-        &self,
-        attrs: &[contract_syntax::Attr],
-    ) -> Result<(Vec<String>, Vec<String>), CompileError> {
-        let mut props = Vec::new();
-        let mut handlers = Vec::new();
-        for a in attrs {
-            match contract_lower::tags::attr_valued(&a.name, &a.value) {
-                Some(contract_lower::tags::AttrTarget::Handler(event)) => {
-                    let (action, args): (&str, &[Expr]) = match &a.value {
-                        Expr::Ident(action, _) => (action, &[]),
-                        Expr::Call(action, args, _) => (action, args),
-                        _ => return Err(refuse("a handler names an action", a.span)),
-                    };
-                    handlers.push(format!(
-                        "({}, {}, {})",
-                        string(event),
-                        string(action),
-                        list(args, |x| self.expr(x))?
-                    ));
-                }
-                _ => props.push(format!("({}, {})", string(&a.name), self.expr(&a.value)?)),
-            }
-        }
-        Ok((props, handlers))
-    }
-
-    fn nodes(&self, nodes: &[Node]) -> Result<String, CompileError> {
-        list(nodes, |n| self.node(n))
-    }
-
-    fn node(&self, n: &Node) -> Result<String, CompileError> {
-        Ok(match n {
-            Node::Element {
-                tag,
-                positional,
-                attrs,
-                children,
-                ..
-            } => {
-                let (props, handlers) = self.attrs(attrs)?;
-                format!(
-                    "(.element {} {} [{}] [{}] {})",
-                    string(tag),
-                    list(positional, |x| self.expr(x))?,
-                    props.join(", "),
-                    handlers.join(", "),
-                    self.nodes(children)?
-                )
-            }
-            Node::When {
-                tag,
-                cond,
-                then,
-                otherwise,
-                ..
-            } => format!(
-                "(.when {tag} {} {} {})",
-                self.expr(cond)?,
-                self.nodes(then)?,
-                self.nodes(otherwise)?
-            ),
-            Node::Each {
-                tag,
-                var,
-                index,
-                list: items,
-                key,
-                body,
-                ..
-            } => format!(
-                "(.each {tag} {} {} {} {} {})",
-                string(var),
-                match index {
-                    Some(i) => format!("(.some {})", string(i)),
-                    None => ".none".into(),
-                },
-                self.expr(items)?,
-                self.expr(key)?,
-                self.nodes(body)?
-            ),
-            Node::Match {
-                tag,
-                subject,
-                some,
-                none,
-                ..
-            } => format!(
-                "(.matchN {tag} {} {} {} {})",
-                self.expr(subject)?,
-                string(&some.0),
-                self.nodes(&some.1)?,
-                self.nodes(none)?
-            ),
-            Node::Use { name, span, .. } => {
-                return Err(refuse(format!("`{name}` was not expanded"), *span))
-            }
-            Node::Children { span } => return Err(refuse("`children` was not expanded", *span)),
-            Node::MatchArms { span, .. }
-            | Node::Let { span, .. }
-            | Node::WithStyle { span, .. }
-            | Node::Empty(span)
-            | Node::Section { span, .. }
-            | Node::Slot { span, .. }
-            | Node::Hole(span) => return Err(refuse("vNext node is not emitted to Lean", *span)),
         })
     }
 }

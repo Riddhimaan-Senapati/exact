@@ -14,6 +14,9 @@ pub struct ViewRegions {
     pub measured_edges: u16,
     pub generation: u32,
     pub measured: Option<alloc::rc::Rc<[[i32; 4]; 4]>>,
+    /// Whether rows keep to the readable content guide of this view, and the insets of the guide.
+    pub reads_guide: bool,
+    pub guide: Option<[i32; 4]>,
 }
 
 /// A mounted measurement can wait for publication while the style changes.
@@ -22,6 +25,7 @@ pub struct ViewReport {
     pub generation: u32,
     pub edges: u16,
     pub bands: Option<[[i32; 4]; 4]>,
+    pub guide: Option<[i32; 4]>,
 }
 
 impl ViewRegions {
@@ -527,6 +531,16 @@ pub trait LayoutDriver: core::any::Any {
         self.set_style(id, style)?;
         Ok(None)
     }
+    /// Share `to`, which differs from `from` only in its insets, and move the box. `from` is the
+    /// value the session holds. `false` changes nothing: the box needs `set_and_retain_style`.
+    fn move_box(
+        &mut self,
+        _id: SlotId,
+        _from: &ComputedStyle,
+        _to: &alloc::rc::Rc<ComputedStyle>,
+    ) -> Result<bool, CoreFault> {
+        Ok(false)
+    }
     /// One part of the text edit. While it answers `false`, repeat with the same arguments.
     fn set_text(&mut self, id: SlotId, text: &str) -> Result<bool, CoreFault>;
     /// Whether the host measures a text leaf as rendered Markdown.
@@ -613,6 +627,10 @@ pub trait LayoutDriver: core::any::Any {
     fn set_env(&mut self, env: &super::LayoutEnv) -> Result<(), CoreFault> {
         env.safe_area_units().map_or(Ok(()), |u| self.set_insets(u))
     }
+    /// Fixed content axes of this pane in layout units, before descendant layout.
+    fn pane_size(&self, _id: SlotId) -> Option<(i32, Option<i32>)> {
+        None
+    }
     /// The physical allocation supplies insets. The pane's fixed content axes
     /// after clearance supply container lengths, including before a host report.
     fn set_owner(
@@ -679,6 +697,12 @@ pub trait LayoutDriver: core::any::Any {
         _default_decorations: u8,
     ) -> Option<alloc::string::String> {
         self.glyph_lines(id)
+    }
+
+    /// Whether a line limit or an ellipsis leaves out part of this text in its settled box.
+    #[cfg(any(not(exact_core_product), exact_geometry_observers))]
+    fn cuts_text(&self, _id: SlotId) -> bool {
+        false
     }
 
     /// Update the host font/typography environment revision so cached Tier-2

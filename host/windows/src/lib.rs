@@ -47,6 +47,10 @@ pub use artwork::Artwork;
 #[cfg(feature = "fields")]
 pub mod field;
 #[cfg(feature = "forms")]
+mod fonts;
+#[cfg(feature = "forms")]
+pub use fonts::Fonts;
+#[cfg(feature = "forms")]
 pub mod forms;
 #[cfg(feature = "web")]
 pub mod frames;
@@ -604,7 +608,9 @@ impl Program {
         }
         let mut command = None;
         exact_core_plan::any_command(&plan, |name, arity| match (name, arity) {
-            ("focus" | "setLocale", 1) | ("preventDefault", 0) | ("scrollIntoView", 4) => false,
+            ("focus" | "setLocale", 1)
+            | ("preventDefault" | "stopPropagation", 0)
+            | ("scrollIntoView", 4) => false,
             #[cfg(feature = "before-unload")]
             ("close", 0) => false,
             #[cfg(feature = "resident")]
@@ -706,6 +712,9 @@ pub enum Input {
     Cancel,
     Wheel(i32, i32, f32),
     Stroke(&'static str, Held, bool),
+    /// A key that types a character, outside a field.
+    #[cfg(feature = "tray")]
+    Typed(char, Held, bool),
     #[cfg(feature = "fields")]
     FieldFocus(bool),
     #[cfg(feature = "fields")]
@@ -919,6 +928,8 @@ impl<C: Sources> Display<C> {
             .then(labels::Labels::new)
             .transpose()
             .map_err(|e| e.to_string())?;
+        #[cfg(all(windows, feature = "forms"))]
+        let labels = labels.map(|labels| labels.with_fonts(calls.fonts().cloned()));
         #[cfg(all(windows, feature = "directwrite"))]
         let platform = match &labels {
             Some(labels) => labels.platform(),

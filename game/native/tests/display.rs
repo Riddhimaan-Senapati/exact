@@ -47,6 +47,24 @@ fn quiet() -> Do {
     Do::Destroy(Kind::Texture, Handle::new(1, 1))
 }
 
+#[test]
+fn bgra_readback_returns_rgba_and_refuses_a_swapped_window() {
+    let (mut gpu, board, _notes, _surfaces) = panel(0u32, None);
+    let bgra = [19, 72, 213, 255];
+    let rgba = [213, 72, 19, 255];
+    board.lock().unwrap().bgra_picture = Some(bgra);
+    board.lock().unwrap().bgra_window = bgra;
+    let shown = gpu.show(frame(vec![present()]), true).unwrap();
+    let exact_game_native::Shown::Done(Some(bytes)) = shown else {
+        panic!("expected a picture, got {shown:?}");
+    };
+    assert_eq!(bytes, rgba);
+
+    board.lock().unwrap().bgra_window = rgba;
+    let error = gpu.show(frame(vec![present()]), true).unwrap_err();
+    assert!(error.contains("first differing pixel Some(0)"), "{error}");
+}
+
 // A submission's outcome is that submission's.
 
 fn outcomes(seed: Option<Seed>) -> Check {
@@ -694,7 +712,7 @@ fn held_producer_timings_follow_the_two_draw_ranges_in_drifts_color_pass() {
     assert_eq!(unsupported.frames, plain.frames);
     let json = held::json(&unsupported);
     assert!(
-        json.contains(r#""producer":"meshes","producer_id":1,"nanos":null,"status":"unsupported""#)
+        json.contains(r#""producer":"meshes","producer_id":1,"nanos":null,"status":"unsupported","reason":"timestamp_queries","samples":1"#)
     );
     assert!(!json.contains(r#""producer":"sprites","producer_id""#));
     std::fs::remove_file(&script).unwrap();

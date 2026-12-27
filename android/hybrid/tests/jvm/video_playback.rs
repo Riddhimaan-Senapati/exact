@@ -1,4 +1,4 @@
-//! Runs `VideoPlaybackTest.kt`, `AudioPlaybackTest.kt` and `PlaybackLevelTest.kt` on the JVM
+//! Runs `VideoPlaybackTest.kt`, `VideoPictureTest.kt`, `AudioPlaybackTest.kt` and `PlaybackLevelTest.kt` on the JVM
 //! against the real hosts.
 
 use super::tools;
@@ -20,7 +20,7 @@ pub fn check(
     let app = root.join("app/src/main/java/exact/android");
     let source = std::fs::read_to_string(root.join("tests/jvm/VideoPlaybackTest.kt")).unwrap();
     // The control bar is a constant of the build, so an app without it runs other branches. The
-    // stacked video is another, and one build has both.
+    // stacked video, part, poster and small window are others. One build has them all.
     for controls in [true, false] {
         let out = scratch.join(format!("video-controls-{controls}"));
         std::fs::create_dir_all(&out).unwrap();
@@ -46,7 +46,20 @@ pub fn check(
             .arg(&out)
             .arg(app.join("video/ExactVideoHost.kt"))
             .arg(app.join("video/VideoGeometry.kt"))
+            .arg(app.join("video/VideoPositions.kt"))
             .args(controls.then(|| app.join("video/VideoAlpha.kt")))
+            .arg(app.join(if controls {
+                "video/VideoPart.kt"
+            } else {
+                "VideoPartStub.kt"
+            }))
+            .arg(app.join(if controls {
+                "video/VideoPicture.kt"
+            } else {
+                "VideoPictureStub.kt"
+            }))
+            .args(controls.then(|| root.join("tests/jvm/VideoPictureTest.kt")))
+            .args(controls.then(|| app.join("video/VideoPoster.kt")))
             .arg(app.join("media/PlaybackService.kt"))
             .arg(app.join("media/PlayerReports.kt"))
             .arg(app.join("media/MediaSeek.kt"))
@@ -74,8 +87,9 @@ pub fn check(
             "VideoPlaybackTest",
             "AudioPlaybackTest",
             "PlaybackLevelTest",
+            "VideoPictureTest",
         ];
-        for suite in &suites[..if controls { 3 } else { 2 }] {
+        for suite in &suites[..if controls { 4 } else { 2 }] {
             let run = jdk
                 .command("java")
                 .arg("-cp")

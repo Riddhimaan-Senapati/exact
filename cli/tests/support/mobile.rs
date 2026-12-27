@@ -526,7 +526,7 @@ component Notes:
     };
     refuse(&bundled, "bundled `app.ibc`");
     let window = "supports plain windows";
-    let inputs = "Remove delivery.json";
+    let inputs = "Remove delivery.json, app.ts, worlds, surfaces and host.macos.store from";
     let native = "supports plain text";
     for file in ["delivery.json", "app.ts"] {
         refuse(&[account[0], account[1], (file, b"")], inputs);
@@ -549,6 +549,7 @@ component Notes:
             window,
         ),
         ("/worlds", json!({"game":"game"}), inputs),
+        ("/surfaces", json!({"meter":"meter_view::Meter"}), inputs),
         ("/host/macos/store", json!(true), inputs),
     ] {
         let mut config: serde_json::Value = serde_json::from_slice(manifest).unwrap();
@@ -1180,6 +1181,7 @@ component App:
     let moved = two.replace("inset-top", "inset-bottom");
     let wider = template.replace("10vw", "20vw");
     let padding = scalar.replace("24", "`${count}px`");
+    let width = padding.replace("padding-top", "width");
     let edge = padding.replace("padding-top", "border-top-width");
     let height = padding.replace("padding-top", "line-height");
     let tracks = grid.replacen("=\"2fr\"", "=(wide ? \"2fr\" : \"1fr\")", 1);
@@ -1191,6 +1193,7 @@ component App:
         (&template, wider, "width", 0, 1),
         (&two, moved, "padding-top", 0, 2),
         (&padding, edge, "border-top-width", 0, 1),
+        (&width, width.replace("width", "height"), "height", 0, 1),
         (&scalar, padding.clone(), "padding-top", 0, 1),
         (&scalar, height, "line-height", 0, 1),
         (grid, tracks, "grid-template-columns", 0, 1),

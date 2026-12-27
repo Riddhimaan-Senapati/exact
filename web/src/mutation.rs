@@ -89,6 +89,7 @@ pub(crate) fn script(
         || events::picture_lifecycle(&kinds)
         || kinds.contains(&E::Beforeunload)
         || kinds.contains(&E::Resize)
+        || kinds.contains(&E::Truncationchange)
         || kinds.contains(&E::Intersect)
         || kinds.contains(&E::Pointerdown);
     let platform = crate::resource::sources::platforms(plan);
@@ -121,6 +122,11 @@ pub(crate) fn script(
     let cap_plan = app.as_ref().unwrap_or(plan);
     crate::bindings::select_graph(cap_plan);
     crate::bindings::share_graph(cap_plan, plan);
+    // A split's page and route files share one patcher, so any route can need it.
+    let media = plan.facts.media.enabled();
+    plan.facts
+        .leaving
+        .set(crate::leaving::held(cap_plan, media));
     let instances = selection::instances(cap_plan, authored);
     let instance_slots = crate::routes::InstanceSlots::select(plan, development, instances)?;
     let flat = selection::flat(plan, census, cold);
@@ -493,6 +499,11 @@ pub(crate) fn script(
     let scoped = crate::bindings::scoped(plan) && !root_only;
     let mut head = std::mem::take(&mut js);
     let bare = delivery && crate::tx_opt::no_resources(plan, development);
+    let split_reads = if data_module {
+        crate::routes::requests::split_reads(plan)
+    } else {
+        vec![]
+    };
     let transport = crate::routes::requests::Transport {
         startup,
         eager: page.request_head.eager,
@@ -506,9 +517,10 @@ pub(crate) fn script(
         misfit: crate::resource::sources::misfit(plan),
         account: crate::admission::auth::declared(plan),
         modules: !plan.modules.is_empty(),
-        command_answers: crate::modules::command_answers(plan),
         shares: crate::commands::sends_share(plan),
+        ranges: crate::text_ranges::commits(plan),
         timeouts: plan.has_timeouts(),
+        split_reads: &split_reads,
     };
     if transport.mutations {
         stages::mutation_tables(plan, &mut js);
@@ -567,6 +579,10 @@ pub(crate) fn script(
         let template = reply_recovery(&template, reply_source, reply_cause)?;
         let template = crate::resource::request_mount(&template, plan)?;
         let template = crate::commands::turn_template(plan, &template, popovers)?;
+        let mut template = template;
+        if transport.ranges {
+            template.before("/*persist.commit*/", "seeRanges();")?;
+        }
         let template = crate::web_persist::wire_commit(!persisted_slots.is_empty(), &template)?;
         let template = checkpoint(
             &template,
@@ -592,7 +608,10 @@ pub(crate) fn script(
         if transport.shares {
             runtime.push_str(&crate::outbound::script(plan));
         }
-        crate::admission::auth::runtime(plan, census.web_auth.as_ref(), runtime)?
+        if transport.ranges {
+            runtime.push_str(&crate::text_ranges::script(plan));
+        }
+        crate::admission::auth::runtime(plan, census.web_auth.as_ref(), data_module, runtime)?
     };
     let runtime = crate::bindings::cache_turn(plan, &runtime, instances, data_module)?;
     let shaped = plan
@@ -951,6 +970,15 @@ pub(crate) fn script(
     if unbound && !census.list_windows.enabled() {
         dom = crate::resource::range_rows::unbound_dom(plan, dom)?;
     }
+    // A route continuation can mount a whole template at once (LLP 1177.022 §4.3).
+    // Index the keys without allocating pairs. Only a reused element needs to leave the map.
+    if census.split_regions && !cold && dom.contains(crate::control_emission::CLAIM_ROWS) {
+        dom.patch(
+            "new Map(rows.map(row=>[row.key,0]));",
+            "new Map;for(const row of rows)old.set(row.key,0);",
+        )?;
+        dom.before("old.delete(row.key);", "if(node)")?;
+    }
     if plan.facts.binding_graph.get() && crate::leaf_updates::text_preview(plan) {
         js.extend(include_str!("preview-text.js").lines().map(str::trim_start));
         dom.patch(
@@ -961,7 +989,8 @@ pub(crate) fn script(
     // The guard covers the whole patch, including placing and starting exits.
     crate::projection::nodes::specialize(plan, page, &mut dom)?;
     if row_hooks.holds_leaving {
-        crate::leaving::wire(&mut dom, &row_hooks, crate::viewport_list::enabled(plan))?;
+        let lists = crate::viewport_list::enabled(plan);
+        crate::leaving::wire(&mut dom, &row_hooks, lists, plan.facts.leaving.get())?;
     }
     if patch_guard {
         dom = events::guard_patch(&dom)?;
@@ -989,7 +1018,7 @@ pub(crate) fn script(
                 artwork: (cold || continued) && page.boot.rows.has_artwork(),
             },
             viewport_lists,
-            kinds.contains(&E::Intersect),
+            (kinds.contains(&E::Intersect), plan.facts.leaving.get().rows),
             (
                 crate::bindings::scoped(plan),
                 crate::resource::repeat_keys_qualified(plan, instances, census),

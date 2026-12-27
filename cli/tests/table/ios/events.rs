@@ -59,7 +59,7 @@ fn linux_and_windows_refuse_compositionstart() {
 }
 
 #[test]
-fn pointercancel_needs_the_web_windows_or_a_range_on_linux() {
+fn pointercancel_on_a_range_and_linux_limits() {
     let app = |handles: &str, around: &str| {
         format!(
             r#"component App:
@@ -93,14 +93,7 @@ fn pointercancel_needs_the_web_windows_or_a_range_on_linux() {
     };
     for host in ["web", "linux", "macos", "ios", "android", "windows"] {
         let (admitted, text) = check(host, &app(press, "gap=0"));
-        assert_eq!(
-            admitted,
-            matches!(host, "web" | "linux" | "windows"),
-            "{host} {text}"
-        );
-        for part in ["pointercancel", "the value from its last `change`"] {
-            assert_eq!(text.contains(part), !admitted, "{host} {text}");
-        }
+        assert!(admitted, "{host} {text}");
     }
     let (admitted, text) = check("linux", &app("", press));
     assert!(!admitted && text.contains("only on an `input`"), "{text}");
@@ -178,6 +171,53 @@ fn markdown_block_moves_need_a_web_or_apple_entry() {
 }
 
 #[test]
+fn grapheme_boundary_needs_an_apple_text_limit() {
+    let check = |host: &str, field: &str| {
+        let source = format!(
+            r#"component App:
+  state draft = ""
+  action edit(value: string):
+    draft = value
+  view:
+    {field} placeholder="Draft" aria-label="Draft" value=draft input=edit -exact-maxlength-boundary="grapheme"
+"#
+        );
+        run(
+            &format!("exact check {host}"),
+            &[("app.contract", source.as_bytes())],
+        )
+        .0
+        .findings
+    };
+    for host in ["ios", "macos", "web", "android", "linux", "windows"] {
+        let errors = check(host, "textarea maxlength=2");
+        if matches!(host, "ios" | "macos") {
+            assert!(errors.is_empty(), "{host} {errors:?}");
+        } else {
+            assert!(
+                errors
+                    .iter()
+                    .any(|f| f.message.contains("Remove `-exact-maxlength-boundary`")),
+                "{host} {errors:?}"
+            );
+        }
+    }
+    for field in [
+        "input",
+        "input type=\"number\" maxlength=2",
+        "input type=\"email\" multiple=true maxlength=2",
+    ] {
+        let errors = check("ios", field);
+        assert!(
+            errors
+                .iter()
+                .any(|f| f.message.contains("-exact-maxlength-boundary")),
+            "{field} {errors:?}"
+        );
+    }
+}
+
+#[test]
 fn block_handles_need_a_host_that_offers_the_moves() {
     let source = br#"component App:
   state body = "top"
@@ -201,7 +241,7 @@ fn block_handles_need_a_host_that_offers_the_moves() {
 }
 
 #[test]
-fn a_pan_with_a_condition_needs_the_web() {
+fn a_pan_with_a_condition_on_web_and_apple() {
     let check = |host: &str, pan: &str| {
         let source = format!(
             r#"component App:
@@ -225,20 +265,20 @@ fn a_pan_with_a_condition_needs_the_web() {
         run(&format!("exact check {host}"), &files).0.findings
     };
     let choice = "(drawing ? none : drag)";
-    let findings = check("web", choice);
-    assert!(findings.is_empty(), "{findings:?}");
-    for host in ["ios", "macos", "android"] {
-        assert!(check(host, "drag").is_empty(), "{host}");
+    for host in ["web", "ios", "macos"] {
         let findings = check(host, choice);
-        assert_eq!(findings.len(), 1, "{host} {findings:?}");
-        let message = &findings[0].message;
-        assert!(
-            message.contains(&format!(
-                "`{host}` cannot turn a `pan` off with a condition. Name one action in `pan=`"
-            )),
-            "{message}"
-        );
+        assert!(findings.is_empty(), "{host} {findings:?}");
     }
+    assert!(check("android", "drag").is_empty());
+    let findings = check("android", choice);
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    let message = &findings[0].message;
+    assert!(
+        message.contains(
+            "`android` cannot turn a `pan` off with a condition. Name one action in `pan=`"
+        ),
+        "{message}"
+    );
     for host in ["linux", "windows"] {
         let findings = check(host, choice);
         assert!(!findings.is_empty(), "{host}");
@@ -315,5 +355,43 @@ fn a_pan_that_starts_at_one_side_needs_the_web() {
                 .any(|f| f.message.contains("Set `-exact-pan-start` to `auto`")),
             "{wrong} {findings:?}"
         );
+    }
+}
+
+#[test]
+fn keyboard_accessory_needs_an_ios_textarea() {
+    for host in ["ios", "web", "android", "macos", "linux", "windows"] {
+        let (report, _) = run(
+            &format!("exact check {host}"),
+            &[
+                (
+                    "app.contract",
+                    br#"component App:
+  state words = ""
+  view:
+    textarea bind=words placeholder="Words" aria-label="Words" -exact-keyboard-accessory="done"
+"#,
+                ),
+                (
+                    "app.json",
+                    include_bytes!("../../../../apps/hello/app.json"),
+                ),
+            ],
+        );
+        assert_eq!(
+            report.exit_code,
+            i32::from(host != "ios"),
+            "{host} {report:?}"
+        );
+        if host != "ios" {
+            assert!(
+                report
+                    .findings
+                    .iter()
+                    .any(|d| d.message.contains("-exact-keyboard-accessory")
+                        && d.message.contains("Omit")),
+                "{host} {report:?}"
+            );
+        }
     }
 }

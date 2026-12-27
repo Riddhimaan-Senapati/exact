@@ -1061,6 +1061,7 @@ full_sources+=(
     "$java_dir/order/ChildOrder.kt"
     "$java_dir/media/PlaybackServiceStub.kt"
     "$java_dir/video/VideoGeometry.kt"
+    "$java_dir/video/VideoPositions.kt"
     "$java_dir/video/ExactVideoHost.kt"
     "$java_dir/video/ExactVideoControls.kt"
     "$java_dir/dialogs/ExactDialogHost.kt"
@@ -1073,7 +1074,7 @@ full_sources+=(
 for f in "$java_dir/predictiveback/"*.kt "$java_dir/images/"*.kt "$java_dir/tier2/"*.kt; do
     full_sources+=("$f")
 done
-full_sources+=("$hybrid_root/tests/jvm/PredictiveBackTest.kt" "$hybrid_root/tests/jvm/RouteZoomTest.kt" "$hybrid_root/tests/jvm/SharedElementsTest.kt")
+full_sources+=("$hybrid_root/tests/jvm/PredictiveBackTest.kt" "$hybrid_root/tests/jvm/RouteZoomTest.kt" "$hybrid_root/tests/jvm/PageSlideTest.kt" "$hybrid_root/tests/jvm/SharedElementsTest.kt")
 run_kotlinc "$stage/full-classes" "${full_sources[@]}"
 
 mkdir -p "$stage/jvm-stubs"
@@ -1127,6 +1128,13 @@ javac -source 17 -target 17 -cp "$android_jar" -d "$stage/flight-stubs" \
             stage.path(),
             "RouteZoomTest",
             zoom::fixture(),
+        );
+        check_changes(
+            &jdk,
+            &classpath,
+            stage.path(),
+            "PageSlideTest",
+            slide::fixture(),
         );
         let stubs = stage.path().join("flight-stubs").into_os_string();
         let paths =

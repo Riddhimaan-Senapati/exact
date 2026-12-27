@@ -19,7 +19,11 @@ use exact_plan::Plan;
 use exact_scene::{Snapshot, Text};
 
 fn host(viewport: Viewport) -> exact_core_engine::HostInputs {
-    struct Grid;
+    grid_host(viewport, None)
+}
+
+fn grid_host(viewport: Viewport, line: Option<f32>) -> exact_core_engine::HostInputs {
+    struct Grid(Option<f32>);
     impl exact_engine_api::StyledPlatform for Grid {
         fn measure(&self, r: &exact_scene::text::Measurement<'_>) -> exact_engine_api::Metrics {
             let width = match r.width {
@@ -39,14 +43,16 @@ fn host(viewport: Viewport) -> exact_core_engine::HostInputs {
             }
             exact_engine_api::Metrics::new(
                 (advance * widest as f32).min(width),
-                size * lines as f32,
+                self.0
+                    .map_or(size, |normal| r.runs[0].style.line_height.unwrap_or(normal))
+                    * lines as f32,
                 size - size / 4.,
             )
         }
     }
     exact_core_engine::HostInputs {
         viewport,
-        platform: Box::new(Grid),
+        platform: Box::new(Grid(line)),
         column: exact_kernel_style::style::metrics::Column::Web,
     }
 }
@@ -976,8 +982,8 @@ fn duo_reading_body_tracks_the_strip_without_centering_the_opposite_margin() {
     let app = include_str!("../../../apps/duo-lab/app.contract");
     let start = app.find("style ReadingBody:").unwrap();
     let end = start + app[start..].find("\nstyle ").unwrap();
-    let offsets =
-        &app[app.find("  derive gutter =").unwrap()..app.find("  action choose(").unwrap()];
+    let offsets = &app[app.find("  derive gutter =").unwrap()..];
+    let offsets = &offsets[..offsets.find("  action ").unwrap()];
     let plan = compile(&format!(
         r#"{}
 component App:
@@ -1284,6 +1290,8 @@ fn duo_fold_tab_keeps_the_selected_detail_through_close_and_reopen() {
     }
 }
 
+#[path = "layout_env_1245/display_corner.rs"]
+mod display_corner;
 #[path = "layout_env_1245/pairs.rs"]
 mod pairs;
 #[path = "layout_env_1245/text_size.rs"]
@@ -1375,6 +1383,9 @@ mod container_units;
 
 #[path = "layout_env_1245/captions.rs"]
 mod captions;
+
+#[path = "layout_env_1245/face_options.rs"]
+mod face_options;
 
 #[test]
 fn fixed_window_padding_refreshes_credit_without_changing_rows() {

@@ -227,7 +227,7 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
     func makeView() -> SessionView {
       SessionView(
         planData: planData, startURL: startURL, frame: ExactWindow.openingRect,
-        appHandle: appHandle, sessionId: 1, isPrimary: true, rooted: true)
+        appHandle: appHandle, sessionId: 1, isPrimary: true, rooted: false)
     }
     // The store can open while AppKit builds the window. The engine needs
     // the attached view's backing scale and safe area before it can open.
@@ -354,6 +354,7 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
         ("Paste", #selector(NSText.paste(_:)), "v"),
       ])
     addMacPlainPaste(to: editMenu)
+    addMacListDelete(to: editMenu)
     add(editMenu, [("Select All", #selector(NSText.selectAll(_:)), "a")])
     let windowMenu = section("Window")
     add(

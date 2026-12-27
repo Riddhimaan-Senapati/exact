@@ -86,7 +86,12 @@ fn rich_clipboard_calls_answer_on_supported_hosts() {
         ("app.contract", entry.as_bytes()),
         ("app.test.contract", &tests[..]),
     ];
-    for op in ["exact check linux", "exact test"] {
+    for op in [
+        "exact check ios",
+        "exact check macos",
+        "exact check linux",
+        "exact test",
+    ] {
         let (out, _) = run(op, &files);
         assert_eq!(out.exit_code, 0, "{op}: {:?}", out.findings);
     }
@@ -101,7 +106,7 @@ component App:
 "#;
     let ungranted =
         r#"{"app":{"id":"dev.exact.copy","name":"Copy"},"packages":["@exact/clipboard"]}"#;
-    for host in ["linux", "web"] {
+    for host in ["ios", "macos", "linux", "web"] {
         let check = |manifest: &str| {
             let files = [
                 ("app.json", manifest.as_bytes()),
@@ -122,9 +127,7 @@ component App:
         panic!()
     };
     for (host, refused, instead) in [
-        ("ios", 3, "`readText`"),
-        ("macos", 3, "`readText`"),
-        ("android", 3, "`readText`"),
+        ("android", 2, "`readText`"),
         ("windows", 3, "`copyText`"),
         ("web", 1, "asking to read it"),
     ] {
@@ -220,5 +223,145 @@ export async function linked(): Promise<boolean> {
         let files = [("app.json", ungranted.as_bytes()), files[1]];
         let (out, _) = run(&format!("exact check {host}"), &files);
         assert!(format!("{:?}", out.findings).contains("clipboard.read"));
+    }
+}
+
+const COPY: &str = include_str!("../../../modules/packages/clipboard/tests/sensitive/app.contract");
+const COPY_CONFIG: &[u8] =
+    include_bytes!("../../../modules/packages/clipboard/tests/sensitive/app.json");
+
+/// Runs a command on the app that copies HTML and a secret. Each finding must hold every part.
+fn copies(op: &str, entry: &str, found: &[&[&str]]) {
+    refuses(op, COPY_CONFIG, entry, found);
+}
+
+pub(super) fn refuses(op: &str, config: &[u8], entry: &str, found: &[&[&str]]) {
+    let files = [("app.json", config), ("app.contract", entry.as_bytes())];
+    let (out, _) = run(op, &files);
+    assert_eq!(out.findings.len(), found.len(), "{op}: {:?}", out.findings);
+    for (finding, parts) in out.findings.iter().zip(found) {
+        let text = format!("{finding:?}");
+        assert!(
+            text.contains("contract-module-target-unsupported"),
+            "{text}"
+        );
+        for part in *parts {
+            assert!(text.contains(part), "{op}: {part} is not in {text}");
+        }
+    }
+}
+
+#[test]
+fn each_host_refuses_the_clipboard_writes_that_it_lacks() {
+    for host in ["android", "linux", "web"] {
+        copies(&format!("exact check {host}"), COPY, &[]);
+    }
+    let html = "`writeHtml` from `@exact/clipboard` is not available on";
+    copies("exact check windows", COPY, &[&[html, "with `copyText`"]]);
+
+    let text = r#"use writeText as put from "@exact/clipboard"
+component App:
+  state hide = true
+  action copy:
+    put(text="314159"OPTION)
+  view:
+    button "Copy" press=copy
+"#;
+    let secret = text.replace("OPTION", ", sensitive=hide");
+    for host in ["android", "linux", "web"] {
+        copies(&format!("exact check {host}"), &secret, &[]);
+    }
+    for host in ["android", "linux", "web"] {
+        let invalid = secret.replace("sensitive=hide", "sensitive=123");
+        let files = [
+            ("app.json", COPY_CONFIG),
+            ("app.contract", invalid.as_bytes()),
+        ];
+        let (out, _) = run(&format!("exact check {host}"), &files);
+        assert_ne!(out.exit_code, 0, "{host} accepted a number for sensitive");
+    }
+    let sensitive = "Remove `sensitive` from `writeText`";
+    for host in ["ios", "macos"] {
+        let check = format!("exact check {host}");
+        copies(&check, &secret, &[&[sensitive, "works on Android"]]);
+        copies(&check, COPY, &[&[sensitive]]);
+    }
+    let marked = r#"    if page.platform == "android":
+      put(text="314159", sensitive=true)
+    else:
+      put(text="314159")"#;
+    let arms = text
+        .replace(r#"    put(text="314159"OPTION)"#, marked)
+        .replace("component App:", "type Page = { platform: string }\ncomponent App:\n  resource page = exactPage() as shape Page");
+    for host in ["android", "ios", "macos"] {
+        copies(&format!("exact check {host}"), &arms, &[]);
+    }
+    let expiring = text.replace("OPTION", ", expiresIn=60000");
+    let expiry = "Remove `expiresIn` from `writeText`";
+    for (host, why) in [
+        (
+            "android",
+            "clears the clipboard by itself after about an hour",
+        ),
+        ("macos", "has no expiry"),
+        ("linux", "has no expiry"),
+        ("web", "has no expiry"),
+    ] {
+        copies(&format!("exact check {host}"), &expiring, &[&[expiry, why]]);
+    }
+    copies("exact check ios", &expiring, &[]);
+    let local = text.replace("OPTION", ", localOnly=hide");
+    for host in ["android", "ios", "macos", "linux", "web"] {
+        copies(&format!("exact check {host}"), &local, &[]);
+    }
+    let markup = COPY.replace(r#", text="Total 42")"#, ", expiresIn=60000)");
+    copies(
+        "exact check android",
+        &markup,
+        &[&["Remove `expiresIn` from `writeHtml`"]],
+    );
+}
+
+/// The host writes plain text without a linked provider, so its record holds the text alone.
+#[test]
+fn a_plain_copy_keeps_the_hosts_own_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("app.contract");
+    std::fs::write(dir.path().join("app.json"), COPY_CONFIG).unwrap();
+    let plan = |options: &str, target: &str| {
+        let source = r#"use writeText from "@exact/clipboard"
+component App:
+  action copy:
+    writeText(text="one"OPTIONS)
+  view:
+    button "Copy" press=copy
+"#;
+        std::fs::write(&entry, source.replace("OPTIONS", options)).unwrap();
+        let contract::PortCompiled::Ordinary(plan, _) =
+            contract::compile_path_ported_for_target(&entry, target).unwrap()
+        else {
+            panic!()
+        };
+        plan
+    };
+    let package = |plan: &exact_plan::Plan| plan.str(plan.modules[0].package).to_owned();
+    let option = b"expiresIn";
+    for target in ["android", "ios", "macos", "linux", "web"] {
+        let plain = plan("", target);
+        assert_eq!(package(&plain), "@exact/clipboard");
+        assert!(!plain.encode().windows(option.len()).any(|w| w == option));
+    }
+    let secret = ", sensitive=true";
+    assert_eq!(package(&plan(secret, "android")), "local/@exact/clipboard");
+    assert_eq!(package(&plan(secret, "linux")), "@exact/clipboard");
+    let local = ", localOnly=true";
+    for (target, linked) in [
+        ("android", "@exact/clipboard"),
+        ("ios", "local/@exact/clipboard"),
+        ("macos", "local/@exact/clipboard"),
+        ("linux", "@exact/clipboard"),
+        ("web", "@exact/clipboard"),
+    ] {
+        assert_eq!(package(&plan(local, target)), linked, "{target}");
     }
 }

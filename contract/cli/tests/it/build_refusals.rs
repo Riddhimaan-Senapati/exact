@@ -2,6 +2,8 @@
 
 use super::diagnostics::{diagnostics, App};
 use std::fs;
+
+mod streams;
 const BUNDLE: &str = "app.bundle.mjs";
 const MANIFEST: &str = "app.bundle.json";
 const TS_MAP: &str = "app.bundle.mjs.map";
@@ -30,127 +32,6 @@ test "read":
     app.write("app.contract", &web);
     assert!(diagnostics(&app.run(&args), 0).is_empty());
     assert!(app.0.join("out.plan").is_file());
-}
-
-#[test]
-fn only_the_web_publisher_takes_a_websocket_source() {
-    let app = App::new("socket-target");
-    app.write(
-        "app.contract",
-        r#"type Update = {
-  message: string,
-}
-source updates() -> Update:
-  url "wss://example.test/updates"
-
-component App:
-  resource value = updates() as shape Update else empty()
-  state count = 0
-  action record:
-    count = count + 1
-  view:
-    text `${count} ${value.message}`
-"#,
-    );
-    app.write(
-        "app.json",
-        r#"{"app":{"id":"dev.exact.test","name":"Test"},
-          "grants":["net.websocket wss://example.test"],
-          "event_streams":{"value":{"on_event":"record","idle_ms":30000}}}"#,
-    );
-    let mut args = PLAIN.to_vec();
-    args.extend(["--target", "ios"]);
-    let errors = diagnostics(&app.run(&args), 1);
-    assert_eq!(errors[0]["id"], "source-line", "{errors:?}");
-    assert_eq!(errors[0]["line"], 4);
-    let message = errors[0]["message"].as_str().unwrap();
-    assert!(message.contains("`updates` requires the web publisher"));
-    assert!(!app.0.join("out.plan").exists());
-    let path = app.0.join("app.contract");
-    let web =
-        contract::compile_path_mapped_with_omissions_and_warnings(&path, false, &mut Vec::new());
-    assert_eq!(web.unwrap().0.fetches.len(), 1);
-}
-
-#[test]
-fn a_target_without_a_stream_reader_refuses_the_declaration() {
-    let app = App::new("event-stream-target");
-    let source = r#"source updates() -> string:
-  url "https://example.test/updates"
-component App:
-  resource value = updates() as shape string else empty()
-  state count = 0
-  action record:
-    count = count + 1
-  view:
-    text `${count} ${value}`
-"#;
-    app.write("app.contract", source);
-    let manifest = r#"{"app":{"id":"dev.exact.test","name":"Test"},
-      "event_streams":{"value":{"on_event":"record"}}}"#;
-    app.write("app.json", manifest);
-    for (target, read) in [
-        ("ios", true),
-        ("macos", true),
-        ("android", false),
-        ("linux", true),
-        ("windows", true),
-    ] {
-        let mut args = PLAIN.to_vec();
-        args.extend(["--target", target]);
-        let run = app.run(&args);
-        if read {
-            assert!(run.status.success(), "{target}: {run:?}");
-            continue;
-        }
-        let errors = diagnostics(&run, 1);
-        assert_eq!(errors[0]["id"], "event-stream-target", "{target}");
-        let message = errors[0]["message"].as_str().unwrap();
-        assert!(message.contains("Android") && message.contains("answers once"));
-    }
-    // A name outside the root component is an error on a native target too.
-    app.write("app.json", &manifest.replace("\"value\"", "\"other\""));
-    let mut args = PLAIN.to_vec();
-    args.extend(["--target", "ios"]);
-    let errors = diagnostics(&app.run(&args), 1);
-    let message = errors[0]["message"].as_str().unwrap();
-    assert!(message.contains("must select one declared root resource"));
-}
-
-#[test]
-fn the_accept_header_of_a_stream_selects_ndjson_and_nothing_else() {
-    let app = App::new("event-stream-accept");
-    app.write(
-        "app.json",
-        r#"{"app":{"id":"dev.exact.test","name":"Test"},
-          "event_streams":{"value":{"on_event":"record"}}}"#,
-    );
-    let rows = |header: &str| {
-        let source = format!(
-            r#"source updates(kind: string) -> string:
-  url "https://example.test/updates"
-{header}component App:
-  resource value = updates("application/x-ndjson") as shape string else empty()
-  state count = 0
-  action record:
-    count = count + 1
-  view:
-    text `${{count}} ${{value}}`
-"#
-        );
-        let plan = contract::compile(&source).unwrap();
-        contract::Manifest::read(&app.0)
-            .unwrap()
-            .native_streams(&plan, true)
-    };
-    assert_eq!(rows("").unwrap(), "value record - - 60000 0 0");
-    let ndjson = rows("  header \"accept\" \"Application/X-NDJSON\"\n");
-    assert_eq!(ndjson.unwrap(), "value record - - 60000 0 1");
-    // The build chooses the reader, so an argument cannot name the format.
-    for value in ["application/json", "{kind}"] {
-        let refusal = rows(&format!("  header \"Accept\" \"{value}\"\n")).unwrap_err();
-        assert!(refusal.contains("`application/x-ndjson`"), "{refusal}");
-    }
 }
 
 #[test]
@@ -608,6 +489,61 @@ esac
 
 #[cfg(unix)]
 #[test]
+fn the_driver_learns_that_the_sources_share_an_actor() {
+    let app = App::new("driver-actor");
+    app.write(
+        "app.contract",
+        r#"component App:
+  resource answer = countLetters("abc") as shape number
+  view:
+    text `${answer}`
+"#,
+    );
+    app.write("app.ts", "export {countLetters} from 'lookup'");
+    let tools = install_driver(&app);
+    fs::write(
+        tools.join("bin/exact-ts-build"),
+        r#"#!/bin/sh
+case "$(cat)" in
+  *'"actor":true'*'"stateless_native":false'*) why=actor ;;
+  *'"actor":false'*) why=shared ;;
+  *) why=unknown ;;
+esac
+echo '{"Err":{"code":"contract-ts-admission","message":"'$why'"}}'
+"#,
+    )
+    .unwrap();
+    let manifest = |actor: &str| {
+        app.write(
+            "app.json",
+            &format!(r#"{{"app":{{"id":"example.words","name":"Words"}}{actor}}}"#),
+        );
+    };
+    for (actor, expected) in [
+        (
+            r#","dataActor":{"scope":"session-reset","sources":["countLetters"]}"#,
+            "actor",
+        ),
+        ("", "shared"),
+    ] {
+        manifest(actor);
+        for map in [&[][..], &["--map"]] {
+            let output = std::process::Command::new(env!("CARGO_BIN_EXE_contract"))
+                .args(["build", "app.contract", "--json", "-o", "out.plan"])
+                .args(["--target", "ios"])
+                .args(map)
+                .env("EXACT_TS_TOOLS_DIR", &tools)
+                .current_dir(&app.0)
+                .output()
+                .unwrap();
+            let errors = diagnostics(&output, 1);
+            assert_eq!(errors[0]["message"], expected, "{errors:?}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn stateless_fetch_grant_warns_on_check_and_build() {
     let app = App::new("stateless-fetch");
     let tools = install_driver(&app);
@@ -798,8 +734,13 @@ component App:
         contract::reached_module_slices(&plan),
         [("@exact/maps".into(), "core".into())]
     );
+    // An app without points carries none of their records.
+    assert!(plan
+        .strings
+        .iter()
+        .all(|s| !s.contains("MapPoints") && !s.contains("MapFilter")));
     contract::check_plan_target(&plan, "ios", None, &file).unwrap();
-    for target in ["android", "linux", "windows", "tvos"] {
+    for target in ["linux", "windows", "tvos"] {
         let saved = contract::check_plan_target(&plan, target, None, &file).unwrap_err();
         assert_eq!(saved[0].id, "contract-module-target-unsupported");
         let errors = diagnostics(&build(target), 1);
@@ -821,9 +762,12 @@ component App:
           map-marker id="b" coordinate=MapCenter(latitude=10, longitude=21) label="$250""#,
     );
     app.write("app.contract", &layers);
-    assert!(String::from_utf8_lossy(&build("web").stdout).contains("styleUrl"));
+    for target in ["android", "web"] {
+        let said = String::from_utf8(build(target).stdout).unwrap();
+        assert!(said.contains("styleUrl"), "{target}: {said}");
+    }
     app.write("app.json", r#"{"app":{"id":"example.places","name":"Places"},"packages":["@exact/maps"],"config":{"@exact/maps":{"styleUrl":"/style.json"}}}"#);
-    for target in ["ios", "macos", "web"] {
+    for target in ["ios", "macos", "android", "web"] {
         diagnostics(&build(target), 0);
     }
     let placed = exact_plan::Plan::decode(&fs::read(&file).unwrap()).unwrap();
@@ -915,7 +859,7 @@ component App:
         });
         checked.map_or_else(|errors| errors[0].to_string(), |()| String::new())
     };
-    for target in ["ios", "macos", "web"] {
+    for target in ["ios", "macos", "android", "web"] {
         assert_eq!(refusal(source, target), "", "{target}");
     }
     for (from, to, says) in [
@@ -947,7 +891,232 @@ component App:
     }
     let muted = source.replace("markers=old", "markers=old mapType=\"muted\"");
     assert_eq!(refusal(&muted, "ios"), "");
-    assert!(refusal(&muted, "web").contains("styleUrl"));
+    for target in ["android", "web"] {
+        assert!(refusal(&muted, target).contains("styleUrl"), "{target}");
+    }
+}
+
+#[test]
+fn a_map_takes_points_from_a_file() {
+    use exact_module_schema::local::maps::Level;
+    let app = App::new("map-points");
+    app.write("app.json", r#"{"app":{"id":"example.shops","name":"Shops"},"packages":["@exact/maps"],"config":{"@exact/maps":{"styleUrl":"/style.json"}}}"#);
+    let point = |more: &str| {
+        format!(
+            r#"{{"type":"FeatureCollection","features":[{{"type":"Feature"{more},"geometry":{{"type":"Point","coordinates":[2,1]}},"properties":{{}}}}]}}"#
+        )
+    };
+    app.write("assets/shops.geojson", &point(r#","id":"a""#));
+    app.write("assets/unnamed.geojson", &point(""));
+    let source = r##"use Map, MapCenter, MapFilter from "@exact/maps"
+component App:
+  state chosen = ""
+  state kinds: string[] = []
+  action choose(id: string):
+    chosen = id
+  view:
+    map center=MapCenter(latitude=1, longitude=2) zoom=12 width=300 height=320 pointpress=choose:
+      map-points src="assets/shops.geojson" cluster color="AccentColor" filter=(kinds.length == 0 ? none : some(MapFilter(property="kind", values=kinds)))
+      if chosen == "":
+        map-points src="https://example.com/more.geojson" color="light-dark(#a92d21, #ff9b90)"
+      map-marker id="home" coordinate=MapCenter(latitude=1, longitude=2) label="Home"
+"##;
+    let path = app.0.join("app.contract");
+    let check = |source: &str, target: &str| {
+        app.write("app.contract", source);
+        let mut session = contract::CompileSession::default();
+        let checked = session.check_target(&path, Some(target), &mut Default::default());
+        let contract::PortCompiled::Ordinary(plan, map) = checked.map_err(|e| e[0].to_string())?
+        else {
+            unreachable!("the app has no port");
+        };
+        contract::check_plan_target(&plan, target, Some(&map), &path)
+            .map_err(|e| e[0].to_string())?;
+        Ok::<_, String>(Level::of(&plan))
+    };
+    for target in ["android", "web"] {
+        assert_eq!(check(source, target), Ok(Level::Points), "{target}");
+    }
+    for target in ["ios", "macos"] {
+        assert_eq!(check(source, target), Ok(Level::Points), "{target}");
+        let without: Vec<_> = source
+            .lines()
+            .filter(|l| !l.contains("map-points"))
+            .collect();
+        let without = without.join("\n").replace("if chosen == \"\":", "if chosen == \"\":\n        map-marker id=\"b\" coordinate=MapCenter(latitude=1, longitude=3) label=\"B\"");
+        assert_eq!(check(&without, target), Ok(Level::Layers), "{target}");
+    }
+    for (from, to, says) in [
+        ("shops.geojson", "none.geojson", "not a file of the app"),
+        (
+            "assets/shops.geojson",
+            "/assets/shops.geojson",
+            "not a file of the app",
+        ),
+        ("shops.geojson", "unnamed.geojson", "Feature 1 needs an id"),
+        ("https://example.com", "http://example.com", "https://"),
+        (r#""AccentColor""#, r#""red""#, "light-dark()"),
+        ("values=kinds", "values=chosen", "values"),
+        ("src=\"assets/shops.geojson\"", "", "src"),
+        (" cluster color", " cluster id=\"a\" color", "id"),
+    ] {
+        let wrong = source.replacen(from, to, 1);
+        assert_ne!(wrong, source, "{from}");
+        let message = check(&wrong, "web").unwrap_err();
+        assert!(message.contains(says), "{to}: {message}");
+    }
+}
+
+/// The level of the map of an app that shows no points, and whether its plan names their records.
+fn map_without_points(
+    name: &str,
+    child: &str,
+    target: &str,
+) -> (exact_module_schema::local::maps::Level, bool) {
+    let app = App::new(name);
+    app.write("app.json", r#"{"app":{"id":"example.shops","name":"Shops"},"packages":["@exact/maps"],"config":{"@exact/maps":{"styleUrl":"/style.json"}}}"#);
+    app.write(
+        "assets/shops.geojson",
+        r#"{"type":"FeatureCollection","features":[]}"#,
+    );
+    let source = r#"use Map, MapCenter from "@exact/maps"
+component App:
+  state points = 100
+  view:
+    column:
+      map center=MapCenter(latitude=1, longitude=2) zoom=12 width=300 height=320CHILD
+      text `Earn ${points} points`
+"#;
+    app.write("app.contract", &source.replace("CHILD", child));
+    let path = app.0.join("app.contract");
+    let mut session = contract::CompileSession::default();
+    let checked = session.check_target(&path, Some(target), &mut Default::default());
+    let contract::PortCompiled::Ordinary(plan, map) = checked.unwrap() else {
+        unreachable!("the app has no port");
+    };
+    contract::check_plan_target(&plan, target, Some(&map), &path).unwrap();
+    let named = plan
+        .strings
+        .iter()
+        .any(|s| s.contains("MapFilter") || s.contains("MapUser"));
+    (exact_module_schema::local::maps::Level::of(&plan), named)
+}
+
+#[test]
+fn points_in_a_branch_that_never_shows_link_no_code() {
+    let child = ":\n        if false:\n          map-points src=\"assets/shops.geojson\"";
+    for target in ["ios", "macos", "android", "web"] {
+        let (level, _) = map_without_points("map-points-hidden", child, target);
+        assert_eq!(
+            level,
+            exact_module_schema::local::maps::Level::Camera,
+            "{target}"
+        );
+    }
+}
+
+#[test]
+fn the_word_points_brings_no_records_of_points() {
+    let (_, named) = map_without_points("map-points-word", "", "web");
+    assert!(!named);
+}
+
+#[test]
+fn maps_draw_a_supplied_position_on_every_provider() {
+    use exact_module_schema::local::maps::Level;
+    let app = App::new("map-user");
+    app.write("app.json", r#"{"app":{"id":"example.position","name":"Position"},"packages":["@exact/maps"],"config":{"@exact/maps":{"styleUrl":"https://example.com/style.json"}}}"#);
+    let path = app.write(
+        "app.contract",
+        "use Places from \"./places.contract\"\ncomponent App:\n  view:\n    Places()\n",
+    );
+    let source = r#"use Map, MapCenter from "@exact/maps"
+type Page = { platform: string }
+component Places:
+  resource page = exactPage() as shape Page
+  derive center = MapCenter(latitude=1, longitude=2)
+  view:
+    map center=center zoom=12 width=300 height=320:
+      if page.platform == "web":
+        map-user center=center accuracy=400 heading=90
+      else:
+        map-marker id="me" coordinate=center label="Me"
+"#;
+    let check = |program: &str, target: &str| {
+        app.write("places.contract", program);
+        let mut session = contract::CompileSession::new();
+        let compiled = session.check_target(&path, Some(target), &mut Default::default())?;
+        let contract::PortCompiled::Ordinary(plan, map) = compiled else {
+            unreachable!()
+        };
+        contract::check_plan_target(&plan, target, Some(&map), &path)?;
+        Ok::<_, Vec<contract::CompileError>>(plan)
+    };
+    let web = check(source, "web").unwrap();
+    assert_eq!(Level::of(&web), Level::User);
+    assert!(!web.strings.iter().any(|s| s.contains("MapFilter")));
+    let unguarded = source
+        .replace("  resource page = exactPage() as shape Page\n", "")
+        .replace("page.platform == \"web\"", "true");
+    let portable = check(&unguarded, "web").unwrap();
+    for target in ["ios", "macos", "android"] {
+        assert_eq!(Level::of(&check(source, target).unwrap()), Level::Layers);
+        assert_eq!(Level::of(&check(&unguarded, target).unwrap()), Level::User);
+        contract::check_plan_target(&portable, target, None, &path).unwrap();
+    }
+    let both = source.replace(
+        "        map-user",
+        "        map-points src=\"https://example.com/places.geojson\" cluster\n        map-user",
+    );
+    assert_eq!(
+        Level::of(&check(&both, "web").unwrap()),
+        Level::PointsAndUser
+    );
+    for (from, to, says) in [
+        ("center=center accuracy", "accuracy", "center"),
+        ("heading=90", "heading=\"north\"", "heading"),
+        ("coordinate=center", "coordinate=123", "coordinate"),
+    ] {
+        let errors = check(&unguarded.replace(from, to), "web").unwrap_err();
+        assert!(
+            errors.iter().any(|e| e.message.contains(says)),
+            "{to}: {errors:?}"
+        );
+    }
+}
+
+#[test]
+fn a_fallback_to_the_whole_program_links_its_map_layers() {
+    let app = App::new("map-fallback");
+    app.write(
+        "app.json",
+        r#"{"app":{"id":"example.fog","name":"Fog"},"packages":["@exact/maps","@exact/shader"],"config":{"@exact/maps":{"styleUrl":"/style.json"}}}"#,
+    );
+    // Only the selected program sees a literal zero for renderScale and refuses it.
+    app.write(
+        "app.contract",
+        r#"use shader from "@exact/shader"
+use Map, MapCenter from "@exact/maps"
+type Page = { platform: string }
+component App:
+  resource page = exactPage() as shape Page
+  view:
+    column:
+      map center=MapCenter(latitude=1, longitude=2) zoom=12 width=300 height=320:
+        if page.platform != "web":
+          map-user center=MapCenter(latitude=1, longitude=2)
+      canvas id="fog" surface=shader(src="assets/fog.wgsl", renderScale=(page.platform == "web" ? 0 : 1)) height=80
+"#,
+    );
+    diagnostics(
+        &app.run(&["app.contract", "--target", "web", "--json", "-o", "o.plan"]),
+        0,
+    );
+    let plan = exact_plan::Plan::decode(&fs::read(app.0.join("o.plan")).unwrap()).unwrap();
+    assert_eq!(
+        exact_module_schema::local::maps::Level::of(&plan),
+        exact_module_schema::local::maps::Level::User
+    );
 }
 
 fn conditional_markers(name: &str, declarations: &str, members: &str) {

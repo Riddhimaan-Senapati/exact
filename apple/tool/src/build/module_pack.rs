@@ -43,20 +43,20 @@ impl Index {
     }
 }
 
-pub(super) fn pack(out: &Path, manifest: &HostPackManifest, simulator: bool) -> Result<()> {
+pub(super) fn pack(out: &Path, host: &HostPackManifest, sim: bool, quick: bool) -> Result<()> {
     let dir = out.join("apple/modules");
     // Exercise both directions of the registration ABI. The sample's providers,
     // registration, resources and plan are never part of the published kit.
     build_at(
-        Options::release(simulator),
+        Options::release(sim),
         ("module-host", &root().join("apps/frame/app.contract")),
         true,
         false,
         None,
-        BuildAction::ModuleHost(&dir),
+        BuildAction::ModuleHost(&dir, quick),
         None,
     )?;
-    let index = Index::read(&dir, manifest)?;
+    let index = Index::read(&dir, host)?;
     fs::write(dir.join("index.json"), serde_json::to_vec_pretty(&index)?)?;
     Ok(())
 }
@@ -272,8 +272,8 @@ fn link_app(input: LinkInput<'_>, reuse: Option<&SimulatorLink>) -> Result<()> {
         let record = local::inspect(app, plan, Target::Ios)?;
         packages.receipt = Some(serde_json::to_vec_pretty(&record)?);
     }
-    let (triple, minimum) = swift_link::deployment_target(simulator, Some(manifest))?;
-    plist.minimum_os = minimum;
+    // The stamp holds the app to the oldest iOS that the code in the host pack runs on.
+    let triple = swift_link::triple(simulator, &plist.minimum_os);
     packages.apply_plist(plist);
     let work = bundle
         .parent()
@@ -485,7 +485,7 @@ pub(super) fn compile_icon(
     Ok(())
 }
 
-fn icon_args(sdk_name: &str, minimum_os: &str, families: &[u8]) -> Vec<String> {
+pub(super) fn icon_args(sdk_name: &str, minimum_os: &str, families: &[u8]) -> Vec<String> {
     let mut args = strings(&[
         "actool",
         "--compress-pngs",

@@ -327,6 +327,14 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         });
     }
 
+    /// Keep input eligibility in step with the presenter's choice of sheet or popover.
+    pub fn report_modal_panels(&mut self, _panels: &[(Node, u32)]) {
+        #[cfg(exact_popovers)]
+        if self.view.scene.report_modal_panels(_panels) {
+            self.view.covered.clear();
+        }
+    }
+
     /// Resolve and take any queued native dialog commands for a companion publisher.
     pub fn take_companion_dialog_commands(&mut self) -> Vec<DialogCommand> {
         self.resolve_dialog_commands();
@@ -499,10 +507,14 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 .any(|&(id, modal)| self.dialog_can_open(id, false, modal))
     }
 
+    /// Whether an item opens the dialog (LLP 1259.003).
     fn is_bound(&self, node: Node) -> bool {
         #[cfg(test)]
         self.view.dialogs.bind_checks.update(|count| count + 1);
-        self.binds_dialog(node)
+        let close = self
+            .mounted_node(node)
+            .and_then(|(session, id)| session.handler_row(id, EventKind::Close));
+        close.is_some_and(|row| exact_core_plan::closes_bound_dialog(&self.plan, &row))
     }
 
     /// Whether a `close` event ends an opening whose item the state no longer holds.
@@ -565,8 +577,23 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let shown = |node: &Node| dialogs.presented.contains(node);
         dialogs.turnovers.retain_mut(|(node, turnover)| {
             if open.contains(node) {
-                // A new presentation settles every earlier one.
-                return shown(node) && *turnover != Turnover::Opening;
+                if shown(node) && *turnover != Turnover::Opening {
+                    return true;
+                }
+                // The new opening can reuse both the node and its generation. Any close
+                // already in the queue belongs to an earlier opening. Keep its FIFO turn.
+                for queued in &mut self.queue {
+                    let input = match &queued.event {
+                        Event::Shown { input, .. } => input.as_ref(),
+                        event => event,
+                    };
+                    if matches!(input, Event::Native { target, kind, .. }
+                        if target.node == *node && *kind == exact_scene::NativeEvent::Close)
+                    {
+                        queued.delivery = NativeDelivery::RetiredClose;
+                    }
+                }
+                return false;
             }
             if *turnover == Turnover::Leaving {
                 *turnover = Turnover::Opening;

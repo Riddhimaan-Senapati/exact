@@ -71,7 +71,7 @@ pub(super) fn admit(
         let fix = build_fix(platform);
         let target = match action {
             _ if resident.is_some() => origin::Target::Resident,
-            BuildAction::ModuleHost(_)
+            BuildAction::ModuleHost(..)
             | BuildAction::LinkSimulatorApp
             | BuildAction::LinkOwn(core_product::Own::Core | core_product::Own::DynamicCore)
             | BuildAction::LinkObserved(core_product::Own::Core) => origin::Target::Core,
@@ -92,19 +92,25 @@ pub(super) fn admit(
         if origin.is_some() {
             own.leave_core(manifest)?;
         }
-        let standalone = !shared_host
-            && origin.is_none()
+        let shares = !shared_host
             && selected_canvas.is_none()
             && app_worlds.is_empty()
             && !selection::app_drawers_requested(&compiled.0, app_dir, compile_only);
+        let standalone = shares && origin.is_none();
+        // Only the scene of an account origin opens the inbox.
+        let shares = shares && origin.as_ref().is_none_or(|o| o.account.is_some());
         manifest
             .admit_data_actor(standalone, development)
             .map_err(|why| Failure::finding(why, &fix))?;
         own.config.data_actor = manifest.data_actor();
-        own.config.event_streams = (manifest.native_streams(&compiled.0, standalone))
+        own.config.event_streams = (manifest.native_streams(&compiled.0, standalone, development))
             .map_err(|why| Failure::finding(why, &fix))?;
         let bytes = compiled.0.encode();
-        if origin.as_ref().is_none_or(|o| o.account_sources) {
+        if !shared_host {
+            own.config.queries = queries::ios(app_dir, manifest, &compiled.0, origin.is_some())
+                .map_err(|why| Failure::finding(why, &fix))?;
+        }
+        if own.config.queries.is_none() && origin.as_ref().is_none_or(|o| o.account_sources) {
             app_bytecode = app_bytecode::resolve(
                 app_dir,
                 &compiled.0,
@@ -114,15 +120,18 @@ pub(super) fn admit(
             )
             .map_err(|why| Failure::finding(why, &fix))?;
         }
+        if let Some(account) = origin.as_mut().filter(|o| o.account_sources) {
+            account.account_secrets = super::app_secrets(app_bytecode.as_deref());
+        }
         widgets::check(manifest, &compiled.0, standalone && development).map_err(Failure::check)?;
         if resident.is_none() && (!compile_only || manifest.json.get("share_target").is_some()) {
-            publication::check_extensions(app_dir, manifest, &compiled.0, standalone)?;
+            publication::check_extensions(app_dir, manifest, &compiled.0, shares)?;
             share_code = share_target::handler(&manifest.json, &compiled.1, true, development)
                 .map_err(Failure::check)?;
         }
         let has_world = !app_worlds.is_empty();
         reject_if!(has_world && resident.is_some() =>
-            "resident iOS sessions cannot mount declared worlds or surfaces; build a standalone iOS app instead".into());
+            Failure::check(super::resident::DRAWS_IN_RUST));
         own.set_worlds(has_world);
         if let Some(why) = canvas_refusals(&compiled.0, app_worlds).into_iter().next() {
             return Err(Failure::check(why));
@@ -171,8 +180,20 @@ pub(super) fn admit(
         }
         let check = ["exact", "check", "ios", &source.to_string_lossy()];
         (own.config.uikit.bar_menus, own.packages) = crate::admit::check_product(
-            &compiled, app_dir, has_canvas, has_world, refusals, &check,
+            &compiled,
+            app_dir,
+            has_canvas,
+            has_world,
+            (origin.is_none() && has_canvas).then_some(manifest),
+            refusals,
+            &check,
         )?;
+        own.packages
+            .check_widget_product(manifest)
+            .map_err(Failure::check)?;
+        own.packages
+            .select_share_claim(&compiled.0, &manifest.json, origin.is_some())
+            .map_err(Failure::check)?;
         if origin.as_ref().is_some_and(|o| o.account_files) {
             own.account_files = true;
             // The host keeps the files itself. The record still names what an update may call.

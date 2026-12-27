@@ -25,7 +25,9 @@ pub(super) struct Origin {
     pub(super) account: Option<String>,
     pub(super) account_images: bool,
     pub(super) account_sources: bool,
+    pub(super) account_secrets: bool,
     pub(super) account_gestures: bool,
+    pub(super) account_modal_panels: bool,
     pub(super) account_clipboard: bool,
     pub(super) account_files: bool,
     /// The app can open a second window, so its scenes share one origin (LLP 1172.009.001).
@@ -187,6 +189,7 @@ pub(super) fn select_collection(
             origin.account_files = true;
         }
         origin.account_gestures = super::swift_hooks::needs_gesture_bridge(&plan.0);
+        origin.account_modal_panels = crate::selection::modal_panels(&plan.0);
         origin.account_clipboard = exact_core_plan::clipboard_writer_required(&plan.0);
         origin.account_images = crate::selection::native(&plan.0, "Image");
         origin.account_sources = !exact_core_plan::app_sources(&plan.0).is_empty()
@@ -197,6 +200,8 @@ pub(super) fn select_collection(
             refusal(source, origin.range, "The iOS origin qualification archive does not support `paste` handlers.".into()));
         reject_if!(exact_core_plan::uses_scroll_metrics(&plan.0) =>
             refusal(source, origin.range, "The iOS origin qualification archive does not support `scrollMetrics`.".into()));
+        reject_if!(exact_apple_stamp::classify::unlinked_geometry(&plan.0).is_some() =>
+            refusal(source, origin.range, "The iOS origin qualification archive does not support `resize`, `intersect` or `truncationchange`.".into()));
         reject_if!(unsupported_dialogs(&plan.0, false) =>
             refusal(source, origin.range,
                 "The iOS origin qualification archive does not support alerts, dialogs or Back guards. \
@@ -273,9 +278,11 @@ impl Origin {
                             account: None,
                             account_images: false,
                             account_sources: false,
+                            account_secrets: false,
                             account_files: false,
                             account_windows: false,
                             account_gestures: false,
+                            account_modal_panels: false,
                             account_clipboard: false,
                         },
                     ));
