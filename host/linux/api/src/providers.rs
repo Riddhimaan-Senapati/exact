@@ -95,7 +95,7 @@ impl WindowServices {
         Self {
             features,
             lock,
-            uses: "scheduleLocal or cancelLocal",
+            uses: "scheduleLocal, cancelLocal or setAppBadge",
         }
     }
 
@@ -159,6 +159,9 @@ pub(super) fn validate(app: &App, plan: &Plan) -> Result<(), String> {
                     || match plan.str(m.declared) {
                         "scheduleLocal" => !plan.str(m.request).starts_with("schema:local:"),
                         "cancelLocal" => !plan.str(m.request).starts_with("schema:dismiss:"),
+                        "setAppBadge" | "clearAppBadge" => {
+                            !plan.str(m.request).starts_with("schema:badge:")
+                        }
                         _ => true,
                     };
             }
@@ -181,7 +184,7 @@ pub(super) fn validate(app: &App, plan: &Plan) -> Result<(), String> {
         })
     {
         return Err(
-            "Use Linux providers for the operations, streams and views of local modules, for local reminders, for the clipboard or for nearbyServices.".into(),
+            "Use Linux providers for the operations, streams and views of local modules, for local reminders and app badges, for the clipboard or for nearbyServices.".into(),
         );
     }
     if data.collection.is_some() || data.module.is_some() {

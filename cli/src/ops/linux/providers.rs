@@ -238,12 +238,12 @@ pub(super) fn describe(
 pub(super) fn check_settings(plan: &Plan, drawing: bool) -> Result<(), String> {
     if drawing {
         return Err(
-            "To use scheduleLocal or cancelLocal on Linux, omit host.linux.drawing from app.json."
+            "To use scheduleLocal, cancelLocal or setAppBadge on Linux, omit host.linux.drawing from app.json."
                 .into(),
         );
     }
     if api::services::sends(plan) {
-        return Err("To use scheduleLocal or cancelLocal on Linux, remove startActivity, updateActivity and endActivity.".into());
+        return Err("To use scheduleLocal, cancelLocal or setAppBadge on Linux, remove startActivity, updateActivity and endActivity.".into());
     }
     Ok(())
 }
@@ -461,6 +461,33 @@ export const share = (s: string): Promise<string> => writeHtml({ html: `<b>${s}<
 }
 
 #[test]
+fn seeded_an_app_draws_beside_its_modules() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let manifest = r#"{"app":{"id":"org.example.meter","name":"Meter"},"packages":["@exact/clipboard"],"grants":["clipboard.write"],"surfaces":{"meter":"meter::Meter"}}"#;
+    fs::write(root.join("app.json"), manifest).unwrap();
+    let entry = root.join("app.contract");
+    let source = r#"use writeText from "@exact/clipboard"
+component App:
+  action copy:
+    writeText(text="one")
+  view:
+    column:
+      canvas surface=meter width=100 height=40
+      button "Copy" press=copy
+"#;
+    fs::write(&entry, source).unwrap();
+    let compiled = contract::CompileSession::new()
+        .compile_path_ported_for_target(&entry, "linux")
+        .unwrap();
+    let contract::PortCompiled::Ordinary(plan, map) = compiled else {
+        panic!("the app has no collection");
+    };
+    let app = describe(&map, &plan, false, false).unwrap();
+    assert!(app.surfaces.unwrap().names.contains("meter"));
+}
+
+#[test]
 fn an_app_links_the_search_for_nearby_services() {
     let fixture =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../modules/packages/local-network/tests");
@@ -548,6 +575,9 @@ pub(super) fn link(
     }
     if api::status_item(plan) {
         features.push_str(r#"", "tray"#);
+    }
+    if app.surfaces.is_some() {
+        features.push_str(r#"", "surfaces"#);
     }
     // The sanitizer is in the package that the writer of `copyText` links, so one lockfile fits both.
     for (name, feature, package) in [
