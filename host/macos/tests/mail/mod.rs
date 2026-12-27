@@ -1108,6 +1108,10 @@ fn exercise_mail(ibex: bool) {
         concat!(
             include_str!("MailMaterials.swift"),
             "\n",
+            include_str!("MailWindowTiming.swift.inc"),
+            "\n",
+            include_str!("MailWindowInput.swift.inc"),
+            "\n}\n",
             include_str!("MailWindow.swift")
         ),
         visible,

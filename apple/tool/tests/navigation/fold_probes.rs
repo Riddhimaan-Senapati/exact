@@ -18,6 +18,8 @@ pub fn compile_applier_probe(
     fold_path: &Path,
 ) -> (PathBuf, Vec<(PathBuf, &'static str, bool)>) {
     let applier_src = fs::read_to_string(root.join("apple/swift/ApplierApply.swift")).unwrap();
+    let mount_path = root.join("apple/swift/ApplierMount.swift");
+    let mount_src = fs::read_to_string(&mount_path).unwrap();
     let applier_path = tmp.join("ApplierApply.swift");
     let no_test_ids = root.join("apple/swift/NoTestIdentifiers.swift");
     let probe_path = root.join("apple/tool/tests/navigation/FoldApplierProbe.swift");
@@ -39,7 +41,7 @@ pub fn compile_applier_probe(
     )
     .unwrap();
 
-    let compile = |applier: &Path, probe: &Path, out: &Path| {
+    let compile = |applier: &Path, mount: &Path, probe: &Path, out: &Path| {
         let res = std::process::Command::new("xcrun")
             .args(["--sdk", "iphonesimulator", "swiftc", "-parse-as-library"])
             .args(["-sdk", sdk, "-target", triple, "-swift-version", "5"])
@@ -51,7 +53,7 @@ pub fn compile_applier_probe(
             .arg("-import-objc-header")
             .arg(tmp.join("ProbeBridge.h"))
             .arg(probe_path.with_file_name("FoldClock.swift"))
-            .args([applier, fold_path, &links_path, &no_test_ids, probe])
+            .args([applier, mount, fold_path, &links_path, &no_test_ids, probe])
             .arg(tmp.join("stubs.o"))
             .arg("-o")
             .arg(out)
@@ -65,7 +67,7 @@ pub fn compile_applier_probe(
     };
 
     let base_bin = tmp.join("fold_applier_probe");
-    compile(&applier_path, &probe_path, &base_bin);
+    compile(&applier_path, &mount_path, &probe_path, &base_bin);
 
     let mut seeds = Vec::new();
     for (name, old, new, expected) in [
@@ -197,14 +199,19 @@ pub fn compile_applier_probe(
         ),
     ] {
         assert_eq!(
-            applier_src.matches(old).count(),
+            applier_src.matches(old).count() + mount_src.matches(old).count(),
             1,
             "missing ApplierApply W1 anchor {old:?}"
         );
         let seed_path = tmp.join(format!("{name}.swift"));
-        fs::write(&seed_path, applier_src.replacen(old, new, 1)).unwrap();
         let out = tmp.join(name);
-        compile(&seed_path, &probe_path, &out);
+        if mount_src.contains(old) {
+            fs::write(&seed_path, mount_src.replacen(old, new, 1)).unwrap();
+            compile(&applier_path, &seed_path, &probe_path, &out);
+        } else {
+            fs::write(&seed_path, applier_src.replacen(old, new, 1)).unwrap();
+            compile(&seed_path, &mount_path, &probe_path, &out);
+        }
         seeds.push((out, expected, true));
     }
     // Also verify omitting the reversal apply or disabling its animation fails FoldApplierProbe.
@@ -237,7 +244,7 @@ pub fn compile_applier_probe(
         let seed_probe = tmp.join(format!("{name}.swift"));
         fs::write(&seed_probe, probe_src.replacen(old, new, 1)).unwrap();
         let out = tmp.join(name);
-        compile(&applier_path, &seed_probe, &out);
+        compile(&applier_path, &mount_path, &seed_probe, &out);
         seeds.push((out, expected, true));
     }
     (base_bin, seeds)
@@ -354,6 +361,7 @@ pub fn compile_button_hatch_fold_probe(
     fold_path: &Path,
 ) -> (PathBuf, Vec<(PathBuf, &'static str, bool)>) {
     let applier_src = fs::read_to_string(root.join("apple/swift/ApplierApply.swift")).unwrap();
+    let mount_path = root.join("apple/swift/ApplierMount.swift");
     let applier_path = tmp.join("ButtonFoldApplierApply.swift");
     fs::write(&applier_path, &applier_src).unwrap();
     let no_test_ids = root.join("apple/swift/NoTestIdentifiers.swift");
@@ -469,6 +477,7 @@ void exact_session_free(void *raw) { (void)raw; }
         for file in [
             clock.as_path(),
             applier,
+            mount_path.as_path(),
             fold_path,
             links_path.as_path(),
             no_test_ids.as_path(),
