@@ -920,6 +920,8 @@ class ExactDialogHost
 typealias LabelPaint = android.text.TextPaint
 class CanvasPrimitives { fun leading(node: SceneNode, paint: LabelPaint) = 0f }
 class OwnerGate { fun post(block: Runnable) = false }
+// PlacementStub.kt names it.
+enum class DrainOutcome
 class Tier2Host {
     fun clear() {}
     fun removeNode(id: Int) {}

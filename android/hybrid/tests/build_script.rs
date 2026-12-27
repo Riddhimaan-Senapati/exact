@@ -781,7 +781,6 @@ has_text_decoration=0
 has_text_language=0
 has_scroll_clip=0
 has_hover_look=0
-has_clipboard_html=0
 has_atoms=0
 has_atom_press=0
 has_field_decorations=0
