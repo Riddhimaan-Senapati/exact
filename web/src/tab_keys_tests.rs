@@ -189,9 +189,38 @@ fn a_toolbar_or_a_grid_without_authored_keys_gets_its_keys() {
         assert_eq!(marked.count(), usize::from(widgets), "{view}");
         let page = install(script, false);
         assert_eq!(page.contains("data-exact-arrows"), widgets, "{view}");
+        assert!(!page.contains("cancelBubble"), "{view}");
         assert_eq!(page.contains("gridcell"), grids, "{view}");
         // A line comment would hide the rest of the script, whose lines are joined.
         assert!(!page.contains("/*") && !page.contains("//"), "{view}");
+    }
+}
+
+#[test]
+fn authored_widgets_need_no_grid_boundary() {
+    let compiled = group_beside_a_radio(
+        r#"row role="toolbar" keydown=hear:
+        button "First"
+        button "Next"
+        column role="grid" keydown=hear:
+          button "Cell" role="gridcell""#,
+    );
+    let page = install(select(&Plan::new(&compiled)).script.unwrap(), false);
+    assert!(!page.contains("\"grid\""), "{page}");
+}
+
+#[test]
+fn a_single_wrapped_button_needs_no_local_listener() {
+    for role in ["menu", "toolbar"] {
+        let compiled = group_beside_a_radio(&format!(
+            r#"column keydown=hear:
+        row role="{role}":
+          button "Only""#,
+        ));
+        assert!(
+            !select(&Plan::new(&compiled)).script.unwrap().local,
+            "{role}"
+        );
     }
 }
 

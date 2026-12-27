@@ -15,8 +15,8 @@ if(enters)p=menu;/*}else{*//*}menus*/
 if(!p||/*roving{*/!takes(p,i)/*}else{*/!(i%2)!=(p.ariaOrientation=="vertical")/*}roving*/||n!=document.activeElement||n.isContentEditable)return;
 /*fragment{*/
 if(!r.isConnected||!r.contains(p)||(n.closest('[data-exact-tabs]')??r.host)!==h)return;
-e.exactTabs=1;
 /*}else{*//*}fragment*/
+/*claim{*/e.exactTabs=1;/*}else{*//*}claim*/
 /*guarded{*/if(p.hasAttribute('data-exact-key'))return;/*}else{*//*}guarded*/
 /*menus{*/if(enters){
     e.preventDefault();

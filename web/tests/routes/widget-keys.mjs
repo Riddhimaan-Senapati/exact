@@ -138,7 +138,7 @@ export const widgetKeys = ({node, focus, key, canceled, settle, walk}) => {
 };
 
 /** Each arrow moves the focus once in the group that has it, and an action around the group hears it once. */
-export const wrappedGroups = ({node, focus, key, settle}, groups) => async p => {
+export const wrappedGroups = ({node, focus, key, canceled, settle}, groups) => async p => {
   const text = id => p.evaluate(`${node(id)}.textContent`);
   await p.evaluate(`document.addEventListener('focusin',()=>self.moved++)`);
   const moves = async (counter, ...steps) => {
@@ -153,6 +153,11 @@ export const wrappedGroups = ({node, focus, key, settle}, groups) => async p => 
   await focus(p, 'tab-one');
   await moves('heard', ['ArrowRight', 'tab-two'], ['ArrowRight', 'tab-three'], ['ArrowRight', 'tab-one'], ['ArrowLeft', 'tab-three']);
   if (!groups) return;
+  await focus(p, 'first');
+  await p.evaluate(`self.attempts=0;
+    ${node('next')}.addEventListener('focus',()=>{attempts++;${node('first')}.focus()})`);
+  assert.equal(await canceled(p, 'ArrowRight', 'first'), false);
+  assert.equal(await p.evaluate('attempts'), 1, 'the document must not retry a rejected focus move');
   await focus(p, 'small');
   await moves('heard', ['ArrowRight', 'medium'], ['ArrowDown', 'large'], ['ArrowLeft', 'medium']);
   await focus(p, 'open');

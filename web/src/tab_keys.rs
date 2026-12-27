@@ -40,7 +40,7 @@ pub(crate) struct Script {
     /// Exact supplies the keys of a toolbar or a grid.
     pub(crate) widgets: bool,
     pub(crate) grid: bool,
-    /// A toolbar is on the page with a grid whose keys the app writes, which can be inside it.
+    /// A grid with authored keys can sit inside a toolbar whose keys Exact supplies.
     pub(crate) own_grid: bool,
     /// The group hears the arrows itself, because an action around it can end their propagation.
     pub(crate) local: bool,
@@ -453,17 +453,18 @@ pub(crate) fn select_arms(plan: &Plan, mut arms: BTreeMap<u32, usize>) -> Select
     let supplied = &supplied - &keyed;
     let widgets = !supplied.is_empty();
     let grid = supplied.iter().any(|id| lists[id].contains("grid"));
-    let own_grid = !grid
-        && (lists.values()).any(|groups| groups.contains("toolbar"))
-        && (keyed.iter()).any(|id| lists[id].contains("grid"));
-    let local = widgets || !(&(&wrapped - &authored) - &keyed).is_empty();
+    let own_grid = widgets && !grid && keyed.iter().any(|id| lists[id].contains("grid"));
+    let mut local = false;
     let (mut keys, mut menu_ends) = (None, false);
     let menu = !automatic.is_disjoint(&held);
     for (id, groups) in lists {
         if authored.contains(&id) {
             continue;
         }
-        if roving.contains(&id) || supplied.contains(&id) {
+        let moves = roving.contains(&id) || supplied.contains(&id);
+        local |=
+            wrapped.contains(&id) && !keyed.contains(&id) && (moves || groups.contains("tablist"));
+        if moves {
             keys = Some(Keys::Roving);
             menu_ends |= groups.contains("menu");
         } else if panels.contains(&id) && keys != Some(Keys::Roving) {
@@ -493,8 +494,8 @@ pub(crate) fn select_arms(plan: &Plan, mut arms: BTreeMap<u32, usize>) -> Select
         menu_ends,
         widgets,
         grid,
-        own_grid: own_grid && keys.is_some(),
-        local: local && keys.is_some(),
+        own_grid,
+        local,
         press,
     });
     Selection {
@@ -685,6 +686,7 @@ fn install(script: Script, fragment: bool) -> String {
         ("widgets", script.widgets),
         ("grid", script.grid),
         ("fragment", fragment),
+        ("claim", fragment || script.local),
         // This part is also inside the next one, so it is selected first.
         ("ends", script.menu_ends || script.widgets),
         ("menus", menus),

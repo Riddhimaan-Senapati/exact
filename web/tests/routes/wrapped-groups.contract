@@ -22,6 +22,9 @@ component App:
           button "Open" role="menuitem" testId="open"
           button "Save" role="menuitem" testId="save"
           button "Close" role="menuitem" testId="close"
+      row role="tablist" aria-label="Pages":
+        button "First" role="tab" testId="first"
+        button "Next" role="tab" testId="next"
       row role="toolbar" aria-label="Table":
         button "Insert" popovertarget="sizes" testId="insert"
         button "Align" testId="align"
