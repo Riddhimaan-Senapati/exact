@@ -25,6 +25,87 @@ fn dynamic_named_columns_reproject_after_a_track_change() {
         &script.replace("gridTemplateColumns", "gridTemplateRows"),
         "subgrid checks",
     );
+    // An offset is a number, so the browser throws before the edit.
+    refuse(
+        page,
+        &script.replace("grid.style", "item_offset.style"),
+        "script",
+    );
+}
+
+#[test]
+fn one_axis_subgrids_inherit_names_and_keep_their_own_row() {
+    let page = |columns: &str, subgrid: &str, item: &str, expected: &str| {
+        format!(
+            r#"<style>
+              html, body {{ margin:0 }}
+              #grid {{ width:200px; display:grid; grid-template:100px / {columns} }}
+              #subgrid {{ display:grid; grid-column:1 / -1; grid-template-columns:subgrid; {subgrid} }}
+              #item {{ {item} }}
+            </style>
+            <div id="grid"><div id="subgrid"><div id="item" {expected}></div></div></div>"#
+        )
+    };
+    let edit = |columns: &str| {
+        format!(
+            "<script>checkLayout('#item', false);
+            document.getElementById('grid').style.gridTemplateColumns = '{columns}';
+            checkLayout('#item');</script>"
+        )
+    };
+    let named = "grid-column:start / end";
+    // The first column distinguishes an inherited name from an unknown one,
+    // which would select a later column.
+    admit(
+        &page(
+            "[start] 60px [end] 1fr",
+            "",
+            named,
+            r#"data-offset-x="0" data-expected-width="60" data-expected-height="100""#,
+        ),
+        &edit("[start] 60px [end] 2fr"),
+    );
+    for (columns, subgrid, item, reason) in [
+        (
+            "[start] 60px [end] 1fr",
+            "grid-column:1",
+            named,
+            "subgrid line name",
+        ),
+        (
+            "[start] 60px [end] 1fr",
+            "direction:rtl",
+            named,
+            "subgrid line name",
+        ),
+        ("60px 1fr", "", named, "subgrid projection"),
+        ("60px 1fr", "grid-template-rows:20px", "", "subgrid axes"),
+        ("60px 1fr", "grid-auto-rows:20px", "", "subgrid axes"),
+        ("60px 1fr", "align-content:start", "", "subgrid axes"),
+        ("60px 1fr", "align-self:start", "", "subgrid axes"),
+        ("60px 1fr", "", "height:101px", "subgrid row sizing"),
+        // The empty automatic column must still hold the subgrid's padding.
+        (
+            "auto 1fr",
+            "padding-left:10px",
+            "grid-column:2",
+            "subgrid tracks",
+        ),
+        (
+            "auto 1fr",
+            "column-gap:10px",
+            "grid-column:2",
+            "subgrid tracks",
+        ),
+    ] {
+        refuse(&page(columns, subgrid, item, ""), &edit(columns), reason);
+    }
+    // Anonymous text would be a second item of the parent grid.
+    refuse(
+        &page("60px 1fr", "", "", "").replace("</div></div></div>", "</div></div>word</div>"),
+        &edit("60px 1fr"),
+        "subgrid child",
+    );
 }
 
 #[test]

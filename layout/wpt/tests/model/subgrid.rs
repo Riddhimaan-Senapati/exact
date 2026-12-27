@@ -47,7 +47,7 @@ struct Area {
     edges: [LayoutUnit; 4],
     gap: [LayoutUnit; 2],
     writing: Writing,
-    allow_flexible_tracks: bool,
+    axes: [bool; 2],
 }
 
 impl Area {
@@ -56,7 +56,6 @@ impl Area {
         style: &BoxStyle,
         shared: SharedTracks,
         parent_gap: [LayoutUnit; 2],
-        allow_flexible_tracks: bool,
     ) -> Result<Self, String> {
         let mut gap = parent_gap;
         for axis in 0..2 {
@@ -74,7 +73,7 @@ impl Area {
             edges,
             gap,
             writing: style.writing,
-            allow_flexible_tracks,
+            axes: shared.axes,
         })
     }
 
@@ -88,13 +87,19 @@ impl Area {
             .chain(std::iter::repeat(&GridTrackSize::Auto))
             .skip(first as usize)
             .take((last - first) as usize);
-        if span.clone().any(|t| matches!(t, GridTrackSize::Fr(_))) {
-            if self.allow_flexible_tracks {
-                return Ok(false);
-            }
-            return Err("subgrid tracks".into());
-        }
+        let edges = outer
+            .writing
+            .logical_sides(axis)
+            .map(|side| self.edges[side]);
         let delta = self.gap[axis] - pixels(outer.gap[axis])?;
+        // Without edges or a gutter difference, an item contributes to the
+        // shared tracks exactly as it would in the parent grid.
+        if span.clone().any(|t| matches!(t, GridTrackSize::Fr(_)))
+            && edges == [LayoutUnit::ZERO; 2]
+            && delta == LayoutUnit::ZERO
+        {
+            return Ok(false);
+        }
         if span.clone().all(|t| *t == GridTrackSize::Auto) {
             // Negative gutter adjustments can change a track's minimum.
             if last - first > 1 && delta < LayoutUnit::ZERO {
@@ -102,10 +107,6 @@ impl Area {
             }
             return Ok(true);
         }
-        let edges = outer
-            .writing
-            .logical_sides(axis)
-            .map(|side| self.edges[side]);
         for (i, track) in span.enumerate() {
             // A fixed track can be narrower than the outer margin. The
             // wrapper's minimum must not transfer that deficit to an auto track.
@@ -149,6 +150,56 @@ impl Area {
             }
             if !start || !end {
                 return Err("subgrid contribution".into());
+            }
+        }
+        Ok(())
+    }
+
+    // The subgrid's own row must have the same size and position as the
+    // parent row that replaces it.
+    fn own_row(
+        &self,
+        tree: &SimpleTree,
+        key: NodeKey,
+        style: &BoxStyle,
+        outer: &BoxStyle,
+    ) -> Result<(), String> {
+        let [first, last] = self.lines[1];
+        if !self.axes[0]
+            || last - first != 1
+            || !style.grid.rows.is_empty()
+            || !style.grid_container.auto_tracks[1].is_empty()
+            || style.align_content != AlignContent::Normal
+            || !matches!(
+                style.grid_item.align_self,
+                GridAlignment::Standard(AlignSelf::Auto | AlignSelf::Normal | AlignSelf::Stretch)
+            )
+        {
+            return Err("subgrid axes".into());
+        }
+        let row = match outer.grid.rows.get(first as usize) {
+            None if outer.grid_container.auto_tracks[1].is_empty() => return Ok(()),
+            Some(GridTrackSize::Auto) => return Ok(()),
+            Some(GridTrackSize::Length(row)) => pixels(*row)? - self.edges[0] - self.edges[2],
+            _ => return Err("subgrid tracks".into()),
+        };
+        // Taller content would grow the subgrid's row but not the fixed one.
+        for &child in tree.children(key) {
+            let style = tree.style(child);
+            let mut height = style.border.top + style.border.bottom;
+            for length in [
+                style.margin[0],
+                style.margin[2],
+                style.padding[0],
+                style.padding[2],
+            ] {
+                height = height + pixels(length)?;
+            }
+            if style.size[1] != LengthValue::Auto {
+                height = height + pixels(style.size[1])?;
+            }
+            if !tree.children(child).is_empty() || height > row {
+                return Err("subgrid row sizing".into());
             }
         }
         Ok(())
@@ -246,20 +297,48 @@ struct Projection<'a> {
     elements: BTreeMap<NodeKey, &'a Resolved>,
     shared: BTreeMap<NodeKey, SharedTracks>,
     budget: Budget,
-    allow_dynamic: bool,
 }
 
 impl Projection<'_> {
-    fn placed(
+    // A subgrid that covers the parent's explicit grid in the same direction
+    // has the parent's line names (CSS Grid 2 §9).
+    fn inherit_names(
+        &self,
+        tree: &mut SimpleTree,
+        node: NodeKey,
+        root: NodeKey,
+        area: &Area,
+    ) -> Result<(), String> {
+        let names = self.elements.get(&root).ok_or("subgrid parent")?;
+        for child in tree.children(node).to_vec() {
+            let element = self.elements.get(&child).ok_or("subgrid child")?;
+            for axis in 0..2 {
+                if !area.axes[axis] || !named(&element.grid_placement_raw[axis]) {
+                    continue;
+                }
+                let outer = tree.style(root);
+                let tracks = [outer.grid.columns.len(), outer.grid.rows.len()][axis];
+                if area.lines[axis] != [0, tracks as i64] || area.writing != outer.writing {
+                    return Err("subgrid line name".into());
+                }
+                let placement = element.grid_placement(names, &outer.grid)?[axis];
+                let mut style = tree.style(child).clone();
+                style.grid_item.placement[axis] = placement;
+                tree.set_style(child, style);
+            }
+        }
+        Ok(())
+    }
+
+    fn place_unnamed(
         &mut self,
         tree: &SimpleTree,
         node: NodeKey,
         tracks: [usize; 2],
-        local: bool,
     ) -> Result<GridPlacement, String> {
         for child in tree.children(node) {
             let element = self.elements.get(child).ok_or("subgrid child")?;
-            if local && !self.allow_dynamic && element.grid_placement_raw.iter().any(named) {
+            if element.grid_placement_raw.iter().any(named) {
                 return Err("subgrid line name".into());
             }
         }
@@ -312,7 +391,17 @@ impl Projection<'_> {
         let explicit = [outer.grid.columns.len(), outer.grid.rows.len()];
         let mut pending = vec![(root, explicit, None::<Area>)];
         while let Some((node, tracks, parent)) = pending.pop() {
-            let placement = self.placed(tree, node, tracks, parent.is_some())?;
+            if tree
+                .children(node)
+                .iter()
+                .any(|child| !self.elements.contains_key(child))
+            {
+                return Err("subgrid child".into());
+            }
+            if let Some(area) = &parent {
+                self.inherit_names(tree, node, root, area)?;
+            }
+            let placement = self.place(tree, node, tracks)?;
             let mut items = placement.areas().ok_or("subgrid placement")?.peekable();
             if exports && parent.is_some() && items.peek().is_none() {
                 return Err("subgrid baseline".into());
@@ -359,7 +448,14 @@ impl Projection<'_> {
                         return Err("subgrid container".into());
                     }
                     let inherited = parent.as_ref().map_or(root_gap, |p| p.gap);
-                    let area = Area::new(lines, &style, axes, inherited, self.allow_dynamic)?;
+                    let area = Area::new(lines, &style, axes, inherited)?;
+                    if axes.axes != [true; 2] {
+                        // Peers could share a baseline with the projected items.
+                        if parent.is_some() || has_peers {
+                            return Err("subgrid axes".into());
+                        }
+                        area.own_row(tree, key, &style, tree.style(root))?;
+                    }
                     let counts = lines.map(|[start, end]| (end - start) as usize);
                     // Outside the grid, a baseline can depend on the order
                     // of whole subgrid areas, even where their cells are empty.
@@ -392,14 +488,12 @@ pub(super) fn apply(
     }
     // The additional margins below belong only to track sizing and placement.
     // A CSSOM margin read must see the author's original value.
-    let dynamic_track_update = doc.actions.iter().any(|action| {
-        matches!(action, ScriptAction::SetStyle { prop, .. } if prop == "grid-template-columns")
-    }) && doc.actions.iter().all(|action| match action {
+    let column_edits = doc.actions.iter().all(|action| match action {
         ScriptAction::ForceLayout | ScriptAction::Check { .. } => true,
         ScriptAction::SetStyle { prop, .. } => prop == "grid-template-columns",
         _ => false,
     });
-    if (!doc.actions.is_empty() && !dynamic_track_update)
+    if !column_edits
         || !doc.stable_when_logging()
         || !crate::compare::only_subtree_geometry(doc, |_, _| true, |_| true)
     {
@@ -432,21 +526,17 @@ pub(super) fn apply(
         elements,
         shared,
         budget: Budget::new(65_536),
-        allow_dynamic: dynamic_track_update,
     };
     for (root, standalone) in roots {
         let body_child = doc.elements[root]
             .parent
             .is_some_and(|i| doc.elements[i].name == "body");
+        if standalone && !body_child {
+            return Err("subgrid axes".into());
+        }
         if standalone && styles[root].display == Display::InlineGrid {
-            if !body_child {
-                return Err("subgrid axes".into());
-            }
             projection.standalone(tree, nodes[root])?;
             continue;
-        }
-        if standalone && !dynamic_track_update {
-            return Err("subgrid axes".into());
         }
         let exports = !body_child || styles[root].display == Display::InlineGrid;
         projection.project_grid(tree, nodes[root], exports)?;

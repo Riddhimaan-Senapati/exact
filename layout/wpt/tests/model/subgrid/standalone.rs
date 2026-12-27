@@ -173,7 +173,7 @@ impl Projection<'_> {
                 let tracks = (columns[1] - columns[0]) as usize;
                 child.grid.columns = vec![GridTrackSize::Auto; tracks];
                 if shared.axes[1] {
-                    let area = Area::new(lines, &child, shared, [LayoutUnit::ZERO; 2], false)?;
+                    let area = Area::new(lines, &child, shared, [LayoutUnit::ZERO; 2])?;
                     self.inherit_rows(tree, key, row_source, &area, &mut child)?;
                     next = Some((key, row_source));
                 } else if tracks == 1
@@ -299,7 +299,7 @@ impl Projection<'_> {
                 ) {
                     return Err("subgrid stretch".into());
                 }
-                let mut area = Area::new(lines, &style, shared, [LayoutUnit::ZERO; 2], false)?;
+                let mut area = Area::new(lines, &style, shared, [LayoutUnit::ZERO; 2])?;
                 // Only the first shared row has content. Edges on an empty
                 // final row would need a separate hypothetical contribution.
                 if area.edges[0] + area.edges[2] != LayoutUnit::ZERO {
@@ -353,7 +353,7 @@ impl Projection<'_> {
         let rows = area.lines[1];
         let tracks = [parent.grid.columns.len(), (rows[1] - rows[0]) as usize];
         let placement = if width == LengthValue::Auto {
-            self.placed(tree, grid, tracks, true)?
+            self.place_unnamed(tree, grid, tracks)?
         } else {
             self.word_grid(tree, grid, root)?;
             self.place(tree, grid, tracks)?
