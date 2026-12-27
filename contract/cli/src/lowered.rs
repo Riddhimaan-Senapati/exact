@@ -477,7 +477,10 @@ fn compile_loaded_once(
     }
     let tests = host.is_none() && (cx.authored_test || capture == CaptureSites::Verification);
     let streams = manifest.json.get("event_streams").is_some();
-    let native = matches!(host, Some("ios" | "macos" | "android" | "linux" | "windows"));
+    let native = matches!(
+        host,
+        Some("ios" | "macos" | "android" | "linux" | "windows")
+    );
     if streams && native {
         manifest
             .event_streams(file.components.first())
