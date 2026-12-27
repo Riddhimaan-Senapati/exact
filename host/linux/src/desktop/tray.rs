@@ -60,6 +60,9 @@ type Properties = HashMap<String, Variant>;
 /// A status item as the worker staged it.
 #[derive(Clone, PartialEq)]
 pub(super) struct Item {
+    /// The engine and login that placed the item. Another one can reuse its nodes, so a click
+    /// names the era in which the panel showed it.
+    pub era: u64,
     pub status: Status,
     /// A name in the icon theme, which the panel draws in its own colour.
     name: Option<&'static str>,
@@ -68,9 +71,21 @@ pub(super) struct Item {
 
 /// Reads the items of a staged frame. A photograph is scaled once.
 #[derive(Default)]
-pub(super) struct Reader(HashMap<(String, bool), Vec<Pixels>>);
+pub(super) struct Reader {
+    era: u64,
+    scaled: HashMap<(String, bool), Vec<Pixels>>,
+}
 
 impl Reader {
+    pub fn era(&self) -> u64 {
+        self.era
+    }
+
+    /// Clicks on the items read until now no longer count.
+    pub fn retire(&mut self) {
+        self.era += 1;
+    }
+
     pub fn read(
         &mut self,
         statuses: &[Status],
@@ -79,7 +94,7 @@ impl Reader {
         drawings: &HashMap<u32, vector::Graphic>,
         dark: bool,
     ) -> Vec<Item> {
-        let old = std::mem::take(&mut self.0);
+        let old = std::mem::take(&mut self.scaled);
         if statuses.is_empty() {
             return Vec::new();
         }
@@ -104,7 +119,7 @@ impl Reader {
             let drawn = old.get(&key).cloned();
             let drawn = drawn.unwrap_or_else(|| photo.icons(SIDES, dark, ink));
             if !drawn.is_empty() {
-                self.0.insert(key, drawn.clone());
+                self.scaled.insert(key, drawn.clone());
             }
             Some((None, drawn))
         };
@@ -114,6 +129,7 @@ impl Reader {
                 .find_map(&mut face)
                 .unwrap_or_default();
             Item {
+                era: self.era,
                 status: status.clone(),
                 name,
                 pixels,
@@ -310,10 +326,7 @@ impl Export {
                 shared.token.replace(args.child_value(0).get());
             }
             "Activate" => {
-                let button = &self.item.borrow().status.button;
-                let _ = shared
-                    .input
-                    .send(Action::Status(button.node, button.generation));
+                self.press(shared, key(&self.item.borrow().status.button));
             }
             _ => {}
         }
@@ -326,9 +339,14 @@ impl Export {
         if id == QUIT {
             return (shared.quit)();
         }
-        if let Some(((node, generation), _)) = self.rows.borrow().iter().find(|(_, n)| *n == id) {
-            let _ = shared.input.send(Action::Status(*node, *generation));
+        if let Some((row, _)) = self.rows.borrow().iter().find(|(_, n)| *n == id) {
+            self.press(shared, *row);
         }
+    }
+
+    fn press(&self, shared: &Shared, (node, generation): (u32, u32)) {
+        let era = self.item.borrow().era;
+        let _ = shared.input.send(Action::Status(era, node, generation));
     }
 
     fn call_menu(&self, shared: &Shared, method: &str, args: &Variant) -> Option<Variant> {

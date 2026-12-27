@@ -525,13 +525,16 @@ fn seeded_a_collection_has_a_status_item() {
         let send = |action| input.send(action).unwrap();
         let first = wait_for(input, pages, |f| target(f, "Added 0").is_some());
         assert!(target(&first, "Notes").is_none() && target(&first, "Add").is_none());
-        let item = &first.status[0].status;
+        let Item {
+            era, status: item, ..
+        } = &first.status[0];
+        let era = *era;
         assert_eq!(item.tip, "0 added");
         let row = |at: usize| item.menu[at].clone().unwrap();
         send(Action::Presented(first.receipt.id));
 
-        send(Action::Status(row(0).node, row(0).generation + 1));
-        send(Action::Status(row(0).node, row(0).generation));
+        send(Action::Status(era, row(0).node, row(0).generation + 1));
+        send(Action::Status(era, row(0).node, row(0).generation));
         let added = wait_for(input, pages, |f| {
             f.controls.iter().any(|c| c.name.starts_with("Note "))
         });
@@ -542,12 +545,16 @@ fn seeded_a_collection_has_a_status_item() {
         let mut asked = |ask| wait_for(input, pages, move |f| f.asked == Some(ask));
         send(Action::Press(target(&added, "Hide").unwrap()));
         asked(Ask::Hide);
-        send(Action::Status(item.button.node, item.button.generation));
+        send(Action::Status(
+            era,
+            item.button.node,
+            item.button.generation,
+        ));
         asked(Ask::Show);
         send(Action::Press(target(&added, "Blink").unwrap()));
         asked(Ask::Hide);
         asked(Ask::Show);
-        send(Action::Status(row(1).node, row(1).generation));
+        send(Action::Status(era, row(1).node, row(1).generation));
         wait_for(input, pages, |f| f.closes);
     });
 }

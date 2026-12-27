@@ -292,6 +292,8 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
         let mut pickers = input::Pickers::default();
         #[cfg(feature = "commands")]
         cache.revoke(host);
+        #[cfg(feature = "tray")]
+        icons.retire();
         let mut pending = None;
         let mut shown: ShownGround = None;
         let mut displayed = paint::Palette::default();
@@ -333,6 +335,8 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
             if let Some(port) = &mut port {
                 if epoch != ticket.epoch() {
                     epoch = ticket.epoch();
+                    #[cfg(feature = "tray")]
+                    icons.retire();
                     queued.clear();
                     pending = None;
                     shown = None;
@@ -371,6 +375,8 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
             #[cfg(feature = "account")]
             {
                 if screen.expired() {
+                    #[cfg(feature = "tray")]
+                    icons.retire();
                     // A retired screen may never paint. Its receipts and input cannot
                     // advance another engine, even if the scene starts at the same ids.
                     pending = None;
@@ -434,6 +440,8 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
             if step != Step::None {
                 changed = true;
                 if step == Step::Replace {
+                    #[cfg(feature = "tray")]
+                    icons.retire();
                     detailed = None;
                     shown = None;
                     previous = None;
@@ -798,6 +806,10 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                     host.input(action)?;
                     continue;
                 }
+                #[cfg(feature = "tray")]
+                Action::Status(issued, ..) if issued != icons.era() => continue,
+                #[cfg(all(feature = "tray", feature = "account"))]
+                Action::Status(..) if screen.expired() => continue,
                 #[cfg(feature = "tray")]
                 Action::Status(..) | Action::Kept(..) => {
                     host.input(action)?;

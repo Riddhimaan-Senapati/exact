@@ -864,8 +864,20 @@ fn seeded_a_status_item_leaves_with_the_account_and_returns() {
         let locked = wait_for(input, pages, |f| target(f, "Sign in").is_some());
         assert_eq!(tip(&locked).as_deref(), Some("Signed out"));
         send(Action::Presented(locked.receipt.id));
-        let row = locked.status[0].status.menu[0].clone().unwrap();
-        send(Action::Status(row.node, row.generation));
+        // The next screen numbers its nodes as the last one did, so only the screen tells a
+        // click that was on its way from a new one.
+        let row = |f: &Frame| f.status[0].status.menu[0].clone().unwrap();
+        assert_eq!(row(&list), row(&locked));
+        let press = |f: &Frame| Action::Status(f.status[0].era, row(f).node, row(f).generation);
+        send(press(&list));
+        send(Action::Size(530, 450));
+        let still = wait_for(input, pages, |f| f.closes || f.size == (530, 450));
+        assert!(
+            !still.closes,
+            "a click for the last account closed the window"
+        );
+        send(Action::Presented(still.receipt.id));
+        send(press(&still));
         wait_for(input, pages, |f| f.closes);
     });
 }

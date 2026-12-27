@@ -873,7 +873,7 @@ impl Display {
                 return Ok(());
             }
             #[cfg(feature = "tray")]
-            Action::Status(node, generation) => {
+            Action::Status(_, node, generation) => {
                 let mut rows = self.placed.iter().flat_map(|placed| placed.icons());
                 if !rows.any(|row| row.takes(node, generation)) {
                     return Ok(());
