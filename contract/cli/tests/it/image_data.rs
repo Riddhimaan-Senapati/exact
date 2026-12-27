@@ -72,11 +72,7 @@ fn a_source_links_the_data_url_reader_if_it_can_start_with_one() {
     ] {
         for start in ["image ", r#"video "assets/a.mp4" poster="#] {
             let view = format!("{start}{source}");
-            assert_eq!(
-                contract::uses_image_data(&compile(&view)),
-                linked,
-                "{view}"
-            );
+            assert_eq!(contract::uses_image_data(&compile(&view)), linked, "{view}");
         }
     }
 }
