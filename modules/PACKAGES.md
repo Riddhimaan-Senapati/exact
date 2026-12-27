@@ -69,8 +69,8 @@ a host that cannot link these providers.
 Standalone macOS apps without collections can display a [map](#exactmaps)
 with MapKit, embed a [browser tab](#exactwebview) and
 [translate text](#exacttranslation) on the device. Standalone iOS apps
-without collections or Canvas drawers in `data/` can display the map and
-translate text.
+without collections or Canvas drawers in `data/` can display the map,
+translate text and receive [Apple Pencil gestures](#exactpencil) on iPad.
 
 On the web and in standalone Android apps without collections, MapLibre
 draws the [map](#exactmaps). Set `config["@exact/maps"].styleUrl` in
@@ -2629,7 +2629,8 @@ Before Android 14, `isSupported` answers false and `create` and `get` answer
 
 ### `@exact/pencil`
 
-Add `"@exact/pencil"` to `packages` in `app.json` for an iOS app.
+Use a standalone iOS app without collections or Canvas drawers in `data/`.
+Add `"@exact/pencil"` to `packages` in `app.json`.
 Place one `pencil-interaction` beside the drawing surface on the active
 screen. UIKit delivers gestures while the view is visible. The Pencil
 doesn't have to touch that view. Keep tool buttons available for people

@@ -20,6 +20,7 @@ struct Gestures {
     precondition(anchor.interaction.view === anchor && anchor.interaction.delegate === anchor)
     anchor.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
     precondition(anchor.hitTest(.zero, with: nil) == nil)
+    precondition(!anchor.isAccessibilityElement)
     anchor.doubleTap(.switchEraser)
     anchor.doubleTap(.switchPrevious)
     anchor.doubleTap(.showColorPalette)
@@ -37,10 +38,12 @@ struct Gestures {
         "squeeze cancelled ignore",
         "squeeze ended runSystemShortcut",
       ])
+    anchor.pencilInteractionDidTap(anchor.interaction)
+    precondition(events.count == 8 && events[7].hasPrefix("doubleTap ended "))
     listener.destroy()
     precondition(anchor.interaction.view == nil && anchor.interaction.delegate == nil)
     anchor.doubleTap(.switchEraser)
-    precondition(events.count == 7)
+    precondition(events.count == 8)
     print("passed")
   }
 }

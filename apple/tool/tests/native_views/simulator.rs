@@ -560,19 +560,54 @@ fn pencil_interaction_requires_the_ios_provider() {
     }
 }
 
+fn pencil_plan(app: &Path) -> exact_plan::Plan {
+    let source = app.join("app.contract");
+    let built = contract::compile_path_for_build(&source, Default::default(), Some("ios")).unwrap();
+    built.compiled.0.unwrap().0
+}
+
+#[test]
+fn pencil_interaction_links_only_when_placed_on_ios() {
+    use exact_apple_tool::build::native_views::local;
+
+    let app = repo_root().join("modules/packages/pencil/tests/ink");
+    let mut placed = pencil_plan(&app);
+    let packages = local::ios(&placed, &app).unwrap();
+    assert!(packages.selected() && packages.views && !packages.calls);
+
+    let plain = contract::compile("component App:\n  view:\n    text \"Ink\"\n").unwrap();
+    let unlisted = tempfile::tempdir().unwrap();
+    for dir in [unlisted.path(), app.as_path()] {
+        let packages = local::ios(&plain, dir).unwrap();
+        assert!(!packages.selected() && !packages.views);
+    }
+
+    let refusal = local::macos(&placed, &app)
+        .err()
+        .expect("macOS linked the Pencil provider");
+    assert!(refusal.contains("pencil-interaction"), "{refusal}");
+
+    let extension = placed.views[0].extension;
+    placed.strings.set(
+        extension.0 as usize,
+        format!("schema:core:{}", "0".repeat(64)),
+    );
+    let refusal = local::ios(&placed, &app)
+        .err()
+        .expect("iOS linked a stale Pencil schema");
+    assert!(
+        refusal.contains("Recompile") && refusal.contains("@exact/pencil"),
+        "{refusal}"
+    );
+}
+
 #[test]
 #[ignore = "runs the generated Pencil provider on an iPad simulator"]
 fn pencil_interaction_delivers_typed_gestures() -> exact_apple_tool::Result<()> {
     use exact_apple_tool::{build::native_views::local, run, run_swift, strings};
     let package = repo_root().join("modules/packages/pencil");
     let app = package.join("tests/ink");
-    let built = contract::compile_path_for_build(
-        &app.join("app.contract"),
-        Default::default(),
-        Some("ios"),
-    )
-    .unwrap();
-    let plan = built.compiled.0.unwrap().0;
+    let plan = pencil_plan(&app);
     let temp = tempfile::tempdir()?;
     let out = temp.path();
     let sdk = run(
@@ -617,7 +652,7 @@ fn pencil_interaction_delivers_typed_gestures() -> exact_apple_tool::Result<()> 
         probe.display().to_string(),
     ]);
     run_swift(&args, out)?;
-    let mut device = Simulator::pad("i11569-pencil")?;
+    let mut device = Simulator::pad(&format!("pencil-{}", std::process::id()))?;
     let result = device.run_probe(&probe);
     device.delete()?;
     let output = result?;
