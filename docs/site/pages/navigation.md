@@ -91,6 +91,8 @@ component Search:
 
 The screens of a stack share the `outlet`. Here the outermost element of each one has `position="absolute"` and `inset=0`, so it fills the box around the `outlet`. A screen without them starts where the screen below it started, and is as tall as its content.
 
+The `column` around the `outlet` leaves room for the tab bar. In an app without tabs, put the `outlet` directly in `main` with `position="relative"` on `main`, as the example under [Grow a screen out of what was pressed](#grow-a-screen-out-of-what-was-pressed) does. `exact check` refuses a box between them (`lower-route-place`).
+
 This app passes `exact check` on the web, iOS, macOS, Android and Linux. For Windows, remove `empty=NoMessage`.
 
 `follow` replaces an open message at the top of the stack, so `back(nav)` returns to the list. The browser keeps its own history. After you follow links to two messages, the browser's Back button returns to the first message.
@@ -352,6 +354,14 @@ A screen under another one stays mounted and its values stay up to date. Nobody 
 
 On Android, Back on the first screen of any tab leaves the app.
 
+A screen that opens or closes on Android slides a short way in the reading direction while the old screen fades out and the new one fades in. On Android 14 and later, a Back gesture moves the screen with the finger instead, where the screen can follow it. The change shows at once in these cases:
+
+- The action replaces the screen, selects another tab or goes back more than one screen, or it sets `motion(transition="none")`.
+- One of the two screens is a sheet, a `modal` or a column of its own.
+- One of them has a text field, a video, a frame or another native view.
+- The screen that closes has a `translate`, a `rotate` or a `scale` of its own, or another place than the screen under it.
+- Animations are off in the settings of the device.
+
 On the web, Back and Forward put the page and each `scroll`, `list` or `overflow="auto"` box where the reader left it. Write `scroll-restoration="manual"` on a box that your app places itself, such as a carousel with a bound `scrollLeft`.
 
 Within the same web document, Back and Forward also return focus to the control that had it, such as the link that opened the next page. If that control is gone, hidden or disabled, focus moves to the page's first heading. An action that goes back can focus another control instead with `focus` or `selectText`, as [Sheets](#sheets) shows.
@@ -505,7 +515,15 @@ Otherwise it shows as a full page, so include a way back such as Cancel. For exa
 - An action uses `open` to show the modal route together with a parent page that was not on the screen.
 - A guard redirects to the modal route, and no page that was on the screen is left under it.
 
-On Android a modal route without `detents` covers the whole window, and so does one that shows a `video`. Keep `navigationDetent` for dialogs and popovers. On a route, iOS, macOS, Android, Linux and Windows refuse it.
+In a stack that you write with `for e in stack(nav)`, a sheet can change its height while it is open on iOS and Android. Bind `navigationSelectedDetent` on the page's outer element, the one with `navigationKey`, to one of the route's `detents`. The sheet moves when the value changes, and a person can still drag it elsewhere. To ask for the same height again, also bind `navigationDetentRequest` to a number and raise it. `navigationGrabber="visible"` or `"hidden"` shows or hides the handle:
+
+```text
+column navigationKey=`${e.id}` navigationSelectedDetent=(editing ? "large" : "medium") navigationGrabber="hidden":
+```
+
+On Android a sheet ends at the status bar and the navigation bar, also with `viewport-fit="cover"`, so `var(--exact-safe-area-inset-top)` is 0 on its pages.
+
+On Android a modal route without `detents` covers the whole window, and so does one that shows a `video`. With `viewport-fit="cover"` such a page starts under the status bar. Add `padding-top="var(--exact-safe-area-inset-top)"` to its outer element. Keep `navigationDetent` for dialogs and popovers. On a route, iOS, macOS, Android, Linux and Windows refuse it.
 
 Three other route options change the presentation.
 

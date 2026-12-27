@@ -30,7 +30,7 @@ exact dev macos
 
 The first run can take a few minutes to compile a development host. Exact reuses a compatible host across apps, and a first `app.ts`, `copyText` or sound compiles nothing. An app that needs more than that host has, such as its own Swift, `store.rs`, `wakelock` or `overflow-wrap="anywhere"`, takes a few minutes once to compile another host, and the command names what the shared one lacks. After that, edits to Contract or `app.ts` take seconds. Run `exact why macos/publication` in the app directory to see what the last build reused.
 
-The app opens in its own window and relaunches after each saved change. The keys from [Run the app](../start.md#run-the-app) work here too. Press `w` to serve the web build or `i` to add the iOS Simulator.
+The app opens in its own window and relaunches after each saved change to the app. Saving a file that the app is not built from, such as a script in its folder, leaves it running. The keys from [Run the app](../start.md#run-the-app) work here too. Press `w` to serve the web build or `i` to add the iOS Simulator.
 
 The development copy keeps its data where the built app does, in `$HOME/Library/Application Support/<app.id>`.
 
@@ -172,6 +172,8 @@ exact build macos
 
 The build writes an ad hoc signed app bundle, `.exact/build/macos/<name>.app`, which runs on the Mac that built it. It also carries features that the app does not use, so that a later edit compiles nothing. Measure the size of a `--release` build, and give others only that one. Pass `--out <dir>` to write it elsewhere. The compiled host is kept in `work` inside that directory, so keep the directory between builds. If you remove it, the next build takes minutes again. The app's icon is the largest PNG in `icons` of `app.json`, taking one with the `any` purpose first. macOS 26 and later round the corners of a full square. Earlier versions show the picture as drawn.
 
+To see in advance whether an app builds, run `exact build macos --plan`, with `--release` for a release. It works on any computer. It refuses the source that the build refuses, and lists what signing still needs.
+
 To share the app, build a release signed with a Developer ID and notarize it:
 
 ```sh
@@ -268,7 +270,7 @@ Separate the steps with `;`.
 
 | Step | What it does |
 | --- | --- |
-| `press:<testId>` | Presses a mounted, enabled button or link once. |
+| `press:<testId>` | Presses a mounted, enabled button, link, checkbox or switch once. |
 | `bench-press:<testId>:<count>` | Presses it 1 to 5000 times and times each press. |
 | `wait:<milliseconds>` | Waits for that long. |
 | `wait-for:<testId>:<milliseconds>` | Waits until the element is mounted, for 1 to 60000 milliseconds at most. |
@@ -277,13 +279,14 @@ Separate the steps with `;`.
 | `focus:<testId>`, `blur:<testId>` | Moves the focus to the element, or away from the element that has it. |
 | `select:<testId>:<value>`, `range:<testId>:<number>`, `toggle:<testId>` | Changes a menu of options, a slider, or a checkbox or switch. |
 | `shortcut:<chord>` | Presses the enabled element whose `aria-keyshortcuts` has the chord, such as `shortcut:Meta+Shift+K`. `cmd` and `command` also mean `Meta`, and case does not matter. While a field is being edited, it keeps its own keys, such as `Meta+Z` and `Meta+A`, and the step is missed. |
-| `key:<characters>`, `key:<characters>:<key code>` | Sends a key-down event to the window. |
-| `tab` | Moves the focus to the next control. |
+| `key:<characters>`, `key:<characters>:<key code>` | Sends a key-down event to the window, without modifiers. For a chord, write `shortcut:Meta+Z` in place of `key:cmd+z`. |
+| `tab`, `tab:back` | Moves the focus to the next control or the previous one, as Tab and Shift-Tab do, also in an open sheet. |
 | `back` | Goes back a page, as the toolbar’s Back button and ⌘[ do. |
 | `scroll:<testId>:<points>`, `scroll-settle:<testId>` | Scrolls to an offset, or ends the scroll. |
+| `drag:<testId>:<dx>,<dy>` | Presses the middle of the element, moves by that many points, right and down for positive numbers, and lets go. The pointer on the screen stays where it is. A slider follows the drag from its middle. The step is missed if the page is the same afterwards. It does not drag a link or a file, select text or open a menu. |
 | `hover:<testId>`, `contextmenu:<testId>` | Moves the pointer to the middle of the element, or opens its context menu there. |
 | `request-close:<testId>` | Asks an open `dialog` to close, as Escape does. |
-| `resize:<width>:<height>` | Sets the size of the window's content in points. |
+| `resize:<width>:<height>` | Sets the size of the window's content in points. The window stops at `minWidth` and `minHeight`, as for a person, and the step is then missed. |
 | `scheme:<name>` | Uses `light` or `dark`, or follows the system with any other name. |
 
 ## Capture and measure a hidden window
@@ -308,7 +311,7 @@ Send one JSON object per connection, on one line. The reply is one line of JSON.
 | Command | Result |
 | --- | --- |
 | `{"op":"snapshot","path":"/abs/out.png"}` | Writes a picture of the window, or of the sheet in front. `images_pending` is `true` if an image was still loading. The command fails while a visible game canvas has no frame at its current size, so send it again. |
-| `{"op":"resize","width":800,"height":600}` | Sets the size of the content and returns it. |
+| `{"op":"resize","width":800,"height":600}` | Sets the size of the content, no smaller than `minWidth` by `minHeight`, and returns it. |
 | `{"op":"layout","testId":"notes"}` | Returns the frame of each element with that `testId`, from the top left corner of its window or sheet. A search field in the toolbar can have a negative `y`. Leave `testId` out for every element that has one. A scroll view adds `offsetX`, `offsetY`, `contentWidth`, `contentHeight`, `viewportWidth` and `viewportHeight`. |
 | `{"op":"scroll","testId":"notes","deltaY":240}` | Scrolls by a distance in points. A positive number shows content further down, or further right in a horizontal list. Use `offset` in place of `deltaY` to go to a position. |
 | `{"op":"metrics"}` | Returns the counts and timings that `--exact-probe` writes. |

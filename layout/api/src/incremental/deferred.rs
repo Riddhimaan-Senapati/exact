@@ -65,7 +65,7 @@ impl Resize {
         self.below.iter().chain(&self.records)
     }
 
-    fn release(&self, arena: &FragmentArena) {
+    pub(super) fn release(&self, arena: &FragmentArena) {
         arena.release(self.layout);
         for rec in self.records().filter(|rec| rec.held) {
             arena.release(rec.fragment);
@@ -187,13 +187,18 @@ impl JobState {
             {
                 let at = i.checked_sub(newer.below.len());
                 let reuse = at.map_or_else(|| &mut newer.below[i], |i| &mut newer.records[i]);
+                // A general frame in `newer` can have recorded the layout as it found it again. It
+                // names no run then, or this one.
                 debug_assert!(
-                    self.caches
-                        .observation(&rec.child)
-                        .and_then(|obs| obs.accepted())
-                        != Some(rec.fragment),
-                    "a layout of a waiting pass is recorded"
+                    self.caches.observation(&rec.child).is_none_or(|obs| {
+                        obs.accepted() != Some(rec.fragment)
+                            || obs.mixed()
+                            || obs.run_serial == run.get()
+                    }),
+                    "a layout of a waiting pass is recorded with another run"
                 );
+                // Without this the box counts as laid out by an unknown run, and an edit inside
+                // it does not stop there.
                 reuse.child_run = Some(run);
                 runs.insert(run.get());
             }
@@ -302,7 +307,7 @@ impl<T: LayoutTree> Asking<'_, T> {
     }
 
     /// Records the resizes that wait. Those of earlier turns are not the open turn's to
-    /// undo: it has recorded nothing yet below a root.
+    /// undo, unless its frames have recorded already: a rollback then takes both back.
     pub(crate) fn apply_waiting(&mut self) {
         if self.state.deferred.waiting.is_empty() {
             return;
@@ -310,11 +315,17 @@ impl<T: LayoutTree> Asking<'_, T> {
         let mut waiting = core::mem::take(&mut self.state.deferred.waiting);
         waiting.sort_by_key(|resize| resize.of_turn);
         let active = self.state.txn.active;
+        let framed = active && self.state.txn.framed;
         for resize in waiting {
-            self.state.txn.active = active && resize.of_turn;
+            self.state.txn.active = active && resize.of_turn || framed;
             self.apply_records(&resize.below, Shared(0, &[], &Default::default()));
             self.apply_records(&resize.records, Shared(0, &[], &Default::default()));
-            resize.release(&self.state.arena);
+            if framed && !resize.of_turn {
+                let undo = TxnUndo::Recorded(Box::new(resize));
+                self.state.txn.undo.push(undo);
+            } else {
+                resize.release(&self.state.arena);
+            }
         }
         self.state.txn.active = active;
     }

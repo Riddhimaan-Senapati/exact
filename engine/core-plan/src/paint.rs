@@ -166,6 +166,11 @@ mod concentric;
 pub use concentric::{Concentric, Corners, Declared, Following};
 #[path = "gradients.rs"]
 mod gradients;
+#[cfg(any(
+    exact_hover_look,
+    not(any(target_os = "android", target_os = "ios", exact_no_scene_colours))
+))]
+pub mod hover;
 pub use exact_schema::gradient as shape;
 pub use gradients::{paints_layers, Gradient, LinearFill, Ramps, LAYERS};
 
@@ -587,7 +592,13 @@ enum Op {
     ClearAnims(bool),
     /// The operation of each mode, with each distinct one once.
     #[cfg(exact_theme_modes)]
-    Moded(Box<[u8]>, Box<[Op]>),
+    Moded {
+        by: Box<[u8]>,
+        ops: Box<[Op]>,
+        /// The declaration, where some of its colours follow a dial.
+        #[cfg(exact_dials)]
+        dialed: Option<Box<crate::modes::Moded>>,
+    },
     #[cfg(not(exact_core_no_std))]
     Transition(crate::presentation::CssList),
     #[cfg(not(exact_core_product))]
@@ -705,8 +716,15 @@ impl Op {
             Declaration::EmptyShadow | Declaration::Clear => Some(Self::Empty),
             #[cfg(exact_theme_modes)]
             Declaration::Moded(moded) => {
+                #[cfg(exact_dials)]
+                let dialed = (!moded.dials.is_empty()).then(|| moded.clone());
                 let ops = Vec::from(moded.values).into_iter().map(Self::from);
-                Some(Self::Moded(moded.by, ops.collect::<Option<_>>()?))
+                Some(Self::Moded {
+                    by: moded.by,
+                    ops: ops.collect::<Option<_>>()?,
+                    #[cfg(exact_dials)]
+                    dialed,
+                })
             }
             Declaration::PlaceholderColour(value) => Some(Self::Scalar(Scalar {
                 apply: |out, pair, _, _| out.placeholder = Some(pair),
@@ -732,6 +750,8 @@ type OpChunk = OnceCell<Box<[OnceCell<Op>]>>;
 struct OpSlab {
     chunks: OnceCell<Box<[OpChunk; 30]>>,
     len: Cell<u32>,
+    #[cfg(exact_dials)]
+    dials: RefCell<dialed::Filled>,
 }
 
 impl OpSlab {
@@ -742,8 +762,11 @@ impl OpSlab {
         (chunk, (pos - (8 << chunk)) as usize)
     }
 
-    fn push(&self, op: Op) -> Option<u32> {
+    #[cfg_attr(not(exact_dials), allow(unused_mut))]
+    fn push(&self, mut op: Op) -> Option<u32> {
         let index = self.len.get();
+        #[cfg(exact_dials)]
+        self.dials.borrow_mut().hold(index, &mut op);
         let (chunk, slot) = Self::loc(index);
         let chunks = self.chunks.get_or_init(Default::default);
         let slots =
@@ -805,6 +828,10 @@ impl PaintCache {
 }
 
 // After the macros that its reads use.
+#[cfg(exact_dials)]
+mod dialed;
+#[cfg(exact_dials)]
+pub(crate) use dialed::may_follow;
 mod rows;
 
 pub struct PaintRows {
@@ -941,27 +968,40 @@ fn may_read_body(p: &Plan, b: BindingsRow) -> bool {
 }
 
 fn parse_literal_op(rows: &PaintRows, p: &Plan, b: &BindingsRow, v: &Value) -> Option<Op> {
-    // A replacement plan can give a token a different linked hex value.
-    // Only fall back to the name when the product has no alias for its CSS.
+    let token = literal_token(p, v);
+    #[cfg(exact_accent_roles)]
+    let token = token.filter(|row| rows.accent != Some(row.name));
+    literal_declaration(p, v, token, |value| {
+        rows.metric
+            .and_then(|(m, col)| m(p, b, value, col))
+            .or_else(|| (rows.parse)(p, b, value))
+    })
+    .and_then(Op::from)
+}
+
+/// The token that a literal names, unless its value follows the mode.
+fn literal_token<'p>(p: &'p Plan, v: &Value) -> Option<&'p exact_plan::ThemeRow> {
     let token = v
         .as_str()
         .and_then(|s| crate::theme::entry(p, s))
         .filter(|row| row.kind != 2);
     #[cfg(exact_theme_modes)]
-    let token = token.filter(|row| !crate::modes::follows(row));
-    #[cfg(exact_accent_roles)]
-    let token = token.filter(|row| rows.accent != Some(row.name));
+    let token = token.filter(|row| !crate::modes::follows(p, row));
+    token
+}
+
+/// What `parse` answers for the value of `token`, or for `v` without one.
+fn literal_declaration(
+    p: &Plan,
+    v: &Value,
+    token: Option<&exact_plan::ThemeRow>,
+    parse: impl Fn(&Value) -> Option<Declaration>,
+) -> Option<Declaration> {
+    // A replacement plan can give a token a different linked hex value.
+    // Only fall back to the name when the product has no alias for its CSS.
     let resolved = token.map(|row| Value::str(p.str(row.value)));
     let value = resolved.as_ref().unwrap_or(v);
-    rows.metric
-        .and_then(|(m, col)| m(p, b, value, col))
-        .or_else(|| (rows.parse)(p, b, value))
-        .or_else(|| {
-            token
-                .filter(|r| r.kind == 0)
-                .and_then(|_| (rows.parse)(p, b, v))
-        })
-        .and_then(Op::from)
+    parse(value).or_else(|| token.filter(|r| r.kind == 0).and_then(|_| parse(v)))
 }
 
 fn reads_body_cold<const BOUND: bool, const DYNAMIC: bool, const ROWS: u32>(
@@ -1072,7 +1112,7 @@ fn read<'a, const BOUND: bool, const DYNAMIC: bool>(
         };
         #[cfg(exact_theme_modes)]
         let op = match op {
-            Op::Moded(by, ops) => {
+            Op::Moded { by, ops, .. } => {
                 let layout = basis.row.layout.as_ref();
                 let mode = layout.map_or(basis.core.modes().window, |layout| layout.mode);
                 ops.get(usize::from(*by.get(usize::from(mode))?))?
@@ -1094,7 +1134,7 @@ fn read<'a, const BOUND: bool, const DYNAMIC: bool>(
             #[cfg(not(exact_core_product))]
             Op::InvalidFilter => return None,
             #[cfg(exact_theme_modes)]
-            Op::Moded(..) => return None,
+            Op::Moded { .. } => return None,
             Op::Empty => {}
         }
     }
@@ -1321,6 +1361,11 @@ impl<'a> Reader<'a> {
             &self.plan.node(id),
             exact_plan::EventKind::Reorderdrop,
         ) && !crate::lists::enabled(self.plan, id)
+    }
+
+    /// Whether the list drags its tiles, all of them mounted.
+    pub fn tile_reorder(&self, declaration: u32) -> bool {
+        crate::lists::TILE_REORDER && crate::lists::is_tile_grid(self.plan, NodesId(declaration))
     }
 
     /// The innermost string identity, excluding numbered duplicate occurrences.

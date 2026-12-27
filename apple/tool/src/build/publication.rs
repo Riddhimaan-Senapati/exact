@@ -9,6 +9,7 @@ pub(super) fn check_extensions(
     plan: &exact_plan::Plan,
     standalone: bool,
 ) -> Result<()> {
+    widgets::own::check(app_dir, manifest)?;
     widgets::declared::entries(app_dir, manifest)?;
     share_target::check(&manifest.json, plan, standalone).map_err(Failure::check)
 }
@@ -29,6 +30,24 @@ pub(super) fn development_sites(
     Ok(map.development_table(plan, map.compiled_app_root())?)
 }
 
+/// Writes the tables with which a development session finds the source of an element.
+pub(super) fn stage_tables(
+    bundle: &Path,
+    app_dir: &Path,
+    map: &contract::SourceMap,
+    bytes: &[u8],
+    origin: Option<&origin::Origin>,
+    resident: bool,
+) -> Result<()> {
+    let sites = development_sites(map, bytes, origin)?;
+    fs::write(bundle.join("hello.sites"), sites)?;
+    if resident {
+        let selections = map.selection_table(bytes, app_dir)?;
+        fs::write(bundle.join("hello.selections"), selections)?;
+    }
+    Ok(())
+}
+
 /// Resolve the ID before linking because the Simulator reads its Keychain
 /// group from the executable even when the bundle has an ad hoc signature.
 pub(super) fn manifest_id(
@@ -37,7 +56,7 @@ pub(super) fn manifest_id(
     options: Options,
 ) -> Result<Option<String>> {
     let bundle = exact_apple_stamp::plist::bundle_id_override(manifest);
-    let declared = bundle.or(manifest.json["app"]["id"].as_str());
+    let declared = exact_apple_stamp::plist::declared_bundle_id(manifest);
     let id = match (action, declared) {
         (BuildAction::LinkPath { .. } | BuildAction::LinkSimulatorApp, Some(id)) => id,
         (BuildAction::LinkSimulatorApp, None) => {
@@ -500,7 +519,7 @@ pub(super) fn extension_info(
     suffix: &str,
     extension: serde_json::Value,
 ) -> serde_json::Value {
-    serde_json::json!({
+    let mut info = serde_json::json!({
         "CFBundleIdentifier": format!("{}.{suffix}", opts.bundle_id),
         "CFBundleName": name,
         "CFBundleDisplayName": opts.display_name.as_ref().unwrap_or(&opts.bundle_name),
@@ -511,7 +530,19 @@ pub(super) fn extension_info(
         "MinimumOSVersion": opts.minimum_os,
         "UIDeviceFamily": opts.device_family,
         "NSExtension": extension
-    })
+    });
+    declare_languages(&mut info, opts);
+    info
+}
+
+/// An extension or a watch app has a bundle of its own, with the languages of the app.
+pub(super) fn declare_languages(
+    info: &mut serde_json::Value,
+    opts: &exact_apple_stamp::plist::PlistOptions,
+) {
+    if let Some(info) = info.as_object_mut() {
+        info.extend(exact_apple_stamp::plist::language_keys(&opts.languages));
+    }
 }
 
 pub(super) fn write_pretty(path: impl AsRef<Path>, value: &impl Serialize) -> Result<()> {
@@ -693,7 +724,7 @@ pub(super) fn verify_executable_markers(
         ),
         (
             "sceneDidBecomeActive",
-            index.has_root("sceneDidBecomeActive"),
+            expect.development && index.has_root("sceneDidBecomeActive"),
             expect.development,
         ),
         ("org.exact.skeleton", has_skeleton, expect.observed),

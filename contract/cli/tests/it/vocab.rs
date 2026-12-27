@@ -504,6 +504,7 @@ fn contextual_attributes_are_refused_elsewhere() {
             "view",
             r#"-exact-fallback-title="Close""#,
         ),
+        ("-exact-max-zoom", "view", "-exact-max-zoom=4"),
         (
             "-exact-lift-shape",
             "view",
@@ -523,6 +524,9 @@ fn contextual_attributes_are_refused_elsewhere() {
         ("dragstart", "view", "dragstart=done"),
         ("dragend", "view", "dragend=done"),
         (policy, "view", pauses.as_str()),
+        ("alpha", "view", "alpha=\"stacked\""),
+        ("startTime", "view", "startTime=1"),
+        ("endTime", "view", "endTime=1"),
         (
             "metadata",
             "view",

@@ -4,10 +4,7 @@
 pub(crate) mod updates;
 
 use crate::build::SelectedPlan;
-use exact_apple_tool::build::{
-    appkit, carrier_bindings, image_loader_swift, link_wall_clock, LinkSelection,
-    TIER2_TEXT_C_HEADER,
-};
+use exact_apple_tool::build::{appkit, image_loader_swift, LinkSelection, TIER2_TEXT_C_HEADER};
 use exact_apple_tool::swift_sources;
 use exact_scene::state::{DISPLAYNONE, VALUED};
 use std::fmt::Write;
@@ -206,8 +203,16 @@ func deliverySessionRefusal(_ plan: Data) -> String? {
         swift.push_str("struct MacPendingCompletions { @inline(__always) func retry(_ host: SessionView) {} }\n");
     }
     if selected.field {
+        swift_sources!(swift; selected.archive_plan.writing_suggestions => [include_str!("../swift/WritingSuggestions.swift")]
+            else include_str!("../swift/WritingSuggestionsStub.swift"));
         swift_sources!(swift; selected.archive_plan.composition => [include_str!("../swift/Composition.swift")]
             else include_str!("../swift/CompositionStub.swift"));
+        if selected.archive_plan.composition {
+            swift_sources!(swift; selected.composition_start => [
+                include_str!("../../../apple/scene/ComposedDraft.swift"),
+                include_str!("../swift/CompositionStart.swift")
+            ] else include_str!("../swift/CompositionStartStub.swift"));
+        }
         let area = if selected.markdown_editor {
             "MacMarkdownArea"
         } else {
@@ -559,119 +564,9 @@ func refreshShownAuthority(_ session: UnsafeMutableRawPointer, _ snapshot: Snaps
     swift.push_str("}\n");
 }
 
-fn emit_transport_and_clock_links(
-    selected: &SelectedPlan,
-    header: &mut String,
-    swift: &mut String,
-) {
-    if selected.transport && selected.captured.is_some() {
-        let (declarations, aliases) = carrier_bindings(selected.session_prefix());
-        header.push_str(&declarations);
-        swift.push_str(&aliases);
-    }
-    let worker = |call| optional(selected.worker_engine, call);
-    let attach = worker("WorkerSessionHost.attach(to: host, session: session)");
-    let detach = if selected.account.is_some() {
-        "closeAuthHost(host)"
-    } else {
-        worker("WorkerSessionHost.detach(from: host)")
-    };
-    swift_sources!(swift; selected.transport => [&format!(r#"func attachAppTransport(_ host: SessionView, _ session: UnsafeMutableRawPointer) {{
-  {attach}
-  let th = MacTransportHost()
-  th.attach(session: session, host: host, persistKept: host.isPrimaryWindow)
-  host.transportStorage = th
-}}
-func closeAppTransport(_ host: SessionView) {{
-  (host.transportStorage as? MacTransportHost)?.close()
-  host.transportStorage = nil
-  {detach}
-}}
-"#)] else &format!(r#"@inline(__always) func attachAppTransport(_ host: SessionView, _ session: UnsafeMutableRawPointer) {{ {attach} }}
-@inline(__always) func closeAppTransport(_ host: SessionView) {{ {detach} }}
-"#));
-    hooks! { swift, selected.transport;
-        "pumpAppTransport(_ host: SessionView)" => "(host.transportStorage as? MacTransportHost)?.pump()";
-        "appTransportProbeMetrics(_ host: SessionView) -> [String: Any]?" =>
-            "(host.transportStorage as? MacTransportHost)?.probeMetrics()", "nil";
-    }
-    swift.push_str("func openAppSession(_ host: SessionView, _ session: UnsafeMutableRawPointer, _ url: String) -> Bool {\n");
-    swift_sources!(swift; selected.transport => ["  if (host.transportStorage as? MacTransportHost)?.open(location: url) == true { return true }\n"]);
-    swift.push_str("  return Array(url.utf8).withUnsafeBufferPointer { exact_session_open(session, $0.baseAddress, $0.count) }\n}\n");
-
-    let observer = if selected.archive_plan.wall_clock {
-        link_wall_clock(header, swift, selected.worker_engine, selected.origin);
-        swift.push_str(include_str!("../swift/WallClock.swift"));
-        // The language list and regional settings can have different first choices.
-        if selected.archive_plan.localized {
-            swift.push_str(
-                r#"@_cdecl("exact_mac_locale")
-public func exactMacLocale(
-  _ language: UnsafeMutablePointer<CChar>, _ format: UnsafeMutablePointer<CChar>, _ size: Int
-) -> Bool {
-  let current = Locale.current
-  var components = Locale.Components(locale: current)
-  if current.hourCycle != Locale(identifier: current.identifier).hourCycle {
-    components.hourCycle = current.hourCycle
-  }
-  let tag = Locale.preferredLanguages.first ?? current.identifier(.bcp47)
-  let regional = Locale(components: components).identifier(.bcp47)
-  return strlcpy(language, tag, size) < size && strlcpy(format, regional, size) < size
-}
-"#,
-            );
-            r#"observeWallClock(host)
-  NotificationCenter.default.addObserver(
-    host, selector: #selector(SessionView.wallClockChanged(_:)),
-    name: NSLocale.currentLocaleDidChangeNotification, object: nil)"#
-        } else {
-            "observeWallClock(host)"
-        }
-    } else {
-        ""
-    };
-    let frame_paced = selected.frame_timers;
-    swift_sources!(swift; selected.clock => [&format!(r#"@MainActor func installAppClock(_ host: SessionView, _ session: UnsafeMutableRawPointer) {{
-  {observer}
-  _ = exact_session_live_clock(session, macHostNowMs)
-  host.wakeStorage = MacWakeHost(framePaced: {frame_paced})
-}}
-func rearmAppClock(_ host: SessionView) {{
-  (host.wakeStorage as? MacWakeHost)?.rearm(host)
-}}
-func cancelAppClock(_ host: SessionView) {{
-  (host.wakeStorage as? MacWakeHost)?.cancel()
-  host.wakeStorage = nil
-}}
-"#)] else &format!(r#"@inline(__always) @MainActor func installAppClock(_ host: SessionView, _ session: UnsafeMutableRawPointer) {{ {observer} }}
-@inline(__always) func rearmAppClock(_ host: SessionView) {{}}
-@inline(__always) func cancelAppClock(_ host: SessionView) {{}}
-"#));
-    if selected.clock {
-        swift_sources!(swift; selected.captured.is_some_and(|c| c.clock) => [r#"let queryAppDeadline = exact_session_deadline
-let releaseAppDeadlineArm = exact_armed_deadline_release
-func postAppWake(_ session: UnsafeMutableRawPointer, _ token: OpaquePointer?, _ now: Double) -> Bool {
-  guard let token else { return false }
-  var ran = false
-  _ = exact_session_wake(session, token, now, &ran)
-  return ran
-}
-func sameAppDeadlineArm(_ lhs: OpaquePointer?, _ rhs: OpaquePointer?) -> Bool {
-  guard let lhs, let rhs else { return lhs == nil && rhs == nil }
-  return exact_armed_deadline_same(lhs, rhs)
-}
-"#] else r#"func queryAppDeadline(_ session: UnsafeMutableRawPointer, _ now: Double, _ at: UnsafeMutablePointer<Double>, _ leeway: UnsafeMutablePointer<Double>, _ token: UnsafeMutablePointer<OpaquePointer?>) -> Bool {
-  token.pointee = nil
-  return exact_session_deadline(session, now, at, leeway)
-}
-func postAppWake(_ session: UnsafeMutableRawPointer, _ token: OpaquePointer?, _ now: Double) -> Bool {
-  exact_session_wake(session, now)
-}
-@inline(__always) func releaseAppDeadlineArm(_ token: OpaquePointer) {}
-@inline(__always) func sameAppDeadlineArm(_ lhs: OpaquePointer?, _ rhs: OpaquePointer?) -> Bool { true }
-"#);
-    }
-}
+#[path = "transport_links.rs"]
+mod transport_links;
+use transport_links::emit_transport_and_clock_links;
 
 fn emit_feature_flags_and_rows(selected: &SelectedPlan, swift: &mut String) {
     selected.emit_swift_flags(swift);
@@ -1093,7 +988,12 @@ func matchesMacFieldView(_ view: NSView, multiline: Bool, hints: MacFieldHints?)
   let alignment = macTextAlignment(ts)
   if let field = view as? NSTextField & MacBorderSurface {
     field.isEnabled = enabled
-    field.isEditable = editable
+"#,
+        optional(
+            selected.composition_start,
+            "    (field as? any MacSingleLine)?.changeEditable(editable)\n",
+        ),
+        r#"    field.isEditable = editable
     if field.font != font { field.font = font }
     field.applyMacAlignment(alignment)
     applyMacFieldBox(field, node, snapshot, dark)
@@ -1238,6 +1138,10 @@ fn emit_media_and_vector_links(selected: &SelectedPlan, header: &mut String, swi
             selected.status_items,
             "if let host { refreshMacStatusImage(host, id) }",
         );
+        let alert_icon = optional(
+            selected.alert_icon,
+            "if let host { refreshMacAlertIcon(host, id) }",
+        );
         let (pending, sync, capture) = if events.any() {
             ("MacImageResults.pending(host) || ", "MacImageResults.syncSource(host, id: id, generation: gen, kind: row?.kind ?? 0, source: source)", ", weak imgView")
         } else {
@@ -1310,6 +1214,7 @@ fn emit_media_and_vector_links(selected: &SelectedPlan, header: &mut String, swi
   ) {{ [weak host{capture}] size in
     {outcome}
     {status_image}
+    {alert_icon}
     guard let host, let size, size.width > 0, size.height > 0 else {{ return }}
     let record = ExactSceneNaturalImageSize(
       session: sessionId, revision: revision, node: id, generation: gen,

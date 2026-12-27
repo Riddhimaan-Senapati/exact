@@ -78,6 +78,12 @@ pub const SCRIM: u32 = if cfg!(feature = "dialogs") {
 const CONTROL_RADII: Radii = [(3, 3); 4];
 const FIELD_PAD: i32 = 3;
 
+pub(crate) fn text_action(kind: Kind, meta: Option<&TerminalNodeMeta>) -> bool {
+    cfg!(feature = "text-links")
+        && matches!(kind, Kind::Text | Kind::Box)
+        && meta.is_some_and(|m| m.has_press || m.href.is_some())
+}
+
 /// A node that a key can reach, where the frame shows it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Control {
@@ -109,6 +115,21 @@ pub struct Scroller {
     pub width: f32,
     #[cfg(feature = "pointing")]
     pub across: f32,
+}
+
+/// Whether the box of `id` changes under a pointer. A native control then draws the box, and the
+/// canvas leaves it out.
+pub(crate) fn hover_paints(scene: &Snapshot, id: u32) -> bool {
+    use exact_scene::motion::hover_flag::{HAS_INK, INK_SIDE_SHIFT};
+    let Some((row, _)) = scene.row::<exact_scene::HoverFeedback>(id) else {
+        return false;
+    };
+    let inked = row.flags >> INK_SIDE_SHIFT & 15;
+    let edges = scene
+        .row::<Paint>(id)
+        .map_or([0.; 4], |(p, _)| [p.top, p.right, p.bottom, p.left]);
+    row.flags & !(HAS_INK | 15 << INK_SIDE_SHIFT) != 0
+        || (0..4).any(|side| inked & 1 << side != 0 && edges[side] > 0.)
 }
 
 pub(crate) fn scroll_limit(scene: &Snapshot, owner: &exact_scene::Node) -> f32 {
@@ -247,6 +268,17 @@ pub(crate) fn paint_static<const HARDWARE: bool>(
     #[cfg(feature = "desktop-video")]
     let eligible = eligible && painted.video.is_none();
     if eligible && painted.rows.is_none() && painted.scrollers.len() == 1 {
+        // Kept rows move controls but cannot reconstruct inline hover and accessibility fragments.
+        #[cfg(feature = "text-links")]
+        if painted.controls.iter().any(|c| {
+            let parent = view
+                .snapshot
+                .parent(c.node)
+                .and_then(|p| view.snapshot.item(p));
+            parent.is_some_and(|p| Kind::of(p.node.kind) == Some(Kind::Text))
+        }) {
+            return painted;
+        }
         let port = painted.scrollers[0].node;
         let bounds = |n: &exact_scene::Node, _| extent::bounds(view, n);
         painted.rows = ScrollRows::read(view.snapshot, port, bounds).map(|rows| {
@@ -751,7 +783,8 @@ fn node<'scene, const HARDWARE: bool>(
         || (delegated
             && (menu
                 || matches!(kind, Kind::Canvas | Kind::Pressable)
-                || meta.is_some_and(|m| m.has_gesture || m.height_owner || m.motion.is_some())));
+                || meta.is_some_and(|m| m.has_gesture || m.height_owner || m.motion.is_some())
+                || hover_paints(snapshot, id)));
     // The corners of the node's own shape, and its padding edge if it has a border.
     let (mut radii, mut widths) = (SQUARE, [0; 4]);
     #[cfg(feature = "glass")]
@@ -958,6 +991,51 @@ fn node<'scene, const HARDWARE: bool>(
     } else {
         delegated
     };
+    let target = || Control {
+        node: id,
+        rect,
+        clip: from.clip.rect,
+        pointer_ignored: meta.is_some_and(|m| m.pointer_ignored),
+    };
+    #[cfg(feature = "pointer-events")]
+    if meta.is_some_and(|m| m.pointer != Default::default())
+        && !navigation.inert(snapshot, view.companion, id)
+    {
+        out.pointers.push((target(), out.controls.len()));
+    }
+    let reachable = flag::PRESSABLE | flag::EDITABLE | flag::FOCUSABLE;
+    if out.rows.is_none()
+        && (flags & reachable != 0 || text_action(kind, meta))
+        && !navigation.inert(snapshot, view.companion, id)
+    {
+        out.controls.push(target());
+    }
+    #[cfg(feature = "toggles")]
+    if kind == Kind::Box && meta.is_some_and(|m| m.semantic_tag.as_deref() == Some("label")) {
+        out.labels.push(target());
+    }
+    for named in out.anchors.iter_mut().filter(|b| b.0 == id) {
+        *named = (id, rect, rect.intersect(from.clip.rect));
+    }
+    #[cfg(feature = "places")]
+    if view.places {
+        out.places.push(Control {
+            node: id,
+            rect,
+            clip: from.clip.rect,
+            pointer_ignored: false,
+        });
+    }
+    #[cfg(feature = "pointing")]
+    if let Some(m) = meta.filter(|m| m.has_hover && !navigation.inert(snapshot, view.companion, id))
+    {
+        out.hovers.push(Control {
+            node: id,
+            rect,
+            clip: from.clip.rect,
+            pointer_ignored: m.pointer_ignored,
+        });
+    }
     // A drawing holds its parts. They are not boxes of the scene.
     let mut composed = cfg!(feature = "artwork") && kind == Kind::Svg;
     #[cfg(feature = "native-fields")]
@@ -984,6 +1062,8 @@ fn node<'scene, const HARDWARE: bool>(
         );
     } else if kind == Kind::Text && !delegated {
         let shapes = native.shapes();
+        #[cfg(feature = "text-links")]
+        let shapes = shapes || inline::has_action(view, &item.children);
         let flat = if shapes {
             inline::own_text(view, id, &item.children)
         } else {
@@ -1025,53 +1105,25 @@ fn node<'scene, const HARDWARE: bool>(
                 if !native.label(view, &mut out.frame, label, batch) {
                     lines::<HARDWARE>(view.snapshot, &mut out.frame, label, batch, native);
                 }
+                #[cfg(feature = "text-links")]
+                if !runs.is_empty() {
+                    let start = out.controls.len();
+                    inline::fragments(view, label, navigation, out);
+                    for part in &out.controls[start..] {
+                        if view.focus == Some(part.node) {
+                            finish::<HARDWARE>(&mut out.frame, batch, native);
+                            native.focus(
+                                &mut out.frame,
+                                grid.rect(part.rect),
+                                SQUARE,
+                                grid.clip(label.clip),
+                                palette,
+                            );
+                        }
+                    }
+                }
             }
         }
-    }
-    let target = || Control {
-        node: id,
-        rect,
-        clip: from.clip.rect,
-        pointer_ignored: meta.is_some_and(|m| m.pointer_ignored),
-    };
-    #[cfg(feature = "pointer-events")]
-    if meta.is_some_and(|m| m.pointer != Default::default())
-        && !navigation.inert(snapshot, view.companion, id)
-    {
-        out.pointers.push((target(), out.controls.len()));
-    }
-    let reachable = flag::PRESSABLE | flag::EDITABLE | flag::FOCUSABLE;
-    if out.rows.is_none()
-        && flags & reachable != 0
-        && !navigation.inert(snapshot, view.companion, id)
-    {
-        out.controls.push(target());
-    }
-    #[cfg(feature = "toggles")]
-    if kind == Kind::Box && meta.is_some_and(|m| m.semantic_tag.as_deref() == Some("label")) {
-        out.labels.push(target());
-    }
-    for named in out.anchors.iter_mut().filter(|b| b.0 == id) {
-        *named = (id, rect, rect.intersect(from.clip.rect));
-    }
-    #[cfg(feature = "places")]
-    if view.places {
-        out.places.push(Control {
-            node: id,
-            rect,
-            clip: from.clip.rect,
-            pointer_ignored: false,
-        });
-    }
-    #[cfg(feature = "pointing")]
-    if let Some(m) = meta.filter(|m| m.has_hover && !navigation.inert(snapshot, view.companion, id))
-    {
-        out.hovers.push(Control {
-            node: id,
-            rect,
-            clip: from.clip.rect,
-            pointer_ignored: m.pointer_ignored,
-        });
     }
     if !kind.drawn_by_role()
         && !composed
