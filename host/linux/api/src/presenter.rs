@@ -10,7 +10,7 @@ pub const VIDEO_REFUSAL: &str = "The Linux host has no video player.";
 
 pub const HIDE_REPAIR: &str = "To hide the window, put -exact-menu=\"status\" on a button, so that the person can bring it back.";
 
-pub const DROP_REPAIR: &str = "On Linux, `dropAccept` is one type of your app, such as `x-exact/card`. It takes no list, and a window takes no files, text or links from other apps.";
+pub const DROP_REPAIR: &str = "On Linux, `dropAccept` is one type of your app, such as `x-exact/card`. It takes no list. Give a drag source in the same app that type. A window takes no files, text or links from other apps.";
 
 /// These windows take only the commands of their game or their activities.
 pub(super) fn refuse_close(plan: &Plan) -> Result<(), String> {

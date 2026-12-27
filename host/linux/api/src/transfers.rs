@@ -64,10 +64,10 @@ pub(super) fn validate(p: &Plan) -> Result<(), String> {
                 if !exact_core_plan::literal_value(p, &b)
                     .is_some_and(|v| v.as_str().is_some_and(local_type))
                 {
-                    return Err(
-                        "On Linux, a transfer type is one literal type of your app, such as `x-exact/card`"
-                            .into(),
-                    );
+                    return Err(match key {
+                        DropAccept => DROP_REPAIR.into(),
+                        _ => "On Linux, a transfer type is one literal type of your app, such as `x-exact/card`".into(),
+                    });
                 }
             }
         }
