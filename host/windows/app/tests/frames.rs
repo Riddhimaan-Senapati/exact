@@ -437,3 +437,32 @@ fn seeded_the_app_hears_what_a_web_page_does() {
     click(&mut app, "refuse");
     assert_eq!(app.asks(), [(next.document, Ask::Refused)]);
 }
+
+#[test]
+fn seeded_a_frame_can_come_before_an_earlier_button() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tab");
+    let source = r#"component App:
+  view:
+    column:
+      button "Before" testId="before"
+      iframe src="pages/links.html" sandbox="" tabindex=1 width=300 height=60 border="1px solid black" testId="links"
+      iframe src="pages/empty.html" sandbox="" tabindex=0 width=300 height=0 border="1px solid black" testId="hidden"
+      button "After" testId="after" tabindex=2
+"#;
+    let plan = contract::compile(source).unwrap();
+    let mut app = launch(&root, describe(&root, false).unwrap(), plan, None, || {});
+    let links = shown(&mut app, "links").document;
+    assert!(shown(&mut app, "hidden").area.is_empty());
+    for (back, at, next) in [(false, At::Start, "after"), (true, At::End, "before")] {
+        send(&mut app, Input::Stroke("Tab", held(back), false));
+        assert_eq!(shown(&mut app, "links").entry.unwrap().at, at);
+        hear(
+            &mut app,
+            Heard::Left {
+                document: links,
+                back,
+            },
+        );
+        assert_eq!(app.host.focus(), app.host.find(next));
+    }
+}

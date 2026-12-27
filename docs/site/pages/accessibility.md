@@ -280,7 +280,9 @@ The hosts move the screen reader themselves when a screen changes:
 
 `tabindex` works on the web and macOS. On iOS and Android, together with a `keydown` handler, it lets the canvases and boxes listed above take the focus. On iOS it can also make a separator adjustable. A [spinbutton](#build-a-stepper) needs it on iOS, macOS and Android. On other elements, Android accepts it without effect. Linux refuses it.
 
-On Windows, an element with it takes the focus from Tab, a press, `focus("id")` or a screen reader. `exact check windows` refuses it on a `text` inside another `text`, unless that part has a `press` or an `href`, and on a box, a text or a picture inside a button, a link or an element with `press`. Tab goes to the positive numbers first, from the lowest, and then to `0` in the order of the page. It skips a negative number. A `scroll` or a list with `tabindex=0` scrolls with the arrow keys while it has the focus.
+On Windows, `tabindex` lets an element take focus from a click, `focus("id")` or a screen reader. Tab visits positive values first, from lowest to highest. It then visits elements with `tabindex=0` and controls without `tabindex` together in page order. Tab skips negative values. Give a `scroll` or a list `tabindex=0` to scroll it with the arrow keys while it has focus.
+
+`exact check windows` refuses `tabindex` on a hint opened by `interestfor` or anything inside it. It also refuses it on a box, text or picture inside a button, link or element with `press`. A `text` inside another `text` needs a `press` or a nonempty `href` to take focus.
 
 `inert` turns off a part of the page:
 

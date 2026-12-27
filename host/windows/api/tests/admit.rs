@@ -655,8 +655,13 @@ fn seeded_keydown_needs_the_standard_program() {
     ] {
         assert_eq!(on(&format!("{element} tabindex=0 keydown=hear")), "");
     }
-    let message = on("text:\n        text \"A\" tabindex=0");
-    assert!(message.contains("no focus to a `text` inside"), "{message}");
+    for part in [
+        "text \"A\" tabindex=0",
+        "text \"A\" href=\"\" tabindex=0 keydown=hear",
+    ] {
+        let message = on(&format!("text:\n        {part}"));
+        assert!(message.contains("no focus to a `text` inside"), "{message}");
+    }
     for link in ["href=\"/\"", "press=hear(\"\") role=\"button\""] {
         let part = format!("text:\n        text \"A\" {link} tabindex=-1 keydown=hear");
         assert_eq!(on(&part), "", "{link}");
@@ -865,9 +870,14 @@ fn seeded_a_hint_is_text_that_a_button_names() {
     }
     for (hint, reason) in [
         (
+            "column id=\"tip\" popover=\"hint\":\n        text \"Save\" tabindex=0",
+            "`tabindex`",
+        ),
+        (
             "column id=\"tip\" popover=\"hint\":\n        button \"More\"",
             "Put only `text`",
         ),
+        (&format!("{text} tabindex=0"), "`tabindex`"),
         (
             &format!("{text}\n      text \"Other\" id=\"other\" popover=\"hint\""),
             "only as the menu of a button",

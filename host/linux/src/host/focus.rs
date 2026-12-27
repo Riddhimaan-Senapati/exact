@@ -85,10 +85,10 @@ impl<
                 .is_some_and(|m| m.has_press || (m.href.is_some() && self.text_action(node)))
     }
 
-    /// A node that is focusable for its handlers alone: not a control, a field or a
-    /// pressable. One that holds a stop is no stop for the arrows.
+    /// An element that only takes focus, such as a box or progress bar with `tabindex`.
+    /// One that holds a stop is no stop for the arrows.
     pub(super) fn container(&self, node: u32) -> bool {
-        let plain = |kind: Kind| !kind.drawn_by_role() && kind != Kind::Pressable;
+        let plain = |kind: Kind| kind.flags() & flag::FOCUSABLE == 0;
         self.kind(node).is_some_and(plain) && !self.pressable(node)
     }
 
@@ -151,7 +151,15 @@ impl<
             return Vec::new();
         };
         let reachable = |node: u32| {
-            let flags = self.snapshot.item(node).map_or(0, |item| item.node.flags);
+            let Some(item) = self.snapshot.item(node) else {
+                return false;
+            };
+            // Only the document inside the border is a stop. with_pages adds it below.
+            #[cfg(feature = "pages")]
+            if Kind::of(item.node.kind) == Some(Kind::WebView) {
+                return false;
+            }
+            let flags = item.node.flags;
             let takes = flags & flag::DISABLED == 0
                 && (flags & (flag::FOCUSABLE | flag::EDITABLE) != 0 || self.text_action(node));
             takes

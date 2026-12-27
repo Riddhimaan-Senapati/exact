@@ -508,12 +508,12 @@ impl Report<'_> {
         if kind == NodeType::TextInput {
             return Some(FIELD_POINTER);
         }
-        self.run(kind, node).then_some(RUN_POINTER)
+        let around = exact_core_plan::ancestor_nodes(self.plan, node.parent, node.arm);
+        self.run(kind, &around).then_some(RUN_POINTER)
     }
 
     /// Whether this is a `text` inside another one, which the painter draws as one paragraph.
-    fn run(&self, kind: NodeType, node: &NodesRow) -> bool {
-        let around = exact_core_plan::ancestor_nodes(self.plan, node.parent, node.arm);
+    fn run(&self, kind: NodeType, around: &[NodesId]) -> bool {
         let mut around = around.iter().map(|&id| self.plan.node(id).node_type);
         kind == NodeType::Text && around.any(|n| n == NodeType::Text as u8)
     }
@@ -521,13 +521,13 @@ impl Report<'_> {
     /// Whether the element acts on a press of its own. The value of a bound href may
     /// change at runtime.
     fn acts(&self, node: &NodesRow) -> bool {
-        let mut handlers = node.handlers.iter().map(|id| self.plan.handler(id).event);
-        let mut bindings = node.bindings.iter().map(|id| self.plan.binding(id));
-        handlers.any(|event| event == EventKind::Press) || bindings.any(|b| b.is_prop(PropId::Href))
+        exact_core_plan::handles(self.plan, node, EventKind::Press)
+            || exact_core_plan::node_bindings(self.plan, node)
+                .any(|b| b.is_prop(PropId::Href) && b.direct_text(self.plan) != Some(""))
     }
 
     /// Why an element would not take the focus that its `tabindex` asks for.
-    fn unfocusable(&self, kind: NodeType, node: &NodesRow) -> Option<&'static str> {
+    fn unfocusable(&self, kind: NodeType, node: &NodesRow, tip: bool) -> Option<&'static str> {
         // These take the focus without a `tabindex` too.
         let control = match kind {
             NodeType::Pressable | NodeType::TextInput | NodeType::WebView => true,
@@ -535,13 +535,19 @@ impl Report<'_> {
             NodeType::Text | NodeType::View => self.acts(node),
             _ => false,
         };
+        if control && self.tips.is_empty() {
+            return None;
+        }
+        let around = exact_core_plan::ancestor_nodes(self.plan, node.parent, node.arm);
+        if tip || around.iter().any(|id| self.tips.contains(id)) {
+            return Some(HINT_FOCUS);
+        }
         if control {
             return None;
         }
-        if self.run(kind, node) {
+        if self.run(kind, &around) {
             return Some(RUN_FOCUS);
         }
-        let around = exact_core_plan::ancestor_nodes(self.plan, node.parent, node.arm);
         let presses = |id: &NodesId| {
             let around = self.plan.node(*id);
             around.node_type == NodeType::Pressable as u8 || self.acts(&around)
@@ -557,7 +563,7 @@ impl Report<'_> {
             // The document in it takes the keys.
             NodeType::WebView => false,
             _ if stops => true,
-            NodeType::Text => self.acts(node),
+            NodeType::Text => exact_core_plan::has_press_action(self.plan, node),
             NodeType::Image | NodeType::Svg => false,
             NodeType::Control => literal(self.plan, node, PropId::Type) != Some("progress"),
             _ => true,
@@ -664,7 +670,7 @@ impl Report<'_> {
             match STATUS.iter().find(|p| binding.is_prop(**p)) {
                 Some(prop) => self.status(node, *prop, site),
                 None if binding.is_prop(PropId::TabIndex) => {
-                    if let Some(why) = self.unfocusable(kind, node) {
+                    if let Some(why) = self.unfocusable(kind, node, tip) {
                         self.refuse(why.into(), Some(site));
                     }
                 }
@@ -895,7 +901,10 @@ const UNFOCUSED: &str =
     "Windows sends `keydown` from the element that has the focus and to those around it. This element never has the focus. Put `keydown` on a field, a button or the root of the page, or give an element other than an `iframe` a `tabindex`.";
 
 const RUN_FOCUS: &str =
-    "Windows gives no focus to a `text` inside another `text` unless it has a `press` or an `href`. Put `tabindex` on the outer `text`, or put this `text` beside it in a `row`.";
+    "Windows gives no focus to a `text` inside another `text` unless it has a `press` or a nonempty `href`. Put `tabindex` on the outer `text`, or put this `text` beside it in a `row`.";
+
+const HINT_FOCUS: &str =
+    "Windows shows the hint in a system tooltip that cannot take focus. Put `tabindex` on the element with `interestfor` instead.";
 
 const INNER_FOCUS: &str =
     "Windows gives no focus of its own to a part of a button, a link or an element with `press`. A screen reader reads those as one. Put `tabindex` on the outer element, or put this element beside it.";

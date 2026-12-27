@@ -177,23 +177,71 @@ fn seeded_a_click_goes_through_a_focus_target_to_its_label() {
 }
 
 #[test]
-fn seeded_a_reader_finds_a_focused_box_without_a_name() {
-    let mut display = page("      box testId=\"box\" tabindex=0 height=20\n      box height=20\n");
+fn seeded_a_progress_bar_takes_tab_but_leaves_clicks_to_its_label() {
+    let mut display = page(
+        r#"      label:
+        text "Notify" testId="title"
+        progress value=0.5 aria-label="Upload" width=100 height=20 tabindex=0 testId="bar"
+        input type="checkbox" checked=on change=check("notify") testId="check"
+"#,
+    );
+    assert_eq!(tabs(&mut display, false, 1), ["bar"]);
+    click(&mut display, "bar");
+    assert_eq!(focused(&display), "check");
+    let [x, y, w, h] = bounds(&display, "title");
+    press(&mut display, x + w / 2, y + h / 2);
+    assert_eq!(log(&display), "notify notify");
+}
+
+#[test]
+fn seeded_a_reader_can_focus_unnamed_stops() {
+    let mut display = page(
+        r#"      box testId="box" tabindex=0 height=20
+      text "" testId="blank" tabindex=0 height=20
+      image "assets/sample.png" alt="" width=30 height=30 testId="picture" tabindex=0
+      box role="img" testId="icon" tabindex=0 height=20
+      box height=20
+      text "" height=20
+      image "assets/sample.png" alt="" width=30 height=30
+"#,
+    );
     let watch = display.targets().watch();
-    send(&mut display, Expose);
-    let groups = |tree: &exact_windows::tree::Tree| {
-        let groups = tree.items.iter().filter(|e| e.kind == Kind::Group);
-        groups
-            .map(|e| (e.id, e.focusable, e.focused))
-            .collect::<Vec<_>>()
-    };
-    let before = groups(&watch.tree());
-    assert!(matches!(before[..], [(_, true, false)]), "{before:?}");
-    let message = display.targets().act(before[0].0, Action::Focus);
-    display.deliver(message, |frame, _| Ok(frame)).unwrap();
     show(&mut display);
-    assert_eq!(focused(&display), "box");
-    assert!(groups(&watch.tree())[0].2);
+    let before = watch.tree();
+    let stops = ["box", "blank", "picture", "icon"];
+    assert_eq!(before.items.len(), stops.len());
+    for (element, expected) in before.items.iter().zip(stops) {
+        assert!(element.name.is_empty() && element.focusable && !element.focused);
+        let message = display.targets().act(element.id, Action::Focus);
+        display.deliver(message, |frame, _| Ok(frame)).unwrap();
+        show(&mut display);
+        assert_eq!(focused(&display), expected);
+        assert!(watch.tree().at(element.id).unwrap().focused);
+    }
+}
+
+#[test]
+fn seeded_a_reader_follows_tab_inside_a_heading_or_control_role() {
+    let mut display = page(
+        r#"      box role="heading":
+        text "Title"
+        row:
+          box testId="first" tabindex=0 height=20
+      box role="button":
+        text "Options"
+        box testId="second" tabindex=0 height=20
+"#,
+    );
+    let watch = display.targets().watch();
+    for (stop, parent) in [("first", Kind::Heading(2)), ("second", Kind::Button)] {
+        assert_eq!(tabs(&mut display, false, 1), [stop]);
+        let tree = watch.tree();
+        let child = tree.items.iter().find(|e| e.focused).unwrap();
+        assert_eq!(Some(child.id.node), display.host.focus());
+        let whole = &tree.items[child.parent.unwrap() as usize];
+        assert_eq!(whole.kind, parent);
+        assert_eq!(whole.children.len(), 1);
+    }
 }
 
 #[test]
