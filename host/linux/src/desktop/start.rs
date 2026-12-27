@@ -109,7 +109,7 @@ pub fn run_providers(
     #[cfg(all(feature = "notifications", feature = "tray"))]
     let badges = Some(calls.badges());
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--verify")) {
-        return Ok(());
+        return entry::check_surfaces(&app);
     }
     fonts::load(&plan)?;
     #[cfg(feature = "notifications")]
@@ -180,6 +180,8 @@ pub fn run_providers(
         commands: commands.then(|| commands::Policy::read(&plan)),
         #[cfg(feature = "tray")]
         tray: tray::Spec::read(&app.id, &plan),
+        #[cfg(feature = "surfaces")]
+        surfaces: surface::App::new(&app),
         views,
         editors,
         entry,
