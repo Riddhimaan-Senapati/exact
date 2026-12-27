@@ -292,7 +292,7 @@ try {
 }
 
 async function liberation() {
-  const root = process.env.EXACT_WPT_FONTS ?? "/usr/share/fonts";
+  const root = process.env.EXACT_WPT_FONTS || "/usr/share/fonts";
   const files = await Array.fromAsync(
     new Bun.Glob("**/LiberationSerif-Regular.ttf").scan({ cwd: root, absolute: true }),
   ).catch(() => []);
