@@ -43,7 +43,7 @@ pub(crate) struct Script {
     /// A grid with authored keys can sit inside a toolbar whose keys Exact supplies.
     pub(crate) own_grid: bool,
     /// The group hears the arrows itself, because an action around it can end their propagation.
-    pub(crate) local: bool,
+    pub(crate) own_groups: bool,
 }
 
 impl Selection {
@@ -454,7 +454,7 @@ pub(crate) fn select_arms(plan: &Plan, mut arms: BTreeMap<u32, usize>) -> Select
     let widgets = !supplied.is_empty();
     let grid = supplied.iter().any(|id| lists[id].contains("grid"));
     let own_grid = widgets && !grid && keyed.iter().any(|id| lists[id].contains("grid"));
-    let mut local = false;
+    let mut own_groups = false;
     let (mut keys, mut menu_ends) = (None, false);
     let menu = !automatic.is_disjoint(&held);
     for (id, groups) in lists {
@@ -462,7 +462,7 @@ pub(crate) fn select_arms(plan: &Plan, mut arms: BTreeMap<u32, usize>) -> Select
             continue;
         }
         let moves = roving.contains(&id) || supplied.contains(&id);
-        local |=
+        own_groups |=
             wrapped.contains(&id) && !keyed.contains(&id) && (moves || groups.contains("tablist"));
         if moves {
             keys = Some(Keys::Roving);
@@ -495,7 +495,7 @@ pub(crate) fn select_arms(plan: &Plan, mut arms: BTreeMap<u32, usize>) -> Select
         widgets,
         grid,
         own_grid,
-        local,
+        own_groups,
         press,
     });
     Selection {
@@ -673,7 +673,7 @@ fn install(script: Script, fragment: bool) -> String {
             );
         }
         out.extend(recovery.lines().map(str::trim));
-    } else if script.local {
+    } else if script.own_groups {
         out.push_str(&format!(
             "(()=>{{const root={root},group=n=>n.closest?.('[role=tablist]');"
         ));
@@ -682,11 +682,11 @@ fn install(script: Script, fragment: bool) -> String {
     for (part, selected) in [
         // These parts hold others in their second half.
         ("pages", script.menu_ends),
-        ("local", script.local),
+        ("local", script.own_groups),
         ("widgets", script.widgets),
         ("grid", script.grid),
         ("fragment", fragment),
-        ("claim", fragment || script.local),
+        ("claim", fragment || script.own_groups),
         // This part is also inside the next one, so it is selected first.
         ("ends", script.menu_ends || script.widgets),
         ("menus", menus),
@@ -696,7 +696,7 @@ fn install(script: Script, fragment: bool) -> String {
         keys = crate::routes::select_template(&keys, part, selected);
     }
     out.extend(keys.lines().map(str::trim));
-    out.push_if(roving || script.local, "})();");
+    out.push_if(roving || script.own_groups, "})();");
     out
 }
 

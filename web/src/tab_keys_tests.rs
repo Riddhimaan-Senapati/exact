@@ -218,7 +218,7 @@ fn a_single_wrapped_button_needs_no_local_listener() {
           button "Only""#,
         ));
         assert!(
-            !select(&Plan::new(&compiled)).script.unwrap().local,
+            !select(&Plan::new(&compiled)).script.unwrap().own_groups,
             "{role}"
         );
     }
@@ -255,7 +255,7 @@ component List:
         .unwrap();
         let script = select(&Plan::new(&compiled)).script;
         assert_eq!(
-            script.is_some_and(|s| s.local),
+            script.is_some_and(|s| s.own_groups),
             local,
             "{around} {list} {item}"
         );
@@ -524,7 +524,7 @@ component Item:
         widgets: false,
         grid: false,
         own_grid: false,
-        local: false,
+        own_groups: false,
         press: false,
     };
     assert_eq!(script, Some(expected));
