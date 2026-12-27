@@ -355,6 +355,8 @@ fn a_target_selects_the_files_that_open_edit_and_verify_use() {
         let inspected = run_any(&app.0, &["inspect", "clear"]);
         assert_eq!(inspected["result"]["place"]["file"], file, "{inspected}");
         assert!(inspected.to_string().contains(&format!("padding={padding}")), "{inspected}");
+        let made = run_any(&app.0, &["lookup", &format!("{file}:6")]);
+        assert_eq!(made["result"]["nodes"][0]["test_id"], "clear", "{made}");
 
         let value = (padding + 10).to_string();
         let ink = format!("#0000{value:0>2}");
