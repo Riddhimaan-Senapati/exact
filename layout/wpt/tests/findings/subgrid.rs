@@ -9,7 +9,8 @@ fn dynamic_named_columns_reproject_after_a_track_change() {
       #subgrid { display:grid; grid-column:1 / -1; grid-template-columns:subgrid }
       #item { width:50px; border:5px solid gray; grid-column:start / end }
     </style>
-    <div id="grid"><div id="subgrid"><div id="item" data-offset-x="140"></div></div></div>"#;
+    <div id="grid"><div id="subgrid"><div id="item" data-offset-x="140"></div></div></div>
+    <div id="item_offset"></div>"#;
     let script = r##"<script>
       "use strict";
       let grid = document.getElementById("grid");
@@ -25,12 +26,14 @@ fn dynamic_named_columns_reproject_after_a_track_change() {
         &script.replace("gridTemplateColumns", "gridTemplateRows"),
         "subgrid checks",
     );
-    // An offset is a number, so the browser throws before the edit.
-    refuse(
-        page,
-        &script.replace("grid.style", "item_offset.style"),
-        "script",
-    );
+    // The variable holds a number and hides the element of the same id. The
+    // browser throws on its style, and its offset forces no layout.
+    for (from, to) in [
+        ("grid.style", "item_offset.style"),
+        ("checkLayout", "item_offset.offsetLeft; checkLayout"),
+    ] {
+        refuse(page, &script.replace(from, to), "script");
+    }
 }
 
 #[test]
@@ -99,6 +102,64 @@ fn one_axis_subgrids_inherit_names_and_keep_their_own_row() {
         ),
     ] {
         refuse(&page(columns, subgrid, item, ""), &edit(columns), reason);
+    }
+}
+
+#[test]
+fn content_that_grows_or_adds_a_subgrid_row_is_refused() {
+    let page = |grid: &str, subgrid: &str, first: &str, expected: &str| {
+        format!(
+            r#"{AHEM}<style>
+              html, body {{ margin:0; font:20px/1 Ahem }}
+              #grid {{ width:200px; display:grid; grid-template:100px / 60px 1fr; {grid} }}
+              #subgrid {{ display:grid; grid-column:1 / -1; grid-template-columns:subgrid; {subgrid} }}
+            </style>
+            <div id="grid"><div id="subgrid">{first}<div id="t" {expected}></div></div></div>"#
+        )
+    };
+    // The subgrid has no explicit row, so line -1 is the start of its first
+    // implicit row and line -2 adds a row before it.
+    let line =
+        |row: &str| format!(r#"<div style="grid-column:2;grid-row:{row};height:50px"></div>"#);
+    let second = r#"style="grid-column:1;grid-row:1" data-offset-y="0""#;
+    admit(&page("", "", &line("-1"), second), READY);
+    for row in ["-2", "-1 foo"] {
+        refuse(
+            &page("", "", &line(row), second),
+            READY,
+            "subgrid projection",
+        );
+    }
+
+    let vertical = "writing-mode:vertical-lr";
+    let padding = "padding-left:20px";
+    let orthogonal =
+        |height: u32| format!(r#"<div style="{vertical};width:50px;height:{height}px"></div>"#);
+    admit(
+        &page(
+            vertical,
+            padding,
+            r#"<div style="width:80px"></div>"#,
+            r#"data-expected-width="80""#,
+        ),
+        READY,
+    );
+    admit(
+        &page("", "", &orthogonal(90), r#"data-expected-height="100""#),
+        READY,
+    );
+    // Each first item grows the subgrid's row and the stretched second item.
+    for (grid, subgrid, first) in [
+        ("grid-template-rows:10px", "", "<div>X</div>"),
+        (
+            "",
+            "",
+            r#"<div style="display:grid;grid-template-rows:150px"></div>"#,
+        ),
+        (vertical, padding, r#"<div style="width:90px"></div>"#),
+        ("", "", &orthogonal(120)),
+    ] {
+        refuse(&page(grid, subgrid, first, ""), READY, "subgrid row sizing");
     }
 }
 

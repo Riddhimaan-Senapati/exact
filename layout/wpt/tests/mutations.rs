@@ -326,7 +326,7 @@ fn viewport_expectation(source: &str) -> Option<(ScriptAction, &str)> {
 /// Parse a target expression: `document.body`, `document.getElementById('x')`, or a known var/id.
 fn parse_target_expr<'a>(
     s: &'a str,
-    vars: &BTreeMap<String, ElementRef>,
+    vars: &BTreeMap<String, Option<ElementRef>>,
 ) -> Option<(ElementRef, &'a str)> {
     let s = s.trim_start_matches(js_space);
     if let Some(rest) = s.strip_prefix("document.body") {
@@ -352,10 +352,10 @@ fn parse_target_expr<'a>(
             ident,
             "document" | "window" | "var" | "let" | "const" | "function" | "return"
         ) {
-            let target = vars
-                .get(ident)
-                .cloned()
-                .unwrap_or_else(|| ElementRef::Id(ident.to_owned()));
+            let target = match vars.get(ident) {
+                Some(target) => target.clone()?,
+                None => ElementRef::Id(ident.to_owned()),
+            };
             return Some((target, &s[end..]));
         }
     }
@@ -1049,9 +1049,9 @@ fn parse_mutation_body(
             grid_resize: None,
         });
     }
-    let mut vars: BTreeMap<String, ElementRef> = BTreeMap::new();
-    // Variables that hold an offset. They can be assigned, but are not elements.
-    let mut numbers = BTreeSet::new();
+    // `None` marks a variable that holds an offset, which hides an element of
+    // the same id.
+    let mut vars: BTreeMap<String, Option<ElementRef>> = BTreeMap::new();
     let mut obj_vars: BTreeMap<String, MultiObj> = BTreeMap::new();
     let mut actions = Vec::new();
     let mut has_done_call = false;
@@ -1092,12 +1092,11 @@ fn parse_mutation_body(
             let tail = skip_comments(tail)?;
             if let Some(rest) = layout_read(tail) {
                 actions.push(ScriptAction::ForceLayout);
-                vars.remove(var_name);
-                numbers.insert(var_name);
+                vars.insert(var_name.to_owned(), None);
                 body = rest;
                 continue;
             }
-            vars.insert(var_name.to_owned(), target);
+            vars.insert(var_name.to_owned(), Some(target));
             body = skip_comments(tail.strip_prefix(';').unwrap_or(tail))?;
             continue;
         }
@@ -1247,21 +1246,18 @@ fn parse_mutation_body(
         if ident_len > 0 {
             let lhs = &body[..ident_len];
             let after_lhs = body[ident_len..].trim_start_matches(js_space);
-            if after_lhs.starts_with('=')
-                && !after_lhs.starts_with("==")
-                && (vars.contains_key(lhs) || numbers.contains(lhs))
+            if after_lhs.starts_with('=') && !after_lhs.starts_with("==") && vars.contains_key(lhs)
             {
                 let rhs = skip_comments(&after_lhs[1..])?;
                 let (target, tail) = parse_target_expr(rhs, &vars).ok_or("script")?;
                 let tail = skip_comments(tail)?;
                 if let Some(rest) = layout_read(tail) {
                     actions.push(ScriptAction::ForceLayout);
-                    vars.remove(lhs);
-                    numbers.insert(lhs);
+                    vars.insert(lhs.to_owned(), None);
                     body = rest;
                     continue;
                 }
-                vars.insert(lhs.to_owned(), target);
+                vars.insert(lhs.to_owned(), Some(target));
                 body = skip_comments(tail.strip_prefix(';').unwrap_or(tail))?;
                 continue;
             }

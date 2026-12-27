@@ -177,28 +177,36 @@ impl Area {
         {
             return Err("subgrid axes".into());
         }
+        let sides = self.writing.logical_sides(1);
         let row = match outer.grid.rows.get(first as usize) {
             None if outer.grid_container.auto_tracks[1].is_empty() => return Ok(()),
             Some(GridTrackSize::Auto) => return Ok(()),
-            Some(GridTrackSize::Length(row)) => pixels(*row)? - self.edges[0] - self.edges[2],
+            Some(GridTrackSize::Length(row)) => {
+                pixels(*row)? - self.edges[sides[0]] - self.edges[sides[1]]
+            }
             _ => return Err("subgrid tracks".into()),
         };
         // Taller content would grow the subgrid's row but not the fixed one.
         for &child in tree.children(key) {
             let style = tree.style(child);
-            let mut height = style.border.top + style.border.bottom;
-            for length in [
-                style.margin[0],
-                style.margin[2],
-                style.padding[0],
-                style.padding[2],
-            ] {
-                height = height + pixels(length)?;
+            let b = style.border;
+            let border = [b.top, b.right, b.bottom, b.left];
+            let mut height = LayoutUnit::ZERO;
+            for side in sides {
+                height = height
+                    + border[side]
+                    + pixels(style.margin[side])?
+                    + pixels(style.padding[side])?;
             }
-            if style.size[1] != LengthValue::Auto {
-                height = height + pixels(style.size[1])?;
+            let parallel = style.writing.mode.is_vertical() == self.writing.mode.is_vertical();
+            let size = style.size[usize::from(parallel)];
+            if size != LengthValue::Auto {
+                height = height + pixels(size)?;
             }
-            if !tree.children(child).is_empty() || height > row {
+            let empty = style.display == Display::Block
+                && tree.children(child).is_empty()
+                && tree.text(child).is_empty();
+            if !empty || height > row {
                 return Err("subgrid row sizing".into());
             }
         }
@@ -456,7 +464,7 @@ impl Projection<'_> {
                         }
                         area.own_row(tree, key, &style, tree.style(root))?;
                     }
-                    let counts = lines.map(|[start, end]| (end - start) as usize);
+                    let mut counts = lines.map(|[start, end]| (end - start) as usize);
                     // Outside the grid, a baseline can depend on the order
                     // of whole subgrid areas, even where their cells are empty.
                     if exports
@@ -464,6 +472,11 @@ impl Projection<'_> {
                         && (has_peers || style.writing.direction != writing.direction)
                     {
                         return Err("subgrid baseline".into());
+                    }
+                    // The subgrid's own row is implicit, so a negative line
+                    // counts back from before it.
+                    if !axes.axes[1] {
+                        counts[1] = 0;
                     }
                     pending.push((key, counts, Some(area)));
                     style.grid_container.projected_subgrid = true;
