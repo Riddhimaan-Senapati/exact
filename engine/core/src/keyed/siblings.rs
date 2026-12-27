@@ -7,14 +7,15 @@ use alloc::{boxed::Box, collections::BTreeSet};
 use core::cell::OnceCell;
 
 pub struct Subscriptions<V> {
-    cells: Box<BTreeSet<usize>>,
+    /// The cells read, and whether the render left a tab panel waiting.
+    cells: Box<(BTreeSet<usize>, bool)>,
     parts: Box<[Part<V>]>,
 }
 
 impl<V: Clone + Default> Subscriptions<V> {
     pub fn new(cells: BTreeSet<usize>, siblings: Option<Box<Siblings<V>>>) -> Self {
         Self {
-            cells: Box::new(cells),
+            cells: Box::new((cells, siblings.as_ref().is_some_and(|s| s.waits))),
             parts: siblings
                 .map_or_else(Vec::new, |s| s.parts)
                 .into_boxed_slice(),
@@ -22,7 +23,7 @@ impl<V: Clone + Default> Subscriptions<V> {
     }
 
     pub fn reads_any(&self, changed: &BTreeSet<usize>) -> bool {
-        !changed.is_disjoint(&self.cells)
+        !changed.is_disjoint(&self.cells.0)
     }
 
     /// Even an unread local must reach its owner for the next event.
@@ -35,6 +36,7 @@ impl<V: Clone + Default> Subscriptions<V> {
             parts: self.parts.to_vec(),
             changed: changed.clone(),
             writes: writes.keys().cloned().collect(),
+            waits: self.cells.1,
             ..Siblings::default()
         })
     }
@@ -47,7 +49,7 @@ impl<V: Clone + Default> Subscriptions<V> {
 
 impl<V> core::fmt::Debug for Subscriptions<V> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        self.cells.fmt(f)
+        self.cells.0.fmt(f)
     }
 }
 
@@ -157,6 +159,8 @@ pub struct Siblings<V> {
     writes: Vec<String>,
     disabled: bool,
     reused: usize,
+    /// The last render left a tab panel waiting.
+    waits: bool,
 }
 
 struct Frame<V> {
@@ -347,12 +351,19 @@ impl<V: Clone + Default> Siblings<V> {
         before
     }
 
-    /// Panel selection needs every node. Retry a partial pass and prevent
-    /// a pass with waiting panels from seeding reuse.
-    pub fn require_complete(&mut self) -> bool {
+    /// Whether the last render left a tab panel waiting.
+    pub fn waits(&self) -> bool {
+        self.waits
+    }
+
+    pub fn set_waits(&mut self, waits: bool) {
+        self.waits = waits;
+    }
+
+    /// Render every part in the next pass. `false` when this one already did.
+    pub fn renew_all(&mut self) -> bool {
         self.parts.clear();
         self.refreshed.clear();
-        self.disabled = true;
         core::mem::take(&mut self.reused) != 0
     }
 
@@ -362,7 +373,8 @@ impl<V: Clone + Default> Siblings<V> {
         for mut frame in self.stack.drain(..) {
             reads.append(&mut frame.earlier);
         }
-        self.require_complete()
+        self.disabled = true;
+        self.renew_all()
     }
 
     /// Reuse a row at its current index only when the complete key order

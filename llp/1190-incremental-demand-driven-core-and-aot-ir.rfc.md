@@ -1458,8 +1458,10 @@ and siblings check identities during their existing passes. A repeated
 key disables narrowing for the whole kept loop or window. Among
 siblings, numbered duplicate occurrences keep ordinary invalidation.
 The first occurrence and unique keys still use their typed identities.
-Waiting panels require a complete sibling pass. Window size invalidation
-and placement keep their usual rules. With 64 rows of four nodes, moving
+While a panel waits, each site with a node that the tab selection reads
+renders again; the others stand (`rows_stand_while_a_tab_waits`). A panel
+that starts to wait takes one complete pass first. Window size
+invalidation and placement keep their usual rules. With 64 rows of four nodes, moving
 the selection renders eight nodes, plus two wrappers in a window
 (`selection_visits_the_old_and_new_key_only`).
 
