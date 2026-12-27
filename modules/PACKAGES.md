@@ -1061,7 +1061,8 @@ test "Dismiss":
 
 ### `@exact/keyboard`
 
-Web only. Removes focus from a text field in the app.
+Web only. Removes focus from a text field in the app. Contract's
+`blur()` removes focus on every host and needs no package.
 
 | Operation | Options | Result | Grants |
 |---|---|---|---|
