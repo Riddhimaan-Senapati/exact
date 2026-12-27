@@ -661,7 +661,8 @@ fn seeded_default_cold_wake_and_cross_session_cancel_are_refused() {
     let swift = swift_combined.as_str();
     let kotlin = concat!(
         include_str!("../android/ExactBackgroundCoordinator.kt"),
-        include_str!("../android/ExactBackground.kt")
+        include_str!("../android/ExactBackground.kt"),
+        include_str!("../android/ExactBackgroundSchedules.kt")
     );
     assert_eq!(ios_registration_is_durable_and_fenced(swift), Ok(()));
     assert_eq!(android_destroy_cancels_only_owned_work(kotlin), Ok(()));

@@ -93,9 +93,9 @@ fn applier_remove_captures_exit_motion_before_retiring_navigation_or_image() {
     let (_, remove_body) = applier_apply
         .split_once("func remove(_ id: UInt32)")
         .expect("func remove in ApplierMount.swift");
-    let remove_body = remove_body
-        .split_once("func platformFont(")
-        .map_or(remove_body, |(head, _)| head);
+    let (remove_body, _) = remove_body
+        .split_once("private func namesItself(")
+        .expect("the method after removePresentation in ApplierMount.swift");
     let prep = remove_body
         .find("prepareExitMotionHook(")
         .expect("prepareExitMotionHook call in remove()");

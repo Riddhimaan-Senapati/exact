@@ -380,7 +380,7 @@ func observeLaunchForeground(_ screen: ScreenController) {}
 
 typealias PlatformLabel = UILabel
 "#,
-        include_str!("appearance/HitSession.swift.inc")
+        include_str!("appearance/HitSession.swift")
     );
     let probe_swift = probe_swift.replace("// Gesture input", &gesture::swift());
     fs::write(dir.join("Probe.swift"), probe_swift).map_err(|e| e.to_string())?;

@@ -221,6 +221,7 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
     full_kt.push(root.join("android/hybrid/tests/jvm/SliderTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/TextSelectionTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/ContextPressTest.kt"));
+    full_kt.push(root.join("android/hybrid/tests/jvm/PointerInputTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/GlyphBackgroundTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/BackdropBlurTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/ImageEventsTest.kt"));
@@ -668,6 +669,7 @@ object PlainStubParityTest {
         "MaterialBackdropStubKt.class",
         "NodeViewsStubKt.class",
         "OpenUrlStubKt.class",
+        "PointerInputStubKt.class",
         "PressDetailStubKt.class",
         "PressFeedbackStubKt.class",
         "ProgressStubKt.class",
@@ -753,6 +755,7 @@ object PlainStubParityTest {
                 "TextSelectionStubKt",
                 "ShapedSelectionStubKt",
                 "ContextPressStubKt",
+                "PointerInputStubKt",
                 "startActionMode",
                 "setOnKeyListener",
                 "setSystemGestureExclusionRects",
