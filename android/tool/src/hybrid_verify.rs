@@ -74,6 +74,7 @@ const APP_SURFACE_CLASS: &str = "dev.exact.shell.ExactAppSurface";
 const IBEX_NATIVE_CLASS: &str = "exact.android.IbexNative";
 const IBEX_NATIVE_EXPORT_PREFIX: &str = "Java_exact_android_IbexNative_";
 const IBEX_NATIVE_STANDALONE_EXPORT: &str = "Java_exact_android_IbexNative_createWithKeptAndIbc";
+const KEPT_SECRETS_EXPORT: &str = "Java_exact_android_KeptSecretsNative_install";
 const IBEX_NATIVE_IN_APP_EXPORT: &str = "Java_exact_android_IbexNative_createInAppWithIbc";
 const NATIVE_IN_APP_EXPORT: &str = "Java_exact_android_Native_createInApp";
 const DYNAMIC_PALETTE_NATIVE_CLASS: &str = "exact.android.DynamicPaletteNative";
@@ -1134,8 +1135,21 @@ pub(crate) fn verify_hybrid_with(
             let Some(ibc) = ibc_bytes else {
                 bail!("plan declares app sources but {HYBRID_IBC} is missing");
             };
-            exact_js_ibex::IbexAppCarrier::verify_sending(plan, ibc, &[])
+            let keeps = !exact_js_ibex::secret_grants(ibc)
+                .map_err(|e| format!("{HYBRID_IBC} grants: {e}"))?
+                .is_empty();
+            let verify = if keeps {
+                exact_js_ibex::IbexAppCarrier::verify_sending_and_keeping
+            } else {
+                exact_js_ibex::IbexAppCarrier::verify_sending
+            };
+            verify(plan, ibc, &[])
                 .map_err(|e| format!("{HYBRID_IBC} export parity failed: {e}"))?;
+            // Only an app whose bytecode keeps a secret links the Keystore store (P9).
+            reject_if!(keeps != android_exports.contains(KEPT_SECRETS_EXPORT) =>
+                "{HYBRID_IBC} {} secrets but {HYBRID_LIB} {} JNI export {KEPT_SECRETS_EXPORT}",
+                if keeps { "keeps" } else { "keeps no" },
+                if keeps { "is missing" } else { "has" });
             reject_if!(!has_ibex_native_class =>
                 "{HYBRID_IBC} is present but DEX is missing {IBEX_NATIVE_CLASS}");
             reject_if!(!android_exports.contains(IBEX_NATIVE_STANDALONE_EXPORT) =>

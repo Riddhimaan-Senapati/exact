@@ -665,7 +665,7 @@ fn an_error_in_a_typescript_module_keeps_its_file_and_text() {
 }
 
 #[test]
-fn secrets_are_refused_at_the_import_on_each_shipping_host_but_apple() {
+fn secrets_are_refused_at_the_import_on_each_shipping_host_but_apple_and_android() {
     let app = crate::diagnostics::App::new("secret-target");
     let path = app.write("app.contract", "component App:\n  resource answer = probe() as shape string else empty()\n  view:\n    text answer\n");
     app.write(
@@ -685,14 +685,14 @@ export async function probe() { return await keys.read("totp.entries") ?? ""; }"
     assert!(session
         .check_target(&path, None, &mut Default::default())
         .is_ok());
-    for host in ["ios", "macos"] {
+    for host in ["ios", "macos", "android"] {
         assert!(session
             .check_target(&path, Some(host), &mut Default::default())
             .is_ok());
     }
     for &host in contract::MODULE_TARGETS
         .iter()
-        .filter(|&&host| !matches!(host, "ios" | "macos"))
+        .filter(|&&host| !matches!(host, "ios" | "macos" | "android"))
     {
         let errors = session
             .check_target(&path, Some(host), &mut Default::default())
@@ -720,6 +720,11 @@ fn ios_refuses_a_presence_policy_until_the_keychain_applies_one() {
     refuses_presence_policy("ios");
 }
 
+#[test]
+fn android_refuses_a_presence_policy_until_the_keystore_applies_one() {
+    refuses_presence_policy("android");
+}
+
 fn refuses_presence_policy(host: &str) {
     let app = crate::diagnostics::App::new(&format!("secret-presence-{host}"));
     let path = app.write("app.contract", "component App:\n  resource answer = probe() as shape string else empty()\n  view:\n    text answer\n");
@@ -733,7 +738,7 @@ fn refuses_presence_policy(host: &str) {
     let errors = session
         .check_target(&path, Some(host), &mut Default::default())
         .err()
-        .expect("a presence policy on an Apple host");
+        .expect("a presence policy on a host whose store applies none");
     let e = &errors[0];
     assert!(
         e.message.contains("user-presence") && e.message.contains("totp.entries"),
@@ -922,7 +927,7 @@ fn secrets_follow_what_each_local_module_exports() {
         (
             "export const none = 0;",
             probe("", "(await import(\"exact:secrets\")).read(\"totp.entries\")"),
-            Some("android"),
+            Some("web"),
             Some((import, "probe.ts", 3)),
         ),
     ] {

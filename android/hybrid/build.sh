@@ -431,6 +431,7 @@ fi
 has_app_http=0
 has_app_upload=0
 has_app_download=0
+has_app_secrets=0
 if [ "$app_ibc" = "1" ]; then
     if [ ! -s "$stage/assets/app.ibc" ]; then
         echo "error: app sources require nonempty assets/app.ibc" >&2
@@ -440,6 +441,7 @@ if [ "$app_ibc" = "1" ]; then
     has_app_http=$(provider_flag app_http)
     has_app_upload=$(provider_flag app_upload)
     has_app_download=$(provider_flag app_download)
+    has_app_secrets=$(provider_flag app_secrets)
 else
     rm -f "$stage/assets/app.ibc"
 fi
@@ -690,6 +692,9 @@ fi
 if [ "$has_app_download" = 1 ]; then
     rustflags="--cfg exact_app_download $rustflags"
 fi
+if [ "$has_app_secrets" = 1 ]; then
+    rustflags="--cfg exact_app_secrets $rustflags"
+fi
 if [ "$profile" = host-dev ]; then
     rustflags="--cfg exact_android_diagnostics $rustflags"
 fi
@@ -754,6 +759,7 @@ for option in \
     "$has_native_views:native-views:Java_exact_android_ExactNativeViewHost_nativeCapability; Java_exact_android_NativeMeasurement_report;" \
     "$has_local_calls:calls:Java_exact_android_LocalCalls_*;" \
     "$has_app_http:http:Java_exact_android_AppHttpNative_*;" \
+    "$has_app_secrets:secrets:Java_exact_android_KeptSecretsNative_install;" \
     "$has_clipboard:clipboard:Java_exact_android_ClipboardNative_*;" \
     "$has_clipboard_html:html:Java_exact_modules_exact_1clipboard_ExactClipboardSanitizer_sanitizeHtml; Java_exact_modules_exact_1clipboard_ExactClipboardSanitizer_plainText;" \
     "$has_root_settings:settings:Java_exact_android_SettingsNative_createApp;" \
@@ -1281,6 +1287,11 @@ if [ "$has_video$has_audio" != "00" ]; then
 fi
 if [ "$has_ibc" = "1" ]; then
     set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/ibex/ExactIbexBoot.kt"
+    if [ "$has_app_secrets" = 1 ]; then
+        set -- "$@" "$host_dir/ibex/KeptSecrets.kt"
+    else
+        set -- "$@" "$host_dir/ibex/KeptSecretsStub.kt"
+    fi
 fi
 if [ "$has_app_upload" = 1 ]; then
     set -- "$@" "$host_dir/ibex/AppUpload.kt"

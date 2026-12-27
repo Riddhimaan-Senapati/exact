@@ -95,6 +95,19 @@ fn command(args: Vec<OsString>) -> Result<()> {
             let grants = |line: &str| requests.iter().any(|granted| granted.starts_with(line));
             println!("app_upload={}", u8::from(grants("fs.read ")));
             println!("app_download={}", u8::from(grants("fs.write ")));
+            let kept = exact_js_ibex::secret_grants(&ibc).map_err(|e| e.to_string())?;
+            // The Keystore store applies no presence policy yet (LLP 1172.009.000 D5). The
+            // Contract build refuses one in `app.ts`; this holds a precompiled module to it too.
+            if let Some((name, policy)) = kept.iter().find_map(|line| {
+                let mut words = line.split_whitespace().skip(1);
+                Some((words.next()?, words.next()?))
+            }) {
+                return Err(format!(
+                    "android cannot apply the `{policy}` policy of `{name}` yet. Remove the \
+                     policy from its `secret.keep` grant."
+                ));
+            }
+            println!("app_secrets={}", u8::from(!kept.is_empty()));
         }
         [command, plan_file, app] if command == "event-streams" => {
             let plan = read_plan(Path::new(plan_file))?;
