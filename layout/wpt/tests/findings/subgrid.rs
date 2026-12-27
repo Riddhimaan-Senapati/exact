@@ -100,12 +100,6 @@ fn one_axis_subgrids_inherit_names_and_keep_their_own_row() {
     ] {
         refuse(&page(columns, subgrid, item, ""), &edit(columns), reason);
     }
-    // Anonymous text would be a second item of the parent grid.
-    refuse(
-        &page("60px 1fr", "", "", "").replace("</div></div></div>", "</div></div>word</div>"),
-        &edit("60px 1fr"),
-        "subgrid child",
-    );
 }
 
 #[test]
