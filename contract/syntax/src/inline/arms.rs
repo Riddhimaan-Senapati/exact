@@ -1,6 +1,5 @@
 //! What an expansion makes of a condition whose value is constant.
 
-use super::use_node::decided_arm;
 use super::*;
 
 /// Which arms of a constant condition to expand.
@@ -27,8 +26,7 @@ impl Expansion {
     }
 }
 
-/// Whether `cond` always holds or never does. Unlike `decided_arm`, this sees through a negation
-/// and through the parameter type that an operand was given.
+/// Whether `cond` always holds or never does, including through a negation or a parameter type.
 pub fn settled(cond: &Expr) -> Option<bool> {
     use crate::ast::BinOp::{Eq, Ne};
     match untyped(cond) {
@@ -169,7 +167,8 @@ fn open_when<'a>(
     // Later tags stay those of the full expansion, which names their call sites.
     let tag = ctx.tag();
     let prunes = ctx.mode.prunes();
-    if let Some(selected) = settled(&cond).filter(|_| ctx.folds([then, otherwise])) {
+    let selected = settled(&cond);
+    if let Some(selected) = selected.filter(|_| ctx.folds([then, otherwise])) {
         if !ctx.mode.owning() {
             return Err(if selected { then } else { otherwise });
         }
@@ -183,7 +182,12 @@ fn open_when<'a>(
             depth: ctx.gates.len() + 1 + usize::from(routes::asks_guards(then)),
         })
     });
-    let decided = decided_arm(written, &cond, then, otherwise);
+    // Only substitution can trigger another expansion. A constant written in
+    // the view keeps both arms, and an empty excluded arm saves no work.
+    let decided = selected.filter(|&taken| {
+        let excluded = if taken { otherwise } else { then };
+        !excluded.is_empty() && settled(written).is_none()
+    });
     ctx.decided_arms |= !prunes && decided.is_some();
     let (then, otherwise): (&[Node], &[Node]) = match decided.filter(|_| prunes) {
         Some(true) => (then, &[]),

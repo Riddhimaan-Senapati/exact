@@ -76,6 +76,19 @@ fn boxing_children(components: &[Component]) -> BTreeSet<&str> {
         for c in components {
             let mut pending: Vec<_> = c.view.iter().map(|n| (n, false)).collect();
             while let Some((node, boxed)) = pending.pop() {
+                if let Node::When {
+                    cond,
+                    then,
+                    otherwise,
+                    ..
+                } = node
+                {
+                    if let Some(taken) = contract_syntax::inline::settled(cond) {
+                        let arm = if taken { then } else { otherwise };
+                        pending.extend(arm.iter().map(|n| (n, boxed)));
+                        continue;
+                    }
+                }
                 if boxed && matches!(node, Node::Children { .. } | Node::Slot { .. }) {
                     found.insert(c.name.as_str());
                     break;
@@ -380,7 +393,7 @@ impl Lowerer<'_> {
             && (attrs
                 .iter()
                 .any(|a| rows(a).iter().any(|id| !preserves_face(*id) && !tint(*id)))
-                || self.styled_button_face(children)?);
+                || self.styled_button_face(children, false)?);
         Ok(Some(ButtonSite {
             native,
             bare_reason,
@@ -409,43 +422,34 @@ impl Lowerer<'_> {
         Ok(false)
     }
 
-    fn styled_button_face(&self, nodes: &[Node]) -> Result<bool, LowerError> {
+    fn styled_button_face(&self, nodes: &[Node], styled_text: bool) -> Result<bool, LowerError> {
         for node in nodes {
-            let styled = match node {
-                // A tab's badge is the author's own box, drawn as written.
-                node if crate::controls::is_badge(node) => false,
-                Node::Element { attrs, .. } => {
-                    let omitted = self.without_inherited(attrs);
-                    let attrs = omitted.as_deref().unwrap_or(attrs);
-                    let class = self
-                        .class_rows(attrs)?
-                        .map(|(_, rows)| rows)
-                        .unwrap_or_default();
-                    class.iter().chain(attrs).any(|a| !rows(a).is_empty())
+            // A tab's badge is the author's own box, drawn as written.
+            if crate::controls::is_badge(node) {
+                continue;
+            }
+            if let Node::Element { tag, attrs, .. } = node {
+                if styled_text && tag == "text" {
+                    return Ok(true);
                 }
-                Node::When {
-                    then, otherwise, ..
-                } => self.styled_button_face(then)? || self.styled_button_face(otherwise)?,
-                Node::Match { some, none, .. } => {
-                    self.styled_button_face(&some.1)? || self.styled_button_face(none)?
+                let omitted = self.without_inherited(attrs);
+                let attrs = omitted.as_deref().unwrap_or(attrs);
+                let class = self
+                    .class_rows(attrs)?
+                    .map(|(_, rows)| rows)
+                    .unwrap_or_default();
+                if class.iter().chain(attrs).any(|a| !rows(a).is_empty()) {
+                    return Ok(true);
                 }
-                Node::MatchArms { arms, .. } => {
-                    let mut hit = false;
-                    for arm in arms {
-                        if self.styled_button_face(&arm.body)? {
-                            hit = true;
-                            break;
-                        }
-                    }
-                    hit
+                continue;
+            }
+            let styled_text = styled_text
+                || matches!(node, Node::WithStyle { attrs, .. }
+                    if attrs.iter().any(|a| !self.inherited_attr(a)));
+            for list in node.child_lists() {
+                if self.styled_button_face(list, styled_text)? {
+                    return Ok(true);
                 }
-                Node::Let { body, .. } | Node::WithStyle { body, .. } => {
-                    self.styled_button_face(body)?
-                }
-                _ => false,
-            };
-            if styled {
-                return Ok(true);
             }
         }
         Ok(false)

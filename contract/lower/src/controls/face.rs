@@ -270,8 +270,8 @@ pub(crate) fn face_counts(
                 out
             }
             Node::Let { body, .. } => face_counts(lower, body, badge)?,
-            // The texts inside take these rows as if they were written there.
-            Node::WithStyle { attrs, body, .. } => {
+            // Only captions receive these defaults. A symbol takes its own tint and size.
+            Node::WithStyle { attrs, body, span } => {
                 if let Some(a) = attrs.iter().find(|a| !takes("text", a)) {
                     return err(
                         "lower-button-style-attr",
@@ -279,7 +279,15 @@ pub(crate) fn face_counts(
                         a.span,
                     );
                 }
-                face_counts(lower, body, badge)?
+                let faces = face_counts(lower, body, badge)?;
+                if faces.contains(&(0, 1)) {
+                    return err(
+                        "lower-button-style-attr",
+                        "a native button's `with style` needs a caption. For a symbol alone, put `-exact-tint-color` or `font-size` on the `image`",
+                        *span,
+                    );
+                }
+                faces
             }
             Node::Each { span, .. } => {
                 return err(

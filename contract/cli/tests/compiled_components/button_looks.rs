@@ -201,3 +201,80 @@ fn a_button_among_children_reads_the_button_that_the_callee_draws_around_them() 
         }
     }
 }
+
+#[test]
+fn a_style_in_a_button_needs_a_caption_and_counts_as_its_style() {
+    let src = r#"component App:
+  state n = 0
+  action add:
+    n = n + 1
+  view:
+    column:
+      button press=add aria-label="Add":
+        image "symbol:add"
+      button press=add aria-label="Add":
+        with style(color="red"):
+          image "symbol:add"
+      button press=add:
+        with style(color="red"):
+          text "Add"
+"#;
+    let (plan, map) = contract::compile_path_source_mapped("app.contract".as_ref(), src).unwrap();
+    let mut found = Vec::new();
+    native(&snap_tree(&boot(plan).unwrap()), &mut found);
+    let migrations: Vec<_> = map
+        .button_migrations()
+        .iter()
+        .map(|(_, span)| span.line)
+        .collect();
+    assert_eq!((found, migrations), (vec![true, false, true], vec![12]));
+}
+
+#[test]
+fn a_button_that_never_wraps_the_children_preserves_sharing() {
+    let calls = "      Chip():\n        button \"Add\" press=add\n".repeat(8);
+    let src = format!(
+        r#"component App:
+  state n = 0
+  action add:
+    n = n + 1
+  view:
+    column:
+{calls}component Chip:
+  slot
+  view:
+    column:
+      if false:
+        button appearance="none" aria-label="chip":
+          children
+      else:
+        children
+"#
+    );
+    let (shared, _) = accepted(&src);
+    assert_eq!(shared.component_uses.len(), 8);
+    let mut found = Vec::new();
+    native(&snap_tree(&boot(shared).unwrap()), &mut found);
+    assert_eq!(found, [true; 8]);
+}
+
+#[test]
+fn expanding_eight_buttons_does_not_copy_the_excluded_arms() {
+    let mut src = String::from("component App:\n  view:\n    column:\n");
+    src += &"      Card(label=\"Add\", kind=\"a\", big=false)\n".repeat(8);
+    src += &card(
+        r#"if !big:
+  text label
+else:
+  view:
+    text "large"
+if kind == "b":
+  view:
+    text "other""#,
+    );
+    let (shared, inline) = accepted(&src);
+    for plan in [shared, inline] {
+        assert!(plan.strings.iter().any(|s| s == "Add"));
+        assert!(!plan.strings.iter().any(|s| s == "large" || s == "other"));
+    }
+}
