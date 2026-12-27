@@ -730,7 +730,7 @@ fn a_field_that_can_cut_or_refuse_an_edit_inserts_its_own_paste() {
         ("value=text input=edit", false, false),
         ("value=text input=edit maxlength=4", true, true),
         (
-            r#"value=text input=edit maxlength=4 placeholder="exact-maxlength-boundary""#,
+            r#"value=text input=edit maxlength=4 data-label="exact-maxlength-boundary""#,
             true,
             true,
         ),
