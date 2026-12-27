@@ -1287,11 +1287,7 @@ private func flushHatchAppearanceRefresh(_: some UIView) {}
     let inert = scene.inert(id)
     let enabled = !inert && node.flags & SceneFlag.disabled == 0
     field.isEnabled = enabled
-    #if HOVER
-      field.isUserInteractionEnabled = enabled && host.acceptsPointerInput(field, node)
-    #else
-      field.isUserInteractionEnabled = enabled && node.flags & SceneFlag.editable != 0
-    #endif
+    field.isUserInteractionEnabled = enabled && node.flags & SceneFlag.editable != 0
     #if ACCESSIBILITY
       field.accessibilityElementsHidden =
         inert || host.accessPathHidden(id, in: scene, covered: nil)
