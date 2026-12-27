@@ -136,6 +136,31 @@ fn prepare_command_classification() {
 }
 
 #[test]
+fn a_type_check_compiles_under_the_build_allowance() {
+    let check = "A=1 RUSTFLAGS='--cfg a' cargo check -p leaf";
+    let repo = Repo::new();
+    repo.write_units(&format!(
+        "---\ncheck = {check:?}\ngate = true\nbudget_ms = 1000\npackage = 'leaf'\n"
+    ));
+    repo.commit();
+    repo.write("leaf/edit.txt", "edit\n");
+    let mut options = repo.options();
+    options.budget = Duration::from_secs(30);
+    options.build_budget = Duration::from_secs(1200);
+    let mut runs = [600, 90_000].to_vec();
+    let verdict = crate::gate::gate_with(&options, |_, command, _| {
+        assert_eq!(command, check);
+        Ok(process::Output { log: String::new(), ..charged(true, false, runs.pop().unwrap()) })
+    });
+    assert!(verdict.passed, "{:?}", verdict.failures);
+    assert_eq!((verdict.cost.build_seconds, verdict.cost.test_seconds), (90., 0.6));
+    assert_eq!(verdict.unit_times[0].measured_ms, 600);
+    for other in ["cargo check -p x && sh scripts/slow", "sh scripts/slow cargo check"] {
+        assert!(!crate::gate::checks_types(other), "{other}");
+    }
+}
+
+#[test]
 fn compile_only_prepare_runs_unchanged_with_real_cargo() {
     let repo = Repo::new();
     repo.write(

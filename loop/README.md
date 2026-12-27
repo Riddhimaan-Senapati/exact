@@ -291,9 +291,11 @@ Before a plain `cargo test …` check, the gate runs its Cargo arguments with
 `--no-run` appended, omitting `--` and the test harness arguments. For example,
 `cargo test -p exact-loop -- --nocapture` builds with
 `cargo test -p exact-loop --no-run`, then tests with the original command. A
-Cargo build check runs once, unchanged, under the build allowance. A chain of
-recognized Cargo commands joined by ` && ` prepares each in order before the
-original check runs. This derives only preparation; declared commands run unchanged.
+Cargo build check runs once, unchanged, under the build allowance. A blocking
+`cargo check` row runs twice: first under the build allowance, then as the
+check, which finds everything compiled. A chain of recognized Cargo commands
+joined by ` && ` prepares each in order before the original check runs. This
+derives only preparation; declared commands run unchanged.
 Derivation accepts letters, digits, spaces, tabs and `_ - . / : = , +`; quoting,
 substitutions, redirections, other shell operators, newlines and mixed commands
 refuse derivation. Tests with `--no-run`, `--help`, `-h` or `--list` refuse

@@ -1149,6 +1149,15 @@ pub(crate) fn prepare_part_only_builds(part: &str) -> bool {
     }
 }
 
+/// Whether the whole command is one `cargo check`, after any environment settings.
+pub(crate) fn checks_types(check: &str) -> bool {
+    let Some(words) = shlex::split(check) else { return false };
+    let mut words = words.iter().map(String::as_str).skip_while(|word| word.contains('='));
+    words.next() == Some("cargo")
+        && words.next() == Some("check")
+        && !check.contains(['\n', '|', ';', '&', '<', '>', '$', '`'])
+}
+
 pub(crate) fn text(unit: &Unit) -> String {
     match &unit.prepare {
         Some(prepare) => format!("prepare: {prepare}\ncheck: {}", unit.check),
