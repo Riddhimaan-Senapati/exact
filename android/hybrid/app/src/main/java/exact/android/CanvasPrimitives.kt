@@ -35,7 +35,7 @@ internal fun ExactCanvasView.imageBitmap(node: SceneNode, wPx: Float, hPx: Float
     val requestW = scene.keyboardMotion.imageWidth(node)?.times(density) ?: if (node.animatingLayout) node.width * density else wPx
     val requestH = scene.keyboardMotion.imageHeight(node)?.times(density) ?: if (node.animatingLayout) node.height * density else hPx
     val fit = if (IMAGE_BLUR) scene.imageFit(node, density) else node.objectFit
-    val ready = images.getOrFetch(node.imageUrl, ceil(requestW).toInt(), ceil(requestH).toInt(), fit)
+    val ready = scene.pictureFor(node, requestW, requestH) { w, h -> images.getOrFetch(node.imageUrl, w, h, fit) }
     val sharp = if (SHARED_ELEMENTS) scene.shared.picture(node, ready) else ready
     return if (IMAGE_BLUR) scene.shownImage(node, sharp) else sharp
 }
