@@ -515,7 +515,7 @@ component App
                 })
                 .collect::<Vec<_>>()
         };
-        // Fit 1 is contain and 2 is cover, as on an image. The colour never tints a poster.
+        // Fit 1 is contain and 2 is cover, as on an image. The colour does not tint the poster.
         let rest = [("assets/b.png".into(), 2, false), (String::new(), 0, false)];
         let with = |source: &str, fit| {
             let mut all = vec![(source.to_owned(), fit, false)];

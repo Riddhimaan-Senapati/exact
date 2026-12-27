@@ -288,8 +288,6 @@ pub(super) fn publish_poster(
         exact_scene::ImageSource::new(node, u32::from(!remote)),
         source,
     );
-    // A video without an `object-fit` is contained, and an image without one is stretched.
-    let fit = if fit == 0 { 2 } else { fit };
     if let Some(style) = exact_scene::ImageStyle::for_image(node, fit, 0, None, 0, 0, &[]) {
         crate::publication::side(sides, style);
     }
