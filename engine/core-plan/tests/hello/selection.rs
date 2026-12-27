@@ -21,7 +21,8 @@ fn passive_box_excludes_text_without_selecting_a_presenter() {
     assert!(exact_core_plan::presentation::resolve(&plan).is_empty());
     for other in [
         CAPTION.replace("none", "all"),
-        "component App:\n  view:\n    input aria-label=\"Field\" user-select=\"none\"\n".to_string(),
+        "component App:\n  view:\n    input aria-label=\"Field\" user-select=\"none\"\n"
+            .to_string(),
     ] {
         let invalid = compile(&other);
         let err = exact_core_link::admit_ios(&invalid, false).err().unwrap();
@@ -387,6 +388,7 @@ component Wrap:
             text r.text color="red"@
       strong "bold"@
       em "slanted"@
+      text "骨" lang="ja"@
       text "small" font="-exact-footnote"@
       text "code" testId="word" font-family="monospace" font-variant-numeric="tabular-nums"@
       text "all" letter-spacing="1px" text-decoration="underline" text-transform="uppercase"@

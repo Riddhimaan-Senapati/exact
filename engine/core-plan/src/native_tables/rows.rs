@@ -145,7 +145,7 @@ pub type Effect = fn(u32, Option<f32>, Option<bool>, bool, &mut Sides);
 pub type Dialog = fn(&Properties) -> Result<(u32, String, u32), String>;
 pub type Part = fn(&Properties) -> Result<(Option<u32>, bool), String>;
 pub type Snap =
-    fn(&CoreSession, SlotId, u32, u8, [f32; 4], Option<(u32, u8, [f32; 2])>, &mut Sides);
+    fn(&CoreSession, SlotId, u32, u8, [f32; 4], Option<(u32, u8, bool, [f32; 2])>, &mut Sides);
 
 pub(super) fn dialog(props: &Properties) -> Result<(u32, String, u32), String> {
     let closes = closedby_value(
@@ -213,6 +213,13 @@ pub(super) fn field(props: &Properties, ty: &str, row: &mut FieldHints) -> Resul
     {
         if let Some(limit) = exact_schema::control::text_maxlength(ty, *n) {
             row.max_length_plus_one = limit.min(i32::MAX as usize) as u32 + 1;
+            #[cfg(any(not(exact_core_product), exact_field_graphemes))]
+            if let Some(data) = read(PropId::Dataset)? {
+                if string_property(&data, "exact-maxlength-boundary").as_deref() == Some("grapheme")
+                {
+                    row.editor_events |= 32;
+                }
+            }
         }
     }
     row.markdown = if read(PropId::Markup)?.as_deref() == Some("markdown") {
@@ -245,6 +252,16 @@ pub(super) fn field(props: &Properties, ty: &str, row: &mut FieldHints) -> Resul
     row.substitutions_off = off(PropId::SmartQuotes, typed)
         | off(PropId::SmartDashes, typed) << 1
         | off(PropId::TextReplacement, true) << 2;
+    if crate::support::KEYBOARD_ACCESSORY
+        && read(PropId::KeyboardAccessory)?.as_deref() == Some("done")
+    {
+        row.editor_events |= 16;
+    }
+    if crate::support::WRITING_SUGGESTIONS
+        && read(PropId::WritingSuggestions)?.as_deref() == Some("false")
+    {
+        row.substitutions_off |= 8;
+    }
     Ok(())
 }
 
@@ -447,7 +464,7 @@ pub(super) fn snap(
     node: u32,
     snap: u8,
     frame: [f32; 4],
-    port: Option<(u32, u8, [f32; 2])>,
+    port: Option<(u32, u8, bool, [f32; 2])>,
     sides: &mut Sides,
 ) {
     let (x, y, mandatory) = literal::scroll_snap_type_axes(snap);
@@ -469,7 +486,7 @@ pub(super) fn snap(
     if align == 0 {
         return;
     }
-    let Some((owner, owner_type, [dx, dy])) = port else {
+    let Some((owner, owner_type, rtl, [dx, dy])) = port else {
         return;
     };
     let (px, py, _) = literal::scroll_snap_type_axes(owner_type);
@@ -480,7 +497,12 @@ pub(super) fn snap(
             0
         }
     };
-    let (x_align, y_align) = (axis(px, false), axis(py, true));
+    // The scroller's direction says which side is the start (CSS Scroll Snap 1 §6.1).
+    let x_align = match axis(px, false) {
+        side @ (1 | 2) if rtl => 3 - side,
+        align => align,
+    };
+    let y_align = axis(py, true);
     if x_align != 0 || y_align != 0 {
         let [top, right, bottom, left] =
             super::scroll_edges(core, slot, true).map(|v| v as f32 / 64.);

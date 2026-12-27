@@ -164,7 +164,7 @@ pub(super) fn start_chosen(
     carrying: Carrying,
     calls: fn(&CoreEngine, &Path) -> bool,
 ) -> Result<Started, String> {
-    begin_prepared(Some(app), dir, hosts, move |app| {
+    begin_session(Some(app), dir, hosts, case.is_some(), move |app| {
         let carriers = carrying.into();
         let plan = prepare(app.expect("app session"), data, mode, &carriers, suite)?;
         let case = case
@@ -235,7 +235,8 @@ fn process(
     let mut engine = match build.host {
         Some(build) => build(&compiled.plan().encode(), session),
         None => mode.start(&compiled, session),
-    }?;
+    }
+    .map_err(|why| build.refusals(why, &app, compiled.plan(), &map, mode))?;
     if build.offline_images {
         engine.test_offline_images();
     }

@@ -38,14 +38,32 @@ pub(super) fn range_text_args(
     )
 }
 
-/// `setSelectionRange("id", start, end[, direction])`: HTML's method, its
-/// field named first by `id`.
+/// `setSelectionRange("id", start, end[, direction][, then=action(values)])`: HTML's method, its
+/// field named first by `id`. `then=` runs once with what the field has selected.
 pub(super) fn selection_range_args(
     args: &[Expr],
     scope: &Scope,
     shapes: &Shapes,
     span: Span,
 ) -> Result<(), TypeError> {
+    const ID: &str = "type-set-selection-range";
+    let usage = || {
+        err(
+            ID,
+            "`setSelectionRange(\"id\", start, end)` or `setSelectionRange(\"id\", start, end, \"backward\")`: the node's `id`, the UTF-16 offsets, and optionally `forward`, `backward` or `none`. `then=action` comes last",
+            span,
+        )
+    };
+    let args = match args {
+        [args @ .., Expr::NamedArg(name, value, at)] if name == "then" => {
+            crate::checks::commands::then_option(ID, value, *at, scope, shapes)?;
+            args
+        }
+        _ => args,
+    };
+    if args.iter().any(|a| matches!(a, Expr::NamedArg(..))) {
+        return usage();
+    }
     let types: Vec<Ty> = args
         .iter()
         .map(|a| infer(a, scope, shapes))
@@ -55,11 +73,7 @@ pub(super) fn selection_range_args(
     {
         return Ok(());
     }
-    err(
-        "type-set-selection-range",
-        "`setSelectionRange(\"id\", start, end)` or `setSelectionRange(\"id\", start, end, \"backward\")`: the node's `id`, the UTF-16 offsets, and optionally `forward`, `backward` or `none`",
-        span,
-    )
+    usage()
 }
 
 /// The DOM event record a handler's event offers its action as an optional
@@ -73,18 +87,21 @@ pub fn event_record(attr: &str) -> Option<&'static str> {
     match attr {
         // A `contextmenu` is DOM's `PointerEvent` too (UI Events): where the secondary click
         // was.
-        "pointerdown" | "pointerup" | "pointermove" | "contextmenu" => Some("PointerEvent"),
+        "pointerdown" | "pointerup" | "pointercancel" | "pointermove" | "contextmenu" => {
+            Some("PointerEvent")
+        }
         "dblclick" => Some("TapEvent"),
         "panrelease" => Some("PanEvent"),
         "hover" => Some("HoverEvent"),
         "wheel" => Some("WheelEvent"),
-        "drop" | "dragenter" | "dragover" | "dragleave" => Some("DragEvent"),
+        "drop" | "dragenter" | "dragover" | "dragleave" | "dragend" => Some("DragEvent"),
         "atompress" => Some("AtomEvent"),
         "keydown" | "key" | "keycapture" | "keyup" => Some("KeyboardEvent"),
         "scroll" => Some("ScrollEvent"),
         "keyboardgeometrychange" => Some("KeyboardGeometryEvent"),
         // A scroll drag's release, as UIKit's `scrollViewWillEndDragging` gives it (:value`).
         "scrolldragend" => Some("ScrollDragEvent"),
+        "scrollsnapchange" => Some("SnapEvent"),
         "toggle" => Some("ToggleEvent"),
         // @ref LLP 1115.000 D5.5 — the history swipe the host tracks.
         "historyswipe" => Some("HistorySwipeEvent"),
@@ -95,7 +112,7 @@ pub fn event_record(attr: &str) -> Option<&'static str> {
         "selectionchange" => Some("Selection"),
         // The target as HTML's `input` and `change` leave it: its value, checked state and selection.
         "input" | "change" | "beforeinput" | "fieldselection" => Some("InputEvent"),
-        "compositionend" => Some("CompositionEvent"),
+        "compositionstart" | "compositionend" => Some("CompositionEvent"),
         "focus" | "blur" | "focusin" | "focusout" => Some("FocusEvent"),
         "resize" => Some("DOMRectReadOnly"),
         "intersect" => Some("IntersectionObserverEntry"),
@@ -114,6 +131,8 @@ pub fn event_record(attr: &str) -> Option<&'static str> {
         "framenavigate" | "currententrychange" | "navigatesuccess" | "navigateerror" => {
             Some("FrameNavigation")
         }
+        // An iframe's `message` with `messageOrigins`.
+        "framemessage" => Some("FrameMessage"),
         // @ref LLP 1020.002 D5 — a guest's request for a window, by Chrome's `<webview>`
         // event and disposition names; and a download it started, by `DownloadItem` states.
         "newwindow" => Some("FrameNewWindow"),
@@ -156,6 +175,13 @@ pub(super) fn declare(file: &File, shapes: &mut Shapes) {
             ("message".into(), Ty::String),
             ("recovering".into(), Ty::Bool),
         ],
+    );
+    // The engine's `input::frames::message` builds it in this order.
+    shapes.map.insert(
+        "FrameMessage".into(),
+        ["data", "origin", "id"]
+            .map(|f| (f.into(), Ty::String))
+            .to_vec(),
     );
     // @ref LLP 1020.002 D7 — the runner's `frame_navigation::other` builds it
     // in this order: the `app:/` path the command named, the PNG's size in
@@ -254,9 +280,9 @@ pub(super) fn declare(file: &File, shapes: &mut Shapes) {
             ("clientY".into(), Ty::Number),
         ],
     );
-    // The runner's `ScrollDrag::value` builds it in this order: UIKit's release velocity, in
-    // CSS pixels per millisecond and signed as `scrollLeft` and `scrollTop` grow, then its
-    // `targetContentOffset` where the host knows it.
+    // The engine builds it in this order: the release velocity, in CSS pixels per millisecond
+    // and signed as `scrollLeft` and `scrollTop` grow, then the offsets where the scroller stops,
+    // where the host knows them, then whether it still moves after the release.
     let target = || Ty::Option(Box::new(Ty::Number));
     shapes.map.insert(
         "ScrollDragEvent".into(),
@@ -265,6 +291,24 @@ pub(super) fn declare(file: &File, shapes: &mut Shapes) {
             ("velocityY".into(), Ty::Number),
             ("targetLeft".into(), target()),
             ("targetTop".into(), target()),
+            ("settling".into(), Ty::Bool),
+        ],
+    );
+    // The snapped element's authored `id`, empty without one as the DOM's is, and the key of the
+    // innermost loop row around it.
+    shapes.map.insert(
+        "SnapTarget".into(),
+        vec![
+            ("id".into(), Ty::String),
+            ("key".into(), Ty::Option(Box::new(Ty::String))),
+        ],
+    );
+    let snapped = || Ty::Option(Box::new(Ty::Record("SnapTarget".into())));
+    shapes.map.insert(
+        "SnapEvent".into(),
+        vec![
+            ("snapTargetBlock".into(), snapped()),
+            ("snapTargetInline".into(), snapped()),
         ],
     );
     shapes.map.insert(
@@ -298,6 +342,7 @@ pub(super) fn declare(file: &File, shapes: &mut Shapes) {
             ("isComposing".into(), Ty::Bool),
         ],
     );
+    add_optional(shapes, "KeyboardEvent");
     shapes
         .map
         .insert("CompositionEvent".into(), vec![("data".into(), Ty::String)]);
@@ -360,7 +405,7 @@ pub(super) fn declare(file: &File, shapes: &mut Shapes) {
     // content box, the button that changed and the buttons' bits (3 and 8
     // back, 4 and 16 forward), the pressure, the device, its id, the point
     // from the viewport (`frame()`'s space, LLP 1094 D11), and the modifiers
-    // held (a `MouseEvent`'s). `POINTER_FIELDS` come last: lowering leaves out the ones that the
+    // held (a `MouseEvent`'s). `OPTIONAL_EVENT_FIELDS` come last: lowering leaves out the ones that the
     // app does not read.
     shapes.map.insert(
         "PointerEvent".into(),
@@ -394,6 +439,7 @@ pub(super) fn declare(file: &File, shapes: &mut Shapes) {
         let pointer = shapes.map.get_mut("PointerEvent").expect("declared above");
         pointer.push((CHARACTER_FIELD.into(), range));
     }
+    add_optional(shapes, "PointerEvent");
     // What a `reorderdrop` action hears after the row's key and the key it
     // lands before, when it takes one more parameter (LLP 1094 D2): the
     // source list's `id` and the target's, SortableJS's `from` and `to`.
@@ -421,6 +467,7 @@ pub(super) fn declare(file: &File, shapes: &mut Shapes) {
             ("offsetY".into(), Ty::Number),
         ],
     );
+    add_optional(shapes, "MouseEvent");
     // DOM's `WheelEvent`, in the order `exact_runner::WheelEvent` writes it: the point from
     // the node's content box, the deltas, `deltaMode` (0 pixels, 1 lines, 2 pages) and the
     // modifiers; a trackpad's pinch is a wheel with `ctrlKey`, as browsers deliver one.
@@ -442,16 +489,17 @@ pub(super) fn declare(file: &File, shapes: &mut Shapes) {
             ("data".into(), Ty::String),
         ],
     );
-    // DOM's `DragEvent` at a `drop` of files, its `dataTransfer.files` as the `doc:` handles
-    // the host minted for them (LLP 1069.010 D1, as a picker's), in
-    // `exact_runner::DropEvent`'s order. A `dragenter` or `dragleave` has none: the DOM
-    // protects a drag's files until it drops.
+    // DOM's `DragEvent`. A `drop` of files has the record a file input hands for each file.
+    // A `dragenter` or `dragleave` has none: the DOM protects a drag's files until it drops.
     shapes.map.insert(
         "DragEvent".into(),
         [
             ("offsetX".into(), Ty::Number),
             ("offsetY".into(), Ty::Number),
-            ("files".into(), Ty::List(Box::new(Ty::String))),
+            (
+                "files".into(),
+                Ty::List(Box::new(Ty::Record("Picked".into()))),
+            ),
         ]
         .into_iter()
         .chain(modifiers)
@@ -463,6 +511,8 @@ pub(super) fn declare(file: &File, shapes: &mut Shapes) {
                 "items".into(),
                 Ty::List(Box::new(Ty::Record("DragDataItem".into()))),
             ),
+            // DOM's `dataTransfer.dropEffect`: what the drag does here, or did at its end.
+            ("dropEffect".into(), Ty::String),
         ])
         .collect(),
     );
@@ -574,27 +624,68 @@ fn takes_record(file: &File, event: &str, scalars: usize) -> bool {
 const CHARACTER_RANGE: &str = "CharacterRange";
 const CHARACTER_FIELD: &str = "characterRange";
 const PRIMARY_FIELD: &str = "isPrimary";
-/// The fields of a pointer event that only an app that reads them has.
-pub(super) const POINTER_FIELDS: [&str; 2] = [PRIMARY_FIELD, CHARACTER_FIELD];
+/// The event fields that only an app that reads them has, in the order of each record.
+/// `getModifierState` of a lock key is one field for each name (`contract_syntax`'s parser).
+pub const OPTIONAL_EVENT_FIELDS: [&str; 18] = [
+    "PointerEvent.isPrimary",
+    "PointerEvent.characterRange",
+    "KeyboardEvent.target",
+    "KeyboardEvent.defaultPrevented",
+    r#"KeyboardEvent.getModifierState("CapsLock")"#,
+    r#"KeyboardEvent.getModifierState("NumLock")"#,
+    "MouseEvent.pointerType",
+    "MouseEvent.target",
+    "MouseEvent.defaultPrevented",
+    r#"MouseEvent.getModifierState("CapsLock")"#,
+    r#"MouseEvent.getModifierState("NumLock")"#,
+    "PointerEvent.target",
+    "PointerEvent.width",
+    "PointerEvent.height",
+    "PointerEvent.movementX",
+    "PointerEvent.movementY",
+    r#"PointerEvent.getModifierState("CapsLock")"#,
+    r#"PointerEvent.getModifierState("NumLock")"#,
+];
+
+/// Declare the optional fields of `record` after the ones it has.
+fn add_optional(shapes: &mut Shapes, record: &str) {
+    let fields = shapes.map.get_mut(record).expect("declared above");
+    for name in OPTIONAL_EVENT_FIELDS {
+        let (shape, field) = name.split_once('.').expect("a record and its field");
+        if shape != record || [PRIMARY_FIELD, CHARACTER_FIELD].contains(&field) {
+            continue;
+        }
+        let ty = match field {
+            "target" | "pointerType" => Ty::String,
+            "width" | "height" | "movementX" | "movementY" => Ty::Number,
+            _ => Ty::Bool,
+        };
+        fields.push((field.into(), ty));
+    }
+}
 
 /// The field of a pointer event that takes a measurement of the text.
 pub(super) fn is_character(shape: &str, field: &str) -> bool {
     shape == "PointerEvent" && field == CHARACTER_FIELD
 }
 
-/// The place in [`POINTER_FIELDS`] of a field of a pointer event.
-pub(super) fn pointer_field(shape: &str, field: &str) -> Option<usize> {
-    let fields = (shape == "PointerEvent").then_some(POINTER_FIELDS)?;
-    fields.iter().position(|name| *name == field)
+/// The place in [`OPTIONAL_EVENT_FIELDS`] of a field of an event.
+pub fn optional_field(shape: &str, field: &str) -> Option<usize> {
+    OPTIONAL_EVENT_FIELDS
+        .iter()
+        .position(|name| name.split_once('.') == Some((shape, field)))
 }
 
 /// Without a read the event has no such field, so the plan needs nothing new of a host.
-pub(super) fn drop_unread_pointer(shapes: &mut Shapes) {
-    let reads = shapes.reads_pointer.clone();
-    if let Some(fields) = shapes.map.get_mut("PointerEvent") {
-        fields.retain(|(name, _)| {
-            pointer_field("PointerEvent", name).is_none_or(|i| reads[i].load(Ordering::Relaxed))
-        });
+pub(super) fn drop_unread_fields(shapes: &mut Shapes) {
+    let reads = shapes.reads_optional.clone();
+    for (name, read) in OPTIONAL_EVENT_FIELDS.iter().zip(reads.iter()) {
+        let (shape, field) = name.split_once('.').expect("a record and its field");
+        if !read.load(Ordering::Relaxed) {
+            if let Some(fields) = shapes.map.get_mut(shape) {
+                fields.retain(|(name, _)| name != field);
+            }
+        }
     }
 }
 
@@ -613,7 +704,7 @@ pub(super) fn read_clock(shapes: &Shapes, shape: &str, field: &str) {
     }
 }
 
-/// Without a read the clock has no such field, as with [`drop_unread_pointer`].
+/// Without a read the clock has no such field, as with [`drop_unread_fields`].
 pub(super) fn drop_unread_clock(shapes: &mut Shapes) {
     let Some(reads) = &shapes.reads_clock else {
         return;

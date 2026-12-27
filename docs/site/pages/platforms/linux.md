@@ -10,13 +10,13 @@ The Linux host is an alpha. It shows an app in a window on Wayland or X11, for L
 exact check linux
 ```
 
-For example, a keyframe animation produces this message.
+For example, a sound produces this message.
 
 ```text
-Linux alpha supports static controls without tools, embedded surfaces, sounds or animations
+Linux alpha supports static controls without tools, embedded surfaces or sounds
 ```
 
-Linux also refuses `looks` declarations and radio buttons. The presenters below support text fields, buttons, progress bars, selects, checkboxes, switches, sliders and date, time and file inputs. See [forms and events](../interactions.md) for examples.
+Linux also refuses [`:active` looks](../styles.md#states) and radio buttons. The presenters below support text fields, buttons, progress bars, selects, checkboxes, switches, sliders and date, time and file inputs. See [forms and events](../interactions.md) for examples.
 
 ## Install the tools
 
@@ -42,6 +42,20 @@ An app with [translations](../contract.md#translated-text), `exactTime()` or a c
 cargo install --locked --profile linux --path host/linux --features commands,wall-clock --bin exact-linux-timed-facts --bin exact-linux-timed-commands
 ```
 
+An app with [drag and drop](../interactions.md#drag-and-drop) needs presenters with the `transfers` feature. Install the core presenters again with it:
+
+```sh
+cargo install --locked --profile linux --path host/linux --features local,sends,commands,script-http,transfers,wayland-desktop --bins
+```
+
+An app that [follows a declared stream](../../../@main/web/DATA.md#follow-a-declared-stream) needs presenters with the `event-streams` feature. For a [WebSocket](../../../@main/contract/reference/docs/recipes/socket-ticket.md), write `socket-streams` in its place, which reads both. Install the core presenters again with it:
+
+```sh
+cargo install --locked --profile linux --path host/linux --features local,sends,commands,script-http,event-streams,wayland-desktop --bins
+```
+
+The feature enlarges every app you build. Leave it out if none of your apps declares a stream.
+
 An app with an `app.ts` also needs the [TypeScript tools](../start.md#typescript-tools).
 
 ## Run and build the app
@@ -62,6 +76,8 @@ A built or installed app keeps its data, including root state declared with `per
 To [save a small value](../data.md#save-a-small-value) with `persist`, set `app.id` in `app.json`. If the window title warns that settings won’t be saved, use the first copy you opened. If only one copy is open, check the error in the terminal. Set `XDG_DATA_HOME` or `HOME` to an absolute path and make sure the app can open its private settings directory.
 
 Collections, canvas drawers, game trials and signed updates use separate runners that start with the declared value on each launch. With a collection, a language chosen with [`setLocale`](../contract.md#translated-text) lasts for the session. Canvas drawers, game trials and signed updates refuse that command.
+
+An app with [a canvas that its own Rust and shaders draw](../../../../contract/reference/docs/recipes/gpu-module.md#build-for-linux) needs presenters with the `surfaces` feature. `exact build linux` then writes `surface.so` beside `app`; keep the two together.
 
 ## Put an icon in the panel
 
@@ -107,6 +123,10 @@ cargo install --locked --profile linux --path host/linux --features local,sends,
 For an app with a collection, add `origin` to the features, and for one with an account add `account`. An app with Rust packages needs no other presenter, because `exact build` compiles its window and links the item.
 
 It adds about 85 KB to every app you build that opens a window with commands. Leave it out if none of your apps has a status item.
+
+## Start a command-line tool
+
+An app can run a program that is installed on the computer, such as `git`, and show its output line by line. Install the `process` module and [name the programs in `app.json`](../../../@main/modules/AUTHORING.md#run-a-command-line-tool).
 
 ## Show a page in an iframe
 

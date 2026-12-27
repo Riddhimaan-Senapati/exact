@@ -5,6 +5,7 @@ use crate::{repeat::RepeatPlan, style::ContentAlign, table::TableTracks, tracks:
 use alloc::collections::BTreeMap;
 use core::ops::Range;
 use exact_layout::*;
+use exact_sort::SmallSort;
 
 type GroupKey = (bool, usize);
 type Group = Vec<(Range<usize>, Contribution)>;
@@ -109,9 +110,16 @@ impl FindFr {
             let track = &mut tracks[track_index];
             let weight = track.weight();
             let base = i64::from(track.base.raw());
-            if !track.fr_frozen
-                && i128::from(base) * fraction.denominator > i128::from(fraction.numerator) * weight
-            {
+            let Fraction {
+                numerator,
+                denominator,
+            } = fraction;
+            let exceeds = if definite {
+                exceeds_fr_share(base, weight, numerator, denominator)
+            } else {
+                i128::from(base) * denominator > i128::from(numerator) * weight
+            };
+            if !track.fr_frozen && exceeds {
                 track.fr_frozen = true;
                 self.remaining -= base;
                 self.add_weight(-weight, definite);
@@ -707,7 +715,7 @@ impl AxisSizing {
                 if !self.groups_sorted {
                     self.groups_sorted = true;
                     if self.span_groups.len() > 1 {
-                        self.span_groups.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+                        self.span_groups.small_sort_by(|a, b| b.0.cmp(&a.0));
                     }
                 }
                 let next = if !self.single_nonflex.is_empty() {

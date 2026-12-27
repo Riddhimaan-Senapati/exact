@@ -12,8 +12,12 @@ pub mod parse;
 pub mod render;
 pub mod schema;
 pub mod spec;
+pub mod web_surfaces;
 
+mod module_error;
 mod ops;
+
+pub use module_error::module_error;
 
 /// The rows of `tables/operations.toml`, generated at build.
 pub mod table {
@@ -68,7 +72,7 @@ pub fn install_parts(root: &Path, usage: Use, app: &Path) -> exact_toolchain::Re
     Ok(())
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub const APP_BUILDER: exact_session::cli::AppBuilder = exact_session::cli::AppBuilder {
     typescript: |input| {
         use exact_js_ts_build::{calls, PublicEnv};
@@ -89,9 +93,18 @@ pub const APP_BUILDER: exact_session::cli::AppBuilder = exact_session::cli::AppB
         )
     },
     rust: rust_answers,
+    // Without the tools, the web check leaves out the types.
+    web: |app| {
+        if exact_js_ts_build::Tools::resolve().is_err() {
+            return false;
+        }
+        let mut session = contract::CompileSession::for_target(Some("web"));
+        let findings = exact_static_web::check_session(&app.join("app.contract"), &mut session);
+        (findings.iter()).all(|finding| finding.severity != exact_diag::Severity::Error)
+    },
 };
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn rust_answers(
     app: &Path,
     plan: &exact_plan::Plan,

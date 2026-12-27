@@ -29,6 +29,24 @@ fn open_display(plan: exact_plan::Plan, links: Links, width: f32, height: f32) -
 }
 
 #[test]
+fn only_an_app_that_declares_motion_has_its_nodes_read_for_it() {
+    for (style, reads) in [
+        ("opacity=0.5", false),
+        ("scale=2", true),
+        ("translate=\"4px 50%\"", true),
+        ("transition=\"opacity 1s\"", true),
+    ] {
+        let source = format!("component App:\n  view:\n    column {style}:\n      text \"Card\"\n");
+        let plan = contract::compile(&source).unwrap();
+        let mut engine = open_display(plan, desktop(), 360., 200.);
+        let (_, display) = engine.take_revision_with_display(None).unwrap().unwrap();
+        let moving = display.nodes.values().filter(|m| m.motion.is_some());
+        let found = (engine.view.moves, moving.count());
+        assert_eq!(found, (reads, usize::from(reads)), "{style}");
+    }
+}
+
+#[test]
 fn both_displays_publish_busy_state_tab_order_and_menu_action_independently() {
     let plan = contract::compile(
         r#"component App:
@@ -67,7 +85,7 @@ fn both_displays_publish_busy_state_tab_order_and_menu_action_independently() {
                 .unwrap();
             assert_eq!(owner.aria_busy, key == "b");
             assert_eq!(owner.live.as_deref(), Some("polite"));
-            assert_eq!(owner.negative_tab_index, key != "t");
+            assert_eq!(owner.negative_tab_index(), key != "t");
             let opener = next
                 .nodes
                 .values()
@@ -406,4 +424,51 @@ fn a_field_s_text_is_cut_to_its_maxlength_between_characters() {
     assert_eq!(fit(4, ["🙂", "b"], "éx"), "é");
     assert_eq!(fit(0, ["", ""], "a"), "");
     assert_eq!(fit(2, ["long", ""], "a"), "", "a longer text has no room");
+}
+
+#[cfg(not(exact_no_scene_colours))]
+#[test]
+fn a_press_scales_the_owner_by_a_factor_and_sets_the_childs_scale() {
+    let plan = contract::compile(
+        r#"component App:
+  state n = 0
+  action go:
+    n = n + 1
+  view:
+    column:
+      button testId="base" aria-label="Dot" press=go appearance="none" scale=1.2:
+        :active:
+          scale=1.08
+          #dot:
+            scale=1
+        view#dot testId="dot" width=10 height=10 scale=0
+      button testId="noop" press=go appearance="none" -exact-press-opacity=1:
+        :active:
+          scale=1
+        text "No change"
+      button testId="reset" press=go appearance="none":
+        :hover:
+          scale=1.2
+        :active:
+          scale=1
+        text "Reset"
+"#,
+    )
+    .unwrap();
+    let mut engine = open_display(plan, desktop(), 360., 200.);
+    let (_, display) = engine.take_revision_with_display(None).unwrap().unwrap();
+    let press = |id| {
+        let node = display
+            .nodes
+            .values()
+            .find(|m| m.test_id.as_deref() == Some(id))
+            .unwrap();
+        node.held.as_ref().map(|h| h.press)
+    };
+    let base = press("base").unwrap();
+    let dot = press("dot").unwrap();
+    assert_eq!(press("reset").unwrap().scale_x, 1.);
+    assert!(press("noop").is_none());
+    assert_eq!([base.scale_x, base.scale_y], [1.08; 2]);
+    assert_eq!((dot.up, dot.scale_x, dot.scale_y), (1, 1., 1.));
 }

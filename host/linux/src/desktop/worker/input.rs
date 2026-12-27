@@ -5,6 +5,8 @@ use exact_core_plan::lists::program::{RowKey, Snapshot, Visit};
 pub(in crate::desktop) struct Port {
     pub extent: (i32, i32),
     pub hide_bars: bool,
+    /// The content starts at its right edge and continues to the left.
+    pub leftward: bool,
     pub joins_press: bool,
     pub quiet: Option<(f64, f64)>,
     pub rows: Option<(i32, i32)>,
@@ -130,6 +132,8 @@ pub(in crate::desktop) enum Action {
     Measured(Box<reader::Measurement>),
     #[cfg(feature = "reader")]
     Message(Box<reader::Message>),
+    #[cfg(feature = "surfaces")]
+    Drawn(Box<surface::Event>),
     #[cfg(feature = "commands")]
     Active(bool),
     #[cfg(feature = "commands")]
@@ -138,6 +142,8 @@ pub(in crate::desktop) enum Action {
     Reminder(String),
     Presented(u64),
     Appearance(appearance::System),
+    /// Whether the window fills its display.
+    Screen(bool),
     Image(String, u64, raster::Loaded),
     Wake,
     #[cfg(feature = "origin")]
@@ -175,6 +181,8 @@ pub(in crate::desktop) enum Action {
     #[cfg(feature = "commands")]
     Control(Target, exact_core_engine::forms::ControlEdit),
     #[cfg(feature = "commands")]
+    Contact(Target, Box<exact_engine_api::Contact>),
+    #[cfg(feature = "commands")]
     Command(Target, Option<commands::Chord>),
     /// Press a status item or a row of its menu: its node and generation.
     #[cfg(feature = "tray")]
@@ -186,11 +194,14 @@ pub(in crate::desktop) enum Action {
     Hover(Target, bool),
     Height(Target, Box<height::Event>),
     Gesture(Target, u64, exact_motion::gesture::GestureCommitKind),
+    /// A key by name, and the lock keys that are on.
     #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
-    FieldKey(Target, String),
+    FieldKey(Target, String, u8),
     #[cfg(feature = "origin")]
     Change(Target, String),
-    Editor(Target, u64, bool),
+    /// A field gains or loses the focus. The last value is the node and generation of the
+    /// element that had the focus before or gets it now.
+    Editor(Target, u64, bool, Option<(u32, u32)>),
     Edit(Target, u64, String),
     RefreshField(Target),
     End,

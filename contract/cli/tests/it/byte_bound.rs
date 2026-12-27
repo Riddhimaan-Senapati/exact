@@ -100,3 +100,87 @@ fn text_that_always_fits_or_is_counted_is_quiet() {
     ];
     assert_eq!(named(&words), none);
 }
+
+#[test]
+fn changed_text_fits_only_with_room_for_what_it_grows_by() {
+    let title = |sent: &str, most: u32| {
+        named(&[
+            ("details=details", "details=\"\""),
+            ("title=clean", &format!("title={sent}")),
+            ("maxlength=120", &format!("maxlength={most}")),
+        ])
+    };
+    const N9: &str = "9 bytes once it is normalized";
+    const N33: &str = "33 bytes once it is normalized";
+    // U+0390 takes 6 bytes in upper case, U+0CCB takes 9 in NFD, and U+FDFA takes 33 in NFKC.
+    for (sent, bytes, fits) in [
+        ("clean.toUpperCase()", "6 bytes once it is uppercased", 20),
+        ("clean.toUpperCase().normalize()", N9, 13),
+        ("clean.normalize().toUpperCase()", N9, 13),
+        ("clean.normalize()", N9, 13),
+        ("clean.normalize(\"NFD\")", N9, 13),
+        ("foldAccents(clean)", N9, 13),
+        ("clean.normalize(\"NFKC\")", N33, 3),
+        ("foldAccents(clean.normalize(\"NFKD\").trim())", N33, 3),
+    ] {
+        let said = title(sent, fits + 1);
+        let advice = format!("one letter can take {bytes}");
+        assert!(said[0].contains(&advice), "{sent}: {said:?}");
+        let advice = format!("Set `maxlength={fits}`, which always fits");
+        assert!(said[0].contains(&advice), "{sent}: {said:?}");
+        assert_eq!(title(sent, fits).len(), 0, "{sent}");
+    }
+    // A cut after the call bounds what it made, and a cut before it bounds what it reads.
+    assert_eq!(
+        title("clean.normalize(\"NFKC\").slice(0, 40)", 120).len(),
+        0
+    );
+    let before = "clean.slice(0, 40).normalize(\"NFKC\")";
+    assert_eq!(title(before, 120).len(), 1);
+    let local = [
+        ("title.trim()", "title.slice(0, 40)"),
+        ("title=clean", "title=clean.normalize(\"NFKC\")"),
+        ("details=details", "details=\"\""),
+    ];
+    assert_eq!(named(&local).len(), 1);
+}
+
+#[test]
+fn one_letter_can_pass_a_small_bound_in_upper_case() {
+    let sent = |clean: &str, title: &str| {
+        named(&[
+            ("1 to 120 bytes.", "1 to 3 bytes."),
+            ("maxlength=120", "maxlength=1"),
+            ("details=details", "details=\"\""),
+            ("title.trim()", clean),
+            ("title=clean", &format!("title={title}")),
+        ])
+    };
+    assert_eq!(sent("title", "title").len(), 0);
+    assert_eq!(sent("title", "clean").len(), 0);
+    for (clean, title) in [
+        ("title", "title.toUpperCase()"),
+        ("title.toUpperCase()", "clean"),
+        ("title", "clean.toUpperCase()"),
+        ("title.slice(0, 1)", "clean.toUpperCase()"),
+    ] {
+        let said = sent(clean, title);
+        assert_eq!(said.len(), 1, "{clean}, {title}");
+        // No `maxlength` fits, so the advice is only to refuse.
+        let advice = "never helps. Refuse more than 3 bytes before the `send`";
+        assert!(said[0].contains(advice), "{said:?}");
+    }
+}
+
+#[test]
+fn an_apps_own_function_is_not_read_as_the_standard_one() {
+    let own = [
+        (
+            "component App:",
+            "fn normalize(text: string) -> string = \"\"\ncomponent App:",
+        ),
+        ("details=details", "details=\"\""),
+        ("title=clean", "title=normalize(clean)"),
+    ];
+    assert_eq!(named(&own).len(), 0);
+}

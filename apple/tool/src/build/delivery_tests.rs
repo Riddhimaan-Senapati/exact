@@ -440,7 +440,7 @@ fn staging_refuses_an_optional_asset_it_cannot_remove() {
     for name in ["app.ibc", "launch.exls"] {
         let bundle = tempfile::tempdir().unwrap();
         let path = bundle.path().join(name);
-        let stage = || stage_bundle_assets(bundle.path(), None, None, b"plan", None);
+        let stage = || stage_bundle_assets(bundle.path(), None, None, b"plan", None, true);
         fs::write(&path, b"stale").unwrap();
         stage().unwrap();
         assert!(!path.exists());
@@ -768,6 +768,39 @@ fn drawing(source: &str) -> (exact_plan::Plan, exact_delivery::BundleManifest) {
 }
 
 #[test]
+fn an_ios_update_needs_each_placed_widget_kind_it_reads() {
+    let source = r#"type Placed = { readAt: number? }
+component App:
+  resource first = placedWidgets(kind="forecast") as shape Placed
+  view:
+    text "Weather"
+"#;
+    let (before, installed) = drawing(source);
+    let (after, update) = drawing(&source.replace(
+        "  view:",
+        "  resource second = placedWidgets(kind=\"rain\") as shape Placed\n  view:",
+    ));
+    let mut fixture = signed::Fixture::new();
+    fixture.envelope.linked_capabilities = installed.linked_capabilities.clone();
+    let mut manifest = fixture.manifest(&[("hello.plan", &after.encode())]);
+    manifest.linked_capabilities = update.linked_capabilities.clone();
+    let candidate = fixture.signed(1, &manifest);
+    let staged = fixture
+        .open()
+        .stage_update(candidate.input(), signed::SCHEMA);
+    assert!(
+        matches!(staged, Err(exact_delivery::Error::Envelope(ref reason))
+        if reason == "capability host.ios.v1.placed:rain"),
+        "{staged:?}"
+    );
+
+    let error = check_ios_update(Some(&before), &after, &installed).unwrap_err();
+    assert!(error.contains("host.ios.v1.placed:rain"), "{error}");
+    check_ios_update(Some(&before), &after, &update).unwrap();
+    check_ios_update(Some(&after), &before, &installed).unwrap();
+}
+
+#[test]
 fn an_ios_update_brings_the_drawings_of_its_own_plan() {
     let source = "component App:\n  view:\n    column:\n      svg width=24 height=24 viewBox=\"0 0 24 24\":\n        path d=\"M5 12h14\"\n      svg width=24 height=24 viewBox=\"0 0 24 24\":\n        path d=\"M12 5v14\"\n";
     let (old, installed) = drawing(source);
@@ -801,25 +834,62 @@ fn an_ios_update_brings_the_drawings_of_its_own_plan() {
 }
 
 #[test]
-fn an_ios_update_that_moves_a_drawing_needs_an_app_that_can() {
-    let source = |transition: &str| {
-        format!("component App:\n  state r = 4\n  action go:\n    r = 9\n  view:\n    column:\n      button \"Go\" press=go\n      svg width=24 height=24:\n        circle cx=12 cy=12 r=(r){transition}\n")
+fn an_ios_update_names_the_parts_of_the_drawing_code_that_it_needs() {
+    let source = |shape: &str| {
+        format!("component App:\n  state r = 4\n  action go:\n    r = 9\n  view:\n    column:\n      button \"Go\" press=go\n      svg width=24 height=24:\n        {shape}\n")
     };
-    let (still, installed) = drawing(&source(""));
-    let (plan, mut update) = drawing(&source(" transition=\"r 200ms\""));
-    let mut new = update
-        .linked_capabilities
-        .difference(&installed.linked_capabilities);
-    assert_eq!(new.next().unwrap(), "host.ios.v1.vectors-motion");
-    assert!(new.next().is_none());
-    check_ios_update(None, &plan, &update).unwrap();
-    update.linked_capabilities = installed.linked_capabilities;
-    check_ios_update(Some(&plan), &plan, &update).unwrap();
-    let error = check_ios_update(Some(&still), &plan, &update).unwrap_err();
-    assert!(
-        error.contains("lists no host.ios.v1.vectors-motion"),
-        "{error}"
-    );
+    let (still, installed) = drawing(&source("circle cx=12 cy=12 r=r"));
+    for (shape, parts) in [
+        (
+            "circle cx=12 cy=12 r=r transition=\"r 200ms\"",
+            &["moving"][..],
+        ),
+        (
+            "circle cx=12 cy=12 r=r stroke=\"red\" stroke-dasharray=4",
+            &["moving"],
+        ),
+        (
+            "circle r=4 stroke=\"red\" stroke-dasharray=`${r} 9`",
+            &["moving"],
+        ),
+        (
+            "circle r=4 clip-path=\"url(#c)\"\n        clipPath id=\"c\":\n          circle r=2",
+            &["clips"],
+        ),
+        (
+            "circle r=4 fill=\"url(#g)\"\n        linearGradient id=\"g\":\n          stop stop-color=\"red\"\n          stop offset=1 stop-color=\"blue\"",
+            &["gradients"],
+        ),
+        (
+            "for x in [4, 9] key=x:\n          circle cx=x r=4",
+            &["loops"],
+        ),
+        (
+            "circle r=4 fill=\"-exact-system-red\"",
+            &["color:system-red"],
+        ),
+        (
+            "circle r=4 stroke=\"red\" stroke-dasharray=4 pathLength=9",
+            &[],
+        ),
+    ] {
+        let (plan, mut update) = drawing(&source(shape));
+        let new: Vec<_> = update
+            .linked_capabilities
+            .difference(&installed.linked_capabilities)
+            .map(|name| name.strip_prefix("host.ios.v1.vectors-").unwrap())
+            .collect();
+        assert_eq!(new, parts, "{shape}");
+        check_ios_update(None, &plan, &update).unwrap();
+        update.linked_capabilities = installed.linked_capabilities.clone();
+        check_ios_update(Some(&plan), &plan, &update).unwrap();
+        let refused = check_ios_update(Some(&still), &plan, &update);
+        assert_eq!(refused.is_err(), !parts.is_empty());
+        if let Some(part) = parts.first() {
+            let error = refused.unwrap_err();
+            assert!(error.contains(&format!("vectors-{part}, ")), "{error}");
+        }
+    }
 }
 
 #[test]
@@ -853,8 +923,8 @@ fn an_ios_update_keeps_the_font_table_of_the_installed_app() {
 
 /// Names that a host reads from the app's bundle, and why an update cannot make one wrong. Add
 /// a file here only if no number of a plan picks a row in it. Otherwise a release has to bring
-/// it (`record`) or the list has to name its digest (`font_table`).
-const BUNDLED: [(&str, &str); 9] = [
+/// it (`record`) or the list has to name its digest (`record_ios_needs`).
+const BUNDLED: [(&str, &str); 8] = [
     ("delivery.json", "describes the installed app"),
     ("delivery-assets.json", "describes the installed app"),
     ("hello.sites", "a development build only"),
@@ -866,8 +936,71 @@ const BUNDLED: [(&str, &str); 9] = [
         "String(document).html",
         "a build with an iframe takes no update",
     ),
-    ("font-stacks.json", "its digest is listed"),
 ];
+
+/// The files that the list of an iOS build names with a digest. An update that comes with
+/// another one is refused. The kinds are the variables of the extension that hold them.
+fn listed() -> std::collections::BTreeSet<String> {
+    let app = tempfile::tempdir().unwrap();
+    let source = r#"type Props = { title: string }
+type Entry = { date: number, props: Props }
+type Facts = { linked: bool }
+component App
+  resource activities = exactActivities() as shape Facts
+  state card = [Entry(date=0, props=Props(title="Tea"))]
+  view
+    text `Tea ${activities.linked}` font-family="Georgia, serif"
+component Card
+  props
+    title: string
+  view
+    text title
+component Status
+  props
+    title: string
+  view
+    view slot="lockScreen"
+      text title
+    view slot="compactLeading"
+      text title
+    view slot="compactTrailing"
+      text title
+    view slot="minimal"
+      text title
+    view slot="expanded"
+      view slot="leading"
+        text title
+      view slot="trailing"
+        text title
+      view slot="center"
+        text title
+      view slot="bottom"
+        text title
+"#;
+    let manifest = serde_json::json!({
+        "app": {"id": "example.card", "name": "Card"},
+        "live_activities": [{"kind": "activity", "component": "Status", "state": "Props",
+            "preview": {"title": "Tea"}}],
+        "widgets": [{"kind": "kind", "families": ["systemSmall"], "component": "Card",
+            "props": "Props", "refresh": "card", "preview": {"title": "Tea"}}]
+    });
+    fs::write(app.path().join("app.contract"), source).unwrap();
+    fs::write(app.path().join("app.json"), manifest.to_string()).unwrap();
+    let manifest = contract::Manifest::read(app.path()).unwrap();
+    let plan = contract::compile_path(&app.path().join("app.contract")).unwrap();
+    let bootstrap = bootstrap(&signed_root()).to_string().into_bytes();
+    let bytes = record_ios_needs(Some(bootstrap), &plan, app.path(), &manifest).unwrap();
+    let list: exact_delivery::DeliveryBootstrap = serde_json::from_slice(&bytes.unwrap()).unwrap();
+    let names = list.linked_capabilities.iter().filter_map(|name| {
+        let (name, _digest) = name.split_once('#')?;
+        let kinds = [exact_delivery::IOS_WIDGET, exact_delivery::IOS_ACTIVITY];
+        match kinds.iter().find_map(|prefix| name.strip_prefix(prefix)) {
+            Some(kind) => Some(format!("{kind}.plan")),
+            None => name.strip_prefix("host.ios.v1.file:").map(str::to_owned),
+        }
+    });
+    names.collect()
+}
 
 /// Every file that Swift asks the main bundle for by name.
 fn bundle_reads(dir: &Path, found: &mut BTreeMap<String, PathBuf>) {
@@ -927,11 +1060,12 @@ fn a_release_brings_every_file_that_a_plan_points_into() {
             serde_json::from_slice(&assets).unwrap();
         delivered.extend(assets.into_keys());
     }
+    delivered.extend(listed());
     let kept = |name: &str| BUNDLED.iter().any(|(bundled, _)| *bundled == name);
     for (name, path) in &read {
         assert!(
             delivered.contains(name) ^ kept(name),
-            "{} reads {name} from the app's bundle. An update with a new plan must bring it, or BUNDLED must say why it need not",
+            "{} reads {name} from the app's bundle. An update with a new plan must bring it, the list must name its digest, or BUNDLED must say why neither is needed",
             path.display()
         );
     }

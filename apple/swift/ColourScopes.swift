@@ -55,22 +55,6 @@ extension SessionView {
       }
       return tint
     }
-    func caret(_ id: UInt32) -> UIColor? {
-      var current: UInt32? = id
-      while let node = current {
-        if let scope: ExactSceneColourScope = snapshot.row(node, .colourscope),
-          scope.caret != SceneScopeCaret.inherit.rawValue
-        {
-          return scope.caret == SceneScopeCaret.rgba.rawValue
-            ? packedControlColour(scope.caret_light, scope.caret_dark)
-            : UIColor { [weak self] traits in
-              (self?.window?.tintColor ?? .systemBlue).resolvedColor(with: traits)
-            }
-        }
-        current = UInt32(exactly: snapshot.parent(node))
-      }
-      return nil
-    }
     var removed = Set(
       revision.removals.filter { $0.table == SceneTable.colourscope.rawValue }
         .map { UInt32(truncatingIfNeeded: $0.key) })
@@ -117,8 +101,7 @@ extension SessionView {
           continue
         }
       #endif
-      let isEditor = view is UITextField || view is UITextView
-      view.tintColor = isEditor ? (caret(id) ?? tint) : tint
+      view.tintColor = tint
     }
     // A navigation controller can mount a route outside its logical ancestors.
     // Bridge the nearest accent once at that boundary. UIKit handles descendants.
@@ -141,14 +124,7 @@ extension SessionView {
         if changed { routeScopeRoot(self, entry.visit)?.tintColor = accent(inherited) }
       }
     }
-    // A caret-color scope on an ancestor applies to descendant text editors.
-    if !ids.isEmpty {
-      for id in snapshot.subtree(Array(ids)) {
-        guard let view = views[id], view is UITextField || view is UITextView else { continue }
-        let scope: ExactSceneColourScope? = snapshot.row(id, .colourscope)
-        view.tintColor = caret(id) ?? accent(scope)
-      }
-    }
+    refreshCarets(self, ids, accent)
     // UIKit resolves dynamic colours on views. A CALayer stores resolved CGColors.
     for id in snapshot.subtree(appearanceChanges) {
       worked("scope-visit", id)
@@ -174,5 +150,8 @@ extension SessionView {
   content.traitCollection
 }
 
+@inline(__always) private func refreshCarets<T: UIView>(
+  _: T, _: Set<UInt32>, _: (ExactSceneColourScope?) -> UIColor?
+) {}
 @inline(__always) private func refreshScopedShadow<T: UIView>(_: T, _: UInt32) {}
 @inline(__always) private func refreshScopedHatches<T: UIView>(_: T, _: Set<UInt32>) {}

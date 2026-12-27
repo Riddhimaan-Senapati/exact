@@ -65,18 +65,25 @@ function tokenRuns(n){
   through(source.length);
   return result;
 }
-function drawAtom(span,run){
-  const [a,b,,,,kind,[,,title,color,background,dir,aria]/*press{*/,press/*}else{*//*}press*/]=run;
+// Whether two runs draw the same label, wherever it is in the source.
+function sameAtom(a,b){
+  return a[5]===b[5]&&(!a[5]||cacheEqual(a[6],b[6])/*press{*/&&!a[7]===!b[7]/*}else{*//*}press*/);
+}
+function placeAtom(span,[a,b/*press{*/,,,,,,press/*}else{*//*}press*/]){
   span._token=[a,b];
 /*press{*/  if(press)span.dataset.exactAtomPress=JSON.stringify(press);
-/*}else{*//*}press*/  span.contentEditable='false';
+/*}else{*//*}press*/}
+function drawAtom(span,run){
+  const [,,,,,kind,[,,title,color,background,dir,aria]]=run;
+  placeAtom(span,run);
+  span.contentEditable='false';
   span.setAttribute('data-exact-atom',kind.name);
   span.setAttribute('role',kind.role??'button');
   if(aria&&kind.role!=='none')span.setAttribute('aria-label',aria);
   if(title)span.title=title;
   if(dir)span.dir=dir;
-  span.style.color=color;
-  span.style.backgroundColor=background;
+  span.style.color=/*theme{*/atomColor(color)/*}else{*/color/*}theme*/;
+  span.style.backgroundColor=/*theme{*/atomColor(background)/*}else{*/background/*}theme*/;
 }
 function tokenSelection(n,token){
   const atom=token?n.value.slice(token[0],token[1]):'';

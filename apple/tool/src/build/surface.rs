@@ -1,204 +1,137 @@
-//! `surfaces` in `app.json`: canvases that an app's own Rust type draws (LLP 1009). The
-//! world table has a row for each, whose value is the type's path and so holds a `::`.
-use super::world::{crate_name, dependency, package_name};
+//! The Swift side of the canvases that an app's own Rust type draws (LLP 1009).
+use super::core_archive::artifacts;
 use super::*;
+pub use exact_surface_build::{canvas_refusals, has_drawer, hears_surfaces};
+use exact_surface_build::{cargo, path_dependency};
+pub(super) use exact_surface_build::{
+    crate_name, dependency, drawer, engine, package, package_name, patches, shader_file, Rows,
+};
+use exact_surface_build::{Calls, Target};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::process::{Command, Stdio};
 
-type Rows = BTreeMap<String, String>;
+mod linux;
+mod web;
+pub use linux::library as linux_library;
+pub use web::{crates, module as web_module, Module as WebModule};
 
-/// The crate and the path of the type that draws a row, or None for a world's package.
-pub(super) fn drawer(row: &str) -> Option<(&str, &str)> {
-    row.split_once("::").map(|(krate, _)| (krate, row))
-}
-
-/// Adds the declared surfaces to the declared worlds.
-pub(super) fn declared(manifest: &serde_json::Value, rows: &mut Rows) -> Result<()> {
-    if let Some(name) = rows.keys().find(|name| drawer(&rows[*name]).is_some()) {
-        return Err(format!("worlds.{name} names a Rust type. Move it to surfaces.").into());
+/// A Swift function that tells an app's own surface from a game's, by its name.
+pub fn drawn_selector(rows: &Rows) -> String {
+    let drawn = rows.iter().filter(|(_, row)| drawer(row).is_some());
+    let names: Vec<_> = drawn.map(|(name, _)| name).collect();
+    if names.is_empty() {
+        return String::new();
     }
-    let_or_return!(Some(raw) = manifest.get("surfaces") => Ok(()));
-    let map = raw
-        .as_object()
-        .ok_or("surfaces must be an object mapping canvas surface names to Rust types")?;
-    for (name, path) in map {
-        let path = path
-            .as_str()
-            .filter(|path| drawer(path).is_some())
-            .filter(|path| {
-                path.split("::")
-                    .all(|part| crate_name(part).as_deref() == Some(part))
-            })
-            .ok_or_else(|| {
-                format!("surfaces.{name} must name a crate and its type, such as meter_view::Meter")
-            })?;
-        reject_if!(name.trim().is_empty() => "surfaces needs a canvas surface name for {path}");
-        reject_if!(rows.insert(name.clone(), path.into()).is_some() =>
-            "{name:?} is in \"surfaces\" and in \"worlds\". Keep one.");
+    format!("func drawsSurface(_ name: String?) -> Bool {{ {names:?}.contains(name) }}\n")
+}
+
+/// What a plan passes to the surfaces: the arguments of each canvas, and the app's fonts.
+#[derive(Default)]
+pub struct Given {
+    calls: Calls,
+    /// Values of `exact_apple_world::surface::Face` in Rust.
+    fonts: String,
+}
+
+pub fn given(plan: &exact_plan::Plan, map: &contract::SourceMap) -> Given {
+    Given {
+        calls: map.surface_calls(plan),
+        fonts: fonts(plan),
     }
-    Ok(())
 }
 
-/// Refuses each canvas that no row draws, or that passes arguments to a surface.
-pub fn canvas_refusals(plan: &exact_plan::Plan, rows: &Rows) -> Vec<String> {
-    let_or_return!(true = rows.values().any(|row| drawer(row).is_some()) => vec![]);
-    let mut refusals = BTreeSet::new();
-    let canvas = exact_schema::NodeType::Canvas as u8;
-    for id in plan
-        .nodes
-        .iter()
-        .filter(|n| n.node_type == canvas)
-        .filter_map(|n| n.surface)
-    {
-        let surface = plan.surface(id);
-        let name = plan.str(surface.name);
-        match rows.get(name).map(|row| drawer(row)) {
-            None => refusals.insert(format!(
-                "surface {name:?} has no drawer. Name its Rust type under \"surfaces\" in app.json."
-            )),
-            Some(Some(_)) if !surface.args.is_empty() => refusals.insert(format!(
-                "surface {name:?} cannot take arguments yet. Send the setting with postMessage."
-            )),
-            _ => false,
-        };
+fn fonts(plan: &exact_plan::Plan) -> String {
+    let mut out = String::new();
+    for family in &plan.families {
+        for face in family.faces.iter().map(|id| plan.face(id)) {
+            let (family, source) = (plan.str(family.name), plan.str(face.source).trim());
+            let (weights, italic) = ([face.weight, face.weight_max], face.italic);
+            writeln!(out, "    exact_apple_world::surface::Face {{ family: {family:?}, source: {source:?}, weights: {weights:?}, italic: {italic} }},").unwrap();
+        }
     }
-    refusals.into_iter().collect()
+    out
 }
 
-/// The package of the app's `Cargo.toml` that a type's path calls `krate`.
-pub(super) fn package(app: &toml::Value, krate: &str) -> String {
-    let listed = app.get("dependencies").and_then(toml::Value::as_table);
-    package_name(app)
-        .into_iter()
-        .chain(
-            listed
-                .into_iter()
-                .flat_map(|t| t.keys().map(String::as_str)),
-        )
-        .find(|package| crate_name(package).as_deref() == Some(krate))
-        .unwrap_or(krate)
-        .into()
+pub(super) fn header() -> &'static str {
+    include_str!("../../../world/include/exact_world_surface.h")
 }
 
-/// The checkout by the path that the crate in `dir` gives it, for Cargo takes two paths to
-/// one crate as two crates.
-pub(super) fn engine(root: &Path, dir: &Path) -> Option<PathBuf> {
-    let text = fs::read_to_string(dir.join("Cargo.toml")).ok()?;
-    let path = dependency(&toml::from_str(&text).ok()?, dir, "exact-gpu-surface")?;
-    let own = root.join("gpu/surface").canonicalize().ok()?;
-    let same = path.ends_with("gpu/surface") && path.canonicalize().ok()? == own;
-    same.then(|| path.ancestors().nth(2).unwrap().into())
+/// Members of `SessionView` that `SurfaceView.swift` needs. `ready` says when the session takes
+/// an event, and `post` sends one.
+pub fn swift_hooks(base: &str, events: bool, ready: &str, post: &str) -> String {
+    let post = if events {
+        format!("\n    let kind: SceneNativeEvent = failed ? .imageerror : .message{post}")
+    } else {
+        String::new()
+    };
+    format!(
+        "  typealias SurfaceBase = {base}
+  var takesSurfaceEvents: Bool {{ {ready} }}
+  func postSurfaceEvent(_ id: UInt32, _ value: String, failed: Bool = false) {{{post}}}
+"
+    )
 }
 
-pub(super) fn shader_file(index: usize) -> String {
-    format!("surface-{index}.shaders")
-}
+/// The file in the world table's crate that lists the app's fonts.
+pub(super) const FONTS: &str = "surface-fonts.rs";
 
-/// Compiles the pipelines that each surface declares, and answers their bundles. The program
-/// that does it links the surface's crate, so the crate must build here. `target` is the
-/// name that a world's `bake_shaders` takes, and `crate_dir` holds the world table.
+/// Bakes the surfaces of the world table in `crate_dir`, which also includes the app's fonts.
+/// `target` is the name that a world's `bake_shaders` takes.
 pub(super) fn bake(
     root: &Path,
-    rows: &Rows,
+    (rows, given): (&Rows, &Given),
     dirs: &BTreeMap<String, PathBuf>,
     lock: Option<&Path>,
     target: &str,
     crate_dir: &Path,
 ) -> Result<Vec<Vec<u8>>> {
-    let platform = match target {
-        "ios" => "Ios",
-        "ios-sim" => "IosSimulator",
-        _ => "MacOs",
+    let target = if target == web::TARGET {
+        Target::Web
+    } else {
+        Target::Metal(match target {
+            "ios" => "Ios",
+            "ios-sim" => "IosSimulator",
+            _ => "MacOs",
+        })
     };
-    let mut crates = BTreeMap::<&str, Vec<(usize, &str, &str)>>::new();
-    for (index, (name, row)) in rows.iter().enumerate() {
-        if let Some((krate, path)) = drawer(row) {
-            crates.entry(krate).or_default().push((index, name, path));
-        }
+    if has_drawer(rows) && !matches!(target, Target::Web) {
+        let fonts = format!("&[\n{}]\n", given.fonts);
+        fs::write(crate_dir.join(FONTS), fonts)?;
     }
-    let table = fs::read_to_string(crate_dir.join("Cargo.toml"))?;
-    let table: toml::Value = toml::from_str(&table).map_err(|e| e.to_string())?;
-    let mut bundles = Vec::new();
-    for (krate, surfaces) in crates {
-        let dir = &dirs[surfaces[0].1];
-        let engine = engine(root, dir).unwrap_or_else(|| root.into());
-        let mut dependencies = toml::map::Map::new();
-        for (name, path) in [
-            ("exact-gpu-bake", engine.join("gpu/bake")),
-            ("exact-gpu-manifest", engine.join("gpu/manifest")),
-        ] {
-            dependencies.insert(name.into(), path_dependency(&path));
-        }
-        let mut package = path_dependency(dir);
-        let fields = package.as_table_mut().expect("a table");
-        let own = fs::read_to_string(dir.join("Cargo.toml"))?;
-        let own: toml::Value = toml::from_str(&own).map_err(|e| e.to_string())?;
-        fields.insert("package".into(), package_name(&own).unwrap_or(krate).into());
-        dependencies.insert(krate.into(), package);
-        let mut manifest = toml::toml! {
-            [workspace]
-
-            [package]
-            name = "exact-surface-bake"
-            version = "0.1.0"
-            edition = "2021"
-            publish = false
-
-            [[bin]]
-            name = "exact-surface-bake"
-            path = "main.rs"
-        };
-        manifest.insert("dependencies".into(), dependencies.into());
-        if let Some(patches) = table.get("patch") {
-            manifest.insert("patch".into(), patches.clone());
-        }
-        let mut source = String::from(
-            "fn main() -> std::process::ExitCode {\n    exact_gpu_bake::write_surfaces([\n",
-        );
-        let files: Vec<_> = surfaces
-            .iter()
-            .map(|(index, ..)| crate_dir.join(shader_file(*index)))
-            .collect();
-        for ((_, name, path), file) in surfaces.iter().zip(&files) {
-            writeln!(source, "        ({file:?}, exact_gpu_bake::bake_surface::<{path}>({name:?}, {krate:?}, exact_gpu_manifest::MetalTarget::{platform})),").unwrap();
-        }
-        source.push_str("    ])\n}\n");
-        let program = crate_dir.join(format!("bake-{krate}"));
-        fs::create_dir_all(&program)?;
-        let written = toml::to_string(&manifest).map_err(|e| e.to_string())?;
-        fs::write(program.join("Cargo.toml"), written)?;
-        fs::write(program.join("main.rs"), source)?;
-        if let Some(lock) = lock.filter(|_| !program.join("Cargo.lock").exists()) {
-            fs::copy(lock, program.join("Cargo.lock"))?;
-        }
-        let output = Command::new("cargo")
-            .args(["run", "--quiet", "--manifest-path"])
-            .arg(program.join("Cargo.toml"))
-            .env("CARGO_TARGET_DIR", crate_dir.join("bake-target"))
-            // The caller's flags are for the device's build, which holds no WGSL.
-            .env_remove("CARGO_ENCODED_RUSTFLAGS")
-            .env_remove("RUSTFLAGS")
-            .env_remove("CARGO_BUILD_TARGET")
-            .stderr(Stdio::inherit())
-            .output()
-            .map_err(|e| format!("cannot run cargo to bake {krate}: {e}"))?;
-        // `exact_gpu_bake::REFUSED`: the program printed what the author can fix.
-        reject_if!(output.status.code() == Some(3) =>
-            "{}", String::from_utf8_lossy(&output.stdout).trim());
-        reject_if!(!output.status.success() =>
-            "{krate} must also build on this machine, which bakes its shaders. Move device-only dependencies under [target.…dependencies].");
-        for file in files {
-            bundles.push(fs::read(&file)?);
-        }
-    }
-    Ok(bundles)
+    Ok(exact_surface_build::bake(
+        root,
+        (rows, &given.calls),
+        dirs,
+        lock,
+        target,
+        (crate_dir, &crate_dir.join("bake-target")),
+    )?)
 }
 
-fn path_dependency(path: &Path) -> toml::Value {
-    let mut table = toml::map::Map::new();
-    table.insert("path".into(), path.display().to_string().into());
-    toml::Value::Table(table)
+/// The file of `package` that ends in `extension`, where Cargo's messages say it wrote it.
+fn built(messages: &[u8], package: &str, extension: &str) -> Option<PathBuf> {
+    let messages = String::from_utf8_lossy(messages);
+    artifacts(&messages, &package.replace('-', "_"))
+        .filter_map(|row| {
+            let mut files = row["filenames"]
+                .as_array()?
+                .iter()
+                .filter_map(|f| f.as_str());
+            files.find(|f| f.ends_with(extension)).map(PathBuf::from)
+        })
+        .last()
+}
+
+/// The files that Cargo's record of a build lists, where a space in a name has a backslash.
+fn sources(record: &str) -> impl Iterator<Item = PathBuf> + '_ {
+    let files = record.split_once(": ").map_or("", |(_, files)| files);
+    let files = files.trim_end().replace("\\ ", "\0");
+    let files: Vec<_> = files.split(' ').map(|f| f.replace('\0', " ")).collect();
+    files
+        .into_iter()
+        .filter(|f| !f.is_empty())
+        .map(PathBuf::from)
 }
 
 #[cfg(test)]

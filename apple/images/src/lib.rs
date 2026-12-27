@@ -21,6 +21,14 @@ pub mod revision {
 mod observation {
     include!(concat!(env!("OUT_DIR"), "/observation.rs"));
 }
+#[cfg(exact_text_language)]
+mod language {
+    include!(concat!(env!("OUT_DIR"), "/language.rs"));
+}
+#[cfg(all(exact_native, exact_slider_limits))]
+mod sliders {
+    include!(concat!(env!("OUT_DIR"), "/sliders.rs"));
+}
 use captured::run_captured;
 use std::collections::{BTreeSet, VecDeque};
 

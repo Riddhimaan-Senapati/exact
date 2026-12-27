@@ -57,6 +57,12 @@ public final class VectorView: UIView {
   private var pathWires: [Int: String] = [:]
   private var rowColors: [UIColor?]
   private var laidOutSize: CGSize?
+  #if VECTOR_LOOPS
+    private var copies = VectorCopies()
+    /// While set, a change of colour waits, so that many rows need one pass over the layers.
+    private var gathers = false
+    private var repaints = false
+  #endif
   private var gradientLayer: CAGradientLayer?
   private var scrubReticle: CAShapeLayer?
   private var scrubRecognizer: UIPanGestureRecognizer?
@@ -69,6 +75,7 @@ public final class VectorView: UIView {
     public var animation: VectorAnimation?
     /// The last valid outline of each shape that moves. A flat one is not in the model.
     private var outlines: [Int: CGPath] = [:]
+    private var dashLists: [Int: String] = [:]
   #endif
   #if VECTOR_SEEDS
     public private(set) var geometryWrites = 0
@@ -124,6 +131,7 @@ public final class VectorView: UIView {
     metricValues.removeAll()
     #if VECTOR_MOTION
       outlines.removeAll()
+      dashLists.removeAll()
     #endif
     self.record = newRecord
     if canReuse {
@@ -159,19 +167,61 @@ public final class VectorView: UIView {
   private func buildSublayers(for rec: VectorRecord) {
     layers.reserveCapacity(rec.nodes.count)
     for node in rec.nodes {
-      #if VECTOR_GRADIENTS
-        let l =
-          node.gradient != nil
-          ? VectorGradientLayer() : node.shape != nil ? CAShapeLayer() : CALayer()
-      #else
-        let l: CALayer = node.shape != nil ? CAShapeLayer() : CALayer()
+      #if VECTOR_LOOPS
+        if rec.isTemplate(layers.count) {
+          layers.append(CALayer())
+          continue
+        }
       #endif
-      l.anchorPoint = .zero
-      applyGeometry(node, to: l)
+      let l = makeLayer(node)
       (node.parent.map { layers[$0] } ?? root).addSublayer(l)
       layers.append(l)
     }
   }
+
+  private func makeLayer(_ node: VectorNode) -> CALayer {
+    #if VECTOR_GRADIENTS
+      let l =
+        node.gradient != nil
+        ? VectorGradientLayer() : node.shape != nil ? CAShapeLayer() : CALayer()
+    #else
+      let l: CALayer = node.shape != nil ? CAShapeLayer() : CALayer()
+    #endif
+    l.anchorPoint = .zero
+    applyGeometry(node, to: l)
+    return l
+  }
+
+  #if VECTOR_LOOPS
+    /// Gives each element that the scene has in a loop its own layers, in the order of the scene.
+    /// `set` then supplies each row.
+    public func follow(_ scene: [VectorPart], set: (VectorSupply) -> Void) {
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      copies.follow(scene, in: &record)
+      rowColors += Array(repeating: nil, count: record.rows.count - rowColors.count)
+      for copy in copies.added {
+        for row in copy.rows { (rowColors[row], metricValues[row]) = (nil, nil) }
+        for node in copy.nodes {
+          pathWires[node] = nil
+          #if VECTOR_MOTION
+            (outlines[node], dashLists[node]) = (nil, nil)
+          #endif
+        }
+      }
+      copies.arrange(&layers, new: copies.added) { node in
+        let layer = makeLayer(record.nodes[node])
+        // A transition of the colour has nothing to start from.
+        (layer as? CAShapeLayer)?.fillColor = nil
+        return layer
+      }
+      (gathers, repaints) = (true, !copies.added.isEmpty)
+      copies.supplies(scene, record).forEach(set)
+      gathers = false
+      if repaints { repaint(moves: true) }
+      CATransaction.commit()
+    }
+  #endif
 
   private func applyGeometry(_ node: VectorNode, to l: CALayer) {
     #if VECTOR_GRADIENTS
@@ -188,7 +238,7 @@ public final class VectorView: UIView {
       shape.lineJoin = s.join == .round ? .round : (s.join == .bevel ? .bevel : .miter)
       shape.miterLimit = s.miter
       #if VECTOR_MOTION
-        shape.dash(s)
+        shape.dash(s, along: s.path)
       #endif
       #if VECTOR_SEEDS
         if Self.seed == "butt" { shape.lineCap = .butt }
@@ -262,15 +312,17 @@ public final class VectorView: UIView {
         layer.path = CGMutablePath()
       }
       #if VECTOR_MOTION
-        if let timing = record.nodes[node].motion[.outline] {
-          let point = value == 0 ? CGPath(ellipseIn: rect, transform: nil) : nil
-          reshape(node, layer, drawn ? layer.path : point, closed: true, timing)
-        }
+        let point = value == 0 ? CGPath(ellipseIn: rect, transform: nil) : nil
+        reshape(node, layer, drawn ? layer.path : point, closed: true)
       #endif
     case 5:
       let width = value >= 0 && value <= runtimeMaxStrokeWidth ? value : 0
       record.nodes[node].shape?.width = width
-      layer.lineWidth = width
+      #if VECTOR_MOTION
+        layer.lineWidth = record.nodes[node].dashed ? width * dashScale : width
+      #else
+        layer.lineWidth = width
+      #endif
     case 6:
       let opacity = value.isFinite ? min(1, max(0, value)) : 0
       record.nodes[node].shape?.strokeOpacity = opacity
@@ -285,14 +337,35 @@ public final class VectorView: UIView {
         // An offset without its whole periods has lost the way it came.
         let moves = [old, value].allSatisfy { $0.map { abs($0) <= runtimeMaxCoord } ?? false }
         let timing = moves ? record.nodes[node].motion[.dashOffset] : nil
-        layer.shift(to: shape.phase(value), timing, by: animation)
+        record.nodes[node].shape?.dashOffset = value
+        layer.shift(to: shape.phase(value) * layer.dashUnit, timing, by: animation)
     #endif
     default: break
     }
   }
 
+  #if VECTOR_MOTION
+    /// Set the dash list after the outline in the text of a scene row.
+    public func setDashes(_ node: Int, _ text: String) {
+      let list = outlineAndDashes(text).1
+      guard dashLists[node] != list, let layer = layers[node] as? CAShapeLayer,
+        var shape = record.nodes[node].shape
+      else { return }
+      dashLists[node] = list
+      shape.setDashes(list)
+      record.nodes[node].shape = shape
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      layer.setDashes(shape)
+      CATransaction.commit()
+    }
+  #endif
+
   /// A missing or invalid outline must not leave the previous chart visible.
   public func setPath(_ node: Int, wire: String) {
+    #if VECTOR_MOTION
+      let wire = dashLists[node] == nil ? wire : outlineAndDashes(wire).0
+    #endif
     guard layers.indices.contains(node), let layer = layers[node] as? CAShapeLayer,
       pathWires[node] != wire
     else { return }
@@ -318,18 +391,19 @@ public final class VectorView: UIView {
     CATransaction.setDisableActions(true)
     layer.path = path
     #if VECTOR_MOTION
-      if let timing = record.nodes[node].motion[.outline] {
-        reshape(node, layer, outline, closed: closed, timing)
-      }
+      reshape(node, layer, outline, closed: closed)
     #endif
     CATransaction.commit()
   }
 
   #if VECTOR_MOTION
-    private func reshape(
-      _ node: Int, _ layer: CAShapeLayer, _ outline: CGPath?, closed: Bool,
-      _ timing: VectorTiming
-    ) {
+    /// Follow the outline that the layer of a shape now has, or that it hides.
+    private func reshape(_ node: Int, _ layer: CAShapeLayer, _ outline: CGPath?, closed: Bool) {
+      var outline = outline
+      if let shape = record.nodes[node].shape, record.nodes[node].dashed, let path = layer.path {
+        outline = layer.redash(shape, along: path) ? outline?.enlarged : nil
+      }
+      guard let timing = record.nodes[node].motion[.outline] else { return }
       layer.reshape(from: outlines[node], to: outline, closed: closed, timing, by: animation)
       outlines[node] = outline
     }
@@ -339,6 +413,12 @@ public final class VectorView: UIView {
   public func setRow(_ index: Int, color: UIColor?) {
     guard rowColors[index] != color else { return }
     rowColors[index] = color
+    #if VECTOR_LOOPS
+      guard !gathers else {
+        repaints = true
+        return
+      }
+    #endif
     #if VECTOR_MOTION
       repaint(moves: true)
     #else

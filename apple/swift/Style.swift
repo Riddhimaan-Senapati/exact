@@ -13,6 +13,34 @@ func suppressLayerActions(_ layer: CALayer) {
   if layer.actions == nil { layer.actions = disabledLayerActions }
 }
 
+extension CALayer {
+  /// Resizes a layer that fills `face` on the clocks that resize the face. Core Animation moves
+  /// a sublayer with its parent but does not resize it.
+  func followSize(of face: CALayer) {
+    for (size, place, origin) in [
+      ("bounds.size.width", "position.x", position.x - bounds.width / 2),
+      ("bounds.size.height", "position.y", position.y - bounds.height / 2),
+    ] {
+      let names = ["exact." + size, "exact." + place]
+      guard let track = face.animation(forKey: names[0]) as? CABasicAnimation,
+        let from = track.fromValue as? CGFloat, let to = track.toValue as? CGFloat,
+        let move = track.copy() as? CABasicAnimation
+      else {
+        for name in names { removeAnimation(forKey: name) }
+        continue
+      }
+      (move.keyPath, move.fromValue, move.toValue) = (place, origin + from / 2, origin + to / 2)
+      if let running = animation(forKey: names[1]) as? CABasicAnimation,
+        running.beginTime == move.beginTime, running.toValue as? CGFloat == origin + to / 2
+      {
+        continue
+      }
+      add(track, forKey: names[0])
+      add(move, forKey: names[1])
+    }
+  }
+}
+
 final class SceneScroll: SceneScrollBase {
   weak var host: SessionView?
   var hasClipMask = false
@@ -151,6 +179,12 @@ class SceneBox: UIView {
   weak var host: SessionView?
   override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
     sceneHit(self, point, event)
+  }
+  // UIKit searches for focus again when views come and go. Empty boxes cannot take it. UIKit logs
+  // each view that overrides `focusItems(in:)`, so a box has no container instead.
+  override var focusItemContainer: (any UIFocusItemContainer)? {
+    let bare = subviews.allSatisfy { type(of: $0) == SceneBox.self && $0.subviews.isEmpty }
+    return bare ? nil : super.focusItemContainer
   }
 }
 #if !VISUAL_STYLE
@@ -468,25 +502,25 @@ extension SessionView {
       }
     #endif
     let border = scroll?.portBorder ?? 0
-    #if BOX_PAINT
-      if scroll != nil, clipToBounds {
-        let width = border > 0 ? view.bounds.width : stripClipWidth(view, view.bounds.width)
-        // A fractional column can round either edge at placement. During a
-        // resize, keep the exact mask until the mounted port fits the clip.
-        let size = CGSize(width: CGFloat(r.width), height: CGFloat(r.height))
-        let port = CGSize(width: width, height: view.bounds.height)
-        let full = r.x == 0 && r.y == 0 && snapshot?.node(id)?.frame.size == size
-        if border > 0 || full,
-          size == port || placement(id)?.1.insetBy(dx: border, dy: border).size == port
-        {
-          if !rounded { return clearMask() }
+    if scroll != nil, clipToBounds {
+      let width = border > 0 ? view.bounds.width : stripClipWidth(view, view.bounds.width)
+      // A fractional column can round either edge at placement. During a
+      // resize, keep the exact mask until the mounted port fits the clip.
+      let size = CGSize(width: CGFloat(r.width), height: CGFloat(r.height))
+      let port = CGSize(width: width, height: view.bounds.height)
+      let full = r.x == 0 && r.y == 0 && snapshot?.node(id)?.frame.size == size
+      if border > 0 || full,
+        size == port || placement(id)?.1.insetBy(dx: border, dy: border).size == port
+      {
+        if !rounded { return clearMask() }
+        #if BOX_PAINT
           if let paint = layers[id], paint.mask == nil, paint.cornerRadius > 0 {
             if layer.cornerCurve != paint.cornerCurve { layer.cornerCurve = paint.cornerCurve }
             return clearMask(max(0, paint.cornerRadius - border), paint.maskedCorners)
           }
-        }
+        #endif
       }
-    #endif
+    }
     let bounds = paintBounds(id, view)
     // A glass press can temporarily extend the clip past the native port.
     let rect = CGRect(
