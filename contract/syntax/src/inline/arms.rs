@@ -15,13 +15,11 @@ pub(super) enum Expansion {
     Pruned {
         owning: bool,
     },
-    /// Every arm but those of a condition that its taken arm replaces.
-    Folded,
 }
 
 impl Expansion {
     pub(super) fn owning(self) -> bool {
-        !matches!(self, Self::Pruned { owning: false } | Self::Folded)
+        !matches!(self, Self::Pruned { owning: false })
     }
 
     pub(super) fn prunes(self) -> bool {
