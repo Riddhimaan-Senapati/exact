@@ -100,6 +100,19 @@ pub fn markdown_editor(plan: &Plan) -> bool {
     markdown_fields(plan).next().is_some() || exact_core_plan::field_atoms(plan)
 }
 
+/// Only a dataset on a field can select the grapheme boundary check.
+pub fn field_graphemes(plan: &Plan) -> bool {
+    use exact_plan::{bytecode::instructions_of, Opcode, StrId};
+    field_property(plan, PropId::Dataset, |binding| {
+        instructions_of(plan.code_at(binding.expr))
+            .flatten()
+            .any(|i| {
+                i.op == Opcode::Str
+                    && plan.str(StrId(i.args[0] as u32)) == "exact-maxlength-boundary"
+            })
+    })
+}
+
 /// The field offers block moves with `-exact-block-handles`, which lowers to a reserved key.
 pub fn block_handles(plan: &Plan) -> bool {
     plan.strings.iter().any(|s| s == "exact-block-handles")

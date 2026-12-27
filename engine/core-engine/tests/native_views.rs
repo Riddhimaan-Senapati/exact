@@ -1417,6 +1417,23 @@ mod pickers;
 mod search;
 
 #[test]
+fn grapheme_boundary_keeps_the_utf16_budget_per_field() {
+    let plan = contract::compile(r#"component App:
+  state draft = ""
+  view:
+    column:
+      textarea bind=draft maxlength=2 -exact-maxlength-boundary="grapheme" aria-label="Answer" testId="area"
+      input bind=draft maxlength=2 aria-label="Code" testId="plain"
+      input bind=draft maxlength=0 -exact-maxlength-boundary="grapheme" aria-label="Name" testId="field"
+"#).unwrap();
+    let (_, scene, nodes) = mount(plan, &["area", "plain", "field"]);
+    for (node, expected) in nodes.into_iter().zip([(3, 16), (3, 0), (1, 16)]) {
+        let (row, _) = scene.row::<exact_scene::FieldHints>(node).unwrap();
+        assert_eq!((row.max_length_plus_one, row.editor_events), expected);
+    }
+}
+
+#[test]
 fn markdown_return_mode_tracks_the_live_editor() {
     let manifest = r#"{"name":"Notes","app":{"id":"org.example.notes","name":"Notes"},"data":["markdown-paragraphs"]}"#;
     let source = r#"component App:
