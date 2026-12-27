@@ -253,8 +253,13 @@ than the beta still needs that reason answered.
   the user started. It also admits the paired grants on Android, where the
   app approves the location service itself. Always access and background
   starts remain deferred.
-  Recording on a locked physical iPhone is unverified. Withhold the
-  support announcement until D7 passes and revert the waiver at beta
+  A report of 2026-12-22 covers a physical iPhone with iOS 27.2.1: it
+  recorded a simulated route for 14 minutes while locked. After a kill, iOS
+  started the app again within 3 to 4 seconds, but that build had no
+  `launch()` and recorded nothing until the app was opened. Resuming from
+  `launch()` has run on a simulator only. The two-hour run with real
+  movement and a resume on a locked iPhone remain to be qualified. Withhold
+  the support announcement until D7 passes and revert the waiver at beta
   exit if that evidence is missing.
 
 - **Web sign-out continuation** (LLP 1172.009 E5). The panel granted a
