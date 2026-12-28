@@ -80,11 +80,6 @@ pub(crate) fn url_named(url: &str) -> String {
     }
 }
 
-pub(crate) fn is_web(url: &str) -> bool {
-    let scheme = url_scheme(url).unwrap_or_default();
-    scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http")
-}
-
 pub(crate) fn url_scheme(url: &str) -> Option<&str> {
     let url = url.trim_start_matches(|c: char| c <= ' ');
     let end = url.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')))?;

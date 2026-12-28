@@ -10,6 +10,7 @@ use exact_engine_api::{
     Engine, Event, FailureKind, KeptAnswers, Reply, SafeAreaInsets, ScrollMotion, Verdict, Viewport,
 };
 use exact_loader::Loader;
+use exact_route::loc::is_web_url;
 #[cfg(exact_native)]
 use exact_scene::{FieldHints, Gesture, NativeEvent};
 use exact_scene::{Snapshot, Target};
@@ -459,7 +460,7 @@ impl Session {
         };
         match open(&mut engine, url) {
             // A link or an old reminder can name a page that this version does not have.
-            Err(_) if url != "/" && (url.starts_with('/') || window::is_web(url)) => {
+            Err(_) if url != "/" && (url.starts_with('/') || is_web_url(url)) => {
                 open(&mut engine, "/")?
             }
             opened => opened?,

@@ -34,8 +34,13 @@ pub fn web_entry_url(plan: &Plan, raw: &str) -> Result<String, exact_location::R
 /// added to it, so it follows the rule of [`web_entry_url`] and keeps its fragment. A location
 /// without a scheme is the app's own and stays strict.
 pub fn entry_url(plan: &Plan, raw: &str) -> Result<String, exact_location::Refusal> {
-    let web = exact_location::web_entry(raw, |name| declares(plan, name))?;
-    canonical_url(plan, Some(web.as_deref().unwrap_or(raw)))
+    if !exact_location::is_web_url(raw) {
+        return canonical_url(plan, Some(raw));
+    }
+    let location = exact_location::location_of(raw);
+    let (page, fragment) = location.split_at(location.find('#').unwrap_or(location.len()));
+    let filtered = exact_location::web_entry_query(page, |name| declares(plan, name))?;
+    canonical_url(plan, Some(&(filtered + fragment)))
 }
 
 fn declares(plan: &Plan, name: &str) -> bool {

@@ -8,7 +8,7 @@ use crate::no_std_prelude::*;
 use crate::Request;
 use exact_plan::launch_set::{Launch, LaunchBody, LaunchRow, LaunchSet};
 use exact_plan::{Plan, Value};
-use exact_route::{Entry, Route, Router, Table};
+use exact_route::{Entry, Router};
 use exact_sort::SmallSort;
 
 #[inline]
@@ -245,40 +245,9 @@ fn top<const ROUTED: bool>(
     if !ROUTED {
         return None;
     }
-    let table = Table {
-        routes: plan
-            .routes
-            .iter()
-            .map(|r| Route {
-                name: plan.str(r.name).into(),
-                pattern: plan.str(r.pattern).into(),
-                parent: r.parent.map(|p| p.0 as usize),
-                tab: r.tab,
-                notfound: r.notfound,
-                allowed_values: plan.route_static_pages(r),
-            })
-            .collect(),
-    };
-    let declared: Vec<_> = table
-        .routes
-        .iter()
-        .map(|r| exact_location::Declared {
-            name: &r.name,
-            pattern: &r.pattern,
-            parent: r.parent,
-            tab: r.tab,
-            notfound: r.notfound,
-            pages: r
-                .allowed_values
-                .clone()
-                .map(exact_location::StaticPages::new),
-        })
-        .collect();
+    let table = exact_core_route::route_table(plan);
     let names = table.param_names();
-    let queries: Vec<_> = plan.query_params.iter().map(|q| plan.str(q.name)).collect();
-    let web = exact_location::web_entry(url, |name| queries.contains(&name)).ok()?;
-    let url = web.as_deref().unwrap_or(url);
-    let location = exact_location::canonical(&declared, &names, &queries, Some(url)).ok()?;
+    let location = exact_core_route::entry_url(plan, url).ok()?;
     let router = match Router::launch_rooted(&table, &location) {
         (router, None) => router,
         (_, Some(_)) => Router::launch_rooted(&table, "/").0,
@@ -467,7 +436,8 @@ component App:
     fn a_web_address_starts_the_requests_of_the_page_that_opens() {
         let source = r#"routes nav:
   home "/"
-  item "/item/:id" ?from: string = ""
+  item "/item/:id: uint" ?from: string = ""
+  redirect "/old/:id: uint" -> item
 
 type Item = { id: string }
 
@@ -486,6 +456,8 @@ component App:
             ("/item/7?from=mail", 1),
             ("https://shop.example/item/7?from=mail", 1),
             ("https://shop.example/item/7?utm_source=a&from=mail&_gl", 1),
+            ("https://shop.example/old/7?utm_source=a&from=mail", 1),
+            ("https://shop.example/item/seven?utm_source=a&from=mail", 0),
             ("/item/7?utm_source=a&from=mail", 0),
             ("https://shop.example/item/7?from=mail&from=ad", 0),
             ("https://shop.example?next=/item/7?from=mail", 0),
