@@ -4,9 +4,9 @@ use super::*;
 pub(super) enum BuildAction<'a> {
     Embed {
         compiled: Option<Box<(exact_plan::Plan, contract::SourceMap)>>,
+        sdk: &'a str,
         out: &'a Path,
         swift: &'a mut EmbeddedSwift,
-        sdk: &'a str,
     },
     Compile,
     Link,
@@ -63,33 +63,25 @@ pub struct EmbeddedSwift {
     pub defines: Vec<String>,
 }
 
-/// Select the UIKit presenters for a checked plan. The caller owns the session,
-/// launch, appLinks, transport and final link. If FoldHost.swift is selected, add the fold implementation with
-/// [super::fold_sdk_source] once the SDK path is known.
+/// Select UIKit presenters without an SDK. This skips SDK-specific sources and
+/// version checks. If FoldHost.swift is selected, add [super::fold_sdk_source]
+/// at link time. Prefer [embedded_swift_for_sdk] when the SDK path is known.
 pub fn embedded_swift(
     app_dir: &Path,
     compiled: (exact_plan::Plan, contract::SourceMap),
     out: &Path,
 ) -> Result<EmbeddedSwift> {
-    embedded_swift_with_sdk(app_dir, compiled, out, None)
+    embedded_swift_for_sdk(app_dir, compiled, out, "")
 }
 
-/// With an SDK, select the same versioned presenters and fold implementation
-/// as a standalone build. A host without an SDK resolves them at link time.
-pub fn embedded_swift_with_sdk(
+/// Select the UIKit presenters for a checked plan and the SDK used to link it.
+/// The caller owns the session, launch, appLinks, transport and final link.
+pub fn embedded_swift_for_sdk(
     app_dir: &Path,
     compiled: (exact_plan::Plan, contract::SourceMap),
     out: &Path,
-    sdk: Option<&Path>,
+    sdk: &str,
 ) -> Result<EmbeddedSwift> {
-    let sdk = match sdk {
-        Some(path) => {
-            let path = path.to_str().ok_or("The SDK path must be UTF-8.")?;
-            super::paths::sdk_version(path)?;
-            path
-        }
-        None => "",
-    };
     let mut swift = EmbeddedSwift::default();
     build_at(
         Options::release(false),
@@ -99,9 +91,9 @@ pub fn embedded_swift_with_sdk(
         None,
         BuildAction::Embed {
             compiled: Some(Box::new(compiled)),
+            sdk,
             out,
             swift: &mut swift,
-            sdk,
         },
         None,
     )?;
@@ -115,13 +107,35 @@ fn embedded_host_selects_presenters_without_a_second_application() {
     let out = app.path().join("host");
     fs::write(
         &entry,
-        "routes nav:\n  home \"/\"\ncomponent App:\n  view:\n    column:\n      input aria-label=\"Title\"\n      image \"symbol:book\" alt=\"\"\n",
+        r#"routes nav:
+  home "/"
+type Media = { prefersReducedResourceUsage: bool }
+component App:
+  resource m = exactViewport() as shape Media
+  view:
+    column:
+      input aria-label="Title"
+      image "symbol:book" alt=""
+      text `${m.prefersReducedResourceUsage}`
+"#,
     )
     .unwrap();
     let (plan, map) = contract::compile_path_all(&entry, true).unwrap();
     fs::create_dir_all(out.join("assets")).unwrap();
     fs::write(out.join("assets/host.txt"), "host").unwrap();
-    let swift = embedded_swift(app.path(), (plan, map.unwrap()), &out).unwrap();
+    let sdk = tempfile::tempdir().unwrap();
+    fs::write(sdk.path().join("SDKSettings.json"), r#"{"Version":"27.0"}"#).unwrap();
+    let swift = embedded_swift_for_sdk(
+        app.path(),
+        (plan, map.unwrap()),
+        &out,
+        sdk.path().to_str().unwrap(),
+    )
+    .unwrap();
+    assert!(swift
+        .sources
+        .iter()
+        .any(|p| p.ends_with("ResourceUsage.swift")));
     assert!(out.join("assets/host.txt").is_file());
     assert!(!out.join("hello.plan").exists());
     for flag in ["FIELD", "CAPTURED_SESSION", "CAPTURED_SHOWN"] {

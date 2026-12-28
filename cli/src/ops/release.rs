@@ -558,7 +558,10 @@ pub fn swift(request: &Request) -> Outcome {
     };
     let selection = match host {
         "ios" => {
-            exact_apple_tool::build::embedded_swift_with_sdk(app, compiled, &out, sdk.as_deref())
+            let Some(sdk) = sdk.as_deref().map_or(Some(""), std::path::Path::to_str) else {
+                return source_finding(host, "The SDK path must be UTF-8.".into());
+            };
+            exact_apple_tool::build::embedded_swift_for_sdk(app, compiled, &out, sdk)
                 .map_err(|e| e.to_string())
         }
         "macos" => exact_macos::build::embedded_swift(app, &compiled.0, &out),
