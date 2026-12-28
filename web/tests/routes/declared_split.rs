@@ -755,6 +755,29 @@ fn only_the_sheet_route_can_replace_its_column_attributes() {
 }
 
 #[test]
+fn placed_sheet_without_a_width_uses_local_insets() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = CONTRACT
+        .replace(
+            r#"sheet "/sheet""#,
+            r#"sheet "/sheet" modal -exact-sheet-placement="trailing""#,
+        )
+        .replace(
+            r#"testId="sheet-heading""#,
+            r#"testId="sheet-heading" padding-top="var(--exact-safe-area-inset-top)""#,
+        );
+    app_at(temp.path(), &source);
+    let html = fs::read_to_string(publish(temp.path(), false).join("sheet/index.html")).unwrap();
+    let local = html
+        .contains("[data-sheet-placement],[navigationdetent])){--exact-safe-area-inset-top:0px");
+    let fallback = html.contains("var(--sheet-width,35rem)");
+    assert!(
+        local && !fallback,
+        "local insets {local}, width fallback {fallback}"
+    );
+}
+
+#[test]
 fn sheet_local_insets_require_both_a_detent_and_a_reader() {
     let temp = tempfile::tempdir().unwrap();
     for detent in [false, true] {

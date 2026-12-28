@@ -586,6 +586,8 @@ component App:
     let observed = render(&listener, true);
     assert!(observed.contains("declaredStopIDs(view, root)?.firstIndex(of: id)"));
     assert!(observed.contains("old.index == index"));
+    assert!(observed.contains("!snapshot.inert(root.node)"));
+    assert!(observed.contains("node.flags & SceneFlag.disabled == 0"));
     assert!(observed.contains(".detentchange, request: root.visit"));
     assert!(!output.contains("applyRouteGrabber"));
     let only_grabber = source.replace(

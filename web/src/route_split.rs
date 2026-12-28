@@ -475,13 +475,14 @@ pub(crate) fn sheet_selector(plan: &Plan) -> Option<&'static str> {
         || declared_sheets(plan) && !has_route_modal(plan)
     {
         Some(MODAL)
-    } else if declared_sheets(plan) {
-        Some("[navigationpresentation=modal]:where([data-route-sheet],[data-sheet-width],[navigationdetent])")
     } else {
-        // A width alone must not turn unrelated modal pages into cards.
-        has_sheet_preferences(plan).then_some(
-            "[navigationpresentation=modal]:where([data-sheet-width],[navigationdetent])",
-        )
+        // A preference on one route must not turn unrelated modal pages into cards.
+        match (declared_sheets(plan), !plan.route_sheet_placements.is_empty()) {
+            (true, true) => Some("[navigationpresentation=modal]:where([data-route-sheet],[data-sheet-width],[data-sheet-placement],[navigationdetent])"),
+            (true, false) => Some("[navigationpresentation=modal]:where([data-route-sheet],[data-sheet-width],[navigationdetent])"),
+            (false, true) => Some("[navigationpresentation=modal]:where([data-sheet-width],[data-sheet-placement],[navigationdetent])"),
+            (false, false) => has_sheet_preferences(plan).then_some("[navigationpresentation=modal]:where([data-sheet-width],[navigationdetent])"),
+        }
     }
 }
 
@@ -495,16 +496,10 @@ pub(crate) fn sheet_style(plan: &Plan, selector: &str) -> String {
     let placed = !plan.route_sheet_placements.is_empty();
     let css = super::select_template(&css, "placement", placed);
     let mut out = css.replace(MODAL, selector);
-    if placed {
-        out = out.replace(
-            "[data-sheet-width],[navigationdetent]",
-            "[data-sheet-width],[data-sheet-placement],[navigationdetent]",
-        );
-    }
     if declared_sheets(plan) {
         out.push_str(&sheet_template(plan, include_str!("route-dialog.css")));
     }
-    if !has_sheet_preferences(plan) {
+    if plan.route_form_widths.is_empty() {
         return out.replace("var(--sheet-width,35rem)", "35rem");
     }
     let mut seen = std::collections::BTreeSet::new();

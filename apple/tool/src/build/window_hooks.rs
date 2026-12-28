@@ -44,6 +44,14 @@ pub(crate) fn numbered_settings(plan: &exact_plan::Plan) -> String {
     for (route, form, width) in plan.sheet_sizes() {
         let _ = writeln!(out, "size {:?}", (route.0 + 1, form, width));
     }
+    for row in &plan.route_sheet_placements {
+        let _ = writeln!(
+            out,
+            "placement {} {}",
+            row.route.0 + 1,
+            plan.str(row.placement)
+        );
+    }
     for (row, undimmed) in sheet_options(plan) {
         let preferences = (row.edge_attached, row.scroll_expands(), row.width_follows());
         let _ = writeln!(
@@ -189,7 +197,9 @@ pub(super) fn emit_sheet_options(out: &mut String, hooks: &super::SwiftHooks) {
 ) {
   guard view.routeDetents[root.route] == nil,
     let id = sheet.selectedDetentIdentifier ?? sheet.detents.first?.identifier,
-    let target = view.snapshot?.nativeTarget(root.node),
+    let snapshot = view.snapshot, let node = snapshot.node(root.node),
+    node.flags & SceneFlag.disabled == 0, !snapshot.inert(root.node),
+    let target = snapshot.nativeTarget(root.node),
     let index = "#,
         );
         out.push_str(if hooks.live_routes() {

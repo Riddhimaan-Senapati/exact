@@ -282,6 +282,12 @@ fn reports_a_sheet_stop_as_a_string() {
         .any(|h| h.event == exact_plan::EventKind::ExactDetentChange));
     for host in ["android", "macos", "web", "linux", "windows"] {
         let errors = contract::check_plan_target(&plan, host, None, &path).unwrap_err();
+        let mapped = session
+            .check_target(&path, Some(host), &mut Default::default())
+            .err()
+            .unwrap();
+        assert_eq!(mapped[0].message, errors[0].message);
+        assert_eq!(mapped[0].span.line, 15);
         assert!(errors[0].message.contains("-exact-detent-change"));
     }
     assert!(contract::compile(&source.replace("stop: string", "stop: number")).is_err());
