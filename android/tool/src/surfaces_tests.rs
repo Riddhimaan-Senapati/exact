@@ -276,7 +276,11 @@ fn a_shader_canvas_that_android_cannot_draw_is_refused() {
     let file = dir.path().join("app.plan");
     let built = surfaces::generate(&workspace().unwrap(), dir.path(), &file, &table);
     assert_eq!(built, Err(why.clone()));
-    let packed = build_zip(&[("assets/app.plan", &plan.encode(), 0)], true);
+    let plan = plan.encode();
+    let names = ["AndroidManifest.xml", "resources.arsc", "classes.dex"];
+    let mut entries = names.map(|name| (name, &b""[..], 0)).to_vec();
+    entries.push(("assets/app.plan", &plan, 0));
+    let packed = build_zip(&entries, true);
     let options = HybridVerifyOptions {
         app_dir: Some(dir.path().into()),
         ..Default::default()
