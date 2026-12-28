@@ -68,7 +68,9 @@ pub use reach::{instruction, kinds, Reach};
 pub mod reader;
 mod style;
 mod style_entries;
-pub use style::{app_accent, follows_view, font_stack, loaded_input, record_texts};
+pub use style::{
+    accent_follows_dial, app_accent, follows_view, font_stack, loaded_input, record_texts,
+};
 use style_entries::style_entries;
 mod terminal;
 pub mod tier2;
@@ -339,6 +341,9 @@ fn link_product<const EMIT: bool>(
     }
     if any || has("style.order") {
         out.push_str(exact_plan::code_links::ITEM_ORDER);
+    }
+    if any || exact_core_plan::uses_safe_alignment(p) {
+        out.push_str(exact_plan::code_links::SAFE_ALIGNMENT);
     }
     if any || exact_core_plan::uses_fixed(p) {
         out.push_str(exact_plan::code_links::FIXED_BOXES);
@@ -750,7 +755,7 @@ fn link_product<const EMIT: bool>(
     select(
         plan::HOST_COMMANDS,
         plan_uses_host_commands(p)
-            || host == AdmissionHost::UIKit && has("command.showPicker")
+            || (host == AdmissionHost::UIKit || android) && has("command.showPicker")
             || android && plan::any_command(p, |name, n| plan::frame_command(name, n as usize))
             || (android || apple)
                 && (plan_uses_element_scroll(p)
