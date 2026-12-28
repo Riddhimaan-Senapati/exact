@@ -764,11 +764,13 @@ fn ios_applies_a_presence_policy_but_refuses_a_choice_or_another_device() {
             &format!("import {{ read }} from \"exact:secrets\";\nexport const grants = 'secret.keep totp.entries {policy}';\nexport async function probe() {{ return await read(\"totp.entries\") ?? \"\"; }}"),
         );
         let mut session = contract::CompileSession::default();
-        let checked = session.check_target(&path, Some("ios"), &mut Default::default());
-        assert!(checked.is_ok(), "{policy}: {checked:?}");
+        session
+            .check_target(&path, Some("ios"), &mut Default::default())
+            .unwrap_or_else(|errors| panic!("iOS refused {policy} with {errors:?}"));
     }
     refuses_presence_policy("ios", "user-presence optional");
     refuses_presence_policy("ios", "biometry-any apple.orWatch");
+    refuses_presence_policy("ios", "user-presence apple.orCompanion");
 }
 
 #[test]
@@ -797,7 +799,7 @@ fn refuses_presence_policy(host: &str, policy: &str) {
     let errors = session
         .check_target(&path, Some(host), &mut Default::default())
         .err()
-        .expect("a presence policy on a host whose store applies none");
+        .expect("a policy the target cannot apply");
     let e = &errors[0];
     assert!(
         e.message.contains(named) && e.message.contains("totp.entries"),
