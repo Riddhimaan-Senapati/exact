@@ -586,6 +586,7 @@ pub(crate) struct OwnerPolicy {
     pub inspector: bool,
     pub search_detail: bool,
     pub search_controls: bool,
+    pub search_tokens: bool,
     pub reorder_credit: bool,
     pub section_reorder: bool,
     pub element_scroll: bool,
@@ -719,6 +720,7 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
         keyboard_tracking: exact_core_plan::geometry_keyboard_tracking(plan),
         inspector,
         search_controls: selection::search_controls(plan),
+        search_tokens: exact_core_plan::search_tokens(plan),
         search_detail: owner_keyboard && has(PropId::SearchResultsPlacement),
         scroll_phase: exact_core_plan::geometry_scroll_phase(plan),
         scroll_geometry: selection::geometry_scroll(plan),
@@ -1147,6 +1149,7 @@ impl super::SwiftHooks {
         self.select_chrome_badges(chrome, sources);
         self.header_default = chrome && (reloadable || selection::header_default(plan));
         self.bar_axis = chrome && (reloadable || exact_core_plan::bar_axis(plan));
+        self.back_display = chrome && (reloadable || selection::back_title(plan));
         self.chrome_prominence = chrome
             && self.button
             && self.native_hints
@@ -1444,6 +1447,8 @@ pub(crate) fn attach_effect_hosts(
     sources.swift(background, "accent/SystemBackground");
     let accent = enabled(exact_core_link::plan_paints_accent);
     sources.swift(accent, "accent/AccentPaint");
+    let moves = enabled(exact_core_link::accent_follows_dial);
+    sources.swift(moves, "accent/WindowAccent");
     hooks.alpha_shadow = enabled(exact_core_link::plan_uses_alpha_shadow);
     hooks.box_shadow = hooks.alpha_shadow || enabled(exact_core_link::plan_uses_box_shadow);
     hooks.transform = !canvas && (reloadable || hooks.uses_transform);
