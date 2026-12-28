@@ -63,7 +63,8 @@ crates forbid unsafe code and declare no Cargo features.
 - Use `CopyBlocks` for the base level of a 2D texture or single-layer array.
   `CopyBlockRegion` takes a mip, layer, texel rectangle, aligned buffer offset
   and a 256-byte aligned row pitch. The source buffer must have `COPY_SRC`
-  and the compressed texture must have `COPY_DST`.
+  and the compressed texture must have `COPY_DST`. A browser build includes these
+  copies with the compute commands and refuses them without compute.
 - Passes declare sampled textures, including those referenced by bind groups.
   Attachments cannot also be sampled. Depth uses a zero clear and GreaterEqual
   comparison, with larger depths nearer the viewer. The only depth format is

@@ -4,7 +4,9 @@ import { readCommand,frameMagic,frameVersion,textureUsage,mipCommands,computeCom
 export const gpuTimestamps=typeof EXACT_GPU_TIMESTAMPS==='undefined'||EXACT_GPU_TIMESTAMPS;
 const FEATURES=[['indirect-first-instance',1],['shader-f16',16],['texture-compression-astc',32],['texture-compression-bc',64],['texture-compression-etc2',128]];
 export function webGpuDeviceDescriptor(adapter,optionalFeatures=[]) {
-  const f=adapter?.features,requiredFeatures=f?.has?optionalFeatures.filter(n=>f.has(n)):[];
+  // Compute shaders need this feature to write R8Unorm and Rg16Float textures.
+  const wanted=computeCommands?['texture-formats-tier1',...optionalFeatures]:optionalFeatures;
+  const f=adapter?.features,requiredFeatures=f?.has?wanted.filter(n=>f.has(n)):[];
   return requiredFeatures.length?{requiredFeatures}:undefined;
 }
 const extendedStorage=raw=>computeCommands&&!!raw.features?.has('texture-formats-tier1');
@@ -511,9 +513,6 @@ export class RingDevice {
         for(const h of c.desc.reads)get('Texture',h);s.pass=true;s.constant=s.reads=false;break;
       case 'EndRenderPass':if(!s.pass)fail('render pass absent');s.pass=false;break;
       case 'ReadTexture':get('Texture',c.texture);break;
-      case 'CopyBlocks':case 'CopyBlockRegion':
-        if(s.pass||(computeCommands&&s.cpass))fail('block copy inside pass');
-        get('Buffer',c.source);get('Texture',c.target);break;
       case 'CopyTexture':get('Texture',c.source);get('Texture',c.target);break;
       case 'Present':{
         const image=c.target.image;
@@ -522,6 +521,9 @@ export class RingDevice {
         break;
       }
       default:if(computeCommands)switch(c.name){
+        case 'CopyBlocks':case 'CopyBlockRegion':
+          if(s.pass||s.cpass)fail('block copy inside pass');
+          get('Buffer',c.source);get('Texture',c.target);break;
         case 'CreateTextureViewMip':get('Texture',c.texture);break;
         case 'CreateComputePipeline':get('PipelineLayout',c.desc.layout);get('ShaderModule',c.desc.shader);break;
         case 'BeginComputePass':
@@ -560,7 +562,7 @@ export class RingDevice {
       const desc=(kind,h)=>overlay.get(kind)?.get(h.index)?.desc??this.#lookup(kind,h).desc;
       if(c.bytes)this.#arena(frame,c.bytes);
       if(c.name==='CreateShaderModule')this.#arena(frame,c.source);
-      if(c.name==='CopyBlocks'||c.name==='CopyBlockRegion')blockCopy(c,desc('Buffer',c.source),desc('Texture',c.target));
+      if(computeCommands&&(c.name==='CopyBlocks'||c.name==='CopyBlockRegion'))blockCopy(c,desc('Buffer',c.source),desc('Texture',c.target));
       if(computeCommands&&c.name==='CreateBindGroupLayout'&&!extendedStorage(this.#raw)&&
         c.entries.some(e=>e.kind.name==='StorageTextureWriteRg16Float'||e.kind.name==='StorageTextureWriteR8Unorm'))
         fail('storage format requires texture-formats-tier1','choose a supported storage format');
@@ -581,7 +583,7 @@ export class RingDevice {
         const block=blockSize(d.format.name);
         if(block>1&&(!(this.#caps&(d.format.name.startsWith('Bc')?64:32))||d.size.width%block||d.size.height%block||d.samples.tag!==1||d.usage&56))
           fail('compressed texture descriptor','enable compression and use block-aligned single-sample dimensions');
-        if(d.usage&32&&!storageWriteSupported(this.#raw,d.format.name))
+        if(computeCommands&&d.usage&32&&!storageWriteSupported(this.#raw,d.format.name))
           fail(tier1StorageFormat(d.format.name)?'storage format requires texture-formats-tier1':'unsupported storage format','choose a supported storage format');
         if(volume&&(!d.layers||d.samples.tag!==1||d.usage&24||block>1||d.format.name==='Depth32Float'))fail('invalid volume texture');
         if(mipCommands) {
@@ -919,11 +921,6 @@ export class RingDevice {
         }
         case 'EndRenderPass':s.pass.end();s.pass=null;if(!gpuTimestamps||!tsTimed)this.#reply(id,{name:'PassTime',pass:passId,nanos:null});break;
         case 'ReadTexture':flush();this.#readback(c,id,staged);work.submitted=(work.submitted??0)+1;break;
-        case 'CopyBlocks':case 'CopyBlockRegion':{
-          const {offset,bytesPerRow,origin,size}=c.copy;
-          commandEncoder().copyBufferToTexture({buffer:get('Buffer',c.source),offset,bytesPerRow},{texture:get('Texture',c.target),...(mipCommands?{mipLevel:c.mip??0}:{}),origin},size);
-          break;
-        }
         case 'CopyTexture':commandEncoder().copyTextureToTexture({texture:get('Texture',c.source),origin:{x:c.region.x,y:c.region.y}},{texture:get('Texture',c.target),origin:{x:c.x,y:c.y}},{width:c.region.width,height:c.region.height});break;
         case 'Present':{
           work.hasPicture=true;
@@ -939,6 +936,11 @@ export class RingDevice {
           }break;
         }
         default:if(computeCommands)switch(c.name){
+          case 'CopyBlocks':case 'CopyBlockRegion':{
+            const {offset,bytesPerRow,origin,size}=c.copy;
+            commandEncoder().copyBufferToTexture({buffer:get('Buffer',c.source),offset,bytesPerRow},{texture:get('Texture',c.target),...(mipCommands?{mipLevel:c.mip??0}:{}),origin},size);
+            break;
+          }
           case 'BeginComputePass':{
             const desc={};
             if(gpuTimestamps&&(this.#caps&256)){

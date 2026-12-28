@@ -109,7 +109,7 @@ function watch() {
 async function request() {
   const adapter=await navigator.gpu?.requestAdapter();
   if(!adapter)throw Error(NO_GPU);
-  const raw=await adapter.requestDevice(webGpuDeviceDescriptor(adapter,['texture-formats-tier1']));
+  const raw=await adapter.requestDevice(webGpuDeviceDescriptor(adapter,[]));
   most=raw.limits.maxTextureDimension2D;
   return raw;
 }

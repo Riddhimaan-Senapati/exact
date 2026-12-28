@@ -43,7 +43,6 @@ try {
 
     const optional = [
       'shader-f16',
-      'texture-formats-tier1',
       'texture-compression-astc',
       'texture-compression-bc',
       'texture-compression-etc2',
