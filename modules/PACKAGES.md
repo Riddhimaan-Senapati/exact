@@ -165,7 +165,7 @@ export async function whereAmI(): Promise<{ text: string }> {
 | Host | Operations `app.ts` can call |
 |---|---|
 | Web | Those in the table above, except the ones that need a press, plus `writePng` |
-| iOS | `canAuthenticate`, `getClientCapabilities`, `getInfo`, `getNetwork`, `getCurrentPosition`, `geolocationPermission`, `isSupported`, `stopAudioRecording`, `stopVideoRecording`, `setVideoRecordingMuted`, `scheduleLocal`, `cancelLocal`, `notificationSettings`, `setAppBadge`, `clearAppBadge`, `subscribePush`, `unsubscribePush`, `translate`, `translationStatus`, `hasDefinition`, `hasProbableWebURL`, `writeHtml` and `writeUrl` |
+| iOS | `canAuthenticate`, `getClientCapabilities`, `getInfo`, `getNetwork`, `getCurrentPosition`, `geolocationPermission`, `isSupported`, `stopAudioRecording`, `stopVideoRecording`, `setVideoRecordingMuted`, `scheduleLocal`, `cancelLocal`, `notificationSettings`, `setAppBadge`, `clearAppBadge`, `subscribePush`, `unsubscribePush`, `translate`, `translationStatus`, `hasDefinition`, `hasProbableWebURL`, `writeHtml`, `writePng` and `writeUrl` |
 | Android | `canAuthenticate`, `getClientCapabilities`, `getInfo`, `getNetwork`, `getCurrentPosition`, `geolocationPermission`, `isSupported`, `startAudioRecording`, `stopAudioRecording`, `stopVideoRecording`, `scheduleLocal`, `cancelLocal`, `notificationSettings`, `subscribePush`, `unsubscribePush`, `writeHtml` and `writePng` |
 | macOS | `canAuthenticate`, `getClientCapabilities`, `getInfo`, `getNetwork`, `isSupported`, `stopAudioRecording`, `scheduleLocal`, `cancelLocal`, `notificationSettings`, `setAppBadge`, `clearAppBadge`, `translate`, `translationStatus`, `hasDefinition`, `hasProbableWebURL`, `writeHtml` and `writeUrl` |
 
@@ -740,22 +740,23 @@ The host takes the picture and writes the PNG.
 
 All six targets refuse a Contract import of `writePng` with
 `contract-module-bytes` because Contract cannot pass its `bytes` argument.
-On Android and the web, [call it from `app.ts`](#call-a-package-from-typescript)
-with a `Uint8Array`:
+On iOS, Android and the web, [call it from `app.ts`](#call-a-package-from-typescript)
+with a `Uint8Array`. Keep the bytes in TypeScript and call this helper from
+the function that creates the image.
 
 ```ts
 import { writePng } from "@exact/clipboard";
 
 export const grants = `clipboard.write`;
 
-export async function copyPicture(png: Uint8Array): Promise<boolean> {
+async function copyPicture(png: Uint8Array): Promise<void> {
   await writePng({ png });
-  return true;
 }
 ```
 
 The other app gets the pixels without the comments, dates and place that a PNG
-can hold. On Android it reads the picture from a file in your app's cache,
+can hold. On iOS the pasteboard holds the sanitized PNG. On Android the other
+app reads the picture from a file in your app's cache,
 which stays until the next `writePng`. It can read that file only after a
 person pastes, and cannot change it. A call with bytes that are no PNG fails
 with the `code` `INVALID_PNG`, and one with more than 64 MiB with
@@ -925,7 +926,7 @@ by asking to read it. In a test, answer it with
   `writeHtml`. The page cannot read the clipboard or write a URL or PNG.
 - On iOS, omit Canvas drawers in `data/`. An app with `surfaces` or `worlds`
   cannot use `writeText` or `copyText`. Without collections, it can use
-  `readText`, `writeHtml`, `writeUrl` and `clipboardKinds` when built
+  `readText`, `writeHtml`, `writePng`, `writeUrl` and `clipboardKinds` when built
   [from an Exact checkout](../docs/site/pages/platforms/ios.md#link-the-whole-app-from-a-checkout).
 - On macOS, omit collections.
 - On Linux, omit account collections. With `app.ts` or a device-local

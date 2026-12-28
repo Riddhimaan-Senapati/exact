@@ -7,6 +7,14 @@ private indirect enum ExactByteLayout {
   case list(ExactByteLayout)
   case record([String: ExactByteLayout])
 
+  // A single byte buffer needs no intermediate array of JSON numbers.
+  static func argument(_ data: Data, named key: String) async throws -> [UInt8] {
+    guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+      let value = object[key], let bytes = try Self.bytes.convert(value, true) as? [UInt8]
+    else { throw ModuleCallError.declaredRefusal(reason: "Invalid bytes in native call") }
+    return bytes
+  }
+
   func transcode(_ data: Data, toProvider: Bool) throws -> Data {
     let value = try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
     return try JSONSerialization.data(
