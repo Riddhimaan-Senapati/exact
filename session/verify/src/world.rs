@@ -102,6 +102,8 @@ impl Answers for Process {
 pub struct World {
     /// Sources of calls left pending because nothing in this world answers them.
     pub(crate) unanswered: BTreeSet<String>,
+    /// Sources that native code answers. `answers` runs only the app's own functions.
+    pub(crate) native: BTreeSet<String>,
     pub(crate) accounts: std::collections::HashMap<String, Reply>,
     answers: Option<Box<dyn Answers>>,
     /// By source, arguments and, where the reply depends on it, target.
@@ -320,6 +322,12 @@ impl World {
         })
     }
 
+    /// Note a call that stays pending, and say why.
+    fn left(&mut self, source: &str) -> String {
+        self.unanswered.insert(source.to_owned());
+        format!("the app called `{source}`, and this world does not answer it")
+    }
+
     /// `None` leaves the call waiting for HTTP.
     fn answer<C>(
         &mut self,
@@ -333,6 +341,9 @@ impl World {
         if let Some(reply) = self.accounts.get(&call.source) {
             return Ok(Some(reply.clone()));
         }
+        if self.native.contains(&call.source) {
+            return Err(self.left(&call.source));
+        }
         let issued = Issued { capability, target: call.target.clone() };
         if !cache_stateful && self.answers.as_deref().is_some_and(|a| a.stateful(&call.source)) {
             return Ok(self.answers.as_mut().unwrap().issued(issued, &call.source, &call.args));
@@ -342,10 +353,9 @@ impl World {
         if let Some(kept) = self.kept.get(&asked) {
             return Ok(kept.clone());
         }
-        let answers = self.answers.as_mut().ok_or_else(|| {
-            self.unanswered.insert(call.source.clone());
-            format!("the app called `{}`, and this world answers no call", call.source)
-        })?;
+        let Some(answers) = self.answers.as_mut() else {
+            return Err(self.left(&call.source));
+        };
         let reply = answers.issued(issued, &call.source, &call.args);
         self.kept.insert(asked, reply.clone());
         Ok(reply)

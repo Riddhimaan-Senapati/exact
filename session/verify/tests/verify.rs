@@ -1230,6 +1230,72 @@ fn native_replay_without_imports_confirms_a_false_property() {
     );
 }
 
+/// A native read stays pending in the walk whether or not the app also calls `app.ts`, and a
+/// counterexample found beside the pending read replays.
+#[test]
+fn a_native_read_stays_pending_beside_a_call_to_app_ts() {
+    let source = r#"use ask from "local/desk"
+component App:
+  resource account = ask() as shape string else empty()
+  resource title = quote() as shape string else empty()
+  state count = 0
+  action retry:
+    count = count + 1
+    refresh account
+  action wait:
+    count = count + 1
+  always "never waits":
+    expect count == 0
+  view:
+    column:
+      if failed(title):
+        text "No title"
+      else:
+        text title
+      if failed(account):
+        button "Try again" press=retry testId="retry"
+      elif current(account):
+        text account testId="owner"
+      else:
+        text "Checking" testId="pending"
+"#;
+    let title =
+        "      if failed(title):\n        text \"No title\"\n      else:\n        text title\n";
+    let alone = source
+        .replace("  resource title = quote() as shape string else empty()\n", "")
+        .replace(title, "");
+    let pending = "text \"Checking\" testId=\"pending\"";
+    let press = "button \"Wait\" press=wait testId=\"wait\"";
+    let (dir, mut builder) = desk_app();
+    builder.typescript = quote;
+    let app = dir.path();
+    std::fs::write(app.join("app.ts"), "export function quote(): string { return \"A\"; }")
+        .unwrap();
+    std::fs::write(app.join("modules/desk/module.contract"), "module:\n  read ask() -> string\n")
+        .unwrap();
+    let opts = Options { depth: 3, build: Some(builder), ..Options::default() };
+    let carrying = exact_session::built_carrier;
+    for source in [source, alone.as_str()] {
+        std::fs::write(app.join("app.contract"), source).unwrap();
+        let mut receipts = vec![receipt(app, &opts)];
+        if source.contains("quote()") {
+            receipts.push(verify_with_native(app, &opts, carrying(), || Desk(0)).unwrap());
+        }
+        for r in receipts {
+            assert!(r.exit_ok(), "{r}");
+            assert!(r.to_string().contains("left the calls to ask waiting"), "{r}");
+            assert!(
+                r.claim(Fact::Requests).to_string().contains("app-call failure outcomes"),
+                "{r}"
+            );
+        }
+        std::fs::write(app.join("app.contract"), source.replace(pending, press)).unwrap();
+        let r = receipt(app, &opts);
+        let property = r.properties().iter().find(|p| p.to_string().starts_with("never waits"));
+        assert!(matches!(property.unwrap().outcome(), Outcome::False { .. }), "{r}");
+    }
+}
+
 #[test]
 fn native_failure_witness_requires_matching_model_state() {
     // Successful delivery erases the difference. Injecting a failure skips the model call.
