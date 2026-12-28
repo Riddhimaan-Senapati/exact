@@ -456,6 +456,42 @@ fn a_decoration_takes_one_colour_and_other_apps_keep_their_plan() {
     assert!(error.contains("takes no colour of its own"), "{error}");
 }
 
+/// A host that draws no line colour takes these styles, and an app that has none pays for none.
+#[test]
+fn a_choice_without_a_line_colour_binds_the_line_only() {
+    let plan = |styles: &str, attrs: &str| {
+        let source =
+            format!("{styles}component App\n  state on = false\n  view\n    text \"a\" {attrs}\n");
+        contract::compile(&source).unwrap_or_else(|e| panic!("{source}: {e}"))
+    };
+    let choice = |a: &str, b: &str| {
+        let styles = format!("style A:\n  {a}\n\nstyle B:\n  {b}\n\n");
+        plan(&styles, "class=(on ? A : B)")
+    };
+    let line = |line: &str| format!("text-decoration-line=\"{line}\"");
+    let written = choice(&line("underline"), &line("line-through"));
+    let split = choice("text-decoration=\"underline\"", &line("line-through"));
+    assert_eq!(split.encode(), written.encode());
+
+    let coloured = |plan: &exact_plan::Plan| {
+        let row = exact_kernel_style::StyleId::TextDecorationColor as u16;
+        (plan.bindings.iter()).any(|b| b.kind == exact_plan::BindingKind::Style && b.id == row)
+    };
+    assert!(!coloured(&split));
+    // The other arm, or the text itself, has a colour that the shorthand resets.
+    assert!(coloured(&choice(
+        "text-decoration=\"underline\"",
+        "text-decoration-color=\"#245c46\""
+    )));
+    let media = |sheet: &str| {
+        let styles = format!("style A:\n  {sheet}\n  @media (max-width: 600px):\n    text-decoration=\"underline\"\n\n");
+        plan(&styles, "class=A")
+    };
+    assert!(!coloured(&media("opacity=1")));
+    assert!(!coloured(&media(&line("line-through"))));
+    assert!(coloured(&media("text-decoration-color=\"#245c46\"")));
+}
+
 /// CSS's `background` shorthand names the longhand Contract takes.
 #[test]
 fn the_background_shorthand_names_background_color() {

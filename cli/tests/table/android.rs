@@ -1009,6 +1009,41 @@ fn a_line_colour_is_admitted_or_refused_by_host() {
 }
 
 #[test]
+fn a_line_colour_token_cannot_change_while_a_native_app_runs() {
+    let check = |host: &str, token: &str| {
+        let source = format!(
+            "component App:\n  view:\n    text \"Sale\" color=\"plain\" text-decoration=\"underline {token}\"\n"
+        );
+        let design = "forma lines\n\ndials\n  hue: number = 295  in 0..360  step=1  runtime\n\naxes\n  dark-style = black | dim  under scheme=dark\n\ntheme\n  plain = light-dark(#245c46, #7fd1ae)\n  moded = light-dark(#245c46, #7fd1ae)\n    when dark-style=dim: light-dark(#245c46, #40a0ff)\n  dialled = light-dark(oklch(0.5 0.1 hue), #7fd1ae)\n";
+        run(
+            &format!("exact check {host}"),
+            &[
+                ("app.contract", source.as_bytes()),
+                ("app.forma", design.as_bytes()),
+                (
+                    "app.json",
+                    br#"{"app":{"id":"org.exact.test","name":"Test"}}"#,
+                ),
+            ],
+        )
+        .0
+    };
+    for host in ["android", "linux", "web"] {
+        let fixed = check(host, "plain");
+        assert_eq!(fixed.exit_code, 0, "{host}: {:?}", fixed.findings);
+        for token in ["moded", "dialled"] {
+            let out = check(host, token);
+            if host == "web" {
+                assert_eq!(out.exit_code, 0, "{token}: {:?}", out.findings);
+                continue;
+            }
+            let sites = finding_sites(&out, "value.style.text_decoration_color");
+            assert_eq!(sites, [("app.contract", 3)], "{host} {token}");
+        }
+    }
+}
+
+#[test]
 fn a_filter_is_one_blur_on_a_picture() {
     let check = |command: &str, node: &str| {
         let source =

@@ -658,6 +658,13 @@ pub(crate) fn decoration_inks(value: &Expr) -> bool {
     }
 }
 
+/// Whether an attribute gives the lines of a text a colour of their own. `text-decoration` without
+/// one resets the colour, which needs a row only over another colour.
+pub(crate) fn colours_lines(a: &Attr) -> bool {
+    crate::anatomy::rows_of(a).contains(&StyleId::TextDecorationColor)
+        && (a.name.ends_with("text-decoration-color") || decoration_inks(&a.value))
+}
+
 impl Lowerer<'_> {
     pub(super) fn bind_shorthand(
         &mut self,
@@ -1054,6 +1061,7 @@ pub fn style_values(name: &str, value: &Expr) -> Result<Vec<(StyleId, Expr)>, Lo
         Some(tags::AttrTarget::Shorthand) => super::shorthands::rows(name)
             .iter()
             .enumerate()
+            .filter(|(_, &row)| row != StyleId::TextDecorationColor || decoration_inks(value))
             .map(|(i, row)| Ok((*row, super::shorthands::component(value, name, i)?)))
             .collect(),
         _ => Ok(Vec::new()),
