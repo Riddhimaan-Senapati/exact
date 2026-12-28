@@ -113,6 +113,7 @@ component App:
         [end,end.childNodes.length,head,3],[tail,2,card.firstChild.firstChild,0],
         [tail,tail.length,head,0],[first,first.childNodes.length,last,0],
         [preview,2,preview,3],[preview,3,head,3],
+        [card,0,head,5],[card,0,head.parentNode,1],
       ]){
         const none=quote();
         getSelection().setBaseAndExtent(a,i,b,j);
@@ -125,7 +126,8 @@ component App:
     });
     const block=start+'/'+end+' '+grid;
     const suffix=(end+2)+'/'+(end+7)+' **Aft';
-    expect(edges).toEqual([suffix,'7/13 fore**',block,block,block,suffix]);
+    const throughWord=start+'/'+(end+9)+' '+grid+'\n\n**After';
+    expect(edges).toEqual([suffix,'7/13 fore**',block,block,block,suffix,throughWord,throughWord]);
     await drag([before,2],[after,3],7,end+7);
     await page.evaluate(()=>getSelection().collapseToStart());
     await quote('0/0 ');

@@ -101,12 +101,11 @@ function sourceSelection(node,range){
           part._ranges=sourceLines(text,ranges,part.textContent);
           if(!part._ranges)return;
         }
-        // Map only real endpoints. The other edge may be a synthetic marker.
-        if(!begins||!ends)local.collapse(begins);
-        const selection=readerSelection(part,local,true);
-        if(!selection)return;
-        if(begins)lo+=selection[1];
-        if(ends)hi=at+selection[2];
+        // The other edge can be a synthetic marker with no source offset.
+        const [from,to]=readerSelection(part,local,'preview');
+        if(begins&&from===undefined||ends&&to===undefined)return;
+        if(begins)lo+=from;
+        if(ends)hi=at+to;
       }
     }
     start??=lo;

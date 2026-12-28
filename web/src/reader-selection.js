@@ -21,7 +21,8 @@ function readerSelection(node,local,source){
   }
   const atEnd=source&&local.startContainer.nodeType===3&&local.startOffset===local.startContainer.length;
   const start=offset(local.startContainer,local.startOffset,atEnd);
-  const end=local.collapsed?start:offset(local.endContainer,local.endOffset,true);
+  const end=local.collapsed?start:offset(local.endContainer,local.endOffset,true);/*preview{*/
+  if(source==='preview')return [start,end];/*}else{*//*}preview*/
   if(start===undefined||end===undefined)return;
   const rects=local.collapsed?[]:Array.from(local.getClientRects(),b=>[b.x,b.y,b.width,b.height,false,false]);
   return [/*tables{*/readerText(node,local)/*}else{*/local.toString()/*}tables*/,start,end,rects];

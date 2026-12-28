@@ -1052,11 +1052,8 @@ fn runtime_for(
         out.push_str("if(row.event[0]==='selectionchange'||row.event[0]==='select'){attachSelection(n,row.event[0],run);return;}");
     }
     if selects || hooks.character {
-        removal.push_str(&select_template(
-            include_str!("reader-selection.js"),
-            "tables",
-            hooks.tables,
-        ));
+        let reader = select_template(include_str!("reader-selection.js"), "tables", hooks.tables);
+        removal.push_str(&select_template(&reader, "preview", hooks.source_selection));
     }
     out.push_if(
         resize,
