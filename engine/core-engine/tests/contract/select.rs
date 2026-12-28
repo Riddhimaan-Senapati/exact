@@ -250,8 +250,8 @@ fn native_popup_keeps_room_for_the_indicator_when_text_grows() {
     let initial = [80., 44., 82.5, 168.];
     for (step, (font, expected)) in [
         (16., initial),
-        (52., [186., 52., 90.5, 188.]),
-        (53., [189.5, 53., 91.5, 188. + 42. / 64.]),
+        (52., [186., 52., 88.5 + 22. / 64., 188.]),
+        (53., [189.5, 53., 89.5, 188. + 42. / 64.]),
         (16., initial),
     ]
     .into_iter()

@@ -97,10 +97,10 @@ impl CoreLeaf {
 }
 
 // UIKit scales the indicator with the reader's text size and the title insets
-// with the difference between the title and body fonts. Keep the arrow visible
-// beside a small label at the largest accessibility size.
+// with the difference between the title and body fonts. Below a 23 pt title
+// the arrow sets the floor: 43 pt at a 47 pt body, 47 pt at 53 pt.
 #[cfg(not(exact_host_appkit))]
 fn popup_insets(body: i32, title: i32) -> i32 {
-    let extra = ((title - body) / 3).max(-8 * 64);
+    let extra = (title.max(23 * 64) - body) / 3;
     (body.min(53 * 64) + 4 * 64 + extra).max(40 * 64)
 }
