@@ -45,7 +45,7 @@ fn bundle(
 ) -> String {
     let hidden = exact_scene::state::HIDDEN;
     let mut swift =
-        format!("import SwiftUI\nimport WidgetKit\nlet hiddenState: UInt32 = {hidden}\nlet pressPath = {:?}\n", contract::snapshot::PRESS);
+        format!("import SwiftUI\nimport WidgetKit\nlet hiddenState: UInt32 = {hidden}\n");
     if chooses(widgets) {
         swift += "import AppIntents\n";
     } else {
@@ -199,6 +199,15 @@ fn module(
     let activities = activities(entries);
     let presses = presses(entries);
     let mut bundle = bundle(&widgets, kinds, &activities);
+    if presses {
+        let _ = writeln!(bundle, "let pressPath = {:?}", contract::snapshot::PRESS);
+    } else {
+        bundle += r#"struct WidgetTarget: Sendable {
+  let link: URL?
+  init(_ address: String?) { link = address.flatMap { URL(string: "exact3://" + $0) } }
+}
+"#;
+    }
     if !activities.is_empty() && !presses {
         bundle += "func activityButtons(_: [WidgetItem], _: String, _: String) -> some View { EmptyView() }\n";
     }

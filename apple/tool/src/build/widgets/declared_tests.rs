@@ -380,7 +380,7 @@ const CARD: &str = r##"component Card
         text "One two three four five six" width=60 font-size=10 line-height=12px
         row width=0
           text "One two" font-size=10 line-height=12px
-        link "Open" href="/kettles/1?from=widget" font-size=10 line-height=12px
+        link "Open" href="/-exact-press/1?from=widget" font-size=10 line-height=12px
         row gap=4
           image "symbol:sf/train" width=20 height=10 color="#ff0000"
           image "assets/kettle.png" width=20 height=10 object-fit="cover" alt="A kettle"
@@ -618,7 +618,7 @@ import UIKit
           line += " \(text.text) \(Int(font.size))/\(font.weight) \(light)"
         }
         if let link = item.link { line += " opens \(link)" }
-        if let press = item.press { line += " presses \(press.name) with \(press.value)" }
+        if let press = item.target.press { line += " presses \(press.name) with \(press.value)" }
         if let picture = item.picture {
           let light = String(picture.style?.light ?? 0, radix: 16)
           line += " \(picture.symbol ? "symbol" : "picture") \(picture.source) \(light)"
@@ -677,7 +677,7 @@ card 0
 10,79 60x36 One two three four five six 10/0 112233ff
 10,117 0x24
 10,117 20x24 One two 10/0 112233ff
-10,143 140x12 opens exact3:///kettles/1?from=widget
+10,143 140x12 opens exact3:///-exact-press/1?from=widget
 10,143 140x12 Open 10/0 112233ff
 {note}148,2 10x10 ground ffff border 0.0
 10,157 140x17

@@ -195,7 +195,7 @@ fn a_button_carries_its_name_and_value_where_ios_runs_one() {
         plan.actions.is_empty(),
         "no action of the app enters the plan"
     );
-    assert!(plan.strings.iter().any(|s| s == "/-exact-press/stop/"));
+    assert!(plan.strings.iter().any(|s| s == &format!("{PRESS}stop/")));
     let refused = |src: &str, edit: &str| {
         let errors = compile_activity(src, &pressed).unwrap_err();
         assert!(
@@ -219,6 +219,11 @@ fn a_button_carries_its_name_and_value_where_ios_runs_one() {
         &format!("{minimal}button name=\"stop\":\n        text title"),
     );
     refused(&small, "`minimal`");
+    let route = source("text title").replace(
+        &format!("{minimal}text title"),
+        &format!("{minimal}link title href=`/-exact-press/open/${{title}}`"),
+    );
+    compile_activity(&route, &pressed).unwrap();
     // A component of the placement hides no button.
     let used = source("text title")
         .replace(&format!("{minimal}text title"), &format!("{minimal}Stop()"))

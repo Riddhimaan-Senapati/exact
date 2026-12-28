@@ -69,9 +69,8 @@ pub fn compile_activity(src: &str, activity: &Activity) -> Result<Plan, Vec<Comp
     compile_file(file, activity, None, CaptureSites::None).map(|(plan, _)| plan)
 }
 
-/// What the `href` of a pressed button starts with, before its name and its value. The host of the
-/// activity reads the three parts from the scene, so no route can see it.
-pub const PRESS: &str = "/-exact-press/";
+/// A unit separator puts the button payload outside the space of app paths.
+pub const PRESS: &str = "/\u{1f}press/";
 
 /// The placements in which the system runs a button.
 fn pressable(placement: &str) -> bool {
@@ -84,7 +83,9 @@ fn first_button(file: &File, node: &Node) -> Option<Span> {
         Node::Element { attrs, span, .. } => attrs
             .iter()
             .any(|a| {
-                matches!(&a.value, Expr::Template(parts, _)
+                !a.written
+                    && a.name == "href"
+                    && matches!(&a.value, Expr::Template(parts, _)
                     if matches!(parts.first(), Some(TemplatePart::Text(s)) if s.starts_with(PRESS)))
             })
             .then_some(*span),
@@ -303,7 +304,10 @@ pub(super) fn compile_file(
     let mut found = BTreeMap::new();
     slots(view, "", &mut found)?;
     for (name, node) in &found {
-        if let Some(span) = first_button(&file, node).filter(|_| !pressable(name)) {
+        if pressable(name) {
+            continue;
+        }
+        if let Some(span) = first_button(&file, node) {
             return Err(vec![refusal("snapshot-handler", format!("iOS runs no button in `{name}`: put it in `lockScreen` or in a region of `expanded`"), span)]);
         }
     }
