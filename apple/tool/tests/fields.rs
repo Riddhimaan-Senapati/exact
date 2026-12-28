@@ -239,6 +239,7 @@ fn fields_match_uikit_and_refuse_trait_mutations() -> Result<()> {
                 let row = row?;
                 let failures = row["failures"].as_array().ok_or("missing failures")?;
                 if seed == "control" {
+                    assert_eq!(row["comparisons"], 65, "{row}");
                     assert!(failures.is_empty(), "{row}");
                 } else if seed == "keeps-class" {
                     assert!(

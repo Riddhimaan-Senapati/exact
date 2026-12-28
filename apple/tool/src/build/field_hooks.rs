@@ -99,16 +99,20 @@ impl SwiftHooks {
 }
 
 #[cfg(test)]
-fn field_sources(plan: &Plan, canvas: bool, reloadable: bool) -> (CoreArchivePlan, Vec<PathBuf>) {
+fn field_sources(
+    plan: &Plan,
+    canvas: bool,
+    reloadable: bool,
+) -> (CoreArchivePlan, Vec<PathBuf>, SwiftHooks) {
     let commands = super::super::sharing::select(plan, canvas, false, reloadable).unwrap();
     let mut config = CoreArchivePlan::default();
     let mut sources = Vec::new();
-    SwiftHooks {
+    let mut hooks = SwiftHooks {
         field: commands.field,
         colour_scopes: reloadable || selection::colour_scopes(plan),
         ..Default::default()
-    }
-    .select_fields(
+    };
+    hooks.select_fields(
         &mut config,
         FieldScope {
             plan,
@@ -121,7 +125,7 @@ fn field_sources(plan: &Plan, canvas: bool, reloadable: bool) -> (CoreArchivePla
         },
         &mut sources,
     );
-    (config, sources)
+    (config, sources, hooks)
 }
 
 #[test]
@@ -136,7 +140,7 @@ fn keyboard_accessory_links_only_for_the_opt_in_or_reload() {
             "component App:\n  view:\n    textarea aria-label=\"Words\" {attribute}\n"
         ))
         .unwrap();
-        let (config, sources) = field_sources(&plan, false, reloadable);
+        let (config, sources, _) = field_sources(&plan, false, reloadable);
         assert_eq!(config.uikit.keyboard_accessory, expected);
         assert_eq!(
             sources
@@ -164,7 +168,7 @@ fn caret_colour_links_only_with_a_field_and_a_caret_declaration() {
             "component App:\n  view:\n    column {style}=\"#123456\":\n      {child}\n"
         ))
         .unwrap();
-        let (_, sources) = field_sources(&plan, canvas, false);
+        let (_, sources, _) = field_sources(&plan, canvas, false);
         assert_eq!(
             sources.iter().any(|p| p.ends_with("CaretColour.swift")),
             expected,
@@ -174,18 +178,27 @@ fn caret_colour_links_only_with_a_field_and_a_caret_declaration() {
 }
 
 #[test]
-fn keyboard_context_selects_only_the_editors_that_need_an_override() {
-    for (tag, attrs, selected) in [
+fn keyboard_context_emits_the_override_and_reader_together() {
+    for (tag, attrs, reloadable) in [
         ("input", "", false),
-        ("input", r#"-exact-keyboard-context="word""#, true),
-        ("textarea", r#"-exact-keyboard-context="definition""#, true),
+        ("input", r#"-exact-keyboard-context="word""#, false),
+        ("textarea", r#"-exact-keyboard-context="definition""#, false),
+        ("input", "", true),
     ] {
         let plan = contract::compile(&format!(
             "component App:\n  view:\n    {tag} aria-label=\"Word\" {attrs}\n"
         ))
         .unwrap();
+        let selected = reloadable || !attrs.is_empty();
+        let (config, _, hooks) = field_sources(&plan, false, reloadable);
+        assert_eq!(config.uikit.keyboard_context, selected);
+        let (mut header, mut swift) = (String::new(), String::new());
+        hooks.emit_field_strings(false, &mut header, &mut swift);
+        hooks.emit_control_hooks(&mut swift);
+        assert_eq!(header.contains("exact_snapshot_keyboard_context"), selected);
+        assert_eq!(swift.contains("func keyboardContext("), selected);
         assert_eq!(
-            field_sources(&plan, false, false).0.uikit.keyboard_context,
+            swift.contains("override var textInputContextIdentifier"),
             selected
         );
     }
