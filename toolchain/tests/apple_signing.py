@@ -188,26 +188,28 @@ class AppleSigning:
              patch.object(release, "run", side_effect=run), \
              patch.object(release, "check_distribution_leaf"), \
              patch.object(release, "read_profile", return_value=profile):
-            for product in ("ios", "ios-archive"):
-                profile["Entitlements"] = dict(identity)
-                with self.assertRaisesRegex(ValueError, "Apple grants on request"):
-                    release.profile_grants(profile, {**request, "product": product})
             expected = {**identity, release.MAIL_CLIENT: True,
                         "com.apple.developer.kernel.extended-virtual-addressing": True,
                         "com.apple.developer.kernel.increased-memory-limit": True}
-            profile["Entitlements"] = expected
-            self.assertEqual(release.profile_grants(profile, request), expected)
-            for product in ("ios", "ios-archive"):
+            for product, grants in [("ios", expected), ("ios-archive", None)]:
+                build = {**request, "product": product}
                 signed = expected
-                release.distribution(self.root, {**request, "product": product})
-                for key in expected.keys() - identity.keys() - {release.MAIL_CLIENT}:
+                profile["Entitlements"] = identity
+                with self.assertRaisesRegex(ValueError, "EXACT_APPLE_PROFILE.*mail-client.*ask Apple.*default mail"):
+                    release.profile_grants(profile, build)
+                with self.assertRaisesRegex(ValueError, r"embedded\.mobileprovision.*mail-client"):
+                    release.distribution(self.root, build)
+                profile["Entitlements"] = expected
+                self.assertEqual(release.profile_grants(profile, build), grants)
+                release.distribution(self.root, build)
+                for key in expected.keys() - identity.keys():
                     signed = expected.copy()
                     del signed[key]
                     with self.assertRaisesRegex(ValueError, key):
-                        release.distribution(self.root, {**request, "product": product})
+                        release.distribution(self.root, build)
                 signed = identity
                 with self.assertRaisesRegex(ValueError, "host.ios.mailClient"):
-                    release.distribution(self.root, {**request, "product": product})
+                    release.distribution(self.root, build)
 
     def test_device_memory_entitlements(self):
         root, meta, _, _ = self.unsigned_archive()

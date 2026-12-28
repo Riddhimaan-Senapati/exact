@@ -361,35 +361,23 @@ component App:
                 with self.assertRaisesRegex(dev.Refusal, dev.APP_GROUPS) as refused:
                     dev.grants(profile, required, None, self.now)
                 self.assertIn(shared[1], refused.exception.fix)
-        for suffix, capability in (("extended-virtual-addressing", "Extended Virtual Addressing"),
-                                   ("increased-memory-limit", "Increased Memory Limit")):
-            key = "com.apple.developer.kernel." + suffix
+        for key, hints in [
+            ("com.apple.developer.kernel.extended-virtual-addressing", ["Extended Virtual Addressing"]),
+            ("com.apple.developer.kernel.increased-memory-limit", ["Increased Memory Limit"]),
+            (PRIVATE_CLOUD, ["Private Cloud Compute"]),
+            (dev.MAIL_CLIENT, ["--provisioning-profile", dev.MAIL_CLIENT, "ask Apple", "default mail"]),
+        ]:
             required = {**REQUIRED, key: True}
-            for allowed in (True, False, None, 1):
-                profile = dict(self.profile, Entitlements={**self.profile["Entitlements"], key: allowed})
-                if allowed is True:
-                    self.assertIs(dev.grants(profile, required, None, self.now)[key], True)
-                else:
-                    with self.assertRaisesRegex(dev.Refusal, key) as refused:
+            for grant in ({}, {key: False}, {key: None}, {key: 1}, {key: "true"}, {key: True}):
+                profile = dict(self.profile, Entitlements={**self.profile["Entitlements"], **grant})
+                with self.subTest(key=key, grant=grant):
+                    if grant.get(key) is True:
+                        self.assertIs(dev.grants(profile, required, None, self.now)[key], True)
+                        continue
+                    with self.assertRaisesRegex(dev.Refusal, re.escape(key)) as refused:
                         dev.grants(profile, required, None, self.now)
-                    self.assertIn(capability, refused.exception.fix)
-        required = {**REQUIRED, PRIVATE_CLOUD: True}
-        for allowed in (None, False, 1):
-            with patch.dict(self.profile["Entitlements"], {PRIVATE_CLOUD: allowed}):
-                with self.assertRaisesRegex(dev.Refusal, PRIVATE_CLOUD) as refused:
-                    dev.grants(self.profile, required, None, self.now)
-                self.assertIn("Private Cloud Compute", refused.exception.fix)
-        required = {**REQUIRED, dev.MAIL_CLIENT: True}
-        for allowed in (True, False, None, "true"):
-            entitlements = {**self.profile["Entitlements"], dev.MAIL_CLIENT: allowed}
-            profile = dict(self.profile, Entitlements=entitlements)
-            with self.subTest(allowed=allowed):
-                if allowed is True:
-                    self.assertIs(dev.grants(profile, required, None, self.now)[dev.MAIL_CLIENT], True)
-                    continue
-                with self.assertRaisesRegex(dev.Refusal, dev.MAIL_CLIENT) as refused:
-                    dev.grants(profile, required, None, self.now)
-                self.assertIn("Apple grants this entitlement on request", refused.exception.fix)
+                    for hint in hints:
+                        self.assertIn(hint, refused.exception.fix)
         push = "aps-environment"
         required = {**REQUIRED, push: "development"}
         self.assertEqual(dev.grants(self.profile, required, None, self.now)[push], "development")

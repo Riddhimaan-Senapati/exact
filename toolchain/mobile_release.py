@@ -647,7 +647,7 @@ def icloud_container(grant, grants, identifier):
     return named.pop() or "iCloud." + identifier
 
 
-def profile_grants(profile, meta):
+def profile_grants(profile, meta, *, source="The profile named by EXACT_APPLE_PROFILE"):
     team = require("EXACT_APPLE_TEAM")
     check(team in profile["TeamIdentifier"] and "ProvisionedDevices" not in profile
           and not profile.get("ProvisionsAllDevices") and
@@ -672,9 +672,9 @@ def profile_grants(profile, meta):
               "and regenerate the distribution profile.")
     if meta.get("mail_client"):
         check(permissions.get(MAIL_CLIENT) is True,
-              f"The profile lacks {MAIL_CLIENT}, which Apple grants on request. Ask Apple for the "
-              "default mail app entitlement for the App ID, add it to the distribution profile and "
-              "regenerate the profile, or remove host.ios.mailClient.")
+              f"{source} lacks {MAIL_CLIENT}. If needed, ask Apple to approve this App ID "
+              "for default mail, then regenerate its distribution profile and rebuild. "
+              "To opt out, remove host.ios.mailClient.")
     for field, (key, capability) in MEMORY.items():
         if meta.get(field):
             check(permissions.get(key) is True,
@@ -804,7 +804,7 @@ def distribution(app, meta):
     run("codesign", "--verify", "--deep", "--strict", app)
     ent = plistlib.loads(run("codesign", "-d", "--entitlements", ":-", app, binary=True))
     profile = read_profile(app / "embedded.mobileprovision")
-    allowed = profile_grants(profile, meta)
+    allowed = profile_grants(profile, meta, source="The app's embedded.mobileprovision")
     check_app_grants(ent, team, meta["id"])
     if meta.get("associated_domains"):
         check(ent.get(DOMAINS) == meta["associated_domains"],

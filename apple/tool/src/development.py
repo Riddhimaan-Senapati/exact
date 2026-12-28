@@ -173,9 +173,9 @@ def grants(profile, required, device, now):
                     "the development profile with the entitlement enabled.")
         elif key == MAIL_CLIENT:
             require(value is grant is True, field,
-                    "Apple grants this entitlement on request. Ask Apple for the default mail app "
-                    "entitlement for this App ID, add it to the development profile and regenerate "
-                    "the profile, or remove host.ios.mailClient.")
+                    f"Pass a profile with {MAIL_CLIENT} via --provisioning-profile. If needed, "
+                    "ask Apple to approve this App ID for default mail, then regenerate its "
+                    "development profile. To opt out, remove host.ios.mailClient.")
         else:
             raise Refusal(field)
         result[key] = value
