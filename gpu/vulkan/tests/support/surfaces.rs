@@ -296,8 +296,6 @@ fn validated_surface_sparse_atlas_copy_and_scale() {
     clean(d);
 }
 
-}
-
 /// Presentation copies or samples its source, so a sparse atlas needs those usages even when
 /// its descriptor names only the attachment.
 #[test]

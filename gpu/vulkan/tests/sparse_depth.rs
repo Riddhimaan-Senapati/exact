@@ -650,8 +650,6 @@ fn read_after(
         std::thread::yield_now();
     }
 }
-}
-
 
 /// Runs one frame and returns the depth it reads back.
 #[cfg(any(target_os = "linux", target_os = "windows"))]
