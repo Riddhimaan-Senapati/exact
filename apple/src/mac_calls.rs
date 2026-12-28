@@ -47,9 +47,8 @@ impl Drop for Wake {
     }
 }
 
-// The watch driver serializes calls but can resume on a different executor thread.
 #[cfg(all(exact_live_queries, target_os = "watchos"))]
-pub type Queries = Box<dyn FnMut(&str, &[u8]) -> Reply + Send>;
+pub use crate::watch_queries::Queries;
 
 #[cfg(all(exact_live_queries, not(target_os = "watchos")))]
 pub type Queries = Box<dyn FnMut(&str, &[u8]) -> Reply>;
@@ -60,56 +59,11 @@ unsafe extern "Rust" {
     safe fn exact_open_queries() -> Queries;
 }
 
-#[cfg(all(exact_live_queries, target_os = "watchos"))]
-mod watch {
-    use super::*;
-
-    // The watch driver already serializes turns on an actor off the main thread.
-    #[no_mangle]
-    pub extern "C" fn exact_watch_queries_open() -> *mut c_void {
-        Box::into_raw(Box::new(Runtime::open(&[], Vec::new(), String::new()))).cast()
-    }
-
-    /// # Safety
-    /// Transfer the watch driver's query handle once.
-    #[no_mangle]
-    pub unsafe extern "C" fn exact_watch_queries_close(raw: *mut c_void) {
-        drop(Box::from_raw(raw.cast::<Runtime>()));
-    }
-
-    /// # Safety
-    /// The driver owns both handles exclusively for this turn.
-    #[no_mangle]
-    pub unsafe extern "C" fn exact_watch_queries_run(
-        raw: *mut c_void,
-        session: *mut c_void,
-    ) -> bool {
-        let session = &mut *session.cast::<Session>();
-        let runtime = &mut *raw.cast::<Runtime>();
-        let result = answer(session, runtime);
-        session.record(result)
-    }
-
-    fn answer(session: &mut Session, runtime: &mut Runtime) -> Result<(), String> {
-        // Delivering one resource can issue a dependent query. Bound a cyclic plan.
-        for _ in 0..=session.engine()?.engine.plan().resources.len() {
-            let calls = session.ordinary_calls()?;
-            if calls.is_empty() {
-                return Ok(());
-            }
-            for call in calls {
-                let reply = runtime.call(None, &call.source, &call.args);
-                let settle = session.settler();
-                let loaded = session.engine()?;
-                let before = loaded.engine.next_turn_index();
-                let _ = loaded.engine.deliver(&call.capability, reply);
-                if before != loaded.engine.next_turn_index() {
-                    settle(loaded);
-                }
-            }
-        }
-        Err("Watch queries did not settle. Check resource dependencies.".into())
-    }
+#[cfg(exact_live_queries)]
+pub(super) fn open_queries() -> Queries {
+    std::panic::catch_unwind(exact_open_queries).unwrap_or_else(|_| {
+        Box::new(|_, _| Runtime::unavailable("The Rust data source failed to open"))
+    })
 }
 
 struct Runtime {
@@ -138,9 +92,7 @@ impl Runtime {
             #[cfg(exact_mac_store)]
             store: app_store::Store::open(library.into()),
             #[cfg(exact_live_queries)]
-            queries: std::panic::catch_unwind(|| exact_open_queries()).unwrap_or_else(|_| {
-                Box::new(|_, _| Self::unavailable("The Rust data source failed to open"))
-            }),
+            queries: open_queries(),
         }
     }
 

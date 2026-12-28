@@ -168,21 +168,16 @@ pub fn compile_with_queries<T>(
         .filter(|e| seen.insert((e.span, e.message.clone())))
         .collect();
     let sources = plan.sources.iter().map(|source| plan.str(source.name));
-    let mut sources = sources
-        .filter(|name| !exact_plan::host_owned_source(name))
-        .peekable();
-    let provider = sources.peek().map(|_| select(&plan));
-    for name in sources {
-        if matches!(provider, Some(Ok(_)))
-            && plan.fetch_named(name).is_none()
-            && plan.module_named(name).is_none()
-        {
-            continue;
+    let provider = exact_core_plan::has_app_sources(&plan).then(|| select(&plan));
+    for name in sources.filter(|name| !exact_plan::host_owned_source(name)) {
+        let mut reason = String::new();
+        if plan.fetch_named(name).is_none() && plan.module_named(name).is_none() {
+            match &provider {
+                Some(Ok(_)) => continue,
+                Some(Err(why)) if !why.is_empty() => reason = format!(" {why}"),
+                _ => {}
+            }
         }
-        let reason = match &provider {
-            Some(Err(why)) if !why.is_empty() => format!(" {why}"),
-            _ => String::new(),
-        };
         let asks = |row: &exact_plan::ResourcesRow| plan.str(row.source) == name;
         let row = plan.resources.iter().position(asks);
         let place = row.and_then(|row| {
@@ -249,6 +244,49 @@ mod tests {
             "button press=go\n  match note\n    case some(set)\n      text set\n    case none\n      text \"Rest\"",
         ] {
             assert_eq!(refusals(view), [], "{view}");
+        }
+    }
+
+    #[test]
+    fn fetches_and_module_calls_do_not_suggest_a_rust_crate() {
+        let entry = WatchEntry {
+            source: "watch.contract".into(),
+            component: "A".into(),
+            sync: Vec::new(),
+            watch_state: Vec::new(),
+        };
+        for (name, declaration) in [
+            (
+                "level",
+                r#"source level() -> number:
+  url "https://example.com/level"
+"#,
+            ),
+            (
+                "audioLevel",
+                r#"use audioLevel from "@exact/media"
+"#,
+            ),
+        ] {
+            let source = format!("{declaration}component A:\n  resource value = {name}() as shape number\n  view:\n    text `Level ${{value}}`\n");
+            let app = App::new(&[
+                ("watch.contract", &source),
+                (
+                    "app.json",
+                    r#"{"app":{"id":"dev.exact.w","name":"W"},"packages":["@exact/media"]}"#,
+                ),
+            ]);
+            let errors = compile_with_queries(&app.0, &entry, |_| {
+                Err::<(), _>("rust.module.package".into())
+            })
+            .err()
+            .unwrap();
+            assert!(
+                errors.iter().any(|e| e.id == "watch-unanswered"
+                    && e.message.contains(name)
+                    && !e.message.contains("rust.module.package")),
+                "{errors:?}"
+            );
         }
     }
 

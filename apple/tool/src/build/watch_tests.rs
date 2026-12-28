@@ -43,7 +43,9 @@ fn caltrain_watch_product() {
         ("target/caltrain-watch", control, false),
         ("target/caltrain-query-watch", product, true),
     ] {
-        let bundle = for_host(&entry, &selected, &phone, &root().join(dir)).unwrap();
+        let out = &Path::new("../..").join(dir);
+        let archive = selected.query_archive(true, &out.join("work")).unwrap();
+        let bundle = for_host(&entry, &selected, &phone, out, archive).unwrap();
         let bytes = fs::read(bundle.join(&phone.executable_name)).unwrap();
         let stop = b"Mountain View";
         assert_eq!(bytes.windows(stop.len()).any(|s| s == stop), linked);
