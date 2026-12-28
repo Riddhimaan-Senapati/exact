@@ -170,44 +170,60 @@ class FieldOpacityTest {
         }
     }
 
+    private fun whiteField(id: Int, left: Float = 0f): ExactFieldHost.ExactEditText {
+        node(id, 0, KIND_FIELD).apply { flags = FLAG_EDITABLE or FLAG_FIELD_BARE; bgColor = Color.WHITE; x = left }
+        scene.roots += id
+        scene.editableIds.add(id)
+        fields.sync(darkMode = false)
+        return fields.bindings.getValue(id).view
+    }
+
     /** The box of an editor covers what only the canvas paints, such as a border on one side. */
-    @Test fun anEditorShowsItsBoxOnlyOverAnother() {
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun anEditorShowsItsBoxOnlyOverAnother() {
         page.addView(canvas)
         activity.setContentView(page)
-        fun field(id: Int): ExactFieldHost.ExactEditText {
-            node(id, 0, KIND_FIELD).apply { flags = FLAG_EDITABLE or FLAG_FIELD_BARE; bgColor = Color.WHITE }
-            scene.roots += id
-            scene.editableIds.add(id)
-            fields.sync(darkMode = false)
-            return fields.bindings.getValue(id).view
-        }
         // The newer view is the upper one, whatever its id.
-        val below = field(3)
-        val above = field(1)
-        fun box(change: () -> Unit): Int {
+        val first = whiteField(3)
+        val second = whiteField(1)
+        fun check(what: String, vararg shown: Int, change: () -> Unit) {
             change()
             fields.showBoxes()
-            return above.background.alpha
+            assertEquals(what, shown.toList(), listOf(first, second).map { it.background.alpha })
         }
         fun mirror(field: ExactFieldHost.ExactEditText) {
             field.fieldScale = -1f
             field.fieldScaleY = -1f
+            field.applyFieldScale()
         }
-        assertEquals("Over another", 255, box {})
-        assertEquals("Mirrored, the other is beside it", 0, box { mirror(below) })
-        assertEquals("Both mirrored", 255, box { mirror(above) })
-        assertEquals("The canvas draws the other in its scroller", 0, box { page.assignPort(below, 7) })
-        val back = ExactPredictiveBack.StackFrame(
-            outgoingTxPx = 20f, outgoingTyPx = 0f, outgoingScale = 0.9f, pivotXPx = 0f, pivotYPx = 0f,
+        check("Over the first", 0, 255) {}
+        check("Beside the first, which is mirrored", 0, 0) { mirror(first) }
+        check("Both mirrored", 0, 255) { mirror(second) }
+        check("The canvas draws the first in its scroller", 0, 0) { page.assignPort(first, 7) }
+        check("Both in the scroller", 0, 255) { page.assignPort(second, 7) }
+        check("The scroller draws the first last", 255, 0) {
+            page.assignPort(first, 0)
+            page.assignPort(first, 7)
+        }
+        check("The second is in a closed section", 0, 0) { second.visibility = View.GONE }
+    }
+
+    /** The editors of a page that goes back leave their scroller and move with the page. */
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun anEditorHidesTheTextThatItsPageMovesItOver() {
+        page.addView(canvas)
+        activity.setContentView(page)
+        whiteField(1)
+        val goes = whiteField(2, left = 300f)
+        page.assignPort(goes, 7)
+        val half = ExactPredictiveBack.StackFrame(
+            outgoingTxPx = 0f, outgoingTyPx = 0f, outgoingScale = 0.5f, pivotXPx = 0f, pivotYPx = 0f,
             cornerRadiusPx = 0f, scrimAlpha = 0f, borderAlpha = 0f, incomingTxPx = 0f, incomingScale = 1f,
         )
-        for ((frame, shown) in listOf(back to 255, null to 0)) {
-            fields.applyPredictiveBackTransform(frame, 3, 0f, 0f)
-            assertEquals("Its page goes back: ${frame != null}", shown, above.background.alpha)
+        for ((frame, shown) in listOf(null to 0, half to 255, null to 0)) {
+            fields.applyPredictiveBackTransform(frame, goes.binding!!.id, 0f, 0f)
+            assertEquals("$frame", shown, goes.background.alpha)
         }
-        assertEquals("Both in the scroller", 255, box { page.assignPort(above, 7) })
-        assertEquals("The other is in a closed section", 0, box { below.visibility = View.GONE })
-        assertEquals("The lower one", 0, below.background.alpha)
     }
 
     /** A prompt shows the fields of a dialog alone, without the canvas. */

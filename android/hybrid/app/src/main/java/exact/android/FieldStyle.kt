@@ -3,12 +3,9 @@ package exact.android
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.util.TypedValue
-import android.view.View
-import android.view.ViewGroup
 import android.view.accessibility.AccessibilityEvent
 import exact.android.ExactFieldHost.Companion.PLACEHOLDER_COLOURED_BIT
 import exact.android.ExactFieldHost.Companion.resolveFieldBackground
-import exact.android.ExactFieldHost.ExactEditText
 import exact.android.ExactFieldHost.FieldBinding
 import kotlin.math.roundToInt
 
@@ -21,37 +18,12 @@ import kotlin.math.roundToInt
 internal fun ExactFieldHost.showBoxes() {
     val all = canvasView == null || UNIFORM && scene.uniform.draws
     for (binding in bindings.values) {
-        val opaque = binding.view.alpha == 1f && binding.bgColor ushr 24 == 255
-        binding.view.background?.alpha = if (all || opaque && binding.liesOverAnother()) 255 else 0
+        val edit = binding.view
+        val covers = edit.alpha == 1f && binding.bgColor ushr 24 == 255 &&
+            (edit.parent as? FieldScrollLayout)?.isOverAnother(edit) == true
+        edit.background?.alpha = if (all || covers) 255 else 0
     }
 }
-
-/**
- * The views are in the order in which they are drawn. A scroller draws its own ones with the canvas, which then paints
- * the box of a field outside over them.
- */
-private fun FieldBinding.liesOverAnother(): Boolean {
-    val page = view.parent as? ViewGroup ?: return false
-    for (index in 0 until page.indexOfChild(view)) {
-        val below = page.getChildAt(index) as? ExactEditText ?: continue
-        if (below.layer == view.layer && below.visibility == View.VISIBLE && below.binding?.meets(this) == true) return true
-    }
-    return false
-}
-
-/** The scroller that draws the editor. It is 0 above the canvas, also while the page of a scroller goes back. */
-private val ExactEditText.layer get() = if (drawInPort) port else 0
-
-private fun FieldBinding.meets(other: FieldBinding): Boolean {
-    val a = bounds
-    val b = other.bounds
-    return cross(a.leftMargin, a.width * view.fieldScale, b.leftMargin, b.width * other.view.fieldScale) &&
-        cross(a.topMargin, a.height * view.fieldScaleY, b.topMargin, b.height * other.view.fieldScaleY)
-}
-
-/** Whether two spans have a part in common. In a mirrored field the length is negative and goes back from the start. */
-private fun cross(a: Int, lengthA: Float, b: Int, lengthB: Float) =
-    a + minOf(lengthA, 0f) < b + maxOf(lengthB, 0f) && b + minOf(lengthB, 0f) < a + maxOf(lengthA, 0f)
 
 internal fun ExactFieldHost.syncVisualStyle(
     binding: FieldBinding,
