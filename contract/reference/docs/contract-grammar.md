@@ -654,7 +654,8 @@ the first component on its own. It must take no props.
 | --- | --- |
 | `exact test` | Each test without `on` in a fresh hostless session. It accepts every step below except [those that need a host](#steps-that-need-a-host). |
 | `exact verify` | The same tests in `app.test.contract`, under the same rules, as one claim each. |
-| [`exact test web`](../../../docs/site/pages/testing.md#run-a-file-in-a-browser) | Each test without `on` or with `web` in its list, in a fresh browser context. At launch it accepts `at`, `size`, `epoch`, `time-zone`, `locale`, `prefer prefers-color-scheme`, `prefer prefers-reduced-motion`, `prefer pointer`, `stored NAME JSON` and `before data`. It runs `tap`, `scroll`, `type`, `pick`, `burst`, `back` and [the pointer, key and drag steps that only a browser runs](#steps-that-need-a-host), `answer events` for a stream in `event_streams`, `answer fetch`, `fail fetch`, `pass fetch`, `answer call`, `fail call`, the `defer` and `release` steps for sends, fetches and calls, `clock data`, `clock settle`, `clock +MS`, `resize`, `reload`, `expect fetch`, `expect request`, `expect no requests`, `expect text`, `expect tree`, `expect state`, `expect sent`, `expect layout`, `remember layout`, `expect name`, `expect focused`, `expect enabled`, `expect disabled`, `expect refusal`, `expect no failures` and [screenshot comparisons](#steps-that-need-a-host). Any other step makes the whole test `unknown`. |
+| `exact test ios` | On a Mac with Xcode, each test without `on` or with `ios` in its list opens a fresh simulator app. Run beside `app.contract`. Use a leading `at`, a plain `tap`, replacement `type`, `back` and `expect text` with a test ID. To drag up 80 points, use `tap "list" drag 0 -80 over 300`. A straight drag along a scroll view’s main axis uses live time without a replay checkpoint. Other steps make the case `unknown` before launch. |
+| [`exact test web`](../../../docs/site/pages/testing.md#run-a-file-in-a-browser) | Each test without `on` or with `web` in its list, in a fresh browser context. At launch it accepts `at`, `size`, `epoch`, `time-zone`, `locale`, `prefer prefers-color-scheme`, `prefer prefers-reduced-motion`, `prefer pointer`, `stored NAME JSON` and `before data`. It runs `tap`, `scroll`, `type`, `pick`, `burst`, `back` and [the browser’s pointer, key and drag steps](#steps-that-need-a-host), `answer events` for a stream in `event_streams`, `answer fetch`, `fail fetch`, `pass fetch`, `answer call`, `fail call`, the `defer` and `release` steps for sends, fetches and calls, `clock data`, `clock settle`, `clock +MS`, `resize`, `reload`, `expect fetch`, `expect request`, `expect no requests`, `expect text`, `expect tree`, `expect state`, `expect sent`, `expect layout`, `remember layout`, `expect name`, `expect focused`, `expect enabled`, `expect disabled`, `expect refusal`, `expect no failures` and [screenshot comparisons](#steps-that-need-a-host). Any other step makes the whole test `unknown`. |
 
 In this example, `exact test web` runs both tests. The tap opens a detail page so the
 browser has a page to go back to. The two hostless commands report the first test as
@@ -874,10 +875,10 @@ In a browser the times in a drag or in `for` pass both for the person and on the
 clock, up to 20,000 milliseconds each. A finger's drag scrolls the page unless the node sets
 `touch-action`.
 
-The remaining forms parse, but none of the three commands runs them. `exact test` reports a
+The remaining forms parse, but no command runs them. `exact test` reports a
 test as `unknown` before launch if it has an `on` list, a gesture listed below or a
 held key or key phase. The other forms below fail when the test reaches
-them. Both `exact verify` and `exact test web` report unsupported steps as `unknown`.
+them. `exact verify`, `exact test ios` and `exact test web` report unsupported steps as `unknown`.
 
 `mediasession` can end with `expect refusal`.
 

@@ -521,18 +521,25 @@ fn report(
             findings.push(finding);
         }
         // A launch preference can fail at the initial checkpoint, before any input.
-        let end = result.checkpoint.as_deref().filter(|_| !inputs.is_empty());
-        let trace = |checkpoint| format!("{} -> checkpoint {checkpoint}", trace(&inputs));
-        for (index, (span, why)) in result.failures.iter().enumerate() {
-            let mut finding = explain(ids::VERIFY_FALSE, repeated.as_ref().unwrap_or(why));
-            finding.range = range(*span);
-            if let Some(checkpoint) = end {
-                finding = finding.lost("The test failed.");
-                if index == 0 {
-                    finding = finding.actual(trace(checkpoint));
+        let mut traced = false;
+        let mut add = |mut finding: Diagnostic, loss: &str| {
+            if !inputs.is_empty() {
+                finding = finding.lost(loss);
+                if !traced {
+                    let mut actual = trace(&inputs);
+                    if let Some(checkpoint) = &result.checkpoint {
+                        actual.push_str(&format!(" -> checkpoint {checkpoint}"));
+                    }
+                    finding = finding.actual(actual);
+                    traced = true;
                 }
             }
             findings.push(finding);
+        };
+        for (span, why) in &result.failures {
+            let mut finding = explain(ids::VERIFY_FALSE, repeated.as_ref().unwrap_or(why));
+            finding.range = range(*span);
+            add(finding, "The test failed.");
         }
         let failures = messages(result.failures);
         let mut row = json!({
@@ -545,16 +552,8 @@ fn report(
         if let Some((span, reason)) = result.unknown {
             count.unknown += 1;
             let mut finding = explain(ids::VERIFY_INCOMPLETE, &reason);
-            if let Some(checkpoint) = end {
-                finding = finding.lost("The test did not finish.");
-                if failures.is_empty() {
-                    finding = finding.actual(trace(checkpoint));
-                }
-            } else if !inputs.is_empty() {
-                finding = finding.lost("The host test did not finish.");
-            }
             finding.range = range(span);
-            findings.push(finding);
+            add(finding, "The test did not finish.");
             row["unknown"] = json!(reason);
         } else if hosted.is_none() && hostless.is_none() {
             count.unknown += 1;
@@ -608,6 +607,34 @@ mod tests {
     fn places(outcome: &Outcome) -> Vec<(&str, usize)> {
         let ranges = outcome.findings.iter().map(|f| f.range.as_ref().unwrap());
         ranges.map(|r| (r.file.as_str(), r.line)).collect()
+    }
+
+    #[test]
+    fn live_failures_show_the_inputs_once_without_a_checkpoint() {
+        let dir = folder(&[("app.contract", APP), ("app.test.contract", GOOD)]);
+        let request = request(dir.path(), &[]);
+        let file = TestFile::read(&request, "app.test.contract".into()).unwrap();
+        let mut result = TestResult::default();
+        let at = file.tests[0].span;
+        result.failures.push((at, "title differs".into()));
+        result.unknown = Some((at, "lost the host".into()));
+        let mut findings = Vec::new();
+        let inputs = vec!["open /".into(), "drag list 0 -80 over 300".into()];
+        report(
+            &file,
+            None,
+            None,
+            Some(vec![(result, inputs)]),
+            &mut BTreeSet::new(),
+            &mut Vec::new(),
+            &mut findings,
+        );
+        assert_eq!(findings[0].lost.as_deref(), Some("The test failed."));
+        assert_eq!(
+            findings[0].actual.as_deref(),
+            Some("open /; drag list 0 -80 over 300")
+        );
+        assert!(findings[1].actual.is_none());
     }
 
     #[test]
