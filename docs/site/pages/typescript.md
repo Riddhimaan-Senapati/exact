@@ -277,7 +277,7 @@ Each source call still returns one answer. To show the text while it grows, refr
 - A reply holds one of the actor's eight requests until its body ends, fails or is cancelled. Leaving the loop early cancels it. Call `reply.body.cancel()` on a body that you do not read.
 - The request fails when no data arrives for 60 seconds. The 35-second limit of `exact:http` does not apply.
 - `exact:fetch` refuses `exactBodyTo`. To [save a reply to an app file](#save-a-reply-to-an-app-file), use `exact:http`.
-- In `exact test`, the call fails. Try the source in the built app.
+- In [`exact test`](testing.md#test-a-session-actor), use `answer fetch` to test reads and cancellation.
 
 ## Keep a client for one iOS session
 

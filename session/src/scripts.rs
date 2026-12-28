@@ -44,7 +44,7 @@ enum Step {
     Replied(Reply),
     /// The actor ended its turn.
     Turned(Turn),
-    /// A request of the actor ended.
+    /// The actor received a reply, its headers or one part of its body.
     Fetched(FetchReply),
 }
 
@@ -554,7 +554,7 @@ impl Scripts {
                     }
                 }
                 Err(Some(reply)) => {
-                    let job = Job::Actor(Some(cause), Input::Fetched(reply));
+                    let job = Job::Actor(Some(cause), Input::Fetched(reply, exchange));
                     return self.queue.push_back(job);
                 }
                 Err(None) => return self.reset_actor(faults),

@@ -570,3 +570,46 @@ fn a_refused_request_excuses_no_call_that_waited_for_another() {
         assert!(failure.contains("a fault of the app"), "{failure}");
     }
 }
+
+#[test]
+fn an_actor_reads_a_scripted_reply_in_parts() {
+    let fetch = include_str!("../../../js/ts-build/src/exact-fetch.mjs").replacen("export ", "", 1);
+    let source = r#"
+async function load(kind) {
+  const { body } = await fetch("https://api.example.test/reply");
+  if (kind === "text") {
+    const sizes = [];
+    for await (const part of body) sizes.push(part.length);
+    return sizes.join("/");
+  }
+  const reader = body.getReader();
+  const pending = reader.read();
+  await reader.cancel();
+  return (await pending).done ? "closed" : "late";
+}
+export { load };"#;
+    let test = r#"test "cancel and read again":
+  answer fetch "https://api.example.test/reply" with 200 "BODY"
+  tap "post"
+  expect state reply == "closed"
+  tap "text"
+  expect state reply == "65536/1"
+  expect fetch "https://api.example.test/reply" times == 2
+  expect no failures
+"#;
+    let rows = reported_of(&[
+        (
+            "app.json",
+            r#"{"app":{"id":"dev.exact.chat","name":"Chat"},
+  "dataActor":{"scope":"session-reset","sources":["load"]}}"#,
+        ),
+        ("app.contract", super::script_http_tests::APP),
+        ("app.ts", &format!("{fetch}{source}")),
+        ("grants.txt", "net.fetch https://api.example.test"),
+        (
+            "app.test.contract",
+            &test.replace("BODY", &"a".repeat(65537)),
+        ),
+    ]);
+    assert!(rows[0].2.is_empty(), "{rows:?}");
+}

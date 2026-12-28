@@ -15,7 +15,7 @@ pub(super) enum Input {
         source: String,
         args: Vec<u8>,
     },
-    Fetched(FetchReply),
+    Fetched(FetchReply, Exchange),
     /// Answer an operation of a module.
     Operation(ActorOperation, LocalRequest),
     /// Forget the module, and fail the calls that wait.
@@ -39,6 +39,7 @@ pub(super) struct Actor {
     vm: IbexActorRuntime,
     /// The key of each call that waits, by its ticket.
     calls: BTreeMap<u64, u64>,
+    readers: BTreeMap<usize, Exchange>,
 }
 
 impl Actor {
@@ -50,6 +51,7 @@ impl Actor {
         Self {
             vm,
             calls: BTreeMap::new(),
+            readers: BTreeMap::new(),
         }
     }
 
@@ -66,13 +68,33 @@ impl Actor {
                     }
                 }
             }
-            Input::Fetched(reply) => self.vm.complete_fetch(reply),
+            Input::Fetched(reply, exchange) => {
+                if let Some(slot) = reply.reader_slot() {
+                    self.readers.insert(slot, exchange);
+                }
+                self.vm.complete_fetch(reply);
+            }
             Input::Operation(operation, request) => {
                 let answer = local.expect("the plan declares each operation")(request);
                 self.vm.complete_reply(&operation, answer);
             }
             Input::Reset => self.vm.retire(),
         }
+        // Each fixture is already in memory. Follow only explicit pulls, in slot order,
+        // so the worker threads cannot race to decide which promise settles first.
+        while let Some((_, exchange)) = self
+            .readers
+            .iter()
+            .find(|(slot, _)| self.vm.reader_pending(**slot) == Some(true))
+        {
+            let Ok(Step::Fetched(chunk)) = exchange.0.recv() else {
+                self.vm.retire();
+                break;
+            };
+            self.vm.complete_fetch(chunk);
+        }
+        self.readers
+            .retain(|slot, _| self.vm.reader_pending(*slot).is_some());
         turn.operations = self.vm.take_requests();
         turn.fetches = std::iter::from_fn(|| self.vm.take_fetch()).collect();
         turn.ended = self.vm.instance() != instance;
@@ -93,7 +115,9 @@ impl Exchange {
         let (step, steps) = channel();
         let run = move || {
             let transport: Arc<dyn HttpTransport> = Arc::new(Transport(step.clone()));
-            let _ = step.send(Step::Fetched(fetch.send(transport)));
+            fetch.dispatch(transport, Arc::default(), |reply| {
+                let _ = step.send(Step::Fetched(reply));
+            });
         };
         std::thread::Builder::new()
             .name("exact-test-fetch".into())

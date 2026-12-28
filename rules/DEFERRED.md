@@ -249,6 +249,7 @@ than the beta still needs that reason answered.
   a time under the actor’s `net.fetch` grants. In standalone Apple development
   apps the owner also released incremental response reads for chat replies.
   Readers from `exact:fetch` share the eight slots with `exact:http`.
+  In `exact test` those readers take their bytes from `answer fetch`.
   New globals, durable state, streaming source results and heap migration
   remain deferred.
 

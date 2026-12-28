@@ -40,6 +40,13 @@ enum Event {
 pub struct FetchReply(ActorInstance, usize, Event);
 pub struct Fetch(ActorInstance, usize, SendRequest);
 
+impl FetchReply {
+    /// The slot whose worker can now answer reads, until cancellation or EOF.
+    pub fn reader_slot(&self) -> Option<usize> {
+        matches!(self.2, Event::Head(..)).then_some(self.1)
+    }
+}
+
 impl Fetch {
     pub fn send(self, transport: Arc<dyn HttpTransport>) -> FetchReply {
         let mut reply = None;
@@ -407,6 +414,14 @@ impl IbexActorRuntime {
         let http = self.realm.as_ref()?.http.as_ref()?;
         let (number, send) = http.lock().unwrap().requests.pop_front()?;
         Some(Fetch(self.instance(), number, send))
+    }
+
+    /// A scripted transport waits only for a pull the actor made. A closed body has no reader.
+    pub fn reader_pending(&self, slot: usize) -> Option<bool> {
+        let http = self.realm.as_ref()?.http.as_ref()?;
+        let exchanges = http.lock().unwrap();
+        let reader = exchanges.readers.values().find(|r| r.slot == slot)?;
+        Some(reader.reading)
     }
 
     pub fn complete_fetch(&mut self, reply: FetchReply) {
