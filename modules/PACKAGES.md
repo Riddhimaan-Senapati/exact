@@ -50,7 +50,7 @@ a host that cannot link these providers.
   from [`@exact/notifications`](#exactnotifications).
 - The same iOS apps, standalone macOS apps without collections, Linux apps and installed
   web apps can [show a number on the app's icon](#show-a-number-on-the-apps-icon).
-- Standalone iOS and Android apps without collections, and web apps, can scan
+- Standalone iOS, macOS and Android apps without collections, and web apps, can scan
   codes with the camera through
   [`@exact/barcode-scanner`](#exactbarcode-scanner).
 - Standalone iOS and Android apps without collections, and web apps, can read
@@ -132,7 +132,7 @@ Check each package's entry for browser requirements.
 
 Contract imports operations, result shapes, sets of names such as
 `BarcodeFormat`, the `Map` view from `@exact/maps`, the iOS, Android and web
-`Viewfinder` from `@exact/media`, the iOS, Android and web `barcode-scanner`
+`Viewfinder` from `@exact/media`, the iOS, macOS, Android and web `barcode-scanner`
 view from `@exact/barcode-scanner`, the iOS `pencil-interaction` view from
 `@exact/pencil`, the web
 `shader` surface from `@exact/shader`, the macOS `Browser` view from `@exact/webview`, the
@@ -472,12 +472,12 @@ scope a standard package grant to an origin.
 
 ### `@exact/barcode-scanner`
 
-On iOS, Android and the web, `barcode-scanner` shows the picture of a camera
+On iOS, macOS, Android and the web, `barcode-scanner` shows the picture of a camera
 and reports the codes in it. Other targets refuse the package by name.
 
 In `app.json`, add the package and the grant, and say why the app uses the
-camera. iOS shows its text when it asks for permission. Android asks in words
-of its own, and `exact check android` requires the text under `permissions`.
+camera. iOS and macOS show that text when they ask for permission. Android
+asks in words of its own, and `exact check android` requires the text under `permissions`.
 For the web, also run `npm install zxing-wasm@3.1.9` in the app.
 
 ```json
@@ -551,8 +551,12 @@ picture: the first corner of a code that is upside down is at the bottom right.
 Coordinates are CSS pixels from the top left corner of the view. The picture of
 the front camera is mirrored, because people expect a mirror. The box and the
 corners follow the mirrored picture, so a frame that you draw with them lies
-over the code. On the web, only `facing="user"` mirrors the picture. A webcam
-that stands in for the back camera shows it as it is.
+over the code. On a Mac, the scanner looks for the requested direction among
+built-in, external and Continuity cameras. If a Mac camera reports no position,
+the scanner mirrors it like a front camera even when you ask for
+`facing="environment"`. Hiding, closing or minimizing the window stops the
+camera. On the web, only `facing="user"` mirrors the picture. A webcam that
+stands in for the back camera shows it as it is.
 
 An `ean_13` code that starts with `0` is also a UPC-A code. It arrives as
 `upc_a` with 12 digits when `formats` includes `upc_a`, and otherwise as
@@ -564,7 +568,7 @@ shown to a person, and its `reason` is `denied` (no permission), `missing` (no
 camera, as in the iOS simulator) or `failed` (the camera did not start, it
 stopped, or it can read none of the `formats`). The camera is then off. Change
 `active` or `facing` to try again. On the web, returning to the tab or to the
-view does not ask again. After `denied`, iOS does not ask again.
+view does not ask again. After `denied`, iOS and macOS do not ask again.
 Android asks again when `active` next becomes `true`, unless the person has
 refused for good. The person can then allow the camera in Settings. Offer a
 text field for the code in these cases.
@@ -575,7 +579,7 @@ text field for the code in these cases.
 
 `getSupportedFormats` lists the formats that the device can read, with the
 names above. Read it with a resource. It needs no grant, does not start the
-camera and works without the view. All three hosts read all 13 today.
+camera and works without the view. All four hosts list all 13 formats.
 An iOS app with collections or Canvas drawers in `data/` cannot call it, and
 `exact check` says so.
 
@@ -683,8 +687,18 @@ be present and it has no effect. For other restrictions, see
 | `hasProbableWebURL` | none | `bool` | `clipboard.read` |
 | `writeText` | `text: string` and the [options of a copy](#keep-a-copy-short-or-private) | none | `clipboard.write` |
 | `writeHtml` | `html: string`, `text: string?` and the [options of a copy](#keep-a-copy-short-or-private) | `string` | `clipboard.write` |
+| `writeItems` | `items: ClipboardItem[]` | `bool` | `clipboard.write` |
 | `writeUrl` | `url: string`, `title: string?` | none | `clipboard.write` |
 | `writePng` | `png: bytes` | none | `clipboard.write` |
+
+On iOS and macOS, import `writeItems` and `ClipboardItem` from
+`"@exact/clipboard"` and declare `mutation copied as shape bool`. In a
+button action, use `send copied = writeItems(items=items)` to copy 1 to 256
+items in order. Each `ClipboardItem` has three strings. Other apps receive
+only its nonblank `text`. The session keeps its `type` and `data` private.
+Start the type with `x-exact/`, followed by one or more ASCII letters,
+digits or characters from `-._+`, as in `x-exact/card`. All fields together
+can occupy at most 1 MiB in UTF-8. On other hosts, use `copyText`.
 
 The [`clipboardKinds` stream](#show-paste-only-when-it-can-paste) follows
 the kinds of content on the clipboard. It needs no grant.
@@ -939,7 +953,7 @@ by asking to read it. In a test, answer it with
   `writeHtml`. The page cannot read the clipboard or write a URL or PNG.
 - On iOS, omit Canvas drawers in `data/`. An app with `surfaces` or `worlds`
   cannot use `writeText` or `copyText`. Without collections, it can use
-  `readText`, `writeHtml`, `writePng`, `writeUrl` and `clipboardKinds` when built
+  `readText`, `writeItems`, `writeHtml`, `writePng`, `writeUrl` and `clipboardKinds` when built
   [from an Exact checkout](../docs/site/pages/platforms/ios.md#link-the-whole-app-from-a-checkout).
 - On macOS, omit collections.
 - On Linux, omit account collections. With `app.ts` or a device-local
