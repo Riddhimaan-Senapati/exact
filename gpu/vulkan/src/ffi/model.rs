@@ -47,6 +47,7 @@ thread_local! {
     static REFUSED_CACHE: RefCell<Option<vk::Result>> = const { RefCell::new(None) };
     static MATCHED: RefCell<Matched> = const { RefCell::new(Matched::NONE) };
     static COLD: RefCell<bool> = const { RefCell::new(false) };
+    static STRICT_SPARSE: RefCell<bool> = const { RefCell::new(false) };
 }
 
 /// Respects in which `corpus::probe` makes what this executor hands the driver match what the
@@ -138,6 +139,13 @@ pub fn open_cold(cold: bool) {
 
 pub fn cold() -> bool {
     COLD.with(|c| *c.borrow())
+}
+
+/// The devices this thread opens next claim strict sparse residency, so that a software driver
+/// that only lacks zero reads from unmapped pages runs the sparse paths.
+#[cfg_attr(not(feature = "corpus"), allow(dead_code))]
+pub fn claim_strict_sparse(on: bool) {
+    STRICT_SPARSE.with(|s| *s.borrow_mut() = on);
 }
 
 /// The next device this thread opens with saved pipeline cache bytes has them refused with
@@ -347,6 +355,9 @@ pub fn adapter(
         *features = m.features(features);
         m.limits(&mut properties.limits);
         properties.api_version = properties.api_version.min(m.api());
+    }
+    if STRICT_SPARSE.with(|s| *s.borrow()) {
+        properties.sparse_properties.residency_non_resident_strict = vk::TRUE;
     }
     properties
 }

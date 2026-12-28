@@ -44,7 +44,10 @@ impl Context {
             .array_layers(1)
             .samples(vk::SampleCountFlags::TYPE_1)
             .tiling(vk::ImageTiling::OPTIMAL)
-            .usage(crate::convert::texture_usage(desc, false));
+            .usage(crate::convert::texture_usage(
+                desc,
+                self.platform().is_some(),
+            ));
         // SAFETY: Query the selected adapter with the exact sparse image flags and usage.
         let limits = unsafe {
             self.instance

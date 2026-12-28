@@ -253,43 +253,131 @@ fn dense_initialization_covers_the_last_row_without_uploading_the_whole_atlas() 
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
+fn read(
+    d: &mut exact_gpu_vulkan::VulkanDevice,
+    h: exact_gpu_device::Handle<exact_gpu_device::Texture>,
+    id: u64,
+) -> Vec<u8> {
+    use exact_gpu_device::*;
+    use std::time::{Duration, Instant};
+    d.submit(
+        SubmissionId(id),
+        &Frame {
+            commands: vec![Command::ReadTexture {
+                texture: h,
+                into: 1,
+            }],
+            bytes: vec![],
+        },
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut committed = false;
+    let mut pixels = None;
+    loop {
+        for r in d.poll() {
+            assert_eq!(r.submission, SubmissionId(id));
+            match r.body {
+                ReplyBody::Committed => committed = true,
+                ReplyBody::Readback { bytes, .. } => pixels = Some(bytes),
+                other => panic!("unexpected reply {other:?}"),
+            }
+        }
+        if committed && let Some(bytes) = pixels {
+            return bytes;
+        }
+        assert!(Instant::now() < deadline, "atlas readback timed out");
+        std::thread::yield_now();
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[test]
+#[ignore = "requires a Vulkan adapter with sparse depth"]
+fn recycled_depth_pages_start_at_zero_beside_retained_depth() {
+    use exact_gpu_device::*;
+    use exact_gpu_vulkan::VulkanDevice;
+    let mut d = if std::env::var_os("EXACT_VULKAN_VALIDATION").is_some() {
+        VulkanDevice::with_validation(Capabilities::default())
+    } else {
+        VulkanDevice::new(Capabilities::default())
+    }
+    .unwrap();
+    let one = |format| match format {
+        Format::Depth16Unorm => u16::MAX.to_le_bytes().to_vec(),
+        _ => 1_f32.to_le_bytes().to_vec(),
+    };
+    for (i, format) in (0..).zip([Format::Depth32Float, Format::Depth16Unorm]) {
+        let mut atlas = AtlasDesc::depth(Size {
+            width: 1,
+            height: 1,
+        });
+        atlas.texture.format = format;
+        let Ok(tile) = d.atlas_tile_size(format, atlas.texture.usage) else {
+            eprintln!("sparse {format:?} unavailable");
+            continue;
+        };
+        atlas.texture.size = Size {
+            width: tile.width * 3,
+            ..tile
+        };
+        let handle = Handle::new(i, 1);
+        let backing = d.create_texture_atlas(handle, atlas, 2).unwrap();
+        if backing != AtlasBacking::Sparse(tile) {
+            eprintln!("sparse {format:?} fallback: {backing:?}");
+            continue;
+        }
+        let [evicted, retained, recycled] = [0, 1, 2].map(|x| AtlasTile { x, y: 0 });
+        d.set_atlas_tiles(handle, &[evicted, retained]).unwrap();
+        let view = Handle::new(i, 1);
+        let fill = Frame {
+            commands: vec![
+                Command::CreateTextureView(view, handle),
+                Command::BeginRenderPass(PassDesc {
+                    colors: vec![],
+                    depth: Some(DepthAttachment {
+                        view,
+                        load: DepthLoad::Clear(Scalar::new(1.0)),
+                        store: Store::Store,
+                    }),
+                    reads: vec![],
+                    pass: 0,
+                }),
+                Command::EndRenderPass,
+            ],
+            bytes: vec![],
+        };
+        let id = 10 * u64::from(i);
+        d.submit(SubmissionId(id + 1), &fill);
+        assert!(d.poll().iter().any(|r| r.body == ReplyBody::Committed));
+        let texel = format.bytes_per_pixel() as usize;
+        let row = tile.width as usize * texel;
+        // One row of the atlas as its three tiles: whether each texel of a tile holds `want`.
+        let holds = |bytes: &[u8], x: usize, want: &[u8]| {
+            bytes[x * row..(x + 1) * row]
+                .chunks_exact(texel)
+                .all(|t| t == want)
+        };
+        let (one, zero) = (one(format), vec![0; texel]);
+        let bytes = read(&mut d, handle, id + 2);
+        assert!(holds(&bytes, 0, &one) && holds(&bytes, 1, &one));
+        // The budget is two pages, so the new tile takes the page the evicted one filled.
+        d.set_atlas_tiles(handle, &[retained, recycled]).unwrap();
+        let bytes = read(&mut d, handle, id + 3);
+        assert!(holds(&bytes, 0, &zero), "evicted tile reads as zero");
+        assert!(holds(&bytes, 1, &one), "retained tile keeps its depth");
+        assert!(holds(&bytes, 2, &zero), "recycled page starts at zero");
+        eprintln!("sparse {format:?} drawn, recycled and read");
+    }
+    let messages = d.close_with_validation_messages().unwrap();
+    assert!(messages.is_empty(), "{}", messages.join("\n"));
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 #[test]
 #[ignore = "requires a Vulkan adapter"]
 fn color_pages_initialize_preserve_and_revalidate_copies() {
     use exact_gpu_device::*;
     use exact_gpu_vulkan::VulkanDevice;
-    use std::time::{Duration, Instant};
-
-    fn read(d: &mut VulkanDevice, h: Handle<Texture>, id: u64) -> Vec<u8> {
-        d.submit(
-            SubmissionId(id),
-            &Frame {
-                commands: vec![Command::ReadTexture {
-                    texture: h,
-                    into: 1,
-                }],
-                bytes: vec![],
-            },
-        );
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let mut committed = false;
-        let mut pixels = None;
-        loop {
-            for r in d.poll() {
-                assert_eq!(r.submission, SubmissionId(id));
-                match r.body {
-                    ReplyBody::Committed => committed = true,
-                    ReplyBody::Readback { bytes, .. } => pixels = Some(bytes),
-                    other => panic!("unexpected reply {other:?}"),
-                }
-            }
-            if committed && let Some(bytes) = pixels {
-                return bytes;
-            }
-            assert!(Instant::now() < deadline, "atlas readback timed out");
-            std::thread::yield_now();
-        }
-    }
 
     let mut d = if std::env::var_os("EXACT_VULKAN_VALIDATION").is_some() {
         VulkanDevice::with_validation(Capabilities::default())

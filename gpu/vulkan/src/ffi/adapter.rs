@@ -42,7 +42,7 @@ impl VulkanAdapter {
         usage: TextureUsage,
     ) -> std::result::Result<Size, AtlasFallback> {
         atlas_geometry(
-            &self.instance.raw,
+            &self.instance,
             self.adapter.physical,
             self.adapter.sparse_images,
             format,
@@ -74,7 +74,7 @@ impl Context {
         usage: TextureUsage,
     ) -> std::result::Result<Size, AtlasFallback> {
         atlas_geometry(
-            &self.instance.raw,
+            &self.instance,
             self.physical,
             self.sparse_images,
             format,
@@ -84,7 +84,7 @@ impl Context {
 }
 
 fn atlas_geometry(
-    driver: &ash::Instance,
+    instance: &Instance,
     physical: vk::PhysicalDevice,
     enabled: bool,
     format: Format,
@@ -107,14 +107,16 @@ fn atlas_geometry(
     // SAFETY: The physical device belongs to this instance. The query uses
     // the same image type, sample count, tiling and usage as creation.
     let formats = unsafe {
-        driver.get_physical_device_sparse_image_format_properties(
-            physical,
-            crate::convert::format(format),
-            vk::ImageType::TYPE_2D,
-            vk::SampleCountFlags::TYPE_1,
-            crate::convert::texture_usage(&desc, false),
-            vk::ImageTiling::OPTIMAL,
-        )
+        instance
+            .raw
+            .get_physical_device_sparse_image_format_properties(
+                physical,
+                crate::convert::format(format),
+                vk::ImageType::TYPE_2D,
+                vk::SampleCountFlags::TYPE_1,
+                crate::convert::texture_usage(&desc, instance.platform.is_some()),
+                vk::ImageTiling::OPTIMAL,
+            )
     };
     if formats.is_empty() {
         return Err(AtlasFallback::UnsupportedFormat);
@@ -389,7 +391,7 @@ impl Adapter {
                 sparse_images,
                 sparse_buffer,
                 sparse_depth: atlas_geometry(
-                    driver,
+                    instance,
                     physical,
                     sparse_images,
                     depth.format,
