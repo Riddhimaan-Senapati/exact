@@ -190,45 +190,29 @@ export function exchange(op:string, args:()=>unknown):Promise<any> {
 "#;
 
 const CODEC: &str = r#"
-const alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 export function encodeBytes(bytes:Uint8Array):string {
     if (!(bytes instanceof Uint8Array)) throw new TypeError("expected Uint8Array");
     return beside ? __exact_turn_host("@give",bytes) : base64(bytes);
 }
 function base64(bytes:Uint8Array):string {
-    let value=0,bits=0;
-    const chars:string[]=[];
-    for(const b of bytes) {
-        value=(value<<8)|b;
-        bits+=8;
-        while(bits>=6) {
-            bits-=6;
-            chars.push(alphabet.charAt((value>>>bits)&63));
-        }
-    }
-    if(bits) chars.push(alphabet.charAt((value<<(6-bits))&63));
-    while(chars.length%4) chars.push("=");
-    return chars.join("");
+    const encode=(Uint8Array.prototype as any).toBase64;
+    if (encode) return encode.call(bytes);
+    // Older browsers have btoa and atob but no byte array codecs.
+    let data="";
+    for (let i=0;i<bytes.length;i++) data+=String.fromCharCode(bytes[i]);
+    return btoa(data);
 }
 export function decodeBytes(text:string):Uint8Array {
     if (beside && text.startsWith("@")) return new Uint8Array(__exact_turn_host("@take",text));
-    if (typeof text!=="string" || text.length%4) throw new TypeError("invalid base64");
-    const bytes:number[]=[];
-    let value=0,bits=0;
-    for (const c of text) {
-        if (c==="=") break;
-        const n=alphabet.indexOf(c);
-        if (n<0) throw new TypeError("invalid base64");
-        value=(value<<6)|n;
-        bits+=6;
-        if(bits>=8) {
-            bits-=8;
-            bytes.push((value>>>bits)&255);
-        }
+    if (typeof text==="string" && text.length%4===0) {
+        try {
+            const decode=(Uint8Array as any).fromBase64;
+            const bytes=decode ? decode(text) : Uint8Array.from(atob(text),c=>c.charCodeAt(0));
+            // Both decoders accept whitespace and nonzero padding bits.
+            if (base64(bytes)===text) return bytes;
+        } catch {}
     }
-    const result=new Uint8Array(bytes);
-    if (base64(result)!==text) throw new TypeError("invalid base64");
-    return result;
+    throw new TypeError("invalid base64");
 }
 "#;
 
@@ -320,4 +304,26 @@ pub fn bundle_local_esm(
     Ok(format!(
         "export function bind(__exactNativeCall){{\n{bundle}\nreturn __exactApp;\n}}\n"
     ))
+}
+
+#[test]
+fn a_module_sends_the_bytes_in_the_view() {
+    let probe = r#"
+import { strict as assert } from "node:assert"
+const bytes = new Uint8Array([9,255,0,161,128,9]).subarray(1,5)
+bytes[Symbol.iterator] = function*() { yield 9 }
+for (const native of [true, false]) {
+    if (!native) {
+        delete Uint8Array.prototype.toBase64
+        delete Uint8Array.fromBase64
+    }
+    assert.equal(encodeBytes(bytes), "/wChgA==")
+    assert.deepEqual(decodeBytes("/wChgA=="), new Uint8Array([255,0,161,128]))
+    for (const bad of ["AB==", "YQ==    ", "====", "AA=A"]) assert.throws(() => decodeBytes(bad), TypeError)
+}"#;
+    let status = std::process::Command::new("bun")
+        .args(["--eval", &format!("{WEB_BRIDGE_TS}{CODEC}{probe}")])
+        .status()
+        .unwrap();
+    assert!(status.success());
 }
