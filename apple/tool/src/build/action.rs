@@ -86,3 +86,44 @@ pub fn embedded_swift(
     )?;
     Ok(swift)
 }
+
+#[test]
+fn embedded_host_selects_presenters_without_a_second_application() {
+    let app = tempfile::tempdir().unwrap();
+    let entry = app.path().join("app.contract");
+    let out = app.path().join("host");
+    fs::write(
+        &entry,
+        "component App:\n  view:\n    column:\n      input aria-label=\"Title\"\n      image \"symbol:book\" alt=\"\"\n",
+    )
+    .unwrap();
+    let (plan, map) = contract::compile_path_all(&entry, true).unwrap();
+    fs::create_dir_all(out.join("assets")).unwrap();
+    fs::write(out.join("assets/host.txt"), "host").unwrap();
+    let swift = embedded_swift(app.path(), (plan, map.unwrap()), &out).unwrap();
+    assert!(out.join("assets/host.txt").is_file());
+    assert!(!out.join("hello.plan").exists());
+    for flag in ["FIELD", "CAPTURED_SESSION", "CAPTURED_SHOWN"] {
+        assert!(swift.defines.iter().any(|name| name == flag), "{flag}");
+    }
+    assert!(fs::read_to_string(out.join("Scene.swift"))
+        .unwrap()
+        .contains("colourscope"));
+    assert!(swift.sources.contains(&out.join("Links.swift")));
+    for file in &swift.sources {
+        assert!(
+            !fs::read_to_string(file).unwrap().contains("@main"),
+            "{}",
+            file.display()
+        );
+    }
+    let links = fs::read_to_string(out.join("Links.swift")).unwrap();
+    assert!(!links.contains("func appLinks("));
+    assert_eq!(
+        links.matches("func exact_images_snapshot_source(").count(),
+        1
+    );
+    assert!(out.join("Links.h").is_file());
+    let bridge = fs::read_to_string(out.join("EmbeddedBridge.h")).unwrap();
+    assert!(bridge.contains("#define IMAGES 1"));
+}
