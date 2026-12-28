@@ -134,15 +134,16 @@ Contract imports operations, result shapes, sets of names such as
 `BarcodeFormat`, the `Map` view from `@exact/maps`, the iOS, Android and web
 `Viewfinder` from `@exact/media`, the iOS, Android and web `barcode-scanner`
 view from `@exact/barcode-scanner`, the iOS `pencil-interaction` view from
-`@exact/pencil`, the web and Android `shader` surface from `@exact/shader`,
-the macOS `Browser` view from `@exact/webview`, the `audioLevel` and
+`@exact/pencil`, the web and Android `shader` surface from `@exact/shader`, the
+macOS `Browser` view from `@exact/webview`, the `audioLevel` and
 `playbackLevel` streams from `@exact/media`, the `networkChanges` stream from
 `@exact/device`, the `hingeChanges` stream from `@exact/sensors`, the `state`,
-`scan` and `notifications` streams from `@exact/bluetooth`, the
-`clipboardKinds` stream from `@exact/clipboard`, the `nearbyServices` stream
-from `@exact/local-network`, the iOS, macOS and Android `promptStreaming`
-stream from `@exact/language-model` and, on Android and the web, the
-`pushEvents` stream from `@exact/notifications`.
+`scan` and `notifications` streams from `@exact/bluetooth`, the iOS
+`callEvents` stream from `@exact/calls`, the `clipboardKinds` stream from
+`@exact/clipboard`, the `nearbyServices` stream from `@exact/local-network`,
+the iOS, macOS and Android `promptStreaming` stream from
+`@exact/language-model` and, on Android and the web, the `pushEvents` stream
+from `@exact/notifications`.
 For other standard streams and views, such as `transferProgress`, `exact check` reports
 `contract-module-stream-unsupported` or
 `contract-module-view-unsupported`.
