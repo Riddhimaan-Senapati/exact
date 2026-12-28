@@ -285,12 +285,12 @@ fn a_service_receives_its_own_request_format_and_names_the_subject() {
         Ok(session.snapshot().subject.clone())
     };
     assert_eq!(
-        answer(r#"{"access_token":"a1","token_type":"bearer","user":{"id":42}}"#),
+        answer(r#"{"access_token":"trial-A","token_type":"bearer","user":{"id":42}}"#),
         Ok("42".into())
     );
     assert_eq!(
         answer(
-            r#"{"access_token":"a1","token_type":"bearer","iss":"https://other.example","user":{"id":"x"}}"#
+            r#"{"access_token":"trial-A","token_type":"bearer","iss":"https://other.example","user":{"id":"x"}}"#
         ),
         Err(AuthError::IssuerMismatch)
     );
