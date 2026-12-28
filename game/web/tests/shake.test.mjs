@@ -130,3 +130,19 @@ test('stale permission and samples cannot enter a later listener', async () => {
     assert.deepEqual(inputs(p), pulse);
   } finally { await p.game.close(); }
 });
+
+test('a vertical shake rolls twice in two bursts with only gravity-inclusive readings', async () => {
+  const p = await page();
+  try {
+    for (const sign of [1, -1]) for (const force of [16, 19, 22]) {
+      p.clear();
+      const ready = p.game.shake(true);
+      for (let i = 0; i < 135; i++) {
+        const bump = i % 70 < 5 || i % 70 >= 35 ? 0 : (i % 10 < 5 ? force : -force);
+        sample(p.win, 100 + i * 20, 0, 0, sign * 9.81 + bump);
+      }
+      assert.equal(await ready, 'enabled');
+      assert.deepEqual(inputs(p), [...pulse, ...pulse], 'gravity must not hide the return stroke');
+    }
+  } finally { await p.game.close(); }
+});
