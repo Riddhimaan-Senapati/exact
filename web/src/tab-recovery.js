@@ -60,7 +60,7 @@ function update(p){
     const take=lost&&(!active||active===doc.body||active===old);
     const {entry}=rules[p.role];
     let stop=live.includes(active)?active:null;
-    /*panels{*//*}else{*/if(!stop&&p.role==='toolbar')stop=/*widgets{*/supplied(p)&&live.find(n=>n===old&&n.tabIndex===0)||/*}else{*//*}widgets*/live.find(n=>n.tabIndex===0);/*}panels*/
+    /*panels{*//*}else{*/if(!stop&&!take&&p.role==='toolbar'/*widgets{*/&&(!old||!supplied(p))/*}else{*//*}widgets*/)stop=live.find(n=>n.tabIndex===0);/*}panels*/
     const chosen=!stop&&entry&&live.find(n=>/*grid{*/{
         if(p.role==='grid')n=n.closest(`[${entry}]`);
         return p.contains(n)&&n.getAttribute(entry)==='true';
