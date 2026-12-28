@@ -679,3 +679,13 @@ fn deep_types_statements_and_test_json_fit_a_small_stack() {
         .join()
         .unwrap();
 }
+
+#[test]
+fn nested_action_calls_fit_a_small_stack() {
+    let mut src = String::from("component App\n  state n = 0\n");
+    for i in 0..120 {
+        src += &format!("  action a{i}\n    a{}()\n", i + 1);
+    }
+    src += "  action a120\n    n = n + 1\n  view\n    button \"Go\" press=a0\n";
+    assert_small_stack(vec![(src, None)]);
+}

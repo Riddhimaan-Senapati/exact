@@ -255,6 +255,27 @@ impl Lowerer<'_> {
                     continue;
                 }
             }
+            // A statically bound call expands to a block whose locals drop
+            // before the next statement (LLP 1089 D8).
+            if let Stmt::Call {
+                action: callee,
+                args,
+                body,
+                ..
+            } = stmt
+            {
+                let index = self.action_names.get(callee.as_str()).copied();
+                let outer = self.sites.as_mut().map(|sites| {
+                    let own = index.and_then(|i| sites.actions.get(i)).map(|a| a.instance);
+                    std::mem::replace(&mut sites.callee, own)
+                });
+                let result = self.block(action, asm, body, &scope, locals, Some(args.len()));
+                if let Some(sites) = &mut self.sites {
+                    sites.callee = outer.flatten();
+                }
+                result?;
+                continue;
+            }
             self.stmt(action, asm, stmt, &scope, locals)?;
         }
         for _ in 0..bound {
@@ -485,7 +506,7 @@ impl Lowerer<'_> {
     ) -> Result<(), LowerError> {
         let root = self.root;
         match stmt {
-            Stmt::Let { .. } => unreachable!("bound by the block"),
+            Stmt::Let { .. } | Stmt::Call { .. } => unreachable!("handled by the block"),
             Stmt::Assign { target, expr, span } => {
                 let have = expr::compile(self, asm, expr, scope, locals)?;
                 if let Some(Ok(si)) = self.slot_names.get(target.as_str()).copied() {
@@ -602,25 +623,6 @@ impl Lowerer<'_> {
                     };
                     asm.op(op, &[exact_plan::asm::Arg::Idx(r.0)]);
                 }
-            }
-            // A statically bound call expands to a block whose locals drop
-            // before the next statement (LLP 1089 D8).
-            Stmt::Call {
-                action: callee,
-                args,
-                body,
-                ..
-            } => {
-                let index = self.action_names.get(callee.as_str()).copied();
-                let outer = self.sites.as_mut().map(|sites| {
-                    let own = index.and_then(|i| sites.actions.get(i)).map(|a| a.instance);
-                    std::mem::replace(&mut sites.callee, own)
-                });
-                let result = self.block(action, asm, body, scope, locals, Some(args.len()));
-                if let Some(sites) = &mut self.sites {
-                    sites.callee = outer.flatten();
-                }
-                result?
             }
             // Hosts receive records positionally, so the field names are sent
             // as arguments: `observe(name, Shape(a=x), sev)` becomes
