@@ -254,6 +254,7 @@ fn host_event_kinds_round_trip_through_the_enum_codec() {
         EventKind::Accessibilityfocuschange,
         EventKind::Truncationchange,
         EventKind::Pinch,
+        EventKind::ExactDetentChange,
         EventKind::Pinchrelease,
     ] {
         let mut plan = sample();

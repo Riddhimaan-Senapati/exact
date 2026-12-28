@@ -268,3 +268,21 @@ fn form_width_is_a_positive_literal_on_supported_hosts() {
         assert!(contract::compile(&source.replace(r#"sizing="form""#, sizing)).is_err());
     }
 }
+
+#[test]
+fn reports_a_sheet_stop_as_a_string() {
+    let path = entry();
+    let mut session = CompileSession::new();
+    let source = SOURCE.replace("component App:", "component App:\n  state current = \"\"\n  action recordStop(stop: string):\n    current = stop").replace("column navigationKey=", "column -exact-detent-change=recordStop navigationKey=");
+    session.set_contract_overlay(&path, source.as_str());
+    let plan = build(&mut session, &path, Some("ios"));
+    assert!(plan
+        .handlers
+        .iter()
+        .any(|h| h.event == exact_plan::EventKind::ExactDetentChange));
+    for host in ["android", "macos", "web", "linux", "windows"] {
+        let errors = contract::check_plan_target(&plan, host, None, &path).unwrap_err();
+        assert!(errors[0].message.contains("-exact-detent-change"));
+    }
+    assert!(contract::compile(&source.replace("stop: string", "stop: number")).is_err());
+}

@@ -65,6 +65,8 @@ impl SwiftHooks {
                     selection::has_prop(plan, &node, PropId::NavigationGrabber)
                         && selection::has_prop(plan, &node, PropId::NavigationKey)
                 });
+        self.report_stop = self.live_routes()
+            || sheets && selection::listens(plan, exact_plan::EventKind::ExactDetentChange);
         self.selected_stop = self.live_routes()
             || navigation && selection::native_property(plan, &[PropId::NavigationSelectedDetent]);
         self.route_sheet_sizes = plan.sheet_sizes().collect();

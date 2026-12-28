@@ -123,9 +123,8 @@ pub(super) fn emit_sheet_options(out: &mut String, hooks: &super::SwiftHooks) {
 "#,
         );
     }
-    if hooks.selected_stop && !hooks.live_routes() {
-        out.push_str(r#"@MainActor func requestedSheetStop(_ view: SessionView, _ root: ExactSceneEntry) -> UISheetPresentationController.Detent.Identifier? {
-  guard let row: ExactSceneChrome = view.snapshot?.row(root.node, .chrome), row.selected_detent > 0 else { return nil }
+    if (hooks.selected_stop || hooks.report_stop) && !hooks.live_routes() {
+        out.push_str(r#"@MainActor private func declaredStopIDs(_ view: SessionView, _ root: ExactSceneEntry) -> [UISheetPresentationController.Detent.Identifier]? {
   let ids: [UISheetPresentationController.Detent.Identifier]
   switch root.route {
 "#);
@@ -157,11 +156,57 @@ pub(super) fn emit_sheet_options(out: &mut String, hooks: &super::SwiftHooks) {
         }
         out.push_str(
             r#"  }
+  return ids
+}
+"#,
+        );
+        if hooks.selected_stop {
+            out.push_str(r#"@MainActor func requestedSheetStop(_ view: SessionView, _ root: ExactSceneEntry) -> UISheetPresentationController.Detent.Identifier? {
+  guard let row: ExactSceneChrome = view.snapshot?.row(root.node, .chrome), row.selected_detent > 0,
+    let ids = declaredStopIDs(view, root) else { return nil }
   let index = Int(row.selected_detent) - 1
   return ids.indices.contains(index) ? ids[index] : nil
 }
 "#,
         );
+        }
+    }
+    if hooks.report_stop {
+        out.push_str(
+            r#"private final class ReportedStop {
+  let visit: UInt64
+  let generation: UInt32
+  let index: Int
+  init(_ visit: UInt64, _ generation: UInt32, _ index: Int) {
+    self.visit = visit
+    self.generation = generation
+    self.index = index
+  }
+}
+
+@MainActor func reportSelectedStop(
+  _ view: SessionView, _ root: ExactSceneEntry, _ sheet: UISheetPresentationController
+) {
+  guard view.routeDetents[root.route] == nil,
+    let id = sheet.selectedDetentIdentifier ?? sheet.detents.first?.identifier,
+    let target = view.snapshot?.nativeTarget(root.node),
+    let index = "#,
+        );
+        out.push_str(if hooks.live_routes() {
+            "loadedRoutes(view)?.stops(view, root.route, root.visit)?.first(where: { $0.id == id })?.declared"
+        } else {
+            "declaredStopIDs(view, root)?.firstIndex(of: id)"
+        });
+        out.push_str(r#" else { return }
+  let key = unsafeBitCast(ReportedStop.self, to: UnsafeRawPointer.self)
+  let generation = target.target.generation
+  if let old = objc_getAssociatedObject(sheet, key) as? ReportedStop,
+    old.visit == root.visit, old.generation == generation, old.index == index { return }
+  guard view.postNativeInput(target, .detentchange, request: root.visit, value: String(index)) else { return }
+  objc_setAssociatedObject(sheet, key, ReportedStop(root.visit, generation, index), .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+  view.runPosted(shown: true, activation: false)
+}
+"#);
     }
     if hooks.selected_stop || hooks.route_grabber {
         out.push_str(r#"@MainActor func pendingSheetStops(_ view: SessionView, _ revision: Revision) -> ((SessionView) -> Void)? {

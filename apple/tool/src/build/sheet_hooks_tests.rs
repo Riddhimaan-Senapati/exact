@@ -554,6 +554,20 @@ component App:
         emitted
     };
     let output = render(source, true);
+    assert!(!output.contains("reportSelectedStop"));
+    let listener = source
+        .replace(
+            "  view:",
+            "  action recordStop(word: string):\n    stop = word\n  view:",
+        )
+        .replace(
+            "navigationSelectedDetent=stop",
+            "-exact-detent-change=recordStop",
+        );
+    let observed = render(&listener, true);
+    assert!(observed.contains("declaredStopIDs(view, root)?.firstIndex(of: id)"));
+    assert!(observed.contains("old.index == index"));
+    assert!(observed.contains(".detentchange, request: root.visit"));
     assert!(!output.contains("applyRouteGrabber"));
     let only_grabber = source.replace(
         "navigationSelectedDetent=stop",

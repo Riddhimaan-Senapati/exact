@@ -258,6 +258,14 @@ pub(crate) fn check_target(
     sources: Option<&Sources>,
     input: &Path,
 ) -> Result<(), Vec<CompileError>> {
+    if target != "ios"
+        && plan
+            .handlers
+            .iter()
+            .any(|h| h.event == exact_plan::EventKind::ExactDetentChange)
+    {
+        return Err(vec![name_error("route-detent-target", format!("Remove -exact-detent-change on {target} and display the requested stop or use responsive layout."), Span::default())]);
+    }
     if !plan.route_form_widths.is_empty() {
         if let Some(error) = form_width_refusal(target, Span::default()) {
             return Err(vec![error]);
