@@ -557,7 +557,10 @@ fn only_open_colours_link_the_srgb_parser() {
 #[test]
 fn an_android_product_links_the_reader_of_an_open_caret_or_line_colour() {
     for (element, bound) in [
-        (r#"input aria-label="Name" caret-color=ink"#, "dynamic_bound_with"),
+        (
+            r#"input aria-label="Name" caret-color=ink"#,
+            "dynamic_bound_with",
+        ),
         (
             r#"text "Due" text-decoration-line="underline" text-decoration-color=ink"#,
             "bind_scalar_style",
