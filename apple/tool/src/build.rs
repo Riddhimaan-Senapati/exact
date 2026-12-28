@@ -47,9 +47,9 @@ fn build_at(
     mut action: BuildAction<'_>,
     selected_canvas: Option<&canvas::CanvasProduct>,
 ) -> Result<Option<Product>> {
-    let embedded = matches!(action, BuildAction::Embed { .. });
     let compile_only = matches!(action, BuildAction::Compile);
     let mut own = core_product::Selected::for_build(&action, options.development);
+    let embedded = own.embedded;
     let (qualify_origin, probe) = origin_product::qualification(&action);
     let unpublished = embedded || compile_only || options.reference;
     let source = &std::path::absolute(source)?;
