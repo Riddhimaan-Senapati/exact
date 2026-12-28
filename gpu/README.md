@@ -69,7 +69,7 @@ crates forbid unsafe code and declare no Cargo features.
   comparison, with larger depths nearer the viewer. Choose `Depth32Float` or explicitly
   request `Depth16Unorm` for two-byte normalized depth. Both use `DepthTexture`
   for sampling and require disabled stencil. Draws must match the attachment
-  format and sample count. Copies require whole textures of the same format. Indexed strips
+  format and sample count. A depth copy covers whole textures of the same format. Indexed strips
   require a matching strip index format. Four-sample color attachments may resolve
   into a single-sample view with matching format and size. A missing fragment
   entry requires a depth-only pipeline with no color targets.

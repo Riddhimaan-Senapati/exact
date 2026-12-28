@@ -224,12 +224,37 @@ fn read_mip1(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 }
 "#;
-    generated.push_str("pub(super) fn baked_compute() -> (&'static str, BakedVulkanShader) {\n");
-    emit_shader(&mut generated, compute_wgsl, &[]);
-    // Remove trailing comma after tuple so it returns a value expression.
-    let trimmed = generated.trim_end_matches(",\n").len();
-    generated.truncate(trimmed);
-    generated.push_str("\n}\n");
+    let atomic_wgsl = r#"
+@group(0) @binding(0) var depth: texture_storage_2d<r32uint, atomic>;
+@group(0) @binding(1) var<storage, read_write> result: array<u32>;
+
+@compute @workgroup_size(1)
+fn clear() {
+    textureStore(depth, vec2i(0), vec4u(0xffffffffu));
+}
+
+@compute @workgroup_size(64)
+fn reduce(@builtin(global_invocation_id) id: vec3u) {
+    textureAtomicMin(depth, vec2i(0), 300u - id.x);
+}
+
+@compute @workgroup_size(1)
+fn resolve() {
+    result[0] = textureLoad(depth, vec2i(0)).x;
+}
+"#;
+    for (name, wgsl) in [("compute", compute_wgsl), ("atomic", atomic_wgsl)] {
+        writeln!(
+            generated,
+            "pub(super) fn baked_{name}() -> (&'static str, BakedVulkanShader) {{"
+        )
+        .unwrap();
+        emit_shader(&mut generated, wgsl, &[]);
+        // Remove trailing comma after tuple so it returns a value expression.
+        let trimmed = generated.trim_end_matches(",\n").len();
+        generated.truncate(trimmed);
+        generated.push_str("\n}\n");
+    }
     let output = PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("baked.rs");
     std::fs::write(output, generated).unwrap();
 }
