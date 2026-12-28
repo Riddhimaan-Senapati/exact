@@ -84,6 +84,53 @@ fn an_if_with_a_scroller_in_each_arm_shares_one_body() {
     shares_alike("arms", &source, &[("Rows", 4)]);
 }
 
+#[test]
+fn a_list_keeps_each_calls_children_in_both_arms() {
+    let source = r#"component App:
+  state end = false
+  state count = 0
+  action load:
+    count = count + 1
+  action flip:
+    end = !end
+  view:
+    column:
+      text `${count}`
+      Virtualizer(id="a", fromEnd=end, loadMore=load):
+        button "Flip" press=flip testId="a"
+      Virtualizer(id="b", fromEnd=!end, loadMore=load):
+        button "Count" press=load testId="b"
+      Virtualizer(id="c", loadMore=load):
+        text "C"
+      Virtualizer(id="d", fromEnd=true, loadMore=load):
+        text "D"
+component Virtualizer:
+  props:
+    id: string
+    fromEnd: bool = false
+    loadMore: action
+  slot
+  action edgeSeen(e: IntersectionObserverEntry):
+    if e.isIntersecting:
+      loadMore()
+  view:
+    if fromEnd:
+      list id=id scrollFollowEnd=true:
+        view height=1 intersect=edgeSeen
+        children
+    else:
+      list id=id:
+        children
+        view height=1 intersect=edgeSeen
+test "flip and count":
+  tap "b"
+  tap "a"
+  tap "b"
+  tap "a"
+"#;
+    shares_alike("children", source, &[("Virtualizer", 4)]);
+}
+
 /// Each of these lowers by what is around the call, or by what the call gives.
 #[test]
 fn a_scroller_that_reads_its_place_stays_inline() {
@@ -125,9 +172,11 @@ fn a_scroller_that_reads_its_place_stays_inline() {
   view:
     column:
       Box():
-        text "a"
+        section:
+          text "a"
       Box():
-        text "b"
+        section:
+          text "b"
 component Box:
   slot
   view:

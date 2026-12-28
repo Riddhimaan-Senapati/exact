@@ -155,7 +155,7 @@ pub(crate) fn framed_candidate<'a>(
     classes: Option<&BTreeSet<&str>>,
     styles: &BTreeMap<&str, &[Attr]>,
     (keyed, strict): (bool, bool),
-    tied: &BTreeSet<&str>,
+    around: &crate::components_admit::Around<'_>,
 ) -> Result<(bool, Signatures<'a>), &'static str> {
     let untyped = match signatures.get(c.name.as_str()) {
         None => Signatures::new(),
@@ -227,9 +227,7 @@ pub(crate) fn framed_candidate<'a>(
                 saw_framed_feature |= matches!(tag.as_str(), "button" | "link" | "input");
                 if is_scroller(tag) && !in_svg {
                     framed_scroller(attrs)?;
-                    // The rows of a list lower by the list around them, and the caller lowers
-                    // `children`.
-                    if holds() {
+                    if holds() && (tag != "list" || around.placed_rows.contains(c.name.as_str())) {
                         return Err("scrolled-children");
                     }
                     let plain = |a: &&Attr| a.name != "listStyle";
@@ -262,7 +260,7 @@ pub(crate) fn framed_candidate<'a>(
             _ => {}
         }
     }
-    if scrolls && tied.contains(c.name.as_str()) {
+    if scrolls && around.tied.contains(c.name.as_str()) {
         return Err("tied-id");
     }
     if scrolls && !crate::scroll_bounds::bounded_anywhere(c, styles) {

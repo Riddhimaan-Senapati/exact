@@ -338,12 +338,31 @@ struct Place {
     scroller: bool,
 }
 
+/// The caller lowers a slot fill without the list around it. Keep opaque rows,
+/// sections and rows that can take a cell's state or swipe actions inline.
+fn plain_row(node: &Node) -> bool {
+    let Node::Element { tag, attrs, .. } = node else {
+        return false;
+    };
+    let placed = |a: &Attr| {
+        a.name == "class"
+            || PLACED_ATTRS.contains(&a.name.as_str())
+            || contract_syntax::state::state_of(&a.name).is_some()
+    };
+    matches!(
+        tag.as_str(),
+        "text" | "view" | "row" | "column" | "button" | "image"
+    ) && !attrs.iter().any(placed)
+}
+
 /// The components that read more of their place than the others, also through a component that
 /// they call.
-struct Around<'a> {
+pub(super) struct Around<'a> {
     /// Those with an `id` that an element elsewhere may name, or that name one. The web finds
     /// the element for a constant reference in the reference's own tree.
-    tied: BTreeSet<&'a str>,
+    pub(super) tied: BTreeSet<&'a str>,
+    /// A caller supplies rows that need the list's cell, section or swipe rules.
+    pub(super) placed_rows: BTreeSet<&'a str>,
     /// Those with a `list` or a `scroll`.
     scrollers: BTreeSet<&'a str>,
 }
@@ -372,7 +391,16 @@ impl<'a> Around<'a> {
             .collect();
         let ids = |c: &Component| Node::walk(&c.view).any(|n| attrs_of(n).any(|a| a.name == "id"));
         let scrolls = |n: &Node| matches!(n, Node::Element { tag, .. } if is_scroller(tag));
+        let calls = components.iter().flat_map(|c| Node::walk(&c.view));
         Self {
+            placed_rows: calls
+                .filter_map(|n| match n {
+                    Node::Use { name, children, .. } if !children.iter().all(plain_row) => {
+                        Some(name.as_str())
+                    }
+                    _ => None,
+                })
+                .collect(),
             tied: holding(components, |c| {
                 naming.contains(c.name.as_str()) || !naming.is_empty() && ids(c)
             }),
@@ -816,7 +844,7 @@ pub(crate) fn prepare_with_expanded_tier(
                 classes,
                 &style_map,
                 (keyed.contains(c.name.as_str()), strict),
-                &around.tied,
+                &around,
             )
         } else if !typed {
             Err("incomplete-or-action-prop-types")
