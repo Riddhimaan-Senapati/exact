@@ -10,7 +10,7 @@ private func endSecret(_ raw: UnsafeRawPointer?) {
 extension SessionView: ExactSecretHost {
   func beginSecret(_ name: String) -> ExactSecretPrompt? {
     guard let carrier = IbexCarrierHost.attached(to: self) else { return nil }
-    return carrier.withWorker { worker in
+    return carrier.withWorker(start: true) { worker in
       var key = name
       guard let raw = key.withUTF8({ exact_secret_begin(worker.raw, $0.baseAddress, $0.count) })
       else { return nil }

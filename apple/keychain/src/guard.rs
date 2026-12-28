@@ -38,9 +38,12 @@ impl Protection {
     /// why this store cannot apply them.
     pub fn from_words(words: &str) -> Result<Option<Self>, String> {
         let words: Vec<&str> = words.split_whitespace().collect();
-        let Some(presence) = exact_grants::presence_words(&words)? else {
-            return Ok(None);
-        };
+        exact_grants::presence_words(&words)?
+            .map(Self::from_presence)
+            .transpose()
+    }
+
+    pub(crate) fn from_presence(presence: exact_grants::Presence) -> Result<Self, String> {
         if let Some(word) = exact_grants::apple_unapplied(&presence) {
             return Err(format!("the Apple Keychain store cannot apply `{word}`"));
         }
@@ -57,7 +60,7 @@ impl Protection {
         } else {
             Accessible::AfterFirstUnlock
         };
-        Ok(Some(Self { flags, accessible }))
+        Ok(Self { flags, accessible })
     }
 
     /// The part of the Keychain service that names this protection. An item made under one

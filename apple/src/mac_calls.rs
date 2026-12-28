@@ -219,7 +219,9 @@ impl Worker {
         #[cfg(all(feature = "data-actor", any(exact_app_http, test)))]
         let resume = requests.clone();
         #[cfg(exact_app_secrets)]
-        let unlocks = exact_apple_keychain::Unlocks::default();
+        let unlocks = exact_apple_keychain::Unlocks::from_grants(
+            &exact_js_ibex::secret_grants(&bytecode).map_err(|e| e.to_string())?,
+        )?;
         #[cfg(exact_app_secrets)]
         let store = unlocks.clone();
         thread::Builder::new()

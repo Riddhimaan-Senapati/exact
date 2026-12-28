@@ -16,6 +16,17 @@ struct Entry {
 pub struct Unlocks(Arc<Mutex<BTreeMap<String, Entry>>>);
 
 impl Unlocks {
+    /// Make prompt policies available before the worker opens its store.
+    pub fn from_grants(lines: &[String]) -> Result<Self, String> {
+        let unlocks = Self::default();
+        for line in lines {
+            if let Some((name, presence)) = exact_grants::line_presence(line) {
+                unlocks.declare(name, Protection::from_presence(presence)?);
+            }
+        }
+        Ok(unlocks)
+    }
+
     pub(crate) fn declare(&self, name: &str, policy: Protection) {
         let mut names = self.0.lock().unwrap();
         if names.get(name).is_none_or(|entry| entry.policy != policy) {

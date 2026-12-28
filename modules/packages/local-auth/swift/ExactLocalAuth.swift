@@ -20,10 +20,10 @@ public final class ExactLocalAuthSession: ExactLocalAuthCoreSlice, Sendable {
 
   @MainActor
   final class Prompt {
-    let control: SecAccessControl
+    let begin: () throws -> SecAccessControl
     let context = LAContext()
 
-    init(_ control: SecAccessControl) { self.control = control }
+    init(_ begin: @escaping () throws -> SecAccessControl) { self.begin = begin }
   }
 
   #if canImport(LocalAuthentication) && !os(tvOS)
@@ -175,10 +175,14 @@ public final class ExactLocalAuthSession: ExactLocalAuthCoreSlice, Sendable {
       }
 
       do {
-        // A cancelled caller ends its prompt: the sheet goes and the evaluation ends.
+        // Only a prompt that has the screen and passed validation may revoke an unlock.
+        if Task.isCancelled {
+          throw ModuleCallError.custom(code: "UserCancelled", message: "authentication cancelled")
+        }
+        let control = try prompt?.begin()
         let evaluate = evaluation
         let passed = try await withTaskCancellationHandler {
-          try await evaluate(contextBox.context, prompt?.control, args.reason)
+          try await evaluate(contextBox.context, control, args.reason)
         } onCancel: {
           contextBox.context.invalidate()
         }

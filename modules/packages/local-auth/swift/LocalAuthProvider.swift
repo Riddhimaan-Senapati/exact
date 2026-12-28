@@ -22,8 +22,15 @@ final class ExactLocalAuthModule: ExactModule {
       // The system's panel belongs to no window, and a window with a sheet open could not present.
       return try await session.authenticate(context: call, args: args)
     #else
-      let access = try args.secret.map { try context.beginSecret($0, for: call) }
-      let prompt = access.map { ExactLocalAuthSession.Prompt($0.control) }
+      var access: ExactSecretPrompt?
+      let prompt = args.secret.map { name in
+        ExactLocalAuthSession.Prompt { [self] in
+          let request = try context.beginSecret(name, for: call)
+          waiting.removeValue(forKey: name)?()
+          access = request
+          return request.control
+        }
+      }
       var delivered = false
       defer { if !delivered { prompt?.context.invalidate() } }
       let result: LocalAuthResult = try await context.present(call) { [session] _, reply in
@@ -38,7 +45,6 @@ final class ExactLocalAuthModule: ExactModule {
       }
       // present checks that the requesting screen still owns the answer.
       if let name = args.secret, let access, let prompt, result.status == .authenticated {
-        waiting.removeValue(forKey: name)?()
         guard access.set(prompt.context) else {
           return LocalAuthResult(status: .failed)
         }

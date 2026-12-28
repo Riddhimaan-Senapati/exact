@@ -57,7 +57,7 @@ struct Probe {
 
     let control = SecAccessControlCreateWithFlags(
       nil, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly, .biometryCurrentSet, nil)!
-    let item = ExactLocalAuthSession.Prompt(control)
+    let item = ExactLocalAuthSession.Prompt { control }
     let protected = ExactLocalAuthSession(evaluation: { context, requested, _ in
       context === item.context && requested === control
     })
