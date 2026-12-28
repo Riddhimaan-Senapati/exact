@@ -615,6 +615,7 @@ pub(crate) fn needs_activation(plan: &Plan, name: &str) -> bool {
             | "close"
             | "exitFullscreen"
             | "blur"
+            | "removeAllRanges"
             | "scrollIntoView"
     ) && !name.starts_with(exact_plan::SELECTION_THEN)
         && !name.starts_with(exact_plan::REVEAL_THEN)

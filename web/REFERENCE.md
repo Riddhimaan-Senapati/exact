@@ -808,8 +808,9 @@ in browsers that limit selection on number inputs, use `type="text"` with
 `inputmode="decimal"` and parse the entered text in the app.
 
 `removeAllRanges()` clears the document selection when both endpoints are
-inside the app's mount, also in an embed's shadow tree. Each input and
-textarea keeps its own selection and caret.
+inside the app's mount, also in an embed's shadow tree. If the browser holds
+several ranges, all of them must be inside. Each input and textarea keeps its
+own selection and caret, also when it is read-only.
 
 `blur()` releases the current focus inside the mount, and `blur(id)`
 releases it if the active element has that id. Focus, blur and dialog

@@ -3,6 +3,7 @@ import {registerSelectionRegressions} from './support/selection-regressions.mjs'
 import {expect, test} from 'bun:test';
 import {readFileSync} from 'node:fs';
 import {brotliCompressSync, constants as compression} from 'node:zlib';
+import {suiteBrowser} from '../../tools/browser/launch.mjs';
 import {fixtureReady} from './support/browser.mjs';
 import {registerScrollCommands} from './support/scroll-commands.mjs';
 import {
@@ -60,6 +61,7 @@ for (const mode of modes) {
 component App:
   state clears = 0
   state styled = "Styled body"
+  state faces: AtomFace[] = [AtomFace(source="@ada", label="Ada", icon="", title="", color="", backgroundColor="", direction="", ariaLabel="")]
   action edit(value: string):
     styled = value
   action clear:
@@ -69,7 +71,9 @@ component App:
     column:
       text "Message body" id="message" user-select="text"
       input id="draft" value="Draft body" aria-label="Draft"
+      text "Reply" id="reply" user-select="text"
       textarea id="styled" atoms="mention" value=styled input=edit aria-label="Styled"
+      textarea id="locked" atoms="mention" atomFaces=faces value="Hi @ada there" readonly=true aria-label="Locked"
       button "Clear" id="clear" press=clear retainFocus=true
       text clears.toString() id="count"
 `, async p => {
@@ -103,6 +107,21 @@ component App:
         await key(p, '!', 'Digit1', 49, 8);
         expect(await evaluate(`document.getElementById('${id}').value`), id).toBe(typed);
       }
+      // A triple click ends the selection at the start of the editor below the text.
+      const {x, y} = await pointerAt(p, '#reply');
+      for (const clickCount of [1, 2, 3]) for (const type of ['mousePressed', 'mouseReleased']) {
+        await p.send('Input.dispatchMouseEvent', {type, x, y, button: 'left', clickCount});
+      }
+      expect(await evaluate("document.getElementById('styled').contains(getSelection().focusNode)")).toBe(true);
+      await clear(++count);
+      expect(await evaluate('getSelection().rangeCount')).toBe(0);
+      const kept = [];
+      for (const target of ['#locked', '#locked [data-exact-atom]']) {
+        await evaluate(`getSelection().selectAllChildren(document.querySelector('${target}'))`);
+        await clear(++count);
+        kept.push(await evaluate('String(getSelection())'));
+      }
+      expect(kept).toEqual(['Hi Ada there', 'Ada']);
     });
   }, 30000);
 
@@ -472,6 +491,42 @@ const helpers = {
   textarea: 'function writeTextarea(',
   scopedDialog: 'r.getRootNode().getElementById(id)',
 };
+
+test('removeAllRanges keeps a second range outside the app in Firefox', async () => {
+  const {html} = await publish('release', `component App:
+  action clear:
+    removeAllRanges()
+  view:
+    column:
+      text "First" id="first" user-select="text"
+      text "Second" id="second" user-select="text"
+      button "Clear" id="clear" press=clear
+`);
+  const host = await suiteBrowser('firefox');
+  try {
+    const p = await host.newPage();
+    await p.setContent(html);
+    const left = ids => p.evaluate(ids => {
+      if (!document.getElementById('outside')) {
+        document.documentElement.append(Object.assign(document.createElement('p'), {id: 'outside', textContent: 'Outside'}));
+      }
+      const selection = getSelection();
+      selection.removeAllRanges();
+      for (const id of ids) {
+        const range = document.createRange();
+        range.selectNodeContents(document.getElementById(id));
+        selection.addRange(range);
+      }
+      const before = selection.rangeCount;
+      document.getElementById('clear').click();
+      return [before, selection.rangeCount];
+    }, ids);
+    expect(await left(['first', 'second'])).toEqual([2, 0]);
+    expect(await left(['first', 'outside'])).toEqual([2, 2]);
+  } finally {
+    await host.close();
+  }
+}, 30000);
 
 test('publication selects only the requested helpers and records their bytes', async () => {
   const params = {[compression.BROTLI_PARAM_QUALITY]:11, [compression.BROTLI_PARAM_LGWIN]:22};
