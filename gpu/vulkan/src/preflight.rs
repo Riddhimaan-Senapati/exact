@@ -3,7 +3,9 @@
 mod limits;
 mod pipelines;
 
-pub(super) use limits::{Formats, Minimums, check_shader_capabilities, formats, minimums};
+pub(super) use limits::{
+    Formats, Minimums, check_shader_capabilities, check_shader_features, formats, minimums,
+};
 pub(in crate::preflight) use limits::{
     binding, footprint, layout_totals, vertex_alignment, vertex_width,
 };
@@ -289,19 +291,6 @@ impl<'a> Preflight<'a> {
                     "unknown Vulkan shader key; fix: register the baked shader before creating its module",
                 )?;
                 check_shader_capabilities(&shader.artifact, self.caps)?;
-                if !self.cx.extended_storage
-                    && shader.artifact.reflection.entries.iter().any(|e| {
-                        e.bindings.iter().any(|b| {
-                            matches!(
-                                b.kind,
-                                BindingKind::StorageTextureWriteRg16Float
-                                    | BindingKind::StorageTextureWriteR8Unorm
-                            )
-                        })
-                    })
-                {
-                    return Err("Vulkan shaderStorageImageExtendedFormats unavailable".into());
-                }
                 self.modules.insert(h.index, *key);
             }
             CreateBuffer(h, d) => {

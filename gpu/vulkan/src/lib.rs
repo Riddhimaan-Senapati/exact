@@ -364,6 +364,7 @@ impl<M: Mode> GraphicsQueue<M> {
         for artifact in artifacts {
             artifact.verify()?;
             preflight::check_shader_capabilities(&artifact, self.capabilities())?;
+            preflight::check_shader_features(&artifact, &self.cx)?;
             let key = artifact.reflection.key;
             let previous = checked
                 .get(&key)
