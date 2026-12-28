@@ -481,6 +481,37 @@ impl HostedWorld {
         self.session.healthy().map_err(session_refusal)
     }
 
+    // A focus save can precede the next tick. Deliver accepted contacts in
+    // order, leaving their receipts and the queued posts for the frame.
+    #[cfg(exact_game_two_contacts)]
+    fn flush_contacts(&mut self) -> Result<(), Refusal> {
+        let pending = self.queue.ordered();
+        let contact = |(_, m): &(HostTime, Message<DeviceEvent>)| {
+            matches!(
+                m,
+                Message::Device {
+                    event: DeviceEvent::Contact(..),
+                    released: false,
+                }
+            )
+        };
+        if let Some(last) = pending.iter().rposition(contact) {
+            let batch = pending[..=last]
+                .iter()
+                .filter(|e| contact(e) || matches!(e.1, Message::Focus(_)));
+            Self::deliver_inputs(
+                &mut self.session,
+                self.focused,
+                self.least_origin,
+                None,
+                batch,
+            )?;
+            self.queue
+                .release_devices(|e| matches!(e, DeviceEvent::Contact(..)));
+        }
+        Ok(())
+    }
+
     fn release(&mut self) -> Result<(), Refusal> {
         self.session.resume_live().map_err(session_refusal)?;
         self.queue.release_devices(|_| true);
@@ -497,12 +528,12 @@ impl HostedWorld {
         Ok(())
     }
 
-    fn deliver_inputs(
+    fn deliver_inputs<'a>(
         session: &mut Session,
         mut focused: bool,
         mut least_origin: Origin,
         post: Option<Post>,
-        batch: &[(HostTime, Message<DeviceEvent>)],
+        batch: impl IntoIterator<Item = &'a (HostTime, Message<DeviceEvent>)>,
     ) -> Result<(bool, Origin), Refusal> {
         for (_, message) in batch {
             match message {
@@ -990,6 +1021,8 @@ impl World<DeviceEvent> for HostedWorld {
         let mut lifecycle = self.lifecycle.clone();
         lifecycle.apply(event).map_err(Refusal)?;
         if matches!(event, Event::Hide | Event::Interrupt | Event::Detach) {
+            #[cfg(exact_game_two_contacts)]
+            self.flush_contacts()?;
             self.release()?;
             self.away.get_or_insert(at);
         }
@@ -1063,10 +1096,12 @@ impl World<DeviceEvent> for HostedWorld {
                 "save predates the last capture; retain the newer envelope",
             ));
         }
-        let sim = self.session.save_whole().map_err(session_refusal)?;
         let queue = self.queue.snapshot()?;
         let settings = self.session.settings().encode();
         let record = self.publications.snapshot()?;
+        #[cfg(exact_game_two_contacts)]
+        self.flush_contacts()?;
+        let sim = self.session.save_whole().map_err(session_refusal)?;
         let bytes = envelope::write(
             self.away.unwrap_or(at),
             self.returning,
