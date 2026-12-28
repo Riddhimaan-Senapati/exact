@@ -622,7 +622,7 @@ impl<M: Mode> GraphicsQueue<M> {
         self.heed();
         self.check(&frame)?;
         CommandTemplate::checked(self, frame, |device, id, frame| {
-            device.submit_prepared(id, frame);
+            device.submit_prepared(id, frame, device.table.unchanged());
         })
     }
 
@@ -640,20 +640,22 @@ impl<M: Mode> GraphicsQueue<M> {
             device.heed();
             // Sparse depth residency cannot change acceptance. Preflight
             // forbids copies into sparse depth and depth uploads are invalid.
+            let mut changes = device.table.unchanged();
             match stamp.check(&device.replay_state, device.generation(), || {
-                device.check(frame).map(|_| ())
+                changes = device.check(frame)?;
+                Ok(())
             }) {
-                Ok(()) => device.submit_prepared(id, frame),
+                Ok(()) => device.submit_prepared(id, frame, changes),
                 Err(refusal) => device.reply(id, ReplyBody::Refused(refusal)),
             }
         })
     }
 
-    fn submit_prepared(&mut self, id: SubmissionId, frame: &Frame) {
+    fn submit_prepared(&mut self, id: SubmissionId, frame: &Frame, changes: ResourceChanges) {
         if let Err(refusal) = self.run(
             id,
             frame,
-            Some(self.table.unchanged()),
+            Some(changes),
             #[cfg(feature = "borrowed-presentation")]
             None,
         ) {

@@ -383,7 +383,9 @@ test('EXACT_GPU_COMPUTE = false compiles to 0 B of compute machinery, matches wi
     for (let i = 0; i < refusedFrames.length; i++) {
       dev.submit_bytes(BigInt(i + 1), encodeFrame({ commands: refusedFrames[i], bytes: new Uint8Array() }));
       const replies = await drain(dev);
-      assert(replies.some(r => r.body.name === 'Refused'), `stripped bundle must refuse compute case ${i}: ${show(replies)}`);
+      const refusal = replies.find(r => r.body.name === 'Refused');
+      assert(refusal, `stripped bundle must refuse compute case ${i}: ${show(replies)}`);
+      if (i === 1) assert.match(show(refusal), /unsupported StorageBinding; fix: enable compute commands/);
     }
     assert.equal(gpu.log.length, 0, 'stripped bundle must execute zero GPU calls for refused compute frames');
   } finally {

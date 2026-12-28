@@ -70,7 +70,7 @@ fn detached_replay_refuses_other_queues_and_lost_generations() {
 
 #[test]
 #[ignore = "requires a Vulkan driver"]
-fn detached_upload_survives_interleaved_submissions_until_destroyed() {
+fn detached_upload_survives_submissions_and_registration_until_destroyed() {
     let mut device = native(Capabilities::default());
     let handle = Handle::new(1, 1);
     let mut setup = Frame {
@@ -105,6 +105,19 @@ fn detached_upload_survives_interleaved_submissions_until_destroyed() {
     assert_eq!(device.poll()[0].body, ReplyBody::Committed);
     #[cfg(debug_assertions)]
     assert_eq!(device.counters().validation_entries, 0);
+    let shaders = baked_bindings().into_iter().map(|(_, shader)| shader);
+    device.register(shaders.collect()).unwrap();
+    // A registration makes the next replay validate again, and only that one.
+    for (id, validates) in [(6, true), (7, false)] {
+        #[cfg(debug_assertions)]
+        device.reset_counters();
+        work.replay(&mut device, SubmissionId(id));
+        assert_eq!(device.poll()[0].body, ReplyBody::Committed);
+        #[cfg(debug_assertions)]
+        assert_eq!(device.counters().validation_entries > 0, validates);
+        #[cfg(not(debug_assertions))]
+        let _ = validates;
+    }
     setup.commands[0] = Command::Destroy(Kind::Buffer, Handle::new(1, 1));
     device.submit(SubmissionId(4), &setup);
     assert_eq!(device.poll()[0].body, ReplyBody::Committed);
