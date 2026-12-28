@@ -35,18 +35,24 @@ extension SessionView {
 @MainActor /* $final */ class GestureSessionHost: MacGestureInput {
   let preview = ReorderPreview()
   private var grips: [UInt32: Grip] = [:]
-  private var source: (grip: Grip, allowsCopy: Bool)?
+  private var source: Grip?
   private var dragCursor: NSCursor?
 
   override func cursor(_ hit: NSView?) -> NSCursor? {
     dragCursor ?? super.cursor(hit)
   }
 
-  private func showCursor(_ cursor: NSCursor?) {
+  private func showCursor(_ cursor: NSCursor) {
     guard dragCursor !== cursor, let host = sessionView else { return }
     dragCursor = cursor
-    host.currentCursor = cursor ?? super.cursor(nil) ?? .arrow
+    host.currentCursor = cursor
     host.currentCursor.set()
+  }
+
+  private func restoreCursor(_ event: NSEvent?) {
+    guard dragCursor != nil, let event else { return }
+    dragCursor = nil
+    sessionView?.updatePointerTarget(windowPoint: event.locationInWindow)
   }
 
   override func revalidate(_ host: SessionView) {
@@ -89,7 +95,7 @@ extension SessionView {
           }
         }, on: box)
     }
-    guard let source = source?.grip, let c = held else { return super.revalidate(host) }
+    guard let source, let c = held else { return super.revalidate(host) }
     if !live || scene.node(source.list)?.generation != source.generation { return cancel() }
     guard scene.node(c.target.node)?.generation == source.owner else { return }
     if grips[c.target.node] != source { return cancel() }
@@ -101,10 +107,7 @@ extension SessionView {
   override fileprivate func track(_ c: Contact, _ phase: UInt32) -> Bool {
     guard let host = sessionView else { return false }
     if phase == 0 {
-      guard let grip = grips[c.target.node],
-        let handle: ExactSceneReorder = host.snapshot?.row(c.target.node, .reorder)
-      else { return false }
-      source = (grip, handle.flags & 2 != 0)
+      source = grips[c.target.node]
     }
     guard let source else { return false }
     let point = host.pointerRoot.convert(c.last.locationInWindow, from: nil)
@@ -115,9 +118,13 @@ extension SessionView {
     if c.dragged || phase == 2 { (c.button?.owner as? SceneControlView)?.setPressed(false) }
     if phase == 2 {
       held = nil
-      showCursor(nil)
+      restoreCursor(c.last)
       self.source = nil
-      _ = dispatch(host, source.grip)
+      _ = dispatch(host, source)
+      if copy {
+        preview.cancel(self)
+        return true
+      }
     } else if bits & 2 == 0 {
       self.source = nil
       return false
@@ -156,8 +163,9 @@ extension SessionView {
   func lostGrip() { if source != nil { cancel() } }
 
   override func cancel() {
+    let last = held?.last
     super.cancel()
-    showCursor(nil)
+    restoreCursor(last)
     source = nil
     preview.cancel(self)
   }

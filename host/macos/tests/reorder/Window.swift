@@ -139,14 +139,14 @@ extension ExactMacAppDelegate {
       require(!first.isAccessibilitySelected())
       require(text("board-summary").hasPrefix("down-up "), "the grip lost its pointer events")
     }
-    func option(_ down: Bool) {
+    func option(_ down: Bool, allowsCopy: Bool = !macCoreOffMain) {
       window.sendEvent(
         NSEvent.keyEvent(
           with: .flagsChanged, location: .zero, modifierFlags: down ? [.option] : [],
           timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
           context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false,
           keyCode: 58)!)
-      if macCoreOffMain {
+      if !allowsCopy {
         require(host.pointerInput.cursor(second) != .dragCopy)
       } else {
         require(NSCursor.current == (down ? .dragCopy : .closedHand))
@@ -163,7 +163,7 @@ extension ExactMacAppDelegate {
     require(hidden === effect("t2"), "unchanged opacity was installed again")
     option(true)
     key(53, "\u{1b}")
-    require(host.pointerInput.cursor(second) != .dragCopy)
+    if !macCoreOffMain { require(NSCursor.current == .crosshair) }
     send(.leftMouseUp, destination, option: true)
     require(effect("t2") == nil && effect("t1") == nil)
     if !macCoreOffMain {
@@ -290,29 +290,41 @@ extension ExactMacAppDelegate {
       text("reorder-status") == "Drops: 6 · " + last + "->" + neighbor
     }
     require(window.firstResponder === grip(last))
+    clip.scroll(to: start)
+    until("return to the first rows") { find("single-grip-t1") != nil }
+    window.layoutIfNeeded()
+    let b = center(grip("t1"))
+    let a = center(grip("t2"))
+    send(.leftMouseDown, b)
+    send(.leftMouseDragged, a)
+    option(true, allowsCopy: true)
+    send(.leftMouseUp, a, option: true)
+    until("copy above the first row") {
+      text("reorder-status") == "Drops: 7 · t1-copy->t2"
+        && text("single-summary").contains("t1-copy, t2, t1, t3")
+    }
     if !macCoreOffMain {
-      clip.scroll(to: start)
-      until("return to the first rows") { find("single-grip-t1") != nil }
-      window.layoutIfNeeded()
-      let b = center(grip("t1"))
-      let a = center(grip("t2"))
-      send(.leftMouseDown, b)
-      send(.leftMouseDragged, a)
-      option(true)
-      send(.leftMouseUp, a, option: true)
-      until("copy above the first row") {
-        text("reorder-status") == "Drops: 7 · t1-copy->t2"
-          && text("single-summary").contains("t1-copy, t2, t1, t3")
-      }
       let original = center(grip("t2"))
       send(.leftMouseDown, original)
       send(.leftMouseDragged, center(grip("t1-copy")))
       send(.leftMouseDragged, original)
       option(true)
       send(.leftMouseUp, original, option: true)
+      require(NSCursor.current == .crosshair)
+      require(host.pointerInput.preview.last == 0 && !list.isLiveScrolling)
+      send(.leftMouseDown, center(grip("t1-copy")))
+      send(.leftMouseDragged, edge)
       until("copy beside the original") {
         text("reorder-status") == "Drops: 8 · t2-copy->t1"
           && text("single-summary").contains("t1-copy, t2, t2-copy, t1")
+      }
+      until("scroll on the next drag") {
+        list.mainAxis().offset >= list.mainAxis().maximum - 0.5
+      }
+      send(.leftMouseUp, edge)
+      until("move immediately after copying") {
+        text("reorder-status") == "Drops: 9 · t1-copy->end"
+          && text("single-summary").contains("t2, t2-copy, t1, t3")
       }
     }
   }
