@@ -6987,6 +6987,7 @@ component A:
 
 ```text
 A field draws either `atoms` or `decorations`. Remove one
+An `input` has one font, so it cannot draw the `…` of `decoration …`. Use a `textarea`, or remove `…`
 `decorations` paints a plain `textarea` or an `input` whose `type` is `text`, `search`, `email`, `url` or `tel`. A `markup="markdown"` field's paint is its Markdown editor's
 ```
 
@@ -6995,7 +6996,8 @@ A field draws either `atoms` or `decorations`. Remove one
 ```text
 `decoration …`'s `…` takes a literal value
 `decoration …`'s line takes no colour of its own. Write `…` without the colour, and the line is drawn in the decoration's `color`
-`…` cannot style a decoration: a decoration paints and never moves text, so it takes what CSS's `::highlight()` admits: `color`, `background-color`, `text-decoration`, `text-decoration-line` or `text-shadow`
+`…` cannot draw the `…` of `decoration …` in a field. Remove …, or target web.
+`…` cannot style a decoration. Use `color`, `background-color`, `text-decoration`, `text-decoration-line`, `font-style` or `font-weight`
 ```
 
 ### `lower-default-surface`
@@ -10831,7 +10833,6 @@ Read the full message for this ID in the compiler output for your program.
 /dataActor: `…` needs a foreground session. Use a separate background handler.
 Call subscribePush() from @exact/notifications or remove quiet_push_when_shown from app.json.
 Only the Mac and iOS hosts draw with the canonical renderer yet. Remove `renderer` from app.json.
-web_routes.transition requires the web publisher. Remove it from this target's app.json.
 ```
 
 ### `grant-missing`
@@ -11131,7 +11132,7 @@ This target does not read event_streams. Remove the declaration and read a separ
 ### `image-load-target`
 
 ```text
-`…` does not report the size of a loaded image. Omit the `ImageLoadEvent` parameter of its `load` action or target web.
+`…` does not report the size of a loaded image. Omit the `ImageLoadEvent` parameter of its `load` action, or target web, Android or Linux.
 ```
 
 ### `ios-driving`
@@ -11199,7 +11200,6 @@ This plan is for another platform. Rebuild it for ….
 ### `share-file-target`
 
 ```text
-`android` cannot share pictures or files yet. Share text with `text=` or a link with `url=`, or share pictures only where the `canSharePictures` field of `exactPage()` is true and files only where `canShareFiles` is.
 `…` cannot share files yet. Share them only where the `canShareFiles` field of `exactPage()` is true. It is false here, even with `fs.read`. Share text with `text=` or a picture with `files=["#id"]`.
 ```
 
@@ -12578,7 +12578,7 @@ the watch shows one tab's routes; declare one `tab` in the watch entry's routes
 ### `watch-unanswered`
 
 ```text
-the watch app sends no requests and carries no `app.ts` or Rust crate, so nothing answers `…`; keep the value in a `state`, and name that state in `watch.sync` to send it from the iPhone
+nothing answers `…` on the watch. Keep the value in a `state` and name it in `watch.sync` to send it from the iPhone.…
 ```
 
 ### `watch-undrawn`

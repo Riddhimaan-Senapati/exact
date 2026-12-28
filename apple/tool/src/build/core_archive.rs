@@ -68,15 +68,7 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
     let piece = plan.piece.as_str();
     let query = plan.queries.is_some();
     let mut args = if query {
-        let mut args = strings(&["rustc", "--message-format=json-render-diagnostics"]);
-        args.extend(staticlib_args(target, directory, "exact-query-product"));
-        for arg in args
-            .iter_mut()
-            .filter(|arg| **arg == catalogue::RELEASE_CONFIG)
-        {
-            *arg = canvas::release_config();
-        }
-        args
+        queries::archive_args(target, directory)
     } else {
         core_archive_args(directory, target, piece)
     };
@@ -516,6 +508,7 @@ pub struct CoreArchivePlan {
     pub mac_type_select: bool,
     /// A toolbar or a grid is one Tab stop and takes the arrow keys.
     pub mac_key_groups: bool,
+    pub mac_first_click: bool,
     /// An AppKit box moves under a drag and sends `swipeleft` or `swiperight`.
     pub mac_swipes: bool,
     pub font_smoothing: bool,
@@ -820,6 +813,7 @@ pub(super) fn plan_cfgs(plan: &CoreArchivePlan) -> impl Iterator<Item = &'static
         (mac && plan.mac_characters, "exact_mac_characters"),
         (mac && plan.mac_table, "exact_mac_table"),
         (mac && plan.mac_type_select, "exact_mac_type_select"),
+        (mac && plan.mac_first_click, "exact_mac_first_click"),
         (mac && plan.mac_key_groups, "exact_mac_key_groups"),
         (mac && plan.mac_swipes, "exact_mac_swipes"),
         (mac && plan.font_smoothing, "exact_font_smoothing"),
