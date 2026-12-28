@@ -1,23 +1,21 @@
 //! Opens the artifact sheet of each mobile host on a simulator or an emulator. A document in it must
 //! not reach a server on the same device (`LLP 1020` §2), and the app hears only the document's own
-//! texts, within their limits (`LLP 1020` §3). On Android they are events that follow a tap.
+//! events that follow a tap, within their limits (`LLP 1020` §3).
 
 use std::fs;
 use std::path::Path;
 use std::process::Command;
 use std::sync::Mutex;
 
-/// Builds and runs the app in an empty folder with the bridge in it. The host library is a stub that
-/// counts its calls, because the sheet uses none of its answers.
-const IOS: &str = r#"
+/// Builds the app in an empty folder with the bridge in it, and installs it.
+const IOS_APP: &str = r#"
 sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
 target=arm64-apple-ios16.0-simulator
 swift() { xcrun swiftc -sdk "$sdk" -target $target -parse-as-library -swift-version 5 "$@"; }
 header=$root/sdui/include/exact_sdui.h
-sed -n 's/.*\(exact_sdui_[a-z0-9_]*\)(.*/long \1_calls; long \1(void) { return ++\1_calls; }/p' \
-  "$header" > stubs.c
-printf '#include "%s"\nextern long exact_sdui_dismiss_artifact_sheet_calls;\n' "$header" > stubs.h
-xcrun clang -isysroot "$sdk" -target $target -c stubs.c
+rust=$root/target/sdui-demo-ios/rust-target
+(cd "$root" && cargo rustc --locked --release -p exact-sdui-host --lib --crate-type staticlib \
+  --target aarch64-apple-ios-sim --target-dir "$rust")
 swift -module-name ExactVectors -emit-library -static -emit-module \
   "$root/apple/vectors/swift/VectorRecord.swift" "$root/apple/vectors/swift/VectorView.swift"
 mkdir -p Sheet.app
@@ -32,13 +30,26 @@ cat > Sheet.app/Info.plist <<'PLIST'
   <key>UILaunchScreen</key><dict/>
 </dict></plist>
 PLIST
-swift -import-objc-header stubs.h -I . stubs.o libExactVectors.a \
+swift -import-objc-header "$header" -I . libExactVectors.a \
+  "$rust/aarch64-apple-ios-sim/release/libexact_sdui_host.a" \
   bridge.swift "$root/sdui/apple/ArtifactSheetTests.swift" \
   "$root/host/macos/tests/NetworkRoads.swift" -o Sheet.app/Sheet
 cp demo.html Sheet.app
 codesign --force --sign - Sheet.app
 xcrun simctl install "$device" Sheet.app
+"#;
+
+const IOS_RUN: &str = r#"
 xcrun simctl launch --console "$device" com.exact.artifactsheet || true
+"#;
+
+/// Runs the app from a UI test, which can tap it as a person does.
+const IOS_TAPS: &str = r#"
+cp -R "$root/apple/tool/tests/dialog_access/Observe.xcodeproj" .
+cp "$root/sdui/apple/ArtifactSheetTaps.swift" Observe.swift
+if xcodebuild -project Observe.xcodeproj -scheme Observe -derivedDataPath derived \
+  -parallel-testing-enabled NO -destination "id=$device" ARCHS=arm64 CODE_SIGNING_ALLOWED=NO test
+then echo ARTIFACT_SHEET_PASSED; else echo ARTIFACT_SHEET_FAILED; fi
 "#;
 
 /// `KOTLIN` or `JAVA` makes `classes.dex` and the host library between these two parts, and sets
@@ -97,7 +108,8 @@ kotlin -no-stdlib -no-reflect -jvm-target 11 -d sheet.jar \
   bridge.kt dialog.kt "$root/sdui/android/ArtifactSheetTests.kt"
 d8 --min-api 26 --lib "$platform" --output . sheet.jar classes.jar "$kotlin_stdlib"
 activity=dev.exact.sdui.ArtifactSheetTests
-start="am instrument dev.exact.artifactsheet/dev.exact.sdui.SheetInstrumentation"
+# Only with -w does the system give the test its UiAutomation. The test ends the command.
+start="am instrument -w dev.exact.artifactsheet/dev.exact.sdui.SheetInstrumentation"
 # The folder selects the toolchain.
 android_rust() { (cd "$root" && "$@" --target aarch64-linux-android); }
 [ -d "$(android_rust rustc --print target-libdir)" ] \
@@ -236,7 +248,7 @@ fn seeded_a_document_in_the_ios_sheet_reaches_no_network() {
     let policy = "\"Content-Security-Policy\": Self.artifactCsp,";
     let simulator = Simulator::boot();
     check(
-        IOS,
+        &[IOS_APP, IOS_RUN].concat(),
         &simulator.0,
         "sdui/apple/SduiBridge.swift",
         "bridge.swift",
@@ -250,12 +262,16 @@ fn seeded_a_document_in_the_ios_sheet_reaches_no_network() {
                 "preconnect",
             ),
             ("exact:document", "about:blank", "secure context: true"),
+            // Without a tap, a document speaks when it opens.
+            ("now - tappedAt < 5", "true", "\\\"early\\\""),
+            ("tappedAt < 5", "tappedAt < 50", "\\\"old\\\""),
             (
-                "body.utf8.count <= ExactSduiSessionBridge.maxArtifactEventBytes",
-                "true",
-                "é",
+                "tappedAt = -.infinity\n    onEvent",
+                "onEvent",
+                "\\\"early\\\"",
             ),
-            ("if count <= 64 {", "do {", "heard 256 texts at once"),
+            ("if (isTrusted)", "", "the demo sent"),
+            ("count <= 64,", "", "\\\"late\\\""),
             (
                 "forName: Self.artifactBridgeName,",
                 "forName: \"other\",",
@@ -281,6 +297,22 @@ fn seeded_a_document_in_the_ios_sheet_reaches_no_network() {
                 "sheet.dismiss(animated: true) {",
                 "an alert keeps the sheet open",
             ),
+        ],
+    );
+}
+
+#[test]
+#[ignore = "builds an app and a test that taps it on a simulator of its own"]
+fn seeded_a_tap_in_the_ios_sheet_sends_one_event() {
+    let simulator = Simulator::boot();
+    check(
+        &[IOS_APP, IOS_TAPS].concat(),
+        &simulator.0,
+        "sdui/apple/SduiBridge.swift",
+        "bridge.swift",
+        &[
+            ("if (isTrusted)", "if (false)", "(\"heard 0\")"),
+            ("click != lastClick", "true", "(\"heard 4\")"),
         ],
     );
 }
@@ -328,6 +360,11 @@ fn seeded_a_document_in_the_android_sheet_reaches_no_network() {
                 "event.action == KeyEvent.ACTION_UP",
                 "false",
                 "Space does not count",
+            ),
+            (
+                "tapped = true\n                return super.performEditorAction",
+                "return super.performEditorAction",
+                "The on-screen keyboard does not count",
             ),
             (
                 "if (action == AccessibilityNodeInfo.ACTION_CLICK) tapped = true",

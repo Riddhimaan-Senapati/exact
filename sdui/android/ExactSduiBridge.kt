@@ -13,6 +13,9 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeProvider
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputConnectionWrapper
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -396,7 +399,7 @@ class ExactSduiBridge(
  * scripts can change what a script of the host would read there.
  */
 private class ArtifactWebView(context: Context) : WebView(context) {
-    private var tappedAt = 0L
+    @Volatile private var tappedAt = 0L
 
     /** A tap counts for five seconds, as in Chromium, or until the host clears it. */
     var tapped: Boolean
@@ -434,6 +437,17 @@ private class ArtifactWebView(context: Context) : WebView(context) {
         }
         if (presses) tapped = true
         return super.dispatchKeyEvent(event)
+    }
+
+    /** The on-screen keyboard sends a form without a key event, and calls this on its own thread. */
+    override fun onCreateInputConnection(attributes: EditorInfo): InputConnection? {
+        val page = super.onCreateInputConnection(attributes) ?: return null
+        return object : InputConnectionWrapper(page, false) {
+            override fun performEditorAction(action: Int): Boolean {
+                tapped = true
+                return super.performEditorAction(action)
+            }
+        }
     }
 
     /** A screen reader presses a control of the page without a touch. */

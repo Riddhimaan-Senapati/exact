@@ -47,25 +47,25 @@ button.onclick = () =>
   exactArtifactBridge.postMessage(JSON.stringify({ action: "checkpoint", payload: { step: 2 } }))
 ```
 
-On Android, name each action in your app before you open the sheet:
+Name each action in your app before you open the sheet, in Kotlin or in Swift:
 
 ```kotlin
 bridge.registerAction("checkpoint")
 ```
 
-A sheet takes texts of at most 4 KiB, up to 64 a second. It drops anything else,
-and whatever an `iframe` in the artifact sends. What else it checks differs:
+Your app gets one event for each tap, within five seconds of it. Enter, the space
+bar, the Go key of the on-screen keyboard and a screen reader's click count as a
+tap. Send the event from a `click` handler: on iOS a tap counts only once its
+`click` arrives, which is after `pointerup` and `touchend`. The Go key clicks the
+form's button.
 
-- On Android, your app gets one event for each tap, within five seconds of it.
-  Enter, the space bar and a screen reader's click count as a tap. The sheet
-  drops plain text, JSON of another shape and an action that you did not name,
-  and writes the reason to the log. If your artifacts send such texts, or send
-  when they load or from a timer, change them to the form above.
-- On iOS, your app gets every text, also without a tap. Check in your app that it
-  is an event before you use it.
+A sheet takes texts of at most 4 KiB, up to 64 a second, and none from an `iframe`
+in the artifact. It drops plain text, JSON of another shape and an action that you
+did not name, and writes the reason to the log. If your artifacts send plain text,
+or send when they load or from a timer, change them to the form above.
 
-An event is still the word of a page that you did not write. Check its `payload`
-on both. The demo's Android app has no such call.
+An event is still the word of a page that you did not write. Check its `payload`.
+The demo's Android app has no such call.
 
 With a version of Android System WebView that is too old to remove WebRTC, the
 Android sheet does not open the artifact. It asks for an update of WebView.

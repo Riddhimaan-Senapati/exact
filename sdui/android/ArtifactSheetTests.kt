@@ -9,6 +9,7 @@ import android.util.Log
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.inputmethod.EditorInfo
 import android.webkit.WebView
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import java.net.DatagramPacket
@@ -162,6 +163,7 @@ class ArtifactSheetTests : Activity() {
             val result = (failure ?: withoutTouch() ?: closing())
                 ?.let { "ARTIFACT_SHEET_FAILED $it" } ?: "ARTIFACT_SHEET_PASSED"
             Log.i("ExactArtifactSheet", result)
+            instrumentation.get().finish(RESULT_OK, Bundle())
         }
     }
 
@@ -179,10 +181,11 @@ class ArtifactSheetTests : Activity() {
         }
     }
 
-    /** Enter, the space bar and a screen reader each press the focused button of a document. */
+    /** Enter, the space bar, the on-screen keyboard and a screen reader each press a button. */
     private fun withoutTouch(): String? {
         val texts = Collections.synchronizedList(ArrayList<String>())
-        val html = "<button autofocus onclick='emit(`key`)'>Send</button>" +
+        val html = "<form onsubmit='event.preventDefault()'><input>" +
+            "<button onclick='emit(`key`)'>Send</button></form>" +
             "<script>$SENDER document.querySelector('button').focus(); document.title = 'ready'</script>"
         onUi { bridge("key").openArtifactSheet(this, "keyboard", html) { texts += it } }
         val sheet = BottomSheetDialog.opened.last()
@@ -190,7 +193,8 @@ class ArtifactSheetTests : Activity() {
         val presses = listOf(
             "Enter" to { sheet.web.press(KeyEvent.KEYCODE_ENTER) },
             "Space" to { sheet.web.press(KeyEvent.KEYCODE_SPACE) },
-            "A screen reader" to ::click,
+            "The on-screen keyboard" to { sheet.web.go() },
+            "A screen reader" to { sheet.web.click() },
         )
         val silent = presses.firstOrNull { (_, press) ->
             texts.clear()
@@ -208,27 +212,46 @@ class ArtifactSheetTests : Activity() {
         true
     }
 
-    /** The system hands the click to the sheet's view as it does for an accessibility service. */
-    private fun click(): Boolean {
-        val screenReader = instrumentation.get().uiAutomation
+    /** The keyboard's Go key sends the form of the focused field. */
+    private fun WebView.go(): Boolean {
+        onUi { evaluateJavascript("document.querySelector('input').focus()", null) }
         return wait {
-            screenReader.rootInActiveWindow?.findAccessibilityNodeInfosByText("Send").orEmpty()
-                .any { it.isClickable && it.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
+            onUi { onCreateInputConnection(EditorInfo()) }
+                ?.performEditorAction(EditorInfo.IME_ACTION_GO) == true
         }
     }
+
+    /**
+     * The system hands the click to the sheet's view as it does for an accessibility service.
+     * WebView drops the click unless such a service is on, so here the document sends by itself.
+     */
+    private fun WebView.click(): Boolean {
+        onUi { evaluateJavascript("setInterval(emit, 50, 'key')", null) }
+        val screenReader = instrumentation.get().uiAutomation
+        return wait {
+            screenReader.rootInActiveWindow?.button()
+                ?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+        }
+    }
+
+    /** WebView does not answer `findAccessibilityNodeInfosByText`. */
+    private fun AccessibilityNodeInfo.button(): AccessibilityNodeInfo? =
+        if (className == "android.widget.Button") this
+        else (0 until childCount).firstNotNullOfOrNull { getChild(it)?.button() }
 
     /** One sheet opens over another, and then the app closes it. */
     private fun closing(): String? {
         val bridge = bridge("tap")
         val texts = Collections.synchronizedList(ArrayList<String>())
-        val html = """<body style="height: 100vh"><script>
+        // WebView drops a tap on a document that it has not painted.
+        val html = """<body style="height: 100vh">Tap<script>
             $SENDER
             let taps = 0;
             addEventListener("click", () => {
               document.title = "tap " + ++taps;
               setTimeout(emit, 2000, "tap");
             });
-            document.title = "ready";
+            new PerformanceObserver(() => { document.title = "ready"; }).observe({ type: "paint" });
           </script>"""
         onUi {
             bridge.openArtifactSheet(this, "older", html) {}

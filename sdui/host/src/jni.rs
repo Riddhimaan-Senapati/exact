@@ -10,9 +10,9 @@ use crate::ffi::{
     exact_sdui_copy_projected_scene_json, exact_sdui_deliver_x3rs_frame,
     exact_sdui_deliver_x3rs_stream, exact_sdui_dismiss_artifact_sheet, exact_sdui_host_create,
     exact_sdui_host_destroy, exact_sdui_mount_x3wd_widget, exact_sdui_open_artifact_sheet,
-    exact_sdui_register_action, exact_sdui_register_component, exact_sdui_remote_get_island_number,
-    exact_sdui_remote_invoke_server_action, exact_sdui_remote_push_begin,
-    exact_sdui_remote_push_feed, exact_sdui_remote_resume_cursor,
+    exact_sdui_receive_artifact_event, exact_sdui_register_action, exact_sdui_register_component,
+    exact_sdui_remote_get_island_number, exact_sdui_remote_invoke_server_action,
+    exact_sdui_remote_push_begin, exact_sdui_remote_push_feed, exact_sdui_remote_resume_cursor,
     exact_sdui_remote_set_island_number, exact_sdui_set_quarantine_path, exact_sdui_unmount_arena,
     exact_sdui_widget_lower_chart, exact_sdui_widget_lower_chart_scene,
     exact_sdui_widget_press_node, exact_sdui_widget_set_bool_cell,
@@ -502,7 +502,7 @@ pub unsafe fn receive_artifact_event(raw: jlong, text: &str, user_gesture: jbool
     let Some(ptr) = handle_from_jlong(raw) else {
         return SDUI_ERR_INVALID_ARG;
     };
-    unsafe { &*ptr }.receive_artifact_event(text, user_gesture)
+    unsafe { exact_sdui_receive_artifact_event(ptr, text.as_ptr(), text.len(), user_gesture) }
 }
 
 /// # Safety
