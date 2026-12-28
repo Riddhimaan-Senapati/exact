@@ -1032,7 +1032,7 @@ impl ComputedStyle {
             && (self.tokens.0.as_ref().map(Arc::as_ptr) == other.tokens.0.as_ref().map(Arc::as_ptr)
                 || (self.extension(StylePropId::SAFE_AREA)
                     == other.extension(StylePropId::SAFE_AREA)
-                    && (!(cfg!(exact_button_metrics) || crate::layout_seam::BUTTON_SUBTITLES)
+                    && (!(cfg!(any(exact_host_appkit, exact_button_metrics)) || crate::layout_seam::BUTTON_SUBTITLES)
                         || (self.button_configuration() == other.button_configuration()
                             && self.control_corner_style() == other.control_corner_style()))
                     && self.extension(StylePropId::FIXED_CONTAINER)

@@ -152,6 +152,20 @@ extension NSMenuItem {
   }
 }
 
+let macSelectSamples = MainActor.assumeIsolated {
+  (UInt32(1)...5).map { raw in
+    let popup = NSPopUpButton()
+    popup.addItem(withTitle: "Sample")
+    popup.controlSize = macControlSize(raw)
+    let font = NSFont.systemFont(ofSize: NSFont.systemFontSize(for: popup.controlSize))
+    popup.font = font
+    let label = (popup.title as NSString).size(withAttributes: [.font: font])
+    let fit = popup.fittingSize
+    return MacControlSample(
+      inset: fit.width - ceil(label.width), height: fit.height, font: font.pointSize)
+  }
+}
+
 class SceneSelectView: MacFormView {
   let popup = MacSelectButton(frame: .zero, pullsDown: false)
   private var opening: UInt64 = 0
@@ -224,6 +238,12 @@ class SceneSelectView: MacFormView {
   }
 
   func updateChoices(_ snapshot: Snapshot) {
+    let raw = macFormSize(snapshot, nodeId)
+    let size = macControlSize(raw)
+    if popup.controlSize != size { popup.controlSize = size }
+    let explicit = raw == 0 ? nil : snapshot.font(nodeId)
+    let points = explicit.map { CGFloat($0) } ?? NSFont.systemFontSize(for: size)
+    if popup.font?.pointSize != points { popup.font = .systemFont(ofSize: points) }
     let next = menuChoices(snapshot)
     let unchanged =
       next.count == choices.count

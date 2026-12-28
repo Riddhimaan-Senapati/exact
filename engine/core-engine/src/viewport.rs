@@ -965,6 +965,8 @@ pub(super) fn measure_points<const SELECT: u32>(
             use exact_schema::text::ControlSample;
             let sample = match kind {
                 LayoutKind::Button => ControlSample::Button,
+                LayoutKind::Field => ControlSample::Field,
+                LayoutKind::Select => ControlSample::Select,
                 _ => return [0.; 3],
             };
             return platform.control_metrics(sample, size);

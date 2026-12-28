@@ -645,4 +645,8 @@ mod tests {
 pub enum ControlSample {
     /// A push button with a title.
     Button,
+    /// A single-line text field.
+    Field,
+    /// A pop-up menu.
+    Select,
 }

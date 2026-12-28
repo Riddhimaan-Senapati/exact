@@ -103,6 +103,14 @@ func workerTextFrame(
 }
 "#]);
     }
+    if selected.field || selected.form_controls {
+        swift_sources!(swift; selected.sized_field || selected.sized_select => [r#"
+func macFormSize(_ snapshot: Snapshot, _ id: UInt32) -> UInt32 {
+  let row: ExactSceneButtonFace? = snapshot.row(id, .buttonface)
+  return row?.control_size ?? 0
+}
+"#] else "@inline(__always) func macFormSize(_: Snapshot, _: UInt32) -> UInt32 { 0 }\n");
+    }
     if selected.styled_measure && !selected.origin {
         swift.push_str(
             r#"
@@ -113,13 +121,32 @@ func macControlMetrics(
 ) {
 "#,
         );
-        if selected.sized_button {
-            writeln!(
-                swift,
-                "  if kind == {} {{ macButtonSamples[Int(size - 1)].write(inset, height, font) }}",
-                exact_schema::text::ControlSample::Button as u32
-            )
-            .unwrap();
+        use exact_schema::text::ControlSample;
+        for (enabled, kind, samples) in [
+            (
+                selected.sized_button,
+                ControlSample::Button,
+                "macButtonSamples",
+            ),
+            (
+                selected.sized_field,
+                ControlSample::Field,
+                "macFieldSamples",
+            ),
+            (
+                selected.sized_select,
+                ControlSample::Select,
+                "macSelectSamples",
+            ),
+        ] {
+            if enabled {
+                writeln!(
+                    swift,
+                    "  if kind == {} {{ {samples}[Int(size - 1)].write(inset, height, font) }}",
+                    kind as u32
+                )
+                .unwrap();
+            }
         }
         swift.push_str("}\n");
     }
@@ -642,7 +669,9 @@ func refreshShownAuthority(_ session: UnsafeMutableRawPointer, _ snapshot: Snaps
     }
     swift.push_str("func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: Float, _ h: Float, _ font: Float, _ openAtCreation: Bool = true) -> UnsafeMutableRawPointer? {\n");
     swift_sources!(swift; selected.archive_plan.switch_control => ["  _ = macSwitchSize\n"]);
-    swift_sources!(swift; selected.sized_button => ["  _ = macButtonSamples\n"];
+    swift_sources!(swift; selected.sized_field => ["  _ = macFieldSamples\n"];
+            selected.sized_select => ["  _ = macSelectSamples\n"];
+            selected.sized_button => ["  _ = macButtonSamples\n"];
             selected.field => ["  _ = macFieldBorder\n"]);
     swift.push_str("  return ");
     if worker_fonts {
@@ -1091,6 +1120,7 @@ func matchesMacFieldView(_ view: NSView, multiline: Bool, hints: MacFieldHints?)
             "    (field as? any MacSingleLine)?.changeEditable(editable)\n",
         ),
         r#"    field.isEditable = editable
+    let font = macFieldFont(field, snapshot, id, font)
     if field.font != font { field.font = font }
     field.applyMacAlignment(alignment)
     applyMacFieldBox(field, node, snapshot, dark)

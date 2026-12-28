@@ -83,6 +83,26 @@ struct MacWritingSettings: Equatable {
   view.applySurfacePaint(paint, dark: dark)
 }
 
+let macFieldSamples = MainActor.assumeIsolated {
+  (UInt32(1)...5).map { raw in
+    let field = NSTextField()
+    field.controlSize = macControlSize(raw)
+    let points = NSFont.systemFontSize(for: field.controlSize)
+    field.font = .systemFont(ofSize: points)
+    return MacControlSample(inset: 0, height: field.fittingSize.height, font: points)
+  }
+}
+
+@MainActor func macFieldFont(
+  _ field: NSTextField, _ snapshot: Snapshot, _ id: UInt32, _ font: NSFont
+) -> NSFont {
+  let raw = macFormSize(snapshot, id)
+  let size = macControlSize(raw)
+  if field.controlSize != size { field.controlSize = size }
+  guard raw != 0, snapshot.font(id) == nil else { return font }
+  return NSFontManager.shared.convert(font, toSize: NSFont.systemFontSize(for: size))
+}
+
 private let macAreaInset = NSSize(width: 6, height: 6)
 private let macLinePadding: CGFloat = 5
 
