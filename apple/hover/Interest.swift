@@ -24,6 +24,7 @@ private final class HintHover: UIHoverGestureRecognizer, UIGestureRecognizerDele
   private var fromKeyboard = false
   private var timer: Timer?
   private weak var hint: UILabel?
+  private weak var owner: UIViewController?
   private var scrolls = [NSKeyValueObservation]()
   private let escape = UIKeyCommand(
     input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(SessionView.dismissHint))
@@ -83,7 +84,9 @@ private final class HintHover: UIHoverGestureRecognizer, UIGestureRecognizerDele
       leave()
       anchor = control
       identity = key
-      host.addKeyCommand(escape)
+      owner = sequence(first: control as UIResponder, next: { $0.next })
+        .first { $0 is UIViewController } as? UIViewController
+      owner?.addKeyCommand(escape)
       (control as? UIControl)?.addTarget(
         self, action: #selector(dismiss), for: [.primaryActionTriggered, .touchUpInside])
       while let parent = next {
@@ -117,7 +120,8 @@ private final class HintHover: UIHoverGestureRecognizer, UIGestureRecognizerDele
     timer = nil
     hint?.removeFromSuperview()
     scrolls.removeAll()
-    view?.removeKeyCommand(escape)
+    owner?.removeKeyCommand(escape)
+    owner = nil
     (anchor as? UIControl)?.removeTarget(
       self, action: #selector(dismiss), for: [.primaryActionTriggered, .touchUpInside])
   }
