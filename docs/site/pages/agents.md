@@ -90,7 +90,7 @@ A `tool` describes one of the root component's actions to an agent. A site built
 
 `exact check web` checks the declarations. For a standalone iOS app, set `"minimumOS": "17.0"` or later in `host.ios`, add an `apple` object (such as `"apple": {"phrases": ["Add a note in ${applicationName}"]}` or `{}`) to each tool in `intents.tools`, and include `"apple"` if you set `doors`. The native build generates an App Intent for each tool and an App Shortcut for each one with `apple.phrases`. Without an open window, the intent asks iOS to open the app. It runs the action once in the window and returns the number from `returns`.
 
-Use one window, one required string argument and a local action with numeric `returns`. Leave out entities, routes, modules, sources, collections, canvas, `surfaces`, `worlds`, recording controls, `host.ios.widgetBundle`, signed plan updates (`delivery.json`) and the `destroys`, `available when` and `fails when` clauses. Run `exact check ios` before building.
+Use one window, one required string argument and a local action with numeric `returns`. Leave out entities, routes, modules, sources, collections, canvas, `surfaces`, `worlds`, recording controls, `host.ios.widgetBundle`, signed plan updates (`delivery.json`) and the `destroys` and `available when` clauses. Run `exact check ios` before building.
 
 `exact check` refuses tools for macOS, Android, Linux and Windows (`table.tools`). In an app for those hosts, leave out the `tool` lines with their clauses and the `intents` entry in `app.json`.
 
