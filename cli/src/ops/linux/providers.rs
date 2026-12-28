@@ -404,6 +404,49 @@ component App:
 }
 
 #[test]
+fn a_clipboard_window_can_handle_the_pointer_and_read_http() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("app.json"),
+        r#"{"app":{"id":"dev.example.reader","name":"Reader"},"grants":["clipboard.write"]}"#,
+    )
+    .unwrap();
+    let source = r#"source text() -> string:
+  url "http://127.0.0.1:1/text"
+
+type Page = { platform: string }
+
+component Reader:
+  resource words = text() as shape string
+  resource page = exactPage() as shape Page
+  state selected = ""
+  action select:
+    selected = words
+  action copy:
+    copyText(selected)
+  view:
+    column:
+      button "Select" pointerdown=select
+      button "Copy" press=copy
+      text page.platform
+"#;
+    let build = |source: &str| {
+        fs::write(root.join("app.contract"), source).unwrap();
+        let (app, plan, _) = super::compile(root, false, None).unwrap();
+        assert_eq!(app.provider(&plan), api::Provider::Providers);
+        super::tests::open(&app, &plan, root).unwrap();
+        api::providers::ordinary_commands(&app, &plan)
+    };
+    assert!(build(source));
+    let without_page = source
+        .replace("  resource page = exactPage() as shape Page\n", "")
+        .replace("      text page.platform\n", "");
+    assert!(build(&without_page));
+    assert!(!build(&without_page.replace(" pointerdown=select", "")));
+}
+
+#[test]
 fn a_window_with_app_ts_or_a_device_collection_links_the_clipboard() {
     use api::providers::WindowServices;
     let fixtures =
@@ -609,6 +652,9 @@ pub(super) fn link(
         // app.ts takes no HTTP source beside a package, so its lockfile needs no transport.
         features.push_str(r#"", "script"#);
         lock = "script-Provider.lock".into();
+    } else if api::providers::ordinary_commands(app, plan) {
+        features.push_str(r#"", "commands"#);
+        lock = format!("commands-{lock}");
     }
     if sources.stage.files.contains_key(READER) {
         features.push_str(r#"", "clipboard-read"#);

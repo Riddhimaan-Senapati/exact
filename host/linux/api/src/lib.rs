@@ -531,13 +531,20 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
             return Err(presenter::STATUS_REFUSAL.into());
         }
     }
-    let sends = presenter.sends_pointers() || collection && cfg!(feature = "commands");
+    #[cfg(feature = "providers")]
+    let ordinary_commands = providers::ordinary_commands(app, p);
+    #[cfg(not(feature = "providers"))]
+    let ordinary_commands = false;
+    let sends =
+        presenter.sends_pointers() || ordinary_commands || collection && cfg!(feature = "commands");
     if exact_core_plan::pointer_events(p) && !sends {
         return Err(presenter::POINTER_REFUSAL.into());
     }
     if collection_commands || other_commands || app.workspace.is_some() {
         match presenter.base() {
             Provider::Commands => {}
+            #[cfg(feature = "providers")]
+            Provider::Providers if ordinary_commands && app.workspace.is_none() => {}
             _ if collection && !other_commands && app.workspace.is_none() => {}
             provider if DATA && provider.data_commands() => {}
             #[cfg(feature = "wall-clock")]

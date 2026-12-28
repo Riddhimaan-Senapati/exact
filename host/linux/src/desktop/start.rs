@@ -136,9 +136,13 @@ pub fn run_providers(
         };
         (receiver, entry)
     };
+    let ordinary_commands = api::providers::ordinary_commands(&app, &plan);
+    if ordinary_commands && !cfg!(feature = "commands") {
+        return Err("Linux clipboard presenter lacks the required window commands".into());
+    }
     #[cfg(any(feature = "origin", feature = "commands"))]
-    let commands =
-        api::providers::WindowServices::for_app(&app, &plan).is_some_and(|row| row.commands());
+    let commands = ordinary_commands
+        || api::providers::WindowServices::for_app(&app, &plan).is_some_and(|row| row.commands());
     #[cfg(feature = "script")]
     if let Some(api::Payload::Providers(data)) = &app.payload {
         if let Some(module) = &data.module {
