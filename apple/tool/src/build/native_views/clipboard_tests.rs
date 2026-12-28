@@ -146,3 +146,57 @@ component App:
         }
     }
 }
+
+#[test]
+fn ordered_items_link_only_on_apple() {
+    let app = tempfile::tempdir().unwrap();
+    let entry = app.path().join("app.contract");
+    fs::copy(
+        root().join("modules/packages/clipboard/tests/copy/app.json"),
+        app.path().join("app.json"),
+    )
+    .unwrap();
+    fs::write(
+        &entry,
+        format!(
+            r#"use writeItems, ClipboardItem from "{}"
+component App:
+  state items: ClipboardItem[] = []
+  mutation copied as shape bool
+  action copy:
+    send copied = writeItems(items=items)
+  view:
+    button "Copy" press=copy
+"#,
+            local::clipboard::PACKAGE_ID
+        ),
+    )
+    .unwrap();
+    for target in [Target::Ios, Target::Macos] {
+        let compiled = contract::compile_path_ported_for_target(&entry, target.as_str()).unwrap();
+        let contract::PortCompiled::Ordinary(plan, _) = compiled else {
+            panic!()
+        };
+        let packages = resolve(&plan, app.path(), target).unwrap();
+        let [provider] = &packages.providers[..] else {
+            panic!()
+        };
+        assert_eq!(provider.sources.len(), 1);
+        assert!(provider.sources[0].ends_with("ClipboardItems.swift"));
+    }
+    for target in ["linux", "android", "windows", "web"] {
+        let error = contract::compile_path_ported_for_target(&entry, target)
+            .and_then(|compiled| {
+                let contract::PortCompiled::Ordinary(plan, map) = compiled else {
+                    panic!()
+                };
+                contract::check_plan_target(&plan, target, Some(&map), &entry)
+            })
+            .unwrap_err();
+        let reason = format!("{error:?}");
+        assert!(
+            reason.contains("writeItems") && reason.contains("copyText"),
+            "{reason}"
+        );
+    }
+}
