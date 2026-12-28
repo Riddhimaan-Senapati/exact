@@ -1161,7 +1161,7 @@ A file input passes a list of `Picked` records to its `change` action. To add a 
 
 On Android, iOS, Linux and macOS, add `error=failedImport` to handle a failed copy. If any chosen file cannot be copied, the action runs once with `"copy-failed"`. The app receives none of the files. The button keeps its title, and `input`, `change` and `cancel` stay silent. Keep the previous draft in place by updating it only in `change`, as in the example below.
 
-Without an `error` action, iOS posts an accessibility announcement, and Android, Linux and macOS show a message. On Linux, waiting for another import to finish shows a message without calling `error`. `exact check` refuses `error` on a file input for the other hosts, whether you name one in the command or under `host` in `app.json`. The web takes `error` only on a folder input.
+Without an `error` action, iOS posts an accessibility announcement, and Android, Linux and macOS show a message. On Linux, waiting for another import to finish shows a message without calling `error`. For the web and Windows, `exact check` refuses `error` on a file input, whether you name the host in the command or under `host` in `app.json`. The web takes `error` only on a folder input.
 
 ```contract
 component App:
