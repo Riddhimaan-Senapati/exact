@@ -429,20 +429,7 @@ impl Lowerer<'_> {
                 return Ok(());
             }
             "delete" if tag == "list" => {
-                if let Some(own) = siblings.iter().find(|a| a.name == "aria-selected") {
-                    return err(
-                        "lower-attr-tag",
-                        "The `bind` of this list says which rows are selected. Remove `aria-selected`.",
-                        own.span,
-                    );
-                }
-                let held = self.holds_selection(a, siblings, scope)?;
-                let (held, _) = self.typed_code(&held, scope, locals)?;
-                bindings.push(prop_row(
-                    exact_kernel_style::PropId::AccessibilitySelected,
-                    held,
-                    crate::IMPLIED,
-                ));
+                bindings.push(self.selection_binding(a, siblings, scope, locals)?);
                 return self.handler(tag, "delete", None, a, scope, locals, handlers);
             }
             "keep-mounted" => return self.bind_keep_mounted(a, scope, locals, bindings),
@@ -512,11 +499,13 @@ impl Lowerer<'_> {
                 let sentinel = match &a.value {
                     Expr::Str(s, _) if s == "auto" => "_exact_auto",
                     Expr::Str(s, _) if s == "reuse" => "_exact_reuse",
+                    Expr::Str(s, _) if s == "tab" => "_exact_tab",
+                    Expr::Str(s, _) if s == "separate" => "_exact_separate",
                     Expr::Str(s, _) if s == "new" => "_exact_new",
                     _ => {
                         return err(
                             "lower-attr-value",
-                            "`window` on `link` accepts \"auto\", \"reuse\", or \"new\"",
+                            "`window` on `link` accepts \"auto\", \"reuse\", \"new\", \"tab\", or \"separate\"",
                             a.span,
                         );
                     }
@@ -1349,6 +1338,32 @@ impl Lowerer<'_> {
             }
             tags::AttrTarget::Handler(event) => {
                 self.handler(tag, event, control, a, scope, locals, handlers)?;
+            }
+            tags::AttrTarget::DataTransfer if siblings.iter().any(|a| a.name == "reorderFor") => {
+                let guide = r#"on a reorder grip, use dataTransfer=DataTransfer(effectAllowed="copyMove") or remove dataTransfer to move only"#;
+                let Expr::Call(name, fields, _) = &a.value else {
+                    return err("lower-attr-value", guide, a.span);
+                };
+                let [Expr::NamedArg(key, value, _)] = fields.as_slice() else {
+                    return err("lower-attr-value", guide, a.span);
+                };
+                if name != "DataTransfer"
+                    || key != "effectAllowed"
+                    || !matches!(&**value, Expr::Str(s, _) if s == "copyMove")
+                {
+                    return err("lower-attr-value", guide, a.span);
+                }
+                if let Some(sites) = &mut self.sites {
+                    sites.reorder_copy = Some(a.span);
+                }
+                let mut asm = Asm::new();
+                let mut depth = locals;
+                expr::compile(self, &mut asm, value, scope, &mut depth)?;
+                bindings.push(prop_row(
+                    exact_kernel_style::PropId::TransferEffect,
+                    self.b.code(asm),
+                    a.written,
+                ));
             }
             tags::AttrTarget::DataTransfer => self.bind_transfer(a, scope, locals, bindings)?,
             // `check_required_row` has read it, before the row's other attributes.

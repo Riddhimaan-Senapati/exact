@@ -143,6 +143,8 @@ impl crate::publication::Projection {
                 sides.chrome.get_mut(&u64::from(route)).unwrap().0.back = back;
                 nav.watched_names.insert(name);
             }
+            #[cfg(any(not(exact_core_product), exact_back_display))]
+            nav.publish_back_titles(&reader, numbers, sides, pushed);
         }
         Ok(())
     }
@@ -218,8 +220,8 @@ impl Navigation {
             None
         };
         let scrolls = matches!(node_type, NodeType::ScrollView | NodeType::List);
-        let implicit_background =
-            (route.is_some() || (scrolls && name.is_some())) && site.implicit_background(plan);
+        let implicit_background = (route.is_some() || (scrolls && name.is_some()))
+            && site.implicit_background(plan, route.is_some());
         Ok(NavUpdate {
             props: NavProps {
                 facts,
@@ -538,7 +540,8 @@ impl Navigation {
                 if r.key
                     .and_then(|key| sides.entries.get(&key))
                     .is_some_and(|(entry, _)| {
-                        entry.node == r.node && self.column_routes.contains(&entry.route)
+                        entry.node == r.node
+                            && (entry.modal_group != 0 || self.column_routes.contains(&entry.route))
                     })
                 {
                     let implicit = |id| {
