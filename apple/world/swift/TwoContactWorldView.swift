@@ -37,8 +37,8 @@ final class TwoContactWorldView: WorldView {
     }
   }
 
-  private func refuse(_ remedy: String) {
-    let reason = "World \(surfaceName) refused a touch down. \(remedy)"
+  private func refuse(_ remedy: String, phase: String = "down") {
+    let reason = "World \(surfaceName) refused a touch \(phase). \(remedy)"
     NSLog("%@", reason)
     onRefusal?(reason)
   }
@@ -53,9 +53,12 @@ final class TwoContactWorldView: WorldView {
         samples.append((slot, sample))
       }
     }
-    for (slot, sample) in samples.sorted(by: { ($0.1.timestamp, $0.0) < ($1.1.timestamp, $1.0) }) {
-      _ = send(sample, to: handle, slot: slot, phase: 1, event: event)
+    samples.sort { ($0.1.timestamp, $0.0) < ($1.1.timestamp, $1.0) }
+    var dropped = false
+    for (slot, sample) in samples {
+      if !send(sample, to: handle, slot: slot, phase: 1, event: event) { dropped = true }
     }
+    if dropped { refuse("The input queue is full. Keep dragging.", phase: "move") }
   }
 
   override func touchesEnded(_ incoming: Set<UITouch>, with event: UIEvent?) {

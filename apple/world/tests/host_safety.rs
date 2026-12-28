@@ -435,9 +435,26 @@ fn greybox_controller_disconnect_releases_only_its_controls_through_the_c_abi() 
 #[cfg(target_os = "macos")]
 #[test]
 fn swift_controller_snapshots_follow_mount_and_view_lifetimes() {
+    swift_view_test("swift/WorldGamepads.swift".as_ref(), "WorldGamepadsTests");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn swift_coalesced_moves_report_overflow_without_losing_releases() {
+    let view = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("contacts-{}.swift", std::process::id()));
+    let source = include_str!("../swift/TwoContactWorldView.swift");
+    std::fs::write(&view, source.replace("import UIKit", "import Foundation")).unwrap();
+    swift_view_test(&view, "ContactMoves");
+    std::fs::remove_file(view).unwrap();
+}
+
+#[cfg(target_os = "macos")]
+fn swift_view_test(view: &std::path::Path, test: &str) {
     use std::process::Command;
 
-    let exe = std::env::temp_dir().join(format!("world-gamepads-{}", std::process::id()));
+    let exe = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("{test}-{}", std::process::id()));
     let build = Command::new("xcrun")
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .args([
@@ -446,17 +463,15 @@ fn swift_controller_snapshots_follow_mount_and_view_lifetimes() {
             "-enable-actor-data-race-checks",
             "-swift-version",
             "5",
-            "swift/WorldGamepads.swift",
-            "tests/swift/WorldGamepadsTests.swift",
-            "-o",
         ])
+        .arg(view)
+        .arg(format!("tests/swift/{test}.swift"))
+        .arg("-o")
         .arg(&exe)
         .status()
-        .expect("compile Swift controller test");
+        .expect("compile Swift view test");
     assert!(build.success());
-    let run = Command::new(&exe)
-        .status()
-        .expect("run controller snapshots");
+    let run = Command::new(&exe).status().expect("run Swift view test");
     std::fs::remove_file(exe).unwrap();
     assert!(run.success());
 }
