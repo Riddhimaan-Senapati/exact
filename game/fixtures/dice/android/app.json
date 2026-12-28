@@ -1,0 +1,6 @@
+{
+  "app": { "id": "org.exact3.dice", "name": "Five Dice" },
+  "worlds": { "world": "exact-game-dice" },
+  "multiTouchWorlds": ["world"],
+  "packages": ["local/shake"]
+}

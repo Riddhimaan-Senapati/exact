@@ -1,0 +1,3 @@
+module:
+  view shake-toggle:
+    event shaken()
