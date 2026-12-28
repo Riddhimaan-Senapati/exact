@@ -45,6 +45,9 @@ function start(image){
   const fades=time&&!matchMedia('(prefers-reduced-motion:reduce)').matches&&(blends||!standIn);
   // Firefox writes the `alt` text over the background until the picture is there.
   if(standIn||fades)held.push(hold(image,{...backdrop(image,url(standIn)),...standIn&&{color:'transparent'}}));
+  // The background shares the request of the image only when both begin in the same task, so the
+  // browser has to work out the style now. Otherwise it can ask the server for the picture twice.
+  getComputedStyle(image).backgroundImage;
   const failed=()=>{
     // The stand-in also takes the place of the browser's sign for a missing picture.
     if(standIn)held.push(hold(image,{content:url(standIn)}));
