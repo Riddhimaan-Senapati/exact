@@ -74,12 +74,19 @@ impl<V: ViewStorage> Session<V> {
             })?;
         }
         #[cfg(exact_game_multi_touch)]
+        self.release_contacts()?;
+        self.nudged = true;
+        Ok(())
+    }
+
+    /// No finger holds the contacts of a loaded world.
+    #[cfg(exact_game_multi_touch)]
+    pub(crate) fn release_contacts(&mut self) -> Result<(), Refusal> {
         if !self.supplied {
             for cancel in self.sim_mut().contact_cancellations() {
                 self.queue(cancel)?;
             }
         }
-        self.nudged = true;
         Ok(())
     }
 

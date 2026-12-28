@@ -14,17 +14,13 @@ impl Game for Idle {
     fn setup(_: &mut World, _: &Args) {}
     fn tick(_: &mut World, _: &Input, _: &Args) {}
 }
+fn origin() -> Origin {
+    let args = data::encode(&Args::default());
+    Origin::of::<Idle>(Identity::default(), args, 0, |_| {})
+}
 fn session() -> Session {
     let mut s = Session::new(1, 0);
-    s.make(|| {
-        Ok(Origin::of::<Idle>(
-            Identity::default(),
-            data::encode(&Args::default()),
-            0,
-            |_| {},
-        ))
-    })
-    .unwrap();
+    s.make(|| Ok(origin())).unwrap();
     s
 }
 fn pointer(view: u32, phase: PointerPhase, x: f64) -> DeviceEvent {
@@ -307,18 +303,30 @@ fn a_loaded_world_hears_its_held_contacts_cancelled() {
     s.device(sample(Second, Up, 20.)).unwrap();
     s.device(sample(First, Move, 70.)).unwrap();
     let save = s.save().unwrap();
-    for resume in [false, true] {
-        let mut loaded = session();
-        loaded.load(&save).unwrap();
-        if resume {
-            loaded.resume_live().unwrap();
-        }
+    let check = |mut loaded: Session, staged: bool| {
         let _recording = loaded.read(|sim| sim.record_inputs()).unwrap();
+        if staged {
+            loaded.reconcile_actions(&[]).unwrap();
+            loaded.commit_staged().unwrap();
+        }
         loaded.advance(1).unwrap();
         assert_eq!(
             queued_contacts(&mut loaded),
             [(First, Move, 70), (First, Cancel, 70), (Fifth, Cancel, 50)]
         );
         assert!(loaded.read(Sim::contact_cancellations).unwrap().is_empty());
+    };
+    for resume in [false, true] {
+        let mut loaded = session();
+        loaded.load(&save).unwrap();
+        if resume {
+            loaded.resume_live().unwrap();
+        }
+        check(loaded, false);
     }
+    let mut staged = Session::new(2, 1);
+    staged
+        .adopt_staged(|| Ok(origin()), &save, None, false)
+        .unwrap();
+    check(staged, true);
 }

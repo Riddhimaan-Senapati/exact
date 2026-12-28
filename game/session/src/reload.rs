@@ -3,7 +3,7 @@
 //!
 //! Compiled out of release `wasm32` builds (`0 B` in shipping web deliveries, `P9`).
 
-use crate::core::{AdoptOutcome, Content, ForkBudget, InputEvent, InputKind, Player};
+use crate::core::{AdoptOutcome, Content, ForkBudget, InputKind, Player};
 use crate::{held, refusal, stated, Origin, Refusal, Renderer, Seed, Session, ViewStorage};
 use exact_game_core::Identity;
 use exact_gpu_device::Format;
@@ -328,42 +328,26 @@ impl<V: ViewStorage> Session<V> {
             if s.reload_seeded(ReloadSeed::ReconcileSkipsRelease) {
                 return Ok(());
             }
-            let at = s.sim.as_ref().expect("checked ready").tick();
-            let holding = s.sim.as_ref().expect("checked ready").holding();
-            for event in holding {
-                let kind = match event.kind {
-                    InputKind::Pressed(name) => {
-                        let kept = still_held
-                            .iter()
-                            .any(|(p, a)| *p == event.player && a == &name);
-                        if kept {
-                            continue;
-                        }
-                        InputKind::Released(name)
-                    }
-                    InputKind::Axis(name, _) => InputKind::Axis(name, [0.0; 2]),
-                    other => match other.cancelled_pointer() {
-                        Some(cancel) => cancel,
-                        None => continue,
-                    },
-                };
-                s.queue(InputEvent {
-                    at,
-                    player: event.player,
-                    kind,
-                })?;
-            }
+            let mut holding = s.sim.as_ref().expect("checked ready").holding();
+            holding.retain(|event| match &event.kind {
+                InputKind::Pressed(name) => !still_held
+                    .iter()
+                    .any(|(p, a)| *p == event.player && a == name),
+                InputKind::Released(_) => false,
+                _ => true,
+            });
+            s.release_saved(holding)?;
             #[cfg(debug_assertions)]
             if s.reload_seeded(ReloadSeed::ReconcilePresses) {
+                let at = s.sim.as_ref().expect("checked ready").tick();
                 for (player, action) in still_held {
-                    s.queue(InputEvent {
+                    s.queue(crate::core::InputEvent {
                         at,
                         player: *player,
                         kind: InputKind::Pressed(action.clone()),
                     })?;
                 }
             }
-            s.nudged = true;
             Ok(())
         })
     }
