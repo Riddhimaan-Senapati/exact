@@ -135,20 +135,22 @@ for (const form of ['keys', 'devices']) test(`a refused load keeps the held fing
   } finally { await page.game.close(); }
 });
 
-for (const form of ['keys', 'devices']) test(`loading frees all fingers on a ${form} page`, async () => {
+for (const form of ['keys', 'devices']) test(`loading retires only earlier fingers on a ${form} page`, async () => {
   const page = await devicePage({ devices: form === 'devices', keys: {}, multiTouch: true });
   try {
     for (let id = 1; id <= 16; id++) finger(page, 'pointerdown', id);
     page.clear();
     const loading = page.game.load(new Uint8Array());
     assert.deepEqual(page.sent.map(m => m.type), ['load']);
-    await loading;
-    assert.deepEqual(page.sent.map(m => m.type), ['load']);
+    // Reuse both the slot and the pointer ID while the worker's reply is in flight.
+    finger(page, 'pointerup', 1);
     page.clear();
-    finger(page, 'pointerdown', 17);
-    for (let id = 1; id <= 16; id++) finger(page, 'pointerup', id);
-    finger(page, 'pointerup', 17);
-    assert.deepEqual(read[form](page), [[0, 'Down', 17], [0, 'Up', 17]]);
+    finger(page, 'pointerdown', 1);
+    await loading;
+    for (let id = 2; id <= 16; id++) finger(page, 'pointerup', id);
+    finger(page, 'pointermove', 1, 42);
+    finger(page, 'pointerup', 1);
+    assert.deepEqual(read[form](page), [[0, 'Down', 1], [0, 'Move', 42], [0, 'Up', 1]]);
     if (form === 'devices') assert.deepEqual(page.events().filter(e => e.name === 'Button').map(e => e[1]), [true, false]);
   } finally { await page.game.close(); }
 });

@@ -95,11 +95,10 @@ export async function open(canvas, options = {}) {
   PAGE_KEYS_SETUP
   /* PAGE_KEYS */
   const postInput = (kind, e) => request('input', { kind, at: Number.isFinite(e?.timeStamp) ? e.timeStamp : performance.now() }).catch(failure);
-  // A multi-touch page sends each pointer in the slot it keeps, by `ContactSlot`'s names.
-  const SLOTS = ['First', 'Second', 'Third', 'Fourth', 'Fifth', 'Sixth', 'Seventh', 'Eighth', 'Ninth', 'Tenth', 'Eleventh', 'Twelfth', 'Thirteenth', 'Fourteenth', 'Fifteenth', 'Sixteenth'], slots = [];
+  const SLOTS = ['First', 'Second', 'Third', 'Fourth', 'Fifth', 'Sixth', 'Seventh', 'Eighth', 'Ninth', 'Tenth', 'Eleventh', 'Twelfth', 'Thirteenth', 'Fourteenth', 'Fifteenth', 'Sixteenth'], slots = MULTI_TOUCH && Array(SLOTS.length).fill(null);
   const contact = (id, pointer, phase) => {
-    const held = slots.indexOf(phase === 'Down' ? null : id), slot = held < 0 ? slots.length : held;
-    slots[slot] = ['Up', 'Cancel'].includes(phase) ? null : id;
+    const slot = phase === 'Down' ? slots.indexOf(null) : slots.findIndex(item => item?.id === id);
+    slots[slot] = ['Up', 'Cancel'].includes(phase) ? null : slots[slot] ?? { id };
     return { name: 'Contact', 0: { name: SLOTS[slot] }, 1: { ...pointer, phase: { name: phase } } };
   };
   const cancel = (id, e) => { const pointer = contacts.get(id); if (!pointer) return; contacts.delete(id); postInput(MULTI_TOUCH ? contact(id, pointer, 'Cancel') : { name: 'Pointer', 0: { ...pointer, phase: { name: 'Cancel' } } }, e); };

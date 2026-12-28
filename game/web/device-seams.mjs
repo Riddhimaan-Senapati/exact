@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { poll } from './gamepad.mjs';
 
 export const DEVICE_PAGE = game => `const keys = {}, target = options.keyTarget ?? canvas, device = (event, e) => request('device', { ${game.pointerLock ? 'event: {...event, world}' : 'event'}, at: Number.isFinite(e?.timeStamp) ? e.timeStamp : performance.now() }).catch(${game.gamepad ? 'error => !error.reported && report(error)' : 'failure'});
-  // Each admitted key is owed its up. One pointer owns its contact and button chord until up, cancel or lost capture.
 ${game.touch ? TOUCH_PAGE : ''}${game.pointerLock ? pointerPage(game.wheel, game.touch) : game.wheel ? localWheelPage() : ''}${game.multiTouch ? CONTACTS_PAGE : ''}${game.gamepad ? 'let gamepads, padAt = -Infinity;\n  ' : ''}let owner = null, last = [0, 0], pressed = 0, touch = false;
   const release = e => { ${game.pointerLock ? 'settle(suspended ? "suspend" : "loss"); absolute = false; ' : ''}${game.touch ? 'contacts.clear(); ' : ''}${game.multiTouch ? 'slots.fill(null); ' : ''}held.clear(); owner = null; pressed = 0; BRIDGE && buttons.clear(); device({ name: 'Focus', 0: false }, e); ${game.gamepad ? 'gamepads?.reset(); ' : ''}};
   const ours = event => !outside(event) && !event.ctrlKey && !event.metaKey && !event.altKey && !/^(Tab|F\\d+)$/.test(event.code);
@@ -52,12 +51,12 @@ const CONTACTS_PAGE = `  const slots = Array(16).fill(null);
     } else if (slot < 0) return;
     const at = [event.clientX, event.clientY];
     point(phase < 3 || (name === 'pointercancel' && at.every(Number.isFinite)) ? at : slots[slot].at, slot << 2 | phase, event);
-    slots[slot] = phase > 1 ? null : {id: event.pointerId, at};
+    if (phase > 1) slots[slot] = null;
+    else (slots[slot] ??= {id: event.pointerId}).at = at;
     return true;
   };
   `;
-// Only a down can assign a finger. A null mapping there keeps the original
-// contact path for a game that already has a stick or a picking gesture.
+// A null mapping on down leaves the finger to the game's existing gesture.
 const TOUCH_PAGE = `  const virtualTouch = (event, phase) => {
     const id = event.pointerId, previous = contacts.get(id);
     if (!previous && (owner === id || event.pointerType !== 'touch')) return false;
@@ -160,8 +159,7 @@ ${withWheel ? "      if (captured) canvas.addEventListener('wheel', wheel, {pass
     }, reject); }
     catch (error) { reject(error); }
   };
-  // Only a mouse's click asks for capture: a touch or a pen plays the field without it. A click names its pointer where the
-  // browser's click is a pointer event; elsewhere the canvas's last pointer down does.
+  // Browsers without pointer clicks need the preceding down to tell a mouse from a touch.
   let pressedBy = 'mouse';
   listen(canvas, 'pointerdown', e => { pressedBy = e.pointerType || ''; });
   listen(canvas, 'click', e => { if ((e.pointerType || pressedBy) === 'mouse') grab(); });
@@ -191,8 +189,7 @@ const PAD_CASES = `else if (Object.hasOwn(padCalls, name)) {
 const TOUCH_WORKER = `
 const touched = new Map(), actionTimes = new Map();
 let focusAt = -Infinity, latest = -Infinity;
-// Focus loss follows all admitted input. A delayed sample cannot cross that
-// boundary or release an action before its other holders have let go.
+// Keep late samples on their side of focus loss and releases after the last holder.
 const orderedTime = (event, time) => {
   if (event.world !== world) return time;
   let at = Math.max(time, focusAt);
@@ -244,10 +241,14 @@ export function deviceSeams(sources, game) {
   assert(!game.touch || (game.devices && game.pointerLock), 'virtual controls require devices: true and export_devices!(bindings(), motion) or pointer');
   assert(!game.multiTouch || !game.pointerLock, 'multiTouch and captured look do not share a page; fix: remove multiTouch from page.mjs and map fingers with export_virtual_controls!(), or export devices without motion or pointer');
   const own = [];
-  if (game.multiTouch) own.push(['./host.mjs', "request('load', { bytes })", `request('load', { bytes }).then(state => {
-    ${game.devices ? 'slots.fill(null); owner = null; pressed = 0;' : 'contacts.clear(); slots.length = 0;'}
+  if (game.multiTouch) own.push(['./host.mjs', "bytes => request('load', { bytes })", `async bytes => {
+    const before = slots.slice(), state = await request('load', { bytes });
+    for (const [i, slot] of before.entries()) if (slot && slots[i] === slot) {
+      slots[i] = null;
+      ${game.devices ? 'if (owner === slot.id) { owner = null; pressed = 0; }' : 'contacts.delete(slot.id);'}
+    }
     return state;
-  })`]);
+  }`]);
   const whole = ([id, seam, text]) => [id, game.devices ? seam : sources[id].match(new RegExp(`^ *${seam.replaceAll('*', '\\*')}\\n`, 'm'))?.[0] ?? seam, text];
   if (game.touch) own.push(['./host.mjs', 'workerOptions.origin = performance.timeOrigin;', 'delete workerOptions.touch; workerOptions.origin = performance.timeOrigin;']);
   if (game.devices) {
