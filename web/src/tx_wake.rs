@@ -77,7 +77,11 @@ if(!i)return Promise.reject(Error('Region integrity check failed: '+path));\
 return verifiedRegion(path,i);}};"
     );
     boot_body.replace_range(start..start + loader.len(), &load_region_merkle);
-    boot_body.push_str("return {runLink:regionRunLink,onEntryChange:regionEntryChange};");
+    // Replay first runs after this module loads. Keep it out of the inline script.
+    boot_body
+        .push_str("return {runLink:regionRunLink,onEntryChange:regionEntryChange,replay(vs,q,ev){");
+    boot_body.push_str(&replay(plan, true));
+    boot_body.push_str("}};");
     // This page's markup lacks most static keys. The router finds focus and scroll boxes by them.
     // Only the guard at the adoption site belongs to the patcher. App text can contain it too,
     // and a page with the text of that site stays awake.
@@ -172,6 +176,11 @@ pub(crate) const CLOSED: &str = "[inert],:disabled:not(fieldset)";
 /// The same for a press before the page wakes, which leaves a link to the browser.
 pub(crate) const CLOSED_OR_LINK: &str = "a,[inert],:disabled:not(fieldset)";
 
+// Even a pointerdown can replace the form before the browser sends its body.
+pub(crate) const LISTEN: &str = "on=(t,k,f)=>t.addEventListener(k,e=>{\
+const n=e.submitter||e.target.closest?.('button,input,textarea,select,form');\
+if(n?.formMethod!=='post'&&!(n?.form||n)?.matches('form[method=post i]'))f(e)},sig)";
+
 /// Restore edits before the actions that read them. An event still on its way to a field
 /// needs no replay. A cancelled click needs the browser to run the button's command too.
 const REPLAY: &str = "for(const[n,k,p,v]of vs){if(!r.contains(n))continue;if(n[p]!==v)n[p]=v;if(n.model!==v)for(const[t,e]of k)e.eventPhase||ev(n,t);}\
@@ -206,7 +215,7 @@ if(!q.ok)throw Error(p);\
 const u=URL.createObjectURL(new Blob([await q.arrayBuffer()],{type:'text/javascript'}));\
 try{return await import(u);}finally{URL.revokeObjectURL(u)}}\
 let mp,api,aw=0,t,w=250;const dirty=new Map(),q=[],ac=new AbortController(),sig={capture:1,signal:ac.signal},\
-on=(t,e,f)=>t.addEventListener(e,f,sig),\
+/*listen*/,\
 inp='input,textarea,select',btn='button,[role=\"button\"],[role=\"tab\"]/*widgets*/',\
 hold=(e,k,t)=>{e.preventDefault();e.stopPropagation();q.push([k,t,e]);go()},\
 ev=(n,t)=>n.dispatchEvent(new Event(t,{bubbles:1,cancelable:1})),\
@@ -218,7 +227,7 @@ pre=(e,s)=>{if(e.target?.closest?.(s))load().catch(()=>{})},\
 wake=()=>load().then(fn=>{if(api)return api;aw=1;ac.abort();\
 /*held*/\
 api=fn(r,verifiedRegion,iu);\
-/*replay*/\
+api.replay(vs,q,ev);\
 return api;}),nv=self.navigation;\
 on(r,'pointerdown',e=>{/*out*/pre(e,'a,'+btn+','+inp)});\
 on(r,'focusin',e=>pre(e,inp));\
@@ -228,9 +237,9 @@ on(r,'click',e=>{const t=e.target?.closest?.(btn);if(!t||/*closed*/)return;/*poi
 on(r,'submit',e=>hold(e,1,e.target));\
 const tr=e=>{if(e.navigationType==='traverse')wake().then(b=>b.onEntryChange(e),()=>location.reload());};\
 if(nv){\
-on(nv,'navigate',e=>{if(!r.isConnected||!e.canIntercept||e.hashChange||e.downloadRequest!==null||!/^push|replace$/.test(e.navigationType))return;\
-const a=e.sourceElement?.closest('a'),u=new URL(e.destination.url);\
-if(a?.matches('/*native-link*/')||u.origin!==location.origin)return;/*external*/\
+on(nv,'navigate',e=>{if(!r.isConnected||!e.canIntercept||e.hashChange||e.formData||e.downloadRequest!==null||!/^push|replace$/.test(e.navigationType))return;\
+const a=e.sourceElement,u=new URL(e.destination.url);\
+if(u.origin!==location.origin||a?.formMethod==='post'||a?.matches('/*native-link*/'))return;/*external*/\
 /*leave*/e.intercept({focusReset:'manual',scroll:/*scroll*/,async handler(){try{const b=await wake();e.signal.throwIfAborted();await b.runLink(e,u,a);}catch{if(!e.signal.aborted)location.reload();}}});});\
 on(nv,'currententrychange',tr);\
 }else on(self,'popstate',()=>tr({navigationType:'traverse'}));\
@@ -239,6 +248,7 @@ on(nv,'currententrychange',tr);\
     let script = script
         .replace("/*address*/", &crate::tx_opt::door_address(plan, true))
         .replace("/*held*/", HELD_EDITS)
+        .replace("/*listen*/", LISTEN)
         .replace(
             "/*closed*/",
             &Inert::for_plan(plan).closest("t", CLOSED_OR_LINK),
@@ -256,7 +266,6 @@ on(nv,'currententrychange',tr);\
                     crate::disclosure::PRESSED,
                 )),
         )
-        .replace("/*replay*/", &replay(plan, true))
         .replace("/*note*/", NOTE_EDIT)
         .replace("/*native-link*/", crate::routes::NATIVE_LINK)
         .replace("/*out*/", &external_guard(plan, "e.target?.closest?.('a')"))

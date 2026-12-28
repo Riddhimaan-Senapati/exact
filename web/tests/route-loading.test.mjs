@@ -123,6 +123,28 @@ test('the door without press listeners also falls back without either capability
   await nativeDoor(site, 'navigation', false);
 }, 10000);
 
+for (const cold of [true, false]) {
+  test(`the browser posts a form ${cold ? 'before' : 'after'} the first link`, async () => {
+    await drive('chromium', release, async ({page, open, arrived}) => {
+      if (!cold) {
+        await open.click();
+        await arrived();
+      }
+      const posted = page.waitForRequest(request => request.method() === 'POST', {timeout: 4000});
+      await page.evaluate(cold => {
+        const form = document.createElement('form');
+        form.method = 'post';
+        form.action = cold ? '/items/one' : '/submit';
+        form.innerHTML = '<input name="note" value="first draft"><button>Save</button>';
+        document.body.append(form);
+        if (cold) form.submit();
+        else form.querySelector('button').click();
+      }, cold);
+      assert.equal((await posted).postData(), 'note=first+draft');
+    });
+  }, 10000);
+}
+
 test('the native fallback check refuses an unguarded press door', () =>
   assert.rejects(() => nativeDoor(literal, 'navigation', true,
     html => replaceOnce(html, literalDoorGuard, '')),

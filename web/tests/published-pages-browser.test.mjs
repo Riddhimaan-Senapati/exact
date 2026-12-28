@@ -929,6 +929,20 @@ component Detail:
 });
 
 const storefront = readFileSync(join(import.meta.dir, 'fixtures/storefront/app.contract'), 'utf8');
+for (const path of ['/', '/order']) {
+  published(`a form can post before the first action on ${path}`, 'post-form', storefront, path, async page => {
+    const posted = page.waitForRequest(request => request.method() === 'POST');
+    await page.evaluate(() => {
+      const form = document.createElement('form');
+      form.action = '/catering';
+      form.innerHTML = '<button formmethod="post" name="order" value="one">Send</button>';
+      document.body.append(form);
+    });
+    await page.getByRole('button', {name: 'Send', exact: true}).click();
+    expect((await posted).postData()).toBe('order=one');
+  });
+}
+
 const column = '    column navigationKey="main" navigate=goTo:\n';
 if (storefront.split(column).length !== 2) throw new Error('the storefront has another root');
 published('a link in an app that loads the router later keeps the pages below', 'later-router',
