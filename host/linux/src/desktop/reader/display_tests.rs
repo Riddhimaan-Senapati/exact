@@ -13,6 +13,9 @@ const APP: &str = r#"component App:
   state said = "nothing"
   action loaded:
     loads = loads + 1
+  action follow(e: FrameNavigation):
+    said = `${e.url} to ${e.destination}`
+    preventDefault()
   action heard(text: string):
     said = text
   action post:
@@ -26,7 +29,7 @@ const APP: &str = r#"component App:
   view:
     scroll width="100%" height="100%":
       text "Above"
-      iframe id="mail" "/mail.html" sandbox="" load=loaded width="100%"
+      iframe id="mail" "/mail.html" sandbox="" load=loaded navigate=follow width="100%"
       text `Loads ${loads}`
       iframe id="deck" "/deck.html" sandbox="allow-scripts" message=heard close=finished width="100%"
       text `Said ${said}`
@@ -36,7 +39,7 @@ const APP: &str = r#"component App:
       column height=600 flex-shrink=0
         text "End"
 "#;
-const MAIL: &str = r#"<style>body{margin:0;height:60px;background:#00ff00}</style><body><script>document.body.style.background = "red"</script>"#;
+const MAIL: &str = r#"<style>body{margin:0;height:60px;background:#00ff00}</style><body><a href="https://example.invalid/read" tabindex="-1">Read</a><script>document.body.style.background = "red"</script>"#;
 const DECK: &str = r#"<style>body{margin:0;height:80px;background:#0000ff}</style><input style="width:90%;height:30px" onfocus="parent.postMessage('focus', '*')" onkeydown="if (event.key == 'x') parent.postMessage('typed', '*')"><script>
 addEventListener("mousedown", () => parent.postMessage("press", "*"));
 addEventListener("message", event => { if (event.source !== null) return; if (event.data == "finish") return close(); parent.postMessage("heard " + event.data, "*"); location = "about:blank"; });
@@ -186,6 +189,11 @@ fn seeded_documents_show_between_native_text_and_talk_with_the_app() {
         until("the passive page", || colour(&mail) == [0, 255, 0]).await;
         until("the page with scripts", || colour(&deck) == [0, 0, 255]).await;
 
+        input(&window, Some((&mail, 10., 10.)), &["click", "1"]).await;
+        says("Said about:blank to https://example.invalid/read").await;
+        assert_eq!(colour(&mail), [0, 255, 0]);
+        says("Loads 1").await;
+
         input(&window, Some((&deck, 300., 60.)), &["click", "1"]).await;
         says("Said press").await;
 
@@ -296,14 +304,7 @@ struct Tab {
 
 impl Tab {
     fn new(app: Rc<App>, address: &str, sandbox: &str) -> Self {
-        Self::open(
-            app,
-            address,
-            Page::Web {
-                sandbox: sandbox.into(),
-                listens: true,
-            },
-        )
+        Self::open(app, address, Page::Web(sandbox.into()))
     }
 
     fn open(app: Rc<App>, address: &str, page: Page) -> Self {
@@ -321,6 +322,7 @@ impl Tab {
         mount.root.set_size_request(400, 60);
         let target = exact_scene::Target::new(1, 1, 1);
         let grant = Grant {
+            listens: matches!(page, Page::Web(_)),
             visit: 1,
             session: 1,
             target,

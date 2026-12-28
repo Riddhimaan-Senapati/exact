@@ -54,14 +54,9 @@ fn seeded_reader_reports_load_once_after_the_first_accepted_measurement() {
     host.frame().unwrap();
     let page = host.find("page").unwrap();
     let count = host.find("count").unwrap();
-    let (target, resource, source) = host.engine().webview_grant(page).unwrap();
-    let grant = Grant {
-        visit: 1,
-        session: host.snapshot().header.session,
-        target,
-        resource,
-        source,
-    };
+    let docs = Documents::default();
+    let grant = docs.packet(&host.surface(), 1, page, 240).unwrap().grant;
+    assert!(!grant.listens);
     let mount = Arc::new(AtomicBool::new(false));
     let measure = |receipt: &Arc<AtomicBool>, width| Measurement {
         delivered: Arc::downgrade(receipt),
@@ -135,14 +130,9 @@ fn seeded_reader_commands_reach_a_web_page_and_its_events_reach_the_app() {
     ];
     assert_eq!(host.take_asks(), asks.map(|ask| (page, ask)));
 
-    let (target, resource, source) = host.engine().webview_grant(page).unwrap();
-    let grant = Grant {
-        visit: 1,
-        session: host.snapshot().header.session,
-        target,
-        resource,
-        source,
-    };
+    let docs = Documents::default();
+    let grant = docs.packet(&host.surface(), 1, page, 240).unwrap().grant;
+    assert!(grant.listens);
     let mount = Arc::new(AtomicBool::new(false));
     let mut tell = |event, error, message: &str| {
         let told = Told {

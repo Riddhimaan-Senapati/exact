@@ -64,6 +64,8 @@ fn seeded_a_window_opens_with_the_documents_and_pages_it_can_show() {
             1,
         ),
         (format!(r#""{data}" sandbox="""#), 0),
+        (format!(r#""{data}" sandbox="" navigate=stopped"#), 0),
+        (r#""/note.html" sandbox="" navigate=moved"#.into(), 1),
         (
             r#""/note.html" sandbox="" frame-sizing="content-height" max-height=90 data-kind="mail""#.into(),
             1,
@@ -133,9 +135,11 @@ fn seeded_a_window_refuses_a_page_it_cannot_show() {
         let plan = check(&format!(r#""{web}" sandbox="allow-scripts" {handler}"#));
         refused(&plan, handler.split('=').next().unwrap());
     }
-    // Only a web page goes somewhere, and it follows a link at once.
+    // A passive document can report a pressed link. Only a web page has a history.
     let note = r#""note.html" sandbox="""#;
-    for event in ["navigate", "currententrychange", "navigateerror"] {
+    let scripted = check(r#""note.html" sandbox="allow-scripts" message=received navigate=moved"#);
+    refused(&scripted, "only on passive documents");
+    for event in ["currententrychange", "navigatesuccess", "navigateerror"] {
         let plan = check(&format!("{note} {event}=moved"));
         refused(&plan, &format!("`{event}=` only of a web page"));
     }

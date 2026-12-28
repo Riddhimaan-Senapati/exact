@@ -2,8 +2,8 @@
 use super::{api, backend::Surface, entry, Action};
 use crate::host::asks::{Ask, Told};
 use exact_core_engine::CoreEngine;
-use exact_core_plan::{handles, node_bindings, vocab::PropId, BindingKey, FRAME_EVENTS};
-use exact_plan::NodesId;
+use exact_core_plan::{node_bindings, vocab::PropId, BindingKey, FRAME_EVENTS};
+use exact_plan::{EventKind::Navigate, NodesId};
 use futures_channel::oneshot;
 use gtk4::{glib, prelude::*, Label, Overlay, Widget};
 use std::{
@@ -27,9 +27,8 @@ mod webkit;
 enum Page {
     /// HTML of the app. Its scripts run with `allow-scripts`.
     Document { html: Arc<str>, scripts: bool },
-    /// An address on the web with its `sandbox`. It keeps cookies with `allow-same-origin`. The
-    /// app can listen to where the page goes.
-    Web { sandbox: Arc<str>, listens: bool },
+    /// A web page keeps cookies with `allow-same-origin` in its sandbox.
+    Web(Arc<str>),
     #[cfg(feature = "guest-trial")]
     Bundle(Arc<bundle::Bundle>),
 }
@@ -72,25 +71,25 @@ impl Documents {
             return None;
         }
         let (target, resource, source) = host.engine.webview_grant(node)?;
+        let plan = host.engine.plan();
+        let site = plan.node(NodesId(resource - 1));
+        let mut events = site.handlers.iter().map(|id| plan.handler(id).event);
         let page = self.0.get(&resource).cloned().or_else(|| {
-            let plan = host.engine.plan();
             let sandbox = sandbox(plan, resource);
-            let site = plan.node(NodesId(resource - 1));
             if exact_core_link::reader::web_page(plan, &site) {
-                let listens = FRAME_EVENTS[1..].iter().any(|&e| handles(plan, &site, e));
-                let sandbox = sandbox.into();
-                return Some(Page::Web { sandbox, listens });
+                return Some(Page::Web(sandbox.into()));
             }
             let (html, scripts) = (inline(&source)?.into(), scripts(sandbox));
             Some(Page::Document { html, scripts })
         });
         let page = page.filter(|page| match page {
             Page::Document { html, .. } => !html.contains('\0'),
-            Page::Web { .. } => true,
+            Page::Web(_) => true,
             #[cfg(feature = "guest-trial")]
             Page::Bundle(bundle) => bundle.0.entry == *source,
         });
         let grant = Grant {
+            listens: events.any(|e| FRAME_EVENTS[1..].contains(&e)),
             visit,
             session: scene.header.session,
             target,
@@ -156,6 +155,7 @@ pub(super) struct Packet {
 
 #[derive(Clone)]
 pub(super) struct Grant {
+    listens: bool,
     visit: u64,
     session: u64,
     target: exact_scene::Target,
@@ -568,7 +568,7 @@ impl Mount {
         };
         match (ask, &load.page) {
             (Ask::Post(text), Some(Page::Document { scripts: true, .. })) => load.post(text),
-            (Ask::Reload { whole }, Some(Page::Web { .. })) if !load.failed.get() => {
+            (Ask::Reload { whole }, Some(Page::Web(_))) if !load.failed.get() => {
                 if let (Some(view), Ok(webkit)) = (load.view(), self.app.webkit()) {
                     load.restore(&webkit);
                     webkit.reload(&view, whole);
@@ -576,7 +576,7 @@ impl Mount {
             }
             // A document has no cache. To load it again is to open another one.
             (Ask::Reload { .. }, _) => self.again(&load, load.site.asked()),
-            (ask, Some(Page::Web { .. })) => self.travel(&load, ask),
+            (ask, Some(Page::Web(_))) => self.travel(&load, ask),
             _ => {}
         }
     }
@@ -614,7 +614,7 @@ struct Load {
 }
 impl Load {
     fn web(&self) -> bool {
-        matches!(self.page, Some(Page::Web { .. }))
+        matches!(self.page, Some(Page::Web(_)))
     }
 
     fn resize(self: &Rc<Self>, size: Size) {
@@ -740,7 +740,7 @@ async fn start(webkit: Rc<WebKit>, owner: &Weak<Load>, page: Page) -> Option<()>
                 ),
             );
         }
-        Page::Web { sandbox, .. } => {
+        Page::Web(sandbox) => {
             let network = app.network(&webkit, has(&sandbox, "allow-same-origin"))?;
             let content = webkit.content();
             // The page gets the flags that the attribute gives a frame.
@@ -934,8 +934,7 @@ fn secure(address: &str) -> bool {
     origin(address).is_some_and(|origin| origin.starts_with("https:"))
 }
 
-/// The page stays at its own address. A link that the person presses opens in their browser when
-/// it leads elsewhere.
+/// A pressed link out of the page opens in the browser unless the document reports it to the app.
 fn navigation(webkit: &Rc<WebKit>, view: &Widget, owner: &Weak<Load>, expected: String) {
     let first = Cell::new(true);
     let (webkit, owner) = (webkit.clone(), owner.clone());
@@ -994,7 +993,11 @@ fn navigation(webkit: &Rc<WebKit>, view: &Widget, owner: &Weak<Load>, expected: 
         }
         let web = origin(&step.address).is_some();
         if step.gesture && step.link && web && !(load.web() && home(&step.address)) {
-            (load.app.browse)(&step.address);
+            if load.web() || !load.grant.listens {
+                (load.app.browse)(&step.address);
+            } else if kind == webkit::NAVIGATION && !step.redirect {
+                load.tells(Navigate, step.address, Default::default());
+            }
             return allow(false);
         }
         let inside = web || step.address.starts_with("about:");
@@ -1020,8 +1023,7 @@ fn navigation(webkit: &Rc<WebKit>, view: &Widget, owner: &Weak<Load>, expected: 
 /// Show the new window of a page with `allow-popups` in the browser of the person, once they have
 /// pressed something. A form that posts what they wrote opens nothing, since an address leaves it out.
 fn open(load: &Load, step: &webkit::Step) {
-    let allowed =
-        matches!(&load.page, Some(Page::Web { sandbox, .. }) if has(sandbox, "allow-popups"));
+    let allowed = matches!(&load.page, Some(Page::Web(sandbox)) if has(sandbox, "allow-popups"));
     if allowed && step.gesture && step.get && origin(&step.address).is_some() {
         (load.app.browse)(&step.address);
     }

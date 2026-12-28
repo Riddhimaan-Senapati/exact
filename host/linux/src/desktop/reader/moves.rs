@@ -256,6 +256,12 @@ impl Load {
 
     /// Where the page is. While another one is on its way, WebKit gives the address of that.
     fn here(&self) -> Option<Place> {
+        if !self.web() {
+            return Some(Place {
+                url: "about:blank".into(),
+                ..Default::default()
+            });
+        }
         let view = self.view()?;
         if loads(&view) && !self.moves.arrived.get() {
             return None;
@@ -376,21 +382,15 @@ impl Load {
         self.tells(Navigateerror, String::new(), (error, message));
     }
 
-    fn tells(&self, event: EventKind, destination: String, why: (&'static str, String)) {
-        if !matches!(self.page, Some(Page::Web { listens: true, .. })) {
+    pub(super) fn tells(&self, event: EventKind, destination: String, why: (&'static str, String)) {
+        if !self.grant.listens || (!self.web() && event != Navigate) {
             return;
         }
         let moves = &self.moves;
-        let last = moves.last.borrow().clone();
-        let here = self.here().unwrap_or(match self.failed.get() {
-            // The history has ended with the page.
-            true => Place {
-                back: false,
-                forward: false,
-                ..last
-            },
-            false => last,
-        });
+        let mut here = self.here().unwrap_or_else(|| moves.last.take());
+        if self.failed.get() {
+            (here.back, here.forward) = (false, false);
+        }
         moves.last.replace(here.clone());
         let (error, message) = why;
         let told = Told {
