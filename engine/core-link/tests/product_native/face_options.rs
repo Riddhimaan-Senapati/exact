@@ -130,6 +130,12 @@ fn numeric_transition_selects_only_the_apple_text_reader() {
     };
     let plan = page(r#"-exact-content-transition="numeric-countdown""#);
     for (plan, expected) in [(&plan, true), (&page(""), false)] {
+        let archive = exact_core_link::archive_code(plan);
+        assert_eq!(
+            archive.links(exact_plan::code_links::NUMERALS),
+            expected,
+            "{archive}"
+        );
         for product in [
             exact_core_link::emit_uikit(plan, false, false, true, false),
             exact_core_link::emit_appkit(plan, false, false, true, false),

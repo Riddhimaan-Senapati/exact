@@ -126,6 +126,7 @@ fn changes_colours(plan: &Plan) -> bool {
 
 /// The code storage and evaluator features an archive needs for this plan.
 pub fn archive_code(plan: &Plan) -> exact_plan::code_links::Archive {
+    use exact_core_plan::BindingKey;
     exact_plan::code_links::Archive {
         paged: plan.needs_code_paging(),
         defaults: !plan.declared_defaults().is_empty(),
@@ -147,6 +148,10 @@ pub fn archive_code(plan: &Plan) -> exact_plan::code_links::Archive {
         text_language: exact_core_plan::text_language(plan),
         text_size_limit: exact_core_plan::text_size_limit(plan),
         decoration_ink: exact_core_plan::decoration_ink(plan),
+        numerals: plan
+            .bindings
+            .iter()
+            .any(|b| b.is_style(exact_kernel_style::StyleId::ContentTransition)),
         accent_roles: predicates::follows_accent(plan),
         theme_modes: changes_colours(plan),
         dials: plan.has_dials(),

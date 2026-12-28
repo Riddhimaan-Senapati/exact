@@ -62,6 +62,11 @@ On iOS and macOS, let the changed digits roll in the direction of the change. Us
 The label grows to fit the new value, and VoiceOver reads one name. Reduce
 Motion shows the new number immediately.
 
+Put the transition on a separate, nonselectable text beside the button.
+A button title, a pressable text and a text inside another text cannot roll.
+For a formatted value such as `$1,000` or `99%`, the first number determines
+the direction. Use the reader's decimal and grouping separators.
+
 ```contract
 component App:
   state goal = 99

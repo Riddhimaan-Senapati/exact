@@ -1440,18 +1440,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                         numeric: {
                             let bits = u32::from(text.face.numeric);
                             #[cfg(exact_numerals)]
-                            let bits = {
-                                use exact_core::style_ir::{StylePropId, StyleValue};
-                                match computed_style
-                                    .as_deref()
-                                    .and_then(|s| s.extension(StylePropId::CONTENT_TRANSITION))
-                                {
-                                    Some(StyleValue::Keyword(mode)) => {
-                                        bits | (u32::from(mode) << 6)
-                                    }
-                                    _ => bits,
-                                }
-                            };
+                            let bits = bits | (u32::from(t.content_transition()) << 6);
                             bits
                         },
                         family: text.face.family.into(),

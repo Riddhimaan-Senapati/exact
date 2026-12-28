@@ -83,3 +83,38 @@ fn symbols_and_capitals_inherit_while_texts_are_drawn_with_their_own_tightening(
         assert_eq!(engine.run(), Verdict::Accepted);
     }
 }
+
+#[test]
+#[cfg(exact_typography)]
+fn texts_are_drawn_with_the_new_numeric_transition_when_only_its_mode_changes() {
+    let plan = compile(
+        r#"component App:
+  state selected = false
+  action toggle:
+    selected = !selected
+  view:
+    column:
+      button "Toggle" press=toggle testId="toggle"
+      text "99" testId="goal" -exact-content-transition=(selected ? "numeric" : "none")
+      text "99" testId="timer" -exact-content-transition=(selected ? "numeric-countdown" : "numeric")
+"#,
+    );
+    let mut inputs = host(sample_at(402., 874.).viewport());
+    inputs.column = exact_core_plan::StyleColumn::Ios;
+    let mut links = exact_core_link::dynamic_images(inputs.column);
+    links.native = Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST);
+    let mut engine = CoreEngine::selected(&plan, 1, inputs, links).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    let button = node_id(&mut engine, "toggle");
+    for mode in [0, 1, 0] {
+        sync_snapshot(&mut engine, &mut scene);
+        for (id, expected) in [("goal", mode), ("timer", mode + 1)] {
+            let node = node_id(&mut engine, id);
+            let style = scene.row::<exact_scene::TextStyle>(node);
+            assert_eq!(style.map_or(0, |(s, _)| s.numeric >> 6), expected, "{id}");
+        }
+        engine.post(exact_engine_api::Event::Press { node: button });
+        assert_eq!(engine.run(), Verdict::Accepted);
+    }
+}

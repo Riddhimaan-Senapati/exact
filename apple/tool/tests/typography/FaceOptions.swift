@@ -150,6 +150,13 @@ extension MultilineLineHeightMain {
         "numeric speech")
       return number.bounds.width
     }
+    for (text, value) in [
+      ("$100", 100.0), ("1,000", 1000), ("99%", 99), ("−12.5 of 20", -12.5), ("01:00", 1),
+    ] {
+      check(NumericText.value(text, locale: Locale(identifier: "en_US")) == value, text)
+    }
+    check(NumericText.value("-1.234,5", locale: Locale(identifier: "de_DE")) == -1234.5, "decimal")
+    check(NumericText.value("none") == nil, "no digits")
     let two = update("99", nil)
     let first = number.digits!
     check(!first.rootView.rolls, "numeric mount")

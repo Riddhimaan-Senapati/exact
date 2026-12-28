@@ -188,6 +188,7 @@ fn readers(plan: &str) -> Selection {
             text_language: true,
             text_size_limit: true,
             decoration_ink: true,
+            numerals: true,
             accent_roles: true,
             theme_modes: true,
             dials: general,

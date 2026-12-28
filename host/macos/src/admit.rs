@@ -258,6 +258,7 @@ pub(super) fn plan_refusals(
                 .is_style(exact_schema::StyleId::ContentTransition)
         }) && (node.node_type != NodeType::Text as u8
             || !leaf(id)
+            || !exact_apple_stamp::classify::numeric_label(&mounts, &node)
             || exact_core_plan::selectable_text::<{ u32::MAX }>(
                 plan,
                 id,
@@ -267,7 +268,7 @@ pub(super) fn plan_refusals(
             refuse(
                 "style.content_transition".into(),
                 "AppKit rolls digits on a single text element.".into(),
-                "Omit `-exact-content-transition` or use it on a text without children or selection.",
+                exact_apple_stamp::classify::NUMERIC_HINT,
             );
         }
         if is_origin
@@ -765,4 +766,33 @@ pub fn declaration_range(map: &contract::SourceMap, key: &str) -> Option<exact_d
         }
         _ => None,
     }
+}
+
+#[test]
+fn numeric_transition_requires_an_independent_label_on_both_hosts() {
+    let native = contract::compile(
+        "component App:\n  view:\n    button appearance=\"auto\":\n      text \"99\" -exact-content-transition=\"numeric\"\n",
+    ).unwrap_err();
+    let mut admissions = Vec::new();
+    for element in [
+        "text \"99\" role=\"button\" press=more",
+        "button press=more:\n      text \"99\"",
+        "text:\n      text \"99\"",
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  state n = 0\n  action more:\n    n = n + 1\n  view:\n    {element} -exact-content-transition=\"numeric\"\n"
+        )).unwrap();
+        let ios = exact_apple_tool::selection::style_refusals(&plan);
+        let (mac, _) = plan_refusals(&plan, Path::new("."), None, false, false, true);
+        admissions.push((
+            ios.iter().any(|(_, name)| *name == "content_transition"),
+            mac.iter()
+                .any(|r| r.key.as_deref() == Some("style.content_transition")),
+        ));
+    }
+    assert_eq!(admissions, [(true, true); 3]);
+    assert!(
+        native.message.contains("-exact-content-transition") && native.message.contains("beside"),
+        "{native}"
+    );
 }

@@ -114,6 +114,8 @@ pub struct Archive {
     pub text_size_limit: bool,
     /// Draw the lines of a text in a colour of their own.
     pub decoration_ink: bool,
+    /// Roll the digits of a numeric readout.
+    pub numerals: bool,
     /// Resolve the colour roles that follow `accent-color`.
     pub accent_roles: bool,
     /// Show the design in the modes of its axes.
@@ -123,7 +125,7 @@ pub struct Archive {
 }
 
 impl Archive {
-    fn markers(&mut self) -> [(&mut bool, &'static str); 22] {
+    fn markers(&mut self) -> [(&mut bool, &'static str); 23] {
         [
             (&mut self.defaults, "+defaults"),
             (&mut self.functions, FUNCTION_SUFFIX),
@@ -144,6 +146,7 @@ impl Archive {
             (&mut self.text_language, "+text-language"),
             (&mut self.text_size_limit, "+text-size-limit"),
             (&mut self.decoration_ink, "+decoration-ink"),
+            (&mut self.numerals, "+numerals"),
             (&mut self.accent_roles, "+accent-roles"),
             (&mut self.theme_modes, "+theme-modes"),
             (&mut self.dials, "+dials"),
@@ -179,6 +182,7 @@ impl Archive {
             TEXT_LANGUAGE => self.text_language,
             TEXT_SIZE_LIMIT => self.text_size_limit,
             DECORATION_INK => self.decoration_ink,
+            NUMERALS => self.numerals,
             ACCENT_ROLES => self.accent_roles,
             THEME_MODES => self.theme_modes || self.dials,
             DIALS => self.dials,
