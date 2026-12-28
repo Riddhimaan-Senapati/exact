@@ -63,9 +63,15 @@ impl Mailbox {
     }
 
     pub(crate) fn put(&self, mail: Mail) {
-        held(&self.mail).push(mail);
-        if let Some(wake) = held(&self.wake).as_ref() {
-            wake();
+        let mut queue = held(&self.mail);
+        // A pass after presentation can leave a stream waiting for its own wake.
+        let notify = queue.is_empty() || mail.streamed();
+        queue.push(mail);
+        drop(queue);
+        if notify {
+            if let Some(wake) = held(&self.wake).as_ref() {
+                wake();
+            }
         }
     }
 }

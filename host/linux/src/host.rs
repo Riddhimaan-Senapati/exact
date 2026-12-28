@@ -1060,8 +1060,8 @@ impl<
         self.calls.call(&call.source, args, answer);
     }
 
-    /// Call `wake` whenever something arrives for the session from another thread: the
-    /// loop that shows the session wakes and settles it.
+    /// Wake the display for the first waiting reply and each stream. Settle after installation
+    /// to cover replies that arrived before it.
     pub fn wake_with(&self, wake: Box<dyn Fn() + Send>) {
         self.mailbox.wake_with(wake);
     }

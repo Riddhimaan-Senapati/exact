@@ -3,8 +3,7 @@ mod support;
 use exact_linux::{Answer, Calls, Host};
 use exact_plan::Value;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 
 const PAGE: &str = r#"type Word = {
   word: string,
@@ -83,28 +82,24 @@ component App:
 }
 
 #[test]
-fn an_answer_given_later_from_another_thread_reaches_the_page() {
-    let kept = Kept::default();
-    let mut host = boot(&kept);
-    let woken = Arc::new(AtomicUsize::new(0));
-    let count = woken.clone();
-    host.wake_with(Box::new(move || {
-        count.fetch_add(1, Ordering::SeqCst);
-    }));
-    assert_eq!(shown(&mut host), ("waiting".into(), "waiting".into()));
-    assert_eq!(host.unanswered(), 2);
-    // In any order: the second function answers first.
-    kept.give("second", "two");
-    assert_eq!(
-        woken.load(Ordering::SeqCst),
-        1,
-        "the loop is woken for the answer"
-    );
-    assert_eq!(shown(&mut host), ("waiting".into(), "two".into()));
-    kept.give("first", "one");
-    assert_eq!(shown(&mut host), ("one".into(), "two".into()));
-    assert_eq!(host.unanswered(), 0);
-    assert_eq!(woken.load(Ordering::SeqCst), 2);
+fn seeded_replies_ready_together_wake_the_display_once() {
+    for together in [false, true] {
+        let kept = Kept::default();
+        let mut host = boot(&kept);
+        let (wake, wakes) = mpsc::channel();
+        host.wake_with(Box::new(move || wake.send(()).unwrap()));
+        assert_eq!(shown(&mut host), ("waiting".into(), "waiting".into()));
+        assert_eq!(host.unanswered(), 2);
+        kept.give("second", "two");
+        assert_eq!(wakes.try_recv(), Ok(()));
+        if !together {
+            assert_eq!(shown(&mut host), ("waiting".into(), "two".into()));
+        }
+        kept.give("first", "one");
+        assert_eq!(wakes.try_iter().count(), usize::from(!together));
+        assert_eq!(shown(&mut host), ("one".into(), "two".into()));
+        assert_eq!(host.unanswered(), 0);
+    }
 }
 
 #[test]
@@ -114,14 +109,4 @@ fn an_answer_dropped_without_being_given_fails_its_call() {
     drop(kept.0.lock().unwrap().remove("first"));
     assert_eq!(shown(&mut host), ("failed".into(), "waiting".into()));
     assert_eq!(host.unanswered(), 1);
-}
-
-/// The first test holds the host to delivering what a function gives: a function that
-/// keeps its answer leaves the page waiting, with the call counted as unanswered.
-#[test]
-fn seeded_a_function_that_keeps_its_answer_is_seen_waiting() {
-    let kept = Kept::default();
-    let mut host = boot(&kept);
-    assert_ne!(shown(&mut host).0, "one");
-    assert_eq!(host.unanswered(), 2);
 }
