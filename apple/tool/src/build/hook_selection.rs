@@ -74,6 +74,8 @@ impl SwiftHooks {
             || sheets && selection::listens(plan, exact_plan::EventKind::ExactDetentChange);
         self.selected_stop = self.live_routes()
             || navigation && selection::native_property(plan, &[PropId::NavigationSelectedDetent]);
+        self.sheet_stops = self.live_routes()
+            || sheets && exact_core_plan::native_tables::limits_sheet_stops(plan);
         self.route_sheet_sizes = plan.sheet_sizes().collect();
         self.window_split_acceptance = navigation && development && self.route_split;
         self.menu_interactions |= dynamic_core;

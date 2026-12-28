@@ -349,6 +349,11 @@ fn build_at(
             let color = enabled(selection::color_differentiation);
             sources.swift(color, "swift/ColorDifferentiation");
             sources.swift(enabled(selection::show_borders), "swift/VisibleBorders");
+            sources.sdk_swift(
+                own.config.uikit.resource_usage,
+                "resource-usage/ResourceUsage",
+                &sdk,
+            )?;
             sources.push(fold_sdk_source(&sdk)?);
         }
         own.config.uikit.leading_titles =
@@ -719,6 +724,7 @@ fn build_at(
             development,
             dynamic_core,
         );
+        own.config.uikit.sheet_stops = hooks.sheet_stops;
         own.config.uikit.activities &= declares_activities;
         let worker_engine = hooks.worker_engine_enabled(
             app_dir,

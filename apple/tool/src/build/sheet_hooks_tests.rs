@@ -584,7 +584,7 @@ component App:
             "-exact-detent-change=recordStop",
         );
     let observed = render(&listener, true);
-    assert!(observed.contains("declaredStopIDs(view, root)?.firstIndex(of: id)"));
+    assert!(observed.contains("sheetStopIds(view, root)?.firstIndex(of: id)"));
     assert!(observed.contains("old.index == index"));
     assert!(observed.contains("!snapshot.inert(root.node)"));
     assert!(observed.contains("node.flags & SceneFlag.disabled == 0"));
@@ -638,6 +638,85 @@ component App:
             .id,
         "lower-attr-value"
     );
+}
+
+#[test]
+fn only_a_page_that_limits_its_stops_links_their_change() {
+    let source = r#"
+routes nav:
+  home "/":
+    detail "/detail" modal detents="large 120" undimmed="120"
+component App:
+  state stop = ""
+  state editing = false
+  view:
+    main navigationKey=`${top(nav).id}` navigationBack="back":
+      for e in stack(nav) key=e.id:
+        if e.name == "detail":
+          column navigationKey=`${e.id}` navigationSelectedDetent=stop navigationDetent=(editing ? "large" : "120 large"):
+            text "Content"
+        else:
+          text "Home"
+"#;
+    let render = |source: &str| {
+        let plan = contract::compile(source).unwrap();
+        let mut hooks = super::super::super::SwiftHooks::default();
+        hooks.configure_window_hosts(&plan, true, false, false, false, false);
+        let mut emitted = String::new();
+        hooks.emit(&mut emitted);
+        (hooks.sheet_stops, emitted)
+    };
+    let (limits, swift) = render(source);
+    assert!(limits);
+    // The page owns one table of identifiers, the change and the report without a limit.
+    for part in [
+        r#"case 2: ids = [.large, .init("exact.route.2.pt.1")]"#,
+        "let ids = sheetStopIds(view, root) else",
+        "sheet.largestUndimmedDetentIdentifier.flatMap(stops.firstIndex(of:))",
+        "\n  limitSheetStops(view, root, sheet)\n}",
+        "if change.offered {",
+        "func limitSheetStops(",
+    ] {
+        assert_eq!(swift.matches(part).count(), 1, "{part}");
+    }
+    let listening = source
+        .replace(
+            "  view:",
+            "  action report(word: string):\n    stop = word\n  view:",
+        )
+        .replace(
+            "navigationSelectedDetent=stop",
+            "navigationSelectedDetent=stop -exact-detent-change=report",
+        );
+    let (_, swift) = render(&listening);
+    assert_eq!(swift.matches("func sheetStopIds(").count(), 1);
+    assert!(swift.contains("sheetStopIds(view, root)?.firstIndex(of: id)"));
+    assert!(swift.contains("if change.offered {"));
+    let plain = source.replace(r#" navigationDetent=(editing ? "large" : "120 large")"#, "");
+    let (limits, swift) = render(&plain);
+    assert!(!limits);
+    for part in ["sheetStopIds", "limitSheetStops", "offered", "sheet_stops"] {
+        assert!(!swift.contains(part), "{part}");
+    }
+    // An installed app without that code refuses an update that needs it.
+    let settings =
+        |source: &str| super::super::numbered_settings(&contract::compile(source).unwrap());
+    assert_eq!(settings(source).replace("limits\n", ""), settings(&plain));
+    assert_ne!(settings(source), settings(&plain));
+    // Without a request or an undimmed limit the page still links the change.
+    let bare = source
+        .replace(" navigationSelectedDetent=stop", "")
+        .replace(r#" undimmed="120""#, "");
+    let (_, swift) = render(&bare);
+    assert!(swift.contains("func routeSheetOptions(") && swift.contains("if change.offered {"));
+    assert!(!swift.contains("requestedSheetStop("));
+    let other = bare.replace(
+        "component App:",
+        "    notes \"/notes\" modal detents=\"medium large\" undimmed=\"medium\"\ncomponent App:",
+    );
+    let (_, swift) = render(&other);
+    assert!(swift.contains("func reportSheetInteraction("));
+    assert!(!swift.contains("requestedSheetStop("));
 }
 
 #[test]
