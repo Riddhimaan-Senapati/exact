@@ -211,6 +211,7 @@ final class Card: SceneControl {
     let page = SceneScroll(frame: CGRect(x: 0, y: 0, width: 300, height: 500))
     let shelf = SceneScroll(frame: CGRect(x: 0, y: 40, width: 300, height: 120))
     page.addSubview(shelf)
+    host.views[1] = shelf
     shelf.host = host
     shelf.tag = 1
     shelf.contentSize = CGSize(width: 875, height: 120)
@@ -241,9 +242,18 @@ final class Card: SceneControl {
         exit(3)
       }
     }
+    host.snapshot!.clips[1] = nil
+    for next in [nil, page] {
+      host.views[1] = next
+      shelf.contentOffset.x += 20
+      shelf.setNeedsLayout()
+      shelf.layoutIfNeeded()
+      precondition(shelf.layer.mask?.frame == shelf.bounds.insetBy(dx: 0, dy: -8))
+    }
     var node = ExactSceneNode()
     (node.node, node.width, node.height) = (2, 300, 120)
     host.snapshot!.nodes[2] = node
+    host.views[2] = shelf
     shelf.tag = 2
     host.clip(2, shelf)
     precondition(shelf.clipsToBounds && shelf.layer.mask == nil)
@@ -255,6 +265,7 @@ final class Card: SceneControl {
       var paint = ExactScenePaint()
       (paint.top, paint.right, paint.bottom, paint.left) = (2, 2, 2, 2)
       host.snapshot!.paints[1] = paint
+      host.views[2] = nil
       host.views[1] = shelf
       shelf.tag = 1
       host.style(1)
