@@ -154,6 +154,7 @@ object Native {
     }
 }
 
+const val KEYBOARD_MOTION = true
 const val KEY_SURFACES = false
 fun ExactCanvasView.commandKeys(id: Int, blur: Boolean) {}
 fun ExactCanvasView.keysNode(left: Boolean) = 0
