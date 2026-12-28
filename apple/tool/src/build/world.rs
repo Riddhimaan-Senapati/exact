@@ -204,14 +204,9 @@ pub fn world_surface_selector(plan: &exact_plan::Plan, default: &str) -> String 
 }
 
 pub(super) fn emit_view_hooks(out: &mut String, selection: &super::swift_hooks::SwiftHooks) {
-    let world_type = if selection.contact_surfaces.is_empty() {
-        "WorldView"
-    } else {
-        "TwoContactWorldView"
-    };
-    if selection.surfaces {
+    let surface = if selection.surfaces {
         out.push_str(&surface::swift_hooks(
-            world_type,
+            "WorldView",
             selection.surface_events,
             "acknowledgement == nil && !publication.unapplied && !applyingRevision",
             r#"
@@ -219,24 +214,19 @@ pub(super) fn emit_view_hooks(out: &mut String, selection: &super::swift_hooks::
     nativeInput(target, kind, value: value)
   "#,
         ));
-    }
-    let world_type = format!("{world_type}.self");
-    // A game beside the surfaces keeps the view that its world hears.
-    let drawn = format!(
-        "drawsSurface(worldSurface(snapshot?.row(id, .site))) ? SurfaceView.self : {world_type}"
-    );
-    let canvas_type = if selection.surfaces {
-        &drawn
-    } else if selection.worlds {
-        &world_type
-    } else if selection.canvas {
-        "SceneCanvas.self"
+        "drawsSurface(worldSurface(snapshot?.row(id, .site))) ? SurfaceView.self : "
     } else {
-        "nil"
+        ""
+    };
+    let view = match (selection.worlds || selection.surfaces, selection.canvas) {
+        (true, _) if !selection.contact_surfaces.is_empty() => "TwoContactWorldView.self",
+        (true, _) => "WorldView.self",
+        (false, true) => "SceneCanvas.self",
+        (false, false) => "nil",
     };
     let _ = writeln!(
         out,
-        "  @inline(__always) func canvasViewType(_ id: UInt32) -> UIView.Type? {{ {canvas_type} }}"
+        "  @inline(__always) func canvasViewType(_ id: UInt32) -> UIView.Type? {{ {surface}{view} }}"
     );
     emit_swift_hooks(
         out,
