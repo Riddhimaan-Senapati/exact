@@ -4,7 +4,19 @@ use super::*;
 const HOST: &str = "app/src/main/java/exact/android/world/ExactSurfaceHost.kt";
 
 /// A fault of the host that the test must refuse: its name, and a text to replace once.
-const SEEDS: [(&str, &str, &str); 66] = [
+const SEEDS: [(&str, &str, &str); 78] = [
+    ("paused_editor", "        if (SURFACE_KEYBOARD) for (current in mounted) page.leaveEditor(current.surface)", ""),
+    ("closed_editor", "            retire()\n            super.closeConnection()", "            super.closeConnection()"),
+    ("all_type", "node.flags and OPENS_KEYBOARD == 0", "false"),
+    ("drag_types", "downX.isFinite()", "true"),
+    ("covered_editor", "        hideEditor()\n    }", "        Unit\n    }"),
+    ("no_reveal", "        reveal?.let { page.revealField(it) }\n        post", "        post"),
+    ("stale_connection", "connection === this", "true"),
+    ("lost_range", "mark(draft, low, high)", "mark(draft, 0, high)"),
+    ("split_pair", "start + text.length", "start + Character.codePointCount(text, 0, text.length)"),
+    ("lost_finish", "mark(draft, -1, -1)", "mark(\"\", -1, -1)"),
+    ("wrong_units", "delete(target, before, after, true)", "delete(target, after, before, false)"),
+    ("lost_enter", "commitText(\"\\n\", 1)", "true"),
     ("lost_exit", "hovered = at", "hovered = null"),
     ("page_key", "!focused || !page.isFocused", "!page.isFocused"),
     ("back_touch", "page.predictiveBackTakes(event)", "false"),
@@ -198,13 +210,14 @@ fn an_app_surface_and_its_page_hear_each_other_in_order() {
         .arg(std::env::join_paths([&sdk, &stdlib]).unwrap())
         .args(
             [
-                "Access", "Android", "Clock", "Context", "Graphics", "Layout", "Log", "Surface",
-                "View",
+                "Access", "Android", "Clock", "Context", "Graphics", "Keyboard", "Layout", "Log",
+                "Surface", "View",
             ]
             .map(|n| doubles.join(format!("{n}.kt"))),
         );
     let sources = [
         hybrid.join(HOST),
+        hybrid.join("app/src/main/java/exact/android/world/SurfaceKeyboard.kt"),
         hybrid.join("app/src/main/java/exact/android/texture/TextureHolder.kt"),
         doubles.join("Host.kt"),
         doubles.join("SurfaceHostTest.kt"),
@@ -216,7 +229,7 @@ fn an_app_surface_and_its_page_hear_each_other_in_order() {
     });
     for (name, from, to) in SEEDS {
         assert_eq!(
-            sources[..2]
+            sources[..3]
                 .iter()
                 .map(|(_, s)| s.matches(from).count())
                 .sum::<usize>(),
@@ -229,7 +242,7 @@ fn an_app_surface_and_its_page_hear_each_other_in_order() {
         for (index, (path, source)) in sources.iter().enumerate() {
             let package = format!("package exact.android.{name}\n");
             let mut seeded = source.replacen("package exact.android\n", &package, 1);
-            if index < 2 {
+            if index < 3 {
                 seeded = seeded.replacen(from, to, 1);
             }
             let staged = copies.join(path.file_name().unwrap());
@@ -277,6 +290,7 @@ fn surface_glyphs_use_the_page_fonts_and_encode_the_bitmap() {
                     "Android",
                     "Context",
                     "Graphics",
+                    "Keyboard",
                     "Log",
                     "Surface",
                     "View",

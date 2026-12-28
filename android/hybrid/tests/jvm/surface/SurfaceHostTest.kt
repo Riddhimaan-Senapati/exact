@@ -422,6 +422,97 @@ class SurfaceHostTest {
         expect(emptyList<String>(), events)
     }
 
+    fun onlyTheTappedEditorHearsTheKeyboard() {
+        shows(row(4, "terminal", ""))
+        val ime = page.context.ime
+        val node = page.scene.nodes.getValue(4)
+        val info = android.view.inputmethod.EditorInfo()
+        fun tap() {
+            touch(0, 8 to 40f)
+            touch(1, 8 to 40f)
+        }
+        tap()
+        check(!ime.open && page.onCreateInputConnection(info) == null)
+        node.flags = 1 shl 8
+        touch(0, 8 to 40f)
+        touch(2, 8 to 90f)
+        touch(1, 8 to 90f)
+        check(!ime.open)
+        tap()
+        check(ime.open && page.onCheckIsTextEditor()) { "a tap on a text surface must open the keyboard" }
+        expect(4, page.revealed)
+        val connection = checkNotNull(page.onCreateInputConnection(info))
+        check(info.inputType and 1 == 1 && info.initialSelStart == 0 && info.initialSelEnd == 0)
+        check(connection.commitText("ab", 1))
+        check(connection.setComposingText("e", 1))
+        check(connection.setComposingText("é🙂", 1))
+        expect(listOf(4, 4, 0, 4), ime.selection)
+        check(connection.setComposingRegion(2, 4))
+        check(connection.setSelection(2, 2))
+        expect("é", connection.getTextBeforeCursor(10, 0))
+        expect("🙂", connection.getTextAfterCursor(10, 0))
+        check(connection.commitText("é", 1))
+        check(connection.finishComposingText())
+        check(connection.setComposingText("ù", 1))
+        check(connection.finishComposingText())
+        check(connection.deleteSurroundingText(2, 3))
+        check(connection.deleteSurroundingTextInCodePoints(1, 2))
+        check(connection.sendKeyEvent(android.view.KeyEvent(0, 67)))
+        check(connection.sendKeyEvent(android.view.KeyEvent(0, 112)))
+        check(connection.sendKeyEvent(android.view.KeyEvent(0, 66)))
+        check(connection.sendKeyEvent(android.view.KeyEvent(1, 66)))
+        check(connection.performEditorAction(6))
+        expect(listOf("ab", "[0,1]e", "[0,4]é🙂", "[2,4]é🙂", "éé", "[0,1]ù", "ù",
+            "delete 2 3 false", "delete 1 2 true", "delete 1 0 true", "delete 0 1 true", "\n", "\n"), mounted().edits)
+        check(connection.setComposingText("x", 1))
+        page.scene.covered = true
+        page.recheckSurfaces()
+        check(!ime.open && !page.onCheckIsTextEditor())
+        expect("", mounted().edits.last())
+        page.scene.covered = false
+        tap()
+        val next = checkNotNull(page.onCreateInputConnection(info))
+        check(!connection.commitText("stale", 1))
+        check(next.commitText("new", 1))
+        node.flags = 0
+        page.recheckSurfaces()
+        check(!ime.open && !next.performEditorAction(6))
+        node.flags = 1 shl 8
+        tap()
+        check(ime.open)
+        shows()
+        check(!ime.open)
+    }
+
+    fun theEditorBelongsToOnePaneUntilFocusLeaves() {
+        shows(row(4, "log", ""), row(5, "terminal", ""))
+        val (log, terminal) = ExactAppSurface.opened
+        val info = android.view.inputmethod.EditorInfo()
+        fun tap(id: Int): android.view.inputmethod.InputConnection {
+            page.scene.nodes.getValue(id).flags = 1 shl 8
+            page.topId = id
+            check(touch(0, 8 to 40f) && touch(1, 8 to 40f))
+            return checkNotNull(page.onCreateInputConnection(info))
+        }
+        val first = tap(4)
+        check(first.setComposingText("old", 1))
+        val second = tap(5)
+        check(!first.commitText("late", 1))
+        check(second.commitText("new", 1))
+        expect(listOf("[0,3]old", ""), log.edits)
+        expect(listOf("new"), terminal.edits)
+        second.closeConnection()
+        check(!second.commitText("closed", 1))
+        val replacement = checkNotNull(page.onCreateInputConnection(info))
+        check(replacement.setComposingText("a", 1))
+        page.clearFocus()
+        check(!page.context.ime.open && !replacement.finishComposingText())
+        expect(listOf("new", "[0,1]a", ""), terminal.edits)
+        val again = tap(4)
+        host.onPause()
+        check(!page.context.ime.open && !again.commitText("late", 1))
+    }
+
     fun aHeldKeyIsReleasedOnce() {
         shows(row(4, "meter", ""))
         val events = mounted().events
@@ -507,6 +598,8 @@ class SurfaceHostTest {
 }
 
 fun main() {
+    SurfaceHostTest().onlyTheTappedEditorHearsTheKeyboard()
+    SurfaceHostTest().theEditorBelongsToOnePaneUntilFocusLeaves()
     SurfaceHostTest().theCanvasKeepsContactsUntilThePageTakesThem()
     SurfaceHostTest().whatTakesTheTouchCancelsItOnce()
     SurfaceHostTest().aHeldKeyIsReleasedOnce()

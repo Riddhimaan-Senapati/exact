@@ -70,12 +70,26 @@ pub fn needs_gestures(plan: &Plan) -> bool {
         || exact_core_link::plan_uses_entry_keyframes(plan)
 }
 
+/// An app surface already takes keys on a press. It needs no page action to take text.
+pub(crate) fn surface_keyboard(plan: &Plan) -> bool {
+    plan.nodes.iter().any(|node| {
+        node.surface.is_some()
+            && node_bindings(plan, &node).any(|b| {
+                b.is_prop(PropId::InputMode)
+                    && possible(plan, &b, |v| {
+                        v.as_str().is_some_and(|s| s.eq_ignore_ascii_case("text"))
+                    })
+            })
+    })
+}
+
 /// Whether the app has a field or a canvas that can raise the software keyboard.
 pub fn uses_ime(plan: &Plan) -> bool {
     use exact_core_plan::vocab::NodeType::TextInput;
     use exact_plan::EventKind::{Key, Keyup};
     plan.nodes.iter().any(|n| n.node_type == TextInput as u8)
         || exact_core_plan::canvas_keyboard(plan, &[Key, Keyup])
+        || surface_keyboard(plan)
 }
 
 pub fn reads_viewport_scheme(plan: &Plan) -> bool {
@@ -162,6 +176,22 @@ mod tests {
             );
             let plan = contract::compile(&src).unwrap();
             assert_eq!(needs_gestures(&plan), expected, "{root}");
+        }
+    }
+
+    #[test]
+    fn a_surface_can_ask_for_text_without_a_page_key_handler() {
+        for (mode, expected) in [
+            ("", false),
+            ("inputmode=\"none\"", false),
+            ("inputmode=\"text\"", true),
+            ("inputmode=(typing ? \"text\" : \"none\")", true),
+        ] {
+            let src = format!(
+                "component App:\n  state typing = false\n  view:\n    canvas surface=terminal() {mode} aria-label=\"Terminal\"\n"
+            );
+            let plan = contract::compile(&src).unwrap();
+            assert_eq!(uses_ime(&plan), expected, "{mode}");
         }
     }
 

@@ -154,6 +154,9 @@
 -keep class dev.exact.shell.ExactWorldGlyphs {
     *;
 }
+-keep class dev.exact.shell.ExactSurfaceText {
+    private static native <methods>;
+}
 -keep class dev.exact.shell.ExactAppSurface {
     private static native <methods>;
     private void onNativeMessage();

@@ -269,7 +269,10 @@ fn the_update_client_compiles_and_passes_on_the_jvm() {
     kt.retain(|path| !path.to_str().unwrap().ends_with("Stub.kt"));
     kt.retain(|path| !path.ends_with("RustSources.kt"));
     kt.retain(|path| {
-        !path.ends_with("world/ExactSurfaceHost.kt") && !path.ends_with("world/SurfaceNative.kt")
+        !path.ends_with("world/SurfaceKeyboard.kt")
+            && !path.ends_with("atoms/MarkdownLabels.kt")
+            && !path.ends_with("world/ExactSurfaceHost.kt")
+            && !path.ends_with("world/SurfaceNative.kt")
     });
     kt.extend(["ExactProtocolStub.kt", "ExactControlsStub.kt"].map(|n| Path::new(HOST).join(n)));
     kt.push(Path::new(HOST).join("RustSourcesStub.kt"));
@@ -277,6 +280,7 @@ fn the_update_client_compiles_and_passes_on_the_jvm() {
     kt.push(hybrid.join("tests/jvm/url/Grants.kt"));
     kt.push(hybrid.join("tests/jvm/capture/CaptureGrants.kt"));
     kt.push(hybrid.join("tests/jvm/SoundSession.kt"));
+    kt.push(hybrid.join("tests/jvm/DeclaredWidgets.kt"));
     kotlin(&[&android, &shell, &stdlib], &host, &kt);
     assert!(!host.join("exact/android/RustSources.class").exists());
 

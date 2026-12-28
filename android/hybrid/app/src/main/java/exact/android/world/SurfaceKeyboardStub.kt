@@ -1,0 +1,12 @@
+@file:Suppress("UNUSED_PARAMETER")
+
+package exact.android
+
+import android.view.MotionEvent
+import dev.exact.shell.ExactAppSurface
+
+internal const val SURFACE_KEYBOARD = false
+typealias SurfaceKeyboard = KeyCanvas
+internal fun SurfaceKeyboard.surfaceTouch(event: MotionEvent, surface: ExactAppSurface, row: ShownSurface) {}
+internal fun SurfaceKeyboard.syncEditor(surface: ExactAppSurface, row: ShownSurface) {}
+internal fun SurfaceKeyboard.leaveEditor(surface: ExactAppSurface) {}

@@ -2,6 +2,10 @@ package android.view
 
 class KeyEvent(val action: Int, val keyCode: Int, val deviceId: Int = 1) {
     companion object {
+        const val KEYCODE_DEL = 67
+        const val KEYCODE_FORWARD_DEL = 112
+        const val KEYCODE_ENTER = 66
+        const val KEYCODE_NUMPAD_ENTER = 160
         const val META_SHIFT_ON = 1
         const val ACTION_DOWN = 0
         const val ACTION_UP = 1
@@ -61,6 +65,13 @@ open class View(val context: android.content.Context) {
     var listener: OnTouchListener? = null
     fun setOnTouchListener(next: OnTouchListener?) { listener = next }
     open fun dispatchGenericMotionEvent(event: MotionEvent) = false
+    val windowToken = Any()
+    val rootView get() = this
+    fun findFocus(): View? = takeIf { isFocused }
+    fun hasWindowFocus() = true
+    fun post(run: Runnable): Boolean { run.run(); return true }
+    open fun onCheckIsTextEditor() = false
+    open fun onCreateInputConnection(info: android.view.inputmethod.EditorInfo): android.view.inputmethod.InputConnection? = null
     var isFocused = false
     protected open fun onFocusChanged(gained: Boolean, direction: Int, from: android.graphics.Rect?) {}
     fun clearFocus() {

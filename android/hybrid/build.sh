@@ -717,7 +717,12 @@ fi
 if [ "$has_haptics" = 1 ]; then
     rustflags="--cfg exact_android_haptics $rustflags"
 fi
+surface_features=""
 if [ "$has_surfaces" = 1 ]; then
+    if [ "$(provider_flag surface_keyboard)" = 1 ]; then
+        rustflags="--cfg exact_android_surface_ime $rustflags"
+        surface_features="--features exact-game-android/surface-ime"
+    fi
     tap_positions=1
     rustflags="--cfg exact_android_surfaces $rustflags"
 fi
@@ -960,7 +965,6 @@ if [ -n "$drawn" ]; then
         eval "$(bun "$root/gpu/scripts/vulkan-environment.mjs")"
     fi
     if [ "$has_surfaces" = 1 ]; then
-        echo "On Android, a surface gets no text from the soft keyboard yet." >&3
         EXACT_VULKAN_MANIFEST_SHA256=$(host_tool exact-android-tool bake-surfaces "$app_dir" \
             "$stage/assets/app.plan" "$stage/world-table" "$root/target/android/world-target-$pkg")
         export EXACT_VULKAN_MANIFEST_SHA256
@@ -975,7 +979,7 @@ if [ -n "$drawn" ]; then
         # `-z defs` refuses a direct call to a platform function newer than the app's minimum API.
         export RUSTFLAGS="--cfg exact_baked_shaders$world_cfgs -C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,defs"
         run_locked_cdylib_build "$world_lock" "$stage/unstripped/libexact_surface.so" "" "" \
-            cargo build --offline --manifest-path "$stage/world-table/Cargo.toml" \
+            cargo build --offline --manifest-path "$stage/world-table/Cargo.toml" ${surface_features:-} \
             --release --target aarch64-linux-android \
             --message-format=json-render-diagnostics \
             --config "$root/toolchain/device/release.toml" \
@@ -1387,6 +1391,12 @@ fi
 if [ -n "$world_game" ]; then
     set -- "$@" "$host_dir/world/ExactWorldHost.kt"
 elif [ "$has_surfaces" = 1 ]; then
+    if [ -n "$surface_features" ]; then
+        set -- "$@" "$host_dir/world/SurfaceKeyboard.kt"
+        printf '%s\0' "$root/android/shell/java/dev/exact/shell/ExactSurfaceText.java" >> "$stage/java-sources.list"
+    else
+        set -- "$@" "$host_dir/world/SurfaceKeyboardStub.kt"
+    fi
     set -- "$@" "$host_dir/world/ExactSurfaceHost.kt" "$host_dir/world/SurfaceNative.kt"
     printf '%s\0' "$root/android/shell/java/dev/exact/shell/ExactAppSurface.java" >> "$stage/java-sources.list"
 fi

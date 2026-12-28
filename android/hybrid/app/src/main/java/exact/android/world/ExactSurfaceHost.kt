@@ -48,7 +48,7 @@ open class CanvasOwner : MotionOwner() {
         shownSurfaces.any { it.node == node.id && it.generation == node.generation }
 }
 
-abstract class SurfaceCanvas(context: android.content.Context) : KeyCanvas(context) {
+abstract class SurfaceCanvas(context: android.content.Context) : SurfaceKeyboard(context) {
     internal val surfaces = ArrayList<CanvasSurface>(4)
 
     internal fun changeSurface(view: CanvasSurface, add: Boolean) {
@@ -354,6 +354,7 @@ internal class ExactWorldHost {
     private fun unmount(last: Mounted) {
         mounted = mounted - last
         last.view.input.cancel()
+        if (SURFACE_KEYBOARD) page.leaveEditor(last.surface)
         page.changeSurface(last.view, false)
         page.scene.shownSurfaces = mounted.map { it.row }
         page.context.getSystemService(AccessibilityManager::class.java)
@@ -400,6 +401,7 @@ internal class ExactWorldHost {
     }
 
     fun onPause() {
+        if (SURFACE_KEYBOARD) for (current in mounted) page.leaveEditor(current.surface)
         page.cancelSurfaces()
         resumed = false
         for (current in mounted) current.surface.onPause()
@@ -527,6 +529,7 @@ internal class SurfaceInput(
 
     /** Something else takes the keys now. */
     fun releaseKeys() {
+        if (SURFACE_KEYBOARD) page.leaveEditor(surface)
         val now = SystemClock.uptimeMillis()
         for (key in held) {
             surface.dispatchKeyEvent(KeyEvent.changeAction(KeyEvent.changeTimeRepeat(key, now, 0), KeyEvent.ACTION_UP))
@@ -536,7 +539,10 @@ internal class SurfaceInput(
 
     /** The page changed, and can cover the canvas. */
     fun recheck() {
-        if (live()) return
+        if (live()) {
+            if (SURFACE_KEYBOARD) page.syncEditor(surface, row)
+            return
+        }
         cancel()
         releaseKeys()
     }
@@ -601,6 +607,7 @@ internal class SurfaceInput(
             }
         }
         if (!ended) {
+            if (SURFACE_KEYBOARD && focused) page.surfaceTouch(event, surface, row)
             when (action) {
                 MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> down(event, event.actionIndex)
                 MotionEvent.ACTION_MOVE -> {
