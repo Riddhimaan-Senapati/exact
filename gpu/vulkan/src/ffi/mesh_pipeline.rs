@@ -18,7 +18,15 @@ impl VulkanAdapter {
         self,
         program: &'static MeshProgram,
     ) -> std::result::Result<Self, String> {
-        self.select_mesh(MeshSelection {
+        self.select_mesh(program)
+    }
+
+    /// [`Self::with_mesh_program`], for a caller in this crate that keeps its contract.
+    pub(crate) fn select_mesh(
+        self,
+        program: &'static MeshProgram,
+    ) -> std::result::Result<Self, String> {
+        self.select_mesh_program(MeshSelection {
             program,
             keys: None,
         })
@@ -38,13 +46,16 @@ impl VulkanAdapter {
         compute_key: ShaderKey,
         program: &'static MeshProgram,
     ) -> std::result::Result<Self, String> {
-        self.select_mesh(MeshSelection {
+        self.select_mesh_program(MeshSelection {
             program,
             keys: Some((draw_key, compute_key)),
         })
     }
 
-    fn select_mesh(mut self, selection: MeshSelection) -> std::result::Result<Self, String> {
+    fn select_mesh_program(
+        mut self,
+        selection: MeshSelection,
+    ) -> std::result::Result<Self, String> {
         Rc::get_mut(&mut self.instance)
             .ok_or("mesh selection requires an unshared adapter")?
             .program = Some(selection);

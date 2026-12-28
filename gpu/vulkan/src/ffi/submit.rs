@@ -55,7 +55,8 @@ impl Context {
             let wait_count = if let Some(ready) = sparse_wait {
                 debug_assert_eq!(count, 0);
                 s_waits[0] = ready;
-                s_stages[0] = vk::PipelineStageFlags::ALL_COMMANDS;
+                // In a wait this names every stage, so later frames wait for the pages too.
+                s_stages[0] = vk::PipelineStageFlags::TOP_OF_PIPE;
                 1
             } else {
                 count

@@ -1085,9 +1085,10 @@ impl MetalDevice {
                 .commandBuffer()
                 .ok_or_else(|| fail("Metal command buffer allocation failed".into()))?;
             self.count.command_buffers_created(1);
-            // Sparse mapping changes do not participate in automatic hazard tracking.
-            if self.flight.back().is_some_and(|f| f.atlas) {
-                cmd.encodeWaitForEvent_value(ProtocolObject::from_ref(&*self.event), self.serial);
+            // Automatic hazard tracking does not cover sparse mapping changes. A frame
+            // between this one and the change does not hold this one back either.
+            if let Some(update) = self.flight.iter().rev().find(|f| f.atlas) {
+                cmd.encodeWaitForEvent_value(ProtocolObject::from_ref(&*self.event), update.serial);
             }
             let mut transfers = self.transfers_pool.pop().unwrap_or_default();
             let pass_total = scan.pass_count + scan.extra_passes.len();

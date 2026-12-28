@@ -371,7 +371,7 @@ pub(super) struct Context {
     fences: [vk::Fence; 3],
     memory: RefCell<Option<MemoryPools>>,
     extensions: Extensions,
-    counted: khr::draw_indirect_count::Device,
+    counted: Option<khr::draw_indirect_count::Device>,
     pub(crate) mesh_api: Option<ext::mesh_shader::Device>,
     pub profile: Profile,
     rate_2x2: bool,
@@ -462,6 +462,13 @@ impl VulkanAdapter {
             validation,
             timeline,
         })
+    }
+
+    /// Lets the GPU do the work of other devices before that of the one that this opens, such as the
+    /// window system's. Changes nothing where the driver has no such order.
+    pub fn yielding(mut self) -> Self {
+        self.adapter.yields = self.adapter.priorities;
+        self
     }
 
     pub fn properties(&self) -> &vk::PhysicalDeviceProperties {
@@ -571,7 +578,9 @@ impl Context {
         let extensions = Extensions::load(a.profile, &instance.raw, &raw);
         let wsi = platform.map(|_| swapchain::Wsi::new(&instance, &raw, &a));
         let mut device = Self {
-            counted: khr::draw_indirect_count::Device::new(&instance.raw, &raw),
+            counted: requested
+                .has(exact_gpu_device::Capability::MultiDrawIndirectCount)
+                .then(|| khr::draw_indirect_count::Device::new(&instance.raw, &raw)),
             mesh_api: mesh.then(|| ext::mesh_shader::Device::new(&instance.raw, &raw)),
             wsi,
             instance,
@@ -617,8 +626,7 @@ impl Context {
                 physical_device: a.physical,
                 debug_settings: Default::default(),
                 buffer_device_address: false,
-                allocation_sizes: AllocationSizes::new(4 << 20, 4 << 20)
-                    .with_max_device_memblock_size(16 << 20),
+                allocation_sizes: AllocationSizes::new(4 << 20, 4 << 20),
             })
             .map_err(|e| format!("initialize Vulkan memory: {e}"))
         };
@@ -749,16 +757,10 @@ impl<M: crate::Mode> crate::GraphicsQueue<M> {
     /// types for the supplied IDs. The specialized module must remain valid.
     pub unsafe fn register_specialized(
         &mut self,
-        mut artifact: exact_gpu_manifest::vulkan::BakedVulkanShader,
+        artifact: exact_gpu_manifest::vulkan::BakedVulkanShader,
         constants: &exact_gpu_manifest::PipelineConstants,
     ) -> std::result::Result<(), String> {
-        artifact.verify()?;
-        artifact.reflection.key = constants.key(artifact.reflection.key);
-        artifact.manifest_sha256 = artifact.digest();
-        self.install(
-            vec![artifact],
-            crate::resources::Specialization::new(constants),
-        )
+        self.specialize(artifact, constants)
     }
 
     /// Registers the validated artifact identified by an independent build-time pin.

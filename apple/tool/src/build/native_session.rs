@@ -162,6 +162,9 @@ impl Host {
 
     /// What the plan needs from this host, and what its presenters need from each other.
     fn needs(&self, plan: &Plan) -> Result<(impl IntoIterator<Item = Need>, Commands, SwiftFlags)> {
+        if exact_core_plan::snap_changes(plan) {
+            return Err(Failure::check(sharing::SNAP_CHANGE_REFUSAL));
+        }
         if let Some(row) = crate::admit::keyboard_context_refusal(plan) {
             return Err(Failure::check(row.message));
         }
@@ -363,10 +366,12 @@ impl Host {
         hooks.destructive_button = exact_core_link::plan_uses_destructive_button(plan);
         hooks.field_length = selection::field_length(plan);
         hooks.vertical_input = exact_core_link::plan_uses_vertical_input(plan);
+        hooks.list_rotors = exact_core_plan::list_rotors(plan);
         hooks.keyboard_context = selection::keyboard_context(plan);
         hooks.select_typing(plan, false);
         hooks.middle_ellipsis = selection::middle_ellipsis(plan);
         hooks.line_room = selection::line_room(plan);
+        hooks.numerals = selection::numerals(plan);
         hooks.face_options = selection::face_options(plan);
         let scroll_clip = exact_core_plan::scroll_clip_margin(plan);
         hooks.inset_clip = exact_core_plan::inset::inset_clip(plan);
@@ -398,7 +403,12 @@ impl Host {
                 ]))
                 .collect(),
             required_cfgs: [
+                (
+                    exact_core_plan::lists::uses_tile_reorder(plan),
+                    "exact_tile_reorder",
+                ),
                 (commands.share_results, "exact_share_results"),
+                (commands.url_results, "exact_url_results"),
                 (commands.share_html, "exact_share_html"),
                 (hooks.destructive_button, "exact_destructive_button"),
                 (hooks.apple_backdrop, "exact_apple_backdrop"),
@@ -408,6 +418,7 @@ impl Host {
                 (selection::access_disabled(plan), "exact_access_disabled"),
                 (hooks.text_size_limit, "exact_text_size_limit"),
                 (hooks.vertical_input, "exact_vertical_input"),
+                (hooks.list_rotors, "exact_list_rotors"),
                 (hooks.keyboard_context, "exact_keyboard_context"),
                 (
                     exact_core_plan::presentation::conditional_pan(plan),
@@ -458,6 +469,7 @@ impl Host {
         }
         hooks.gesture_companions(plan, false, files);
         files.element_actions();
+        files.swift(hooks.list_rotors, "accessibility/ListRotors");
         let scroll_policy = hooks.gestures || hooks.layout_pan.is_some() || flags.back_guards;
         files.swift(scroll_policy, "swift/GestureScroll");
         self.links.native = hooks.native_hints;
@@ -482,7 +494,15 @@ impl Host {
         let keys = selection::window_keys(plan) || separator;
         let receiver = hooks.gesture_commits || hooks.layout_pan.is_some();
         let receivers = [flags.field_policy, submit, keys, hooks.hover, receiver];
-        captured_inputs::emit_installers(header, swift, carrier.prefix(), false, receivers);
+        let elapsed = !hooks.clock && exact_engine_origin::reads_elapsed_clock(plan);
+        captured_inputs::emit_session_installers(
+            header,
+            swift,
+            carrier.prefix(),
+            false,
+            receivers,
+            elapsed.then_some("session"),
+        );
         if hooks.test_identifiers {
             carrier.emit_identifiers(header, swift, false);
         }
@@ -503,7 +523,8 @@ impl Host {
         let answers = commands.reveal_results
             || commands.selection_results
             || commands.text_ranges
-            || commands.share_results;
+            || commands.share_results
+            || commands.url_results;
         sharing::emit(Some(carrier), commands, files, header, swift);
         let composition =
             hooks.field && captured_inputs::add_composition_sources(files, plan, false);

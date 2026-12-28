@@ -39,6 +39,8 @@ impl SwiftHooks {
         // A fullscreen route takes the host out of the window. These still work above it.
         let covered =
             self.window_host && (self.menu_commands || self.undo_button || self.pad_buttons);
+        let collection = self.local_collection || self.account_view;
+        let quick_actions = self.icon_rows || self.icon_items;
         swift_sources! { out;
             !self.window_host => ["extension SessionView { @inline(__always) func navigationAccessibility(_ content: () -> [Any]) -> [Any]? { content() } }\n"];
             self.surfaces => ["@MainActor @inline(__always) func isSpokenSurface(_ view: SessionView, _ child: UIView) -> Bool { (child as? SurfaceView)?.isSpoken == true }\n"];
@@ -48,6 +50,7 @@ impl SwiftHooks {
             self.press_detail => [include_str!("../../../press/PressDetail.swift")]
                 else "extension SessionView { @objc func press(_ control: UIControl) { controlPress(control, value: \"\") } }\n";
             self.shortcuts || self.accessibility_actions => [include_str!("../../../keyboard/CommandTarget.swift")];
+            self.list_rotors && self.scene_content => [include_str!("../../../accessibility/PageRotors.swift")];
             self.accessibility_actions => [
                 include_str!("../../../accessibility/SystemActions.swift"),
                 swift(self.scene_content, include_str!("../../../accessibility/PageActions.swift"), ""),
@@ -78,10 +81,19 @@ impl SwiftHooks {
                     "KeyboardHost.firstResponder(in: host.window ?? host) as? UITextInput"), "nil"),
                 " }\n"
             ];
-            self.icon_rows || self.icon_items => [include_str!("../../../quick-actions/Launch.swift")];
-            self.icon_items && !self.icon_rows => ["@MainActor private func holdIconRow(_: ScreenController, _: UIApplicationShortcutItem) {}\n@MainActor private func pressIconRow(_: ScreenController, _: UIApplicationShortcutItem) -> Bool { false }\n"];
+            quick_actions && !collection => ["typealias IconScreen = ScreenController\n", include_str!("../../../quick-actions/Launch.swift")];
+            quick_actions && collection => [
+                swift(self.account_view, "typealias IconScreen = AccountOriginStartup\n", "typealias IconScreen = OriginStartup\n"),
+                include_str!("../../../quick-actions/Collection.swift")
+            ];
+            self.icon_items && !self.icon_rows => ["@MainActor private func holdIconRow(_: IconScreen, _: UIApplicationShortcutItem) {}\n@MainActor private func pressIconRow(_: IconScreen, _: UIApplicationShortcutItem) -> Bool { false }\n"];
             self.icon_rows => [
                 include_str!("../../../quick-actions/IconMenu.swift"),
+                "@MainActor private func iconSession(_ screen: IconScreen) -> SessionView? { ",
+                swift(collection, "screen.mounted", "screen.soleSession"),
+                " }\n@MainActor private func iconLocation(_ session: UnsafeMutableRawPointer) -> String { ",
+                swift(self.window_host, "stringBytes { exact_session_url(session, $0) }", "\"/\""),
+                " }\n",
                 "@MainActor private func iconRowSymbol(_ host: SessionView, _ scene: Snapshot, _ id: UInt32) -> String? { ",
                 swift(self.images, "(scene.row(id, .imagesource) as ExactSceneImageSource?)?.kind == 2 ? host.currentImageSource(scene, id) : nil", "nil"),
                 " }\n@MainActor private func iconRowLink(_ host: SessionView, _ scene: Snapshot, _ id: UInt32) -> String? { ",
@@ -445,7 +457,12 @@ func withTabHints(_ host: SessionView, _ scene: Snapshot, _ update: ((UInt32) ->
             ]));
         }
         out.push_str("}\n");
-        background::emit_hooks(out, &self.background_tasks, self.background_calls);
+        background::emit_hooks(
+            out,
+            &self.background_tasks,
+            &self.activity_presses,
+            self.background_calls,
+        );
         if self.has_acceptance() {
             out.push_str("extension SceneDelegate {\n");
             out.suite_hook("configureAcceptanceWindow(_ window: UIWindow)", crate::build::selected([

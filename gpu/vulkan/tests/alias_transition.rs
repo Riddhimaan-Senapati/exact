@@ -6,12 +6,12 @@ use ash::vk::{
 };
 
 #[test]
-fn only_reused_images_chain_the_initial_transition_to_the_alias_barrier() {
+fn only_reused_images_chain_the_initial_transition_to_the_previous_use() {
     let range = ImageSubresourceRange::default()
         .level_count(1)
         .layer_count(1);
     for (reused, stages, access) in [
-        (true, Stage::ALL_COMMANDS, Access::MEMORY_WRITE),
+        (true, Stage::ALL_TRANSFER, Access::TRANSFER_WRITE),
         (false, Stage::NONE, Access::NONE),
     ] {
         let barrier = initial::initial_transition(Image::null(), range, reused);

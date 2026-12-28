@@ -370,7 +370,7 @@ impl WgpuDevice {
     pub fn staging_allocations(&self) -> u64 {
         self.uploads.stats.allocations
     }
-    /// Development-only count of command encoders submitted for passes and compressed copies.
+    /// Development-only count of command encoders submitted.
     #[cfg(debug_assertions)]
     pub fn pass_submits(&self) -> u64 {
         self.pass_submits
@@ -380,19 +380,14 @@ impl WgpuDevice {
     pub fn parallel_pipeline_batches(&self) -> u64 {
         self.parallel_pipeline_batches
     }
-    /// Development-only count of command encoders created for buffer uploads.
-    #[cfg(debug_assertions)]
-    pub fn upload_encoders(&self) -> u64 {
-        self.uploads.stats.encoders
-    }
-    /// Development-only count of queue submissions made for buffer uploads.
+    /// Development-only count of queue submissions that carry buffer uploads.
     #[cfg(debug_assertions)]
     pub fn upload_submissions(&self) -> u64 {
         self.uploads.stats.submissions
     }
-    /// Development-only snapshot of retained upload belt capacity: `(chunks, staged_cap, ops_cap)`.
+    /// Development-only snapshot of retained upload belt capacity: `(chunks, ops_cap)`.
     #[cfg(debug_assertions)]
-    pub fn belt_retained(&mut self) -> (usize, usize, usize) {
+    pub fn belt_retained(&mut self) -> (usize, usize) {
         self.uploads.retained()
     }
     /// Stable backend tags: Vulkan 1, Metal 2, Direct3D 12 3, browser WebGPU 4.
