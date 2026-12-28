@@ -1,5 +1,5 @@
 {
   "app": {"id": "dev.exact.notes", "name": "Notes"},
   "packages": ["@exact/clipboard"],
-  "grants": ["clipboard.write"]
+  "grants": ["clipboard.read", "clipboard.write"]
 }

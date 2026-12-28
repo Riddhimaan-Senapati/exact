@@ -1232,6 +1232,20 @@ export const heading = (s: string) => s + fetch("https://a.test/", {}).status;"#
             reason.contains("scheduleLocal") && reason.contains("account partition"),
             "{reason}"
         );
+        json["packages"] = serde_json::json!(["@exact/clipboard"]);
+        json["grants"] = serde_json::json!(["clipboard.write"]);
+        fs::write(root.join("app.json"), json.to_string()).unwrap();
+        let copies = body.replace(
+            r#"post(id="one", title=summary, tapUrl="/")"#,
+            "writeUrl(url=summary)",
+        );
+        fs::write(
+            root.join("app.contract"),
+            format!("use writeUrl from \"@exact/clipboard\"\n{copies}"),
+        )
+        .unwrap();
+        let reason = build().err().unwrap();
+        assert_eq!(reason, "Use the clipboard with a device-local collection on Linux. Omit the account partition.");
     }
 }
 

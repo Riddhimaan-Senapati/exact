@@ -493,7 +493,8 @@ impl Backend for Device {
 
 #[cfg(any(feature = "script", feature = "providers"))]
 impl Device {
-    /// Send the calls that the engine released. Only those of a `press` can use the clipboard.
+    /// Send the calls that the engine released. Only those of a `press` can read the clipboard,
+    /// and only its texts are written.
     fn dispatch(&mut self, press: bool) {
         use exact_engine_api::Calls;
         let Some(calls) = &mut self.calls else {

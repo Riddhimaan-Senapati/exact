@@ -127,6 +127,8 @@ impl WindowServices {
             && (presenter::commands(plan).open_window || origin::commands(plan))
         {
             "commands such as openWindow, checkbox, select, title and aria-keyshortcuts"
+        } else if presenter::commands(plan).open_window {
+            "openWindow"
         } else if !plan.views.is_empty()
             || uses(&|package| !matches!(package, NOTIFICATIONS | clipboard::PACKAGE_ID))
         {
@@ -201,6 +203,8 @@ pub(super) fn validate(app: &App, plan: &Plan) -> Result<(), String> {
         if let Some(module) = &data.module {
             if data.collection.is_some() {
                 script::verify(plan, module, &[])?;
+            } else if app.images.remote() || !plan.fetches.is_empty() {
+                return Err("To use app.ts beside the clipboard or native modules on Linux, omit network requests and remote images.".into());
             } else {
                 script::validate(app, plan, module, &[])?;
             }

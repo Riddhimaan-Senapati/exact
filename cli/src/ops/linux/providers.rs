@@ -447,15 +447,41 @@ export const share = (s: string): Promise<string> => writeHtml({ html: `<b>${s}<
         super::tests::open(&app, &plan, root).unwrap();
         let services = WindowServices::for_app(&app, &plan);
         assert_eq!(services.map(|row| row.lock), lock);
+        fs::create_dir_all(root.join("modules/meter/linux")).unwrap();
+        write("modules/meter/linux/lib.rs", "// boundary double");
+        let module = "module:\n  async read(name: string) -> string\n";
+        write("modules/meter/module.contract", module);
+        let packages = read("app.json").replace("[\"@", "[\"local/meter\", \"@");
+        write("app.json", &packages);
+        let refused = |omit: &str, declared: &str, first: &str, shown: &str| {
+            let source = source
+                .replacen("component ", &format!("{declared}component "), 1)
+                .replacen("  mutation copied", &format!("{first}  mutation copied"), 1)
+                .replacen("      button", &format!("{shown}      button"), 1);
+            let reason = build(&source).err().expect(omit);
+            let uses = match lock {
+                Some(_) => "the clipboard in an app with a collection",
+                None => "app.ts beside the clipboard or native modules",
+            };
+            assert_eq!(reason, format!("To use {uses} on Linux, omit {omit}."));
+        };
+        let network = "network requests and remote images";
+        let source = "source fetch() -> number:\n  url \"https://example.org/count\"\n";
+        let resource = "  resource count = fetch() as shape number\n";
+        refused(network, source, resource, "");
+        let picture = "      image \"https://example.org/a.png\" width=20 height=20\n";
+        refused(network, "", "", picture);
         if lock.is_some() {
-            let refused = source.replace(
-                "component Notes:",
-                "type Page = { hasFocus: bool }\ncomponent Notes:\n  resource page = exactPage() as shape Page",
-            );
-            let reason = build(&refused).err().unwrap();
-            let wanted =
-                "To use the clipboard in an app with a collection on Linux, omit exactPage.";
-            assert_eq!(reason, wanted);
+            let page = "  resource page = exactPage() as shape Page\n";
+            refused("exactPage", "type Page = { hasFocus: bool }\n", page, "");
+            let routes = "routes nav:\n  home \"/\"\n";
+            let open = "  action another:\n    openWindow(path(\"home\"))\n";
+            let button = "      button \"Open\" press=another\n";
+            refused("openWindow", routes, open, button);
+            let read = "  mutation reading as shape string\n  action measure:\n    send reading = read(name=\"a\")\n";
+            let button = "      button \"Read\" press=measure\n";
+            let module = "use read from \"local/meter\"\n";
+            refused("other native modules and views", module, read, button);
         }
     }
 }

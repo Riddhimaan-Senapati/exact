@@ -193,7 +193,7 @@ impl<C: Clone> CollectionCalls<C> {
     }
 
     /// Only a call that `kind` says is a mutation's can send requests, and only one that a press
-    /// has `activated` can use the clipboard.
+    /// has `activated` can read the clipboard.
     pub(super) fn dispatch(
         &mut self,
         calls: Vec<exact_engine_api::Call<C>>,

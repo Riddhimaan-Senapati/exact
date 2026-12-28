@@ -485,8 +485,9 @@ The web refuses `copyText` alongside account operations. iOS refuses it with
 `surfaces`, `worlds` or a `canvas` drawer, and macOS refuses it with a
 `collection`. On Linux, an app that uses `copyText` can have
 plain views, text fields, HTTP requests, context menus, a status item,
-`local/*` modules and `app.ts`. It can also have a device-local `collection`,
-but then no HTTP requests or `local/*` modules. `exact check linux` refuses
+`local/*` modules and `app.ts`. With `app.ts` it can have no HTTP requests or
+remote images. It can also have a device-local `collection`, but then no HTTP
+requests, remote images or `local/*` modules. `exact check linux` refuses
 `copyText` beside an account collection, Rust queries, reminders, motion,
 `openWindow`, `exactPage()`, live activities, signed updates and games.
 Without a collection it also refuses controls such as `select` or a checkbox.
