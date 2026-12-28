@@ -224,7 +224,7 @@ component Home
         ("HTTP://shop.example:80/item/7?utm_source", Ok("/item/7")),
         (
             "https://shop.example/item/7?utm_source=%ZZ&q=a+b&from=mail#sec 2",
-            Ok("/item/7?from=mail&q=a%20b#sec%202"),
+            Ok("/item/7?from=mail&q=a%2Bb#sec%202"),
         ),
         (
             "https://shop.example/old/7?utm_source=mail#top",
