@@ -475,7 +475,7 @@ internal class ExactFieldHost(
             if (place(node, cv.renderRootOverride, density) != (binding != null)) return sync(cv.isDarkMode)
             if (binding == null) continue
             syncGeometry(binding, node, density)
-            if (KEYFRAMES && node.hasKeyframes && paintsBox(node) && binding.bgColorSet && binding.bgColor != node.bgColor) {
+            if (KEYFRAMES && node.hasKeyframes && paintsBoxes && binding.bgColorSet && binding.bgColor != node.bgColor) {
                 binding.bgColor = node.bgColor
                 (binding.view.background as GradientDrawable).setColor(node.bgColor)
             }

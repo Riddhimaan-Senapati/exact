@@ -310,17 +310,15 @@ final class HoverLookTest {
         t.expect(LOOK, RESTING, "a look that arrives under the pointer");
     }
 
-    /** The editor is a view of its own in front of the canvas, and the pointer is over it. */
+    /** The editor is a view in front of the canvas. It has the text of the field, and the canvas has the box. */
     private static void editor() {
         var t = new HoverLookTest();
         var field = t.box(5, 1, 300, 100, 40);
         field.setKind(KIND_FIELD);
         field.setBgColor(GREY);
-        field.setBorderTop(1);
-        field.setBorderColorTop(GREY);
         t.port.setChildren(new int[]{2, 3, 5});
         t.scene.getEditableIds().add(5);
-        t.look(field, 5, 0, BACKGROUND | TOP, 1f, 1f, RED);
+        t.look(field, 5, 5, BACKGROUND | INK, 1f, 1f, RED);
         var host = new ExactFieldHost(t.context, "test", t.parent, t.scene, t.canvas, () -> true, null,
                 (i, r, g, v, s, done) -> {}, (i, r, g, v, s, done) -> {},
                 (i, r, g, focus) -> Unit.INSTANCE, () -> false);
@@ -331,13 +329,15 @@ final class HoverLookTest {
         binding.fieldHints = 0;
         host.bindings.put(5, binding);
         host.sync(false);
-        check(binding.getBgColor() == GREY, "the editor at rest");
+        int ink = binding.getTextColor();
+        check(t.paint(300).equals(RESTING), "the field at rest");
         t.hover(310);
-        check(binding.getBgColor() == RED && binding.getBorderColor() == RED, "the editor under the pointer");
+        check(t.paint(300).equals("255 ffff0000") && binding.getTextColor() == RED, "the field under the pointer");
         host.sync(false);
-        check(binding.getBgColor() == RED, "a scroll took the look of the editor");
+        check(binding.getTextColor() == RED, "a scroll took the look of the editor");
+        check(binding.getBgColor() == 0, "the editor painted the box again");
         t.hover(5);
-        check(binding.getBgColor() == GREY && binding.getBorderColor() == GREY, "the editor after the pointer left");
+        check(t.paint(300).equals(RESTING) && binding.getTextColor() == ink, "the field after the pointer left");
     }
 
     static void run() {

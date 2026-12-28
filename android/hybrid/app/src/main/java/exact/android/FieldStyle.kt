@@ -11,12 +11,11 @@ import exact.android.ExactFieldHost.FieldBinding
 import kotlin.math.roundToInt
 
 /**
- * Whether a field's own view paints its fill and its border. The canvas paints them for the other fields, and painted
- * twice, a translucent colour is too strong. A prompt has no canvas, and the shared renderer leaves out the surface
- * of a field without colours.
+ * Whether the editors paint the fill and the border of their fields. The canvas paints them, and painted twice, a
+ * translucent colour is too strong. A prompt has no canvas. The uniform renderer gets neither the surface of a field
+ * without colours nor each colour that a pointer or an animation changes.
  */
-internal fun ExactFieldHost.paintsBox(node: SceneNode) =
-    canvasView == null || UNIFORM && scene.uniform.draws && !node.isFieldBare
+internal val ExactFieldHost.paintsBoxes get() = canvasView == null || UNIFORM && scene.uniform.draws
 
 internal fun ExactFieldHost.syncVisualStyle(
     binding: FieldBinding,
@@ -98,7 +97,7 @@ internal fun ExactFieldHost.syncVisualStyle(
         binding.hintColor = hColor
         edit.setHintTextColor(hColor)
     }
-    val paints = paintsBox(node)
+    val paints = paintsBoxes
     val bg = when {
         !paints -> Color.TRANSPARENT
         // A transparent frame is a colour in its own right. The resting field already has its surface.
