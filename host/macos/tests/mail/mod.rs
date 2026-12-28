@@ -1476,6 +1476,14 @@ fn shared_label_on_appkit() {
     for rtl in [false, true] {
         let source = include_str!("../../../../contract/corpus/shared-elements.contract")
             .replace(
+                "  view:",
+                "  action restore:\n    motion(transition=\"none\")\n    open = true\n  view:",
+            )
+            .replace(
+                "      if open:\n        box",
+                "      button \"Restore\" press=restore testId=\"restore\"\n      if open:\n        box",
+            )
+            .replace(
                 "text \"Find\" sharedElement=\"label\" class=Photo testId=\"leading\"",
                 "text \"Find\" font-size=28 sharedElement=\"label\" class=Photo testId=\"leading\"",
             )

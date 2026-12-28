@@ -26,12 +26,17 @@ extension ExactMacAppDelegate {
     while let parent = root.superlayer { root = parent }
     root.speed = 0
     root.timeOffset = 100
-    func edge(_ view: NSView, displayed: Bool) -> CGFloat {
+    func edge(_ view: NSView, displayed: Bool) -> CGPoint {
       let layer = view.layer!
       let frame = displayed ? layer.presentation()!.frame : layer.frame
       precondition(frame.size == layer.bounds.size)
       let x = rtl ? frame.maxX : frame.minX
-      return view.superview!.convert(CGPoint(x: x, y: frame.midY), to: host).x
+      let parent = view.superview!
+      precondition(parent.isFlipped)
+      return parent.convert(CGPoint(x: x, y: frame.midY), to: host)
+    }
+    func close(_ a: CGPoint, _ b: CGPoint) -> Bool {
+      abs(a.x - b.x) < 1 && abs(a.y - b.y) < 1
     }
     CATransaction.flush()
     let start = edge(center, displayed: false)
@@ -41,23 +46,35 @@ extension ExactMacAppDelegate {
     precondition(view("center") == nil && (center === leading || center.window == nil))
     precondition(host.focusMacNodeById(find("query")!, notifyEngine: true))
     let end = edge(leading, displayed: false)
-    precondition(abs(end - start) > 80)
+    precondition(abs(end.x - start.x) > 80 && abs(end.y - start.y) > 80)
+    CATransaction.flush()
+    let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    let first = edge(leading, displayed: true)
+    precondition(close(first, reduced ? end : start), "start \(start) first \(first) end \(end)")
     root.timeOffset += 0.15
     CATransaction.flush()
     let middle = edge(leading, displayed: true)
-    if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+    if reduced {
       precondition(middle == end)
       return
     }
-    precondition(middle > min(start, end) + 1 && middle < max(start, end) - 1)
+    precondition(middle.x > min(start.x, end.x) + 1 && middle.x < max(start.x, end.x) - 1)
     precondition(host.performAccessiblePress(find("toggle")!))
     wait("center")
     CATransaction.flush()
     let back = view("center")!
-    precondition(abs(edge(back, displayed: true) - middle) < 1)
+    precondition(close(edge(back, displayed: true), middle))
     root.timeOffset += 0.15
     CATransaction.flush()
     let reverse = edge(back, displayed: true)
-    precondition(reverse > min(start, middle) && reverse < max(start, middle))
+    precondition(reverse.x > min(start.x, middle.x) && reverse.x < max(start.x, middle.x))
+    MacTransitions.reset(back)
+    CATransaction.flush()
+    precondition(close(edge(back, displayed: true), start), "recycled label kept moving")
+    precondition(back.layer!.presentation()!.zPosition == back.layer!.zPosition)
+    precondition(host.performAccessiblePress(find("restore")!))
+    wait("leading")
+    CATransaction.flush()
+    precondition(close(edge(view("leading")!, displayed: true), end), "restore animated")
   }
 }
