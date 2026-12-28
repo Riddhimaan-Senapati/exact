@@ -753,7 +753,7 @@ impl<V: ViewStorage> Session<V> {
             }
             #[cfg(exact_game_multi_touch)]
             if s.restored.is_none() {
-                s.resume = Some((Self::release_contacts, vec![]));
+                s.resume = Some((Self::release_saved, vec![]));
             }
             #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
             s.lend_look_rows();

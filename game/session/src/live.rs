@@ -49,7 +49,7 @@ impl<V: ViewStorage> Session<V> {
         self.release_saved(held)
     }
 
-    fn release_saved(&mut self, held: Vec<InputEvent>) -> Result<(), Refusal> {
+    pub(crate) fn release_saved(&mut self, held: Vec<InputEvent>) -> Result<(), Refusal> {
         if self.seeded(Seed::LiveResumeDoesNothing) {
             return Ok(());
         }
@@ -59,6 +59,9 @@ impl<V: ViewStorage> Session<V> {
             let kind = match event.kind {
                 K::Pressed(name) | K::Released(name) => K::Released(name),
                 K::Axis(name, _) => K::Axis(name, [0.0; 2]),
+                // Resolve slots together, including queued releases and buffered moves.
+                #[cfg(exact_game_multi_touch)]
+                K::Contact(..) => continue,
                 other => match other.cancelled_pointer() {
                     Some(cancel) => cancel,
                     None => continue,
@@ -70,18 +73,13 @@ impl<V: ViewStorage> Session<V> {
                 kind,
             })?;
         }
-        self.nudged = true;
-        Ok(())
-    }
-
-    /// No finger holds the contacts of a loaded world.
-    #[cfg(exact_game_multi_touch)]
-    pub(crate) fn release_contacts(&mut self, _: Vec<InputEvent>) -> Result<(), Refusal> {
+        #[cfg(exact_game_multi_touch)]
         if !self.supplied {
             for cancel in self.sim_mut().contact_cancellations() {
                 self.queue(cancel)?;
             }
         }
+        self.nudged = true;
         Ok(())
     }
 
