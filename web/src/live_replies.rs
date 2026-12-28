@@ -13,7 +13,6 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::{Arc, Mutex};
 
-#[cfg(test)]
 pub(crate) const AUTHOR_OPTIONS: [&str; 6] = [
     "links",
     "paragraphs",
@@ -186,6 +185,21 @@ impl Replies {
 
     pub fn reads_live_markdown(&self, codes: &[Code]) -> bool {
         !self.reader_inputs.is_empty() && codes.iter().any(|code| self.reader_inputs.contains(code))
+    }
+
+    /// Whether the page needs the reader that draws links, tables and plain previews, and that
+    /// maps a selection to the source. A page with a field has it.
+    fn formats(&self, plan: &Plan) -> bool {
+        let asks = |&site: &usize| {
+            let node = plan.node(exact_plan::NodesId(site as u32));
+            let mut rows = node.bindings.iter().map(|id| plan.binding(id));
+            rows.any(|row| {
+                let has =
+                    |name| crate::events::dataset_mentions(plan, &row, &format!("markdown-{name}"));
+                AUTHOR_OPTIONS.iter().any(has)
+            })
+        };
+        self.editor || self.sites.iter().any(asks)
     }
 
     pub fn enabled(&self) -> bool {
@@ -628,7 +642,8 @@ pub fn emit(plan: &Plan, picks: bool, callbacks: &str, development: bool, js: &m
     if replies.reads() {
         let preview = replies.reads_preview();
         let read = replies.reads_atoms();
-        let mapped = preview && !replies.editor;
+        let formats = replies.formats(plan);
+        let mapped = preview && !formats;
         let module: &'static [u8] = if replies.editor {
             let select = |source: &str| select_template(source, "atoms", replies.atoms);
             if replies.styled || replies.upgrades() {
@@ -673,6 +688,10 @@ pub fn emit(plan: &Plan, picks: bool, callbacks: &str, development: bool, js: &m
             } else {
                 include_bytes!(concat!(env!("OUT_DIR"), "/editor.wasm"))
             }
+        } else if formats && read {
+            include_bytes!(concat!(env!("OUT_DIR"), "/editor-read.wasm"))
+        } else if formats {
+            include_bytes!(concat!(env!("OUT_DIR"), "/links.wasm"))
         } else if read {
             include_bytes!(concat!(env!("OUT_DIR"), "/read-atoms.wasm"))
         } else if mapped {
@@ -694,10 +713,11 @@ pub fn emit(plan: &Plan, picks: bool, callbacks: &str, development: bool, js: &m
         // The sections of `theme` lie inside those of `atoms`, which lie inside the others.
         let reader = select_template(include_str!("live_markdown.js"), "theme", themed);
         let reader = select_template(&reader, "atoms", read);
-        let reader = select_template(&reader, "editor", replies.editor);
+        let reader = select_template(&reader, "editor", formats);
         let reader = select_template(&reader, "preview", preview);
         let reader = select_template(&reader, "mapped", mapped);
-        let reader = select_template(&reader, "ranges", mapped || replies.editor);
+        let reader = select_template(&reader, "ranges", mapped || formats);
+        let reader = select_template(&reader, "dev", development);
         let reader = select_template(&reader, "file", replies.files.is_some());
         let encode = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
         if let Some(files) = &replies.files {
