@@ -8,7 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/** Holds a square picture for every URL that is not `missing`. */
+/** Holds a square picture for every URL but `loading` and the `missing` ones. */
 public final class ImageStore {
     public int side = 100;
     public final Map<String, Integer> sides = new HashMap<>();
@@ -17,7 +17,7 @@ public final class ImageStore {
 
     public Bitmap getOrFetch(String url, int width, int height, int fit) {
         asked.add(url);
-        if (missing.contains(url)) return null;
+        if (url.isEmpty() || url.equals("loading") || missing.contains(url)) return null;
         int size = sides.getOrDefault(url, side);
         return Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
     }

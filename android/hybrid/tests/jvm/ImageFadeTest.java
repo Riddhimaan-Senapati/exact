@@ -191,6 +191,24 @@ final class ImageFadeTest {
         check(!test.uses(SMALL), "the stand-in of a picture that is here is not wanted");
     }
 
+    /** A shared picture waits for the image itself and leaves the fade on the screen alone. */
+    private static void sharesOnlyThePicture() {
+        var test = new ImageFadeTest(SMALL, 200);
+        test.images.missing.add(PHOTO);
+        expect("the stand-in", test.after(0), "20 255");
+        boolean refused = false;
+        try {
+            SharePicturesKt.sharePicture(test.view, test.image, 10_000);
+        } catch (IllegalStateException expected) {
+            refused = true;
+        }
+        check(refused, "a stand-in is not shared as the picture");
+        test.images.missing.clear();
+        SystemClock.setUptimeMillisForTest(test.now += 500);
+        SharePicturesKt.sharePicture(test.view, test.image, 10_000);
+        expect("the fade starts on the screen", test.after(100), "20 255", "80 0");
+    }
+
     public static void main(String[] args) {
         fadesOnce();
         showsAtOnce();
@@ -198,6 +216,7 @@ final class ImageFadeTest {
         keepsTheStandInOfAFailure();
         startsOverForAnotherItem();
         forgetsTheStandInOfTheLastItem();
+        sharesOnlyThePicture();
         System.out.println("ImageFadeTest passed");
     }
 }
