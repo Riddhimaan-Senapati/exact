@@ -163,14 +163,21 @@ mod window_tests {
     #[test]
     #[ignore = "requires a GTK display"]
     fn before_unload_defers_a_gtk_close_request() {
-        in_window(
+        let guarded = Rc::new(Cell::new(false));
+        let observed = guarded.clone();
+        in_app(
             "close_tests::window_tests::before_unload_defers_a_gtk_close_request",
             contract::compile(GUARD).unwrap(),
-            async {
+            async move {
                 until("initial window", || showing("Idle").len() == 1).await;
                 showing("Idle")[0].close();
                 press("Finish saving", "Finish saving").await;
-                until("window closed", || showing("Finish saving").is_empty()).await;
+                guarded.set(true);
+            },
+            move |app, plan| {
+                start::show::<false, ()>(app, plan, LaunchUrl::default(), false, |_| Ok(()))?;
+                assert!(observed.get(), "the installed window closed without running beforeunload");
+                Ok(())
             },
         );
     }

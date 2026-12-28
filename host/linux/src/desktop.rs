@@ -1140,7 +1140,7 @@ async fn session(
                     }
                 }
                 let _ = receipt_tx.send(Action::Presented(receipt));
-                if dev && !clock.first.replace(true) {
+                if !clock.first.replace(true) && dev {
                     println!("ready")
                 }
             }
