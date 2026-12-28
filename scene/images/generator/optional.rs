@@ -85,6 +85,7 @@ pub(super) fn keeps(row: &Value) -> bool {
         "inset_clip",
         "shared_labels",
         "box_edges",
+        "image_fade",
     ]
     .iter()
     .any(|f| row["feature"] == *f && named(f))
@@ -119,5 +120,7 @@ pub(crate) fn selected_android(mut source: Value, runtime: &Runtime) -> Value {
     omit(&mut selected, &["tables"], "text_size_limit");
     #[cfg(all(target_os = "android", not(exact_text_line_ink)))]
     omit(&mut selected, &["tables"], "text_line_ink");
+    #[cfg(all(target_os = "android", not(exact_image_fade)))]
+    omit(&mut selected, &["tables"], "image_fade");
     runtime.reader_table(selected)
 }
