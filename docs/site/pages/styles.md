@@ -670,7 +670,7 @@ component Price:
       text text-decoration="underline light-dark(#245c46, #7fd1ae)":
         text "Free delivery "
         text "this week" font-weight=600
-      text "$48" color="LabelColor" text-decoration="line-through light-dark(#c0392b, #ff8a7a)"
+      text "$48" color="-exact-secondary-label" text-decoration="line-through light-dark(#c0392b, #ff8a7a)"
 ```
 
 `text-decoration-color` sets the colour alone, for example from state: `text-decoration-color=(late ? "light-dark(#c0392b, #ff8a7a)" : "currentcolor")`. Without a colour, or with `currentcolor`, the line has the colour of the letters. Both take a token from a theme, and the line changes with the colour scheme.
