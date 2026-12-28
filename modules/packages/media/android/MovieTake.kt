@@ -85,7 +85,7 @@ internal class MovieTake(
     private var camera: CameraDevice? = null
     private var preview: MoviePreview? = null
     private var configuring = false
-    private var session: CameraCaptureSession? = null
+    private var recordingSession: CameraCaptureSession? = null
     private var recorder: MediaRecorder? = null
     private var recording = false
     private var ended = false
@@ -128,7 +128,7 @@ internal class MovieTake(
         ended = true
         activity.unregisterActivityLifecycleCallbacks(this)
         // The camera must not send pictures to a recorder that stops.
-        session?.close()
+        recordingSession?.close()
         camera?.close()
         preview?.let { live ->
             activity.mainExecutor.execute { live.release(configuring) }
@@ -254,7 +254,7 @@ internal class MovieTake(
             object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(ready: CameraCaptureSession) {
                     if (ended) return ready.close()
-                    if (preview != null) this@MovieTake.session = ready
+                    if (preview != null) recordingSession = ready
                     attempt { record(ready, request) }
                 }
                 override fun onConfigureFailed(failed: CameraCaptureSession) =
