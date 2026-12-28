@@ -49,7 +49,7 @@ fn an_embedded_module_stops_watching_when_it_ends() {
     let module = std::fs::read_to_string(request.out.join("index.js")).unwrap();
     let watch = module.find("new MutationObserver(find)").expect(&module);
     assert!(
-        module[watch..].contains("'abort',()=>{images.disconnect();}"),
+        module[watch..].contains("'abort',()=>{images.disconnect();near.disconnect();}"),
         "{module}"
     );
 }
