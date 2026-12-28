@@ -14,7 +14,7 @@ use serde_json::json;
 use std::collections::BTreeSet;
 
 pub use exact_module_schema::local::photos::PACKAGE_ID;
-pub const ANDROID_SOURCE: &str = include_str!("../android/calls/PickMedia.kt");
+pub const ANDROID_SOURCE: &str = include_str!("../android/PickMedia.kt");
 pub const KOTLIN_PACKAGE: &str = "exact.modules.exact_photos";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

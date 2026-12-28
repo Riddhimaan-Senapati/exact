@@ -394,56 +394,6 @@ fn swift_picks_are_bound_to_their_request(src: &str) -> Result<(), &'static str>
     Ok(())
 }
 
-/// W1 check on the Android adapter: a pick stays registered while its files stage, and exactly
-/// one of completion, cancellation and `destroy()` claims it before results or deletions.
-fn kotlin_staging_stays_claimable(src: &str) -> Result<(), &'static str> {
-    if src.contains("pendingCallback") {
-        return Err("a session-wide callback slot remains");
-    }
-    let handle = section(src, "private fun handlePickedUris", "private fun finish");
-    if handle.contains(" = null") || handle.contains("claimLocked") {
-        return Err("the pick is unregistered before its files stage");
-    }
-    let finish = section(src, "private fun finish", "private fun stageBatch");
-    let locked = section(
-        finish,
-        "synchronized(stateMonitor)",
-        "for (file in orphans)",
-    );
-    if !locked.contains("claimLocked(pick.id) === pick") || !locked.contains("stagedFiles.addAll") {
-        return Err("completion publishes without claiming in the same critical section");
-    }
-    if !finish.contains("if (!won) return\n        try {\n            pick.callback(result)") {
-        return Err("a lost claim still settles the callback");
-    }
-    if !locked.contains("delivery = publishing") || !finish.contains("delivered.done.countDown()") {
-        return Err("a won success is delivered without fencing destroy()");
-    }
-    let stage = section(src, "private fun stageBatch", "private fun copyBounded");
-    if stage.contains("stagedFiles.add") || !stage.contains("check(pending === pick)") {
-        return Err("staging hands files to the session before the claim");
-    }
-    let destroy = section(src, "fun destroy() {", "private data class Quad");
-    if !destroy.contains("destroyClaimed = pending?.let { claimLocked(it.id) }")
-        || !destroy.contains("val p = destroyClaimed ?: pending?.let { claimLocked(it.id) }")
-        || !destroy.contains("p?.batch")
-    {
-        return Err("destroy() does not claim the staging pick and delete its batch");
-    }
-    let deliver = section(src, "private fun finish(", "private fun stageBatch");
-    if !destroy.contains("teardownDeferred = true\n                return\n")
-        || !deliver.contains("if (deferred) tearDown()")
-    {
-        return Err("destroy() inside a delivery deletes the files it is reading");
-    }
-    let wait = destroy.find("inFlight?.done?.await()");
-    let delete = destroy.find("file.delete()");
-    if wait.is_none() || delete.is_none() || wait >= delete {
-        return Err("destroy() deletes files before an in-flight success is delivered");
-    }
-    Ok(())
-}
-
 #[test]
 fn seeded_late_picker_callbacks_and_destroy_during_staging_are_refused() {
     let swift = include_str!("../swift/ExactPhotos.swift");
@@ -473,55 +423,6 @@ fn seeded_late_picker_callbacks_and_destroy_during_staging_are_refused() {
         assert!(swift.contains(from), "seed anchor missing: {from}");
         let seeded = swift.replacen(from, to, 1);
         assert_eq!(swift_picks_are_bound_to_their_request(&seeded), Err(why));
-    }
-
-    let kotlin = include_str!("../android/ExactPhotos.kt");
-    assert_eq!(kotlin_staging_stays_claimable(kotlin), Ok(()));
-    for (from, to, why) in [
-        (
-            "synchronized(stateMonitor) { pending }",
-            "synchronized(stateMonitor) { pending.also { pending = null } }",
-            "the pick is unregistered before its files stage",
-        ),
-        (
-            "claimLocked(pick.id) === pick",
-            "pending == null",
-            "completion publishes without claiming in the same critical section",
-        ),
-        (
-            "if (!won) return\n        try {",
-            "try {",
-            "a lost claim still settles the callback",
-        ),
-        (
-            "delivery = publishing\n",
-            "\n",
-            "a won success is delivered without fencing destroy()",
-        ),
-        (
-            "inFlight?.done?.await()\n",
-            "\n",
-            "destroy() deletes files before an in-flight success is delivered",
-        ),
-        (
-            "batch.add(file)",
-            "batch.add(file)\n                    stagedFiles.add(file)",
-            "staging hands files to the session before the claim",
-        ),
-        (
-            "destroyClaimed = pending?.let { claimLocked(it.id) }",
-            "destroyClaimed = pending",
-            "destroy() does not claim the staging pick and delete its batch",
-        ),
-        (
-            "teardownDeferred = true\n                return\n",
-            "return tearDown()\n",
-            "destroy() inside a delivery deletes the files it is reading",
-        ),
-    ] {
-        assert!(kotlin.contains(from), "seed anchor missing: {from}");
-        let seeded = kotlin.replacen(from, to, 1);
-        assert_eq!(kotlin_staging_stays_claimable(&seeded), Err(why));
     }
 }
 
@@ -823,12 +724,12 @@ fn e7_hostless_digests_codegen_conformance_and_declared_only_honesty_for_photos_
     let web_dts = generate_typescript_dts(&s);
 
     let swift_src = include_str!("../swift/ExactPhotos.swift");
-    let kotlin_src = include_str!("../android/ExactPhotos.kt");
+    let kotlin_src = ANDROID_SOURCE;
     let web_src = include_str!("../web/photos.mjs");
     assert!(swift_stub.content.contains("ExactPhotosPickerSlice"));
     assert!(swift_src.contains("ExactPhotosPickerSlice"));
     assert!(kotlin_stub.content.contains("ExactPhotosPickerSlice"));
-    assert!(kotlin_src.contains("ExactPhotosPickerSlice"));
+    assert!(kotlin_src.contains("suspend fun pickMedia(context: ExactModuleContext)"));
     assert!(web_src.contains("export function implementation"));
 
     let cargo_lock = std::fs::read(
@@ -866,7 +767,7 @@ fn e7_hostless_digests_codegen_conformance_and_declared_only_honesty_for_photos_
         (
             Target::Android,
             make_inputs(
-                "android/ExactPhotos.kt",
+                "android/PickMedia.kt",
                 kotlin_src.as_bytes(),
                 &kotlin_stub.relative_path,
                 kotlin_stub.content.as_bytes(),

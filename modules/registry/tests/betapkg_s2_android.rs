@@ -28,6 +28,8 @@ struct Slice {
     kotlin: &'static [&'static str],
 }
 
+// The photos call uses the Android host bindings. Its compilation and lifecycle
+// run in a_photo_pick_through_generated_calls with the staged provider.
 const SLICES: &[Slice] = &[
     Slice {
         dir: "background",
@@ -40,12 +42,6 @@ const SLICES: &[Slice] = &[
         slice: "local",
         schema: exact_pkg_notifications::schema,
         kotlin: &["android/ExactNotifications.kt"],
-    },
-    Slice {
-        dir: "photos",
-        slice: "picker",
-        schema: exact_pkg_photos::schema,
-        kotlin: &[],
     },
     Slice {
         dir: "webview",
@@ -107,16 +103,6 @@ const KOTLIN_TESTS: &[(&str, &str, &str)] = &[
         "notifications",
         "android/test/ExactNotificationsGroupTest.kt",
         "exact.modules.exact_notifications.ExactNotificationsGroupTest",
-    ),
-    (
-        "photos",
-        "android/test/ExactPhotosDestroyDuringDeliveryTest.kt",
-        "exact.modules.exact_photos.ExactPhotosDestroyDuringDeliveryTest",
-    ),
-    (
-        "photos",
-        "android/test/ExactPhotosDestroyOffMainTest.kt",
-        "exact.modules.exact_photos.ExactPhotosDestroyOffMainTest",
     ),
     (
         "webview",
@@ -410,7 +396,7 @@ fn kotlin_slices_compile_alone_from_their_declared_sources() {
             .unwrap_or_else(|err| panic!("{tag} ({sources:?}):\n{err}"));
         println!("{tag}: compiled with -Werror from {sources:?}");
     }
-    let partitioned = &SLICES[4];
+    let partitioned = &SLICES[3];
     assert_eq!(
         declared_sources(partitioned),
         exact_pkg_webview::ANDROID_PARTITIONED_SOURCES
@@ -421,7 +407,7 @@ fn kotlin_slices_compile_alone_from_their_declared_sources() {
 #[test]
 #[ignore = "needs a JDK, a Kotlin compiler, the Android platform library and AndroidX"]
 fn seeded_partitioned_slice_without_its_declared_helpers_fails_to_compile() {
-    let partitioned = &SLICES[4];
+    let partitioned = &SLICES[3];
     let sources: Vec<String> = declared_sources(partitioned)
         .into_iter()
         .filter(|s| !s.ends_with("ExactWebViewProfileHelpers.kt"))
@@ -492,7 +478,7 @@ fn mutated(mut source: String, edits: &[(&str, &str)]) -> String {
     source
 }
 
-const KOTLIN_TEST_COUNT: usize = 45;
+const KOTLIN_TEST_COUNT: usize = 41;
 
 #[test]
 #[ignore = "needs a JDK, a Kotlin compiler, Robolectric and Android 15's instrumented platform"]
@@ -629,24 +615,6 @@ const SEEDS: &[Seed] = &[
         )],
         test: "theDefaultLauncherStartsANewTaskFromTheApplicationContext",
         message: "outside of an Activity context requires the FLAG_ACTIVITY_NEW_TASK flag",
-        failures: 1,
-    },
-    // Launchers unregister on whichever thread destroy() came from.
-    Seed {
-        tag: "photos-off-main",
-        dir: "photos",
-        edits: &[("            unregisterOnMain(single, multi)\n", "            single?.unregister()\n            multi?.unregister()\n")],
-        test: "destroyOffTheMainThreadSettlesThePickAndUnregisters",
-        message: "destroy() off the main thread threw",
-        failures: 1,
-    },
-    // Removing launcher unregistration entirely leaks both registrations.
-    Seed {
-        tag: "photos-skip-unregister",
-        dir: "photos",
-        edits: &[("            unregisterOnMain(single, multi)\n", "")],
-        test: "destroyOffTheMainThreadSettlesThePickAndUnregisters",
-        message: "both launchers must unregister during destroy()",
         failures: 1,
     },
     // destroy() leaves a sign-in the provider never answers suspended.
@@ -877,50 +845,6 @@ const SEEDS: &[Seed] = &[
         edits: &[("tag !in shown && post is Long && post <= applied", "tag !in shown && post is Long")],
         test: "theSummaryStaysWithAPostTheSystemHasNotYetShown",
         message: "the summary went while a post the system had not yet shown remained",
-        failures: 1,
-    },
-    Seed {
-        tag: "photos-await",
-        dir: "photos",
-        edits: &[("        inFlight?.done?.await()\n", "")],
-        test: "destroyWaitsUntilAClaimedPickIsDelivered",
-        message: "destroy() returned while a claimed pick was being delivered",
-        // The two-destroy race relies on the same wait.
-        failures: 2,
-    },
-    // The pick a `destroy()` won belongs to that call alone, so a teardown by another call
-    // drops it.
-    Seed {
-        tag: "photos-claim",
-        dir: "photos",
-        edits: &[
-            (
-                "    fun destroy() {\n        val inFlight = synchronized(stateMonitor) {",
-                "    fun destroy() {\n        var mine: PendingPick? = null\n        val inFlight = synchronized(stateMonitor) {",
-            ),
-            (
-                "                destroyClaimed = pending?.let { claimLocked(it.id) }\n",
-                "                mine = pending?.let { claimLocked(it.id) }\n",
-            ),
-            (
-                "        inFlight?.done?.await()\n        tearDown()\n",
-                "        inFlight?.done?.await()\n        synchronized(stateMonitor) { destroyClaimed = mine }\n        tearDown()\n",
-            ),
-        ],
-        test: "aPickPendingWhenTwoDestroysRaceIsSettledExactlyOnce",
-        message: "a pick pending across two destroys was settled 0 times",
-        failures: 1,
-    },
-    // A `destroy()` inside the callback tears down at once.
-    Seed {
-        tag: "photos-reentrant",
-        dir: "photos",
-        edits: &[(
-            "                teardownDeferred = true\n                return\n",
-            "                return tearDown()\n",
-        )],
-        test: "destroyInsideTheSuccessCallbackDeletesFilesOnlyAfterItReturns",
-        message: "destroy() inside the callback deleted the file it was reading",
         failures: 1,
     },
     Seed {

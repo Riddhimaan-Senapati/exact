@@ -290,6 +290,8 @@ fn a_photo_pick_needs_no_camera_or_library_permission() {
         "{calls}"
     );
     assert!(out.join("PickMedia.kt").is_file());
+    assert!(manifest.contains("android.provider.action.PICK_IMAGES"));
+    assert!(manifest.contains("android.intent.action.PICK\""));
 }
 
 #[test]
@@ -311,9 +313,12 @@ fn a_contact_pick_adds_no_permission() {
     let read = |name: &str| std::fs::read_to_string(out.join(name)).unwrap();
     let manifest = read("AndroidManifest.xml");
     assert!(!manifest.contains("CONTACTS"), "{manifest}");
+    assert!(!out.join("PickMedia.kt").exists());
+    assert!(!manifest.contains("action.PICK_IMAGES"));
     let calls = read("calls.kt");
     let pick = r#""local/@exact/contacts/selectContacts" -> setOf<String>()"#;
     assert!(calls.contains(pick), "{calls}");
+    assert!(!calls.contains("local/@exact/photos"));
 }
 
 #[test]

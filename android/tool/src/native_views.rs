@@ -562,6 +562,7 @@ pub(crate) fn stage_or_check(
     } else {
         String::new()
     };
+    let mut photo_picker = false;
     let mut custom_tabs = false;
     let mut scanned = false;
     let pushes = push::used(plan);
@@ -712,6 +713,7 @@ pub(crate) fn stage_or_check(
             (schema, clipboard::KOTLIN_PACKAGE.into(), Vec::new())
         } else if local::provider_interface(id) == photos::PACKAGE_ID {
             let (schema, _) = granted(plan, id, &root)?;
+            photo_picker = true;
             write(dir, "PickMedia.kt", photos::ANDROID_SOURCE)?;
             sources += 1;
             (schema, photos::KOTLIN_PACKAGE.into(), Vec::new())
@@ -901,6 +903,16 @@ pub(crate) fn stage_or_check(
     }
     if has_local && views.is_empty() && calls.is_empty() {
         return Err("no supported Android call or view for the selected local package".into());
+    }
+    if photo_picker {
+        for action in [
+            "android.provider.action.PICK_IMAGES",
+            "android.intent.action.PICK",
+        ] {
+            contributions.push(BundleContribution::AndroidQueryAction {
+                name: action.into(),
+            });
+        }
     }
     let declares_extensions = contributions.iter().any(|item| {
         matches!(item, BundleContribution::AndroidComponent(c) if c.element == "uses-library"
