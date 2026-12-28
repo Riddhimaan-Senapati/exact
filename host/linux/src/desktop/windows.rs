@@ -125,7 +125,6 @@ pub(super) struct Port {
     reported: u64,
     id: u64,
     url: String,
-    pub page: bool,
     /// The app has a `beforeunload` handler.
     asks: bool,
     pub workspace: Option<api::workspace::Workspace>,
@@ -136,7 +135,7 @@ pub(super) struct Port {
 
 pub(super) fn start<'a>(
     port: Option<&'a Port>,
-    focused: bool,
+    focused: Option<bool>,
     entry: &'a str,
     input: &Sender<Action>,
 ) -> (
@@ -145,7 +144,6 @@ pub(super) fn start<'a>(
     impl FnOnce(&mut exact_core_engine::CoreEngine),
 ) {
     let (id, url) = port.map_or((1, entry), |p| (p.id, p.url.as_str()));
-    let page = port.is_some_and(|p| p.page);
     #[cfg(feature = "facts")]
     let installed = port.and_then(|p| p.installed.clone());
     let wake = port
@@ -158,7 +156,7 @@ pub(super) fn start<'a>(
             });
         }
         engine.set_rooted(id != 1);
-        if page {
+        if let Some(focused) = focused {
             engine.set_window_focus(focused);
         }
         #[cfg(feature = "facts")]
@@ -172,7 +170,6 @@ impl Port {
     /// Window `id` of `app` at `url`, which `updates` hears of.
     fn new(
         app: &api::App,
-        plan: &Plan,
         (id, url): (u64, String),
         ticket: Ticket,
         updates: UnboundedSender<Event>,
@@ -183,8 +180,7 @@ impl Port {
             ticket,
             id,
             url,
-            page: api::reads_page(plan),
-            asks: api::before_unload(plan),
+            asks: false,
             workspace: app.workspace.clone(),
             #[cfg(feature = "facts")]
             installed: api::delivery::installed(app).map(|v| v.facts()),
@@ -418,7 +414,8 @@ where
                     &app.name,
                     Port {
                         files: files.clone(),
-                        ..Port::new(&app, &plan, (id, url), ticket, updates.clone())
+                        asks: api::before_unload(&plan),
+                        ..Port::new(&app, (id, url), ticket, updates.clone())
                     },
                 );
                 let mut options = Options {
