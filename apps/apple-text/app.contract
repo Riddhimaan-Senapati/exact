@@ -1,11 +1,7 @@
+use Readout from "./readout.contract" by platform
 routes nav:
   home "/"
 component App:
-  state goal = 99
-  action more:
-    goal = goal + 1
-  action less:
-    goal = goal - 1
   view:
     column gap=12 align-items="start" width=320:
       h1 "Product details" font-weight = 600 line-height = 1.3 testId = "heading"
@@ -41,7 +37,4 @@ component App:
         row gap=8:
           text "First product" width=200 scroll-snap-align="start" testId="first"
           text "Second product" width=200 scroll-snap-align="start" testId="second"
-      row gap=8:
-        text `${goal}` aria-label=`Goal ${goal}` font-variant-numeric="tabular-nums" -exact-content-transition="numeric" testId="goal"
-        button "Increase" press=more testId="more"
-        button "Decrease" press=less testId="less"
+      Readout()
