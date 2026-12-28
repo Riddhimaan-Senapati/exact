@@ -120,6 +120,7 @@ An APK holds bundled videos of up to 10 MiB each and 32 MiB together. `exact che
 `exact check android` refuses these, which other platforms accept:
 
 - `input type="file"`. To open and save files, [install the documents module](../../../@main/modules/AUTHORING.md#edit-documents-in-place-on-android).
+- `markup="markdown"` on a `textarea`. [Edit the source without it](../../../@main/web/DATA.md#edit-a-markdown-document), or show a preview in a `text` with `markup="markdown"`.
 - A `transition` that animates `opacity` on a box with a `gesture`. Put the `opacity` and its `transition` on a `view` around that box or inside it. The box itself can animate `translate`, `scale` and, where the rotation rules below allow it, `rotate`.
 - A `transition` that animates `opacity`, `rotate`, `scale` or `translate` with an easing Android cannot play (`steps()`, `step-start`, `step-end` or `linear()`), or beside another entry Android cannot play (such as `color`). One such entry stops the whole list. See [Motion](../motion.md#animate-a-change-with-transition).
 - `transform-origin` on a box that slides, turns or has a `gesture`. Use it on a box that only scales.

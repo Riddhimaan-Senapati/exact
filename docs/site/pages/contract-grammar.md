@@ -2006,8 +2006,8 @@ To put text on the clipboard at another time, call `copyText` from any action.
 
 | Event | On | Values | Hosts |
 | --- | --- | --- | --- |
-| `load` | `image`, `iframe` | `ImageLoadEvent` on an `image` (web, Android and Linux) | All five on an `image`. On an `iframe`, Android, web previews, local iOS and macOS documents, Windows and Linux. Android, Windows and Linux send one event per successful main document. |
-| `error` | `image`, `video`, `audio`, `canvas`, a file `input`, a Finder drop target | `message: string` | All five on an `image`. Web, standalone iOS and Android on a `video` or `audio`. Standalone macOS on a `video`. Web, iOS, macOS, Android, Linux and Windows on a `canvas` that the app's own Rust draws, listed under `surfaces` in `app.json`. Web on a `canvas` that shows a game listed under `web_worlds` in `app.json`. Linux and macOS on a [file `input`](#records-and-lists). macOS on a [Finder drop target](#drag-drop-and-reorder). |
+| `load` | `image`, `iframe` | `ImageLoadEvent` on an `image` (web, Android and Linux) | All five and Windows on an `image`. On an `iframe`, Android, web previews, local iOS and macOS documents, Windows and Linux. Android, Windows and Linux send one event per successful main document. |
+| `error` | `image`, `video`, `audio`, `canvas`, a file `input`, a Finder drop target | `message: string` | All five and Windows on an `image`. Web, standalone iOS and Android on a `video` or `audio`. Standalone macOS on a `video`. Web, iOS, macOS, Android, Linux and Windows on a `canvas` that the app's own Rust draws, listed under `surfaces` in `app.json`. Web on a `canvas` that shows a game listed under `web_worlds` in `app.json`. iOS, Linux and macOS on a [file `input`](#records-and-lists), and the web on one with `webkitdirectory`. macOS on a [Finder drop target](#drag-drop-and-reorder). |
 | `play`, `pause`, `ended` | `video`, `audio` | | Web, standalone iOS, Android. Standalone macOS on a `video`. |
 | `waiting` | `video`, `audio` | | Web. Standalone iOS on an `audio`. |
 | `playing` | `video`, `audio` | `currentTime: number` (optional), the second from which it runs | Web, standalone iOS, Android. Standalone macOS on a `video`. |
@@ -2552,6 +2552,14 @@ from `@exact/in-app-browser`. It opens Safari on iOS, a Custom Tab on Android
 or a new tab on the web. On macOS it hands the link to the default browser
 and returns immediately.
 
+To open the picker of another control, call `showPicker` with its `id` in a
+`press` action. `showPicker("day")` opens `input type="date" id="day"`. On iOS,
+one press opens one picker:
+
+- An input can have `display="none"`. A date input with `multiple` is inline and
+  does not open.
+- A `select` must be visible and cannot be a wheel.
+
 | Command | Does | Hosts |
 | --- | --- | --- |
 | `openURL(url)` | Opens an address in the browser or another app. | Web, iOS, macOS, Android, Windows |
@@ -2559,7 +2567,7 @@ and returns immediately.
 | `share(title=, text=, html=, url=, files=)` | Opens the share sheet. It needs `text`, `url` or `files`. `html` is a formatted version of `text` and needs it. | Web, iOS, macOS, Android. The web and Android share `text` without `html`. In `files`, iOS, macOS and Android accept only `"#id"` pictures of visible elements. The web accepts [files that the app holds](../../@main/web/DATA.md#share-a-file). |
 | `saveFile(id, text=, suggestedName=)` | Saves text to a file that the person picks. It needs the `fs.write doc:/` grant. | macOS, Windows |
 | `saveFile(id, path, name)` | Saves a copy of a file that the app holds. | Web, in an app whose `app.ts` or [web module](../../@main/web/DATA.md) exports `saveFile` |
-| `showPicker(id)` | Opens a file input's picker. | Web, in an app with a module that picks files |
+| `showPicker(id)` | Opens the picker of a file, date, time, `datetime-local` or color input, or of a `select`, from a press. | Web, and iOS without a collection or a `canvas` drawer. On the web, a file input needs an app with a module that picks files. |
 | `showOpenFilePicker(id[, multiple])`, `showDirectoryPicker(id)`, `showSaveFilePicker(id, name)` | Asks for a file, a folder or a place to save. | None yet. On Android, [install the documents module](../../@main/modules/AUTHORING.md#edit-documents-in-place-on-android). |
 | `requestPermission(id, path, mode)` | Asks to read (`"read"`) or change (`"readwrite"`) a picked file. | None yet |
 

@@ -84,9 +84,30 @@ Use the optional `host.web.head` array for extra tags. Omitting it has the same 
 | `theme_color` | color | The web manifest's theme color, which a browser uses for its toolbar and an installed app's title bar. |
 | `color_scheme_dark` | object | Replacements in a dark scheme: `background_color`, `theme_color` and `icons`. |
 | `userInterfaceStyle` | `automatic`, `light` or `dark` | The appearance from launch. `automatic` (default) follows the device; `light` or `dark` fixes it on iOS, tvOS, macOS and the web. Android, Linux and Windows follow the device. |
-| `renderer` | `platform` or `canonical` | Who draws the app. `platform` (default) is each platform's own drawing. `canonical` draws the app the same on every platform, and gives a button without a look of its own Exact's one look. The Mac and iOS hosts draw with it, iOS for an app without a canvas or a collection, and the others refuse an app that sets it. What it does not draw, such as text in italics or in an app's own font, is missing from the page, and the app's log names it. |
+| `renderer` | `platform` or `canonical` | Who draws the app: `platform` (default) is each platform's own drawing, and `canonical` is [Exact's own drawing](#draw-the-app-with-exacts-renderer) on iOS, macOS and Android. The web, Linux and Windows refuse it in every app. |
 | `categories` | list of categories, such as `productivity` or `puzzle-games` | What the app is, for a store or catalog. The first one Apple has sets the Apple bundle's category, and a game category turns Game Mode on. |
 | `privacy_policy` | https URL | The URL of the privacy policy for the app's store listings. |
+
+### Draw the app with Exact's renderer
+
+Set `"renderer": "canonical"` to let Exact draw the app's boxes, text, pictures and buttons in place of the platform. Text fields stay the platform's. A button without a look of its own gets Exact's one look, except in an alert dialog.
+
+`exact check` refuses `"canonical"` for the web, Linux and Windows in every app. The build also refuses it in these apps, which `exact check ios` and `exact check android` do not report:
+
+- **iOS:** an app with a canvas, a game or a collection.
+- **Android:** an app with a canvas, a game, a collection, a video, a web page or a native view.
+
+Leave the key out, or write `"platform"`, for such an app. Do the same for an app that needs something that the renderer leaves out:
+
+- **On iOS, macOS and Android:** a box with a `backgroundMaterial`, a radial gradient, more than one gradient, a dashed or dotted border, or a border whose sides differ in color. Markdown text with links that `data-markdown-links="true"` turns on and an `image` with `-exact-safe-area-extend` are left out too.
+- **On iOS and Android:** what has a `filter` blur. Android accepts one only on an `image`, and macOS refuses `filter`.
+- **On macOS and Android:** a symbol, and an `image` with `-exact-tint-color`.
+- **On Android:** a box with a transform or an animation, and text in a font that the app brings.
+
+The app's log names each of these after `The canonical renderer leaves this out:`. The log does not name these, which are missing too:
+
+- **On iOS and Android:** the shadow of a `text-shadow`, and on iOS that of a `drop-shadow()`. The text or the box itself is drawn.
+- **On Android:** a checkbox, a switch, a slider, a progress bar or spinner, a `select`, and `date`, `time` and `datetime-local` inputs.
 
 ## System integration
 
