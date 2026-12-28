@@ -8,6 +8,30 @@ use std::path::Path;
 #[path = "simulator_link_tests.rs"]
 mod simulator;
 
+#[test]
+fn embedded_host_selects_presenters_without_a_second_application() {
+    let app = tempfile::tempdir().unwrap();
+    let entry = app.path().join("app.contract");
+    let out = app.path().join("host");
+    fs::write(
+        &entry,
+        "component App:\n  view:\n    input aria-label=\"Title\"\n",
+    )
+    .unwrap();
+    let (plan, map) = contract::compile_path_all(&entry, true).unwrap();
+    fs::create_dir_all(out.join("assets")).unwrap();
+    fs::write(out.join("assets/host.txt"), "host").unwrap();
+    let swift = crate::build::embedded_swift(app.path(), (plan, map.unwrap()), &out).unwrap();
+    assert!(out.join("assets/host.txt").is_file());
+    assert!(!out.join("hello.plan").exists());
+    assert!(swift.defines.iter().any(|flag| flag == "FIELD"));
+    assert!(swift.sources.contains(&out.join("Links.swift")));
+    assert!(swift.sources.iter().all(|path| path.is_file()));
+    let links = fs::read_to_string(out.join("Links.swift")).unwrap();
+    assert!(!links.contains("func appLinks("));
+    assert!(out.join("Links.h").is_file());
+}
+
 fn requirements(packages: &local::Packages, account: bool) -> Entitlements {
     packages.ios_entitlements(
         &Default::default(),

@@ -3,6 +3,7 @@ import Foundation
 
 /// Menu key equivalents and event dispatch use the same logical key and modifiers (LLP 1253.001).
 struct MacKeyChord: Hashable {
+  static let escape = MacKeyChord(key: "\u{1B}", modifiers: [])
   static let settings = MacKeyChord(key: ",", modifiers: .command)
   static let sidebar = MacKeyChord(key: "s", modifiers: [.command, .control])
   let key: String
@@ -685,12 +686,13 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
 
   func dispatchShortcut(
     _ chord: MacKeyChord, in window: NSWindow? = nil,
+    afterEditor: Bool = false,
     handle: (ExactSceneNode) -> Bool = { _ in false }
   ) -> Bool {
     guard let nodes = shortcutIndex[chord], let host, let snapshot = host.snapshot
     else { return false }
     let responder = (window ?? macInputWindow(host))?.firstResponder
-    if let editor = responder as? NSTextView,
+    if !afterEditor, let editor = responder as? NSTextView,
       chord.belongsToEditor || (chord.formatsMarkdown && macEditsMarkdown(editor))
     {
       return false
@@ -982,6 +984,8 @@ final class MacPresentedKeys: NSResponder {
 /// Only the current native popover may report a transient dismissal.
 final class MacPopoverHost: NSObject, NSPopoverDelegate {
   private var active: [UInt32: (popover: NSPopover, onClose: (UInt32) -> Void)] = [:]
+  var positioningView: ((UInt32) -> NSView?)?
+  var animateHeightChange: ((UInt32) -> Bool?)?
 
   typealias Anchor = (view: NSView, rect: NSRect)
   func show(
@@ -996,11 +1000,16 @@ final class MacPopoverHost: NSObject, NSPopoverDelegate {
     let vc = NSViewController()
     vc.view = content
     let pop = NSPopover()
-    pop.behavior = transient ? .transient : .applicationDefined
+    // A host can keep the popover open while it replaces the invoking view.
+    let owner = positioningView?(id)
+    pop.behavior = transient && owner == nil ? .transient : .applicationDefined
     pop.delegate = self
     pop.contentViewController = vc
     if let item, #available(macOS 14, *) {
       pop.show(relativeTo: item)
+    } else if let owner {
+      pop.show(
+        relativeTo: anchor.view.convert(anchor.rect, to: owner), of: owner, preferredEdge: edge)
     } else {
       pop.show(relativeTo: anchor.rect, of: anchor.view, preferredEdge: edge)
     }
@@ -1021,7 +1030,14 @@ final class MacPopoverHost: NSObject, NSPopoverDelegate {
     // A page-zoomed container keeps its bounds in session points.
     let points = view.convert(NSRect(origin: .zero, size: size), to: nil).size
     guard pop.contentSize != points else { return }
-    pop.contentSize = points
+    if pop.contentSize.width == points.width, let animate = animateHeightChange?(id) {
+      let original = pop.animates
+      pop.animates = animate
+      pop.contentSize = points
+      pop.animates = original
+    } else {
+      pop.contentSize = points
+    }
   }
 
   func close(_ id: UInt32) { active.removeValue(forKey: id)?.popover.performClose(nil) }

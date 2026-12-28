@@ -165,7 +165,7 @@ impl SwiftFiles for Vec<PathBuf> {
     fn sdk_swift(&mut self, enabled: bool, source: &str, sdk: &str) -> Result<()> {
         let since = SDK_SOURCES.iter().find(|(name, _)| *name == source);
         let (_, since) = since.ok_or("a source that needs an SDK is in SDK_SOURCES")?;
-        if enabled && sdk_version(sdk)? >= *since {
+        if enabled && !sdk.is_empty() && sdk_version(sdk)? >= *since {
             self.push(root().join(format!("apple/{source}.swift")));
         }
         Ok(())

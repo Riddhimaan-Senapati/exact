@@ -3,6 +3,11 @@ typealias MacHoverPath = [ExactSceneTarget]
 extension SessionView {
   var hoveredNode: UInt32? { hoverPath.first?.node }
 
+  func hoverTarget(_ hit: NSView?) -> UInt32? {
+    guard let snapshot else { return nil }
+    return hoverTargets(hit, nil, snapshot).first?.node
+  }
+
   private func hoverTargets(
     _ hit: NSView?, _ run: UInt32?, _ snapshot: Snapshot
   ) -> [ExactSceneTarget] {

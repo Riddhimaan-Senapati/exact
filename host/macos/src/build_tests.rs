@@ -6,6 +6,37 @@ use super::compiler_work_dir;
 use std::{fs, os::unix::fs::symlink};
 
 #[test]
+fn embedded_host_uses_the_callers_scene_and_writes_its_own_links() {
+    let app = tempfile::tempdir().unwrap();
+    let scene = app.path().join("scene");
+    let out = app.path().join("host");
+    let plan = contract::compile(
+        "component App:\n  view:\n    column box-shadow=\"0 1px 2px black\":\n      text \"Ready\"\n",
+    ).unwrap();
+    assert!(super::embedded_swift(app.path(), &plan, &scene, &out)
+        .unwrap_err()
+        .contains("workerEngine"));
+    fs::write(
+        app.path().join("app.json"),
+        r#"{"host":{"macos":{"workerEngine":false}}}"#,
+    )
+    .unwrap();
+    let sources = super::embedded_swift(app.path(), &plan, &scene, &out).unwrap();
+    assert!(sources.contains(&scene.join("Scene.swift")));
+    assert!(sources.contains(&out.join("Links.swift")));
+    assert!(sources.contains(&out.join("ShadowWire.swift")));
+    assert!(sources
+        .iter()
+        .all(|file| file.starts_with(&scene) || file.is_file()));
+    assert!(out.join("Links.h").is_file());
+    assert!(!out.join("Scene.swift").exists());
+    let links = fs::read_to_string(out.join("Links.swift")).unwrap();
+    assert!(!links.contains("func appLinks("));
+    assert!(!links.contains("func startMacCalls("));
+    assert!(links.contains("pumpEmbeddedCalls(host)"));
+}
+
+#[test]
 fn seeded_output_alias_keeps_one_compiler_path() {
     let temp = tempfile::tempdir().unwrap();
     let real = temp.path().join("original");

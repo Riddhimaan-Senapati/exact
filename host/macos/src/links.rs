@@ -677,9 +677,17 @@ func refreshShownAuthority(_ session: UnsafeMutableRawPointer, _ snapshot: Snaps
         .map(|enabled| enabled && shown && !selected.worker_engine);
     exact_apple_tool::build::emit_installers(header, swift, prefix, false, installers);
 
-    swift.push_str(
-        "func appLinks(_ openAtCreation: Bool = true) -> UnsafeMutableRawPointer? { openAtCreation ? nil : UnsafeMutableRawPointer(bitPattern: 1) }\n",
-    );
+    swift_sources!(swift; selected.embedded_session => ["@inline(__always) func retireMacCalls(_ view: SessionView) {}\n"]
+        else r#"func appLinks(_ openAtCreation: Bool = true) -> UnsafeMutableRawPointer? {
+  openAtCreation ? nil : UnsafeMutableRawPointer(bitPattern: 1)
+}
+@inline(__always) func attachMacServices(_ window: ExactWindow, _ view: SessionView) {}
+@inline(__always) func bindMacServicePaste(_ item: NSMenuItem, _ app: ExactMacAppDelegate) {}
+@MainActor func retireMacCalls(_ view: SessionView) { view.callsStorage = nil }
+@inline(__always) func closeMacServices(_ view: SessionView) {}
+@inline(__always) func reconcileMacServices(_ view: SessionView, _ session: UnsafeMutableRawPointer) {}
+@inline(__always) func reviewMacServicesQuit(_ view: SessionView?) -> NSApplication.TerminateReply { .terminateNow }
+"#);
     let worker_fonts = selected.worker_engine && selected.worker_needs_faces();
     if worker_fonts {
         swift.push_str(include_str!("../swift/WorkerFonts.swift"));

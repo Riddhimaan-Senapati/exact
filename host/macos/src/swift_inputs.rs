@@ -35,12 +35,16 @@ pub(super) fn frameworks(s: &SelectedPlan) -> Vec<String> {
 }
 
 pub(super) fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<PathBuf> {
+    sources(s, work, work, calls)
+}
+
+pub(super) fn sources(s: &SelectedPlan, work: &Path, scene: &Path, calls: bool) -> Vec<PathBuf> {
     let ws = root();
     let dir = ws.join("host/macos/swift");
     let mut sources: Vec<_> = HOST_SOURCES.iter().map(|f| dir.join(f)).collect();
     // Swift can ignore the AppKit version in DragLinks and TabStrip after an unversioned
     // canImport(AppKit) in Scene.swift or a package.
-    sources.extend([work.join("Links.swift"), work.join("Scene.swift")]);
+    sources.extend([work.join("Links.swift"), scene.join("Scene.swift")]);
     sources.extend(calls.then(|| ws.join("apple/native-views/AppWorker.swift")));
     let chrome = s.has_window_registry();
     let shadow = s.box_shadow && s.native_hints;

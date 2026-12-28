@@ -35,7 +35,7 @@ pub(super) struct Admitted {
 
 pub(super) fn admit(
     own: &mut core_product::Selected,
-    action: &BuildAction<'_>,
+    action: &mut BuildAction<'_>,
     request: Request<'_>,
 ) -> Result<Admitted> {
     let Request {
@@ -61,7 +61,14 @@ pub(super) fn admit(
     let mut haptics = haptics::Patterns::default();
     let mut app_bytecode = None;
     let mut share_code = None;
-    let compiled = if reference {
+    let compiled = if let BuildAction::Embed { compiled, .. } = action {
+        let compiled = *compiled.take().expect("one admission per build");
+        own.config.uikit.bar_menus =
+            selection::native_property(&compiled.0, &[exact_schema::PropId::Popover]);
+        let bytes = compiled.0.encode();
+        let vectors = own.vector_data(&compiled.0, false, false)?;
+        Some((compiled, bytes, vectors))
+    } else if reference {
         reject_if!(manifest.json.get("controls").is_some() =>
             Failure::check("Remove controls from the reference app or build a standalone app."));
         reject_if!(manifest.json.get("share_target").is_some() =>

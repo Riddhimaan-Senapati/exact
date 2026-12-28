@@ -2,6 +2,11 @@
 use super::*;
 
 pub(super) enum BuildAction<'a> {
+    Embed {
+        compiled: Option<Box<(exact_plan::Plan, contract::SourceMap)>>,
+        out: &'a Path,
+        swift: &'a mut EmbeddedSwift,
+    },
     Compile,
     Link,
     LinkWithLaunchAudit(&'a Path),
@@ -34,4 +39,36 @@ pub(super) enum BuildAction<'a> {
         archive: Option<&'a Path>,
     },
     PrepareAndLink(fn(bool) -> Result<PathBuf>),
+}
+
+/// Files and Swift compilation conditions for an app that links its own session.
+#[derive(Default)]
+pub struct EmbeddedSwift {
+    pub sources: Vec<PathBuf>,
+    pub defines: Vec<String>,
+}
+
+/// Select the UIKit presenters for a checked plan. The caller owns the session,
+/// launch, appLinks, transport and final link. Select the fold implementation with
+/// [super::fold_sdk_source] once the SDK path is known.
+pub fn embedded_swift(
+    app_dir: &Path,
+    compiled: (exact_plan::Plan, contract::SourceMap),
+    out: &Path,
+) -> Result<EmbeddedSwift> {
+    let mut swift = EmbeddedSwift::default();
+    build_at(
+        Options::release(false),
+        ("embedded", &app_dir.join("app.contract")),
+        false,
+        false,
+        None,
+        BuildAction::Embed {
+            compiled: Some(Box::new(compiled)),
+            out,
+            swift: &mut swift,
+        },
+        None,
+    )?;
+    Ok(swift)
 }

@@ -207,6 +207,34 @@ fn stage_mcp_relay(
 mod swift_inputs;
 use swift_inputs::{frameworks, host_sources, swift_imports};
 
+/// Select the AppKit presenters for a host that links a native session and
+/// shares its generated scene with UIKit. Each platform gets its own links.
+pub fn embedded_swift(
+    app: &Path,
+    plan: &Plan,
+    scene: &Path,
+    out: &Path,
+) -> Result<Vec<PathBuf>, String> {
+    let config = MacosAppConfig::load(app)?;
+    config.validate_workspace(plan)?;
+    reject_if!(config.worker_engine || config.store || !config.store_sources.is_empty() =>
+        "Set host.macos.workerEngine to false and remove host.macos.store when the app owns its session.");
+    let mut selected = select_for_plan(plan, &config, true);
+    selected.embedded_session = true;
+    selected.scene_admission = true;
+    selected.archive_plan.ibex_carrier = false;
+    selected.dialog_commands |= selected.dialogs;
+    reject_if!(selected.tier2 => "An embedded session needs the native text scene.");
+    exact_core_link::dynamic_images(exact_core_plan::StyleColumn::Web)
+        .admit_appkit(plan)?
+        .require_supported()?;
+    let mut sources = swift_inputs::sources(&selected, out, scene, false);
+    sources.extend(crate::launch::sources(app, &config.launch)?);
+    fs::create_dir_all(out).map_err(|e| format!("create {}: {e}", out.display()))?;
+    write_host_headers(out, &selected, emit_links(&selected), false)?;
+    Ok(sources)
+}
+
 // Product and cached development hosts must agree on the selected scene and bridge.
 fn write_host_headers(
     work: &Path,
@@ -248,8 +276,10 @@ fn write_host_headers(
     };
     let write =
         |file: &str, text: &str| fs::write(work.join(file), text).map_err(|e| e.to_string());
-    write("Scene.h", c)?;
-    write("Scene.swift", swift_scene)?;
+    if !selected.embedded_session {
+        write("Scene.h", c)?;
+        write("Scene.swift", swift_scene)?;
+    }
     if selected.workspace {
         // Keep the selected reader in the same file as the private table class.
         let mut workspace = include_str!("../swift/Workspace.swift").to_owned();
@@ -294,6 +324,9 @@ fn write_host_headers(
     }
     write("Links.h", &header)?;
     write("Links.swift", &swift)?;
+    if selected.embedded_session {
+        return Ok(());
+    }
     let mut bridge = String::from(if template { "#pragma once\n" } else { "" });
     for (enabled, name) in [
         (plan.mac_type_select, "EXACT_MAC_TYPE_SELECT"),

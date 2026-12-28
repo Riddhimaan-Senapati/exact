@@ -77,6 +77,7 @@ macro_rules! selection_flags {
             pub launch: Vec<String>,
             pub tooltip_delays: [Option<u16>; 2],
             pub(crate) world_selector: String,
+            pub(crate) embedded_session: bool,
             pub captured: Option<CapturedInputs>,
             $(pub $flag: bool,)*
             pub no_std: bool,

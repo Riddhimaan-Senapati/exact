@@ -44,18 +44,23 @@ fn build_at(
     transport: bool,
     unused: bool,
     resident: Option<(&str, &Path, &prebuilt::Recipe)>,
-    action: BuildAction<'_>,
+    mut action: BuildAction<'_>,
     selected_canvas: Option<&canvas::CanvasProduct>,
 ) -> Result<Option<Product>> {
+    let embedded = matches!(action, BuildAction::Embed { .. });
     let compile_only = matches!(action, BuildAction::Compile);
     let mut own = core_product::Selected::for_build(&action, options.development);
     let (qualify_origin, probe) = origin_product::qualification(&action);
-    let unpublished = compile_only || options.reference;
+    let unpublished = embedded || compile_only || options.reference;
     let source = &std::path::absolute(source)?;
     let app_dir = source
         .parent()
         .ok_or("app source needs a parent directory")?;
-    let manifest = contract::Manifest::read(app_dir).map_err(Failure::check)?;
+    let manifest = if embedded {
+        contract::Manifest::default()
+    } else {
+        contract::Manifest::read(app_dir).map_err(Failure::check)?
+    };
     let any = manifest
         .updates_use_any_expression("ios")
         .map_err(Failure::check)?;
@@ -98,7 +103,7 @@ fn build_at(
         app_canvas,
     } = admission::admit(
         &mut own,
-        &action,
+        &mut action,
         admission::Request {
             source,
             app_dir,
@@ -182,15 +187,28 @@ fn build_at(
         .then(|| publication::Output::claim(&out))
         .transpose()?;
     let (mut cache, mut jobs) = (matrix, None);
-    let (names, bundle, executable, stage) = publication::ProductNames::prepare(
-        &out,
-        &manifest,
-        shared_host,
-        output.as_ref().filter(|_| simulator_dev),
-    )?;
+    let (names, bundle, executable, stage) = if embedded {
+        (
+            publication::ProductNames::for_build(&manifest, false)?,
+            out.clone(),
+            PathBuf::new(),
+            None,
+        )
+    } else {
+        publication::ProductNames::prepare(
+            &out,
+            &manifest,
+            shared_host,
+            output.as_ref().filter(|_| simulator_dev),
+        )?
+    };
     let app_target = (resident.is_none() && !reference).then_some(&*manifest);
     let (triple, minimum_os) = swift_link::deployment_target(simulator, app_target)?;
-    let sdk = sdk_tool("xcrun", &strings(&["--sdk", sdk_name, "--show-sdk-path"]))?;
+    let sdk = if embedded {
+        String::new()
+    } else {
+        sdk_tool("xcrun", &strings(&["--sdk", sdk_name, "--show-sdk-path"]))?
+    };
     let identifier = publication::identifier(
         manifest_id,
         (app, engine, flavor),
@@ -348,7 +366,9 @@ fn build_at(
             let color = enabled(selection::color_differentiation);
             sources.swift(color, "swift/ColorDifferentiation");
             sources.swift(enabled(selection::show_borders), "swift/VisibleBorders");
-            sources.push(fold_sdk_source(&sdk)?);
+            if !embedded {
+                sources.push(fold_sdk_source(&sdk)?);
+            }
         }
         own.config.uikit.leading_titles =
             flags.nav_chrome && (reloadable || selection::leading_titles(&plan));
@@ -530,7 +550,12 @@ fn build_at(
             || (own.is_core() && images)
             || account_images;
         let every_row = is_resident || (canvas && hooks.alerts && flags.authored_inert);
-        let ((mut header, mut registry), router) = if let Some(origin) = &origin {
+        let ((mut header, mut registry), router) = if embedded {
+            (
+                (String::new(), "import UIKit\n".to_owned()),
+                plan.router.is_some(),
+            )
+        } else if let Some(origin) = &origin {
             selection::swift_origin_registry(&origin.envelope)?
         } else {
             let lists = is_resident || selection::reports(&plan);
@@ -709,7 +734,8 @@ fn build_at(
         hooks.configure_window_hosts(
             &plan,
             navigation,
-            navigation
+            !embedded
+                && navigation
                 && canvas_product.is_none()
                 && origin.is_none()
                 && (selected_inputs.is_none() || own.is_core()),
@@ -718,12 +744,14 @@ fn build_at(
             dynamic_core,
         );
         own.config.uikit.activities &= declares_activities;
-        let worker_engine = hooks.worker_engine_enabled(
-            app_dir,
-            own.is_core() && !own.has_companions(),
-            own.config.uikit.button_metrics,
-            simulator,
-        ) && !is_resident
+        let worker_engine = !embedded
+            && hooks.worker_engine_enabled(
+                app_dir,
+                own.is_core() && !own.has_companions(),
+                own.config.uikit.button_metrics,
+                simulator,
+            )
+            && !is_resident
             && origin.is_none()
             && !main_thread_host
             && !flags.nav_chrome
@@ -970,7 +998,7 @@ fn build_at(
                     canvas,
                     selected: selected_inputs,
                     companion,
-                    submit: field_submit,
+                    submit: field_submit && !embedded,
                     next: enabled(selection::next_on_pad),
                     prompt_return: hooks.alerts
                         && hooks.alert_default
@@ -1194,19 +1222,43 @@ fn build_at(
             images::link_source_pictures(&mut header, &mut registry, false, images, account);
         }
         launch_marks = development && launch_transport;
-        registry += &swift_hooks::launch_hooks(
-            launch_marks,
-            audit_launch.is_some(),
-            launch_transport,
-            origin.as_ref().is_some_and(|o| o.account.is_none()) && simulator_checks,
-            simulator_checks,
-        );
+        if !embedded {
+            registry += &swift_hooks::launch_hooks(
+                launch_marks,
+                audit_launch.is_some(),
+                launch_transport,
+                origin.as_ref().is_some_and(|o| o.account.is_none()) && simulator_checks,
+                simulator_checks,
+            );
+        }
         if let Some(target) = app_target {
             share_target::link(&target.json, &identifier, &mut registry, &mut sources);
         }
         fs::write(out.join("Links.h"), header).map_err(|e| e.to_string())?;
         fs::write(out.join("Links.swift"), registry).map_err(|e| e.to_string())?;
         sources.push(out.join("Links.swift"));
+        let headers = own.scene_headers(
+            flags.scene_admission,
+            vectors,
+            native_hints,
+            typography,
+            images || companion,
+        );
+        let wires = (own.is_tier2(), hooks.box_shadow, hooks.motion);
+        scene_headers::write(&out, headers, wires, &mut sources)?;
+        sources.extend(appliers.map(|file| root().join("apple").join(file)));
+        hooks.attach_window_sources(&mut sources);
+        link_moments(&out, &mut sources).map_err(|e| e.to_string())?;
+        if let BuildAction::Embed { swift, .. } = action {
+            own.mark(&mut sources);
+            swift.sources = sources;
+            let flags = swift_link::host_defines(&hooks, &flags).into_iter().chain([
+                (flags.field_change, "FIELD_CHANGE"),
+                (hooks.document_head, "DOCUMENT_HEAD"),
+            ]);
+            swift.defines = selected(flags).map(str::to_owned).collect();
+            return Ok(None);
+        }
         if development {
             let origin = origin.as_ref();
             publication::stage_tables(&bundle, app_dir, &map, &bytes, origin, is_resident)?;
@@ -1237,18 +1289,6 @@ fn build_at(
         if app == "notes" {
             fs::write(bundle.join("fixtures.json"), "[]").map_err(|e| e.to_string())?;
         }
-        let headers = own.scene_headers(
-            flags.scene_admission,
-            vectors,
-            native_hints,
-            typography,
-            images || companion,
-        );
-        let wires = (own.is_tier2(), hooks.box_shadow, hooks.motion);
-        scene_headers::write(&out, headers, wires, &mut sources)?;
-        sources.extend(appliers.map(|file| root().join("apple").join(file)));
-        hooks.attach_window_sources(&mut sources);
-        link_moments(&out, &mut sources).map_err(|e| e.to_string())?;
         if simulator_dev && own.packages.selected() && !own.packages.can_reuse_host() && !hooks.sdui
         {
             cache = out.parent().map(Path::to_owned);

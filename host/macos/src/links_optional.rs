@@ -591,9 +591,9 @@ extension SessionView { @inline(__always) func localLinkDrop(_ sender: NSDraggin
 
     hooks! { swift, selected.field;
         @MainActor "validateAppDrag(_ host: SessionView, _ sender: NSDraggingInfo) -> NSDragOperation" =>
-            "(host.dragDropHostStorage as? MacDragDropHost)?.validateDrag(sender, in: host) ?? []", "[]";
+            "(host.dragDropHostStorage as? MacDropDestination)?.validateDrag(sender, in: host) ?? []", "[]";
         @MainActor "performAppDrop(_ host: SessionView, _ sender: NSDraggingInfo) -> Bool" =>
-            "(host.dragDropHostStorage as? MacDragDropHost)?.performDrop(sender, in: host) ?? false", "false";
+            "(host.dragDropHostStorage as? MacDropDestination)?.performDrop(sender, in: host) ?? false", "false";
     }
 }
 
