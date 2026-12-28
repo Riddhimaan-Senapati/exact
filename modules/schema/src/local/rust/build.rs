@@ -12,10 +12,21 @@ use std::{
     process::{Command, Stdio},
 };
 
-/// `module.rs` of the crate, which the generated interface needs.
-pub const MODULE: &str = include_str!("../../../../rust-runtime/module.rs");
-/// `later.rs`, which `module.rs` declares.
-pub const LATER: &str = include_str!("../../../../rust-runtime/later.rs");
+/// Sources every host compiles with the app's Rust provider.
+pub const RUNTIME: [(&str, &str); 3] = [
+    (
+        "later.rs",
+        include_str!("../../../../rust-runtime/later.rs"),
+    ),
+    (
+        "module.rs",
+        include_str!("../../../../rust-runtime/module.rs"),
+    ),
+    (
+        "base64.rs",
+        include_str!("../../../../rust-runtime/base64.rs"),
+    ),
+];
 /// `stream.rs`, for a module with a stream.
 pub const STREAM: &str = include_str!("../../../../rust-runtime/stream.rs");
 /// `json.rs`, for a host that sends a call as text.

@@ -428,11 +428,9 @@ fn a_rust_provider_answers_calls_and_streams() {
             "-> Result<Option<Vec<Vec<u8>>>, String>",
         ),
     ] {
-        for target in [Target::Linux, Target::Windows] {
-            let error = generate(declaration, target).unwrap_err();
-            assert!(error.contains(expected), "{error}");
-        }
-        for target in [Target::Ios, Target::Macos, Target::Android] {
+        let error = generate(declaration, Target::Windows).unwrap_err();
+        assert!(error.contains(expected), "{error}");
+        for target in [Target::Ios, Target::Macos, Target::Android, Target::Linux] {
             let api = generate(declaration, target).unwrap();
             assert!(api.contains(field), "{api}");
         }

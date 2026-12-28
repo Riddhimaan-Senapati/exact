@@ -94,6 +94,34 @@ fn refusal_reason(result: Result<impl std::fmt::Debug, DoorError>) -> String {
 }
 
 #[test]
+fn app_byte_limits_count_decoded_bytes() {
+    let mut schema = crate::tests::door_test_schema();
+    schema.package_id = "local/ink".into();
+    schema.kind = ModuleKind::AppLocal;
+    let check =
+        |data, max_bytes| validate_json_value(&schema, "png", &TypeRef::Bytes { max_bytes }, &data);
+    for (text, len) in [("", 0), ("+w==", 1), ("+/8=", 2), ("+/8A", 3)] {
+        check(json!(text), Some(len)).unwrap();
+        if let Some(limit) = len.checked_sub(1) {
+            let error = refusal_reason(check(json!(text), Some(limit)));
+            assert_eq!(
+                error,
+                format!("png: byte length {len} exceeds max_bytes {limit}")
+            );
+        }
+    }
+    let invalid = ["+x==", "+/9=", "+/8", "-_8=", "+/8 ", "====", "==AA", "ÅAA"];
+    for data in invalid
+        .into_iter()
+        .map(Json::from)
+        .chain([json!([1]), json!({"$byteLength": 1})])
+    {
+        let error = refusal_reason(check(data, None));
+        assert_eq!(error, "png: expected canonical padded base64");
+    }
+}
+
+#[test]
 fn a_typed_buffer_is_admitted_on_the_length_of_the_buffer() {
     let (mut door, mut coords) = bytes_door();
     let none = BTreeMap::new();

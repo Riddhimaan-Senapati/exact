@@ -9,6 +9,10 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+#[path = "base64.rs"]
+mod base64;
+use base64::{Base64Input, BASE64};
+
 #[path = "later.rs"]
 pub(super) mod later;
 
@@ -226,19 +230,6 @@ impl<T: Into<Json>> From<Vec<T>> for Json {
     }
 }
 
-const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-/// The six bits of each base64 character, and 64 for every other byte.
-const SIX_BITS: [u8; 256] = {
-    let mut table = [64; 256];
-    let mut index = 0;
-    while index < 64 {
-        table[BASE64[index as usize] as usize] = index;
-        index += 1;
-    }
-    table
-};
-
 impl Json {
     /// The bytes themselves, or those that a plan's text holds. None if it is not their only
     /// base64 form.
@@ -246,30 +237,9 @@ impl Json {
         if let Json::Bytes(bytes, _) = self {
             return Some(bytes.to_vec());
         }
-        let text = self.as_str()?;
-        let digits = text.strip_suffix("==").or_else(|| text.strip_suffix('='));
-        let digits = digits.unwrap_or(text).as_bytes();
-        if text.len() % 4 != 0 {
-            return None;
-        }
-        let mut bytes = Vec::with_capacity(text.len() / 4 * 3);
-        for digits in digits.chunks(4) {
-            let mut block = 0;
-            for &digit in digits {
-                let bits = SIX_BITS[usize::from(digit)];
-                if bits == 64 {
-                    return None;
-                }
-                block = block << 6 | u32::from(bits);
-            }
-            block <<= 6 * (4 - digits.len());
-            let [_, block @ ..] = block.to_be_bytes();
-            let (whole, rest) = block.split_at(digits.len() - 1);
-            if rest.iter().any(|&byte| byte != 0) {
-                return None;
-            }
-            bytes.extend_from_slice(whole);
-        }
+        let plan = Base64Input::padded(self.as_str()?)?;
+        let mut bytes = Vec::with_capacity(plan.decoded_len());
+        plan.decode(|block| bytes.extend_from_slice(block))?;
         Some(bytes)
     }
 }
@@ -283,20 +253,14 @@ impl From<Vec<u8>> for Json {
 /// The text of bytes in a plan, which has none of its own.
 #[allow(dead_code)] // Only an encoding that carries text calls it.
 pub(super) fn base64(bytes: &[u8]) -> String {
-    let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    let mut text = Vec::with_capacity(bytes.len().div_ceil(3) * 4);
     for bytes in bytes.chunks(3) {
         let mut block = [0; 4];
         block[1..=bytes.len()].copy_from_slice(bytes);
         let block = u32::from_be_bytes(block);
-        for digit in 0..4 {
-            let bits = block >> (18 - 6 * digit) & 63;
-            let padding = digit > bytes.len();
-            text.push(if padding {
-                '='
-            } else {
-                BASE64[bits as usize].into()
-            });
-        }
+        let mut digits = [18, 12, 6, 0].map(|n| BASE64[((block >> n) & 63) as usize]);
+        digits[bytes.len() + 1..].fill(b'=');
+        text.extend_from_slice(&digits);
     }
-    text
+    String::from_utf8(text).expect("base64 is ASCII")
 }

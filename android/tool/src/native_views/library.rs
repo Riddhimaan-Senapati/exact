@@ -223,12 +223,8 @@ internal class RustProvider : exact.android.app.RustModule(\"{slug}\") {{
             arguments.extend(link);
         }
         let mut entry = ENTRY.replace("ModuleClass", &native_class(&slug, "RustProvider"));
-        let mut sources = vec![
-            ("api.rs", &*self.api),
-            ("later.rs", build::LATER),
-            ("module.rs", build::MODULE),
-            ("native.rs", NATIVE),
-        ];
+        let mut sources = vec![("api.rs", &*self.api), ("native.rs", NATIVE)];
+        sources.extend(build::RUNTIME);
         if self.has_streams() {
             arguments.extend(["--cfg", "exact_streams"].map(String::from));
             let class = native_class(&slug, "RustStream");

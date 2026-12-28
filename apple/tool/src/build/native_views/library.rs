@@ -273,10 +273,9 @@ impl Library {
         let mut sources = vec![
             ("api.rs", self.api.as_str()),
             ("json.rs", build::JSON),
-            ("later.rs", build::LATER),
-            ("module.rs", build::MODULE),
             ("worker.rs", WORKER),
         ];
+        sources.extend(build::RUNTIME);
         let mut arguments = vec![
             "-Ccodegen-units=1".into(),
             format!("--print=native-static-libs={}", libraries.display()),

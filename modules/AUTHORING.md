@@ -2065,14 +2065,15 @@ Arguments and results are those of a Linux operation, as in
 `"read-only"` of `Mode` is `Mode::ReadOnly`. Only Linux and Windows take lists
 and optional values as arguments.
 
-On iOS, macOS and Android, `bytes` can also be an argument, a result, or part
-of a result, as in `type Thumbnail = { pixels: bytes, width: number }`. In Rust
-they are a `Vec<u8>`. Call such an operation from `app.ts`, where they are a
-`Uint8Array`, because Contract has no bytes. `app.ts` has 64 MiB of memory. On
-Android that is enough for a photo of 3 MB and an answer of the same size. On
-iOS and macOS, where bytes cross as text, keep each of the two to about 1 MB,
-also for a provider in Swift. Keep a larger file under `context.data_dir()` and
-pass its name. Linux and Windows refuse a module whose operations use `bytes`.
+On iOS, macOS, Android and Linux, call a Rust provider from `app.ts` to pass
+bytes. TypeScript sees a `Uint8Array`. Rust sees a `Vec<u8>`. A record such as
+`type Thumbnail = { pixels: bytes, width: number }` can carry them in a reply.
+Contract has no byte values. Windows still refuses byte calls.
+
+`app.ts` has 64 MiB of memory. On Android, a 3 MB photo and a reply of the same
+size fit. On iOS and macOS, keep each to about 1 MB, also for a provider in
+Swift. Linux and the Apple hosts carry bytes as base64 text. To work with a
+larger file, pass its name and keep it under `context.data_dir()`.
 
 A provider in Rust can [send a stream](#send-a-stream-from-rust) on iOS, macOS,
 Android, Linux and Windows. Views, published values and

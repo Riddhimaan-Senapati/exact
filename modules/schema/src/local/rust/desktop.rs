@@ -109,9 +109,8 @@ impl Library {
             ("interface.rs", INTERFACE),
             ("json.rs", build::JSON),
             ("library.rs", LIBRARY),
-            ("later.rs", build::LATER),
-            ("module.rs", build::MODULE),
         ];
+        sources.extend(build::RUNTIME);
         if self.target == Target::Windows {
             arguments.extend(["--cfg", "exact_app_window"].map(String::from));
         }

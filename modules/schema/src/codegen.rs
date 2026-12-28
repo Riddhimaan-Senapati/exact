@@ -1116,7 +1116,10 @@ pub fn generate_rust_provider(schema: &ModuleSchema, target: Target) -> Result<S
     }
     let host = service::Host {
         name: "Rust",
-        bytes: matches!(target, Target::Ios | Target::Macos | Target::Android),
+        bytes: matches!(
+            target,
+            Target::Ios | Target::Macos | Target::Android | Target::Linux
+        ),
         nested: matches!(target, Target::Linux | Target::Windows),
     };
     let operations = worker_operations(host, schema)?;

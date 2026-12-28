@@ -4,6 +4,8 @@
 #![forbid(unsafe_code)]
 
 pub mod android;
+#[path = "../../rust-runtime/base64.rs"]
+mod base64;
 pub mod closure;
 pub mod codegen;
 pub mod digest;
@@ -11,6 +13,7 @@ pub mod export;
 pub mod local;
 pub mod predicates;
 pub mod support;
+pub use base64::Base64Input;
 pub use predicates::{
     evaluate_response_predicate, PredicateOp, PredicateTerm, ProtocolSchema, ResponsePredicate,
 };
