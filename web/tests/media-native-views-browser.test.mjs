@@ -1037,11 +1037,20 @@ test('standard map wraps bounds and ignores both echoes after two pans', async (
     const stayed = map.camera === pan;
     view.setProps(regions[0]);
     const returned = map.camera.center[0] === 179 && map.camera.zoom === 8;
+    view.host.style.cssText = 'width:400px;height:300px';
+    // On a rotated map the visible top and right limits come from different corners.
+    map.unproject = ([x, y]) => ({lng: 178 + (x + y) / 100, lat: (x - y) / 100});
+    view.setProps({...regions[0], cameraPaddingBottom: 88});
+    map.moveend();
+    const card = regions.pop().bounds;
+    view.setProps(regions[0]);
     move(0, 0, -200, 200);
     view.destroy();
-    return {low, high, stayed, returned, bounds: regions.map(({bounds: b}) => [b.west, b.east])};
+    return {low, high, stayed, returned, card, bounds: regions.map(({bounds: b}) => [b.west, b.east])};
   })()`);
-  expect(result).toEqual({low: 0, high: 22, stayed: true, returned: true, bounds: [[170, -170], [160, 180], [-180, 180]]});
+  expect(result).toEqual({low: 0, high: 22, stayed: true, returned: true,
+    card: {west: 178, east: -175.88, north: 4, south: -2.12},
+    bounds: [[170, -170], [160, 180], [-180, 180]]});
 });
 
 test('standard map accepts an immediate return and a camera change during a gesture', async () => {

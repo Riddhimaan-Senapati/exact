@@ -85,13 +85,12 @@ class MapView {
           this.echoes = this.echoes.filter(move => now - move.at < 1000);
           this.echoes.push({ center, zoom, at: now });
         }
-        const bounds = this.map.getBounds();
-        const west = bounds.getWest(), east = bounds.getEast();
+        const [west, east, north, south] = this.visibleBounds();
         const wrap = x => x - 360 * Math.floor((x + 180) / 360);
         const full = east - west >= 360;
         events.emit('onregionchange', {
           center: { latitude: lat, longitude: lng }, zoom,
-          bounds: { north: bounds.getNorth(), south: bounds.getSouth(),
+          bounds: { north, south,
             west: full ? -180 : wrap(west), east: full || wrap(east) === -180 ? 180 : wrap(east) },
         });
       });
@@ -112,6 +111,19 @@ class MapView {
       this.destroy();
       throw error;
     }
+  }
+
+  visibleBounds() {
+    if (!this.inset) {
+      const box = this.map.getBounds();
+      return [box.getWest(), box.getEast(), box.getNorth(), box.getSouth()];
+    }
+    // MapLibre shifts the center but includes the area behind the card in getBounds().
+    // A rotated map can have a different extreme at each corner.
+    const right = this.host.clientWidth, bottom = this.host.clientHeight - this.inset;
+    const corners = [[0, 0], [right, 0], [0, bottom], [right, bottom]].map(p => this.map.unproject(p));
+    const lng = corners.map(p => p.lng), lat = corners.map(p => p.lat);
+    return [Math.min(...lng), Math.max(...lng), Math.max(...lat), Math.min(...lat)];
   }
 
   setProps(props) {
