@@ -61,9 +61,10 @@ crates forbid unsafe code and declare no Cargo features.
   the executor refuses the storage texture and the bind group layout. Choose a
   wider format and matching shader there. Recovery refuses a device that lost
   a format. Metal has no query because [every GPU family](https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf)
-  can write both. The browser ring requests `texture-formats-tier1` where
-  available. The Rust wasm executor refuses both formats with its current wgpu
-  version.
+  can write both. In a browser the device needs `texture-formats-tier1`. A web
+  game with compute requests it. Another page passes the name to
+  `webGpuDeviceDescriptor`. The Rust wasm executor refuses both formats with its
+  current wgpu version.
 - Use `CopyBlocks` for the base level of a 2D texture or single-layer array.
   `CopyBlockRegion` takes a mip, layer, texel rectangle, aligned buffer offset
   and a 256-byte aligned row pitch. The source buffer must have `COPY_SRC`

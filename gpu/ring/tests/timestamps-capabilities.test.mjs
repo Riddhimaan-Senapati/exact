@@ -139,8 +139,6 @@ test('webGpuDeviceDescriptor intersects optional features and returns undefined 
     { requiredFeatures: ['texture-compression-bc', 'timestamp-query'] },
   );
   assert.equal(webGpuDeviceDescriptor(adapter, ['texture-compression-astc']), undefined);
-  assert.deepEqual(webGpuDeviceDescriptor({ features: new Set(['texture-formats-tier1']) }),
-    { requiredFeatures: ['texture-formats-tier1'] }, 'every compute build asks for the extended storage formats');
   assert.equal(webGpuDeviceDescriptor({ features: new Set() }, ['timestamp-query']), undefined);
   assert.equal(webGpuDeviceDescriptor({}, ['timestamp-query']), undefined);
 });

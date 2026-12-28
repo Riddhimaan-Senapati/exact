@@ -331,11 +331,11 @@ const lockCode = /pointerLock|grabPointer|pointerWanted|wantsPointer|devices_(lo
 for (const [page, game, expected] of [
   ['Drift', await readPage('game/web/fixture'), {
     host: '52288cf9e08fd1c06e3d8f30ad31162185ca7e03fbfffae7e251854182fe9a88',
-    worker: '46dbc26e5355c9e6d03c7b134236e1017085f0529295723c1f0473ec27fb3ddd',
+    worker: 'f8469e6b33c7e776fac377185c7c8670753f6809f348e27fb448f1a9de400226',
   }],
   ['device page', { devices: true, startText: '{}' }, {
     host: 'dd62fc8f1a31e11ea25a9baf7f392677c0372e65716b4fbdab37436ff1385a74',
-    worker: 'de08bd6fdbc4477a6b773176798f7f7e99eb077ca7c527750e3af64b4b82c07b',
+    worker: '2fe11b7a8d7dd6bc8e0f86b168427fa8947518eb79f632384dd09f1a6b6486eb',
   }],
 ]) {
   for (const [side, anchor, leak] of [

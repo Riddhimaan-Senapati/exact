@@ -5,9 +5,7 @@ export { computeCommands };
 export const gpuTimestamps=typeof EXACT_GPU_TIMESTAMPS==='undefined'||EXACT_GPU_TIMESTAMPS;
 const FEATURES=[['indirect-first-instance',1],['shader-f16',16],['texture-compression-astc',32],['texture-compression-bc',64],['texture-compression-etc2',128]];
 export function webGpuDeviceDescriptor(adapter,optionalFeatures=[]) {
-  // Compute shaders need this feature to write R8Unorm and Rg16Float textures.
-  const wanted=computeCommands?['texture-formats-tier1',...optionalFeatures]:optionalFeatures;
-  const f=adapter?.features,requiredFeatures=f?.has?wanted.filter(n=>f.has(n)):[];
+  const f=adapter?.features,requiredFeatures=f?.has?optionalFeatures.filter(n=>f.has(n)):[];
   return requiredFeatures.length?{requiredFeatures}:undefined;
 }
 const extendedStorage=raw=>computeCommands&&!!raw.features?.has('texture-formats-tier1');
