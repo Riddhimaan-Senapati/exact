@@ -5610,6 +5610,18 @@
         ["extend", "u32", [1, 15], "LLP 1263.001 D2. The same physical bands as ImageStyle.extend."]
       ],
       "raises": {"uikit": "View", "appkit": "View", "painted": "Nothing", "android": "Nothing"}
+    },
+    {
+      "name": "SharedLabel",
+      "rows": "shared_labels",
+      "feature": "shared_labels",
+      "sparse_extension": true,
+      "presented": true,
+      "key": ["node"],
+      "fields": [
+        ["node", "u32"],
+        ["name", "str", "The sharedElement name on this screen (LLP 1013.000)."]
+      ]
     }
   ],
   "uikit_styles": {

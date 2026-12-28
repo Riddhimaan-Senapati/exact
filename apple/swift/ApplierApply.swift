@@ -290,6 +290,8 @@ extension SessionView {
     #else
       let (entryNodes, navChanged) = (Set<UInt32>(), false)
     #endif
+    let landLabels = captureLabels(self, snapshot, prevAnim && !whole && !navChanged)
+    defer { landLabels?() }
     let writes = ScrollPositionWrites(revision, snapshot, replacing: replaced)
     let removed = removedNodes(.node)
     let recycle = prepareRowRecycle(snapshot, revision, removed)
@@ -1012,3 +1014,8 @@ private func withLanguages<T>(_ nodes: T, _: some SceneRevision) -> T { nodes }
 
 @inline(__always) private func refreshSuggestions<T>(_: T) {}
 @inline(__always) private func syncStatusBarPorts(_: some UIView, _: @autoclosure () -> Bool) {}
+
+@inline(__always) private func captureLabels(_: some UIView, _: Snapshot, _: Bool) -> (() -> Void)?
+{
+  nil
+}

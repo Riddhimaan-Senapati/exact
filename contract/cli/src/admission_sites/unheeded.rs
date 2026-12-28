@@ -12,6 +12,13 @@ pub fn unheeded_uses(plan: &Plan, target: &str) -> Vec<(AdmissionSite, String)> 
             let Some(id) = node.bindings.iter().find(shared) else {
                 continue;
             };
+            if target == "ios"
+                && node.node_type == NodeType::Text as u8
+                && exact_core_plan::node_bindings(plan, &node)
+                    .any(|b| b.is_style(StyleId::LayoutTransition))
+            {
+                continue;
+            }
             let message = if target == "ios" {
                 let page = |parent| {
                     exact_core_plan::node_bindings(plan, &plan.node(parent))
@@ -24,7 +31,7 @@ pub fn unheeded_uses(plan: &Plan, target: &str) -> Vec<(AdmissionSite, String)> 
                 {
                     continue;
                 }
-                "iOS moves a `sharedElement` only between two screens of a stack. On one screen the element shows in its new place at once."
+                "On one iOS screen, this `sharedElement` appears in its new place at once. It can move between screens of a stack."
             } else {
                 "macOS shows a `sharedElement` in its new place at once."
             };

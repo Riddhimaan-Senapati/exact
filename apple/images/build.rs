@@ -1,5 +1,6 @@
 mod export;
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(exact_shared_labels)");
     println!("cargo:rustc-check-cfg=cfg(exact_box_edges)");
     println!("cargo:rustc-check-cfg=cfg(exact_inset_clip)");
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
