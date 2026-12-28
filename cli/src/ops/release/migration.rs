@@ -91,7 +91,9 @@ pub(super) fn migration_checklist(root: &Path, steps: &mut Vec<String>) -> std::
         let start = steps.len();
         session.set_contract_overlay(&path, after.as_str());
         match session.compile_path_all(&path, false) {
-            Ok((plan, _)) if uses_music(&plan) => steps.push(format!("{file}: {music}")),
+            Ok((plan, _)) if exact_core_plan::uses_music(&plan) => {
+                steps.push(format!("{file}: {music}"))
+            }
             Ok(_) => {}
             Err(errors) => steps.extend(errors.into_iter().filter_map(|e| match e.id.as_str() {
                 "contract-use-standard-unavailable" | "contract-module-stream-unsupported" => {
@@ -119,16 +121,4 @@ pub(super) fn migration_checklist(root: &Path, steps: &mut Vec<String>) -> std::
         steps.push("The directory walk reached its depth limit. Run the checklist in the remaining subdirectory.".into());
     }
     Ok(())
-}
-
-fn uses_music(plan: &exact_plan::Plan) -> bool {
-    let host = |name: &str| plan.module_named(name).is_none() && plan.fetch_named(name).is_none();
-    let sampler = ["playSound", "playSounds", "stopSounds", "setSounds"];
-    let midi = ["requestMIDIAccess", "sendMIDI"];
-    let command = |name: &str, _| (sampler.contains(&name) || midi.contains(&name)) && host(name);
-    let source = |name: &str| matches!(name, "exactTransport" | "exactMIDI") && host(name);
-    !plan.sounds.is_empty()
-        || !plan.sequences.is_empty()
-        || plan.resources.iter().any(|r| source(plan.str(r.source)))
-        || exact_core_plan::any_command(plan, command)
 }

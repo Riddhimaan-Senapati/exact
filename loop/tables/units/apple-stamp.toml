@@ -11,6 +11,7 @@ paths = [
     "apple",
     "host/linux/tests/split.contract",
     "scene/tables/scene.json",
+    "semantics/corpus/actions/assets/tick.wav",
     "tools/browser/app.schema.json",
     "engine/core-plan/tables/admission.in",
     "apps/hello",

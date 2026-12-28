@@ -965,6 +965,13 @@ fn classify_plan(
         );
     }
     let core = template.engine == "core";
+    if !core && exact_core_plan::uses_music(plan) {
+        contract_reason(
+            reasons,
+            "music_unlinked",
+            "This host cannot play Contract samples or sequences, read the transport or use MIDI.",
+        );
+    }
     let linked = |package, symbol| !core || template.supports_surface(package, symbol);
     let link_error = |feature: &str| format!("host `{}` does not yet link {feature}", template.id);
     if crate::vectors::needed(plan) {

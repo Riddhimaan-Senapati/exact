@@ -11,6 +11,18 @@ pub fn any_command(plan: &Plan, mut pred: impl FnMut(&str, u64) -> bool) -> bool
     })
 }
 
+pub fn uses_music(plan: &Plan) -> bool {
+    let host = |name: &str| plan.module_named(name).is_none() && plan.fetch_named(name).is_none();
+    let sampler = ["playSound", "playSounds", "stopSounds", "setSounds"];
+    let midi = ["requestMIDIAccess", "sendMIDI"];
+    let command = |name: &str, _| (sampler.contains(&name) || midi.contains(&name)) && host(name);
+    let source = |name: &str| matches!(name, "exactTransport" | "exactMIDI") && host(name);
+    !plan.sounds.is_empty()
+        || !plan.sequences.is_empty()
+        || plan.resources.iter().any(|r| source(plan.str(r.source)))
+        || any_command(plan, command)
+}
+
 pub fn uses_range_frame(plan: &Plan) -> bool {
     any_instruction(plan, |ins| {
         ins.op == Opcode::Call && ins.args[0] == Stdlib::RangeFrame as u64
