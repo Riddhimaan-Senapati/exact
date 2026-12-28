@@ -96,17 +96,14 @@ Use the optional `host.web.head` array for extra tags. Omitting it has the same 
 
 Set `"renderer": "canonical"` to let Exact draw the app's boxes, text, pictures and buttons in place of the platform. Text fields stay the platform's. A button without a look of its own gets Exact's one look, except in an alert dialog.
 
-`exact check` refuses `"canonical"` for the web, Linux and Windows in every app. The build also refuses it in these apps, which `exact check ios` and `exact check android` do not report:
-
-- **iOS:** an app with a canvas, a game or a collection.
-- **Android:** an app with a canvas, a game, a collection, a video, a web page or a native view.
+`exact check` refuses `"canonical"` for the web, Linux and Windows in every app. The iOS and Android builds also refuse it in an app with a canvas, a game or a collection, which `exact check ios` and `exact check android` do not report.
 
 Leave the key out, or write `"platform"`, for such an app. Do the same for an app that needs something that the renderer leaves out:
 
-- **On iOS, macOS and Android:** a box with a `backgroundMaterial`, a radial gradient, more than one gradient, a dashed or dotted border, or a border whose sides differ in color. Markdown text with links that `data-markdown-links="true"` turns on and an `image` with `-exact-safe-area-extend` are left out too.
-- **On iOS and Android:** what has a `filter` blur. Android accepts one only on an `image`, and macOS refuses `filter`.
+- **On iOS, macOS and Android:** a box with a `backgroundMaterial`, a radial gradient, more than one gradient, a dashed or dotted border, or a border whose sides differ in color. Markdown text with links that `data-markdown-links="true"` turns on and an `image` with `-exact-safe-area-extend` are left out too. So is an `svg` that repeats shapes with `for`, or that sets an `opacity` on a group of several shapes or on a shape with both a fill and a stroke.
+- **On iOS and Android:** anything with a `filter` blur. Android accepts one only on an `image`, and macOS refuses `filter`.
 - **On macOS and Android:** a symbol, and an `image` with `-exact-tint-color`.
-- **On Android:** a box with a transform or an animation, and text in a font that the app brings.
+- **On Android:** text in a font that the app brings.
 
 The app's log names each of these after `The canonical renderer leaves this out:`. The log does not name these, which are missing too:
 
