@@ -53,15 +53,17 @@ const NO_CALLS: PCWSTR =
 
 /// The width that the document has and the height that it needs, in pixels. A scroll bar
 /// would take a part of that width.
-const MEASURE: &str = r#"(() => {
-  const root = document.documentElement, body = document.body, was = root.style.overflow;
+const MEASURE: &str = concat!(
+    r#"(() => {
+  const root = document.documentElement, was = root.style.overflow;
   root.style.overflow = "hidden";
-  const below = parseFloat(getComputedStyle(body).marginBottom) || 0;
-  const height = body.getBoundingClientRect().top + scrollY
-    + Math.max(body.scrollHeight, body.offsetHeight) + below;
+  const height = "#,
+    include_str!("../../../linux/src/host/document-height.js"),
+    r#";
   root.style.overflow = was;
-  return [innerWidth, Math.max(1, Math.ceil(height))].map(n => n * devicePixelRatio);
-})()"#;
+  return [innerWidth, height].map(n => n * devicePixelRatio);
+})()"#,
+);
 
 /// What the engine's thread left for the window.
 #[derive(Default)]

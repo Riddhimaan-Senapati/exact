@@ -238,15 +238,13 @@ fn seeded_documents_show_between_native_text_and_talk_with_the_app() {
 #[gtk4::test]
 #[ignore = "requires an isolated display with WebKitGTK 6"]
 fn a_frame_that_asks_for_the_height_of_its_document_gets_what_it_has_without_asking() {
-    let page = |height| {
-        format!("data:text/html,<style>body{{margin:0;height:{height}px}}</style>{height}")
-    };
     let frame = r#"iframe page sandbox="" width=300 max-height=240"#;
     let source = format!(
         "component App:\n  state page = \"{}\"\n  action grow:\n    page = \"{}\"\n  action fill:\n    page = \"{}\"\n  view:\n    column align-items=\"start\":\n      {frame}\n      {frame} frame-sizing=\"content-height\"\n      button \"Grow\" press=grow\n      button \"Fill\" press=fill\n",
-        page(60),
-        page(180),
-        page(480),
+        // The paragraph's margins collapse with the body's, giving 16 + 28 + 16.
+        "data:text/html,<style>body{margin:8px}p{margin:16px;height:28px}</style><p>Mail</p>",
+        "data:text/html,<style>body{margin:0;height:180px}</style>Longer",
+        "data:text/html,<style>body{margin:0}p{float:left;margin:0;height:480px}</style><p>Full</p>",
     );
     let plan = contract::compile(&source).unwrap();
     let root = tempfile::tempdir().unwrap();

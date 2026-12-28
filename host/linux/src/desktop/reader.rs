@@ -1114,19 +1114,12 @@ fn measure(view: &Widget, load: &Rc<Load>) {
             return glib::ControlFlow::Continue;
         }
         let current = owner.clone();
-        let ratio = webkit.evaluate(
-            view,
-            r#"(() => {
-                if (!innerWidth || !Number.isFinite(devicePixelRatio)) return NaN;
-                const body = document.body;
-                if (!body) return 1 / innerWidth;
-                const bottom = parseFloat(getComputedStyle(body).marginBottom) || 0;
-                const height = body.getBoundingClientRect().top + scrollY
-                    + Math.max(body.scrollHeight, body.offsetHeight) + bottom;
-                return Math.max(1, Math.ceil(height)) / innerWidth;
-            })()"#,
-            Some("exact.measure"),
+        const MEASURE: &str = concat!(
+            "!innerWidth || !Number.isFinite(devicePixelRatio) ? NaN : ",
+            include_str!("../host/document-height.js"),
+            " / innerWidth",
         );
+        let ratio = webkit.evaluate(view, MEASURE, Some("exact.measure"));
         glib::spawn_future_local(async move {
             let ratio = ratio.await;
             if let Some(load) = current.upgrade().filter(active) {
