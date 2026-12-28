@@ -80,6 +80,7 @@ pub(crate) struct Selection {
     share_send: bool,
     copy_text: bool,
     blur: bool,
+    clear_selection: bool,
     event_commands: bool,
     module_command: bool,
     pub(crate) scheme: bool,
@@ -491,6 +492,7 @@ pub(crate) fn selected<'a>(plan: &'a Plan) -> &'a Selection {
                         || seen.reveal
                         || seen.request_fullscreen;
                     seen.blur |= name == "blur";
+                    seen.clear_selection |= name == "removeAllRanges";
                     seen.root_font |= name == "setRootFontSize";
                     seen.haptic |= name == "haptic";
                     seen.still |= name == "motion";
@@ -791,6 +793,7 @@ impl Selection {
         self.focus
             || self.scrolls_window
             || self.blur
+            || self.clear_selection
             || self.picture
             || self.page_fullscreen
             || self.exit_fullscreen

@@ -55,6 +55,45 @@ for (const mode of modes) {
     for (const [events, dom] of frames) await agreesWithCold(mode, blurSource(events), dom);
   }, 30000);
 
+  test(`${mode} removeAllRanges clears only the app's document selection`, async () => {
+    await page(mode, `component App:
+  state clears = 0
+  action clear:
+    removeAllRanges()
+    clears = clears + 1
+  view:
+    column:
+      text "Message body" id="message" user-select="text"
+      input id="draft" value="Draft body" aria-label="Draft"
+      button "Clear" id="clear" press=clear retainFocus=true
+      text clears.toString() id="count"
+`, async p => {
+      const {evaluate} = p;
+      await evaluate(`(() => {
+        const outside = document.createElement('p');
+        outside.id = 'outside';
+        outside.textContent = 'Outside the app';
+        document.documentElement.append(outside);
+      })()`);
+      const clear = async count => {
+        await press(p, '#clear');
+        expect(await evaluate('pageErrors')).toEqual([]);
+        expect(await evaluate("document.getElementById('count').textContent")).toBe(String(count));
+      };
+      await evaluate("getSelection().selectAllChildren(document.getElementById('message'))");
+      expect(await evaluate('String(getSelection())')).toBe('Message body');
+      await clear(1);
+      expect(await evaluate('getSelection().rangeCount')).toBe(0);
+      await evaluate("getSelection().selectAllChildren(document.getElementById('outside'))");
+      await clear(2);
+      expect(await evaluate('String(getSelection())')).toBe('Outside the app');
+      await evaluate("document.getElementById('draft').setSelectionRange(0, 5)");
+      await clear(3);
+      expect(await evaluate("(() => { const draft = document.getElementById('draft'); return [draft.selectionStart, draft.selectionEnd]; })()"))
+        .toEqual([0, 5]);
+    });
+  }, 30000);
+
   test(`${mode} toolbar press keeps pointer focus and remains keyboard accessible`, async () => {
     let accepted = 0;
     for (const kind of fieldKinds) for (const scope of ['none', 'button', 'column']) for (const act of activations) {
