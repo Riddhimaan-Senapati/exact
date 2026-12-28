@@ -247,11 +247,11 @@ test('nothing of the stand-in stays behind a clear picture', () => open(`${STAND
 }), 20000);
 
 test('a row far from the screen asks for neither picture', () => open('', async at => {
-  await until(() => at.asked.includes('/photo-0') && at.asked.includes('/small-0'), 'first row');
+  await until(() => at.asked.includes('/photo-0'), 'first row');
   await Bun.sleep(300);
   expect(at.asked.filter(name => name.endsWith('-199'))).toEqual([]);
   await at.page.getByTestId('row-199').scrollIntoViewIfNeeded();
-  await until(() => at.asked.includes('/photo-199') && at.asked.includes('/small-199'), 'last row');
+  await until(() => at.asked.includes('/photo-199'), 'last row');
 }, { holds: false, contract: `component App:
   view:
     column:

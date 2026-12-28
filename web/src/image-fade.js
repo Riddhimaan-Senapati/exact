@@ -50,7 +50,8 @@ function start(image){
     if(standIn)held.push(hold(image,{content:url(standIn)}));
   };
   if(image.complete)return failed();
-  const veil=fades&&hold(image,away);
+  // Until then it hides what the browser has: the last picture, or a part of this one.
+  const veil=(standIn||fades)&&hold(image,away);
   if(veil)held.push(veil);
   image.addEventListener('error',failed,{signal,once:true});
   image.addEventListener('load',async()=>{
@@ -58,7 +59,7 @@ function start(image){
     // The page keeps the stand-in until it can paint the picture.
     await image.decode().catch(()=>{});
     if(signal.aborted)return;
-    if(veil&&waited>=50){
+    if(fades&&waited>=50){
       // The backdrop goes where the picture will be, so the picture has to be back.
       veil.cancel();
       const from=backdrop(image,url(standIn)),to=backdrop(image,url(image.src));
