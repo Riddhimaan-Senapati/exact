@@ -289,7 +289,7 @@ fn ios_and_macos_open_a_document_at_a_place_and_report_the_next() {
 }
 
 #[test]
-fn apple_readers_size_local_documents_with_scripts_off() {
+fn readers_size_local_documents_with_scripts_off() {
     let source = br#"component App
   view
     scroll height="100%"
@@ -304,14 +304,81 @@ fn apple_readers_size_local_documents_with_scripts_off() {
             br#"{"app":{"id":"org.example.reader","name":"Reader"}}"#,
         ),
     ];
-    for host in ["ios", "macos"] {
+    for host in ["ios", "macos", "linux", "windows"] {
         let (out, _) = run(&format!("exact check {host} --strict"), files);
         assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
     }
 }
 
 #[test]
-fn frame_sizing_names_the_targets_that_take_it() {
+fn only_macos_keeps_a_document_clear_of_a_bar_over_it() {
+    let source = r#"component App:
+  state bar = 80
+  action collapse:
+    bar = 34
+  view:
+    column:
+      iframe "data:text/html,Hello" sandbox="" title="Chapter" height=300 scroll-padding-bottom=bar
+      button "Collapse" press=collapse
+"#;
+    let page = source.replace("data:text/html,Hello", "https://example.org/chapter");
+    let manifest = br#"{"app":{"id":"org.example.reader","name":"Reader"}}"#;
+    for (host, source, exit) in [
+        ("macos --strict", source, 0),
+        ("ios", source, 1),
+        ("android", source, 1),
+        ("linux", source, 1),
+        ("windows", source, 1),
+        ("web", &page, 1),
+    ] {
+        let (out, _) = run(
+            &format!("exact check {host}"),
+            &[("app.contract", source.as_bytes()), ("app.json", manifest)],
+        );
+        assert_eq!(out.exit_code, exit, "{host}: {:?}", out.findings);
+        let named = |f: &exact_diag::Diagnostic| f.message.contains("Remove `scroll-padding");
+        assert_eq!(
+            out.findings.iter().any(named),
+            exit == 1,
+            "{host}: {:?}",
+            out.findings
+        );
+    }
+}
+
+#[test]
+fn only_macos_says_that_a_document_lost_its_process() {
+    let source = br#"component App:
+  state broken = false
+  action lost(e: FrameNavigation):
+    broken = true
+  action retry:
+    reload("chapter")
+  view:
+    column:
+      iframe "data:text/html,Hello" id="chapter" sandbox="" height=300 navigateerror=lost
+      if broken:
+        button "Retry" press=retry
+"#;
+    let files: Files = &[
+        ("app.contract", source),
+        (
+            "app.json",
+            br#"{"app":{"id":"org.example.reader","name":"Reader"}}"#,
+        ),
+    ];
+    let (out, _) = run("exact check macos --strict", files);
+    assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+    for host in ["ios", "linux", "windows"] {
+        let (out, _) = run(&format!("exact check {host}"), files);
+        assert_eq!(out.exit_code, 1, "{host}");
+        let named = |f: &exact_diag::Diagnostic| f.message.contains("navigateerror");
+        assert!(out.findings.iter().any(named), "{host}: {:?}", out.findings);
+    }
+}
+
+#[test]
+fn only_the_web_and_android_fit_a_web_page() {
     let source = r#"component App:
   state count = 0
   action pick(e: MouseEvent):
@@ -337,28 +404,12 @@ fn frame_sizing_names_the_targets_that_take_it() {
     for host in ["macos", "ios", "android", "linux", "windows"] {
         let (out, _) = run(&format!("exact check {host}"), files);
         assert_eq!(out.exit_code, i32::from(host != "android"), "{host}");
-        let mut lines = Vec::new();
-        for error in &out.findings {
-            if error.message.contains("`frame-sizing`") {
-                assert!(error.message.contains(
-                    "The web and Android accept it, as do iOS and macOS for local documents."
-                ));
-                let own = error
-                    .message
-                    .contains("Omit `frame-sizing`. Without `height`, a document of the app");
-                assert!(own, "{host}");
-                assert_eq!(error.actual.as_deref(), Some("[lower-attr-tag]"));
-                let range = error.range.as_ref().unwrap();
-                assert_eq!(&source[range.start..range.end], "frame-sizing");
-                lines.push(range.line);
-            }
-        }
-        let refused: &[usize] = if matches!(host, "windows" | "linux") {
-            &[7, 8]
-        } else {
-            &[]
-        };
-        assert_eq!(lines, refused, "{host} {:?}", out.findings);
+        // The desktops measure a document of the app alone.
+        let fits =
+            |f: &&exact_diag::Diagnostic| f.message.contains("only from a document of the app");
+        let refused = out.findings.iter().filter(fits).count();
+        let desktop = matches!(host, "linux" | "windows");
+        assert_eq!(refused, usize::from(desktop), "{host} {:?}", out.findings);
         let backdrop = |e: &exact_diag::Diagnostic| e.message.contains("::backdrop");
         assert!(!out.findings.iter().any(backdrop), "{host}");
         assert!(finding(&out, "[mouse-detail-target]").is_none());
@@ -1037,11 +1088,12 @@ fn macos_window_dimensions_are_manifest_findings() {
 }
 
 #[test]
-fn check_admits_video_controls_and_refuses_audio() {
+fn check_admits_audio_and_video_but_only_video_controls() {
     let app = br#"component App:
   state shown = false
   view:
     column:
+      audio src="https://example.org/chapter.mp3" paused=shown playbackRate=1.25
       video src="https://media.example/clip.mp4" controls=shown width=320 height=180
       video src="https://media.example/clip.mp4" controls=false width=320 height=180
 "#;

@@ -111,6 +111,8 @@ target/debug/exact check web apps/web-fixture/counter/app.contract
 
 To check another host, replace `web` with `ios`, `android`, `macos`, `linux` or `windows`. Keep the same file path. The check runs without launching the app. Try the app on each platform you plan to ship to as well.
 
+Without a host name, `exact check` checks the hosts that `app.json` names under `host`, and tells you which ones it left out. Name each host that the app is for, as in `"host": {"web": {}, "android": {}}`, and one command finds what any of them refuses.
+
 - iOS refuses a plain checkbox (`input(type="checkbox", ...)`), while accepting a switch (`input(type="checkbox", switch, ...)`) or `button(role="checkbox", aria-checked=...)`.
 - `exact check` accepts [translated text](#translated-text) with `t` on every host. On iOS, and on macOS with an account, an app with a collection needs a language picker to change its language. Native apps and live standalone web pages support switching languages with `setLocale`.
 
@@ -1217,6 +1219,7 @@ component App:
 - When a `send` to a declared `source` settles, every live resource on screen asks again. If a request for the resource is already out, its answer may be older than the write, so Exact drops it and asks once more when that request ends. If [your server holds the request](#hold-a-live-request), Exact replaces it once it has been out for a second. To replace either as soon as the write settles, name the resource in the mutation's `refreshes`, as above.
 - A write does not restart a resource that is waiting after a failure or has stopped after a refusal, as described below, unless the mutation names it in `refreshes`.
 - A `send` to a module or to a function in `app.ts` does not make a live resource ask again. If the call changes the resource's answer, name the resource in the mutation's `refreshes`.
+- Two live resources that one change on the server alters get their new answers separately, in either order. Do not take the answer of one as a sign that the other is new. [Announce what other people change](accessibility.md#announce-what-other-people-change) shows what goes wrong and how to write it.
 - To show a write before its answer, keep its row on screen while the mutation or a read in its `refreshes` is pending, as above.
 - After a lost connection, a timeout or a 408, 429 or 5xx status, the last answer stays. Exact asks again after 1, 2, 4 and up to 30 seconds. `failed(feed)` becomes true at the second failure in a row and false at the next answer. After an argument changes it becomes true at the first, while `feed` still reads the answer for the earlier argument and `current(feed)` is false.
 - Any other 4xx status sets `failed(feed)` and stops the asks until an argument or token changes or something refreshes the resource.
@@ -1255,7 +1258,15 @@ Chrome and Firefox also send an `OPTIONS` request before each one that is held. 
 
 With [sign-in](sign-in.md) that uses a cookie, a 304 needs `Exact-Login` like any other answer.
 
-Over HTTP/2 or HTTP/3 a web page has your server hold every live resource. Otherwise it has it hold one, because a browser opens only six connections to a host. If six windows of one browser show the page over HTTP/1.1, the held requests can take all six. A write or another read then waits for several seconds, so use HTTP/2 there. An iOS, Android or macOS app has it hold two. Exact asks for the others about once a second. Apps on Linux and Windows hold none.
+Over HTTP/2 or HTTP/3 a web page has your server hold every live resource. Otherwise it has it hold one, because a browser opens only six connections to a host. If six windows of one browser show the page over HTTP/1.1, the held requests can take all six. A write or another read then waits for several seconds, so use HTTP/2 there. Apps on Linux and Windows hold none.
+
+An iOS, Android or macOS app has each server hold two live resources at a time. Exact asks for the others about once a second, so there another person's change shows up to a second or more later. You cannot name the two. A resource can be held once it has an answer with an `ETag`, so the first two to get one are held. When the answer of a held one changes, another can take its place. `exact check ios`, `exact check android` and `exact check macos` warn when more than two resources of the root are live over one server at the same time (`lower-live-held`). `--strict` leaves this warning out.
+
+To choose, keep `live` on at most two sources for each screen, the ones whose changes a person waits for:
+
+- Give a resource that only one screen shows a `when` with that screen, as in `when top(nav).name == "chat"`.
+- Answer several small reads from one source.
+- Take `live` off a source if a live answer can tell that it changed. Pass a count or a time from the live answer to it as an argument, such as `ward.notes(room.noteCount)`. The resource then asks when that value changes.
 
 ### Keep a long list up to date
 
@@ -1458,25 +1469,35 @@ api potluck:
 
 component App:
   state sending = ""
+  state problem = ""
   resource items = potluck.dishes()
-  mutation claimed as shape Saved refreshes items
+  mutation claimed as shape Saved
+    refreshes items
+    then done
+    on failed(e):
+      problem = "Could not save. Try again."
   action take(id: string):
     if !pending(claimed):
       sending = id
+      problem = ""
       send claimed = potluck.claim(id)
+  action done:
+    sending = ""
   view:
     column:
       for dish in items key=dish.id:
-        DishRow(dish=dish, busy=pending(claimed) && sending == dish.id, failed=failed(claimed) && sending == dish.id, take=take)
+        DishRow(dish=dish, busy=pending(claimed) && sending == dish.id, problem=(sending == dish.id ? problem : ""), take=take)
 
-component DishRow(dish: Dish, busy: bool, failed: bool, take: action(string)):
+component DishRow(dish: Dish, busy: bool, problem: string, take: action(string)):
   view:
     row:
       text(dish.name)
       button(busy ? "Saving…" : "I'll bring it", disabled=busy, press=take(dish.id))
-      if failed:
-        text("Could not save. Try again.")
+      if problem != "":
+        text(problem)
 ```
+
+The clauses of a mutation go under it in this order: `queue` or `parallel`, `refreshes`, `then` and `on failed(e):`. The first line takes no `:`, and the actions of `on failed(e):` go on the lines below it, indented once more.
 
 - `refreshes items` asks the named resources again after a reply or a failure. It reaches only resources that the same component declares. See [Refresh a page from its sheet](#refresh-a-page-from-its-sheet).
 - `then act` calls an action after a reply with a 2xx status and the declared shape. If the reply says that the server did nothing, as in `{"kind":"Busy"}`, `then` still runs, so test the reply there. An action such as `action act(r: Reply):` receives that reply.
@@ -1585,12 +1606,12 @@ component ArticlePage(slug: string):
 
 To [keep each account's notes separate](sign-in.md#keep-records-per-account), add `partition account keep-sealed` to the collection, declare `resource account = exactAccount()` in the root component and configure `auth` in `app.json` as in the [Notes example](notes.md).
 
-Both forms pass `exact check` without a host. The host checks differ.
+Use `exact check <host>` to check the collection for a specific host.
 
 | `origin` collection | Accepted by `exact check` | Refused by `exact check` |
 | --- | --- | --- |
-| Unpartitioned | `macos`, `linux`, `android` | `web`, `ios` |
-| Partitioned by account | `ios`, `linux` | `web`, `macos`, `android` |
+| Unpartitioned | `ios`, `macos`, `linux`, `android` | `web` |
+| Partitioned by account | `ios`, `macos`, `linux` | `web`, `android` |
 
 ## Time and localization
 
@@ -1832,7 +1853,7 @@ This shows `ja-JP, en`. `langOf` gives the nearest `lang` on the element or arou
 
 A component finds its own place with `localId`: `derive own = localId("own")`, `column id=own` and `langOf(own)`. Give each row of a list an `id` of its own too. `canonicalLocale` writes a tag in its usual form and gives `""` for text that is no language tag.
 
-The web, iOS, macOS, Android and Linux accept `lang` and also [choose glyphs and line breaks by it](contract-grammar.md#the-language-of-a-text). `exact check windows` and `contract build --target tvos` refuse `lang`. For those targets, [give the component its own file](#use-another-file-on-one-platform) without `lang`. On Windows, `langOf` gives the page’s language.
+The web, iOS, macOS, Android, Linux and Windows accept `lang` and also [choose glyphs and line breaks by it](contract-grammar.md#the-language-of-a-text). `contract build --target tvos` refuses `lang`. For tvOS, [give the component its own file](#use-another-file-on-one-platform) without `lang`. On Windows, `langOf` gives the page’s language.
 
 #### Plural forms
 

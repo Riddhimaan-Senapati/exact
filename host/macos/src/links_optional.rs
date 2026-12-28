@@ -340,6 +340,10 @@ func macTabRanksChanged(_ revision: Revision, _ before: Snapshot) -> Bool {
 @inline(__always) func macTabRank(_ snapshot: Snapshot, _ id: UInt32) -> Int64? { nil }
 @inline(__always) func macTabRanksChanged(_ revision: Revision, _ before: Snapshot) -> Bool { false }
 "#);
+    swift_sources!(swift; selected.archive_plan.mac_access_sets => [
+        &format!("private let macTreeExpanded: UInt32 = {}, macTreeCollapsed: UInt32 = {}\n", exact_scene::state::EXPANDED, exact_scene::state::COLLAPSED),
+        include_str!("../swift/AccessSets.swift")
+    ] else include_str!("../swift/NoAccessSets.swift"));
     swift_sources!(swift; selected.archive_plan.mac_key_groups => [
         &format!("private let macGroupSelected: UInt32 = {}\n", exact_scene::state::SELECTED),
         r#"/// The engine marks a toolbar with `aria-orientation="vertical"`.
@@ -594,6 +598,11 @@ extension SessionView { @inline(__always) func localLinkDrop(_ sender: NSDraggin
 }
 
 fn emit_scroll_and_recycle_links(selected: &SelectedPlan, header: &mut String, swift: &mut String) {
+    let paint_margin = selected.scroll && selected.archive_plan.scroll_clip;
+    if paint_margin {
+        exact_apple_tool::build::scroll_clip::emit(false, header, swift);
+        swift.push_str(include_str!("../swift/ScrollPaint.swift"));
+    }
     let active = selected.scroll && selected.worker_engine && !selected.origin;
     bindings! { header, swift, "exact_worker_";
         active, "void", "scroll_active", "void *, bool" => "let setAppScrollActive";
@@ -641,6 +650,9 @@ struct MacSectionHeaders {
         &reading_order(selected, "ExactWindow", "sessionView")
     ]
         else "@inline(__always) func macReadingOrder(_: SessionView?, _ sorted: [NSAccessibilityElementProtocol]?) -> [NSAccessibilityElementProtocol]? { sorted }\n");
+    swift_sources!(swift; selected.scroll && selected.indicator_flash => [
+        include_str!("../swift/IndicatorFlash.swift")
+    ] else "@inline(__always) func flashIndicators(_: SessionView, _: UInt32) {}\n");
     swift_sources!(swift; selected.scroll && selected.reveal => [
         include_str!("../../../apple/reveal/RevealOffset.swift"),
         include_str!("../swift/Reveal.swift")
@@ -758,7 +770,9 @@ struct MacSectionHeaders {
     radius: CGFloat(paint.top_left_x),
     border: NSEdgeInsets(
       top: CGFloat(paint.top), left: CGFloat(paint.left),
-      bottom: CGFloat(paint.bottom), right: CGFloat(paint.right)))
+      bottom: CGFloat(paint.bottom), right: CGFloat(paint.right))"#,
+        optional(paint_margin, ", margin: scrollPaintMargin(snapshot, id)"),
+        r#")
   // A content-derived name could visit every mounted row on each scroll.
   let label: ExactSceneLabel? = snapshot.row(id, .label)
   scroll.syncAccessibility(label: label == nil ? "" : snapshot.name(id), identifier: testId ?? "", hidden: axHidden)

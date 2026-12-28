@@ -4,9 +4,9 @@
 //! per-publication `flight_seq` so consecutive theme-only refreshes and engine revisions can
 //! never alias settlement identity.
 
-#[cfg(feature = "canonical")]
-#[path = "flight/canonical.rs"]
-pub(crate) mod canonical;
+#[cfg(feature = "uniform")]
+#[path = "flight/uniform.rs"]
+pub(crate) mod uniform;
 use crate::Session;
 use exact_engine_api::{Acknowledgement, Engine, Verdict};
 
@@ -99,6 +99,7 @@ impl Session {
             all(exact_native, exact_android_frames),
             exact_media_seek,
             exact_canvas_capture,
+            exact_show_picker,
             exact_motion_transaction,
             exact_video_picture,
             exact_app_scheme,
@@ -135,6 +136,8 @@ impl Session {
                 FloatVideo(..) => self.host_commands.push(command),
                 #[cfg(exact_canvas_capture)]
                 CaptureCanvas(..) => self.host_commands.push(command),
+                #[cfg(exact_show_picker)]
+                ShowPicker { .. } => self.host_commands.push(command),
                 #[cfg(exact_list_reveals)]
                 Reveal(..) | RevealInsets(..) | ScrollBy(..) => self.host_commands.push(command),
                 #[cfg(all(exact_list_reveals, any(not(exact_core_product), exact_reveal_results)))]
@@ -143,6 +146,8 @@ impl Session {
                 Focus(_) | Blur | BlurField(_) | SelectText(_) | TextRange(..) => {
                     self.host_commands.push(command)
                 }
+                #[cfg(all(exact_field_commands, exact_markdown_field))]
+                Format(..) => self.host_commands.push(command),
                 // The engine has stored it.
                 SetScheme(_) => {}
                 _ => {}
@@ -183,6 +188,7 @@ impl Session {
             exact_android_frames,
             exact_media_seek,
             exact_canvas_capture,
+            exact_show_picker,
             exact_motion_transaction,
             exact_video_picture
         ))]
@@ -305,6 +311,7 @@ impl Session {
                     exact_android_frames,
                     exact_media_seek,
                     exact_canvas_capture,
+                    exact_show_picker,
                     exact_video_picture
                 )
             ))]
@@ -351,6 +358,7 @@ impl Session {
                 exact_android_frames,
                 exact_media_seek,
                 exact_canvas_capture,
+                exact_show_picker,
                 exact_video_picture
             )
         ))]
@@ -402,9 +410,9 @@ impl Session {
                         self.need_whole_delta = true;
                         continue;
                     }
-                    #[cfg(feature = "canonical")]
-                    if let Some(canonical) = &mut self.tier2_delta.canonical {
-                        canonical.apply(&rev, &self.engine);
+                    #[cfg(feature = "uniform")]
+                    if let Some(uniform) = &mut self.tier2_delta.uniform {
+                        uniform.apply(&rev, &self.engine);
                     }
                     #[cfg(all(exact_native, any(exact_exit_motion, not(target_os = "android"))))]
                     {
@@ -499,6 +507,7 @@ impl Session {
             exact_android_frames,
             exact_media_seek,
             exact_canvas_capture,
+            exact_show_picker,
             exact_motion_transaction,
             exact_video_picture
         ))]
@@ -534,6 +543,7 @@ impl Session {
                 exact_android_frames,
                 exact_media_seek,
                 exact_canvas_capture,
+                exact_show_picker,
                 exact_video_picture
             )
         ))]
@@ -556,6 +566,7 @@ impl Session {
                 exact_android_frames,
                 exact_media_seek,
                 exact_canvas_capture,
+                exact_show_picker,
                 exact_video_picture
             )
         ))]

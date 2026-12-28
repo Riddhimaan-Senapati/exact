@@ -885,7 +885,7 @@ fn a_native_host_names_a_grid_template_that_changes_and_what_to_write() {
 }
 
 #[test]
-fn a_mac_offers_only_a_video_for_a_player_event() {
+fn an_apple_host_offers_both_players_for_a_player_event() {
     let source = |tag: &str| {
         format!(
             r#"component App:
@@ -907,19 +907,14 @@ fn a_mac_offers_only_a_video_for_a_player_event() {
         let files: Files = &[("app.contract", source.as_bytes()), ("app.json", app)];
         run(&format!("exact check {host}"), files).0
     };
-    for (host, repair) in [
-        ("macos", "Put this handler on a `video`."),
-        ("ios", "Put this handler on a `video` or an `audio`."),
-    ] {
+    for host in ["macos", "ios"] {
         let out = check(host, "text");
         let refused = finding(&out, "handlers.player-target").unwrap();
+        let repair = "Put this handler on a `video` or an `audio`.";
         assert!(refused.message.ends_with(repair), "{host}: {refused:?}");
         for player in ["video", "audio"] {
-            assert_eq!(
-                check(host, player).exit_code == 0,
-                repair.contains(&format!("`{player}`")),
-                "{host} {player}"
-            );
+            let out = check(host, player);
+            assert_eq!(out.exit_code, 0, "{host} {player}: {:?}", out.findings);
         }
     }
 }
@@ -1189,5 +1184,31 @@ component Notes:
             "{host} {:?}",
             out.findings
         );
+    }
+}
+
+#[test]
+fn only_ios_reports_reduced_resource_usage() {
+    let source = r#"type Media = { prefersReducedResourceUsage: bool }
+component App:
+  resource media = exactViewport() as shape Media
+  view:
+    text (media.prefersReducedResourceUsage ? "Current page only" : "Prefetch next page")
+"#;
+    for host in ["ios", "macos", "android", "linux", "windows", "web"] {
+        let out = run_app(&format!("exact check {host}"), source);
+        if host == "ios" {
+            assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+        } else {
+            assert_ne!(out.exit_code, 0, "{host}");
+            assert!(
+                out.findings.iter().any(|f| {
+                    f.message.contains("prefersReducedResourceUsage")
+                        && f.message.to_lowercase().contains("remove")
+                }),
+                "{host}: {:?}",
+                out.findings
+            );
+        }
     }
 }

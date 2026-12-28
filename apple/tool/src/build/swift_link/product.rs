@@ -137,7 +137,7 @@ pub(super) fn link_and_finalize(
     if let Some(archive) = &ctx.world_archive {
         world::link(archive, &mut args);
     }
-    if let Some(object) = &ctx.canonical {
+    if let Some(object) = &ctx.uniform {
         args.push(object.display().to_string());
         let frameworks = ["Metal", "MetalPerformanceShaders", "Accelerate"];
         args.extend(swift_args("-framework", frameworks));
@@ -297,6 +297,7 @@ pub(super) fn link_and_finalize(
     .map_err(|error| Failure::check(error.message))?;
     names.apply(&mut opts);
     opts.app_accent = ctx.hooks.app_accent;
+    opts.accent_follows_dial = ctx.hooks.accent_follows_dial;
     if let Some((version, build)) = &ctx.versions {
         opts.short_version.clone_from(version);
         opts.build_version.clone_from(build);

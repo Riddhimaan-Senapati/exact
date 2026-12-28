@@ -31,6 +31,8 @@ mod floats;
 mod grid_heights;
 #[path = "cold_and_general/grid_placement.rs"]
 mod grid_placement;
+#[path = "cold_and_general/grids_in_rows.rs"]
+mod grids_in_rows;
 #[path = "cold_and_general/image_widths.rs"]
 mod image_widths;
 #[path = "cold_and_general/implicit_column.rs"]
@@ -105,6 +107,9 @@ impl MeasureLeaf for Words {
     }
     fn text_can_overflow(&self) -> bool {
         true
+    }
+    fn baseline_stays_in_box(&self) -> bool {
+        false
     }
     fn measure(&self, known: [Option<LayoutUnit>; 2]) -> Result<LeafMetrics, LeafFailure> {
         let width = known[0].unwrap_or(units(200));

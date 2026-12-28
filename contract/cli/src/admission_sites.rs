@@ -1,6 +1,6 @@
 //! Resolve plan admission failures to the declarations that supplied them.
 use super::SourceMap;
-use crate::{CompileError, RelatedLocation};
+use crate::{share::skips_share, CompileError, RelatedLocation};
 use contract_syntax::Span;
 use exact_core_plan::AdmissionSite;
 use exact_kernel_style::svg::{transform::TransformFn, TransformList};
@@ -10,7 +10,6 @@ use exact_plan::{
     bytecode::Instruction, ActionsId, BindingKind, BindingsId, EventKind, HandlersId, NodesId,
     Opcode, Plan, StrId,
 };
-use exact_plan_analysis::page;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -26,173 +25,9 @@ pub fn by_message(uses: Vec<(AdmissionSite, String)>) -> Vec<(BTreeSet<Admission
     messages
 }
 
-/// What `target` accepts and does nothing with, and rows its window cannot reach.
-pub fn unheeded_uses(plan: &Plan, target: &str) -> Vec<(AdmissionSite, String)> {
-    use exact_core_plan::{presentation, BindingKey as _, Declaration};
-    let native = matches!(target, "android" | "ios" | "macos");
-    let rows = native.then(|| crate::page_growth::unscrolled_rows(plan));
-    let mut uses = Vec::from_iter(rows.flatten());
-    if matches!(target, "ios" | "macos") {
-        for (index, node) in plan.nodes.iter().enumerate() {
-            let shared = |id: &BindingsId| plan.binding(*id).is_prop(PropId::SharedElement);
-            let Some(id) = node.bindings.iter().find(shared) else {
-                continue;
-            };
-            let message = if target == "ios" {
-                let page = |parent| {
-                    exact_core_plan::node_bindings(plan, &plan.node(parent))
-                        .any(|b| b.is_prop(PropId::NavigationKey))
-                };
-                if plan.router.is_some()
-                    && exact_core_plan::ancestor_nodes(plan, node.parent, node.arm)
-                        .into_iter()
-                        .any(page)
-                {
-                    continue;
-                }
-                "iOS moves a `sharedElement` only between two screens of a stack. On one screen the element shows in its new place at once."
-            } else {
-                "macOS shows a `sharedElement` in its new place at once."
-            };
-            let site = AdmissionSite::NodeBinding(NodesId(index as u32), id);
-            let instead = if node.node_type == NodeType::Text as u8 {
-                " To move a label on one screen, keep it mounted in one row with `-exact-layout-transition`, and put only what appears beside it in an `if`."
-            } else if node.node_type == NodeType::Image as u8 {
-                " To grow a picture on one screen, keep one `image` mounted with `-exact-layout-transition` and change its `width` and `height`."
-            } else {
-                ""
-            };
-            uses.push((site, format!("{message}{instead}")));
-        }
-    }
-    let reader = match target {
-        "ios" => "iOS",
-        "macos" => "macOS",
-        "android" => "Android",
-        "linux" => "Linux",
-        _ => return uses,
-    };
-    let silent = |prop| match target {
-        // Android has no field for it.
-        "android" => prop == PropId::AccessibilityReadOnly,
-        // Neither GTK nor AccessKit passes these numbers to AT-SPI.
-        "linux" => matches!(
-            prop,
-            PropId::AccessibilityRowCount
-                | PropId::AccessibilityColCount
-                | PropId::AccessibilityRowIndex
-                | PropId::AccessibilityColIndex
-        ),
-        _ => true,
-    };
-    for (index, node) in plan.nodes.iter().enumerate() {
-        for id in node.bindings.iter() {
-            let binding = plan.binding(id);
-            let Some(prop) = PropId::from_wire(binding.id).filter(|&prop| binding.is_prop(prop))
-            else {
-                continue;
-            };
-            if let Some(attr) = prop.widget_aria().filter(|_| silent(prop)) {
-                let site = AdmissionSite::NodeBinding(NodesId(index as u32), id);
-                uses.push((site, format!("{reader} does not tell its screen reader about `{}`. What people need to know there belongs in the `aria-label` of the element.", attr.name)));
-            }
-        }
-    }
-    if target != "android" {
-        return uses;
-    }
-    let photos: BTreeSet<_> = (0..plan.nodes.len() as u32)
-        .filter_map(|id| presentation::drag(plan, NodesId(id), true))
-        .map(|(target, _)| target)
-        .collect();
-    let heard = heard_keys(plan);
-    for (index, node) in plan.nodes.iter().enumerate() {
-        for id in node.handlers.iter() {
-            let sends = match plan.handler(id).event {
-                EventKind::Key | EventKind::Keycapture | EventKind::Keyup
-                    if heard.contains(&id) =>
-                {
-                    continue
-                }
-                // TalkBack sends it the arrow keys.
-                EventKind::Key if exact_core_plan::is_own_spinbutton(plan, &node) => continue,
-                EventKind::Key => "sends `keydown` only to a text field and to a `canvas` or `view` with `tabindex`, and to what is around it",
-                EventKind::Keycapture => "sends `keycapture` only around a text field, or a `canvas` or `view` with `tabindex` and `keydown` or `keyup`",
-                EventKind::Keyup => "sends `keyup` only to a text field and to a `canvas` or `view` with `tabindex`, and to what is around it",
-                _ => continue,
-            };
-            let site = AdmissionSite::Handler(NodesId(index as u32), id);
-            uses.push((site, format!("Android {sends}, so this action never runs, even with a hardware keyboard. Offer the same action as a button, or as `submit` on a field.")));
-        }
-        for id in node.bindings.iter() {
-            let binding = plan.binding(id);
-            let style = [StyleId::Animation, StyleId::ExitAnimation]
-                .into_iter()
-                .find(|&style| binding.is_style(style));
-            let Some(style) = style else { continue };
-            let exit = style == StyleId::ExitAnimation;
-            let (mut plays, mut paints) = (false, false);
-            let known = exact_core_plan::binding_closed_values(plan, &binding, |value| {
-                let list = exact_core_plan::parse_keyframe_animation(plan, exit, &value)?;
-                if let Declaration::KeyframeAnims(list) = list {
-                    plays = true;
-                    let mut stops = list.entries().iter().flat_map(|a| a.stops.iter());
-                    paints |= stops.any(|stop| stop.background.is_some());
-                }
-                Some(())
-            });
-            let owner = NodesId(index as u32);
-            let message = if !plays && known.is_some() {
-                continue;
-            } else if !exit
-                && (presentation::may_have_gesture(plan, &node) || photos.contains(&owner))
-            {
-                "Android does not play `animation` on a box that a `gesture` or `transformDragFor` moves. Put the animation on a box around it or inside it."
-            } else if exit && paints {
-                "Android does not play the `background-color` of an exit animation. The view keeps its background."
-            } else {
-                continue;
-            };
-            uses.push((AdmissionSite::NodeBinding(owner, id), message.into()));
-        }
-    }
-    uses
-}
-
-/// The key handlers on the way to and from each field, canvas or box that takes keys.
-fn heard_keys(plan: &Plan) -> BTreeSet<HandlersId> {
-    use EventKind::{Key, Keycapture, Keyup};
-    let mut index = exact_core_plan::ComponentCache::default();
-    let mounts = exact_core_plan::Mounts::new(plan, &mut index);
-    let bubbling = exact_core_plan::bubbling_keys(plan);
-    let mut heard = BTreeSet::new();
-    let surfaces = exact_core_plan::key_surfaces(plan, &[Key, Keyup]);
-    for target in surfaces.chain(exact_core_plan::text_fields(plan)) {
-        let around = mounts.ancestors(&target);
-        let handlers: Vec<_> = (target.handlers.iter())
-            .chain(around.iter().flat_map(|&id| plan.node(id).handlers.iter()))
-            .map(|id| (id, plan.handler(id)))
-            .collect();
-        let captures = handlers.iter().filter(|(_, h)| h.event == Keycapture);
-        let captures: Vec<_> = captures.map(|(id, _)| *id).collect();
-        let own = [Key, Keyup]
-            .into_iter()
-            .any(|event| exact_core_plan::handles(plan, &target, event));
-        if !own && captures.is_empty() {
-            continue;
-        }
-        heard.extend(captures);
-        for event in [Key, Keyup] {
-            for (id, handler) in handlers.iter().filter(|(_, h)| h.event == event) {
-                heard.insert(*id);
-                if !bubbling.contains(&handler.action) {
-                    break;
-                }
-            }
-        }
-    }
-    heard
-}
+#[path = "admission_sites/unheeded.rs"]
+mod unheeded;
+pub use unheeded::*;
 
 /// Expand shared declarations in plan order. A node-specific refusal stays
 /// on its owner. An unattached binding still needs a plan-level diagnostic.
@@ -299,7 +134,7 @@ fn value_refusals(plan: &Plan, target: &str, map: Option<&SourceMap>) -> Vec<Com
     use exact_core_plan::{follows_box_around, gaps_lines, node_bindings, reads_display_corner};
     let intervals = matches!(target, "ios" | "macos" | "android");
     let corners = matches!(target, "web" | "terminal");
-    let lines = !matches!(target, "ios" | "macos" | "android" | "terminal");
+    let lines = !matches!(target, "ios" | "macos" | "android" | "windows" | "terminal");
     let refusal = |(index, node)| {
         let (value, message) = node_bindings(plan, &node).find_map(|b| {
             if !intervals && b.is_prop(PropId::Start) {
@@ -649,6 +484,36 @@ fn check_layout_and_press(
     errors.extend(second_press_refusal(plan, target, map));
 }
 
+fn check_window_placement(
+    plan: &Plan,
+    target: &str,
+    map: Option<&SourceMap>,
+    errors: &mut Vec<CompileError>,
+) {
+    if target != "macos" {
+        use exact_core_plan::{native_tables::literal_string, node_bindings, BindingKey};
+        for (index, node) in plan.nodes.iter().enumerate() {
+            for b in node_bindings(plan, &node).filter(|b| b.is_prop(PropId::Target)) {
+                let value = match literal_string(plan, b.expr) {
+                    Some("_exact_tab") => "tab",
+                    Some("_exact_separate") => "separate",
+                    _ => continue,
+                };
+                let at = map.and_then(|m| m.named_binding_source(index, "target"));
+                let mut error = CompileError::from(contract_lower::LowerError {
+                    id: "type-link-window",
+                    message: format!(
+                        r#"`window="{value}"` needs macOS. Use `window="new"` on `{target}`."#
+                    ),
+                    span: at.map_or_else(Span::default, |(_, span)| span),
+                });
+                error.file = at.map(|(file, _)| file.into());
+                errors.push(error);
+            }
+        }
+    }
+}
+
 fn check_node_features(
     plan: &Plan,
     target: &str,
@@ -676,25 +541,10 @@ pub(crate) fn check_saved_host_support(
     errors.extend(crate::pictures::refusals(plan, target, None));
     errors.extend(crate::surface_colors::refusals(plan, target, None));
     errors.extend(route_result_refusal(plan, target, None));
+    check_window_placement(plan, target, None, &mut errors);
     check_node_features(plan, target, None, &mut errors);
     if exact_core_plan::lists::uses_section_reorder(plan) {
         errors.extend(section_reorder_error(target, Span::default()));
-    }
-    // Only the rows that Contract writes name a look: an app's own text can hold any words. A list
-    // that takes no row from its word leaves no trace.
-    let sheet: BTreeSet<_> = (plan.bindings.iter())
-        .filter(|b| b.kind == BindingKind::Style && !b.written)
-        .flat_map(|b| exact_plan::bytecode::instructions_of(plan.read_code_at(b.expr).0).flatten())
-        .filter(|op| op.op == Opcode::Str)
-        .map(|op| plan.str(StrId(op.args[0] as u32)))
-        .collect();
-    for (word, metric) in [
-        ("compact", "-exact-grouped-compact-"),
-        ("strong", "-exact-grouped-heading-"),
-    ] {
-        if sheet.iter().any(|s| s.starts_with(metric)) {
-            errors.extend(list_look_error(target, word, Span::default()));
-        }
     }
     if !crate::collection::drags_tiles(target) && crate::has_mounted_reorder(plan) {
         errors.push(crate::collection::grid_refusal(target, Span::default()).into());
@@ -850,21 +700,6 @@ fn system_spacing_error(target: &str, span: Span) -> Option<CompileError> {
     }.into())
 }
 
-/// A look of a grouped list that the platform has and Exact does not draw there.
-fn list_look_error(target: &str, word: &str, span: Span) -> Option<CompileError> {
-    let (look, remedy) = match (word, target) {
-        ("compact", "ios") => ("the `compact` spacing of a `listStyle`", "Remove `compact`. For less space now, set `margin-top` and `margin-bottom` on the sections."),
-        ("strong", "ios" | "macos") => ("the prominent heading of a section, a `strong` in its `header`,", "Write a `text` there. For a larger one now, set `font-size=\"-exact-title3\"` on the `header`."),
-        _ => return None,
-    };
-    let error = contract_lower::LowerError {
-        id: "lower-grouped-list",
-        message: format!("`{target}` does not draw {look} yet. {remedy}"),
-        span,
-    };
-    Some(error.into())
-}
-
 fn section_reorder_error(target: &str, span: Span) -> Option<CompileError> {
     (!matches!(target, "ios" | "web")).then(|| contract_lower::LowerError {
         id: "lower-reorder-collection",
@@ -928,11 +763,20 @@ impl SourceMap {
         notes.filter_map(place).collect()
     }
 
-    /// Name each authored construct that `target` cannot run.
     pub(crate) fn check_host_support(
         &self,
         target: &str,
         plan: &Plan,
+    ) -> Result<(), Vec<CompileError>> {
+        self.check_host_declarations(target, plan, true)
+    }
+
+    /// Only a link that survives platform and component selection can open a window.
+    pub(crate) fn check_host_declarations(
+        &self,
+        target: &str,
+        plan: &Plan,
+        selected: bool,
     ) -> Result<(), Vec<CompileError>> {
         let (full, map) = self.unpruned().map_or((plan, self), |(p, m)| (p, m));
         let sites = &map.sites;
@@ -946,6 +790,9 @@ impl SourceMap {
         errors.extend(crate::frames::refusals(full, target, Some(map)));
         errors.extend(crate::pictures::refusals(full, target, Some(map)));
         errors.extend(crate::surface_colors::refusals(full, target, Some(map)));
+        if selected {
+            check_window_placement(plan, target, Some(self), &mut errors);
+        }
         check_node_features(full, target, Some(map), &mut errors);
         let refusal = |id, span, message| {
             CompileError::from(contract_lower::LowerError { id, message, span })
@@ -986,9 +833,8 @@ impl SourceMap {
         {
             errors.push(crate::module_targets::list_selection_refusal(target, span));
         }
-        for (word, &span) in &sites.list_looks {
-            errors.extend(list_look_error(target, word, span));
-        }
+        let menu = sites.list_menu;
+        errors.extend(menu.and_then(|at| crate::module_targets::list_menu_refusal(target, at)));
         for only in crate::module_targets::APPLE_ONLY {
             errors.extend((only.site)(sites).and_then(|span| only.refusal(target, span)));
         }
@@ -1036,6 +882,11 @@ impl SourceMap {
         {
             errors.push(error);
         }
+        errors.extend(
+            sites
+                .image_fade
+                .and_then(|span| crate::module_targets::image_fade_refusal(target, span)),
+        );
         if let Some(error) = sites
             .list_action
             .and_then(|span| crate::module_targets::list_action_refusal(target, span))
@@ -1047,18 +898,13 @@ impl SourceMap {
                 .system_spacing
                 .and_then(|span| system_spacing_error(target, span)),
         );
-        // Whether the share at `pc` never runs on this target.
-        let skips_share = |id, pc| {
-            let body = full.code_at(full.action(id).body);
-            let ops: Vec<_> = exact_plan::bytecode::instructions_of(body)
-                .flatten()
-                .collect();
-            let at = ops.iter().position(|op| op.pc == pc);
-            at.is_some_and(|at| page::skips_command(full, &ops, at, target))
-        };
+        let apple = matches!(target, "ios" | "macos");
+        let reads = apple
+            .then(|| map.share_reads(full, target))
+            .unwrap_or_default();
         if !matches!(target, "ios" | "macos") {
-            for (&(id, pc), &span) in &sites.share_previews {
-                if !skips_share(id, pc) {
+            for (&call, &span) in &sites.share_previews {
+                if !skips_share(full, call, target, target == "web") {
                     errors.push(refusal(
                         "share-preview-target",
                         span,
@@ -1075,19 +921,41 @@ impl SourceMap {
             return self.resolve_refusals(errors);
         }
         if matches!(target, "ios" | "macos" | "android") {
-            let mut found = BTreeSet::new();
-            for (&(id, pc), paths) in &sites.share_files {
-                if !skips_share(id, pc) {
-                    found.extend(paths);
+            let mut unavailable = BTreeSet::new();
+            let mut denied = BTreeSet::new();
+            for (&call, paths) in &sites.share_files {
+                // A read grant alone cannot deliver a file to the native picker.
+                if !skips_share(full, call, target, false) {
+                    unavailable.extend(paths.iter().map(|(span, _)| *span));
+                } else if !reads.is_empty() && !skips_share(full, call, target, true) {
+                    for (span, path) in paths {
+                        if !crate::grants::share_permitted(&reads, path) {
+                            denied.insert(*span);
+                        }
+                    }
                 }
             }
-            let message = format!(
-                "`{target}` cannot share files yet. Share them only where the `canShareFiles` \
-                 field of `exactPage()` is true. It is false here, even with `fs.read`. \
-                 Share text with `text=` or a picture with `files=[\"#id\"]`."
-            );
-            for &span in found {
-                errors.push(refusal("share-file-target", span, message.clone()));
+            for span in unavailable {
+                errors.push(refusal(
+                    "share-file-target",
+                    span,
+                    format!(
+                        "`{target}` cannot share files yet. Share them only where the `canShareFiles` \
+                         field of `exactPage()` is true. It is false here, even with `fs.read`. \
+                         Share text with `text=` or a picture with `files=[\"#id\"]`."
+                    ),
+                ));
+            }
+            for span in denied {
+                errors.push(refusal(
+                    "share-file-target",
+                    span,
+                    format!(
+                        "`{target}` needs an app file under `app:/data`, `app:/cache` or `app:/tmp` \
+                         with a matching `fs.read` grant in app.json. Add a line such as \
+                         `fs.read app:/data` to `grants`, or share the contents with `text=`."
+                    ),
+                ));
             }
         }
         let handles = sites.block_handles;
@@ -1177,27 +1045,22 @@ impl SourceMap {
         let unfitted = sites
             .frame_sizing
             .iter()
-            .filter(|_| !matches!(target, "ios" | "macos" | "android"));
+            .filter(|_| !matches!(target, "ios" | "macos" | "android" | "linux" | "windows"));
         for &span in unfitted {
-            let own = if matches!(target, "linux" | "windows") {
-                " Without `height`, a document of the app already sets the height of its `iframe` there."
-            } else {
-                ""
-            };
             errors.push(refusal(
                 "lower-attr-tag",
                 span,
                 format!(
-                    "`{target}` does not support `frame-sizing`. Omit `frame-sizing`.{own} The web and Android accept it, as do iOS and macOS for local documents."
+                    "`{target}` does not support `frame-sizing`. Omit `frame-sizing`. The web and Android accept it, as do iOS, macOS, Linux and Windows for local documents."
                 ),
             ));
         }
-        if !matches!(target, "ios" | "macos") {
+        if !matches!(target, "ios" | "macos" | "windows") {
             for &span in &sites.button_subtitles {
                 errors.push(refusal(
                     "lower-button-style-attr",
                     span,
-                    format!("`{target}` shows the two `text`s of a native button on one line and cannot stack them. Write one `text`, or a custom button (`appearance=\"none\"`) with both, or target web, iOS or macOS."),
+                    format!("`{target}` shows the two `text`s of a native button on one line and cannot stack them. Write one `text`, or a custom button (`appearance=\"none\"`) with both, or target web, iOS, macOS or Windows."),
                 ));
             }
         }

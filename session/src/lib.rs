@@ -50,6 +50,7 @@ mod condition;
 mod connection;
 mod directories;
 pub mod edit;
+mod executable;
 mod handles;
 mod hosts;
 mod observed;
@@ -97,7 +98,7 @@ pub use exact_session_api as api;
 #[cfg(unix)]
 use api::{send, Request};
 use api::{Code, Op, Refused, Reply};
-use exact_core_engine::{Compiled, CoreEngine, StreamTurn};
+use exact_core_engine::{CoreEngine, StreamTurn};
 use exact_engine_api::{Arrival, Call, Engine, Event, TestClock, Verdict, ViewportSample};
 use exact_scene::{Side, Tables, TextColour};
 use exact_style::StyleRead;
@@ -202,6 +203,9 @@ pub trait Carries: Engine {
     /// Dispatch a development carrier's typing and report the accepting field's policy.
     fn dispatch_type(&mut self, test_id: &str, text: String) -> Result<Option<bool>, Verdict>;
     fn test_stream(&mut self, cap: &Self::Capability, event: &StreamTurn) -> Verdict;
+    fn stream_changes(&mut self, _replay_one: bool) -> Verdict {
+        Verdict::AppRefused
+    }
     fn test_clock(&mut self, step: TestClock) -> Result<Option<TestClock>, String>;
     /// Commit an authored size, fold and safe area in one layout transaction.
     fn test_viewport(&mut self, sample: ViewportSample) -> Verdict;
@@ -273,6 +277,10 @@ pub trait Carries: Engine {
 impl Carries for CoreEngine {
     fn test_stream(&mut self, cap: &Self::Capability, event: &StreamTurn) -> Verdict {
         CoreEngine::stream_turn(self, cap, event)
+    }
+
+    fn stream_changes(&mut self, replay_one: bool) -> Verdict {
+        CoreEngine::stream_changes(self, replay_one)
     }
 
     fn test_clock(&mut self, step: TestClock) -> Result<Option<TestClock>, String> {
@@ -985,15 +993,13 @@ fn core_engine_for_session(
     session: u64,
     host: Option<&'static str>,
 ) -> impl Fn() -> Result<CoreEngine, String> + Send {
-    let app = app.join("app.contract");
+    let app = app.to_owned();
+    let mode = CompileMode::development(host.and_then(target_of));
     move || {
-        let compiled = Compiled::with_refusal(&app, |error| match host {
-            Some(h) => {
-                let root = app.parent().expect("an app directory");
-                edit::compile_refusal(error, root, Some(h))
-                    .message()
-                    .to_owned()
-            }
+        let compiled = mode.compiled_with_refusal(&app, |error| match host {
+            Some(h) => edit::compile_refusal(error, &app, Some(h))
+                .message()
+                .to_owned(),
             None => error.to_string(),
         })?;
         CoreEngine::compiled(&compiled, session)

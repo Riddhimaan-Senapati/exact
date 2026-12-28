@@ -125,6 +125,8 @@ mod strings;
 mod surface;
 mod surface_colors;
 pub use surface::SURFACE_ARGUMENTS_FILE;
+mod pins;
+pub use pins::offers_widgets;
 mod placed;
 pub use placed::{placed_widgets, PLACED_ON_IOS};
 mod pictures;
@@ -166,9 +168,9 @@ pub use image_sources::{needs_network_source, uses_image_data};
 pub use manifest::{
     admit_external_paths, external_paths, separate_routes, shared_urls_refusal, web_auth, Activity,
     AlternateIcon, AuthManifest, CapturedManifest, CarAppService, Configuration, EntityKind,
-    EventStream, LauncherIcons, LiveUpdate, Manifest, Parameter, ResolvedStream, TooltipPlacement,
-    TooltipSettings, WatchEntry, WebAuth, Widget, RELEASED_ICONS, WEB_FIX, WEB_OUTPUT_DIRECTORIES,
-    WEB_PATHS,
+    EventStream, LauncherIcons, LiveUpdate, Manifest, Parameter, ResolvedStream, StreamRefusal,
+    TooltipPlacement, TooltipSettings, WatchEntry, WebAuth, Widget, RELEASED_ICONS, WEB_FIX,
+    WEB_OUTPUT_DIRECTORIES, WEB_PATHS,
 };
 pub use map::{
     binding_declarations, by_message, cache_only_image, compile_path_mapped_inline,
@@ -1426,6 +1428,16 @@ pub fn check_plan_target(
     map: Option<&SourceMap>,
     input: &Path,
 ) -> Result<(), Vec<CompileError>> {
+    check_plan_declarations(plan, target, map, input, true)
+}
+
+fn check_plan_declarations(
+    plan: &Plan,
+    target: &str,
+    map: Option<&SourceMap>,
+    input: &Path,
+    selected: bool,
+) -> Result<(), Vec<CompileError>> {
     if target == "web" {
         let refusal = match map.and_then(|map| map.admitted_manifest()) {
             Some((manifest, _)) => Manifest::web_account_of(plan, Some(&manifest.json), input),
@@ -1444,14 +1456,14 @@ pub fn check_plan_target(
                 ..refusal
             }]);
         }
-        map.check_host_support(target, plan)?;
+        map.check_host_declarations(target, plan, selected)?;
         module_targets::check_plan_target(plan, target, Some(map), input)?;
     } else {
         let result = module_targets::check_plan_target(plan, target, None, input);
         map::check_saved_host_support(plan, target, input, result)?;
     }
     match map.and_then(SourceMap::unpruned) {
-        Some((plan, map)) => check_plan_target(plan, target, Some(map), input),
+        Some((plan, map)) => check_plan_declarations(plan, target, Some(map), input, false),
         None => Ok(()),
     }
 }

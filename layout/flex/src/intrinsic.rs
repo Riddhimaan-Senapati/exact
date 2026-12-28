@@ -213,13 +213,22 @@ impl Intrinsic {
                             QuestionKind::Measure(space)
                         } else {
                             item.use_preferred_height(s, &mut space);
-                            QuestionKind::Intrinsic(intrinsic_input(ctx.tree, node, &space))
+                            QuestionKind::Intrinsic(intrinsic_input(
+                                ctx.tree,
+                                node,
+                                &space,
+                                HeightKnown::First,
+                            ))
                         };
                         item.question(s, kind)
                     };
                     // A lower bound for each minimum keeps the minimum sums lower bounds
                     // and leaves the maximum sums exact. Only keywords read the minimum.
                     if let QuestionKind::Intrinsic(input) = &mut question.kind {
+                        input.height_known = self
+                            .input
+                            .height_known
+                            .inside(parent, ctx.tree.calc_table());
                         input.max_content_only = self.input.max_content_only
                             && !parent.uses_intrinsic_keyword(0)
                             && item.max_content_suffices(s, &self.c);
@@ -452,7 +461,11 @@ pub(crate) fn content_width_over(
     }
     let empty = info.children.is_empty();
     let bounded = s.has_intrinsic_bounds(0);
-    if widest || empty {
+    // The width of the content alone answers for a container of automatic width.
+    let plain = |l: LengthValue| matches!(l, LengthValue::Auto | LengthValue::Px(_));
+    let by_content = s.size[0].is_auto()
+        && [s.min_size[0], s.max_size[0], s.padding[0], s.padding[2]].map(plain) == [true; 4];
+    if empty || widest && !by_content {
         let calc = tree.calc_table();
         let [edges, min, max] = inline_box(s, None, calc)?;
         let clamp = |v: U| v.min(max).max(min);
@@ -508,7 +521,7 @@ pub(crate) fn content_width_over(
                 percent_basis: [basis, None],
                 ignore_preferred_inline_size: !widest || bounded,
                 max_content_only: widest,
-                ..Default::default()
+                ..IntrinsicInput::new(HeightKnown::First)
             };
             let child = ctx.cold_child(node);
             let sizes = cold.try_widths(s.display, input, enough, &child, 0, budget)?;
@@ -653,7 +666,8 @@ fn bounded_item_widths(
 }
 
 /// Whether the ratio of an item can count for its content width. That of an empty item without a
-/// size does not in a row without a height: its width is then that of its edges.
+/// size does not in a row without a height, where its width is that of its edges, unless the edges
+/// above and below it make it wider.
 #[cold]
 #[inline(never)]
 fn reads_ratio(tree: &dyn LayoutTree, container: NodeKey, item: NodeKey) -> bool {
@@ -669,7 +683,8 @@ fn reads_ratio(tree: &dyn LayoutTree, container: NodeKey, item: NodeKey) -> bool
         && !s.leaf_sizing.is_replaced()
         && s.size == [LengthValue::Auto; 2]
         && [s.min_size[1], s.max_size[1]] == [LengthValue::Auto; 2]
-        && (s.flex_basis.is_auto() || s.flex_basis.is_percentage());
+        && (s.flex_basis.is_auto() || s.flex_basis.is_percentage())
+        && (s.ratio_box_sizing() == BoxSizing::ContentBox || !widened_by_edges(tree, s));
     let has_no_height = [
         row.size[1],
         row.min_size[1],
@@ -680,6 +695,19 @@ fn reads_ratio(tree: &dyn LayoutTree, container: NodeKey, item: NodeKey) -> bool
         && !(tree.parent(container))
             .is_some_and(|parent| row.may_get_height_from(tree.style(parent)));
     !(in_row && only_edges && has_no_height)
+}
+
+/// Whether the ratio of a box gives the height of its edges a greater width than they have.
+fn widened_by_edges(tree: &dyn LayoutTree, s: &BoxStyle) -> bool {
+    let Ok(padding) = resolve_nonneg_edges(&s.padding, None, tree.calc_table()) else {
+        return true;
+    };
+    let height = padding[0] + padding[2] + s.border.top + s.border.bottom;
+    let width = padding[3] + padding[1] + s.border.left + s.border.right;
+    let ratio = AspectRatio::preferred(s.aspect_ratio);
+    ratio.map_or(true, |ratio| {
+        ratio.is_some_and(|ratio| ratio.transfer(height, true) > width)
+    })
 }
 
 /// The intrinsic widths of a simple flex subtree. The minimum is exact where it is over
@@ -750,7 +778,7 @@ fn simple_flex_intrinsic(
     if s.display != Display::Flex
         || s.writing != Writing::default()
         || (s.flex_wrap != FlexWrap::Nowrap && !is_row && !wraps_to_one_column(s))
-        || s.uses_ratio()
+        || s.aspect_ratio.is_some()
         || s.block.is_some()
         || s.size[0].is_intrinsic_keyword() && !s.fits_content()
         || s.flex_item_keywords != FlexItemKeywords::default()
@@ -976,7 +1004,7 @@ fn simple_flex_intrinsic(
                     && cbasis.is_none()
                     && (!cs.min_size[0].is_auto() || !cs.max_size[0].is_auto()),
                 max_content_only: enough == U::MAX,
-                ..Default::default()
+                ..IntrinsicInput::new(HeightKnown::First)
             };
             let mut find = |cold: &mut ColdContext<'_>| {
                 let child = ctx.cold_child(ch);

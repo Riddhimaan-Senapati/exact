@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 
 #[path = "../../packages/background/src/identity.rs"]
 pub mod background;
+#[path = "../../packages/bluetooth/src/schema.rs"]
+pub mod bluetooth;
 #[path = "../../packages/in-app-browser/src/identity.rs"]
 pub mod browser;
 #[path = "../../packages/clipboard/src/identity.rs"]
@@ -16,6 +18,8 @@ pub mod clipboard;
 pub mod contacts;
 #[path = "../../packages/device/src/identity.rs"]
 pub mod device;
+#[path = "../../packages/language-model/src/schema.rs"]
+pub mod language_model;
 #[path = "../../packages/local-auth/src/identity.rs"]
 pub mod local_auth;
 #[path = "../../packages/local-network/src/identity.rs"]
@@ -34,8 +38,9 @@ pub mod test_permission;
 mod apple;
 pub use apple::{
     apple_access, apple_provider, check_ios_background, icloud_container, ios_background_audio,
-    ios_calls_requested, ios_entitlements, refused_background_modes, requests_background_audio,
-    signs_entitlements, AppleAccess, AppleAccessError, AppleProvider, LAUNCH,
+    ios_calls_requested, ios_entitlements, mounts_routes, refused_background_modes,
+    requests_background_audio, signs_entitlements, AppleAccess, AppleAccessError, AppleProvider,
+    LAUNCH, SPOTLIGHT,
 };
 mod info_keys;
 pub use info_keys::{check_mac_containers, info_keys, LOCALIZATIONS};
@@ -80,6 +85,8 @@ struct Interface {
 
 #[path = "../../packages/app-icon/src/schema.rs"]
 pub mod app_icon;
+#[path = "../../packages/calls/schema.rs"]
+pub mod calls;
 #[path = "../../packages/dictionary/src/schema.rs"]
 pub mod dictionary;
 #[path = "../../packages/maps/src/schema.rs"]
@@ -371,175 +378,8 @@ pub fn mac_framework_alias(path: &Path) -> Result<PathBuf, String> {
 mod provider_sources;
 use provider_sources::add_sources;
 
-struct Workspace {
-    app: PathBuf,
-    manifest: Value,
-    stack: Vec<String>,
-    consulted: BTreeSet<PathBuf>,
-    cache: BTreeMap<String, Interface>,
-    bound: Option<PathBuf>,
-}
-
-/// The named types a value of `ty` needs, with the entity of each `Id` that `shapes` declares.
-fn references<'a>(ty: &'a TypeRef, shapes: &[ShapeDecl], out: &mut Vec<&'a str>) {
-    match ty {
-        TypeRef::Named { name } => out.push(name),
-        TypeRef::Id { entity } if shapes.iter().any(|s| s.name == *entity) => out.push(entity),
-        TypeRef::List { item, .. } => references(item, shapes, out),
-        TypeRef::Option { inner } => references(inner, shapes, out),
-        _ => (),
-    }
-}
-
-fn import_types(dst: &mut Interface, src: &Interface, name: &str) -> Result<(), String> {
-    let mut todo = vec![name];
-    let mut seen = BTreeSet::new();
-    while let Some(n) = todo.pop() {
-        if !seen.insert(n) {
-            continue;
-        }
-        let origin = src.origins.get(n).unwrap_or(&src.schema.package_id);
-        if let Some(declared) = src.schema.enums.iter().find(|e| e.name == n) {
-            if let Some(existing) = dst.schema.enums.iter().find(|e| e.name == n) {
-                if existing != declared || dst.origins.get(n) != Some(origin) {
-                    return Err(format!("ambiguous type {n}"));
-                }
-            } else {
-                dst.schema.enums.push(declared.clone());
-                dst.origins.insert(n.to_owned(), origin.clone());
-            }
-            continue;
-        }
-        let shape = src
-            .schema
-            .shapes
-            .iter()
-            .find(|s| s.name == n)
-            .ok_or_else(|| format!("{} exports no type {n}", src.schema.package_id))?;
-        if let Some(existing) = dst.schema.shapes.iter().find(|s| s.name == n) {
-            if existing != shape || dst.origins.get(n) != Some(origin) {
-                return Err(format!("ambiguous type {n}"));
-            }
-        } else {
-            dst.schema.shapes.push(shape.clone());
-            dst.origins.insert(n.to_owned(), origin.clone());
-        }
-        for f in &shape.fields {
-            references(&f.ty, &src.schema.shapes, &mut todo)
-        }
-    }
-    Ok(())
-}
-
-impl Workspace {
-    fn read(app: &Path, id: &str) -> Result<(Interface, Vec<PathBuf>), String> {
-        Self::read_inputs(app, id, &Target::ALL)
-    }
-    fn read_inputs(
-        app: &Path,
-        id: &str,
-        targets: &[Target],
-    ) -> Result<(Interface, Vec<PathBuf>), String> {
-        Self::read_within(app, id, targets, None)
-    }
-    fn read_within(
-        app: &Path,
-        id: &str,
-        targets: &[Target],
-        bound: Option<&Path>,
-    ) -> Result<(Interface, Vec<PathBuf>), String> {
-        let app = dunce::canonicalize(app).map_err(|e| e.to_string())?;
-        let file = child(&app, "app.json")?;
-        let manifest = serde_json::from_slice(&fs::read(&file).map_err(|e| e.to_string())?)
-            .map_err(|e| format!("app.json: {e}"))?;
-        let mut ws = Workspace {
-            app,
-            manifest,
-            stack: vec![],
-            consulted: BTreeSet::new(),
-            cache: BTreeMap::new(),
-            bound: bound.map(Path::to_owned),
-        };
-        ws.visit(id)?;
-        let mut unit = ws.cache.remove(id).unwrap();
-        let slug = slug(id)?;
-        let root = ws.app.join("modules").join(slug);
-        if let (Some(line), [target]) = (unit.push_line, targets) {
-            if refuses_local_push(target.as_str()) {
-                return Err(format!(
-                    "modules/{slug}/module.contract:{line}:3: {PUSH_REFUSAL}"
-                ));
-            }
-        }
-        if !targets.is_empty() {
-            unit.schema.providers[0].targets.clear();
-            add_sources(&root, targets, &mut unit.schema, &mut ws.consulted)?;
-        }
-        unit.schema.validate().map_err(|errors| {
-            format!("{}: {}", root.join("module.contract").display(), errors[0])
-        })?;
-        Ok((unit, ws.consulted.into_iter().collect()))
-    }
-
-    fn visit(&mut self, id: &str) -> Result<(), String> {
-        if self.cache.contains_key(id) {
-            return Ok(());
-        }
-        let slug = slug(id)?;
-        if !listed(&self.manifest, id) {
-            return Err(format!("app.json: add {id} to packages"));
-        }
-        if self.stack.iter().any(|p| p == id) {
-            return Err(format!(
-                "module import cycle: {} -> {id}",
-                self.stack.join(" -> ")
-            ));
-        }
-        if self.stack.len() >= 64 {
-            return Err("module type import depth exceeds 64".into());
-        }
-        self.stack.push(id.to_string());
-        let root = linked::module(&self.app, slug, self.bound.as_deref())?;
-        let file = child(&root, "module.contract")?;
-        self.consulted.insert(file.clone());
-        let text = fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-        let (mut unit, uses) =
-            parse::read(&text, id).map_err(|e| format!("{}: {e}", file.display()))?;
-        for import in uses {
-            self.visit(&import.path)?;
-            let other = &self.cache[&import.path];
-            for n in import.names {
-                if n.alias.is_some() {
-                    return Err(format!(
-                        "{}: use the original type name {}",
-                        file.display(),
-                        n.name
-                    ));
-                }
-                import_types(&mut unit, other, &n.name)
-                    .map_err(|e| format!("{}: {e}", file.display()))?;
-            }
-        }
-        for target in Target::ALL {
-            unit.schema.providers[0].targets.push(TargetSupport {
-                target,
-                supported: false,
-                min_os: None,
-                binding: None,
-                refusal_reason: Some("interface only".into()),
-                predicates: vec![],
-                receipt_class: ReceiptClass::Unattended,
-            });
-        }
-        unit.schema
-            .validate()
-            .map_err(|errors| format!("{}: {}", file.display(), errors[0]))?;
-        parse::named_defaults(&unit).map_err(|e| format!("{}: {e}", file.display()))?;
-        self.stack.pop();
-        self.cache.insert(id.into(), unit);
-        Ok(())
-    }
-}
+mod workspace;
+use workspace::Workspace;
 
 /// Read and validate types and exports independently of the installed SDKs.
 pub fn interface(app: &Path, package_id: &str) -> Result<ModuleSchema, String> {
@@ -763,6 +603,9 @@ impl ModuleSchema {
     /// Use a slice-specific remedy when a target excludes several different features.
     pub fn slice_refusal(&self, row: &TargetSupport, slice: &str) -> Option<String> {
         let reason = row.refusal_for_slice(slice)?;
+        if self.package_id == device::PACKAGE_ID && slice == device::PIN {
+            return Some(device::pin_refusal(row.target.as_str()));
+        }
         if self.package_id != local::NOTIFICATIONS || !row.supported {
             return Some(reason);
         }
@@ -864,10 +707,13 @@ pub fn provider_interface(id: &str) -> &str {
             | clipboard::PACKAGE_ID
             | contacts::PACKAGE_ID
             | device::PACKAGE_ID
+            | bluetooth::PACKAGE_ID
             | sensors::PACKAGE_ID
             | local_auth::PACKAGE_ID
             | local_network::PACKAGE_ID
             | location::PACKAGE_ID
+            | language_model::PACKAGE_ID
+            | calls::PACKAGE_ID
             | dictionary::PACKAGE_ID
             | SIGN_IN
             | passkeys::PACKAGE_ID
@@ -913,16 +759,19 @@ pub fn standalone_apple_calls(plan: &exact_plan::Plan) -> impl Iterator<Item = (
             | browser::PACKAGE_ID
             | contacts::PACKAGE_ID
             | device::PACKAGE_ID
+            | bluetooth::PACKAGE_ID
             | sensors::PACKAGE_ID
             | local_auth::PACKAGE_ID
             | local_network::PACKAGE_ID
             | location::PACKAGE_ID
+            | language_model::PACKAGE_ID
+            | calls::PACKAGE_ID
             | dictionary::PACKAGE_ID
             | passkeys::PACKAGE_ID
+            | photos::PACKAGE_ID
             | scanner::PACKAGE_ID
             | translation::PACKAGE_ID => Some((name, id)),
             SIGN_IN if request_slice(plan.str(m.request)) == Some("apple") => Some((name, id)),
-            photos::PACKAGE_ID if name == photos::PICK_MEDIA => Some((name, id)),
             media::PACKAGE_ID
                 if media::VIDEO_CALLS.contains(&name)
                     || matches!(name, media::PLAYBACK_LEVEL | media::PHOTO) =>
@@ -998,9 +847,12 @@ pub fn links_call(package: &str, slice: &str, declared: &str, target: &str) -> b
             matches!(target, "ios" | "macos")
         }
         (background::PACKAGE_ID, background::SYNC, _) => target == "ios",
-        (sensors::PACKAGE_ID, "core", sensors::HINGE) => matches!(target, "ios" | "android"),
+        (bluetooth::PACKAGE_ID, "core", _) | (sensors::PACKAGE_ID, "core", sensors::HINGE) => {
+            matches!(target, "ios" | "android")
+        }
         (media::PACKAGE_ID, media::VIDEO, media::MUTE_VIDEO) => target == "ios",
-        (media::PACKAGE_ID, media::STILL, media::STILL_PHOTO) => target == "android",
+        (language_model::PACKAGE_ID, language_model::DOWNLOAD, _)
+        | (media::PACKAGE_ID, media::STILL, media::STILL_PHOTO) => target == "android",
         (media::PACKAGE_ID, media::CAMERA, media::PHOTO)
         | (media::PACKAGE_ID, media::VIDEO, media::START_VIDEO | media::STOP_VIDEO)
         | (media::PACKAGE_ID, media::PLAYBACK, media::PLAYBACK_LEVEL) => {
@@ -1011,6 +863,7 @@ pub fn links_call(package: &str, slice: &str, declared: &str, target: &str) -> b
         | (device::PACKAGE_ID, device::CORE, _)
         | (local_auth::PACKAGE_ID, local_auth::CORE, _)
         | (photos::PACKAGE_ID, photos::PICKER, photos::PICK_MEDIA)
+        | (language_model::PACKAGE_ID, _, _)
         | (passkeys::PACKAGE_ID, _, _) => {
             matches!(target, "ios" | "macos" | "android")
         }
@@ -1018,14 +871,18 @@ pub fn links_call(package: &str, slice: &str, declared: &str, target: &str) -> b
             matches!(target, "ios" | "macos" | "android" | "linux")
         }
         (contacts::PACKAGE_ID, contacts::CORE, contacts::SELECT)
+        | (photos::PACKAGE_ID, photos::LIBRARY, photos::QUERY_LIBRARY | photos::OPEN_PHOTO)
         | (location::PACKAGE_ID, location::CORE, location::POSITION | location::PERMISSION) => {
             matches!(target, "ios" | "android")
         }
         (clipboard::PACKAGE_ID, clipboard::CORE, clipboard::READ_TEXT) => {
             matches!(target, "ios" | "macos" | "android" | "linux")
         }
-        (clipboard::PACKAGE_ID, clipboard::CORE, clipboard::WRITE_PNG)
-        | (device::PACKAGE_ID, device::EXITS, device::EXIT_REASONS) => target == "android",
+        (clipboard::PACKAGE_ID, clipboard::CORE, clipboard::WRITE_PNG) => {
+            matches!(target, "ios" | "android")
+        }
+        (device::PACKAGE_ID, device::EXITS, device::EXIT_REASONS)
+        | (device::PACKAGE_ID, device::PIN, device::REQUEST_PIN_WIDGET) => target == "android",
         (clipboard::PACKAGE_ID, clipboard::CORE, clipboard::WRITE_TEXT) => {
             matches!(target, "ios" | "macos" | "android")
         }
@@ -1040,6 +897,7 @@ pub fn links_call(package: &str, slice: &str, declared: &str, target: &str) -> b
         (webview::PACKAGE_ID, webview::BROWSER, _) => target == "macos",
         (app_icon::PACKAGE_ID, _, _) => target == "android",
         (scanner::PACKAGE_ID, _, _) => matches!(target, "ios" | "android" | "web"),
+        (calls::PACKAGE_ID, _, _) => target == "ios",
         (dictionary::PACKAGE_ID | translation::PACKAGE_ID, _, _) => {
             matches!(target, "ios" | "macos")
         }
@@ -1063,19 +921,35 @@ pub fn links_call(package: &str, slice: &str, declared: &str, target: &str) -> b
 
 /// Completes the interface of a toolchain package that only the Apple hosts provide.
 fn apple_only(schema: &mut ModuleSchema, (binding, min_os): (&str, Option<&str>), elsewhere: &str) {
+    native_targets(
+        schema,
+        |target| matches!(target, Target::Ios | Target::Macos).then_some((binding, min_os)),
+        elsewhere,
+    );
+}
+
+fn native_targets<'a>(
+    schema: &mut ModuleSchema,
+    binding: impl Fn(Target) -> Option<(&'a str, Option<&'a str>)>,
+    elsewhere: &str,
+) {
     schema.kind = ModuleKind::FirstParty;
     schema.version = env!("CARGO_PKG_VERSION").into();
     let provider = &mut schema.providers[0];
-    provider.default_for_targets = vec![Target::Ios, Target::Macos];
+    provider.default_for_targets = Target::ALL
+        .into_iter()
+        .filter(|&t| binding(t).is_some())
+        .collect();
     provider.targets = Target::ALL
         .into_iter()
         .map(|target| {
-            let supported = provider.default_for_targets.contains(&target);
+            let sdk = binding(target);
+            let supported = sdk.is_some();
             TargetSupport {
                 target,
                 supported,
-                min_os: min_os.filter(|_| supported).map(str::to_owned),
-                binding: supported.then(|| binding.into()),
+                min_os: sdk.and_then(|(_, min)| min.map(str::to_owned)),
+                binding: sdk.map(|(name, _)| name.into()),
                 refusal_reason: (!supported).then(|| elsewhere.into()),
                 predicates: vec![],
                 receipt_class: ReceiptClass::Unattended,
@@ -1124,9 +998,13 @@ pub fn sanitizes_clipboard(plan: &exact_plan::Plan, call: &str) -> bool {
 }
 
 /// The Swift files of `@exact/clipboard` that only some calls of a slice need, with those calls.
-const CLIPBOARD_FILES: [(&str, &[&str]); 5] = [
+const CLIPBOARD_FILES: [(&str, &[&str]); 6] = [
     ("swift/ReadText.swift", &[clipboard::READ_TEXT]),
-    ("swift/Sanitizer.swift", &[clipboard::WRITE_HTML]),
+    (
+        "swift/Sanitizer.swift",
+        &[clipboard::WRITE_HTML, clipboard::WRITE_PNG],
+    ),
+    ("swift/WritePng.swift", &[clipboard::WRITE_PNG]),
     (
         "swift/Write.swift",
         &[
@@ -1226,7 +1104,13 @@ pub fn photos_provider(
         plan,
         id,
         schema,
-        &[(photos::PICKER, &[photos::PICK_MEDIA])],
+        &[
+            (photos::PICKER, &[photos::PICK_MEDIA]),
+            (
+                photos::LIBRARY,
+                &[photos::QUERY_LIBRARY, photos::OPEN_PHOTO],
+            ),
+        ],
         include_bytes!("../../registry/declarations/photos.json"),
     )
 }
@@ -1243,6 +1127,7 @@ pub fn device_provider(
         &[
             (device::CORE, device::CALLS),
             (device::EXITS, &[device::EXIT_REASONS]),
+            (device::PIN, &[device::REQUEST_PIN_WIDGET]),
         ],
         include_bytes!("../../registry/declarations/device.json"),
     )

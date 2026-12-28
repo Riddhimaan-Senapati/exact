@@ -232,6 +232,22 @@ pub(super) struct LayoutPan {
     selection: bool,
 }
 
+pub(super) fn multiple_ports(plan: &exact_plan::Plan) -> bool {
+    use exact_schema::NodeType;
+    selection::textarea(plan)
+        || plan
+            .nodes
+            .iter()
+            .filter(|n| {
+                matches!(
+                    NodeType::from_wire(n.node_type),
+                    Some(NodeType::List | NodeType::ScrollView)
+                )
+            })
+            .nth(1)
+            .is_some()
+}
+
 // The alternatives of a region share one position in the parent. A loop can
 // fill its position more than once, even with a single scroll declaration.
 pub(super) fn sibling_scrolls(plan: &exact_plan::Plan) -> bool {
@@ -373,6 +389,7 @@ pub(super) struct SwiftHooks {
     pub undo_button: bool,
     pub pad_buttons: bool,
     pub press_detail: bool,
+    pub press_activation: bool,
     pub key_target: bool,
     pub press_pointer: bool,
     pub key_caps: bool,
@@ -389,7 +406,9 @@ pub(super) struct SwiftHooks {
     pub icon_items: bool,
     pub button_hints: bool,
     pub access_options: bool,
+    pub accessibility_actions: bool,
     pub access_focus: bool,
+    pub access_disabled: bool,
     pub textarea: bool,
     pub field_selection: bool,
     pub smart_typing: bool,
@@ -414,6 +433,7 @@ pub(super) struct SwiftHooks {
     pub measured_checks: bool,
     /// A label can own the selection of its paragraph.
     pub selected_labels: bool,
+    pub vertical_input: bool,
     pub growing_textarea: bool,
     pub markdown: bool,
     pub native_hints: bool,
@@ -454,6 +474,7 @@ pub(super) struct SwiftHooks {
     pub background_calls: bool,
     pub menu_interactions: bool,
     pub select_control: bool,
+    pub sized_select: bool,
     pub live_options: bool,
     pub option_groups: bool,
     pub option_lines: bool,
@@ -466,6 +487,8 @@ pub(super) struct SwiftHooks {
     pub slider_thumbless: bool,
     pub select_wheel: bool,
     pub slider_limits: bool,
+    pub keyboard_context: bool,
+    pub slider_marks: bool,
     pub suggestions: bool,
     pub date_suggestions: bool,
     pub switch_control: bool,
@@ -490,15 +513,18 @@ pub(super) struct SwiftHooks {
     pub view_timelines: bool,
     pub drag_timelines: bool,
     pub native_tab_bar: bool,
+    pub tab_placement: bool,
     pub remote_tab_icons: bool,
     pub custom_fonts: bool,
     pub font_lines: bool,
     pub face_options: bool,
+    pub inset_clip: bool,
     /// A subtree stops the reader's text size from growing.
     pub text_size_limit: bool,
     pub symbol_variants: bool,
     pub app_fonts: Vec<String>,
     pub app_accent: Option<[u32; 2]>,
+    pub accent_follows_dial: bool,
     pub window_tint: bool,
     pub hover: bool,
     pub pointer_events: bool,
@@ -532,6 +558,7 @@ pub(super) struct SwiftHooks {
     pub chrome_prominence: bool,
     pub header_default: bool,
     pub bar_axis: bool,
+    pub back_display: bool,
     pub viewport: bool,
     pub fold_env: bool,
     pub keyboard_geometry: bool,
@@ -545,7 +572,7 @@ pub(super) struct SwiftHooks {
     pub canvas: bool,
     pub worlds: bool,
     pub world_selector: String,
-    pub contact_surfaces: Vec<String>,
+    pub contact_surfaces: Vec<(String, u8)>,
     pub surfaces: bool,
     pub surface_events: bool,
     pub sdui: bool,
@@ -611,8 +638,8 @@ pub(super) struct SwiftHooks {
     pub window_split_acceptance: bool,
     pub tier2_text: bool,
     pub tier2_stress_lab: bool,
-    /// Whether the canonical renderer draws the pages (LLP 1172.023.007).
-    pub canonical: bool,
+    /// Whether the uniform renderer draws the pages (LLP 1172.023.007).
+    pub uniform: bool,
 }
 
 // A resident session keeps its turn records inside the constructor.
@@ -737,6 +764,12 @@ impl SwiftHooks {
     pub(super) fn emit(&self, out: &mut String) {
         out.reserve(8192);
         self.emit_scroll_links(out);
+        if self.scroll
+            && !self.canvas
+            && (self.owner.sibling_scrolls || self.owner.status_bar_ports || self.owner.reloadable)
+        {
+            out.push_str(include_str!("../../../scroll/StatusBar.swift"));
+        }
         let universal = self.universal_readers();
         let mut scroll = swift(self.scroll_touch, "SceneTapScroll", "UIScrollView");
         if self.scroll && !self.canvas && (self.owner.sibling_scrolls || self.owner.reloadable) {
@@ -748,26 +781,34 @@ impl SwiftHooks {
             let _ = writeln!(out, "typealias ViewportScrollBase = {scroll}");
             scroll = "ViewportScroll";
         }
-        if self.scroll && !self.canvas && self.owner.scroll_geometry {
+        let geometry = self.scroll && !self.canvas && self.owner.scroll_geometry;
+        if geometry {
             let _ = writeln!(out, "typealias GeometryScrollBase = {scroll}");
             out.push_str(include_str!("../../../swift/ScrollGeometry.swift"));
+            out.when(
+                self.owner.scroll_phase,
+                include_str!("../../../scroll/ScrollPhase.swift"),
+            );
             scroll = "GeometryScroll";
         }
         if self.snap {
             let _ = writeln!(out, "typealias SnapScrollBase = {scroll}");
             scroll = "SnapScroll";
         }
-        if self.scroll
+        let row_reveal = self.owner.smooth_row || self.owner.reloadable;
+        let end_reveal =
+            self.scroll && self.owner.element_scroll && (self.owner.smooth_end || row_reveal);
+        let resize = self.scroll
             && self.owner.element_scroll
-            && (self.owner.resize_end || self.owner.reloadable)
-        {
+            && (self.owner.resize_end || self.owner.reloadable);
+        if !end_reveal && (resize || (geometry && self.owner.scroll_phase)) {
+            *out += "private func endRevealActive(_: UIScrollView) -> Bool { false }\n";
+        }
+        if resize {
             let _ = writeln!(out, "typealias ResizeScrollBase = {scroll}");
             out.push_str(include_str!("../../../reveal/ResizeScroll.swift"));
             scroll = "ResizeScroll";
         }
-        let row_reveal = self.owner.smooth_row || self.owner.reloadable;
-        let end_reveal =
-            self.scroll && self.owner.element_scroll && (self.owner.smooth_end || row_reveal);
         if end_reveal {
             let _ = writeln!(out, "typealias EndRevealScrollBase = {scroll}");
             out.push_str(include_str!("../../../reveal/EndReveal.swift"));
@@ -795,7 +836,9 @@ impl SwiftHooks {
             scroll = "DragScroll";
         }
         let _ = writeln!(out, "typealias ReportingScrollBase = {scroll}");
-        if self.row_recycle && (self.owner.scroll_completion || universal) {
+        if self.row_recycle
+            && (self.owner.scroll_completion || self.owner.scroll_phase || universal)
+        {
             scroll = "CompletionScroll";
         } else if self.row_recycle && self.owner.scroll_changes {
             scroll = "ReportingScroll";
@@ -804,7 +847,7 @@ impl SwiftHooks {
         let _ = writeln!(
             out,
             "typealias PlatformControl = {}\ntypealias PlatformScroll = {}\ntypealias PlatformBox = {}\ntypealias PlatformLabel = {}",
-            swift(self.press_detail && !self.appearance, "PressControl", swift(self.appearance, "SceneControl", self.plain_control())),
+            swift(self.press_activation && !self.appearance, "PressControl", swift(self.appearance, "SceneControl", self.plain_control())),
             swift(self.appearance, "SceneScroll", scroll),
             swift(self.appearance, "SceneBox", "UIView"),
             swift(self.typography, "TypographyLabel", label)

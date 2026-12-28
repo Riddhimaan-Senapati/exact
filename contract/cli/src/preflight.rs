@@ -228,11 +228,11 @@ impl LegacySetting {
 }
 
 impl PackageRequirements {
-    /// A companion shares the grant declarations. The watch build checks its
-    /// own Swift implementation, even when the phone has no provider.
+    /// The watch shares the app's grants. Only the watch build checks the
+    /// Swift provider. A watch call needs no provider on any phone or desktop host.
     pub(crate) fn for_watch(&mut self) {
         if let Self::Module(module) = self {
-            module.target_refusals.remove("ios");
+            module.target_refusals.clear();
         }
     }
 
@@ -334,7 +334,12 @@ pub(crate) fn admits_source(package: &str, group: &str, name: &str) -> bool {
                 (package, name),
                 (local::clipboard::PACKAGE_ID, local::clipboard::CHANGES)
                     | (local::device::PACKAGE_ID, local::device::CHANGES)
+                    | (local::bluetooth::PACKAGE_ID, _)
                     | (local::sensors::PACKAGE_ID, local::sensors::HINGE)
+                    | (
+                        local::language_model::PACKAGE_ID,
+                        local::language_model::STREAM
+                    )
                     | (
                         local::local_network::PACKAGE_ID,
                         local::local_network::NEARBY
@@ -343,6 +348,7 @@ pub(crate) fn admits_source(package: &str, group: &str, name: &str) -> bool {
                         local::media::PACKAGE_ID,
                         local::media::LEVEL | local::media::PLAYBACK_LEVEL
                     )
+                    | (local::calls::PACKAGE_ID, "callEvents")
                     | (local::NOTIFICATIONS, local::PUSH_EVENTS)
             )
 }
@@ -804,6 +810,7 @@ impl ModuleRequirements {
                         name,
                         package.operations.keys().copied(),
                         reason,
+                        target,
                     );
                     let reason = reason.trim_end_matches('.');
                     format!("Remove {usage} for `{target}` or choose a supported target. {reason}.")
@@ -1007,7 +1014,9 @@ impl ModuleRequirements {
             }
             if android {
                 for permission in &row.android_permissions {
-                    if nonempty(&manifest["permissions"][permission]).is_none() {
+                    if Manifest::requires_android_permission(manifest, name, permission)
+                        && nonempty(&manifest["permissions"][permission]).is_none()
+                    {
                         issues.named(
                             "manifest-android-permission-missing",
                             format!("/permissions/{}", segment(permission)),

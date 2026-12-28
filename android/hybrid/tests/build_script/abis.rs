@@ -1,7 +1,7 @@
 #[cfg(unix)]
 #[test]
 fn only_a_development_host_has_features_that_the_plan_does_not_use() {
-    let build = include_str!("../../build.sh");
+    let build = super::BUILD;
     let (_, take) = build.split_once("app_ibc=$has_ibc").unwrap();
     let (take, _) = take
         .split_once(". \"$root/android/hybrid/sounds.sh\"")
@@ -51,7 +51,7 @@ set | sed -n 's/^\(has_[a-z_0-9]*\)=.*1.*/\1/p'"#
 #[cfg(unix)]
 #[test]
 fn apk_builds_one_library_per_abi_and_shares_the_dex() {
-    let script = include_str!("../../build.sh");
+    let script = super::BUILD;
     let selection = include_str!("../../abis.sh");
     let icons = include_str!("../../icons.sh");
     let refusal = script
@@ -73,7 +73,7 @@ fn apk_builds_one_library_per_abi_and_shares_the_dex() {
 exec 3>/dev/null
 app_dir=$PWD root=$PWD installed=0 export_kit= play_input= all_features=0
 profile=host-dev rust_queries=0 android_lock= links= jni_map_file= cargo_feature_flags= rustflags=
-ndk=ndk ndk_host=host api_level=29 ar_bin=ar nv_stage=modules drawn= has_canonical=0 storage=$PWD compiled=compiled
+ndk=ndk ndk_host=host api_level=29 ar_bin=ar nv_stage=modules drawn= has_uniform=0 storage=$PWD compiled=compiled
 require_ndk() {{ :; }}
 run_locked_cdylib_build() {{
     case "$*" in

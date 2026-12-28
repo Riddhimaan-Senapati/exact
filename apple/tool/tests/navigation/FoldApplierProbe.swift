@@ -93,6 +93,7 @@ struct ExactSceneText { var node: UInt32 }
 struct ExactScenePaint { var node: UInt32 = 0 }
 
 typealias Revision = SceneRevision
+func withTextSizeLimits<T>(_ nodes: T, _: Revision) -> T { nodes }
 final class SceneRevision {
   var header = ExactSceneHeader()
   var nodes: [ExactSceneNode] = []
@@ -426,7 +427,7 @@ final class SessionView: UIView {
   func imageFace(_ id: UInt32) {}
   func worldFace(_ id: UInt32) {}
   func glyphTextFace(_ id: UInt32) {}
-  func baseAccessibility(_ root: UInt32?, forAutomation: Bool) -> [Any] { [] }
+  func baseAccessibility(_ root: UInt32?, forAutomation: Bool, inside: Bool) -> [Any] { [] }
   func headingFont(_ id: UInt32) -> UIFont? { nil }
   func styledFont(_ id: UInt32, _ font: UIFont) -> UIFont { font }
   func clearDepartingLayers() {}

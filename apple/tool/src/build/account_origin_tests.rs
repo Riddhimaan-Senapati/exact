@@ -44,7 +44,7 @@ fn account_code(dir: &Path, select: Select) -> std::result::Result<Vec<String>, 
         &mut header,
         &mut swift,
         &mut sources,
-        false,
+        Options::release(false),
         false,
         None,
         account.as_ref().map(|a| (a.record.as_str(), false)),
@@ -110,7 +110,7 @@ fn an_account_app_that_signs_in_selects_the_account_unit_with_its_record() {
         &mut header,
         &mut swift,
         &mut sources,
-        true,
+        Options::release(true),
         false,
         None,
         Some((&record, false)),
@@ -258,7 +258,9 @@ fn an_ios_account_app_that_can_open_another_window_shares_its_origin() {
             origin: &origin,
             button_hints: false,
             access_options: false,
+            accessibility_actions: false,
             access_focus: false,
+            access_disabled: false,
             press_detail: false,
             pointer_events: false,
             pointer_samples: false,
@@ -268,12 +270,27 @@ fn an_ios_account_app_that_can_open_another_window_shares_its_origin() {
             popover_anchor: false,
             background_layers: false,
             live_options: false,
+            search_tokens: false,
         };
         let target = catalogue::target(true);
         let (_, dev) =
             delivery::archive_command(target, "account-origin", Some(archive), true).unwrap();
+        let tokens = delivery::AccountArchive {
+            search_tokens: true,
+            ..archive
+        };
+        let (_, tokens) =
+            delivery::archive_command(target, "account-origin", Some(tokens), false).unwrap();
         let (_, archive) =
             delivery::archive_command(target, "account-origin", Some(archive), false).unwrap();
+        for (args, selected) in [(&archive, false), (&tokens, true)] {
+            let dir = args.iter().position(|arg| arg == "--target-dir").unwrap() + 1;
+            assert_eq!(
+                args.iter().any(|arg| arg.contains("exact_search_tokens")),
+                selected
+            );
+            assert_eq!(args[dir].contains("-tokens"), selected, "{}", args[dir]);
+        }
         for (args, development) in [(&dev, true), (&archive, false)] {
             let dir = args.iter().position(|arg| arg == "--target-dir").unwrap() + 1;
             assert_eq!(args[dir].contains("-development"), development);
@@ -1217,7 +1234,7 @@ fn admit(
     admit_origin(dir, manifest, action, options, false)
 }
 
-/// `qualify_origin` also takes a collection outside an account, for the maintainers' origin build.
+/// Qualification requires a collection even when the app has no account.
 pub(in crate::build) fn admit_origin(
     dir: &Path,
     manifest: &contract::Manifest,

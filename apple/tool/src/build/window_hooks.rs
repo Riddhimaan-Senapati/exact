@@ -518,6 +518,7 @@ pub(crate) struct OwnerPolicy {
     pub inspector: bool,
     pub search_detail: bool,
     pub search_controls: bool,
+    pub search_tokens: bool,
     pub reorder_credit: bool,
     pub section_reorder: bool,
     pub element_scroll: bool,
@@ -528,10 +529,13 @@ pub(crate) struct OwnerPolicy {
     pub scroll_content_inset: bool,
     pub view_margins: bool,
     pub controller_margins: bool,
+    pub scroll_phase: bool,
     pub scroll_geometry: bool,
     pub scroll_indicators: bool,
     pub scroll_drag_start: bool,
     pub scroll_drag_end: bool,
+    pub snap_changes: bool,
+    pub status_bar_ports: bool,
     pub sibling_scrolls: bool,
     pub scroll_changes: bool,
     pub scroll_completion: bool,
@@ -549,6 +553,7 @@ impl OwnerPolicy {
         self.document_regions |= reloadable;
         // The starter plan has no readers. A later plan can measure a view or scroll port.
         self.scroll_geometry |= reloadable && !canvas;
+        self.scroll_phase |= reloadable && !canvas;
         self.view_geometry |= reloadable && !canvas;
         self.reloadable = reloadable && !canvas;
         self.enabled || resident || self.view_geometry || selection::fold_env(plan)
@@ -648,14 +653,19 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
         keyboard_tracking: exact_core_plan::geometry_keyboard_tracking(plan),
         inspector,
         search_controls: selection::search_controls(plan),
+        search_tokens: exact_core_plan::search_tokens(plan),
         search_detail: owner_keyboard && has(PropId::SearchResultsPlacement),
+        scroll_phase: exact_core_plan::geometry_scroll_phase(plan),
         scroll_geometry: selection::geometry_scroll(plan),
         scroll_indicators: selection::scroll_indicators(plan),
         scroll_drag_start: exact_core_plan::scroll_drags(plan),
         scroll_drag_end: selection::scroll_drag_end(plan),
+        snap_changes: exact_core_plan::snap_changes(plan),
+        status_bar_ports: arrangement || super::multiple_ports(plan),
         sibling_scrolls: super::sibling_scrolls(plan),
         scroll_changes: listens(exact_plan::EventKind::Scroll),
         scroll_completion: listens(exact_plan::EventKind::Scrollend)
+            || exact_core_plan::snap_changes(plan)
             || exact_core_plan::presentation::has_swipe_toggles(plan),
         reorder_credit: insets.scroll_credit && has(PropId::ReorderFor),
         section_reorder: exact_core_plan::lists::uses_section_reorder(plan),
@@ -770,6 +780,8 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
     let arranged = policy.arrangement && hooks.window_host && hooks.scroll;
     let route_bar = policy.route_bar && hooks.window_host;
     let detail = hooks.header_search && policy.search_detail;
+    let actions = hooks.window_host && hooks.accessibility_actions;
+    let stack_insets = hooks.window_host && (policy.chain || policy.reloadable);
     let drag = hooks.hrefs && hooks.drag_links;
     if drag {
         super::super::emit_drag_files(out, hooks.drag_files, false);
@@ -794,8 +806,12 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
             else "@inline(__always) func bindSpringLink(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {}\n";
         arranged || detail => [include_str!("../../../panes/ContentPane.swift")];
         arranged || route_bar => [include_str!("../../../panes/ArrangementBar.swift")];
-        hooks.window_host && (policy.chain || policy.reloadable) => [r#"// UIKit can change the stack's own safe area without moving the visible page.
-class RouteStack: UINavigationController {
+        actions && !hooks.test_identifiers => ["typealias IdentifiedNavigationBar = UINavigationBar\n"];
+        actions => [include_str!("../../../accessibility/NavigationActions.swift")];
+        !actions && stack_insets => ["class RouteStack: UINavigationController {}\n"];
+        !actions && !stack_insets => ["typealias RouteStack = UINavigationController\n"];
+        stack_insets => [r#"// UIKit can change the stack's own safe area without moving the visible page.
+extension RouteStack {
   override func viewSafeAreaInsetsDidChange() {
     super.viewSafeAreaInsetsDidChange()
     guard let content = topViewController?.viewIfLoaded as? SceneContent,
@@ -804,7 +820,7 @@ class RouteStack: UINavigationController {
     host.scheduleOwnerReport(content)
   }
 }
-"#] else "typealias RouteStack = UINavigationController\n";
+"#];
         hooks.route_zoom => [include_str!("../../../swift/RouteZoom.swift")];
         hooks.shared_elements => [include_str!("../../../motion/SharedElements.swift")];
         hooks.shared_elements && hooks.images => [r#"
@@ -836,12 +852,13 @@ func lendPixels(_ view: UIView, from source: UIView) {
     let mounted = hooks.window_host || hooks.alerts;
     swift_sources! { out;
         live => [r#"@MainActor func usesLoadedOwners(_ view: SessionView, routed: Bool = false) -> Bool {
+  if routed, loadedRoutes(view)?.insets.below_bar == true { return false }
   if readsNativeHierarchy(view, routed: routed) { return true }
   guard let routes = loadedRoutes(view) else { return false }
   return routes.hasFit || (routes.insets.controller && (!routed || routes.insets.routed))
 }
 "#];
-        live || (owner && hooks.window_host && insets.routed) =>
+        live || (owner && hooks.window_host && insets.routed && !insets.below_bar) =>
             [&reader("usesOwnerViewport", super::swift(live, "usesLoadedOwners(view, routed: true)", "true"))];
         hooks.fold_env && policy.document_regions => [&reader("usesDocumentRegions", true)];
         live || (insets.regions && mounted) => [&inset_reader("usesOwnerRegions", "regions", true)];
@@ -867,6 +884,15 @@ func lendPixels(_ view: UIView, from source: UIView) {
         policy.keep_height => [&reader("keepsViewportHeight", true)];
         live || insets.keyboard => [&inset_reader("readsKeyboardHeight", "keyboard", true)];
         hooks.snap => [include_str!("../../../swift/SnapAreas.swift")];
+        hooks.snap && policy.snap_changes => [
+            include_str!("../../../scroll/SnapChanges.swift"),
+            r#"@MainActor private func postSnapChange(
+  _ host: SessionView, _ scene: Snapshot, _ target: ExactSceneTarget, _ value: String
+) -> Bool {
+  guard let shown = scene.nativeTarget(target.node) else { return false }
+  return host.postNativeInput(shown, .scrollsnapchange, value: value)
+}
+"#];
     }
     let needs_credit = live
         || (hooks.gestures && policy.reorder_credit)
@@ -1012,7 +1038,10 @@ func lendPixels(_ view: UIView, from source: UIView) {
     }
     if owner {
         let active = super::swift(live_only, " && usesLoadedOwners(view)", "");
-        writeln!(out, "@MainActor func acceptsOwner(_ view: SessionView, _ route: UInt32) -> Bool {{ route != 0{active} }}").unwrap();
+        let below = super::swift(live, "loadedRoutes(view)?.insets.below_bar == true", "true");
+        let stacked = format!(" && !({below} && view.snapshot?.entries.contains {{ $0.route == route && $0.modal_group == 0 && $0.column == 0 }} == true)");
+        let stacked = super::swift(live || insets.below_bar, &stacked, "");
+        writeln!(out, "@MainActor func acceptsOwner(_ view: SessionView, _ route: UInt32) -> Bool {{ route != 0{active}{stacked} }}").unwrap();
     }
 }
 
@@ -1064,6 +1093,7 @@ impl super::SwiftHooks {
         self.select_chrome_badges(chrome, sources);
         self.header_default = chrome && (reloadable || selection::header_default(plan));
         self.bar_axis = chrome && (reloadable || exact_core_plan::bar_axis(plan));
+        self.back_display = chrome && (reloadable || selection::back_title(plan));
         self.chrome_prominence = chrome
             && self.button
             && self.native_hints
@@ -1361,6 +1391,8 @@ pub(crate) fn attach_effect_hosts(
     sources.swift(background, "accent/SystemBackground");
     let accent = enabled(exact_core_link::plan_paints_accent);
     sources.swift(accent, "accent/AccentPaint");
+    let moves = enabled(exact_core_link::accent_follows_dial);
+    sources.swift(moves, "accent/WindowAccent");
     hooks.alpha_shadow = enabled(exact_core_link::plan_uses_alpha_shadow);
     hooks.box_shadow = hooks.alpha_shadow || enabled(exact_core_link::plan_uses_box_shadow);
     hooks.transform = !canvas && (reloadable || hooks.uses_transform);

@@ -44,10 +44,10 @@ delivery_assets() {
             read -r name <&3
             name=${name#--}
             name=${name%%=*}
-            # The general engine has a layout pan, a viewport reader, routed sheets and select options
-            # that change for all plans.
+            # The general engine has a layout pan, a viewport reader, routed sheets, select options
+            # that change and the keyboard's focus for all plans.
             case $name in
-                has-live-options | has-pan | has-route-sheets) ;;
+                has-focus-stops | has-live-options | has-pan | has-route-sheets) ;;
                 *) printf '%s=%s\n' "${name#has-}" "$answer" ;;
             esac
         done 3< "$stage/plan-queries"
@@ -57,7 +57,7 @@ delivery_assets() {
         # The least API and the module count follow from the module sources. The general engine
         # encodes the outlines of all plans.
         grep -v -e '^min_sdk=' -e '^staged_native_views=' -e '^text_root=' -e '^bound_outlines=' \
-            -e '^viewport_scheme=' -e '^shared_streams=' "$stage/providers.meta"
+            -e '^viewport_scheme=' -e '^shared_streams=' -e '^lossless_changes=' "$stage/providers.meta"
     } > "$stage/delivery.facts"
     host_tool exact-android-tool stage-delivery "$app_dir" "$stage" \
         "$stage/delivery.facts" "$nv_stage/src"

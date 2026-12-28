@@ -25,13 +25,13 @@ app-modules = ["exact-core-engine/app-modules"]
 back-to-first-tab = []
 material-tabs = []
 tier2-text = ["dep:exact-text-android", "dep:exact-layout"]
-# The canonical renderer draws the page, so layout measures its font (LLP 1172.023.007 D4).
-canonical = ["tier2-text", "dep:exact-canonical-text"]
+# The uniform renderer draws the page, so layout measures its font (LLP 1172.023.007 D4).
+uniform = ["tier2-text", "dep:exact-uniform-text"]
 ibex-carrier = ["exact-core-engine/ibex-carrier", "dep:exact-js-api"]
 
 [dependencies]
 exact-pkg-clipboard = { path = "../../modules/packages/clipboard", optional = true }
-exact-canonical-text = { path = "../../canonical/text", optional = true }
+exact-uniform-text = { path = "../../uniform/text", optional = true }
 exact-text-android = { path = "../../text/android", optional = true }
 exact-layout = { path = "../../layout/api", optional = true }
 exact-js-api = { path = "../../js/api", optional = true }
@@ -63,7 +63,7 @@ exact-schema = { path = "../../kernel/schema" }
 [target.'cfg(any(exact_android_shortcuts, not(target_os = "android")))'.dependencies]
 exact-stdlib = { path = "../../engine/stdlib" }
 
-[target.'cfg(exact_inline_atoms)'.dependencies]
+[target.'cfg(any(exact_inline_atoms, exact_markdown_field))'.dependencies]
 exact-markdown = { path = "../../markdown" }
 
 [target.'cfg(exact_canvas_images)'.dependencies]
@@ -162,6 +162,10 @@ unexpected_cfgs = { level = "warn", check-cfg = [
   'cfg(exact_media_seek)',
   'cfg(exact_video_picture)',
   'cfg(exact_canvas_capture)',
+  'cfg(exact_file_cancel)',
+  'cfg(exact_file_error)',
+  'cfg(exact_file_input)',
+  'cfg(exact_show_picker)',
   'cfg(exact_motion_transaction)',
   'cfg(exact_audio_level)',
   'cfg(exact_video_alpha)',
@@ -179,6 +183,7 @@ unexpected_cfgs = { level = "warn", check-cfg = [
   'cfg(exact_context_events)',
   'cfg(exact_shared_elements)',
   'cfg(exact_route_sheets)',
+  'cfg(exact_full_size_sheets)',
   'cfg(exact_date_input)',
   'cfg(exact_select_control)',
   'cfg(exact_option_groups)',
@@ -195,6 +200,7 @@ unexpected_cfgs = { level = "warn", check-cfg = [
   'cfg(exact_pointer_events)',
   'cfg(exact_pull_refresh)',
   'cfg(exact_scroll_zoom)',
+  'cfg(exact_image_fade)',
   'cfg(exact_android_selection)',
   'cfg(exact_android_groups)',
   'cfg(exact_selection_events)',
@@ -248,6 +254,7 @@ unexpected_cfgs = { level = "warn", check-cfg = [
   'cfg(exact_rust_sources)',
   'cfg(exact_field_length)',
   'cfg(exact_field_decorations)',
+  'cfg(exact_markdown_field)',
   'cfg(exact_field_sizing)',
   'cfg(exact_vertical_input)',
   'cfg(exact_composition)',

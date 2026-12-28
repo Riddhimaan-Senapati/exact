@@ -1164,7 +1164,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         if target.revision != revision {
             return false;
         }
-        if matches!(kind, E::RevealEnd | E::RangeCommit | E::Capture) {
+        if matches!(
+            kind,
+            E::RevealEnd | E::RangeCommit | E::ShareEnd | E::Capture
+        ) {
             return true;
         }
         if *kind == E::LocalDropPreviewed {
@@ -1295,12 +1298,15 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     return Err(Verdict::Dropped);
                 }
                 // Only handler events require an interactive target. Intrinsic size
-                // validates the displayed native view at delivery. A ticket names the
-                // reveal that ended or the text range that was committed. VoiceOver also reads a
+                // validates the displayed native view at delivery. A ticket names
+                // the command that ended. VoiceOver also reads a
                 // disabled control.
                 if matches!(
                     *kind,
-                    NativeEvent::IntrinsicSize | NativeEvent::RevealEnd | NativeEvent::RangeCommit
+                    NativeEvent::IntrinsicSize
+                        | NativeEvent::RevealEnd
+                        | NativeEvent::RangeCommit
+                        | NativeEvent::ShareEnd
                 ) || (cfg!(exact_access_focus) && *kind == NativeEvent::AccessibilityFocus)
                 {
                     return Ok(*input);
@@ -1310,6 +1316,20 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     return Ok(*input);
                 }
                 if self.navigable(target, *kind).is_some() {
+                    return Ok(*input);
+                }
+                // A reader reports process loss like a load, even behind a sheet. Links start at one.
+                #[cfg(exact_reader_lost)]
+                if *kind == NativeEvent::Navigate
+                    && _request == 0
+                    && self
+                        .view
+                        .scene
+                        .snapshot()
+                        .row::<exact_scene::WebViewSource>(target.node)
+                        .is_some()
+                    && self.navigable(target, NativeEvent::Load).is_some()
+                {
                     return Ok(*input);
                 }
                 #[cfg(exact_canvas_pans)]

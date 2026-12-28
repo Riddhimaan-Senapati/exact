@@ -11,6 +11,8 @@ pub(crate) enum NavPlace {
     /// No navigation root encloses it.
     #[default]
     Outside,
+    /// A manual stack can name a Back control without putting a key on its root.
+    ManualStack,
     /// A root's child: the tags from the root down and any possible tab links.
     RootChild(Vec<String>, Vec<Expr>),
     /// A child of a root that holds tabs, whose routes are its tabpanels'
@@ -173,6 +175,37 @@ impl NavPlace {
             && !has("navigationBack")
     }
 
+    /// Refuse `navigationFullSizeContent` where no page can open as a sheet. A computed
+    /// presentation, or one that the route line declares, can.
+    pub(crate) fn sheet_edge(
+        &self,
+        plan: &exact_plan::Plan,
+        attrs: &[Attr],
+    ) -> Result<(), LowerError> {
+        use exact_plan::RoutePresentation::{ModalOnCompact, Sheet};
+        let last = |name: &str| attrs.iter().rev().find(|a| a.name == name);
+        let Some(edge) = last("navigationFullSizeContent") else {
+            return Ok(());
+        };
+        let sheet = match last("navigationPresentation").map(|a| &a.value) {
+            Some(Expr::Str(word, _)) if !word.is_empty() => word == "modal",
+            None | Some(Expr::Str(..)) => {
+                let modal =
+                    |r: &exact_plan::RoutesRow| matches!(r.presentation, Sheet | ModalOnCompact);
+                plan.routes.iter().any(modal)
+            }
+            Some(_) => true,
+        };
+        if self.is_route(attrs) && sheet {
+            return Ok(());
+        }
+        err(
+            "lower-attr-value",
+            "`navigationFullSizeContent` belongs on the page of a sheet: an element with a `navigationKey` in the navigation root, whose route is `modal` or which has `navigationPresentation=\"modal\"`. Move it there or remove it",
+            edge.span,
+        )
+    }
+
     /// The place of `tag`'s children, or the refusal of a route `tag` that
     /// no host would find here.
     pub(crate) fn enter(
@@ -209,6 +242,18 @@ impl NavPlace {
                     .iter()
                     .find(|a| a.name == "navigationBar")
                     .map_or(span, |a| a.span),
+            );
+        }
+        if let Some(a) = (attrs.iter().find(|a| a.name == "navigationBackDisplay")).filter(|_| {
+            !root
+                && !self.is_route(attrs)
+                && !(matches!(self, Self::Outside) && has("navigationBack"))
+                && !(matches!(self, Self::ManualStack) && has("navigationKey"))
+        }) {
+            return err(
+                "lower-route-bar",
+                "`navigationBackDisplay` belongs on a route or the navigation root. Move it to the keyed screen inside the stack or to the root for all pushed screens",
+                a.span,
             );
         }
         // Only a route is presented, or the list of a `select` (`controls::pushed_select`). A
@@ -351,7 +396,7 @@ impl NavPlace {
                         span,
                     )
                 }
-                NavPlace::Outside => return Ok(NavPlace::Outside),
+                NavPlace::Outside | NavPlace::ManualStack => return Ok(NavPlace::Outside),
                 _ => {
                     return Ok(NavPlace::InRoute {
                         scroll: check_scroll(tag, attrs, children)?,
@@ -407,6 +452,8 @@ impl NavPlace {
                 scroll: scroll.clone(),
                 cover_sides: *cover_sides || attrs.iter().any(covers_sides),
             },
+            NavPlace::Outside if has("navigationBack") => NavPlace::ManualStack,
+            NavPlace::ManualStack => NavPlace::ManualStack,
             NavPlace::Outside => NavPlace::Outside,
         })
     }

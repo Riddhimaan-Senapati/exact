@@ -119,6 +119,40 @@ its own links even when the initial view is a single label.
 
 #### App-owned Swift code and resources
 
+On macOS the desktop window provider can call
+`try context.setRoute(path, in: container)` with an empty view it owns.
+The host validates the destination and opens a rooted session under the
+owning window's `ExactApp`. Route guards apply on every open.
+The host compares each request with the last requested path because
+the worker may still be publishing an earlier one. The child inherits
+the app's appearance and follows scheme changes. Passing `nil`, closing
+the module, changing accounts or calling `close()` inside the child
+retires the session and removes its view. A child cannot embed another
+route. The module owns presentation and the host never registers the
+container as a document window.
+`native_panel_sessions` checks the session identity, guard redirect,
+recursive mount refusal and a reply after unmount.
+
+The desktop window provider in `host/macos/tests/package/modules/desktop-window`
+owns one nonactivating panel per name in a session. Copy the folder to
+`modules/desktop-window`, list `local/desktop-window` in the app's
+`packages` and import `use route-panel from "local/desktop-window"`.
+A conditional mount shows the panel and leaving the branch dismisses it.
+The provider hides the panel when AppKit removes the child view.
+A later route update can show it again. Origin apps lack the shared
+`ExactApp` this provider requires.
+
+```contract
+if held:
+  route-panel panelName="meter" route=path("hud", phase) chrome="clear" level="statusBar"
+```
+
+Omit both options for a floating utility panel. Clear chrome leaves the
+route at full opacity. The status bar level requests AppKit's ordering.
+Protected system windows can still cover the panel. The `route_panels`
+check sends a key press and release with the main window hidden, samples
+the capsule and its corners, then dismisses a second panel on a timer.
+
 The macOS CLI checks the SDK in `DEVELOPER_DIR`, then the selected developer directory
 when no override is set. An explicit selection takes precedence over the default Xcode bundle.
 The iOS readiness check and the Mac development snapshot follow the same rule.
@@ -408,7 +442,7 @@ release window and a virtualized list on the worker.
    - **AppKit field-editor IME fencing:** Because an active `NSTextField` delegates typing to `window.fieldEditor(true, for: field)` (`field.currentEditor() as? NSTextView`), Slice 1b's `SceneField` checks `editor.hasMarkedText()` on `currentEditor()`, holds programmatic `stringValue` writes in `pendingValue` while composing (and preserves `editor.selectedRange` across echoing revisions), and calls `editor.inputContext?.discardMarkedText()` before `editor.unmarkText()` when committing composition on chords or blur.
    - A posted `compositionend` keeps the mounted field unsettled through the worker turn. When the turn finishes, apply the current binding to a field with a held write even if the handler left the scene unchanged. An accepted candidate keeps its selection and undo history. Check both outcomes in the toolbar search window.
    - A press on an eligible app command first finishes marked text in the active scene field. Let the input method release its candidate, then confirm the range only if it is still marked. Let AppKit publish the live input before posting the command. A synchronous edit may remove or disable the target, so validate the original generation again. Consume a shortcut whose target disappeared during the edit. Unhandled chords and editor operations stay with AppKit.
-   - **Showing the window first.** A plain app starts in `applicationWillFinishLaunching(_:)`. AppKit delivers an opening document or link before `applicationDidFinishLaunching(_:)`, so an app that declares document types or URL schemes starts there. The session boots, the window lays out and draws, and only then is it ordered in and committed, so it appears with its content. A window that waits for a worker or an origin appears empty. `appkit_draws_before_showing_and_starts_early_without_links_or_documents` checks the order. With `--exact-background`, start once and drive timers, main queue work and control requests with the main run loop. A launch notification may never arrive without an active console login. Ignore a late notification.
+   - **Showing the window first.** A plain app starts in `applicationWillFinishLaunching(_:)`. AppKit delivers an opening document or link before `applicationDidFinishLaunching(_:)`, so an app that declares document types or URL schemes starts there. An app with `app.spotlight` also waits until then. An earlier selection starts the first window at the mapped path. A later selection opens like a custom link and brings the receiving window forward, restoring it if minimized. The session boots, the window lays out and draws, and only then is it ordered in and committed, so it appears with its content. A window that waits for a worker or an origin appears empty. `appkit_draws_before_showing_and_starts_early_without_links_or_documents` checks the order. With `--exact-background`, start once and drive timers, main queue work and control requests with the main run loop. A launch notification may never arrive without an active console login. Ignore a late notification.
    - Before AppKit creates the application object for a regular launch, schedule one background task to draw a glyph in each of the regular, medium and bold system fonts. This lets Core Text read the glyph metadata before several threads draw the menu and window. Launch never waits for the task. Skip it for accessory and background launches.
    - Keep a background window deferred and offscreen. Lay out its content at the requested size. Ordering it behind other windows can constrain it to the screen and wait for the desktop's text services. `cached_window_menus_follow_the_current_plan` checks the initial content size. `nested_buttons_survive_row_background_changes` checks a scripted resize, hit testing and a median below five seconds for five launches through report delivery and exit.
    - Declare temporary offscreen window fixtures background-only in their own bundle. Otherwise the first field editor can wait for the login session's text service even for a deferred window. Keep native responders, editors and key events in these exercises. Leave the shipped bundle, visible fixtures and reusable live fixtures unchanged. The packaged probe still runs the shipped executable.
@@ -2690,7 +2724,15 @@ Standalone AppKit apps link AVKit's inline player only when a video
 requests `controls=true` or binds `controls` to an expression that can
 enable them. A change to the controls or loop setting keeps the player
 and playhead. An Origin app reports each request at its binding.
-Both products refuse audio elements, which share the video node type.
+
+An `AudioPlayback` row distinguishes a sound from a film on the same
+scene node kind. A standalone Mac app links the shared audio player
+only for a sound. Its view has no controls or drawing. A covered,
+minimized or hidden window keeps playing. Removing the view or closing
+its window releases the item. A pause by the system holds until Play
+(LLP 1172.023.000). The AppKit test
+`mail::video::audio_follows_its_controls_and_outlives_focus` checks a
+bundled and a saved chapter. Origin and account collections refuse audio.
 
 A video in a virtualized list uses the same engine owner as the list.
 AppKit reads the source, fit and playback flags from the displayed
@@ -2737,8 +2779,15 @@ and restored frames to the resulting frame minimum before starting the session.
 
 `menus::settings_link_opens_and_reuses_its_own_window` checks clicks,
 menu commands, keys, pane titles, reopening and distinct names at one URL.
-At the minimum frame it checks for 820 by 540 points of content with and
-without a title bar and after reopening Settings.
+A `host.macos.window.named` entry overrides the four content dimensions by
+link target. Reserve `main` for the defaults on `host.macos.window`.
+Resolve missing dimensions against those defaults before validation.
+Check group membership in `close()` because AppKit detaches the tab before
+`windowWillClose`. A tab never saves the group’s frame as its own.
+For protocol links, visit the background tabs of a window immediately
+after its selected tab. The test checks a 540 by 560 opening size and
+540 by 520 minimum for Settings while other names retain the 820 by 540
+minimum.
 `mail::list_windows_on_appkit` and `mail::list_windows_on_main` check page
 names, navigation of an existing window and sign-out on both engine paths.
 

@@ -90,8 +90,11 @@ pub(crate) const SHARE_ROWS: bool = HOST_TOOL || crate::host_facts::NATIVE_SHARE
 pub(crate) const FRAME_ROWS: bool = HOST_TOOL || cfg!(exact_android_frames);
 /// The dynamic host and an app with a command to its own document can open Find in it.
 pub(crate) const FIND_ROWS: bool = cfg!(any(not(exact_core_product), exact_document_commands));
+/// The dynamic host and an app that listens can hear that a document lost its process.
+pub(crate) const LOST_ROWS: bool = cfg!(any(not(exact_core_product), exact_reader_lost));
 pub(crate) const SEEK_ROWS: bool = HOST_TOOL || cfg!(exact_media_seek);
 pub(crate) const CAPTURE_ROWS: bool = HOST_TOOL || cfg!(exact_canvas_capture);
+pub(crate) const PICKER_ROWS: bool = HOST_TOOL || cfg!(exact_show_picker);
 pub(crate) const MOTION_ROWS: bool = HOST_TOOL || cfg!(exact_motion_transaction);
 /// No native host answers `motion("id", then=action)` yet, so no host tool admits it.
 pub(crate) const MOTION_RESULTS: bool = cfg!(exact_motion_results);
@@ -104,6 +107,8 @@ pub(crate) const VIDEO_POLICY: bool = HOST_TOOL || cfg!(exact_video_policy);
 pub(crate) const POPOVER_SIDE: bool = HOST_TOOL || cfg!(exact_popover_side);
 pub(crate) const WAKE_ROWS: bool = HOST_TOOL || cfg!(exact_wakelock);
 pub(crate) const ORIENTATION_ROWS: bool = HOST_TOOL || cfg!(exact_orientationlock);
+pub(crate) const KEYBOARD_CONTEXT: bool =
+    cfg!(any(not(exact_core_product), exact_keyboard_context));
 pub(crate) const WINDOW_REQUESTS: bool = HOST_TOOL || cfg!(exact_window_requests);
 /// An app that asks nothing of its window carries no name of a request.
 #[cfg(all(exact_core_product, not(exact_window_requests)))]
@@ -163,6 +168,7 @@ pub(crate) fn held_kind(prop: u16) -> Option<K> {
             || (WINDOW_REQUESTS && prop == crate::vocab::PropId::Screencapture as u16)
             || (cfg!(any(not(exact_core_product), exact_mac_type_select))
                 && prop == crate::vocab::PropId::TypeSelect as u16)
+            || (KEYBOARD_CONTEXT && prop == crate::vocab::PropId::KeyboardContext as u16)
             || (KEYBOARD_ACCESSORY && prop == crate::vocab::PropId::KeyboardAccessory as u16)
             || (WRITING_SUGGESTIONS && prop == crate::vocab::PropId::WritingSuggestions as u16)
             || (WHEEL_ROWS && prop == crate::vocab::PropId::NavigationHistory as u16))
@@ -198,6 +204,9 @@ pub(crate) fn lookup_for(
         #[cfg(any(not(exact_core_product), exact_mac_type_select))]
         "prop.typeSelect" if appkit => {
             Some(Column(crate::vocab::PropId::TypeSelect as u16, K::Str))
+        }
+        "prop.keyboardContext" if KEYBOARD_CONTEXT && host == crate::AdmissionHost::UIKit => {
+            Some(Column(crate::vocab::PropId::KeyboardContext as u16, K::Str))
         }
         "prop.keyboardAccessory" if KEYBOARD_ACCESSORY && host == crate::AdmissionHost::UIKit => {
             Some(Column(
@@ -238,7 +247,7 @@ pub(crate) fn lookup_for(
             crate::vocab::PropId::Screenbrightness as u16,
             K::Float,
         )),
-        "prop.textAxis" if VERTICAL_INPUT && canvas => Some(Metadata),
+        "prop.textAxis" if VERTICAL_INPUT && apple_canvas => Some(Metadata),
         "style.cursor" if appkit => Some(Paint(crate::vocab::StyleId::Cursor as u16)),
         "style.font_smoothing" if appkit => {
             Some(Paint(crate::vocab::StyleId::FontSmoothing as u16))
@@ -278,7 +287,7 @@ pub(crate) fn lookup_for(
         "style.text_decoration_color" if apple => None,
         #[cfg(any(not(exact_core_product), exact_vector_clips, exact_vector_gradients))]
         "node.SvgDefs" if host != crate::AdmissionHost::UIKit => None,
-        #[cfg(any(not(exact_core_product), exact_vector_clips))]
+        #[cfg(any(not(exact_core_product), exact_vector_clips, exact_inset_clip))]
         "node.SvgClipPath" | "node.SvgMask" | "style.clip_path" | "style.svg_mask"
             if host != crate::AdmissionHost::UIKit =>
         {
@@ -354,6 +363,7 @@ pub(crate) fn style_name(id: u16) -> Option<&'static str> {
         .map(|(name, _)| name)
 }
 
+pub(crate) const SCROLL_PHASE: &str = "resource.exactGeometry.scroll.phase";
 pub(crate) const SIZE_CLASSES: &str = "resource.exactGeometry.sizeClasses";
 
 /// The rows that show in a list, which a host answers from its own scroll reports.

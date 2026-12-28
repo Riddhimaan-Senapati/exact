@@ -22,6 +22,8 @@ mod copies;
 mod encode;
 #[cfg(test)]
 mod layer_fault;
+#[cfg(target_os = "android")]
+pub(super) mod layer_memory;
 mod legacy_barriers;
 #[cfg(target_os = "android")]
 pub(super) mod pacing;
@@ -42,6 +44,8 @@ mod reopen;
 #[cfg(any(target_os = "android", feature = "frame-pacing", test))]
 pub(super) use reopen::ReopenInstance;
 mod resources;
+#[cfg(target_os = "android")]
+use resources::Backing;
 pub(super) use resources::{Descriptor, Destroy, Image, Owned};
 use resources::{Memory, MemoryPools};
 mod submit;
@@ -443,6 +447,13 @@ impl VulkanAdapter {
         })
     }
 
+    /// Lets the GPU do the work of other devices before that of the one that this opens, such as the
+    /// window system's. Changes nothing where the driver has no such order.
+    pub fn yielding(mut self) -> Self {
+        self.adapter.yields = self.adapter.priorities;
+        self
+    }
+
     pub fn properties(&self) -> &vk::PhysicalDeviceProperties {
         &self.adapter.properties
     }
@@ -586,7 +597,7 @@ impl Context {
                 physical_device: a.physical,
                 debug_settings: Default::default(),
                 buffer_device_address: false,
-                allocation_sizes: AllocationSizes::new(16 << 20, 4 << 20),
+                allocation_sizes: AllocationSizes::new(4 << 20, 4 << 20),
             })
             .map_err(|e| format!("initialize Vulkan memory: {e}"))
         };

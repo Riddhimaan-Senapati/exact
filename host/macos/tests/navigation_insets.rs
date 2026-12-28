@@ -66,6 +66,7 @@ fn authored_scroll_positions_select_the_writer_on_both_owners() {
         assert_eq!(selected.worker_engine, worker);
         assert!(selected.native_hints);
         let (_, links) = emit_links(&selected);
+        assert!(links.contains("scroll.flashScrollers()"));
         assert!(links.contains("revision.scroll_positions"));
         assert!(links.contains("NSMapTable<SceneScrollView, Write>"));
     }
@@ -75,6 +76,7 @@ fn authored_scroll_positions_select_the_writer_on_both_owners() {
         ))
         .unwrap();
         let selected = select_for_plan(&plan, &MacosAppConfig::defaults_for("zero"), true);
+        assert!(!emit_links(&selected).1.contains("scroll.flashScrollers()"));
         assert!(selected.native_hints && selected.scroll_positions, "{axis}");
     }
     let chart = r#"component App
@@ -120,9 +122,10 @@ fn vector_sources(full_text: bool) -> String {
             ""
         },
         &zoom[zoom.find("@MainActor func macRasterScale(").unwrap()..],
+        include_str!("../swift/NoAccessSets.swift"),
         include_str!("../swift/IdentifiedView.swift"),
         include_str!("../../../apple/vectors/swift/VectorRecord.swift"),
-        "let macosIsCanonical = false",
+        "let macosIsUniform = false",
         include_str!("../swift/Vectors.swift"),
     ]
     .join("\n")
@@ -165,6 +168,7 @@ fn macos_appkit_idle_layer_memory_and_pixel_parity() {
     run_appkit(&[
         include_str!("../swift/TextBox.swift"),
         include_str!("../swift/ActualSize.swift"),
+        include_str!("../swift/NoAccessSets.swift"),
         include_str!("../swift/IdentifiedView.swift"),
         include_str!("../swift/Borders.swift"),
         include_str!("../../../apple/image-pipeline/EdgeBands.swift"),
@@ -250,8 +254,8 @@ fn appkit_navigation_scroll_keeps_native_range_and_indicator_clearance() {
         answers[0],
         answers[1],
         &format!("enum Plain {{\n{stub}\n}}"),
-        "let macosIsCanonical = false",
-        "@MainActor func scrollMacCanonical(_: SessionView, _: UInt32, _: NSView) {}",
+        "let macosIsUniform = false",
+        "@MainActor func scrollMacUniform(_: SessionView, _: UInt32, _: NSView) {}",
         &scroll,
     ];
     let tests = [
@@ -259,6 +263,7 @@ fn appkit_navigation_scroll_keeps_native_range_and_indicator_clearance() {
         include_str!("../swift/RevealFollowing.swift"),
         include_str!("Pull.swift"),
         include_str!("ScrollInsets.swift"),
+        include_str!("../swift/ScrollPaint.swift"),
         include_str!("NestedWheels.swift"),
         include_str!("LineWheel.swift"),
         include_str!("SheetClearance.swift"),
@@ -568,6 +573,7 @@ fn image_extension_follows_the_local_title_bar_with_one_bitmap() {
         include_str!("../../../apple/image-pipeline/ExactAppFiles.swift"),
         include_str!("../../../apple/image-pipeline/ImagePixels.swift"),
         include_str!("../swift/ActualSize.swift"),
+        include_str!("../swift/NoAccessSets.swift"),
         include_str!("../swift/IdentifiedView.swift"),
         include_str!("../swift/Borders.swift"),
         include_str!("../../../modules/apple-runtime/ExactAppModules.swift"),
@@ -577,6 +583,7 @@ fn image_extension_follows_the_local_title_bar_with_one_bitmap() {
         include_str!("../../../apple/image-pipeline/EdgeBands.swift"),
         include_str!("../../../apple/image-pipeline/ImageEdges.swift"),
         include_str!("ImageEdges.swift"),
+        include_str!("../../../apple/share-files/ShareCopies.swift"),
         include_str!("images/AppImageFiles.swift"),
         include_str!("../../../apple/swift/ImageLoad.swift"),
         include_str!("../swift/ImageEvents.swift"),
@@ -1083,4 +1090,33 @@ fn finder_drop_copies_regular_files_for_the_live_receiver() {
         include_str!("FileDrag.swift"),
         include_str!("FinderDrop.swift"),
     ]);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn appkit_flashes_only_visible_overflow() {
+    run_appkit(&[
+        include_str!("../swift/IndicatorFlash.swift"),
+        include_str!("IndicatorFlash.swift"),
+    ]);
+}
+
+#[test]
+fn the_scroll_paint_mask_links_only_for_a_margin() {
+    let shelf = include_str!("../../../apple/tool/tests/nested_paging/shelf.contract");
+    let cfg = MacosAppConfig::defaults_for("shelf");
+    for source in [
+        shelf.into(),
+        shelf.replace(" -exact-scroll-clip-margin=8", ""),
+    ] {
+        let plan = contract::compile(&source).unwrap();
+        let (header, swift) = emit_links(&select_for_plan(&plan, &cfg, true));
+        let selected = source.contains("-exact-scroll-clip-margin");
+        assert_eq!(header.contains("exact_snapshot_scroll_clip"), selected);
+        assert_eq!(swift.contains("class ScrollPaintMask"), selected);
+        assert_eq!(
+            swift.contains("margin: scrollPaintMargin(snapshot, id)"),
+            selected
+        );
+    }
 }

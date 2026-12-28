@@ -271,6 +271,7 @@ impl SwiftHooks {
     ) {
         if let Some(pan) = self.layout_pan {
             sources.swift(true, "transform/LayoutPan");
+            sources.swift(self.native_views, "transform/TouchOwner");
             pan.companions(sources);
         }
         header.when(self.ibex_carrier, IBEX_CARRIER_C_HEADER);
@@ -296,6 +297,7 @@ impl SwiftHooks {
             && !self.press_detail
             && !exact_core_plan::shared_elements(plan)
             && !exact_core_plan::lists::uses_selection(plan)
+            && !exact_core_plan::lists::uses_pins(plan)
             && enabled(
                 app_dir,
                 "EXACT_APPLE_ROW_RASTER",

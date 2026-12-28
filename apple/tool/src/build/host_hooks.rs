@@ -6,6 +6,8 @@ impl SwiftHooks {
         let reads = |record, name| reloadable || plan.optional_fields(record).any(|f| f == name);
         let caps = r#"getModifierState("CapsLock")"#;
         self.press_detail = reloadable || plan.reads_mouse_record();
+        self.press_activation =
+            self.press_detail || selection::has_role(plan, &["option", "treeitem", "gridcell"]);
         self.key_target = reads("KeyboardEvent", "target");
         self.press_pointer = reads("MouseEvent", "pointerType");
         self.key_caps = reads("KeyboardEvent", caps);
@@ -45,6 +47,13 @@ impl SwiftHooks {
             self.recycled_glass_groups => [include_str!("../../../glass/GroupMounts.swift")];
             self.press_detail => [include_str!("../../../press/PressDetail.swift")]
                 else "extension SessionView { @objc func press(_ control: UIControl) { controlPress(control, value: \"\") } }\n";
+            self.shortcuts || self.accessibility_actions => [include_str!("../../../keyboard/CommandTarget.swift")];
+            self.accessibility_actions => [
+                include_str!("../../../accessibility/SystemActions.swift"),
+                swift(self.scene_content, include_str!("../../../accessibility/PageActions.swift"), ""),
+                swift(self.alerts, include_str!("../../../accessibility/BannerActions.swift"),
+                    "extension UIControl { fileprivate func inActionBanner(over container: UIView) -> Bool { false } }\n")
+            ];
             self.shortcuts => [
                 include_str!("../../../keyboard/Shortcuts.swift"),
                 swift(self.menu_commands, include_str!("../../../system-bars/MenuCommands.swift"), ""),
@@ -186,6 +195,8 @@ impl SwiftHooks {
             let _ = writeln!(out, "@MainActor @inline(__always) func isNativeViewHook(_ view: SessionView, _ child: UIView) -> Bool {{ {contained} }}");
         }
         swift_sources! { out;
+            self.back_display => [include_str!("../../../title/BackTitle.swift")]
+                else include_str!("../../../title/NoBackTitle.swift");
             self.bar_axis => [include_str!("../../../panes/BarAxis.swift")]
                 else "@MainActor @inline(__always) func applyBarAxis(_ item: UIBarButtonItem, _ flags: UInt32) {}\n";
             self.header_default => [include_str!("../../../confirmation/BarConfirmation.swift")]

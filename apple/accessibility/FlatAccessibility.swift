@@ -2,16 +2,28 @@ import UIKit
 
 extension SessionView {
   @inline(__always)
-  func baseAccessibility(_ root: UInt32?, forAutomation: Bool) -> [Any] {
+  func baseAccessibility(_ root: UInt32?, forAutomation: Bool, inside: Bool) -> [Any] {
     guard let snapshot else { return [] }
     // Viewless identifiers must not intercept their controls in the flat list either.
     var markers = [UIAccessibilityElement]()
     let content = snapshot.order.compactMap { id -> Any? in
-      if let root {
-        var at = Int64(id)
-        while at >= 0 && at != Int64(root) { at = snapshot.parent(at) }
-        if at < 0 { return nil }
+      if inside && id == root { return nil }
+      let top = root.map(Int64.init) ?? -1
+      var at = Int64(id)
+      while at >= 0 && at != top {
+        at = snapshot.parent(at)
+        if !forAutomation, !(inside && at == top), let above = UInt32(exactly: at),
+          scroller(above) != nil
+        {
+          return nil
+        }
       }
+      if at != top { return nil }
+      if !forAutomation, let port = scroller(id) {
+        listScroller(port, id)
+        return port
+      }
+      if hiddenPicker(snapshot, id) { return nil }
       if spokenByParagraph(self, id, forAutomation) { return nil }
       let role = snapshot.role(id)
       // The button already speaks its caption, even through layout-only wrappers.
@@ -74,3 +86,5 @@ private func isSystemPicker(_: some UIView, _: UIView) -> Bool { false }
 private func isSpokenSurface(_: some UIView, _: UIView) -> Bool { false }
 
 @inline(__always) private func withTaskBoxes<T>(_ content: T) -> T { content }
+
+private func hiddenPicker<T>(_: T, _: UInt32) -> Bool { false }

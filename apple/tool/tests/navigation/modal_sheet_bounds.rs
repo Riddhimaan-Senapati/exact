@@ -32,6 +32,7 @@ fn repo_root() -> PathBuf {
 }
 
 const MODAL_BOUNDS_HARNESS: &str = concat!(
+    include_str!("../../../swift/SheetMaterial.swift"),
     include_str!("../../../swift/FitSheet.swift"),
     "\n",
     include_str!("../../../swift/AutomationList.swift"),
@@ -45,6 +46,8 @@ const MODAL_BOUNDS_HARNESS: &str = concat!(
     include_str!("InspectorTransfer.swift"),
     "\n",
     include_str!("ModalStack.swift"),
+    include_str!("ModalBoundsScene.swift"),
+    "\n",
     include_str!("ModalBoundsHarness.swift"),
     "\n",
     include_str!("ModalBoundsAnimator.swift"),

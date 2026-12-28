@@ -247,6 +247,9 @@ pub const GRID_ROWS: &str = "// grid row templates\n";
 /// Fixed products only need the `order` cascade when a box declares one.
 pub const ITEM_ORDER: &str = "// flex and grid item order\n";
 
+/// Fixed products only need `safe` and `unsafe` alignment when a style can have it.
+pub const SAFE_ALIGNMENT: &str = "// safe alignment\n";
+
 /// Fixed products only need the boxes that hold a `position="fixed"` one when a box can be fixed.
 pub const FIXED_BOXES: &str = "// fixed boxes\n";
 
@@ -288,6 +291,9 @@ pub const THEME_MODES: &str = "// theme modes\n";
 /// Fixed products only compute colours when the design has a dial that changes while the app
 /// runs. Its links have [`THEME_MODES`] too, whose code holds and applies those colours.
 pub const DIALS: &str = "// dials\n";
+
+/// Root values carried in window restoration records.
+pub const RESTORATION_STATE: &str = "// restoration state\n";
 
 /// Fixed products only read the colours of surface arguments when a canvas passes one.
 pub const SURFACE_COLORS: &str = "// surface colours\n";
