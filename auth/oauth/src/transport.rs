@@ -158,6 +158,49 @@ struct Refusal {
     _fields: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
+// A JSON service can use a string code, or put the HTTP status in code and
+// the reason in error_code. Never infer a refusal from the message.
+fn refused_json_grant(endpoint: &Url, body: &[u8]) -> bool {
+    use serde_json::Value;
+
+    #[derive(Deserialize)]
+    struct Failure {
+        code: Value,
+        #[serde(default, deserialize_with = "present")]
+        error_code: Option<String>,
+        #[serde(flatten)]
+        other: BTreeMap<String, Value>,
+    }
+
+    // An explicit null mixes the two response formats.
+    fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+        String::deserialize(d).map(Some)
+    }
+
+    let Ok(reply) = bounded::<Failure>(body) else {
+        return false;
+    };
+    if reply.other.contains_key("error") {
+        return false;
+    }
+    let reason = match (reply.code, reply.error_code) {
+        (Value::String(s), None) => s,
+        (status, Some(s)) if status == 400 => s,
+        _ => return false,
+    };
+    let grant = match reason.as_str() {
+        "invalid_credentials" => "password",
+        "refresh_token_not_found"
+        | "refresh_token_already_used"
+        | "session_expired"
+        | "session_not_found" => "refresh_token",
+        _ => return false,
+    };
+    endpoint
+        .query_pairs()
+        .any(|(key, value)| key == "grant_type" && value == grant)
+}
+
 pub(crate) fn contains_credential(iss: &str, sub: &str, acc: &str, refr: Option<&str>) -> bool {
     let has = |id: &str| id.contains(acc) || refr.is_some_and(|t| id.contains(t));
     has(sub) || has(iss) || has(std::str::from_utf8(&crate::account_key_hex(iss, sub)).unwrap())
@@ -174,7 +217,7 @@ pub struct LoopbackHttpTransport;
 
 impl TokenTransport for LoopbackHttpTransport {
     fn exchange(&self, endpoint: &Url, form: &str) -> Result<TokenResponse, AuthError> {
-        post(&with_scheme(endpoint, "http")?, form, None)
+        post(with_scheme(endpoint, "http")?, form, None)
     }
 }
 
@@ -184,7 +227,7 @@ pub struct HttpsTokenTransport;
 
 impl TokenTransport for HttpsTokenTransport {
     fn exchange(&self, endpoint: &Url, form: &str) -> Result<TokenResponse, AuthError> {
-        post(&with_scheme(endpoint, "https")?, form, None)
+        post(with_scheme(endpoint, "https")?, form, None)
     }
 }
 
@@ -208,7 +251,7 @@ impl ServiceTransport {
 impl TokenTransport for ServiceTransport {
     fn exchange(&self, endpoint: &Url, form: &str) -> Result<TokenResponse, AuthError> {
         let service = self.request.as_deref().map(|r| (r, self.issuer.as_str()));
-        post(&with_scheme(endpoint, endpoint.scheme())?, form, service)
+        post(with_scheme(endpoint, endpoint.scheme())?, form, service)
     }
 }
 
@@ -253,11 +296,10 @@ const FORM: &str = "application/x-www-form-urlencoded";
 /// Send `form` to `endpoint`, to a service with its own request format when `service` gives
 /// it and the issuer.
 fn post(
-    endpoint: &Url,
+    mut endpoint: Url,
     form: &str,
     service: Option<(&TokenRequest, &str)>,
 ) -> Result<TokenResponse, AuthError> {
-    let mut endpoint = endpoint.clone();
     let host = (endpoint.scheme() == "http").then(|| endpoint.authority().to_owned());
     if host.is_some() {
         endpoint
@@ -298,24 +340,22 @@ fn post(
     let mut response = request
         .send(body.as_bytes())
         .map_err(|_| AuthError::TokenTransport)?;
-    let status = response.status().as_u16();
+    let status = response.status();
     let body = response
         .body_mut()
         .with_config()
         .limit(BODY_LIMIT)
         .read_to_vec();
-    match (response.status().is_success(), body) {
-        (true, Ok(body)) => match service {
-            Some((
-                TokenRequest {
-                    subject_field: Some(path),
-                    ..
-                },
-                issuer,
-            )) => TokenResponse::with_subject_at(&body, path, issuer),
-            _ => TokenResponse::from_json(&body),
-        },
-        (true, Err(_)) => Err(AuthError::InvalidTokenResponse),
-        (false, body) => Err(TokenResponse::refusal(status, &body.unwrap_or_default())),
+    if !status.is_success() {
+        let body = body.unwrap_or_default();
+        if status == 400 && content == "application/json" && refused_json_grant(&endpoint, &body) {
+            return Err(AuthError::InvalidGrant);
+        }
+        return Err(TokenResponse::refusal(status.as_u16(), &body));
+    }
+    let body = body.map_err(|_| AuthError::InvalidTokenResponse)?;
+    match service.and_then(|(r, issuer)| Some((r.subject_field.as_deref()?, issuer))) {
+        Some((path, issuer)) => TokenResponse::with_subject_at(&body, path, issuer),
+        None => TokenResponse::from_json(&body),
     }
 }

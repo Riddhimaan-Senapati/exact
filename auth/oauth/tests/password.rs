@@ -144,10 +144,15 @@ fn each_grant_refuses_the_other_ones_steps_and_settings() {
     assert!(refused(browser.begin_password_sign_in().unwrap_err()));
 }
 
-/// A service that takes JSON with its own header and field names signs in and refreshes, and a
-/// configuration without them still sends the standard form.
-#[test]
-fn a_service_receives_its_own_request_format_and_names_the_subject() {
+fn rejection(body: &'static str) -> FaultConfig {
+    FaultConfig {
+        token_status: Some("400 Bad Request"),
+        token_body: Some(body),
+        ..Default::default()
+    }
+}
+
+fn json_service() -> (TestIdp, TokenRequest) {
     let request = TokenRequest {
         format: BodyFormat::Json,
         headers: [("apikey".into(), "public-key".into())].into(),
@@ -159,6 +164,67 @@ fn a_service_receives_its_own_request_format_and_names_the_subject() {
         ..Default::default()
     })
     .unwrap();
+    (idp, request)
+}
+
+#[test]
+fn a_json_refresh_signs_out_only_for_a_refused_grant() {
+    let (idp, request) = json_service();
+    let mut config = config(&idp);
+    config.token_request = Some(Box::new(request));
+    let store = OAuthMemoryStore::new();
+    let transport = ServiceTransport::new(&config);
+    let mut session = AuthSessionController::new(config, &store, transport).unwrap();
+    let id = session.begin_password_sign_in().unwrap();
+    session.complete_password(id, &typed(PASSWORD)).unwrap();
+    for body in [
+        r#"{"code":"invalid_credentials"}"#,
+        r#"{"error":"invalid_request","code":"session_expired"}"#,
+        r#"{"code":"request_timeout","code":"session_expired"}"#,
+        r#"{"message":"session_expired"}"#,
+        r#"{"code":"session_expired","error_code":"request_timeout"}"#,
+        r#"{"code":"session_expired","error_code":null}"#,
+        r#"{"code":400,"error_code":"session_expired","error_code":"session_expired"}"#,
+        r#"{"code":401,"error_code":"session_expired"}"#,
+        r#"["session_expired"]"#,
+    ] {
+        idp.set_faults(rejection(body));
+        assert_eq!(session.refresh_access(), Err(AuthError::TokenHttp(400)));
+    }
+    idp.set_faults(FaultConfig {
+        token_status: Some("503 Service Unavailable"),
+        ..rejection(r#"{"code":"session_expired"}"#)
+    });
+    assert_eq!(session.refresh_access(), Err(AuthError::TokenHttp(503)));
+    assert_eq!(session.snapshot().state, AccountState::SignedIn);
+    idp.set_faults(FaultConfig::default());
+    assert_eq!(session.refresh_access(), Ok(Refreshed::Committed));
+    for body in [
+        r#"{"code":400,"error_code":"refresh_token_already_used"}"#,
+        r#"{"code":"refresh_token_not_found"}"#,
+        r#"{"code":"session_not_found"}"#,
+        r#"{"code":"session_expired"}"#,
+    ] {
+        idp.set_faults(rejection(body));
+        let result = session.refresh_access();
+        let state = session.load_initial().unwrap().state;
+        assert_eq!(
+            (result, state),
+            (Ok(Refreshed::SignedOut), AccountState::SignedOut),
+            "{body}"
+        );
+        assert_eq!(session.read_secret_for_header(SECRET), Ok(None));
+        idp.set_faults(FaultConfig::default());
+        let id = session.begin_password_sign_in().unwrap();
+        session.complete_password(id, &typed(PASSWORD)).unwrap();
+    }
+}
+
+/// A service that takes JSON with its own header and field names signs in and refreshes, and a
+/// configuration without them still sends the standard form.
+#[test]
+fn a_service_receives_its_own_request_format_and_names_the_subject() {
+    let (idp, request) = json_service();
     let with = |request: TokenRequest| AuthConfig {
         token_request: Some(Box::new(request)),
         ..config(&idp)
@@ -182,40 +248,26 @@ fn a_service_receives_its_own_request_format_and_names_the_subject() {
     let guessed = sign_in(with(request.clone()), "guess");
     assert_eq!(guessed, Err(AuthError::InvalidCredentials));
 
+    idp.set_faults(rejection(
+        r#"{"code":"invalid_credentials","message":"Denied"}"#,
+    ));
+    let denied = sign_in(with(request.clone()), "guess");
+    assert_eq!(denied, Err(AuthError::InvalidCredentials));
+    idp.set_faults(FaultConfig::default());
+
     // The service refuses a request that leaves out any one of its settings.
     let refused = |request| sign_in(request, PASSWORD).unwrap_err();
     assert_eq!(refused(config(&idp)), AuthError::TokenHttp(400));
-    for (change, error) in [
-        (
-            TokenRequest {
-                format: BodyFormat::Form,
-                ..request.clone()
-            },
-            AuthError::TokenHttp(400),
-        ),
-        (
-            TokenRequest {
-                headers: Default::default(),
-                ..request.clone()
-            },
-            AuthError::TokenHttp(400),
-        ),
-        (
-            TokenRequest {
-                username_field: None,
-                ..request.clone()
-            },
-            AuthError::TokenHttp(400),
-        ),
-        (
-            TokenRequest {
-                subject_field: None,
-                ..request.clone()
-            },
-            AuthError::InvalidTokenResponse,
-        ),
+    for (field, error) in [
+        ("format", AuthError::TokenHttp(400)),
+        ("headers", AuthError::TokenHttp(400)),
+        ("usernameField", AuthError::TokenHttp(400)),
+        ("subjectField", AuthError::InvalidTokenResponse),
     ] {
-        assert_eq!(refused(with(change)), error);
+        let mut settings = serde_json::to_value(&request).unwrap();
+        settings.as_object_mut().unwrap().remove(field).unwrap();
+        let changed = serde_json::from_value(settings).unwrap();
+        assert_eq!(refused(with(changed)), error, "without {field}");
     }
 
     // An identifier may be a whole number. An answer that names another issuer is refused.

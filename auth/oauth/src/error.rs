@@ -30,7 +30,7 @@ pub enum AuthError {
     ExpiredToken,
     GenerationExhausted,
     NoRefreshToken,
-    /// The provider refused the grant itself, with an OAuth `invalid_grant` answer.
+    /// The provider refused the grant itself.
     InvalidGrant,
     /// The provider refused the user name and password.
     InvalidCredentials,
