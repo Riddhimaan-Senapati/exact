@@ -691,6 +691,7 @@ final class SceneTextView: MacTextBox, MacTextRaster, MacBorderSurface, MacAcces
   private var boxPaint: LabelPaint?
 
   func resetForRecycle(live: Bool = false) {
+    clearMacCollection()
     let reader = MacParagraph.reader(self)
     reader?.removeFromSuperview()
     bindMacNumber(self, 0)
