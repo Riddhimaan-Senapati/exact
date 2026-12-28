@@ -234,8 +234,8 @@ fn only_a_live_resident_with_a_grant_can_copy_text() {
     let app = tempfile::tempdir().unwrap();
     let source = "component App:\n  action copy:\n    copyText(\"Diary\")\n  view:\n    button \"Copy\" press=copy\n";
     let entry = app.path().join("app.contract");
-    fs::write(&entry, source).unwrap();
     for (grants, granted) in [("[]", false), ("[\"clipboard.write\"]", true)] {
+        fs::write(&entry, source).unwrap();
         let manifest = format!(
             "{{\"app\":{{\"id\":\"org.example.copy\",\"name\":\"Copy\"}},\"grants\":{grants}}}"
         );
@@ -259,6 +259,22 @@ fn only_a_live_resident_with_a_grant_can_copy_text() {
                 Ok(()) => assert!(granted),
                 Err(error) => assert!(!granted && error.to_string().contains("clipboard.write")),
             }
+        }
+        if granted {
+            let data = crate::root().join("apple/tool/tests/canvas/resident/data");
+            crate::tests::link_directory(data, app.path().join("data")).unwrap();
+            let canvas = source.replace(
+                "    button",
+                "    column:\n      canvas surface=rectangle(2, \"red\")\n      button",
+            );
+            fs::write(&entry, canvas).unwrap();
+            let refusal = Resident::preflight_interactive("copy", app.path())
+                .unwrap_err()
+                .to_string();
+            assert!(
+                refusal.contains("Canvas host") && refusal.contains("Remove the Canvas drawer"),
+                "{refusal}"
+            );
         }
     }
     fs::write(entry, "component App:\n  view:\n    text \"Diary\"\n").unwrap();

@@ -184,7 +184,7 @@ pub(in crate::build) fn adapter(
         let decode = match op.args.as_slice() {
             [field] if !field.optional && matches!(field.ty, TypeRef::Bytes { .. }) => {
                 let key = &field.name;
-                let label = codegen::swift_member(key);
+                let label = codegen::swift_label(key);
                 format!("{arg}({label}: try await ExactByteLayout.argument(bytes, named: {key:?}))")
             }
             _ => format!(

@@ -16,6 +16,9 @@ final class Observe: XCTestCase {
     }
 
     XCTAssertTrue(app.buttons["copy"].waitForExistence(timeout: 20))
+    let previous = board.changeCount
+    press("unreadable", expecting: "INVALID_PNG")
+    XCTAssertEqual(board.changeCount, previous)
     press("copy", expecting: "Copied")
     XCTAssertTrue(board.contains(pasteboardTypes: ["public.png"]))
     XCTAssertFalse(board.hasStrings)
