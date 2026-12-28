@@ -194,6 +194,8 @@ fn an_apple_update_with_another_numbered_table_is_refused() {
     for (prefix, what) in [
         (IOS_ROUTES, "route settings"),
         (MAC_ROUTES, "route settings"),
+        (IOS_WORLDS, "canvas worlds"),
+        (MAC_WORLDS, "canvas worlds"),
     ] {
         let own = &["a"][..];
         for (installed, listed, taken) in [

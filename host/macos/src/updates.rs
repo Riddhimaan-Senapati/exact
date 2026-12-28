@@ -1,6 +1,10 @@
 //! The delegate pins one generation for all windows, including the embedded fallback.
 
-use exact_apple_tool::{build::delivery, swift_sources};
+use exact_apple_tool::build::{delivery, world_table_name};
+use exact_apple_tool::swift_sources;
+
+/// The world of a `canvas` that names none.
+pub(crate) const DEFAULT_WORLD: &str = "world";
 
 /// Selection flags that shape the build or the window, not what a plan can call. `styled_measure`
 /// follows the archive choice that the core flags already name. A native store or data actor
@@ -11,8 +15,8 @@ const BUILD_ONLY: &str =
 
 /// The final selection's features that a delivered plan can need, the engine's native tables,
 /// which the core link emits only for a build with native hints, and the files that the plan's
-/// numbers point into: drawings come from the release, the font table and the route settings have
-/// to be the installed ones.
+/// numbers point into: drawings come from the release, the font table, the route settings and the
+/// worlds of canvases have to be the installed ones.
 pub(crate) fn host_features(
     selected: &super::SelectedPlan,
     plan: &exact_plan::Plan,
@@ -33,12 +37,16 @@ pub(crate) fn host_features(
     let fonts = fonts.flatten();
     let routes = numbered_settings(selected);
     let routes = delivery::table_name("routes#", &routes);
+    let worlds = selected
+        .worlds
+        .then(|| world_table_name("worlds:", plan, DEFAULT_WORLD));
     linked
         .map(str::to_owned)
         .chain(bits.map(|bit| format!("tables.{bit}")))
         .chain(vectors)
         .chain(fonts.map(|table| delivery::font_table(&table)))
         .chain(routes)
+        .chain(worlds.flatten())
         .collect()
 }
 
@@ -237,4 +245,32 @@ component Home:
         assert_eq!(installed, name(&text));
     }
     assert_eq!(name("component App:\n  view:\n    text \"Hello\"\n"), None);
+}
+
+#[test]
+fn an_update_names_the_canvas_worlds_that_the_app_holds_by_number() {
+    let source = r#"component App:
+  view:
+    column:
+      canvas surface=garden()
+      canvas surface=arena()
+      text "Below"
+"#;
+    let name = |source: &str, worlds: bool| {
+        let plan = contract::compile(source).unwrap();
+        let config = crate::MacosAppConfig::defaults_for("game");
+        let mut selected = crate::select::select_for_plan(&plan, &config, true);
+        selected.worlds = worlds;
+        let features = host_features(&selected, &plan);
+        features
+            .into_iter()
+            .find(|name| name.starts_with("worlds:"))
+    };
+    let installed = name(source, true);
+    assert!(installed.is_some());
+    assert_eq!(name(source, false), None);
+    let above = source.replace("column:\n", "column:\n      text \"New\"\n");
+    assert_ne!(installed, name(&above, true));
+    let text = source.replace("Below", "Under");
+    assert_eq!(installed, name(&text, true));
 }

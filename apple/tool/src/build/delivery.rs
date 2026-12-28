@@ -296,7 +296,11 @@ fn route_settings(plan: &exact_plan::Plan) -> Option<String> {
 
 /// The name of a table that a build compiles into the app, or nothing for an empty one.
 pub fn table_name(prefix: &str, table: &str) -> Option<String> {
-    (!table.is_empty()).then(|| format!("{prefix}{:x}", Sha256::digest(table)))
+    (!table.is_empty()).then(|| format!("{prefix}{}", digest(table)))
+}
+
+pub(super) fn digest(bytes: impl AsRef<[u8]>) -> String {
+    format!("{:x}", Sha256::digest(bytes))
 }
 
 /// The parts of the drawing code that an app links only for its own drawings. Without one of them
@@ -352,6 +356,10 @@ pub(super) fn record_ios_needs(
         cfg.linked_capabilities
             .insert(format!("host.ios.v1.{}", drag_table(bundle)?));
     }
+    let worlds = publication::worlds(&manifest.json)?;
+    let shown = worlds.keys().next();
+    let shown = shown.and_then(|first| world_table_name(exact_delivery::IOS_WORLDS, plan, first));
+    cfg.linked_capabilities.extend(shown);
     let widgets = super::widgets::declared::digests(app_dir, manifest, plan)?;
     cfg.linked_capabilities.extend(widgets);
     let bytes = serde_json::to_vec(&cfg)?;
@@ -369,7 +377,7 @@ pub fn check_ios_update(
     manifest: &exact_delivery::BundleManifest,
 ) -> std::result::Result<(), String> {
     use exact_apple_stamp::vectors::bake;
-    use exact_delivery::{IOS_ROUTES, IOS_VECTORS, VECTORS};
+    use exact_delivery::{IOS_ROUTES, IOS_VECTORS, IOS_WORLDS, VECTORS};
     const COPY: &str = "Copy linked_capabilities from delivery.json and the assets from delivery-assets.json, both in the app that the candidate was built as.";
     let needs = ios_needs(plan);
     let listed = &manifest.linked_capabilities;
@@ -406,6 +414,15 @@ pub fn check_ios_update(
     }
     if names.next().is_none() && prior.and_then(route_settings) != settings {
         return Err(format!("The update has other route settings than the recovery release and does not list them. An installed app would give a route the split widths or sheet of another one. Ship a new binary. {COPY}"));
+    }
+    // Only the app.json tells a world from a canvas that the app draws, so a missing name passes.
+    let canvases = super::world::canvas_digest(plan);
+    let own = |name: &str| name.rsplit('#').next() == canvases.as_deref();
+    let mut worlds = listed.iter().filter(|name| name.starts_with(IOS_WORLDS));
+    if let Some(name) = worlds.find(|name| !own(name)) {
+        return Err(format!(
+            "The update lists {name}, the canvas worlds of another plan. {COPY}"
+        ));
     }
     let kept = |name: &str| {
         prior.is_some_and(|prior| match name == IOS_VECTORS {

@@ -680,10 +680,17 @@ pub const IOS_ACTIVITY: &str = "host.ios.v1.activity:";
 pub const IOS_ROUTES: &str = "host.ios.v1.routes#";
 /// The same for a Mac build.
 pub const MAC_ROUTES: &str = "host.macos.v1.routes#";
+/// Begins the world that an iOS build shows in a `canvas` that names none, `#` and the digest of
+/// the names of the others by their place in the plan. An app without worlds has no name.
+pub const IOS_WORLDS: &str = "host.ios.v1.worlds:";
+/// The same for a Mac build.
+pub const MAC_WORLDS: &str = "host.macos.v1.worlds:";
 /// Tables that an app holds by the numbers of its own plan, and what a refusal calls them.
-const NUMBERED_TABLES: [(&str, &str); 2] = [
+const NUMBERED_TABLES: [(&str, &str); 4] = [
     ("route settings", IOS_ROUTES),
     ("route settings", MAC_ROUTES),
+    ("canvas worlds", IOS_WORLDS),
+    ("canvas worlds", MAC_WORLDS),
 ];
 pub const IOS_FILES: [HostFile; 1] = [HostFile {
     feature: IOS_VECTORS,
