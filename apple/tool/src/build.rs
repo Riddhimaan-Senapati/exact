@@ -886,7 +886,7 @@ fn build_at(
                     back_history: hooks.back_history || own.config.playback.picture,
                     live_routes: hooks.live_routes(),
                     dialog_owner,
-                    core_in_app: navigation && own.is_core(),
+                    core_in_app: hooks.in_app_abi,
                     styled: text_styles,
                     worker: worker_engine,
                 },

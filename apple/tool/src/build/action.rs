@@ -94,7 +94,7 @@ fn embedded_host_selects_presenters_without_a_second_application() {
     let out = app.path().join("host");
     fs::write(
         &entry,
-        "component App:\n  view:\n    column:\n      input aria-label=\"Title\"\n      image \"symbol:book\" alt=\"\"\n",
+        "routes nav:\n  home \"/\"\ncomponent App:\n  view:\n    column:\n      input aria-label=\"Title\"\n      image \"symbol:book\" alt=\"\"\n",
     )
     .unwrap();
     let (plan, map) = contract::compile_path_all(&entry, true).unwrap();
@@ -119,6 +119,8 @@ fn embedded_host_selects_presenters_without_a_second_application() {
     }
     let links = fs::read_to_string(out.join("Links.swift")).unwrap();
     assert!(!links.contains("func appLinks("));
+    assert!(links.contains("take_window_intent"));
+    assert!(!links.contains("_in_app"));
     assert_eq!(
         links.matches("func exact_images_snapshot_source(").count(),
         1
