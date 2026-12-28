@@ -10,8 +10,13 @@
 //! A failed load refuses the presses held for it, keeps the drafts and is tried again
 //! (`data_split::RETRY`).
 use crate::{
-    control::Inert, control_emission::pick, events::unique_hook, plan::Plan, region_tx::TxDoc,
-    regions, routes::external_guard,
+    control::Inert,
+    control_emission::{choose, pick},
+    events::unique_hook,
+    plan::Plan,
+    region_tx::TxDoc,
+    regions,
+    routes::external_guard,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -172,9 +177,11 @@ pub(crate) const CLOSED: &str = "[inert],:disabled:not(fieldset)";
 /// The same for a press before the page wakes, which leaves a link to the browser.
 pub(crate) const CLOSED_OR_LINK: &str = "a,[inert],:disabled:not(fieldset)";
 
-/// Listens while the page sleeps. A form with a method is no form of the app: a script put it on the
-/// page, and the browser sends it. Waking would remove it.
-pub(crate) const LISTEN: &str = "on=(t,n,f)=>t.addEventListener(n,e=>e.target.closest?.('[method]')||f(e),sig)";
+/// Listens while the page sleeps, and passes each event with its target. The app's own forms have no
+/// `method`. One that has it was added by a script of the site: the browser sends it, and waking
+/// would remove it.
+pub(crate) const LISTEN: &str =
+    "on=(t,n,f)=>t.addEventListener(n,e=>e.target.closest?.('[method]')||f(e,e.target),sig)";
 
 /// Restore edits before the actions that read them. An event still on its way to a field
 /// needs no replay. A cancelled click needs the browser to run the button's command too.
@@ -224,26 +231,35 @@ wake=()=>load().then(fn=>{if(api)return api;aw=1;ac.abort();\
 api=fn(r,verifiedRegion,iu);\
 /*replay*/\
 return api;}),\
-mk=e=>{const t=e.target;if(t.matches(inp)){/*note*/go()}},\
+mk=(e,t)=>{if(t.matches(inp)){/*note*/go()}},\
 reload=()=>location.reload(),\
 tr=e=>e.navigationType==='traverse'&&wake().then(b=>b.onEntryChange(e),reload),nv=self.navigation;\
 on(r,'pointerdown',e=>{/*out*/pre(e,'a,'+btn+','+inp)});\
 on(r,'focusin',e=>pre(e,inp));\
 on(r,'input',mk);on(r,'change',mk);\
-on(r,'click',e=>{const t=e.target.closest(btn);if(!t||/*closed*/)return;/*point*/hold(e,0,t)});\
-on(r,'submit',e=>hold(e,1,e.target));\
+on(r,'click',(e,t)=>{if(!(t=t.closest(btn))||/*closed*/)return;/*point*/hold(e,0,t)});\
+on(r,'submit',(e,t)=>hold(e,1,t));\
 if(nv){\
-on(nv,'navigate',e=>{if(!r.isConnected||!e.canIntercept||e.hashChange||e.formData||e.downloadRequest!==null||!/^push|replace$/.test(e.navigationType))return;\
+on(nv,'navigate',e=>{if(!r.isConnected||!e.canIntercept||e.hashChange||e.formData||e.downloadRequest!==null||!/push|replace/.test(e.navigationType))return;\
 const a=e.sourceElement?.closest('a'),u=new URL(e.destination.url);\
 if(a?.matches('/*native-link*/')||u.origin!==location.origin)return;/*external*/\
 /*leave*/e.intercept({focusReset:'manual',scroll:/*scroll*/,async handler(){try{const b=await wake();e.signal.throwIfAborted();await b.runLink(e,u,a);}catch{e.signal.aborted||reload()}}});});\
 on(nv,'currententrychange',tr);\
 }else on(self,'popstate',()=>tr({navigationType:'traverse'}));\
-/\\?/.test(iu)&&go();\
+/*moved*/&&go();\
 })();";
     let script = script
         .replace("/*address*/", &crate::tx_opt::door_address(plan, true))
         .replace("/*listen*/", LISTEN)
+        .replace(
+            "/*moved*/",
+            // The markup cannot show a query or another stack.
+            choose(
+                crate::active::reached(plan).shows_stack(),
+                r"(/\?/.test(iu)||(nv?nv.currentEntry?.getState():history.state)?.router)",
+                r"/\?/.test(iu)",
+            ),
+        )
         .replace("/*held*/", HELD_EDITS)
         .replace(
             "/*closed*/",
