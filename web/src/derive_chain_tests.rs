@@ -103,6 +103,36 @@ fn a_page_holds_each_derive_of_a_long_chain_once() {
 }
 
 #[test]
+fn a_condition_beside_a_shared_component_visits_each_derive_once() {
+    let source = format!(
+        r#"component App:
+  state n: number = 1
+{}  action more:
+    n = n + 1
+  view:
+    column:
+      button "More" press=more
+      Mark(name="a")
+      Mark(name="b")
+      if d{LINKS} > 0:
+        text "Positive"
+component Mark(name: string):
+  view:
+    text name
+"#,
+        doubled(LINKS)
+    );
+    let plan = contract::compile(&source).unwrap();
+    let plan = Plan::new(&plan);
+    assert!(!plan.component_defs.is_empty());
+    // The regions of the component come first.
+    let condition = plan.regions.iter().last().unwrap();
+    assert_eq!(crate::bindings::constant_arm(&plan, condition), None);
+    // The search reads the condition and each derive once. The evaluation then reads the condition.
+    assert_eq!(plan.facts.publication_work.body_visits.get(), LINKS + 1 + 1);
+}
+
+#[test]
 fn the_witness_leaves_out_a_body_that_repeats_its_derives() {
     // A conjunction prints its first operand once, however many tests follow it.
     let tests = (0..24).map(|i| format!("d1 != {i}")).collect::<Vec<_>>();

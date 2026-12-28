@@ -923,6 +923,8 @@ fn visit_bodies(
             continue;
         }
         *seen = bodies.walk;
+        #[cfg(test)]
+        crate::census::record_visit(&plan.facts.publication_work.body_visits);
         emit(ops, inputs, &mut pending);
     }
     plan.facts.bodies.set(bodies);
