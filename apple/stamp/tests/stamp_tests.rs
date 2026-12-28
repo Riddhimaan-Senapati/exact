@@ -275,6 +275,37 @@ fn seeded_unknown_manifest_key_fails_closed_at_every_scope() {
 }
 
 #[test]
+fn only_hatches_handled_on_ios_require_a_native_host() {
+    let app = TempDir::new().unwrap();
+    let root = app.path();
+    fs::write(
+        root.join("app.contract"),
+        "component App:\n  view:\n    column hatch=\"swatch\":\n      text \"Hi\"\n",
+    )
+    .unwrap();
+    for (hatches, native) in [
+        (serde_json::json!({"swatch":["android"]}), false),
+        (serde_json::json!({"swatch":["android","ios"]}), true),
+        (serde_json::json!(["swatch"]), true),
+    ] {
+        let meta = serde_json::json!({
+            "app": {"id":"org.example.swatch","name":"Swatch"},
+            "hatches": hatches,
+        });
+        fs::write(root.join("app.json"), meta.to_string()).unwrap();
+        for sdk in [SdkTarget::Device, SdkTarget::Simulator] {
+            let plan = classify_template(root, sdk, &HostPackManifest::default_for(sdk));
+            assert_eq!(plan.stampable, !native, "{sdk:?} {meta} {plan:?}");
+            assert!(!plan.module_link);
+            assert_eq!(
+                plan.native_reasons.iter().any(|r| r.kind == "native_hatch"),
+                native
+            );
+        }
+    }
+}
+
+#[test]
 fn seeded_native_blockers_and_raw_entitlements_refused() {
     let manifest = HostPackManifest::default_for(SdkTarget::Device);
     let cases = [
