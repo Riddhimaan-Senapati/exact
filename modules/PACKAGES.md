@@ -725,10 +725,18 @@ for more than 1 MiB of text.
 | Android 12 and later | A notice that the app pasted from the clipboard |
 | Web | A question or a paste button, as the browser decides |
 
-If the person does not allow it, the call fails and `failure(pasted)?.code` is
-`PermissionDenied` on iOS and macOS, and `PERMISSION_DENIED` on the web. On
-Linux, a read fails after five seconds when the app that copied the text does
-not answer, and the app can open a dialog, copy or read again meanwhile.
+If the person denies a read, `failure(pasted)?.code` is `PermissionDenied`
+on iOS, macOS and the web. To handle older web builds too, accept both
+spellings in the component that declares `pasted`.
+
+```contract
+  derive code = failure(pasted)?.code ?? ""
+  derive denied = code == "PermissionDenied" || code == "PERMISSION_DENIED"
+```
+
+A denied web write still gives `PERMISSION_DENIED`. On Linux a read fails
+after five seconds if the app that copied the text does not answer. Meanwhile
+the app can open a dialog, copy or read again.
 
 On some Macs the iOS simulator cannot show the question, and the call fails
 at once. After the first try, open Settings in the simulator, choose Apps,
@@ -779,9 +787,10 @@ macOS the title goes with that address, as its `public.url-name`. The call
 fails for an address without a scheme, or with a space in it. The code is
 `invalidArgument` on iOS and macOS, and `INVALID_URL` on Linux and the web.
 
-On Linux, the calls of a press run in their order, so its last write stays on
-the clipboard. On the other hosts, make one copy per press. If you make two,
-either can be the one that stays.
+On Linux and the web, writes from one press run in order. The last successful
+write stays on the clipboard. For example, `writeHtml` followed by `writeText`
+leaves only plain text. On other hosts, make one copy per press. If you make
+two, either can be the one that stays.
 
 ```contract
 use writeHtml, writeUrl from "@exact/clipboard"

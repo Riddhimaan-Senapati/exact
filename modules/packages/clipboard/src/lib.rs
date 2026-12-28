@@ -306,7 +306,7 @@ pub fn schema() -> ModuleSchema {
                 result: TypeRef::Named {
                     name: "ClipboardText".into(),
                 },
-                // The Apple hosts answer with the first, the web with the second.
+                // Older web builds use the second spelling. Tests can inject either.
                 errors: vec!["PermissionDenied".into(), "PERMISSION_DENIED".into()],
                 resources: vec![ResourceKey::new(PACKAGE_ID, "pasteboard")],
                 coordinators: vec![],
