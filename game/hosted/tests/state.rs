@@ -34,6 +34,11 @@ impl Game for Example {
         });
     }
     fn tick(world: &mut World, input: &Input, _: &()) {
+        #[cfg(exact_game_two_contacts)]
+        for (slot, p) in input.player(Player(0)).contacts() {
+            world.resource_mut::<Hud>().label +=
+                &format!(" {slot:?}/{:?}/{}", p.phase, p.position[0] / 64);
+        }
         for message in input.messages() {
             if message.topic != "app" && message.topic != "other" {
                 continue;
@@ -376,6 +381,59 @@ fn paused_greybox_keeps_inputs_waiting_without_acknowledging() {
         assert_eq!(answer.inputs, Counts::default());
         assert_eq!(answer.occupancy.entries, 2);
         assert_eq!(answer.next, Next::Rest);
+    }
+}
+
+#[cfg(exact_game_two_contacts)]
+#[test]
+fn pending_contacts_end_at_their_last_positions_before_a_focus_save() {
+    use ContactSlot::{First, Second};
+    use PointerPhase::{Down, Move, Up};
+    let mut host = world();
+    attach(&mut host);
+    draw(&mut host, 0);
+    let before = host.capture(WallTime(1)).unwrap();
+    // The move arrives before the tap, but has a later stamp.
+    for (slot, phase, x) in [
+        (First, Down, 1),
+        (First, Move, 4),
+        (Second, Down, 2),
+        (Second, Up, 3),
+        (Second, Down, 6), // Already out of focus.
+    ] {
+        let sample = exact_game_session::At {
+            view: VIEW,
+            at: [x as f64, 0.],
+            origin: [0.; 2],
+            ratio: 1.,
+            phase,
+        };
+        host.admit(HostInput::Device {
+            at: HostTime(PERIOD + x),
+            event: DeviceEvent::Contact(slot, sample),
+        })
+        .unwrap();
+    }
+    // A completed turn leaves these unplayed samples in the live queue.
+    assert_eq!(host.capture(WallTime(1)).unwrap(), before);
+    host.admit(HostInput::Focus {
+        at: HostTime(PERIOD + 5),
+        focused: false,
+    })
+    .unwrap();
+    let save = host.save(WallTime(1)).unwrap();
+    let mut cold = world();
+    cold.load_on_mount(&save, WallTime(1)).unwrap();
+    attach(&mut cold);
+    draw(&mut cold, 0);
+    for host in [&mut host, &mut cold] {
+        draw(host, 1);
+        let sim = host.session().sim().unwrap();
+        assert_eq!(
+            sim.world().resource::<Hud>().label,
+            "warm First/Down/1 Second/Down/2 Second/Up/3 First/Move/4 First/Cancel/4"
+        );
+        assert!(sim.contact_cancellations().is_empty());
     }
 }
 

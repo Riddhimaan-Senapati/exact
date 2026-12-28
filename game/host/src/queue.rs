@@ -83,6 +83,12 @@ impl<E> InputQueue<E> {
         self.waiting.is_empty()
     }
 
+    /// Pending input in tick order, with restored posts ahead of new input.
+    pub fn ordered(&mut self) -> &[(HostTime, Message<E>)] {
+        self.waiting[self.carried..].sort_by_key(|(at, _)| *at);
+        &self.waiting
+    }
+
     /// Mark physical samples released, retaining their tape entries and acknowledgements.
     pub fn release_devices(&mut self, physical: impl Fn(&E) -> bool) {
         for (_, message) in &mut self.waiting {
@@ -96,10 +102,9 @@ impl<E> InputQueue<E> {
     /// on its first tick and consume capacity, but owe no stamps to its new host.
     pub fn snapshot(&mut self) -> Result<Vec<u8>, Refusal> {
         self.live()?;
-        self.waiting[self.carried..].sort_by_key(|(at, _)| *at);
         // The high bit distinguishes these entries from the original post-only format.
         let mut out = vec![0x80];
-        for (_, message) in &self.waiting {
+        for (_, message) in self.ordered() {
             let length = match message {
                 Message::Post(text) => text.len() as u32,
                 Message::Focus(focused) => u32::MAX - u32::from(*focused),
@@ -230,7 +235,7 @@ impl<E> InputQueue<E> {
         if k == 0 {
             return Ok(inputs);
         }
-        self.waiting[self.carried..].sort_by_key(|(at, _)| *at);
+        self.ordered();
         let mut end = self.carried;
         let mut start = 0;
         for offset in 1..=k {
