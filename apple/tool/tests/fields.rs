@@ -174,18 +174,21 @@ fn keyboard_context_restores_each_role_on_the_next_card() -> Result<()> {
     )?;
     let mut device = Simulator::fresh_named(&format!("keyboard-roles-{}", std::process::id()))?;
     let result = (|| {
-        exact_apple_tool::simulator::simctl(&["bootstatus", &device.id, "-b"])?;
-        exact_apple_tool::simulator::simctl(&[
+        use exact_apple_tool::simulator::simctl;
+        // The simulator installs the keyboards for its preferred languages at boot.
+        simctl(&[
             "spawn",
             &device.id,
             "defaults",
             "write",
             "NSGlobalDomain",
-            "AppleKeyboards",
+            "AppleLanguages",
             "-array",
-            "en_US@sw=QWERTY;hw=Automatic",
-            "ja_JP-Kana@sw=Kana;hw=Automatic",
+            "en-US",
+            "ja-US",
         ])?;
+        simctl(&["shutdown", &device.id])?;
+        simctl(&["bootstatus", &device.id, "-b"])?;
         device.install(&product)?;
         xctest::ui::run_xctest(
             &device,

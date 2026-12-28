@@ -59,13 +59,16 @@ final class Observe: XCTestCase {
     func choose(_ key: String, in field: XCUIElement) {
       field.tap()
       XCTAssertTrue(board.waitForExistence(timeout: 5))
-      if !visibleKey(key).exists { field.typeKey(XCUIKeyboardKey.space, modifierFlags: .control) }
+      // Romaji also has a Q key. Choose each layout by name.
+      app.buttons["Next keyboard"].press(forDuration: 1)
+      app.cells[key == "か" ? "日本語かな" : "English (US)"].tap()
       expect(key)
     }
     XCTAssertTrue(word.waitForExistence(timeout: 10))
     choose("か", in: word)
     choose("q", in: definition)
     app.buttons["Next"].tap()
+    XCTAssertEqual(word.value as? String, "花")
     word.tap()
     expect("か")
     definition.tap()
