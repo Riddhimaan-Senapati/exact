@@ -57,6 +57,21 @@ final class SceneNativeViewContainer: ExactNativeView {
       return scroll
     }
 
+    #if NAV_CHROME
+      fileprivate var pendingPage: PendingPage? {
+        get { objc_getAssociatedObject(self, PendingPage.key) as? PendingPage }
+        set {
+          objc_setAssociatedObject(
+            self, PendingPage.key, newValue, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        }
+      }
+
+      override func willRemoveSubview(_ subview: UIView) {
+        pendingPage = nil
+        super.willRemoveSubview(subview)
+      }
+    #endif
+
     // Only the mounted view can claim a touch. Leave the rest to siblings below.
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
       let hit = super.hitTest(point, with: event)
@@ -333,39 +348,45 @@ extension SessionView {
 
   #if NAV_CHROME
     // WebKit publishes a fitting document before the real page. Selecting it then can
-    // collapse the title at the top. Wait for vertical travel, then check the live route
-    // again so a newly named Contract scroller still wins.
+    // collapse the title at the top. Wait on the mounted widget, which can move
+    // between route roots, then let the live route choose its scroller again.
     @MainActor private final class PendingPage {
-      private static let key = unsafeBitCast(PendingPage.self, to: UnsafeRawPointer.self)
+      static let key = unsafeBitCast(PendingPage.self, to: UnsafeRawPointer.self)
+      weak var view: UIScrollView?
+      weak var session: SessionView?
+      private weak var container: SceneNativeViewContainer?
+      private var observations: [NSKeyValueObservation] = []
 
-      private static func scrolls(_ view: UIScrollView) -> Bool {
+      static func scrolls(_ view: UIScrollView) -> Bool {
         let inset = view.adjustedContentInset
-        return view.bounds.height > 0
-          && view.contentSize.height > max(0, view.bounds.height - inset.top - inset.bottom)
+        let height = view.bounds.height - inset.top - inset.bottom
+        return view.bounds.height > 0 && height > 0 && view.contentSize.height > height
       }
 
-      static func ready(_ view: UIScrollView, under root: UIView, in session: SessionView) -> Bool {
-        if scrolls(view) { return true }
-        if objc_getAssociatedObject(view, key) == nil {
-          let changed = { [weak view, weak root, weak session] in
-            DispatchQueue.main.async {
-              guard let view, scrolls(view), objc_getAssociatedObject(view, key) != nil else {
-                return
-              }
-              objc_setAssociatedObject(view, key, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-              guard let root, view.isDescendant(of: root) else { return }
-              session?.applyNavigationChrome(changed: true, coverage: [])
-            }
-          }
-          let observations = [
-            view.observe(\.contentSize) { _, _ in changed() },
-            view.observe(\.bounds, options: .old) { scroll, change in
-              if change.oldValue?.height != scroll.bounds.height { changed() }
-            },
-          ]
-          objc_setAssociatedObject(view, key, observations, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+      init(_ view: UIScrollView, _ container: SceneNativeViewContainer, _ session: SessionView) {
+        self.view = view
+        self.container = container
+        self.session = session
+        observations = [
+          view.observe(\.contentSize) { [weak self] _, _ in self?.changed() },
+          view.observe(\.contentInset) { [weak self] _, _ in self?.changed() },
+          view.observe(\.safeAreaInsets, options: [.old, .new]) { [weak self] _, change in
+            if change.oldValue != change.newValue { self?.changed() }
+          },
+          view.observe(\.contentInsetAdjustmentBehavior) { [weak self] _, _ in self?.changed() },
+          view.observe(\.bounds, options: .old) { [weak self] scroll, change in
+            if change.oldValue?.height != scroll.bounds.height { self?.changed() }
+          },
+        ]
+      }
+
+      nonisolated func changed() {
+        DispatchQueue.main.async { [weak self] in
+          guard let self, let container, let view, Self.scrolls(view) else { return }
+          container.pendingPage = nil
+          guard container.contentScrollView === view else { return }
+          session?.applyNavigationChrome(changed: true, coverage: [])
         }
-        return false
       }
     }
   #endif
@@ -373,22 +394,29 @@ extension SessionView {
   // Select the lone page scroller. Leave mixed layouts to UIKit or navigationScroll.
   @MainActor func nativeRootScrollView(_ session: SessionView, _ root: UIView?) -> UIScrollView? {
     guard let root, !(root is UIScrollView) else { return nil }
-    var candidate: UIScrollView?
-    if let container = root as? SceneNativeViewContainer {
-      candidate = container.contentScrollView
-    } else {
+    var owner = root as? SceneNativeViewContainer
+    var candidate = owner?.contentScrollView
+    if owner == nil {
       for view in root.subviews where affectsNativeRootScroll(session, view) {
         if view is UIScrollView { return nil }
-        guard let scroll = (view as? SceneNativeViewContainer)?.contentScrollView else { continue }
+        guard let container = view as? SceneNativeViewContainer,
+          let scroll = container.contentScrollView
+        else { continue }
         if candidate != nil { return nil }
+        owner = container
         candidate = scroll
       }
     }
     #if NAV_CHROME
-      if let candidate, !(candidate.superview is SceneNativeViewContainer),
-        !PendingPage.ready(candidate, under: root, in: session)
-      {
-        return nil
+      if let owner, let candidate, candidate !== owner.instance?.view {
+        if !PendingPage.scrolls(candidate) {
+          let pending = owner.pendingPage
+          if pending?.view !== candidate || pending?.session !== session {
+            owner.pendingPage = PendingPage(candidate, owner, session)
+          }
+          return nil
+        }
+        owner.pendingPage = nil
       }
     #endif
     return candidate

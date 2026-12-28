@@ -141,7 +141,7 @@ fn chrome_nominates_lone_native_root_scroll_and_refuses_drop_seed() -> Result<()
             ),
             (
                 "select-before-content",
-                "!PendingPage.ready(candidate, under: root, in: session)",
+                "!PendingPage.scrolls(candidate)",
                 "false",
                 "selected a fitting document",
             ),
@@ -153,9 +153,27 @@ fn chrome_nominates_lone_native_root_scroll_and_refuses_drop_seed() -> Result<()
             ),
             (
                 "ignore-late-content",
-                "view.observe(\\.contentSize) { _, _ in changed() },",
+                "view.observe(\\.contentSize) { [weak self] _, _ in self?.changed() },",
                 "",
-                "late content missed the new navigationScroll",
+                "missed late content after reparenting",
+            ),
+            (
+                "ignore-content-inset",
+                "view.observe(\\.contentInset) { [weak self] _, _ in self?.changed() },",
+                "",
+                "missed the content inset change",
+            ),
+            (
+                "ignore-safe-area",
+                "change.oldValue != change.newValue",
+                "false",
+                "missed the safe area change",
+            ),
+            (
+                "allow-empty-viewport",
+                "&& height > 0 &&",
+                "&&",
+                "selected a page with no visible height",
             ),
             (
                 "accept-foreign-scroller",

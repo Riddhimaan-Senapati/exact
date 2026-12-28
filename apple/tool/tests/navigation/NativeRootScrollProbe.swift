@@ -166,6 +166,10 @@ private final class BarScroll: UIScrollView {
   var band: CGFloat = 13
   var fingerDown = false
   override var isTracking: Bool { fingerDown }
+  dynamic override var safeAreaInsets: UIEdgeInsets {
+    get { adjustedContentInset }
+    set { band = newValue.top }
+  }
   override var adjustedContentInset: UIEdgeInsets {
     UIEdgeInsets(top: band, left: 0, bottom: 0, right: 0)
   }
@@ -343,6 +347,48 @@ struct NativeRootScrollProbeMain {
     nested.bounds.size.height = 390
     await afterLayout()
     check(routeVC.topSetCalls.last! === nested, "missed a shorter viewport")
+
+    // Replace the route's backing view while the same document is loading.
+    let backing = UIView(frame: routeRoot.bounds)
+    routeRoot.addSubview(backing)
+    backing.addSubview(cPlain)
+    host.views[10] = backing
+    nested.bounds.size.height = 600
+    host.applyNavigationChrome(changed: true, coverage: [])
+    routeRoot.addSubview(cPlain)
+    host.views[10] = nil
+    backing.removeFromSuperview()
+    host.applyNavigationChrome(changed: true, coverage: [])
+    nested.contentSize.height = 601
+    await afterLayout()
+    check(routeVC.topSetCalls.last! === nested, "missed late content after reparenting")
+
+    nested.contentSize.height = 400
+    nested.contentInset.bottom = 600
+    host.applyNavigationChrome(changed: true, coverage: [])
+    check(routeVC.topSetCalls.last! == nil, "selected a page with no visible height")
+    nested.contentInset.bottom = 0
+    host.applyNavigationChrome(changed: true, coverage: [])
+    await afterLayout()
+    nested.contentInset.bottom = 201
+    await afterLayout()
+    check(routeVC.topSetCalls.last! === nested, "missed the content inset change")
+
+    nested.contentInset.bottom = 0
+    host.applyNavigationChrome(changed: true, coverage: [])
+    let replacement = BarScroll(frame: nested.frame)
+    replacement.contentSize = nested.contentSize
+    page.box.addSubview(replacement)
+    page.nominated = replacement
+    host.applyNavigationChrome(changed: true, coverage: [])
+    let calls = routeVC.topSetCalls.count
+    nested.contentSize.height = 601
+    await afterLayout()
+    check(routeVC.topSetCalls.count == calls, "replaced scroller refreshed the bar")
+    replacement.safeAreaInsets.top = 201
+    await afterLayout()
+    check(routeVC.topSetCalls.last! === replacement, "missed the safe area change")
+    page.nominated = nested
     host.views[10] = cPlain
     host.applyNavigationChrome(changed: true, coverage: [])
     check(routeVC.topSetCalls.last! === nested, "direct widget lost its nominated scroller")
