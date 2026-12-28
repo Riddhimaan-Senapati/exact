@@ -1120,10 +1120,23 @@ fn measure(view: &Widget, load: &Rc<Load>) {
                 if (!innerWidth || !Number.isFinite(devicePixelRatio)) return NaN;
                 const body = document.body;
                 if (!body) return 1 / innerWidth;
-                const bottom = parseFloat(getComputedStyle(body).marginBottom) || 0;
-                const height = body.getBoundingClientRect().top + scrollY
-                    + Math.max(body.scrollHeight, body.offsetHeight) + bottom;
-                return Math.max(1, Math.ceil(height)) / innerWidth;
+                const root = document.documentElement;
+                const margin = node => parseFloat(getComputedStyle(node).marginBottom) || 0;
+                const box = body.getBoundingClientRect();
+                let bottom = box.top + Math.max(box.height, body.clientTop + body.scrollHeight)
+                    + margin(body);
+                // The root includes collapsed margins and floats. A viewport-sized root
+                // would keep the frame from shrinking after a width change.
+                const style = root.computedStyleMap?.();
+                if (style && String(style.get("height")) === "auto" && !parseFloat(style.get("min-height"))) {
+                    bottom = Math.max(bottom, root.getBoundingClientRect().bottom + margin(root));
+                }
+                if (!box.height) {
+                    for (const child of body.children) {
+                        bottom = Math.max(bottom, child.getBoundingClientRect().bottom);
+                    }
+                }
+                return Math.max(1, Math.ceil(scrollY + bottom)) / innerWidth;
             })()"#,
             Some("exact.measure"),
         );

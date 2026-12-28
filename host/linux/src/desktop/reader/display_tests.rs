@@ -189,15 +189,9 @@ fn seeded_documents_show_between_native_text_and_talk_with_the_app() {
         input(&window, Some((&deck, 300., 60.)), &["click", "1"]).await;
         says("Said press").await;
 
-        let press = |name: &str| {
-            let mut found = widgets(&window).into_iter();
-            let button =
-                found.find(|w| w.is::<gtk4::Button>() && widget_text(w).as_deref() == Some(name));
-            button.unwrap().downcast::<gtk4::Button>().unwrap()
-        };
-        press("Post").emit_clicked();
+        button(&window, "Post").emit_clicked();
         says("Said heard hello").await;
-        press("Again").emit_clicked();
+        button(&window, "Again").emit_clicked();
         says("Loads 2").await;
 
         // Tab goes from the passive page into the field of the other one, and out again.
@@ -206,7 +200,7 @@ fn seeded_documents_show_between_native_text_and_talk_with_the_app() {
         says("Said focus").await;
         input(&window, None, &["key", "x"]).await;
         says("Said typed").await;
-        let post = press("Post");
+        let post = button(&window, "Post");
         input(&window, None, &["key", "Tab"]).await;
         until("Tab leaves the page", || post.has_focus()).await;
         input(&window, None, &["key", "shift+Tab"]).await;
@@ -225,7 +219,7 @@ fn seeded_documents_show_between_native_text_and_talk_with_the_app() {
         .await;
         until("the page scrolls", || top() < before).await;
 
-        press("Finish").emit_clicked();
+        button(&window, "Finish").emit_clicked();
         says("Said closed").await;
         done.set(true);
         window.close();
@@ -238,15 +232,13 @@ fn seeded_documents_show_between_native_text_and_talk_with_the_app() {
 #[gtk4::test]
 #[ignore = "requires an isolated display with WebKitGTK 6"]
 fn a_frame_that_asks_for_the_height_of_its_document_gets_what_it_has_without_asking() {
-    let page = |height| {
-        format!("data:text/html,<style>body{{margin:0;height:{height}px}}</style>{height}")
-    };
     let frame = r#"iframe page sandbox="" width=300 max-height=240"#;
     let source = format!(
         "component App:\n  state page = \"{}\"\n  action grow:\n    page = \"{}\"\n  action fill:\n    page = \"{}\"\n  view:\n    column align-items=\"start\":\n      {frame}\n      {frame} frame-sizing=\"content-height\"\n      button \"Grow\" press=grow\n      button \"Fill\" press=fill\n",
-        page(60),
-        page(180),
-        page(480),
+        "data:text/html,<style>body{margin:0;height:60px}</style>60",
+        // Each paragraph is 66 px tall. The collapsed margins leave three gaps of 16 px.
+        "data:text/html,<style>p{height:66px;margin:16px 0}</style><p>Hello</p><p>A long message.</p>",
+        "data:text/html,<style>body{margin:0;height:480px}</style>480",
     );
     let plan = contract::compile(&source).unwrap();
     let root = tempfile::tempdir().unwrap();
@@ -261,11 +253,7 @@ fn a_frame_that_asks_for_the_height_of_its_document_gets_what_it_has_without_ask
         let window = window().unwrap();
         for (press, height) in [(None, 60), (Some("Grow"), 180), (Some("Fill"), 240)] {
             if let Some(name) = press {
-                let mut found = widgets(&window).into_iter();
-                let button = found
-                    .find(|w| w.is::<gtk4::Button>() && widget_text(w).as_deref() == Some(name));
-                let button = button.unwrap().downcast::<gtk4::Button>().unwrap();
-                button.emit_clicked();
+                button(&window, name).emit_clicked();
             }
             until("the height of the document in both frames", || {
                 let heights: Vec<_> = readers(&window).iter().map(Widget::height).collect();
@@ -281,9 +269,15 @@ fn a_frame_that_asks_for_the_height_of_its_document_gets_what_it_has_without_ask
     assert!(passed.get());
 }
 
-fn widget_text(widget: &Widget) -> Option<String> {
-    let label = widget.first_child()?.downcast::<Label>().ok()?;
-    Some(label.text().into())
+fn button(window: &Window, name: &str) -> gtk4::Button {
+    widgets(window)
+        .into_iter()
+        .find_map(|w| {
+            let button = w.downcast::<gtk4::Button>().ok()?;
+            let label = button.first_child()?.downcast::<Label>().ok()?;
+            (label.text() == name).then_some(button)
+        })
+        .unwrap()
 }
 
 /// A window with one page, whose worker approves everything.
