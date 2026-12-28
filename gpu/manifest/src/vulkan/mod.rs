@@ -10,9 +10,11 @@ const VERSION: u32 = 0x0001_0300;
 /// SPIR-V capability IDs that require `Capabilities::SHADER_F16` (`Float16`,
 /// `StorageBuffer16BitAccess`, `UniformAndStorageBuffer16BitAccess`).
 pub const F16_CAPABILITIES: [u32; 3] = [9, 4433, 4434];
-/// The capabilities the bake lets the translator declare.
-// Also permit dynamic and non-uniform sampled-image indexing on native heaps.
+/// The group operations (`GroupNonUniform` to `GroupNonUniformShuffleRelative`)
+/// that require `Capabilities::COMPUTE_SUBGROUPS`.
 const SUBGROUP_CAPABILITIES: std::ops::RangeInclusive<u32> = 61..=66;
+/// The capabilities the bake lets the translator declare. The indexing capabilities
+/// (29, 5301 and 5307) serve texture heaps.
 const CAPABILITIES: [u32; 12] = [1, 9, 29, 43, 44, 49, 50, 51, 4433, 4434, 5301, 5307];
 
 /// Returns `true` when `words` declares any F16 or 16-bit storage SPIR-V capability.

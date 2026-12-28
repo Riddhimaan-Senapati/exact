@@ -56,9 +56,10 @@ impl WgpuDevice {
         let mut textures = BTreeMap::new();
         for (index, c) in frame.commands.iter().enumerate() {
             let refused = match c {
-                Command::CopyBlocks { .. } => Some("block copies require native Metal or Vulkan".into()),
+                #[cfg(not(target_arch = "wasm32"))]
+                Command::CopyBlocks { .. } => Some("block copies require native Metal or Vulkan; fix: upload the blocks with WriteTexture".into()),
                 Command::CreateBindGroupLayout(_, entries) if entries.iter().any(|b| b.kind == BindingKind::TextureHeap) =>
-                    Some("texture heaps require native Metal or Vulkan".into()),
+                    Some("texture heaps require native Metal or Vulkan; fix: bind each texture array on its own".into()),
                 Command::CreateBuffer(_, d) => (d.size > max_bytes).then(|| {
                     format!(
                         "{} of {} bytes exceeds the device's limit of {max_bytes} bytes; fix: put at most {max_bytes} bytes in one buffer, counting everything that shares it",
@@ -73,6 +74,19 @@ impl WgpuDevice {
                 }),
                 Command::CreateTexture(h, d) | Command::CreateMipTexture(h, d, _) => {
                     textures.insert(h.index, d);
+                    if d.usage.contains(TextureUsage::STORAGE_BINDING)
+                        && matches!(d.format, Format::R8Unorm | Format::Rg16Float)
+                        && !self.raw.features()
+                            .contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES)
+                    {
+                        return Err(Refusal {
+                            command_index: index as u32,
+                            reason: format!(
+                                "{:?} storage textures are outside core WebGPU; fix: use Rgba16Float, Rgba8Unorm, R32Float or R32Uint",
+                                d.format
+                            ),
+                        });
+                    }
                     let limit = limits.max_texture_array_layers;
                     if d.array_layers() > limit {
                         return Err(Refusal {

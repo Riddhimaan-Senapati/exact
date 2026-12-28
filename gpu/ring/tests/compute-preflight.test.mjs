@@ -451,3 +451,20 @@ test('volume and array bindings keep their WebGPU dimensions', async () => {
       ['3d', '3d', '3d', '2d-array']);
   } finally { device.free(); }
 });
+
+test('a storage texture outside core WebGPU needs the device feature', async () => {
+  for (const name of ['R8Unorm', 'Rg16Float']) for (const features of [[], ['texture-formats-tier1']]) {
+    const gpu = makeComputeGpu(features);
+    let made = 0;
+    gpu.raw.createTexture = () => { made++; return { destroy() {} }; };
+    const device = new RingDevice(gpu.raw);
+    try {
+      device.submit_bytes(1n, encodeFrame({ commands: [
+        { name: 'CreateTexture', handle: h(1), desc: { size: { width: 4, height: 4 }, format: { name }, usage: 32, samples: { name: 'One' }, layers: 0 } },
+      ], bytes: new Uint8Array() }));
+      const replies = await drain(device);
+      assert.equal(made, features.length, show(replies));
+      if (!features.length) assert(show(replies).includes('texture-formats-tier1'), show(replies));
+    } finally { device.free(); }
+  }
+});

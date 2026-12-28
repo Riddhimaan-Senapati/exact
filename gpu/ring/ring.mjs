@@ -543,6 +543,7 @@ export class RingDevice {
       }
       if(c.name==='CreateTexture'||mipCommands&&c.name==='CreateMipTexture') {
         const d=c.desc,volume=!!(d.usage&64),side=Math.max(d.size.width,d.size.height,volume?d.layers:1);
+        if(computeCommands&&d.usage&32&&['R8Unorm','Rg16Float'].includes(d.format.name)&&!this.#raw.features?.has?.('texture-formats-tier1'))fail(`${d.format.name} storage needs texture-formats-tier1; fix: use Rgba16Float, Rgba8Unorm, R32Float or R32Uint`);
         if(volume&&(!d.layers||d.samples.tag!==1||d.usage&24||blockSize(d.format.name)>1||d.format.name==='Depth32Float'))fail('invalid volume texture');
         if(mipCommands) {
           d.mips=c.levels??1;

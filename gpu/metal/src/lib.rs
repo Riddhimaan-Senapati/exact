@@ -493,7 +493,7 @@ impl MetalDevice {
         self.completion = Some(observer);
     }
 
-    /// The two identity words preserve Metal’s complete 64-bit registry ID.
+    /// The two identity words preserve Metal's complete 64-bit registry ID.
     pub fn adapter_identity(&self) -> AdapterIdentity {
         self.adapter.clone()
     }
