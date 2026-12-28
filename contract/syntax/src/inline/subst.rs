@@ -512,7 +512,7 @@ pub(super) fn subst_stmts(
                 Stmt::Call {
                     action: names.get(action).cloned().unwrap_or_else(|| action.clone()),
                     args: args.iter().map(|a| subst_expr(a, s)).collect(),
-                    body: inner,
+                    body: inner.into(),
                     authored: *authored,
                     curried: *curried,
                     binding: *binding,

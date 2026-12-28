@@ -108,7 +108,7 @@ fn drop_send_payloads(body: &mut [Stmt]) {
                 }
                 Stmt::Call { body, .. } => {
                     if !body.is_empty() {
-                        stack.push(body.as_mut_slice());
+                        stack.push(std::sync::Arc::make_mut(body).as_mut_slice());
                     }
                 }
                 _ => {}

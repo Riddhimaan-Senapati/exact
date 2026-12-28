@@ -689,7 +689,7 @@ impl Rewriter<'_> {
                 // after every file is in one scope.
                 Stmt::Call { args, body, .. } => {
                     self.exprs(args)?;
-                    self.stmts(body)?;
+                    self.stmts(Arc::make_mut(body).as_mut_slice())?;
                 }
             }
         }

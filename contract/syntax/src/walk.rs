@@ -1052,42 +1052,36 @@ impl PartialEq for Stmt {
 
 impl Drop for Stmt {
     fn drop(&mut self) {
-        let mut work = Vec::new();
-        let take = |work: &mut Vec<Vec<Stmt>>, v: &mut Vec<Stmt>| {
-            if !v.is_empty() {
-                work.push(std::mem::take(v));
+        fn children(stmt: &mut Stmt, work: &mut Vec<Vec<Stmt>>) {
+            let mut take = |body: &mut Vec<Stmt>| {
+                if !body.is_empty() {
+                    work.push(std::mem::take(body));
+                }
+            };
+            match stmt {
+                Stmt::If {
+                    then, otherwise, ..
+                } => {
+                    take(otherwise);
+                    take(then);
+                }
+                Stmt::Match { some, none, .. } => {
+                    take(none);
+                    take(&mut some.1);
+                }
+                Stmt::Call { body, .. } => {
+                    if let Some(owned) = Arc::get_mut(body) {
+                        take(owned);
+                    }
+                }
+                _ => {}
             }
-        };
-        match self {
-            Stmt::If {
-                then, otherwise, ..
-            } => {
-                take(&mut work, otherwise);
-                take(&mut work, then);
-            }
-            Stmt::Match { some, none, .. } => {
-                take(&mut work, none);
-                take(&mut work, &mut some.1);
-            }
-            Stmt::Call { body, .. } => take(&mut work, body),
-            _ => return,
         }
+        let mut work = Vec::new();
+        children(self, &mut work);
         while let Some(stmts) = work.pop() {
             for mut stmt in stmts {
-                match &mut stmt {
-                    Stmt::If {
-                        then, otherwise, ..
-                    } => {
-                        take(&mut work, otherwise);
-                        take(&mut work, then);
-                    }
-                    Stmt::Match { some, none, .. } => {
-                        take(&mut work, none);
-                        take(&mut work, &mut some.1);
-                    }
-                    Stmt::Call { body, .. } => take(&mut work, body),
-                    _ => {}
-                }
+                children(&mut stmt, &mut work);
             }
         }
     }

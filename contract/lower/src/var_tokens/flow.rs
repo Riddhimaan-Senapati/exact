@@ -581,7 +581,7 @@ fn rewrite_state_assigns(stmts: &mut [Stmt], target_name: &str, mut f: impl FnMu
                 }
                 Stmt::Call { body, .. } => {
                     if !body.is_empty() {
-                        stack.push(body);
+                        stack.push(std::sync::Arc::make_mut(body).as_mut_slice());
                     }
                 }
                 Stmt::Assign { .. }

@@ -905,7 +905,7 @@ pub enum Stmt {
         /// The callee's statements, every name it binds renamed apart, its
         /// parameters first as `let`s of `args`. One block: its locals drop
         /// before the statement after the call.
-        body: Vec<Stmt>,
+        body: Arc<Vec<Stmt>>,
         /// How many arguments the call itself writes.
         authored: usize,
         /// How many of the callee's own parameters were curried where it

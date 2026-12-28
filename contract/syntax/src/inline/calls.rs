@@ -462,7 +462,7 @@ impl<'a> Cx<'a> {
                 Stmt::Call {
                     action: action.clone(),
                     args: args.clone(),
-                    body,
+                    body: body.into(),
                     authored: *authored,
                     curried: *curried,
                     binding: *binding,
@@ -504,7 +504,7 @@ impl<'a> Cx<'a> {
         Stmt::Call {
             action: target.to_string(),
             args,
-            body,
+            body: body.into(),
             authored,
             curried,
             binding,

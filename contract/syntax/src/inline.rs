@@ -23,6 +23,7 @@ use crate::parser::{Related, SyntaxError};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 pub mod calls;
 mod derives;
@@ -1391,6 +1392,7 @@ fn with_captures(
                     span,
                     ..
                 } => {
+                    let inner = Arc::make_mut(inner);
                     if let Some(callee) = captures
                         .get(action.as_str())
                         .filter(|c| !c.is_empty() && c.iter().all(|(n, _)| held.contains(n)))
@@ -1446,7 +1448,7 @@ fn call_marked(
                         *s = Stmt::Call {
                             action: format!("{}{target}", calls::MARK),
                             args: all,
-                            body: Vec::new(),
+                            body: Arc::default(),
                             authored,
                             curried: 0,
                             binding: Some(*binding),
@@ -1474,7 +1476,7 @@ fn call_marked(
                 }
                 Stmt::Call { body: inner, .. } => {
                     if !inner.is_empty() {
-                        stack.push(inner.as_mut_slice());
+                        stack.push(Arc::make_mut(inner).as_mut_slice());
                     }
                 }
                 _ => {}

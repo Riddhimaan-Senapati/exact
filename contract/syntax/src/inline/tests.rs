@@ -1165,7 +1165,7 @@ component Panel
 }
 
 #[test]
-fn calls_without_locals_keep_later_parameters_and_bindings_numbered() {
+fn cloning_calls_preserves_bindings_and_isolates_edits() {
     let file = crate::parse(
         r#"component App
   state n = 0
@@ -1192,4 +1192,15 @@ fn calls_without_locals_keep_later_parameters_and_bindings_numbered() {
     let later = &actions[3];
     assert_eq!(later.params[0].name, "value@c8");
     assert!(matches!(&later.body[0], crate::ast::Stmt::Let { name, .. } if name == "copy@b9"));
+
+    let mut copy = later.body.clone();
+    let (crate::Stmt::Call { body: a, .. }, crate::Stmt::Call { body: b, .. }) =
+        (&later.body[1], &copy[1])
+    else {
+        panic!("expected a call");
+    };
+    assert!(!a.is_empty() && a.as_ptr() == b.as_ptr());
+    crate::VisitSpans::visit_spans(&mut copy, &mut |span| span.source_id = 7);
+    assert_eq!(a[0].span().source_id, 0);
+    assert!(matches!(&copy[1], crate::Stmt::Call { body, .. } if body[0].span().source_id == 7));
 }

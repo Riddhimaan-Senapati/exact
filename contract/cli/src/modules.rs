@@ -234,7 +234,10 @@ fn stmts(
                 stmts(&mut some.1, modules, written, shapes, surfaces, errors);
                 stmts(none, modules, written, shapes, surfaces, errors);
             }
-            Stmt::Call { body, .. } => stmts(body, modules, written, shapes, surfaces, errors),
+            Stmt::Call { body, .. } => {
+                let body = std::sync::Arc::make_mut(body);
+                stmts(body, modules, written, shapes, surfaces, errors);
+            }
             _ => {}
         }
     }

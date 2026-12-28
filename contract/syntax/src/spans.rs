@@ -323,7 +323,7 @@ impl VisitSpans for Stmt {
             } => {
                 action.visit_spans(visit);
                 args.visit_spans(visit);
-                body.visit_spans(visit);
+                Arc::make_mut(body).visit_spans(visit);
                 authored.visit_spans(visit);
                 curried.visit_spans(visit);
                 binding.visit_spans(visit);
