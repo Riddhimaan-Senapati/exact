@@ -1382,6 +1382,7 @@ class SceneState : CanvasOwner() {
                     if (nodeId != 0) entryByNode[nodeId] = entry
                 }
                 if (ROUTE_ZOOM) readRouteSources(buf)
+                if (PAGE_KEYFRAMES) readPageMotion(buf)
             } else {
                 buf.position(pos)
             }
