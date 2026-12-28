@@ -37,6 +37,7 @@ component App:
     assert!(manifest.contains("android.permission.POST_NOTIFICATIONS"));
     // The provider posts at once and needs no alarm.
     assert!(!manifest.contains("<receiver"), "{manifest}");
+    assert!(!manifest.contains("EXACT_ALARM"), "{manifest}");
     let calls = read("calls.kt");
     assert!(calls.contains("reminders.close()"));
     for channel in [
@@ -257,6 +258,50 @@ component App:
     assert!(calls.contains("`writeText`(") && !calls.contains("`writeHtml`("));
 }
 
+fn stage_photo_pick(root: &std::path::Path) -> std::path::PathBuf {
+    let app = root.join("picker");
+    std::fs::create_dir(&app).unwrap();
+    std::fs::write(
+        app.join("app.json"),
+        r#"{"app":{"id":"dev.example.picker","name":"Picker"},"packages":["@exact/photos"]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("app.contract"),
+        include_str!("../../../../modules/packages/photos/tests/picker.contract"),
+    )
+    .unwrap();
+    let out = root.join("out");
+    stage_package(&app, &out);
+    out
+}
+
+#[test]
+fn a_photo_pick_needs_no_camera_or_library_permission() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = stage_photo_pick(dir.path());
+    let manifest = std::fs::read_to_string(out.join("AndroidManifest.xml")).unwrap();
+    for permission in ["CAMERA", "READ_MEDIA", "READ_EXTERNAL_STORAGE"] {
+        assert!(!manifest.contains(permission), "{manifest}");
+    }
+    let calls = std::fs::read_to_string(out.join("calls.kt")).unwrap();
+    assert!(
+        calls.contains(r#""local/@exact/photos/pickMedia" -> setOf<String>()"#),
+        "{calls}"
+    );
+    assert!(out.join("PickMedia.kt").is_file());
+}
+
+#[test]
+#[ignore = "requires the Android SDK, Kotlin and Java 17 or newer"]
+fn a_photo_pick_through_generated_calls() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = stage_photo_pick(dir.path());
+    let doubles = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules/packages/photos/tests/android");
+    super::run_staged(&out, "exact.android.PhotoTestKt", &[doubles]);
+}
+
 #[test]
 fn a_contact_pick_adds_no_permission() {
     let packages = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../modules/packages");
@@ -470,46 +515,53 @@ fn a_module_starts_with_the_app_only_when_both_ask_for_it() {
     refused("rust", "needs a provider written in Kotlin");
 }
 
-fn stage_photo_pick(root: &std::path::Path) -> std::path::PathBuf {
-    let app = root.join("picker");
-    std::fs::create_dir(&app).unwrap();
+#[test]
+fn installed_camera_stages_a_shutter_without_a_microphone() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("app");
+    for (file, text) in exact_module_schema::local::install::files("camera").unwrap() {
+        let file = app.join("modules/camera").join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
     std::fs::write(
         app.join("app.json"),
-        r#"{"app":{"id":"dev.example.picker","name":"Picker"},"packages":["@exact/photos"]}"#,
+        r#"{"app":{"id":"dev.exact.lens","name":"Lens"},"packages":["local/camera"],
+"grants":["media.camera"],"android":{"permissions":["android.permission.CAMERA"]}}"#,
     )
     .unwrap();
     std::fs::write(
         app.join("app.contract"),
-        include_str!("../../../../modules/packages/photos/tests/picker.contract"),
+        r#"use { requestCamera, camera-preview } from "local/camera"
+component App:
+  mutation allowed as shape bool
+  state phase = "starting"
+  action open:
+    send allowed = requestCamera()
+  action update(value: string):
+    phase = value
+  action shoot:
+    camera-preview.shutter(target="finder")
+  action again:
+    camera-preview.retake(target="finder")
+  view:
+    column:
+      if allowed ?? false:
+        camera-preview(id="finder", front=true, phase=update, width=240, height=320)
+        button "Shoot" press=shoot disabled=(phase != "live")
+        button "Retake" press=again disabled=(phase != "review")
+      else:
+        button "Open" press=open
+"#,
     )
     .unwrap();
-    let out = root.join("out");
+    let out = dir.path().join("out");
     stage_package(&app, &out);
-    out
-}
-
-#[test]
-fn a_photo_pick_needs_no_camera_or_library_permission() {
-    let dir = tempfile::tempdir().unwrap();
-    let out = stage_photo_pick(dir.path());
-    let manifest = std::fs::read_to_string(out.join("AndroidManifest.xml")).unwrap();
-    for permission in ["CAMERA", "READ_MEDIA", "READ_EXTERNAL_STORAGE"] {
-        assert!(!manifest.contains(permission), "{manifest}");
-    }
-    let calls = std::fs::read_to_string(out.join("calls.kt")).unwrap();
-    assert!(
-        calls.contains(r#""local/@exact/photos/pickMedia" -> setOf<String>()"#),
-        "{calls}"
-    );
-    assert!(out.join("PickMedia.kt").is_file());
-}
-
-#[test]
-#[ignore = "requires the Android SDK, Kotlin and Java 17 or newer"]
-fn a_photo_pick_through_generated_calls() {
-    let dir = tempfile::tempdir().unwrap();
-    let out = stage_photo_pick(dir.path());
-    let doubles = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../modules/packages/photos/tests/android");
-    super::run_staged(&out, "exact.android.PhotoTestKt", &[doubles]);
+    let read = |file: &str| std::fs::read_to_string(out.join(file)).unwrap();
+    let manifest = read("AndroidManifest.xml");
+    assert!(manifest.contains("android.permission.CAMERA"), "{manifest}");
+    assert!(!manifest.contains("RECORD_AUDIO"), "{manifest}");
+    let calls = read("calls.kt");
+    let prompt = r#""local/camera/requestCamera" -> setOf<String>("android.permission.CAMERA")"#;
+    assert!(calls.contains(prompt), "{calls}");
 }
