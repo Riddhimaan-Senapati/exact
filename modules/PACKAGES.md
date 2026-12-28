@@ -44,7 +44,7 @@ a host that cannot link these providers.
 - Standalone iOS apps without collections or Canvas drawers in `data/`
   can call `scheduleLocal`, `cancelLocal`, `subscribePush` and `unsubscribePush`
   from [`@exact/notifications`](#exactnotifications).
-- The same iOS apps, standalone macOS apps without collections and installed
+- The same iOS apps, standalone macOS apps without collections, Linux apps and installed
   web apps can [show a number on the app's icon](#show-a-number-on-the-apps-icon).
 - Standalone iOS and Android apps without collections, and web apps, can scan
   codes with the camera through
@@ -797,7 +797,7 @@ by asking to read it. In a test, answer it with
 
 - On the web, an app with account operations (`exactAccount`, `exactSignIn`
   or `exactSignOut`).
-- On iOS, an app with Canvas drawers, `surfaces` or `worlds`.
+- On iOS, an app with Canvas drawers in `data/`.
 - On macOS and Linux, an app with collections.
 - On Linux, an app with `app.ts`, `app.ibc`, `rust.module.package`,
   `host.linux.updates`, `host.linux.drawing`, `host.linux.local`,
@@ -805,6 +805,11 @@ by asking to read it. In a test, answer it with
   `startActivity`, gestures, transitions or animations, `openWindow`,
   `exactPage`, `exactViewport`, `exactTime`, `exactDelivery`, or command
   controls such as checkboxes, selects and shortcuts. Menus are accepted.
+
+On iOS, an app with `surfaces` or `worlds` cannot use `writeText` or
+`copyText`. Without collections or Canvas drawers in `data/`, it can use
+`readText`, `writeHtml`, `writeUrl` and `clipboardKinds` when built
+[from an Exact checkout](../docs/site/pages/platforms/ios.md#link-the-whole-app-from-a-checkout).
 
 On Linux, an app that calls `scheduleLocal` or `cancelLocal` cannot use
 `writeText` or `copyText`. Without collections or `app.ts`, it can use
