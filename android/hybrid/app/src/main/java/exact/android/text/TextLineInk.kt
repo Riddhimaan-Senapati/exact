@@ -31,22 +31,26 @@ internal fun SceneNode.readLineInks(buf: ByteBuffer) {
     textAlign = textAlign and 0xF
 }
 
-/** Two colours cannot be on one paint, so each line is drawn alone, in a pass that hides the letters. */
-private enum class Pass { LETTERS, UNDERLINE, THROUGH }
+/**
+ * Two colours cannot be on one paint, so each line is drawn alone, in a pass that hides the letters.
+ * The backgrounds of the runs go below a coloured underline, so they have a pass of their own too.
+ */
+private enum class Pass { ALL, BACKGROUNDS, UNDERLINE, LETTERS, THROUGH }
 
-private class LineInkSpan(private val inks: LineInks?) : CharacterStyle() {
-    var pass = Pass.LETTERS
+private class LineInkSpan(private val inks: LineInks?, val onBackground: Boolean) : CharacterStyle() {
+    var pass = Pass.ALL
 
     fun ink(pass: Pass) = when (pass) {
-        Pass.LETTERS -> 0
         Pass.UNDERLINE -> inks?.underline ?: 0
         Pass.THROUGH -> inks?.through ?: 0
+        else -> 0
     }
 
     override fun updateDrawState(paint: TextPaint) {
+        if (pass == Pass.ALL) return
+        if (pass != Pass.BACKGROUNDS) paint.bgColor = 0
         if (pass == Pass.LETTERS) return
         paint.color = 0
-        paint.bgColor = 0
         paint.isUnderlineText = false
         paint.isStrikeThruText = false
         // Hidden letters would still cast a blurred shadow.
@@ -60,15 +64,15 @@ private class LineInkSpan(private val inks: LineInks?) : CharacterStyle() {
     }
 }
 
-/** Mark the text of [run] from [start] with the colours of its lines. */
-internal fun SpannableStringBuilder.inkLines(run: SceneNode, start: Int) {
-    if (start < length) setSpan(LineInkSpan(run.lineInks), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+/** Mark the text of [run] from [start] with the colours of its lines. It stands on [background]. */
+internal fun SpannableStringBuilder.inkLines(run: SceneNode, start: Int, background: Int) {
+    if (start < length) setSpan(LineInkSpan(run.lineInks, background != 0), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
 }
 
 /** The text of a label, marked with the colours of its lines. The runs of a paragraph have marks of their own. */
 internal fun SceneNode.inked(text: CharSequence): CharSequence =
     if (lineInks == null || children.isNotEmpty()) text
-    else SpannableStringBuilder.valueOf(text).also { it.inkLines(this, 0) }
+    else SpannableStringBuilder.valueOf(text).also { it.inkLines(this, 0, 0) }
 
 /** Whether a laid out text has more than the marks of [inked], which leave its lines as they are. */
 internal val CharSequence.styled: Boolean
@@ -79,16 +83,18 @@ internal fun Layout.drawInked(canvas: Canvas) {
     val text = text as? Spanned ?: return draw(canvas)
     val spans = text.getSpans(0, text.length, LineInkSpan::class.java)
     fun draw(pass: Pass) {
-        if (spans.none { it.ink(pass) != 0 }) return
         for (span in spans) span.pass = pass
-        if (INLINE_ATOMS) text.hidePills(true)
+        if (INLINE_ATOMS) text.hidePills(pass != Pass.ALL && pass != Pass.LETTERS)
         draw(canvas)
+        for (span in spans) span.pass = Pass.ALL
         if (INLINE_ATOMS) text.hidePills(false)
-        for (span in spans) span.pass = Pass.LETTERS
     }
-    draw(Pass.UNDERLINE)
-    draw(canvas)
-    draw(Pass.THROUGH)
+    val underlined = spans.any { it.ink(Pass.UNDERLINE) != 0 }
+    val apart = underlined && spans.any { it.onBackground }
+    if (apart) draw(Pass.BACKGROUNDS)
+    if (underlined) draw(Pass.UNDERLINE)
+    draw(if (apart) Pass.LETTERS else Pass.ALL)
+    if (spans.any { it.ink(Pass.THROUGH) != 0 }) draw(Pass.THROUGH)
 }
 
 /** The colours of the lines of each run, under the UTF-8 offset where the run ends in the glyphs' source. */

@@ -18,7 +18,7 @@ internal inline val LineInks?.plain get() = 3
 internal inline fun SceneNode.readLineInks(buf: ByteBuffer) {}
 internal inline fun SceneNode.inked(text: CharSequence): CharSequence = text
 internal inline val CharSequence.styled get() = this is Spanned
-internal inline fun SpannableStringBuilder.inkLines(run: SceneNode, start: Int) {}
+internal inline fun SpannableStringBuilder.inkLines(run: SceneNode, start: Int, background: Int) {}
 internal inline fun SceneState.runLineInks(node: SceneNode): TreeMap<Int, LineInks?>? = null
 internal inline fun Layout.drawInked(canvas: Canvas) = draw(canvas)
 internal inline fun Canvas.drawInkedLines(

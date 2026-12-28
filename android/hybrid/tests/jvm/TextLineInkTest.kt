@@ -92,6 +92,21 @@ object TextLineInkTest {
         )
     }
 
+    /** As the platform does for a line in the colour of the letters. */
+    private fun highlighted() {
+        val paragraph = text(10, "", 0, null)
+        val runs = listOf(text(11, "read ", 0, LineInks(GREEN, 0)), text(12, "this", 0, LineInks(GREEN, 0)))
+        runs[1].bgColor = RED
+        for (run in runs) run.parentId = 10
+        paragraph.children = IntArray(runs.size) { runs[it].id }
+        same(
+            listOf(
+                "red 50..90 at 0", "green 0..50 at 18", "green 50..90 at 18", "black read  at 16", "black this at 16",
+            ),
+            drawn { primitives().drawParagraph(it, scene, paragraph, 400f, BLACK) }, "an underline over a background",
+        )
+    }
+
     private fun label() {
         val label = text(5, "sale", 8, LineInks(GREEN, 0))
         val node = drawn { primitives().drawTextFast(it, label, 400f, BLACK, scene) }
@@ -144,6 +159,7 @@ object TextLineInkTest {
     fun main(args: Array<String>) {
         decoded()
         paragraph()
+        highlighted()
         label()
         wrapped()
         shadowed()
