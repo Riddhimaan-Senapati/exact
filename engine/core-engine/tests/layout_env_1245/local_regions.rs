@@ -634,6 +634,13 @@ fn duo_arrange_options_follow_the_visit_and_release_with_the_capability() {
         assert_eq!(e.run(), Verdict::Accepted);
         sync_snapshot(e, s);
     };
+    let split = "automatic 25% 33% 45% / 20% 40% 50%";
+    press(
+        &mut engine,
+        &mut scene,
+        &format!("arrangement-1-layout-{split}"),
+    );
+    assert!(payload(&scene, root).unwrap().contains(split));
     for suffix in [
         "content-scroll-secondary",
         "title-display-large",
