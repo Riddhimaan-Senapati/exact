@@ -159,6 +159,19 @@ fn swift_byte_argument_uses_a_call_label_for_a_keyword() {
 }
 
 #[test]
+fn swift_checks_cancellation_between_the_bytes_and_the_provider() {
+    let bindings = meter_bindings("module:\n  async store(image: bytes) -> string\n");
+    let (_, after) = bindings
+        .split_once("try await ExactByteLayout.argument(")
+        .unwrap_or_else(|| panic!("{bindings}"));
+    let (before, _) = after.split_once("provider.store(").unwrap();
+    assert!(
+        before.contains("try Swift.Task.checkCancellation()"),
+        "{bindings}"
+    );
+}
+
+#[test]
 fn swift_checks_cancellation_before_encoding_a_task_record_with_bytes() {
     let bindings =
         meter_bindings("type Task = { payload: bytes }\nmodule:\n  async read() -> Task\n");
