@@ -84,7 +84,8 @@ private final class HintHover: UIHoverGestureRecognizer, UIGestureRecognizerDele
       leave()
       anchor = control
       identity = key
-      owner = sequence(first: control as UIResponder, next: { $0.next })
+      owner =
+        sequence(first: control as UIResponder, next: { $0.next })
         .first { $0 is UIViewController } as? UIViewController
       owner?.addKeyCommand(escape)
       (control as? UIControl)?.addTarget(
