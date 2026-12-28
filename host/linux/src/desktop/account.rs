@@ -70,7 +70,7 @@ enum Answer {
     Profile(DoorCapability, Reply),
 }
 
-fn profile(reply: Reply, subject: &str) -> Reply {
+fn profile(reply: Reply, subject: &str, keyed: bool) -> Reply {
     // A 401 belongs to the account door, which can refresh and resend once.
     if let Reply::Response {
         status: 200..=299,
@@ -78,7 +78,7 @@ fn profile(reply: Reply, subject: &str) -> Reply {
         ..
     } = &reply
     {
-        if !api::account::profile_matches(body, subject) {
+        if !api::account::profile_matches(body, subject, keyed) {
             return reads::refused("Profile does not match the signed-in account");
         }
     }
@@ -226,6 +226,9 @@ impl<B: LeasedBackend + 'static> Session<'_, B> {
             {
                 return Err("Unsupported account request".into());
             }
+            let keyed = work
+                .header_names()
+                .any(|name| name.eq_ignore_ascii_case("apikey"));
             let subject = self.door.snapshot().subject.clone();
             let agent = self.agent.clone();
             let sent = self.door.dispatch(&work, |out| {
@@ -243,7 +246,7 @@ impl<B: LeasedBackend + 'static> Session<'_, B> {
                         .call()
                         .and_then(reads::response)
                         .unwrap_or_else(reads::failure);
-                    Answer::Profile(work.capability().clone(), profile(result, &subject))
+                    Answer::Profile(work.capability().clone(), profile(result, &subject, keyed))
                 }),
             }
         }

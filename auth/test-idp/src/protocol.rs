@@ -97,11 +97,16 @@ impl Provider {
                 };
                 self.token(params, faults)
             }
-            ("GET", "/api/me" | "/userinfo") => {
-                let key = if endpoint == "/userinfo" {
-                    "sub"
-                } else {
-                    "subject"
+            ("GET", "/api/me" | "/api/user" | "/userinfo") => {
+                let key = match endpoint {
+                    "/userinfo" => "sub",
+                    "/api/user" => {
+                        if self.api_key.is_none() || request.api_key.as_deref() != self.api_key {
+                            return self.error("400 Bad Request", "missing_key");
+                        }
+                        "id"
+                    }
+                    _ => "subject",
                 };
                 self.log.me_count += 1;
                 let access = request.bearer.and_then(|token| self.access.get(&token));

@@ -69,18 +69,22 @@ fn seeded_account_packages_bind_the_declared_login() {
     rejected(|a| a.project = Some("a".repeat(64)));
     rejected(|a| a.envelope.clear());
 
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    std::fs::copy(root.join("app.json"), dir.join("app.json")).unwrap();
+    let source = std::fs::read_to_string(root.join("app.contract")).unwrap();
+    let compile = |text: String, auth| {
+        let file = dir.join("app.contract");
+        std::fs::write(&file, text).unwrap();
+        let compiled = contract::compile_path_collection_mapped(&file).unwrap();
+        package::describe(dir, compiled.envelope, auth, false)
+    };
     // The window answers `exactViewport` itself. Its focus stays with an ordinary page.
-    let reads = |source: &str, field: &str| {
-        let project = tempfile::tempdir().unwrap();
-        let app = std::fs::read_to_string(root.join("app.contract")).unwrap();
+    let reads = |name: &str, field: &str| {
         let read = format!(
-            "type Seen = {{ {field} }}\ncomponent Notes:\n  resource seen = {source}() as shape Seen"
+            "type Seen = {{ {field} }}\ncomponent Notes:\n  resource seen = {name}() as shape Seen"
         );
-        std::fs::copy(root.join("app.json"), project.path().join("app.json")).unwrap();
-        let path = project.path().join("app.contract");
-        std::fs::write(&path, app.replacen("component Notes:", &read, 1)).unwrap();
-        let compiled = contract::compile_path_collection_mapped(&path).unwrap();
-        package::describe(&root, compiled.envelope, login.clone(), false)
+        compile(source.replacen("component Notes:", &read, 1), login.clone())
             .and_then(|(app, p)| package::decode(&encode(&app, &p)?))
     };
     reads("exactViewport", "width: number").unwrap();
@@ -117,6 +121,18 @@ fn seeded_account_packages_bind_the_declared_login() {
     let record = package::get(&read).unwrap();
     assert_eq!(record.auth, service.auth);
     assert_eq!(scope(record, false, "/a"), account);
+
+    // The profile must opt into the same public key at build and load.
+    let keyed = source.replace("  header", "  header \"ApiKey\" \"public-key\"\n  header");
+    assert!(compile(keyed.clone(), login).is_err());
+    let (mut app, plan) = compile(keyed, service.auth.clone()).unwrap();
+    package::decode(&encode(&app, &plan).unwrap()).unwrap();
+    let Some(Payload::Account(changed)) = &mut app.payload else {
+        unreachable!()
+    };
+    let headers = &mut changed.auth.token_request.as_mut().unwrap().headers;
+    headers.insert("apikey".into(), "another-key".into());
+    assert!(package::decode(&encode(&app, &plan).unwrap()).is_err());
 
     let mut wrong = saved;
     wrong.id = "com.exact.other".into();

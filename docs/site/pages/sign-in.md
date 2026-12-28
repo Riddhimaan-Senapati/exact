@@ -6,7 +6,7 @@ The sign-in flow depends on the host.
 
 - **iOS** signs in with OAuth 2.0 and PKCE, in an app that keeps its records per account (see [Keep records per account](#keep-records-per-account)). The host stores the tokens in the Keychain.
 - **The web** can use a public OAuth client on a static site or a server-managed cookie session. The page never sees a token (see [Sign in on the web](#sign-in-on-the-web)).
-- **Linux** signs in to an app with an account-partitioned collection. Use an HTTPS origin as the issuer, or `http://127.0.0.1:<port>` for a local test provider, endpoints at that issuer and `<app.id>:/oauth` as the callback. The only API request allowed is a `GET` of one address at the issuer with `Authorization: Bearer {secret:<auth.secret>}`. It answers `{"subject": …}` for the signed-in person. The app can also open a [declared stream](../../@main/web/DATA.md#follow-a-declared-stream). Linux can also [sign in with a user name and password](#sign-in-with-a-password-on-linux).
+- **Linux** signs in to an app with an account-partitioned collection. Use an HTTPS origin as the issuer, or `http://127.0.0.1:<port>` for a local test provider, endpoints at that issuer and `<app.id>:/oauth` as the callback. The only API request allowed is a `GET` of one address at the issuer with `Authorization: Bearer {secret:<auth.secret>}`. It identifies the signed-in person by `subject` or, [with a public API key](#match-the-services-token-request), by `id`. The app can also open a [declared stream](../../@main/web/DATA.md#follow-a-declared-stream). Linux can also [sign in with a user name and password](#sign-in-with-a-password-on-linux).
 - **macOS** can build an [account app](#try-sign-in-on-macos), whose [windows share the sign-in](windows.md#share-an-account-between-windows). The AppKit flow is **unverified for distribution**.
 - **Android** can [sign in and read an account](#sign-in-on-android) for the current activity using a browser Auth Tab.
 
@@ -195,7 +195,7 @@ Contract stays the same as with a browser. `exactSignIn()` opens a dialog that a
 - A refused password answers with the code `invalid_credentials`. Each `exactSignIn()` asks again.
 - The host sends the [standard form request](https://www.rfc-editor.org/rfc/rfc6749#section-4.3.2) with `grant_type=password`, `client_id`, `username`, `password` and any `scope`. The service must accept `grant_type=refresh_token` at the same endpoint, and its answers must name the [issuer and subject](#what-the-token-endpoint-returns). If the service expects another format, set [`tokenRequest`](#match-the-services-token-request).
 - To refuse a password or a refresh token, the service answers 400 or 401 with `{"error": "invalid_grant"}`. After any other refusal, `exactSignIn()` answers with the code `token_http`, and a refused refresh leaves the account signed in.
-- The other limits of Linux account apps apply: the token endpoint is at the issuer, and the only API request is a `GET` of one address there, such as `<issuer>/api/me`, that answers `{"subject": …}`.
+- The other limits of Linux account apps apply: the token endpoint is at the issuer, and the only API request is a `GET` of one address there, such as `<issuer>/api/me`, that identifies the signed-in person.
 - `exact check` refuses `"password"` for iOS, macOS, Android and Windows. A web build works if `auth.web` names a [cookie session](#use-an-account-server).
 
 #### Match the service's token request
@@ -214,9 +214,19 @@ Contract stays the same as with a browser. `exactSignIn()` opens a dialog that a
 Each setting is optional and applies to sign-in and to every refresh.
 
 - `format` is `"form"` (the default) or `"json"`. With `"json"`, the body is an object of strings, and `grant_type` is in both the body and the query of `tokenEndpoint`.
-- `headers` are sent with each token request, not with the app's API request. They ship with the app, so use public values only. The host sets `Accept`, `Authorization`, `Content-Type`, `Cookie`, `Host` and the connection headers itself and refuses them here.
+- `headers` go only to the token endpoint. They ship with the app, so use public values only. The host sets `Accept`, `Authorization`, `Content-Type`, `Cookie`, `Host` and the connection headers itself and refuses them here.
 - `usernameField` replaces `username` in the body.
 - `subjectField` is the path to a string or whole number that identifies the account. The answer may then leave out the issuer. If it names one, it must be `auth.issuer`.
+
+If the profile also requires the public key, declare it on the source. Use the same value in both places. A profile with this header can return `id` or `subject`. One string must identify the signed-in person.
+
+```contract
+type Profile = { id: string }
+source profile() -> Profile:
+  url "https://id.example.com/auth/v1/user"
+  header "Authorization" "Bearer {secret:auth.access_token}"
+  header "apikey" "your-public-key"
+```
 
 Changing `tokenRequest` in an update keeps the signed-in account and its records.
 

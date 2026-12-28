@@ -6,7 +6,7 @@ use std::sync::Mutex;
 
 #[test]
 fn seeded_https_account_rejects_another_profile_without_swallowing_a_refresh() {
-    let reply = |status, body: &str| {
+    let reply = |status, body: &str, keyed| {
         profile(
             Reply::Response {
                 status,
@@ -14,24 +14,35 @@ fn seeded_https_account_rejects_another_profile_without_swallowing_a_refresh() {
                 body: body.as_bytes().to_vec(),
             },
             "first",
+            keyed,
         )
     };
-    assert!(matches!(
-        reply(401, ""),
-        Reply::Response { status: 401, .. }
-    ));
-    assert!(matches!(
-        reply(200, r#"{"subject":"first"}"#),
-        Reply::Response { status: 200, .. }
-    ));
-    for body in [
-        r#"{"subject":"other"}"#,
-        r#"{"subject":"first","subject":"other"}"#,
-        "{}",
-        "",
-    ] {
-        assert!(matches!(reply(200, body), Reply::Failed { .. }));
+    for keyed in [false, true] {
+        assert!(matches!(
+            reply(401, "", keyed),
+            Reply::Response { status: 401, .. }
+        ));
+        assert!(matches!(
+            reply(200, r#"{"subject":"first"}"#, keyed),
+            Reply::Response { status: 200, .. }
+        ));
+        for body in [
+            r#"{"subject":"other"}"#,
+            r#"{"subject":"first","subject":"other"}"#,
+            r#"{"id":"other"}"#,
+            r#"{"id":"other","id":"first"}"#,
+            r#"{"subject":"other","id":"first"}"#,
+            r#"["first"]"#,
+            "{}",
+            "",
+        ] {
+            assert!(matches!(reply(200, body, keyed), Reply::Failed { .. }));
+        }
     }
+    assert!(matches!(
+        reply(200, r#"{"id":"first"}"#, false),
+        Reply::Failed { .. }
+    ));
 }
 
 #[test]
@@ -239,8 +250,22 @@ fn json_manifest() -> String {
 #[test]
 fn an_account_opens_at_the_declared_endpoints() {
     let code = include_str!("../../../../apps/notes/release/app.json").to_owned();
-    for (manifest, browser) in [(code, 1), (password_manifest(), 0), (json_manifest(), 0)] {
-        let fixture = fixture::notebook_at("/auth/v1", fixture::NOTES, &manifest, &[]).unwrap();
+    let notes = fixture::NOTES;
+    let keyed = notes
+        .replace(
+            "/api/me\"",
+            "/api/user\"\n  header \"apikey\" \"public-key\"",
+        )
+        .replace("type Profile = {\n  subject:", "type Profile = {\n  id:")
+        .replace("empty(subject=", "empty(id=")
+        .replace("profile.subject", "profile.id");
+    for (manifest, browser, source, path) in [
+        (code, 1, notes, "/auth/v1/api/me"),
+        (password_manifest(), 0, notes, "/auth/v1/api/me"),
+        (json_manifest(), 0, notes, "/auth/v1/api/me"),
+        (json_manifest(), 0, &keyed, "/auth/v1/api/user"),
+    ] {
+        let fixture = fixture::notebook_at("/auth/v1", source, &manifest, &[]).unwrap();
         let store = Arc::new(SharedStore::new(OAuthMemoryStore::new()));
         let authorize: Authorize = Arc::new(|step, _| match step {
             SignInStep::Password => typed("north", exact_auth_test_idp::PASSWORD),
@@ -270,10 +295,10 @@ fn an_account_opens_at_the_declared_endpoints() {
         let asked = [
             ("GET", "/auth/v1/oauth/authorize", 302),
             ("POST", "/auth/v1/oauth/token", 200),
-            ("GET", "/auth/v1/api/me", 200),
-            ("GET", "/auth/v1/api/me", 401),
+            ("GET", path, 200),
+            ("GET", path, 401),
             ("POST", "/auth/v1/oauth/token", 200),
-            ("GET", "/auth/v1/api/me", 200),
+            ("GET", path, 200),
         ];
         assert_eq!(served, asked[1 - browser..]);
     }
@@ -344,7 +369,10 @@ collection notes"#,
         let profile = agent.get(format!("{issuer}/api/me"));
         let reply = profile.header("Authorization", bearer.unwrap()).call();
         let body = reply.unwrap().body_mut().read_to_vec().unwrap();
-        assert!(api::account::profile_matches(&body, account), "{account}");
+        assert!(
+            api::account::profile_matches(&body, account, false),
+            "{account}"
+        );
         let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n";
         stream.write_all(head.as_bytes()).unwrap();
         stream

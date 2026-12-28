@@ -43,13 +43,41 @@ pub fn at_issuer(issuer: &str, address: &str) -> bool {
         && parse_endpoint(address).is_some_and(|url| url.origin().ascii_serialization() == issuer)
 }
 
-pub fn profile_matches(body: &[u8], expected: &str) -> bool {
+pub fn profile_matches(body: &[u8], expected: &str, keyed: bool) -> bool {
     #[derive(Deserialize)]
     struct Profile {
         subject: String,
     }
-    !expected.is_empty()
-        && serde_json::from_slice::<Profile>(body).is_ok_and(|profile| profile.subject == expected)
+    #[derive(Deserialize)]
+    struct User {
+        #[serde(alias = "subject")]
+        id: String,
+    }
+    // A derived struct also accepts a positional array. Require a named identity.
+    if expected.is_empty() || body.trim_ascii_start().first() != Some(&b'{') {
+        return false;
+    }
+    if keyed {
+        serde_json::from_slice::<User>(body).is_ok_and(|user| user.id == expected)
+    } else {
+        serde_json::from_slice::<Profile>(body).is_ok_and(|profile| profile.subject == expected)
+    }
+}
+
+fn profile_headers<'a>(
+    headers: impl Iterator<Item = (&'a str, &'a str)>,
+    bearer: &str,
+    mut public_key: Option<&str>,
+) -> bool {
+    let mut authorized = false;
+    for (name, value) in headers {
+        if name == "Authorization" && value == bearer && !authorized {
+            authorized = true;
+        } else if !name.eq_ignore_ascii_case("apikey") || public_key.take() != Some(value) {
+            return false;
+        }
+    }
+    authorized
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -151,6 +179,11 @@ impl Account {
         }
         let mut profile = None;
         let bearer = format!("Bearer {{secret:{}}}", auth.access_secret);
+        let public_key = auth.token_request.as_ref().and_then(|request| {
+            request.headers.iter().find_map(|(name, key)| {
+                (name.eq_ignore_ascii_case("apikey") && !key.contains('{')).then_some(key.as_str())
+            })
+        });
         for request in &plan.fetches {
             if super::read_url(plan.str(request.url))
                 && super::streams::opened(streams, plan, &request)
@@ -170,11 +203,9 @@ impl Account {
                 || *profile.get_or_insert(url) != url
                 || !plan.str(request.body).is_empty()
                 || !request.params.is_empty()
-                || !plan
-                    .fetch_parts(request.headers)
-                    .eq([("Authorization", bearer.as_str())])
+                || !profile_headers(plan.fetch_parts(request.headers), &bearer, public_key)
             {
-                return Err("Linux account requests must GET one address at the declared issuer, which answers the signed-in subject, with auth.secret".into());
+                return Err("Linux account requests must GET one address at the declared issuer with auth.secret. Only the same public apikey as in auth.tokenRequest.headers may accompany it.".into());
             }
         }
         #[cfg(feature = "script")]
