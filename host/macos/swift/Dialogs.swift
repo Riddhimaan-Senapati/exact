@@ -535,6 +535,13 @@ final class MacDialogHost {
           MainActor.assumeIsolated { self.finishAlert(presentation, response) }
           done()
         }
+        // NSAlert assigns Escape by localized title when the sheet opens.
+        if let cancel = presentation.actions.firstIndex(where: { $0.style == 1 }) {
+          for button in alert.buttons where button.keyEquivalent == "\u{1b}" {
+            button.keyEquivalent = ""
+          }
+          alert.buttons[cancel].keyEquivalent = "\u{1b}"
+        }
         presentation.installKeys(on: alert)
       }
       return

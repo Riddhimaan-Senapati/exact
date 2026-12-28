@@ -67,6 +67,18 @@ extension ExactMacAppDelegate {
         field.isHiddenOrHasHiddenAncestor
       else { fatalError("prompt field left outside the closed dialog") }
     }
+    for (choice, count) in [("Keep name", "1"), ("Escape", "2"), ("Save", "2")] {
+      _ = open("Practice", button: "check", fieldID: "entry")
+      if choice == "Escape" {
+        key("\u{1b}", 53)
+      } else {
+        button(choice).performClick(nil)
+      }
+      until("dismissal via \(choice)") {
+        window.attachedSheet == nil && dialogs.openDialogCount == 0
+          && host.snapshot?.text(find("count")!) == count
+      }
+    }
     let parent = host.views[find("name")!]!.superview!
     let order = parent.subviews
     let editor = open("Practice")
