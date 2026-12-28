@@ -1469,3 +1469,54 @@ fn scroll_drag_toolbar() {
         );
     }
 }
+
+#[test]
+#[ignore = "moves a search label in an AppKit window"]
+fn shared_label_on_appkit() {
+    for rtl in [false, true] {
+        let source = include_str!("../../../../contract/corpus/shared-elements.contract")
+            .replace(
+                "  view:",
+                "  action restore:\n    motion(transition=\"none\")\n    open = true\n  view:",
+            )
+            .replace(
+                "      if open:\n        box",
+                "      button \"Restore\" press=restore testId=\"restore\"\n      if open:\n        box",
+            )
+            .replace(
+                "text \"Find\" sharedElement=\"label\" class=Photo testId=\"leading\"",
+                "text \"Find\" font-size=28 sharedElement=\"label\" class=Photo testId=\"leading\"",
+            )
+            .replace(
+                "column testId",
+                if rtl {
+                    "column direction=\"rtl\" testId"
+                } else {
+                    "column testId"
+                },
+            );
+        let fixture = include_str!("LabelsWindow.swift");
+        exercise_list_fixture(
+            false,
+            "Labels",
+            &source,
+            &format!("private let rtl = {rtl}\n{fixture}"),
+        );
+    }
+}
+
+#[test]
+#[ignore = "settles a shelf in an AppKit window with each engine owner"]
+fn snap_changes_on_appkit() {
+    let shelf = include_str!("../../../../apple/tool/tests/list/shelf.contract");
+    // The worker owns the engine only in a workspace or an app with a virtual list.
+    let with_list = format!(
+        r#"{shelf}      list height=80 estimated-item-height=80 virtualized=true listStyle="none":
+        for chapter in [1, 2, 3, 4] key=chapter:
+          text chapter height=80
+"#
+    );
+    for (worker, source) in [(false, shelf), (true, with_list.as_str())] {
+        exercise_list_fixture(worker, "Shelf", source, include_str!("Shelf.swift"));
+    }
+}
