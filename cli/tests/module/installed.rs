@@ -1479,11 +1479,8 @@ fn check_mac_shortcut(name: &str, operation: &str, page: &str, grants: &[&str]) 
         fs::write(&manifest, doc.to_string()).unwrap();
         let out = check("macos");
         assert_ne!(out.verdict, Verdict::Pass);
-        assert!(
-            format!("{:?}", out.findings).contains(missing),
-            "{:?}",
-            out.findings
-        );
+        let why = format!("{:?}", out.findings);
+        assert!(why.contains(missing), "{why}");
     }
     doc["grants"] = serde_json::json!(grants);
     fs::write(&manifest, doc.to_string()).unwrap();
