@@ -1,0 +1,6 @@
+type MenuCommand = { choice: string, path: string[8], enabled: bool, key: string, modifiers: int, glyph: int, virtualKey: int }
+
+module:
+  requires device.menu-commands
+  async menuCommands(bundle: string) -> MenuCommand[512]
+  async invokeMenuCommand(choice: string) -> bool

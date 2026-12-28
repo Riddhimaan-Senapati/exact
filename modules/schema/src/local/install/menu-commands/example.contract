@@ -1,0 +1,16 @@
+use MenuCommand, menuCommands, invokeMenuCommand from "local/menu-commands"
+
+component App:
+  mutation commands as shape MenuCommand[]
+  mutation pressed as shape bool
+  action list:
+    send commands = menuCommands(bundle="com.apple.TextEdit")
+  action choose(id: string):
+    send pressed = invokeMenuCommand(choice=id)
+  view:
+    scroll width="100%" height="100%":
+      button "List TextEdit commands" press=list
+      if failed(commands) || failed(pressed):
+        text "Check Accessibility access, focus TextEdit and list again."
+      for item in (commands ?? []).slice(0, 512) key=item.choice:
+        button item.path.slice(0, 8).join(" → ") disabled=(!item.enabled) press=choose(item.choice)

@@ -1441,6 +1441,16 @@ fn seeded_focused_text_needs_both_grants_and_a_mac() {
 }
 
 #[test]
+fn seeded_menu_commands_need_their_own_grant_and_a_mac() {
+    check_mac_shortcut(
+        "menu-commands",
+        "menuCommands",
+        include_str!("../../../modules/schema/src/local/install/menu-commands/example.contract"),
+        &["device.menu-commands"],
+    );
+}
+
+#[test]
 fn seeded_shortcut_holds_need_a_mac_and_a_grant() {
     check_mac_shortcut(
         "shortcut-holds",

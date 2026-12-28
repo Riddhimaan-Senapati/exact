@@ -162,6 +162,7 @@ key a sentence in `apple.permissions` explaining how the app uses the data.
 | [`global-shortcuts`](https://exact.expo.dev/docs/platforms/windows#hear-a-shortcut-in-any-program) | Windows | `device.global-shortcuts` | None |
 | [`live-text`](#select-text-in-a-photo) | iOS 16+, macOS 13+ | None for app files | None |
 | [`maps`](#draw-routes-and-areas-on-the-web) | web | None | None |
+| [`menu-commands`](#choose-a-menu-command-in-another-app) | macOS | `device.menu-commands` | None |
 | [`microphone`](#hear-the-microphone) | Android, web | `media.microphone` | None |
 | [`midi`](#read-notes-from-a-midi-keyboard) | Standalone iOS, Android, web | `device.midi` | None |
 | [`process`](#run-a-command-line-tool) | Linux | `process.run` and the programs, as in `process.run git node` | None |
@@ -323,6 +324,51 @@ the selection. Both `selectionLength` and the limit of 32 on `prefix` count
 UTF-16 code units. The prefix ends where the selection starts and drops
 a split surrogate at either edge. Secure or unverifiable fields give no
 context. Avoid logging or saving the prefix.
+
+### Choose a menu command in another app
+
+On macOS, install `menu-commands`, grant `device.menu-commands` and allow
+the built app in Privacy & Security → Accessibility. Use a nonactivating
+panel so the editor stays in front when the user clicks a button.
+Use the [route panel example](../host/macos/tests/menus/Panel.contract).
+Copy [its desktop-window module](../host/macos/tests/package/modules/desktop-window)
+into your app's modules folder and add `local/desktop-window` to `packages`.
+That example supplies `route-panel`. The installed bounds module does not.
+Put the following component on the panel's route. A button in an ordinary
+window would bring your app to the front. With TextEdit in front, list
+its commands and choose File → Export as PDF. No shortcut is needed.
+
+```contract
+use MenuCommand, menuCommands, invokeMenuCommand from "local/menu-commands"
+
+component App:
+  mutation commands as shape MenuCommand[]
+  mutation pressed as shape bool
+  action list:
+    send commands = menuCommands(bundle="com.apple.TextEdit")
+  action choose(id: string):
+    send pressed = invokeMenuCommand(choice=id)
+  view:
+    scroll width="100%" height="100%":
+      button "List TextEdit commands" press=list
+      if failed(commands) || failed(pressed):
+        text "Check Accessibility access, focus TextEdit and list again."
+      for item in (commands ?? []).slice(0, 512) key=item.choice:
+        button item.path.slice(0, 8).join(" → ") disabled=(!item.enabled) press=choose(item.choice)
+```
+
+Each call needs a fresh user action. Show the full path and ask the user
+to confirm the command they chose. Pass its opaque `choice` once. Listing
+again or trying a command retires the entire list. After a refusal, ask
+the user to check the front app and list again. Never retry a press
+automatically. The app may have received it even if the reply failed.
+
+`path` holds the titles in order. A disabled ancestor disables its children.
+`key`, `modifiers`, `glyph` and `virtualKey` carry the corresponding
+[Accessibility shortcut attributes](https://developer.apple.com/documentation/applicationservices/carbon_accessibility/attributes).
+Missing text is empty and missing numbers are −1. Menus that exceed eight
+levels below the menu bar or 512 nodes in all, have duplicate paths or
+cannot be read completely give no list.
 
 ### Schedule short sounds
 

@@ -2,13 +2,16 @@
 pub fn files(name: &str) -> Result<Vec<(String, String)>, String> {
     macro_rules! apple {
         ($name:literal) => {
+            apple!($name, "apple")
+        };
+        ($name:literal, $host:literal) => {
             vec![
                 (
                     "module.contract".into(),
                     include_str!(concat!("install/", $name, "/module.contract")).into(),
                 ),
                 (
-                    "apple/Provider.swift".into(),
+                    concat!($host, "/Provider.swift").into(),
                     include_str!(concat!("install/", $name, "/Provider.swift")).into(),
                 ),
             ]
@@ -92,30 +95,15 @@ pub fn files(name: &str) -> Result<Vec<(String, String)>, String> {
         }
         "window-resize" => apple!("window-resize"),
         "contacts" => apple!("contacts"),
-        "desktop-accessibility" => vec![
-            (
-                "module.contract".into(),
-                include_str!("install/desktop-accessibility/module.contract").into(),
-            ),
-            (
-                "macos/Provider.swift".into(),
-                include_str!("install/desktop-accessibility/Provider.swift").into(),
-            ),
-        ],
-        "desktop-window" => vec![
-            (
-                "module.contract".into(),
-                include_str!("install/desktop-window/module.contract").into(),
-            ),
-            (
-                "macos/Provider.swift".into(),
-                include_str!("install/desktop-window/Provider.swift").into(),
-            ),
-            (
+        "desktop-accessibility" => apple!("desktop-accessibility", "macos"),
+        "desktop-window" => {
+            let mut files = apple!("desktop-window", "macos");
+            files.push((
                 "windows/lib.rs".into(),
                 include_str!("install/desktop-window/lib.rs").into(),
-            ),
-        ],
+            ));
+            files
+        }
         "documents" => vec![
             (
                 "module.contract".into(),
@@ -173,17 +161,19 @@ pub fn files(name: &str) -> Result<Vec<(String, String)>, String> {
                 include_str!("install/reading-text/index.mjs").into(),
             ),
         ],
+        "menu-commands" => {
+            let mut files = apple!("menu-commands", "macos");
+            files.push((
+                "macos/Access.swift".into(),
+                include_str!("install/menu-commands/Access.swift").into(),
+            ));
+            files
+        }
         "reminders" => apple!("reminders"),
         "scanner" => apple!("scanner"),
         "screen-capture" => windows!("screen-capture"),
-        "shortcut-holds" => vec![
-            ("module.contract".into(), include_str!("install/shortcut-holds/module.contract").into()),
-            ("macos/Provider.swift".into(), include_str!("install/shortcut-holds/Provider.swift").into()),
-        ],
-        "system-audio" => vec![
-            ("module.contract".into(), include_str!("install/system-audio/module.contract").into()),
-            ("macos/Provider.swift".into(), include_str!("install/system-audio/Provider.swift").into()),
-        ],
+        "shortcut-holds" => apple!("shortcut-holds", "macos"),
+        "system-audio" => apple!("system-audio", "macos"),
         "speech" => apple!("speech"),
         "speech-synthesis" => {
             let mut files = apple!("speech-synthesis");
@@ -237,7 +227,7 @@ pub fn files(name: &str) -> Result<Vec<(String, String)>, String> {
         ],
         _ => {
             return Err(
-                "Choose audio, camera, contacts, desktop-accessibility, desktop-window, documents, gallery, gamepad, global-shortcuts, group-storage, live-text, maps, microphone, midi, process, reading-text, reminders, scanner, scenes, screen-capture, shortcut-holds, speech, speech-synthesis, storage, system-audio, window-capture or window-resize."
+                "Choose audio, camera, contacts, desktop-accessibility, desktop-window, documents, gallery, gamepad, global-shortcuts, group-storage, live-text, maps, menu-commands, microphone, midi, process, reading-text, reminders, scanner, scenes, screen-capture, shortcut-holds, speech, speech-synthesis, storage, system-audio, window-capture or window-resize."
                     .into(),
             )
         }

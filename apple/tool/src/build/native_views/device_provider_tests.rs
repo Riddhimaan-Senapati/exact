@@ -639,6 +639,15 @@ fn seeded_shortcut_holds_release_once_and_limit_escape_to_the_hold() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn seeded_menu_commands_recheck_the_front_app_and_press_once() {
+    run_installed(
+        "menu-commands",
+        include_str!("../../../tests/MenuCommandsTest.swift"),
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn seeded_focused_text_checks_the_caret_before_and_after_the_read() {
     run_installed(
         "desktop-accessibility",

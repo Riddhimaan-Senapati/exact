@@ -396,6 +396,10 @@ than the beta still needs that reason answered.
   2026-12-23 releases the installable `shortcut-holds` provider for Fn and
   Control+Fn, including optional Escape cancellation during the hold.
 
+- **Menu commands on macOS** (LLP 1172.008.003 D1). The 2026-12-23 waiver
+  for requested features admits a bounded read and a separately confirmed
+  press in the chosen front app through the installable `menu-commands` provider.
+
 - **Focused text on macOS** (LLP 1172.008.003 D1). The owner waiver of
   2026-12-23 for requested improvements admits the installable
   `desktop-accessibility` provider for dictation. A shortcut press can
