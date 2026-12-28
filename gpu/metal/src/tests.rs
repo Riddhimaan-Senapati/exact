@@ -879,6 +879,44 @@ fn placed_texture_clears_between_logical_owners() {
     }
 }
 
+#[cfg(debug_assertions)]
+#[test]
+fn atlas_stream_is_bounded_and_loses_partial_mappings_on_failure() {
+    let mut d = device();
+    let h = Handle::new(7, 1);
+    let size = Size {
+        width: 512,
+        height: 512,
+    };
+    if d.create_atlas(h, size, 1).unwrap().is_none() {
+        return;
+    }
+    let a = [AtlasTile { x: 0, y: 0 }];
+    d.hold_completion_at(Some(0));
+    for tiles in [&a[..], &[], &a] {
+        assert_eq!(
+            d.enqueue_atlas_tiles(h, AtlasUpdate::Replace(tiles))
+                .unwrap(),
+            AtlasEnqueue::Queued
+        );
+    }
+    assert_eq!(
+        d.enqueue_atlas_tiles(h, AtlasUpdate::Replace(&[])).unwrap(),
+        AtlasEnqueue::Busy
+    );
+    assert_eq!(
+        d.enqueue_atlas_tiles(h, AtlasUpdate::Replace(&a)).unwrap(),
+        AtlasEnqueue::Unchanged
+    );
+    assert_eq!(d.commands_in_flight(), 3);
+    d.fail_next_command_buffer();
+    d.hold_completion_at(None);
+    assert!(d.set_atlas_tiles(h, &a).is_err());
+    assert!(d.lost);
+    d.recover_device().unwrap();
+    assert!(d.enqueue_atlas_tiles(h, AtlasUpdate::Replace(&a)).is_err());
+}
+
 #[test]
 fn atlas_evicts_and_zeroes_remapped_tiles() {
     let mut d = device();
@@ -936,7 +974,7 @@ fn atlas_evicts_and_zeroes_remapped_tiles() {
         )
         .is_err()
     );
-    d.update_atlas_tiles(
+    d.enqueue_atlas_tiles(
         h,
         AtlasUpdate::Delta {
             remove: &[a],
@@ -945,7 +983,9 @@ fn atlas_evicts_and_zeroes_remapped_tiles() {
     )
     .unwrap();
     assert!(d.prepare(write).is_err());
-    d.set_atlas_tiles(h, &[a]).unwrap();
+    assert!(d.has_pending_work());
+    d.enqueue_atlas_tiles(h, AtlasUpdate::Replace(&[a]))
+        .unwrap();
     assert_eq!(atlas_pixel(&mut d, h, 3), [0; 4]);
 }
 
@@ -974,6 +1014,25 @@ fn atlas_bytes(d: &mut MetalDevice, h: Handle<Texture>, id: u64) -> Vec<u8> {
         }
         assert!(std::time::Instant::now() < deadline);
     }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn failed_dense_atlas_clear_loses_the_generation() {
+    let mut d = device();
+    d.fail_next_command_buffer();
+    assert!(
+        d.create_atlas(
+            Handle::new(1, 1),
+            Size {
+                width: 64,
+                height: 64
+            },
+            0
+        )
+        .is_err()
+    );
+    assert!(d.lost);
 }
 
 #[test]
