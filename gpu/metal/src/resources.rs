@@ -62,14 +62,15 @@ pub(super) struct TextureData {
 }
 pub(super) struct BufferOffset {
     base: usize,
-    dynamic: Option<usize>,
+    // An index into the bind's offsets, narrow so that a buffer stays within Bound's limit.
+    dynamic: Option<u32>,
 }
 
 impl BufferOffset {
     pub fn resolve(&self, offsets: &[u32]) -> usize {
         // Ordinary binds use the base even for a dynamic layout.
         match self.dynamic {
-            Some(i) if !offsets.is_empty() => self.base + offsets[i] as usize,
+            Some(i) if !offsets.is_empty() => self.base + offsets[i as usize] as usize,
             _ => self.base,
         }
     }
@@ -105,9 +106,16 @@ impl<'a> GroupSlot<'a> {
 pub(super) enum Bound {
     Buffer(Obj<dyn MTLBuffer>, BufferOffset, u64),
     Texture(Obj<dyn MTLTexture>),
-    Heap(Box<[Obj<dyn MTLTexture>]>, Box<[MTLResourceID]>),
+    Heap(Box<Heap>),
     Sampler(Obj<dyn MTLSamplerState>),
 }
+/// The views of a texture heap and the IDs its argument buffer holds.
+pub(super) struct Heap {
+    pub textures: Box<[Obj<dyn MTLTexture>]>,
+    pub ids: Box<[MTLResourceID]>,
+}
+// Every group pays for the largest binding: a buffer's pointer, offset and size, and the tag.
+const _: () = assert!(size_of::<Bound>() <= 32);
 pub(super) struct Pipeline {
     pub tile: Option<tile::TilePipeline>,
     #[cfg(target_os = "macos")]
@@ -416,7 +424,10 @@ impl MetalDevice {
                                 BindingResource::Buffer(h, off, size) => {
                                     let offset = BufferOffset {
                                         base: off as usize,
-                                        dynamic: dynamic.binary_search(&b.binding).ok(),
+                                        dynamic: dynamic
+                                            .binary_search(&b.binding)
+                                            .ok()
+                                            .map(|i| i as u32),
                                     };
                                     Bound::Buffer(r.buffer(h.index).clone(), offset, size)
                                 }
@@ -429,7 +440,7 @@ impl MetalDevice {
                                         .map(|h| r.view(h.index).clone())
                                         .collect();
                                     let ids = textures.iter().map(|t| t.gpuResourceID()).collect();
-                                    Bound::Heap(textures, ids)
+                                    Bound::Heap(Box::new(Heap { textures, ids }))
                                 }
                                 BindingResource::Texture(h) => {
                                     Bound::Texture(r.view(h.index).clone())
