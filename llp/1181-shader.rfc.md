@@ -116,6 +116,9 @@ and `time` starts from 0.
 
 At most four surfaces are mounted at a time (LLP 1009). A fifth one, or a device
 without Vulkan 1.1, shows the canvas's background and puts the reason in `error`.
+So an APK whose library holds only shader canvases marks its Vulkan
+[`uses-feature`](https://developer.android.com/guide/topics/manifest/uses-feature-element)
+as not required.
 A shader canvas cannot be in a dialog or a sheet, in an app with an embedded game, or
 in an app with signed updates, and the Windows build of an Android app refuses it.
 
