@@ -1406,6 +1406,7 @@ fn foreground_exit() {
     );
     if count == "2" {
         unsafe { exact_world_close(handle) };
+        assert!(counters.released());
         return;
     }
     post(handle, "turn");
