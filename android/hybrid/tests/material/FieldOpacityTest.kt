@@ -122,23 +122,26 @@ class FieldOpacityTest {
             { flags = styled; bgColor = Color.WHITE; radiusBR = 12f; radiusBL = 12f },
         )
         val fills = listOf(red, red, null, 0x80FF0000.toInt(), null, Color.WHITE, Color.WHITE)
-        for ((row, look) in looks.withIndex()) for (what in listOf(KIND_BOX, KIND_FIELD)) {
-            node(10 * row + what + 1, 0, what).apply {
-                x = if (what == KIND_FIELD) 200f else 0f
-                y = 40f * row
-                look()
-                if (what == KIND_FIELD) scene.editableIds.add(id) else flags = 0
-            }
-        }
-        scene.roots = scene.nodes.keys.toIntArray()
         page.addView(canvas)
         activity.setContentView(page)
-        fields.sync(darkMode = false)
-        val image = picture(400, 40 * looks.size)
+        // Rasterise both shapes at the same origin so curved edges round the same way.
+        fun render(what: Int): Bitmap {
+            scene.roots = looks.mapIndexed { row, look ->
+                node(row + 1, 0, what).apply {
+                    y = 40f * row
+                    look()
+                    if (what == KIND_FIELD) scene.editableIds.add(id) else flags = 0
+                }.id
+            }.toIntArray()
+            fields.sync(darkMode = false)
+            return picture(200, 40 * looks.size)
+        }
+        val boxes = render(KIND_BOX)
+        val image = render(KIND_FIELD)
         for ((row, colour) in fills.withIndex()) {
             if (colour != null) assertEquals("Row $row", colour, image.getPixel(100, 40 * row + 20))
             for (y in 40 * row until 40 * row + 40) for (x in 0 until 200) {
-                assertEquals("Row $row at $x, $y", image.getPixel(x, y), image.getPixel(x + 200, y))
+                assertEquals("Row $row at $x, $y", boxes.getPixel(x, y), image.getPixel(x, y))
             }
         }
     }
@@ -163,11 +166,18 @@ class FieldOpacityTest {
 
         // The field beneath shows through a translucent one, and each paints its colour once.
         below.text = ""
+        val reference = node(3, 0, KIND_BOX).apply { x = above.x }
         for ((fill, faded) in listOf(0x33FF0000 to 1f, Color.RED to 0.2f)) {
             above.bgColor = fill
             above.opacity = faded
+            reference.bgColor = fill
+            reference.opacity = faded
+            scene.roots = intArrayOf(below.id, reference.id)
+            val expected = Bitmap.createBitmap(300, 40, Bitmap.Config.ARGB_8888)
+            canvas.draw(Canvas(expected))
+            scene.roots = intArrayOf(below.id, above.id)
             fields.sync(darkMode = false)
-            assertEquals(0xFFFFCCCC.toInt(), picture(300, 40).getPixel(150, 20))
+            assertEquals(expected.getPixel(150, 20), picture(300, 40).getPixel(150, 20))
         }
     }
 
@@ -186,7 +196,7 @@ class FieldOpacityTest {
         activity.setContentView(page)
         // The newer view is the upper one, whatever its id.
         val first = whiteField(3)
-        val second = whiteField(1)
+        val second = whiteField(1, left = 50f)
         fun check(what: String, vararg shown: Int, change: () -> Unit) {
             change()
             fields.showBoxes()
