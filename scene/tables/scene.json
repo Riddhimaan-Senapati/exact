@@ -2312,9 +2312,9 @@
           "u32",
           [
             0,
-            37
+            165
           ],
-          "Bit 0 selects tabular figures, bits 1 and 2 select capitals, bit 3 requests a filled symbol and bits 4 and 5 select tightening."
+          "Bit 0 selects tabular figures, bits 1 and 2 select capitals, bit 3 requests a filled symbol and bits 4 and 5 select tightening. Bits 6 and 7 carry ContentTransition."
         ],
         [
           "decoration",
@@ -3210,6 +3210,12 @@
           "u32",
           [0, 6],
           "LLP 1212 D3. Sheet grabber visibility, 0 automatic, 1 visible, 2 hidden. Bit 2, on Android alone, lets the sheet reach the top of the screen."
+        ],
+        [
+          "sheet_stops",
+          "u32",
+          {"optional": "sheet_stops"},
+          "LLP 1212 D3. The route's stops that the page leaves available, a bit for each in declaration order. Zero is all of them."
         ],
         [
           "title",
@@ -5727,6 +5733,7 @@
       "font_weight",
       "text_align",
       "hyphens",
+      "content_transition",
       "text_box_trim",
       "text_box_edge",
       "line_height",
@@ -5754,6 +5761,7 @@
     ],
     "typography": [
       "hyphens",
+      "content_transition",
       "text_box_trim",
       "text_box_edge",
       "line_height",

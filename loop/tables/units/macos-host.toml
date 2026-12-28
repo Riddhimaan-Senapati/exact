@@ -68,6 +68,7 @@ paths = [
     "apple/selection/EditorText.swift",
     "apple/selection/SelectionResult.swift",
     "apple/selection/TextReplacement.swift",
+    "apple/numerals/NumericText.swift",
     "apple/native-views/AppWorker.swift",
     "apple/native-views/HttpSender.swift",
     "apple/native-views/HttpUpload.swift",

@@ -94,6 +94,7 @@ pub(crate) const FIND_ROWS: bool = cfg!(any(not(exact_core_product), exact_docum
 pub(crate) const LOST_ROWS: bool = cfg!(any(not(exact_core_product), exact_reader_lost));
 pub(crate) const SEEK_ROWS: bool = HOST_TOOL || cfg!(exact_media_seek);
 pub(crate) const CAPTURE_ROWS: bool = HOST_TOOL || cfg!(exact_canvas_capture);
+pub(crate) const SHOW_ROWS: bool = HOST_TOOL || cfg!(exact_show_file);
 pub(crate) const PICKER_ROWS: bool = HOST_TOOL || cfg!(exact_show_picker);
 pub(crate) const MOTION_ROWS: bool = HOST_TOOL || cfg!(exact_motion_transaction);
 /// No native host answers `motion("id", then=action)` yet, so no host tool admits it.
@@ -276,7 +277,10 @@ pub(crate) fn lookup_for(
         "style.symbol_effect" | "style.symbol_value" if !apple => None,
         "style.resize" if !apple => None,
         "style.overscroll_behavior_y" if !appkit => None,
-        "style.font_variant_caps" | "style.symbol_variant" | "style.allows_tightening"
+        "style.content_transition"
+        | "style.font_variant_caps"
+        | "style.symbol_variant"
+        | "style.allows_tightening"
             if !apple =>
         {
             None
