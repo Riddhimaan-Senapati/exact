@@ -10,10 +10,8 @@ before adding a package to
 ## Where packages run
 
 On **iOS, Android, macOS and Linux**, Contract can call
-`writeText(text=value)` from `@exact/clipboard` as a statement. iOS refuses
-it with `surfaces`, `worlds` or Canvas drawers in `data/`, and macOS refuses
-it with collections. Linux refuses it in the same apps as
-[`copyText`](BUILTINS.md#copy-text), such as apps with an account collection.
+`writeText(text=value)` from `@exact/clipboard` as a statement, except in
+[apps that cannot use the clipboard](#apps-that-cannot-use-the-clipboard).
 
 On iOS and macOS, an app with `surfaces` or `worlds` can link Swift providers
 when built from an Exact checkout. On iOS, a Canvas drawer in `data/` uses
@@ -791,6 +789,26 @@ component App:
 The web refuses it, because a page can learn what the clipboard holds only
 by asking to read it. In a test, answer it with
 `answer events "kinds" with [at 0 {"text":true,"url":false,"html":false,"image":false}]`.
+
+#### Apps that cannot use the clipboard
+
+`exact check` refuses every call of this package, and the
+[`copyText` built-in](BUILTINS.md#copy-text), in these apps:
+
+- On the web, an app with account operations (`exactAccount`, `exactSignIn`
+  or `exactSignOut`).
+- On iOS, an app with Canvas drawers, `surfaces` or `worlds`.
+- On macOS and Linux, an app with collections.
+- On Linux, an app with `app.ts`, `app.ibc`, `rust.module.package`,
+  `host.linux.updates`, `host.linux.drawing`, `host.linux.local`,
+  `host.linux.workspace`, `worlds`, `surfaces`, live activity calls such as
+  `startActivity`, gestures, transitions or animations, `openWindow`,
+  `exactPage`, `exactViewport`, `exactTime`, `exactDelivery`, or command
+  controls such as checkboxes, selects and shortcuts. Menus are accepted.
+
+On Linux, an app that calls `scheduleLocal` or `cancelLocal` cannot use
+`writeText` or `copyText`. Without collections or `app.ts`, it can use
+`readText`, `writeHtml`, `writeUrl` and `clipboardKinds`.
 
 #### Test clipboard calls
 

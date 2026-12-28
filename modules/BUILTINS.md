@@ -497,7 +497,8 @@ component App:
 
 `copyText(text)` writes plain text to the clipboard after the action
 completes. Add the `clipboard.write` grant to `app.json`. The app does not
-need to list `@exact/clipboard`.
+need to list `@exact/clipboard`. On the web, iOS, macOS and Linux,
+[some apps cannot use it](PACKAGES.md#apps-that-cannot-use-the-clipboard).
 
 On web pages with account sign-in, use `copyText` from a Contract action.
 You can also import `writeText` or `writeHtml` from the

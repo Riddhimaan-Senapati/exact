@@ -505,7 +505,7 @@ Exact 3 runtimes do not yet execute all of them:
   `frame`, `measure` and `langOf` answer on every host. On the web, iOS, macOS, Android
   and Linux, `langOf` reads the nearest
   [`lang`](../../../docs/site/pages/contract-grammar.md#the-language-of-a-text). `exact check`
-  refuses `lang` for Windows and tvOS. Leave it out for those hosts, where `langOf` then
+  refuses `lang` for Windows. Leave it out for those hosts, where `langOf` then
   gives the page's language.
   `formatTime`, `formatDate`, `formatDateRange`, `formatDuration`, `formatNumber`, `formatDay`
   and `relativeTime` use the selected table on every host.
