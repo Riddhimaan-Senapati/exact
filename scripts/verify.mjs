@@ -59,7 +59,7 @@ import { contractVerify, semanticsSummary } from './verify-semantics.mjs';
 import { rustVerify } from './verify-rust.mjs';
 import { axGroup, byRule, FIRST, firstGrounds, groups, launchNotes, placesOf, readsAx, RELAUNCH, ruleOf, largeRemedy, iosNavigationContent, iosTabBar, iosBottomToolbar } from './verify-findings.mjs';
 import { cargoDiagnosticFilter } from './cargo-check.mjs';
-import { duoLeg, resolveDuoChoice, startParallelDuo } from './verify-duo.mjs';
+import { duoLeg, resolveDuoChoice } from './verify-duo.mjs';
 export { byRule, groups, ruleOf, largeRemedy };
 import { ago, androidScrollKey, reusable, scrollKey, scrollingAndroid, scrollingIos, scrollingOut, scrollingReport, tallContent } from './verify-scroll.mjs';
 export { ago, androidScrollKey, reusable, scrollKey, tallContent };
@@ -617,7 +617,7 @@ export function selectVerifyFiles(appDir, specs, all = null) {
   return { files: selected, partial: { selected: selected.length, total: new Set([...totalFiles, ...selected]).size } };
 }
 
-async function tests(host, app, shots, running, selectedFiles = null, { baseline = null, touch } = {}) {
+export async function tests(host, app, shots, running, selectedFiles = null, { baseline = null, touch } = {}) {
   const { runTests } = await import('./agent-test.mjs');
   const persisted = persistedStates(app.dir), files = selectedFiles ?? authoredTests(app.dir);
   if (!files.length) return { none: true };
@@ -642,9 +642,13 @@ async function tests(host, app, shots, running, selectedFiles = null, { baseline
         ...(i ? { storage: `test${i}` } : {}), ...hostOpen(host, app, touch),
       });
       out.passed += r.passed; out.failed += r.failed;
+      if (r.unclean) (out.unclean ??= []).push(...r.unclean);
       // A failure the test did not arrange is a finding (LLP 1146 D4): `runTests` says it in a note.
-      out.results.push(...r.results.map(({ name, index, failures, notes = [], end, store, shots }) => ({ name, index, file: label, failures, unarranged: notes.filter((n) => n.startsWith('unarranged: ')).map((n) => n.slice(12)), ...(shots ? { shots } : {}), ...(end ? { end } : {}), ...(store ? { store } : {}) })));
-    } catch (e) { errors.push(files.length > 1 ? `${label}: ${e.message}` : e.message); }
+      out.results.push(...r.results.map(({ name, index, failures, skipped, notes = [], end, store, shots }) => ({ name, index, file: label, failures, skipped, unarranged: notes.filter((n) => n.startsWith('unarranged: ')).map((n) => n.slice(12)), ...(shots ? { shots } : {}), ...(end ? { end } : {}), ...(store ? { store } : {}) })));
+    } catch (e) {
+      if (e.noTestDevice) { errors.push(e.message); break; }
+      errors.push(files.length > 1 ? `${label}: ${e.message}` : e.message);
+    }
   }
   return errors.length ? { ...out, error: errors.join('\n') } : out;
 }
@@ -688,10 +692,11 @@ export function tourNews(visited, toured) {
   return toured.map((l) => ({ ...l, lines: l.lines.filter((line) => !said.has(key(line))) }));
 }
 
-/** `verify ios` on an iPhone Duo (verify-duo.mjs): the first screen and the tests' ends, in each pose. `passed` names the
- * tests that passed on the other simulator, by file and place; one that fails here is the leg's `failed`. */
-async function onDuo(app, { pick, remember = false, chosen = null, phoneUdid = null, shots, running, freshServer, passed, selectedFiles = null, touch }) {
-  const [{ open }, { runTests }, { checkOp }, { authoredTests }] = await Promise.all([import('./agent.mjs'), import('./agent-test.mjs'), import('./agent-check.mjs'), import('./app.mjs')]);
+/** Read the first screen and each test's final screen in every Duo pose. */
+async function onDuo(app, { pick, remember, phoneUdid, shots, running, freshServer, results, selectedFiles, touch }) {
+  const chosen = resolveDuoChoice({ pick, app: app.id, dir: app.dir, phoneUdid, remember });
+  if (!chosen.dev) return chosen;
+  const [{ open }, { runTests }, { checkOp }] = await Promise.all([import('./agent.mjs'), import('./agent-test.mjs'), import('./agent-check.mjs')]);
   const check = async (s, screen, pose) => {
     if (systemAlert(await s.state())) throw new Error('a system alert is up');
     const shot = screen === FIRST ? resolve(shots, `ios-duo-${pose.replace(/\W+/g, '-')}.png`) : null;
@@ -709,10 +714,10 @@ async function onDuo(app, { pick, remember = false, chosen = null, phoneUdid = n
       const label = testLabel(app.dir, file);
       await runTests({ host: 'ios', file, app: app.selector, running, storage: `verify-duo${i}`, replayShots: resolve(shots, 'duo', String(i)), ...hostOpen('ios', app, touch),
         atEnd: (t, { name, failures }) => atScreen(t, name, failures.length ? null : undefined),
-        atResult: (t) => atResult(t.failures.length && passed.has(`${label} ${t.index}`) ? { name: t.name, file: label, failures: t.failures } : null) });
+        atResult: (t) => atResult(label, t) });
     }
   };
-  return duoLeg({ pick, app: app.id, dir: app.dir, phoneUdid, remember, chosen, check, drive });
+  return duoLeg({ chosen, check, drive, phoneResults: results });
 }
 
 /** One launch at `size` (null: the device's own) on a fresh scratch store: the app's data landed and its
@@ -933,7 +938,9 @@ export function report({ host, built, compiler = [], server, tested, checks, ax 
   }
   if (tested?.results && !(tested.error && !tested.results.length)) {
     failedTests = tested.failed;
-    out.push(`tests: ${tested.passed} passed, ${tested.failed} failed`);
+    const skipped = tested.results.filter(t => t.skipped).length;
+    out.push(`tests: ${tested.passed} passed, ${tested.failed} failed${skipped ? `, ${skipped} skipped` : ''}`);
+    for (const line of tested.unclean ?? []) out.push(`  after the test: ${firstLine(line)}`);
     for (const t of tested.results) for (const f of t.failures) out.push(`  FAIL "${t.name}": ${firstLine(f).replace(`${t.name}: `, '')}`);
     const unarranged = tested.results.flatMap((t) => (t.unarranged ?? []).map((u) => `  "${t.name}": ${u}`));
     if (unarranged.length) {
@@ -1164,7 +1171,7 @@ async function deviceMain(argv, emitJSON, declined, ended) {
     const [{ driveStore }, { sweepTestStores }] = await Promise.all([import('./agent-launch.mjs'), import('./agent-test.mjs')]);
     sweepTestStores(driveStore(app, 'verify').base, 'verify');
   }
-  let heldAx = null, forgetAx = null, heldSize = null, forgetSize = null, phoneKeyboard = null, parallelDuo = null, axRestoreError = null;
+  let heldAx = null, forgetAx = null, heldSize = null, forgetSize = null, phoneKeyboard = null, axRestoreError = null;
   let tested, firsts, relaunched = null, scrolled = null, desktop = null, duo = null, results = [], replayStore = null, running = null, toured = [], serverSaid = server?.why ? { said: `${server.why}; the tests use whatever answers there` } : null;
   const compiling = compilerWarningsOf(app);
   if (owned) {
@@ -1194,22 +1201,12 @@ async function deviceMain(argv, emitJSON, declined, ended) {
     }
   };
   try {
-    const wantsDuo = host === 'ios' && !scopedDuo && (app.manifest.host?.ios?.deviceFamily ?? ['iphone']).includes('iphone');
-    let phoneUdid = null, resolvedDuo = null;
+    let phoneDev;
     if (host === 'ios') {
       const [{ chooseSimulator, simulator, withSoftwareKeyboard }, { holdAccessibilityRuntime }] = await Promise.all([import('../host/apple/devices.mjs'), import('../host/apple/touches.mjs')]);
-      let phoneDev = null;
       try { phoneDev = chooseSimulator(sim, { app: app.id, dir: app.dir, rememberChoice: false }); } catch {}
-      phoneUdid = phoneDev?.udid ?? null;
       if (phoneDev?.udid) {
-        // Pin Phone's UDID before spawning parallel Duo so later lookups never drift onto the Duo.
         process.env.EXACT_SIM = phoneDev.udid;
-        if (wantsDuo) {
-          resolvedDuo = resolveDuoChoice({ pick: duoPick, app: app.id, dir: app.dir, phoneUdid, remember: Boolean(duoFlag) });
-          if (!running) {
-            parallelDuo = startParallelDuo({ app, chosen: resolvedDuo, shots, selectedFiles, accept: ACCEPT, phoneUdid, touch });
-          }
-        }
         let booted = phoneDev.state === 'Booted';
         if (!booted) {
           try {
@@ -1280,13 +1277,8 @@ async function deviceMain(argv, emitJSON, declined, ended) {
         return result;
       })().catch((e) => ({ test: chosen.name, error: e.message }));
     }
-    // Restore Phone-leg AX and content_size and wait for any parallel Duo leg to shut down before measuring scroll feel.
+    // Measure scrolling with the phone's own accessibility and text settings.
     await releasePhoneLeg();
-    const passed = new Set(results.filter((t) => !t.failures.length).map((t) => `${t.file} ${t.index}`));
-    if (parallelDuo) {
-      duo = await parallelDuo.promise;
-      if (duo?.failed) duo.failed = duo.failed.filter((t) => passed.has(`${t.file} ${t.index}`));
-    }
     // The tour uses the same per-test server restarts as the main test pass.
     if (running && host === 'web') { serverHealth(); toured = await largeTour(app, running, selectedFiles); serverHealth(); }
     if (host === 'ios' && firsts.some((runs) => runs.tall)) {
@@ -1304,8 +1296,10 @@ async function deviceMain(argv, emitJSON, declined, ended) {
       scrolled = await scrollingAndroid(app, shots, { key, force: args.includes('--rescroll'), serial, appServerUrl: running?.url });
       serverHealth();
     }
-    if (wantsDuo && !parallelDuo) {
-      duo = await onDuo(app, { pick: duoPick, remember: Boolean(duoFlag), chosen: resolvedDuo, phoneUdid: phoneUdid ?? firsts.find((runs) => runs.udid)?.udid ?? null, shots, running, freshServer, passed, selectedFiles, touch });
+    // A second simulator can delay the phone's XCTest runner past its launch deadline.
+    if (host === 'ios' && !scopedDuo && (app.manifest.host?.ios?.deviceFamily ?? ['iphone']).includes('iphone')) {
+      const phoneUdid = phoneDev?.udid ?? firsts.find((runs) => runs.udid)?.udid;
+      duo = await onDuo(app, { pick: duoPick, remember: Boolean(duoFlag), phoneUdid, shots, running, freshServer, results, selectedFiles, touch });
       serverHealth();
     }
     if (host === 'windows') {
@@ -1314,7 +1308,6 @@ async function deviceMain(argv, emitJSON, declined, ended) {
       serverHealth();
     }
   } finally {
-    parallelDuo?.stop();
     await releasePhoneLeg();
     if (host === 'web') {
       const { driveStore, removeDriveStore } = await import('./agent-launch.mjs');
@@ -1359,7 +1352,7 @@ async function deviceMain(argv, emitJSON, declined, ended) {
   if (r.full.length) writeFileSync(findingsFile, r.full.join('\n') + '\n'); else rmSync(findingsFile, { force: true });
   if (!scoped) writeFileSync(resolve(verifyRoot, 'last.json'), JSON.stringify({ ...lastRuns(app), [host]: Date.now() - started }) + '\n');
   if (json) {
-    const testsOut = tested?.results ? { ...tested, results: results.map(({ name, file, failures, end }) => ({ name, file, failures, ...(end?.shot && existsSync(end.shot) ? { shot: end.shot } : {}), ...(end?.error ? { endError: end.error } : {}) })) } : tested;
+    const testsOut = tested?.results ? { ...tested, results: results.map(({ name, file, failures, skipped, end }) => ({ name, file, failures, skipped, ...(end?.shot && existsSync(end.shot) ? { shot: end.shot } : {}), ...(end?.error ? { endError: end.error } : {}) })) } : tested;
     const relaunchOut = relaunched && (({ runs, large, ...rest }) => rest)(relaunched);
     emitJSON({ host, ...(partial ? { partial: true, files: partial } : {}), ...(scoped ? { scoped: { ...(partial ? { files: partial } : {}), ...(scopedDuo ? { duo: 'none' } : {}) } } : {}), built: built && { ms: built.ms, said: built.said ?? [], warnings: built.warnings }, compiler, ...(serverSaid ? { server: serverSaid } : {}), refused: refusedList, tests: testsOut, checks, ax: axReads, ...(axRestoreError ? { axError: axRestoreError } : {}), reloads, large, fixed, launch: launchNote, relaunch: relaunchOut, ...(scrolled ? { scrolling: scrollingOut(scrolled) } : {}), ...(desktop ? { window: desktop } : {}), ...(duo ? { duo } : {}), screenshots: kept, problems: r.problems, axUnread: r.axUnread, exit: r.exit, ms: Date.now() - started });
   } else { say(r.lines.slice(0, -1)); ended(r.lines.at(-1)); }

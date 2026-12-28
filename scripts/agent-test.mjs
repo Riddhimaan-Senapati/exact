@@ -9,6 +9,7 @@ import { basename, dirname, resolve } from 'node:path';
 import { ROOT, contractTool } from './tools.mjs';
 import { packageClock, preferExtension, preferGroups } from './agent-prefer.mjs';
 import { open } from './agent.mjs';
+import { iosTestDevice, matchesIOSDevice } from './agent-ios.mjs';
 import { evaluateDragCheckpoints, planDragStep } from './agent-drag-during.mjs';
 import { dragExpectation } from './agent-drag-out.mjs';
 import { nameExpectation } from './agent-ax.mjs';
@@ -21,6 +22,7 @@ import { backendClock, backendClockNote, backendHead } from './agent-backend-clo
 import { DRIVEN_NATIVE_HOSTS, driveStore, faultSpecOf, launchFacts, refuseBrowserOwner, removeDriveStore, unsupportedPlatformView, webPort } from './agent-launch.mjs';
 import { canUseWebPool, resolveTestWorkers, runOrderedPool } from './agent-test-pool.mjs';
 import { createWebTestPool } from './agent-web-pool.mjs';
+import { testMutationClock } from './agent-test-clock.mjs';
 import { createPlanBuildCache } from './agent-web-plan.mjs';
 import { canCacheWebTestRun, createWebTestCache } from './agent-web-test-cache.mjs';
 import { faultPrefixKey } from '../host/web/faults.js';
@@ -304,21 +306,26 @@ export function refusedReplies(lines, { resources = false } = {}) {
   }
   return refused;
 }
-/** Assert a mutation's or resource's observed refusal, preserving only its matching journal lines for verify. */
+/** The journal lines `expect refusal` accounts for in verify. Each send is the test's own act, so a mutation's
+ * assertion takes its latest refusal. The runtime can ask a resource again between two test lines, so a resource's
+ * takes every refusal in `logs` for the same reason as its latest. */
 export function refusalExpectation(logs, target) {
-  const lines=Array.isArray(logs?.lines) ? logs.lines : [];
+  const lines=(Array.isArray(logs?.lines) ? logs.lines : []).map(String), expected=[];
+  let reason;
   for (let i=lines.length-1;i>=0;i--) {
     const why=refusedReplies([lines[i]], { resources: true }).get(target);
-    if (why==null) continue;
-    const expected=[String(lines[i])];
+    if (why==null || (reason!=null && why!==reason)) continue;
+    reason=why;
+    expected.push(lines[i]);
     // A failed reply's transaction line precedes the request's terminal failure.
-    for (let j=/\brequest \d+ \(/.test(String(lines[i])) ? i-1 : -1;j>=0;j--) {
-      const line=String(lines[j]).replace(/^t=\d+(?:\.\d+)?\s+/, '');
+    for (let j=/\brequest \d+ \(/.test(lines[i]) ? i-1 : -1;j>=0;j--) {
+      const line=lines[j].replace(/^t=\d+(?:\.\d+)?\s+/, '');
       if (/^request \d+ /.test(line)) break;
-      if (line.startsWith(`refused reply ${target};`) && line.endsWith(`: ${why}`)) { expected.push(String(lines[j])); break; }
+      if (line.startsWith(`refused reply ${target};`) && line.endsWith(`: ${why}`)) { expected.push(lines[j]); break; }
     }
-    return { expected };
+    if (refusedReplies([lines[i]]).has(target)) break; // a mutation
   }
+  if (expected.length) return { expected };
   return { message: `expected ${JSON.stringify(target)} to refuse, but no refused reply was observed; clock data or clock settle lands a request` };
 }
 
@@ -659,9 +666,12 @@ export function compileTestFile({ file, appDir, onMissingCompiler }) {
 }
 
 /** Why `t` will not launch on `host` (skipped out of `on` scope, or refused by `sourceHoldRefusal`), else null. */
-export function testUnlaunched(t, host) {
+export function testUnlaunched(t, host, readDevice) {
   const scope = testScope(host);
-  if (t.hosts && !t.hosts.includes(scope)) return { name: t.name, index: t.index, failures: [], notes: [], skipped: `on ${t.hosts.join(', ')}` };
+  const inScope = !t.hosts || t.hosts.includes(scope) || (scope === 'ios' && matchesIOSDevice(t.hosts, readDevice));
+  if (!inScope) {
+    return { name: t.name, index: t.index, failures: [], notes: [], skipped: `on ${t.hosts.join(', ')}` };
+  }
   const refusal = sourceHoldRefusal(t, host);
   return refusal ? { name: t.name, index: t.index, failures: [`${t.name}: ${refusal}`], notes: [] } : null;
 }
@@ -688,17 +698,23 @@ export async function runTests({ host, browser, file, authored: precompiled, pla
   // A test scoped to other hosts is skipped, and one this host refuses (`sourceHoldRefusal`) fails at its line. Neither
   // launches, so none of its fixtures resolve, and a run that launches no test asks for no backend or server.
   const scope = testScope(host);
-  const unlaunched = (t) => testUnlaunched(t, host);
-  const results = [], landed = (result) => { results.push(result); atResult?.(result); };
+  phone ??= launched.EXACT_PHONE;
+  const readDevice = iosTestDevice(host, selected, { device, phone, env: launched });
+  const unlaunched = (t) => testUnlaunched(t, host, readDevice);
+  // `unclean`: what did not end after its test, such as a browser that still runs. The results stand without it.
+  const results = [], unclean = [], landed = (result) => { results.push(result); atResult?.(result); };
   const outcome = () => {
     const failed = results.filter((r) => r.failures.length).length, skipped = results.filter((r) => r.skipped).length;
     const cached = results.filter((r) => r.cached).length;
     if (properties.length) console.error(`properties on ${host}: ${propertyChecks} always line checks at boot, after authored inputs, reloads and clocks; ${propertyFalse} false${propertyChecks ? '' : '; not exercised'}`);
-    return { passed: results.length - failed - skipped, failed, skipped, ...(cached ? { cached } : {}), results };
+    return { passed: results.length - failed - skipped, failed, skipped, ...(cached ? { cached } : {}), ...(unclean.length ? { unclean } : {}), results };
   };
   const activeTests = tests.filter((t) => !unlaunched(t));
   if (!activeTests.length) { for (const t of tests) landed(unlaunched(t)); return outcome(); }
   const nativeBin = host !== 'web' ? resolveNativeBinary(scopedSelected, host, launched, { reader: androidReader, device: isDevice }) : null;
+  // Only sessions of this test run share reads of its private Windows build.
+  const windowsCheck = host === 'windows' && launched.EXACT_WINDOWS_OUTPUT && launched.EXACT_BAKE_OUTPUT
+    && !noCache && launched.EXACT_NO_CACHE !== '1' ? { hashes: new Map() } : null;
   const explicitWebDist = webDist;
   webDist ??= defaultWebDist(selected);
   const elsewhere = host === 'web' && /^https?:\/\//i.test(url ?? '');
@@ -847,7 +863,7 @@ export async function runTests({ host, browser, file, authored: precompiled, pla
     // (every `clock +N`, settle and timer), as the runner reports it; whole milliseconds, which every host takes.
     const first = facts.epoch; // the test's launch date, which a `reload` moves `facts.epoch` on from
     const reached = async () => { const { clock } = await s.op({ op: 'tags' }).catch(() => ({})); return facts.epoch + Math.floor(Number.isFinite(clock) ? clock : s.now); };
-    const launch = (environment) => open({ host, browser, plan, ...facts, env: { ...environment, EXACT_AGENT_EPHEMERAL_PORT: '1' }, app, appServerUrl, webDist, webPool: activePool, ...(activePlanCache ? { planCache: activePlanCache } : {}), ...(noCache ? { noCache: true } : {}), device: isDevice, phone, reader: androidReader, bin: nativeBin, url: opensAt ?? url, storage: store, touch: fingers, chrome: bars, scale, port, ax });
+    const launch = (environment) => open({ host, browser, plan, ...facts, env: { ...environment, EXACT_AGENT_EPHEMERAL_PORT: '1' }, app, appServerUrl, webDist, webPool: activePool, ...(activePlanCache ? { planCache: activePlanCache } : {}), ...(noCache ? { noCache: true } : {}), device: isDevice, phone, reader: androidReader, bin: nativeBin, windowsCheck, url: opensAt ?? url, storage: store, touch: fingers, chrome: bars, scale, port, ax });
     let s;
     try { s = await launch(fresh); } catch (e) {
       if ((!running && !e.retrySimulator && !e.testFailure) || e.missingBuild) throw e; // no build: the next test would say the same
@@ -879,7 +895,7 @@ export async function runTests({ host, browser, file, authored: precompiled, pla
     // at the virtual time the test had reached, as a phone restarted at 9:05 wakes at 9:05 (LLP 1116.009 D1).
     // It asks what persists, so storage the app started and did not await finishes first, as `clock data` lands it
     // (LLP 1097 D9): a write lost at `reload` is what a crash does. The next `logs` begins with what it waited for.
-    let sessionClosed = false;
+    let sessionClosed = false, stillRuns = false;
     const reload = async (overrideUrl = undefined) => {
       facts.restoreSubstitutes = true;
       mutationClocks.clear();
@@ -908,7 +924,7 @@ export async function runTests({ host, browser, file, authored: precompiled, pla
         await s.close();
         sessionClosed = true;
         const nextUrl = overrideUrl !== undefined ? overrideUrl : url;
-        s = await open({ host, browser, plan, ...facts, failFetch: failFetch ?? '', env: environment, app, appServerUrl, webDist, device: isDevice, phone, reader: androidReader, bin: nativeBin, url: nextUrl, storage: store, touch: fingers, chrome: bars, scale, port, ax });
+        s = await open({ host, browser, plan, ...facts, failFetch: failFetch ?? '', env: environment, app, appServerUrl, webDist, device: isDevice, phone, reader: androidReader, bin: nativeBin, windowsCheck, url: nextUrl, storage: store, touch: fingers, chrome: bars, scale, port, ax });
         sessionClosed = false;
       }
       s.notes = notes;
@@ -1421,22 +1437,23 @@ export async function runTests({ host, browser, file, authored: precompiled, pla
       if (!sessionClosed) {
         if (apk && !end?.keep && closedAt == null) await s.op({ op: 'clean_store', appId: id, store }).catch(() => {});
         // A window the test closed took its session (on macOS, the app) with it: nothing is left to close but the carrier.
-        await s.close().catch((e) => { if (closedAt == null) throw e; });
+        await s.close().catch((e) => { if (closedAt == null) { stillRuns = true; unclean.push(`${t.name}: ${e.message}`); } });
       }
     }
     try { running?.check(); } catch (e) { failures.push(`${t.name}: ${e.message}`); }
     if (failures.length && !reset) shared.forEach((o, i) => { if (heads[i] > 0 && atStart[i] != null) notes.push(sharedBackendNote(o, atStart[i], heads[i] - atStart[i])); });
-    if (chrome && !end?.keep) await removeDriveStore(driveStore(selected, store, env), store).catch(() => {});
-    else if (base && !end?.keep) rmSync(resolve(base, store), { recursive: true, force: true });
-    else if (!base && !end?.keep) cleanRemoteStore({ host, appId: id, store, env: launched, udid: s.carrier?.udid, serial: s.carrier?.serial, apk });
+    const keepStore = end?.keep || stillRuns; // What still runs may write to its store.
+    if (chrome && !keepStore) await removeDriveStore(driveStore(selected, store, env), store).catch(() => {});
+    else if (base && !keepStore) rmSync(resolve(base, store), { recursive: true, force: true });
+    else if (!base && !keepStore) cleanRemoteStore({ host, appId: id, store, env: launched, udid: s.carrier?.udid, serial: s.carrier?.serial, apk });
     const result = { name: t.name, index: n, ...(facts.platform ? { platform: facts.platform } : {}), failures, notes, ...(shots.length ? { shots } : {}), ...(end ? { end } : {}), ...(end?.keep ? { store } : {}) };
-    if (cacheSlot?.cacheable) resultCache.record(cacheSlot, result, { propertyChecks: testPropertyChecks, externalNetwork: touchedExternal });
+    if (cacheSlot?.cacheable && !stillRuns) resultCache.record(cacheSlot, result, { propertyChecks: testPropertyChecks, externalNetwork: touchedExternal });
     return result;
   };
   try {
     await runOrderedPool(tests, effectiveWorkers, runOne, { onResult: landed, shouldStop: () => done, gate: effectiveWorkers > 1 ? gate : null });
   } finally {
-    await ownedPool?.close();
+    await ownedPool?.close().catch((e) => { unclean.push(e.message); });
     ownedPlanCache?.close();
   }
   return outcome();
@@ -1459,29 +1476,4 @@ export async function reloadWeb(s) {
 }
 
 export { driverCapabilities } from './help.mjs';
-
-/** One millisecond per source mutation request, counted once across data continuations.
- * Action arguments retain their atomic snapshot; the next action sees the advanced clock. */
-export function testMutationClock() {
-  let cursor=0, state;
-  return {
-    get state() { return state; },
-    reset() { cursor=0; state=undefined; },
-    async advance(s, observe) {
-      let total=0, delta=0;
-      for(let round=0;round<=16;round++) {
-        state=await s.state();
-        if (observe) await observe(state, delta);
-        const requests=state.mutationRequests;
-        if (!Number.isSafeInteger(requests) || requests<cursor) throw new Error('test clock: driver did not return a monotonic mutation request count');
-        const mutations=requests-cursor;
-        cursor=requests;
-        if (!mutations) return total;
-        if (round === 16) throw new Error('test clock: mutations kept issuing requests across 16 automatic clock steps');
-        total+=mutations;
-        delta=mutations;
-        await s.clock('+'+mutations);
-      }
-    },
-  };
-}
+export { testMutationClock };

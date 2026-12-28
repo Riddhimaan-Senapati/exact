@@ -1,6 +1,9 @@
 import { bakeSourceInputs, inputHashes, watchedDigest } from './cargo-dep-info.mjs';
 import {test, expect, spyOn} from 'bun:test';
 import * as crypto from 'node:crypto';
+import * as fs from 'node:fs';
+import * as processes from 'node:child_process';
+import * as apps from './app.mjs';
 import assert from 'node:assert/strict';
 import {spawn, spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
@@ -12,7 +15,7 @@ import {dirname, parse, relative, resolve} from 'node:path';
 import {PassThrough} from 'node:stream';
 import {closeFilesystemReader, filesystem, filesystemErrorCode} from './filesystem.mjs';
 import {Cdp, captureCdpRequest, cdpFailureContext, copyCdpFailureContext, chromium, closeWindowsBrowser, retainCleanupError, packagedBuildChanges, removeBrowserProfile} from './agent-launch.mjs';
-import {browserKey, open, typeCommand} from './agent.mjs';
+import {browserKey, open, runTests, typeCommand} from './agent.mjs';
 import {cdpKey, deliverClipboard, pasteChord, withHeldModifiers} from './agent-keys.mjs';
 import {focusForKey, playwrightPointer, withHeldKeys} from './agent-playwright.mjs';
 import {runCaps} from './caps.mjs';
@@ -391,7 +394,7 @@ test.skipIf(process.platform !== 'win32')('owned Chrome refusal preserves live p
       expect(pid).toBe(child.pid); calls++;
       return spawn(process.execPath,['-e','process.stdout.write("x".repeat(5000));process.stderr.write("permission denied");process.exit(5)'],
         {windowsHide:true,stdio:['ignore','pipe','pipe']});
-    }),error=>{
+    },2000),error=>{
       expect(error.message).toContain(`Chrome ${child.pid} did not exit; owned profile retained at ${profile}`);
       const detail=JSON.parse(error.message.split('; shutdown ')[1]);
       expect(detail.cdp.error).toBe('fixture close rejected');
@@ -470,7 +473,7 @@ for (const mode of ['delayed-exit','slow-helper','unconfirmed-helper']) {
             stdout:helper.stdout,stderr:helper.stderr,kill:()=>false});
         }
         return helper;
-      });
+      },2000);
       if(mode==='unconfirmed-helper') {
         await assert.rejects(closing,error=>{
           expect(error.message).toContain(`Chrome termination helper ${helper.pid} did not exit`);
@@ -509,6 +512,12 @@ for (const mode of ['delayed-exit','slow-helper','unconfirmed-helper']) {
     }
   },30000);
 }
+
+test('a browser that the system no longer runs has exited, also before its exit is reported', async () => {
+  const ended=spawnSync(process.execPath,['-e','console.log(process.pid)'],{encoding:'utf8'});
+  const child={pid:Number(ended.stdout),exitCode:null,signalCode:null};
+  await closeWindowsBrowser(child,{send:async()=>{}},new Promise(()=>{}),'retained',()=>{throw new Error('nothing is left to end');},60000);
+});
 
 test.skipIf(process.platform !== 'win32')('owned browser profile cleanup retries a real sharing lock and refuses a persistent one', async () => {
   const root=mkdtempSync(resolve(tmpdir(),'exact-browser-cleanup-'));
@@ -849,6 +858,43 @@ test('public web inventory and owned reads agree on native Windows paths', async
   } finally { closeFilesystemReader(); rmSync(root,{recursive:true,force:true}); }
 });
 
+test('a launcher takes the pinned Bun installed beside the one that started it', () => {
+  const home=mkdtempSync(resolve(tmpdir(),'exact pinned bun ')), {BUN:_, ...env}=process.env;
+  const installed=resolve(home,`.bun-${process.versions.bun}/bin`,process.platform==='win32'?'bun.exe':'bun');
+  try {
+    mkdirSync(dirname(installed),{recursive:true}); cpSync(process.execPath,installed);
+    writeFileSync(resolve(home,'launch.mjs'),`import {ensureBun} from ${JSON.stringify(resolve(import.meta.dir,'bun.mjs'))};\nensureBun(process.versions.bun);\nconsole.log(process.execPath);\n`);
+    const launched=spawnSync(process.execPath,[resolve(home,'launch.mjs')],{encoding:'utf8',env:{...env,HOME:home,USERPROFILE:home}});
+    expect(launched.status,launched.stderr).toBe(0);
+    expect(realpathSync(launched.stdout.trim())).toBe(realpathSync(installed));
+  } finally { rmSync(home,{recursive:true,force:true}); }
+});
+
+test.skipIf(process.platform !== 'win32')('an app server and the type check share a hidden console with the programs they start', async () => {
+  const dir=mkdtempSync(resolve(tmpdir(),'exact-console-')), found=resolve(dir,'console.json'), program=resolve(dir,'program.mjs');
+  writeFileSync(program,`import {dlopen} from 'bun:ffi';
+import {spawnSync} from 'node:child_process';
+import {renameSync,writeFileSync} from 'node:fs';
+const {GetConsoleProcessList,GetStartupInfoW}=dlopen('kernel32.dll',{GetConsoleProcessList:{args:['ptr','u32'],returns:'u32'},GetStartupInfoW:{args:['ptr'],returns:'void'}}).symbols;
+if(process.argv.includes('child')) { process.stdout.write(String(GetConsoleProcessList(new Uint32Array(16),16))); process.exit(0); }
+const started=new DataView(new ArrayBuffer(104)); GetStartupInfoW(started);
+const child=spawnSync(process.execPath,[import.meta.path,'child'],{encoding:'utf8'});
+// STARTF_USESHOWWINDOW with SW_HIDE.
+writeFileSync('console.part',JSON.stringify({hidden:(started.getUint32(60,true)&1)===1 && started.getUint16(64,true)===0,shared:Number(child.stdout)>1}));
+renameSync('console.part',${JSON.stringify(found)});
+`);
+  try {
+    for (const args of [['processes.mjs','supervise','1',dir,'console-test',process.execPath,program],['check-supervise.mjs',String(process.pid),program,'app']]) {
+      rmSync(found,{force:true});
+      const run=spawn(process.execPath,[resolve(import.meta.dir,args[0]),...args.slice(1)],{cwd:dir,detached:args[0]==='processes.mjs',stdio:['pipe','ignore','inherit']});
+      const ended=new Promise(done=>run.once('exit',done));
+      while(!existsSync(found) && run.exitCode===null) await new Promise(done=>setTimeout(done,20));
+      run.stdin.end(); await ended;
+      expect({program:args[0],...JSON.parse(readFileSync(found,'utf8'))}).toEqual({program:args[0],hidden:true,shared:true});
+    }
+  } finally { await removeBrowserProfile(dir); }
+},30000);
+
 test('setup selects supported pinned Binaryen archives on Windows and Unix', () => {
   expect(binaryenArchive('version_132','win32','x64')).toBe('binaryen-version_132-x86_64-windows.tar.gz');
   expect(binaryenArchive('version_132','darwin','arm64')).toBe('binaryen-version_132-arm64-macos.tar.gz');
@@ -975,6 +1021,78 @@ test('ancestor source watches include ordinary native source changes', () => {
     writeFileSync(json, '{}');
     expect(bakeSourceInputs(app, [], []).inventory.sha256).not.toBe(recorded);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('private Windows tests share input reads across sessions and reloads only within the run', async () => {
+  const dir = realpathSync(mkdtempSync(resolve(tmpdir(), 'exact-windows-run-')));
+  const target = resolve(dir, 'target'), output = resolve(target, 'windows'), bake = resolve(target, 'bake');
+  const input = resolve(dir, 'helper.rs'), source = resolve(dir, 'data.txt'), exe = resolve(output, 'Probe.exe');
+  const receipt = resolve(bake, 'windows-fixture.build.json'), old = new Date('2000-01-01T00:00:00Z');
+  const write = (file, data) => { writeFileSync(file, data); utimesSync(file, old, old); };
+  const digest = path => createHash('sha256').update(readFileSync(path)).digest('hex');
+  const triple = spyOn(apps, 'bakeTarget').mockReturnValue('fixture');
+  const launch = spyOn(processes, 'spawn').mockImplementation(bin => {
+    expect(bin).toBe(exe);
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), exitCode: null, signalCode: null,
+    });
+    queueMicrotask(() => child.stdout.write('{"ready":true}\n'));
+    child.stdin.on('data', () => child.stdout.write('{"clock":0,"settled":true,"mutationRequests":0,"lines":[],"next":0}\n'));
+    child.stdin.on('finish', () => { child.exitCode = 0; child.emit('close', 0); });
+    return child;
+  });
+  const reads = spyOn(fs, 'readFileSync');
+  const count = path => reads.mock.calls.filter(([file]) => file === path).length;
+  try {
+    mkdirSync(output, { recursive: true });
+    mkdirSync(bake);
+    write(resolve(target, '.exact-sweep.json'), JSON.stringify({ disabled: true }));
+    write(resolve(dir, 'app.json'), JSON.stringify({ name: 'Probe', app: { id: 'test.probe', name: 'Probe' }, host: { windows: {} } }));
+    write(resolve(dir, 'app.contract'), 'component App\n  text "Probe"\n');
+    for (const path of [input, source, exe]) write(path, 'one');
+    const env = {
+      EXACT_WINDOWS_OUTPUT: output, EXACT_BAKE_OUTPUT: bake, LOCALAPPDATA: target, PROBE_ENDPOINT: 'launch',
+      EXACT_WINDOWS_BIN: undefined, EXACT_PROOF_PRODUCTS: undefined, EXACT_NO_CACHE: '0',
+    };
+    const build = {
+      version: 1, trust: 'development', compat: { inputs: { platform: 'windows' } },
+      binary: { inputs: [{ path: input, name: 'helper.rs', sha256: digest(input) }], missing: [], directories: [] },
+      sourceInputs: bakeSourceInputs({ dir, manifest: {} }, [source], [target]),
+      settings: { dir, env: { PROBE_ENDPOINT: { source: 'environment', value: 'built', launch: true } } },
+      products: [{ path: exe, sha256: digest(exe) }],
+    };
+    write(receipt, JSON.stringify(build));
+    const authored = { properties: [], tests: [{ name: 'first', steps: [{ op: 'reload', line: 1 }] }, { name: 'second', steps: [] }] };
+    const run = atResult => runTests({ host: 'windows', app: dir, env, authored, file: resolve(dir, 'app.test.contract'), atResult });
+    reads.mockClear();
+    expect(await run()).toMatchObject({ passed: 2, failed: 0 });
+    expect(launch).toHaveBeenCalledTimes(3);
+    expect([count(input), count(source)]).toEqual([1, 1]);
+    expect(triple).toHaveBeenCalledTimes(1);
+    expect(count(exe)).toBeGreaterThanOrEqual(3);
+    await expect(run(() => {
+      expect([count(input), count(source)]).toEqual([2, 2]);
+      write(input, 'two');
+      write(source, 'two');
+    })).rejects.toThrow(/build is stale: helper\.rs, .*data\.txt/);
+    expect(launch).toHaveBeenCalledTimes(5);
+    write(input, 'one');
+    write(source, 'one');
+    await expect(run(() => { delete env.PROBE_ENDPOINT; })).rejects.toThrow(/import\.meta\.env\.PROBE_ENDPOINT/);
+    env.PROBE_ENDPOINT = 'launch';
+    await expect(run(() => write(exe, 'two'))).rejects.toThrow(/build is stale: .*Probe\.exe/);
+    write(exe, 'one');
+    await expect(run(() => write(receipt, '{}'))).rejects.toThrow(/invalid compiler build receipt/);
+    write(receipt, JSON.stringify({ ...build, trust: 'production' }));
+    reads.mockClear();
+    expect(await run()).toMatchObject({ passed: 2, failed: 0 });
+    expect([count(input), count(source)]).toEqual([3, 3]);
+  } finally {
+    reads.mockRestore();
+    launch.mockRestore();
+    triple.mockRestore();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('packaged native freshness rejects changed source and copied binary bytes', () => {

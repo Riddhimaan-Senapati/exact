@@ -1088,7 +1088,7 @@ special typing; it is not a source-language type annotation.
 ```ebnf
 test-file     = { launch | test | property } ;        (* a top-level launch line: every test's *)
 test          = "test" STRING [ "on" HOST { "," HOST } ] block( { launch } { step } ) ;
-HOST          = "web" | "macos" | "ios" | "tvos" | "linux" | "windows" | "android" ;
+HOST          = "web" | "macos" | "ios" | "iphone" | "duo" | "tvos" | "linux" | "windows" | "android" ;
 launch        = "size" NUMBER "x" NUMBER NL          (* written 1200x800 *)
               | "epoch" ( STRING | NUMBER | "now" ) NL (* "2026-09-21T12:00:00Z", Unix ms, or now *)
               | "time-zone" STRING NL                (* an IANA zone, "America/New_York" *)
@@ -1221,6 +1221,26 @@ json          = "{" [ STRING ":" json { "," STRING ":" json } ] "}"   (* strict 
 a test of something only one host has, such as the browser's history after a reload. A test
 skipped on a host has none of its steps read there, so a fetch fault only another host can
 resolve does not stop the run.
+
+Use `on ios` for all iOS devices. When the layout depends on the model, `on iphone`
+selects iPhones without a hinge and `on duo` selects the iPhone Duo in any pose.
+Both use the iOS host. The scope follows the device model even when `--sim` selects
+a Duo for the primary run. For example, an app with native tabs can check the bar
+on each device and keep a shared test of switching tabs `on ios`.
+
+```contract-test
+test "landscape bottom tabs" on iphone
+  rotate landscapeLeft
+  clock settle
+  expect layout "tabs" width >= layout "tabs" height
+  rotate portrait
+
+test "landscape side rail" on duo
+  rotate landscapeLeft
+  clock settle
+  expect layout "tabs" height >= layout "tabs" width
+  rotate portrait
+```
 
 `perf` runs its indented steps and counts the work they did (LLP 1146 D3), for the `expect
 perf` lines after it. `query channelList` is how often the resource's data source was asked;
@@ -1376,10 +1396,11 @@ drive checks each `always` line at boot and after each `tap`, `type`, `key`,
 `release source` step; it does not check `after` or `never refuses`.
 
 `expect refusal "saved"` names a mutation slot or a resource, after `clock data` or
-`clock settle` lands its send or request. It asserts one observed refusal since the previous such assertion for
-that slot or resource. Verify accepts that observed failure; other refusals remain findings. A refused
-send keeps the slot's prior value and skips its `then`; assert the rendered failure code
-or message as well.
+`clock settle` lands its send or request. It asserts an observed refusal since the previous
+such assertion for that slot or resource. Verify accepts a mutation's latest refusal, and
+every refusal of a resource for the same reason as its latest, because the runtime can ask a
+resource again between two test lines. Other refusals remain findings. A refused send keeps
+the slot's prior value and skips its `then`; assert the rendered failure code or message as well.
 
 Targets are driver test ids. A `testId` may hold `/`; `tap` reads `<node>/<part>` only when
 no live node carries the whole text as its `testId` or view id. `expect disabled "send"`
@@ -2184,7 +2205,7 @@ says. Every roster function has a row and an example, and each example written
 | `replace(router, location)` | Router; the top visit takes the location and keeps its id. One at another path is a new page, whose scrollers start over (at `scrollTop=`, else at their start) | `top(replace(push(nav, "/item/7"), "/item/8")).url` is `"/item/8"` |
 | `back(router)` | Router | `depth(back(push(nav, "/item/7")))` is `1` |
 | `select(router, tabName)` | Router | `nav = select(nav, "search")`, in an action, shows the `search` tab |
-| `go(router, location)` | Router; on native hosts, the top, a pop to it on the selected stack, another tab whose top it is, or else a push onto the selected stack, whatever tab declares its route (into the route's declared tab: `open`). On the web, in answer to a Back or Forward traversal, `go` returns to the history entry's visit (selecting another tab or remounting dropped visits for a paired entry, or matching by location otherwise); outside a traversal, `go` omits the selected-stack pop — keeping the same-location no-entry rule (an explicit fragment can still reveal its target), the same-visit fragment update, and selecting another tab's top, and pushing a fresh visit and history entry otherwise (including for an earlier visit beneath on the selected stack) | `top(go(nav, "/item/7")).name` is `"item"` |
+| `go(router, location)` | Router. Stay at the top, pop to the nearest matching visit on the selected stack, select another tab whose top matches, or push onto the selected stack, in that order. Match the canonical path and query. The top takes the requested fragment. A visit returned to keeps its fragment unless the location supplies one. On the web, a matching Back or Forward entry takes precedence and restores its recorded visit. | `top(go(nav, "/item/7")).name` is `"item"` |
 | `stack(router)` | `Entry[]` | `stack(push(nav, "/item/7")).length` is `2` |
 | `top(router)` | `Entry` | `top(nav).name` is `"home"` |
 | `depth(router)` | Number | `depth(nav)` is `1` |
@@ -3440,7 +3461,7 @@ An action that takes one more parameter than the binding captures gets a
 | Field | Meaning |
 | --- | --- |
 | `offsetX`, `offsetY` | The point from the node's content box, CSS px (DOM measures from the target's padding edge; a canvas draws in its content box) |
-| `button` | The button that went down or came up, DOM's number: 0 primary, a touch or a pen's contact; 1 auxiliary; 2 secondary; 3 back; 4 forward; -1 on a move, on Android's long press, on the menu key's `contextmenu` on iOS and macOS, and on macOS VoiceOver's show menu |
+| `button` | DOM button number. Primary, touch and pen contact use 0, auxiliary 1, secondary 2, back 3 and forward 4. A move, a long press on Android or Windows, the menu key's `contextmenu` on iOS and macOS, and macOS VoiceOver's show menu use -1. |
 | `buttons` | DOM's bits: 1 primary, a touch or a pen in contact; 2 secondary; 4 auxiliary; 8 back; 16 forward; 0 on `pointerup` and a hover |
 | `pressure` | 0 to 1: a pen's or a pressed touch's force where the platform measures one, else 0.5 while down and 0 while not |
 | `pointerType` | `mouse`, `pen` or `touch` |
@@ -3456,14 +3477,17 @@ canvas surface=ink(points) pointerdown=begin pointermove=stroke touch-action="no
 ```
 
 A `contextmenu` (a right-click, a long press) offers the same record. On Linux
-and Windows it comes on the secondary button's release, after its `pointerup`,
+and Windows a right-click sends it on release, after the secondary button's `pointerup`,
 with `button` 2, `buttons` 0 and the point in each listener's own box. On Linux a
 release whose press the host no longer held (after Escape or a lost pointer)
 opens no menu. On a Mac and in a browser on one it comes on the button's down, after its
 `pointerdown`.
 A Control-click there is a secondary click too: where a `contextmenu` or
 `contextPopover` answers it, it holds the primary button and Control, and
-nothing presses. On Android, a recognized long press carries the held point in
+nothing presses. On Windows, holding a finger or pen still for 500 ms runs the
+nearest `contextmenu` handler or opens the declared `contextPopover`. If the
+node has both, the handler runs first. Lifting then sends no `press`.
+On Android and Windows, a recognized long press carries the held point in
 client and content-box coordinates with `button` -1, `buttons` 0, `pressure` 0
 and the contact's `pointerType`. A secondary click in a modal dialog reaches an ancestor's
 `contextmenu` behind it, but that ancestor's `contextPopover` stays shut,

@@ -175,6 +175,22 @@ impl<D: DataSource> Presenter<D> {
         error
     }
 
+    /// From here on, `exactPage().hasFocus` is whether the window is active
+    /// ([`Self::set_window_active`]). A drive's window leaves the fact to `prefer`.
+    pub fn follow_window_focus(&mut self) {
+        self.page_follows_focus = true;
+    }
+
+    pub(super) fn tell_window_focus(&mut self, has_focus: bool) {
+        let page = self.host.runner().page();
+        if !self.page_follows_focus || page.has_focus == has_focus {
+            return;
+        }
+        if let Some(error) = self.set_page(exact_runner::Page { has_focus, ..page }) {
+            eprintln!("exact: page: {error}");
+        }
+    }
+
     /// Apply the reader's visibility and execution together. A seekable drive
     /// owns the frozen fact even while a frame capture borrows its clock.
     #[cfg(any(target_os = "android", test))]
@@ -240,8 +256,8 @@ impl<D: DataSource> Presenter<D> {
     }
 
     /// The root font size `rem` lengths follow (LLP 1069.000 D3): 16, a
-    /// browser's `medium`, until the device's shell says its font scale
-    /// ([`Presenter::set_device`]: 16 times it) or an agent a size.
+    /// browser's `medium`, until the device reports its 16 sp in dp or
+    /// an agent sets a size.
     pub fn set_root_font_size(&mut self, px: f64) -> Option<String> {
         let error = self.host.set_root_font_size(px);
         if error.is_some() {
