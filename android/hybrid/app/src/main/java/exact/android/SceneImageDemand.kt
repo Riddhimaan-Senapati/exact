@@ -59,7 +59,8 @@ internal fun syncSceneImageDemands(
         for (id in ids) {
             val n = scene.nodes[id] ?: continue
             if (n.isCovered || (n.isDialogRoot && !isDialogOpen(id))) continue
-            val measure = IMAGE_SIZES && n.flags and FLAG_IMAGE_SIZE != 0 && n.kind == KIND_IMAGE
+            val standIn = IMAGE_FADES && scene.standsIn(n, url)
+            val measure = IMAGE_SIZES && !standIn && n.flags and FLAG_IMAGE_SIZE != 0 && n.kind == KIND_IMAGE
             // A run of a paragraph has no box of its own.
             val icon = if (INLINE_ATOMS) n.atomPicture(url, density) else 0
             if (!IMAGE_EVENTS && !measure && icon == 0 && (n.width <= 0f || n.height <= 0f)) continue
@@ -115,7 +116,7 @@ internal fun syncSceneImageDemands(
                     priority = if (visible) HTTP_PRIORITY_HIGH else HTTP_PRIORITY_NORMAL,
                 ),
             )
-            if (IMAGE_EVENTS && icon == 0) specs.last().captureImageNode(id)
+            if (IMAGE_EVENTS && icon == 0 && !standIn) specs.last().captureImageNode(id)
             if (IMAGE_SIZES && measure) specs.last().measureId = id
         }
     }

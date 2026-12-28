@@ -580,6 +580,7 @@ for option in \
     "$has_pointer_events:--cfg exact_pointer_events" \
     "$has_pull_refresh:--cfg exact_pull_refresh" \
     "$has_scroll_zoom:--cfg exact_scroll_zoom" \
+    "$has_image_fade:--cfg exact_image_fade" \
     "$has_select:--cfg exact_select_control" \
     "$has_live_options:--cfg exact_live_options" \
     "$has_option_groups:--cfg exact_option_groups" \
@@ -1044,6 +1045,7 @@ for f in "$host_dir"/*.kt; do
         DisplayCornerStub.kt) [ "$has_display_corner" = 0 ] || f="$host_dir/window/DisplayCorner.kt" ;;
         StatusBarStub.kt) [ "$has_status_bar" = 0 ] || f="$host_dir/window/StatusBar.kt" ;;
         BorderPatternStub.kt) [ "$has_border_patterns" = 0 ] || f="$host_dir/paint/BorderPattern.kt" ;;
+        ImageFadeStub.kt) [ "$has_image_fade" = 0 ] || f="$host_dir/paint/ImageFade.kt" ;;
         ImageBlurStub.kt) [ "$has_image_blur" = 0 ] || f="$host_dir/paint/ImageBlur.kt" ;;
         BoxShadowStub.kt) [ "$has_shadows" = 0 ] || f="$host_dir/paint/BoxShadow.kt" ;;
         ContextPressStub.kt) [ "$has_context" = 0 ] || f="$host_dir/press/ContextPress.kt" ;;

@@ -54,3 +54,43 @@ pub(super) fn max_zoom(snapshot: &Snapshot, id: u32) -> Option<f32> {
 pub(super) fn max_zoom(_: &Snapshot, _: u32) -> Option<f32> {
     None
 }
+
+/// The picture that an image shows until its own is ready, and the milliseconds of the fade.
+#[cfg(any(
+    exact_image_fade,
+    not(any(target_os = "android", exact_no_scene_colours))
+))]
+pub(super) fn push_stand_in(buf: &mut Vec<u8>, snapshot: &Snapshot, id: u32) {
+    if let Some((image, source)) = snapshot.row::<exact_scene::ImageStandIn>(id) {
+        buf.push(0x2e);
+        super::push_f32(buf, image.fade);
+        super::push_str(buf, source);
+    }
+}
+
+#[cfg(not(any(
+    exact_image_fade,
+    not(any(target_os = "android", exact_no_scene_colours))
+)))]
+pub(super) fn push_stand_in(_: &mut Vec<u8>, _: &Snapshot, _: u32) {}
+
+/// The place of an element in its app's own list, tree or grid.
+#[cfg(exact_access_sets)]
+pub(super) fn push_access_set(buf: &mut Vec<u8>, snapshot: &Snapshot, id: u32) {
+    let Some((set, role)) = snapshot.row::<exact_scene::AccessSet>(id) else {
+        return;
+    };
+    buf.push(0x28);
+    for value in [
+        set.position,
+        set.size,
+        set.rows,
+        set.columns,
+        set.row,
+        set.column,
+        set.multiselectable,
+    ] {
+        super::push_u32(buf, value);
+    }
+    super::push_str(buf, role);
+}

@@ -223,6 +223,7 @@ pub(super) fn populate_all_sides_for_node(
             .insert(key, (HoverFeedback { node, flags: 1, ..Default::default() }, String::new()));
         sides.sparse.scroll_zooms.insert(key, (ScrollZoom::new(node, 4.), String::new()));
         sides.sparse.text_size_limits.insert(key, (TextSizeLimit::new(node, 7), String::new()));
+        sides.sparse.image_stand_ins.insert(key, (ImageStandIn::new(node, 250.), "b.png".into()));
         sides.sparse.runtime_vectors.insert(
             key,
             (

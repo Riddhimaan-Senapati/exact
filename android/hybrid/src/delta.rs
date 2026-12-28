@@ -323,6 +323,11 @@ impl Session {
                 not(any(target_os = "android", exact_no_scene_colours))
             ))]
             mark_rows!(scroll_zooms, MASK_GEOM | MASK_SCROLL);
+            #[cfg(any(
+                exact_image_fade,
+                not(any(target_os = "android", exact_no_scene_colours))
+            ))]
+            mark_rows!(image_stand_ins, MASK_META_STR);
             #[cfg(exact_native)]
             mark_rows!(effects, MASK_TEXT_STYLE);
             #[cfg(exact_native)]
@@ -574,6 +579,11 @@ impl Session {
                         not(any(target_os = "android", exact_no_scene_colours))
                     ))]
                     Some(Table::ScrollZoom) => MASK_GEOM | MASK_SCROLL,
+                    #[cfg(any(
+                        exact_image_fade,
+                        not(any(target_os = "android", exact_no_scene_colours))
+                    ))]
+                    Some(Table::ImageStandIn) => MASK_META_STR,
                     #[cfg(exact_native)]
                     Some(Table::Effect) => MASK_TEXT_STYLE,
                     #[cfg(exact_native)]
@@ -1194,6 +1204,7 @@ impl Session {
                     buf.push(0x22);
                     push_floats(&mut buf, [blur.radius]);
                 }
+                sparse::push_stand_in(&mut buf, &self.snapshot, id);
                 #[cfg(all(exact_native, any(feature = "hit-slop", not(target_os = "android"))))]
                 if let Some((s, _)) = self.snapshot.row::<exact_scene::Slop>(id) {
                     buf.push(0x20);
@@ -1217,21 +1228,7 @@ impl Session {
                     push_ids(&mut buf, &buttons);
                 }
                 #[cfg(exact_access_sets)]
-                if let Some((set, role)) = self.snapshot.row::<exact_scene::AccessSet>(id) {
-                    buf.push(0x28);
-                    for value in [
-                        set.position,
-                        set.size,
-                        set.rows,
-                        set.columns,
-                        set.row,
-                        set.column,
-                        set.multiselectable,
-                    ] {
-                        push_u32(&mut buf, value);
-                    }
-                    push_str(&mut buf, role);
-                }
+                sparse::push_access_set(&mut buf, &self.snapshot, id);
                 #[cfg(exact_interest)]
                 if let Some((inv, _)) = self.snapshot.row::<exact_scene::Invocation>(id) {
                     if inv.interest != 0 {

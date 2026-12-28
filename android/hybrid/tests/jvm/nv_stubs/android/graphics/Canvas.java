@@ -70,7 +70,7 @@ public class Canvas {
     public int saveLayer(float l, float t, float r, float b, Paint paint) {
         int id = saveCount++;
         corners.add(new float[]{left, top});
-        ops.add(new DrawOp("saveLayer", l, t, r, b, 0, 255, false, false));
+        ops.add(new DrawOp("saveLayer", l, t, r, b, 0, paint == null ? 255 : paint.getAlpha(), false, false));
         return id;
     }
 

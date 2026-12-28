@@ -18,6 +18,7 @@ const SCENE: [&str; 34] = [
     "hatches",
     "host_appkit",
     "hover_look",
+    "image_fade",
     "interest",
     "mac_table",
     "mac_type_select",
