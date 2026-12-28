@@ -147,12 +147,13 @@ fn store(ops: &Keychain, unlocks: &Unlocker, dir: &std::path::Path) -> KeptStore
 }
 
 /// A refusal that needs a new unlock, and says neither the name nor the value.
-fn needs_presence<T: std::fmt::Debug>(outcome: Result<T, String>) {
+fn needs_presence<T: std::fmt::Debug>(outcome: Result<T, String>) -> String {
+    let why = outcome.unwrap_err();
     assert!(
-        matches!(outcome, Err(ref why) if why.starts_with("secret EPRESENCE: ")
-            && !why.contains(NAME) && !why.contains(KEY)),
-        "{outcome:?}"
+        why.starts_with("secret EPRESENCE: ") && !why.contains(NAME) && !why.contains(KEY),
+        "{why}"
     );
+    why
 }
 
 #[test]
@@ -164,7 +165,13 @@ fn a_protected_name_takes_one_unlock_for_each_operation() {
     );
     let store = store(&ops, &unlocks, dir.path());
     store.protect(NAME, "biometry-current-set").unwrap();
-    needs_presence(store.read(NAME));
+    let refused = needs_presence(store.read(NAME));
+    assert!(
+        ["`authenticate`", "`secret`", "`then`", "authenticated"]
+            .iter()
+            .all(|word| refused.contains(word)),
+        "{refused}"
+    );
     needs_presence(store.write(NAME, None, Some(KEY)));
     assert!(
         ops.contexts.lock().unwrap().is_empty(),

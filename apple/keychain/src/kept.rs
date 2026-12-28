@@ -221,7 +221,10 @@ impl<S: SecOps> KeptStore<S> {
     /// The unlock for `name`, or the refusal of an operation that has none.
     fn unlock(&self, name: &str) -> Result<Unlock, String> {
         self.unlocks.take(name).ok_or_else(|| {
-            format!("{PRESENCE}: the name is protected; unlock it with `authenticate` and its `secret` option in the same action")
+            format!(
+                "{PRESENCE}: call `authenticate` with `secret` set to this name. Run the operation \
+                 from its `then` action when the status is `authenticated`."
+            )
         })
     }
 

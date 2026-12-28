@@ -1574,9 +1574,10 @@ fails if the reason is blank, no press started it or a prompt is already open.
 On iOS and Android, a prompt closes when the screen with the pressed button
 goes away. The call then has no answer, so nothing unlocks.
 
-On iOS, pass `secret` to unlock a protected name declared in `app.ts`, such
-as `secret.keep vault.key biometry-current-set`. The prompt follows that
-policy. For example, `biometry-current-set` requires enrolled biometry and
+In a standalone iOS app without an account collection, pass `secret` to
+unlock a protected name declared in `app.ts`, such as
+`secret.keep vault.key biometry-current-set`. The prompt follows that policy.
+For example, `biometry-current-set` requires enrolled biometry and
 does not accept the passcode. A successful prompt allows one `read`, `write`
 or `remove` on that name in the same session within 10 seconds. Another
 prompt for the name or the end of the module session cancels an unused unlock.

@@ -983,6 +983,20 @@ export async function welcome() { return {subject: await read("totp.entries") ==
             .map_err(|why| why.to_string())
     };
     assert!(resolve(source).unwrap());
+    let protected = resolve(&source.replace(
+        "secret.keep totp.entries",
+        "secret.keep totp.entries biometry-current-set",
+    ))
+    .unwrap_err();
+    for word in [
+        "iOS",
+        "collection",
+        "biometry-current-set",
+        "totp.entries",
+        "secret.keep",
+    ] {
+        assert!(protected.contains(word), "{protected}");
+    }
     let denied =
         resolve(&source.replace("secret.keep totp.entries", "secret.keep other")).unwrap_err();
     assert!(denied.contains("totp.entries"), "{denied}");
