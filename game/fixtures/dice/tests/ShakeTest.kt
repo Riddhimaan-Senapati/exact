@@ -22,4 +22,14 @@ fun main() {
     val resumed = Shake(9_500_000_000)
     check(!resumed.sample(9_400_000_000, floatArrayOf(0f, 0f, 30f)))
     check(!resumed.sample(9_600_000_000, floatArrayOf(0f, 0f, -30f)))
+    // The accelerometer includes gravity even when the motion is vertical.
+    for (axis in 0..2) for (sign in listOf(1, -1)) {
+        val motion = Shake(0)
+        val events = (0..125).count { i ->
+            val v = floatArrayOf(0f, 0f, 9.81f)
+            if (i % 70 in 1..30) v[axis] += sign * (if (i % 10 < 5) 22f else -22f)
+            motion.sample((i + 1) * 20_000_000L, v)
+        }
+        check(events == 2) { "axis $axis, sign $sign sent $events events" }
+    }
 }
