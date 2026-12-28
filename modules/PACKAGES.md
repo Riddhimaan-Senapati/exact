@@ -59,7 +59,7 @@ a host that cannot link these providers.
   [`@exact/dictionary`](#exactdictionary).
 - Standalone macOS and Android apps without collections can call
   `scheduleLocal` and `cancelLocal`. Those Android apps can also call
-  `subscribePush` and `unsubscribePush`.
+  `subscribePush` and `unsubscribePush`, and read `pushEvents`.
 - On Linux, ordinary apps and device-local collections can call
   `scheduleLocal` and `cancelLocal` with or without `app.ts`. Omit `host.linux.updates`
   and `host.linux.drawing`.
@@ -109,7 +109,7 @@ Check each package's entry for browser requirements.
 | [`@exact/location`](#exactlocation) | Find where the device is | `getCurrentPosition`, `geolocationPermission` |
 | [`@exact/maps`](#exactmaps) | Draw routes, areas, markers and thousands of places and read the visible bounds | `Map` with MapLibre GL JS |
 | [`@exact/media`](#exactmedia) | Record audio or video, take photos and read the level of a playing sound | `startAudioRecording`, `stopAudioRecording`, `audioLevel`, `takePhoto`, `playbackLevel` |
-| [`@exact/notifications`](#exactnotifications) | Local reminders, push notifications and the number on the app's icon | `scheduleLocal`, `subscribePush`, `unsubscribePush`, `pushEvents`, `notificationSettings`, `setAppBadge`, `clearAppBadge` |
+| [`@exact/notifications`](#exactnotifications) | Local reminders, push notifications and the number on the app's icon | `scheduleLocal`, `subscribePush`, `unsubscribePush`, `pushEvents`, `setAppBadge`, `clearAppBadge` |
 | [`@exact/oauth`](#exactoauth) | OAuth 2.0 and OpenID Connect | Refused |
 | [`@exact/passkeys`](#exactpasskeys) | Create a passkey and sign in with it | `create`, `get`, `isSupported`, `getClientCapabilities`, `signalCurrentUserDetails` |
 | [`@exact/pencil`](#exactpencil) | Handle Apple Pencil double taps and squeezes on iPad | Refused |
@@ -2020,8 +2020,8 @@ also shows while the app is in front.
 `exact check` refuses `at` and `daily` for Linux and the web, where a reminder
 shows when the call runs. Windows has no `scheduleLocal`. An app that also ships
 for one of them makes the call under
-`if page.platform == "ios" || page.platform == "android":`, as
-[Call a package on some platforms only](#call-a-package-on-some-platforms-only)
+`if page.platform == "ios" || page.platform == "macos" || page.platform == "android":`,
+as [Call a package on some platforms only](#call-a-package-on-some-platforms-only)
 shows.
 
 For `scheduleLocal` on Android, explain `android.permission.POST_NOTIFICATIONS`
@@ -2316,8 +2316,8 @@ on phones with Google Play services. Add the app to a Firebase project under
 its package name, which is `host.android.applicationId` or `app.id`. Save the
 `google-services.json` that Firebase gives you beside `app.json`, and explain
 `android.permission.POST_NOTIFICATIONS` under `permissions`. The build needs
-Gradle on `PATH` and downloads Firebase once. Only an app that calls
-`subscribePush` or `unsubscribePush` contains it.
+Gradle on `PATH` and downloads Firebase once. It links Firebase only if the
+app calls `subscribePush` or `unsubscribePush` or reads `pushEvents`.
 
 `subscribePush()` asks for permission if needed and returns the registration
 token of this phone. Firebase can

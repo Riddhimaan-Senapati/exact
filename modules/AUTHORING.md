@@ -4727,16 +4727,19 @@ Registration events for these modules are deferred to 1.0. For one
 registration result on iOS or Android, remove the requirement, keep the app grant and call
 `subscribePush()` from [`@exact/notifications`](PACKAGES.md#exactnotifications).
 
-Local reminders need no push grant. On iOS and macOS, use `scheduleLocal`,
-also for a [set time](PACKAGES.md#remind-at-a-set-time),
-with `notifications.deliver` or request authorization directly from
-`UNUserNotificationCenter` in your provider. A standalone Android app
-without collections can use `scheduleLocal` with the same grant.
-On Linux, use `scheduleLocal`
-with the same grant in an app that meets its
-[Linux requirements](PACKAGES.md#exactnotifications). To post from your own
-Android provider, declare
-`android.permission.POST_NOTIFICATIONS` in the module's
+Local reminders need no push grant. In a standalone iOS, macOS or Android app
+without collections, use `scheduleLocal` with `notifications.deliver` to show a
+reminder now or at a [set time](PACKAGES.md#remind-at-a-set-time). On iOS,
+leave out Canvas drawers in `data/`. For `surfaces` or `worlds` on iOS or
+macOS, build from an Exact checkout.
+
+On Linux, use `scheduleLocal` with the same grant in an app that meets its
+[Linux requirements](PACKAGES.md#exactnotifications). `exact check` refuses a
+set time there.
+
+On iOS and macOS, your own provider can instead request authorization directly
+from `UNUserNotificationCenter`. To post from your own Android provider,
+declare `android.permission.POST_NOTIFICATIONS` in the module's
 `android/AndroidManifest.xml`, approve it in the app's `android.permissions`
 and request it from a foreground `present` operation.
 
