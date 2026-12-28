@@ -13,6 +13,30 @@ fn temp_dir(tag: &str) -> PathBuf {
 }
 
 #[test]
+fn a_mac_build_removes_the_host_that_it_replaces_and_nothing_else() {
+    let cache = tempfile::tempdir().unwrap();
+    let place = |name: &str, plan: &str| {
+        let bundle = cache.path().join(name);
+        fs::create_dir_all(bundle.join("Contents/Resources")).unwrap();
+        fs::write(bundle.join("Contents/Resources").join(plan), "").unwrap();
+        bundle
+    };
+    let built = place("Notes.app", "plan.bin");
+    let kept = [
+        built.clone(),
+        place("Other.app", "main.nib"),
+        place("ExactDevHost.app.gen-3", "plan.bin"),
+    ];
+    let replaced = [
+        place("ExactDevHost.app", "plan.bin"),
+        place("Earlier.app", "origin.plan"),
+    ];
+    remove_older_hosts(cache.path(), &built);
+    assert!(kept.iter().all(|bundle| bundle.is_dir()));
+    assert!(replaced.iter().all(|bundle| !bundle.exists()));
+}
+
+#[test]
 fn dev_products_stay_out_of_gate_inputs() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let runner = MacosRunner::new(root.join("apps/hello"));
@@ -44,14 +68,24 @@ pub(super) fn replace_preserving_time(staged: &Path, path: &Path) {
 }
 
 pub(super) fn http_get(port: u16, path: &str) -> (u16, String, String) {
-    http_get_on(TcpStream::connect(("127.0.0.1", port)).unwrap(), path)
+    http_request(
+        TcpStream::connect(("127.0.0.1", port)).unwrap(),
+        "GET",
+        path,
+        "",
+    )
 }
 
-fn http_get_on(mut stream: TcpStream, path: &str) -> (u16, String, String) {
+pub(super) fn http_request(
+    mut stream: TcpStream,
+    method: &str,
+    path: &str,
+    headers: &str,
+) -> (u16, String, String) {
     let port = stream.peer_addr().unwrap().port();
     write!(
         stream,
-        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n{headers}\r\n"
     )
     .unwrap();
     let mut raw = String::new();
@@ -102,6 +136,23 @@ fn dev_refuses_missing_app_contract() {
     let env = crate::run(&["dev".into(), "--once".into()], &dir);
     assert_eq!(env.verdict, Verdict::Usage);
     assert_eq!(env.findings[0].id, "dev.no-app");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn dev_once_reports_a_contract_error_as_the_error_it_is() {
+    let dir = temp_dir("once-error");
+    let source = format!("{SAMPLE_APP}    text missing\n");
+    fs::write(dir.join("app.contract"), source).unwrap();
+    fs::write(dir.join("app.json"), SAMPLE_MANIFEST).unwrap();
+    let out = crate::run(&["dev".into(), "--once".into()], &dir);
+    assert_eq!(out.verdict, Verdict::Findings);
+    let [finding] = out.findings.as_slice() else {
+        panic!("{:?}", out.findings)
+    };
+    assert_eq!(finding.id, "web.input-invalid");
+    assert!(finding.message.contains("`missing`"), "{finding:?}");
+    assert_eq!(finding.range.as_ref().unwrap().line, 4);
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -277,7 +328,15 @@ component Example:
         let routes: Vec<Value> = serde_json::from_str(&body).unwrap();
         assert!(routes.iter().any(|row| row["pattern"] == "/:id"), "{path}");
     }
-    for path in ["/exact-modules.mjs", "/exact-pkg/keyboard/keyboard.mjs"] {
+    let page = get("/", "text/html");
+    let scripts: Vec<_> = page
+        .split("import(\"")
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next())
+        .filter(|path| path.starts_with("/exact-"))
+        .collect();
+    assert_eq!(scripts.len(), 2, "{scripts:?}");
+    for path in scripts {
         assert!(!get(path, "text/javascript").is_empty(), "{path}");
     }
     for path in [
@@ -366,6 +425,40 @@ fn dev_server_advances_version_on_error_and_recovers_on_fix() {
 
     server.shutdown();
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_file_the_site_does_not_use_leaves_open_pages_alone() {
+    let dir = temp_dir("unread");
+    fs::write(dir.join("app.contract"), SAMPLE_APP).unwrap();
+    fs::write(dir.join("app.json"), SAMPLE_MANIFEST).unwrap();
+    let mut inputs = InputWatch::new(&dir);
+    let mut server = DevServer::bind(dir.clone(), Some(0), false).unwrap();
+    let first = server.rebuild().revision;
+    let mut save = |name: &str, text: &str| {
+        fs::write(dir.join(name), text).unwrap();
+        let mut last = None;
+        inputs.rebuild(false, |_| last = Some(server.refresh()));
+        let built = last.expect("the change was not seen");
+        let (_, _, shown) = http_get(server.port(), "/__exact_dev/version");
+        assert_eq!(shown, built.revision, "{name}");
+        (built.revision, built.repeated, built.passed)
+    };
+    assert_eq!(save("results.txt", "ok"), (first.clone(), true, true));
+
+    let (failed, repeated, passed) = save("app.contract", "component Broken\n");
+    assert!(failed != first && !repeated && !passed);
+    assert_eq!(save("results.txt", "failed"), (failed.clone(), true, false));
+
+    let (repaired, repeated, passed) = save("app.contract", SAMPLE_APP);
+    assert!(repaired != failed && !repeated && passed);
+    let renamed = SAMPLE_MANIFEST.replace("Example", "Renamed");
+    assert_ne!(save("app.json", &renamed).0, repaired);
+
+    let shown = server.refresh().revision;
+    assert_ne!(server.rebuild().revision, shown, "`r` reloads every page");
+    drop(server);
+    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -495,7 +588,10 @@ fn dev_server_enforces_host_origin_line_bounds_symlinks_and_concurrency() {
     );
     // A browser can open a connection before an edit and send the request afterwards.
     let latest = server.rebuild();
-    assert_eq!(http_get_on(idle, "/__exact_dev/version").2, latest.revision);
+    assert_eq!(
+        http_request(idle, "GET", "/__exact_dev/version", "").2,
+        latest.revision
+    );
 
     server.shutdown();
     let _ = fs::remove_dir_all(&dir);

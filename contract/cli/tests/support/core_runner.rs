@@ -73,7 +73,7 @@ fn build_engine(
     }
     let column = exact_kernel_style::style::metrics::column();
     let mut links = exact_core_link::dynamic(column);
-    if native.is_none() && !plan.keyframes.is_empty() {
+    if native.is_none() && inspect_styles {
         links.styles = Some(test_kernel::snapshot_styles(column));
     }
     links.native = native.or(if inspect_styles {
@@ -927,7 +927,10 @@ impl<D: DataSource> Runner<D> {
     fn control_payload(&self, view: ViewId, v: ControlValue) -> Result<Value, String> {
         if let Some(n) = self.kernel.node(view) {
             match exact_kernel_style::control::control_kind(n.node_type, n.props) {
-                Some(exact_kernel_style::ControlKind::Range) => {
+                Some(
+                    exact_kernel_style::ControlKind::Range
+                    | exact_kernel_style::ControlKind::Stepper,
+                ) => {
                     let range = exact_kernel_style::Range::of(n.props);
                     let num = match &v {
                         ControlValue::Number(x) => *x,

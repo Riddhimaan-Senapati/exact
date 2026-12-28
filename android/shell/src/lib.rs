@@ -1,15 +1,19 @@
-#![cfg_attr(all(not(target_os = "android"), not(test)), forbid(unsafe_code))]
-#![cfg_attr(all(not(target_os = "android"), test), deny(unsafe_code))]
+#![deny(unsafe_code)]
 
 #[cfg(target_os = "android")]
 pub mod android;
 pub mod boundary;
 mod clock;
 mod crossing;
+#[cfg(feature = "surfaces")]
+mod drawn;
 #[cfg(any(test, target_os = "android"))]
 #[path = "android/events.rs"]
 mod events;
 mod input;
+#[cfg(any(test, target_os = "android"))]
+#[path = "android/java_events.rs"]
+mod java_events;
 pub mod post;
 #[cfg(any(
     target_os = "android",
@@ -18,7 +22,7 @@ pub mod post;
 #[path = "android/status.rs"]
 mod status;
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
-#[cfg_attr(all(test, target_os = "linux"), allow(unsafe_code))]
+#[allow(unsafe_code)]
 #[path = "android/thermal.rs"]
 mod thermal;
 mod view;
@@ -33,6 +37,8 @@ pub use clock::LaunchClock;
 #[cfg(any(target_os = "android", target_os = "linux"))]
 pub use clock::{boottime_ns, monotonic_ns};
 pub use crossing::*;
+#[cfg(feature = "surfaces")]
+pub use drawn::Drawn;
 pub use input::{
     strays_farther, Input, KeySample, PadAxisSample, PadButtonSample, PadReservations, Phase,
     PointerSample, INPUT_CAPACITY,

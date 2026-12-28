@@ -263,7 +263,8 @@ impl Shifts {
 
 /// The font's content area relative to the placed baseline (CSS Inline 3 §5).
 fn font_extents(style: &TextStyle, shaper: &mut impl Shaper) -> Result<[U; 2], UnitDiagnostic> {
-    let metrics = shaper.metrics(style.font.font);
+    let primary = shaper.primary(&style.font);
+    let metrics = shaper.metrics(primary);
     Ok([
         U::saturating_from_f64(-f64::from(metrics.ascent), Rounding::Floor)?,
         U::saturating_from_f64(f64::from(metrics.descent), Rounding::Ceil)?,
@@ -769,7 +770,7 @@ impl LineOutput {
         let source = piece.extent_of.unwrap_or(piece.node);
         let style = ctx.tree.style(source);
         let calc = ctx.tree.calc_table();
-        let mut padding = sides(style.padding, f.metrics.inner(0), calc)?;
+        let mut padding = paddings(style, f.metrics.inner(0), calc)?;
         let mut border = style.border;
         if !piece.edges[0] {
             padding.left = Z;

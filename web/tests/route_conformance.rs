@@ -547,11 +547,15 @@ component NotFound
             route: 0,
             width: 240,
             min_width: 600,
+            min_pane: 0,
+            max_pane: 0,
         },
         SplitSpec {
             route: 1,
             width: 300,
             min_width: 960,
+            min_pane: 0,
+            max_pane: 0,
         },
     ];
     let wide_3pane = ViewportGeometry::new(1280, false);
@@ -665,10 +669,15 @@ component NotFound
     let rich_guards_block = {
         let start = rich_js.find("const routeGuards=").expect("routeGuards");
         let rest = &rich_js[start..];
-        let end = rest
-            .find("routeGuardEnforce();")
+        let last = rest
+            .find("function routeGuardEnforce(")
             .expect("end of routeGuards");
-        &rest[..end]
+        let mut depth = 0;
+        let end = rest[last..].char_indices().find_map(|(at, letter)| {
+            depth += i32::from(letter == '{') - i32::from(letter == '}');
+            (letter == '}' && depth == 0).then_some(last + at + 1)
+        });
+        &rest[..end.expect("the body of routeGuardEnforce")]
     };
     let split_codec_and_session =
         extract_between(&split_js, "const {routeRows,", "function routeFocus()");
@@ -746,7 +755,6 @@ function makeRichEnv(extra = {}) {
   }
   const ctx = vm.createContext({
     console, Map, Set, BigInt, Number, String, Array, Object, Boolean, Error, JSON, Math, Date, TextEncoder, URL, structuredClone,
-    crypto: { randomUUID: () => 'uuid-test-1' },
     setTimeout, clearTimeout,
     BroadcastChannel: MockBC,
     localStorage: {
@@ -848,10 +856,14 @@ function makeRichEnv(extra = {}) {
     let st = routeMove('open', nav, '/browse/secret');
     st = routeMove('open', st, '/');
     s0 = false; s1 = false; s2 = false;
-    const afterSelect = routeMove('select', st, 'browse');
-    return { tab: afterSelect.tab, topUrl: afterSelect.stack.at(-1)[2] };
+    const before = nav;
+    nav = routeMove('select', st, 'browse');
+    routeGuardEnforce();
+    const topUrl = routeTop()[2];
+    nav = before;
+    return { topUrl };
   })()`, ctx);
-  eq(selectRes.topUrl, '/login?next=%2Fbrowse%2Fsecret', 'select enforces routeAdmit on target tab top');
+  eq(selectRes.topUrl, '/login?next=%2Fbrowse%2Fsecret', 'the turn that selects a tab asks the guard of its top');
 
   const visits = vm.runInContext(`(() => {
     s0 = true; s1 = true; s2 = true;
@@ -943,9 +955,10 @@ function makeRichEnv(extra = {}) {
     isConnected: true,
     inert: false,
     parentElement: host,
-    dataset: { k: `n1[[0,"${visitId}:0"]]`, routeTop: 'false' },
+    dataset: { exactVisit: String(visitId), routeTop: 'false' },
     style: { props: {}, setProperty(k, v) { this.props[k] = v; } },
     contains: () => false,
+    matches: () => false,
   });
   function runSplitProj(code, containerWidth, stackVisits, viewportWidth = 1400) {
     const ctx = makeRichEnv({ pathname: '/' });
@@ -954,7 +967,6 @@ function makeRichEnv(extra = {}) {
     const host = {
       clientWidth: containerWidth,
       style: { props: {}, setProperty(k, v) { this.props[k] = v; } },
-      querySelector: () => null,
     };
     evalSession(cfg.splitCodecAndSession, ctx);
     vm.runInContext(code, ctx);
@@ -963,7 +975,7 @@ function makeRichEnv(extra = {}) {
     vm.runInContext(`
       nav = { stack: __stack, next: 99 };
       routeSplitNodes.clear();
-      for (const n of __nodes) routeSplitNodes.set(n, { attrs: { 'data-route-top': 'false' }, key: n.dataset.k });
+      for (const n of __nodes) routeSplitRemember(n, { attrs: { 'data-exact-visit': n.dataset.exactVisit } });
       routeSplitDeclCommit();
     `, ctx);
     return {
@@ -1004,20 +1016,15 @@ function makeRichEnv(extra = {}) {
   eq(pSibTopCol, cfg.projSiblingTopCol, 'sibling push stays in detail column');
   eq(p2Cols, cfg.proj2Cols, '2-pane projection at 700px matches exact_route');
 
-  // W1 Seed 1: mutating split sibling check (removing prevSpec/isDesc/colOwner guard) breaks column assignment!
-  const seededSplit = cfg.splitProjFn.replace('const isDesc=Array.isArray(rRow.anc)&&rRow.anc.includes(prevBase);', 'const isDesc=true;');
+  // W1 Seed 1: without the check for a descendant, a sibling opens a column of its own.
+  const seededSplit = cfg.splitProjFn.replace('&&routeRows[route]?.anc?.includes(below)', '');
   if (seededSplit === cfg.splitProjFn) fail('W1 Seed 1 failed to mutate split projection');
-  const p2Seeded = runSplitProj(seededSplit, 700, st3).panes;
-  // Check a sibling push at 2-pane width where folders(col 0) is open and notes+extra should stay in col 1
+  // Two visits to one list share a column where three columns would fit.
   const stSib2 = vm.runInContext(`(() => { const a = routeMove('open', nav, '/folders/1'); return routeMove('push', a, '/folders/2').stack; })()`, baseCtx);
-  const pSib2Real = runSplitProj(cfg.splitProjFn, 700, stSib2).panes;
-  const pSib2Seed = runSplitProj(seededSplit, 700, stSib2).panes;
-  eq(pSib2Real.at(-1).col, 1, '2-pane sibling folder stays in col 1');
-  if (pSib2Seed.at(-1).col === 1 && p2Seeded.at(-1).col === 1) {
-    // Also verify mutating colOwner breaks sibling push at 3-pane:
-    const seededOwner = cfg.splitProjFn.replace('&&colOwner[col]===prevBase', '');
-    if (seededOwner === cfg.splitProjFn) fail('W1 Seed 1 colOwner mutate failed');
-  }
+  const pSib2Real = runSplitProj(cfg.splitProjFn, 1280, stSib2).panes;
+  const pSib2Seed = runSplitProj(seededSplit, 1280, stSib2).panes;
+  eq(pSib2Real.at(-1).col, 1, 'a sibling folder stays in col 1');
+  if (pSib2Seed.at(-1).col !== 2) fail('W1 Seed 1 kept the sibling in its column');
 
   // Equal-depth split open sets routeSplitPush=true, replace sets routeSplitPush=false,
   // and equal-depth sibling-prefix Back arrival lands at depth 3 (not depth 4)!

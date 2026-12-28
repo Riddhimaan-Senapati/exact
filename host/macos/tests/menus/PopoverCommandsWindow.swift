@@ -1,3 +1,14 @@
+private final class WatchedMenu: NSMenu {
+  var reads = 0
+  override var items: [NSMenuItem] {
+    get {
+      reads += 1
+      return super.items
+    }
+    set { super.items = newValue }
+  }
+}
+
 extension ExactMacAppDelegate {
   @MainActor func exerciseWindow() {
     applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
@@ -34,7 +45,17 @@ extension ExactMacAppDelegate {
       bar.items.first { $0.submenu?.title == "Actions" }?.submenu?.items.first
     }
     precondition(menu() == nil)
+    let watched = bar.items.prefix(2).map { item in
+      let menu = WatchedMenu(title: item.submenu!.title)
+      item.submenu = menu
+      return menu
+    }
+    // AppKit reads a submenu while attaching it.
+    for menu in watched { menu.reads = 0 }
     window.becomeKey()
+    guard watched.allSatisfy({ $0.reads == 0 }) else {
+      fatalError("read standard items for a command without a shortcut")
+    }
     guard let item = menu(), let action = item.action, let target = item.target else {
       fatalError("missing command in key window")
     }
@@ -95,6 +116,16 @@ extension ExactMacAppDelegate {
     let overlay = host.views[popover]!.superview!.frame
     let boxRect = placement.parent.convert(placement.frame, to: host)
     precondition(overlay.minY == floor(boxRect.maxY + 6))
+    let panel = host.views[popover]!.superview!
+    press("mirror")
+    until("row moves") {
+      host.placement(box, in: scene).frame.minX == placement.frame.minX + 280
+    }
+    let moved = host.placement(box, in: scene)
+    let movedRect = moved.parent.convert(moved.frame, to: host)
+    precondition(
+      host.views[popover]?.superview === panel && panel.frame.minX == floor(movedRect.minX))
+    check("3/2/1", open: true)
     press("hide")
     check("3/3/1", open: false)
 
@@ -111,17 +142,38 @@ extension ExactMacAppDelegate {
       until("focus hides search") { scene.text(find("focusPair")) == "closed,closed" }
       precondition(dialogs.openDialogIds.isEmpty)
     }
+    let menus = host.menuHostStorage as! MacMenuHost
+    func shortcut(_ key: String) -> Bool {
+      menus.dispatchShortcut(MacKeyChord.parse(key)!)
+    }
+    guard !shortcut("D") else { fatalError("closed popover took a letter") }
+    for (index, key) in ["Control+D", "Meta+D", "ArrowDown"].enumerated() {
+      precondition(shortcut(key), key)
+      until(key) { scene.text(find("letters")) == String(index + 1) }
+    }
     press("anchor")
     check("5/4/1", open: true)
+    precondition(shortcut("D"))
+    until("popover letter") { scene.text(find("letters")) == "4" }
     dialogs.popoverClosedByPlatform(popover)
     dialogs.popoverClosedByPlatform(popover)
     check("5/5/1", open: false)
+    precondition(!shortcut("D"))
     press("reopen")
     check("6/5/1", open: true)
     press("remove")
     until("removed") { scene.node(popover) == nil }
     dialogs.popoverClosedByPlatform(popover)
     precondition(dialogs.openDialogIds.isEmpty && scene.text(counts) == "6/5/1")
+    for (row, letters) in [("delete", "4"), ("rename", "5")] {
+      press("item")
+      until("item menu") { dialogs.openDialogIds == [find("itemMenu")] }
+      press(row)
+      until("dialog from \(row)") { dialogs.openDialogIds == [sheet] }
+      until("action of \(row)") { scene.text(find("letters")) == letters }
+      dialogs.dismissDialog(sheet, notifyClose: true)
+      until("closed dialog") { dialogs.openDialogIds.isEmpty }
+    }
     window.resignKey()
     precondition(menu() == nil)
   }

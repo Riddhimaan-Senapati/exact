@@ -2,11 +2,14 @@ import UIKit
 
 @inline(__always) func supportsWindowRestoration(_: ScreenController) -> Bool { true }
 
+/// The `start_url` of app.json, unless it is the root (LLP 1212.003 D2).
+func freshWindowLocation(_: ScreenController) -> String {
+  Bundle.main.object(forInfoDictionaryKey: "ExactStartLocation") as? String ?? "exact3:///"
+}
+
 /// Instance-owned Apple multi-window host (`LLP 1212.000` D1, D3, D4, `LLP 1212.003` D2; `P12`).
 @MainActor
 final class WindowHost {
-  static let restoreActivityType = "exact.window.restore"
-  static let openActivityType = "exact.window.open"
   static let newTargetPrefix = "exact:new:"
   var webpageOrigin: URL? =
     (Bundle.main.object(forInfoDictionaryKey: "ExactWebpageOrigin") as? String)
@@ -66,6 +69,9 @@ final class WindowHost {
 
   func drainIntents(_ view: SessionView) {
     guard let session = view.session else { return }
+    let scene = view.window?.windowScene?.session
+    // UIKit adds a new scene to openSessions after this turn.
+    var opened = false
     while true {
       var uPtr: UnsafePointer<UInt8>?
       var tPtr: UnsafePointer<UInt8>?
@@ -79,9 +85,8 @@ final class WindowHost {
       if kind == 1, let url = decodeUTF8(uPtr, uLen) {
         if UIApplication.shared.supportsMultipleScenes {
           let webURL = httpURL(for: url)
-          let activityType =
-            webURL != nil ? NSUserActivityTypeBrowsingWeb : Self.openActivityType
-          let activity = NSUserActivity(activityType: activityType)
+          let activity = NSUserActivity(
+            activityType: webURL == nil ? "exact.window.open" : NSUserActivityTypeBrowsingWeb)
           let info: [AnyHashable: Any] = [
             "exactUrl": url, "reuse": flag, "rooted": true, "epoch": epoch,
           ]
@@ -102,6 +107,7 @@ final class WindowHost {
           } else if !flag {
             activity.targetContentIdentifier = "\(Self.newTargetPrefix)\(UUID().uuidString)"
           }
+          opened = opened || existingSession != scene
           UIApplication.shared.requestSceneSessionActivation(
             existingSession, userActivity: activity, options: nil, errorHandler: nil)
         } else {
@@ -112,11 +118,13 @@ final class WindowHost {
             view.take()
           }
         }
-      } else if kind == 2, UIApplication.shared.supportsMultipleScenes,
-        let sceneSession = view.window?.windowScene?.session
+      } else if kind == 2, UIApplication.shared.supportsMultipleScenes, let scene,
+        // A sign-out sets the flag. An action leaves the only window, as on an iPhone.
+        flag || opened
+          || UIApplication.shared.openSessions.count(where: { $0.role == .windowApplication }) > 1
       {
         UIApplication.shared.requestSceneSessionDestruction(
-          sceneSession, options: nil, errorHandler: nil)
+          scene, options: nil, errorHandler: nil)
       }
     }
   }
@@ -131,9 +139,10 @@ final class WindowHost {
     guard let session = view.session else { return nil }
     var len = 0
     guard let ptr = exact_session_export_nav(session, &len), len > 0 else { return nil }
-    let activity = NSUserActivity(activityType: Self.restoreActivityType)
-    activity.userInfo = ["nav": Data(bytes: ptr, count: len)]
-    activity.requiredUserInfoKeys = ["nav"]
+    let activity = NSUserActivity(activityType: "exact.window.restore")
+    let rooted = (view.window?.rootViewController as? ScreenController)?.rootedLaunch == true
+    activity.userInfo = ["nav": Data(bytes: ptr, count: len), "rooted": rooted]
+    activity.requiredUserInfoKeys = ["nav", "rooted"]
     if let target = committedTargetId { activity.targetContentIdentifier = target }
     return activity
   }
@@ -143,10 +152,9 @@ final class WindowHost {
       let data = activity.userInfo?["nav"] as? Data, !data.isEmpty
     else { return false }
     let ok = data.withUnsafeBytes {
-      guard let base = $0.bindMemory(to: UInt8.self).baseAddress else { return false }
-      return exact_session_restore_nav(session, base, data.count)
+      exact_session_restore_nav(session, $0.bindMemory(to: UInt8.self).baseAddress, $0.count)
     }
-    if ok { view.take() }
+    if ok { view.take() } else { NSLog("Exact refused saved navigation. %@", view.sessionError()) }
     return ok
   }
 }

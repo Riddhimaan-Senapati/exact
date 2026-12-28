@@ -1,6 +1,30 @@
 use super::*;
 
 #[test]
+fn an_app_with_a_dialog_backdrop_passes_every_admission() {
+    let source = r##"component App:
+  view:
+    dialog id="sure" aria-label="Sure":
+      ::backdrop:
+        background-color="light-dark(#00000066, #00000099)"
+        backdrop-filter="blur(8px)"
+      text "Sure?"
+"##;
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = r#"{"app":{"id":"org.exact.fixture.backdrop","name":"Backdrop"}}"#;
+    std::fs::write(dir.path().join("app.json"), manifest).unwrap();
+    let path = dir.path().join("app.contract");
+    std::fs::write(&path, source).unwrap();
+    let plan = contract::compile_path(&path).unwrap();
+    let info = describe(dir.path(), &plan, false).unwrap();
+    decode(&encode(&info, &plan).unwrap()).unwrap();
+    let data = r##"{"exact-backdrop-color":"#00000066"}"##;
+    exact_linux_api::check_dataset(data, false).unwrap();
+    let unknown = data.replace("color", "other");
+    assert!(exact_linux_api::check_dataset(&unknown, false).is_err());
+}
+
+#[test]
 fn seeded_metadata_cannot_claim_a_gesture_or_a_native_view() {
     let swipe = r#"{"exact-gesture":"swipe(left)"}"#;
     assert!(exact_linux_api::check_dataset_for::<true>(swipe, true).is_ok());
@@ -178,5 +202,32 @@ fn seeded_focus_guide_keeps_the_same_controls_in_order() {
         host.press(buttons[1]).unwrap();
         host.frame().unwrap();
         assert_eq!(host.text("status").as_deref(), Some("Chosen"));
+    }
+}
+
+#[test]
+fn the_desktop_draws_a_line_at_the_size_that_fits() {
+    let width = exact_linux::font::width("Wednesday");
+    let text = |id: &str, height: &str, fit: &str| {
+        format!("      text \"Wednesday\" testId=\"{id}\" width={width} font-size=32 white-space=\"nowrap\" line-height={height} text-fit=\"{fit}\"\n")
+    };
+    let source = String::from("component App:\n  view:\n    column:\n")
+        + &text("full", "1.5", "none")
+        + &text("fits", "1.5", "shrink 25%")
+        + &text("limit", "\"40px\"", "shrink 75%");
+    let plan = contract::compile(&source).unwrap();
+    let h: exact_linux::Host = exact_linux::Host::boot(plan, "/", (), (), (540, 480)).unwrap();
+    // The bitmap font is as wide as the box below 24 px and twice as wide from there.
+    for (id, size, height) in [
+        ("full", 32., 48.),
+        ("fits", 24. - 1. / 64., 36. - 1.5 / 64.),
+        ("limit", 24., 40.),
+    ] {
+        let drawn = h.companion().nodes[&h.find(id).unwrap()].paragraph.unwrap();
+        assert_eq!(
+            (drawn.size, drawn.line_height),
+            (size, Some(height)),
+            "{id}"
+        );
     }
 }

@@ -1,56 +1,44 @@
 //! Visibility of the applied scene. A newer router value can be waiting on the frame clock.
 use crate::paint::Palette;
 use exact_core_engine::TerminalCompanion;
-use exact_scene::{PaintOrder, Snapshot};
+use exact_scene::{fixed::Fixed, PaintOrder, Snapshot};
 use std::collections::BTreeSet;
-use std::ops::Range;
 
 #[derive(Default)]
 pub(crate) struct Navigation {
-    hidden: BTreeSet<u32>,
+    pub hidden: BTreeSet<u32>,
     transparent: BTreeSet<u32>,
     pub expand: Vec<(u32, i32)>,
     pub visit: u64,
     pub back: bool,
+    modal: bool,
     pub panels: Vec<(u32, u32)>,
+    pub fixed: Vec<Fixed>,
 }
 
 impl Navigation {
-    pub fn read(
-        scene: &Snapshot,
-        companion: &TerminalCompanion,
-        selected: Option<Range<u32>>,
-        palette: Palette,
-    ) -> Self {
-        let mut result = Self::default();
-        let mut stack = Vec::new();
-        for (entry, _) in scene.entries() {
-            // Native entries number visits within the selected tab. Other
-            // scenes number them across all tabs in declaration order.
-            #[cfg(exact_native)]
-            let inactive = selected.is_some() && entry.stack().is_none();
-            #[cfg(not(exact_native))]
-            let inactive = selected
-                .as_ref()
-                .is_some_and(|range| !range.contains(&entry.stack_order()));
-            if inactive {
-                if entry.node != 0 {
-                    result.hidden.insert(entry.node);
-                }
-            } else {
-                stack.push(*entry);
-            }
+    pub fn read(scene: &Snapshot, companion: &TerminalCompanion, palette: Palette) -> Self {
+        let mut result = Self {
+            fixed: scene.fixed(),
+            ..Self::default()
+        };
+        let entries = scene.entries();
+        let active = entries.iter().rfind(|(entry, _)| entry.stack().is_some());
+        if let Some((entry, _)) = active.or_else(|| entries.last()) {
+            result.visit = entry.visit;
         }
-        result.visit = stack.last().map_or(0, |entry| entry.visit);
-        if selected.is_some() {
-            result.hidden.extend(Snapshot::covered_entry_roots(stack));
-        } else {
-            result.hidden.extend(scene.cover_roots());
-        }
+        let stack = entries.iter().map(|(entry, _)| entry);
+        let mut stack = stack.filter(|e| e.stack().is_some() == active.is_some());
+        // A modal route can wait for its node. It blocks once there is a page below it.
+        result.modal = stack
+            .clone()
+            .any(|e| e.modal_group != 0 && !e.presenter_live())
+            && stack.any(|e| e.node != 0);
+        result.hidden.extend(scene.cover_roots());
 
         // An inactive panel can still cover the editor before any of its
         // routes mount. Multiple tabs can also share one visible panel.
-        if selected.is_some() {
+        if active.is_some() {
             let mut panels = std::collections::BTreeMap::<&str, bool>::new();
             for (&node, meta) in &companion.nodes {
                 if scene.role(node) != Some(exact_scene::Role::Tab) {
@@ -81,44 +69,40 @@ impl Navigation {
             let Some(route) = scene.item(node) else {
                 continue;
             };
-            let Some(&header) = route.children.iter().find(|n| {
-                companion
-                    .nodes
-                    .get(n)
-                    .is_some_and(|m| m.semantic_tag.as_deref() == Some("header"))
-            }) else {
-                continue;
-            };
+            let children = route
+                .children
+                .iter()
+                .filter_map(|&id| Some((id, companion.nodes.get(&id)?)));
+            let header = children
+                .clone()
+                .find(|(_, m)| m.semantic_tag.as_deref() == Some("header"));
+            let Some((header, _)) = header else { continue };
             match nav.bar.as_str() {
                 "none" => {
                     result.hidden.insert(header);
-                    if let Some(name) = nav.scroll.as_deref() {
-                        if let Some(&scroll) = route.children.iter().find(|n| {
-                            companion
-                                .nodes
-                                .get(n)
-                                .is_some_and(|m| m.id.as_deref() == Some(name))
-                        }) {
-                            if let Some(h) = scene.item(header) {
-                                result.expand.push((scroll, h.node.height.round() as i32));
-                            }
-                        }
+                    let Some(name) = &nav.scroll else { continue };
+                    let scroll = children
+                        .into_iter()
+                        .find(|(_, m)| m.id.as_ref() == Some(name));
+                    if let (Some((scroll, _)), Some(h)) = (scroll, scene.item(header)) {
+                        result.expand.push((scroll, h.node.height.round() as i32));
                     }
                 }
-                "transparent" => {
+                "transparent" | "clear" => {
                     result.transparent.insert(header);
                 }
                 _ => {}
             }
         }
 
-        // A full, opaque panel at a higher paint rank replaces the lower
-        // siblings for picking and accessibility as well as drawing.
+        // A full, opaque panel raised by its `z-index` replaces the lower
+        // siblings for picking and accessibility as well as drawing. Its rank is
+        // even; an odd one comes from the position or `order` of an item.
         for (order, _) in scene.rows::<PaintOrder>().values() {
-            if order.rank <= 1 {
+            let node = order.node;
+            if order.rank <= 0 || order.rank % 2 != 0 || order.pinned() {
                 continue;
             }
-            let node = order.node;
             let Some(parent) = scene.parent(node).and_then(|id| scene.item(id)) else {
                 continue;
             };
@@ -145,12 +129,17 @@ impl Navigation {
                 || p.top_right_x > 0.
                 || p.bottom_left_x > 0.
                 || p.bottom_right_x > 0.
+                || active.is_some() && result.covered(scene, node)
             {
                 continue;
             }
             result.panels.push((node, n.generation));
             for &child in &parent.children {
-                if scene.row::<PaintOrder>(child).map_or(0, |(p, _)| p.rank) < order.rank {
+                // A fixed box in a lower sibling can still be above the panel.
+                let holds_fixed = |f: &Fixed| f.node == child || f.path.contains(&child);
+                if scene.row::<PaintOrder>(child).map_or(0, |(p, _)| p.rank) < order.rank
+                    && !result.fixed.iter().any(holds_fixed)
+                {
                     result.hidden.insert(child);
                 }
             }
@@ -158,21 +147,42 @@ impl Navigation {
         result
     }
 
+    pub fn inert(&self, scene: &Snapshot, companion: &TerminalCompanion, node: u32) -> bool {
+        if companion.authored_inert(scene, node) {
+            return true;
+        }
+        if !self.modal {
+            return false;
+        }
+        // A dialog or menu lifted above the sheet has its own input scope.
+        !std::iter::successors(Some(node), |&n| scene.parent(n)).any(|n| {
+            scene.modal_root(n)
+                || companion.node(n).is_some_and(|m| {
+                    m.semantic_tag.as_deref() == Some("dialog")
+                        || m.popover.is_some() && companion.menu_root(n)
+                })
+        })
+    }
+
+    /// Whether an open modal route sits inside `node`. A native container there stays
+    /// enabled, because a disabled one also disables what is inside it.
+    #[cfg(any(test, feature = "desktop"))]
+    pub fn holds_modal(&self, scene: &Snapshot, companion: &TerminalCompanion, node: u32) -> bool {
+        self.modal
+            && !companion.authored_inert(scene, node)
+            && scene.rows::<exact_scene::Entry>().values().any(|(e, _)| {
+                scene.modal_root(e.node)
+                    && std::iter::successors(Some(e.node), |&n| scene.parent(n)).any(|n| n == node)
+            })
+    }
+
     pub fn transparent(&self, node: u32) -> bool {
         self.transparent.contains(&node)
     }
 
     pub fn covered(&self, scene: &Snapshot, node: u32) -> bool {
-        if self.hidden.is_empty() {
-            return false;
-        }
-        let mut at = Some(node);
-        while let Some(id) = at {
-            if self.hidden.contains(&id) {
-                return true;
-            }
-            at = scene.parent(id);
-        }
-        false
+        !self.hidden.is_empty()
+            && std::iter::successors(Some(node), |&id| scene.parent(id))
+                .any(|id| self.hidden.contains(&id))
     }
 }

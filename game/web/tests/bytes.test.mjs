@@ -65,6 +65,7 @@ import {
   pageSeams,
   games,
 } from '../build.mjs';
+import { stablePage } from '../../dev/place.mjs';
 import { pictureCheck } from './inject.mjs';
 
 test('the shared walk preserves the separate embed and tagged feature rules', () => {
@@ -607,6 +608,41 @@ describe('the delivery toolchain', () => {
     assert.deepEqual(held(inherits), ['stable native', 'nightly native']);
   });
 
+  // A dependency's build script probes the compiler with the inherited bootstrap and the encoded
+  // Rust flags, and never sees the feature list Cargo gives rustc.
+  test('a page example builds over a dependency that probes for an unstable feature', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'page-example-'));
+    try {
+      for (const name of ['src', 'examples']) await mkdir(join(dir, name));
+      await writeFile(join(dir, 'Cargo.toml'), '[package]\nname = "probing"\nversion = "0.0.0"\nedition = "2024"\n[workspace]\n');
+      await writeFile(join(dir, 'probe.rs'), '#![feature(rustc_attrs)]');
+      await writeFile(join(dir, 'build.rs'), `use std::{env::var, process::Command};
+fn main() {
+    println!("cargo::rustc-check-cfg=cfg(unstable)");
+    let flags = var("CARGO_ENCODED_RUSTFLAGS").unwrap();
+    let mut probe = Command::new(var("RUSTC").unwrap());
+    probe.args(["--crate-type=lib", "--emit=metadata", "--out-dir", &var("OUT_DIR").unwrap(), "probe.rs"]);
+    if probe.args(flags.split('\\x1f').filter(|flag| !flag.is_empty())).status().unwrap().success() {
+        println!("cargo::rustc-cfg=unstable");
+    }
+}
+`);
+      await writeFile(join(dir, 'src/lib.rs'), '#![cfg_attr(unstable, feature(rustc_attrs))]');
+      await writeFile(join(dir, 'examples/schema.rs'), 'use probing as _;\nfn main() { print!("schema"); }');
+      const { native } = toolchainEnv({ nightly: false }, { ...process.env, CARGO_ENCODED_RUSTFLAGS: '' });
+      const { flags, env } = await stablePage(native);
+      const run = env => Bun.spawnSync(
+        ['cargo', 'run', ...flags, '--manifest-path', join(dir, 'Cargo.toml'), '--example', 'schema', '--quiet'],
+        { env: { ...env, CARGO_TARGET_DIR: join(dir, 'target') } });
+      const hidden = run({ ...env, CARGO_ENCODED_RUSTFLAGS: '' });
+      assert.notEqual(hidden.exitCode, 0, 'a probe that cannot see the list turns the feature on');
+      assert.match(hidden.stderr.toString(), /E0725/);
+      const built = run(env);
+      assert.equal(built.exitCode, 0, built.stderr.toString());
+      assert.equal(built.stdout.toString(), 'schema');
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
   test('a seed that names no seeded failure is refused, naming the known ones', async () => {
     const { seeds } = await import('./browser.mjs');
     assertSeed('panic', seeds);
@@ -686,8 +722,9 @@ const ALLOWANCES = {
   "cairn-nightly": [11264, "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates The spatial solver keeps sliding capsules supported across concave mesh creases (LLP 1188)."],
   "wharf-stable": [8192, "multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"],
   "cairn-stable": [44032, "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, the spatial physics' free tumble and its sweep, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the rigid tiers' continuous sweep and a held kinematic root's sleepers (LLP 1188 D4), and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and packed pose runs and exact near-unit quaternion normalization, and the rigid-body solver's whole-pack contact paths, and the record writer and pose notifier a renderer selects at registration (LLP 1183.013), and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates The spatial solver keeps sliding capsules supported across concave mesh creases (LLP 1188)."],
-  "lantern-isle-nightly": [25600, "Spatial rigid-body contacts, terrain queries, the baked crate and the falling lantern exceed the whole-game tier., and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and the rigid-body solver's whole-pack contact paths, and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates The spatial solver keeps sliding capsules supported across concave mesh creases (LLP 1188)."],
-  "lantern-isle-stable": [58368, "Spatial rigid-body contacts, terrain queries, the baked crate and the falling lantern include stable sorting and panic code., and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and the rigid-body solver's whole-pack contact paths, and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates The spatial solver keeps sliding capsules supported across concave mesh creases (LLP 1188)."],
+  "lantern-isle-nightly": [26624, "Spatial rigid-body contacts, terrain queries, the baked crate and the falling lantern exceed the whole-game tier., and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and the rigid-body solver's whole-pack contact paths, and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates The spatial solver keeps sliding capsules supported across concave mesh creases (LLP 1188). Contacts across the facets of a split hull face (LLP 1188), moving draw ranges and a GPU frame with fewer allocations take one more kibibyte."],
+  "lantern-isle-stable": [59392, "Spatial rigid-body contacts, terrain queries, the baked crate and the falling lantern include stable sorting and panic code., and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and the rigid-body solver's whole-pack contact paths, and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates The spatial solver keeps sliding capsules supported across concave mesh creases (LLP 1188). Contacts across the facets of a split hull face (LLP 1188), moving draw ranges and a GPU frame with fewer allocations take one more kibibyte."],
+  "dice-stable": [21504, "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds"],
   "starter-2d-stable": [20480, "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and multi-view session scheduling, storage evolution, render-core scheduled passes and capability admission, and LLP 1232 web runtime updates"],
   "greybox-stable": [40960, "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and a sound heard through a filter or by a distance model, and captured pointer motion through the device rules, and the record writer and pose notifier a renderer selects at registration (LLP 1183.013), and touch controls whose held contact a capability keeps, saving and hashing nothing while no contact is held (LLP 1183.014), and 3D lighting presets, sky clouds, procedural PBR patterns, ShadowQuality::High, bilateral GTAO, multi-view session and storage evolution, and LLP 1232 updates"],
   "plant-life-contract-web-nightly": [72704, "Plant Life lit 3D world with shadows, clustered lamps, bloom, and single-source Contract HUD JSON projector (LLP 1225.003), and procedural PBR patterns, sky clouds, ShadowQuality::High, bilateral GTAO, denoised ContactShadows, and LLP 1232 runtime updates"],
@@ -1110,6 +1147,7 @@ describe('delivery JavaScript bundling and minification', () => {
       'game/web/build-ledger.mjs', 'game/web/development-scan.mjs',
       'game/web/pages.mjs', 'game/web/device-seams.mjs', 'game/web/gamepad.mjs',
       'game/dev/content.mjs', 'game/dev/line.mjs', 'game/dev/place.mjs',
+      'game/dev/presentation.mjs',
       'game/web/head.mjs',
       'game/post/tests/linked.mjs',
       'game/web/host.mjs',
@@ -1273,6 +1311,34 @@ describe('delivery JavaScript bundling and minification', () => {
       }
     } finally {
       await rm(dir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  test('a build takes its default entry and page files from linked directories of the game and refuses one that leads outside it', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'game-page-links-'));
+    const build = async (name, link) => {
+      const dir = join(root, name);
+      for (const folder of [join(dir, 'built'), join(root, 'outside')]) {
+        await mkdir(folder, { recursive: true });
+        await writeFile(join(folder, 'index.html'), `<!-- own page -->${await readFile('game/web/fixture/index.html', 'utf8')}`);
+        await writeFile(join(folder, 'app.js'), 'window.app = 1;');
+      }
+      await symlink(link, join(dir, 'public'), 'dir');
+      await symlink('built', join(dir, 'web'), 'dir');
+      await copyFile('game/web/fixture/Cargo.toml', join(dir, 'Cargo.toml'));
+      const page = await readFile('game/web/fixture/page.mjs', 'utf8');
+      await writeFile(join(dir, 'page.mjs'), page.replace("html: 'index.html'", "files: ['public/app.js']"));
+      return runBuild(['--game', dir, '--development'], false, join(dir, 'dist'));
+    };
+    try {
+      const [inside, outside] = await Promise.all([build('inside', 'built'), build('outside-link', '../outside')]);
+      assert.equal(inside.code, 0, inside.err);
+      assert.match(await readFile(join(inside.dir, 'index.html'), 'utf8'), /<!-- own page -->/);
+      assert.equal(await readFile(join(inside.dir, 'public/app.js'), 'utf8'), 'window.app = 1;');
+      assert.notEqual(outside.code, 0);
+      assert.match(outside.err, /Missing page file public\/app\.js in the game's directory/);
+    } finally {
+      await rm(root, { recursive: true, force: true });
     }
   }, 120_000);
 

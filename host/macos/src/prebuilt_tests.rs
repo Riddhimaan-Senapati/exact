@@ -6,6 +6,9 @@ fn module_preview_reuses_styles_without_crossing_release_or_abi() {
         super::super::select_for_plan(&app, &crate::MacosAppConfig::defaults_for("hello"), false);
     assert_ne!(recipe(&s, "one").unwrap(), recipe(&s, "two").unwrap());
     s.archive_plan.app_modules = true;
+    s.archive_plan.field_decorations = true;
+    assert_ne!(recipe(&s, "one").unwrap(), recipe(&s, "two").unwrap());
+    s.archive_plan.field_decorations = false;
     let first = recipe(&s, "one").unwrap();
     assert_eq!(first, recipe(&s, "two").unwrap());
     let args = core_archive_recipe("out", &s.archive_plan, None)
@@ -30,6 +33,32 @@ fn module_preview_reuses_styles_without_crossing_release_or_abi() {
 }
 
 #[test]
+fn collection_links_are_specific_to_the_plan() {
+    let app = contract::compile("component App:\n  view:\n    column role=\"tree\":\n      text \"Leaf\" role=\"treeitem\"\n").unwrap();
+    let mut selected =
+        super::super::select_for_plan(&app, &crate::MacosAppConfig::defaults_for("tree"), false);
+    selected.archive_plan.app_modules = true;
+    assert_ne!(
+        recipe(&selected, "one").unwrap(),
+        recipe(&selected, "two").unwrap()
+    );
+}
+
+#[test]
+fn collection_links_refuse_a_world() {
+    let plan = contract::compile(
+        "component App:\n  view:\n    column role=\"grid\" aria-rowcount=4:\n      text \"Cell\"\n",
+    )
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("app.json"), r#"{"app":{"id":"dev.exact.pad","name":"Pad"},"worlds":{"world":"exact-game-vector-swarm"}}"#).unwrap();
+    let refusals = crate::admit::check_macos_plan(&plan, dir.path(), None, false, false)
+        .err()
+        .unwrap_or_default();
+    assert!(refusals.iter().any(|r| r.message.contains("aria-rowcount")));
+}
+
+#[test]
 fn seeded_pack_refuses_changed_archive_links_and_store() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("native.a");
@@ -43,35 +72,42 @@ fn seeded_pack_refuses_changed_archive_links_and_store() {
     selected.archive_plan.mac_store = Some(store.clone());
     let builder = dir.path().join("exact");
     fs::write(&builder, b"compiler").unwrap();
-    export(&builder, &pack, &selected, "link", &file).unwrap();
-    assert!(import(&builder, &pack, &selected, "link", dir.path()).is_ok());
-    assert!(import(&builder, &pack, &selected, "other", dir.path()).is_err());
+    let original = Pack {
+        selected: &selected,
+        links: "link",
+    };
+    let import = |from: &Path, selected: &SelectedPlan, links: &str| {
+        Pack { selected, links }.import(&builder, from, dir.path())
+    };
+    original.export(&builder, &pack, &file).unwrap();
+    assert!(import(&pack, &selected, "link").is_ok());
+    assert!(import(&pack, &selected, "other").is_err());
     let catalog = dir.path().join("macos");
     fs::create_dir(&catalog).unwrap();
-    let key = record(&builder, &selected, "link", &file).unwrap().recipe;
+    let key = original.record(&builder, &file).unwrap().recipe;
     let entry = catalog.join(&key);
     fs::write(
         catalog.join("index.json"),
         serde_json::to_vec(&[key]).unwrap(),
     )
     .unwrap();
-    export(&builder, &entry, &selected, "link", &file).unwrap();
-    assert!(import(&builder, &catalog, &selected, "link", dir.path()).is_ok());
-    assert!(import(&builder, &catalog, &selected, "other", dir.path()).is_err());
+    original.export(&builder, &entry, &file).unwrap();
+    assert!(import(&catalog, &selected, "link").is_ok());
+    assert!(import(&catalog, &selected, "other").is_err());
     fs::write(entry.join("host.a"), b"changed").unwrap();
-    assert!(import(&builder, &catalog, &selected, "link", dir.path()).is_err());
+    assert!(import(&catalog, &selected, "link").is_err());
     selected
         .archive_plan
         .mac_store_sources
         .push("listNotes".into());
-    assert!(import(&builder, &pack, &selected, "link", dir.path()).is_err());
+    assert!(import(&pack, &selected, "link").is_err());
     selected.archive_plan.mac_store_sources.clear();
     fs::write(&builder, b"other compiler").unwrap();
-    assert!(import(&builder, &pack, &selected, "link", dir.path()).is_err());
+    assert!(import(&pack, &selected, "link").is_err());
     fs::write(&builder, b"compiler").unwrap();
     fs::write(&store, b"changed").unwrap();
-    assert!(import(&builder, &pack, &selected, "link", dir.path()).is_err());
+    assert!(import(&pack, &selected, "link").is_err());
     fs::write(&store, b"store").unwrap();
     fs::write(pack.join("host.a"), b"changed").unwrap();
-    assert!(import(&builder, &pack, &selected, "link", dir.path()).is_err());
+    assert!(import(&pack, &selected, "link").is_err());
 }

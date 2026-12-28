@@ -1,12 +1,12 @@
 use crate::{Result, MIN_SDK};
 pub(super) use exact_toolchain_api::android_sdk::resolve_platform_jar;
+use exact_toolchain_api::android_sdk::{hybrid_ndk, NDK};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::{env, fs, process::Command};
 
 pub(crate) const RUST_TARGET: &str = "aarch64-linux-android";
 const BUILD_TOOLS: &str = "37.0.0";
-const NDK: &str = "27.1.12297006";
 
 pub(crate) struct Sdk {
     java_home: PathBuf,
@@ -65,10 +65,7 @@ impl Sdk {
         Self::resolve_with_platform(world_workspace.map(|path| (path, false)), true)
     }
 
-    fn resolve_with_platform(
-        source: Option<(&Path, bool)>,
-        allow_newer_platform: bool,
-    ) -> Result<Self> {
+    fn resolve_with_platform(source: Option<(&Path, bool)>, hybrid: bool) -> Result<Self> {
         let sdk = exact_toolchain_api::android_sdk::root()
             .ok_or("Android SDK is missing; set ANDROID_HOME to the SDK directory")?;
         if !sdk.is_dir() {
@@ -80,16 +77,23 @@ impl Sdk {
         // Java 21 cannot load JARs through the Windows \\?\ prefix added by canonicalize.
         let sdk = std::path::absolute(&sdk).map_err(|e| format!("resolve Android SDK: {e}"))?;
         let sdk = tool_path(&sdk)?;
-        let jar = resolve_platform_jar(&sdk, allow_newer_platform)?;
+        let jar = resolve_platform_jar(&sdk, hybrid)?;
         let tools = sdk.join("build-tools").join(BUILD_TOOLS);
         let build_tools = format!("run sdkmanager 'build-tools;{BUILD_TOOLS}'");
-        let ndk = format!("run sdkmanager 'ndk;{NDK}'");
         let host = match env::consts::OS {
             "windows" => "windows-x86_64",
             "macos" => "darwin-x86_64",
             _ => "linux-x86_64",
         };
-        let ndk_bin = sdk.join(format!("ndk/{NDK}/toolchains/llvm/prebuilt/{host}/bin"));
+        // The tools that read a hybrid library come from the NDK that builds it.
+        let ndk = if hybrid {
+            hybrid_ndk(&sdk)
+        } else {
+            sdk.join("ndk").join(NDK)
+        };
+        let ndk_bin = ndk.join(format!("toolchains/llvm/prebuilt/{host}/bin"));
+        let version = ndk.file_name().unwrap_or_default().to_string_lossy();
+        let ndk = format!("run sdkmanager 'ndk;{version}'");
         let java_home = java_home()?;
         let java_bin = java_home.join("bin");
         let jdk_fix = "set JAVA_HOME to a JDK 17 or newer";
@@ -208,7 +212,7 @@ fn can_execute(path: &Path) -> bool {
         })
 }
 
-fn executable(path: PathBuf, fix: &str) -> Result<PathBuf> {
+pub(crate) fn executable(path: PathBuf, fix: &str) -> Result<PathBuf> {
     #[cfg(windows)]
     let path = match path.file_name().and_then(|s| s.to_str()) {
         Some(name @ ("apksigner" | "d8")) => path.with_file_name("lib").join(format!("{name}.jar")),
@@ -224,7 +228,7 @@ fn executable(path: PathBuf, fix: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn on_path(paths: &[PathBuf], name: &str) -> Result<PathBuf> {
+pub(super) fn on_path(paths: &[PathBuf], name: &str) -> Result<PathBuf> {
     let file = format!("{name}{}", env::consts::EXE_SUFFIX);
     paths
         .iter()
@@ -275,33 +279,13 @@ fn rust_channel(workspace: &Path, needs_rust_src: bool) -> Result<String> {
         ));
     }
     if needs_rust_src {
-        check_rust_src(&toolchain.join("lib/rustlib/src/rust/library"), channel)?;
+        let library = toolchain.join("lib/rustlib/src/rust/library");
+        exact_toolchain_api::rust_src::check(&library, channel)?;
     }
     Ok(channel.to_owned())
 }
 
-pub(super) fn check_rust_src(library: &Path, channel: &str) -> Result<()> {
-    check_rust_src_with(library, channel, |file| fs::File::open(file))
-}
-
-pub(super) fn check_rust_src_with(
-    library: &Path,
-    channel: &str,
-    mut open: impl FnMut(&Path) -> std::io::Result<fs::File>,
-) -> Result<()> {
-    let mut readable = |name| {
-        let file = library.join(name);
-        file.is_file() && open(&file).is_ok()
-    };
-    if !readable("Cargo.lock") || !readable("std/Cargo.toml") {
-        return Err(format!(
-            "rust-src is missing for {channel}; run rustup component add rust-src --toolchain {channel}"
-        ));
-    }
-    Ok(())
-}
-
-fn java_home() -> Result<PathBuf> {
+pub(super) fn java_home() -> Result<PathBuf> {
     let fix = "Java JDK 17 or newer is missing; set JAVA_HOME to a JDK 17 or newer";
     let mut candidates = Vec::new();
     if let Some(path) = env::var_os("JAVA_HOME") {

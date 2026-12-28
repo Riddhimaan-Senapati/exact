@@ -5,106 +5,21 @@
 
 #[path = "navigation/applier_helpers.rs"]
 mod applier_helpers;
+#[path = "support/own_simulator.rs"]
+mod own_simulator;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use own_simulator::{acquire_simulator, SimulatorLease};
+
+#[path = "../src/build/activation.rs"]
+mod activation;
+
 fn repo_root() -> PathBuf {
     let tool = Path::new(env!("CARGO_MANIFEST_DIR"));
     tool.ancestors().nth(2).unwrap().to_owned()
-}
-
-struct SimulatorLease {
-    udid: String,
-    booted_by_us: bool,
-    _guard: std::sync::MutexGuard<'static, ()>,
-}
-
-static SIM_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-impl Drop for SimulatorLease {
-    fn drop(&mut self) {
-        if self.booted_by_us {
-            let _ = Command::new("xcrun")
-                .args(["simctl", "shutdown", &self.udid])
-                .output();
-        }
-    }
-}
-
-fn acquire_simulator() -> Option<SimulatorLease> {
-    let guard = SIM_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
-    let out = Command::new("xcrun")
-        .args(["simctl", "list", "devices", "available", "-j"])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let json: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
-    let devices = json.get("devices")?.as_object()?;
-    let mut runtimes: Vec<(&String, &serde_json::Value)> = devices
-        .iter()
-        .filter(|(rt, _)| rt.contains("iOS"))
-        .collect();
-    runtimes.sort_by(|a, b| b.0.cmp(a.0));
-    let mut fallback_iphone: Option<String> = None;
-    for (_, list) in runtimes {
-        let Some(arr) = list.as_array() else {
-            continue;
-        };
-        for dev in arr {
-            if !dev
-                .get("isAvailable")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false)
-            {
-                continue;
-            }
-            let Some(udid) = dev.get("udid").and_then(|v| v.as_str()) else {
-                continue;
-            };
-            let state = dev.get("state").and_then(|v| v.as_str()).unwrap_or("");
-            let name = dev.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            if state == "Booted" {
-                return Some(SimulatorLease {
-                    udid: udid.to_owned(),
-                    booted_by_us: false,
-                    _guard: guard,
-                });
-            }
-            if fallback_iphone.is_none() && name.contains("iPhone") {
-                fallback_iphone = Some(udid.to_owned());
-            }
-        }
-    }
-    let udid = fallback_iphone?;
-    let boot = Command::new("xcrun")
-        .args(["simctl", "boot", &udid])
-        .output()
-        .ok()?;
-    if !boot.status.success()
-        && !String::from_utf8_lossy(&boot.stderr)
-            .contains("Unable to boot device in current state: Booted")
-    {
-        return None;
-    }
-    let ready = Command::new("xcrun")
-        .args(["simctl", "bootstatus", &udid, "-b"])
-        .output()
-        .ok()?;
-    if !ready.status.success() {
-        let _ = Command::new("xcrun")
-            .args(["simctl", "shutdown", &udid])
-            .output();
-        return None;
-    }
-    Some(SimulatorLease {
-        udid,
-        booted_by_us: true,
-        _guard: guard,
-    })
 }
 
 fn sim_sdk() -> String {
@@ -129,246 +44,7 @@ fn run_on_sim(sim: &SimulatorLease, bin: &Path) -> std::process::Output {
         .expect("simctl spawn")
 }
 
-const STYLE_HARNESS_SWIFT: &str = r#"
-import Foundation
-import UIKit
-
-typealias SceneScrollBase = UIScrollView
-typealias SceneControlBase = UIControl
-extension SceneBox { func refreshScopedPaint(after _: UITraitCollection?) {} }
-func isSceneScrollSurface(_ view: UIView) -> Bool { view is SceneScroll }
-func hasGestureBridge(_ view: UIView) -> Bool { false }
-@MainActor func hasMenuInteraction(_ view: UIView) -> Bool {
-  view.interactions.contains { $0 is UIContextMenuInteraction || $0 is UIEditMenuInteraction }
-}
-
-struct ExactScenePaintOrder { var node: UInt32 = 0; var rank: Int32 = 0 }
-struct ExactSceneClipRect { var x: Float = 0; var y: Float = 0; var width: Float = 0; var height: Float = 0 }
-struct ExactSceneSlop { var top: Float = 0; var left: Float = 0; var bottom: Float = 0; var right: Float = 0 }
-struct ExactSceneTextColour { var light: UInt32 = 0; var dark: UInt32 = 0 }
-struct ExactScenePaint {
-  var background_light: UInt32 = 0; var background_dark: UInt32 = 0
-  var top: Float = 0; var right: Float = 0; var bottom: Float = 0; var left: Float = 0
-  var top_light: UInt32 = 0; var top_dark: UInt32 = 0
-  var right_light: UInt32 = 0; var right_dark: UInt32 = 0
-  var bottom_light: UInt32 = 0; var bottom_dark: UInt32 = 0
-  var left_light: UInt32 = 0; var left_dark: UInt32 = 0
-  var top_left_x: Float = 0; var top_left_y: Float = 0
-  var top_right_x: Float = 0; var top_right_y: Float = 0
-  var bottom_right_x: Float = 0; var bottom_right_y: Float = 0
-  var bottom_left_x: Float = 0; var bottom_left_y: Float = 0
-}
-enum SceneTable { case paintorder, cliprect, slop, textcolour, paint }
-enum SceneFlag {
-  static let pressable: UInt32 = 1 << 0
-  static let editable: UInt32 = 1 << 1
-  static let stickyTopHeader: UInt32 = 1 << 30
-}
-struct ExactSceneNode {
-  var node: UInt32
-  var flags: UInt32
-  var frame: CGRect
-}
-final class Snapshot {
-  var nodes: [UInt32: ExactSceneNode] = [:]
-  func node(_ id: UInt32) -> ExactSceneNode? { nodes[id] }
-  var ranks: [UInt32: ExactScenePaintOrder] = [:]
-  var parents: [UInt32: Int64] = [:]
-  func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
-    table == .paintorder ? ranks[id] as? T : nil
-  }
-  func parent(_ id: UInt32) -> Int64 { parents[id] ?? -1 }
-  func children(_ id: UInt32) -> [UInt32] { parents.keys.filter { parents[$0] == Int64(id) } }
-}
-@MainActor func outerShadowLayers(_ host: SessionView, _ id: UInt32) -> [CALayer] {
-  host.shadows[id] ?? []
-}
-final class SessionView: UIView {
-  var snapshot: Snapshot? = Snapshot()
-  var views: [UInt32: UIView] = [:]
-  var shadows: [UInt32: [CALayer]] = [:]
-  var layers: [UInt32: CALayer] = [:]
-  var paintCache: [ObjectIdentifier: LayerPaint] = [:]
-  var inkCache: [UInt64: UIColor] = [:]
-  var paintOrderNodes = Set<UInt32>()
-  func placement(_ id: UInt32) -> (UIView, CGRect)? { nil }
-  func takePooledLayer() -> CALayer? { nil }
-  func poolRemovedLayer(_ layer: CALayer) {}
-  func frameLayer(_ layer: CALayer, _ rect: CGRect) { layer.frame = rect }
-  func placeLayer(_ layer: CALayer, below: CALayer, in parent: CALayer) {}
-  override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-    sceneHit(self, point, event)
-  }
-}
-
-@main
-@MainActor
-struct StyleHitTestMain {
-  static func check(_ cond: Bool, _ msg: String) {
-    if !cond {
-      fputs("FAIL: \(msg)\n", stderr)
-      exit(2)
-    }
-  }
-
-  static func main() {
-    let host = SessionView(frame: CGRect(x: 0, y: 0, width: 200, height: 200))
-
-    // 1. Sibling with higher layer.zPosition added EARLIER in subviews must win hitTest.
-    let elevated = SceneControl(frame: CGRect(x: 20, y: 20, width: 100, height: 100))
-    elevated.tag = 1
-    elevated.layer.zPosition = 10
-
-    let lower = SceneControl(frame: CGRect(x: 20, y: 20, width: 100, height: 100))
-    lower.tag = 2
-    lower.layer.zPosition = 0
-
-    host.addSubview(elevated)
-    host.addSubview(lower)
-
-    let hit1 = host.hitTest(CGPoint(x: 60, y: 60), with: nil)
-    check(hit1 === elevated, "higher zPosition child must win hitTest; got tag=\(hit1?.tag ?? -1)")
-
-    // 2. Negative zPosition behind default (0) loses even when added LATER.
-    let negative = SceneControl(frame: CGRect(x: 20, y: 20, width: 100, height: 100))
-    negative.tag = 3
-    negative.layer.zPosition = -5
-    host.addSubview(negative)
-    elevated.layer.zPosition = 0
-    let hit2 = host.hitTest(CGPoint(x: 60, y: 60), with: nil)
-    check(hit2 === lower, "zPosition 0 must beat later sibling with zPosition -5; got tag=\(hit2?.tag ?? -1)")
-
-    // 3. Equal zPosition preserves reverse subview order (later sibling wins).
-    negative.layer.zPosition = 5
-    elevated.layer.zPosition = 5
-    let hit3 = host.hitTest(CGPoint(x: 60, y: 60), with: nil)
-    check(hit3 === negative, "equal zPosition must prefer later subview; got tag=\(hit3?.tag ?? -1)")
-
-    // 4. All zPosition == 0 fast path preserves reverse subview order.
-    elevated.layer.zPosition = 0
-    lower.layer.zPosition = 0
-    negative.layer.zPosition = 0
-    let hit4 = host.hitTest(CGPoint(x: 60, y: 60), with: nil)
-    check(hit4 === negative, "all zero zPosition must prefer later subview; got tag=\(hit4?.tag ?? -1)")
-
-    // Two transparent wrappers have no UIView. The nested input must paint
-    // with the positioned wrapper above the earlier sibling and take its tap.
-    let scene = host.snapshot!
-    scene.nodes[1] = ExactSceneNode(node: 1, flags: 0, frame: elevated.frame)
-    scene.nodes[2] = ExactSceneNode(node: 2, flags: 0, frame: lower.frame)
-    host.views = [1: elevated, 2: lower]
-    scene.parents = [2: 3, 3: 4]
-    scene.ranks = [1: .init(node: 1, rank: 1), 4: .init(node: 4, rank: 1)]
-    host.paintOrderNodes = [1, 4]
-    host.style(1)
-    host.style(2)
-    check(lower.layer.zPosition == 1, "positioned wrapper lost its paint rank")
-    check(host.hitTest(CGPoint(x: 60, y: 60), with: nil) === lower, "nested input lost its tap")
-    let backing = CALayer()
-    host.layers[2] = backing
-    host.applyPaintOrder(2, scene)
-    check(backing.zPosition == 1, "backing layer lost its paint rank")
-    host.views[3] = UIView()
-    host.applyPaintOrder(2, scene)
-    check(lower.layer.zPosition == 0 && backing.zPosition == 0, "rank crossed a mounted parent")
-    host.views[3] = nil
-    scene.ranks[2] = .init(node: 2, rank: -2)
-    host.paintOrderNodes.insert(2)
-    host.style(2)
-    check(lower.layer.zPosition == -2, "explicit child rank changed")
-    scene.ranks = [:]
-    host.paintOrderNodes.removeAll()
-    host.style(2)
-    check(lower.layer.zPosition == 0, "removed rank survived")
-
-    if #available(iOS 26.0, *) {
-      // A positive sublayer zPosition paints through UIKit's own scroll edge.
-      let scroll = SceneScroll(frame: host.bounds)
-      host.addSubview(scroll)
-      scroll.addSubview(lower)
-      scroll.addSubview(elevated)
-      host.views[5] = scroll
-      host.layers[2] = backing
-      scene.parents = [1: 5, 2: 3, 3: 4, 4: 5]
-      check(host.applyPaintOrder(1, scene) == 0, "ordinary content changed native edge sampling")
-      scene.ranks[4] = .init(node: 4, rank: 1)
-      host.paintOrderNodes.insert(4)
-      _ = host.preparePaintOrder(scene, changed: nil)
-      let plain = host.applyPaintOrder(1, scene)
-      let positioned = host.applyPaintOrder(2, scene)
-      check(positioned == 0, "positioned content obscures the native scroll edge")
-      check(plain < positioned && backing.zPosition == positioned, "scroll order lost a layer")
-      scroll.host = host
-      scroll.tag = 5
-      scroll.layer.insertSublayer(backing, below: lower.layer)
-      let shadows = [CALayer(), CALayer()]
-      host.shadows[2] = shadows
-      for shadow in shadows { scroll.layer.insertSublayer(shadow, below: backing) }
-      let edge = CALayer()
-      scroll.layer.insertSublayer(edge, at: 0)
-      let views = scroll.subviews
-      let offset = scroll.contentOffset
-      scroll.lowerBarContent()
-      let expected = shadows + [backing, lower.layer, elevated.layer, edge]
-      check(scroll.layer.sublayers!.filter(expected.contains) == expected, "shadow or edge order changed")
-      check(scroll.subviews == views && scroll.contentOffset == offset, "bar layout moved content")
-      check(scroll.hitTest(CGPoint(x: 60, y: 60), with: nil) === lower, "scroll content lost its tap")
-      scene.ranks[1] = .init(node: 1, rank: -2)
-      host.paintOrderNodes.insert(1)
-      check(host.applyPaintOrder(1, scene) < plain, "negative scroll rank moved forward")
-      scene.ranks[1]?.rank = 200
-      _ = host.preparePaintOrder(scene, changed: [5])
-      let front = host.applyPaintOrder(1, scene)
-      check(front == 0 && host.applyPaintOrder(2, scene) < front, "scroll order did not follow a new maximum")
-      check(scroll.hitTest(CGPoint(x: 60, y: 60), with: nil) === elevated, "tap ignored the new maximum")
-      host.views[3] = UIView()
-      check(host.applyPaintOrder(2, scene) == 0, "scroll rank crossed a mounted parent")
-      host.paintOrderNodes.removeAll()
-      scene.ranks.removeAll()
-      check(host.preparePaintOrder(scene, changed: [5]).contains(5), "unchanged siblings skipped after removal")
-      check(host.applyPaintOrder(1, scene) == 0, "removed elevation shifted ordinary content")
-      print("STYLE_SCROLL_EDGE_CHECKED")
-    }
-
-    // A non-pressable view hosting a UIEditMenuInteraction or UIContextMenuInteraction receives hits.
-    final class MenuDelegate: NSObject, UIContextMenuInteractionDelegate {
-      func contextMenuInteraction(
-        _ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint
-      ) -> UIContextMenuConfiguration? { nil }
-    }
-    let menuHost = SceneBox(frame: CGRect(x: 130, y: 130, width: 50, height: 50))
-    menuHost.host = host
-    menuHost.tag = 6
-    scene.nodes[6] = ExactSceneNode(node: 6, flags: 0, frame: menuHost.frame)
-    host.addSubview(menuHost)
-    check(
-      menuHost.hitTest(CGPoint(x: 20, y: 20), with: nil) == nil,
-      "plain non-pressable SceneBox must not intercept hits"
-    )
-    let editMenu = UIEditMenuInteraction(delegate: nil)
-    menuHost.addInteraction(editMenu)
-    check(
-      menuHost.hitTest(CGPoint(x: 20, y: 20), with: nil) === menuHost
-        && host.hitTest(CGPoint(x: 150, y: 150), with: nil) === menuHost,
-      "SceneBox with UIEditMenuInteraction must receive hits"
-    )
-    menuHost.removeInteraction(editMenu)
-    let menuDelegate = MenuDelegate()
-    let contextMenu = UIContextMenuInteraction(delegate: menuDelegate)
-    menuHost.addInteraction(contextMenu)
-    check(
-      menuHost.hitTest(CGPoint(x: 20, y: 20), with: nil) === menuHost
-        && host.hitTest(CGPoint(x: 150, y: 150), with: nil) === menuHost,
-      "SceneBox with UIContextMenuInteraction must receive hits"
-    )
-    menuHost.removeInteraction(contextMenu)
-    withExtendedLifetime(menuDelegate) {}
-
-    print("STYLE_ZPOSITION_HITTEST_PASSED")
-    exit(0)
-  }
-}
-"#;
+const STYLE_HARNESS_SWIFT: &str = include_str!("StyleHitTestHarness.swift");
 
 #[test]
 fn style_hittest_respects_layer_zposition_and_refuses_unsorted_seed() {
@@ -376,12 +52,21 @@ fn style_hittest_respects_layer_zposition_and_refuses_unsorted_seed() {
     let triple = sim_target();
     let style_src = fs::read_to_string(repo_root().join("apple/swift/Style.swift")).unwrap();
 
+    // Only the comparison harness needs to switch pruning off.
+    let anchor = "if !mayHit(child, p, event)";
+    assert_eq!(style_src.matches(anchor).count(), 1);
+    let style_src = style_src.replace(anchor, "if prunesHits(view) && !mayHit(child, p, event)");
+
     let compile = |dir: &Path, src: &str, name: &str| -> PathBuf {
         let style_path = dir.join("Style.swift");
         let harness_path = dir.join("Harness.swift");
         let bin_path = dir.join(name);
         fs::write(&style_path, src).unwrap();
-        fs::write(&harness_path, STYLE_HARNESS_SWIFT).unwrap();
+        let mut harness = STYLE_HARNESS_SWIFT.to_owned();
+        activation::emit(&mut harness, "extension SceneControl", false);
+        activation::emit(&mut harness, "extension TextControl", false);
+        harness.push_str(include_str!("../../clip/TextClip.swift"));
+        fs::write(&harness_path, harness).unwrap();
         let out = Command::new("xcrun")
             .args([
                 "swiftc",
@@ -392,6 +77,10 @@ fn style_hittest_respects_layer_zposition_and_refuses_unsorted_seed() {
                 &triple,
                 "-swift-version",
                 "5",
+                repo_root()
+                    .join("apple/clip/InsetClip.swift")
+                    .to_str()
+                    .unwrap(),
                 style_path.to_str().unwrap(),
                 harness_path.to_str().unwrap(),
                 "-o",
@@ -409,16 +98,6 @@ fn style_hittest_respects_layer_zposition_and_refuses_unsorted_seed() {
 
     let tmp = tempfile::tempdir().unwrap();
     let bin = compile(tmp.path(), &style_src, "style_hit");
-    let seeded_src = style_src.replacen(
-        "if subviews.count > 1 && subviews.contains(where: { $0.layer.zPosition != 0 })",
-        "if false",
-        1,
-    );
-    assert_ne!(
-        seeded_src, style_src,
-        "W1 seed anchor must exist in Style.swift"
-    );
-    let seeded_bin = compile(tmp.path(), &seeded_src, "style_hit_seeded");
     let lost = style_src.replacen("node = parent", "return 0", 1);
     assert_ne!(lost, style_src);
     let flattened = compile(tmp.path(), &lost, "style_flattened");
@@ -432,6 +111,84 @@ fn style_hittest_respects_layer_zposition_and_refuses_unsorted_seed() {
     );
     assert_ne!(no_menu, style_src, "W1 menuInteractive anchor must exist");
     let no_menu_bin = compile(tmp.path(), &no_menu, "style_no_menu");
+    let seed = |name: &str, from: &str, to: &str| -> PathBuf {
+        let seeded = style_src.replacen(from, to, 1);
+        assert_ne!(seeded, style_src, "{name} anchor must exist in Style.swift");
+        compile(tmp.path(), &seeded, name)
+    };
+    let elevated_results = seed(
+        "style_elevated_results",
+        "if resultParent(self, node) != nil { return rank }",
+        "",
+    );
+    let masked_wrapper = seed(
+        "style_masked_wrapper",
+        "contains(node) { rank = paintRank(node, snapshot) }",
+        "contains(node) { return paintRank(node, snapshot) }",
+    );
+    let no_overflow = seed(
+        "style_no_overflow",
+        "if view.clipsToBounds { return false }",
+        "return false",
+    );
+    let shallow = seed(
+        "style_shallow_reach",
+        "if remaining == 0 { return true }",
+        "if remaining == 0 { return false }",
+    );
+    let unscrolled = seed(
+        "style_unscrolled_reach",
+        "!mayHit(child, p, event)",
+        "!mayHit(child, CGPoint(x: p.x - view.bounds.minX, y: p.y - view.bounds.minY), event)",
+    );
+    let clipped_layout = seed(
+        "style_clipped_layout_reach",
+        "!mayHit(child, p, event)",
+        "!mayHit(child, view.clipsToBounds ? CGPoint(x: p.x, y: p.y - view.bounds.minY) : p, event)",
+    );
+    let overriding = seed(
+        "style_overriding_hit_test",
+        "if hit != sceneBoxHitTest && hit != sceneScrollHitTest { return true }",
+        "if !(view is SceneBox || view is SceneScroll) { return true }",
+    );
+    let unvouched = seed(
+        "style_unvouched_hit_area",
+        "== plainPointInside,\n      !isNativeViewContainer(view)\n    else { return true }",
+        "== plainPointInside,\n      !isNativeViewContainer(view)\n    else { return view.bounds.contains(point) }",
+    );
+    let singular = seed(
+        "style_singular_transform",
+        "if mayHit(child, child.convert(point, from: view),",
+        "if child.transform.a != 0 && mayHit(child, child.convert(point, from: view),",
+    );
+    let unmasked = seed(
+        "style_unmasked_reach",
+        "return path.contains(view.layer.convert(point, to: mask))",
+        "return path.contains(point)",
+    );
+    let searched = seed(
+        "style_searched_boxes",
+        "return bare ? nil : super",
+        "return super",
+    );
+    let unsearched = seed("style_unsearched_button", " && $0.subviews.isEmpty }", " }");
+    let sort = "depths.indices.sorted { depths[$0] < depths[$1] }";
+    let unsorted = seed("style_hit_seeded", sort, "nil");
+    let repeated = seed(
+        "style_repeated_depth_reads",
+        sort,
+        "depths.indices.sorted { depth($0) < depth($1) }",
+    );
+    let short_sort = seed(
+        "style_short_depth_sort",
+        sort,
+        "depths.indices.prefix(64).sorted { depths[$0] < depths[$1] } + depths.indices.dropFirst(64)",
+    );
+    let flat_mask = seed(
+        "style_flat_mask",
+        "return path.contains(view.layer.convert(point, to: mask))",
+        "return view.layer.convert(path.boundingBoxOfPath, from: mask).contains(point)",
+    );
 
     let Some(sim) = acquire_simulator() else {
         eprintln!("no simulator runtime; verified compilation only");
@@ -441,7 +198,9 @@ fn style_hittest_respects_layer_zposition_and_refuses_unsorted_seed() {
     let stdout = String::from_utf8_lossy(&res.stdout);
     let stderr = String::from_utf8_lossy(&res.stderr);
     assert!(
-        res.status.success() && stdout.contains("STYLE_ZPOSITION_HITTEST_PASSED"),
+        res.status.success()
+            && stdout.contains("STYLE_PRUNED_HITS_MATCH")
+            && stdout.contains("STYLE_ZPOSITION_HITTEST_PASSED"),
         "style hitTest failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
     let expect_failure = |bin: &Path, message: &str| {
@@ -456,8 +215,29 @@ fn style_hittest_respects_layer_zposition_and_refuses_unsorted_seed() {
             "positioned content obscures the native scroll edge",
         );
     }
+    expect_failure(
+        &elevated_results,
+        "the result root covered the system preview",
+    );
+    expect_failure(
+        &masked_wrapper,
+        "a row of rank 0 hid the rank of its positioned wrapper",
+    );
+    expect_failure(&searched, "empty boxes were searched for focus");
+    expect_failure(&unsearched, "a box hid a nested button from focus");
+    expect_failure(&no_overflow, "scrolled content lost its tap");
+    expect_failure(&shallow, "deep overflow lost its tap");
+    expect_failure(&unscrolled, "scrolled content lost its tap");
+    expect_failure(&unmasked, "offset mask lost its tap");
+    expect_failure(&flat_mask, "flattened mask lost its tap");
+    expect_failure(&repeated, "unexpected depth reads for 8 rows");
+    expect_failure(&short_sort, "later of two raised rows must win");
+    expect_failure(&clipped_layout, "clipped list layout lost its tap");
+    expect_failure(&overriding, "an overriding hit test lost its tap");
+    expect_failure(&unvouched, "a control's own point(inside:) lost its tap");
+    expect_failure(&singular, "a flattened child lost its tap");
     expect_failure(&flattened, "positioned wrapper lost its paint rank");
-    expect_failure(&seeded_bin, "higher zPosition child must win hitTest");
+    expect_failure(&unsorted, "higher zPosition child must win hitTest");
     expect_failure(
         &no_menu_bin,
         "SceneBox with UIEditMenuInteraction must receive hits",
@@ -469,7 +249,7 @@ import Foundation
 import UIKit
 
 typealias LaunchAppDelegate = UIResponder
-typealias LaunchScreen = UIViewController
+typealias WindowScreen = UIViewController
 func prepareAppTransport(_ screen: ScreenController) {}
 func installAppTransport(_ screen: ScreenController, _ view: SessionView) {}
 func observeLaunchForeground(_ screen: ScreenController) {}
@@ -499,7 +279,6 @@ final class FakeRootView: UIView {
 final class SessionView: UIView {
   let identity: UInt64
   var viewportCover = true
-  var rotatingFrom: CGSize?
   var lastResize: CGRect = .zero
   init(
     frame: CGRect, identity: UInt64, openAtCreation: Bool = true,
@@ -657,17 +436,12 @@ fn viewport_cover_applies_keyboard_avoidance_and_refuses_bypass_seed() {
     let sdk = sim_sdk();
     let triple = sim_target();
     let app_src = include_str!("../../swift/App.swift").replacen("@main\n", "", 1);
-    let (rotation, _) = include_str!("../../swift/Viewport.swift")
-        .split_once("#if SCROLL && VIEWPORT")
-        .unwrap();
-
-    let harness = format!("{rotation}\n{VIEWPORT_KB_HARNESS_SWIFT}");
     let compile = |dir: &Path, src: &str, name: &str| -> PathBuf {
         let app_path = dir.join("App.swift");
         let harness_path = dir.join("Harness.swift");
         let bin_path = dir.join(name);
         fs::write(&app_path, src).unwrap();
-        fs::write(&harness_path, &harness).unwrap();
+        fs::write(&harness_path, VIEWPORT_KB_HARNESS_SWIFT).unwrap();
         let out = Command::new("xcrun")
             .args([
                 "swiftc",
@@ -761,9 +535,26 @@ fn dialogs_update_disabled_in_place_and_retry_show_mid_transition() {
     let triple = sim_target();
     let applier_src = fs::read_to_string(repo_root().join("apple/swift/Applier.swift")).unwrap();
     let anim_helpers = applier_helpers::extract_applier_animation_helpers(&applier_src);
-    let dialogs_src = fs::read_to_string(repo_root().join("apple/swift/Dialogs.swift")).unwrap();
+    let dialogs_src = fs::read_to_string(repo_root().join("apple/swift/Dialogs.swift")).unwrap()
+        + &fs::read_to_string(repo_root().join("apple/swift/DialogPresentation.swift")).unwrap();
+    let update_src = fs::read_to_string(repo_root().join("apple/swift/AlertUpdate.swift")).unwrap();
 
-    let compile = |dir: &Path, src: &str, name: &str| -> PathBuf {
+    let style = include_str!("../../swift/Style.swift");
+    let from = style
+        .find("@MainActor func opaqueGroundColor")
+        .expect("the ground color reader");
+    let to = from + style[from..].find("\n}\n").unwrap() + 3;
+    let ground = format!(
+        "{}\n{}",
+        include_str!("../../swift/FitSheet.swift"),
+        &style[from..to]
+    );
+
+    let compile = |dir: &Path, src: &str, update: &str, name: &str| -> PathBuf {
+        let ground_path = dir.join("Ground.swift");
+        let update_path = dir.join("AlertUpdate.swift");
+        fs::write(&update_path, update).unwrap();
+        fs::write(&ground_path, &ground).unwrap();
         let anim_path = dir.join("AnimHelpers.swift");
         let dialogs_path = dir.join("Dialogs.swift");
         let harness_path = dir.join("Harness.swift");
@@ -783,8 +574,12 @@ fn dialogs_update_disabled_in_place_and_retry_show_mid_transition() {
                 "5",
                 "-D",
                 "ALERTS",
+                "-D",
+                "CAPTURED_SHOWN",
                 anim_path.to_str().unwrap(),
                 dialogs_path.to_str().unwrap(),
+                update_path.to_str().unwrap(),
+                ground_path.to_str().unwrap(),
                 harness_path.to_str().unwrap(),
                 "-o",
                 bin_path.to_str().unwrap(),
@@ -800,30 +595,7 @@ fn dialogs_update_disabled_in_place_and_retry_show_mid_transition() {
     };
 
     let tmp = tempfile::tempdir().unwrap();
-    let bin = compile(tmp.path(), &dialogs_src, "dialogs_fix");
-    // W1 seed 1: hashing disabled bit back into shape must fail on dynamic disabled toggle.
-    let seeded_disabled = dialogs_src.replacen(
-        "let structuralFlags = (s.node($0.node)?.flags ?? 0) & ~SceneFlag.disabled",
-        "let structuralFlags = s.node($0.node)?.flags ?? 0",
-        1,
-    );
-    assert_ne!(
-        seeded_disabled, dialogs_src,
-        "W1 disabled seed anchor must exist in Dialogs.swift"
-    );
-    let seeded_disabled_bin = compile(tmp.path(), &seeded_disabled, "dialogs_seeded_disabled");
-    // W1 seed 2: removing ownerReady retry guard must fail mid-transition presentation check.
-    let seeded_retry = dialogs_src.replacen(
-        "let ownerReady =\n      owner.viewIfLoaded?.window != nil && !owner.isBeingPresented && !owner.isBeingDismissed\n      && owner.presentedViewController == nil",
-        "let ownerReady = true",
-        1,
-    );
-    assert_ne!(
-        seeded_retry, dialogs_src,
-        "W1 retry seed anchor must exist in Dialogs.swift"
-    );
-    let seeded_retry_bin = compile(tmp.path(), &seeded_retry, "dialogs_seeded_retry");
-
+    let bin = compile(tmp.path(), &dialogs_src, &update_src, "dialogs_fix");
     let Some(sim) = acquire_simulator() else {
         eprintln!("no simulator runtime; verified compilation only");
         return;
@@ -835,48 +607,109 @@ fn dialogs_update_disabled_in_place_and_retry_show_mid_transition() {
         res.status.success() && stdout.contains("DIALOGS_DYNAMIC_DISABLED_AND_RETRY_PASSED"),
         "dialogs test failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
-    let res_dis = run_on_sim(&sim, &seeded_disabled_bin);
-    assert!(
-        !res_dis.status.success(),
-        "W1 seeded Dialogs.swift hashing disabled flag MUST fail"
-    );
-    assert!(
-        String::from_utf8_lossy(&res_dis.stderr)
-            .contains("toggling disabled on open alert MUST NOT refuse"),
-        "unexpected disabled seed stderr: {}",
-        String::from_utf8_lossy(&res_dis.stderr)
-    );
-    let res_retry = run_on_sim(&sim, &seeded_retry_bin);
-    assert!(
-        !res_retry.status.success(),
-        "W1 seeded Dialogs.swift skipping ownerReady guard MUST fail"
-    );
-    assert!(
-        String::from_utf8_lossy(&res_retry.stderr)
-            .contains("should not present while owner is mid-transition"),
-        "unexpected retry seed stderr: {}",
-        String::from_utf8_lossy(&res_retry.stderr)
-    );
+    let owner_ready =
+        "owner.viewIfLoaded?.window != nil && !owner.isBeingPresented && !owner.isBeingDismissed
+      && owner.presentedViewController == nil";
+    for (name, original, replacement, failure) in [
+        (
+            "disabled",
+            " & ~SceneFlag.disabled",
+            "",
+            "Save action.isEnabled must update to true in place",
+        ),
+        (
+            "retry",
+            owner_ready,
+            "true",
+            "should not present while owner is mid-transition",
+        ),
+        (
+            "action",
+            "deliver(action, close)",
+            "deliver(captured, close)",
+            "a retained alert action must use the current presentation",
+        ),
+        (
+            "close",
+            "host.nativeInput(target, .close)",
+            "host.nativeInput(held, .close)",
+            "a deferred close must use the presentation at delivery",
+        ),
+        (
+            "immediate",
+            "let current = dialogTarget(target, in: host)",
+            "let current = Optional(target)",
+            "wrong Close target after revision, retirement false",
+        ),
+        (
+            "retirement",
+            "let target = dialogTarget(captured, in: host)",
+            "let target = Optional(captured)",
+            "wrong Close target after revision, retirement true",
+        ),
+        (
+            "retired",
+            "let action = dialogTarget(captured, in: host)",
+            "let action = self.allowsRetiredAlertHandler() ? captured : dialogTarget(captured, in: host)",
+            "a retired action crossed into another construction",
+        ),
+        (
+            "authority",
+            "guard scene.authority?.same(as: held.authority) == true else { return nil }",
+            "",
+            "a Close crossed into another construction",
+        ),
+        (
+            "abandoned",
+            "if replacing.contains(id) { removePendingShow(id) }",
+            "",
+            "an update that cannot show its alert again must close it",
+        ),
+        (
+            "disposed",
+            "(pendingShows, pendingShowOrder, replacing, deferredRetirements) = ([:], [], [], [])",
+            "(pendingShows, pendingShowOrder, deferredRetirements) = ([:], [], [])",
+            "a disposed host kept an update",
+        ),
+    ] {
+        let sources = [&dialogs_src, &update_src];
+        let found = sources.map(|source| source.matches(original).count());
+        assert_eq!(found.iter().sum::<usize>(), 1, "{original}");
+        let [dialogs, update] = sources.map(|source| source.replacen(original, replacement, 1));
+        let result = run_on_sim(&sim, &compile(tmp.path(), &dialogs, &update, name));
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !result.status.success() && stderr.contains(failure),
+            "{name}: {stderr}"
+        );
+    }
 }
 
 const DISPOSE_HARNESS_SWIFT: &str = r#"
-import Foundation
 import UIKit
 
-enum SceneTable: UInt32 { case dialog = 1, dialogpart = 2, invocation = 3 }
-enum SceneKind: UInt32 { case box = 1, text = 2, button = 3, field = 4 }
+struct HistoryPops { func removeAll() {} }
+
+enum SceneTable: UInt32 { case dialog = 1, dialogpart = 2, invocation = 3, paint = 4 }
+struct ExactScenePaint {
+  var background_light: UInt32 = 0
+  var background_dark: UInt32 = 0
+}
+enum SceneKind: UInt32 { case box = 1, text = 2, button = 3, field = 4, scroll = 5 }
 enum SceneFlag { static let disabled: UInt32 = 1 << 4, editable: UInt32 = 1 << 1 }
 enum SceneNativeEvent: UInt32 { case activate = 1, close = 2, requestclose = 3 }
 struct ExactSceneHeader { var session: UInt64 = 1; var revision: UInt64 = 1; var generation: UInt64 = 1 }
 struct ExactSceneEntry { var node: UInt32 = 0; var visit: UInt64 = 0; var outlet: UInt32 = 0 }
 struct ExactSceneMetrics { var width: Float = 0; var height: Float = 0; var baseline: Float = 0 }
 struct ExactSceneTarget { var revision: UInt64 = 1; var node: UInt32 = 1; var generation: UInt32 = 1 }
+struct ExactSceneScrollExtent { var keyboard_dismissal: UInt32 = 0 }
 final class RadioGroups {
   private(set) var disposed = false
   func dispose() { disposed = true }
 }
 struct NativeTarget { var target: ExactSceneTarget }
 struct ExactSceneNode {
+  var frame: CGRect { CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height)) }
   var node: UInt32 = 0; var generation: UInt32 = 1; var kind: UInt32 = 1; var flags: UInt32 = 0
   var width: Float = 0; var height: Float = 0
 }
@@ -892,6 +725,7 @@ final class Snapshot {
   var all: [UInt32] = []
   func subtree(_ roots: [UInt32]) -> [UInt32] { [] }
   func parent(_ id: UInt32) -> Int64 { -1 }
+  func children(_ id: UInt32) -> [UInt32] { [] }
   func node(_ id: UInt32) -> ExactSceneNode? { nil }
   func name(_ id: UInt32) -> String { "" }
   func text(_ id: UInt32) -> String { "" }
@@ -905,6 +739,7 @@ final class ScrollReports {
   func cancel() { cancelled = true }
 }
 final class FieldComposition {}
+struct LeavingField {}
 struct TextAreaSelections {}
 typealias TextInputView = UITextField
 extension UITextField {
@@ -923,26 +758,28 @@ func installAppInputs(_ p: UnsafeMutableRawPointer?) -> Bool { true }
 func openAppSession(_ v: SessionView, _ s: UnsafeMutableRawPointer, _ location: String, launching: Bool) -> Bool { true }
 func pumpAppTransport(_ v: SessionView) {}
 func defersAppSession(_ t: SessionView.Type) -> Bool { true }
+func detachStack(_ controller: UIViewController) {}
 
 extension SessionView: UINavigationControllerDelegate, UITextFieldDelegate {
+  func hostViewController(for view: UIView? = nil) -> UIViewController? { nil }
   var viewportOutlet: UInt32? { nil }
   func fieldCompletionAcknowledged(_ accepted: Bool) {}
-  func take() {}
+  func take(resizingDialog: Bool = false) {}
   func presentDocumentTitle() {}
   func publishWindowActivity() {}
   func presentWaitingModals() {}
   func headingFont(_ id: UInt32) -> UIFont? { nil }
   func styledFont(_ id: UInt32, _ font: UIFont) -> UIFont { font }
   func controlFace(_ id: UInt32) {}
-  func refreshAppearance() {}
   func refreshImages() {}
   func layoutEntries(containersOnly: Bool = false) {}
   func rootAccessibility(_ content: () -> [Any]) -> [Any] { content() }
-  func baseAccessibility(_ root: UInt32?, forAutomation: Bool) -> [Any] { [] }
+  func baseAccessibility(_ root: UInt32?, forAutomation: Bool, inside: Bool) -> [Any] { [] }
   func runTier2BenchIfNeeded(_ raw: UnsafeMutableRawPointer) {}
   func detachAllGestureBridges() {}
   func disposeSplitHost() {}
   func retireField(_ id: UInt32, _ field: UITextField) {}
+  func endLeavingField() { leavingField = nil }
   func installField(_ field: UITextField, inPrompt: Bool = false) {}
   func fieldFace(_ id: UInt32) {}
   func updateHover(_ view: UIView, _ node: ExactSceneNode) {}
@@ -953,6 +790,7 @@ extension SessionView: UINavigationControllerDelegate, UITextFieldDelegate {
 }
 func bindLinkDestination(_: SessionView, _: UIView) {}
 extension DialogHost {
+  func installDefault(_ part: ExactSceneDialogPart, _ action: UIAlertAction, on alert: UIAlertController) {}
   func allowsRetiredAlertHandler() -> Bool { false }
   func auditDialogDetached(_ host: SessionView) {}
   func auditDialogInnerCover(_ content: SceneContent) {}
@@ -975,18 +813,18 @@ struct DisposeMain {
     nav.delegate = view
     let field = UITextField()
     field.delegate = view
-    let delegateObj = NSObject()
     view.views[1] = field
     view.fieldValues[2] = "orphan"
-    view.dirtyFields[2] = "orphan"
+    view.dirtyFields[2] = ("orphan", .input)
     view.composingFields[2] = FieldComposition()
+    view.leavingField = LeavingField()
     view.entryByNode[1] = ExactSceneEntry(node: 1, visit: 1, outlet: 1)
     view.orderIndex = [ObjectIdentifier(view): [ObjectIdentifier(field): 0]]
     view.orderKeeps = [ObjectIdentifier(view): [ObjectIdentifier(field)]]
     view.recyclePool = NSObject()
     view.navigation[1] = nav
     view.routeDetents[1] = [.medium()]
-    view.windowHost = delegateObj
+    view.windowHost = NSObject()
     view.dialogues.controllers[9] = UIViewController()
     view.dialogues.handlers[9] = { _ in }
     view.dialogues.actionShapes[9] = ["a"]
@@ -996,6 +834,7 @@ struct DisposeMain {
     check(view.radioGroups.disposed, "dispose must release radio groups")
     check(nav.delegate == nil, "dispose must clear nav.delegate")
     check(field.delegate == nil, "dispose must clear field.delegate")
+    check(view.leavingField == nil, "dispose must let a field go that waits to leave")
     check(view.windowHost == nil, "dispose must clear windowHost")
     check(view.entryByNode.isEmpty, "dispose must clear entryByNode")
     check(view.orderIndex == nil && view.orderKeeps.isEmpty, "dispose must clear orderIndex/orderKeeps")
@@ -1043,6 +882,11 @@ fn session_view_dispose_clears_held_state_and_refuses_leak_seed() {
                 "REPORTS",
                 applier_path.to_str().unwrap(),
                 swift.join("Dialogs.swift").to_str().unwrap(),
+                swift.join("DialogPresentation.swift").to_str().unwrap(),
+                repo_root()
+                    .join("apple/swift/AlertUpdate.swift")
+                    .to_str()
+                    .unwrap(),
                 swift.join("ModalPresent.swift").to_str().unwrap(),
                 harness_path.to_str().unwrap(),
                 "-o",
@@ -1211,6 +1055,14 @@ struct TabBarAccentMain {
 }
 "##;
 
+fn tab_bar_source() -> String {
+    ["TabBarHost", "TabBarLayout", "TabAccessory"]
+        .map(|file| {
+            fs::read_to_string(repo_root().join(format!("apple/tabs/{file}.swift"))).unwrap()
+        })
+        .concat()
+}
+
 /// Compile `src` as `TabBarHost.swift` with the shared stubs and `harness` for the Simulator.
 fn compile_tab_bar_host(
     dir: &Path,
@@ -1260,7 +1112,7 @@ fn compile_tab_bar_host(
 
 #[test]
 fn tab_bar_host_propagates_accent_color_and_refuses_seed() {
-    let tab_src = fs::read_to_string(repo_root().join("apple/tabs/TabBarHost.swift")).unwrap();
+    let tab_src = tab_bar_source();
     let compile = |dir: &Path, src: &str, name: &str, colour_scopes: bool| -> PathBuf {
         let defines: &[&str] = if colour_scopes {
             &["COLOUR_SCOPES"]
@@ -1320,8 +1172,8 @@ const TAB_SWITCH_SEEDS: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "forces-stack-layout",
-        "          nav.view.frame = container.view.bounds",
-        "          nav.view.frame = container.view.bounds\n          nav.view.layoutIfNeeded()",
+        "    guard page.frame != frame else { return }",
+        "    defer { page.layoutIfNeeded() }\n    guard page.frame != frame else { return }",
         "resize: forced child layout",
     ),
     (
@@ -1346,15 +1198,15 @@ const TAB_SWITCH_SEEDS: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "drops-duo-show",
-        "      tbc.setTabBarHidden(true, animated: false)\n      tbc.setTabBarHidden(false, animated: false)\n    }\n    syncHidden",
-        "    }\n    syncHidden",
+        "      tbc.setTabBarHidden(true, animated: false)\n      tbc.setTabBarHidden(false, animated: false)",
+        "",
         "re-entry: a stack entering a shown bar did not hide and show it",
     ),
 ];
 
 #[test]
 fn a_tab_switch_shows_its_stack_and_a_hidden_bar_stays_hidden() {
-    let tab_src = fs::read_to_string(repo_root().join("apple/tabs/TabBarHost.swift")).unwrap();
+    let tab_src = tab_bar_source();
     let tmp = tempfile::tempdir().unwrap();
     let compile = |src: &str, name: &str| {
         compile_tab_bar_host(
@@ -1407,20 +1259,24 @@ mod tab_stacks;
 
 #[test]
 fn reorder_viewport_tracks_the_native_row_during_inset_changes() {
-    let src = fs::read_to_string(repo_root().join("apple/swift/GestureBridge.swift")).unwrap();
-    let geometry = src
-        .split_once("private let gestureSessionAssocKey")
+    let src = include_str!("../../motion/ReorderGesture.swift");
+    let geometry = src.split_once("@MainActor\nstruct ReorderState").unwrap().0;
+    let resize = include_str!("../../swift/GestureBridge.swift")
+        .split_once("@MainActor private func cancelFoldAnimations")
         .unwrap()
         .0;
-    let probe = include_str!("gestures/ReorderViewport.swift");
-    let recognizer = src
-        .split_once("final class ExactReorderRecognizer:")
-        .unwrap()
-        .1;
-    let reset = &recognizer[recognizer.find("override func reset()").unwrap()
-        ..recognizer.find("  func gestureRecognizer(").unwrap()];
-    let probe = probe.replace("// Recognizer reset implementation", reset);
-    check_gesture_probe(geometry, &probe, "reorder geometry passed");
+    let recognizer = &src[src
+        .find("@MainActor\nfinal class ExactReorderRecognizer:")
+        .unwrap()..];
+    let modals = include_str!("../../swift/ModalPresent.swift");
+    let helpers = applier_helpers::extract_applier_animation_helpers(include_str!(
+        "../../swift/Applier.swift"
+    ));
+    check_gesture_probe(
+        &format!("{resize}\n{geometry}\n{recognizer}\n{helpers}\n{modals}"),
+        include_str!("gestures/ReorderViewport.swift"),
+        "reorder geometry passed",
+    );
 }
 
 #[test]
@@ -1429,26 +1285,113 @@ fn pan_reports_incremental_window_points_and_one_release() {
     let start = src.find("class ScrollPolicyPan:").unwrap();
     let end = src.find("private final class PresentationPolicy").unwrap();
     let gate = src[start..end].trim_end().trim_end_matches("@MainActor");
-    let layout = include_str!("../../transform/LayoutPan.swift");
-    check_gesture_probe(
-        &format!("@MainActor {gate}\n{layout}"),
-        include_str!("gestures/Pan.swift"),
+    // Let the probe supply location and velocity and observe failure before UIKit resets.
+    let layout = include_str!("../../transform/LayoutPan.swift")
+        .replace("final class LayoutPan:", "class LayoutPan:");
+    let axis = include_str!("../../transform/AxisLayoutPan.swift");
+    let selection = include_str!("../../transform/PanSelection.swift");
+    let ink = include_str!("../../../apps/apple-gestures/ink/modules/ink/ios/InkSurface.swift");
+    let modules = include_str!("../../../modules/apple-runtime/ExactAppModules.swift");
+    let providers = include_str!("../../native-views/NativeProviders.swift");
+    let mount = include_str!("../../native-views/NativeMount.swift");
+    let (container, _) = include_str!("../../native-views/NativeViewHost.swift")
+        .split_once("extension SessionView {")
+        .unwrap();
+    let owner = include_str!("../../transform/TouchOwner.swift");
+    let scroll = include_str!("../../swift/GestureScroll.swift");
+    let probe = include_str!("gestures/Pan.swift");
+    let source = format!("{scroll}\n{modules}\n{providers}\n{mount}\n{container}\n{ink}\n@MainActor {gate}\n{layout}\n{axis}\n{selection}\n{probe}");
+    let sim = acquire_simulator();
+    run_simulator_sources(
+        sim.as_ref(),
+        &[&source, owner],
         "incremental pan passed",
+        true,
     );
+    run_simulator_sources(sim.as_ref(), &[&source], "wrong ink decision", false);
 }
 
 #[test]
 fn outgoing_video_pauses_without_losing_its_frame() {
+    // The probe's session view stands in for the scene that `syncVideoFace` reads.
     let (view, _) = include_str!("../../video/VideoView.swift")
-        .split_once("extension SessionView {")
+        .split_once("  func clipVideoCorners(")
         .unwrap();
+    let files = include_str!("../../image-pipeline/ExactAppFiles.swift");
     let clip = include_bytes!("../../../host/macos/tests/mail/clip.mp4");
     let probe = include_str!("VideoRetirement.swift").replace("CLIP_BYTES", &format!("{clip:?}"));
-    check_simulator_probe(&format!("{view}\n{probe}"), "video retirement passed");
+    let policy = exact_apple_tool::admit::Playback::default().swift();
+    check_simulator_sources(
+        &[
+            &format!("{policy}{view}}}\n{files}\n{probe}"),
+            include_str!("../../swift/FieldCommands.swift"),
+            include_str!("../../video/VideoSeek.swift"),
+        ],
+        "video retirement passed",
+    );
+}
+
+#[test]
+fn a_floating_video_tells_the_app_and_outlives_its_page() {
+    let (view, _) = include_str!("../../video/VideoView.swift")
+        .split_once("  func clipVideoCorners(")
+        .unwrap();
+    let (_, retire) = include_str!("../../video/VideoView.swift")
+        .split_once("  func retireVideoView(")
+        .unwrap();
+    let policy = exact_apple_tool::admit::Playback {
+        picture: true,
+        ..Default::default()
+    }
+    .swift();
+    let clip = include_bytes!("../../../host/macos/tests/mail/clip.mp4");
+    let probe = include_str!("VideoPicture.swift").replace("CLIP_BYTES", &format!("{clip:?}"));
+    check_simulator_sources(
+        &[
+            &format!("{policy}{view}  func retireVideoView({retire}"),
+            include_str!("../../video/VideoPicture.swift"),
+            include_str!("../../video/VideoPictureUIKit.swift"),
+            include_str!("../../video/PlaybackControls.swift"),
+            include_str!("../../image-pipeline/ExactAppFiles.swift"),
+            &probe,
+        ],
+        "floating video passed",
+    );
+}
+
+#[test]
+fn video_reports_what_its_player_does() {
+    let (view, _) = include_str!("../../video/VideoView.swift")
+        .split_once("  func clipVideoCorners(")
+        .unwrap();
+    let uikit = include_str!("../../video/VideoReportsUIKit.swift")
+        .replace("UIApplication.shared.applicationState", "applicationState");
+    let policy = exact_apple_tool::admit::Playback {
+        video_reports: true,
+        video_ticks: true,
+        video_seeked: true,
+        ..Default::default()
+    }
+    .swift();
+    let clip = include_bytes!("../../../host/macos/tests/mail/clip.mp4");
+    let probe = include_str!("VideoReports.swift").replace("CLIP_BYTES", &format!("{clip:?}"));
+    check_simulator_sources(
+        &[
+            &format!("{policy}{view}}}"),
+            include_str!("../../video/VideoReports.swift"),
+            include_str!("../../video/PlaybackControls.swift"),
+            &uikit,
+            include_str!("../../image-pipeline/ExactAppFiles.swift"),
+            &probe,
+        ],
+        "video reports passed",
+    );
 }
 
 #[path = "wave1_host_fixes/scroll_position.rs"]
 mod scroll_position;
+#[path = "wave1_host_fixes/video_part.rs"]
+mod video_part;
 
 fn check_gesture_probe(source: &str, probe: &str, success: &str) {
     let scroll = include_str!("../../swift/GestureScroll.swift");
@@ -1456,10 +1399,26 @@ fn check_gesture_probe(source: &str, probe: &str, success: &str) {
 }
 
 fn check_simulator_probe(source: &str, success: &str) {
+    check_simulator_sources(&[source], success);
+}
+
+fn check_simulator_sources(sources: &[&str], success: &str) {
+    run_simulator_sources(acquire_simulator().as_ref(), sources, success, true);
+}
+
+fn run_simulator_sources(
+    sim: Option<&SimulatorLease>,
+    sources: &[&str],
+    expected: &str,
+    passes: bool,
+) {
     let tmp = tempfile::tempdir().unwrap();
-    let harness = tmp.path().join("Probe.swift");
     let bin = tmp.path().join("probe");
-    fs::write(&harness, source).unwrap();
+    let files = sources.iter().enumerate().map(|(index, source)| {
+        let file = tmp.path().join(format!("Probe{index}.swift"));
+        fs::write(&file, source).unwrap();
+        file
+    });
     let out = Command::new("xcrun")
         .args([
             "swiftc",
@@ -1469,7 +1428,7 @@ fn check_simulator_probe(source: &str, success: &str) {
             "-target",
             &sim_target(),
         ])
-        .arg(&harness)
+        .args(files)
         .arg("-o")
         .arg(&bin)
         .output()
@@ -1479,18 +1438,30 @@ fn check_simulator_probe(source: &str, success: &str) {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let Some(sim) = acquire_simulator() else {
+    let Some(sim) = sim else {
         eprintln!("no simulator runtime; verified compilation only");
         return;
     };
-    let result = run_on_sim(&sim, &bin);
+    let result = run_on_sim(sim, &bin);
     assert!(
-        result.status.success(),
+        result.status.success() == passes,
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
-    assert!(String::from_utf8_lossy(&result.stdout).contains(success));
+    assert!(String::from_utf8_lossy(&result.stdout).contains(expected));
 }
 
 #[path = "audio/playback.rs"]
 mod playback;
+
+#[test]
+fn swipe_actions_follow_the_current_row() {
+    let presenter = concat!(
+        include_str!("../../list-placement/SwipeRow.swift"),
+        include_str!("../../accessibility/ElementActions.swift"),
+        include_str!("../../scroll/DragScroll.swift"),
+        include_str!("../../swift/SwipeActions.swift"),
+        include_str!("SwipeReuse.swift"),
+    );
+    check_simulator_probe(presenter, "swipe reuse passed");
+}

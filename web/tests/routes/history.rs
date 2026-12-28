@@ -32,6 +32,12 @@ fn history_fixture(prices: bool) {
             super::check_cost("history", &limits["history_restoration"], page);
         }
     }
+    // Only the visits have a key here, so their pane mark stands for their frame.
+    let keyed = "        column navigationKey=`${top(nav).id}`:\n";
+    assert_eq!(source.matches(keyed).count(), 1);
+    std::fs::write(&contract, source.replace(keyed, "        column:\n")).unwrap();
+    super::publish(app, cases.join("paned-release"), false);
+    super::publish(app, cases.join("paned-dev"), true);
     std::fs::write(
         &contract,
         r#"routes nav:
@@ -83,7 +89,7 @@ component Shop:
           column navigationKey=`${e.id}` testId="framed-pane":
             for row in range(128) key=row:
               text `${row}`
-      dialog:
+      dialog aria-label="Suggestions":
         text "Suggestions"
 "#,
     )

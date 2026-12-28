@@ -17,6 +17,7 @@ final class AppViewport {
   private var last: Sample?
   private var fitting = false
   private(set) var opening = false
+  private(set) var cover = false
 
   func start(_ view: SessionView, _ session: UnsafeMutableRawPointer) {
     opening = false
@@ -47,19 +48,28 @@ final class AppViewport {
   }
 
   private func fit(_ view: SessionView, cover: Bool) {
-    guard let window = view.window else { return }
-    guard window.styleMask.contains(.fullSizeContentView) != cover else { return }
+    // An embedded document can change fit while the window style stays fixed.
+    if self.cover != cover {
+      self.cover = cover
+      view.routeOwners.fitChanged()
+    }
+    guard let window = view.window,
+      window.contentView === view || pageBesideSidebar(window) === view
+    else { return }
+    let full = keepsMacTitleBar(window, cover) || cover
+    guard window.styleMask.contains(.fullSizeContentView) != full else { return }
     // AppKit lays out synchronously while changing the style mask.
     fitting = true
-    if cover {
+    let before = window.frame
+    if full {
       window.styleMask.insert(.fullSizeContentView)
     } else {
       window.styleMask.remove(.fullSizeContentView)
     }
+    window.keepTop(of: before)
     // An opaque title bar takes the hit before AppKit can ask the pressed view about dragging.
-    window.titlebarAppearsTransparent = cover
+    window.titlebarAppearsTransparent = cover || window.reservesWindowButtons
     fitting = false
-    view.routeOwners.fitChanged()
     view.needsLayout = true
   }
 
@@ -101,3 +111,7 @@ final class AppViewport {
     return result
   }
 }
+
+// An app whose tabs can be a sidebar links the concrete overloads.
+@inline(__always) private func keepsMacTitleBar<T>(_: T, _: Bool) -> Bool { false }
+@inline(__always) private func pageBesideSidebar<T>(_: T) -> SessionView? { nil }

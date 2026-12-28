@@ -66,10 +66,16 @@ fn an_image_list_opens_at_the_end_with_its_own_publisher() {
     let (header, swift) = super::scene_headers(false, false, native, true, companion, false);
     assert!(header.contains("ExactSceneScrollPlacement"));
     assert!(swift.contains("case `scrollplacement`"));
-    let (mut header, mut swift) = super::images::image_api(false).unwrap();
+    let (mut header, mut swift) = super::images::image_api(false, false).unwrap();
     super::emit(inputs.unwrap(), companion, &mut header, &mut swift);
     assert!(header.contains("bool exact_images_clock_shown_placed("));
     assert!(swift.contains("let exact_snapshot_row = exact_images_snapshot_row\n"));
+    assert!(
+        header.contains("bool exact_clock_shown_list_coast(void *, uint32_t, double *, double *);")
+    );
+    assert!(header.contains("bool exact_clock_shown_windowed_list(void *, uint32_t);"));
+    assert!(swift.contains("let exact_session_windowed_list = exact_clock_shown_windowed_list"));
+    assert!(swift.contains("let exact_session_list_coast = exact_clock_shown_list_coast"));
     assert!(swift.contains("let exact_session_placed = exact_images_clock_shown_placed\n"));
     assert!(swift.contains("let exact_session_place_lists = exact_clock_shown_place_lists\n"));
 }
@@ -138,14 +144,22 @@ fn seeded_late_gesture_callbacks_cannot_move_a_recycled_list() {
 #[test]
 fn the_hooks_call_the_captured_entries() {
     let (mut header, mut swift) = (String::new(), String::new());
-    let inputs = super::CapturedInputs {
-        clock: true,
-        shown: true,
-    };
+    let inputs = super::CapturedInputs::CLOCK_SHOWN;
     super::emit(inputs, false, &mut header, &mut swift);
     assert!(header.contains("bool exact_clock_shown_placed(void *, uint64_t, uint32_t, const ExactSceneTarget *, uint32_t, uint32_t, uint32_t, double, double, bool);"));
     assert!(swift.contains("let exact_session_place_lists = exact_clock_shown_place_lists\n"));
     assert!(swift.contains(
         "func applyListPlacementsHook(_ view: SessionView) { view.applyListPlacements() }"
     ));
+}
+
+#[test]
+fn a_scroll_that_opens_at_its_end_selects_the_native_catalogue_by_itself() {
+    for (start, wanted) in [("end", true), ("start", false)] {
+        let plan = contract::compile(&format!(
+            "component App:\n  view:\n    scroll overflow-x=\"scroll\" overflow-y=\"hidden\" scroll-start={start:?}:\n      view width=600 height=80\n"
+        ))
+        .unwrap();
+        assert_eq!(crate::selection::native_hints(&plan), wanted, "{start}");
+    }
 }

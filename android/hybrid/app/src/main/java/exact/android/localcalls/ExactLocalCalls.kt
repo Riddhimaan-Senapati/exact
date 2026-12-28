@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.TransactionTooLargeException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
@@ -18,10 +19,25 @@ internal const val EXACT_LOCAL_CALLS = true
 internal typealias LocalCallSlot = LocalCalls
 internal fun localCallHost(context: Activity) = LocalCalls(context)
 
+/**
+ * The number of the failure's code in `jni.rs`, or 0. The system wraps its own refusal of a
+ * transaction in a `RuntimeException`.
+ */
+private fun failure(error: Throwable?) = when {
+    error is ExactTargetGone -> 1
+    error is TransactionTooLargeException || error?.cause is TransactionTooLargeException -> 2
+    error is ExactPermissionDenied -> 3
+    error is ExactCallFailure -> 4
+    else -> 0
+}
+
 /** Implemented by the generated, isolated Kotlin library. */
 interface ExactOperationEntry {
     /** A null entry runs on the worker and has no presenter. */
     fun presentation(packageId: String, operation: String): Set<String>?
+
+    /** Names the permissions an ordinary call can request if a press started it. */
+    fun prompts(packageId: String, operation: String, slot: ExactPromptSlot) = Unit
 
     suspend fun invoke(
         context: ExactModuleContext,
@@ -36,24 +52,40 @@ interface ExactOperationEntry {
     }
 }
 
+/** R8 drops the permission request from an app whose generated code never calls [allow]. */
+class ExactPromptSlot internal constructor(
+    private val calls: LocalCalls,
+    private val id: Long,
+    private val activation: Long,
+    private val observed: Long,
+    private val lease: ExactModuleContext,
+) {
+    fun allow(names: Set<String>) = calls.permit(id, activation, observed, lease, names)
+}
+
 /** The worker can outlive the activity until an SDK resumes. Only the owner can deliver a reply. */
 internal class LocalCalls(context: Activity) {
     private val presentation = ExactPresentationGate()
-    private var permissionReply: Continuation<Boolean>? = null
+    private var permissionReply: Continuation<Map<String, Boolean>>? = null
     private var activityReply: Continuation<ExactActivityResult>? = null
-    private val moduleContext = ExactModuleContext(androidContext = context)
+    /** Owns what the module's calls, streams and views share. */
+    val moduleContext = ExactModuleContext(androidContext = context).also {
+        it.stopped = true
+        it.onPause()
+    }
     private val leases = ConcurrentHashMap<Long, ExactModuleContext>()
     private val worker = Executors.newSingleThreadExecutor()
-    private val entry by lazy {
+    private val provider = lazy {
         Class.forName("exact.android.app.GeneratedLocalCalls").getDeclaredConstructor().newInstance() as ExactOperationEntry
     }
+    private val entry by provider
     private var published: CommandTargets = emptyMap()
     private val deferred = ArrayList<(CommandTargets?) -> Unit>()
 
     private external fun take(handle: Long): ByteArray?
-    private external fun complete(handle: Long, id: Long, reply: ByteArray?, now: Long): Boolean
+    private external fun complete(handle: Long, id: Long, reply: ByteArray?, failure: Int, now: Long): Boolean
 
-    private external fun sample(handle: Long, id: Long, sequence: Long, bytes: ByteArray): Boolean
+    private external fun sample(handle: Long, id: Long, sequence: Long, bytes: ByteArray, now: Long): Int
 
     fun restoreRequests(state: Bundle?) {
         presentation.restore(state?.getInt("exact.modules.nextCode") ?: 0)
@@ -74,26 +106,34 @@ internal class LocalCalls(context: Activity) {
     }
 
     fun permissionResult(code: Int, names: Array<out String>, grants: IntArray): Boolean {
+        val returned = names.toSet()
         val matched = if (names.isEmpty()) presentation.cancelPermission(code)
-            else names.size == 1 && presentation.take(code, names[0])
+            else returned.size == names.size && presentation.take(code, returned)
         if (!matched) return false
-        val granted = names.size == 1 && grants.singleOrNull() == PackageManager.PERMISSION_GRANTED
+        // Android can answer in a different order, or interrupt the prompt without an answer.
+        val result = if (names.isEmpty() || grants.size != names.size) {
+            Result.failure(SecurityException("Permission request interrupted"))
+        } else {
+            Result.success(names.indices.associate { names[it] to (grants[it] == PackageManager.PERMISSION_GRANTED) })
+        }
         presentation.deliverWhenResumed(leases) {
             val reply = permissionReply
             permissionReply = null
-            reply?.resumeWith(Result.success(granted))
+            reply?.resumeWith(result)
         }
         return true
     }
 
-    private fun releasePresentation(id: Long) {
-        if (!presentation.release(id)) return
+    private fun releasePresentation(id: Long, activity: Activity) {
+        if (!presentation.release(id) { code ->
+            runCatching { activity.finishActivity(code) }
+        }) return
         val permission = permissionReply
-        val activity = activityReply
+        val request = activityReply
         permissionReply = null
         activityReply = null
         permission?.resumeWith(Result.failure(IllegalStateException("Permission request retired")))
-        activity?.resumeWith(Result.failure(IllegalStateException("Activity request retired")))
+        request?.resumeWith(Result.failure(IllegalStateException("Activity request retired")))
     }
 
     private fun authorize(
@@ -101,19 +141,21 @@ internal class LocalCalls(context: Activity) {
     ) {
         val activity = lease.requireAndroidContext() as Activity
         check(leases[id] === lease && !activity.isFinishing && !activity.isDestroyed)
-        check(presentation.acquire(id, activation, observed)) { "Cannot present without a foreground activation" }
-        lease.onStop { releasePresentation(id) }
-        lease.permission = { name ->
-            check(name in permissions) { "Undeclared Android permission" }
+        if (!presentation.acquire(id, activation, observed)) {
+            throw SecurityException("Cannot present without a foreground activation")
+        }
+        lease.onStop { releasePresentation(id, activity) }
+        lease.permissions = { requested ->
+            check(permissions.containsAll(requested)) { "Undeclared Android permission" }
             suspendCoroutine { callback ->
                 lease.postMain {
                     runCatching {
                         check(leases[id] === lease)
-                        val code = presentation.begin(id, name)
+                        val code = presentation.begin(id, requested)
                         permissionReply = callback
-                        activity.requestPermissions(arrayOf(name), code)
+                        activity.requestPermissions(requested.toTypedArray(), code)
                     }.onFailure {
-                        if (permissionReply === callback) releasePresentation(id)
+                        if (permissionReply === callback) releasePresentation(id, activity)
                         else callback.resumeWith(Result.failure(it))
                     }
                 }
@@ -126,9 +168,15 @@ internal class LocalCalls(context: Activity) {
                         check(leases[id] === lease)
                         val code = presentation.begin(id, null)
                         activityReply = callback
-                        activity.startActivityForResult(intent, code)
+                        try {
+                            activity.startActivityForResult(intent, code)
+                        } catch (error: Exception) {
+                            // The request never started. Retirement has no activity to finish.
+                            presentation.take(code, null)
+                            throw error
+                        }
                     }.onFailure {
-                        if (activityReply === callback) releasePresentation(id)
+                        if (activityReply === callback) releasePresentation(id, activity)
                         else callback.resumeWith(Result.failure(it))
                     }
                 }
@@ -136,16 +184,36 @@ internal class LocalCalls(context: Activity) {
         }
     }
 
+    /** An ordinary call holds the presentation slot only while its permission dialog is open. */
+    internal fun permit(
+        id: Long, activation: Long, observed: Long, lease: ExactModuleContext, names: Set<String>,
+    ) {
+        lease.permissions = { requested ->
+            val activity = lease.requireAndroidContext() as Activity
+            suspendCoroutine { ready ->
+                lease.postMain {
+                    ready.resumeWith(runCatching { authorize(id, activation, observed, lease, names) })
+                }
+            }
+            // Every reply arrives on the main thread.
+            try { checkNotNull(lease.permissions)(requested) } finally { releasePresentation(id, activity) }
+        }
+    }
+
     fun pauseCalls() {
         presentation.pause()
+        moduleContext.onPause()
         for (lease in leases.values) lease.onPause()
     }
     fun resumeCalls() {
+        moduleContext.onResume()
         for (lease in leases.values) lease.onResume()
         presentation.resume()
     }
+    fun stopCalls(stopped: Boolean) { moduleContext.stopped = stopped }
     fun closeCalls() {
         worker.shutdownNow()
+        if (provider.isInitialized()) (entry as? AutoCloseable)?.close()
         moduleContext.close()
         for (lease in leases.values) lease.close()
         leases.clear()
@@ -165,7 +233,7 @@ internal class LocalCalls(context: Activity) {
 
     private fun retire(id: Long, expected: ExactModuleContext? = leases[id]): Boolean {
         if (expected == null || !leases.remove(id, expected)) return false
-        expected.postMain { expected.close() }
+        expected.retire()
         return true
     }
 
@@ -176,8 +244,8 @@ internal class LocalCalls(context: Activity) {
         after: CommandTargets?,
     ): ExactCommand = { tag, id, op, args ->
         val key = tag to id
-        val (token, command) = checkNotNull(after?.get(key))
-        before[key]?.let { check(it.first === token) }
+        val (token, command) = after?.get(key) ?: throw ExactTargetGone()
+        before[key]?.let { if (it.first !== token) throw ExactTargetGone() }
         suspendCoroutine { continuation ->
             moduleContext.postMain {
                 continuation.resumeWith(runCatching {
@@ -195,7 +263,15 @@ internal class LocalCalls(context: Activity) {
             val end = frame.position() + size
             val id = frame.long
             if (id < 0L) {
-                retire(-id)
+                if (frame.position() == end) {
+                    retire(-id)
+                } else {
+                    frame.position(end)
+                    leases[-id]?.let {
+                        it.orphaned = true
+                        it.orphan?.invoke()
+                    }
+                }
                 continue
             }
             val activation = frame.long
@@ -209,14 +285,16 @@ internal class LocalCalls(context: Activity) {
             // Back pressure crosses the owner lane. Resume the adapter only on its worker.
             val lease = ExactModuleContext(
                 androidContext = runCatching { moduleContext.requireAndroidContext() }.getOrNull() ?: return,
+                session = moduleContext,
                 publish = { bytes ->
                     suspendCoroutine { continuation ->
                         val posted = owner.post {
-                            val ok = handle() == h && leases.containsKey(id) && sample(h, id, sequence + 1, bytes)
-                            if (ok) {
-                                sequence++
-                                drain()
-                            }
+                            val live = handle() == h && leases.containsKey(id)
+                            val result = if (live) sample(h, id, sequence + 1, bytes, now()) else 0
+                            val ok = result > 0
+                            if (ok) sequence++
+                            // A negative result refuses the sample but leaves a timer's work to drain.
+                            if (result != 0) drain()
                             try {
                                 worker.execute {
                                     continuation.resumeWith(runCatching { check(ok) { "Subscription retired" } })
@@ -240,7 +318,15 @@ internal class LocalCalls(context: Activity) {
                     lease.finishSamples()
                     owner.post {
                         if (retire(id, lease) && !worker.isShutdown && handle() == h) {
-                            complete(h, id, result.getOrNull(), now())
+                            // An answer can already wait here when its screen goes.
+                            val gone = lease.orphaned && lease.orphan != null
+                            val error = if (gone) null else result.exceptionOrNull()
+                            val answer = when {
+                                gone -> ByteArray(0)
+                                error is ExactCallFailure -> "${error.code} ${error.reason}".encodeToByteArray()
+                                else -> result.getOrNull()
+                            }
+                            complete(h, id, answer, failure(error), now())
                             drain()
                         }
                     }
@@ -256,8 +342,13 @@ internal class LocalCalls(context: Activity) {
                         try {
                             val permissions = entry.presentation(pkg, op)
                             if (permissions == null) {
+                                entry.prompts(pkg, op, ExactPromptSlot(this, id, activation, observed, lease))
                                 invoke.startCoroutine(reply)
                             } else {
+                                lease.orphan = {
+                                    reply.resumeWith(Result.failure(IllegalStateException("The presenting screen is gone")))
+                                }
+                                if (lease.orphaned) lease.orphan?.invoke()
                                 lease.postMain {
                                     val present: suspend () -> ByteArray = {
                                         authorize(id, activation, observed, lease, permissions)

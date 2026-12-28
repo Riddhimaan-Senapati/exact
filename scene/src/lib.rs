@@ -38,12 +38,20 @@ pub mod exgl {
     include!(concat!(env!("OUT_DIR"), "/exgl.rs"));
 }
 
-#[cfg(any(exact_native, feature = "native_headers", test))]
+#[cfg(any(not(exact_core_no_std), exact_native, feature = "native_headers", test))]
 pub mod shadow {
     include!(concat!(env!("OUT_DIR"), "/shadow.rs"));
 }
 
-#[cfg(any(not(exact_core_no_std), exact_native, feature = "native_headers", test))]
+// The second line is the condition of the `HoverFeedback` table, whose flags are here.
+#[cfg(any(
+    not(exact_core_no_std),
+    exact_native,
+    feature = "native_headers",
+    test,
+    exact_hover_look,
+    not(any(target_os = "android", target_os = "ios", exact_no_scene_colours)),
+))]
 pub mod motion {
     include!(concat!(env!("OUT_DIR"), "/motion.rs"));
 }
@@ -68,11 +76,25 @@ pub const SHADOW_KOTLIN: &str = include_str!(concat!(env!("OUT_DIR"), "/ShadowWi
 mod apply_work;
 #[cfg(all(not(exact_core_no_std), any(not(target_os = "ios"), exact_native)))]
 mod entry_index;
+#[cfg(not(exact_core_no_std))]
+pub mod fixed;
+#[cfg(not(exact_core_no_std))]
+mod placement;
+#[cfg(not(exact_core_no_std))]
+pub mod points;
+#[cfg(not(exact_core_no_std))]
+pub mod stacking;
+#[cfg(not(exact_core_no_std))]
+pub use placement::Placement;
+#[cfg(exact_native)]
+mod positions;
 mod producer;
 mod read;
 pub mod reorder_payload;
 #[cfg(any(test, exact_chunked_rows))]
 mod rows;
+#[cfg(not(exact_core_no_std))]
+pub mod scroll_rows;
 pub use reorder_payload::{
     parse_reorder_drop_payload, ReorderDropPayload, REORDER_DROP_MAX_PAYLOAD_BYTES,
 };
@@ -119,6 +141,8 @@ impl DialogCommand {
 pub use producer::Producer;
 pub use snapshot::{pixel_grid::PixelGrid, Snapshot};
 
+#[cfg(any(test, exact_later_rows))]
+mod later;
 #[path = "walk_stub.rs"]
 pub(crate) mod walk;
 pub use walk::Facts;
@@ -147,10 +171,26 @@ scene_headers!(NATIVE_C_HEADER, NATIVE_SWIFT, "-native");
 scene_headers!(NATIVE_IMAGES_C_HEADER, NATIVE_IMAGES_SWIFT, "-images-native");
 
 #[cfg(feature = "native_headers")]
+pub enum OptionalHeaders {
+    Collections(bool, bool, bool, bool, bool, bool),
+    Native(bool, bool, bool, bool, bool, bool, bool),
+    Standalone(bool, bool, bool, bool, bool, bool),
+}
+
+#[cfg(feature = "native_headers")]
+impl OptionalHeaders {
+    pub fn headers(self) -> (&'static str, &'static str) {
+        use OptionalHeaders::*;
+        let selection = self;
+        include!(concat!(env!("OUT_DIR"), "/optional_headers.rs"))
+    }
+}
+
+#[cfg(feature = "native_headers")]
 pub fn optional_headers(
-    selection: (bool, bool, bool, bool, bool, bool),
+    (audio, hatches, admission, vectors, images, tier2): (bool, bool, bool, bool, bool, bool),
 ) -> (&'static str, &'static str) {
-    include!(concat!(env!("OUT_DIR"), "/optional_headers.rs"))
+    OptionalHeaders::Native(audio, hatches, false, admission, vectors, images, tier2).headers()
 }
 
 #[cfg(feature = "native_headers")]

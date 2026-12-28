@@ -1,6 +1,14 @@
 import UIKit
 
+@inline(__always) private func syncKeyboardAccessory(_: some UITextView, reset: Bool) -> Bool {
+  false
+}
+
+@inline(__always) private func syncTextAreaDismissal(_: some UITextView, reset: Bool) {}
+
 @inline(__always) private func layoutTextMaterial<T: UIView>(_: T) {}
+
+@MainActor private func creditTextPadding(_: some UIView, _: UITextView, _: inout UIEdgeInsets) {}
 
 /// Multiline input shares controlled values and composition with UITextField (LLP 1245.000 S2).
 @MainActor
@@ -75,16 +83,30 @@ class SceneTextArea: UITextView, TextInputView {
   func textInputResetRecycled() {
     editingActive = false
     sceneTraits = []
+    _ = syncKeyboardAccessory(self, reset: true)
+    syncTextAreaDismissal(self, reset: true)
     isEditable = true
     isUserInteractionEnabled = true
     contentOffset = .zero
     textInputSetPlaceholder("", colour: nil)
   }
+  override func safeAreaInsetsDidChange() {
+    super.safeAreaInsetsDidChange()
+    syncTextPadding()
+  }
+
+  private func syncTextPadding() {
+    guard let host = textInputHost else { return }
+    var insets = host.fieldContentInsets(UInt32(clamping: tag))
+    creditTextPadding(host, self, &insets)
+    if textContainerInset != insets { textContainerInset = insets }
+  }
+
   func textInputApplyStyle(
     font: UIFont, adjustsFont: Bool, color: UIColor, alignment: NSTextAlignment?
   ) {
-    let insets = textInputHost?.fieldContentInsets(UInt32(clamping: tag)) ?? .zero
-    if textContainerInset != insets { textContainerInset = insets }
+    syncTextPadding()
+    syncTextAreaDismissal(self, reset: false)
     adjustsFontForContentSizeCategory = adjustsFont
     if self.font != font { self.font = font }
     if textColor != color { textColor = color }
@@ -113,7 +135,8 @@ class SceneTextArea: UITextView, TextInputView {
       cap, inputView, kb, ret, content
     )
     (autocorrectionType, spellCheckingType, isSecureTextEntry) = (corr, spell, secure)
-    return changed
+    let accessoryChanged = syncKeyboardAccessory(self, reset: false)
+    return changed || (accessoryChanged && isFirstResponder)
   }
 
   func textInputApplyEnabled(_ enabled: Bool, editable: Bool, readonly: Bool) {
@@ -125,33 +148,45 @@ class SceneTextArea: UITextView, TextInputView {
   func textInputRetireDelegate() { delegate = nil }
 }
 
+@inline(__always) private func textAreaEdited<T>(_: T) {}
+@inline(__always) private func placeSelection<T>(_: T) -> Bool { false }
+@inline(__always) private func replaceVerticalBreaks<T>(_: T, _: NSRange, _: String) -> Bool {
+  false
+}
+@inline(__always) private func editWhole<T>(_: T, _: NSRange, _: String) -> Bool { false }
+
 extension SessionView: UITextViewDelegate {
   func installTextArea(_ area: SceneTextArea) { area.delegate = self }
   func textView(
-    _ textView: UITextView, shouldChangeTextIn _: NSRange, replacementText _: String
+    _ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String
   ) -> Bool {
     guard let area = textView as? SceneTextArea else { return false }
-    return textInputPermitsEdit(area, continuingComposition: true)
+    return !replaceVerticalBreaks(area, range, text) && !editWhole(area, range, text)
+      && textInputPermitsEdit(area, replacing: (range, text))
   }
+  @inline(__always) private func beginKeyboardActions<T>(_ input: T) {}
   func textViewDidBeginEditing(_ textView: UITextView) {
     guard let area = textView as? SceneTextArea else { return }
     area.setEditingActive(true)
+    beginKeyboardActions(area as UIView)
     textInputDidBegin(area)
   }
   func textViewDidChange(_ textView: UITextView) {
     guard let area = textView as? SceneTextArea else { return }
     area.syncPlaceholderVisibility()
+    textAreaEdited(area)
     revealInputCaret(area)
     if listensToFieldEdits() { textInputDidEdit(area) }
   }
   func textViewDidChangeSelection(_ textView: UITextView) {
-    guard let area = textView as? SceneTextArea else { return }
+    guard let area = textView as? SceneTextArea, !placeSelection(area) else { return }
     textInputDidChangeSelection(area)
     textAreaSelections.observe(area)
   }
   func textViewDidEndEditing(_ textView: UITextView) {
     guard let area = textView as? SceneTextArea else { return }
     area.setEditingActive(false)
+    endEditorActions(area as UIView)
     textInputDidEnd(area)
   }
 }

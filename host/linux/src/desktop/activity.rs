@@ -434,7 +434,7 @@ pub fn installed() -> Result<(), String> {
         return Ok(());
     };
     let local = bundle.decode(api::activity::decode)?;
-    entry.check(&local.plan)?;
+    entry.admit(&local.plan)?;
     show(local, entry, dev, ())
 }
 
@@ -462,7 +462,7 @@ pub fn installed_queries() -> Result<(), String> {
         .with_file_name(api::live::FILE);
     let (worker, pinned) = pin(&path)?;
     let local = bundle.decode(|data| api::activity::decode_queries(data, &pinned))?;
-    entry.check(&local.plan)?;
+    entry.admit(&local.plan)?;
     let (calls, supervisor) = crate::live::Queries::start(pinned)?;
     let result = show(local, entry, dev, calls);
     supervisor
@@ -528,7 +528,9 @@ pub(super) fn next_deadline(service: Option<&mut Service>, due: Option<f64>) -> 
 
 fn show(
     Local {
+        dev: development,
         name,
+        hint_delays,
         images,
         plan,
         placements,
@@ -541,9 +543,11 @@ fn show(
 ) -> Result<(), String> {
     let (display, service) = connect(placements);
     let options = super::Options {
+        settings: crate::settings::open(&plan, || super::app_dir(&plan.app_id, development)),
         entry,
         dev,
         activities: Some(display),
+        hint_delays,
         ..Default::default()
     };
     super::window(name, options, move |font, channels| {

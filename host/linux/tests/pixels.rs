@@ -62,6 +62,281 @@ fn painted(source: &str, size: (u32, u32)) -> Frame {
     host.frame().unwrap().clone()
 }
 
+#[test]
+fn seeded_a_disabled_box_fades_unless_its_author_drew_that_state() {
+    let plan = contract::compile(
+        r##"component App:
+  state off = true
+  action turn:
+    off = !off
+  view:
+    column align-items="start" background-color="#ffffff":
+      button aria-label="Box" press=turn background-color="#0000ff" width=40 height=20 testId="turn"
+      button aria-label="Box" press=turn disabled=off background-color="#0000ff" width=40 height=20 testId="plain"
+      button aria-label="Box" press=turn disabled=off background-color=(off ? "#00ff00" : "#0000ff") width=40 height=20 testId="styled"
+      button aria-label="Box" press=turn disabled=off opacity=1 background-color="#0000ff" width=40 height=20 testId="full"
+      fieldset disabled=off:
+        button aria-label="Box" press=turn background-color="#0000ff" width=40 height=20 testId="grouped"
+"##,
+    )
+    .unwrap();
+    let mut host: Host = Host::boot(plan, "/", (), (), (100, 120)).unwrap();
+    let mut shown = || {
+        let frame = host.frame().unwrap().clone();
+        let rows = [10, 30, 50, 70, 90].map(|y| frame.pixel(20, y).unwrap() & 0xffffff);
+        host.press(host.find("turn").unwrap()).unwrap();
+        rows
+    };
+    // 45% of the box over the white ground.
+    let (faded, blue) = (0x8c8cff, 0x0000ff);
+    assert_eq!(shown(), [blue, faded, 0x00ff00, blue, faded]);
+    assert_eq!(shown(), [blue; 5]);
+    assert_eq!(shown(), [blue, faded, 0x00ff00, blue, faded]);
+}
+
+#[test]
+fn a_plain_button_draws_the_same_caption_in_both_directions() {
+    let drawn = |button: &str, direction: &str| {
+        let source = format!(
+            r#"component App:
+  state saved = false
+  action save:
+    saved = true
+  view:
+    column direction="{direction}":
+      {button}
+"#
+        );
+        let frame = painted(&source, (120, 40));
+        let row = |y| (0..120).map(move |x| (x, y));
+        let pixels = (0..40).flat_map(row).map(|(x, y)| frame.pixel(x, y));
+        pixels.collect::<Vec<_>>()
+    };
+    let plain = r#"button "Save" press=save width=120"#;
+    assert_eq!(drawn(plain, "rtl"), drawn(plain, "ltr"));
+    let start = r#"button "Save" press=save width=120 text-align="start" appearance="none""#;
+    assert_ne!(drawn(start, "rtl"), drawn(start, "ltr"));
+}
+
+#[test]
+fn a_right_to_left_progress_bar_fills_from_the_right() {
+    let bar = |direction: &str| {
+        let page = format!(
+            r#"component App:
+  view:
+    column direction="{direction}":
+      progress value=0.25 aria-label="Load" width=100 height=20
+"#
+        );
+        let frame = painted(&page, (100, 20));
+        (0..100).map(|x| frame.pixel(x, 10)).collect::<Vec<_>>()
+    };
+    let (mut left, right) = (bar("ltr"), bar("rtl"));
+    assert_ne!(left[10], left[90], "a quarter is filled");
+    left.reverse();
+    assert_eq!(left, right);
+}
+
+#[test]
+fn seeded_emergency_wrap_matches_line_breaks_and_the_following_row() {
+    let width = exact_linux::font::width("wwwww");
+    let render = |text, space, policy| {
+        let source = format!(
+            r#"component App:
+  view:
+    column:
+      text "{text}" width={width} white-space="{space}" overflow-wrap="{policy}"
+      text "Next"
+"#
+        );
+        painted(&source, (160, 96))
+    };
+    let word = "wwwwwwwwwwww";
+    let single = render(word, "normal", "normal");
+    let wrapped = render("wwwww\\nwwwww\\nww", "pre-wrap", "normal");
+    assert!(single != wrapped);
+    for policy in ["break-word", "anywhere"] {
+        for space in ["nowrap", "pre"] {
+            assert!(render(word, space, policy) == single, "{policy}, {space}");
+        }
+        for space in ["normal", "pre-wrap", "pre-line"] {
+            assert!(render(word, space, policy) == wrapped, "{policy}, {space}");
+        }
+    }
+}
+
+#[test]
+fn a_line_shrinks_to_its_box_and_no_further_than_its_limit() {
+    let text = "Wednesday";
+    let width = exact_linux::font::width(text);
+    let render = |styles: &str| {
+        let source = format!(
+            "component App:\n  view:\n    column:\n      text \"{text}\" width={width} height=40 line-height=\"40px\" white-space=\"nowrap\" overflow=\"hidden\" {styles}\n"
+        );
+        painted(&source, (160, 48))
+    };
+    // The line is as wide as its box at 16 px.
+    let fits = render("font-size=16");
+    assert!(render("font-size=32") != fits);
+    assert!(render("font-size=32 text-fit=\"shrink 50%\"") == fits);
+    assert!(render("font-size=32 text-fit=\"shrink 100%\"") == render("font-size=32"));
+}
+
+#[test]
+fn seeded_joined_runs_break_and_scale_like_one_label() {
+    let width = exact_linux::font::width("wwwww");
+    let page = |text: String| {
+        let source =
+            format!("component App:\n  view:\n    column:\n      {text}      text \"Next\"\n");
+        painted(&source, (160, 96))
+    };
+    let label =
+        |text: &str, styles: &str| page(format!("text \"{text}\" width={width} {styles}\n"));
+    let joined = |styles: &str, runs: &[(&str, &str)]| {
+        let mut source = format!("text width={width} {styles}:\n");
+        for (text, styles) in runs {
+            source += &format!("        text \"{text}\" {styles}\n");
+        }
+        page(source)
+    };
+    let anywhere = "overflow-wrap=\"anywhere\"";
+    assert!(joined(anywhere, &[("wwwwwww", ""), ("wwwww", "")]) == label("wwwwwwwwwwww", anywhere));
+    // The accent holds on to the space, so the line breaks before both.
+    assert!(
+        joined(anywhere, &[("www", ""), ("ww \u{301}w", ""), ("w", "")])
+            == label("wwwww \u{301}ww", anywhere)
+    );
+    // Layout took the font from the first run, though it shows nothing.
+    for first in ["", " "] {
+        assert!(
+            joined("", &[(first, "font-size=16"), ("ab", "font-size=32")])
+                == label("ab", "font-size=16")
+        );
+    }
+    // A hidden first run gives neither its font nor its line height.
+    let hidden = ("big", "font-size=32 display=\"none\"");
+    assert!(joined("", &[hidden, ("ab", "font-size=16")]) == label("ab", "font-size=16"));
+}
+
+#[test]
+fn seeded_a_run_without_display_shows_neither_text_nor_mark() {
+    let page = |hidden: &str| {
+        let source = format!(
+            r##"component App:
+  view:
+    column background-color="#ffffff":
+      text:
+        text "Find "{hidden}
+        text "home"
+"##
+        );
+        painted(&source, (160, 32))
+    };
+    let mark = r##"background-color="#00ff00""##;
+    let none = r#"display="none""#;
+    let shown = page("");
+    assert!(page(&format!("\n        text \"it\" {mark}")) != shown);
+    assert!(page(&format!("\n        text \"it\" {mark} {none}")) == shown);
+    assert!(
+        page(&format!(
+            "\n        text {none}:\n          text \"it\" {mark}"
+        )) == shown
+    );
+}
+
+#[test]
+fn seeded_the_last_mark_of_a_line_ends_at_the_content_edge() {
+    let source = r##"component App:
+  view:
+    column background-color="#ffffff":
+      text width=100 text-align="right":
+        text "Find "
+        text "it" background-color="#00ff00"
+"##;
+    let frame = painted(source, (160, 32));
+    let green = frame.pixels.iter().enumerate();
+    let green = green.filter(|(_, &p)| p & 0xff_ffff == 0x00ff00);
+    let right = green.map(|(i, _)| i % 160).max();
+    assert_eq!(right, Some(99));
+}
+
+#[test]
+fn seeded_inline_backgrounds_take_the_inherited_opacity() {
+    let page = |rest: &str| {
+        let source = format!(
+            r##"component App:
+  view:
+    column background-color="#ffffff":
+      text:
+        text "Find "
+        {rest}
+"##
+        );
+        painted(&source, (160, 32))
+    };
+    let marked = |color: &str| page(&format!(r#"text "it" background-color="{color}""#));
+    let green = "background-color=\"#00ff00\"";
+    let faded = page(&format!(
+        "text opacity=0.2:\n          text \"it\" {green} color=\"#00000000\""
+    ));
+    let mixed = page(r##"text "it" background-color="#00ff0033" color="#00000000""##);
+    assert!(faded == mixed && faded != marked("#00ff00"));
+}
+
+#[test]
+fn seeded_a_time_in_a_paragraph_hides_its_fallback() {
+    let page = |rest: &str| {
+        let source = format!(
+            r#"component App:
+  view:
+    column:
+      text:
+        text "At "
+        {rest}
+"#
+        );
+        painted(&source, (160, 32))
+    };
+    let time = |fallback: &str| {
+        let time = r#"time datetime=0 format="timer":"#;
+        page(&format!("{time}\n          text \"{fallback}\""))
+    };
+    let zero = page(r#"text "00:00""#);
+    assert!(time("Soon") == zero && time("Later") == zero);
+    // Any other text shows its children, which layout measured.
+    assert!(page("text \"Soon\":\n          text \"00:00\"") == zero);
+}
+
+#[test]
+fn seeded_fractional_boxes_break_where_layout_measured() {
+    let five = exact_linux::font::width("wwwww") as f32;
+    // Between snapped edges, the first box is a pixel narrower than the width layout
+    // offers and the second a pixel wider. The last one reaches five letters only with the
+    // sixty-fourth of a pixel that layout adds.
+    for (left, width, lines) in [
+        (0.5, five - 0.5, "wwwww\\nwwwww"),
+        (0.4, five - 0.6, "wwww\\nwwww\\nww"),
+        (0.25, five - 0.515625, "wwwww\\nwwwww"),
+    ] {
+        let render = |text, space, policy| {
+            let source = format!(
+                r#"component App:
+  view:
+    column padding="0px 0px 0px {left}px":
+      text "{text}" width={width} white-space="{space}" overflow-wrap="{policy}"
+      text "Next"
+"#
+            );
+            painted(&source, (160, 96))
+        };
+        let explicit = render(lines, "pre-wrap", "normal");
+        for policy in ["break-word", "anywhere"] {
+            let broken = render("wwwwwwwwww", "normal", policy);
+            assert!(broken == explicit, "{policy} from {left}");
+        }
+    }
+}
+
 fn close(a: u32, b: u32) -> bool {
     (0..3).all(|c| ((a >> (8 * c) & 0xff) as i32 - (b >> (8 * c) & 0xff) as i32).abs() <= ROUNDING)
 }
@@ -123,6 +398,12 @@ fn the_switch_thumb_follows_the_checked_state() {
         fill.rasterize(&mut staged.frame);
     }
     assert_eq!(staged.frame, frame);
+
+    let mirrored = source.replace("    column:", "    column direction=\"rtl\":");
+    let host = Host::boot(contract::compile(&mirrored).unwrap(), "/", (), (), (40, 40)).unwrap();
+    let frame = host.stage().frame;
+    assert_eq!(frame.pixel(30, 10), ink);
+    assert_eq!(frame.pixel(10, 30), ink);
 }
 
 #[test]
@@ -408,7 +689,7 @@ fn seeded_sibling_ranks_change_order_but_leave_ties_in_source_order() {
         let plan = contract::compile(&source).unwrap();
         let host: Host = Host::boot(plan, "/", (), (), (64, 48)).unwrap();
         let mut quads = Vec::new();
-        host.stage_quads(Vec::new(), &mut quads);
+        host.stage_layers::<false>(Vec::new(), &mut quads, |_| Default::default());
         quads.into_iter().map(|q| q.rgba).collect::<Vec<_>>()
     };
     let high = "position=\"relative\" z-index=2";
@@ -425,6 +706,8 @@ fn seeded_compact_fill_matches_full_pixels_on_read_and_partial_paint() {
         width: 19,
         height: 11,
         pixels: vec![opaque(0x884422ff)],
+        #[cfg(feature = "drawn-tiles")]
+        drawn: Default::default(),
     };
     let mut full = Frame::new(19, 11, 0x884422ff);
     let bounds = full.bounds();
@@ -469,6 +752,26 @@ fn seeded_compact_fill_matches_full_pixels_on_read_and_partial_paint() {
     compact.invert(sub, round, all);
     full.invert(sub, round, all);
     assert_eq!(compact, full);
+}
+
+/// Painting starts from one word for the whole surface. A finished frame holds each
+/// pixel, whether nothing, only a background or a partial fill was drawn over it.
+#[test]
+fn seeded_a_frame_of_one_colour_holds_every_pixel() {
+    let size = (24, 16);
+    for (style, corner) in [
+        ("width=24 height=16", 0xffffffff),
+        (
+            "width=24 height=16 background-color=\"#123456\"",
+            0xff123456,
+        ),
+        ("width=12 height=8 background-color=\"#123456\"", 0xffffffff),
+    ] {
+        let source = format!("component App:\n  view:\n    column {style}:\n      view\n");
+        let frame = painted(&source, size);
+        assert_eq!(frame.pixels.len(), 24 * 16, "{style}");
+        assert_eq!(*frame.pixels.last().unwrap(), corner, "{style}");
+    }
 }
 
 #[test]

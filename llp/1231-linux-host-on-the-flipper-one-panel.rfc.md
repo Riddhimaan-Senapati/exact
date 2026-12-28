@@ -4,7 +4,7 @@
 **Status:** Draft, 2026-12-08
 **Systems:** the Linux host (`host/linux`, crate `exact-linux`), the panel monitor and the Notes desktop trial
 **Scope:** The Linux alpha waiver in `rules/DEFERRED.md` covers staged desktop work and focused checks. No beta lane depends on it.
-**Governs:** `host/linux/`, `apps/panel-monitor/`, `loop/tables/units/linux-host.toml`, `loop/tables/units/panel-monitor.toml`
+**Governs:** `host/linux/`, `apps/panel-monitor/`, `loop/tables/units/linux-host.toml`, `loop/tables/units/linux-desktop.toml`, `loop/tables/units/linux-desktop-common-apps.toml`, `loop/tables/units/linux-frames.toml`, `loop/tables/units/linux-host-full.toml`, `loop/tables/units/linux-signed-live.toml`, `loop/tables/units/linux-runners.toml`, `loop/tables/units/linux-runners-libraries.toml`, `loop/tables/units/panel-monitor.toml`
 **Related:** LLP 1172.023 (the painted host; step 9, the desktop window); LLP 1211 (the terminal host, whose engine doors this host uses); LLP 1115.001.003 (D3, D4: a device with no pointer); LLP 1015 (exact2's Linux host, whose key map and input cases this host takes); LLP 1177.010 (W1 to W10); LLP 1207 (D8, scope); P1, P9, P11, P12, P13, P18
 
 ## Properties
@@ -18,6 +18,8 @@
 | `1231/remote` | The arrows move the focus by the rules of LLP 1115.001.003 D4, on the cases exact2 holds its own remote to (D4). | `cargo test -p exact-linux --test remote` | holds |
 | `1231/shown` | A key reaches only what the presented frame shows (D2). | `cargo test -p exact-linux --test session a_button_not_yet_shown_takes_no_key` | holds |
 | `1231/acknowledged` | A revision is acknowledged when its frame is presented, and what changes before that arrives as one revision afterwards (D2). | `cargo test -p exact-linux --test session changes_made_while_a_frame_is_on_its_way_arrive_after_it` | holds |
+| `1231/headless` | An exported frame pairs CPU pixels with the requested revision’s accessibility tree even when the opening frame still awaits presentation (D2). | `cargo test -p exact-linux --features headless --test headless` | holds |
+| `1231/frames` | An app drawn into another program's picture keeps the alpha it declares, blends its round corners, hands over the links to other sites, follows only the clock, the time of day, the colour scheme and the motion preference it is given, reports what changed, and shares no state with a second one (D2). | `cargo test -p exact-linux --features frames --test frames` | holds |
 | `1231/frame-work` | A frame walks each node of the scene once, and one is due only when the session changed (D3, W10). | `cargo test -p exact-linux --test session a_frame_visits_each_node_once` | holds |
 | `1231/late-answer` | An app function's answer given later, from another thread, reaches the page, and one dropped without being given fails its call (D8). | `cargo test -p exact-linux --test answers` | holds |
 | `1231/keyboard` | On a keypad, Ok on a field asks the system's keyboard and types what it gives (D8). | `cargo test -p exact-linux --test keyboard` | holds |
@@ -25,6 +27,7 @@
 | `1231/pictures` | An image shows the picture the app gives for its source, a new one replaces it, and the app is not asked for an image that is gone (D9). | `cargo test -p exact-linux --test pictures` | holds |
 | `1231/typing` | A keyboard's keys type into the focused field, move the focus with Tab, press with Enter and Space, and answer a button's chord with exactly its modifiers, on exact2's keyboard cases (D10). | `cargo test -p exact-linux --test typing` | holds |
 | `1231/pointer` | A click presses the topmost control it went down and came up on, a tap may drift within the slop, a pan scrolls and presses nothing, and the wheel moves the innermost scroller that can move, on exact2's touch cases (D11). | `cargo test -p exact-linux --test pointer` | holds |
+| `1231/pointer-image` | Without cursor shapes the host gives the pointer a committed image on every entry and reuses it across entries (D12). | `cargo test -p exact-linux --lib seeded_pointer_without_shapes_gets_a_cursor_on_each_entry` | holds |
 | `1231/scale` | A denser display is given each pixel of the frame as a square of its own pixels (D12). | `cargo test -p exact-linux --test pixels a_denser_display_shows_each_pixel_as_a_square` | holds |
 | `1231/monitor` | The System Monitor runs on the panel from Contract source and the machine's own files, takes the panel's buttons by their key codes, and asks the system interface in its own form (D7, D8). | `cargo test -p panel-monitor` | holds |
 
@@ -69,6 +72,88 @@ These are the system interface's own rules, from its guide to writing an app (`d
     with an app path and no press handler opens the URL through the engine.
     The router owns the resulting history and Back behavior.
   - A revision is acknowledged when its frame has been handed to the display, never before. While it waits, the engine keeps what changes and publishes it as one revision afterwards (`1231/acknowledged`).
+  - The opt-in [headless session](../host/linux/src/host/headless.rs) compiles
+    one standalone Contract for a fixed viewport. A caller can render a still
+    or pass an integer frame number to a declared numeric action. The action
+    runs once. Present each pending revision until the host is current, then
+    lend the opaque `0xFFRRGGBB` pixels and the scene together. Read the
+    accessibility tree only on request. An unchanged still reuses its pixels.
+  - Export supports boxes, bitmap text and caller-supplied pictures. Compile
+    only local state and drawing the CPU host can present. Hide a `display="none"`
+    subtree from both pixels and tree. Only visible content needs pictures
+    and glyphs. Refuse dialogs, scrolling, routes, persistence, timers and external
+    services. Derive time and dimensions from the template or frame number.
+    Refuse `performanceNow()`, `frame()` and `measure()` at compile time.
+    Check glyphs after whitespace processing and pictures on the
+    requested revision. Supplying a picture for a later frame leaves the
+    current pixels intact. The caller owns timing and encoding. Only the
+    `headless` feature brings the compiler and tree reader into the export path.
+  - The opt-in [frames](../host/linux/src/host/frames.rs) let another Rust
+    program draw a session into its own picture. Each `Frames` owns one
+    session, and the caller owns the thread. A frame is premultiplied BGRA
+    over a clear ground, with one rectangle around what changed since the
+    caller last took it. The CPU draws it. Uploading it to a texture stays
+    with the caller, so the host needs no device.
+    - A frame goes over a picture that it does not know, so a jagged corner
+      would show there. A row of a rounded shape is cut at sixteen heights,
+      and a pixel at the rim takes the mean of what is inside. The nearest
+      round clip above it takes part in the same cut. A border is painted over
+      its ground before the rim blends, or the ground would show around it.
+      Straight edges stay on whole pixels. The other presenters of this
+      painter keep whole pixels everywhere, since their display has few
+      greys or draws its own corners.
+    - A link to another site waits in a list until the caller takes it. The
+      caller has the window and the person's attention, so it decides
+      whether and where the address opens. A route opens in the frame.
+    - `advance` moves the lent clock. It stops at each armed deadline on the
+      way, runs the wake there and presents, so one long step and many short
+      ones give the same bytes. Convert whole nanoseconds to milliseconds in
+      one division. Through seconds, 2.03 s falls just short of a deadline
+      at 2030 ms.
+    - `surround` sets the time of day, the time zone, the colour scheme and
+      the motion preference. They are facts of the engine and leave the lent
+      clock where it is, so a caller can change each of them on its own. A
+      session starts at the epoch, because reading the computer's clock would
+      make two runs differ. Check the preferences before changing the time.
+      If the app refuses the time, restore the previous preferences before
+      drawing another frame.
+    - This host has no toolkit that plays motion, so `exact-motion` samples
+      transitions and keyframes at that clock. The style reader supplies
+      each mounted node's declarations. A fixed `transition` stays in the
+      plan and is read from there. One that follows state is read from the
+      applied revision, and every value it can take is checked on opening.
+      Under reduced motion, transitions and finite animations finish
+      immediately, including those already under way. Endless animations
+      leave the box at its base style. The painter takes the sampled
+      opacity, background, offset, scale and turn as effects of the node.
+    - An offset that is whole in layout and frame pixels moves the box as
+      layout would, so its pixels stay exact. Any other pose draws the
+      subtree upright into a clear layer, and blends each frame pixel from
+      the four nearest of the layer. It goes about the middle of the box, as
+      in the desktop window. Along a side the layer has one to two pixels
+      for each of the frame, so enlarged text is drawn at its size. The
+      layer holds only what the ancestors' clip can show, so a ticker longer
+      than the frame costs what its band does. A control and a scroller
+      keep, for each posed box around them, the way back to where that box was
+      upright. A press or a `scroll` counts when it is inside every one.
+    - Keyframes take the colour scheme of their node. A node that is not
+      displayed, or is in a closed dialog, leaves the engine, so its motion
+      starts afresh when it is shown, as in CSS.
+    - `scroll` is the wheel of the host at a pixel of the frame. A caller
+      passes a compiled plan and names no target, so opening makes each box
+      with a fixed `overflow-y` of `auto` or `scroll` a scroll view, as a
+      build for a target does. A dialog is the painter's own: while it is
+      open, only its controls and ports take input. It takes no pose, as in the desktop
+      window, because the painter draws its surface apart from it.
+    - Pango measures and draws the text with the code that the desktop window
+      uses. A plain alert reserves the height of its title at the width
+      inside the card, including every wrapped line. Glyphs have grey
+      edges, because subpixel edges are wrong over a clear ground.
+    - Opening refuses by name what a frame would leave out: lists,
+      sideways scrolling, fields, popovers, a `transform` that skews,
+      `transform-origin`, a turn about another axis, motion of a dialog or of
+      any property but the five that it samples, settings, native modules and
+      sources that only a host with a window answers, such as `exactPage()`.
   - A caller can stage into pixels retired by an earlier presentation. The painter resets every pixel to the display ground before drawing. Only a successful handoff releases the preceding frame's storage for reuse, so a refused frame leaves the displayed pixels and input targets intact.
   - Keys are aimed at the frame presented: a control the session has mounted and the display has not yet shown takes none (`1231/shown`).
   - Timers use the engine's deadlines: the host lends its clock, sleeps until the armed deadline, and posts the wake.
@@ -82,9 +167,9 @@ These are the system interface's own rules, from its guide to writing an app (`d
     Compare the collected fills with software pixels at odd and even
     sizes (`seeded_projected_circles_fit_before_clipping_and_preserve_empty_scrollers`).
   - Borrow the children when their paint ranks are nondecreasing. A missing rank is zero. On an inversion, sort a copy stably so ties keep source order. Check the fill sequence with and without an inversion.
-  - Text below the clip needs no line breaking. Wrapped text can overflow the box above the clip. Each extra line consumes at least one byte. Skip wrapping when even one line per byte plus the first line, at the scaled cell height, cannot reach the clip. Stop breaking words and paragraphs once the next line starts at or below the clip’s bottom edge. Measurement still visits every line. If all 16 scaled columns of a glyph lie left of the clip, advance the pen without painting its dots. Stop looking up glyphs once the pen reaches the clip's right edge. Partially visible lines keep the same pixels as a full draw cropped to the clip.
+  - Text below the clip needs no line breaking. Wrapped text can overflow the box above the clip. Each extra line consumes at least one byte. Skip wrapping when even one line per byte plus the first line, at the scaled cell height, cannot reach the clip. Stop breaking words and paragraphs once the next line starts at or below the clip’s bottom edge. For `pre-wrap`, find line feeds as the pen advances so a soft break can stop the scan before the end of a long paragraph. A line feed starts a fresh line even at the end of the text. Measurement still visits every line. If all 16 scaled columns of a glyph lie left of the clip, advance the pen without painting its dots. Stop looking up glyphs once the pen reaches the clip's right edge. Partially visible lines keep the same pixels as a full draw cropped to the clip.
   - For opaque text at scale one, a glyph cell that fits wholly inside a rectangular clip writes its ink bits directly. Compare the result with single-dot fills, including the fallback at clipped edges, rounded corners, and partial alpha.
-  - Each edge of a box is moved to the nearest pixel boundary, so boxes that share an edge in layout share it on the display. A pixel is in a shape when its centre is. Nothing is antialiased.
+  - Each edge of a box is moved to the nearest pixel boundary, so boxes that share an edge in layout share it on the display. A pixel is in a shape when its centre is, except at the rim of a circular picture with `smooth-pictures`.
     Round edges, corner radii and border widths to whole layout pixels,
     with ties away from zero. Form each edge in layout precision before
     widening to add the signed half pixel. The next smaller value than
@@ -97,6 +182,20 @@ These are the system interface's own rules, from its guide to writing an app (`d
     then costs bounded work per visible row and the products fit.
   - For opaque fills with four equal corners under a rectangular clip, fit the radii once. Each row has equal insets on both sides. Write the intersection of that span and the visible rectangle. The filled pixels must match those selected by inversion, including a clipped or oversized corner.
   - A presenter can collect opaque fills with equal circular corners under rectangular clips. Keep the fitted radius, unclipped box and visible edges in paint order. Cap the list at 65,536 and the longest box edge at 16,384 pixels so doubled distances fit the shader's integer arithmetic. At the first unsupported draw or exceeded bound, replay the prefix into the frame and finish there in the same walk. Input and scroll records are collected on either path.
+  - With `smooth-pictures`, blend the rim of an unbordered circular picture
+    over one pixel centred on the edge. The default painter keeps whole
+    pixels at the rim. Four equal circular radii must reach half the square before
+    fitting. A rounded square with a straight segment keeps its original edges.
+    Composite the picture over its background before applying coverage once
+    so an opaque photo hides its placeholder. A circular clip with the same
+    bounds also supplies the rim. A bordered picture keeps the hard edges
+    of its border and padding even when the fitted image spans the outer box
+    (`seeded_opposite_borders_keep_the_picture_inside_the_padding_edge`).
+    Sample from the full fitted picture,
+    even when `object-fit="cover"` extends past the box. Preserve the inherited
+    crop, source alpha and box opacity with nearest and filtered sampling
+    (`circular_picture_blends_the_rim_without_painting_outside_the_clip`,
+    `seeded_circular_cover_keeps_source_and_box_opacity_with_both_filters`).
   - A CPU presenter can select the dark values of authored colours and neutral
     roles. Check a covering panel's opacity in its active colour scheme.
     A translucent panel keeps the pixels and input targets beneath it
@@ -108,14 +207,39 @@ These are the system interface's own rules, from its guide to writing an app (`d
     across two windows, resize and expose. Resolve a native editor's
     dark Field and FieldText roles inside its local colour scheme.
     For a compositor backdrop, the presenter names a box in the current revision.
-    Clear only the visible pixels of that box in paint order. Its children
+    Clear its visible pixels and those of any additional boxes the presenter
+    selects with `Native::is_backdrop`, in paint order. Its children
     and later siblings blend over transparent black. Store premultiplied
     channels and preserve coverage through focus inversion and scaling.
     The ordinary display stays opaque. Compare a single walk against black
     and white grounds to within one level per channel, for both schemes
     (`seeded_backdrop_matches_two_opaque_mattes_for_text_and_translucent_layers`).
+  - With the `glass` feature, a direct CPU presenter can return
+    `Some(Glass::Filter)` from `Native::glass`. For a node at full opacity with
+    `backgroundMaterial="glass"`, `paint_native` softens the current frame,
+    including earlier labels. Anchor the cells to the box so scrolling
+    keeps them in place. Each side spans 24 layout pixels, clamped to
+    2–256 device pixels. Average only pixels inside both the box and its
+    inherited clip. Scale the averages back with the still picture filter.
+    Use the local canvas colour for `Some(Glass::Canvas)` or if any covered
+    pixel needs an external backdrop. Apply the glass tint, fill, border
+    and children in that order. Keep no previous frame. The default
+    `None` leaves ordinary painting unchanged.
+    [Check clipping, scrolling, ink at 150%, layer order and both fallbacks](../host/linux/tests/native.rs).
   - A window can pair its own measurer with a [native label painter](../host/linux/src/paint.rs).
     Hand it the inherited clip and ink at the label's place in paint order.
+    When passive text runs share one layout box, paint the paragraph once.
+    Carry ranges in displayed bytes after resolving white space across
+    nested runs. A collapsed space keeps the first run that supplied it.
+    Leave out a `display: none` run, as layout does. Take what layout
+    measured with: the font of the first run left, even if its text
+    collapses, and the wrapping and direction of the paragraph
+    (`seeded_joined_runs_break_and_scale_like_one_label`).
+    Resolve each run's ink and background independently under its inherited
+    opacity. Compare the bitmap and replayed commands pixel for pixel
+    (`seeded_inline_runs_keep_ink_opacity_and_interior_space`).
+    Moving the fill between repeated words leaves every glyph in place
+    (`seeded_inline_background_moves_without_reflow`).
     A button title follows the border and precedes focus inversion. The
     [Windows reference](1197-the-windows-host-in-exact3.rfc.md) uses this
     path for both software and device frames. Project each logical edge to the
@@ -125,10 +249,15 @@ These are the system interface's own rules, from its guide to writing an app (`d
     Check every cell on both axes (`seeded_physical_clicks_hit_the_painted_cell`).
     The panel uses one physical pixel per layout unit.
     A CPU presenter can draw an inactive field through its label painter.
-    Match its default fill and ink to the canvas. A bare field keeps the
-    author's box when the presenter takes the label. Preserve the inset,
-    clip, placeholder colour, typed spaces and password mask. Keep a focused
-    field and its caret with the same editor.
+    Match its default fill and ink to the canvas. In a window a bare
+    field keeps the author's box even if the presenter declines the
+    inactive label. If the field is disabled, this painter draws the
+    default ground and ink under a declined label. The painter of
+    `native-fields` keeps the author's ground. The basic
+    panel keeps its one-pixel frame. Preserve
+    the inset, clip, placeholder colour, typed spaces and password mask.
+    A focused field keeps its editor face so the focus edge and caret
+    stay visible on transparent backgrounds.
   - A native painter can record each label at the number of fills that
     precede it. Keep the fills and labels together through expose. The
     Windows preview accepts up to 4,096 visible opaque labels with
@@ -140,8 +269,8 @@ These are the system interface's own rules, from its guide to writing an app (`d
     (`seeded_native_text_stays_on_the_device_until_an_unsupported_draw`).
   - The hardware path can also collect opaque bitmap text under rectangular clips. Use the same glyph index, advance, line breaks, alignment and integer scale as the CPU. Keep the original cell origin and clip its 16 columns and full height. A space advances without a command. A glyph index must fit one byte. Keep the same edge and command limits as for fills. If a line exceeds either, remove its incomplete commands, replay the prefix and paint the entire line on the CPU. Check overflow at the last slot (`seeded_bitmap_batch_falls_back_in_the_middle_of_a_line`).
   - Draw an opaque button as its rounded outline filled with ink, the inset filled with the ground and its clipped caption. Keep keyboard focus inversion on the CPU. Check the same targets and pixels after a pointer press, Tab, Enter, expose and resize (`seeded_tally_labels_survive_keyboard_focus_and_a_new_count`). The panel, ordinary CPU frames and fill-only callers keep their existing text path.
-  - After painting a single static hardware scrollport, verify that the ordered input targets match the direct children. When they do, record two limits on how far ink reaches above and below a row’s top. Require a flat list of controls in child order, without editors, nested scrollers or role-drawn faces. Only passive text leaves may occur below each row. Include wrapped text beyond its box. Require integral vertical geometry within the exact translation range.
-  - On the same revision and surface size, shift every displayed target, including those outside the clip. Skip content only when the full vertical range misses the clip. A new revision, visible focus, open dialog, delegated drawing or sampled effect takes the full walk. Compare pixels, targets and selection with a full walk (`seeded_static_scroll_reuses_only_clipped_rows_and_keeps_every_target`, `seeded_static_scroll_preserves_overflow_and_falls_back_with_nested_boxes`).
+  - After painting a single static root scrollport, index the vertical bounds of nested boxes, controls and bitmap labels under LLP 1172.023.000 R16. Include wrapped ink beyond each label’s box. Require integral vertical geometry and the same stationary clip for all targets.
+  - On the same revision, surface size, palette and painter, shift every target, including those outside the clip. Reuse storage only after a successful presentation. When the rounded offset stays fixed and the frame is current, update the fractional position in place without painting or presenting again (`fractional_steps_keep_the_bitmap_until_the_next_pixel`). The hardware batch visits the visible slice. For a square, borderless bitmap port covering the frame, copy overlapping pixels from the displayed frame and paint the exposed strip. A new revision, visible focus, open dialog, image, delegated drawing or sampled effect takes the full walk. Compare pixels, targets and selection with a full walk (`seeded_static_scroll_reuses_only_clipped_rows_and_keeps_every_target`, `seeded_static_scroll_preserves_overflow_and_falls_back_with_nested_clips`).
   - A desktop frame can store a uniform ground as one opaque pixel. An opaque square-cornered fill covering the viewport replaces that word. Expand it to the full image before drawing a partial or blended fill. Reading a pixel, scaling and exporting the image give the same result as drawing into the full buffer.
   - A hardware presenter can supply the ground for a nonempty batch. In that case an empty pixel buffer represents the uniform ground. Pixel reads, export and scaling see that colour. A CPU write initializes the surface before drawing. An empty scene or a fallback draw produces a complete CPU image, including the prefix of accepted fills (`seeded_hardware_batch_uses_no_cpu_surface_and_falls_back_completely`).
   - An app can translate a node by whole pixels and replace the colour of its background for one presentation. Move the origin before snapping edges and clipping. Descendants, focus, scroll ports and input targets inherit the translated coordinates. The parent clip stays fixed. The scene and its layout remain unchanged. Compare against a scene laid out at the destination, including a clipped corner and a fill that sends the frame to the CPU.
@@ -157,9 +286,12 @@ These are the system interface's own rules, from its guide to writing an app (`d
   - The shared painter looks up passive row displacements by mounted node number (LLP 1197 D4). A presenter that accepts them may keep the companion while the group is active. Membership, controls and the metadata styles stay fixed. Advance the companion stamp with the scene and take fresh metadata on the first ordinary publication (LLP 1190 C9.2).
   - A box's background, border, corner radii, clip and stacking are painted as CSS defines them: elliptical corners fitted to the box (CSS Backgrounds 3, section 5.5), a border's inner edge from its widths (section 5.3), and a scroller's content clipped at its padding edge, rounded where the scroller is.
   - The check is against images from outside the scene: exact2's CPU painter's drawings of six pages (`painted/tests/pixels`). exact2 antialiases and this host does not, so the two must agree where exact2 drew a flat colour, and this host must draw a neighbouring flat colour where exact2 blended an edge (`1231/pixels`). Six seeded pages, each one thing different, are refused.
-  - The plain painter draws controls in black on white with a one-pixel frame. It swaps ink and ground for keyboard focus.
-  - A switch shows its thumb on the left when off and on the right when on. Draw it with the frame's ink and clip. Keep the thumb and frame in the same batch when both are opaque and the clip is rectangular (`the_switch_thumb_follows_the_checked_state`).
-  - An open dialog is painted above the page, centred, over a wash; the page behind takes no key.
+  - A control the scene leaves to its host (a button, a field, a progress bar) is drawn plainly, as a small display's interface draws its own: black ink on white, a one pixel frame. The control the keys are on is shown with ink and ground swapped.
+  - The plain switch shows its thumb at the start when off and at the end when on. Draw it with the frame's ink and clip. Keep the thumb and frame in the same batch when both are opaque and the clip is rectangular (`the_switch_thumb_follows_the_checked_state`).
+  - An open dialog is painted above the page, centred, over a wash. The page behind takes no key.
+    Allocate the dialog stack when a dialog opens and the editor state when
+    a field gains focus. A session without either keeps neither record inline
+    (`unsplit_hello_keeps_its_storage`, including builds with `frames`).
 - **D4. A keypad.**
   - A device with a D-pad and no keyboard to type on, such as a handheld or a remote control, sends its keys as a keyboard's. The app gives the host the device's table: each key code with the key it is, an arrow, Ok, Back, or another key by the name UI Events gives it. The Flipper One's table is in its first app (D7): the D-pad as the arrows, its centre as Enter, Back as Backspace, Esc as `Escape`, and the other four soft keys as the letters the interface sends, `x`, `c`, `v` and `b`. Those are keys a chord of `aria-keyshortcuts` may name, so a soft key's label is a button with that chord, and Contract needs no new form.
   - With an automatic menu open, Back and Escape dismiss only the top menu. Consume repeats while the menu is open so holding a key cannot dismiss its parent.
@@ -170,7 +302,9 @@ These are the system interface's own rules, from its guide to writing an app (`d
   - Back dismisses an open dialog, else goes back one entry, else asks the system, through the hook the app gave the host, to take the app to the background (D8). Where it does, the app keeps running there; otherwise the key reports that the app ends (`1231/leave`). Escape that nothing answers dismisses an open dialog and closes nothing, as on a keyboard (D10).
 - **D5. Text.** One strike of one bitmap font, the public-domain font the panel's interface sets a selected row in, drawn at 16 CSS pixels with an 18 pixel line. Another font size is shown at the nearest whole multiple. The font is a BDF file compiled to a table at build (P18). One line breaker answers layout's measurement and breaks the painter's lines, so a measured line is the painted line.
   - Paint, align and wrap a label in the content box used for measurement. Snap its edges after applying the resolved border and padding. Keep the background and hit target on the outer box (`label_wraps_inside_its_border_when_only_the_padding_changes`).
-  - Feed each line to measurement and painting with the same trimmed width. Carry each glyph advance once, including trailing spaces before the next word. When a word breaks the line, discard the separator and carry the word's own advance. Compare the text and width against measuring each candidate in full across all five whitespace modes and exact fits (`seeded_line_advance_keeps_spaces_and_exact_breaks`).
+  - Select `bitmap-wrap` on a bitmap host that admits emergency breaks. This links the text engine’s grapheme tables. A build without them accepts omitted or literal `normal` and refuses any other `overflow-wrap` on a label before opening the plan, with the build option to enable them. A field draws its own text, so the `break-word` that Contract gives every `textarea` needs no tables. `panel-monitor` leaves the feature out, and its tests open one plan of each kind.
+  - For `overflow-wrap="break-word"` or `"anywhere"`, move a word that does not fit to the next line. If it still overflows, break it between grapheme clusters. Only `anywhere` lowers the intrinsic minimum. Keep `pre` and `nowrap` unbroken except for explicit breaks in `pre`. Break lines at the content width plus one sixty-fourth of a pixel, rounded to whole pixels, as measurement does (LLP 1186), because the snapped edges of a label can be a pixel nearer or farther apart (`seeded_fractional_boxes_break_where_layout_measured`). Use these same lines for the scroll index. Compare twelve letters at a five-letter width with explicit lines of five, five and two, including the position of the following label (`seeded_emergency_wrap_matches_line_breaks_and_the_following_row`).
+  - Feed each line to measurement and painting with the same trimmed width. Trim only ordinary spaces. The strike paints a fallback glyph for a nonbreaking space, so its advance counts even at the end of a line. Carry each glyph advance once, including trailing spaces before the next word. When a word breaks the line, discard the separator and carry the word's own advance. Compare the text and width against measuring each candidate in full across all five whitespace modes and exact fits (`seeded_line_advance_keeps_spaces_and_exact_breaks`).
 - **D6. The surface.** The frame goes to the compositor as shared memory (`wl_shm`, `xdg-shell`), two buffers in one pool. Each little-endian XRGB word already has the byte order the buffer needs. The write borrows the frame on little-endian hosts and converts the words on big-endian hosts. Only a released or unused buffer takes a write. The host draws when the compositor asks for a frame and not before, so an app whose output is slowed or hidden draws at that pace. A key is its Linux key code, whatever the keymap prints on it, since a keypad's table names those codes. A seat's devices come and go, and the host holds one object for each while the seat has it, so no key or press is heard twice. The binary links no C library but the system's.
   - Pair each Wayland proxy with the event type from its protocol module. The queue delivers events directly to the owning surface. Each handler keeps the user data type supplied when the proxy was created.
 - **D7. The first app.** `apps/panel-monitor` is the panel's System Monitor: a menu and four pages, readings from `/proc` and `/sys` through one Rust function, a timer that reads them each second, two graphs of the last two minutes that the app draws as pictures (D9), and the soft keys' labels as buttons. Its plan is compiled at build, so the binary holds no Contract compiler. It also holds what the Flipper One gives an app beyond the display (`apps/panel-monitor/src/flipper.rs`): the panel's size, its keypad's table (D4), and the system interface's keyboard and background (D8), which it gives the host before showing the session.
@@ -189,31 +323,72 @@ These are the system interface's own rules, from its guide to writing an app (`d
   picture so cropping keeps the same samples. When the widths match,
   each visible column maps directly to its source column.
 
+  Nearest sampling is the default. With `smooth-pictures`, a session
+  can register a still provider through `Host::smooth_pictures_with`.
+  Apps that supply pictures directly in a `View` can enable
+  `smooth-view-pictures` for both `paint` and `paint_native`.
+  When each destination pixel spans at least eight source pixels on
+  both axes, divide its footprint into eight rows and eight columns.
+  Average the 64 cell centres. When a centre falls on a source pixel
+  boundary, choose the pixel nearer the middle of the footprint so
+  alternating stripes keep both colours at a 16-fold reduction.
+  For smaller reductions and enlargements, use bilinear interpolation
+  at pixel centres, clamping at the edges. Both filters combine alpha and
+  premultiplied colour before opacity. Draw directly into clipped rows.
+  Keep pixel-for-pixel copies, `Frame::picture` and providers
+  registered through `pictures_with` on the nearest path.
+  [Check both axes, coverage and clipping](../host/linux/tests/pictures.rs).
+
+  Resolve each image's tint in its local colour scheme. A named role
+  follows the active palette. `currentColor` uses the computed text
+  colour or defaults to `CanvasText`. Mask the tint with the source
+  alpha before applying inherited opacity. High contrast shows a tint
+  in the colour that it gives to text: a link keeps its role, and every
+  other tint takes the text colour. Other uses of the same picture keep
+  their own colours. Drawing a picture directly with
+  `Frame::picture` preserves its supplied pixels.
+
 - **D10. A keyboard to type on.**
+  - Recognize `BrowserBack` in button shortcuts. Keep that key distinct from `Alt+ArrowLeft`. Both navigate back if no menu or handler takes the key.
+  - Match `BrowserForward` in button shortcuts. A button can also declare `Alt+ArrowRight`. Neither key has a default navigation action.
   - Recognize the [media key names](https://www.w3.org/TR/uievents-key/#keys-multimedia) `MediaPlay`, `MediaPause`, `MediaPlayPause`, `MediaTrackNext` and `MediaTrackPrevious` in button shortcuts. A platform can send them through the desktop keyboard path (LLP 1197 D1).
-  - A platform that owns live editing can read `TerminalNodeMeta` through the desktop host and supply the resulting draft with `Host::enter`. Keep native editing keys out of the shared typing path while that field has focus (LLP 1197 D2).
+  - A platform that owns live editing can read `TerminalNodeMeta` through the desktop host and supply the resulting draft with `Host::enter`. That editor applies the field's `maxlength`. Keep native editing keys out of the shared typing path while that field has focus (LLP 1197 D2).
   - A session says which keys its display's keyboard is: a keyboard to type on, which is how it boots, or a keypad (D4). Both arrive as Linux key codes.
   - A desktop `keydown` action receives the key name. Build the optional `KeyboardEvent` only when the handler declares it. Include the four modifier states and whether this is a repeat. The keypad supplies no modifiers.
   - A keyboard's key is named by the US key map copied from exact2's Linux host (`host/linux/src/keymap.rs`), with Shift as held. The modifiers are tracked by their own key codes, each side apart, so the names do not depend on the compositor's keymap. The keys held as the keyboard arrives at the app count, and all are let go as it leaves.
   - Escape, Browser Back and Alt+Left follow the keypad's menu rule (D4) before any page shortcut or `keydown` handler. Check both menu levels after each press and repeat with `cargo test -p exact-linux --test desktop desktop_escape_and_back_dismiss_one_menu_per_press`.
   - Otherwise a shown button whose `aria-keyshortcuts` names the chord with exactly the modifiers held takes it first. Next come the page's `keydown` handlers, then the key's default. While a field has focus, only Escape or a chord with Control or Meta can trigger a button shortcut. Enter and Space on a focused button are that button's and no other's chord.
   - The defaults are the web's. Tab moves the focus to the next stop in the page's order and Shift+Tab to the one before, around the ends, and scrolls it into view; a button with a key of its own is a stop here, as it is not for a keypad's arrows. A key that types joins the focused field's text at its end, and Backspace takes the last character. Enter and Space press the focused control, once for one hold. Escape dismisses an open dialog and otherwise does nothing: a window does not close on it. The Back key, and Alt with the left arrow, go one step back. The arrows scroll a line, Page Up and Page Down a port less a line, Home and End to the content's ends.
+  - A keyboard, the system's (D8) included, stops at a field's `maxlength`, counted in UTF-16 units. Only what it inserted into the text it started from is cut, on a character boundary, so a longer text that the app set can still be shortened (LLP 1172.015). A key that does not fit, or a keyboard that leaves the field's text as it was, sends the page no input (`typing_stops_at_a_fields_maxlength`, `the_keyboards_text_keeps_the_fields_maxlength`).
   - For a scroll key, start at the focused node and try its ancestors from nearest to farthest. Move only the first visible, non-inert scrollport with room in that direction. A sibling never takes over at an edge. Without a live focus, try the presented scrollports in paint order (`scroll_keys_skip_clipped_and_inert_panes_and_respect_direct_focus`).
-  - Use the scroller’s `ClipRect` to size a page and bring the focused control into view. Input and paint share one limit: the height in `ScrollExtent` minus the owner’s height (LLP 1172.023.000 R4). Nine 30-pixel buttons in a 100-pixel port travel 170 pixels with or without a border (`tab_scrolls_the_focus_into_view`).
+  - Use the scroller’s `ClipRect` to size a page and bring the focused control into view. A control taller than the port shows its start (`seeded_a_stop_taller_than_the_page_shows_its_start`). Input and paint share one limit: the height in `ScrollExtent` minus the owner’s height (LLP 1172.023.000 R4). Nine 30-pixel buttons in a 100-pixel port travel 170 pixels with or without a border (`tab_scrolls_the_focus_into_view`).
+  - When a resize puts the saved offset beyond that limit, start keys,
+    wheel turns, pans and reveals at the visible offset. Keep the saved
+    offset until the port moves so reversing the resize restores the
+    reading position (`wheel_starts_at_the_visible_position_after_resize`).
+    A `scroll` that follows its end keeps the shorter offset once the reader has left the end (LLP 1172.002.001 D4).
   - A field that takes each key as it is typed shows a caret at its text's end, and a text longer than the field is moved left to show it. On a keypad the system's keyboard types (D8), and a field shows none.
   - The bitmap painter measures back from the caret through the field width and one extra cell for ink that extends past its advance. It counts the displayed stars for a password. Placeholders and fields without a caret start at the left edge.
-  - The focus is shown where a key put it. A focus a pointer or a finger placed is not shown until a key is struck, but on a field, which always shows it.
+  - Show keyboard focus even when a key handler moves it and prevents the default action. After a click or tap, show focus only on a field until the next key other than a modifier. [Check the painted focus after each change](../host/linux/tests/pointer.rs).
   - Finish pending labels before marking focus in the rounded clip. Invert built-in faces. For an authored face, ask the native painter to mark focus. Its default is inversion. The Windows display draws a border (LLP 1197 D1).
   - The checks are exact2's keyboard and shortcut cases (`1231/typing`). The same key codes on a keypad type nothing, which is the seeded case.
 - **D11. A pointer and a finger.**
   - Aim clicks and taps at the presented frame (D2). Search controls from front to back at the point of contact. Skip controls whose computed `pointer-events` is `none` without changing keyboard order. A child can restore pointer input with `auto`. A disabled control still blocks the one below it. Nothing behind an open dialog takes input.
   - The pointer's button going down moves the focus to the control under it, or from everything when there is none; a disabled control leaves the focus where it is. The control is pressed when the button comes up still on it. Moving focus by pointer or touch requests a frame only if it changes the visible focus ring or caret. Other pending frame requests stand.
+  - A held click on a button or pressable box belongs to its generation and authored `id`. If either changes or the control disappears in any applied revision, cancel activation through release. Keep pointer capture, focus and the normal rules for grouping arrow keys. An unchanged target survives a handled key or a different shortcut. [Check a return to the same ID](../host/linux/tests/pointer.rs) and [a late reply](../host/linux/tests/answers.rs).
+  - Ignore nonfinite hit coordinates. With `drag-source`, a desktop presenter
+    can call `Host::take_drag_source` with the original point after recognizing
+    a drag. Require a current frame, a held press, the same topmost hit there
+    and a live offer (LLP 1263.003 D1). Only success takes the press.
+    [Check](../host/linux/tests/pointer.rs) that a lift cannot also click,
+    a changed ID cancels a held press and the offer survives a later edit.
+  - Queue the release point, held modifiers and click count on a completed primary click. Resolve action bindings before constructing a trailing `MouseEvent` (LLP 1190 C10). Use the current keyboard state unless the window supplies the modifiers with the release. A slider keeps its own release. A tap reports its lift with count one. Shortcuts and keyboard activation use plain `Press`.
   - A finger is a tap while it stays within the slop of where it came down, 8 pixels, which is Android's. A tap focuses and presses at its lift, and a drift that leaves the control inside the slop is still that control's tap. Past the slop the finger pans: the chosen scroller follows the finger from there, and the lift presses nothing.
   - For a wheel turn or the start of a pan, take the topmost scrollport at the pointer or where the finger came down. If it cannot move that way, try its ancestors from nearest to farthest. An overlapping sibling behind it never takes the movement (`wheel_pan_and_keys_chain_to_ancestors_not_overlapping_siblings`).
   - When one scrollport is under the pointer, a host can sample consecutive wheel turns at that point in one direction. Apply each delta to the preceding offset with the port’s bounds and report the final position once per sample (LLP 1172.002 E7). A stationary turn or an edge ends the sample. For overlapping ports take one turn at a time so a new frame can retarget the wheel. Check the handoff with `seeded_nested_wheel_retargets_each_turn_at_the_inner_limit`.
   - With a keypad a press on a field puts the system's keyboard up (D8); with a keyboard to type on, it only takes the focus.
   - The checks are exact2's touch cases (`1231/pointer`). A slop of none is the seeded case: a drifting tap then presses nothing.
-- **D12. A denser display.** The session is laid out and painted in the surface's own pixels. Where the compositor prefers more buffer pixels to each (`wl_surface.preferred_buffer_scale`), the frame is given with each pixel repeated as a square of that side, so an edge stays hard (`1231/scale`). The pointer's image is asked of the compositor by name (`cursor-shape-v1`).
+- **D12. A denser display.** The session is laid out and painted in the surface's own pixels. Where the compositor prefers more buffer pixels to each (`wl_surface.preferred_buffer_scale`), the frame is given with each pixel repeated as a square of that side, so an edge stays hard (`1231/scale`). On each pointer entry, ask the compositor for the default cursor by name (`cursor-shape-v1`). Where that protocol is absent, the panel and direct desktop hosts supply an image with the entry serial (`1231/pointer-image`). Load the nearest available arrow from the cursor theme on first entry, using a two-tone arrowhead if the theme has none. Keep its surface separate from the window so it can be reused without redrawing the application or changing its scale.
 
 ## 3. What does not hold yet
 
@@ -227,8 +402,8 @@ Each is a limit of this slice, stated so that no reader assumes otherwise.
 - **Text.** One font and one weight, ASCII only. A field's Return is not sent: text typed reaches the page's `input` handler and no `submit`.
 - **Typing.** A keyboard is read as a US keyboard whatever keymap the compositor holds, and there is no input method. A field is typed at its end: the caret does not move, and there is no selection and no clipboard. A `keydown` handler is given the key's name and not the modifiers held.
 - **Streams.** A stream is a call answered when there is more, which the page asks again. The answer can now come later; no app here streams yet.
-- **Input.** No horizontal scrolling. Tab and the D-pad skip a negative `tabindex` while allowing explicit focus. A box can opt in with `tabindex=0`. Tab follows page order even for a positive index. A key's release reaches no page: the engine has a door for `keydown` and none for `keyup`. A `keydown` handler cannot tell a repeat from a press.
-- **Pointer and touch.** Only the pointer's first button is read, and nothing is told that the pointer is over it. One finger is followed, and a scroller stops where the finger lifts. A control is hit by its box: a box that takes no input does not shield a control painted under it. Where the compositor lacks `cursor-shape-v1` the pointer keeps the image it came with.
+- **Input.** No horizontal scrolling. Tab and the D-pad skip a negative `tabindex` while allowing explicit focus. A box can opt in with `tabindex=0`. Tab goes to the positive indexes first, from the lowest, and then follows page order. It stops at a box with `tabindex` before the controls in it, which the D-pad does not. A key's release reaches no page: the engine has a door for `keydown` and none for `keyup`. A `keydown` handler cannot tell a repeat from a press.
+- **Pointer and touch.** Only the pointer's first button is read, and nothing is told that the pointer is over it. One finger is followed, and a scroller stops where the finger lifts. A control is hit by its box: a box that takes no input does not shield a control painted under it.
 - **Density.** A display is served at a whole multiple; a fraction is left to the compositor to scale.
 - **Settings rows.** A row that uses Left and Right to change a value needs a `keydown` handler that calls `preventDefault()` to keep those keys from moving focus (`session.rs`, `a_settings_row_changes_its_value_with_left_and_right`).
 - **Building.** A session boots with links that admit any plan, which links the evaluator and the style parser. A product's own links, an HTTP carrier, and packaging as the interface's app bundle are not built.

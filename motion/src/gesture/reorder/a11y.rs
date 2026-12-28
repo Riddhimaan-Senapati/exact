@@ -8,18 +8,10 @@ impl ReorderSession {
         now_s: f64,
         engine: &mut Engine,
     ) -> Vec<GestureProgramEvent> {
-        if self.phase() == ReorderPhase::Settling {
-            self.finish_to_idle(engine);
-        }
-        if self.phase() != ReorderPhase::Idle {
+        if !self.ready_to_lift(engine) {
             return Vec::new();
         }
-        let Some(handle) = self
-            .handles
-            .get(&handle_node)
-            .filter(|h| !h.disabled)
-            .cloned()
-        else {
+        let Some(handle) = self.handles.get(&handle_node).filter(|h| !h.disabled) else {
             return Vec::new();
         };
         let Some(list) = self.lists.get(&handle.list_node) else {
@@ -36,9 +28,11 @@ impl ReorderSession {
         if !slot.height.is_finite() || slot.height <= 0.0 {
             return Vec::new();
         }
-        let next_key = list.slots.get(pos + 1).map(|s| s.key.clone());
+        let origin_rect = list.slot_rect(pos);
+        let next_key = list.next_key(pos);
         let row_node = slot.row_node;
         self.active = Some(ActiveDrag {
+            axis: list.axis,
             pointer_id: None,
             grab: [0.0, 0.0],
             pointer: [0.0, 0.0],
@@ -48,15 +42,10 @@ impl ReorderSession {
             origin_key: slot.key.clone(),
             origin_index: slot.logical_index,
             origin_height: slot.height,
-            origin_rect: [
-                list.document_x,
-                list.document_y() + slot.y,
-                list.viewport_size[0],
-                slot.height,
-            ],
+            origin_rect,
             group: list.group.clone(),
             row_x: 0.,
-            before_drop: list.neighbors(&slot.key),
+            before_drop: list.neighbors(&slot.key, None),
             target_list_node: list.list_node,
             gap_resolved: false,
             target_before_key: next_key,
@@ -68,7 +57,11 @@ impl ReorderSession {
             settling: false,
             key_mode: true,
             fading_out: false,
+            whole: false,
+            companions: Vec::new(),
+            joined: 0,
         });
+        self.gather(engine);
         self.apply_preview_displacements(engine, now_s, None);
         vec![GestureProgramEvent::Haptic(HapticCue {
             node: row_node,
@@ -100,9 +93,7 @@ impl ReorderSession {
                 let others: Vec<&ReorderSlot> = target
                     .slots
                     .iter()
-                    .filter(|s| {
-                        !(target.list_node == drag.origin_list_node && s.key == drag.origin_key)
-                    })
+                    .filter(|s| !(target.list_node == drag.origin_list_node && drag.lifts(s)))
                     .collect();
                 let at_end_allowed = target.end_mounted();
                 let cur_idx = match &drag.target_before_key {
@@ -152,7 +143,7 @@ impl ReorderSession {
                 next_before = dest
                     .slots
                     .iter()
-                    .find(|s| !(next_list == drag.origin_list_node && s.key == drag.origin_key))
+                    .find(|s| !(next_list == drag.origin_list_node && drag.lifts(s)))
                     .map(|s| s.key.clone());
             }
         }
@@ -180,7 +171,9 @@ impl ReorderSession {
         } else {
             [0., 0.]
         };
-        Some([drag.origin_rect[0] + dx, drag.origin_rect[1] + dy])
+        let [x, y, ..] = drag.axis.rect(drag.origin_rect);
+        let [dx, dy] = drag.axis.screen(dx, dy);
+        Some([x + dx, y + dy])
     }
 
     /// Commits the active keyboard reorder session (`Space` / `Enter`).
@@ -198,7 +191,7 @@ impl ReorderSession {
             return self.cancel(now_s, engine);
         }
         drag.key_mode = false;
-        let evs = self.commit_or_settle_drop(now_s, engine);
+        let evs = self.commit_or_settle_drop(now_s, engine, false);
         if self.phase() == ReorderPhase::Settling {
             self.finish_to_idle(engine);
         }
@@ -233,28 +226,16 @@ impl ReorderSession {
     ) -> Option<(&'a ReorderListDesc, Option<&'a str>)> {
         let slot = &list.slots[pos];
         match action {
-            ReorderStepAction::MoveUp => {
-                let previous = list.slots.get(pos.checked_sub(1)?)?;
-                (previous.logical_index + 1 == slot.logical_index)
-                    .then_some((list, Some(previous.key.as_str())))
-            }
-            ReorderStepAction::MoveDown => {
-                let next = list.slots.get(pos + 1)?;
-                if next.logical_index != slot.logical_index + 1 {
-                    return None;
-                }
-                if next.logical_index + 1 == list.total_count {
-                    return Some((list, None));
-                }
-                let after = list.slots.get(pos + 2)?;
-                (after.logical_index == next.logical_index + 1)
-                    .then_some((list, Some(after.key.as_str())))
+            ReorderStepAction::MoveUp | ReorderStepAction::MoveDown => {
+                Some((list, action.adjacent(&list.slots, pos, list.total_count)?))
             }
             ReorderStepAction::MoveToList(node) => {
                 let group = list.group.as_deref()?;
                 let dest = self.lists.get(&node)?;
                 if dest.list_node == list.list_node
+                    || dest.axis != list.axis
                     || dest.group.as_deref() != Some(group)
+                    || slot.selected && !dest.several
                     || dest.slots.iter().any(|s| s.key == slot.key)
                 {
                     return None;
@@ -309,16 +290,85 @@ impl ReorderSession {
         }
         let commit = GestureCommit {
             node: target.list_node,
-            kind: GestureCommitKind::ReorderDrop(Box::new(ReorderDropCommit {
-                item_key: list.slots[pos].key.clone(),
-                before_key: before.map(str::to_owned),
-                from_list_id: list.list_id.clone(),
-                to_list_id: target.list_id.clone(),
-            })),
+            kind: drop_kind(&list.slots[pos], before, &list.list_id, &target.list_id)?,
         };
-        if !commit.is_valid() {
+        Some(GestureProgramEvent::Commit(commit))
+    }
+}
+
+fn drop_kind(
+    row: &ReorderSlot,
+    before: Option<&str>,
+    from: &str,
+    to: &str,
+) -> Option<GestureCommitKind> {
+    let kind = GestureCommitKind::ReorderDrop(Box::new(ReorderDropCommit {
+        copy: false,
+        item_key: row.key.clone(),
+        before_key: before.map(str::to_owned),
+        from_list_id: from.to_owned(),
+        to_list_id: to.to_owned(),
+    }));
+    kind.is_valid().then_some(kind)
+}
+
+impl ReorderStepAction {
+    /// Resolve one move in a single list without starting an interactive gesture.
+    /// The host supplies the enabled, visible handle's row and the mounted slots
+    /// in logical order. A missing neighbor cannot stand in for the end of a list.
+    pub fn in_list(
+        self,
+        list_id: &str,
+        total_count: usize,
+        slots: &[ReorderSlot],
+        row_node: u64,
+    ) -> Option<GestureCommitKind> {
+        if has_duplicate_keys(slots) {
             return None;
         }
-        Some(GestureProgramEvent::Commit(commit))
+        let pos = slots.iter().position(|slot| slot.row_node == row_node)?;
+        let before = self.adjacent(slots, pos, total_count)?;
+        drop_kind(&slots[pos], before, list_id, list_id)
+    }
+
+    fn adjacent(self, slots: &[ReorderSlot], pos: usize, count: usize) -> Option<Option<&str>> {
+        if slots[pos].logical_index >= count {
+            return None;
+        }
+        let stays = |i: usize| !slots[pos].moves_with(&slots[i]);
+        // The next row that stays, or `Some(None)` at the end of the list.
+        let after = |mut i: usize| loop {
+            if slots[i].logical_index + 1 >= count {
+                return Some(None);
+            }
+            let next = slots.get(i + 1)?;
+            if next.logical_index != slots[i].logical_index + 1 {
+                return None;
+            }
+            i += 1;
+            if stays(i) {
+                return Some(Some(i));
+            }
+        };
+        match self {
+            Self::MoveUp => {
+                let mut i = pos;
+                loop {
+                    let previous = slots.get(i.checked_sub(1)?)?;
+                    if previous.logical_index + 1 != slots[i].logical_index {
+                        return None;
+                    }
+                    i -= 1;
+                    if stays(i) {
+                        return Some(Some(&previous.key));
+                    }
+                }
+            }
+            Self::MoveDown => {
+                let next = after(pos)??;
+                Some(after(next)?.map(|i| slots[i].key.as_str()))
+            }
+            Self::MoveToList(_) => None,
+        }
     }
 }

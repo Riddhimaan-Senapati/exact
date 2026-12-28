@@ -5,6 +5,13 @@ func hasMacStatusItems(_ host: SessionView) -> Bool {
   return macAccessory ? status.reachable : !status.items.isEmpty
 }
 
+/// The menu bar shows this button, so no window of the app does.
+func macInStatusBar(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
+  guard let _: ExactSceneMenuCommand = snapshot.row(id, .menucommand) else { return false }
+  let (placement, _, _) = decodeLenPrefixed3(snapshot.sideText(id, .menucommand))
+  return placement.split(whereSeparator: \.isWhitespace) == ["status"]
+}
+
 func macStatusButton(_ host: SessionView, _ id: UInt32) -> NSStatusBarButton? {
   let status = (host.menuHostStorage as? MacMenuHost)?.statusStorage as? MacStatusItems
   return status?.items[id]?.button
@@ -39,33 +46,26 @@ func syncMacStatusItems(
 }
 
 final class MacStatusItems: NSObject {
-  private weak var host: SessionView?
+  private let tracking = MacStatusTracking()
+  fileprivate weak var host: SessionView?
   private(set) var reachable = false
-  private let quitTitle: String? = {
+  private lazy var quitTitle: String? = {
     guard macAccessory else { return nil }
-    let info = Bundle.main
-    let removed = info.object(forInfoDictionaryKey: "ExactMenuRemove") as? String ?? ""
+    let removed = Bundle.main.object(forInfoDictionaryKey: "ExactMenuRemove") as? String ?? ""
     guard !removed.split(whereSeparator: \.isWhitespace).contains("status-quit") else { return nil }
-    let name =
-      info.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
-      ?? ProcessInfo.processInfo.processName
-    return "Quit \(name)"
+    return macAppMenuTitle("Quit")
   }()
   private(set) var items: [UInt32: NSStatusItem] = [:]
-  private(set) var observed = Set<UInt32>()
-  private var sources: [UInt32: NSView] = [:]
+  fileprivate(set) var observed = Set<UInt32>()
   private var generations: [UInt32: UInt32] = [:]
 
   func remove(except keep: Set<UInt32>) {
     for (id, item) in items where !keep.contains(id) {
+      _ = tracking.sync(self, item, id, nil)
       item.menu = nil
       item.button?.target = nil
       item.button?.action = nil
       NSStatusBar.system.removeStatusItem(item)
-      if let source = sources.removeValue(forKey: id), host?.views[id] === source {
-        source.isHidden = false
-        host?.keyViewLoopDirty = true
-      }
       items[id] = nil
       generations[id] = nil
     }
@@ -81,11 +81,6 @@ final class MacStatusItems: NSObject {
       observed.formUnion(snapshot.subtree([id]))
       guard let node = snapshot.node(id), node.width > 0 || node.height > 0 else { continue }
       keep.insert(id)
-      if let source = host.views[id], !source.isHidden {
-        source.isHidden = true
-        sources[id] = source
-        host.keyViewLoopDirty = true
-      }
       if items[id] == nil {
         let background = ProcessInfo.processInfo.arguments.contains("--exact-background")
         let item = NSStatusBar.system.statusItem(
@@ -106,7 +101,10 @@ final class MacStatusItems: NSObject {
       item.menu = menu
       button.isEnabled = command.enabled
       if command.enabled { reachable = true }
-      if menu == nil {
+      if tracking.sync(self, item, id, snapshot) {
+        button.target = nil
+        button.action = nil
+      } else if menu == nil {
         button.target = self
         button.action = #selector(press(_:))
       }
@@ -115,11 +113,9 @@ final class MacStatusItems: NSObject {
   }
 
   private func makeMenu(_ snapshot: Snapshot, _ id: UInt32) -> NSMenu? {
-    guard let inv: ExactSceneInvocation = snapshot.row(id, .invocation),
-      inv.command == 4 || inv.command == 6, snapshot.role(inv.target) == .menu
-    else { return nil }
-    observed.formUnion(snapshot.subtree([inv.target]))
-    let rows = collectAppContextMenuItems(snapshot, inv.target)
+    guard let target = macSubmenu(snapshot, id) else { return nil }
+    observed.formUnion(snapshot.subtree([target]))
+    let rows = collectAppContextMenuItems(snapshot, target)
     guard quitTitle != nil || !rows.isEmpty else { return nil }
     let menu = NSMenu()
     menu.autoenablesItems = false
@@ -129,13 +125,13 @@ final class MacStatusItems: NSObject {
         continue
       }
       guard let node = snapshot.node(row.nodeId) else { continue }
-      let item = menu.addItem(
-        withTitle: row.title, action: #selector(selectRow(_:)), keyEquivalent: "")
+      let item = row.item(#selector(selectRow(_:)))
+      menu.addItem(item)
       item.target = self
+      item.tag = Int(row.nodeId)
       item.representedObject = (id, row.nodeId, node.generation)
-      item.state = row.checked ? .on : .off
-      item.isEnabled = row.enabled
     }
+    macMenuPalettes(snapshot, target, menu)
     if let quitTitle {
       if menu.items.last?.isSeparatorItem == false { menu.addItem(.separator()) }
       let item = menu.addItem(
@@ -146,7 +142,7 @@ final class MacStatusItems: NSObject {
     return menu
   }
 
-  @objc private func press(_ sender: NSStatusBarButton) {
+  @objc func press(_ sender: NSStatusBarButton) {
     guard let host, let id = UInt32(exactly: sender.tag) else { return }
     host.flushPendingFocusOut()
     guard !host.retired, let item = items[id], item.button === sender, item.menu == nil,
@@ -161,7 +157,13 @@ final class MacStatusItems: NSObject {
       let (id, row, generation) = sender.representedObject as? (UInt32, UInt32, UInt32)
     else { return }
     host.flushPendingFocusOut()
-    guard !host.retired, let item = items[id], let menu = item.menu, sender.menu === menu,
+    guard !host.retired, let item = items[id], let menu = item.menu else { return }
+    if sender.menu !== menu {
+      guard #available(macOS 14, *), sender.menu?.presentationStyle == .palette,
+        sender.menu?.supermenu === menu
+      else { return }
+    }
+    guard
       item.button?.isEnabled == true, sender.isEnabled,
       host.snapshot?.acceptsTarget(row, generation: generation) == true
     else { return }

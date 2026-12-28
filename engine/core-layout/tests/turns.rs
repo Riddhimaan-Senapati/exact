@@ -221,6 +221,12 @@ mod out_of_order {
                     .set_intrinsic_size(stage.texts[0], Some((1., 2.)));
             },
         );
+        refused(
+            "`set_native_baseline` before the unmount is finished",
+            || {
+                let _ = stage.driver.set_native_baseline(stage.texts[0], Some(1.));
+            },
+        );
         refused("`set_table_span` before the unmount is finished", || {
             let _ = stage.driver.set_table_span(stage.texts[0], false, Some(2));
         });
@@ -582,6 +588,33 @@ fn the_driver_restores_wide_child_order() {
 }
 
 #[test]
+fn boxes_beside_the_parts_of_a_table_move_among_themselves() {
+    use exact_core::layout_seam::{LayoutDriver, LayoutKind::*};
+    use exact_core::SlotId;
+
+    for in_row in [false, true] {
+        let mut stage = Stage::new();
+        stage.driver.begin();
+        let mut mount = |parent, kind| stage.mount(Some(parent), kind, &Default::default(), "");
+        let table = mount(SlotId::initial(1), Table);
+        let row = mount(table, TableRow);
+        let parent = if in_row { row } else { table };
+        let [first, second] = [(); 2].map(|()| mount(parent, Container));
+        for moved in [false, true] {
+            if moved {
+                stage.driver.place_before(first, parent, None).unwrap();
+            }
+            stage.flush(1);
+            let index = |slot| {
+                let (job, key) = stage.driver.solver_box(slot).unwrap();
+                job.tree().child_index(key)
+            };
+            assert_eq!(index(first) > index(second), moved, "in a row: {in_row}");
+        }
+    }
+}
+
+#[test]
 fn a_long_ascii_run_uses_byte_offsets_for_graphemes() {
     for scalars in [8192, 65_536] {
         let world = worlds::shifted(scalars);
@@ -695,8 +728,8 @@ fn isolated_rows_reuse_question_storage_after_rollback() {
         // Each attempt mints fresh fragment ids for the same geometry.
         let changes: Vec<_> = result
             .receipts
-            .into_iter()
-            .map(|(node, root, r)| (node, root, r.base_root, r.ops))
+            .iter()
+            .map(|(node, root, r)| (*node, *root, r.base_root, r.ops.clone()))
             .collect();
         assert_eq!(changes.len(), rows);
         if let Some(prior) = &previous {

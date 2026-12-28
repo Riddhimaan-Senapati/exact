@@ -43,7 +43,9 @@ impl Rows {
             // its turn may close still hold their charges: a crossing there is decided by a
             // whole render, which visits every window as the turn leaves it.
             if let Some(hook) = program.hook {
-                if hook.borrow().before_kept(p, parent, scope, turn).is_err() {
+                let at = Some(n.rows.before);
+                let before = hook.borrow().before_kept(p, parent, at, scope, turn);
+                if before.is_err() {
                     whole = true;
                     break;
                 }
@@ -155,15 +157,7 @@ impl Rows {
             }
             let keyed = kept.keyed();
             let (r, nested) = program.render(
-                p,
-                (self.region, &self.path, &self.context),
-                scope,
-                previous,
-                writes,
-                &mut fresh,
-                &keyed,
-                index,
-                self.nest,
+                p, self, scope, previous, writes, &mut fresh, &keyed, index, 0,
             )?;
             turn.table_work().count(|c| {
                 c.rows_rendered += r.nodes.len() as u64;

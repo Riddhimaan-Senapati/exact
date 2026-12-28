@@ -51,13 +51,15 @@ extension ExactSceneTransitionTiming {
 }
 
 extension CABasicAnimation {
-  fileprivate func reverses(to target: Any) -> Bool {
+  func reverses(to target: Any) -> Bool {
     let start = value(forKey: "exactStart") ?? fromValue
     return (start as? NSObject)?.isEqual(target) == true
   }
+}
 
+extension CAAnimation {
   // Use the old curve, including overshoot that opacity clamps at presentation.
-  fileprivate func progress(at now: CFTimeInterval) -> Double {
+  func progress(at now: CFTimeInterval) -> Double {
     guard !(self is CASpringAnimation), duration > 0 else { return 1 }
     let x = (now - beginTime) / duration
     if x <= 0 { return 0 }
@@ -126,7 +128,7 @@ extension CABasicAnimation {
     self.owner = nil
   }
 
-  func painted(_ target: CALayer, reduced: Bool) {
+  func painted(_ target: CALayer, reduced: Bool, still: Bool = false) {
     let shape = target as? CAShapeLayer
     let end = shape == nil ? target.backgroundColor : shape?.fillColor
     defer {
@@ -153,7 +155,7 @@ extension CABasicAnimation {
       }
       return
     }
-    guard timing.duration + timing.delay > 0 else {
+    guard !still, timing.duration + timing.delay > 0 else {
       cancel()
       return
     }
@@ -170,4 +172,27 @@ extension CABasicAnimation {
     if timing.duration == 0 { animation.beginTime = now }
     target.add(animation, forKey: Self.key)
   }
+}
+
+/// The rows that cross another retained row. A new window, spacers and
+/// corrected estimates preserve the order.
+func crossingRows(
+  _ old: [UInt32], _ next: some Collection<UInt32>, isRow: (UInt32) -> Bool
+) -> Set<UInt32> {
+  guard !old.elementsEqual(next) else { return [] }
+  var rank = [UInt32: Int]()
+  for (index, id) in old.enumerated() where isRow(id) { rank[id] = index }
+  let kept = next.compactMap { id in rank[id].map { (id, $0) } }
+  var moved = Set<UInt32>()
+  var high = -1
+  for (id, index) in kept {
+    if index < high { moved.insert(id) }
+    high = max(high, index)
+  }
+  var low = old.count
+  for (id, index) in kept.reversed() {
+    if index > low { moved.insert(id) }
+    low = min(low, index)
+  }
+  return moved
 }

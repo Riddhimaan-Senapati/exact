@@ -4,6 +4,7 @@ extension ExactMacAppDelegate {
     guard let window, let host = sessionView, macCoreOffMain == expectsWorker else {
       fatalError("wrong session")
     }
+    precondition(NSApp.servicesMenu == nil, "launch waited for the Services menu")
     func find(_ name: String) -> UInt32? { host.testIds.first { $0.value == name }?.key }
     func text(_ name: String) -> String? { find(name).flatMap { host.snapshot?.text($0) } }
     func until(_ label: String, _ ready: () -> Bool) {
@@ -40,16 +41,11 @@ extension ExactMacAppDelegate {
       words.append((65, mode - 3))
       host.applyMacHostCommands(words)
     }
-    func flushSelection() {
-      var sampled = false
-      DispatchQueue.main.async { sampled = true }
-      until("selection sample") { sampled }
-    }
-    func inspect(_ expected: String) {
-      flushSelection()
+    func inspect(_ expected: NSRect) {
+      let answer = [expected.minX, expected.minY, expected.width, expected.height]
+        .map { "\(Int($0.rounded()))" }.joined(separator: " ")
       press("inspect")
-      until("range visibility \(expected)") { text("visible") == expected }
-      flushSelection()
+      until("a range at \(answer), not \(text("visible") ?? "-")") { text("visible") == answer }
     }
     until("mount") { find("draft") != nil }
     window.layoutIfNeeded()
@@ -86,11 +82,14 @@ extension ExactMacAppDelegate {
         && text("selected") == "a🌊!"
     }
     let outer = host.views[find("outer")!] as! NSScrollView
-    inspect("yes")
+    // The box follows the scroll view, also past its edge.
+    let box = host.rangeFrame(find("line")!, host.snapshot!.node(find("line")!)!.generation, wave)!
+    precondition(box.width > 0 && box.minY > 0)
+    inspect(box)
     outer.contentView.scroll(to: NSPoint(x: 0, y: 80))
-    inspect("no")
+    inspect(box.offsetBy(dx: 0, dy: -80))
     outer.contentView.scroll(to: .zero)
-    inspect("yes")
+    inspect(box)
     press("mask")
     until("unfocused password") { secure.stringValue == "ax" }
     precondition(field.activeEditor?.selectedRange() == wave)
@@ -110,8 +109,13 @@ extension ExactMacAppDelegate {
     command("scalar", NSRange(location: 1, length: 1), "K\r\n", 4)
     precondition(scalar.draftText == "aKcde" && scalar.lastAuthoredValue == "abcde")
     precondition(text("visits") == "CBB")
+    let edits = scalar.activeEditor!.undoManager!
     precondition(window.makeFirstResponder(area))
     until("scalar commit before blur") { text("visits") == "CBBSB" && text("scalar") == "aKcde" }
+    // A replacement without the focus makes the ranges of the earlier edit stale.
+    precondition(edits.canUndo)
+    command("scalar", NSRange(location: 0, length: 5), "z", 4)
+    precondition(scalar.stringValue == "z" && !edits.canUndo && !edits.canRedo)
     press("twice")
     until("both replacements") {
       text("line") == "axy" && field.draftText == "axy" && macEditsSettled(host)
@@ -132,14 +136,105 @@ extension ExactMacAppDelegate {
     precondition(area.hasMarkedText() && area.string == composing && area.markedRange() == marked)
     area.insertText("🌊", replacementRange: marked)
     precondition(area.string == "a🌊éz")
+    // AppKit offers a service the selection of the key window's first responder. It asks that
+    // responder to accept a replacement too when the service returns text.
+    until("services") { NSApp.servicesMenu != nil }
+    let appMenu = NSApp.mainMenu!.items[0].submenu!
+    precondition(NSApp.servicesMenu === appMenu.item(withTitle: "Services")?.submenu)
+    let plain = NSPasteboard.PasteboardType("NSStringPboardType")
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    func serves(_ view: NSTextView, _ selected: String, replaces: Bool) -> Bool {
+      board.clearContents()
+      return view.validRequestor(forSendType: plain, returnType: nil) as? NSTextView === view
+        && (view.validRequestor(forSendType: plain, returnType: plain) != nil) == replaces
+        && view.writeSelection(to: board, types: [plain])
+        && board.string(forType: .string) == selected
+    }
+    precondition(reader.validRequestor(forSendType: plain, returnType: nil) == nil)
+    area.setSelectedRange(wave)
+    reader.setSelectedRange(first)
+    guard serves(area, "🌊", replaces: true), serves(reader, "a", replaces: false) else {
+      fatalError("a service would take the wrong text or replace read-only text")
+    }
+    board.clearContents()
+    precondition(board.setString("波", forType: .string) && area.readSelection(from: board))
+    until("service replacement") { area.string == "a波éz" && text("draft") == "a波éz" }
+    area.undo(nil)
+    until("service undo") { area.string == "a🌊éz" && text("draft") == "a🌊éz" }
     reader.setSelectedRange(wave)
     until("read") { text("reading") == "🌊" }
+    let excerpt = host.views[find("excerpt")!] as! NSScrollView
+    excerpt.contentView.scroll(to: NSPoint(x: 0, y: 26))
+    reader.textLayoutManager?.textViewportLayoutController.layoutViewport()
+    reader.selectAll(nil)
+    until("read all") { text("reading") == "a🌊z\nmid\u{2028}end" }
+    guard text("fragments") == "0:12:1" else {
+      fatalError("expected only the middle line, got \(text("fragments") ?? "-")")
+    }
+    reader.setSelectedRange(wave)
+    until("read above the clip") { text("reading") == "🌊" }
+    precondition(text("fragments") == "1:3:0")
+    // One reader holds every run of a paragraph, and a link among them keeps its press.
+    let mixed = host.views[find("mixed")!] as! SceneTextView
+    guard let runs = MacParagraph.reader(mixed), runs.string == "Read the docs today"
+    else { fatalError("missing reader for nested runs") }
+    func hit(_ word: String) -> NSView? {
+      let range = (runs.string as NSString).range(of: word)
+      let glyphs = window.convertFromScreen(
+        runs.firstRect(forCharacterRange: range, actualRange: nil))
+      let center = NSPoint(x: glyphs.midX, y: glyphs.midY)
+      return mixed.hitTest(mixed.superview!.convert(center, from: nil))
+    }
+    func isBold(_ word: String) -> Bool {
+      let at = (runs.string as NSString).range(of: word).location
+      let font = runs.textStorage?.attribute(.font, at: at, effectiveRange: nil) as? NSFont
+      return font?.fontDescriptor.symbolicTraits.contains(.bold) == true
+    }
+    guard hit("Read") === runs, hit("docs") is SceneLinkTextView, hit("today") === runs
+    else { fatalError("a press reached the wrong run") }
+    precondition(isBold("today") && !isBold("Read"))
+    runs.selectAll(nil)
+    until("read the runs") { text("reading") == "Read the docs today" }
+    precondition(serves(runs, "Read the docs today", replaces: false))
+    press("extend")
+    until("another run") { runs.string == "Read the docs today or later" }
+    guard MacParagraph.reader(mixed) === runs, hit("docs") is SceneLinkTextView,
+      hit("later") is SceneLinkTextView, hit("today") === runs
+    else { fatalError("the new run changed the reader") }
+    guard runs.selectedRange() == NSRange(location: 0, length: 19) else {
+      fatalError("append lost the selection")
+    }
     let caret = area.selectedRange()
+    var clears = 0
+    let center = NotificationCenter.default
+    let observer = center.addObserver(
+      forName: Notification.Name("exact.documentSelectionCleared"), object: window, queue: nil
+    ) { _ in
+      MainActor.assumeIsolated {
+        precondition(reader.selectedRange().length == 0 && runs.selectedRange().length == 0)
+        clears += 1
+      }
+    }
+    defer { center.removeObserver(observer) }
     press("clear")
     until("clear") { reader.selectedRange().length == 0 && text("reading") == "" }
     precondition(area.selectedRange() == caret)
+    guard clears == 1 else {
+      fatalError("expected one document selection notification, got \(clears)")
+    }
+    func checkArticle(_ order: [MacParagraph]) {
+      for paragraph in order {
+        let group = paragraph.accessibilitySharedTextUIElements() as? [MacParagraph]
+        precondition(group == order, "wrong article order")
+      }
+    }
+    let middle = MacParagraph.reader(host.views[find("middle")!] as! SceneTextView)!
+    checkArticle([reader, middle, runs])
     press("toggle")
     until("removed") { find("draft") == nil }
+    checkArticle([reader, runs])
+    precondition(middle.accessibilitySharedTextUIElements()?.isEmpty != false)
     press("toggle")
     until("reused") { find("draft") != nil }
     let next = (host.views[find("draft")!] as! SceneTextAreaScroll).textArea
@@ -164,5 +259,17 @@ extension ExactMacAppDelegate {
     rich.undo(nil)
     precondition(rich.editSource == source, "attachment editor undo")
     until("attachment undo") { rich.editSource == source && text("rich") == source }
+    rich.setSelectedRange(NSRange(location: 3, length: 1))
+    let link = NSEvent.keyEvent(
+      with: .keyDown, location: .zero, modifierFlags: .command,
+      timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+      context: nil, characters: "k", charactersIgnoringModifiers: "k", isARepeat: false, keyCode: 40
+    )!
+    precondition(rich.performKeyEquivalent(with: link))
+    let linked = String(source.dropLast(2)) + "[x]()y"
+    until("link destination after attachment") {
+      text("rich") == linked && text("imageEdit") == "\(end + 4):\(end + 4)"
+        && text("imageSelection") == "\(end + 4):\(end + 4):\(linked)"
+    }
   }
 }

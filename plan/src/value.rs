@@ -403,6 +403,9 @@ impl Value {
         }
     }
 
+    /// Bump when the canonical bytes or their interpretation change.
+    pub const ENCODING_VERSION: u32 = 1;
+
     /// Canonical encoding into `w`: a tag byte then the payload.
     pub fn encode(&self, w: &mut Writer) {
         w.extend_with(|buf| self.encode_into(buf));
@@ -887,9 +890,9 @@ fn shallow_eq(a: &Value, b: &Value) -> bool {
 }
 
 impl Plan {
-    /// Only persisted root values need a preference store.
+    /// Persisted root values and a chosen language need a preference store.
     pub fn root_settings_required(&self) -> bool {
-        self.slots.iter().any(|s| s.persist && s.owner.is_none())
+        self.slots.iter().any(|s| s.persist && s.owner.is_none()) || self.chooses_locale()
     }
 
     /// Find a record field's position by name within a record type.

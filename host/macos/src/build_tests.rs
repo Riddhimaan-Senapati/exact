@@ -1,3 +1,7 @@
+#[path = "build_bundle_tests.rs"]
+mod bundle;
+#[path = "relay_tests.rs"]
+mod relay;
 use super::compiler_work_dir;
 use std::{fs, os::unix::fs::symlink};
 
@@ -34,26 +38,38 @@ fn seeded_non_utf8_work_path_reports_the_fix() {
 }
 
 #[test]
-fn seeded_shared_development_host_links_no_playback_controls() {
-    let shared = crate::select::dynamic_dev_selection(crate::DEFAULT_MIN_OS);
-    assert!(shared.video && !shared.video_controls);
-    assert!(!shared.capabilities().contains("video_controls"));
-    let work = std::path::Path::new("/work");
-    let shared_sources = super::host_sources(&shared, work, false);
-    assert!(shared_sources
-        .iter()
-        .any(|p| p.ends_with("VideoView.swift")));
-    assert!(!shared_sources
-        .iter()
-        .any(|p| p.ends_with("VideoControls.swift")));
-    let shared_frameworks = super::frameworks(&shared);
-    assert!(shared_frameworks.iter().any(|f| f == "AVFoundation"));
-    assert!(!shared_frameworks.iter().any(|f| f == "AVKit"));
-    let (_, links) = super::emit_links(&shared);
-    assert!(
-        links.contains("func presentMacVideoControls(_ view: SceneVideoView, _ shown: Bool) {}")
-    );
-    assert!(!links.contains("presentPlaybackControls"));
+fn images_video_and_file_drags_select_the_app_file_reader() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let config = super::MacosAppConfig::defaults_for("Saved");
+    for (element, expected) in [
+        ("text \"Hi\"", 0),
+        (r#"audio src="app:/data/chapter.wav" paused=true playbackRate=1.25"#, 1),
+        ("link href=\"/\" draggable=true dataTransfer=DataTransfer(text=\"Hi\"):\n      text \"Hi\"", 0),
+        ("link href=\"/\" draggable=true dataTransfer=DataTransfer(files=[\"app:/tmp/a\"], names=[\"A\"]):\n      text \"A\"", 1),
+        ("image \"app:/data/photo.jpg\" alt=\"\" width=32 height=32", 1),
+        ("video src=\"app:/data/clip.mp4\" width=32 height=32", 1),
+    ] {
+        let source = format!("component App:\n  view:\n    {element}\n");
+        fs::write(dir.join("app.contract"), source).unwrap();
+        let compiled = super::compile_presented_app(dir, None, false).unwrap();
+        let mut selected = super::select_for_plan(&compiled.plan, &config, true);
+        let audio = element.starts_with("audio");
+        assert_eq!(selected.archive_plan.playback.audio, audio);
+        assert!(!selected.archive_plan.playback.audio_reports);
+        assert_eq!(
+            super::frameworks(&selected).iter().any(|f| f == "AVFoundation"),
+            audio || element.starts_with("video")
+        );
+        for pictures in [false, true] {
+            selected.source_pictures = pictures;
+            let readers = super::host_sources(&selected, dir, false)
+                .iter()
+                .filter(|p| p.ends_with("ExactAppFiles.swift"))
+                .count();
+            assert_eq!(readers, expected, "{element}, pictures={pictures}");
+        }
+    }
 }
 
 #[test]
@@ -74,7 +90,7 @@ fn video_controls_require_a_dedicated_development_host() {
             ),
         )
         .unwrap();
-        let compiled = super::compile_presented_app(dir, None).unwrap();
+        let compiled = super::compile_presented_app(dir, None, false).unwrap();
         for release in [false, true] {
             let selected = super::select_for_plan(&compiled.plan, &config, release);
             let sources = super::host_sources(&selected, dir, false);
@@ -106,7 +122,148 @@ fn video_controls_require_a_dedicated_development_host() {
 }
 
 #[test]
-fn origin_build_reports_audio_and_only_the_videos_that_request_controls() {
+fn seeded_workspace_and_popover_readers_match_the_release_archive() {
+    let backdrop = include_str!("../../../apple/tool/tests/alerts/backdrop.contract");
+    let modal = "component App:\n  view:\n    dialog popover=\"manual\" id=\"review\" aria-label=\"Review\":\n      text \"Review\"";
+    let panel = include_str!("../tests/menus/sides.contract");
+    let named = include_str!("../tests/menus/anchors.contract");
+    let words = include_str!("../tests/words/app.contract");
+    let config =
+        super::MacosAppConfig::parse_json(include_str!("../tests/words/app.json"), "Words")
+            .unwrap();
+    let hello = super::MacosAppConfig::defaults_for("Hello");
+    let no_action = words.replace(" dblclick=edit(w.id)", "");
+    let reading = " -exact-type-select=w.reading";
+    for (source, settings, activation, type_select) in [
+        (
+            include_str!("../../../apps/hello/app.contract"),
+            &hello,
+            false,
+            false,
+        ),
+        (&no_action.replace(reading, ""), &config, false, false),
+        (&words.replace(reading, ""), &config, true, false),
+        (&no_action, &config, false, true),
+        (words, &config, true, true),
+        (backdrop, &hello, false, false),
+        (modal, &hello, false, false),
+        (panel, &hello, false, false),
+        (named, &hello, false, false),
+    ] {
+        let plan = contract::compile(source).unwrap();
+        let (selected, args) = super::preview_recipe_args(&plan, settings, true).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let work = tmp.path();
+        let links = crate::links::emit_with_updates(&selected, true, false, true);
+        super::write_host_headers(work, &selected, links, false).unwrap();
+        let read = |file| fs::read_to_string(work.join(file)).unwrap();
+        let workspace = settings.workspace.is_some();
+        assert_eq!(work.join("Workspace.swift").exists(), workspace);
+        if workspace {
+            let table = read("Workspace.swift");
+            assert_eq!(table.contains("func activateRow("), activation);
+            assert_eq!(table.contains("typeSelectStringFor"), type_select);
+            let links = read("Links.swift");
+            assert!(links.contains(&format!("macTableActivation = {activation}")));
+            assert!(links.contains(&format!("macTableTypeSelect = {type_select}")));
+        }
+        for (flag, enabled) in [
+            ("exact_apple_backdrop", source == backdrop),
+            ("exact_mac_type_select", type_select),
+            ("exact_popover_side", source == panel || source == named),
+        ] {
+            assert_eq!(args.iter().any(|arg| arg.contains(flag)), enabled, "{flag}");
+            let define = format!("#define {}", flag.to_ascii_uppercase());
+            assert_eq!(read("Bridge.h").contains(&define), enabled, "{flag}");
+        }
+        for code in ["class MacDialogBackdrop", "func macDialogAppearance("] {
+            assert_eq!(read("Links.swift").contains(code), source == backdrop);
+        }
+        let links = read("Links.swift");
+        assert_eq!(
+            args.iter().any(|a| a.contains("exact_popovers")),
+            source == modal
+        );
+        for symbol in [
+            "exact_snapshot_dialog_can_open",
+            "exact_snapshot_set_modal_panel",
+        ] {
+            assert_eq!(links.contains(symbol), source == modal, "{symbol}");
+        }
+        assert_eq!(
+            links.contains("func moveMacPopover("),
+            source == modal || source == panel || source == named
+        );
+        let flag = args.iter().any(|arg| arg.contains("exact_popover_anchor"));
+        let linked = links.contains("private func macNamedBox(");
+        assert_eq!((flag, linked), (source == named, source == named));
+        let scene = read("Scene.h");
+        if let Some((before, guarded)) = scene.split_once("#ifdef EXACT_MAC_TYPE_SELECT") {
+            assert!(!before.contains("type_select_offset"));
+            let (extended, plain) = guarded.split_once("#else").unwrap();
+            assert!(extended.contains("type_select_offset"));
+            assert!(!plain.contains("type_select_offset"));
+        } else {
+            assert!(!type_select && !scene.contains("type_select_offset"));
+        }
+    }
+}
+
+#[test]
+fn only_a_fixed_label_without_worlds_or_updates_uses_the_text_session() {
+    let plan = contract::compile(include_str!("../../../apps/hello/app.contract")).unwrap();
+    let config = super::MacosAppConfig::defaults_for("Hello");
+    let hello = super::select_for_plan(&plan, &config, true);
+    assert!(!hello.archive_plan.any_expression);
+    for (worlds, updates) in [(false, false), (false, true), (true, false)] {
+        let mut selected = hello.clone();
+        super::finish_session(&mut selected, worlds, updates);
+        let flags = selected.archive_plan.product_rustflags();
+        assert_eq!(flags.contains(&"exact_apple_world"), worlds);
+        assert_eq!(
+            flags.contains(&"exact_text_root"),
+            !worlds && !updates,
+            "worlds={worlds}, updates={updates}"
+        );
+    }
+}
+
+#[test]
+fn seeded_the_updates_setting_links_every_expression() {
+    let plan = contract::compile(include_str!("../../../apps/hello/app.contract")).unwrap();
+    for any in [false, true] {
+        let mut config = super::MacosAppConfig::defaults_for("Hello");
+        config.any_expression = any;
+        let (selected, _) = super::preview_recipe_args(&plan, &config, true).unwrap();
+        let mut archive = selected.archive_plan.clone();
+        let links = archive
+            .emit_links(&plan, true, None, &mut Default::default())
+            .unwrap();
+        assert_eq!(links.contains("lower: exact_core_eval::lower"), any);
+        // An update that a build with the setting signs asks for it by name.
+        assert_eq!(selected.capabilities().contains("core.any_expression"), any);
+    }
+}
+
+#[test]
+fn only_an_app_that_sets_font_smoothing_builds_its_reader() {
+    let config = super::MacosAppConfig::defaults_for("Smooth");
+    for (style, enabled) in [("", false), (" -webkit-font-smoothing=\"auto\"", true)] {
+        let source = format!(
+            "component App:\n  view:\n    column{style}:\n      input aria-label=\"Name\"\n"
+        );
+        let plan = contract::compile(&source).unwrap();
+        let (selected, args) = super::preview_recipe_args(&plan, &config, true).unwrap();
+        let (_, links) = crate::links::emit_with_updates(&selected, true, false, true);
+        assert_eq!(links.contains("NSTextLayoutManagerDelegate"), enabled);
+        assert_eq!(selected.scene_admission, enabled);
+        let flag = args.iter().any(|arg| arg.contains("exact_font_smoothing"));
+        assert_eq!(flag, enabled);
+    }
+}
+
+#[test]
+fn origin_build_reports_what_its_archive_cannot_carry() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(
         dir.path().join("app.contract"),
@@ -116,12 +273,20 @@ collection clips: Clip key id origin:
 
 component App:
   state shown = false
+  state draft = ""
+  action send:
+    draft = ""
+  action receive(e: DragEvent):
+    draft = e.files.map(f => f.name).join(",")
   view:
-    column:
+    column dropAccept="text/csv,.csv" drop=receive:
       audio "assets/song.mp3" controls=true
       video "assets/clip.mp4" controls=false
       video "assets/clip.mp4" controls=shown
       video "assets/clip.mp4" controls=true
+      input bind=draft submit=send aria-label="Draft"
+      input bind=draft aria-label="Preview"
+      input bind=draft submit=send aria-label="Reply"
       list virtualized=true height=160 estimated-item-height=40:
         for c in clips:
           row height=40:
@@ -130,9 +295,9 @@ component App:
     )
     .unwrap();
     let Err(super::BuildError::Presentation(failure)) =
-        super::compile_presented_app(dir.path(), None)
+        super::compile_presented_app(dir.path(), None, false)
     else {
-        panic!("the Origin build must refuse unsupported media before packaging");
+        panic!("the Origin build must refuse unsupported controls before packaging");
     };
     let sites = |key| {
         failure
@@ -145,11 +310,11 @@ component App:
     };
     assert_eq!(sites("node.Audio"), 1);
     assert_eq!(sites("host.macos.video-controls"), 2);
+    assert_eq!(sites("host.macos.field-submit"), 2);
+    assert_eq!(sites("host.macos.file-drops"), 1);
 }
 
-#[cfg(target_os = "macos")]
-#[test]
-fn image_events_links_typecheck_with_host_sources() {
+fn image_events_release() -> (super::MacosAppConfig, super::SelectedPlan) {
     let config = super::MacosAppConfig::defaults_for("Images");
     let plan = contract::compile(
         r#"component App:
@@ -160,31 +325,271 @@ fn image_events_links_typecheck_with_host_sources() {
     status = message
   view:
     column:
-      image "assets/sample.png" load=loaded error=failed
+      image "assets/sample.png" alt="" load=loaded error=failed
       text status
 "#,
     )
     .unwrap();
     let selected = super::select_for_plan(&plan, &config, true);
-    assert!(selected.image_events.load && selected.image_events.error);
+    (config, selected)
+}
+
+fn routed_release() -> (super::MacosAppConfig, super::SelectedPlan) {
+    let config = super::MacosAppConfig::defaults_for("Home");
+    let plan = contract::compile(include_str!("../tests/package/routed/app.contract")).unwrap();
+    let selected = super::select_for_plan(&plan, &config, true);
+    (config, selected)
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn small_releases_typecheck_with_the_scene_header_they_select() {
+    let config = super::MacosAppConfig::defaults_for("Log");
+    let scroll = "    scroll height=100:\n      text \"Log\"\n";
+    let grouped = "    list listStyle=\"inset-grouped\":\n      section:\n        row:\n          text \"Log\"\n";
+    for (view, native) in [(scroll, false), (grouped, true)] {
+        let plan = contract::compile(&format!("component App:\n  view:\n{view}")).unwrap();
+        let selected = super::select_for_plan(&plan, &config, true);
+        assert_eq!(selected.native_hints, native);
+        typecheck_host(&config, selected);
+    }
+}
+
+#[test]
+fn releases_select_image_events_and_a_router_without_native_header() {
+    let events = image_events_release().1.image_events;
+    assert!(events.load && events.error);
+    let routed = routed_release().1;
+    assert!(routed.router && !routed.native_hints);
+}
+
+#[test]
+fn a_contained_scroller_selects_the_native_header() {
+    let config = super::MacosAppConfig::defaults_for("Log");
+    for (policy, contained) in [("", false), ("overscroll-behavior-y=\"contain\"", true)] {
+        let plan = contract::compile(&format!(
+            "component App:\n  view:\n    scroll height=100 {policy}:\n      text \"Log\"\n"
+        ))
+        .unwrap();
+        let selected = super::select_for_plan(&plan, &config, true);
+        assert_eq!(selected.native_hints, contained);
+        let (_, links) = crate::links::emit_with_updates(&selected, true, false, true);
+        assert_eq!(links.contains("extent?.overscroll_y"), contained);
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn smoothed_text_typechecks_without_a_field() {
+    let config = super::MacosAppConfig::defaults_for("Smooth");
+    let source =
+        "component App:\n  view:\n    text \"Log\" -webkit-font-smoothing=\"antialiased\"\n";
+    let plan = contract::compile(source).unwrap();
+    let selected = super::select_for_plan(&plan, &config, true);
+    assert!(selected.archive_plan.font_smoothing && !selected.field);
+    typecheck_host(&config, selected);
+}
+
+#[test]
+fn only_the_sized_control_samples_its_bezel() {
+    let config = super::MacosAppConfig::defaults_for("Editor");
+    for (view, sample) in [
+        (r#"input aria-label="Title""#, ""),
+        ("select aria-label=\"Status\":\n      option \"Open\"", ""),
+        (
+            r#"input aria-label="Title" -exact-control-size="small""#,
+            "Field",
+        ),
+        (
+            r#"select aria-label="Status" -exact-control-size="small":
+      option "Open""#,
+            "Select",
+        ),
+        (r#"button "Save" -exact-control-size="small""#, "Button"),
+    ] {
+        let plan = contract::compile(&format!("component App:\n  view:\n    {view}\n")).unwrap();
+        let selected = super::select_for_plan(&plan, &config, true);
+        let (_, links) = crate::links::emit_with_updates(&selected, true, false, true);
+        assert_eq!(links.contains("macFieldFont("), sample == "Field", "{view}");
+        assert_eq!(
+            links.contains("popup.controlSize"),
+            sample == "Select",
+            "{view}"
+        );
+        assert!(!include_str!("../swift/FormControls.swift").contains("macFormSize("));
+        for kind in ["Field", "Select", "Button"] {
+            assert_eq!(
+                links.contains(&format!("_ = mac{kind}Samples")),
+                kind == sample,
+                "{view}"
+            );
+        }
+    }
+}
+
+#[test]
+fn only_an_app_with_a_field_asks_appkit_for_its_border() {
+    let mut config = super::MacosAppConfig::defaults_for("Notes");
+    for (element, field) in [
+        ("text \"Log\"", false),
+        ("input value=\"\" aria-label=\"Title\"", true),
+        ("textarea value=\"\" aria-label=\"Notes\"", true),
+    ] {
+        // Core runs on a worker only in an app with a virtual list.
+        let source = format!(
+            r#"component App:
+  view:
+    column:
+      {element}
+      list virtualized=true height=100:
+        for i in range(8) key=`r${{i}}`:
+          text `Row ${{i}}`
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        for worker in [false, true] {
+            config.worker_engine = worker;
+            let selected = super::select_for_plan(&plan, &config, true);
+            assert_eq!((selected.field, selected.worker_engine), (field, worker));
+            let (_, links) = crate::links::emit_with_updates(&selected, true, false, true);
+            let sampled = links.contains("  _ = macFieldBorder\n  return exact_");
+            assert_eq!(sampled, field, "{element}");
+            assert_eq!(links.contains("withFieldBorder"), field && worker);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn buttons_in_the_designs_accent_typecheck_without_an_accent_color() {
+    let dir = tempfile::tempdir().unwrap();
+    let forma = "forma tint\n\ntheme\n  AccentColor = light-dark(#0b6b3a, #7fe0a8)\n";
+    fs::write(dir.path().join("app.forma"), forma).unwrap();
+    for style in ["filled", "prominent-glass"] {
+        let source =
+            format!("component App:\n  view:\n    button \"Go\" buttonStyle=\"{style}\"\n");
+        fs::write(dir.path().join("app.contract"), source).unwrap();
+        let app = super::compile_presented_app(dir.path(), None, false).unwrap();
+        let mut config = super::MacosAppConfig::defaults_for("Tint");
+        let selected = app.select(&mut config, true);
+        assert!(selected.button_tint && !selected.scene_admission, "{style}");
+        typecheck_host(&config, selected);
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn moving_dashes_typecheck_and_reach_the_view() {
+    let config = super::MacosAppConfig::defaults_for("Strokes");
+    let source = include_str!("../../../vector/tests/dashes/app.contract");
+    let plan = contract::compile(source).unwrap();
+    let selected = super::select_for_plan(&plan, &config, true);
+    let (_, links) = super::emit_links(&selected);
+    for call in ["vecView.setDashOffset(node, ", "vecView.setDashes(node, "] {
+        assert!(links.contains(call), "{call}");
+    }
+    typecheck_host(&config, selected);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn image_events_links_typecheck_with_host_sources() {
+    let (config, selected) = image_events_release();
     typecheck_host(&config, selected);
 }
 
 #[cfg(target_os = "macos")]
 #[test]
 fn router_without_native_header_typechecks_with_minimal_scene() {
-    let config = super::MacosAppConfig::defaults_for("Home");
-    let plan = contract::compile(include_str!("../tests/package/routed/app.contract")).unwrap();
-    let selected = super::select_for_plan(&plan, &config, true);
-    assert!(selected.router && !selected.native_hints);
+    let (config, selected) = routed_release();
     typecheck_host(&config, selected);
 }
 
 #[cfg(target_os = "macos")]
+#[test]
+fn a_plain_route_sheet_typechecks_with_its_scene_header() {
+    let config = super::MacosAppConfig::defaults_for("Picker");
+    let source = r#"routes nav:
+  edit "/" Editor:
+    pick "/pick" modal Picker
+component App:
+  view:
+    main navigationKey=`${top(nav).id}`:
+      outlet
+component Editor:
+  state deck = "Inbox"
+  action choose(value: string):
+    deck = value
+  action show:
+    nav = push(nav, path("pick"), result=choose)
+  view:
+    button deck press=show
+component Picker:
+  action select:
+    nav = back(nav, result="Travel")
+  view:
+    button "Travel" press=select
+"#;
+    let plan = contract::compile(source).unwrap();
+    let selected = super::select_for_plan(&plan, &config, true);
+    assert!(selected.route_sheets);
+    typecheck_host(&config, selected);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn account_links_typecheck_with_host_sources() {
+    let dir = super::root().join("apps/notes/release");
+    let titled = tempfile::tempdir().unwrap();
+    fs::copy(dir.join("app.json"), titled.path().join("app.json")).unwrap();
+    let source = fs::read_to_string(dir.join("app.contract")).unwrap().replace(
+        "    column gap=8:\n",
+        "    column gap=8 navigationKey=`${top(nav).id}`:\n      header:\n        button \"Sign out\" press=signOut\n        input type=\"search\" value=draft input=typeDraft aria-label=\"Find\"\n      link href=\"/notes/42\" target=\"_blank\":\n        text \"Open note\"\n      text \"Yours\" user-select=\"text\"\n",
+    );
+    fs::write(titled.path().join("app.contract"), source).unwrap();
+    for (dir, title_bar) in [(dir.as_path(), false), (titled.path(), true)] {
+        let app = super::compile_presented_app(dir, None, false).unwrap();
+        let mut config = super::MacosAppConfig::load(dir).unwrap();
+        let selected = app.select(&mut config, true);
+        assert!(selected.account.is_some());
+        assert_eq!(
+            (selected.nav_chrome, selected.header_search),
+            (title_bar, title_bar)
+        );
+        typecheck_host(&config, selected);
+    }
+}
+
+#[cfg(target_os = "macos")]
 fn typecheck_host(config: &super::MacosAppConfig, selected: super::SelectedPlan) {
+    typecheck_sources(config, selected, None);
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn typecheck_sources(
+    config: &super::MacosAppConfig,
+    selected: super::SelectedPlan,
+    packages: Option<super::local::Packages>,
+) {
     let tmp = tempfile::tempdir().unwrap();
     let work = compiler_work_dir(tmp.path()).unwrap();
     super::write_host_headers(&work, &selected, super::emit_links(&selected), false).unwrap();
+    let mut sources = super::host_sources(&selected, &work, false);
+    if let Some(packages) = packages {
+        let (sdk, triple, _) = super::compile_clock(&work, &config.minimum_os, false).unwrap();
+        let ctx = super::local::Build {
+            out: &work,
+            cache: &work,
+            resources: &work,
+            sdk: &sdk,
+            sdk_name: "macosx",
+            triple: &triple,
+            has_exact_modules: false,
+        };
+        packages
+            .attach_swift(&ctx, &mut sources, None, false)
+            .unwrap();
+    }
     let mut compile = std::process::Command::new("xcrun");
     compile
         .args([
@@ -197,10 +602,8 @@ fn typecheck_host(config: &super::MacosAppConfig, selected: super::SelectedPlan)
         ])
         .arg(super::swift_target_triple(&config.minimum_os))
         .args(super::swift_imports(&work))
-        .args(super::host_sources(&selected, &work, false));
-    if selected.captured.is_some_and(|c| c.shown) {
-        compile.args(["-D", "CAPTURED_SHOWN"]);
-    }
+        .args(super::swift_defines(&selected))
+        .args(sources);
     let output = compile.output().unwrap();
     assert!(
         output.status.success(),
@@ -318,381 +721,24 @@ fn swift_reuses_unchanged_inputs_and_reads_changed_bindings() {
     }
 }
 
-#[cfg(target_os = "macos")]
-#[test]
-fn bundle_plan_keeps_source_and_delivery_digests_distinct() {
-    use sha2::{Digest, Sha256};
-
-    let source = format!(
-        "component App:\n  view:\n    text \"{}\"\n",
-        "repeated text ".repeat(4096)
-    );
-    let plan = contract::compile(&source).unwrap();
-    let raw = plan.encode();
-    let (frame, digest) = crate::bundle_plan::encode(&plan, None);
-    assert_eq!(digest, format!("{:x}", Sha256::digest(&raw)));
-    assert!(raw.len() - frame.len() >= 32 * 1024);
-    assert_eq!(&frame[..8], b"EXACTZ1\0");
-    assert_eq!(&frame[8..16], &(raw.len() as u64).to_le_bytes());
-
-    let dir = tempfile::tempdir().unwrap();
-    super::delivery::record(dir.path(), Some(b"{}"), "plan.bin", &frame, None, None).unwrap();
-    let manifest: serde_json::Value =
-        serde_json::from_slice(&fs::read(dir.path().join("delivery-assets.json")).unwrap())
-            .unwrap();
-    assert_eq!(manifest["plan.bin"]["bytes"], frame.len());
-    assert_eq!(
-        manifest["plan.bin"]["sha256"],
-        serde_json::json!(Sha256::digest(&frame).as_slice())
-    );
-
-    let envelope = b"origin";
-    assert_eq!(
-        crate::bundle_plan::encode(&plan, Some(envelope)),
-        (Vec::new(), format!("{:x}", Sha256::digest(envelope)))
-    );
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn seeded_swift_bundle_plan_decoder() {
-    use std::process::Command;
-
-    let dir = tempfile::tempdir().unwrap();
-    let bin = dir.path().join("decoder");
-    let source = include_str!("../tests/bound_vectors.contract");
-    fs::write(
-        dir.path().join("app.contract"),
-        source.replace("Dynamic icon", &"repeated text ".repeat(4096)),
-    )
-    .unwrap();
-    let compiled = super::compile_presented_app(dir.path(), None).unwrap();
-    let raw = compiled.plan.encode();
-    let config = super::MacosAppConfig::defaults_for("reader");
-    let dedicated = super::select_for_plan(&compiled.plan, &config, true);
-    let (_, fixed) = crate::links::emit_with_updates(&dedicated, false, false, compiled.framed());
-    let (_, reusable) = super::emit_links(&dynamic_dev_selection(&config.minimum_os));
-    for links in [fixed, reusable] {
-        assert_eq!(links.matches(crate::bundle_plan::READER).count(), 1);
-    }
-    let resources = dir.path().join("Resources");
-    fs::create_dir(&resources).unwrap();
-    compiled
-        .stage(dir.path(), dir.path(), &config, dedicated.vectors)
-        .unwrap();
-    assert_eq!(
-        fs::read(resources.join("vectors.bin")).unwrap(),
-        exact_vector::bake_uikit(&compiled.plan).unwrap()
-    );
-    let plist = fs::read_to_string(dir.path().join("Info.plist")).unwrap();
-    assert!(plist.contains(&format!(
-        "<key>ExactPlanSHA256</key><string>{}</string>",
-        compiled.plan_digest
-    )));
-    fs::write(resources.join("plain"), &raw).unwrap();
-    assert!(Command::new("xcrun")
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .args([
-            "swiftc",
-            "swift/BundlePlan.swift",
-            "tests/BundlePlanTests.swift",
-            "-o"
-        ])
-        .arg(&bin)
-        .status()
-        .unwrap()
-        .success());
-    assert!(Command::new(bin)
-        .current_dir(&resources)
-        .status()
-        .unwrap()
-        .success());
-    let cached_bytes: &'static [u8] = fs::read(resources.join("plan-cache/exact-plan.expl"))
-        .unwrap()
-        .leak();
-    assert_eq!(cached_bytes, raw.as_slice());
-    let mapped = exact_plan::input::PlanInput::decode_mapped::<{ exact_plan::table_id::ALL_MASK }>(
-        cached_bytes,
-    )
-    .unwrap();
-    let decoded = mapped.plan();
-    let range = cached_bytes.as_ptr_range();
-    assert!(decoded.strings.is_lent());
-    assert!(decoded.strings.iter().all(|s| range.contains(&s.as_ptr())));
-    let code = decoded.code_bytes();
-    assert_eq!(decoded.code_owned_bytes(), 0);
-    assert!(matches!(code, std::borrow::Cow::Borrowed(_)));
-    if !code.is_empty() {
-        assert!(range.contains(&code.as_ptr()));
-    }
-    if !decoded.data.is_empty() {
-        assert!(range.contains(&decoded.data.as_ptr()));
-    }
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn macos_keeps_the_raw_plan_when_framing_would_grow_it() {
-    let plan = contract::compile("component Hello:\n  view:\n    text \"Hello world\"\n").unwrap();
-    let (bytes, _) = crate::bundle_plan::encode(&plan, None);
-    assert_eq!(bytes, plan.encode());
-    let selected =
-        super::select_for_plan(&plan, &super::MacosAppConfig::defaults_for("hello"), true);
-    let (_, raw) = crate::links::emit_with_updates(&selected, false, false, false);
-    assert!(!raw.contains("import Compression"));
-    let (_, updated) = crate::links::emit_with_updates(&selected, true, false, false);
-    assert!(updated.contains("import Compression"));
-
-    // The header and savings allowance leave only one byte for LZFSE.
-    let tight = vec![0x41; 32 * 1024 + 17];
-    assert_eq!(crate::bundle_plan::compress(tight.clone()), tight);
-}
-
-#[test]
-fn source_apps_share_the_dynamic_template_only_when_writable() {
-    let temp = tempfile::tempdir().unwrap();
-    let ws = temp.path();
-    let template = |path: &str| {
-        super::publish::template_workspace(ws, &ws.join(path))
-            .unwrap()
-            .0
-    };
-    let shared = template("target/dev-macos/apps/hello/host");
-    assert_eq!(shared, template("target/dev-macos/apps/group/alerts/host"));
-    let local = "external/.exact/dev-macos";
-    assert_eq!(template(local), ws.join(local));
-    fs::create_dir_all(ws.join("loop/tables")).unwrap();
-    fs::write(ws.join("loop/tables/units.toml"), "").unwrap();
-    assert_eq!(template(local), shared);
-    let sibling = "linked/target/dev-macos/apps/group/alerts/host";
-    assert_eq!(template(sibling), ws.join(sibling));
-    for marker in ["loop/tables/units.toml", "cli/tables/operations.toml"] {
-        let file = ws.join("linked").join(marker);
-        fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(file, "").unwrap();
-    }
-    assert_eq!(template(sibling), shared);
-    for path in [
-        "target/dev-macos/apps-copy",
-        "external/custom",
-        "linked/target/dev-macos/apps/group/custom",
-    ] {
-        assert_eq!(template(path), ws.join(path));
-    }
-    fs::remove_dir_all(&shared).unwrap();
-    fs::write(&shared, "occupied").unwrap();
-    assert_eq!(template(local), ws.join(local));
-    assert_eq!(fs::read_to_string(shared).unwrap(), "occupied");
-}
-
-#[test]
-fn compiled_plan_and_app_bindings_decide_reuse() {
-    use super::{compatibility::requirements, compile_presented_app, MacosAppConfig};
-    let temp = tempfile::tempdir().unwrap();
-    let dir = temp.path();
-    fs::write(
-        dir.join("app.contract"),
-        "component App:\n  view:\n    text \"Hello\"\n",
-    )
-    .unwrap();
-    let mut app = compile_presented_app(dir, None).unwrap();
-    let mut config = MacosAppConfig::defaults_for("hello");
-    let (compatible, report) = requirements(&app, &config, dir, false);
-    assert!(compatible, "{report}");
-    assert!(requirements(&app, &config, dir, true).1["missing"] == serde_json::json!(["worlds"]));
-    for file in ["app.ts", "delivery.json"] {
-        fs::write(dir.join(file), "").unwrap();
-        assert!(!requirements(&app, &config, dir, false).0);
-        fs::remove_file(dir.join(file)).unwrap();
-    }
-    config.store = true;
-    config.launch.push("Launch.swift".into());
-    config.workspace = Some(
-        serde_json::from_value(serde_json::json!({
-            "panes": ["a","b"], "dividers": ["d"], "rows": "r",
-            "documentField": "f", "documentTitle": "t"
-        }))
-        .unwrap(),
-    );
-    app.origin_envelope = Some(vec![]);
-    assert_eq!(
-        requirements(&app, &config, dir, false).1["missing"],
-        serde_json::json!(["launch", "origin", "store", "workspace_bindings"])
-    );
-}
-
-#[test]
-fn wakelock_requires_a_standalone_window_in_check_and_build() {
-    let dir = tempfile::tempdir().unwrap();
-    let app = dir.path();
-    let source = "component App:\n  view:\n    column wakelock=\"screen\":\n      text \"Play\"\n";
-    fs::write(app.join("app.contract"), source).unwrap();
-    let compiled = super::compile_presented_app(app, None).unwrap();
-    let plan = &compiled.plan;
-    crate::admit_plan(plan, app, false).unwrap();
-    let config = super::MacosAppConfig::defaults_for("Wake");
-    let (compatible, report) = super::compatibility::requirements(&compiled, &config, app, false);
-    assert!(!compatible, "{report}");
-    assert_eq!(report["missing"], serde_json::json!(["core.wakelock"]));
-
-    let origin = crate::admit_plan(plan, app, true).unwrap_err();
-    assert_eq!(origin[0].key.as_deref(), Some("prop.wakelock"));
-
-    fs::write(app.join("app.json"), r#"{"app":{"id":"dev.exact.wake","name":"Wake"},"worlds":{"world":"exact-game-vector-swarm"}}"#).unwrap();
-    let check = crate::admit_plan(plan, app, false).unwrap_err();
-    let Err(super::BuildError::Presentation(build)) = super::compile_presented_app(app, None)
-    else {
-        panic!("a world has no wake reader");
-    };
-    assert_eq!(check, build.refusals);
-    assert_eq!(check, origin);
-}
-
-#[test]
-fn only_an_intact_template_with_the_same_native_inputs_is_reusable() {
-    use super::compatibility::{mismatch, seal};
-    use serde_json::json;
-    let temp = tempfile::tempdir().unwrap();
-    let dir = temp.path();
-    let exe = dir.join("host");
-    fs::write(&exe, b"host").unwrap();
-    let key = json!({"target":"mac", "minimum_os":"14", "plan_format":"a", "provided":["field"],
-        "sdk":"1", "swift":"2", "clang":"3", "builder":"b", "inputs":"c", "archive":"d"});
-    assert!(mismatch(dir, &exe, &key).is_some());
-    seal(dir, &exe, &key).unwrap();
-    assert_eq!(mismatch(dir, &exe, &key), None);
-    for field in key.as_object().unwrap().keys() {
-        let mut changed = key.clone();
-        changed[field] = json!("changed");
-        assert_eq!(mismatch(dir, &exe, &changed), Some(field.as_str()));
-    }
-    fs::write(&exe, b"edit").unwrap();
-    assert!(mismatch(dir, &exe, &key).is_some());
-    fs::write(dir.join(".host-key"), b"legacy").unwrap();
-    assert!(mismatch(dir, &exe, &key).is_some());
-}
-
-use crate::select::dynamic_dev_selection;
-
-#[test]
-fn page_zoom_template_provides_the_command_and_popover_transform() {
-    let mut host = dynamic_dev_selection("14.0");
-    for enabled in [true, false] {
-        assert_eq!(host.capabilities().contains("page_zoom"), enabled);
-        let (_, swift) = super::emit_links(&host);
-        assert_eq!(
-            swift.contains(include_str!("../swift/PageZoom.swift")),
-            enabled
-        );
-        assert_eq!(
-            swift.contains(include_str!("../swift/PagePopovers.swift")),
-            enabled
-        );
-        host.page_zoom = false;
-    }
-}
-
-#[test]
-fn missing_native_features_prevent_reuse() {
-    let host = dynamic_dev_selection("14.0");
-    assert!(host.video);
-    assert!(host.dialog_commands);
-    assert!(host.field_selection);
-    assert!(!host.archive_plan.delivery_check);
-    assert!(host.archive_plan.appkit_host);
-    assert!(host.capabilities().contains("core.bound_path"));
-    assert!(host.capabilities().contains("vector_metrics"));
-    let mut app = host.clone();
-    app.dialog_commands = false;
-    assert!(app.capabilities().is_subset(&host.capabilities()));
-    app.prepare_editor = true;
-    app.archive_plan.clipboard_writer = true;
-    let missing = app
-        .capabilities()
-        .difference(&host.capabilities())
-        .copied()
-        .collect::<Vec<_>>();
-    assert_eq!(missing, ["core.clipboard_writer", "prepare_editor"]);
-}
-
-#[test]
-fn native_snapshot_tracks_rust_and_manifest_changes_even_at_restored_mtime() {
-    use super::compatibility::{prepare_archive, rust_inputs};
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path();
-    let file = root.join("lib.rs");
-    let path = "rust-core-dynamic/custom/host.a";
-    let archive = root.join(path);
-    let record = serde_json::json!({"manifest": {"archive_path": path}});
-    fs::write(root.join(".host-key"), record.to_string()).unwrap();
-    fs::create_dir_all(archive.parent().unwrap()).unwrap();
-    let deps = archive.with_extension("d");
-    use sha2::Digest;
-    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
-    let read = || rust_inputs(&deps, root, later).map(|h| h.finalize());
-    assert!(read().is_none());
-    fs::write(&file, "one").unwrap();
-    fs::write(&deps, format!("host.a: {}\n", file.display())).unwrap();
-    let stamp = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-    fs::File::open(&file).unwrap().set_modified(stamp).unwrap();
-    assert!(rust_inputs(&deps, root, std::time::UNIX_EPOCH).is_none());
-    let first = read().unwrap();
-    fs::write(root.join("Cargo.toml"), "changed").unwrap();
-    let second = read().unwrap();
-    assert_ne!(first, second);
-    fs::write(&archive, b"old").unwrap();
-    prepare_archive(root, root, root).unwrap();
-    assert!(archive.exists());
-    let replacement = root.join("replacement");
-    fs::write(&replacement, "two").unwrap();
-    fs::File::open(&replacement)
-        .unwrap()
-        .set_modified(stamp)
-        .unwrap();
-    fs::rename(&replacement, &file).unwrap();
-    assert_ne!(read().unwrap(), second);
-    // Keep the changed input strictly newer than the archive even on coarse clocks.
-    fs::File::open(&archive)
-        .unwrap()
-        .set_modified(stamp + std::time::Duration::from_secs(1))
-        .unwrap();
-    prepare_archive(root, root, root).unwrap();
-    assert!(!archive.exists(), "Cargo can reuse an older replacement");
-    fs::create_dir_all(archive.parent().unwrap()).unwrap();
-    fs::write(&archive, b"unknown").unwrap();
-    fs::write(root.join(".host-key"), "{}").unwrap();
-    prepare_archive(root, root, root).unwrap();
-    assert!(
-        !archive.exists(),
-        "a legacy record cannot identify the archive"
-    );
-    fs::create_dir_all(archive.parent().unwrap()).unwrap();
-    fs::write(&deps, format!("host.a: {}\n", file.display())).unwrap();
-    fs::remove_file(file).unwrap();
-    assert!(read().is_none());
-    fs::write(&deps, "broken").unwrap();
-    assert!(read().is_none());
-}
-
-#[test]
-fn a_provider_free_app_can_share_compilers_without_a_reusable_host() {
-    let packages = super::local::Packages::default();
-    assert!(packages.shares_compiler_work());
-    assert!(!packages.can_reuse_host());
-}
-
 #[test]
 fn route_heights_select_the_first_detent_and_a_dedicated_host() {
     let source = include_str!("../tests/mail/route-heights.contract");
     let plain = source
+        .replace(" width=640", "")
         .replace(" detents=\"fit-content large\"", "")
         .replace(" detents=\"50%,large\"", "");
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     let config = super::MacosAppConfig::defaults_for("Sheet");
-    for (text, sized) in [(source, true), (plain.as_str(), false)] {
+    let width_only = plain.replace("modal sizing", "modal width=640 sizing");
+    for (text, sized, width) in [
+        (source, true, true),
+        (&plain, false, false),
+        (&width_only, false, true),
+    ] {
         fs::write(dir.join("app.contract"), text).unwrap();
-        let app = super::compile_presented_app(dir, None).unwrap();
+        let app = super::compile_presented_app(dir, None, false).unwrap();
         for release in [true, false] {
             let selected = super::select_for_plan(&app.plan, &config, release);
             assert!(selected.route_sheets && !selected.dialogs);
@@ -702,176 +748,87 @@ fn route_heights_select_the_first_detent_and_a_dedicated_host() {
                 sized
             );
             assert_eq!(swift.contains("enum MacSheetHeight"), sized);
+            assert_eq!(
+                swift.contains(include_str!("../swift/FormWidth.swift")),
+                width
+            );
+            assert_eq!(swift.contains("case 2: return 640.0"), width);
             if sized {
-                assert!(swift.contains("case 2: return MacSheetHeight(\"fit-content\","));
-                assert!(swift.contains("case 3: return MacSheetHeight(\"50%\","));
+                assert!(swift.contains("case 2: return MacSheetHeight(\"fit-content\")"));
+                assert!(!swift.contains("case 3: return MacSheetHeight("));
+                assert!(swift.contains("case 4: return MacSheetHeight(\"50%\")"));
             }
         }
         let (_, report) = super::compatibility::requirements(&app, &config, dir, false);
         let missing = report["missing"].as_array().unwrap();
-        assert_eq!(missing.iter().any(|key| key == "route_heights"), sized);
+        assert_eq!(
+            missing.iter().any(|key| key == "route_heights"),
+            sized || width
+        );
     }
 }
 
 #[test]
-fn seeded_macos_account_selects_one_archive_and_its_own_startup() {
-    use super::{compile_presented_app, emit_links, host_sources, root, MacosAppConfig};
-    let work = tempfile::tempdir().unwrap();
-    let mut account = None;
-    for name in ["notes/release", "hello", "notes", "notes/fixtures/local"] {
-        let dir = root().join("apps").join(name);
-        let app = compile_presented_app(&dir, None).unwrap();
-        let expected = name == "notes/release";
-        for release in [false, true] {
-            let mut config = MacosAppConfig::load(&dir).unwrap();
-            let mut selected = app.select(&mut config, release);
-            let local = name == "notes/fixtures/local";
-            assert_eq!(selected.origin, local || expected, "{name}");
-            assert_eq!(selected.archive_plan.piece == "origin", local, "{name}");
-            if selected.origin {
-                assert!(!selected.no_std && !selected.tier2 && !selected.custom_fonts);
-                assert!(!selected.archive_plan.ibex_carrier && !selected.archive_plan.tier2);
-            }
-            if expected {
-                assert_eq!(config.url_schemes, ["com.exact.notebookauth"]);
-                assert!(!selected.transport && !selected.worker_engine && !selected.multi_window);
-                account = selected.account.clone();
-                #[cfg(target_os = "macos")]
-                if release {
-                    typecheck_host(&config, selected.clone());
-                }
-            }
-            let matches = |s: &super::SelectedPlan| {
-                let (header, swift) = emit_links(s);
-                let paths = host_sources(s, work.path(), false);
-                let has = |file: &str| paths.iter().any(|p| p.ends_with(file));
-                [
-                    s.archive_plan.piece == "account-origin",
-                    has("AccountStartup.swift"),
-                    has("AccountOriginHost.swift"),
-                    has("AuthHost.swift"),
-                    header.contains("exact_account_origin_begin"),
-                    swift.contains("MacAccountStartup.begin"),
-                    swift.contains(super::ACCOUNT_SIGNING_REMEDY),
-                    swift.contains("let queryAppScrollQuiet = exact_account_view_scroll_quiet"),
-                    swift.contains("closeAuthHost(host)"),
-                    swift.contains("com.exact.notebookauth:/oauth"),
-                ]
-                .into_iter()
-                .all(|found| found == expected)
-                    && (!expected
-                        || (!has("OriginStartup.swift")
-                            && !swift.contains("exact_origin_view_")
-                            && !swift.contains("MacTransportHost")))
-            };
-            assert!(matches(&selected), "{name}, release={release}");
-            // Drop the hooks from the account build or leak them into another product.
-            selected.account = if expected { None } else { account.clone() };
-            assert!(!matches(&selected), "{name}");
-        }
-    }
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn seeded_macos_account_refuses_identity_only_signing_before_staging() {
-    let output = tempfile::NamedTempFile::new().unwrap();
-    let options = super::MacosBuildOptions {
-        release: true,
-        signing_identity: Some("test".into()),
-        out_dir: Some(output.path().into()),
-        ..Default::default()
-    };
-    let dir = super::root().join("apps/notes/release");
-    let why = super::build_app(&dir, &options).unwrap_err();
-    assert!(
-        why.contains("Sign-in unavailable") && why.contains("provisioning profile"),
-        "{why}"
-    );
-    assert!(why.contains("--unsigned"), "{why}");
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn seeded_macos_account_requires_a_private_keychain_group() {
-    let dir = tempfile::tempdir().unwrap();
-    let main = dir.path().join("main.swift");
+fn only_protocol_routes_link_window_delivery() {
+    let app = tempfile::tempdir().unwrap();
+    let root = app.path();
+    let module = root.join("modules/probe");
+    fs::create_dir_all(module.join("macos")).unwrap();
+    fs::write(module.join("macos/Probe.swift"), "").unwrap();
     fs::write(
-        &main,
-        r#"
-import Foundation
-import Security
-
-// Give the ad hoc probe a valid private group. Only its code signature should refuse it.
-func SecTaskCopyValuesForEntitlements(
-  _ task: SecTask, _ names: CFArray, _ error: UnsafeMutablePointer<Unmanaged<CFError>?>?
-) -> CFDictionary? {
-  ["com.apple.application-identifier": app] as CFDictionary
-}
-let id = "com.exact.notes"
-let app = "PREFIX." + id
-let allows = MacAccountSigning.privateGroup
-precondition(!MacAccountSigning.allows(id))
-precondition(allows(id, app, nil))
-precondition(allows(id, app, [app]))
-precondition(!allows(id, nil, nil))
-precondition(!allows(id, "PREFIX.other." + id, nil))
-precondition(!allows(id, app, ["PREFIX.shared", app]))
-precondition(!allows(id, app, ["PREFIX.shared"]))
-precondition(!allows(id, app, app))
+        module.join("module.contract"),
+        "module:\n  requires auth.redirect\n  present read() -> string\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("app.contract"),
+        r#"use read from "local/probe"
+routes nav:
+  home "/"
+  order "/open" ?source: string identity window=reuse
+component App:
+  mutation answer as shape string
+  action start:
+    send answer = read()
+  view:
+    column:
+      button "Read" press=start
+      list virtualized=true listStyle="none" width=320 height=200 estimated-item-height=40:
+        for i in range(80) key=`row${i}`:
+          row height=40:
+            text `Order ${i}`
 "#,
     )
     .unwrap();
-    let probe = dir.path().join("probe");
-    let compiled = std::process::Command::new("xcrun")
-        .args(["swiftc", "../../apple/auth/swift/AccountSigning.swift"])
-        .arg(main)
-        .arg("-o")
-        .arg(&probe)
-        .status()
-        .unwrap();
-    assert!(compiled.success());
-    assert!(std::process::Command::new(probe)
-        .status()
-        .unwrap()
-        .success());
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn seeded_macos_account_retires_the_view_before_another_login() {
-    use std::process::Command;
-    let dir = tempfile::tempdir().unwrap();
-    let plist = dir.path().join("Info.plist");
-    fs::write(
-        &plist,
-        "<plist><dict><key>CFBundleIdentifier</key><string>com.exact.notes</string></dict></plist>",
-    )
-    .unwrap();
-    let probe = dir.path().join("mount");
-    assert!(Command::new("xcrun")
-        .args([
-            "swiftc",
-            "../../apple/account-origin/swift/AccountStartup.swift",
-            "tests/AccountMount.swift",
-            "-Xlinker",
-            "-sectcreate",
-            "-Xlinker",
-            "__TEXT",
-            "-Xlinker",
-            "__info_plist",
-            "-Xlinker",
-        ])
-        .arg(plist)
-        .arg("-o")
-        .arg(&probe)
-        .status()
-        .unwrap()
-        .success());
-    let run = |mode: &str| Command::new(&probe).arg(mode).status().unwrap().code();
-    assert_eq!(run("unsigned"), Some(0));
-    assert_eq!(run("swap"), Some(0));
-    assert_eq!(run("keep-old-view"), Some(2));
+    let mut manifest = serde_json::json!({
+        "app":{"id":"test.probe","name":"Probe"},
+        "packages":["local/probe"], "grants":["auth.redirect"],
+        "host":{"macos":{"urlSchemes":["appauth"]}},
+    });
+    for protocol in [None, Some("appauth"), Some("orders-demo")] {
+        let routes = protocol == Some("orders-demo");
+        if let Some(protocol) = protocol {
+            manifest["protocol_handlers"] =
+                serde_json::json!([{"protocol":protocol,"url":"/open?source=%s"}]);
+        }
+        fs::write(root.join("app.json"), manifest.to_string()).unwrap();
+        let app = super::compile_presented_app(root, None, false).unwrap();
+        for worker in [false, true] {
+            let mut config = super::MacosAppConfig::load(root).unwrap();
+            config.worker_engine = worker;
+            let selected = app.select(&mut config, true);
+            assert!(selected.multi_window && config.url_schemes.iter().any(|s| s == "appauth"));
+            assert_eq!(selected.worker_engine, worker);
+            let (header, swift) = super::emit_links(&selected);
+            assert_eq!(header.contains("exact_app_protocol_window"), routes);
+            assert_eq!(swift.contains("final class AppProtocolOpens"), routes);
+            assert_eq!(swift.contains("protocolCandidates"), routes);
+            assert_eq!(
+                header.contains("exact_worker_take_protocol"),
+                routes && worker
+            );
+        }
+    }
 }
 
 #[test]
@@ -893,8 +850,261 @@ component Panel(shown: bool)
 "#,
     )
     .unwrap();
-    let error = super::compile_presented_app(dir.path(), None)
+    let error = super::compile_presented_app(dir.path(), None, false)
         .err()
         .expect("the sheet property needs a dialog");
     assert!(error.to_string().contains("navigationDetent"), "{error}");
+}
+
+#[test]
+fn interestfor_checks_the_shared_tooltip_settings() {
+    let parse = |settings| {
+        super::MacosAppConfig::parse_json(&format!(r#"{{"web_tooltips":{settings}}}"#), "hint")
+    };
+    for invalid in [
+        r#"{"hover_delay":100}"#,
+        r#"{"hover_delay_ms":-1}"#,
+        r#"{"focus_delay_ms":"120"}"#,
+        r#"{"focus_delay_ms":65536}"#,
+        "false",
+    ] {
+        let error = parse(invalid).unwrap_err();
+        assert!(error.contains("web_tooltips"), "{error}");
+    }
+    let config =
+        parse(r#"{"hover_delay_ms":0,"focus_delay_ms":65535,"placement":"below"}"#).unwrap();
+    assert_eq!(config.tooltip_delays, [Some(0), Some(65535)]);
+}
+
+#[test]
+fn only_an_app_with_a_labelled_text_links_its_reader() {
+    let config = super::MacosAppConfig::defaults_for("Labels");
+    for (view, expected) in [
+        (r#"text "★ 4.9""#, false),
+        (r#"button "Buy" aria-label="Buy now""#, false),
+        (r#"text "★ 4.9" aria-label="4.9 of 5 stars""#, true),
+    ] {
+        let source = format!("component App:\n  view:\n    column:\n      {view}\n");
+        let plan = contract::compile(&source).unwrap();
+        let (_, swift) = super::emit_links(&super::select_for_plan(&plan, &config, true));
+        assert_eq!(swift.contains("func macName("), expected, "{view}");
+        assert_eq!(swift.contains("view.setAccessibilityLabel(name)"), expected);
+    }
+}
+
+#[test]
+fn interestfor_alone_selects_the_tooltip_timer_and_scene_field() {
+    let config = super::MacosAppConfig::parse_json(
+        r#"{"web_tooltips":{"hover_delay_ms":475,"focus_delay_ms":150}}"#,
+        "hint",
+    )
+    .unwrap();
+    for (attribute, expected) in [("aria-describedby", false), ("interestfor", true)] {
+        let source = format!(
+            r#"component App:
+  view:
+    column:
+      button "Help" {attribute}="tip"
+      text "More" id="tip" role="tooltip" popover="manual"
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        let selected = super::select_for_plan(&plan, &config, true);
+        let (_, swift) = super::emit_links(&selected);
+        assert_eq!(selected.archive_plan.interest, expected);
+        assert!(selected.archive_plan.text_popover);
+        for token in [
+            "NSInitialToolTipDelay",
+            "macHoverDelay: Int? = 475",
+            "macFocusDelay: Int? = 150",
+        ] {
+            assert_eq!(swift.contains(token), expected, "{attribute}: {token}");
+        }
+    }
+}
+
+#[test]
+fn drops_and_file_inputs_link_picked_files_for_a_granted_reader() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path();
+    let reader = app.join("modules/reader");
+    fs::create_dir_all(reader.join("macos")).unwrap();
+    fs::write(reader.join("macos/Reader.swift"), "import ExactAppModules").unwrap();
+    fs::write(
+        reader.join("module.contract"),
+        r#"type Inspection = { size: int }
+
+module:
+  requires fs.read
+  async inspect(path: string) -> Inspection
+"#,
+    )
+    .unwrap();
+    let source = r#"use inspect, Inspection from "local/reader"
+
+component App:
+  mutation result as shape Inspection
+  action receive(EVENT):
+    let path = match FILES.at(0) { case some(f) => f.path, case none => "" }
+    if path != "":
+      send result = inspect(path=path)
+  view:
+    VIEW
+"#;
+    let drop = "view dropAccept=\"x-exact/file\" drop=receive:\n      text \"Inspect\"";
+    let input = "input type=\"file\" change=receive aria-label=\"Inspect\"";
+    for (event, files, view, scope) in [
+        ("event: DragEvent", "event.files", drop, "app:/data"),
+        ("event: DragEvent", "event.files", drop, "app:/tmp"),
+        ("files: Picked[]", "files", input, "app:/tmp"),
+    ] {
+        let source = source
+            .replace("EVENT", event)
+            .replace("FILES", files)
+            .replace("VIEW", view);
+        fs::write(app.join("app.contract"), source).unwrap();
+        let manifest = serde_json::json!({
+            "app": {"name":"Import", "id":"org.example.import"},
+            "packages":["local/reader"], "grants":[format!("fs.read {scope}")]
+        });
+        fs::write(app.join("app.json"), manifest.to_string()).unwrap();
+        let compiled = super::compile_presented_app(app, None, false);
+        if scope == "app:/data" {
+            let message = compiled.err().unwrap().to_string();
+            assert!(message.contains("fs.read app:/tmp"), "{message}");
+            continue;
+        }
+        let mut config = super::MacosAppConfig::load(app).unwrap();
+        let selected = compiled.unwrap().select(&mut config, true);
+        assert!(super::emit_links(&selected)
+            .1
+            .contains("services.registerPickedFiles"));
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn exact_build_compiles_in_the_folder_of_the_app_for_every_output() {
+    use super::{build_artifacts, MacosBuildOptions, ReleaseOptions, DEFAULT_OUT};
+    let app = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let write = |name: &str, text: &str| fs::write(app.path().join(name), text).unwrap();
+    write("app.contract", "component App:\n  view:\n    text \"Hi\"\n");
+    write("app.json", r#"{"app":{"id":"dev.example.hi","name":"Hi"}}"#);
+    // The build refuses this file after it has chosen where to compile.
+    write("delivery.json", "{}");
+    let options = MacosBuildOptions {
+        release: true,
+        unsigned: true,
+        out_dir: Some(out.path().into()),
+        ..Default::default()
+    };
+    let caches = app.path().join(DEFAULT_OUT).join("work/.mac-build.lock");
+    for shares_caches in [false, true] {
+        let release = ReleaseOptions {
+            shares_caches,
+            ..Default::default()
+        };
+        assert!(build_artifacts(app.path(), &options, &release).is_err());
+        assert_eq!(caches.exists(), shares_caches);
+    }
+    assert!(out.path().join("work/.mac-build.lock").exists());
+}
+
+#[test]
+fn an_app_that_chooses_the_uniform_renderer_links_it_and_every_row_it_reads() {
+    let text = "component App:\n  view:\n    column:\n      text \"Hello\"\n";
+    let picture = format!("{text}      image \"https://example.com/a.png\" width=9 height=9\n");
+    for (source, uniform) in [(text, false), (text, true), (&picture, true)] {
+        let plan = contract::compile(source).unwrap();
+        let mut config = super::MacosAppConfig::defaults_for("Drawn");
+        config.uniform = uniform;
+        let (selected, args) = super::preview_recipe_args(&plan, &config, true).unwrap();
+        let (header, links) = crate::links::emit_with_updates(&selected, true, false, true);
+        assert_eq!(header.contains("#include \"Uniform.h\""), uniform);
+        let line = links.lines().find(|line| line.contains("macosIsUniform"));
+        assert!(line.unwrap().ends_with(&uniform.to_string()), "{line:?}");
+        assert_eq!(links.contains("UniformPages.of(host)?.show()"), uniform);
+        let args = args.join(" ");
+        for flag in [
+            "uniform-text",
+            "exact_tier2_text",
+            "exact_typography",
+            "exact_vectors",
+        ] {
+            assert_eq!(args.contains(flag), uniform, "{flag}: {args}");
+        }
+        // Only an app that shows pictures has their rows, with either renderer.
+        assert_eq!(args.contains("exact_canvas_images"), source == picture);
+    }
+}
+
+#[test]
+fn decorations_select_matching_scene_headers_and_archive_without_font_styles() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    let plan = contract::compile(
+        r#"decoration mention color="red"
+component App:
+  state note = "hi"
+  action edit(value: string):
+    note = value
+  view:
+    input aria-label="Note" value=note input=edit decorations=TextDecorations(value=note, spans=[])
+"#,
+    )
+    .unwrap();
+    let config = super::MacosAppConfig::defaults_for("Editor");
+    for release in [true, false] {
+        let mut selected = super::select_for_plan(&plan, &config, release);
+        if !release {
+            assert!(selected.widen(&config));
+        }
+        let args = super::core_archive_recipe(
+            "out",
+            &selected.archive_plan,
+            release.then_some("links.rs"),
+        )
+        .unwrap()
+        .join(" ");
+        assert_eq!(args.contains("exact_core_dynamic"), !release);
+        for flag in [
+            "exact_typography",
+            "exact_native",
+            "exact_field_decorations",
+        ] {
+            assert!(args.contains(flag), "{flag}: {args}");
+        }
+        super::write_host_headers(app, &selected, super::emit_links(&selected), false).unwrap();
+        let swift = fs::read_to_string(app.join("Scene.swift")).unwrap();
+        let (_, expected) = exact_scene::OptionalHeaders::Native(
+            false,
+            false,
+            true,
+            args.contains("exact_scene_admission"),
+            args.contains("exact_vectors"),
+            args.contains("exact_canvas_images"),
+            args.contains("exact_tier2_text"),
+        )
+        .headers();
+        let version = |source: &str| {
+            source
+                .lines()
+                .find_map(|line| line.strip_prefix("let sceneSchema: UInt32 = "))
+                .unwrap()
+                .parse::<u32>()
+                .unwrap()
+        };
+        assert_eq!(version(&swift), version(&expected));
+        assert!(swift.contains("ExactSceneFieldDecorations"));
+    }
+    crate::admit_plan(&plan, app, false).unwrap();
+    fs::write(app.join("app.json"), r#"{"app":{"id":"dev.exact.editor","name":"Editor"},"worlds":{"world":"exact-game-vector-swarm"}}"#).unwrap();
+    let errors = crate::admit_plan(&plan, app, false).unwrap_err();
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.key.as_deref() == Some("prop.decorations")),
+        "{errors:?}"
+    );
 }

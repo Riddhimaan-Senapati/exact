@@ -77,7 +77,31 @@ fn authored_inert_is_selected_from_the_compiled_prop() {
         ResidentKind::Canvas,
         ResidentKind::CanvasCalls,
     ] {
-        let flags: Vec<_> = Recipe::new(kind).swift_defines().collect();
+        let recipe = Recipe::new(kind);
+        assert_eq!(
+            recipe
+                .rust_flags(true, None)
+                .contains("exact_slider_limits"),
+            !kind.draws()
+        );
+        assert_eq!(
+            recipe
+                .rust_flags(true, None)
+                .contains("exact_pointer_samples"),
+            !kind.draws()
+        );
+        let flags: Vec<_> = recipe.swift_defines().collect();
+        for markdown in [false, true] {
+            let app = Configuration {
+                markdown,
+                ..Default::default()
+            };
+            let cfgs = recipe.rust_flags(true, Some(app));
+            assert_eq!(cfgs.contains("exact_tab_images"), !kind.draws());
+            assert_eq!(cfgs.contains("exact_show_picker"), !kind.draws());
+            assert_eq!(cfgs.contains("exact_apple_markdown"), markdown);
+        }
+        assert_eq!(flags.iter().any(|f| f == "REMOTE_TAB_ICONS"), !kind.draws());
         assert_eq!(
             flags
                 .windows(2)
@@ -348,6 +372,28 @@ fn build_record_reads_each_catalogue_input_once_per_identity_pass() {
 }
 
 #[test]
+fn initial_stamp_keeps_both_unreadable_inputs() {
+    let app = tempfile::tempdir().unwrap();
+    let source = app.path().join("app.contract");
+    fs::write(
+        &source,
+        concat!(
+            "data names: string[] from \"./names.json\"\n",
+            "data tags: string[] from \"./tags.json\"\n",
+            "component App\n  view\n    text \"Ready\"\n",
+        ),
+    )
+    .unwrap();
+    let error = stamp("initial", &app.path().join("product"), &source)
+        .err()
+        .expect("missing data");
+    let findings = error.outcome().findings;
+    assert_eq!(findings.len(), 2);
+    assert!(findings[0].message.contains("names.json"));
+    assert!(findings[1].message.contains("tags.json"));
+}
+
+#[test]
 fn resident_admission_names_both_refusals_with_source_positions() {
     let out = crate::root().join(format!("target/resident-admission-{}", std::process::id()));
     fs::create_dir_all(&out).unwrap();
@@ -356,7 +402,7 @@ fn resident_admission_names_both_refusals_with_source_positions() {
         &source,
         concat!(
             "component App\n  view\n    column\n",
-            "      text \"Text\" overflow-wrap=\"anywhere\"\n",
+            "      text \"Text\" text-wrap-style=\"balance\"\n",
             "      canvas surface=missing(1) width=12 height=12\n"
         ),
     )
@@ -367,7 +413,11 @@ fn resident_admission_names_both_refusals_with_source_positions() {
     };
     let check = |message: &str| {
         for finding in [
-            ["overflow_wrap", "plan node 1", "app.contract:4:7"],
+            [
+                "`text-wrap-style=\"balance\"`",
+                "Remove",
+                "app.contract:4:19",
+            ],
             ["missing", "plan node 2", "app.contract:5:7"],
         ] {
             assert!(

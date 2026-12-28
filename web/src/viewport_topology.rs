@@ -1,6 +1,7 @@
 //! Browser media preferences, posture and viewport segments rendered only for selected viewport reads.
 
 use super::{quote, value, viewport_size, Checked};
+use crate::control_emission::optional;
 use crate::events::Template;
 use exact_plan_analysis::{
     viewport::{Contrast, Pointer, Viewport},
@@ -18,21 +19,35 @@ pub(super) enum Field {
     ReducedMotion,
     ReducedTransparency,
     DisplayMode,
+    Fullscreen,
     KeyboardHeight,
     SafeArea(&'static str, &'static str),
     Posture,
     Horizontal,
     Vertical,
+    Segments,
+    Hover,
+    AnyHover,
+    AnyPointer,
+    Visual,
+    OrientationType,
+    OrientationAngle,
 }
 
+/// The order of a segment's numbers in a sample.
+pub(super) const FRAME: [&str; 4] = ["x", "y", "width", "height"];
+/// The order of the visual viewport's numbers in a sample.
+pub(super) const VISUAL: [&str; 5] = ["width", "height", "offsetLeft", "offsetTop", "scale"];
+
 impl Field {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 22] = [
         Self::PixelRatio,
         Self::ColorScheme,
         Self::Contrast,
         Self::ReducedMotion,
         Self::ReducedTransparency,
         Self::DisplayMode,
+        Self::Fullscreen,
         Self::KeyboardHeight,
         Self::SafeArea("safeAreaTop", "top"),
         Self::SafeArea("safeAreaRight", "right"),
@@ -41,46 +56,53 @@ impl Field {
         Self::Posture,
         Self::Horizontal,
         Self::Vertical,
+        Self::Segments,
+        Self::Hover,
+        Self::AnyHover,
+        Self::AnyPointer,
+        Self::Visual,
+        Self::OrientationType,
+        Self::OrientationAngle,
     ];
 
     pub(super) fn named(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|field| field.name() == name)
+        Self::ALL.into_iter().find(|field| field.names().0 == name)
     }
 
-    fn name(self) -> &'static str {
+    fn names(self) -> (&'static str, &'static str) {
         match self {
-            Self::PixelRatio => "devicePixelRatio",
-            Self::ColorScheme => "prefersColorScheme",
-            Self::Contrast => "prefersContrast",
-            Self::ReducedMotion => "prefersReducedMotion",
-            Self::ReducedTransparency => "prefersReducedTransparency",
-            Self::DisplayMode => "displayMode",
-            Self::KeyboardHeight => "keyboardHeight",
-            Self::SafeArea(name, _) => name,
-            Self::Posture => "devicePosture",
-            Self::Horizontal => "horizontalViewportSegments",
-            Self::Vertical => "verticalViewportSegments",
-        }
-    }
-
-    fn watcher(self) -> &'static str {
-        match self {
-            Self::PixelRatio => "platformPixelRatio",
-            Self::ColorScheme => "platformColorScheme",
-            Self::Contrast => "platformContrast",
-            Self::ReducedMotion => "platformReducedMotion",
-            Self::ReducedTransparency => "platformReducedTransparency",
-            Self::DisplayMode => "platformDisplayMode",
-            Self::KeyboardHeight => "platformKeyboardHeight",
-            Self::SafeArea(..) => "platformSafeArea",
-            Self::Posture => "platformDevicePosture",
-            Self::Horizontal => "platformHorizontalViewportSegments",
-            Self::Vertical => "platformVerticalViewportSegments",
+            Self::PixelRatio => ("devicePixelRatio", "platformPixelRatio"),
+            Self::ColorScheme => ("prefersColorScheme", "platformColorScheme"),
+            Self::Contrast => ("prefersContrast", "platformContrast"),
+            Self::ReducedMotion => ("prefersReducedMotion", "platformReducedMotion"),
+            Self::ReducedTransparency => {
+                ("prefersReducedTransparency", "platformReducedTransparency")
+            }
+            Self::DisplayMode => ("displayMode", "platformDisplayMode"),
+            Self::Fullscreen => ("fullscreen", "platformFullscreen"),
+            Self::KeyboardHeight => ("keyboardHeight", "platformKeyboardHeight"),
+            Self::Posture => ("devicePosture", "platformDevicePosture"),
+            Self::Horizontal => (
+                "horizontalViewportSegments",
+                "platformHorizontalViewportSegments",
+            ),
+            Self::Vertical => (
+                "verticalViewportSegments",
+                "platformVerticalViewportSegments",
+            ),
+            Self::Segments => ("segments", "platformSegmentFrames"),
+            Self::SafeArea(name, _) => (name, "platformSafeArea"),
+            Self::Hover => ("hover", "platformHover"),
+            Self::AnyHover => ("anyHover", "platformAnyHover"),
+            Self::AnyPointer => ("anyPointer", "platformAnyPointer"),
+            Self::Visual => ("visualViewport", "platformVisualViewport"),
+            Self::OrientationType => ("orientationType", "platformOrientation"),
+            Self::OrientationAngle => ("orientationAngle", "platformOrientation"),
         }
     }
 
     pub(super) fn read(self) -> String {
-        let watcher = self.watcher();
+        let watcher = self.names().1;
         match self {
             Self::ReducedTransparency | Self::ReducedMotion => format!("{watcher}.matches"),
             Self::ColorScheme => format!("({watcher}.matches?'dark':'light')"),
@@ -88,6 +110,15 @@ impl Field {
                 "({watcher}.find(([,q])=>q.matches)?.[0]??'{}')",
                 Contrast::default().keyword()
             ),
+            Self::Hover | Self::AnyHover => format!("({watcher}.matches?'hover':'none')"),
+            Self::AnyPointer => {
+                format!("{watcher}.filter(([,q])=>q.matches).map(([kind])=>kind)")
+            }
+            Self::Segments => format!("{watcher}()"),
+            Self::OrientationType => format!(
+                "({watcher}?.type??(screen.width>screen.height?'landscape-primary':'portrait-primary'))"
+            ),
+            Self::OrientationAngle => format!("({watcher}?.angle??0)"),
             Self::SafeArea(_, edge) => format!("{watcher}.{edge}()"),
             _ => format!("{watcher}.read()"),
         }
@@ -102,6 +133,42 @@ impl Field {
             Self::ReducedMotion => Some("(prefers-reduced-motion: reduce)"),
             Self::ReducedTransparency => Some("(prefers-reduced-transparency: reduce)"),
             Self::ColorScheme => Some("(prefers-color-scheme: dark)"),
+            Self::Hover => Some("(hover: hover)"),
+            Self::AnyHover => Some("(any-hover: hover)"),
+            _ => None,
+        }
+    }
+
+    /// The object that holds the answer and sends `change` for it.
+    fn target(self) -> Option<String> {
+        match self {
+            Self::OrientationType | Self::OrientationAngle => Some("screen.orientation".into()),
+            _ => Some(format!("matchMedia('{}')", self.media_query()?)),
+        }
+    }
+
+    fn listener(self, action: &str, changed: &str) -> String {
+        let watcher = self.names().1;
+        if matches!(self, Self::OrientationType | Self::OrientationAngle) {
+            // Without ScreenOrientation, a resize can still change the display's shape.
+            format!(
+                "({watcher}??window).{action}EventListener({watcher}?'change':'resize',{changed});"
+            )
+        } else {
+            format!("{watcher}.{action}EventListener('change',{changed});")
+        }
+    }
+
+    /// Whether the watcher is a list of keywords, each with its media query.
+    fn keywords(self) -> bool {
+        matches!(self, Self::Contrast | Self::AnyPointer)
+    }
+
+    /// The baked answer as the text that the browser makes of a sample.
+    fn baked_text(self, baked: &Viewport) -> Option<String> {
+        match self {
+            Self::AnyPointer => Some(quote(Pointer::Fine.keyword())),
+            Self::Visual => Some(quote(&format!("{},{},0,0,1", baked.width, baked.height))),
             _ => None,
         }
     }
@@ -114,7 +181,7 @@ impl Field {
         }
     }
 
-    pub(super) fn valid(self, input: &str) -> String {
+    pub(super) fn valid(self, input: &str, order: impl ExactSizeIterator<Item = usize>) -> String {
         match self {
             Self::PixelRatio => format!("(Number.isFinite({input})&&{input}>0)"),
             Self::ColorScheme => format!("({input}==='light'||{input}==='dark')"),
@@ -125,17 +192,36 @@ impl Field {
                     Contrast::default().keyword()
                 )
             }
-            Self::ReducedTransparency | Self::ReducedMotion => {
+            Self::ReducedTransparency | Self::ReducedMotion | Self::Fullscreen => {
                 format!("typeof {input}==='boolean'")
             }
+            Self::Hover | Self::AnyHover => format!("({input}==='hover'||{input}==='none')"),
+            Self::AnyPointer => {
+                format!("(Array.isArray({input})&&{input}.every(k=>k==='coarse'||k==='fine'))")
+            }
+            Self::Visual => format!(
+                "(Array.isArray({input})&&{input}.length==={}&&{input}.every(Number.isFinite))",
+                order.len()
+            ),
             Self::SafeArea(..) => format!("(Number.isFinite({input})&&{input}>=0)"),
-            Self::KeyboardHeight => {
+            Self::KeyboardHeight | Self::OrientationAngle => {
                 format!("(Number.isInteger({input})&&{input}>=0)")
             }
-            Self::DisplayMode => format!("typeof {input}==='string'"),
+            Self::DisplayMode | Self::OrientationType => format!("typeof {input}==='string'"),
             Self::Posture => format!("({input}==='continuous'||{input}==='folded')"),
             Self::Horizontal | Self::Vertical => {
                 format!("Number.isInteger({input})&&{input}>=1&&{input}<=4294967295")
+            }
+            Self::Segments => {
+                let len = order.len();
+                let mut fields = String::new();
+                for (i, at) in order.enumerate() {
+                    fields.push_str(&format!("&&Number.isFinite(s[{i}])"));
+                    if matches!(FRAME[at], "width" | "height") {
+                        fields.push_str(&format!("&&s[{i}]>=0"));
+                    }
+                }
+                format!("Array.isArray({input})&&!{input}.includes(undefined)&&{input}.every(s=>Array.isArray(s)&&s.length==={len}{fields})")
             }
         }
     }
@@ -152,7 +238,7 @@ impl<'a> Watches<'a> {
             reads,
             fields: Field::ALL
                 .into_iter()
-                .filter(|field| reads.reads(field.name()))
+                .filter(|field| reads.reads(field.names().0))
                 .collect(),
         }
     }
@@ -161,13 +247,17 @@ impl<'a> Watches<'a> {
         self.fields.is_empty()
     }
 
-    // All edges share a single observer and lifetime.
+    // Frame and count reads share each axis. All safe area edges share one observer.
     fn subscriptions(&self) -> impl Iterator<Item = Field> + '_ {
         let mut seen = std::collections::BTreeSet::new();
         self.fields
             .iter()
+            .flat_map(|field| match field {
+                Field::Segments => &[Field::Horizontal, Field::Vertical][..],
+                _ => std::slice::from_ref(field),
+            })
             .copied()
-            .filter(move |field| seen.insert(field.watcher()))
+            .filter(move |field| seen.insert(field.names().1))
     }
 
     pub(super) fn install(&self, script: &mut String, changed: &str) {
@@ -177,44 +267,61 @@ impl<'a> Watches<'a> {
             include_str!("viewport-window.js"),
         );
         script.push_if(
-            self.fields.iter().any(|f| matches!(f, Field::PixelRatio)),
+            self.reads.reads("fullscreen"),
+            include_str!("viewport-fullscreen.js"),
+        );
+        script.push_if(
+            self.reads.reads("devicePixelRatio"),
             include_str!("viewport-resolution.js"),
         );
         script.push_if(
-            self.fields.iter().any(|f| matches!(f, Field::Posture)),
+            self.reads.reads("devicePosture"),
             include_str!("viewport-posture.js"),
         );
         script.push_if(
-            self.fields.iter().any(|f| f.axis().is_some()),
+            self.reads.reads("segments") || self.fields.iter().any(|f| f.axis().is_some()),
             include_str!("viewport-segments.js"),
         );
+        script.push_if(
+            self.reads.reads("segments"),
+            include_str!("viewport-segment-frames.js"),
+        );
+        script.push_if(
+            self.reads.reads("visualViewport"),
+            include_str!("viewport-visual.js"),
+        );
         for field in self.subscriptions() {
-            let watcher = field.watcher();
+            let watcher = field.names().1;
             if let Some(axis) = field.axis() {
                 write!(
                     script,
                     "const {watcher}=watchViewportSegments('{axis}',{changed});"
                 )
                 .unwrap();
-            } else if let Some(query) = field.media_query() {
-                write!(script, "const {watcher}=matchMedia('{query}');{watcher}.addEventListener('change',{changed});").unwrap();
+            } else if let Some(target) = field.target() {
+                write!(script, "const {watcher}={target};").unwrap();
+                script.push_str(&field.listener("add", changed));
             } else if matches!(field, Field::Contrast) {
                 let baked = Viewport::default();
-                let differs = changes_answer(self.reads, field.name(), baked);
-                let queries = CONTRAST_QUERIES
-                    .into_iter()
-                    .filter(|&contrast| {
-                        let mut sample = baked;
-                        sample.preferences.contrast = contrast;
-                        differs(sample)
-                    })
-                    .map(|contrast| {
-                        let value = contrast.keyword();
-                        format!("['{value}',matchMedia('(prefers-contrast: {value})')]")
-                    })
-                    .collect::<Vec<_>>()
-                    .join(",");
+                let differs = changes_answer(self.reads, field.names().0, baked);
+                let queries = crate::resource::comma(
+                    CONTRAST_QUERIES
+                        .into_iter()
+                        .filter(|&contrast| {
+                            let mut sample = baked;
+                            sample.preferences.contrast = contrast;
+                            differs(sample)
+                        })
+                        .map(|contrast| {
+                            let value = contrast.keyword();
+                            format!("['{value}',matchMedia('(prefers-contrast: {value})')]")
+                        }),
+                );
                 write!(script, "const {watcher}=[{queries}];for(const [,q]of {watcher})q.addEventListener('change',{changed});").unwrap();
+            } else if matches!(field, Field::AnyPointer) {
+                write!(script, "const {watcher}=['coarse','fine'].map(kind=>[kind,matchMedia('(any-pointer: '+kind+')')]);for(const [,q]of {watcher})q.addEventListener('change',{changed});").unwrap();
+            } else if matches!(field, Field::Visual) {
+                write!(script, "const {watcher}=watchVisualViewport({changed});").unwrap();
             } else if matches!(field, Field::SafeArea(..)) {
                 script.push_str(include_str!("viewport-safe-area.js"));
                 write!(script, "const {watcher}=watchSafeArea({changed},{{").unwrap();
@@ -228,9 +335,11 @@ impl<'a> Watches<'a> {
                 write!(
                     script,
                     "const {watcher}=watchWindowFact('{}',{changed});",
-                    field.name()
+                    field.names().0
                 )
                 .unwrap();
+            } else if matches!(field, Field::Fullscreen) {
+                write!(script, "const {watcher}=watchFullscreen({changed});").unwrap();
             } else if matches!(field, Field::PixelRatio) {
                 write!(
                     script,
@@ -246,10 +355,10 @@ impl<'a> Watches<'a> {
     pub(super) fn close(&self, script: &mut String, changed: &str) {
         use std::fmt::Write;
         for field in self.subscriptions() {
-            let watcher = field.watcher();
-            if field.media_query().is_some() {
-                write!(script, "{watcher}.removeEventListener('change',{changed});").unwrap();
-            } else if matches!(field, Field::Contrast) {
+            let watcher = field.names().1;
+            if field.target().is_some() {
+                script.push_str(&field.listener("remove", changed));
+            } else if field.keywords() {
                 write!(
                     script,
                     "for(const [,q]of {watcher})q.removeEventListener('change',{changed});"
@@ -264,10 +373,11 @@ impl<'a> Watches<'a> {
     pub(super) fn refresh(&self, script: &mut String) {
         use std::fmt::Write;
         for field in self.subscriptions() {
-            if field.media_query().is_none()
-                && !matches!(field, Field::Contrast | Field::SafeArea(..))
+            if field.target().is_none()
+                && !field.keywords()
+                && !matches!(field, Field::SafeArea(..) | Field::Visual)
             {
-                write!(script, "{}.refresh();", field.watcher()).unwrap();
+                write!(script, "{}.refresh();", field.names().1).unwrap();
             }
         }
     }
@@ -331,7 +441,7 @@ pub(crate) fn paint_guard(document: bool, reads: &Reads, autofocus: bool) -> Che
             differences.push(format!("{input}!=={size}"));
         }
     }
-    let resize = !inputs.is_empty();
+    let resize = !inputs.is_empty() || reads.reads("segments");
     if !resize && topology.is_empty() && pointer.is_none() {
         return Ok(String::new());
     }
@@ -346,10 +456,18 @@ pub(crate) fn paint_guard(document: bool, reads: &Reads, autofocus: bool) -> Che
         use std::fmt::Write;
         let input = format!("v[{}]", inputs.len());
         inputs.push(field.read());
-        write!(valid, "&&{}", field.valid(&input)).unwrap();
+        let numbers = match field {
+            Field::Visual => VISUAL.len(),
+            _ => FRAME.len(),
+        };
+        write!(valid, "&&{}", field.valid(&input, 0..numbers)).unwrap();
         if matches!(field, Field::SafeArea(..)) {
             differences.push(format!("{input}!==0"));
-        } else if let Some(comparisons) = reads.comparisons_for(field.name()) {
+        } else if matches!(field, Field::Segments) {
+            differences.push(format!("{input}.length>0"));
+        } else if let Some(text) = field.baked_text(&baked) {
+            differences.push(format!("String({input})!=={text}"));
+        } else if let Some(comparisons) = reads.comparisons_for(field.names().0) {
             for comparison in comparisons {
                 differences.push(format!(
                     "({})!=={}",
@@ -358,7 +476,9 @@ pub(crate) fn paint_guard(document: bool, reads: &Reads, autofocus: bool) -> Che
                 ));
             }
         } else {
-            let baked = baked.field(field.name()).expect("admitted viewport fact");
+            let baked = baked
+                .field(field.names().0)
+                .expect("admitted viewport fact");
             differences.push(format!("{input}!=={}", value(&baked)?));
         }
     }
@@ -384,11 +504,9 @@ pub(crate) fn paint_guard(document: bool, reads: &Reads, autofocus: bool) -> Che
         install.push_str("addEventListener('resize',check);");
         close.push_str("removeEventListener('resize',check);");
     }
-    let sample = if inputs.is_empty() {
-        String::new()
-    } else {
+    let sample = optional(!inputs.is_empty(), || {
         format!("const v=[{}];if(!{valid})return;", inputs.join(","))
-    };
+    });
     let condition = differences.join("||");
     // Subscription handoff removes the guard before the first turn commits.
     // Let that turn settle which controls are focusable before retrying autofocus.
@@ -430,7 +548,7 @@ pub(super) fn viewport_comparison(
         }
     };
     let constant = match constant {
-        Constant::Number(v) => v.to_string(),
+        Constant::Number(v) => exact_plan::bytecode::js_number(*v),
         Constant::Str(v) => quote(v),
         Constant::Bool(v) => v.to_string(),
     };

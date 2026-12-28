@@ -22,6 +22,9 @@ pub struct ArgSpec {
     pub name: &'static str,
     pub kind: ArgKind,
     pub positional: bool,
+    /// Whether it may stand more than once.
+    pub many: bool,
+    pub omit_if_absent: bool,
     pub required: bool,
     pub help: &'static str,
     /// An integer's inclusive bounds.
@@ -56,6 +59,8 @@ vocabulary!(ArgKind {
 pub struct TargetSpec {
     pub name: &'static str,
     pub required: bool,
+    /// Whether it takes further targets after the first.
+    pub many: bool,
     pub help: &'static str,
 }
 
@@ -110,6 +115,16 @@ pub struct OpSpec {
 }
 
 impl OpSpec {
+    pub fn receipt_input(&self, request: &exact_op::Request) -> serde_json::Value {
+        let mut input = request.input();
+        for arg in self.args {
+            if arg.omit_if_absent && request.arg(arg.name).is_none() {
+                input["args"].as_object_mut().unwrap().remove(arg.name);
+            }
+        }
+        input
+    }
+
     pub(crate) fn requires_host(&self) -> bool {
         !self.hosts.is_empty() && !self.engine && self.without_host.is_none()
     }
@@ -132,6 +147,9 @@ impl OpSpec {
             out.push_str(if t.required { " <" } else { " [" });
             out.push_str(t.name);
             out.push(if t.required { '>' } else { ']' });
+            if t.many {
+                out.push_str("...");
+            }
         }
         for a in self.args {
             out.push_str(if a.required { " " } else { " [" });
@@ -144,6 +162,9 @@ impl OpSpec {
             out.push('>');
             if !a.required {
                 out.push(']');
+            }
+            if a.many {
+                out.push_str("...");
             }
         }
         for flag in self.flags {

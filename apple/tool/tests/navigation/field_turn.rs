@@ -1,4 +1,10 @@
 use super::*;
+#[path = "callback_identity.rs"]
+mod callback_identity;
+use callback_identity::{
+    a_retired_list_report_leaves_the_screen_visible,
+    rebound_field_delivers_its_generation_in_release, scroll_keeps_its_callback_identity,
+};
 #[path = "field_lifetime.rs"]
 mod field_lifetime;
 #[path = "field_writer.rs"]
@@ -336,7 +342,8 @@ fn field_echo_walks(device: &mut Simulator) -> Result<()> {
     field_echo_work_follows_delivered_edits(device)?;
     field_lifetime::field_echo_keeps_program_writes_and_lifetime(device)?;
     field_lifetime::field_answer_identity(device)?;
-    field_lifetime::field_refocus_keeps_a_newer_edit(device)
+    field_lifetime::field_refocus_keeps_a_newer_edit(device)?;
+    field_lifetime::field_focus_policy(device)
 }
 
 #[test]
@@ -370,7 +377,7 @@ fn field_turns_touch_only_changed_values() -> Result<()> {
             contract.push_str(include_str!("field_turn.contract"));
             if tabs {
                 contract.push_str(concat!(
-                    "              image \"symbol:sf/star.fill\" width=16 height=16\n",
+                    "              image \"symbol:sf/star.fill\" alt=\"\" width=16 height=16\n",
                     "              list virtualized=true width=96 height=40 estimated-item-height=44\n",
                     "                for row in [1, 2] key=row\n",
                     "                  text `Row ${row}` height=44\n",
@@ -411,7 +418,7 @@ fn field_turns_touch_only_changed_values() -> Result<()> {
                 json!({"compose-undelivered":"marked", "press":"Disable editor"}),
                 json!({"commit-marked":"yes"}),
                 json!({"undelivered":"Pending"}),
-                json!({"open":"/#invalid", "expect-refusal":"fragment"}),
+                json!({"open":"/%", "expect-refusal":"percent escape"}),
             ];
             let seeds: &[&str] = match (tabs, development, count) {
                 (true, true, 8) => &[
@@ -428,6 +435,7 @@ fn field_turns_touch_only_changed_values() -> Result<()> {
             for &seed in seeds {
                 let record = walk_capturing(&mut device, &product, "/", &steps, seed, |_| false)?;
                 let states = record["walk"].as_array().unwrap();
+                assert_eq!(states[15]["url"], "/");
                 let text: Vec<_> = states
                     .iter()
                     .map(|state| state["edit"]["text"].as_str())
@@ -949,243 +957,10 @@ fn field_publication_keeps_canonical_equivalent_text() -> Result<()> {
     deleted
 }
 
-fn a_retired_list_report_leaves_the_screen_visible() -> Result<()> {
-    prepare_native()?;
-    let source = source_with(
-        include_str!("../../../images/tests/scroll/app.contract"),
-        "scroll-batch",
-        "",
-        false,
-        false,
-    );
-    let mut device = Simulator::named(&format!("scroll-batch-{}", std::process::id()))?;
-    let result = (|| -> Result<()> {
-        for development in [true, false] {
-            let product = build::build_app_from(
-                Options {
-                    simulator: true,
-                    development,
-                    reference: false,
-                },
-                "scroll-batch",
-                &source,
-            )?;
-            for (batch, sent, edges) in [
-                ("edges", 2, "First: 1 Second: 0"),
-                ("queued", 1, "First: 0 Second: 0"),
-            ] {
-                let record = walk_capturing(
-                    &mut device,
-                    &product,
-                    "/",
-                    &[json!({"scroll-batch":batch})],
-                    "",
-                    |_| false,
-                )?;
-                let before = &record["walk"][0];
-                let after = &record["walk"][1];
-                assert_eq!(before["batchSent"], sent, "{before}");
-                assert_eq!(before["batchRemaining"], 1, "{before}");
-                assert!(shown_label(before, "First: 0 Second: 0"), "{before}");
-                assert_eq!(after["refusal"], "", "{after}");
-                assert!(shown_label(after, edges), "{after}");
-                eprintln!("batch={batch}, development={development}: posted {sent}, {edges}, one list remains");
-            }
-        }
-        Ok(())
-    })();
-    let deleted = device.delete();
-    result?;
-    deleted
-}
-
-fn rebound_field_delivers_its_generation_in_release() -> Result<()> {
-    prepare_native()?;
-    let source = source_with(
-        include_str!("field_generation.contract"),
-        "field-generation",
-        "",
-        false,
-        false,
-    );
-    let steps = [
-        json!({"press":"Toggle editor"}),
-        json!({"press":"Toggle editor"}),
-        json!({"field-generation":"rebound"}),
-    ];
-    let mut device = Simulator::named(&format!("field-generation-{}", std::process::id()))?;
-    let result = (|| -> Result<()> {
-        for development in [false, true] {
-            let product = build::build_app_from(
-                Options {
-                    simulator: true,
-                    development,
-                    reference: false,
-                },
-                "phase-field-generation",
-                &source,
-            )?;
-            for seed in ["", "field-target-generation-zero"]
-                .into_iter()
-                .filter(|seed| development || seed.is_empty())
-            {
-                let record = walk_capturing(&mut device, &product, "/", &steps, seed, |_| false)?;
-                let walk = record["walk"].as_array().unwrap();
-                assert_eq!(walk[0]["editGeneration"], 1, "{record}");
-                assert!(walk[1]["editGeneration"].is_null(), "{record}");
-                let generation = walk[2]["editGeneration"]
-                    .as_u64()
-                    .expect("recreated field generation");
-                assert!(
-                    generation > 1,
-                    "the edit must target a reused field: {record}"
-                );
-                let final_state = &walk[3];
-                assert_eq!(final_state["editGeneration"], generation, "{record}");
-                assert_eq!(final_state["refusal"], "", "{record}");
-                let value = if seed.is_empty() { "rebound" } else { "ready" };
-                assert_eq!(final_state["edit"]["text"], value, "{record}");
-                assert!(
-                    shown_label(final_state, &format!("Model: {value}")),
-                    "{record}"
-                );
-                if development {
-                    assert_eq!(final_state["work"]["field-edit-read"], 1, "{record}");
-                    assert_eq!(final_state["work"]["input-turn"], 1, "{record}");
-                    let turns = final_state["editTurns"].as_array().unwrap().as_slice();
-                    if seed.is_empty() {
-                        let [turn] = turns else {
-                            panic!("expected one engine edit turn: {record}");
-                        };
-                        let shown = &turn["cause"]["Event"]["Shown"];
-                        assert_eq!(shown["input"]["Text"]["text"], "rebound", "{turn}");
-                        assert_eq!(shown["generation"], generation, "{turn}");
-                        assert_eq!(turn["verdict"], "Accepted", "{turn}");
-                        assert_eq!(turn["writes"].as_array().unwrap().len(), 1, "{turn}");
-                    } else {
-                        assert!(
-                            turns.is_empty(),
-                            "the stale edit appended a turn: {turns:?}"
-                        );
-                    }
-                }
-                eprintln!("rebound generation {generation}, development={development}, seed={seed:?}: {value}");
-            }
-        }
-        Ok(())
-    })();
-    let deleted = device.delete();
-    result?;
-    deleted
-}
-
-fn scroll_keeps_its_callback_identity() -> Result<()> {
-    prepare_native()?;
-    let mut device = Simulator::named(&format!("scroll-identity-{}", std::process::id()))?;
-    let result = (|| -> Result<()> {
-        for (development, images) in [(true, false), (false, false), (true, true), (false, true)] {
-            let name = if images {
-                "scroll-identity-image"
-            } else {
-                "scroll-identity-core"
-            };
-            let source = source_with(&rotation_source(64, images), name, "", false, false);
-            let product = build::build_app_from(
-                Options {
-                    simulator: true,
-                    development,
-                    reference: false,
-                },
-                name,
-                &source,
-            )?;
-            for (change, seed) in [
-                ("publish", ""),
-                ("replace", ""),
-                ("in-flight", ""),
-                ("publish", "scroll-restamps-target"),
-                ("replace", "scroll-ignores-replaced-view"),
-                ("in-flight", "rotation-cancels-scroll-observer"),
-                ("in-flight", "reports-reset-offset"),
-            ] {
-                if (!development && !seed.is_empty()) || (images && change == "replace") {
-                    continue;
-                }
-                let steps = [json!({"scroll-identity":change})];
-                let record = walk_capturing(&mut device, &product, "/", &steps, seed, |_| false)?;
-                let before = &record["walk"][0];
-                let after = &record["walk"][1];
-                assert_eq!(after["refusal"], "", "{record}");
-                assert_eq!(before["retainedReports"], 0, "{record}");
-                let accepted = if change == "replace" {
-                    before["identitySent"] == 0 && shown_label(after, "Edges: 0")
-                } else if change == "in-flight" {
-                    assert_eq!(before["capturedBeforeAck"], true, "{record}");
-                    assert_eq!(
-                        before["scrollRevision"], before["laterRevision"],
-                        "{record}"
-                    );
-                    let accepted_turn = |turn: &Value| {
-                        let target = &turn["cause"]["Event"]["Observed"]["record"];
-                        target["revision"] == before["scrollRevision"]
-                            && target["session"] == before["scrollSession"]
-                            && target["node"] == before["scrollNode"]
-                            && target["node_generation"] == before["scrollGeneration"]
-                            && turn["verdict"] == "Accepted"
-                            && turn["writes"]
-                                .as_array()
-                                .is_some_and(|writes| writes.len() == 1)
-                    };
-                    match seed {
-                        "rotation-cancels-scroll-observer" => {
-                            assert_eq!(before["identitySent"], 0, "{record}");
-                            assert!(shown_label(after, "Edges: 0"), "{record}");
-                        }
-                        "reports-reset-offset" => assert_eq!(before["identitySent"], 2, "{record}"),
-                        _ => {}
-                    }
-                    before["identitySent"] == 1
-                        && (!development
-                            || before["identityTurns"].as_array().is_some_and(
-                                |turns| matches!(turns.as_slice(), [turn] if accepted_turn(turn)),
-                            ))
-                        && shown_label(after, "Edges: 1")
-                } else {
-                    assert!(
-                        before["laterRevision"].as_u64() > before["scrollRevision"].as_u64(),
-                        "{before}"
-                    );
-                    let target_matches = !development
-                        || before["identityTurns"]
-                            .as_array()
-                            .unwrap()
-                            .iter()
-                            .any(|turn| {
-                                let target = &turn["cause"]["Event"]["Observed"]["record"];
-                                target["revision"] == before["scrollRevision"]
-                                    && target["session"] == before["scrollSession"]
-                                    && target["node"] == before["scrollNode"]
-                                    && target["node_generation"] == before["scrollGeneration"]
-                                    && turn["verdict"] == "Dropped"
-                                    && turn["writes"].as_array().is_some_and(Vec::is_empty)
-                            });
-                    before["identitySent"] == 1 && target_matches && shown_label(after, "Edges: 0")
-                };
-                eprintln!("{change}, image={images}, development={development}, seed={seed:?}: {} reports, callback revision {}, later revision {}", before["identitySent"], before["scrollRevision"], before["laterRevision"]);
-                assert_eq!(accepted, seed.is_empty(), "{record}");
-            }
-        }
-        Ok(())
-    })();
-    let deleted = device.delete();
-    result?;
-    deleted
-}
-
 fn rotation_source(rows: usize, images: bool) -> String {
     let template = include_str!("field_rotation.contract");
     let image = concat!(
-        r#"            image "symbol:star" width=16 height=16"#,
+        r#"            image "symbol:star" alt="" width=16 height=16"#,
         "\n"
     );
     assert_eq!(template.matches("range(8)").count(), 1);
@@ -1200,7 +975,7 @@ fn rotation_source(rows: usize, images: bool) -> String {
 
 fn vector_rotation_source(rows: usize) -> String {
     let source = rotation_source(rows, true);
-    let image = "            image \"symbol:star\" width=16 height=16\n";
+    let image = "            image \"symbol:star\" alt=\"\" width=16 height=16\n";
     let svg = concat!(
         "            svg width=16 height=16 viewBox=\"0 0 16 16\" fill=\"blue\"\n",
         "              circle cx=8 cy=8 r=6\n",
@@ -1234,10 +1009,12 @@ fn check_scroll_entry(
     // These symbols come from the linked executable before the build strips it.
     let path = product.bundle.parent().unwrap().join("symbols.txt");
     let symbols = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    // A release link keeps these functions local.
     let defines = |name| {
-        symbols
-            .lines()
-            .any(|line| line.split_whitespace().next_back() == Some(name) && line.contains(" T "))
+        symbols.lines().any(|line| {
+            line.split_whitespace().next_back() == Some(name)
+                && [" T ", " t "].iter().any(|kind| line.contains(kind))
+        })
     };
     let image = defines("_exact_images_clock_shown_scrolled");
     let core = defines("_exact_clock_shown_scrolled");
@@ -1298,6 +1075,7 @@ fn rotated_viewport_precedes_scroll_report() -> Result<()> {
                     "rotation-cancels-scroll-observer",
                     "",
                     "uses-core-scroll-target",
+                    "portrait-scroll-target",
                     "reports-reset-offset",
                     "scroll-republishes-after-ack",
                 ]
@@ -1341,6 +1119,7 @@ fn rotated_viewport_precedes_scroll_report() -> Result<()> {
                         plist.to_str().unwrap(),
                     ]),
                 )?;
+                let stale = seed == "portrait-scroll-target";
                 let mut step = json!({"edits":"rotating", "rotate":"yes"});
                 if seed == "rotation-cancels-scroll-observer" {
                     step["expect-refusal"] =
@@ -1411,6 +1190,7 @@ fn rotated_viewport_precedes_scroll_report() -> Result<()> {
                 );
                 assert!(shown_label(end, "Model: rotating"), "{record}");
                 assert_eq!(end["refusal"], "", "{record}");
+                let mut dropped = stale;
                 if development {
                     // The flush attempts publication once and a presented change schedules one follow-up.
                     let published =
@@ -1426,12 +1206,32 @@ fn rotated_viewport_precedes_scroll_report() -> Result<()> {
                         .collect();
                     assert_eq!(scrolls.len(), 1 + usize::from(excess), "{turns:?}");
                     let turn = scrolls.last().unwrap();
-                    let verdict = if wrong_entry { "Dropped" } else { "Accepted" };
-                    assert_eq!(turn["verdict"], verdict, "{turn}");
+                    // A shared revision number can let the wrong publisher accept the report.
+                    let posts = |key: &str| end["work"][key].as_u64().unwrap_or(0);
+                    let image = posts("image-scroll-post");
+                    let core = posts("core-scroll-post");
+                    assert_eq!(image + core, report["sent"].as_u64().unwrap());
+                    let expected = if publisher == "core" { core } else { image };
+                    assert_eq!(expected == image + core, !wrong_entry, "{report}");
+                    match turn["verdict"].as_str() {
+                        Some("Dropped") if stale || wrong_entry => {
+                            dropped = true;
+                            assert_eq!(turn["writes"], json!([]), "{turn}");
+                        }
+                        Some("Accepted") if !stale => {
+                            assert_eq!(turn["writes"][0]["slot"], "edges")
+                        }
+                        _ => panic!("unexpected scroll turn {turn}"),
+                    }
                     let observed = &turn["cause"]["Event"]["Observed"];
                     let target = &observed["record"];
                     assert_eq!(target["session"], report["session"]);
-                    assert_eq!(target["revision"], report["revision"]);
+                    let revision = if stale {
+                        &start["portraitRevision"]
+                    } else {
+                        &report["revision"]
+                    };
+                    assert_eq!(&target["revision"], revision);
                     assert_eq!(target["node"], report["node"]);
                     assert_eq!(target["node_generation"], report["generation"]);
                     let bytes: Vec<_> = observed["value"]
@@ -1458,7 +1258,7 @@ fn rotated_viewport_precedes_scroll_report() -> Result<()> {
                         assert_eq!(turns.len(), 1, "{turns:?}");
                     }
                 }
-                let edges = if wrong_entry { "Edges: 0" } else { "Edges: 1" };
+                let edges = if dropped { "Edges: 0" } else { "Edges: 1" };
                 assert!(shown_label(end, edges), "{record}");
             }
         }

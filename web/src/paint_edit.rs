@@ -3,7 +3,7 @@ use crate::plan::style_literal as value;
 use crate::{census::Census, paint_ranges::Shift, plan::Plan as WebPlan};
 use exact_kernel_style::{
     style::theme::{self, Kind},
-    Color, StyleId,
+    Color, PropId, StyleId,
 };
 use exact_plan::{BindingKind, BindingsRow, Code, Operand, Plan, StrId, Value};
 use serde_json::Value as Json;
@@ -217,6 +217,7 @@ impl Publication {
                 "bindings":plan.bindings.len(),"changes":changed.len()
             })
         });
+        let old = WebPlan::new(&self.plan);
         let lowering = crate::edit_timing::start();
         let mut styles = BTreeMap::new();
         let mut records = BTreeMap::new();
@@ -259,14 +260,20 @@ impl Publication {
                         .ok()?;
                         (themed == token && !declaration.root_height).then_some(declaration)
                     };
-                    let before = declaration(&WebPlan::new(&self.plan), before)
+                    let before = declaration(&old, before)
                         .ok_or("the paint binding differs from its retained declaration")?;
                     if before.text != record.css[range.clone()] {
                         return Err("the paint binding differs from its retained declaration");
                     }
                     let after = declaration(plan, after)
                         .ok_or("the candidate needs a different declaration shape")?;
-                    if before.paired != after.paired {
+                    if before.opaque_background != after.opaque_background
+                        && plan.node(exact_plan::NodesId(site as u32)).parent.is_none()
+                    {
+                        // Compare the installed canvas script with a fresh projection.
+                        return Err("the root background changed opacity");
+                    }
+                    if before.sides != after.sides {
                         return Err("the paint binding changes the document scheme");
                     }
                     css.push_str(&after.text);
@@ -322,23 +329,16 @@ pub(crate) fn eligible(row: &BindingsRow) -> bool {
 }
 
 fn literal(plan: &Plan, row: BindingsRow) -> Option<Value> {
-    if !eligible(&row) {
-        return None;
-    }
+    eligible(&row).then_some(())?;
     let value = value(plan, row.expr)?;
-    match row.id {
-        x if x == StyleId::Opacity as u16 => {
-            matches!(value, Value::Number(n) if (0.0..=1.0).contains(&n)).then_some(value)
-        }
-        x if x == StyleId::BoxShadow as u16 => {
-            exact_kernel_style::style::BoxShadows::check(value.as_str()?).ok()?;
-            Some(value)
-        }
-        _ => {
-            Color::parse(value.as_str()?)?;
-            Some(value)
-        }
+    if row.id == StyleId::Opacity as u16 {
+        (0.0..=1.0).contains(&value.as_number()?).then_some(())?;
+    } else if row.id == StyleId::BoxShadow as u16 {
+        exact_kernel_style::style::BoxShadows::check(value.as_str()?).ok()?;
+    } else {
+        Color::parse(value.as_str()?)?;
     }
+    Some(value)
 }
 
 /// Compare theme values explicitly before normalizing their pool indices.
@@ -349,13 +349,11 @@ fn paint_tokens<'a>(
     current: &mut Plan,
     candidate: &mut Plan,
 ) -> Option<BTreeMap<&'a str, Kind>> {
-    if old.theme.len() != new.theme.len()
-        || old.theme_slices.len() != new.theme_slices.len()
-        || !old.axes.is_empty()
-        || !new.axes.is_empty()
-    {
-        return None;
-    }
+    (old.theme.len() == new.theme.len()
+        && old.theme_slices.len() == new.theme_slices.len()
+        && old.axes.is_empty()
+        && new.axes.is_empty())
+    .then_some(())?;
     let mut tokens = BTreeMap::new();
     for (i, (a, b)) in old.theme.iter().zip(&new.theme).enumerate() {
         let before = old.str(a.value);
@@ -369,24 +367,17 @@ fn paint_tokens<'a>(
             Kind::BoxShadow => exact_kernel_style::style::BoxShadows::check(text).is_ok(),
             _ => false,
         };
-        if !plain(before)
-            || !plain(after)
-            || !old.str(a.role).is_empty()
-            || !new.str(b.role).is_empty()
-        {
-            return None;
-        }
+        (plain(before) && plain(after) && old.str(a.role).is_empty() && new.str(b.role).is_empty())
+            .then_some(())?;
         let name = old.str(a.name);
         tokens.insert(name, kind);
         current.theme[i].value = a.name;
         candidate.theme[i].value = b.name;
         for slice in a.slices.iter() {
             let at = slice.0 as usize;
-            if old.str(old.theme_slices[at].value) != before
-                || new.str(new.theme_slices[at].value) != after
-            {
-                return None;
-            }
+            (old.str(old.theme_slices[at].value) == before
+                && new.str(new.theme_slices[at].value) == after)
+                .then_some(())?;
             current.theme_slices[at].value = a.name;
             candidate.theme_slices[at].value = b.name;
         }
@@ -401,7 +392,9 @@ fn token_reader(
     #[cfg(test)] seed: Seed,
 ) -> Option<Option<Value>> {
     if row.kind != BindingKind::Style {
-        return Some(None);
+        // A face can name a colour, and the page holds its value outside any style.
+        let faces = row.kind == BindingKind::Prop && row.id == PropId::AtomFaces as u16;
+        return (!faces).then_some(None);
     }
     let id = StyleId::from_bit(row.id.into())?;
     if !tokens.values().any(|kind| theme::admits(*kind, id)) {
@@ -498,15 +491,14 @@ fn changed_paint(
     let same_strings = old.strings == new.strings;
     let mut candidate = new.clone();
     let mut current = old.clone();
-    let tokens = if token {
-        Some(
-            paint_tokens(old, new, &mut current, &mut candidate)
-                .ok_or("token or theme is outside the fixed paint proof")?,
-        )
+    let readers = if token {
+        let tokens = paint_tokens(old, new, &mut current, &mut candidate)
+            .ok_or("token or theme is outside the fixed paint proof")?;
+        let tables = exact_plan_kernel_helpers::bridge::hold_theme_tables(old);
+        Some((WebPlan::new(old), tokens, tables))
     } else {
         None
     };
-    let old_web = tokens.as_ref().map(|_| WebPlan::new(old));
     let mut changed = BTreeMap::new();
     let mut accounted = HashMap::<Code, usize>::new();
     for (i, (before, after)) in old.bindings.iter().zip(new.bindings.iter()).enumerate() {
@@ -524,7 +516,7 @@ fn changed_paint(
             let next = literal(new, after).ok_or("new binding is outside fixed paint literals")?;
             changed.insert(i, (previous, next));
         }
-        if let Some((old_web, tokens)) = old_web.as_ref().zip(tokens.as_ref()) {
+        if let Some((old_web, tokens, _tables)) = &readers {
             if let Some(value) = token_reader(
                 old_web,
                 before,
@@ -574,6 +566,9 @@ fn changed_paint(
         .ok_or("other executable code changed")
 }
 
+#[cfg(test)]
+#[path = "../tests/paint_edits.rs"]
+mod edits;
 #[cfg(test)]
 #[path = "../tests/paint_edits/proof_plans.rs"]
 mod tests;

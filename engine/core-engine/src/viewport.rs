@@ -1,12 +1,22 @@
 use super::*;
-use exact_core_plan::NativeBand;
+use alloc::rc::Rc;
+#[cfg(exact_tier2_text)]
+use core::any::Any;
+#[cfg(exact_tier2_text)]
+use exact_core::layout_seam::{LayoutDriver, ShaperAttachHook};
+use exact_core::layout_seam::{LayoutEnv, MeasurePoints, TextRequest};
+use exact_core::CoreFault;
+use exact_core_plan::{viewport_data::Sample, ActionError, NativeBand, NativeReport, ViewSample};
 use exact_engine_api::{
     ContentOwnerId, EnvViewport, InsetViewport, OwnerSample, SafeAreaInsets, ViewportSample,
 };
+use exact_scene::{flag, text::StyledPlatform, ClipRect, ScrollExtent, Sides};
 
 mod keyboard;
 mod owner;
 mod window;
+
+pub(super) const SCROLL_OWNERS: u32 = flag::SCROLLS | flag::FIELDMULTILINE;
 
 fn inset_points(edges: [i32; 4]) -> SafeAreaInsets {
     insets(edges.map(|v| v as f32 / 64.))
@@ -33,21 +43,18 @@ pub enum KeyboardPolicy {
     Overlay,
 }
 
-pub(super) fn to_core_env(sample: &ViewportSample) -> exact_core::layout_seam::LayoutEnv {
-    exact_core::layout_seam::LayoutEnv {
+pub(super) fn to_core_env(sample: &ViewportSample) -> LayoutEnv {
+    LayoutEnv {
         safe_area: inset_edges(sample.safe_area),
         viewport: [sample.width, sample.height],
         regions: sample.regions,
         fold: sample.fold,
         keyboard_height: sample.keyboard_height,
-        keyboard_gap: 0.,
-        window_content: None,
-        screen: None,
-        titlebar_area: None,
+        ..Default::default()
     }
 }
 
-pub(super) fn from_core_env(env: &exact_core::layout_seam::LayoutEnv, font: f32) -> ViewportSample {
+pub(super) fn from_core_env(env: &LayoutEnv, font: f32) -> ViewportSample {
     ViewportSample {
         width: env.viewport[0],
         height: env.viewport[1],
@@ -62,8 +69,6 @@ pub(super) fn from_core_env(env: &exact_core::layout_seam::LayoutEnv, font: f32)
 
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     CoreEngine<DATA, EDITS, ROUTES, SELECT>
-where
-    Self: DataPath,
 {
     /// Install the launch sample before opening, or consume it with the next resize.
     #[cfg(exact_material_type)]
@@ -91,7 +96,7 @@ where
     #[cfg(exact_button_metrics)]
     pub fn set_button_metrics(
         &mut self,
-        next: alloc::rc::Rc<exact_core::layout_seam::ButtonMetrics>,
+        next: Rc<exact_core::layout_seam::ButtonMetrics>,
     ) -> Verdict {
         if self
             .host
@@ -112,6 +117,16 @@ where
         }
         self.host.buttons = Some(next);
         Verdict::Accepted
+    }
+
+    /// The display's pixels to a point, for the distances of `-exact-system`. Set it before
+    /// the first open. An iPhone's display does not change.
+    #[cfg(all(
+        target_vendor = "apple",
+        not(any(exact_host_appkit, exact_no_system_spacing))
+    ))]
+    pub fn set_display_scale(&mut self, scale: f32) {
+        self.host.display_scale = scale;
     }
 
     /// Install the display scale before opening or reflow the mounted window.
@@ -158,18 +173,78 @@ where
         })
     }
 
-    fn published_scroll(&self, revision: u64, node: u32) -> Option<exact_core::SlotId> {
+    /// For a tab list that spans the window's bottom edge, whether the page ends where the list
+    /// begins. `None` leaves any other list to the authored layout.
+    #[cfg(exact_native)]
+    pub fn tab_bar_slot(&self, bar: &exact_scene::TabBar) -> Option<bool> {
+        let snapshot = self.view.scene.snapshot();
+        let path = |node| core::iter::successors(Some(node), |&n| snapshot.parent(n));
+        let edges = |node| {
+            let items = path(node).filter_map(|n| snapshot.item(n));
+            let top: f32 = items.map(|item| item.node.y).sum();
+            Some((top, top + snapshot.item(node)?.node.height))
+        };
+        let (top, bottom) = edges(bar.node)?;
+        let env = self.window.layout_env();
+        let [_, safe_right, safe_bottom, safe_left] = env.safe_area;
+        let below = env.viewport[1] - bottom;
+        let items = path(bar.node).filter_map(|n| snapshot.item(n));
+        let left: f32 = items.map(|item| item.node.x).sum();
+        let right = env.viewport[0] - left - snapshot.item(bar.node)?.node.width;
+        if below.abs() > 1. && (below - safe_bottom).abs() > 1.
+            || left > safe_left + 1.
+            || right > safe_right + 1.
+        {
+            return None;
+        }
+        let entries = snapshot.rows::<exact_scene::Entry>().values();
+        let page = entries
+            .map(|(entry, _)| entry)
+            .filter(|entry| entry.modal_group == 0 && entry.outlet == bar.outlet)
+            .max_by_key(|entry| (entry.presented_stack != 0, entry.stack_order()))?;
+        // Below their common parent, any box around the page can end above the list.
+        let mut boxes = path(page.node).take_while(|&node| path(bar.node).all(|n| n != node));
+        if boxes.any(|node| edges(node).is_some_and(|(_, end)| end <= top + 1.)) {
+            return Some(true);
+        }
+        // Padding in the page or its scroll view can keep the last row above the list as well.
+        let mut nodes = vec![page.node];
+        let mut end = 0f32;
+        while let Some(node) = nodes.pop() {
+            let item = snapshot.item(node)?;
+            if item.children.is_empty() || item.node.flags & flag::SCROLLS != 0 {
+                let port = self
+                    .published_target(snapshot.header.revision, node, flag::SCROLLS)
+                    .and_then(|slot| self.session.as_ref()?.core().scroll_port(slot));
+                end = end.max(edges(node)?.1 - port.map_or(0., |port| port.padding[2]));
+            } else {
+                nodes.extend(&item.children);
+            }
+        }
+        Some(end <= top + 1. && end > top - (bottom - top))
+    }
+
+    fn published_target(&self, revision: u64, node: u32, flags: u32) -> Option<exact_core::SlotId> {
         if self.view.status.dirty() || self.view.status.recovering() || revision == 0 {
             return None;
         }
         let snapshot = self.view.scene.snapshot();
         let item = snapshot.item(node)?;
-        if snapshot.header.revision != revision || item.node.flags & exact_scene::flag::SCROLLS == 0
-        {
+        if snapshot.header.revision != revision || item.node.flags & flags == 0 {
             return None;
         }
         let session = self.session.as_ref()?;
         session.shown_target(&self.view.numbers, node, item.node.generation)
+    }
+
+    /// A desktop display can follow a growing, non-virtual vertical scroll.
+    pub fn scroll_follows_end(&self, revision: u64, node: u32) -> bool {
+        self.published_target(revision, node, flag::SCROLLS)
+            .and_then(|slot| self.session.as_ref()?.node_site(slot))
+            .is_some_and(|site| {
+                exact_core_plan::lists::plain_follow_end(&self.plan, &self.plan.node(site))
+                    == Ok(true)
+            })
     }
 
     /// A padding length can pay only for the edge it reads.
@@ -180,24 +255,16 @@ where
 
     /// Read both quantities from the same publication. Equal lengths can
     /// have different sources without moving a single row.
-    pub fn scroll_clearance(
-        &self,
-        revision: u64,
-        node: u32,
-    ) -> Option<exact_engine_api::ScrollClearance> {
+    pub fn scroll_clearance(&self, revision: u64, node: u32) -> Option<ScrollClearance> {
         self.navigation_clearance(revision, node)
-            .map(|v| exact_engine_api::ScrollClearance {
+            .map(|v| ScrollClearance {
                 padding: v.padding,
                 credit: v.credit,
             })
     }
 
-    pub fn navigation_clearance(
-        &self,
-        revision: u64,
-        node: u32,
-    ) -> Option<exact_engine_api::NavigationClearance> {
-        let slot = self.published_scroll(revision, node)?;
+    pub fn navigation_clearance(&self, revision: u64, node: u32) -> Option<NavigationClearance> {
+        let slot = self.published_target(revision, node, SCROLL_OWNERS)?;
         let core = self.session.as_ref()?.core();
         let style = core.computed_style(slot)?;
         let (used, limits) = core.layout_driver()?.scroll_padding(slot);
@@ -205,7 +272,7 @@ where
         let safe = self.window.layout_env().safe_area;
         let mut edges = 0;
         let credit = |i: usize| {
-            if matches!(style.padding[i], exact_core::style_ir::StyleValue::Math(_)) {
+            if style.padding[i].math_input().is_some() {
                 limits[i].map(|limit| used[i].min(limit) as f32 / 64.)
             } else {
                 direct[i].map(|units| (units as f32 / 64.).min(safe[i]))
@@ -213,7 +280,7 @@ where
             .inspect(|_| edges |= 1 << i)
             .unwrap_or_default()
         };
-        Some(exact_engine_api::NavigationClearance {
+        Some(NavigationClearance {
             padding: inset_points(used),
             credit: insets(core::array::from_fn(credit)),
             edges,
@@ -221,8 +288,8 @@ where
     }
 
     /// Query only a scroll port in the published scene, including a revision being applied.
-    pub fn scroll_terms(&self, revision: u64, node: u32) -> Option<exact_engine_api::ScrollTerms> {
-        let slot = self.published_scroll(revision, node)?;
+    pub fn scroll_terms(&self, revision: u64, node: u32) -> Option<ScrollTerms> {
+        let slot = self.published_target(revision, node, flag::SCROLLS)?;
         let session = self.session.as_ref()?;
         let env = self.window.layout_env();
         let document = exact_core_plan::OwnerBlock::from_points(
@@ -275,7 +342,7 @@ where
                 keyboard.bottom = (height - gap as f32 / 64.).max(0.);
             }
         }
-        Some(exact_engine_api::ScrollTerms {
+        Some(ScrollTerms {
             reach: inset_points(reach),
             overlap: inset_points(overlap),
             keyboard,
@@ -334,10 +401,12 @@ where
         Some((next, body))
     }
 
-    fn resize_error(&mut self, error: exact_core_plan::ActionError) -> Verdict {
-        let exact_core_plan::ActionError::Core(e) = error else {
+    fn resize_error(&mut self, error: ActionError) -> Verdict {
+        let ActionError::Core(e) = error else {
+            self.explain_measure(error);
             return Verdict::AppRefused;
         };
+        self.explain_measure(ActionError::Core(e));
         if let CoreVerdict::Refused(RefusalCause::Fault(CoreFault::LayoutRefused(key))) = e {
             self.log.resize_refused = Some(key);
         }
@@ -397,7 +466,8 @@ where
             None
         };
         let linked = self
-            .links
+            .admitted
+            .links()
             .styles
             .is_some_and(|style| style.insets.is_some());
         if !viewport_changed && insets.is_none() && recorded.is_none() {
@@ -413,15 +483,14 @@ where
             Some(at) => Some(at.ms()),
             None => self.read_live_now(),
         };
-        let width_changed = ROUTES
+        let mut width_changed = ROUTES
             && (routing::width_class(next) != routing::width_class(self.window.viewport)
                 || routing::split_thresholds_crossed(&self.plan, self.window.viewport, next));
         // An inspector uses the column rectangle even within one width class.
         #[cfg(exact_host_appkit)]
-        let width_changed = width_changed
-            || (ROUTES
-                && next.width != self.window.viewport.width
-                && self.inspector_column().is_some());
+        if ROUTES && next.width != self.window.viewport.width && self.inspector_column().is_some() {
+            width_changed = true;
+        }
         if let Some(session) = &mut self.session {
             #[cfg(not(exact_core_no_std))]
             if let Some(now) = live_now {
@@ -451,6 +520,7 @@ where
             }
             published = epoch != session.reader().epoch()
                 || (insets.is_some() && session.reads_safe_geometry());
+            width_changed |= self.requests_changed();
             if width_changed {
                 self.reproject(self.window.split_geometry_at(next));
             }
@@ -509,6 +579,14 @@ where
         self.resize_placed(sample_in, gap)
     }
 
+    /// Change the preferences alone. The host has not measured a keyboard by reporting them.
+    pub fn resize_preferences(&mut self, preferences: u32) -> Verdict {
+        let mut next = self.viewport_sample();
+        next.preferences = preferences;
+        let gap = self.window.layout_env().keyboard_gap;
+        self.resize_placed_at::<true>(next, gap, None, None, false)
+    }
+
     /// Commit the host measurement and the clearance already supplied by placement together.
     pub fn resize_placed(&mut self, sample_in: ViewportSample, gap: f32) -> Verdict {
         self.resize_placed_at::<true>(sample_in, gap, None, None, true)
@@ -521,7 +599,16 @@ where
         gap: f32,
         bands: &[NativeBand],
     ) -> Verdict {
-        if !NativeBand::valid_chain(bands) {
+        self.resize_native(sample, gap, NativeReport::chain(bands))
+    }
+
+    pub fn resize_native(
+        &mut self,
+        sample: ViewportSample,
+        gap: f32,
+        bands: NativeReport<'_>,
+    ) -> Verdict {
+        if !bands.valid() {
             return Verdict::AppRefused;
         }
         self.resize_placed_at::<true>(sample, gap, None, Some(bands), true)
@@ -532,7 +619,7 @@ where
         sample_in: ViewportSample,
         gap: f32,
         window: Option<exact_engine_api::WindowInsets>,
-        document: Option<&[NativeBand]>,
+        document: Option<NativeReport<'_>>,
         reports_keyboard: bool,
     ) -> Verdict {
         self.log.resize_refused = None;
@@ -549,6 +636,7 @@ where
             return Verdict::AppRefused;
         };
         let prev_env = self.window.layout_env();
+        core_env.display_corner = prev_env.display_corner;
         if let Some(window) = window {
             core_env.window_content = window.content.map(inset_edges);
             core_env.screen = window.screen.map(inset_edges);
@@ -563,11 +651,11 @@ where
         // unrelated viewport facts (for example a keyboard event) retain it.
         let previous = self.window.env.as_deref().and_then(|e| e.chain.as_ref());
         let bands = if window.is_some() || document.is_some() {
-            document.filter(|entries| !entries.is_empty())
+            document.filter(|entries| !entries.bands.is_empty())
         } else {
-            previous.map(|p| p.as_ref())
+            previous.map(|p| p.report())
         };
-        let chain_changed = previous.map(|p| p.as_ref()) != bands;
+        let chain_changed = previous.map(|p| p.report()) != bands;
         let had_keyboard = self
             .window
             .env
@@ -585,7 +673,7 @@ where
                 || core_env.keyboard_height != prev_env.keyboard_height
                 || core_env.keyboard_gap != prev_env.keyboard_gap);
         let chain = if chain_changed {
-            bands.map(Into::into)
+            bands.and_then(NativeReport::snapshot)
         } else {
             previous.cloned()
         };
@@ -599,7 +687,7 @@ where
         let next_split_geom =
             routing::viewport_geometry_from_fold(next, &core_env.fold, sample_in.preferences);
         let prev_split_geom = self.window.split_geometry();
-        let split_changed = ROUTES
+        let mut split_changed = ROUTES
             && (next_split_geom != prev_split_geom
                 || routing::width_class(next) != routing::width_class(self.window.viewport)
                 || routing::split_thresholds_crossed(&self.plan, self.window.viewport, next));
@@ -631,7 +719,8 @@ where
             self.drain();
         }
         let linked_env = self
-            .links
+            .admitted
+            .links()
             .styles
             .is_some_and(|style| style.insets.is_some());
         let mut published = false;
@@ -644,9 +733,9 @@ where
                 session.set_change_key(Some(now));
             }
             let epoch = session.reader().epoch();
-            let vp_sample = exact_core_plan::viewport_data::Sample {
+            let vp_sample = Sample {
                 preferences: sample_in.preferences,
-                ..exact_core_plan::viewport_data::Sample::from_env(&core_env)
+                ..Sample::from_env(&core_env)
             };
             let resized = session.resize_env_sample(
                 &self.view.sites.roots,
@@ -667,6 +756,7 @@ where
                 || ((core_env.safe_area != prev_env.safe_area
                     || core_env.regions != prev_env.regions)
                     && session.reads_safe_geometry());
+            split_changed |= self.requests_changed();
             if split_changed {
                 self.reproject(next_split_geom);
             }
@@ -727,26 +817,30 @@ where
         *self.window.fold()
     }
 
-    /// Project only the primary scroll views referenced by the published route bars.
+    /// Publish primary scrolls and multiline fields with matching inset reads.
+    /// A zero credit still needs a slot for a later same-revision update.
     #[cfg(exact_native)]
-    pub fn navigation_scroll_clearances(
-        &self,
-    ) -> Vec<(u32, exact_engine_api::NavigationClearance)> {
+    pub fn navigation_scroll_clearances(&self) -> Vec<(u32, NavigationClearance)> {
         let snapshot = self.view.scene.snapshot();
-        // A named scroll also needs its local clearance with the default window fit.
-        snapshot
+        let measured = |node| self.navigation_clearance(snapshot.header.revision, node);
+        let primary = snapshot
             .rows::<exact_scene::Chrome>()
             .values()
+            .filter_map(|(row, _)| (row.scroll != 0).then_some(row.scroll));
+        let editors = snapshot
+            .rows::<exact_scene::FieldHints>()
+            .values()
             .filter_map(|(row, _)| {
-                let node = row.scroll;
-                if node == 0 {
+                let item = snapshot.item(row.node)?;
+                if item.node.flags & flag::FIELDMULTILINE == 0 {
                     return None;
                 }
-                Some((
-                    node,
-                    self.navigation_clearance(snapshot.header.revision, node)?,
-                ))
-            })
+                let value = measured(row.node)?;
+                (value.edges != 0).then_some((row.node, value))
+            });
+        primary
+            .filter_map(|node| Some((node, measured(node)?)))
+            .chain(editors)
             .collect()
     }
 
@@ -765,15 +859,20 @@ where
     /// The document root owns the window fit, even when a nested route declares its own.
     #[cfg(exact_native)]
     pub fn viewport_cover(&self) -> bool {
-        let snapshot = self.view.scene.snapshot();
-        if snapshot.header.revision == 0 {
+        let Some(session) = &self.session else {
             return exact_core_plan::native_tables::opening_viewport_cover(&self.plan);
-        }
-        snapshot
-            .roots()
+        };
+        // The host fits an opened route before taking its first scene.
+        self.view
+            .sites
+            .roots
             .first()
-            .and_then(|&root| snapshot.row::<exact_scene::ViewportFit>(root))
-            .is_some_and(|(row, _)| row.cover != 0)
+            .and_then(|&root| session.reader().get(root))
+            .and_then(|row| row.properties.carried())
+            .and_then(|set| {
+                carried::column_text(set.as_ref(), PropId::ViewportFit).map(|word| *word == "cover")
+            })
+            .unwrap_or(false)
     }
 
     /// Monotonic layout pass stamp for host diagnostics.
@@ -786,8 +885,6 @@ where
 
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32> EnvViewport
     for CoreEngine<DATA, EDITS, ROUTES, SELECT>
-where
-    Self: DataPath,
 {
     fn resize_with_sample(&mut self, sample: ViewportSample) -> Verdict {
         CoreEngine::resize_with_sample(self, sample)
@@ -817,6 +914,18 @@ pub(super) fn paragraph_hyphens(value: u8) -> exact_schema::Hyphens {
 }
 
 #[cfg(not(exact_core_no_std))]
+pub(super) fn compact_white_space(value: u8) -> exact_schema::WhiteSpace {
+    use exact_schema::WhiteSpace::*;
+    match value {
+        1 => Nowrap,
+        2 => Pre,
+        3 => PreWrap,
+        4 => PreLine,
+        _ => Normal,
+    }
+}
+
+#[cfg(not(exact_core_no_std))]
 pub(super) fn text_white_space(
     field: bool,
     markdown: bool,
@@ -831,27 +940,56 @@ pub(super) fn text_white_space(
     }
 }
 
+/// The capitals that a face carries above its numeric bit.
+#[cfg(not(exact_core_no_std))]
+fn caps(numeric: u8) -> exact_schema::FontVariantCaps {
+    exact_schema::FontVariantCaps::from_wire(numeric >> 1 & 3).unwrap_or_default()
+}
+
 /// The kernel's request for one run of resolved text: the size, effective weight and line
 /// height the core resolved, on the default style.
 #[cfg(not(exact_core_no_std))]
 pub(super) fn measure_points<const SELECT: u32>(
-    platform: Box<dyn exact_scene::text::StyledPlatform>,
-) -> exact_core::layout_seam::MeasurePoints {
+    platform: Box<dyn StyledPlatform>,
+) -> MeasurePoints {
     use exact_schema::{
-        AxisOffer, Direction, FontStyle, OverflowWrap, Paragraph, TextAlign, TextMeasureRequest,
-        TextOverflow, TextRun, TextStyle, TextWrapStyle, WhiteSpace,
+        AxisOffer, Direction, FontStyle, Language, OverflowWrap, Paragraph, TextAlign,
+        TextMeasureRequest, TextOverflow, TextRun, TextStyle, TextWrapStyle, WhiteSpace,
     };
     let base = measure_style();
     let plain = measure_paragraph(base);
-    alloc::rc::Rc::new(move |r: &exact_core::layout_seam::TextRequest<'_>| {
+    Rc::new(move |r: &TextRequest<'_>| {
+        #[cfg(exact_host_appkit)]
+        if let Some((kind, size)) = r.control {
+            use exact_core::layout_seam::LayoutKind;
+            use exact_schema::text::ControlSample;
+            let sample = match kind {
+                LayoutKind::Button => ControlSample::Button,
+                LayoutKind::Field => ControlSample::Field,
+                LayoutKind::Select => ControlSample::Select,
+                _ => return [0.; 3],
+            };
+            return platform.control_metrics(sample, size);
+        }
+        #[cfg(not(exact_core_product))]
+        if r.slider {
+            return [0., platform.slider_height(), 0.];
+        }
         let style = TextStyle {
             font_size: r.size,
             font_weight: r.weight,
             font_style: FontStyle::from_wire(r.face.slant).unwrap_or_default(),
             font_family: r.face.family,
-            font_variant_numeric: r.face.numeric,
+            font_variant_numeric: r.face.numeric & 1,
+            font_variant_caps: caps(r.face.numeric),
             line_height: r.leading,
             letter_spacing: f32::from_bits(r.typography.spacing),
+            // An editor draws what a person types in the system's language.
+            language: if r.field {
+                Language::default()
+            } else {
+                Language::from_bytes(r.typography.language.bytes())
+            },
             ..base
         };
         let direction = match r.direction {
@@ -867,8 +1005,11 @@ pub(super) fn measure_points<const SELECT: u32>(
         let single_run;
         let multi_runs;
         let runs: &[TextRun<'_>] = if r.runs.is_empty() {
+            #[cfg(exact_no_markdown)]
+            let displayed = alloc::borrow::Cow::Borrowed(r.text);
+            #[cfg(not(exact_no_markdown))]
             let displayed = if SELECT & exact_core_plan::CARRIED != 0 && r.markdown {
-                alloc::borrow::Cow::Owned(crate::carried::markdown_text(r.text))
+                alloc::borrow::Cow::Owned(crate::carried::markdown_text(r.text, r.transform))
             } else {
                 alloc::borrow::Cow::Borrowed(r.text)
             };
@@ -885,15 +1026,27 @@ pub(super) fn measure_points<const SELECT: u32>(
                         font_weight: run.weight,
                         font_style: FontStyle::from_wire(run.face.slant).unwrap_or_default(),
                         font_family: run.face.family,
-                        font_variant_numeric: run.face.numeric,
+                        font_variant_numeric: run.face.numeric & 1,
+                        font_variant_caps: caps(run.face.numeric),
                         line_height: run.leading.or(r.leading),
                         letter_spacing: run.letter_spacing,
+                        language: Language::from_bytes(run.language.bytes()),
                         ..base
                     };
-                    let shown = hyphens.shown(alloc::borrow::Cow::Borrowed(run.text));
+                    #[cfg(target_os = "linux")]
+                    let text = if platform.measures_room() {
+                        run.text
+                    } else {
+                        let marked = run.text.strip_prefix('\u{fdd0}');
+                        let body = marked.and_then(|text| text.split_once('\u{fdd0}'));
+                        body.map_or(run.text, |(_, body)| body)
+                    };
+                    #[cfg(not(target_os = "linux"))]
+                    let text = run.text;
+                    let shown = hyphens.shown(alloc::borrow::Cow::Borrowed(text));
                     TextRun::new(shown, run_style)
                 })
-                .collect::<alloc::vec::Vec<_>>();
+                .collect::<Vec<_>>();
             &multi_runs
         };
         let request = TextMeasureRequest {
@@ -916,6 +1069,8 @@ pub(super) fn measure_points<const SELECT: u32>(
                     .unwrap_or_default(),
                 text_box_edge: exact_schema::TextBoxEdge::from_wire(r.typography.text_box_edge())
                     .unwrap_or_default(),
+                writing_mode: exact_schema::WritingMode::from_wire(r.typography.writing_mode())
+                    .unwrap_or_default(),
                 text_wrap_style: TextWrapStyle::from_wire(r.typography.text_wrap_style)
                     .unwrap_or_default(),
                 hyphens,
@@ -925,13 +1080,7 @@ pub(super) fn measure_points<const SELECT: u32>(
                     if r.typography.whitespace != 0 {
                         WhiteSpace::from_wire(r.typography.whitespace).unwrap_or_default()
                     } else {
-                        match r.white_space {
-                            1 => WhiteSpace::Nowrap,
-                            2 => WhiteSpace::Pre,
-                            3 => WhiteSpace::PreWrap,
-                            4 => WhiteSpace::PreLine,
-                            _ => plain.white_space,
-                        }
+                        compact_white_space(r.white_space)
                     },
                 ),
                 ..plain
@@ -949,6 +1098,8 @@ pub(super) fn measure_points<const SELECT: u32>(
         };
         let m = if r.single_line_field {
             platform.measure_single_line_field(&request)
+        } else if r.bare_field {
+            platform.measure_bare_field(&request)
         } else if r.field {
             platform.measure_field(&request)
         } else {
@@ -960,10 +1111,10 @@ pub(super) fn measure_points<const SELECT: u32>(
 
 #[cfg(exact_core_no_std)]
 pub(super) fn measure_points<const SELECT: u32>(
-    platform: Box<dyn exact_scene::text::StyledPlatform>,
-) -> exact_core::layout_seam::MeasurePoints {
+    platform: Box<dyn StyledPlatform>,
+) -> MeasurePoints {
     use exact_scene::text::{AxisOffer, Measurement, ResolvedStyle, TextRun};
-    alloc::rc::Rc::new(move |r: &exact_core::layout_seam::TextRequest<'_>| {
+    Rc::new(move |r: &TextRequest<'_>| {
         let single_run;
         let multi_runs;
         let runs: &[TextRun<'_>] = if r.runs.is_empty() {
@@ -981,7 +1132,7 @@ pub(super) fn measure_points<const SELECT: u32>(
                         },
                     )
                 })
-                .collect::<alloc::vec::Vec<_>>();
+                .collect::<Vec<_>>();
             &multi_runs
         };
         let m = platform.measure(&Measurement {
@@ -1045,12 +1196,8 @@ pub(super) fn sample(v: Viewport) -> Result<Option<(Constraints, BodyFont)>, Lay
 
 #[cfg(exact_tier2_text)]
 pub(super) enum Tier2DriverHook {
-    Override(
-        alloc::boxed::Box<
-            dyn FnMut() -> alloc::boxed::Box<dyn exact_core::layout_seam::LayoutDriver>,
-        >,
-    ),
-    Attach(alloc::boxed::Box<dyn FnMut() -> exact_core::layout_seam::ShaperAttachHook>),
+    Override(Box<dyn FnMut() -> Box<dyn LayoutDriver>>),
+    Attach(Box<dyn FnMut() -> ShaperAttachHook>),
 }
 
 #[cfg(exact_tier2_text)]
@@ -1072,10 +1219,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     #[cfg(exact_tier2_text)]
     pub fn set_tier2_layout_factory(
         &mut self,
-        factory: alloc::boxed::Box<
-            dyn FnMut() -> alloc::boxed::Box<dyn exact_core::layout_seam::LayoutDriver>,
-        >,
-        host_handle: alloc::boxed::Box<dyn core::any::Any>,
+        factory: Box<dyn FnMut() -> Box<dyn LayoutDriver>>,
+        host_handle: Box<dyn Any>,
     ) {
         self.host.tier2_driver = Some(Tier2DriverHook::Override(factory));
         self.host.tier2_handle = Some(host_handle);
@@ -1087,8 +1232,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     #[cfg(exact_tier2_text)]
     pub fn set_tier2_shaper_attach(
         &mut self,
-        attach: alloc::boxed::Box<dyn FnMut() -> exact_core::layout_seam::ShaperAttachHook>,
-        host_handle: alloc::boxed::Box<dyn core::any::Any>,
+        attach: Box<dyn FnMut() -> ShaperAttachHook>,
+        host_handle: Box<dyn Any>,
     ) {
         self.host.tier2_driver = Some(Tier2DriverHook::Attach(attach));
         self.host.tier2_handle = Some(host_handle);
@@ -1096,21 +1241,15 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 
     /// Borrow the session-local Tier-2 host handle installed by the platform adapter.
     #[cfg(exact_tier2_text)]
-    pub fn tier2_host_handle(&self) -> Option<&dyn core::any::Any> {
+    pub fn tier2_host_handle(&self) -> Option<&dyn Any> {
         self.host.tier2_handle.as_deref()
     }
 
-    #[cfg(exact_tier2_text)]
     pub fn set_layout_env_revision(&mut self, rev: u64) {
         if let Some(session) = self.session.as_mut() {
             session.set_layout_env_revision(rev);
+            #[cfg(exact_tier2_text)]
             self.view.status.force_whole_projection();
-        }
-    }
-    #[cfg(not(exact_tier2_text))]
-    pub fn set_layout_env_revision(&mut self, rev: u64) {
-        if let Some(session) = self.session.as_mut() {
-            session.set_layout_env_revision(rev);
         }
     }
 
@@ -1138,10 +1277,10 @@ mod tests;
 /// clip adds travel. The host adjusts its own safe area separately.
 pub(super) fn publish_overflow<const SELECT: u32>(
     core: &exact_core_plan::paint::Reader<'_>,
-    sides: &mut exact_scene::Sides,
+    sides: &mut Sides,
     host: &exact_core::scene_names::HostRow,
     clips: bool,
-    drag_start: bool,
+    scroll_events: u32,
     extended: Option<exact_core::layout_seam::Extended>,
     item: &exact_scene::Node,
     style: Option<&exact_core::style_ir::ComputedStyle>,
@@ -1150,7 +1289,7 @@ pub(super) fn publish_overflow<const SELECT: u32>(
     use exact_core::scene_delta::columns::Value;
     let (node, row) = (host.node, &host.row);
     let (width, height) = (item.width, item.height);
-    if item.flags & exact_scene::flag::SCROLLS == 0 {
+    if item.flags & SCROLL_OWNERS == 0 {
         // An overflow clip can have no scrollport. Its padding edge is
         // the inner edge of each painted border, even without travel.
         // Text paints its own ink. Module children live in the platform view tree.
@@ -1164,7 +1303,7 @@ pub(super) fn publish_overflow<const SELECT: u32>(
                 .map(f32::from_bits);
             side(
                 sides,
-                exact_scene::ClipRect::new(
+                ClipRect::new(
                     node,
                     left,
                     top,
@@ -1196,8 +1335,7 @@ pub(super) fn publish_overflow<const SELECT: u32>(
     // A native offset is scalar. Send the same axis that will interpret it,
     // even when all travel comes from insets and the layout has no overflow.
     let report_axis = if SELECT & exact_core_plan::SCROLL_ACTIONS == 0
-        || item.flags & (exact_scene::flag::SCROLLCHANGES | exact_scene::flag::SCROLLCOMPLETION)
-            == 0
+        || item.flags & (flag::SCROLLCHANGES | flag::SCROLLCOMPLETION) == 0
     {
         0
     } else if extended.is_some_and(|e| e.horizontal_scroll())
@@ -1207,12 +1345,21 @@ pub(super) fn publish_overflow<const SELECT: u32>(
     } else {
         2
     };
-    let publish = |sides: &mut exact_scene::Sides, width, height| {
-        if dismissal != 0 || report_axis != 0 || drag_start || width > 0. || height > 0. {
-            let row = exact_scene::ScrollExtent::new(node, width, height, dismissal, report_axis);
+    // A scrollport without travel can still stop a gesture from reaching its parent.
+    let overscroll_y = extended.map_or(0, |e| e.overscroll_y());
+    let publish = |sides: &mut Sides, width, height| {
+        if dismissal != 0
+            || report_axis != 0
+            || scroll_events != 0
+            || overscroll_y != 0
+            || width > 0.
+            || height > 0.
+        {
+            let row = ScrollExtent::new(node, width, height, dismissal, report_axis);
             #[cfg(exact_native)]
-            let row = exact_scene::ScrollExtent {
-                drag_start: drag_start.into(),
+            let row = ScrollExtent {
+                scroll_events,
+                overscroll_y: overscroll_y.into(),
                 ..row
             };
             side(sides, row);
@@ -1226,10 +1373,27 @@ pub(super) fn publish_overflow<const SELECT: u32>(
         .layout
         .ok_or("missing scrollport layout")?
         .scroll_port(extended);
-    side(
-        sides,
-        exact_scene::ClipRect::new(node, p.left, p.top, p.width, p.height),
-    );
+    side(sides, ClipRect::new(node, p.left, p.top, p.width, p.height));
+    #[cfg(any(
+        exact_scroll_clip,
+        not(any(target_os = "android", target_os = "ios", exact_no_scene_colours))
+    ))]
+    if SELECT & exact_core_plan::CARRIED != 0 {
+        let margin = row.properties.carried().and_then(|set| {
+            crate::carried::number(
+                set.as_ref(),
+                exact_core_plan::vocab::PropId::ScrollClipMargin,
+            )
+        });
+        if let Some(margin) = margin.map(|m| m as f32).filter(|m| *m > 0.) {
+            let (x, y) = if extended.is_some_and(|e| e.horizontal_scroll()) {
+                (0., margin)
+            } else {
+                (margin, 0.)
+            };
+            side(sides, exact_scene::ScrollClip::new(node, x, y));
+        }
+    }
     // A short document can be smaller than the owner. Filling the port
     // there would turn UIKit's adjusted insets into extra travel.
     let span = |owner, travel: f64| {
@@ -1253,5 +1417,18 @@ pub(super) fn publish_overflow<const SELECT: u32>(
         span(height, p.maximum)
     };
     publish(sides, content_width, content_height);
+    // The host clamps the offset to its trailing edge. The request goes out once there is
+    // something to scroll and then stays the same, so later content leaves the reader in place.
+    #[cfg(exact_native)]
+    if SELECT & exact_core_plan::CARRIED != 0
+        && content_width > width
+        && exact_core_plan::lists::scroll_opens_at_end(&row.properties)
+        && (SELECT & exact_core_plan::WINDOWS == 0 || core.list_total_count(row.id).is_none())
+    {
+        let left = style.is_some_and(|s| s.scrolls_left());
+        let end = if left { f32::MIN } else { f32::MAX };
+        let end = exact_scene::ScrollPosition::new(node, 1, end, 0.);
+        side(sides, end);
+    }
     Ok(())
 }

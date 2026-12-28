@@ -211,6 +211,8 @@ impl Prepared {
                 parts.push(flow.text.len());
             }
         }
+        // Whether every character so far has the base of the first: `bases` has one for each.
+        let mut one_base = true;
         let (mut merged, mut bases) = if all_non_bn_ascii {
             (bidi::Paragraph::empty(0), Vec::new())
         } else if parts.len() == 1 && open0.is_empty() {
@@ -252,6 +254,7 @@ impl Prepared {
                 let skip = usize::from(!open0.is_empty());
                 let r = skip..p.levels.len() - skip;
                 let whole = bases.len() + r.len();
+                one_base &= r.is_empty() || bases.first().is_none_or(|&first| first == p.base);
                 crate::work::grow(work, &mut bases, p.base, whole).await;
                 crate::work::extend(work, &mut merged.levels, &p.levels[r.clone()]).await;
                 crate::work::extend(work, &mut merged.original, &p.original[r.clone()]).await;
@@ -266,7 +269,7 @@ impl Prepared {
         };
         merged.base = bases.first().copied().unwrap_or(merged.base);
         let resolved_default_base = merged.base;
-        if !bases.is_empty() && bases.iter().all(|&b| b == resolved_default_base) {
+        if one_base {
             bases = Vec::new();
         }
         let cluster_starts =
@@ -397,7 +400,8 @@ impl Prepared {
         };
         let mut run_payload_bytes: usize = 0;
         let mut prefix = crate::work::filled(work, 0., cells + 1).await;
-        let strut = shaper.metrics(styles[0].font.font);
+        let primary = shaper.primary(&styles[0].font);
+        let strut = shaper.metrics(primary);
         let mut metrics = Vec::new();
         let mut tabs = vec![];
         let mut spaced_hyphens = Vec::new();
@@ -410,9 +414,14 @@ impl Prepared {
         };
         let mut has_joining_runs = false;
         let mut has_letter_spacing = false;
+        // Where the runs read so far end, while they are contiguous at the base level.
+        let mut contiguous = Some(0);
         for (run_idx, run) in itemization.runs.iter_mut().enumerate() {
             charge!(work);
             has_joining_runs |= shaping::joining_run(run);
+            contiguous = contiguous
+                .filter(|&end| end == run.bytes.start && run.level.0 == resolved_default_base)
+                .map(|_| run.bytes.end);
             let style = &styles[run.style];
             has_letter_spacing |= style.letter_spacing != LayoutUnit::ZERO;
             let span = flow.index(run.bytes.start)..flow.index(run.bytes.end);
@@ -525,12 +534,17 @@ impl Prepared {
                 }
             }
         }
-        let box_fonts = crate::work::collect(
+        // Only inline boxes and explicit leading read the primary face of a later style.
+        let mut later = &styles[1..];
+        if itemization.boxes.is_empty() && later.iter().all(|s| s.used_line_height().is_none()) {
+            later = &[];
+        }
+        let style_fonts = crate::work::collect(
             work,
-            itemization
-                .boxes
-                .iter()
-                .map(|bx| shaper.metrics(styles[bx.style].font.font)),
+            later.iter().map(|style| {
+                let primary = shaper.primary(&style.font);
+                shaper.metrics(primary)
+            }),
         )
         .await;
         let has_edges = !itemization.edges.is_empty();
@@ -539,8 +553,10 @@ impl Prepared {
         } else {
             Vec::new()
         };
+        let mut has_negative_edges = false;
         for e in &itemization.edges {
             charge!(work);
+            has_negative_edges |= e.width < 0.;
             let i = flow.index(e.byte);
             if e.start {
                 if let Some(v) = edge_width.get_mut(i) {
@@ -565,10 +581,12 @@ impl Prepared {
         let mut trim_end = prefix_table::<u32>(cells, !inline_trims);
         let mut trim_end_identity = true;
         let mut all_text_no_shy = true;
+        let mut all_at_base = resolved_default_base <= 1;
         let mut follows_space = false;
         for (i, &c) in flow.cells.iter().enumerate() {
             charge!(work);
             all_text_no_shy &= c.is_text() && c.ch() != '\u{ad}';
+            all_at_base &= resolved_default_base == 0 || merged.level(i) == Some(1);
             let c_style = flow.style(i);
             let ew = if has_edges { edge_width[i] } else { (0., 0.) };
             if c.is_soft_hyphen()
@@ -613,6 +631,7 @@ impl Prepared {
                             if run.end == i
                                 && flow.cells[i - 1].is_text()
                                 && flow.style(i - 1) == c_style
+                                && itemization.context(i - 1) == itemization.context(i)
                                 && merged.level(i - 1) == merged.level(i) =>
                         {
                             run.end += 1
@@ -701,7 +720,10 @@ impl Prepared {
                 let space =
                     c.ch() == ' ' && whitespace::collapses(styles[flow.style(i)].white_space);
                 let place = c.is_place() && settings.applies(PlaceRule::LeadingTrim);
+                // When the opening edge wraps with its text, the new line
+                // keeps that edge and drops the leading collapsible space.
                 let ts = if (space || place) && ew == (0., 0.)
+                    || space && ew.0 > 0. && i + 1 < cells && flow.same_text_item(i, i + 1)
                     || c.is_empty_inline() && trim_start[i + 1] as usize > i + 1
                 {
                     trim_start[i + 1]
@@ -716,28 +738,20 @@ impl Prepared {
             }
         }
         let shaper_caps = shaper.capabilities();
-        let runs_contiguous_same_level = !runs.is_empty()
-            && runs.first().is_some_and(|r| r.run.bytes.start == 0)
-            && runs
-                .last()
-                .is_some_and(|r| r.run.bytes.end == flow.text.len())
-            && runs.iter().enumerate().all(|(idx, cache)| {
-                cache.run.level.0 == resolved_default_base
-                    && (idx == 0 || runs[idx - 1].run.bytes.end == cache.run.bytes.start)
-            });
+        let runs_contiguous_same_level = !runs.is_empty() && contiguous == Some(flow.text.len());
+        let plain_measure = itemization.boxes.is_empty()
+            && tabs.is_empty()
+            && edge_prefix.is_empty()
+            && spaced_hyphens.is_empty()
+            && !flow.has_place;
         let simple_header = flow.cells.is_empty()
             || (shaper_caps.unsafe_to_break
                 && shaper_caps.unsafe_to_concat
                 && owned_styles.len() == 1
                 && all_text_no_shy
-                && resolved_default_base <= 1
-                && (resolved_default_base == 0 || (0..cells).all(|i| merged.level(i) == Some(1)))
+                && all_at_base
                 && bases.is_empty()
-                && itemization.boxes.is_empty()
-                && tabs.is_empty()
-                && edge_prefix.is_empty()
-                && spaced_hyphens.is_empty()
-                && !flow.has_place
+                && plain_measure
                 && !flow.has_paint_positions
                 && shape_failure.is_none()
                 && runs_contiguous_same_level
@@ -796,10 +810,8 @@ impl Prepared {
             && break_space_items.is_empty()
             && spaced_hyphens.is_empty()
             && tabs.is_empty()
-            && edge_width.is_empty()
-            && edge_prefix.is_empty()
-            && removed_edge_prefix.is_empty()
-            && box_fonts.is_empty()
+            && !has_edges
+            && style_fonts.is_empty()
             && word_segmentations.is_empty()
             && vertical_calc.is_empty()
         {
@@ -813,7 +825,7 @@ impl Prepared {
                 edge_width,
                 edge_prefix,
                 removed_edge_prefix,
-                box_fonts,
+                style_fonts,
                 word_segmentations,
                 vertical_calc,
             }))
@@ -846,6 +858,8 @@ impl Prepared {
             soft_breaks_prefix_exact,
             plain_prefix_header: simple_header,
             has_joining_runs,
+            has_negative_edges,
+            plain_measure,
             estimated_heap_bytes,
             tab_size: settings.tab_size,
             prefix,

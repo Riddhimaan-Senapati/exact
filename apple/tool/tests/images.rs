@@ -173,9 +173,11 @@ fn loader_product(
     fs::write(&links, links::loader_links()).map_err(|error| error.to_string())?;
     args.push(links.display().to_string());
     for file in [
+        "apple/image-pipeline/ExactAppFiles.swift",
         "apple/image-pipeline/ImageDecodeScheduler.swift",
         "apple/image-pipeline/ImageDiskCache.swift",
         "apple/image-pipeline/ImagePixels.swift",
+        "apple/image-pipeline/SymbolVariantStub.swift",
     ] {
         args.push(root().join(file).display().to_string());
     }

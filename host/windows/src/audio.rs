@@ -1,14 +1,51 @@
 //! Only the latest track and the first completion of its current load matter.
-use display::{AudioEvent, AudioTrack};
-use std::{collections::VecDeque, time::Instant};
+use display::{frame::Grid, paint::VideoBox, AudioEvent, AudioTrack};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Weak},
+    time::Instant,
+};
 
 #[cfg(windows)]
-pub fn button(value: windows::Media::SystemMediaTransportControlsButton) -> Option<&'static str> {
+pub fn button(
+    value: windows::Media::SystemMediaTransportControlsButton,
+    tracks: bool,
+) -> Option<&'static str> {
     use windows::Media::SystemMediaTransportControlsButton as Button;
     match value {
         Button::Play => Some("MediaPlay"),
         Button::Pause => Some("MediaPause"),
+        Button::Next if tracks => Some("MediaTrackNext"),
+        Button::Previous if tracks => Some("MediaTrackPrevious"),
         _ => None,
+    }
+}
+
+/// The engine checks the input queue and claims the next media update together.
+/// A provider must finish its nonblocking send under the same lock.
+#[derive(Default)]
+pub struct Admission {
+    changing: std::sync::Mutex<bool>,
+}
+
+impl Admission {
+    pub fn submit(
+        &self,
+        captured: u64,
+        version: &std::sync::atomic::AtomicU64,
+        send: impl FnOnce() -> bool,
+    ) -> bool {
+        let changing = self.changing.lock().unwrap();
+        !*changing && captured == version.load(std::sync::atomic::Ordering::Acquire) && send()
+    }
+
+    /// Called after each successful display turn, including an unchanged frame.
+    /// Refuse new commands while draining earlier input for a due update and
+    /// through the local tick which presents that update.
+    pub fn next(&self, state: &mut State, idle: impl FnOnce() -> bool) -> Option<AudioEvent> {
+        let mut changing = self.changing.lock().unwrap();
+        *changing = state.due();
+        state.take_event(idle())
     }
 }
 
@@ -17,19 +54,63 @@ pub fn button(value: windows::Media::SystemMediaTransportControlsButton) -> Opti
 pub struct Status {
     paused: Option<bool>,
     posted: bool,
+    tracks: bool,
+    minimized: bool,
+    navigation: Option<Arc<()>>,
 }
 
 impl Status {
+    pub fn new(enabled: bool, count: usize) -> Self {
+        Self {
+            tracks: enabled && count > 1,
+            ..Self::default()
+        }
+    }
+
+    pub fn minimize(&mut self, minimized: bool) -> bool {
+        if !self.tracks || self.minimized == minimized {
+            return false;
+        }
+        self.minimized = minimized;
+        self.paused.is_some() && self.changed()
+    }
+
+    pub fn navigation(&self) -> Weak<()> {
+        self.navigation
+            .as_ref()
+            .map(Arc::downgrade)
+            .unwrap_or_default()
+    }
+
     pub fn publish(&mut self, paused: Option<bool>) -> bool {
         if self.paused == paused {
             return false;
         }
         self.paused = paused;
+        self.changed()
+    }
+
+    fn changed(&mut self) -> bool {
+        // Retire outstanding skips even if a new session starts before
+        // the window consumes the coalesced update.
+        if self.minimized && self.paused.is_some() {
+            self.navigation.get_or_insert_with(Default::default);
+        } else {
+            self.navigation = None;
+        }
         !std::mem::replace(&mut self.posted, true)
     }
 
     pub fn take(&mut self) -> Option<Option<bool>> {
         std::mem::take(&mut self.posted).then_some(self.paused)
+    }
+
+    pub fn failed(&mut self) {
+        self.navigation = None;
+        // A decoder update posted during the native call gets a fresh route.
+        if self.posted {
+            self.changed();
+        }
     }
 }
 
@@ -66,7 +147,40 @@ const SECOND: i64 = 10_000_000;
 struct Seeks {
     targets: VecDeque<i64>,
     started: Option<Instant>,
+    landed: bool,
     epoch: u64,
+}
+
+/// The engine publishes the placement together with the load that owns it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Target {
+    #[default]
+    Hidden,
+    Painter,
+    Visual(VideoBox, Grid),
+}
+
+impl Target {
+    pub fn for_video(shown: Option<VideoBox>, grid: Grid) -> Self {
+        match shown {
+            Some(area) if !area.clip.rect.is_empty() => {
+                if cfg!(feature = "warp") || area.covered {
+                    Self::Painter
+                } else {
+                    Self::Visual(area, grid)
+                }
+            }
+            _ => Self::Hidden,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrameRequest {
+    pub load: u64,
+    pub epoch: u64,
+    pub target: Target,
+    pub paused: Option<(u32, u32)>,
 }
 
 #[derive(Default)]
@@ -78,13 +192,77 @@ pub struct State {
     sent: Clock,
     seeks: Seeks,
     pub video: bool,
+    validated: bool,
+    volume: Option<f64>,
+    rate: Option<f64>,
+    settled: bool,
     pub minimized: bool,
+    /// The size of the video's box in pixels.
+    pub room: (u32, u32),
     picture: Option<display::Picture>,
+    pub target: Target,
+    pub clear_picture: bool,
+    /// A new frame needs a copy. A new placement alone can reuse the same buffer.
+    pub frames: u64,
+    /// The box that the paused frame was last copied for.
+    still: Option<(u32, u32)>,
+    readers: Option<Arc<()>>,
+    /// How the clip stopped, until the worker has handed over its last frame.
+    stopped: Option<AudioEvent>,
     finished: bool,
     live: bool,
 }
 
 impl State {
+    pub fn update_playback(&mut self, next: Option<&AudioTrack>, volume: Option<f64>) -> bool {
+        let changed = self.volume != volume;
+        self.volume = volume;
+        self.update(next) || changed
+    }
+
+    pub fn playback(&self, load: u64) -> Option<(bool, Option<f64>, bool)> {
+        let track = self.track.as_ref()?;
+        (load == self.load && !self.finished).then_some((track.paused, self.volume, self.validated))
+    }
+
+    pub fn request_rate(&mut self, next: Option<f64>) -> bool {
+        if self.rate == next {
+            return false;
+        }
+        self.rate = next;
+        self.settled = false;
+        if !self.finished {
+            self.event = None;
+        }
+        true
+    }
+
+    pub fn pending_rate(&self, load: u64) -> Option<f64> {
+        if self.settled || self.playback(load).is_none() {
+            return None;
+        }
+        self.rate
+    }
+
+    pub fn rate_result(&mut self, load: u64, rate: f64, accepted: bool) -> bool {
+        if self.pending_rate(load) != Some(rate) {
+            return false;
+        }
+        self.settled = true;
+        self.event = Some(if accepted {
+            AudioEvent::RateChanged(rate)
+        } else {
+            AudioEvent::RateRefused
+        });
+        !self.minimized
+    }
+
+    pub fn validated(&mut self, load: u64) -> bool {
+        (self.video || self.rate.is_some())
+            && self.playback(load).is_some()
+            && !std::mem::replace(&mut self.validated, true)
+    }
+
     pub fn update(&mut self, next: Option<&AudioTrack>) -> bool {
         if self.track.as_ref() == next {
             return false;
@@ -96,26 +274,125 @@ impl State {
             self.live = false;
         }
         if !same || self.finished {
+            self.readers = None;
             self.load += 1;
+            self.validated = false;
+            self.settled = false;
             self.finished = false;
             self.event = None;
             self.latest = Clock::default();
             self.sent = Clock::default();
             self.seeks = Seeks::default();
             self.picture = None;
+            self.frames = 0;
+            // The window keeps the last picture until the new decoder has one.
+            self.clear_picture = false;
+            self.stopped = None;
+            self.still = None;
         }
         self.track = next.cloned();
         true
     }
 
+    pub fn reader(&mut self, load: u64) -> Weak<()> {
+        if self.load != load || self.finished || self.track.is_none() {
+            return Weak::new();
+        }
+        Arc::downgrade(self.readers.get_or_insert_with(Default::default))
+    }
+
+    pub fn place(&mut self, target: Target) -> bool {
+        if self.target == target {
+            return false;
+        }
+        self.target = target;
+        self.still = None;
+        // The decoder has no other frame for a finished clip.
+        if !self.finished {
+            self.picture = None;
+        }
+        true
+    }
+
+    /// Capture the load, seek and placement together. Compare them again
+    /// after the decoder returns, even if a seek has already landed.
+    pub fn frame_request(&self, load: u64) -> Option<FrameRequest> {
+        if self.frames == 0 || self.target == Target::Hidden || !self.seeks.targets.is_empty() {
+            return None;
+        }
+        let paused = self.shows(load, true) && self.room.0 != 0 && self.room.1 != 0;
+        (paused || self.wants_frame(load)).then_some(FrameRequest {
+            load,
+            epoch: self.seeks.epoch,
+            target: self.target,
+            paused: paused.then_some(self.room),
+        })
+    }
+
+    /// Whether the copy is still wanted. The window asks again for a refused still.
+    pub fn accepts(&mut self, request: FrameRequest) -> bool {
+        let wanted = self.frame_request(request.load) == Some(request);
+        if !wanted {
+            self.still = None;
+        }
+        wanted
+    }
+
+    /// The video has reached its surface, so the window drops the painter's picture.
+    pub fn surfaced(&mut self, load: u64) -> bool {
+        self.clear_picture |= self.load == load;
+        self.clear_picture
+    }
+
+    /// While the video plays, a frame is wanted once the window has taken the last one.
     pub fn wants_frame(&self, load: u64) -> bool {
+        self.shows(load, false) && self.picture.is_none()
+    }
+
+    fn shows(&self, load: u64, paused: bool) -> bool {
         self.video
             && self.load == load
             && !self.finished
             && !self.minimized
-            && self.track.is_some()
-            && self.picture.is_none()
+            && self.track.as_ref().is_some_and(|t| t.paused == paused)
             && self.seeks.started.is_none()
+    }
+
+    /// The decoder has another frame. Returns whether the worker needs a paused copy.
+    pub fn arrived(&mut self, load: u64) -> bool {
+        if self.load != load {
+            return false;
+        }
+        self.frames += 1;
+        self.still = None;
+        self.wants_still(load)
+    }
+
+    /// Whether the paused frame still has to be copied at the size of its box.
+    pub fn wants_still(&self, load: u64) -> bool {
+        self.shows(load, true)
+            && self.frames != 0
+            && self.room.0 != 0
+            && self.room.1 != 0
+            && self.still != Some(self.room)
+    }
+
+    /// The box to copy the paused frame for. A frame that comes during the copy asks again.
+    pub fn begin_still(&mut self, load: u64) -> Option<(u32, u32)> {
+        if !self.wants_still(load) {
+            return None;
+        }
+        self.still = Some(self.room);
+        self.still
+    }
+
+    pub fn still(&mut self, load: u64, epoch: Option<u64>, picture: display::Picture) -> bool {
+        if !self.shows(load, true) || self.epoch() != epoch {
+            self.still = None;
+            return false;
+        }
+        self.picture = Some(picture);
+        true
     }
 
     pub fn frame(&mut self, load: u64, picture: display::Picture) -> bool {
@@ -173,6 +450,7 @@ impl State {
         self.seeks.started = Some(Instant::now());
         self.seeks.epoch += 1;
         self.picture = None;
+        self.still = None;
         self.latest.position = self.sent.position;
         self.seeks.targets.pop_front()
     }
@@ -188,6 +466,7 @@ impl State {
             return false;
         }
         self.latest.position = ticks.max(0) / SECOND;
+        self.seeks.landed = true;
         true
     }
 
@@ -208,12 +487,26 @@ impl State {
         idle && !self.minimized && self.latest != self.sent
     }
 
+    fn due(&self) -> bool {
+        if self.finished || self.minimized {
+            return self.finished && self.event.is_some();
+        }
+        self.event.is_some()
+            || self.sent.duration != self.latest.duration
+            || self.seeks.started.is_none()
+                && self.seeks.targets.is_empty()
+                && (self.seeks.landed || self.sent.position != self.latest.position)
+    }
+
     pub fn take_event(&mut self, idle: bool) -> Option<AudioEvent> {
         if self.finished {
             return self.event.take();
         }
-        if self.minimized || !idle {
+        if !idle || !self.due() {
             return None;
+        }
+        if self.event.is_some() {
+            return self.event.take();
         }
         if self.sent.duration != self.latest.duration {
             self.sent.duration = self.latest.duration;
@@ -221,17 +514,45 @@ impl State {
                 self.sent.duration as f64 / SECOND as f64,
             ));
         }
-        if self.sent.position != self.latest.position {
-            self.sent.position = self.latest.position;
-            return Some(AudioEvent::TimeUpdate(self.sent.position as f64));
+        // A paused seek can finish on the same second without another position sample.
+        self.seeks.landed = false;
+        self.sent.position = self.latest.position;
+        Some(AudioEvent::TimeUpdate(self.sent.position as f64))
+    }
+
+    /// The clip has ended or failed. Returns whether the worker has to finish it.
+    pub fn stop(&mut self, load: u64, event: AudioEvent) -> bool {
+        if self.load != load || self.finished {
+            return false;
         }
-        None
+        self.stopped = Some(event);
+        true
+    }
+
+    pub fn over(&self, load: u64) -> bool {
+        self.load == load && (self.finished || self.stopped.is_some())
+    }
+
+    /// Give the window the last frame together with the end. The app can pause, move or
+    /// cover a finished video, and only the painter follows it then.
+    pub fn end(&mut self, load: u64, last: Option<display::Picture>) -> bool {
+        if self.load != load {
+            return false;
+        }
+        let shown = last.is_some();
+        if shown {
+            self.picture = last;
+            self.clear_picture = false;
+        }
+        let event = self.stopped.take();
+        event.is_some_and(|event| self.complete(load, event)) || shown
     }
 
     pub fn complete(&mut self, load: u64, event: AudioEvent) -> bool {
         if self.load != load || self.finished || self.track.is_none() {
             return false;
         }
+        self.readers = None;
         self.finished = true;
         self.seeks = Seeks::default();
         self.event = Some(event);

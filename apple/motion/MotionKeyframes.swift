@@ -88,7 +88,8 @@ enum AttachSpecOutcome {
 struct MotionRestTransform: Equatable {
   var offset: CGPoint = .zero
   var depth: CGFloat = 0
-  var scale: CGFloat = 1
+  /// Factors for the width and the height.
+  var scale = CGPoint(x: 1, y: 1)
   var angle: CGFloat = 0
   var axisX: CGFloat = 0
   var axisY: CGFloat = 0
@@ -98,6 +99,27 @@ struct MotionRestTransform: Equatable {
     guard axisX == 0, axisY == 0 else { return 0 }
     return axisZ < 0 ? -angle : angle
   }
+
+  /// Takes the scale and turn on screen. A box flipped along one axis has two readings,
+  /// half a turn apart. Take the one nearer the placed angle.
+  mutating func adoptShown(_ t: CATransform3D) {
+    let placed = zDegrees
+    scale = CGPoint(x: hypot(t.m11, t.m12), y: hypot(t.m21, t.m22))
+    angle = (scale.x > 0 ? atan2(t.m12, t.m11) : atan2(-t.m21, t.m22)) * 180 / .pi
+    if t.m11 * t.m22 < t.m12 * t.m21 {
+      if abs((angle - placed).remainder(dividingBy: 360)) > 90 {
+        scale.x = -scale.x
+        angle += 180
+      } else {
+        scale.y = -scale.y
+      }
+    }
+    (axisX, axisY, axisZ) = (0, 0, 1)
+  }
+}
+
+private func mix(_ a: CGPoint, _ b: CGPoint, _ t: Double) -> CGPoint {
+  CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)
 }
 
 struct KeyframeBasis {
@@ -114,12 +136,16 @@ extension MotionStopSpec {
       x: CGFloat(t.0) + CGFloat(t.2) * 0.01 * size.width,
       y: CGFloat(t.1) + CGFloat(t.3) * 0.01 * size.height)
   }
+
+  fileprivate var factors: CGPoint? {
+    scale.map { CGPoint(x: CGFloat($0.x), y: CGFloat($0.y)) }
+  }
 }
 
 struct MotionPose {
   var opacity: Float?
   var translate: (CGPoint, CGFloat)?
-  var scale: CGFloat?
+  var scale: CGPoint?
   var rotateDeg: CGFloat?
   var background: (UInt32, UInt32)?
 
@@ -144,7 +170,7 @@ extension MotionHost: AppleKeyframeTracks {
       if stop.scale != nil { mask |= MotionWire.propScale }
       if stop.rotate != nil { mask |= MotionWire.propRotate }
       if stop.background != nil { mask |= MotionWire.propBackground }
-      if mask == MotionWire.propValidMask { break }
+      if mask == MotionWire.propValidMask & ~MotionWire.propScaleY { break }
     }
     return mask
   }
@@ -157,16 +183,32 @@ extension MotionHost: AppleKeyframeTracks {
       paths.insert("transform.translation.x")
       paths.insert("transform.translation.y")
     }
-    if mask & MotionWire.propScale != 0 { paths.insert("transform.scale") }
+    if mask & MotionWire.propScale != 0 {
+      paths.formUnion(["transform.scale", "transform.scale.x", "transform.scale.y"])
+    }
     if mask & MotionWire.propRotate != 0 { paths.insert("transform.rotation.z") }
     if mask & MotionWire.propBackground != 0 { paths.insert("backgroundColor") }
     return paths
   }
 
+  /// One track while both factors agree, otherwise one for each axis. Core Animation
+  /// applies either before `transform.rotation.z`, as CSS Transforms 2 orders them.
+  /// Tracks act in the order they are added. After a negative factor the next one acts
+  /// mirrored, so a factor that crosses zero goes last and takes the other one's sign.
+  private static func scaleTracks(_ values: [CGPoint]) -> [(path: String, values: [CGFloat])] {
+    let (x, y) = (values.map(\.x), values.map(\.y))
+    guard x != y else { return [("transform.scale", x)] }
+    let flips = x.contains { $0 < 0 } && x.contains { $0 > 0 }
+    let sign: CGFloat = (flips ? y : x).contains { $0 < 0 } ? -1 : 1
+    return flips
+      ? [("transform.scale.y", y), ("transform.scale.x", x.map { $0 * sign })]
+      : [("transform.scale.x", x), ("transform.scale.y", y.map { $0 * sign })]
+  }
+
   // UIKit can defer an animation added below a detached navigation page.
   // In that state neither animation(forKey:) nor removal sees it. Replace
   // the queued track before it can replay on the next occupant of the layer.
-  func removeKeyframe(_ key: String, view: UIView?, paintLayer: CALayer?) {
+  func removeKeyframe(_ key: String, view: UIView?, paintLayer: KeyframePaint) {
     func cancel(_ layer: CALayer) {
       if view?.window == nil, layer.animation(forKey: key) == nil,
         let (_, path) = Self.parseKeyframeKey(key)
@@ -179,7 +221,7 @@ extension MotionHost: AppleKeyframeTracks {
       }
     }
     if let view { cancel(view.layer) }
-    if let paintLayer { cancel(paintLayer) }
+    cancelKeyframePaint(paintLayer, key, cancel)
   }
 
   // Removing a replacement before the transaction commits lets the deferred
@@ -228,12 +270,13 @@ extension MotionHost: AppleKeyframeTracks {
     if oldPose.opacity != nil && newPose.opacity == nil {
       let restAlpha = restingAlpha(for: id, on: session)
       view?.alpha = restAlpha
-      paintLayer?.opacity = Float(restAlpha)
+      independentLayer(paintLayer, beside: view)?.opacity = Float(restAlpha)
+      keyframeShadows(session, id).forEach { $0.opacity = Float(restAlpha) }
     }
     if oldPose.hasTransform && !newPose.hasTransform {
       let base = baseTransform(for: id, on: session)
       view?.layer.transform = base
-      paintLayer?.transform = base
+      independentLayer(paintLayer, beside: view)?.transform = base
       syncBoxShadowTransformHook(session, id, base)
     }
     if oldPose.background != nil && newPose.background == nil,
@@ -253,12 +296,13 @@ extension MotionHost: AppleKeyframeTracks {
     if let op = pose.opacity {
       let clamped = min(max(CGFloat(op), 0), 1)
       view?.alpha = clamped
-      paintLayer?.opacity = Float(clamped)
+      independentLayer(paintLayer, beside: view)?.opacity = Float(clamped)
+      keyframeShadows(session, id).forEach { $0.opacity = Float(clamped) }
     }
     if pose.hasTransform {
       let t = makeTransform(for: pose, restTransform: restTransform)
       view?.layer.transform = t
-      paintLayer?.transform = t
+      independentLayer(paintLayer, beside: view)?.transform = t
       syncBoxShadowTransformHook(session, id, t)
     }
     if let bg = pose.background, let bgLayer = paintLayer ?? view?.layer {
@@ -274,30 +318,9 @@ extension MotionHost: AppleKeyframeTracks {
       for: pose, restTransform: restingTransform(for: id, size: size, on: session))
     withoutMotionActions {
       view?.layer.transform = t
-      paintLayer?.transform = t
+      independentLayer(paintLayer, beside: view)?.transform = t
       syncBoxShadowTransformHook(session, id, t)
     }
-  }
-
-  func animatePressProp(
-    on layer: CALayer,
-    keyPath: String,
-    key: String,
-    from: Any,
-    to: Any,
-    duration: CFTimeInterval,
-    timing: CAMediaTimingFunction
-  ) {
-    if duration <= 0 {
-      layer.removeAnimation(forKey: key)
-      return
-    }
-    let anim = CABasicAnimation(keyPath: keyPath)
-    anim.fromValue = from
-    anim.toValue = to
-    anim.duration = duration
-    anim.timingFunction = timing
-    layer.add(anim, forKey: key)
   }
 
   // Siblings added after touch-up share the control's animation clock.
@@ -365,50 +388,54 @@ extension MotionHost: AppleKeyframeTracks {
         restTransform.axisZ)
     }
     var scale = pose.scale ?? restTransform.scale
-    if let press, press.flags & MotionPressFlag.hasScale != 0 { scale *= CGFloat(press.scale) }
-    return CATransform3DScale(t, scale, scale, 1)
+    if let press, press.flags & MotionPressFlag.hasScale != 0 {
+      let held = CGFloat(press.scale)
+      // A child's pressed scale replaces its own.
+      let named = press.flags >> MotionPressFlag.upShift != 0
+      scale = named ? CGPoint(x: held, y: held) : CGPoint(x: scale.x * held, y: scale.y * held)
+    }
+    return CATransform3DScale(t, scale.x, scale.y, 1)
   }
 
   func sampleSpec(
-    _ spec: MotionAnimSpec, atProgress p: Double, basis: KeyframeBasis
+    _ spec: MotionAnimSpec, atProgress p: Double, before: Bool = false, basis: KeyframeBasis
   ) -> MotionPose {
     var pose = MotionPose()
     let mask = Self.channelMask(of: spec)
     guard mask != 0 else { return pose }
     if mask & MotionWire.propOpacity != 0,
       let op = sampleTrack(
-        spec: spec, progress: p, resting: Float(basis.alpha), extract: { $0.opacity },
+        spec: spec, progress: p, before: before, resting: Float(basis.alpha),
+        extract: { $0.opacity },
         lerp: { a, b, t in Float(Double(a) + (Double(b) - Double(a)) * t) })
     {
       pose.opacity = min(max(op, 0), 1)
     }
     if mask & MotionWire.propTranslate != 0,
       let pt = sampleTrack(
-        spec: spec, progress: p, resting: basis.transform.offset,
-        extract: { $0.translation(in: basis.size) },
-        lerp: { a, b, t in
-          CGPoint(x: a.x + (b.x - a.x) * CGFloat(t), y: a.y + (b.y - a.y) * CGFloat(t))
-        })
+        spec: spec, progress: p, before: before, resting: basis.transform.offset,
+        extract: { $0.translation(in: basis.size) }, lerp: mix)
     {
       pose.translate = (pt, basis.transform.depth)
     }
     if mask & MotionWire.propScale != 0,
       let sc = sampleTrack(
-        spec: spec, progress: p, resting: basis.transform.scale,
-        extract: { $0.scale.map(CGFloat.init) }, lerp: { a, b, t in a + (b - a) * CGFloat(t) })
+        spec: spec, progress: p, before: before, resting: basis.transform.scale,
+        extract: \.factors, lerp: mix)
     {
       pose.scale = sc
     }
     if mask & MotionWire.propRotate != 0,
       let deg = sampleTrack(
-        spec: spec, progress: p, resting: basis.transform.zDegrees,
+        spec: spec, progress: p, before: before, resting: basis.transform.zDegrees,
         extract: { $0.rotate.map(CGFloat.init) }, lerp: { a, b, t in a + (b - a) * CGFloat(t) })
     {
       pose.rotateDeg = deg
     }
     if mask & MotionWire.propBackground != 0,
       let bg = sampleTrack(
-        spec: spec, progress: p, resting: basis.background ?? (0, 0), extract: { $0.background },
+        spec: spec, progress: p, before: before, resting: basis.background ?? (0, 0),
+        extract: { $0.background },
         lerp: { a, b, t in (Self.lerpPackedRGBA(a.0, b.0, t), Self.lerpPackedRGBA(a.1, b.1, t)) })
     {
       pose.background = bg
@@ -440,7 +467,7 @@ extension MotionHost: AppleKeyframeTracks {
     }
     if spec.fillsAfter {
       let afterPose = sampleSpec(
-        spec, atProgress: Self.finalDirectedProgress(spec), basis: basis)
+        spec, atProgress: Self.finalDirectedProgress(spec), before: spec.finalBefore, basis: basis)
       guard !afterPose.isEmpty else { return nil }
       return MotionExitDelayDelegate(
         ghost: ghost, specIndex: idx,
@@ -452,7 +479,8 @@ extension MotionHost: AppleKeyframeTracks {
         overriddenPaths: Self.animatedKeyPaths(of: spec))
     }
     if spec.fillMode == 2 {
-      let beforePose = sampleSpec(spec, atProgress: spec.initialProgress, basis: basis)
+      let beforePose = sampleSpec(
+        spec, atProgress: spec.initialProgress, before: spec.initialProgress == 0, basis: basis)
       guard !beforePose.isEmpty else { return nil }
       return MotionExitDelayDelegate(
         ghost: ghost, specIndex: idx,
@@ -485,7 +513,8 @@ extension MotionHost: AppleKeyframeTracks {
         // Delay holds use transparent black for a missing background stop.
         var hold = basis
         hold.background = nil
-        let beforePose = sampleSpec(spec, atProgress: spec.initialProgress, basis: hold)
+        let beforePose = sampleSpec(
+          spec, atProgress: spec.initialProgress, before: spec.initialProgress == 0, basis: hold)
         let keepHold = (spec.fillMode == 3)
         func addHold(_ keyPath: String, value: Any, to targets: [CALayer] = layers) {
           let holdKey = "exact.keyframe.\(idx).\(keyPath)"
@@ -505,9 +534,11 @@ extension MotionHost: AppleKeyframeTracks {
           addHold("transform.translation.x", value: pt.x)
           addHold("transform.translation.y", value: pt.y)
         }
-        if let sc = beforePose.scale { addHold("transform.scale", value: sc) }
         if let rot = beforePose.rotateDeg {
           addHold("transform.rotation.z", value: CGFloat(rot) * .pi / 180.0)
+        }
+        for (path, values) in beforePose.scale.map({ Self.scaleTracks([$0]) }) ?? [] {
+          addHold(path, value: values[0])
         }
         if let bgPair = beforePose.background {
           addHold(
@@ -553,7 +584,7 @@ extension MotionHost: AppleKeyframeTracks {
     ) {
       let key = "exact.keyframe.\(idx).\(path)"
       for (li, target) in targets.enumerated() {
-        let now = cachedNows ? (li == 0 ? now0 : (li == 1 ? now1 : nil)) : nil
+        let now = cachedNows ? (li == 0 ? now0 : siblingTime(li, now1)) : nil
         let (anim, commit) = makeAppleKeyframe(
           spec, path, times, values, timings, target, effectiveDelay, isExit, now: now)
         if commit && li == 0 {
@@ -574,7 +605,7 @@ extension MotionHost: AppleKeyframeTracks {
     if mask & MotionWire.propTranslate != 0,
       let tr = buildTrack(
         spec: spec, reverse: rev, resting: basis.transform.offset,
-        extract: { $0.translation(in: basis.size) })
+        extract: { $0.translation(in: basis.size) }, lerp: mix)
     {
       let animX = tr.values.contains { $0.x != basis.transform.offset.x }
       let animY = tr.values.contains { $0.y != basis.transform.offset.y } || !animX
@@ -589,13 +620,6 @@ extension MotionHost: AppleKeyframeTracks {
           timings: tr.timings)
       }
     }
-    if mask & MotionWire.propScale != 0,
-      let tr = buildTrack(
-        spec: spec, reverse: rev, resting: basis.transform.scale,
-        extract: { $0.scale.map(CGFloat.init) })
-    {
-      attach("transform.scale", times: tr.times, values: tr.values, timings: tr.timings)
-    }
     if mask & MotionWire.propRotate != 0,
       let tr = buildTrack(
         spec: spec, reverse: rev, resting: basis.transform.zDegrees * .pi / 180,
@@ -603,13 +627,23 @@ extension MotionHost: AppleKeyframeTracks {
     {
       attach("transform.rotation.z", times: tr.times, values: tr.values, timings: tr.timings)
     }
+    if mask & MotionWire.propScale != 0,
+      let tr = buildTrack(
+        spec: spec, reverse: rev, resting: basis.transform.scale, extract: \.factors, lerp: mix)
+    {
+      for (path, values) in Self.scaleTracks(tr.values) {
+        attach(path, times: tr.times, values: values, timings: tr.timings)
+      }
+    }
     if mask & MotionWire.propBackground != 0,
       let tr = buildTrack(
-        spec: spec, reverse: rev, resting: restingBg ?? UIColor.clear.cgColor,
-        extract: { $0.background.map { packedCGColor(isDark ? $0.1 : $0.0) } })
+        spec: spec, reverse: rev,
+        resting: (isDark ? basis.background?.1 : basis.background?.0) ?? 0,
+        extract: { $0.background.map { isDark ? $0.1 : $0.0 } }, lerp: Self.lerpPackedRGBA)
     {
       attach(
-        "backgroundColor", times: tr.times, values: tr.values, timings: tr.timings,
+        "backgroundColor", times: tr.times, values: tr.values.map(packedCGColor),
+        timings: tr.timings,
         to: [bgLayer], cachedNows: layers.first === bgLayer)
     }
 
@@ -655,8 +689,9 @@ extension MotionHost: AppleKeyframeTracks {
   func authoredTransform(
     for id: UInt32, size: CGSize, on session: SessionView
   ) -> MotionRestTransform {
+    if let gesture = gestureMotionTarget(session, id) { return gesture }
     guard var box = boxTransform(for: id, size: size, on: session) else {
-      return gestureMotionTarget(session, id) ?? MotionRestTransform()
+      return MotionRestTransform()
     }
     // A gesture encodes a planar rotation as signed degrees around positive z.
     if box.axisX == 0 && box.axisY == 0 {
@@ -669,8 +704,8 @@ extension MotionHost: AppleKeyframeTracks {
   func restingTransform(
     for id: UInt32, size: CGSize, on session: SessionView
   ) -> MotionRestTransform {
-    boxTransform(for: id, size: size, on: session)
-      ?? gestureMotionPose(session, id)?.transform ?? MotionRestTransform()
+    gestureMotionPose(session, id)?.transform
+      ?? boxTransform(for: id, size: size, on: session) ?? MotionRestTransform()
   }
 
   private func boxTransform(
@@ -680,9 +715,9 @@ extension MotionHost: AppleKeyframeTracks {
     let dx = CGFloat(tr.tx) + CGFloat(tr.tx_pct) * 0.01 * size.width
     let dy = CGFloat(tr.ty) + CGFloat(tr.ty_pct) * 0.01 * size.height
     return MotionRestTransform(
-      offset: CGPoint(x: dx, y: dy), depth: CGFloat(tr.tz), scale: CGFloat(tr.scale),
-      angle: CGFloat(tr.angle), axisX: CGFloat(tr.axis_x), axisY: CGFloat(tr.axis_y),
-      axisZ: CGFloat(tr.axis_z))
+      offset: CGPoint(x: dx, y: dy), depth: CGFloat(tr.tz),
+      scale: CGPoint(x: CGFloat(tr.scale), y: CGFloat(tr.scale_y)), angle: CGFloat(tr.angle),
+      axisX: CGFloat(tr.axis_x), axisY: CGFloat(tr.axis_y), axisZ: CGFloat(tr.axis_z))
   }
 
   func baseTransform(for id: UInt32, on session: SessionView) -> CATransform3D {
@@ -719,15 +754,29 @@ extension MotionHost: AppleKeyframeTracks {
     packedColor(isDarkScheme(for: view, on: session) ? dark : light)
   }
 
-  func restingBackgroundPair(for id: UInt32, on session: SessionView) -> (UInt32, UInt32)? {
+  /// The pair in the scene, which tells an authored change from a change of contrast.
+  func authoredBackgroundPair(for id: UInt32, on session: SessionView) -> (UInt32, UInt32)? {
     guard let p: ExactScenePaint = session.snapshot?.row(id, .paint) else { return nil }
+    return (p.background_light, p.background_dark)
+  }
+
+  func restingBackgroundPair(for id: UInt32, on session: SessionView) -> (UInt32, UInt32)? {
+    guard var p: ExactScenePaint = session.snapshot?.row(id, .paint) else { return nil }
+    resolveSystemBackground(session, &p)
     return (p.background_light, p.background_dark)
   }
 
   func restingBackgroundColor(
     for id: UInt32, view: UIView?, on session: SessionView
   ) -> CGColor? {
-    guard let p: ExactScenePaint = session.snapshot?.row(id, .paint) else { return nil }
-    return resolvePackedColor(p.background_light, p.background_dark, for: view, on: session).cgColor
+    restingBackgroundPair(for: id, on: session).map {
+      resolvePackedColor($0.0, $0.1, for: view, on: session).cgColor
+    }
   }
 }
+
+@_transparent func independentLayer(_ paint: CALayer?, beside _: (some UIView)?) -> CALayer? {
+  paint
+}
+
+private func resolveSystemBackground(_: some UIView, _: inout ExactScenePaint) {}

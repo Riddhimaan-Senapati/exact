@@ -173,6 +173,7 @@ pub struct Contrast {
 
 pub struct Line {
     contrast: Cell<Option<Contrast>>,
+    own_hint: Cell<bool>,
     clip: Cell<Option<(i32, i32)>>,
     #[cfg(feature = "gpu-fields")]
     device: Option<FieldDevice>,
@@ -223,6 +224,15 @@ impl Line {
             // The layout and caret stay valid. No pixel from the old palette does.
             self.rendered.take();
         }
+    }
+
+    /// Keep the placeholder's own colour beside the colours of `set_contrast`.
+    pub fn keep_hint_color(&self) {
+        self.own_hint.set(true);
+    }
+
+    pub fn factory(&self) -> &IDWriteFactory {
+        &self.factory
     }
 
     pub fn new() -> Result<Self> {
@@ -297,6 +307,7 @@ impl Line {
             let ink = target.CreateSolidColorBrush(&color(0), None)?;
             Ok(Self {
                 contrast: Cell::default(),
+                own_hint: Cell::default(),
                 clip: Cell::default(),
                 #[cfg(feature = "gpu-fields")]
                 device: None,
@@ -383,7 +394,8 @@ impl Line {
         let contrast = self.contrast();
         let foreground = contrast.map_or(COLORREF(0), |c| c.text);
         if let Some((text, brush)) = placeholder {
-            let brush = if contrast.is_some() && brush.GetColor().a > 0. {
+            let recolor = contrast.is_some() && !self.own_hint.get();
+            let brush = if recolor && brush.GetColor().a > 0. {
                 self.ink.SetColor(&color(foreground.0));
                 &self.ink
             } else {
@@ -391,22 +403,26 @@ impl Line {
             };
             self.target.BindDC(memory, &field)?;
             let row = view.paragraphs.front().ok_or(E_FAIL)?;
-            let bounds = D2D_RECT_F {
-                left: row.x,
-                top: row.y,
-                right: width as f32,
-                bottom: height as f32,
+            let right = view.wrap_width.unwrap_or(width as f32);
+            let (w, h) = (right - row.x, height as f32 - row.y);
+            let layout = if !text.is_empty() && w > 0. && h > 0. {
+                let format = &view.format;
+                let layout = self.factory.CreateTextLayout(text, &format.text, w, h)?;
+                format.finish(&self.factory, &layout, text)?;
+                Some(layout)
+            } else {
+                None
             };
             self.target.BeginDraw();
             self.target.Clear(Some(&color(self.paper())));
-            self.target.DrawText(
-                text,
-                &row.layout,
-                &bounds,
-                brush,
-                D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
-                DWRITE_MEASURING_MODE_NATURAL,
-            );
+            if let Some(layout) = layout {
+                self.target.DrawTextLayout(
+                    Vector2 { X: row.x, Y: row.y },
+                    &layout,
+                    brush,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+                );
+            }
             self.target.EndDraw(None, None)?;
             return Ok(Plain);
         }

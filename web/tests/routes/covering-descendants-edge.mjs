@@ -2,8 +2,7 @@ import assert from 'node:assert/strict';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { tool } from '../../../tools/browser/paths.mjs';
-import { fixtureReady } from '../support/browser.mjs';
+import { fixtureReady, webPublisher } from '../support/browser.mjs';
 
 const REPO_ROOT = resolve(import.meta.dir, '../../..');
 
@@ -51,7 +50,7 @@ component App:
 `;
 
 const declarativeSplitDiscreteSource = `routes nav
-  home "/" split Home width=280 minWidth=900
+  home "/" split Home width=280 minWidth=900 minPane=200 maxPane=480
     detail "/detail" Detail
       more "/detail/more" More
   notfound NotFound
@@ -89,23 +88,33 @@ component App
 
 component Home
   inject
+    detailHits: number
     homeHits: number
     bumpHome: action
   view
-    button press=bumpHome width=220 height=72 testId="home-btn"
-      text \`\${homeHits}\` testId="home-hits"
-    column width=180 height=120 background-color="#ff00ff" testId="home-beacon"
-      text "Home beacon"
+    column
+      button press=bumpHome width=220 height=72 testId="home-btn"
+        text \`\${homeHits}\` testId="home-hits"
+      column width=180 height=120 background-color="#ff00ff" testId="home-beacon"
+        text \`Details \${detailHits}\`
 
 component Detail
   inject
     detailHits: number
+    homeHits: number
     bumpDetail: action
   view
-    button press=bumpDetail width=220 height=72 testId="detail-btn"
-      text \`\${detailHits}\` testId="detail-hits"
-    column width=180 height=120 background-color="#ff00ff" testId="detail-beacon"
-      text "Detail beacon"
+    column inert=(detailHits == 3 && homeHits != 1) opacity=(homeHits == 2 ? 0.5 : 1)
+      button press=bumpDetail width=220 height=72 testId="detail-btn"
+        text \`\${detailHits}\` testId="detail-hits"
+      input blur=bumpDetail aria-label="Name" testId="field"
+      scroll height=64 overflow-x="auto" testId="strip"
+        row min-width=680
+          text "First" min-width=600
+          button press=bumpDetail width=80 height=48 testId="last"
+            text "Last"
+      column width=180 height=120 background-color="#ff00ff" testId="detail-beacon"
+        text "Detail beacon"
 
 component More
   view
@@ -116,9 +125,108 @@ component NotFound
     text "Missing"
 `;
 
+const resizedDetail = `routes nav:
+  tab one "/" split width=280 minWidth=900 minPane=200 maxPane=480 render=build:
+    item "/item" render=build
+    sheet "/sheet" render=build
+  tab two "/two" render=build
+  notfound render=build
+component App:
+  state count = 0
+  action bump:
+    count = count + 1
+  action one:
+    nav = select(nav, "one")
+  action two:
+    nav = select(nav, "two")
+  action sheet:
+    nav = push(nav, "/sheet")
+  action back:
+    nav = back(nav)
+  view:
+    main navigationKey=\`\${top(nav).id}\` position="relative" height=400:
+      row role="tablist" position="relative" z-index=3:
+        button "One" role="tab" aria-controls="panel-one" press=one testId="one"
+        button "Two" role="tab" aria-controls="panel-two" press=two testId="two"
+        button "Sheet" press=sheet testId="sheet"
+        button "Back" press=back testId="back"
+        button "Bump" press=bump testId="bump"
+        text \`Count \${count}\` testId="count"
+      for tab in nav.tabs key=tab.name:
+        column role="tabpanel" id=\`panel-\${tab.name}\` position="absolute" inset=0 inert=(tab.name != nav.tab):
+          for visit in tab.stack key=visit.id:
+            if visit.name == "sheet":
+              column navigationKey=\`\${visit.id}\` navigationPresentation="modal" navigationDetent="medium":
+                text "Sheet open"
+            else:
+              column navigationKey=\`\${visit.id}\` position="absolute" inset=0:
+                if visit.name == "item":
+                  scroll height=64 overflow-x="auto" testId="strip":
+                    row min-width=680:
+                      text "First" min-width=680
+                else:
+                  text \`List \${count}\` testId="list"
+`;
+
+const splitRoots = `routes nav:
+  tab one "/" split Submit width=240 minWidth=600 minPane=200 maxPane=400 empty=Nothing:
+    item "/item" Rows
+  tab two "/two" split Submit width=240 minWidth=600 empty=Nothing:
+    other "/other" Rows
+  tab form "/form" split Search width=240 minWidth=600 empty=Nothing:
+    found "/found" Rows
+  notfound Nothing
+component App:
+  view:
+    main position="relative" height=400:
+      outlet
+component Submit:
+  state count = 0
+  action add:
+    count = count + 1
+  view:
+    button \`Submit \${count}\` type="submit" press=add
+component Rows:
+  view:
+    column:
+      Items()
+component Items:
+  view:
+    for i in range(2) key=i:
+      text \`Row \${i}\`
+component Search:
+  state name = "style"
+  state count = 0
+  action add:
+    count = count + 1
+  view:
+    input submit=add aria-label="Search" id=name
+component Nothing:
+  view:
+    text "Nothing"
+`;
+
+const foldedLinks = readFileSync(new URL('./split-widths.contract', import.meta.url), 'utf8')
+  // Keep the third column in the snapshot even at the publisher's compact width.
+  .replace('${splitCollapsed(nav, "shelf")}', '')
+  .replace('text "Home"', 'column:\n      link "Home" href="/" visibility="visible"')
+  .replace('text "Shelf"', 'link "Shelf" href="/shelf"')
+  .replace('text "Book"', 'link "Book" href="/book"');
+
 export const coveringDescendantEdgeFixtures = [
+  { id: 'folded-links', entries: ['/book'], source: foldedLinks },
+  { id: 'split-roots', entries: ['/item', '/form'], source: splitRoots },
+  { id: 'resized-detail', entries: ['/item'], source: resizedDetail },
   { id: 'fixed-split-discrete', entries: ['/'], source: fixedSplitDiscreteSource },
   { id: 'decl-split-discrete', entries: ['/'], source: declarativeSplitDiscreteSource },
+  { id: 'decl-split-tabs', entries: ['/'], source: declarativeSplitDiscreteSource
+    .replace('  home "/"', '  tab home "/"').replace('  notfound', '  tab other "/other" More\n  notfound')
+    .replace('      outlet', `      row role="tablist"
+        button role="tab" aria-controls="panel-home" press=goBack
+          text "Home"
+        button role="tab" aria-controls="panel-other" press=goBack
+          text "Other"
+      outlet`) },
 ];
 
 export function coveringDescendantEdgeTests({
@@ -154,49 +262,176 @@ export function coveringDescendantEdgeTests({
     return pt;
   };
 
+  const size = (page, width) => page.call('Emulation.setDeviceMetricsOverride', {
+    width, height: 480, deviceScaleFactor: 1, mobile: false,
+  });
+
+  async function visit(page, action, path) {
+    await page.evaluate(`${node(action)}.click()`);
+    await fixtureReady(page, action, `location.pathname==="${path}"`);
+    await page.evaluate(settle);
+  }
+
+  async function checkBack(page, pane, hits = '1') {
+    const { inter, vis, inside } = await clickCenter(page, node(pane + '-btn'));
+    assert.deepEqual({ inter, vis, inside }, { inter: 'auto', vis: 'visible', inside: true },
+      `${pane} cancels interactivity on Back`);
+    await fixtureReady(page, pane + ' click', `${node(pane + '-hits')}.textContent==='${hits}'`);
+  }
+
+  // The pane's authored `inert` turns on with the same style, turns off, then
+  // turns on again with a new style.
+  async function checkResized(page, label) {
+    const strip = node('strip');
+    const state = () => page.evaluate(`(() => {
+      const strip = ${strip};
+      const pane = strip.closest('[data-route-top=true]:not([role=tabpanel])');
+      return { left: strip.scrollLeft, opacity: getComputedStyle(pane).opacity };
+    })()`);
+    await page.evaluate(`document.querySelector('[role=separator]').dispatchEvent(new KeyboardEvent('keydown', {key:'End'}))`);
+    await page.evaluate(`${node('field')}.focus()`);
+    await page.evaluate(`${strip}.scrollLeft = ${strip}.scrollWidth`);
+    const { left } = await state();
+    assert.ok(left > 0, `${label} resizing leaves the last button offscreen until scrolled`);
+    assert.ok((await clickCenter(page, node('last'))).inside);
+    assert.deepEqual(await state(), { left, opacity: '1' },
+      `${label} blur and disabling the pane keep the strip in place`);
+    assert.equal(await page.evaluate(`${node('detail-hits')}.textContent`), '3', `${label} both blur and click ran`);
+    for (const [opacity, change] of [['1', 'releasing the pane'], ['0.5', 'disabling it again with a new style']]) {
+      assert.ok((await clickCenter(page, node('home-btn'))).inside);
+      assert.deepEqual(await state(), { left, opacity }, `${label} ${change} keeps the strip in place`);
+    }
+  }
+
   for (const mode of modes) {
+    test(`Tab skips the column behind a fold until it reopens (${mode})`, async () => {
+      for (const cold of [true, false]) await observe('folded-links', mode, '/book', {
+        cold,
+        // Exercise the fallback for browsers without CSS interactivity.
+        mutate: html => html.replaceAll('interactivity:inert', 'unsupported:inert'),
+        prepare: page => size(page, 900),
+        check: async page => {
+          for (const [width, folded, expected] of [
+            [900, true, ['Book', 'Shelf']], [900, false, ['Book', 'Home', 'Shelf']], [320, false, ['Book']],
+          ]) {
+            await page.call('Emulation.setDeviceMetricsOverride', {
+              width, height: 480, deviceScaleFactor: 1, mobile: true,
+              displayFeature: folded ? {orientation: 'vertical', offset: 450, maskLength: 1} : undefined,
+            });
+            await page.evaluate(settle);
+            const names = new Set();
+            for (let i = 0; i < 4; i++) {
+              for (const type of ['keyDown', 'keyUp'])
+                await page.call('Input.dispatchKeyEvent', {type, key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9});
+              const name = await page.evaluate("document.activeElement.closest('a')?.textContent");
+              if (name) names.add(name);
+            }
+            assert.deepEqual([...names].sort(), expected);
+            if (!cold) assert.equal(await page.evaluate("document.querySelector('[data-route-col]').inert"), folded || width < 350);
+            const {nodes} = await page.call('Accessibility.getFullAXTree');
+            assert.deepEqual(nodes.filter(n => n.role.value === 'link').map(n => n.name.value).sort(), expected);
+            if (cold) break;
+          }
+        },
+      });
+    }, 180_000);
+
+    test(`split buttons, rows and forms keep their visit on startup (${mode})`, async () => {
+      for (const path of ['/item', '/form']) {
+        const read = cold => observe('split-roots', mode, path, {
+          cold, prepare: page => size(page, 1024),
+          check: page => page.evaluate(`(() => {
+            const panel = document.querySelector('[role=tabpanel]:not([inert])');
+            return [...panel.querySelectorAll('[data-exact-visit]')].map(n => [
+              n.tagName, n.dataset.exactVisit, n.dataset.routeTop, n.offsetWidth,
+              n.type, n.textContent, n.style instanceof CSSStyleDeclaration,
+            ]);
+          })()`),
+        });
+        const initial = await read(true);
+        assert.deepEqual(initial, path === '/item' ? [
+          ['BUTTON', '0', 'false', 240, 'button', 'Submit 0', true],
+          ['DIV', '3', 'true', 784, null, 'Row 0Row 1', true],
+        ] : [['FORM', '2', 'true', 240, null, '', true]]);
+        assert.deepEqual(await read(false), initial, path);
+      }
+    }, 180_000);
+
+    test(`a resized detail keeps its scroll position under a sheet and across tabs (${mode})`, async () => {
+      await observe('resized-detail', mode, '/item', {
+        prepare: page => size(page, 1024),
+        check: async page => {
+          await page.evaluate(`document.querySelector('[role=separator]').dispatchEvent(new KeyboardEvent('keydown', {key:'End'}))`);
+          await page.evaluate(`${node('strip')}.scrollLeft = 136`);
+          const read = () => page.evaluate(`(strip => [strip.scrollLeft, strip.clientWidth, strip.getBoundingClientRect().x,
+            !!strip.closest('[inert]')])(${node('strip')})`);
+          assert.deepEqual(await read(), [136, 544, 480, false]);
+          for (const [button, path, covered] of [
+            ['sheet', '/sheet', true], ['back', '/item', false], ['two', '/two', true], ['one', '/item', false],
+          ]) {
+            await visit(page, button, path);
+            assert.deepEqual(await read(), [136, 544, 480, covered], button);
+          }
+          await visit(page, 'sheet', '/sheet');
+          await size(page, 640);
+          await page.evaluate(settle);
+          assert.deepEqual(await read(), [40, 640, 0, true], 'compact detail fills the outlet');
+          await page.call('Emulation.setDeviceMetricsOverride', {
+            width: 1024, height: 480, deviceScaleFactor: 1, mobile: true,
+            displayFeature: {orientation: 'vertical', offset: 512, maskLength: 1},
+          });
+          await page.evaluate(settle);
+          assert.deepEqual((await read()).slice(1), [1024, 0, true], 'fold releases the saved offset');
+        },
+      });
+    }, 180_000);
+
+    test(`a compact primary defers binding updates until the split opens (${mode})`, async () => {
+      await observe('resized-detail', mode, '/item', {
+        prepare: page => size(page, 640),
+        check: async page => {
+          const label = () => page.evaluate(`${node('list')}.textContent`);
+          assert.equal(await label(), 'List 0');
+          await page.evaluate(`${node('bump')}.click()`);
+          await fixtureReady(page, 'counter changed', `${node('count')}.textContent === 'Count 1'`);
+          assert.equal(await label(), 'List 0');
+          await size(page, 1024);
+          await page.evaluate(settle);
+          assert.equal(await label(), 'List 1');
+          await visit(page, 'sheet', '/sheet');
+          await page.evaluate(`${node('bump')}.click()`);
+          await fixtureReady(page, 'counter changed again', `${node('count')}.textContent === 'Count 2'`);
+          assert.equal(await label(), 'List 1');
+          await visit(page, 'back', '/item');
+          assert.equal(await label(), 'List 2');
+        },
+      });
+    }, 180_000);
+
     test(`covering cancels split-pane descendant interactivity transitions on Back (${mode})`, async () => {
       await observe('fixed-split-discrete', mode, '/', {
-        prepare: page => page.call('Emulation.setDeviceMetricsOverride', {
-          width: 1024, height: 480, deviceScaleFactor: 1, mobile: false,
-        }),
+        prepare: page => size(page, 1024),
         mutate: splitDiscreteStyle,
         check: async page => {
           await page.evaluate(settle);
-          await page.evaluate(`${node('push-detail')}.click()`);
-          await fixtureReady(page, `${mode} fixed split /detail`, 'location.pathname==="/detail"');
-          await page.evaluate(settle);
+          await visit(page, 'push-detail', '/detail');
           assert.equal(
             await page.evaluate(`getComputedStyle(${node('visit-home')}).clipPath`),
             'inset(1px)',
             `${mode} wide fixed split preserves author clip-path on visible list pane`,
           );
-          await page.evaluate(`${node('push-more')}.click()`);
-          await fixtureReady(page, `${mode} fixed split /detail/more`, 'location.pathname==="/detail/more"');
-          await page.evaluate(settle);
+          await visit(page, 'push-more', '/detail/more');
           assert.equal(
             await page.evaluate(`getComputedStyle(${node('visit-detail')}).clipPath`),
             'polygon(0px 0px)',
             `${mode} fixed split clips covered non-list pane`,
           );
-          await page.evaluate(`${node('go-back')}.click()`);
-          await fixtureReady(page, `${mode} fixed split back /detail`, 'location.pathname==="/detail"');
-          await page.evaluate(settle);
-          const pt = await clickCenter(page, node('detail-btn'));
-          assert.deepEqual(
-            { inter: pt.inter, vis: pt.vis, inside: pt.inside },
-            { inter: 'auto', vis: 'visible', inside: true },
-            `${mode} fixed split detail pane cancels interactivity on Back (${JSON.stringify(pt)})`,
-          );
-          await fixtureReady(page, `${mode} fixed split detail click`, `${node('detail-hits')}.textContent==='1'`);
+          await visit(page, 'go-back', '/detail');
+          await checkBack(page, 'detail');
 
           // Narrow viewport covers fixed-split list and detail panes completely (0 leaked magenta pixels).
-          await page.call('Emulation.setDeviceMetricsOverride', {
-            width: 640, height: 480, deviceScaleFactor: 1, mobile: false,
-          });
-          await page.evaluate(`${node('push-more')}.click()`);
-          await fixtureReady(page, `${mode} narrow fixed split /detail/more`, 'location.pathname==="/detail/more"');
-          await page.evaluate(settle);
+          await size(page, 640);
+          await visit(page, 'push-more', '/detail/more');
           const narrowFixedShot = await page.call('Page.captureScreenshot', { format: 'png' });
           assert.equal(
             countMagentaPixels(narrowFixedShot.data),
@@ -207,40 +442,25 @@ export function coveringDescendantEdgeTests({
       });
 
       await observe('decl-split-discrete', mode, '/', {
-        prepare: page => page.call('Emulation.setDeviceMetricsOverride', {
-          width: 640, height: 480, deviceScaleFactor: 1, mobile: false,
-        }),
+        prepare: page => size(page, 640),
         mutate: splitDiscreteStyle,
         check: async page => {
           await page.evaluate(settle);
           const declBeforeShot = await page.call('Page.captureScreenshot', { format: 'png' });
           assert.ok(countMagentaPixels(declBeforeShot.data) > 1000, `${mode} decl split active home beacon paints`);
-          await page.evaluate(`${node('push-detail')}.click()`);
-          await fixtureReady(page, `${mode} decl split /detail`, 'location.pathname==="/detail"');
-          await page.evaluate(`${node('push-more')}.click()`);
-          await fixtureReady(page, `${mode} decl split /detail/more`, 'location.pathname==="/detail/more"');
-          await page.evaluate(settle);
+          await visit(page, 'push-detail', '/detail');
+          await visit(page, 'push-more', '/detail/more');
           const declCoveredShot = await page.call('Page.captureScreenshot', { format: 'png' });
           assert.equal(
             countMagentaPixels(declCoveredShot.data),
             0,
             `${mode} narrow decl split suppresses explicitly visible descendants inside covered list and detail panes`,
           );
-          await page.evaluate(`${node('go-back')}.click()`);
-          await fixtureReady(page, `${mode} decl split back /detail`, 'location.pathname==="/detail"');
-          await page.evaluate(settle);
-          const detailPt = await clickCenter(page, node('detail-btn'));
-          assert.deepEqual(
-            { inter: detailPt.inter, vis: detailPt.vis, inside: detailPt.inside },
-            { inter: 'auto', vis: 'visible', inside: true },
-            `${mode} decl split detail pane cancels interactivity on Back (${JSON.stringify(detailPt)})`,
-          );
-          await fixtureReady(page, `${mode} decl split detail click`, `${node('detail-hits')}.textContent==='1'`);
+          await visit(page, 'go-back', '/detail');
+          await checkBack(page, 'detail');
 
           // Wide viewport shows decl split list pane and preserves its author clip-path.
-          await page.call('Emulation.setDeviceMetricsOverride', {
-            width: 1024, height: 480, deviceScaleFactor: 1, mobile: false,
-          });
+          await size(page, 1024);
           await page.evaluate(settle);
           const wideListState = await page.evaluate(`(() => {
             const list = document.querySelector('[data-route-list][data-route-top=false]');
@@ -251,19 +471,21 @@ export function coveringDescendantEdgeTests({
             { clip: 'inset(1px)', vis: 'visible' },
             `${mode} wide decl split preserves author clip-path and visibility on shown list pane`,
           );
-          await page.call('Emulation.setDeviceMetricsOverride', {
-            width: 640, height: 480, deviceScaleFactor: 1, mobile: false,
-          });
-          await page.evaluate(`${node('go-back')}.click()`);
-          await fixtureReady(page, `${mode} decl split back /`, 'location.pathname==="/"');
+          await checkResized(page, `${mode} decl split`);
+
+          await size(page, 640);
+          await visit(page, 'go-back', '/');
+          await checkBack(page, 'home', '3');
+        },
+      });
+
+      await observe('decl-split-tabs', mode, '/', {
+        prepare: page => size(page, 1024),
+        check: async page => {
           await page.evaluate(settle);
-          const homePt = await clickCenter(page, node('home-btn'));
-          assert.deepEqual(
-            { inter: homePt.inter, vis: homePt.vis, inside: homePt.inside },
-            { inter: 'auto', vis: 'visible', inside: true },
-            `${mode} decl split home pane cancels interactivity on Back (${JSON.stringify(homePt)})`,
-          );
-          await fixtureReady(page, `${mode} decl split home click`, `${node('home-hits')}.textContent==='1'`);
+          await visit(page, 'push-detail', '/detail');
+          await checkBack(page, 'detail');
+          await checkResized(page, `${mode} tabbed decl split`);
         },
       });
     }, 180_000);
@@ -274,7 +496,7 @@ export function coveringDescendantEdgeTests({
     let server;
     const page = await tab();
     try {
-      const exactBin = tool(REPO_ROOT, 'exact', ['-p', 'exact-cli', '--bin', 'exact']);
+      const exactBin = webPublisher(process.env.EXACT_BIN);
       const buildEmbed = (name, source) => {
         const appDir = join(dir, `${name}-app`);
         const outDir = join(dir, `${name}-dist`);
@@ -523,7 +745,7 @@ component App:
     let server;
     const page = await tab();
     try {
-      const exactBin = tool(REPO_ROOT, 'exact', ['-p', 'exact-cli', '--bin', 'exact']);
+      const exactBin = webPublisher(process.env.EXACT_BIN);
       const baseAppJson = JSON.parse(readFileSync(join(REPO_ROOT, 'apps/hello/app.json'), 'utf8'));
       const buildStatic = (name, source, extraAppJson = {}) => {
         const appDir = join(dir, `${name}-app`);

@@ -18,9 +18,15 @@ use std::{
 
 #[test]
 fn the_fixture_selects_uikit_scroll_reports() {
-    let plan = contract::compile(include_str!("nested_paging/app.contract")).unwrap();
-    assert!(exact_apple_tool::selection::reports(&plan));
-    assert!(exact_apple_tool::selection::navigation_chrome(&plan));
+    let source = root().join("apple/tool/tests/nested_paging/app.contract");
+    let nested = contract::compile_path(&source).unwrap();
+    let direct =
+        contract::compile(&direct_list(include_str!("nested_paging/app.contract"))).unwrap();
+    for plan in [nested, direct] {
+        assert!(exact_apple_tool::selection::native(&plan, "Image"));
+        assert!(exact_apple_tool::selection::reports(&plan));
+        assert!(exact_apple_tool::selection::navigation_chrome(&plan));
+    }
 }
 
 #[test]
@@ -39,15 +45,7 @@ fn nested_list_pages_to_completion() -> Result<()> {
     let template = include_str!("nested_paging/app.contract");
     let anchor = "http://127.0.0.1:1";
     assert_eq!(template.matches(anchor).count(), 1);
-    // A symbol on the start screen selects the scroll-report companion in both
-    // publications. The paging screen itself contains only text.
-    let start = "            button \"Open records\" press=openRecords\n";
-    assert_eq!(template.matches(start).count(), 1);
-    let nested = template.replace(anchor, &origin).replacen(
-        start,
-        &format!("{start}            image \"symbol:sf/folder\" width=16 height=16\n"),
-        1,
-    );
+    let nested = template.replace(anchor, &origin);
     let direct = direct_list(&nested);
     let mut products = Vec::new();
     for (nested, source) in [(true, &nested), (false, &direct)] {
@@ -103,6 +101,73 @@ fn nested_list_pages_to_completion() -> Result<()> {
     } else {
         Err(failures.join("\n").into())
     }
+}
+
+#[test]
+#[ignore = "launches an app on an owned simulator"]
+fn a_followed_reveal_answers_once_when_every_scroll_view_is_done() -> Result<()> {
+    let out = root().join(format!("target/reveal-ends-{}", std::process::id()));
+    let bundle = out.join("RevealEnds.app");
+    fs::create_dir_all(&bundle).map_err(|error| error.to_string())?;
+    let identifier = "org.exact.reveal-ends";
+    let plist = json!({
+        "CFBundleExecutable": "RevealEnds",
+        "CFBundleIdentifier": identifier,
+        "CFBundleName": "RevealEnds",
+        "CFBundlePackageType": "APPL",
+        "CFBundleShortVersionString": "1.0",
+        "CFBundleVersion": "1",
+        "MinimumOSVersion": "17.0",
+        "UIApplicationSceneManifest": { "UIApplicationSupportsMultipleScenes": false },
+        "UIDeviceFamily": [1, 2],
+        "UILaunchScreen": {},
+    });
+    let info = bundle.join("Info.plist").display().to_string();
+    fs::write(&info, plist.to_string()).map_err(|error| error.to_string())?;
+    run("plutil", &strings(&["-convert", "xml1", &info]))?;
+    let executable = bundle.join("RevealEnds");
+    let sdk = run(
+        "xcrun",
+        &strings(&["--sdk", "iphonesimulator", "--show-sdk-path"]),
+    )?;
+    let target =
+        format!("{}-apple-ios17.0-simulator", std::env::consts::ARCH).replace("aarch64", "arm64");
+    let mut args = strings(&[
+        "swiftc",
+        "-parse-as-library",
+        "-sdk",
+        sdk.trim(),
+        "-target",
+        &target,
+        "-module-name",
+        "RevealEnds",
+        "-o",
+        &executable.display().to_string(),
+    ]);
+    for source in [
+        "apple/scene/RevealResults.swift",
+        "apple/reveal/RevealOffset.swift",
+        "apple/swift/Reveal.swift",
+        "apple/swift/RevealFollowing.swift",
+        "apple/tool/tests/nested_paging/RevealEnds.swift",
+    ] {
+        args.push(root().join(source).display().to_string());
+    }
+    exact_apple_tool::run_swift(&args, &out)?;
+    let product = Product {
+        bundle,
+        executable,
+        identifier: identifier.into(),
+        executable_bytes: 0,
+        bundle_bytes: 0,
+        ledger: Default::default(),
+    };
+    let mut device = Simulator::named(&format!("reveal-ends-{}", std::process::id()))?;
+    device.install(&product)?;
+    let report = device.launch_once(&product, "reveals.json", &[])?;
+    device.delete()?;
+    assert_eq!(report["failures"], json!([]));
+    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -211,8 +276,8 @@ fn run_walk(
 }
 
 fn direct_list(source: &str) -> String {
-    let wrapper = "            column flex=1 min-height=0\n";
-    let else_arm = "\n        else\n";
+    let wrapper = "            column flex=1 min-height=0:\n";
+    let else_arm = "\n        else:\n";
     assert_eq!(source.matches(wrapper).count(), 1);
     assert_eq!(source.matches(else_arm).count(), 1);
     let (before, body) = source.split_once(wrapper).unwrap();

@@ -111,7 +111,13 @@ const sensitiveDraft = {...redoDraft, privateDraft:true};
 const fixtures = new Map();
 function fixture(rows, form, schema = SCALAR_SCHEMA, scroll = false) {
   const key = JSON.stringify([rows, form, schema, scroll]);
-  if (!fixtures.has(key)) fixtures.set(key, { rows, form, schema, scroll, id: schema.scalarWitness ? 'scalar-witness' : schema.journey === 'scalar' ? 'scalar-route' : schema.trip ? 'trip-' + schema.trip : schema.journey === 'draft' ? 'kept-' + fixtures.size : rows.length === 1 ? 'one-route-' + fixtures.size : String(fixtures.size) });
+  if (!fixtures.has(key)) {
+    const draft = schema.privateDraft || schema.sensitiveField ? 'kept-private-' : 'kept-';
+    const id = schema.scalarWitness ? 'scalar-witness' : schema.journey === 'scalar' ? 'scalar-route' :
+      schema.trip ? 'trip-' + schema.trip : schema.journey === 'draft' ? draft + fixtures.size :
+      rows.length === 1 ? 'one-route-' + fixtures.size : String(fixtures.size);
+    fixtures.set(key, { rows, form, schema, scroll, id });
+  }
   return fixtures.get(key);
 }
 for (const [, options, events] of comparable.filter(sequence => !fragmentOpens.includes(sequence))) {
@@ -136,17 +142,19 @@ for (const [, options] of fragmentOpens) fixture(options.routes, 'expanded', opt
 export function contract(rows, form, schema, scroll) {
   const lines = ['routes nav:'];
   const under = (parent, depth) => {
-    for (const [name, pattern, p = null] of rows) {
+    for (const [name, pattern, p = null, identity = {}] of rows) {
       if (p !== parent) continue;
       const hasChildren = rows.some(([, , parent]) => parent === name);
-      lines.push(`${'  '.repeat(depth)}${parent === null ? 'tab ' : ''}${name} "${pattern}"${hasChildren ? ':' : ''}`);
+      const queries = Object.entries(identity).map(([key, value]) => `${key}: string = ${JSON.stringify(value)} identity`);
+      const suffix = queries.length ? ' ?' + queries.join(' & ') : '';
+      lines.push(`${'  '.repeat(depth)}${parent === null ? 'tab ' : ''}${name} "${pattern}"${suffix}${hasChildren ? ':' : ''}`);
       under(name, depth + 1);
     }
   };
   under(null, 1);
   const expanded = form !== 'scalar';
   const initialize = {number:'0',string:'""'};
-  const {journey, trip, savedJourney} = schema;
+  const {journey, trip, savedJourney, follow = journey === 'scalar' ? 'go' : null} = schema;
   const oneAddress = rows.length === 1;
   const savedActions = savedJourney ? [
     ['saveRoot','savedRoot = nav'], ['saveA','savedA = nav'],
@@ -171,13 +179,13 @@ export function contract(rows, form, schema, scroll) {
     '  action bump:', '    count = count + 1', '  action idle:', '    count = count',
     ...(journey ? Object.entries(moves).flatMap(([name, [op, url]]) =>
       [`  action ${name}:`, `    nav = ${op}(nav, "${url}")`]) : []),
-    ...(journey === 'scalar' ? ['  action set17:', '    count = 17', '  action set42:', '    count = 42',
-      '  action follow(url: string):', '    nav = go(nav, url)'] : []),
+    ...(journey === 'scalar' ? ['  action set17:', '    count = 17', '  action set42:', '    count = 42'] : []),
+    ...(follow ? ['  action follow(url: string):', `    nav = ${follow}(nav, url)`] : []),
     ...(trip ? [...tripMoves].flatMap(([event, name]) => {
       const [op, arg] = JSON.parse(event);
       return [`  action ${name}:`, `    nav = ${op}(nav${arg === undefined ? '' : ', ' + JSON.stringify(arg)})`];
     }) : []),
-    '  view:', (actions.length || oneAddress) ? '    main:' : journey === 'scalar' ? '    column navigationKey=`${top(nav).id}` navigate=follow:' : '    main navigationKey=`${top(nav).id}`:',
+    '  view:', (actions.length || oneAddress) ? '    main:' : follow ? '    column navigationKey=`${top(nav).id}` navigate=follow:' : '    main navigationKey=`${top(nav).id}`:',
     ...(trip ? [
       `      text ${trip === 'wrong-tab' ? '"other"' : 'nav.tab'} testId="trip-selected"`,
       '      for visit in stack(nav) key=visit.id:',
@@ -285,7 +293,15 @@ function splitScript(out, html, launch) {
       if (!modules.has(path)) modules.set(path, load(path));
       return modules.get(path);
     }
-    return new vm.Script(launch, {importModuleDynamically}).runInContext(context);
+    new vm.Script(launch, {importModuleDynamically}).runInContext(context);
+    // The launch script starts the page without a promise. Its modules end when no import adds one.
+    return (async () => {
+      for (let loaded = 0; loaded < modules.size;) {
+        loaded = modules.size;
+        await Promise.all(modules.values());
+        await new Promise(setImmediate);
+      }
+    })();
   }});
 }
 
@@ -332,15 +348,14 @@ export function site(out, prepareScript, variant = '') {
 
 export class Pane extends RouteNode {
   get isConnected() { return true; }
-  appendChild(child) {
-    this.insertBefore(child, null);
-    return child;
+  matches(selector) {
+    if (selector === '[data-route-pane]') return this.getAttribute('data-route-pane') !== null;
+    return super.matches(selector);
   }
   removeEventListener(type, listener) {
     if (this['on' + type] === listener) delete this['on' + type];
   }
   closest() { for (let n = this; n; n = n.parentElement) if (n.inert || n.getAttribute('inert') !== null || n.getAttribute('hidden') !== null) return n; return null; }
-  getClientRects() { return this.closest() ? [] : [{}]; }
 }
 
 // ---- The emitted session over an in-memory session history.
@@ -525,7 +540,7 @@ function emitted(site, seed, mutate, walk = false, trip = false, authored = fals
       const pane = new Pane(tag, this), focus = pane.focus;
       pane.focus = (...args) => { focusCount.push(location.pathname); focus.apply(pane, args); };
       return pane;
-    }, activeElement: null };
+    }, activeElement: null, scrollingElement: { scrollLeft: 0, scrollTop: 0 } };
     root = document.body = new Pane('body', document);
     document.currentScript = { parentNode: root, parentElement: root, replaceWith() {}, remove() {} };
     const context = vm.createContext({
@@ -536,7 +551,7 @@ function emitted(site, seed, mutate, walk = false, trip = false, authored = fals
       addEventListener(name, f) { (windowListeners[name] ??= []).push(f); },
       fetch: () => new Promise(() => {}),
     });
-    context.self = context;
+    context.self = context.window = context;
     readState = recordReader.runInContext(context);
     if (walk) walkContext = Object.assign(context, {
       countTurn: () => { turns++; }, countPublication: () => { publications++; },

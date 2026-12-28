@@ -12,8 +12,10 @@ extension SessionView {
   // AppKit supplies window coordinates. Conversion through the actual views
   // accounts for flipped coordinates, enclosing scroll views and the toolbar.
   func localLinkDrop(_ sender: NSDraggingInfo, commit: Bool) -> Bool? {
-    guard let source = sender.draggingSource as? LinkSource, let item = source.localTransfer
-    else { return nil }
+    guard let item = macLocalTransfer(sender) else {
+      return fileDrops.route(sender, on: self, commit: commit)
+    }
+    fileDrops.begin()
     guard !item.ended, let root = activePointerRoot(in: sender.draggingDestinationWindow)
     else { return false }
     func leave() {
@@ -33,32 +35,9 @@ extension SessionView {
       leave()
       return false
     }
-    let point = sender.draggingLocation
-    let client = root.convert(point, from: nil)
-    var hit = LocalLinkTransfer.hitOwner.withValue(ObjectIdentifier(self)) {
-      contentHit(at: point)
-    }
-    var path = DropPath(hitRoot: hit != nil)
-    while let current = hit, current !== root {
-      if macFieldNodeId(current) != nil {
-        leave()
-        return nil
-      }
-      let owner =
-        (current as? SceneBoxView)?.nodeId
-        ?? macScrollDocumentContainer(current).flatMap(macScrollDocumentNode)
-      if let id = owner, views[id] === current,
-        scene.row(id, .droptarget) as ExactSceneDropTarget? != nil
-      {
-        let local = current.convert(point, from: nil)
-        let bounds = current.bounds
-        let offset = NSPoint(
-          x: local.x - bounds.minX,
-          y: current.isFlipped ? local.y - bounds.minY : bounds.maxY - local.y)
-        path.include(
-          id, scene, item, client: client, offset: offset, inside: bounds.contains(local))
-      }
-      hit = current.superview
+    guard let path = dropPath(sender.draggingLocation, root, scene, item, commit: commit) else {
+      leave()
+      return nil
     }
     if commit {
       let taken = item.commit(path, on: self, scene: scene)
@@ -68,11 +47,46 @@ extension SessionView {
     return path.hasReceiver ? path.receiver != nil : nil
   }
 
+  func dropPath(
+    _ point: NSPoint, _ root: NSView, _ scene: Snapshot, _ item: LocalLinkTransfer, commit: Bool
+  ) -> DropPath? {
+    if let path = macSidebarDropPath(self, point, root, scene, item, commit: commit) { return path }
+    let client = root.convert(point, from: nil)
+    var hit = LocalLinkTransfer.hitOwner.withValue(ObjectIdentifier(self)) {
+      contentHit(at: point)
+    }
+    var path = DropPath(hitRoot: hit != nil)
+    while let current = hit, current !== root {
+      if macFieldNodeId(current) != nil {
+        return nil
+      }
+      let owner =
+        (current as? SceneBoxView)?.nodeId
+        ?? macScrollDocumentContainer(current).flatMap(macScrollDocumentNode)
+      if let id = owner, views[id] === current {
+        path.include(id, scene, item, client: client) {
+          DropPath.offset(
+            current.convert(point, from: nil), in: current.bounds, flipped: current.isFlipped)
+        }
+      }
+      hit = current.superview
+    }
+    return path
+  }
+
+  override func draggingEnded(_ sender: NSDraggingInfo) {
+    fileDrops.ended(sender)
+    exitLocalDrag(sender)
+  }
+
   func exitLocalDrag(_ sender: NSDraggingInfo?) {
+    fileDrops.exit(sender)
     // Entering a registered spring link also exits the window destination.
     // Let that handoff update the existing path before treating it as an exit.
-    guard let root = sender?.draggingDestinationWindow?.contentView,
-      let item = (sender?.draggingSource as? LinkSource)?.localTransfer
+    guard let window = sender?.draggingDestinationWindow,
+      // A sidebar puts the page inside the content view of its window.
+      let root = window === self.window ? self : window.contentView,
+      let item = macLocalTransfer(sender)
     else { return }
     (item.preview as? LinkPreview)?.exitAfterHandoff(from: root)
   }

@@ -12,8 +12,12 @@ pub mod parse;
 pub mod render;
 pub mod schema;
 pub mod spec;
+pub mod web_surfaces;
 
+mod module_error;
 mod ops;
+
+pub use module_error::module_error;
 
 /// The rows of `tables/operations.toml`, generated at build.
 pub mod table {
@@ -68,17 +72,39 @@ pub fn install_parts(root: &Path, usage: Use, app: &Path) -> exact_toolchain::Re
     Ok(())
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub const APP_BUILDER: exact_session::cli::AppBuilder = exact_session::cli::AppBuilder {
     typescript: |input| {
         use exact_js_ts_build::{calls, PublicEnv};
         let env = PublicEnv::for_app(input.settings, input.api_bases.keys().cloned());
-        calls::compile(input.app, input.declarations, input.sources, false, &env)
+        // A session built here has no host, whether a person or a test drives it. An app on a
+        // host gets its bytecode from that host's build.
+        let kept = input.secrets.map(|names| calls::Reservations {
+            auth: names.auth,
+            headers: names.headers,
+        });
+        calls::compile_hostless(
+            input.app,
+            input.declarations,
+            input.sources,
+            &env,
+            kept.as_ref(),
+            input.actor,
+        )
     },
     rust: rust_answers,
+    // Without the tools, the web check leaves out the types.
+    web: |app| {
+        if exact_js_ts_build::Tools::resolve().is_err() {
+            return false;
+        }
+        let mut session = contract::CompileSession::for_target(Some("web"));
+        let findings = exact_static_web::check_session(&app.join("app.contract"), &mut session);
+        (findings.iter()).all(|finding| finding.severity != exact_diag::Severity::Error)
+    },
 };
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn rust_answers(
     app: &Path,
     plan: &exact_plan::Plan,
@@ -145,18 +171,14 @@ pub fn run(args: &[String], cwd: &Path) -> Envelope {
             let outcome = (op.handler)(&request);
             let strict = request.flag("strict");
             let host = request.host;
-            let input = request.input();
+            let input = op.receipt_input(&request);
             let receipt = receipt(request.argv, input, started);
             let env = Envelope::new(Some(op.verb), outcome, receipt, strict);
             ops::feedback::record_cli_exit(cwd, op.verb, host, &env);
             env
         }
         Err(findings) => {
-            let verb = args
-                .iter()
-                .find(|a| !a.starts_with('-'))
-                .and_then(|w| operation(w))
-                .map(|o| o.verb);
+            let verb = parse::verb(&grammar(), args).map(|o| o.verb);
             let argv = parse::argv_with_exact(args);
             let strict = args.iter().any(|a| a == "--strict");
             Envelope::new(
@@ -352,5 +374,9 @@ pub fn main(args: Vec<OsString>) -> i32 {
     }));
     let cwd = std::env::current_dir().unwrap_or_else(|_| Path::new(".").to_path_buf());
     let envelope = run_os(&args, &cwd);
+    // A successful language server has already written its last framed response.
+    if !json && envelope.verb.as_deref() == Some("lsp") && envelope.exit_code == 0 {
+        return 0;
+    }
     emit_std(&envelope, json)
 }

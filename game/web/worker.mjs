@@ -1,5 +1,5 @@
 import { decodeRefusal, readSidecar } from './refusal.mjs';
-import { bindEncoder, encodeWire, gpuTimestamps, recordedFrame, webGpuDeviceDescriptor } from './ring/ring.mjs';
+import { bindEncoder, computeCommands, encodeWire, gpuTimestamps, recordedFrame, webGpuDeviceDescriptor } from './ring/ring.mjs';
 import { decodeReplies } from './ring/shared/replies.mjs';
 import { decodeReport, encode } from './wire.mjs';
 import { record } from './record.mjs';
@@ -37,7 +37,7 @@ const ask = async (allowFallback, foundAdapter) => {
   if (!navigator.gpu) throw Error('WebGPU unavailable; fix: enable WebGPU in a secure browser');
   const adapter = foundAdapter ?? await navigator.gpu.requestAdapter(); current();
   if (!adapter || (adapter.info.isFallbackAdapter && !allowFallback)) throw Object.assign(Error('hardware adapter required; fix: enable hardware WebGPU or explicitly allow fallback'), { adapter });
-  const desc = webGpuDeviceDescriptor(adapter, gpuTimestamps ? ['texture-compression-astc', 'texture-compression-bc', 'timestamp-query', 'indirect-first-instance'] : ['texture-compression-astc', 'texture-compression-bc', 'indirect-first-instance']);
+  const desc = webGpuDeviceDescriptor(adapter, ['texture-compression-astc', 'texture-compression-bc', 'indirect-first-instance', ...(computeCommands ? ['texture-formats-tier1'] : []), ...(gpuTimestamps ? ['timestamp-query'] : [])]);
   const found = await adapter.requestDevice(desc); if (stopped) found.destroy(); current(); raw = found; return found;
 };
 let asked = ask(false), compiled = WebAssembly.compileStreaming(fetch(new URL('./fixture.wasm', import.meta.url), { signal: lifetime.signal }));
@@ -70,6 +70,7 @@ const invoke = (name, ...args) => {
   if (failed || wasm.panicked(pointer)) throw poisoned();
   try { if (wasm[name](pointer, ...args) !== 0) throw refused(); }
   catch (error) { if (wasm.panicked(pointer)) throw poisoned(); throw error; }
+  if (MARKS && meter && ['rebuild', 'load', 'restore', 'rewind'].includes(name)) meter.reset();
   if (BRIDGE && ['load', 'restore', 'rewind'].includes(name)) reconcile();
 };
 const read = name => { invoke(name); return JSON.parse(new TextDecoder().decode(output())); };
@@ -176,10 +177,10 @@ async function live(now) {
   if (away) usable();
   if (held) {
     if (!away || repaint) await draw(1, false);
-    if (away) schedule();
-    return;
+    return away ? schedule() : undefined;
   }
   invoke('live', now); const turned = turn();
+  if (MARKS) meter?.observe(turned.rest ? null : { now, tick: wasm.next_tick(pointer) });
   if (turned.ticks) ran(turned.ticks);
   if (turned.draw || repaint) await draw(repaint ? 1 : turned.phase, false);
   else if (BRIDGE) publish();
@@ -300,8 +301,7 @@ async function dispatch(data) {
       stopCallback(); held = data.value === 'held'; device.hold(held || suspended); invoke('clock', 3); await recover(); schedule(); return state();
     case 'suspend':
       stopCallback();
-      const returning = suspended && !data.value;
-      if (away && returning) waking = true;
+      if (away && suspended && !data.value) waking = true;
       suspended = data.value; device.hold(held || suspended); invoke('clock', 3);
       if (!suspended && recovering) await recover();
       schedule();

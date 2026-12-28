@@ -148,7 +148,7 @@ fn collect_component(
             .chain(c.mutations.iter().map(|m| m.name.clone()))
             .chain(c.actions.iter().map(|a| a.name.clone())),
     );
-    for b in c.provides.iter().chain(&c.derives) {
+    for b in c.provider_bindings().chain(&c.derives) {
         collect_expr(&b.expr, bound, called);
     }
     for res in &c.resources {
@@ -261,9 +261,11 @@ fn collect_stmts(
                     collect_expr(arg, bound, called);
                 }
             }
-            Stmt::Send { source, args, .. } => {
+            Stmt::Send {
+                source, args, key, ..
+            } => {
                 sources.insert(source.clone());
-                for arg in args {
+                for arg in args.iter().chain(key) {
                     collect_expr(arg, bound, called);
                 }
             }

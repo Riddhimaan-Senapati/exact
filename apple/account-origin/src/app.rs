@@ -1,8 +1,12 @@
 //! One serial bytecode worker per login. Retiring a login drops its reply queue
 //! immediately, even if the worker is still finishing its last call.
 use crate::carrier::{Completion, Inbox};
+#[cfg(test)]
+use crate::host::tests::kept_secrets;
+#[cfg(all(exact_app_secrets, not(test)))]
+use exact_apple_session::kept_secrets;
 use exact_auth_door::{AccountEngine, DoorCapability};
-use exact_engine_api::{Call, CallFailure, CallFailureKind, Reply};
+use exact_engine_api::{Call, CallFailure, CallFailureKind, Engine, Reply};
 use exact_js_ibex::IbexAppCarrier;
 use exact_plan::Plan;
 use std::sync::{mpsc, Arc, Weak};
@@ -85,26 +89,25 @@ impl App {
             let (sender, receiver) = mpsc::channel::<Job>();
             let (plan, script) = (self.plan.clone(), self.script.clone());
             let _ = std::thread::Builder::new().spawn(move || {
-                let mut carrier = IbexAppCarrier::from_plan(
+                let carrier = IbexAppCarrier::from_plan(
                     (*plan).clone(),
                     (*script).clone(),
                     Default::default(),
                 );
+                #[cfg(any(exact_app_secrets, test))]
+                let carrier = carrier.and_then(kept_secrets::install);
+                let mut carrier = carrier;
                 for mut job in receiver {
                     if job.reply.strong_count() == 0 {
                         break;
                     }
                     let call = job.call.as_ref().unwrap();
+                    let kind = AccountEngine::info(call.capability.engine()).kind();
                     let reply = match &mut carrier {
                         #[cfg(feature = "account-files")]
-                        Ok(runtime) => crate::files::call(
-                            runtime,
-                            &call.source,
-                            &call.args,
-                            job.files.as_ref(),
-                        ),
+                        Ok(runtime) => crate::files::call(runtime, call, kind, job.files.as_ref()),
                         #[cfg(not(feature = "account-files"))]
-                        Ok(runtime) => runtime.call_reply(&call.source, &call.args),
+                        Ok(runtime) => runtime.answer(call, kind),
                         Err(why) => failure(why),
                     };
                     if let Some(queue) = job.reply.upgrade() {

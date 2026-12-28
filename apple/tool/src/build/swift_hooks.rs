@@ -35,56 +35,25 @@ macro_rules! swift_sources {
 
 trait SwiftSource {
     fn when(&mut self, selected: bool, source: &str);
-    fn acceptance_method(&mut self, signature: &str, statements: &[(bool, &str)]);
+    fn suite_hook(&mut self, signature: &str, lines: impl Iterator<Item = &'static str>);
     fn method(&mut self, attribute: &str, signature: &str, body: &str);
-    fn view_test(&mut self, name: &str, expression: &str);
-    fn view_test_any(&mut self, name: &str, prefix: &str, cases: &[(bool, &str)], suffix: &str);
 }
 
 impl SwiftSource for String {
     fn when(&mut self, selected: bool, source: &str) {
-        if selected {
-            self.push_str(source);
-        }
+        self.push_str(swift(selected, source, ""));
     }
 
     fn method(&mut self, attribute: &str, signature: &str, body: &str) {
-        write!(self, "  {attribute}func {signature} ").unwrap();
-        if body.is_empty() {
-            self.push_str("{}\n");
-        } else if body.starts_with('\n') {
-            writeln!(self, "{{{body}}}").unwrap();
-        } else {
-            writeln!(self, "{{ {body} }}").unwrap();
-        }
+        let pad = swift(body.is_empty() || body.starts_with('\n'), "", " ");
+        writeln!(self, "  {attribute}func {signature} {{{pad}{body}{pad}}}").unwrap();
     }
 
-    fn acceptance_method(&mut self, signature: &str, statements: &[(bool, &str)]) {
-        let mut selected = super::selected(statements.iter().copied()).peekable();
-        if selected.peek().is_none() {
-            return self.method("@inline(__always) ", signature, "");
-        }
-        writeln!(self, "  func {signature} {{").unwrap();
-        for statement in selected {
-            writeln!(self, "    {statement}").unwrap();
-        }
-        self.push_str("  }\n");
-    }
-
-    fn view_test(&mut self, name: &str, expression: &str) {
-        let result = swift(expression.is_empty(), "false", expression);
-        writeln!(
-            self,
-            "@inline(__always) func {name}(_ view: UIView) -> Bool {{ {result} }}"
-        )
-        .unwrap();
-    }
-
-    fn view_test_any(&mut self, name: &str, prefix: &str, cases: &[(bool, &str)], suffix: &str) {
-        let active = super::selected(cases.iter().copied()).collect::<Vec<_>>();
-        let expression =
-            (!active.is_empty()).then(|| format!("{prefix}{}{suffix}", active.join(" || ")));
-        self.view_test(name, expression.as_deref().unwrap_or_default());
+    fn suite_hook(&mut self, signature: &str, lines: impl Iterator<Item = &'static str>) {
+        let mut body: String = lines.flat_map(|line| ["\n    ", line]).collect();
+        let empty = body.is_empty();
+        body.when(!empty, "\n  ");
+        self.method(swift(empty, "@inline(__always) ", ""), signature, &body);
     }
 }
 
@@ -100,11 +69,23 @@ pub(super) fn swift<'a>(selected: bool, enabled: &'a str, disabled: &'a str) -> 
 pub(super) mod background;
 #[path = "control_hooks.rs"]
 mod control_hooks;
-pub(super) use control_hooks::{link_markdown, markdown_source};
-pub use control_hooks::{standalone_search_hooks, TEXT_INPUT_HINTS};
+pub use control_hooks::{
+    emit_slider_limits, length_override, standalone_search_hooks, text_input_hints,
+    HEADER_SELECTION,
+};
+pub(super) use control_hooks::{link_markdown, markdown_source, NO_SELECTION};
+#[path = "field_hooks.rs"]
+mod field_hooks;
+pub(super) use field_hooks::FieldScope;
+#[path = "hook_selection.rs"]
+mod hook_selection;
+#[path = "host_hooks.rs"]
+mod host_hooks;
 #[path = "row_raster.rs"]
 mod row_raster;
 pub use row_raster::{emit_row_raster_list_links, WORKER_ENGINE_C_HEADER};
+#[path = "page_ground.rs"]
+mod page_ground;
 #[path = "window_hooks.rs"]
 pub(super) mod window_hooks;
 pub(super) use window_hooks::owner_policy;
@@ -142,6 +123,12 @@ func loadDeliveryPlan(_ view: SessionView) -> Data? {
 func closeDeliveryHost(_ view: SessionView) { DeliveryHost.detach(from: view) }
 ";
 
+/// The numbers in a plan point into these files, so the release that brings the plan brings them.
+const PLAN_FILE_HOOKS: &str = "\
+func deliveryPlanFiles(_: DeliveryHost) -> [String] { [\"vectors.bin\"] }
+func deliveredVectors(_ view: SessionView) -> Data? { DeliveryHost.planFile(\"vectors.bin\", attachedTo: view) }
+";
+
 /// Delivery hooks for an origin product with `delivery.json`: the start reads the active
 /// release's envelope, and the mounted view takes the host for first pixel and the update check.
 const ORIGIN_DELIVERY_HOOKS: &str = "\
@@ -159,6 +146,7 @@ pub(super) fn account_delivery_hooks() -> &'static str {
 pub fn emit_image_loader_hooks(source: &mut String) {
     SwiftHooks {
         image_data: true,
+        image_cache_only: true,
         ..Default::default()
     }
     .emit_image_loader(source);
@@ -166,7 +154,11 @@ pub fn emit_image_loader_hooks(source: &mut String) {
 
 impl SwiftHooks {
     fn emit_image_loader(&self, out: &mut String) {
-        out.push_str(&super::image_data_swift(self.image_data));
+        out.push_str(&super::images::image_readers(
+            self.image_data,
+            self.image_cache_only,
+            self.source_pictures,
+        ));
         out.push_str("extension SceneImageView {\n");
         methods! { out, "@inline(__always) ";
             self.image_acceptance, "notifyImageMountRemoved(cancelled: Bool)" =>
@@ -198,83 +190,9 @@ const uint8_t *exact_session_stress_reflow(void *, float, float, float, uint32_t
 #[path = "gesture_hooks.rs"]
 mod gesture_hooks;
 pub(super) use exact_apple_stamp::gesture::needs_gesture_bridge;
-pub(crate) use gesture_hooks::is_gesture_commit;
-pub(super) use gesture_hooks::{plan_uses_gesture_commits, GESTURE_BRIDGE_C_HEADER};
-
-impl SwiftHooks {
-    pub(super) fn configure_window_hosts(
-        &mut self,
-        plan: &exact_plan::Plan,
-        navigation: bool,
-        in_app_abi: bool,
-        styled: bool,
-        development: bool,
-        dynamic_core: bool,
-    ) {
-        let reloadable = self.resident || dynamic_core;
-        let sheets = navigation && selection::route_sheets(plan);
-        self.window_host = navigation;
-        self.search_field = self.field && (reloadable || selection::search_field(plan));
-        self.keyboard_geometry = self.resident || selection::keyboard_geometry(plan);
-        self.in_app_abi = in_app_abi;
-        self.in_app_styled = styled;
-        self.route_split = !plan.route_splits.is_empty();
-        self.modal_sheets = navigation && reloadable || sheets;
-        self.route_splits = window_hooks::route_split_specs(plan);
-        self.route_detents = window_hooks::route_detent_specs(plan);
-        self.sheet_options = window_hooks::sheet_options(plan);
-        self.route_grabber = self.live_routes()
-            || sheets
-                && plan.nodes.iter().any(|node| {
-                    selection::has_prop(plan, &node, PropId::NavigationGrabber)
-                        && selection::has_prop(plan, &node, PropId::NavigationKey)
-                });
-        self.selected_stop = self.live_routes()
-            || navigation && selection::native_property(plan, &[PropId::NavigationSelectedDetent]);
-        self.route_sheet_sizes.clone_from(&plan.route_sheet_sizes);
-        self.window_split_acceptance = navigation && development && self.route_split;
-        self.menu_interactions |= dynamic_core;
-    }
-
-    fn live_routes(&self) -> bool {
-        self.window_host && self.owner.reloadable
-    }
-
-    pub(super) fn uses_menu_interactions(&self) -> bool {
-        self.menu_interactions
-            || self.native_views
-            || self.app_modules
-            || self.worlds
-            || self.resident
-    }
-
-    pub(super) fn select_menus(
-        &mut self,
-        out: &mut String,
-        sources: &mut Vec<std::path::PathBuf>,
-        chrome: bool,
-        menus: bool,
-        contexts: bool,
-        images: bool,
-    ) {
-        self.menu_interactions |= menus && contexts;
-        if chrome && menus {
-            sources.group("swift", &["BarMenu", "BarSelection"]);
-        }
-        sources.swift(menus, "swift/ButtonMenu");
-        sources.swift(menus && contexts, "swift/LinkMenu");
-        swift_sources! { out;
-            chrome && menus => ["@MainActor @inline(__always) func settleBarSelection(_ host: SessionView, _ accepted: Bool) { BarPop.settle(host, accepted) }\n"];
-            chrome && !menus => ["@MainActor @inline(__always) func barMenu(_ host: SessionView, _ id: UInt32, _ item: UIBarButtonItem) -> UIMenu? { nil }\n"];
-            menus => [
-                "@MainActor func menuSymbol(_ host: SessionView, _ scene: Snapshot, _ id: UInt32) -> UIImage? {\n",
-                swift(contexts && images, "var ids = [id] + scene.children(id)\nreturn host.buttonSymbol(scene, &ids)?.1\n", "return nil\n"),
-                "}\n"
-            ] else "@inline(__always) func bindButtonMenu(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {}\n";
-            !(menus && contexts) => ["@inline(__always) func bindLinkMenu(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {}\n"];
-        }
-    }
-}
+pub use gesture_hooks::GESTURE_BRIDGE_C_HEADER;
+pub(crate) use gesture_hooks::{bridge_events, is_gesture_commit};
+pub(super) use gesture_hooks::{needs_gesture_cues, plan_uses_gesture_commits};
 
 /// Selects the prebuilt Rust scene catalogue directory name for an Apple build.
 pub fn scene_catalogue(
@@ -308,6 +226,135 @@ pub(super) enum DeliveryHooks {
     Account,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct LayoutPan {
+    axis: bool,
+    selection: bool,
+}
+
+pub(super) fn multiple_ports(plan: &exact_plan::Plan) -> bool {
+    use exact_schema::NodeType;
+    selection::textarea(plan)
+        || plan
+            .nodes
+            .iter()
+            .filter(|n| {
+                matches!(
+                    NodeType::from_wire(n.node_type),
+                    Some(NodeType::List | NodeType::ScrollView)
+                )
+            })
+            .nth(1)
+            .is_some()
+}
+
+// The alternatives of a region share one position in the parent. A loop can
+// fill its position more than once, even with a single scroll declaration.
+pub(super) fn sibling_scrolls(plan: &exact_plan::Plan) -> bool {
+    use exact_core_plan::{ComponentCache, Mounts};
+    use exact_plan::RegionKind;
+    use exact_schema::NodeType;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let scroll = |id| {
+        matches!(
+            NodeType::from_wire(plan.node(id).node_type),
+            Some(NodeType::ScrollView | NodeType::List)
+        )
+    };
+    let mut first = BTreeMap::new();
+    let mut second = |parent, arm, order| *first.entry((parent, arm)).or_insert(order) != order;
+    let mut found = false;
+    let mut cache = ComponentCache::default();
+    let mounts = Mounts::new(plan, &mut cache);
+    // Placement skips layout-only views. Count their positions too, up to
+    // the enclosing scroll or the controller that owns a navigation entry.
+    let mut panes = BTreeSet::new();
+    for (i, node) in plan.nodes.iter().enumerate() {
+        let id = exact_plan::NodesId(i as u32);
+        if scroll(id) {
+            panes.insert(id);
+            mounts.ancestors_until(node.parent, node.arm, None, |parent, _, _| {
+                let wrapper = plan.node(parent);
+                NodeType::from_wire(wrapper.node_type) != Some(NodeType::View)
+                    || selection::has_prop(plan, &wrapper, PropId::NavigationKey)
+                    || !panes.insert(parent)
+            });
+        }
+    }
+    mounts.visit_child_sites(|child, parent, order| {
+        if found || !panes.contains(&child) || scroll(parent) {
+            return;
+        }
+        found = second(parent, None, order);
+        let node = plan.node(child);
+        let mut position = node.order;
+        let mut scope = node.arm.filter(|_| node.parent.is_none());
+        while let Some(arm) = scope {
+            let region = plan.region(plan.arm(arm).region);
+            found |= region.kind == RegionKind::Each || second(parent, Some(arm), position);
+            if found || region.parent.is_some() {
+                break;
+            }
+            position = region.order;
+            scope = region.arm;
+        }
+    });
+    found
+}
+
+pub(super) fn layout_pan(plan: &exact_plan::Plan) -> Option<LayoutPan> {
+    use exact_core_plan::presentation::{hears_pan, resolve};
+    use exact_core_plan::{handles, mount_parents, node_bindings, selection_binding};
+    // A region, component or slot can add children beyond the static node tree.
+    let mut candidates = mount_parents(plan).chain(plan.nodes.iter().filter_map(|n| {
+        node_bindings(plan, &n).find(|b| selection_binding(plan, b))?;
+        n.parent
+    }));
+    let under_pan = |id| {
+        std::iter::successors(Some(id), |&i| plan.node(i).parent)
+            .any(|i| handles(plan, &plan.node(i), exact_plan::EventKind::Pan))
+    };
+    hears_pan(plan).then(|| LayoutPan {
+        // The pan handler (bit 2) and explicit axis (bit 1) must share a row.
+        axis: resolve(plan).iter().any(|(_, row)| row.touch & 6 == 6),
+        selection: exact_core_plan::uses_text_selection(plan) && candidates.any(under_pan),
+    })
+}
+
+/// Whether a pressable box can be disabled. `NativeAppearance.swift` fades it.
+pub(super) fn fades_disabled(plan: &exact_plan::Plan) -> bool {
+    plan.nodes.iter().any(|n| {
+        n.node_type == exact_schema::NodeType::Pressable as u8
+            && selection::has_prop(plan, &n, PropId::Disabled)
+    })
+}
+
+/// The engine gives the next far rows of a new page to a take that finds nothing else. One
+/// take a frame lets a transition start, and run, between them. While rows wait, at most one
+/// take in a row finds nothing. An acknowledgement can take a part between display ticks,
+/// so only two empty takes at the same revision mean the page is complete.
+const LATER_ROWS_HOOK: &str = r#"@MainActor final class LaterRows: NSObject {
+  private weak var view: SessionView?
+  private var emptyAt: UInt64?
+  init(_ view: SessionView) { self.view = view }
+  @objc func frame(_ link: CADisplayLink) {
+    guard let view, let revision = view.snapshot?.header.revision else { return link.invalidate() }
+    guard view.acknowledgement == nil else { return }
+    view.take()
+    guard view.snapshot?.header.revision == revision else { return }
+    if emptyAt == revision { link.invalidate() }
+    emptyAt = revision
+  }
+}
+@MainActor func takeLaterRowsHook(_ view: SessionView, _ revision: Revision) {
+  guard !revision.entries.isEmpty else { return }
+  CADisplayLink(target: LaterRows(view), selector: #selector(LaterRows.frame))
+    .add(to: .main, forMode: .common)
+}
+"#;
+
+#[derive(Debug)]
 /// Optional Swift host hooks emitted into generated `Links.swift`.
 ///
 /// Unselected features and acceptance suites compile to `@inline(__always)` empty
@@ -316,62 +363,180 @@ pub(super) enum DeliveryHooks {
 #[derive(Default)]
 pub(super) struct SwiftHooks {
     pub appearance: bool,
+    pub group_opacity: bool,
     pub heading: bool,
     pub text_styles: bool,
     pub typography: bool,
+    pub middle_ellipsis: bool,
+    pub line_room: bool,
     pub inline_controls: bool,
+    pub text_controls: bool,
     pub button: bool,
-    pub button_face: bool,
+    pub destructive_button: bool,
     pub radio_segments: bool,
     pub field: bool,
     pub header_search: bool,
     pub search_field: bool,
     pub padded_fields: bool,
+    pub field_length: bool,
+    pub spaced_fields: bool,
     pub field_input: bool,
     pub field_keys: bool,
+    pub key_releases: bool,
+    /// A canvas opens the software keyboard.
+    pub canvas_keyboard: bool,
+    pub shortcuts: bool,
+    pub undo_button: bool,
+    pub pad_buttons: bool,
+    pub press_detail: bool,
+    pub press_activation: bool,
+    pub key_target: bool,
+    pub press_pointer: bool,
+    pub key_caps: bool,
+    pub press_caps: bool,
+    pub apple_backdrop: bool,
+    pub popover_side: bool,
+    pub popover_anchor: bool,
+    pub background_layers: bool,
+    pub pane_choice: bool,
+    pub menu_commands: bool,
+    /// The page lists rows in the menu of the app's icon.
+    pub icon_rows: bool,
+    /// `host.ios.infoPlist` gives that menu items of its own.
+    pub icon_items: bool,
+    pub local_collection: bool,
+    pub button_hints: bool,
+    pub access_options: bool,
+    pub accessibility_actions: bool,
+    pub access_focus: bool,
+    pub access_disabled: bool,
     pub textarea: bool,
-    pub textarea_selection: bool,
+    pub field_selection: bool,
+    pub smart_typing: bool,
+    pub writing_suggestions: bool,
+    /// Buttons join the menu of selected text.
+    pub selection_actions: bool,
+    pub keyboard_actions: bool,
+    pub field_decorations: bool,
+    /// A field with a `paste` handler. `paste_html` also reads the HTML of the paste.
+    pub paste: bool,
+    pub paste_html: bool,
+    pub field_atoms: bool,
+    pub field_presses: bool,
+    pub decoration_checks: bool,
+    pub atom_checks: bool,
+    pub field_atom_checks: bool,
+    pub atom_press_checks: bool,
+    pub run_checks: bool,
+    pub fit_checks: bool,
+    pub leaving_checks: bool,
+    pub language_checks: bool,
+    pub selected_run_checks: bool,
+    pub measured_checks: bool,
+    /// A label can own the selection of its paragraph.
+    pub selected_labels: bool,
+    pub vertical_input: bool,
     pub growing_textarea: bool,
     pub markdown: bool,
     pub native_hints: bool,
     pub vectors: bool,
+    /// The system colours that the drawings name, as their records number them.
+    pub vector_colours: std::collections::BTreeSet<u8>,
+    pub vector_motion: bool,
+    pub vector_loops: bool,
+    /// The system colours that the backgrounds of boxes name.
+    pub background_colours: std::collections::BTreeSet<u8>,
     pub hrefs: bool,
     pub spring_links: bool,
+    /// A route names the element that its page grows out of.
+    pub route_zoom: bool,
+    /// An element flies between a page and the page beneath it.
+    pub shared_elements: bool,
     pub drag_links: bool,
+    pub drag_files: bool,
     pub local_drops: bool,
+    pub file_drops: bool,
     pub images: bool,
     pub image_companion: bool,
     pub image_events: super::images::ImageEvents,
+    pub later_rows: bool,
     pub image_data: bool,
+    pub source_pictures: bool,
+    pub image_cache_only: bool,
     pub image_edges: bool,
     pub symbol_paint: bool,
+    pub symbol_replace: bool,
+    pub symbol_value: bool,
+    pub reader: Option<super::reader::Reader>,
     pub video: bool,
-    pub audio: bool,
+    pub playback: crate::admit::Playback,
     pub native_views: bool,
     pub hatches: bool,
     pub app_modules: bool,
     pub background_calls: bool,
     pub menu_interactions: bool,
+    pub button_menus: bool,
     pub select_control: bool,
+    pub sized_select: bool,
+    pub live_options: bool,
+    pub option_groups: bool,
+    pub option_lines: bool,
     pub slider: bool,
+    pub stepper: bool,
+    pub color_well: bool,
+    pub slider_text: bool,
+    pub slider_neutral: bool,
+    pub select_push: bool,
+    pub slider_thumbless: bool,
+    pub select_wheel: bool,
+    pub slider_limits: bool,
+    pub keyboard_context: bool,
+    pub slider_marks: bool,
+    pub suggestions: bool,
+    pub date_suggestions: bool,
     pub switch_control: bool,
+    pub control_label: bool,
     pub file_picker: bool,
+    pub picked_files: bool,
+    pub file_cancel: bool,
+    pub file_error: bool,
     pub date_picker: selection::DatePickers,
     pub material: bool,
+    pub progressive_blur: bool,
     pub box_shadow: bool,
+    pub alpha_shadow: bool,
+    pub keyframe_shadows: bool,
     pub transform: bool,
     pub uses_transform: bool,
     pub scroll_edge: bool,
     pub refresh: bool,
     pub motion: bool,
+    pub shared_press: bool,
+    pub scroll_timelines: bool,
+    pub view_timelines: bool,
+    pub drag_timelines: bool,
     pub native_tab_bar: bool,
+    pub tab_placement: bool,
+    pub remote_tab_icons: bool,
     pub custom_fonts: bool,
+    pub font_lines: bool,
+    pub numerals: bool,
+    pub face_options: bool,
+    pub inset_clip: bool,
+    /// A subtree stops the reader's text size from growing.
+    pub text_size_limit: bool,
+    pub symbol_variants: bool,
     pub app_fonts: Vec<String>,
     pub app_accent: Option<[u32; 2]>,
+    pub accent_follows_dial: bool,
     pub window_tint: bool,
     pub hover: bool,
+    pub pointer_events: bool,
+    pub pointer_samples: bool,
+    pub context_events: bool,
     pub visual_effects: bool,
     pub snap: bool,
+    pub scrolls_left: bool,
     pub document_head: bool,
     pub test_identifiers: bool,
     pub scene_content: bool,
@@ -379,27 +544,41 @@ pub(super) struct SwiftHooks {
     pub accessibility: bool,
     pub colour_scopes: bool,
     pub row_recycle: bool,
+    pub moving_mounts: bool,
+    pub ordered_materials: bool,
+    pub recycled_glass_groups: bool,
     pub row_raster: bool,
+    pub geometry_only: bool,
     pub worker_engine: bool,
     pub scroll: bool,
     pub scroll_touch: bool,
     pub pinned_headers: bool,
     pub grouped_rows: bool,
+    pub sidebar_counts: bool,
     pub delete_rows: bool,
+    pub swipe_actions: bool,
     pub chrome_badges: bool,
     pub chrome_readouts: bool,
+    pub chrome_prominence: bool,
+    pub header_default: bool,
+    pub bar_axis: bool,
+    pub back_display: bool,
     pub viewport: bool,
     pub fold_env: bool,
     pub keyboard_geometry: bool,
     pub owner: window_hooks::OwnerPolicy,
     pub clock: bool,
     pub alerts: bool,
+    pub alert_default: bool,
     pub captured_shown: bool,
     pub captured_clock: bool,
+    pub frame_timers: bool,
     pub canvas: bool,
     pub worlds: bool,
     pub world_selector: String,
-    pub contact_surfaces: Vec<String>,
+    pub contact_surfaces: Vec<(String, u8)>,
+    pub surfaces: bool,
+    pub surface_events: bool,
     pub sdui: bool,
     pub canvas_field_events: bool,
     pub resident: bool,
@@ -409,6 +588,8 @@ pub(super) struct SwiftHooks {
     pub notes_acceptance: bool,
     pub tabs_acceptance: bool,
     pub navigation_acceptance: bool,
+    pub review_checks: bool,
+    pub gesture_timing: bool,
     pub appearance_acceptance: bool,
     pub alerts_acceptance: bool,
     pub fields_acceptance: bool,
@@ -425,40 +606,68 @@ pub(super) struct SwiftHooks {
     pub nav_pop_acceptance: bool,
     pub native_callback_acceptance: bool,
     pub ibex_carrier: bool,
+    pub rust_queries: bool,
+    pub app_http: bool,
+    pub app_upload: bool,
+    pub app_download: bool,
     pub delivery: DeliveryHooks,
     /// The sign-in hooks of an app whose manifest signs in, for its callback (`auth.rs`).
     pub auth: Option<String>,
     /// Declared `BGTaskScheduler` tasks registered before any scene opens (`background.rs`).
     pub background_tasks: Vec<exact_apple_stamp::plist::BackgroundTaskSpec>,
+    /// Each activity with buttons, and the app source that a press runs.
+    pub activity_presses: Vec<(String, String)>,
     pub gestures: bool,
     pub gesture_commits: bool,
-    pub layout_pan: bool,
+    pub tap_positions: bool,
+    pub percent_knees: bool,
+    pub swipe_haptics: bool,
+    pub gesture_cues: bool,
+    pub layout_pan: Option<LayoutPan>,
     pub window_host: bool,
+    pub back_history: bool,
     pub account_view: bool,
+    pub account_windows: bool,
     pub in_app_abi: bool,
     pub in_app_styled: bool,
     pub route_split: bool,
     pub modal_sheets: bool,
+    /// A page of a stack can continue its fill behind the bar and the safe areas.
+    pub page_grounds: bool,
     pub route_splits: Vec<(u32, u32, u32, u32)>,
-    pub route_sheet_sizes: Vec<exact_plan::RouteSheetSizesRow>,
+    pub route_sheet_sizes: Vec<(exact_plan::RoutesId, bool, Option<f64>)>,
     pub route_detents: Vec<(u32, Vec<String>)>,
+    pub page_detents: Vec<(u32, Vec<String>)>,
+    pub report_stop: bool,
     pub selected_stop: bool,
     pub route_grabber: bool,
+    /// A page chooses among the stops of its sheet route.
+    pub sheet_stops: bool,
+    pub sheet_placements: Vec<(u32, String)>,
     pub sheet_options: Vec<(exact_plan::RouteSheetOptionsRow, Option<String>)>,
     pub window_split_acceptance: bool,
     pub tier2_text: bool,
     pub tier2_stress_lab: bool,
+    /// Whether the uniform renderer draws the pages (LLP 1172.023.007).
+    pub uniform: bool,
 }
 
 // A resident session keeps its turn records inside the constructor.
 fn session_links(resident: bool) -> (&'static str, &'static str) {
-    if resident {
-        ("appLinks()", "")
+    let links = swift(resident, "appLinks()", "appLinks(openAtCreation)");
+    let keep = swift(resident, "", "if let made { keepTurnRecords(made) }; ");
+    (links, keep)
+}
+
+pub(super) fn in_app_constructor(styled: bool) -> &'static str {
+    swift(styled, "create_styled_in_app", "create_in_app")
+}
+
+pub(super) fn measurement(styled: bool) -> (&'static str, &'static str) {
+    if styled {
+        ("ExactStyledMeasure", "measureStyledText")
     } else {
-        (
-            "appLinks(openAtCreation)",
-            "if let made { keepTurnRecords(made) }; ",
-        )
+        ("ExactMeasure", "measureText")
     }
 }
 
@@ -515,33 +724,39 @@ pub(super) fn launch_hooks(
 }
 
 impl SwiftHooks {
-    fn acceptance_suites(&self) -> impl Iterator<Item = (&'static str, &'static str)> {
-        [
-            (self.tabs_acceptance, "tabs", "TabChecks"),
-            (self.navigation_acceptance, "navigation", "NavigationChecks"),
-            (self.appearance_acceptance, "appearance", "AppearanceChecks"),
-            (self.alerts_acceptance, "alerts", "AlertChecks"),
-            (self.fields_acceptance, "fields", "FieldChecks"),
-            (self.image_acceptance, "image", "ImageProductChecks"),
-            (self.list_acceptance, "list", "ListChecks"),
-            (
-                self.image_accessibility_acceptance,
-                "image-accessibility",
-                "MixedChecks",
-            ),
-            (
-                self.accessibility_acceptance,
-                "accessibility",
-                "AccessibilityChecks",
-            ),
-            (
-                self.window_split_acceptance,
-                "window-split",
-                "WindowSplitChecks",
-            ),
-        ]
-        .into_iter()
-        .filter_map(|(enabled, suite, class)| enabled.then_some((suite, class)))
+    fn acceptance_suites(&self) -> impl Iterator<Item = &'static str> {
+        macro_rules! suites {
+            ($($flag:ident, $name:literal, $class:literal;)+) => {
+                super::selected([$( (self.$flag, concat!(
+                    "if acceptanceSuite(", $class, ".self) == nil && CommandLine.arguments.contains(\"--",
+                    $name, "-suite\") { acceptanceSuites.append(", $class, "(self)) }"
+                )) ),+])
+            };
+        }
+        suites! {
+            tabs_acceptance, "tabs", "TabChecks";
+            navigation_acceptance, "navigation", "NavigationChecks";
+            review_checks, "review", "ReviewChecks";
+            gesture_timing, "gesture-timing", "GestureTimingChecks";
+            appearance_acceptance, "appearance", "AppearanceChecks";
+            alerts_acceptance, "alerts", "AlertChecks";
+            decoration_checks, "decorations", "DecorationChecks";
+            atom_checks, "atoms", "AtomChecks";
+            field_atom_checks, "field-atoms", "FieldAtomChecks";
+            atom_press_checks, "press-atoms", "AtomPressChecks";
+            run_checks, "runs", "RunChecks";
+            fit_checks, "fitting", "FitChecks";
+            leaving_checks, "leaving", "LeavingChecks";
+            language_checks, "languages", "LanguageChecks";
+            selected_run_checks, "selected-runs", "SelectedRunChecks";
+            measured_checks, "measured", "MeasuredChecks";
+            fields_acceptance, "fields", "FieldChecks";
+            image_acceptance, "image", "ImageProductChecks";
+            list_acceptance, "list", "ListChecks";
+            image_accessibility_acceptance, "image-accessibility", "MixedChecks";
+            accessibility_acceptance, "accessibility", "AccessibilityChecks";
+            window_split_acceptance, "window-split", "WindowSplitChecks";
+        }
     }
 
     pub(super) fn has_acceptance(&self) -> bool {
@@ -559,23 +774,81 @@ impl SwiftHooks {
     pub(super) fn emit(&self, out: &mut String) {
         out.reserve(8192);
         self.emit_scroll_links(out);
-        let universal = self.resident || self.development;
+        if self.scroll
+            && !self.canvas
+            && (self.owner.sibling_scrolls || self.owner.status_bar_ports || self.owner.reloadable)
+        {
+            out.push_str(include_str!("../../../scroll/StatusBar.swift"));
+        }
+        let universal = self.universal_readers();
         let mut scroll = swift(self.scroll_touch, "SceneTapScroll", "UIScrollView");
+        if self.scroll && !self.canvas && (self.owner.sibling_scrolls || self.owner.reloadable) {
+            let _ = writeln!(out, "typealias ChainScrollBase = {scroll}");
+            out.push_str(include_str!("../../../scroll/ChainScroll.swift"));
+            scroll = "ChainScroll";
+        }
         if self.scroll && self.viewport {
             let _ = writeln!(out, "typealias ViewportScrollBase = {scroll}");
             scroll = "ViewportScroll";
         }
-        if self.scroll && !self.canvas && self.owner.scroll_geometry {
+        let geometry = self.scroll && !self.canvas && self.owner.scroll_geometry;
+        if geometry {
             let _ = writeln!(out, "typealias GeometryScrollBase = {scroll}");
             out.push_str(include_str!("../../../swift/ScrollGeometry.swift"));
+            out.when(
+                self.owner.scroll_phase,
+                include_str!("../../../scroll/ScrollPhase.swift"),
+            );
             scroll = "GeometryScroll";
         }
         if self.snap {
             let _ = writeln!(out, "typealias SnapScrollBase = {scroll}");
             scroll = "SnapScroll";
         }
+        let row_reveal = self.owner.smooth_row || self.owner.reloadable;
+        let end_reveal =
+            self.scroll && self.owner.element_scroll && (self.owner.smooth_end || row_reveal);
+        let resize = self.scroll
+            && self.owner.element_scroll
+            && (self.owner.resize_end || self.owner.reloadable);
+        if !end_reveal && (resize || (geometry && self.owner.scroll_phase)) {
+            *out += "private func endRevealActive(_: UIScrollView) -> Bool { false }\n";
+        }
+        if resize {
+            let _ = writeln!(out, "typealias ResizeScrollBase = {scroll}");
+            out.push_str(include_str!("../../../reveal/ResizeScroll.swift"));
+            scroll = "ResizeScroll";
+        }
+        if end_reveal {
+            let _ = writeln!(out, "typealias EndRevealScrollBase = {scroll}");
+            out.push_str(include_str!("../../../reveal/EndReveal.swift"));
+            out.when(row_reveal, include_str!("../../../reveal/RowReveal.swift"));
+            scroll = swift(row_reveal, "RowRevealScroll", "EndRevealScroll");
+        }
+        if !self.row_recycle {
+            if self.scroll && self.owner.element_scroll {
+                out.push_str(include_str!("../../../swift/ScrollInterruption.swift"));
+            } else if self.snap {
+                *out += "extension SessionView: UIScrollViewDelegate {\n";
+                out.method(
+                    "",
+                    "scrollViewWillBeginDragging(_ scroll: UIScrollView)",
+                    "beginSnapDrag(self, scroll)",
+                );
+                *out += "}\n";
+            } else if self.scroll_timelines {
+                *out += "extension SessionView: UIScrollViewDelegate {}\n";
+            }
+        }
+        if self.owner.scroll_drag_end {
+            let _ = writeln!(out, "typealias DragScrollBase = {scroll}");
+            out.push_str(include_str!("../../../scroll/DragScroll.swift"));
+            scroll = "DragScroll";
+        }
         let _ = writeln!(out, "typealias ReportingScrollBase = {scroll}");
-        if self.row_recycle && (self.owner.scroll_completion || universal) {
+        if self.row_recycle
+            && (self.owner.scroll_completion || self.owner.scroll_phase || universal)
+        {
             scroll = "CompletionScroll";
         } else if self.row_recycle && self.owner.scroll_changes {
             scroll = "ReportingScroll";
@@ -584,33 +857,86 @@ impl SwiftHooks {
         let _ = writeln!(
             out,
             "typealias PlatformControl = {}\ntypealias PlatformScroll = {}\ntypealias PlatformBox = {}\ntypealias PlatformLabel = {}",
-            swift(self.appearance, "SceneControl", "SceneControlBase"),
+            swift(self.press_activation && !self.appearance, "PressControl", swift(self.appearance, "SceneControl", self.plain_control())),
             swift(self.appearance, "SceneScroll", scroll),
             swift(self.appearance, "SceneBox", "UIView"),
             swift(self.typography, "TypographyLabel", label)
         );
         self.emit_scroll_base(out, scroll);
-        if !self.scroll_touch {
-            out.push_str("typealias SceneControlBase = UIControl\n");
-            out.when(self.button, "typealias SceneButtonBase = UIButton\n");
+        self.emit_press_activation(out);
+        out.when(
+            self.switch_control && !self.appearance,
+            include_str!("../../../controls/SwitchHolder.swift"),
+        );
+        swift_sources! { out;
+            self.account_view && (self.back_history || self.playback.picture) => ["let exact_session_traverse = exact_account_view_traverse\n"];
+            self.window_host && !self.back_history => [r#"struct HistoryPops {
+  subscript(_: ObjectIdentifier) -> HistoryPop? {
+    get { nil }
+    set {}
+  }
+  func removeAll() {}
+  func removeValue(forKey _: ObjectIdentifier) -> HistoryPop? { nil }
+}
+struct HistoryPop {
+  init?(_: SessionView, _: (UInt32, [ExactSceneEntry]), _: UIViewController,
+    _: UIViewControllerTransitionCoordinator?, _: Bool) { return nil }
+  func finish(_: SessionView, _: UInt32, _: [ExactSceneEntry], _: UIViewController) {}
+  static func isAncestor(_: SessionView, _: [ExactSceneEntry], _: UIViewController) -> Bool { false }
+}
+"#];
+            self.scroll_touch && !self.hrefs => ["typealias LinkFeedbackControl = UIControl\n"];
+            !self.scroll_touch && self.hrefs => ["typealias SceneControlBase = LinkFeedbackControl\n"];
+            !self.scroll_touch && !self.hrefs => ["typealias SceneControlBase = UIControl\n"];
+            !self.scroll_touch && self.button => ["typealias SceneButtonBase = UIButton\n"];
+            !self.row_recycle => ["typealias RowRecyclePlan = Void\ntypealias RecycledViews = Void\n"];
+            !self.text_size_limit => ["@inline(__always) func limitedBody(_: SessionView, _: UInt32, _ body: UIFont) -> UIFont { body }\n\
+                 @inline(__always) func withTextSizeLimits<T>(_ nodes: T, _: Revision) -> T { nodes }\n"];
+            self.sdui => ["typealias ExactSduiHostRef = ExactSduiSessionBridge\n"]
+                else "typealias ExactSduiHostRef = Void\n";
         }
         out.when(
-            !self.row_recycle,
-            "typealias RowRecyclePlan = Void\ntypealias RecycledViews = Void\n",
+            self.pointer_events && !self.pointer_samples,
+            r#"
+@MainActor struct PointerSamples {
+  @inline(__always) static func location(_ touch: UITouch, in view: UIView?) -> CGPoint {
+    touch.location(in: view)
+  }
+  @inline(__always) static func history(_: UIEvent, _: UITouch) -> [UITouch]? { nil }
+  @inline(__always) var full: Bool { false }
+  @inline(__always) func append(_: CGPoint, _: UITouch) {}
+  @inline(__always) func take() -> String { "" }
+}
+"#,
         );
-        let host = swift(self.sdui, "ExactSduiSessionBridge", "Void");
-        writeln!(out, "typealias ExactSduiHostRef = {host}").unwrap();
+        out.when(!self.pointer_events, "@inline(__always) func applyPointer(_: SessionView, _: Snapshot, _: UIView, _: UInt32, _: Bool) {}\n");
         out.push_str("extension SessionView {\n");
-        let _ = writeln!(
-            out,
-            "  @inline(__always) func controlFace(_ id: UInt32) {{ {} {} }}",
-            if self.field { "fieldFace(id);" } else { "" },
-            match (self.button, self.images) {
-                (true, true) => "buttonFace(id, symbolUpdate: buttonSymbolUpdate)",
-                (true, false) => "buttonFace(id)",
-                _ => "",
-            }
-        );
+        let field = [
+            (self.field, "fieldFace(id);"),
+            (
+                self.field_decorations,
+                " (views[id] as? UITextField)?.applyDecorations();",
+            ),
+            (
+                self.field_decorations && self.textarea,
+                " (views[id] as? DecoratedTextArea)?.applyDecorations();",
+            ),
+            (
+                self.field_atoms,
+                " (views[id] as? AtomTextArea)?.applyAtoms();",
+            ),
+        ]
+        .map(|(linked, call)| swift(linked, call, ""))
+        .concat();
+        let button = match (self.button, self.images) {
+            (true, true) => "buttonFace(id, symbolUpdate: buttonSymbolUpdate)",
+            (true, false) => "buttonFace(id)",
+            _ => "",
+        };
+        // A control draws with the limit that this sets on its view.
+        let limit = swift(self.text_size_limit, "limitTextSize(id); ", "");
+        let face = format!("{limit}{field} {button}");
+        out.method("@inline(__always) ", "controlFace(_ id: UInt32)", &face);
         if !self.text_styles {
             // NSString compares UTF-16 code units literally and keeps the UTF-8 iterator out of Hello.
             *out += r#"  @inline(__always) func styledFont(_ id: UInt32, _ font: UIFont) -> UIFont { font }
@@ -622,20 +948,26 @@ impl SwiftHooks {
   }
 "#;
         }
-        if !self.appearance {
-            out.push_str("  @inline(__always) func style(_ id: UInt32) {}\n");
-            out.push_str("  @inline(__always) func refreshAppearance() {}\n");
-            out.push_str("  @inline(__always) func mountOrder(_ roots: [UInt32]) -> [UInt32] { snapshot?.subtree(roots) ?? [] }\n");
+        methods! { out;
+            self.pointer_events, "pointerGates(_ revision: SceneRevision, _ snapshot: Snapshot, _ gates: inout Set<UInt32>)";
+            self.appearance, "style(_ id: UInt32)";
+            self.appearance, "mountOrder(_ roots: [UInt32]) -> [UInt32]", "snapshot?.subtree(roots) ?? []";
         }
         super::world::emit_view_hooks(out, self);
         let menu_interactions = self.uses_menu_interactions();
+        let controls = self.inline_controls;
         if self.tier2_text {
             out.push_str("  func tier2TextViewType(_ id: UInt32) -> UIView.Type? { (snapshot?.row(id, .glyphlines) as ExactSceneGlyphLines?) != nil ? GlyphTextView.self : nil }\n");
             out.push_str("  func isNonInteractiveTextView(_ view: UIView) -> Bool {\n");
             out.when(
-                self.inline_controls,
-                "    if view is InlineLabel { return false }\n",
+                self.pointer_events,
+                "    if hasPointer(view) { return false }\n",
             );
+            out.when(
+                self.selected_labels,
+                "    if showsSelection(view) { return false }\n",
+            );
+            out.when(controls, "    if view is InlineLabel { return false }\n");
             let interactive = swift(menu_interactions, "!hasMenuInteraction(view)", "true");
             writeln!(out, "    if view is UILabel {{ return {interactive} }}").unwrap();
             out.push_str("    guard view is GlyphTextView else { return false }\n");
@@ -649,13 +981,12 @@ impl SwiftHooks {
             out.push_str("  }\n");
         } else {
             out.push_str("  @inline(__always) func tier2TextViewType(_ id: UInt32) -> UIView.Type? { nil }\n");
-            let (attribute, inline) = if self.inline_controls {
-                ("", " && !(view is InlineLabel)")
-            } else {
-                ("@inline(__always) ", "")
-            };
+            let attribute = swift(controls, "", "@inline(__always) ");
+            let inline = swift(controls, " && !(view is InlineLabel)", "");
             let menu = swift(menu_interactions, " && !hasMenuInteraction(view)", "");
-            writeln!(out, "  {attribute}func isNonInteractiveTextView(_ view: UIView) -> Bool {{ view is UILabel{inline}{menu} }}").unwrap();
+            let pointer = swift(self.pointer_events, " && !hasPointer(view)", "");
+            let selection = swift(self.selected_labels, " && !showsSelection(view)", "");
+            writeln!(out, "  {attribute}func isNonInteractiveTextView(_ view: UIView) -> Bool {{ view is UILabel{inline}{menu}{selection}{pointer} }}").unwrap();
         }
         let bench = self.tier2_text && self.tier2_stress_lab;
         methods! { out;
@@ -668,15 +999,14 @@ impl SwiftHooks {
             self.heading, "headingFont(_ id: UInt32) -> UIFont?", "nil";
         }
         if self.gestures {
-            let paint = if self.appearance { "layers[id]" } else { "nil" };
             gesture_hooks::emit_face(out, self.transform);
             out.push_str("  @MainActor func syncReorderScene() { GestureSessionHost.forHost(self).syncReorder(in: self) }\n");
-            let _ = writeln!(
-                out,
-                "  @inline(__always) func reorderPaintLayer(_ id: UInt32) -> CALayer? {{ {paint} }}"
-            );
+            methods! { out, "@inline(__always) ";
+                self.window_host, "reorderView(_ layer: CALayer?) -> UIView" => "modals.reorderView(layer) ?? self", "self";
+                self.appearance, "reorderPaintLayer(_ id: UInt32) -> CALayer?" => self.paint_layer(), "nil";
+            }
             swift_sources! { out;
-                self.row_recycle => ["  @MainActor func reorderEnqueueScroll(_ scroll: UIScrollView, interactive: Bool) { enqueueReorderAutoScroll(scroll, interactive: interactive) }\n"]
+                self.row_recycle => ["  @MainActor func reorderEnqueueScroll(_ scroll: UIScrollView, interactive: Bool) { enqueueAutoScroll(scroll, interactive: interactive) }\n"]
                     else "  @inline(__always) func reorderEnqueueScroll(_ scroll: UIScrollView, interactive: Bool) {}\n";
                 self.gesture_commits => [r#"  @MainActor var gestureCommit: ((UInt64, UInt32, String) -> Void)? {
     { [weak self] node, wire, payload in self?.dispatchGestureCommit(node, wire, payload) }
@@ -693,23 +1023,21 @@ impl SwiftHooks {
 "#]
                     else "  @MainActor var gestureCommit: ((UInt64, UInt32, String) -> Void)? { nil }\n";
             }
-            out.push_str("  @MainActor func resetRecycledGesture(_ view: UIView) { GestureSessionHost.forHost(self).resetRecycledRow(view) }\n");
-            out.push_str("  @MainActor func detachGestureBridge(_ id: UInt32) { if let view = views[id] { ExactGestureBridge.detach(view) } }\n");
-            out.push_str("  @MainActor func detachAllGestureBridges() { views.values.forEach { ExactGestureBridge.detach($0) }; GestureSessionHost.closeHost(self) }\n");
-        } else {
-            out.push_str("  @inline(__always) func gestureFace(_ id: UInt32) {}\n");
-            out.push_str("  @inline(__always) func syncReorderScene() {}\n");
-            out.push_str("  @inline(__always) func resetRecycledGesture(_ view: UIView) {}\n");
-            out.push_str("  @inline(__always) func detachGestureBridge(_ id: UInt32) {}\n");
-            out.push_str("  @inline(__always) func detachAllGestureBridges() {}\n");
         }
-        if super::motion::presents_transforms(self) {
-            out.push_str(TRANSFORM_FRAME_VIEW_HOOK);
-            out.push_str("  @inline(__always) func frameLayer(_ l: CALayer, _ f: CGRect) { if CATransform3DIsIdentity(l.transform) { if l.frame != f { l.frame = f } } else { (l.bounds.size, l.position) = (f.size, CGPoint(x: f.midX, y: f.midY)) } }\n");
-        } else {
-            out.push_str("  @inline(__always) func frameView(_ v: UIView, _ f: CGRect) { if v.frame != f { v.frame = f } }\n");
-            out.push_str("  @inline(__always) func frameLayer(_ l: CALayer, _ f: CGRect) { if l.frame != f { l.frame = f } }\n");
+        methods! { out, "@MainActor ";
+            self.gestures, "gestureFace(_ id: UInt32)";
+            self.gestures, "syncReorderScene()";
+            self.gestures, "resetRecycledGesture(_ view: UIView)" => "GestureSessionHost.forHost(self).resetRecycledRow(view)";
+            self.gestures, "detachGestureBridge(_ id: UInt32)" => "if let view = views[id] { ExactGestureBridge.detach(view) }";
+            self.gestures, "detachAllGestureBridges()" => "views.values.forEach { ExactGestureBridge.detach($0) }; GestureSessionHost.closeHost(self)";
         }
+        let transforms = super::motion::presents_transforms(self);
+        let plain = "  @inline(__always) func frameView(_ v: UIView, _ f: CGRect) { if v.frame != f { v.frame = f } }\n";
+        out.push_str(swift(transforms, TRANSFORM_FRAME_VIEW_HOOK, plain));
+        out.push_str(&frame_layer_hook(
+            self.viewport || self.growing_textarea,
+            transforms,
+        ));
         self.emit_feature_hooks(out);
         self.emit_acceptance_hooks(out);
         out.push_str("}\n");
@@ -717,17 +1045,13 @@ impl SwiftHooks {
     }
 
     fn emit_feature_hooks(&self, out: &mut String) {
-        if self.vectors {
-            out.push_str("  @inline(__always) func addVectorTouched(_ touched: inout Set<UInt32>, _ revision: Revision, _ snapshot: Snapshot) {\n");
-            out.push_str("    touched.formUnion(vectorRoots(revision.vectors.map { $0.node }))\n");
-            out.when(self.vector_acceptance, "    if seeded(\"vector-extra-work\") { touched.formUnion(vectorRoots(snapshot.all)) }\n");
-            out.push_str("  }\n");
-        } else {
-            out.push_str("  @inline(__always) func loadVectorsIfNeeded() throws {}\n");
-            out.push_str("  @inline(__always) func vectorFace(_ id: UInt32) {}\n");
-            out.push_str("  @inline(__always) func addVectorTouched(_ touched: inout Set<UInt32>, _ revision: Revision, _ snapshot: Snapshot) {}\n");
-        }
-        methods! { out;
+        methods! { out, "@inline(__always) ";
+            self.vectors, "loadVectorsIfNeeded() throws";
+            self.vectors, "vectorFace(_ id: UInt32)";
+            self.vectors, "addVectorTouched(_ touched: inout Set<UInt32>, _ revision: Revision, _ snapshot: Snapshot)" =>
+                &format!("\n    touched.formUnion(vectorRoots(revision.vectors.map {{ $0.node }}))\n{}{}  ",
+                    swift(self.vector_loops, "    touched.formUnion(vectorRoots(revision.nodes.filter { $0.kind == SceneKind.svgpart.rawValue }.map { $0.node }))\n", ""),
+                    swift(self.vector_acceptance, "    if seeded(\"vector-extra-work\") { touched.formUnion(vectorRoots(snapshot.all)) }\n", ""));
             self.vector_acceptance, "vectorAccessibilitySeed(_ view: UIView)";
             self.hrefs, "hrefFace(_ id: UInt32)";
         }
@@ -737,26 +1061,53 @@ impl SwiftHooks {
             self.images, "refreshImages()";
             self.hover, "updateHover(_ view: UIView, _ node: ExactSceneNode)";
             self.visual_effects, "applyNativeAppearances(_ touched: Set<UInt32>, _ gates: Set<UInt32>)";
+            self.shortcuts || self.icon_rows || self.keyboard_actions, "updateShortcutMenu(_ revision: Revision, _ whole: Bool, _ generations: [UInt32], _ rootsChanged: Bool, _ reordered: [UInt32])" =>
+                &[swift(self.menu_commands, "updatePlacedCommands(self, revision, whole || rootsChanged || !reordered.isEmpty || !generations.isEmpty)",
+                    swift(self.shortcuts, "if whole || !generations.isEmpty || revision.tableMask & (1 << SceneTable.shortcut.rawValue) != 0, usesShortcutMenu { UIMenuSystem.main.setNeedsRebuild() }", "")),
+                  swift(self.keyboard_actions, "\n    refreshKeyboardActions()\n ", ""),
+                  swift(self.icon_rows, "\n    updateIconMenu(self, revision, whole)\n ", "")].concat();
             self.document_head, "presentDocumentTitle()";
             self.document_head, "updateDocumentTitle(contextChanged: Bool, revision: Revision)";
             self.accessibility, "presentAccess(_ view: UIView, _ id: UInt32, inert: @autoclosure () -> Bool? = nil)";
+            self.accessibility, "retireAccess(_ id: UInt32)";
+            self.button_hints, "controlHint(_ id: UInt32, _ scene: Snapshot) -> String?" =>
+                swift(self.access_options, "accessAdvice(scene, id).hint", r"
+    let hint = stringBytes { exact_snapshot_side_text(scene.raw, SceneTable.advisorytitle.rawValue, UInt64(id), $0) }
+    return hint.isEmpty ? nil : hint
+  "), "nil";
+            self.button_hints, "applyControlHint(_ view: NSObject, _ node: ExactSceneNode, _ scene: Snapshot)" =>
+                swift(self.access_options, "applyAccessAdvice(view, node, scene)", r"
+    if node.kind != SceneKind.nativeview.rawValue {
+      view.accessibilityHint = controlHint(node.node, scene)
+    }
+  ");
+            self.accessibility && self.button_hints, "applyViewlessHint(_ node: ExactSceneNode, _ scene: Snapshot)" => r"
+    if let element = accessObjects[node.node]?.1 { applyControlHint(element, node, scene) }
+  ";
             self.accessibility, "announceModal()";
         }
         window_hooks::emit_session_hooks(out, self);
-        let shape_flags = swift(self.hover, "SceneFlag.pressable | SceneFlag.scrolls | SceneFlag.nativeHover | SceneFlag.fieldMultiline", "SceneFlag.pressable | SceneFlag.scrolls | SceneFlag.fieldMultiline");
-        out.method(
-            "@inline(__always) ",
-            "viewShapeFlags() -> UInt32",
-            shape_flags,
-        );
+        methods! { out, "@inline(__always) ";
+            self.hover, "viewShapeFlags() -> UInt32" => "SceneFlag.pressable | SceneFlag.scrolls | SceneFlag.nativeHover | SceneFlag.fieldMultiline",
+                "SceneFlag.pressable | SceneFlag.scrolls | SceneFlag.fieldMultiline";
+        }
         self.emit_row_recycle_hooks(out);
         methods! { out;
             self.scroll && self.viewport, "locateScrollInset(_ id: UInt32, under parent: UIView)";
             self.scroll && self.viewport, "rememberFloatingSearch(_ field: UITextField)";
             self.scene_admission_acceptance && self.viewport, "captureViewportFrame(_ revision: UInt64)";
         }
+        // A page can hear keys without a field.
+        out.when(self.field_keys && !self.key_releases, "  @inline(__always) func releaseKey(_ node: UInt32, _ generation: UInt32, _ record: @autoclosure () -> String) {}\n  @inline(__always) static func releaseKeysWhenInactive(_ window: KeyWindow) -> NSObjectProtocol? { nil }\n");
         if self.field {
-            out.when(!self.padded_fields, "  typealias PlatformTextField = UITextField\n  @inline(__always) func applyFieldInsets(_ field: UITextField, _ id: UInt32) {}\n  @inline(__always) func fieldContentInsets(_ id: UInt32) -> UIEdgeInsets { .zero }\n");
+            out.when(!self.spaced_fields, "  @inline(__always) func applyFieldSpacing(_ field: UITextField, _ id: UInt32) {}\n");
+            let _ = writeln!(
+                out,
+                "  typealias PlatformTextField = {}",
+                self.line_field().0
+            );
+            out.when(!self.padded_fields, "  @inline(__always) func applyFieldInsets(_ field: UITextField, _ id: UInt32) {}\n  @inline(__always) func fieldContentInsets(_ id: UInt32) -> UIEdgeInsets { .zero }\n");
+            out.when(self.field_decorations, "  func retireDecorations(_ input: TextInputView) { FieldPaintCompletion.cancel(input) }\n");
             let listens = self.field_input
                 || self.development
                 || self.navigation_acceptance
@@ -772,10 +1123,11 @@ impl SwiftHooks {
     let bytes = Array(delivered.utf8)
     let queued = bytes.withUnsafeBufferPointer { exact_session_text(session, &target, $0.baseAddress, $0.count) }
     if !queued { refuse(sessionError()) }
-    runPosted()
+    runPosted(activation: true)
   "#);
             }
-            out.when(self.field_keys, "  func clearTextInputHeldKeys(_ id: UInt32) { heldKeys = heldKeys.filter { $0.value != id } }\n");
+            // The release still belongs to a field that loses its focus while the key is down.
+            out.when(self.field_keys && !self.key_releases, "  func clearTextInputHeldKeys(_ id: UInt32) { heldKeys = heldKeys.filter { $0.value.node != id } }\n");
             if self.development {
                 out.push_str("  func clearTextInputPrivateCapture(_ id: UInt32) { privateFieldCaptures.remove(id) }\n");
                 swift_sources! { out;
@@ -783,7 +1135,13 @@ impl SwiftHooks {
                         else "  func recordTextInputSink(_ target: ExactSceneTarget) { textSink?(target) }\n";
                 }
             }
-            out.when(self.native_hints, TEXT_INPUT_HINTS);
+            if self.native_hints {
+                out.push_str(&text_input_hints(
+                    self.field_selection,
+                    self.smart_typing,
+                    self.writing_suggestions,
+                ));
+            }
             out.when(self.text_styles, TEXT_INPUT_ALIGNMENT);
             out.when(self.typography, TEXT_INPUT_DIRECTION);
         }
@@ -796,19 +1154,7 @@ impl SwiftHooks {
     }
 
     fn emit_acceptance_hooks(&self, out: &mut String) {
-        let mut suites = self.acceptance_suites().peekable();
-        if suites.peek().is_some() {
-            out.push_str("  func attachAcceptanceSuites() {\n");
-            for (suite, class) in suites {
-                let _ = writeln!(
-                    out,
-                    "    if acceptanceSuite({class}.self) == nil && CommandLine.arguments.contains(\"--{suite}-suite\") {{ acceptanceSuites.append({class}(self)) }}"
-                );
-            }
-            out.push_str("  }\n");
-        } else {
-            out.push_str("  @inline(__always) func attachAcceptanceSuites() {}\n");
-        }
+        out.suite_hook("attachAcceptanceSuites()", self.acceptance_suites());
         super::seed_patches::emit_release_session_stubs(
             out,
             !self.development && (self.has_acceptance() || self.simulator_nav_walk),
@@ -859,399 +1205,21 @@ impl SwiftHooks {
             canvas_image, "notifyCanvasImageMountAcknowledged()" => "canvasPixels.acknowledgedImageMount()";
         }
     }
+}
 
-    fn emit_host_hooks(&self, out: &mut String) {
-        gesture_hooks::emit_shadow(out, self);
-        swift_sources! { out;
-            self.uses_menu_interactions() => ["@MainActor func hasMenuInteraction(_ view: UIView) -> Bool { view.interactions.contains { $0 is UIContextMenuInteraction || $0 is UIEditMenuInteraction } }\n"]
-                else "@MainActor @inline(__always) func hasMenuInteraction(_ view: UIView) -> Bool { false }\n";
-        }
-        if self.colour_scopes {
-            let content = swift(
-                self.window_host,
-                "host.controllers[visit]?.viewIfLoaded",
-                "nil",
-            );
-            let _ = writeln!(
-                out,
-                "@MainActor @inline(__always) func routeScopeRoot(_ host: SessionView, _ visit: UInt64) -> UIView? {{ {content} }}"
-            );
-        }
-        if self.scene_content {
-            let base = swift(
-                self.hatches && !self.colour_scopes,
-                "HatchSceneContentBase",
-                "UIView",
-            );
-            let _ = writeln!(out, "typealias SceneContentBase = {base}");
-        }
-        out.when(self.appearance && !self.colour_scopes, "extension SceneBox { @inline(__always) func refreshScopedPaint(after _: UITraitCollection?) {} }\n");
-        if self.test_identifiers {
-            out.view_test(
-                "isSceneContentPublisher",
-                swift(self.scene_content, "view is SceneContent", ""),
-            );
-            let scroll_only = self.scroll_only_automation_seed;
-            swift_sources! { out;
-                scroll_only => ["@available(iOS 17.0, *) extension UIView {\n  func rootAutomationList(_ elements: [Any]) -> [Any] { automationList(elements) }\n}\n@available(iOS 17.0, *) @MainActor @inline(__always) func containerAutomationList(_ view: UIView, _ elements: [Any]) -> [Any] { isSceneContentPublisher(view) ? view.automationList(elements) : elements }\n"]
-                    else include_str!("../../../swift/AutomationList.swift");
-                scroll_only && self.scroll => [include_str!("../../../swift/AutomationScroll.swift")];
-                scroll_only && !self.scroll => ["@available(iOS 17.0, *) extension UIView {\n  @inline(__always) func automationList(_ elements: [Any]) -> [Any] { elements }\n}\n"];
-                !scroll_only && (self.scroll || self.native_views) => [include_str!("../../../native-views/AutomationOrder.swift")];
-            }
-        } else {
-            out.push_str(include_str!("../../../swift/NoTestIdentifiers.swift"));
-        }
-        if self.appearance {
-            let scroll = self.scroll || self.notes_acceptance;
-            out.view_test(
-                "isSceneScrollSurface",
-                swift(scroll, "view is SceneScroll", ""),
-            );
-            out.view_test_any(
-                "hasGestureBridge",
-                "view.gestureRecognizers?.contains(where: { ",
-                &[
-                    (self.gestures, "$0 is ExactGestureBridge"),
-                    (self.gestures, "$0 is ExactReorderRecognizer"),
-                    (self.gestures, "$0 is ExactHeightDrag"),
-                    (self.transform, "$0 is ScrollPolicyPan"),
-                ],
-                " }) == true",
-            );
-        }
-        // The drive entry and the development listener read turn records from the
-        // first. Only a development or acceptance product compiles either, so only
-        // its session keeps them.
-        let keeps = self.development || self.has_acceptance();
-        let _ = writeln!(
-            out,
-            "@inline(__always) func keepTurnRecords(_ session: UnsafeMutableRawPointer) {{ {} }}",
-            swift(keeps, "exact_session_keep_turns(session)", "")
-        );
-        out.when(self.typography, "@MainActor @inline(__always) func clearAttributedForTypography(_ view: SessionView, _ label: UILabel) { view.clearAttributedWithoutKernScan(label) }\n");
-        out.when(self.typography && self.row_recycle, "@MainActor @inline(__always) func resetRecycledLabel(_ view: SessionView, _ child: UIView) { view.resetRecycledTypography(child) }\n");
-        if self.typography && (self.button || self.field || self.select_control) {
-            // A native control draws its own title; a label it holds draws nothing.
-            out.view_test_any(
-                "drawsItsOwnText",
-                "",
-                &[
-                    (self.button || self.select_control, "view is UIButton"),
-                    (self.field, "view is UITextField"),
-                    (self.field && self.textarea, "view is UITextView"),
-                ],
-                "",
-            );
-        }
-        out.when(self.field && !self.textarea_selection, "struct TextAreaSelections { @inline(__always) func observe(_ area: TextInputView) {} }\n");
-        out.when(self.field && self.textarea, "@MainActor @inline(__always) func applyTextAreaGate(_ view: SessionView, _ child: UIView, enabled: Bool, node: ExactSceneNode) { if let area = child as? SceneTextArea { area.textInputApplyEnabled(enabled, editable: node.flags & SceneFlag.editable != 0, readonly: node.flags & SceneFlag.fieldReadonly != 0) } }\n");
-        if self.window_host && !self.live_routes() && !self.route_sheet_sizes.is_empty() {
-            out.push_str("@MainActor func routeSheetStyle(_ view: SessionView, _ route: UInt32) -> UIModalPresentationStyle {\n  switch route {\n");
-            for size in &self.route_sheet_sizes {
-                let style = if size.form { "formSheet" } else { "pageSheet" };
-                let _ = writeln!(out, "  case {}: return .{style}", size.route.0 + 1);
-            }
-            out.push_str("  default: return .automatic\n  }\n}\n");
-        }
-        if self.live_routes() {
-            out.push_str(include_str!("../../../swift/LoadedRoutes.swift"));
-        } else {
-            window_hooks::emit_initial_detent_hook(out, self.window_host, &self.route_detents);
-        }
-        window_hooks::emit_sheet_options(out, self);
-        self.emit_control_hooks(out);
-        if self.switch_control {
-            out.push_str(&super::swift_link::switch_hooks(self.colour_scopes));
-        }
-        out.when(self.vectors, "@MainActor @inline(__always) func isVectorViewHook(_ view: SessionView, _ child: UIView) -> Bool { child is SceneVectorView }\n");
-        self.emit_media_hooks(out);
-        swift_sources! { out;
-            self.button && self.button_face => ["func sceneButtonFace(_ s: Snapshot, _ id: UInt32) -> ButtonFaceOverride? {\n\
-                 guard let r: ExactSceneButtonFace = s.row(id, .buttonface) else { return nil }\n\
-                 return ButtonFaceOverride(style: r.style, controlSize: r.control_size, imagePlacement: r.image_placement, flags: r.flags, imagePadding: r.image_padding, insetTop: r.inset_top, insetRight: r.inset_right, insetBottom: r.inset_bottom, insetLeft: r.inset_left, cornerStyle: r.corner_style, cornerRadius: r.corner_radius, textAlign: r.text_align, lineBreak: r.line_break, tintLight: r.tint_light, tintDark: r.tint_dark)\n\
-                 }\n"];
-            self.material => ["@MainActor @inline(__always) func materialFace(_ view: SessionView, _ id: UInt32) { view.syncMaterialFace(id) }\n\
-                 @MainActor @inline(__always) func materialMountTargetHook(_ view: SessionView, _ child: UIView) -> UIView { view.materialMountTarget(for: child) }\n\
-                 @MainActor @inline(__always) func clipMaterialCornersHook(_ view: SessionView, _ id: UInt32, _ layer: CALayer?) { view.clipMaterialCorners(id, layer) }\n\
-                 @MainActor @inline(__always) func retireMaterial(_ view: SessionView, _ id: UInt32, _ child: UIView, keepingDisplay: Bool) { view.retireMaterialView(id, child, keepingDisplay: keepingDisplay) }\n\
-                 @MainActor @inline(__always) func resetRecycledMaterial(_ view: SessionView, _ id: UInt32, _ child: UIView) { view.resetRecycledMaterialView(id, child) }\n\
-                 @MainActor @inline(__always) func refreshMaterialAppearanceHook(_ view: SessionView) { view.refreshMaterialAppearance() }\n\
-                 @MainActor @inline(__always) func closeMaterialHost(_ view: SessionView) { view.detachMaterialHost() }\n"];
-            self.box_shadow => ["@MainActor @inline(__always) func boxShadowFaceHook(_ view: SessionView, _ id: UInt32) { view.syncBoxShadow(id) }\n\
-                 @MainActor @inline(__always) func mountBoxShadowHook(_ view: SessionView, _ id: UInt32) { view.syncBoxShadow(id) }\n\
-                 @MainActor @inline(__always) func retireBoxShadowHook(_ view: SessionView, _ id: UInt32) { view.retireBoxShadow(id) }\n\
-                 @MainActor @inline(__always) func resetRecycledBoxShadow(_ view: SessionView, _ id: UInt32) { view.retireBoxShadow(id) }\n\
-                 @MainActor @inline(__always) func syncBoxShadowTransformHook(_ view: SessionView, _ id: UInt32, _ transform: CATransform3D) { view.syncBoxShadowTransform(id, transform) }\n\
-                 @MainActor @inline(__always) func refreshBoxShadowAppearanceHook(_ view: SessionView) { view.refreshBoxShadowAppearance() }\n\
-                 @MainActor @inline(__always) func closeBoxShadowHost(_ view: SessionView) { view.detachBoxShadowHost() }\n"];
-        }
-        if self.transform {
-            gesture_hooks::emit_pan(out, self.layout_pan);
-            out.push_str(
-                "@MainActor @inline(__always) func applyTransformOnlyHook(_ view: SessionView, _ revision: SceneRevision, _ tables: UInt64, _ whole: Bool) -> Bool { view.tryApplyTransformOnly(revision, tables: tables, whole: whole) }\n\
-                 @MainActor @inline(__always) func applyTransformDeltaHook(_ view: SessionView, _ revision: SceneRevision) { view.applyTransformDelta(revision) }\n\
-                 @MainActor @inline(__always) func syncTransformHook(_ view: SessionView, _ id: UInt32) { view.syncTransform(id) }\n\
-                 @MainActor @inline(__always) func retireTransformHook(_ view: SessionView, _ id: UInt32) { view.retireTransform(id) }\n\
-                 @MainActor @inline(__always) func resetRecycledTransform(_ view: SessionView, _ id: UInt32, _ child: UIView) { view.resetRecycledTransformView(id, child) }\n\
-                 @MainActor @inline(__always) func closeTransformHost(_ view: SessionView) { view.detachTransformHost() }\n",
-            );
-        }
-        super::motion::emit_effect_hooks(out, self);
-        swift_sources! { out;
-            self.native_tab_bar => ["@MainActor @inline(__always) func syncTabBarHostHook(_ view: SessionView) { view.syncTabBarHost() }\n\
-                 @MainActor @inline(__always) func layoutTabBarHostHook(_ view: SessionView) { view.layoutTabBarHost() }\n\
-                 @MainActor @inline(__always) func attachTabBarControllerHook(_ view: SessionView, _ owner: UIViewController) { view.attachTabBarController(to: owner) }\n\
-                 @MainActor @inline(__always) func tabBarOwnsOutletHook(_ view: SessionView, _ outlet: UInt32) -> Bool { view.tabBarOwnsOutlet(outlet) }\n\
-                 @MainActor @inline(__always) func mountTabBarAccessoryHook(_ view: SessionView, _ id: UInt32, _ child: UIView, _ frame: CGRect, _ framing: Bool) -> Bool { view.mountTabBarAccessory(id, child, frame, framing) }\n\
-                 @MainActor @inline(__always) func retireTabBarAccessoryHook(_ view: SessionView, _ id: UInt32) { view.retireTabBarAccessory(id) }\n\
-                 @MainActor @inline(__always) func tabBarContentRectHook(_ view: SessionView) -> CGRect? { view.tabBarContentRect() }\n\
-                 @MainActor @inline(__always) func appendTabBarAccessibility(_ view: SessionView, _ base: [Any]) -> [Any] { base + view.tabBarAccessibleViews() }\n\
-                 @MainActor @inline(__always) func updateTabBarTestIdentifierHook(_ view: SessionView, _ id: UInt32, _ identifier: String?) { view.updateTabBarTestIdentifier(id, identifier) }\n\
-                 @MainActor @inline(__always) func closeTabBarHost(_ view: SessionView) { view.detachTabBarHost() }\n"];
-            self.custom_fonts => ["@MainActor @inline(__always) func prepareCustomFontsHook(_ view: SessionView) { view.prepareCustomFontsHost() }\n\
-                 @MainActor @inline(__always) func resolveFontFamilyHook(_ view: SessionView, _ id: UInt32, _ fallback: UIFont) -> UIFont { view.resolveSessionFontFamily(id, fallback: fallback) }\n\
-                 @MainActor @inline(__always) func closeCustomFontsHook(_ view: SessionView) { view.detachCustomFontsHost() }\n"];
-        }
-        if self.custom_fonts {
-            out.when(self.text_styles, "@inline(__always) func resolveCustomMeasureFontHook(_ measurer: StyledTextMeasurer, _ family: UInt32, _ size: CGFloat, _ weight: UInt32, _ slant: UInt32) -> UIFont? { measurerCustomFontsHost(for: measurer).resolveUIFont(family: family, size: size, weight: weight, slant: slant) }\n");
-            out.when(self.worker_engine, "@inline(__always) func resolveWorkerCustomFontHook(_ measurer: WorkerCoreTextMeasurer, _ family: UInt32, _ size: CGFloat, _ weight: UInt32, _ slant: UInt32) -> CTFont? { family >= 3 ? workerCustomFontsHost(for: measurer).resolveCTFont(family: family, size: size, weight: weight, slant: slant) : nil }\n");
-        }
-        self.emit_viewport_hooks(out);
-        swift_sources! { out;
-            self.images && self.row_recycle => ["func rebalanceImagePriorities(_ view: SessionView) { view.scheduleImagePriorityRebalance() }\n"];
-            self.images && self.row_recycle && self.image_companion => [include_str!("../../../swift/ImageLookahead.swift")];
-            self.images && self.appearance => ["@MainActor @inline(__always) func notifyScrollRebalanceImages(_ view: SessionView) { view.scheduleImagePriorityRebalance() }\n"];
-            self.images && !self.grouped_rows => ["@inline(__always) func listSymbolConfiguration(_ snapshot: Snapshot, _ id: UInt32) -> UIImage.SymbolConfiguration? { nil }\n"];
-            self.images && self.button => [include_str!("../../../image-pipeline/ButtonSymbol.swift")];
-            self.images && self.symbol_paint => [
-                exact_scene_images::SYMBOL_INK_SWIFT,
-                include_str!("../../../image-pipeline/SymbolPaint.swift")
-            ];
-            self.image_edges => [super::images::IMAGE_EDGES];
-        }
-        self.image_events.emit(out);
-        out.when(self.worker_engine, row_raster::WORKER_ENGINE_HOOKS);
-        if self.row_raster {
-            row_raster::emit_row_raster_hooks(out, self);
-        }
-        // Without delivery the session view's private generic fallbacks compile to nothing.
-        let delivery_view = self.delivery == DeliveryHooks::View;
-        let shared_delivery = self.window_host && self.in_app_abi && delivery_view;
-        swift_sources! { out;
-            delivery_view && !self.canvas && !self.resident && !self.worker_engine =>
-                [include_str!("../../../delivery/swift/SessionCheck.swift")];
-            self.delivery != DeliveryHooks::None && !shared_delivery => [DELIVERY_HOOKS];
-            self.delivery == DeliveryHooks::Origin => [ORIGIN_DELIVERY_HOOKS];
-            self.delivery == DeliveryHooks::Account => [account_delivery_hooks()];
-        }
-        if let Some(hooks) = &self.auth {
-            out.push_str(hooks);
-        }
-        if !self.header_search {
-            super::captured_inputs::no_header_search(out);
-        }
-        window_hooks::emit_owner_hooks(out, self);
-        out.when(self.ibex_carrier,
-            "func installIbexCarrier(_ screen: ScreenController, _ view: SessionView) { IbexCarrierHost.attach(screen.prepareIbexCarrier() as? IbexCarrierHost, to: view) }\n\
-             func closeIbexCarrierHost(_ view: SessionView) { IbexCarrierHost.detach(from: view) }\n",
-        );
-        super::native_views::calls::pump(
-            self.app_modules,
-            self.ibex_carrier,
-            self.native_views,
-            self.hatches,
-            out,
-        );
-        if self.window_host && self.in_app_abi {
-            window_hooks::emit_app_hooks(out, shared_delivery, self.ibex_carrier);
-        }
-        out.push_str("extension ScreenController {\n");
-        if self.ibex_carrier {
-            if shared_delivery {
-                out.push_str("  func prepareIbexCarrier() -> AnyObject? { WindowDelivery.current()?.makeCarrier() }\n");
-            } else if self.delivery != DeliveryHooks::None {
-                let plan_name = match self.delivery {
-                    DeliveryHooks::Origin | DeliveryHooks::Account => "origin.plan",
-                    DeliveryHooks::View | DeliveryHooks::None => "hello.plan",
-                };
-                let _ = writeln!(
-                    out,
-                    "  func prepareIbexCarrier() -> AnyObject? {{\n\
-                     \x20   if let view = sessions.first, DeliveryHost.attached(to: view) != nil {{\n\
-                     \x20     guard let pair = DeliveryHost.loadPlanAndAsset(attachedTo: view, planName: \"{plan_name}\", assetName: \"app.ibc\") else {{\n\
-                     \x20       return (try? loadBundledPlan()).flatMap {{ IbexCarrierHost.loadBundled(plan: $0) }}\n\
-                     \x20     }}\n\
-                     \x20     let carrier = IbexCarrierHost(plan: pair.plan, ibc: pair.asset)\n\
-                     \x20     if let host = DeliveryHost.attached(to: view) {{\n\
-                     \x20       host.onDemoted = {{ [weak host, weak carrier] _ in\n\
-                     \x20         guard let carrier else {{ return }}\n\
-                     \x20         if let host, let recovered = try? host.openAssets([\"{plan_name}\", \"app.ibc\"]), let p = recovered[\"{plan_name}\"], let b = recovered[\"app.ibc\"] {{\n\
-                     \x20           carrier.reload(plan: p, ibc: b)\n\
-                     \x20         }} else {{\n\
-                     \x20           carrier.close()\n\
-                     \x20         }}\n\
-                     \x20       }}\n\
-                     \x20     }}\n\
-                     \x20     return carrier\n\
-                     \x20   }}\n\
-                     \x20   return (try? loadBundledPlan()).flatMap {{ IbexCarrierHost.loadBundled(plan: $0) }}\n\
-                     \x20 }}"
-                );
-            } else {
-                out.push_str("  func prepareIbexCarrier() -> AnyObject? { (try? loadBundledPlan()).flatMap { IbexCarrierHost.loadBundled(plan: $0) } }\n");
-            }
-            out.push_str("  func closeIbexCarrier(_ carrier: AnyObject?) { (carrier as? IbexCarrierHost)?.close() }\n");
-        } else {
-            out.push_str("  @inline(__always) func prepareIbexCarrier() -> AnyObject? { nil }\n");
-            out.push_str("  @inline(__always) func closeIbexCarrier(_ carrier: AnyObject?) {}\n");
-        }
-        if self.tabs_acceptance {
-            out.push_str("  @inline(__always) func shouldAttachTransport() -> Bool { false }\n");
-        } else {
-            out.push_str("  @inline(__always) func shouldAttachTransport() -> Bool {\n");
-            swift_sources! { out;
-                self.list_acceptance => ["    if CommandLine.arguments.contains(\"--list-suite\") { return false }\n"];
-                self.captured_input_acceptance => ["    if CommandLine.arguments.contains(\"--captured-inputs-suite\") { return false }\n"];
-            }
-            let attach = swift(
-                self.notes_acceptance,
-                "!CommandLine.arguments.contains(\"--notes-suite\")",
-                "true",
-            );
-            let _ = writeln!(out, "    return {attach}");
-            out.push_str("  }\n");
-        }
-        if self.has_acceptance() {
-            methods! { out;
-                self.dialog_access_fixture, "runAcceptanceAfterAppear()" => r#"
-    guard let session = sessions.first else { return }
-    dialogAccessAudit("launch", [])
-    presentUnrelatedAccessory(self, session)
-  "#;
-            }
-            out.acceptance_method("attachScreenAcceptanceSuites(in area: CGRect)", &[
-                (self.vector_acceptance, r#"if CommandLine.arguments.contains("--vectors-suite"), let first = sessions.first { acceptanceChecks.append(VectorProductChecks(first)) }"#),
-                (self.captured_input_acceptance, r#"if CommandLine.arguments.contains("--captured-inputs-suite") { Task { @MainActor in await capturedInputChecks(view, frame: area) } }"#),
-            ]);
-        }
-        out.push_str("}\n");
-        background::emit_hooks(out, &self.background_tasks, self.background_calls);
-        if self.has_acceptance() {
-            out.push_str("extension SceneDelegate {\n");
-            out.acceptance_method("configureAcceptanceWindow(_ window: UIWindow)", &[
-                (self.scene_admission_acceptance, r#"if CommandLine.arguments.contains("--scene-admission") { window.tintColor = UIColor(red: 27.0 / 255, green: 110.0 / 255, blue: 71.0 / 255, alpha: 1) }"#),
-                (self.canvas_acceptance, r#"if Bundle.main.url(forResource: "canvas-witness", withExtension: "json", subdirectory: "assets") != nil { window.overrideUserInterfaceStyle = .light }"#),
-            ]);
-            out.push_str("}\n");
-        }
-        if self.alerts {
-            out.push_str("extension DialogHost {\n");
-            methods! { out, "@inline(__always) ";
-                self.alerts_acceptance, "allowsRetiredAlertHandler() -> Bool" => r#"CommandLine.arguments.contains("--retired-alert-handler")"#, "false";
-            }
-            methods! { out;
-                self.dialog_access_fixture, "auditDialogDetached(_ host: SessionView)";
-                self.dialog_access_fixture, "auditDialogInnerCover(_ content: SceneContent)";
-                self.dialog_access_fixture, "auditDialogFocus(_ phase: String, _ labels: [String])";
-            }
-            out.push_str("}\n");
-        }
-        if self.images {
-            self.emit_image_loader(out);
-        }
-        if self.clock {
-            out.push_str("extension Wake {\n");
-            let capture = self.captured_clock && self.captured_input_acceptance;
-            if self.captured_clock {
-                let intercept = capture || self.canvas_acceptance;
-                methods! { out;
-                    intercept, "interceptWake(_ host: SessionView, next: WakeArm) -> Bool" => r#"
-    let canvasSeed = CommandLine.arguments.contains("--unscoped-canvas-wake")
-    guard canvasSeed || CommandLine.arguments.contains("--relabel-wake"), let current = self.arm, current !== next else { return false }
-    self.fire(host, current, now: canvasSeed ? max(current.due, hostNow()) : current.due)
-    return true
-  "#, "false";
-                }
-                methods! { out, "@inline(__always) ";
-                    intercept, "allowsRetiredWakeDrain() -> Bool" => r#"CommandLine.arguments.contains("--retired-wake-drains")"#, "false";
-                    capture, "clearInstalledWake()" => "installedHandler = nil";
-                }
-            } else {
-                methods! { out, "@inline(__always) ";
-                    self.canvas_acceptance, "allowsUnscopedCanvasWake() -> Bool" => r#"CommandLine.arguments.contains("--unscoped-canvas-wake")"#, "false";
-                }
-            }
-            out.acceptance_method(
-                "recordInstalledWake(_ host: SessionView, _ handler: @escaping () -> Void)",
-                &[
-                    (capture, "installedHandler = handler"),
-                    (
-                        self.canvas_acceptance,
-                        "host.canvasPixels.captureWake(handler)",
-                    ),
-                ],
-            );
-            methods! { out, "@inline(__always) ";
-                self.canvas_acceptance, "keepsCanvasClockOwnership() -> Bool" => r#"CommandLine.arguments.contains("--keep-canvas-clock-ownership")"#, "false";
-            }
-            out.push_str("}\n");
-        }
-        if self.observation && self.has_acceptance() {
-            out.push_str("extension FrameObserver {\n");
-            methods! { out;
-                self.nested_paging_fixture, "readPagingFixture(_ controller: ScreenController) -> Bool" =>
-                    "acceptanceObject(PagingWitness.self, create: PagingWitness.init).read(self, controller)", "false";
-                self.scene_admission_acceptance, "readSceneAdmission(_ controller: ScreenController, _ name: String) -> Bool" =>
-                    "acceptanceObject(SceneAdmissionObserver.self, create: SceneAdmissionObserver.init).read(self, controller, name)", "false";
-                self.scene_admission_acceptance, "mergeSceneAdmissionObservation(into data: inout [String: Any], _ controller: ScreenController)" =>
-                    "data.merge(acceptanceObject(SceneAdmissionObserver.self, create: SceneAdmissionObserver.init).observation(controller)) { kept, _ in kept }";
-            }
-            out.push_str("}\n");
-        }
-    }
-
-    fn emit_row_recycle_hooks(&self, out: &mut String) {
-        methods! { out;
-            self.row_recycle, "prepareRowRecycle(_ snapshot: Snapshot, _ revision: Revision, _ removed: [UInt32]) -> RowRecyclePlan";
-            self.row_recycle, "detachRecycledViews(_ plan: RowRecyclePlan) -> RecycledViews";
-            self.row_recycle, "adoptRecycledViews(_ recycled: RecycledViews)";
-            self.row_recycle, "recycledPairedChildren(_ plan: RowRecyclePlan, _ snapshot: Snapshot) -> Set<UInt32>", "[]";
-            self.row_recycle, "poolRemovedView(_ id: UInt32, _ view: UIView) -> Bool", "false";
-            self.row_recycle, "takePooledView(_ type: UIView.Type) -> UIView?", "nil";
-            self.row_recycle, "poolRemovedLayer(_ layer: CALayer)", "layer.removeFromSuperlayer()";
-            self.row_recycle, "takePooledLayer() -> CALayer?", "nil";
-        }
-        if !self.row_recycle {
-            return;
-        }
-        let poolable_label = swift(
-            self.typography,
-            "PlainTypographyLabel.self",
-            "PlatformLabel.self",
-        );
-        let _ = writeln!(
-            out,
-            "  @inline(__always) func isPoolableView(_ vt: UIView.Type) -> Bool {{ vt == {poolable_label} || vt == PlatformBox.self || vt == PlatformControl.self }}"
-        );
-        methods! { out, "@inline(__always) ";
-            self.colour_scopes, "canPoolLayer(_ layer: CALayer) -> Bool" =>
-                "guard let s = layer as? ScopedPaintLayer else { return false }; s.traitOwner = nil; return true",
-                "type(of: layer) == CALayer.self";
-            self.appearance, "detachRecycledLayer(_ id: UInt32) -> CALayer?" => "layers.removeValue(forKey: id)", "nil";
-            self.appearance, "adoptRecycledLayer(_ id: UInt32, _ layer: CALayer)" => "layers[id] = layer";
-        }
-        methods! { out;
-            self.hover, "resetRecycledHover(_ view: UIView)";
-            self.images, "resetRecycledImage(_ id: UInt32, _ view: UIView)";
-            self.accessibility, "resetRecycledAccess(_ id: UInt32, _ view: UIView)";
-            self.test_identifiers, "adoptRecycledTestIdentifier(_ id: UInt32, _ view: UIView)";
-            self.colour_scopes, "resetRecycledColourScope(_ id: UInt32, _ view: UIView)";
-            self.button, "resetRecycledButton(_ view: UIView)";
-            self.vectors, "resetRecycledVector(_ id: UInt32, _ view: UIView)";
-            self.field, "resetRecycledInput(_ id: UInt32, _ view: UIView)";
-        }
-    }
+pub fn frame_layer_hook(viewport: bool, transform: bool) -> String {
+    let j = swift(
+        viewport,
+        "joinLayout(self, l, [\"position\", \"bounds\"]) ",
+        "do ",
+    );
+    let f = format!("if l.frame != f {{ {j}{{ l.frame = f }} }}");
+    let body = if transform {
+        format!("if CATransform3DIsIdentity(l.transform) {{ {f} }} else {{ let c = CGPoint(x: f.midX, y: f.midY); if l.bounds.size != f.size || l.position != c {{ {j}{{ (l.bounds.size, l.position) = (f.size, c) }} }} }}")
+    } else {
+        f
+    };
+    format!("  @inline(__always) func frameLayer(_ l: CALayer, _ f: CGRect) {{ {body} }}\n")
 }
 
 #[cfg(test)]

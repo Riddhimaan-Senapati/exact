@@ -252,7 +252,9 @@ fn render(args: FxArgs, ticks: u64) -> Option<Vec<[u8; 4]>> {
     );
     let raw = device::draw(&mut gpu, &[init, frame]).pop().unwrap();
     Some(
-        raw.chunks_exact(4)
+        raw.as_chunks::<4>()
+            .0
+            .iter()
             .map(|p| [p[0], p[1], p[2], p[3]])
             .collect(),
     )
@@ -368,6 +370,16 @@ fn dither_discard_false_omits_discard_from_opaque_lit_shade_and_renders() {
     let with_dither = inspect_wgsl(true);
     let without_dither = inspect_wgsl(false);
 
+    for name in ["fx_eval_surface", "fx_grid_factor"] {
+        let signature = format!("fn {name}(");
+        let (_, body) = with_dither.split_once(&signature).expect("effect function");
+        let (args, _) = body.split_once(')').expect("effect parameters");
+        assert!(
+            !args.contains("array"),
+            "{name} takes a storage array by value"
+        );
+    }
+
     fn shade_body(src: &str) -> &str {
         let start = src.find("fn lit_shade(").expect("fn lit_shade");
         let rest = &src[start..];
@@ -468,7 +480,9 @@ fn dither_discard_false_omits_discard_from_opaque_lit_shade_and_renders() {
     );
     let raw = device::draw(&mut gpu, &[init, frame]).pop().unwrap();
     assert!(
-        raw.chunks_exact(4)
+        raw.as_chunks::<4>()
+            .0
+            .iter()
             .any(|px| px[0] > 20 || px[1] > 20 || px[2] > 20),
         "expected visible lit pixels with dither_discard(false)"
     );
@@ -609,8 +623,10 @@ fn procedural_patterns_water_and_clouds_render_distinct_pixels_on_gpu() {
         };
 
     let diff_count = |a: &[u8], b: &[u8]| -> usize {
-        a.chunks_exact(4)
-            .zip(b.chunks_exact(4))
+        a.as_chunks::<4>()
+            .0
+            .iter()
+            .zip(b.as_chunks::<4>().0)
             .filter(|(p, q)| {
                 p[0].abs_diff(q[0]) > 4 || p[1].abs_diff(q[1]) > 4 || p[2].abs_diff(q[2]) > 4
             })

@@ -9,6 +9,8 @@ const PRESS_GAP: &str = "no-synchronous-press-receiver";
 
 // Event and Question enter through post and sync. Reply enters through deliver.
 // ShownInput wraps Event, so its payload is covered by the same inventory.
+// Schedules post Press and Text to shown controls. The model's input is an action. It
+// carries no pointer, key, focus or picker, so no schedule produces the other events.
 const INPUTS: &[(&str, &[&str])] = &[
     (
         "Event",
@@ -19,16 +21,23 @@ const INPUTS: &[(&str, &[&str])] = &[
             "DismissModal",
             "Enter",
             "Field",
+            "Key",
             "KeyboardHeight",
+            "MousePress",
             "Native",
             "Observed",
+            "Pan",
             "Paste",
             "Pick",
             "Press",
+            "Reveal",
             "Scroll",
             "Shown",
             "Submit",
             "Text",
+            "Touch",
+            "Traverse",
+            "View",
         ],
     ),
     (
@@ -228,6 +237,10 @@ const MAPPING: &[(&str, Coverage)] = &[
         "Engine::resize_recorded",
         Awaited("session journal replay tests drive this entry"),
     ),
+    (
+        "Engine::take_measure_error",
+        Awaited("the Apple session tests read the reason for a refused measurement"),
+    ),
     ("Engine::acknowledge", Step(AcknowledgeRevision)),
     (
         "Engine::refuse",
@@ -242,6 +255,7 @@ const MAPPING: &[(&str, Coverage)] = &[
     ("Engine::turns", Step(ReadTurns)),
     ("Engine::next_turn_index", Awaited("record tests")),
     ("Engine::forget_turns", Awaited("record tests")),
+    ("Engine::next_limit", Awaited("development log tests")),
     (
         "Engine::retire_step",
         Awaited("session retirement step driven at engine teardown"),
@@ -257,6 +271,10 @@ const MAPPING: &[(&str, Coverage)] = &[
     ("ShownInputs::shown_identity", Step(CaptureShown)),
     ("ShownInputs::post_shown", Step(ShownAdmission)),
     ("Deadlines::live_clock", Step(InstallLiveClock)),
+    (
+        "Deadlines::present_frames",
+        Awaited("display pacing is exercised by the completion tests"),
+    ),
     ("Deadlines::deadline", Step(ReadDeadline)),
     ("Deadlines::armed_deadline", Step(CaptureArm)),
     ("Deadlines::post_deadline", Step(PostWake)),

@@ -2,6 +2,7 @@ import UIKit
 
 private struct ButtonSymbolKey: Hashable {
   let node: UInt32
+  let generation: UInt32
   let source: String
   let style: ExactSceneImageStyle?
   let symbolConfig: UIImage.SymbolConfiguration?
@@ -11,10 +12,12 @@ private struct ButtonSymbolKey: Hashable {
   let scheme: UIUserInterfaceStyle?
 
   init(
-    _ node: UInt32, _ source: String, _ style: ExactSceneImageStyle?,
+    _ node: UInt32, _ generation: UInt32, _ source: String, _ style: ExactSceneImageStyle?,
     _ symbolConfig: UIImage.SymbolConfiguration?, _ traits: UITraitCollection
   ) {
-    (self.node, self.source, self.style, self.symbolConfig) = (node, source, style, symbolConfig)
+    (self.node, self.generation, self.source, self.style, self.symbolConfig) = (
+      node, generation, source, style, symbolConfig
+    )
     (scale, legibilityWeight, layoutDirection) = (
       traits.displayScale, traits.legibilityWeight, traits.layoutDirection
     )
@@ -26,9 +29,10 @@ private struct ButtonSymbolKey: Hashable {
   }
 
   static func == (l: Self, r: Self) -> Bool {
-    guard l.node == r.node, l.source == r.source, l.symbolConfig == r.symbolConfig,
-      l.scale == r.scale, l.legibilityWeight == r.legibilityWeight,
-      l.layoutDirection == r.layoutDirection, l.scheme == r.scheme
+    guard l.node == r.node, l.generation == r.generation, l.source == r.source,
+      l.symbolConfig == r.symbolConfig, l.scale == r.scale,
+      l.legibilityWeight == r.legibilityWeight, l.layoutDirection == r.layoutDirection,
+      l.scheme == r.scheme
     else { return false }
     guard let a = l.style, let b = r.style else { return l.style == nil && r.style == nil }
     return withUnsafeBytes(of: a) { ab in withUnsafeBytes(of: b) { ab.elementsEqual($0) } }
@@ -36,6 +40,7 @@ private struct ButtonSymbolKey: Hashable {
 
   func hash(into hasher: inout Hasher) {
     hasher.combine(node)
+    hasher.combine(generation)
     hasher.combine(source)
     hasher.combine(symbolConfig)
     hasher.combine(scale)
@@ -69,6 +74,7 @@ extension SessionView {
       if button.image(for: .normal) != nil { button.setImage(nil, for: .normal) }
       button.symbolKey = nil
       button.symbolTint = nil
+      button.symbolPainted = false
       button.symbolConfig = nil
       return true
     }
@@ -87,14 +93,33 @@ extension SessionView {
         symbolConfig = nil
       #endif
     }
-    let next = ButtonSymbolKey(id, source, style, symbolConfig, traitCollection)
+    let generation = snapshot.node(id)?.generation ?? 0
+    let next = ButtonSymbolKey(id, generation, source, style, symbolConfig, traitCollection)
     let key = AnyHashable(next)
     if button.symbolKey == key, button.symbolImage != nil { return false }
-    guard let (image, tint) = styledButtonSymbolParts(source, style) else { return clear() }
+    guard
+      let (image, tint, painted) = buttonSpinnerImage(source)
+        ?? styledButtonSymbolParts(source, style)
+    else { return clear() }
     button.symbolImage = image
     button.symbolConfig = symbolConfig
     button.symbolKey = key
     button.symbolTint = tint
+    button.symbolPainted = painted
     return true
   }
+
+  func buttonSymbolIdentity(_ button: SceneButton) -> (UInt32, UInt32, String)? {
+    guard button.symbolImage != nil, let key = button.symbolKey as? ButtonSymbolKey else {
+      return nil
+    }
+    return (key.node, key.generation, key.source)
+  }
+}
+
+/// An app whose buttons can show a spinner links the concrete overload.
+@inline(__always) private func buttonSpinnerImage<T>(_: T) -> (
+  image: UIImage, tint: UIColor?, painted: Bool
+)? {
+  nil
 }

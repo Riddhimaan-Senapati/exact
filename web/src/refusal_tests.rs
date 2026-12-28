@@ -21,6 +21,104 @@ fn declare(source: &str, field: &str) -> String {
 }
 
 #[test]
+fn only_a_changing_row_or_symbol_selects_turns() {
+    for (view, turns) in [
+        (
+            "image (n > 0 ? \"symbol:more\" : \"symbol:add\") alt=\"\"",
+            true,
+        ),
+        ("for i in [1, 2] key=i:\n        text `${n}`", true),
+        (
+            "for i in [1, 2] key=i:\n        button `${i}` press=step",
+            true,
+        ),
+        // Nothing writes these states.
+        ("for i in [1, 2] key=i:\n        text fixed", false),
+        ("image fixed alt=\"\"", false),
+        // The symbol of another state does not reach these images.
+        (
+            "image (n > 0 ? \"/a.png\" : \"/b.png\") alt=\"\"\n      text shown",
+            false,
+        ),
+        (
+            "image (shown == \"symbol:add\" ? \"/a.png\" : \"/b.png\") alt=\"\"",
+            false,
+        ),
+        // The page leaves out this arm.
+        (
+            "column width=w:\n        if false:\n          for i in [1, 2] key=i:\n            text `${n}`",
+            false,
+        ),
+    ] {
+        let source = format!(
+            "component App:\n  state n = 0\n  state w = 100\n  state fixed = \"symbol:add\"\n  state shown = \"/a.png\"\n  action step:\n    n = n + 1\n    shown = fixed\n  view:\n    column:\n      button \"Step\" press=step\n      {view}\n"
+        );
+        let (_temp, mut request) = crate::regressions_tests::fixture(&source);
+        request.development = false;
+        let site = crate::prepare(&request).unwrap_or_else(|e| panic!("{view}: {e:?}"));
+        let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+        assert_eq!(html.contains("function turn("), turns, "{view}");
+    }
+}
+
+#[test]
+fn a_loop_shows_a_state_that_nothing_writes_without_a_script() {
+    let source = "component App:\n  state word = \"a\"\n  view:\n    column:\n      for i in [1, 2] key=i:\n        text word\n";
+    let (_temp, mut request) = crate::regressions_tests::fixture(source);
+    request.development = false;
+    let site = crate::prepare(&request).unwrap();
+    let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+    assert_eq!(html.matches(">a<").count(), 2, "{html}");
+    assert!(!html.contains("<script"), "{html}");
+}
+
+#[test]
+fn a_symbol_that_a_state_holds_or_a_call_computes_is_drawn() {
+    for (action, image) in [
+        ("step:\n    shown = \"symbol:add\"", "shown"),
+        (
+            "step:\n    if n > 0:\n      shown = \"symbol:add\"",
+            "shown",
+        ),
+        (
+            "step:\n    n = n + 1",
+            "(n > 0 ? \"symbol:more\" : \"symbol:add\").toLowerCase()",
+        ),
+    ] {
+        let source = format!("component App:\n  state n = 0\n  state shown = \"/a.svg\"\n  action {action}\n  view:\n    column:\n      button \"Step\" press=step\n      image {image} alt=\"\"\n");
+        for development in [false, true] {
+            let (_temp, mut request) = crate::regressions_tests::fixture(&source);
+            request.development = development;
+            let site = crate::prepare(&request).unwrap_or_else(|e| panic!("{image}: {e:?}"));
+            let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+            assert!(html.contains("\"symbol:add\":["), "{html}");
+        }
+    }
+}
+
+#[test]
+fn an_address_beside_a_component_with_a_symbol_carries_no_symbol_table() {
+    let source = r#"component App:
+  state shown = "/a.svg"
+  action step:
+    shown = "/b.svg"
+  view:
+    column:
+      Mark(name="symbol:add")
+      button "Step" press=step
+      image shown alt=""
+component Mark(name: string):
+  view:
+    image name alt=""
+"#;
+    let (_temp, mut request) = crate::regressions_tests::fixture(source);
+    request.development = false;
+    let site = crate::prepare(&request).unwrap();
+    let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+    assert!(!html.contains("$symbols"), "{html}");
+}
+
+#[test]
 fn refusal_fields_do_not_select_startup_or_symbol_helpers() {
     let source = catalogue();
     for field in ["error", MARKER, ICON] {
@@ -29,8 +127,14 @@ fn refusal_fields_do_not_select_startup_or_symbol_helpers() {
         let site = crate::prepare(&build).unwrap();
         let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
         assert!(html.contains("function startupBoundary("), "{field}");
-        assert!(!html.contains(MARKER), "{field}");
+        // The document starts its own request. A field adds no second script.
+        assert_eq!(html.matches(MARKER).count(), 1, "{field}");
         assert!(!html.contains("const $symbols="), "{field}");
+        let (_temp, mut build) = crate::regressions_tests::fixture(&declare(SMALL, field));
+        build.development = false;
+        let site = crate::prepare(&build).unwrap();
+        let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+        assert!(!html.contains(MARKER), "small page: {field}");
     }
 }
 
@@ -91,13 +195,15 @@ fn refusal_fields_in_published_sites() {
                 r#"a"quoted\field"#,
                 &"é".repeat(64),
                 &"🍐".repeat(32),
+                "/error/code",
+                "/errors/0/*}refusal-path*/</script>",
             ] {
                 let out = temp.path().join(sites.len().to_string());
                 let mut build = crate::tests::options(&app, &out);
                 build.development = development;
                 let declared = declare(source, field);
                 let site = if field == "</script>" {
-                    // The grammar rejects slashes. Exercise the publisher through a compiled plan.
+                    // A name with a slash is refused. Exercise the publisher through a compiled plan.
                     assert!(contract::compile(&declared).is_err());
                     fs::write(&entry, declare(source, "placeholder")).unwrap();
                     let mut census = crate::census::Census::default();
@@ -128,6 +234,190 @@ fn refusal_fields_in_published_sites() {
     assert!(status.success());
 }
 
+#[test]
+fn string_calls_on_state_props_or_rows_cannot_prove_a_constant_target() {
+    for source in [
+        r#"component App:
+  state part = "de,tails"
+  action change:
+    part = "other"
+  view:
+    column:
+      button "Details" aria-controls="details" press=change
+      text "Info" id=(part.split(",").join(""))
+"#,
+        r#"component App:
+  view:
+    column:
+      Target(part="de,tails")
+      Target(part="other")
+component Target(part: string):
+  view:
+    column:
+      button "Details" aria-controls="details"
+      text "Info" id=(part.split(",").join(""))
+"#,
+        r#"component App:
+  view:
+    column:
+      for part, i in ["de,tails", "other"] key=i:
+        column:
+          button "Details" aria-controls="details"
+          text "Info" id=(part.split(",").join(""))
+"#,
+    ] {
+        let (_temp, mut request) = crate::regressions_tests::fixture(source);
+        for development in [false, true] {
+            request.development = development;
+            let result = crate::build_unmeasured(&request);
+            assert_eq!(result.exit_code, 1, "{source}");
+            assert!(
+                result.findings.iter().any(|d| d.id == "web.static-required"
+                    && d.message.contains(r#"id reference "details""#)
+                    && d.message.contains("matches target sites []")),
+                "{source}\n{:?}",
+                result.findings
+            );
+        }
+    }
+}
+
+const SHARED_REFERENCE: &str = r#"component App:
+  state current = "front"
+  view:
+    column:
+      for name in ["back"] key=name:
+        text name id=name
+      Field(label="back")
+      Field(label=current)
+
+component Field(label: string):
+  view:
+    column:
+      input aria-labelledby=label
+"#;
+
+#[test]
+fn shared_references_require_a_rendered_target_for_each_call() {
+    let forwarded = SHARED_REFERENCE.replace(
+        "      input",
+        "      Inner(label=label)\ncomponent Inner(label: string):\n  view:\n    column:\n      input",
+    );
+    let missing_key = SHARED_REFERENCE.replace(
+        "      Field(label=current)",
+        "      for other in [\"front\"] key=other:\n        Field(label=other)",
+    );
+    let choice = SHARED_REFERENCE.replace(
+        "aria-labelledby=label",
+        "aria-labelledby=(label == \"back\" ? \"back\" : \"front\")",
+    );
+    let input = "input aria-labelledby=label";
+    for (source, expected) in [
+        (SHARED_REFERENCE, input),
+        (&forwarded, input),
+        (&missing_key, input),
+        (&choice, "aria-labelledby"),
+    ] {
+        let (_temp, mut request) = crate::regressions_tests::fixture(source);
+        for development in [false, true] {
+            request.development = development;
+            let error = crate::regressions_tests::refused(&request, "id reference is not constant");
+            let range = error.range.unwrap();
+            assert_eq!(&source[range.start..range.end], expected);
+        }
+    }
+}
+
+fn shared_page(source: &str, development: bool) -> String {
+    let (_temp, mut request) = crate::regressions_tests::fixture(source);
+    request.development = development;
+    let site = crate::prepare(&request).unwrap_or_else(|err| panic!("{source}\n{err:?}"));
+    String::from_utf8(site.files["index.html"].clone()).unwrap()
+}
+
+#[test]
+fn unwritten_state_can_name_a_unique_target_in_each_call() {
+    let initial_match = SHARED_REFERENCE
+        .replace(
+            "Field(label=\"back\")\n      Field(label=current)",
+            "Field(label=current)\n      Field(label=\"back\")",
+        )
+        .replace("[\"back\"]", "[\"back\", \"front\"]");
+    check_labels(&initial_match);
+}
+
+fn check_labels(source: &str) {
+    let html = shared_page(source, false);
+    assert!(!html.contains("<script"));
+    for name in ["front", "back"] {
+        for attr in ["id", "aria-labelledby"] {
+            assert_eq!(html.matches(&format!(r#" {attr}="{name}""#)).count(), 1);
+        }
+    }
+}
+
+#[test]
+fn a_keyed_row_can_share_the_document_with_component_labels() {
+    let source = SHARED_REFERENCE
+        .replace("[\"back\"]", "[\"other\"]")
+        .replace("label=current", "label=\"front\"")
+        .replace("      input", "      text label id=label\n      input");
+    check_labels(&source);
+    let duplicate = source.replace("[\"other\"]", "[\"front\"]");
+    let (_temp, mut request) = crate::regressions_tests::fixture(&duplicate);
+    request.development = false;
+    crate::regressions_tests::refused(&request, "declared more than once");
+}
+
+#[test]
+fn keyed_alert_references_include_generated_targets() {
+    let source = SHARED_REFERENCE
+        .replace(
+            "        text name id=name",
+            r#"        dialog role="alertdialog":
+          text "Title"
+          text "Message"
+          button "Close""#,
+        )
+        .replace("input aria-labelledby=label", "text label");
+    for development in [false, true] {
+        let html = shared_page(&source, development);
+        let body = html.split("<script").next().unwrap();
+        for attr in ["aria-labelledby", "aria-describedby"] {
+            let (_, value) = body.split_once(&format!(r#"{attr}=""#)).unwrap();
+            let name = value.split('"').next().unwrap();
+            assert_eq!(body.matches(&format!(r#" id="{name}""#)).count(), 1);
+        }
+    }
+}
+
+#[test]
+fn static_references_follow_only_reachable_arguments_and_keep_row_keys() {
+    let other_prop = SHARED_REFERENCE
+        .replace("label=current", "label=\"back\"")
+        .replace("Field(label=", "Field(hint=current, label=")
+        .replace("Field(label:", "Field(hint: string, label:")
+        .replace("      input", "      text hint\n      input");
+    let row = SHARED_REFERENCE.replace(
+        "      Field(label=\"back\")\n      Field(label=current)",
+        "        Field(label=name)\n        Field(label=name)",
+    );
+    let same = SHARED_REFERENCE.replace(
+        "label=current",
+        "label=(current == \"back\" ? \"back\" : \"back\")",
+    );
+    let unused = SHARED_REFERENCE.replace(
+        "Field(label=current)",
+        "if false:\n        Field(label=current)",
+    );
+    for (source, count) in [(other_prop, 2), (row, 2), (same, 2), (unused, 1)] {
+        let html = shared_page(&source, false);
+        assert_eq!(html.matches(r#"aria-labelledby="back""#).count(), count);
+        assert_eq!(html.matches(r#" id="back""#).count(), 1);
+        assert!(!html.contains("<script"));
+    }
+}
+
 /// A combobox names its conditional listbox and computes its active option. Both refusals name
 /// the manifest key that resolves them in the browser, and the same source publishes with it.
 #[test]
@@ -150,4 +440,201 @@ fn dynamic_id_references_name_mounted_references() {
     .unwrap();
     let result = crate::build(&request);
     assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+}
+
+#[test]
+fn the_notfound_refusal_says_whether_the_compiler_wrote_the_route() {
+    use crate::regressions_tests::{fixture, refused};
+
+    for (notfound, message, fix) in [
+        (
+            "",
+            "The notfound route the compiler adds needs build-time rendering",
+            "Add `notfound render=build` to the routes table",
+        ),
+        (
+            "  notfound",
+            "Authored notfound route needs build-time rendering",
+            "Declare notfound with render=build and a static view",
+        ),
+    ] {
+        // A parameter selects pattern documents. A snapshot forces literal documents.
+        for pattern in [r#"  item "/items/:id" render=request"#, ""] {
+            let source = format!(
+                r#"routes nav:
+  home "/" render=build
+{pattern}
+{notfound}
+component App:
+  view:
+    main navigationKey=`${{top(nav).id}}`:
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${{e.id}}`:
+          text "Home"
+"#
+            );
+            let (_temp, request) = fixture(&source);
+            if pattern.is_empty() {
+                fs::write(
+                    request.app.join("app.json"),
+                    r#"{"app":{"id":"dev.exact.test","name":"Test"},"web":{"url_states":["/"],"snapshots":{}}}"#,
+                )
+                .unwrap();
+            }
+            let error = refused(&request, "notfound");
+            assert_eq!(error.message, message, "{source}");
+            assert_eq!(error.fixes[0].title, fix, "{source}");
+        }
+    }
+}
+
+#[test]
+fn a_stack_root_without_a_navigate_handler_publishes_its_live_rows() {
+    let about = "  about \"/about\" render=build\n";
+    for (route, action, button) in [
+        ("", "", ""),
+        (about, "", ""),
+        (
+            about,
+            "  action open:\n    nav = go(nav, \"/about\")\n",
+            "          button \"About\" press=open\n",
+        ),
+    ] {
+        let source = format!(
+            r#"routes nav:
+  home "/" render=build
+{route}  notfound render=build
+component App:
+  state n = 0
+  action add:
+    n = n + 1
+{action}  view:
+    main navigationKey=`${{top(nav).id}}`:
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${{e.id}}`:
+          button press=add testId="add":
+            text `Count ${{n}}`
+{button}"#
+        );
+        let (_temp, mut request) = crate::regressions_tests::fixture(&source);
+        request.development = false;
+        let site = crate::prepare(&request).unwrap_or_else(|e| panic!("{e:?}\n{source}"));
+        let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+        assert!(html.contains("Count 0"), "{html}");
+        assert!(!html.contains("navigationKey") && !html.contains("navigationBack"));
+        if route.is_empty() {
+            assert!(
+                !html.contains("data-route-pane"),
+                "The only visit stays visible"
+            );
+        } else {
+            let detail = std::str::from_utf8(&site.files["about/index.html"]).unwrap();
+            assert_eq!(
+                detail.matches("data-route-pane inert").count(),
+                1,
+                "{source}"
+            );
+        }
+    }
+}
+
+/// An `outlet` puts each page under a test of its route's name. A page still covers the one
+/// below it when no action goes back, when the app loads a list, and on a nested address.
+#[test]
+fn an_outlet_covers_the_page_below_without_a_back_action() {
+    let push = "  action open:\n    nav = push(nav, \"/far\")\n";
+    let list = "source items() -> number[]:\n  url \"https://items.example/items.json\"\n";
+    let rows = "      for item in rows key=item:\n        text `${item}`\n";
+    for (source_decl, resource, action, button, body) in [
+        ("", "", push, "      button \"Open\" press=open\n", ""),
+        (
+            list,
+            "  resource rows = items() as shape number[]\n",
+            push,
+            "      button \"Open\" press=open\n",
+            rows,
+        ),
+        ("", "", "", "", ""),
+    ] {
+        let source = format!(
+            r#"routes nav:
+  home "/" Home render=build
+    far "/far" Far render=build
+  notfound render=build
+{source_decl}component App:
+{resource}{action}  view:
+    column:
+{button}{body}      outlet
+component Home:
+  state count = 0
+  action more:
+    count = count + 1
+  view:
+    column:
+      button "More" press=more
+      text `Count ${{count}}`
+component Far:
+  view:
+    column:
+      text "Far"
+"#
+        );
+        let (_temp, mut request) = crate::regressions_tests::fixture(&source);
+        request.development = false;
+        let site = crate::prepare(&request).unwrap_or_else(|e| panic!("{e:?}\n{source}"));
+        let home = std::str::from_utf8(&site.files["index.html"]).unwrap();
+        assert!(home.contains("Count 0"), "{home}");
+        if !action.is_empty() {
+            assert!(home.contains("[data-route-pane]{"), "{home}");
+            let far = std::str::from_utf8(&site.files["far/index.html"]).unwrap();
+            assert_eq!(far.matches("data-route-pane inert").count(), 1, "{far}");
+        }
+    }
+}
+
+/// The same holds for a page of a tab, a page that a timer opens, a loop with a text key and
+/// an action that writes a state after it opens a page.
+#[test]
+fn a_stack_that_only_grows_covers_the_page_below() {
+    let app = |tab: &str, body: &str, view: &str| {
+        format!(
+            "routes nav:\n  {tab}home \"/\" Home render=build\n  far \"/far\" Far render=build\n  \
+             notfound Far render=build\n\
+             component App:\n  state on = false\n{body}  view:\n    column:\n{view}\
+             component Home:\n  view:\n    column:\n      text \"Home\"\n\
+             component Far:\n  view:\n    column:\n      text \"Far\"\n"
+        )
+    };
+    let push = "  action open:\n    nav = push(nav, path(\"far\"))\n";
+    let button = "      button \"Open\" press=open\n      outlet\n";
+    let timer = format!("{push}  task go when top(nav).name == \"home\":\n    after(500, open)\n");
+    let twice = format!("{push}    on = true\n");
+    let shown =
+        "      button \"Open\" press=open\n      text (on ? \"On\" : \"Off\")\n      outlet\n";
+    let keyed = r#"routes nav:
+  home "/" render=build
+  far "/far" render=build
+  notfound render=build
+component App:
+  action open:
+    nav = push(nav, "/far")
+  view:
+    main navigationKey=`${top(nav).id}`:
+      button "Open" press=open
+      for e in stack(nav) key=`${e.id}`:
+        column navigationKey=`${e.id}`:
+          text e.name
+"#;
+    for source in [
+        app("tab ", push, button),
+        app("", &timer, "      outlet\n"),
+        app("", &twice, shown),
+        keyed.to_string(),
+    ] {
+        let (_temp, mut request) = crate::regressions_tests::fixture(&source);
+        request.development = false;
+        let site = crate::prepare(&request).unwrap_or_else(|e| panic!("{e:?}\n{source}"));
+        let home = std::str::from_utf8(&site.files["index.html"]).unwrap();
+        assert!(home.contains("[data-route-pane]{"), "{source}\n{home}");
+    }
 }

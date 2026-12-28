@@ -6,14 +6,27 @@ extension SessionView {
   @inline(__always) private func applyWindowScheme<T>(_ argument: T) {}
   @inline(__always) private func replaceTextCommand<T>(_ batch: T) -> Bool { false }
   @inline(__always) private func openURLCommand<T>(_ batch: T) {}
-  @inline(__always) private func selectRange<T>(_: T) {}
+  @inline(__always) private func showPicker<T>(_: T) {}
+  @inline(__always) private func selectRange<T, U>(_: T, _: U) {}
+  @inline(__always) private func commitRange<T>(_: T) {}
   @inline(__always) private func revealElement<T>(_ batch: T) {}
+  @inline(__always) private func followReveal<T>(_ batch: T) -> Bool { false }
+  @inline(__always) private func seekAudio<T>(_ batch: T) {}
+  @inline(__always) private func seekVideo<T>(_ batch: T) {}
+  @inline(__always) private func floatVideo<T>(_: T?) {}
+  @inline(__always) private func documentCommand<T>(_: UInt32, _: T) {}
 
   @discardableResult
   func applyFieldCommands(_ owner: UnsafeMutableRawPointer, _ ack: ExactSceneAcknowledgement?)
     -> Bool
   {
     guard session == owner else { return false }
+    return applyFieldCommands(owner, fieldCommands(owner, ack))
+  }
+
+  func fieldCommands(_ owner: UnsafeMutableRawPointer, _ ack: ExactSceneAcknowledgement?)
+    -> ArraySlice<(UInt32, UInt32)>
+  {
     // Responder changes may reenter the host. Finish borrowing Core first.
     var commands: [(UInt32, UInt32)] = []
     let receive: @convention(c) (UnsafeMutableRawPointer?, UInt32, UInt32) -> Void = {
@@ -23,10 +36,20 @@ extension SessionView {
       if var ack { return acknowledgeFieldCommands(owner, &ack, buffer, receive) }
       return takeFieldCommands(owner, buffer, receive)
     }
+    return commands[...]
+  }
+
+  func applyFieldCommands(
+    _ owner: UnsafeMutableRawPointer, _ commands: ArraySlice<(UInt32, UInt32)>
+  )
+    -> Bool
+  {
     var sharing = shareCommands(self)
     var explicit = false
     var start = commands.startIndex
-    for (index, (kind, argument)) in commands.enumerated() {
+    let unsettled = unsettledFields(self)
+    for index in commands.indices {
+      let (kind, argument) = commands[index]
       guard session == owner else { return true }
       let batch = commands[start...index]
       switch kind {
@@ -34,11 +57,22 @@ extension SessionView {
       case 2, 3, 60:
         explicit = true
         applyEditorCommand(kind, argument)
-      case 16...47, 56, Float.leastNormalMagnitude.bitPattern...: revealElement(batch)
+        applySurfaceCommand(self, kind, argument)
+      case 16...47, 56, 101, Float.leastNormalMagnitude.bitPattern...:
+        if !followReveal(batch) { revealElement(batch) }
       case 65: explicit = replaceTextCommand(batch) || explicit
-      case 73: selectRange(batch.suffix(7))
-      case 48...52, 54, 55, 57, 58, 61...64, 67...72: continue
+      case 73: selectRange(batch, unsettled)
+      case 48...52, 54, 55, 57, 58, 61...64, 67...72, 80, 81, 90...97, 100, 102: continue
       case 59: openURLCommand(batch)
+      case 106: flashIndicators(self, argument)
+      case 107, 108: continue
+      case 109: showPicker(batch)
+      case 98: commitRange(batch)
+      case 84, 85: floatVideo(kind == 84 ? argument : nil)
+      case 89, 103: documentCommand(kind, argument)
+      case 82:
+        seekAudio(batch)
+        seekVideo(batch)
       default: sharing.apply(self, kind, argument)
       }
       start = index + 1
@@ -46,6 +80,12 @@ extension SessionView {
     return explicit
   }
 }
+
+@inline(__always) private func unsettledFields(_: some UIView) -> Set<UInt32> { [] }
+
+@inline(__always) private func applySurfaceCommand(_: some UIView, _: UInt32, _: UInt32) {}
+
+@inline(__always) private func flashIndicators<T>(_: T, _: UInt32) {}
 
 private struct NoShareCommands {
   @inline(__always) func apply(_: SessionView, _: UInt32, _: UInt32) {}

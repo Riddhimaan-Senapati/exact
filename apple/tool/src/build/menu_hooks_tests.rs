@@ -12,6 +12,15 @@ fn tier2_hooks_keep_standalone_glyph_text_interactive_and_control_labels_non_int
         !plain.contains("UIContextMenuInteraction") && !plain.contains("UIEditMenuInteraction")
     );
 
+    let mut selected = String::new();
+    swift_hooks::SwiftHooks {
+        tier2_text: true,
+        selected_labels: true,
+        ..Default::default()
+    }
+    .emit(&mut selected);
+    assert!(selected.contains("if showsSelection(view) { return false }"));
+
     let mut tier2 = String::new();
     swift_hooks::SwiftHooks {
         tier2_text: true,
@@ -38,10 +47,10 @@ fn menu_interaction_predicate_only_scans_when_a_provider_is_selected() {
             ..Default::default()
         };
         let mut no_menus = String::new();
-        hooks.select_menus(&mut no_menus, &mut sources, true, false, false, false);
+        hooks.select_menus(&mut no_menus, &mut sources, true, false, false);
         assert!(sources.is_empty() && !no_menus.contains("settleBarSelection"));
         assert!(no_menus.contains("func bindButtonMenu"));
-        hooks.select_menus(&mut plain, &mut sources, false, true, false, false);
+        hooks.select_menus(&mut plain, &mut sources, false, true, false);
         assert!(!plain.contains("BarPop"));
         assert_eq!(
             sources,
@@ -49,7 +58,11 @@ fn menu_interaction_predicate_only_scans_when_a_provider_is_selected() {
         );
         let mut routed = String::new();
         sources.clear();
-        hooks.select_menus(&mut routed, &mut sources, true, true, false, false);
+        hooks.images = true;
+        hooks.select_menus(&mut routed, &mut sources, true, true, false);
+        hooks.images = false;
+        assert!(routed.contains("host.buttonSymbol"));
+        assert!(!plain.contains("host.buttonSymbol"));
         assert!(routed.contains("BarPop.settle(host, accepted)"));
         for file in ["BarMenu.swift", "BarSelection.swift", "ButtonMenu.swift"] {
             assert!(sources.iter().any(|s| s.ends_with(file)), "{file}");
@@ -72,7 +85,7 @@ fn menu_interaction_predicate_only_scans_when_a_provider_is_selected() {
             ("context_menus", |h, _| {
                 let mut reg = String::new();
                 let mut srcs = Vec::new();
-                h.select_menus(&mut reg, &mut srcs, false, true, true, false);
+                h.select_menus(&mut reg, &mut srcs, false, true, true);
             }),
         ];
         for (name, enable) in cases {
@@ -98,6 +111,27 @@ fn menu_interaction_predicate_only_scans_when_a_provider_is_selected() {
 }
 
 #[test]
+fn link_menus_use_drag_parameters_only_with_an_offer() {
+    for menu_interactions in [false, true] {
+        for drag_links in [false, true] {
+            let mut links = String::new();
+            swift_hooks::SwiftHooks {
+                hrefs: true,
+                menu_interactions,
+                drag_links,
+                ..Default::default()
+            }
+            .emit(&mut links);
+            assert_eq!(
+                links.matches("func linkLiftParameters(").count(),
+                usize::from(menu_interactions || drag_links)
+            );
+            assert_eq!(links.contains("UIDragPreviewParameters"), drag_links);
+        }
+    }
+}
+
+#[test]
 fn filled_button_without_effects_omits_visual_style_and_disabled_styled_selects_it() {
     let plain = contract::compile(
         "component App:\n  view:\n    button buttonStyle=\"filled\":\n      text \"Save\"\n",
@@ -109,4 +143,246 @@ fn filled_button_without_effects_omits_visual_style_and_disabled_styled_selects_
     .unwrap();
     assert!(!crate::selection::visual_effects(&plain));
     assert!(crate::selection::visual_effects(&styled_disabled));
+}
+
+#[test]
+fn a_pressable_box_that_can_be_disabled_selects_its_fade() {
+    for (button, fades) in [
+        (r##"background-color="#06f" disabled=true"##, true),
+        (r##"background-color="#06f""##, false),
+        ("disabled=true", false),
+    ] {
+        let source =
+            format!("component App:\n  view:\n    button {button}:\n      text \"Save\"\n");
+        let plan = contract::compile(&source).unwrap();
+        assert_eq!(swift_hooks::fades_disabled(&plan), fades, "{button}");
+    }
+}
+
+#[test]
+fn invoker_code_is_selected_independently_of_dialogs() {
+    for (button, target, selected) in [
+        ("", "dialog", false),
+        (r#"commandfor="m""#, "dialog", true),
+        (r#"popovertarget="m""#, r#"column popover="auto""#, true),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  view:
+    column:
+      button "Go" {button}
+      {target} id="m":
+        text "Contents"
+"#
+        ))
+        .unwrap();
+        let mut archive = CoreArchivePlan {
+            target: "aarch64-apple-ios".into(),
+            catalogue: "rust-native".into(),
+            piece: "session".into(),
+            ..Default::default()
+        };
+        archive
+            .emit_links(&plan, false, Some(true), &mut Default::default())
+            .unwrap();
+        let args = core_archive_recipe("out", &archive, Some("links.rs")).unwrap();
+        assert_eq!(
+            args.iter().any(|s| s.contains("exact_invokers")),
+            selected,
+            "{button}"
+        );
+    }
+}
+
+#[test]
+fn a_header_default_needs_no_button_face() {
+    let editor = include_str!("../../tests/navigation_forms/back_guards.contract");
+    for enabled in [false, true] {
+        let plain = editor.replace(r#" -exact-return-presses="default""#, "");
+        let plan = contract::compile(if enabled { editor } else { &plain }).unwrap();
+        let mut hooks = swift_hooks::SwiftHooks {
+            button: true,
+            ..Default::default()
+        };
+        hooks.select_chrome_extras(true, &plan, false, &mut Vec::new());
+        let mut links = String::new();
+        hooks.emit(&mut links);
+        assert_eq!(links.contains("item.style = .prominent"), enabled);
+        assert!(!links.contains("ButtonFaceOverride.borderedProminent"));
+    }
+}
+
+/// Contract accepts the role in a stack that the app walks itself, so a release links its button.
+#[test]
+fn a_header_button_with_a_role_is_linked_for_any_routes() {
+    let editor = r#"routes nav:
+  home "/"
+component App:
+  action finish:
+    nav = back(nav)
+  view:
+    main navigationKey=`${top(nav).id}`:
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}`:
+          header:
+            text "Editor" role="heading"
+            button press=finish aria-label="Done" -exact-button-role="confirm"
+"#;
+    for (source, linked) in [
+        (editor.to_owned(), true),
+        (
+            editor.replace(r#" -exact-button-role="confirm""#, " width=44 height=44"),
+            false,
+        ),
+    ] {
+        let plan = contract::compile(&source).unwrap();
+        assert!(crate::selection::navigation_chrome(&plan) == linked && plan.router.is_some());
+        let mut hooks = swift_hooks::SwiftHooks::default();
+        hooks.select_chrome_extras(true, &plan, false, &mut Vec::new());
+        assert_eq!(hooks.header_default, linked);
+    }
+}
+
+#[test]
+fn a_paragraph_that_owns_its_selection_takes_touches() {
+    for (source, owns) in [
+        ("text user-select=\"text\":\n      text \"Run\"", true),
+        ("text \"Run\" user-select=\"text\"", false),
+    ] {
+        let plan = contract::compile(&format!("component App:\n  view:\n    {source}\n")).unwrap();
+        let mut hooks = swift_hooks::SwiftHooks::default();
+        let sources = &mut Vec::new();
+        swift_hooks::window_hooks::attach_effect_hosts(&mut hooks, &plan, false, false, sources);
+        let mut out = String::new();
+        hooks.emit(&mut out);
+        let label = if owns {
+            " && !showsSelection(view)"
+        } else {
+            ""
+        };
+        let expected = format!(
+            "func isNonInteractiveTextView(_ view: UIView) -> Bool {{ view is UILabel{label} }}"
+        );
+        assert!(out.contains(&expected), "{source}");
+    }
+}
+
+#[test]
+fn a_symbol_in_a_paragraph_selects_its_room() {
+    let hints = |parent: &str| {
+        let source = format!(
+            "component App:\n  view:\n    {parent}:\n      text \"Uses \"\n      image \"symbol:star\" width=12 height=10 aria-hidden=true\n"
+        );
+        crate::selection::native_hints(&contract::compile(&source).unwrap())
+    };
+    assert!(hints("text") && !hints("row"));
+}
+
+#[test]
+fn only_axis_requests_link_the_bar_axis_setter() {
+    let source = include_str!("../../tests/duo_panes/axis/app.contract");
+    let plain = source
+        .replace(r#" -exact-bar-axis="horizontal-only""#, "")
+        .replace(
+            r#" -exact-bar-axis=(reset ? "automatic" : "vertical-preferred")"#,
+            "",
+        );
+    for (source, linked) in [(source, true), (plain.as_str(), false)] {
+        let plan = contract::compile(source).unwrap();
+        let mut hooks = swift_hooks::SwiftHooks::default();
+        hooks.select_chrome_extras(true, &plan, false, &mut Vec::new());
+        let mut links = String::new();
+        hooks.emit(&mut links);
+        assert_eq!(links.contains("item.axisBehavior ="), linked);
+    }
+}
+
+fn menu_plan(container: &str, other_list: bool, preview: bool) -> exact_plan::Plan {
+    let other = if other_list {
+        r#"
+      list listStyle="inset-grouped":
+        section:
+          row:
+            text "Other""#
+    } else {
+        ""
+    };
+    let marker = if preview { "contextPreview=true" } else { "" };
+    let indent = "  ".repeat(container.lines().count());
+    contract::compile(&format!(
+        r#"component App:
+  state count = 0
+  action aim:
+    count = count + 1
+  view:
+    column:
+      {container}
+      {indent}link href="/" contextmenu=aim contextPopover="actions":
+      {indent}  text "Open"{other}
+      column id="actions" popover="auto" role="menu":
+        button appearance="none" {marker} press=aim:
+          text "Preview"
+"#
+    ))
+    .unwrap()
+}
+
+#[test]
+fn only_links_in_rows_select_the_row_preview() {
+    for (container, other, row) in [
+        ("column:", false, false),
+        ("column:", true, false),
+        ("list:\n        row:", false, true),
+        (
+            r#"list listStyle="inset-grouped":
+        section:
+          row:"#,
+            false,
+            true,
+        ),
+    ] {
+        for preview in [false, true] {
+            let plan = menu_plan(container, other, preview);
+            for appearance in [false, true] {
+                let mut config = CoreArchivePlan::default();
+                config.uikit.bar_menus = true;
+                let mut hooks = swift_hooks::SwiftHooks {
+                    alerts: true,
+                    hrefs: true,
+                    appearance,
+                    ..Default::default()
+                };
+                let mut out = String::new();
+                let mut sources = Vec::new();
+                hooks.select_plan_chrome(&mut out, &mut sources, &plan, &mut config, false, false);
+                let linked = |name: &str| sources.iter().any(|path| path.ends_with(name));
+                assert!(linked("LinkMenu.swift"));
+                assert_eq!(linked("LinkContentPreview.swift"), preview);
+                assert_eq!(linked("RowPreview.swift"), row, "{container}");
+                assert_eq!(out.contains("func independentPaint("), row && !appearance);
+            }
+        }
+    }
+}
+
+#[test]
+fn only_a_back_title_links_its_reader() {
+    let source = include_str!("../../tests/navigation/bar_options.contract");
+    let plain = source.replace(r#" navigationBackDisplay="text""#, "");
+    let automatic = source.replace(r#"="text""#, r#"="automatic""#);
+    let choice = source.replace(r#"="text""#, r#"=(draft == "" ? "automatic" : "text")"#);
+    for (source, linked) in [
+        (source, true),
+        (&plain, false),
+        (&choice, true),
+        (&automatic, false),
+    ] {
+        let plan = contract::compile(source).unwrap();
+        assert_eq!(crate::selection::navigation_chrome(&plan), linked);
+        let mut hooks = swift_hooks::SwiftHooks::default();
+        hooks.select_chrome_extras(true, &plan, false, &mut Vec::new());
+        let mut links = String::new();
+        hooks.emit(&mut links);
+        assert_eq!(links.contains("decodeChromeItemSpec(host"), linked);
+    }
 }

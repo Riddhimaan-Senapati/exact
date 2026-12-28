@@ -1,5 +1,6 @@
 //! Sample every early control before delivering the ordered replay.
 use super::{compact_parts, facts, pick, Hooks};
+use crate::control_emission::optional;
 
 impl Hooks {
     pub(super) fn ordered_adoption(&self) -> Result<String, String> {
@@ -15,11 +16,9 @@ impl Hooks {
         let closed = self.closed();
         let sampled = [(closed.is_some(), "!disabled"), (!all_read, "reader")];
         let sampled = facts::tested(&sampled, "&&", "");
-        let input = if self.input {
-            format!("if(input){{const out=controlSend(n,'input',p,input);if(out!=='CommitRefused'&&n._hold===p&&{}){{n._hold=false;controlRepair(n);}}}}",self.accepted_input())
-        } else {
-            String::new()
-        };
+        let input = optional(self.input, || {
+            format!("if(input){{{}const out=controlSend(n,'input',p,input);if(out!=='CommitRefused'&&n._hold===p&&{}){{n._hold=false;controlRepair(n);}}}}", self.early_start(), self.accepted_input())
+        });
         let change = pick(
             self.change,
             "if(change&&!held)controlSend(n,'change',p,change);",
@@ -43,18 +42,16 @@ impl Hooks {
                 ("capture", &capture),
                 (
                     "disabled",
-                    &closed.map_or_else(String::new, |closed| {
-                        format!("disabled=n.matches('{closed}'),")
-                    }),
+                    &closed
+                        .as_ref()
+                        .map_or_else(String::new, |closed| format!("disabled={closed},")),
                 ),
                 ("or-disabled", pick(closed.is_some(), "||disabled")),
                 (
                     "samples",
-                    &if self.presses {
+                    &optional(self.presses, || {
                         format!("{sampled}readers.set(n,{{p,run:deliver}});")
-                    } else {
-                        String::new()
-                    },
+                    }),
                 ),
                 ("remember", self.remember_restoration()),
                 ("reader", pick(!all_read, ",reader=n._input||n._change")),

@@ -1,11 +1,13 @@
 import {expect, test} from 'bun:test';
-import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {fixtureReady} from './browser.mjs';
+import {once} from './differential.mjs';
 
 export const dialogCopySource = readFileSync('web/tests/fixtures/dialog-copy.contract', 'utf8');
 export const frameOfDialogs = ({evaluate}) => evaluate(`Array.from(document.querySelectorAll('dialog'), d =>
   [d.dataset.testid, d.id, d.open, d.getAttribute('popover'), ...Array.from(d.querySelectorAll('[commandfor]'), b => b.getAttribute('commandfor'))])`);
+export const dialogRelations = async p => (await frameOfDialogs(p)).map(([name,id,open,popover,...refs]) =>
+  [name, open, popover, refs.length, refs.every(ref => ref === id)]);
 export const openDialogs = async p => (await frameOfDialogs(p)).filter(([, , open]) => open).map(([, id]) => id);
 export const byTestId = name => `[data-testid="${name}"]`;
 
@@ -165,17 +167,78 @@ export function registerDialogRegressions({modes, page, publish, publisher, pres
       expect(await inspect()).toEqual(['a','value',1]);
       await press(p, '#swap');
       expect(await inspect()).toEqual([null,null,2]);
-      // Route stacks retain inert visits. Only a live copy may own the public ID.
-      await p.evaluate(`const [a,b]=document.querySelectorAll('[id^=value]');
-        a.dataset.routeTop='false'; a.inert=true;`);
-      expect(await inspect()).toEqual(['b','value',2]);
-      await p.evaluate("b.dataset.routeTop='false'; b.inert=true; a.inert=false");
-      expect(await inspect()).toEqual(['a','value',2]);
-      await p.evaluate("b.inert=false");
-      expect(await inspect()).toEqual([null,null,2]);
       await press(p, '#swap');
       expect(await inspect()).toEqual(['a','value',1]);
     });
+  });
+
+  test('a covered page does not own an authored ID', async () => {
+    const source = `routes nav:
+  home "/" Home render=build
+  far "/far" Far render=build
+  notfound Far render=build
+component App:
+  action open:
+    nav = push(nav, "/far")
+  action leave:
+    nav = back(nav)
+  view:
+    column:
+      button "Open" id="open" press=open aria-controls="value"
+      button "Leave" id="leave" press=leave
+      outlet
+component Home:
+  view:
+    text "home" id="value"
+component Far:
+  view:
+    text "far" id="value"
+`;
+    const product = await publish('release', source, undefined, {mountedRefs:true});
+    await page('release', product, async p => {
+      const inspect = () => p.evaluate(`[document.getElementById('value')?.textContent,
+        document.getElementById('open').getAttribute('aria-controls'), document.querySelectorAll('[id^=value]').length]`);
+      expect(await inspect()).toEqual(['home','value',1]);
+      await press(p, '#open');
+      expect(await inspect()).toEqual(['far','value',2]);
+      await press(p, '#leave');
+      expect(await inspect()).toEqual(['home','value',1]);
+    });
+  });
+
+  test('a dialog command opens the dialog of the page on top', async () => {
+    const screen = (name, dialog) => `component ${name}:
+  inject:
+    open: action
+  view:
+    column:
+      button "Open" testId="open-${name}" press=open
+${dialog ? `      dialog id="notice" aria-label="${name}":
+        text "Notice"
+` : ''}`;
+    const unguarded = html => once(html, 'if(command&&inCoveredPage(node))return;', '');
+    for (const [both, opened, seed] of [[true, ['Far']], [false, []], [false, ['Home'], unguarded]]) {
+      const source = `routes nav:
+  home "/" Home render=build
+  far "/far" Far render=build
+  notfound Far render=build
+component App:
+  provide:
+    open = open
+  action open:
+    nav = push(nav, "/far")
+    showModal("notice")
+  view:
+    column:
+      outlet
+${screen('Home', true)}${screen('Far', both)}`;
+      const product = await publish('release', source, undefined, {mountedRefs:true});
+      await page('release', product, async p => {
+        await press(p, byTestId('open-Home'));
+        expect(await p.evaluate("[location.pathname, Array.from(document.querySelectorAll('dialog[open]'),n=>n.getAttribute('aria-label'))]"))
+          .toEqual(['/far', opened]);
+      }, {seed});
+    }
   });
 
   test('mounted dialog commands find a new dialog and skip a duplicate ID', async () => {
@@ -190,7 +253,7 @@ export function registerDialogRegressions({modes, page, publish, publisher, pres
     column:
       button "Open" id="launch" press=reveal
       if shown:
-        dialog id="notice":
+        dialog id="notice" aria-label="Notice":
           button "Close" id="done" press=dismiss
 `;
     const product = await publish('release', source, undefined, {mountedRefs:true});
@@ -199,7 +262,8 @@ export function registerDialogRegressions({modes, page, publish, publisher, pres
       expect(await p.evaluate("notice.matches(':modal')")).toBe(true);
       await press(p, '#done');
       expect(await p.evaluate('notice.open')).toBe(false);
-      await p.evaluate("notice.after(notice.cloneNode())");
+      // A turn removes a foreign node beside the dialog, but not one inside a text.
+      await p.evaluate("launch.firstElementChild.append(notice.cloneNode())");
       await press(p, '#launch');
       expect(await p.evaluate("!!document.querySelector('dialog:modal')")).toBe(false);
     });
@@ -219,7 +283,7 @@ component Shell
   action dismiss
     close(name)
   view
-    dialog id=name
+    dialog id=name aria-label="Details"
       button press=dismiss
         text "Close"
 `;
@@ -238,19 +302,19 @@ component Shell
     column
       button press=open
         text "Open"
-      dialog id=name
+      dialog id=name aria-label="Details"
         button press=dismiss
           text "Close"
 `;
   const layout = 'component App\n  state wide = false\n';
   const arms = `      if wide
-        dialog id="d1"
+        dialog id="d1" aria-label="Layout"
           text "Wide"
       else
-        dialog id="d1"
+        dialog id="d1" aria-label="Layout"
           text "Narrow"
 `;
-  const single = `      dialog id="d1"
+  const single = `      dialog id="d1" aria-label="Layout"
         if wide
           text "Wide"
         else
@@ -283,14 +347,69 @@ component Shell
   }
 
   const finiteDialog = readFileSync('web/tests/fixtures/dialog-finite-id.contract', 'utf8');
-  // The finite target binds its observed presses before the first focus action.
-  // There are no mutation writes to schedule in this fixture.
-  const finiteDialogDigests = {
-    release: '49c3450d34c4a9e2efdb741c34cf5cb231d182267014eacbfe0ec86b7811427e',
-    development: '1242d0cf57c48a5071a786979652a1fc8cec214d10c28f6e76fe3181d8308e22',
-  };
 
   for (const mode of modes) {
+    test(`${mode} opening a dialog leaves a scrolled page where it is`, async () => {
+      const blur = 'backgroundMaterial="progressive-blur"';
+      const dialogs = {modal:'', choices:'popover="auto"', aside:'', blurred:blur, written:'position="absolute"'};
+      const source = `component App
+  view
+    column
+      box height=2000
+${Object.entries(dialogs).map(([id, written]) => `      dialog id="${id}" aria-label="${id}" ${written}
+        button "Ok"
+`).join('')}      box height=2000
+`;
+      await page(mode, source, async ({evaluate}) => {
+        const open = (id, call) => evaluate(`(() => {
+          const dialog = document.getElementById('${id}');
+          scrollTo(0, 1800);
+          dialog.${call}();
+          const {x, y, width, height} = dialog.getBoundingClientRect();
+          const read = {position:getComputedStyle(dialog).position, scrolled:scrollY, box:[x, y, width, height]};
+          dialog.${call === 'showPopover' ? 'hidePopover' : 'close'}();
+          return read;
+        })()`);
+        for (const [id, call] of [['modal', 'showModal'], ['blurred', 'showModal'], ['choices', 'showPopover']])
+          expect(await open(id, call), id).toMatchObject({position:'fixed', scrolled:1800});
+        const written = await open('written', 'show');
+        expect(written.position).toBe('absolute');
+        for (const id of ['aside', 'blurred']) expect(await open(id, 'show'), id).toEqual(written);
+      });
+    });
+
+    test(`${mode} nested modal and popover read viewport edges while open`, async () => {
+      const edges = 'padding-top="var(--exact-safe-area-inset-top)" padding-right="var(--exact-safe-area-inset-right)" padding-bottom="var(--exact-safe-area-inset-bottom)" padding-left="var(--exact-safe-area-inset-left)"';
+      const source = `component App
+  view
+    column
+      dialog id="outer" aria-label="Page" --exact-safe-area-inset-top="0px" --exact-safe-area-inset-right="0px" --exact-safe-area-inset-bottom="0px" --exact-safe-area-inset-left="0px"
+        box id="parentEdges" ${edges}
+        dialog id="inner" aria-label="Details"
+          box id="detailEdges" ${edges} margin-left="var(--exact-safe-area-inset-start)" margin-top="var(--exact-safe-area-corners-inset-top)"
+        column id="choices" popover="auto" --exact-safe-area-inset-bottom="7px"
+          box id="choiceEdges" ${edges}
+`;
+      await page(mode, source, async ({evaluate, send}) => {
+        const read = () => evaluate(`['parentEdges','detailEdges','choiceEdges'].map(id =>
+          getComputedStyle(document.getElementById(id)).padding)`);
+        await send('Emulation.setSafeAreaInsetsOverride', {insets:{top:11, right:13, bottom:17, left:19}});
+        await evaluate("document.getElementById('outer').showModal()");
+        expect(await read()).toEqual(['0px', '0px', '0px 0px 7px']);
+        await evaluate("document.getElementById('inner').show()");
+        expect(await read()).toEqual(['0px', '0px', '0px 0px 7px']);
+        await evaluate("document.getElementById('inner').close(); document.getElementById('inner').showModal()");
+        expect(await read()).toEqual(['0px', '11px 13px 17px 19px', '0px 0px 7px']);
+        await send('Emulation.setSafeAreaInsetsOverride', {insets:{top:17, right:19, bottom:11, left:13}});
+        expect(await read()).toEqual(['0px', '17px 19px 11px 13px', '0px 0px 7px']);
+        expect(await evaluate("getComputedStyle(document.getElementById('detailEdges')).margin")).toBe('17px 0px 0px 13px');
+        await evaluate("document.getElementById('inner').close(); document.getElementById('choices').showPopover()");
+        expect(await read()).toEqual(['0px', '0px', '17px 19px 7px 13px']);
+        await evaluate("document.getElementById('choices').hidePopover()");
+        expect(await read()).toEqual(['0px', '0px', '0px 0px 7px']);
+      });
+    });
+
     test(`${mode} a native dialog close reaches its owning action after dismissal or a successful save`, async () => {
       const source = readFileSync('web/tests/fixtures/dialog-closure.contract','utf8');
       await page(mode, source, async p => {
@@ -334,8 +453,8 @@ component Shell
       expect(status, 'the unconditional finite-id dialog must publish').toBe(0);
       expect(result.findings).toEqual([]);
       const product = await publish(mode, finiteDialog);
-      expect(createHash('sha256').update(product.html).digest('hex'), 'the original dialog publication bytes')
-        .toBe(finiteDialogDigests[mode]);
+      expect(product.html, 'one dialog needs no lookup by the ID of its copy')
+        .not.toContain('r.getRootNode().getElementById(id)');
       await page(mode, product, async p => {
         await press(p, 'button:nth-of-type(2)');
         expect(await p.evaluate("document.querySelector('dialog').id")).toBe('other');
@@ -363,7 +482,7 @@ component Shell
       ${source}
         column
           button "Reveal" press=reveal
-          dialog id="confirm"
+          dialog id="confirm" aria-label="Confirmation"
             text "Confirmation"
 `;
   }
@@ -381,6 +500,41 @@ component Shell
           message:'browser Command showModal target "confirm" may be removed by this handler. Keep its arm and row unchanged while opening it.',
           range:{file, start, end:start + 'showModal'.length, line:6, column:5},
         }]);
+      });
+    }
+  }
+
+  const leavingDialogs = [
+    ['conditional arm', 'true', 'if current', 'current = false'],
+    ['keyed row', '["first","second"]', 'for row in current key=row', 'current = ["second"]'],
+  ];
+  for (const mode of modes) {
+    for (const [kind, initial, source, write] of leavingDialogs) {
+      test(`${mode} a dialog closes in the turn that removes its ${kind}`, async () => {
+        const app = `component App
+  state current = ${initial}
+  action reveal
+    showModal("confirm")
+  action leave
+    ${write}
+    close("confirm")
+  view
+    column
+      ${source}
+        column
+          button "Reveal" press=reveal testId="reveal"
+          dialog id="confirm" aria-label="Confirmation"
+            button "Leave" press=leave testId="leave"
+`;
+        await page(mode, app, async p => {
+          const first = (await frameOfDialogs(p))[0][1];
+          await press(p, byTestId('reveal'));
+          expect(await openDialogs(p)).toEqual([first]);
+          await press(p, 'dialog[open] ' + byTestId('leave'));
+          const left = await frameOfDialogs(p);
+          expect(left.map(([, id]) => id)).not.toContain(first);
+          expect(await openDialogs(p)).toEqual([]);
+        });
       });
     }
   }

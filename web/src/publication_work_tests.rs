@@ -1,6 +1,105 @@
 use crate::{census::Census, plan::Plan};
 
 #[test]
+fn url_analysis_checks_reads_after_proving_each_row_type_once() {
+    let raw = contract::compile(
+        r#"routes nav:
+  home "/"
+component App:
+  state flag = false
+  view:
+    column:
+      for a in [top(nav).url] key=a:
+        for b in [flag ? a : a] key=b:
+          for c in [flag ? b : b] key=c:
+            text c
+            text b
+"#,
+    )
+    .unwrap();
+    for (snapshot, expected) in [(false, Some("url")), (true, None)] {
+        let plan = Plan::new(&raw);
+        let input = crate::url_inputs::first_read(&plan, snapshot);
+        assert_eq!(input.map(|(name, _)| name), expected);
+        let visits = &plan.facts.publication_work.url_subject_visits;
+        assert_eq!(visits.get(), 3);
+        if !snapshot {
+            visits.set(0);
+            assert!(crate::url_inputs::in_view(&plan));
+            assert_eq!(visits.get(), 3);
+        }
+    }
+}
+
+#[test]
+fn a_routes_projection_shares_the_facts_that_read_the_plan_alone() {
+    let compiled = contract::compile("component App\n  view\n    text \"Shared\"\n").unwrap();
+    let plan = Plan::new(&compiled);
+    let route = Plan::for_projection(&plan, &compiled);
+    let (shared, own) = (&plan.facts, &route.facts);
+    assert!(std::rc::Rc::ptr_eq(&shared.effects, &own.effects));
+    assert!(std::rc::Rc::ptr_eq(&shared.indexed, &own.indexed));
+    assert!(std::rc::Rc::ptr_eq(&shared.url_input, &own.url_input));
+    assert!(std::ptr::eq(plan.viewport_reads(), route.viewport_reads()));
+}
+
+#[test]
+fn a_site_classifies_its_viewport_reads_and_its_input_once() {
+    let source = r#"type Size = { width: number }
+routes nav:
+  home "/"
+  mail "/mail"
+  news "/news"
+component App:
+  resource wide = exactViewport() as shape Size
+  resource narrow = exactViewport() as shape Size
+  state name = ""
+  action edit(value: string):
+    name = value
+  view:
+    column:
+      text (wide.width >= 800 ? "Wide" : "Not wide")
+      text (narrow.width >= 400 ? "Not narrow" : "Narrow")
+      input value=name input=edit aria-label="Name"
+      text top(nav).name
+"#;
+    let (_temp, request) = crate::regressions_tests::fixture(source);
+    let mut census = Census::default();
+    let site = crate::prepare_recorded(&request, &mut census).unwrap();
+    assert!(site.files.contains_key("news/index.html"));
+    let work = &census.publication_work;
+    assert_eq!(work.viewport_analyses.get(), 1);
+    assert_eq!(work.input_verdicts.get(), 1);
+}
+
+#[test]
+
+fn a_page_opens_with_what_its_view_takes_from_the_address() {
+    for (state, view, opens) in [
+        ("first = top(nav).url", "text first", true),
+        ("first = \"\"", "text searchParam(top(nav), \"q\")", true),
+        ("first = \"\"", "text top(nav).name", false),
+        // The label is the field with the index that `url` has in a visit.
+        (
+            "first = \"\"",
+            "for row in [1, 2].map(n => Row(id=n, sort=n, label=`${n}`)) key=row.id:\n        text row.label",
+            false,
+        ),
+        (
+            "first = \"\"",
+            "if top(nav).name == \"thing\":\n        text top(nav).params.id",
+            true,
+        ),
+    ] {
+        let source = format!(
+            "type Row = {{\n  id: number,\n  sort: number,\n  label: string,\n}}\nroutes nav:\n  home \"/\"\n  thing \"/things/:id\"\n\ncomponent App:\n  state {state}\n  view:\n    column:\n      {view}\n"
+        );
+        let raw = contract::compile(&source).unwrap();
+        assert_eq!(crate::url_inputs::opens(&Plan::new(&raw)), opens, "{view}");
+    }
+}
+
+#[test]
 fn routed_arm_is_emitted_once_per_document_regardless_of_local_slot_count() {
     for count in [2, 16] {
         let mut source = String::from(
@@ -45,6 +144,49 @@ component App:
 }
 
 #[test]
+fn a_video_on_a_route_carries_its_controlled_properties() {
+    let source = r#"routes nav:
+  home "/"
+  film "/film"
+
+component App:
+  state playing = false
+  action play:
+    playing = !playing
+  action follow(url: string):
+    nav = go(nav, url)
+  view:
+    column navigationKey=`${top(nav).id}` navigate=follow:
+      if top(nav).name == "home":
+        link "Film" href="/film"
+      if top(nav).name == "film":
+        video src="/film.mp4" paused=!playing playbackRate=(playing ? 2 : 1) currentTime=(playing ? 3 : 0) volume=(playing ? 0.5 : 1)
+        button "Play" press=play
+"#;
+    let (_temp, mut request) = crate::regressions_tests::fixture(source);
+    for development in [false, true] {
+        request.development = development;
+        let site = crate::prepare(&request).unwrap();
+        for path in ["index.html", "film/index.html"] {
+            let page = std::str::from_utf8(&site.files[path]).unwrap();
+            let (media, _) = page
+                .split_once(",media:{")
+                .and_then(|(_, row)| row.split_once('}'))
+                .unwrap_or_else(|| {
+                    panic!("missing media row in {path}, development={development}")
+                });
+            for prop in ["src", "paused", "playbackRate", "currentTime", "volume"] {
+                assert!(
+                    media.contains(&format!("{prop}:")),
+                    "{path} lost {prop} in {media}"
+                );
+            }
+            assert!(page.contains("mediaSync(node,row.media)"), "{path}");
+        }
+    }
+}
+
+#[test]
 fn release_buttons_scan_for_handlers_and_route_input_once_per_plan() {
     for count in [4, 32] {
         let mut source = String::from(
@@ -83,7 +225,8 @@ component App:
                 work.route_handler_visits.get(),
                 work.route_binding_visits.get(),
             ),
-            (2 * count + 2, count, compiled.0.bindings.len()),
+            // The page is projected again to keep early presses, which visits its nodes again.
+            (2 * (2 * count + 2), count, compiled.0.bindings.len()),
             "{count} buttons"
         );
     }
@@ -195,7 +338,8 @@ fn development_routes_share_the_codec_scope_and_selection_table() {
         }
         let work = &census.publication_work;
         assert_eq!(work.selection_tables.get(), 1);
-        assert_eq!(work.route_hash_rows.get(), count);
+        // The app has an id, so no page needs a name made from the routes.
+        assert_eq!(work.route_hash_rows.get(), 0);
         assert_eq!(
             (work.codec_builds.get(), work.scope_key_builds.get()),
             (1, 1)
@@ -222,9 +366,9 @@ component App:
         column:
           button "First" press=reveal("first", next + i)
           button "Second" press=reveal("second", next + i)
-          dialog id="first":
+          dialog id="first" aria-label="First":
             text "First"
-          dialog id="second":
+          dialog id="second" aria-label="Second":
             text "Second"
 "#;
     let (_temp, request) = crate::regressions_tests::fixture(source);
@@ -260,4 +404,47 @@ component App:
     let (uncached, repeated, _) = publish(true);
     assert_eq!(repeated, paths.len());
     assert!(files == uncached, "sharing changed a published file");
+}
+
+#[test]
+fn refusals_use_the_source_that_was_checked() {
+    let source = r#"type Status = { ready: bool }
+component App:
+  resource status = exactActivities() as shape Status
+  view:
+    column:
+      image "assets/icon.svg" alt="Status"
+      text `${status.ready}`
+"#;
+    let (_temp, request) = crate::regressions_tests::fixture(source);
+    std::fs::create_dir(request.app.join("assets")).unwrap();
+    std::fs::write(request.app.join("assets/icon.svg"), "<svg/>").unwrap();
+    let mut edited = false;
+    let errors = crate::prepare_for(
+        &request,
+        &mut Census::default(),
+        None,
+        crate::ColdEntries::Automatic,
+        crate::drawing::Transport::Worker,
+        None,
+        None,
+        &mut |path| {
+            let file = path.canonicalize()?;
+            if path.ends_with("icon.svg") {
+                std::fs::write(request.app.join("app.contract"), "unfinished edit")?;
+                edited = true;
+            }
+            Ok(file)
+        },
+    )
+    .err()
+    .unwrap();
+    assert!(edited);
+    assert!(
+        errors
+            .iter()
+            .any(|d| d.message.contains("`status` reads `exactActivities`")
+                && d.range.as_ref().is_some_and(|r| r.line == 3)),
+        "{errors:?}"
+    );
 }

@@ -33,17 +33,29 @@ macro_rules! ids {
     )*};
 }
 ids!(
-    SpaceId,
     FragmentId,
-    ExclusionSpaceId,
     LinesId,
-    BreakTokenId,
-    EstimateRevision,
     Epoch,
     EnvRevision,
     Definite,
     BreakRules
 );
+macro_rules! got {
+    ($($ty:ty),*) => {$(
+        impl Encode for $ty {
+            fn encode(&self,out:&mut Vec<u8>){self.get().encode(out)}
+        }
+    )*};
+}
+got!(ExclusionSpaceId, BreakTokenId, EstimateRevision);
+impl Encode for SpaceId {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.name()
+            .expect("a canonical space is a name")
+            .0
+            .encode(out)
+    }
+}
 impl<T: Encode> Encode for Option<T> {
     fn encode(&self, out: &mut Vec<u8>) {
         self.is_some().encode(out);
@@ -52,7 +64,7 @@ impl<T: Encode> Encode for Option<T> {
         }
     }
 }
-impl<T: Encode> Encode for alloc::boxed::Box<T> {
+impl<T: Encode> Encode for alloc::rc::Rc<T> {
     fn encode(&self, out: &mut Vec<u8>) {
         (**self).encode(out)
     }
@@ -69,6 +81,11 @@ impl<T: Encode> Encode for [T] {
         for v in self {
             v.encode(out)
         }
+    }
+}
+impl<T: Encode, const N: usize> Encode for [T; N] {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.as_slice().encode(out)
     }
 }
 impl<T: Encode> Encode for Vec<T> {
@@ -120,10 +137,11 @@ record!(OutOfFlow {
 record!(StaticPositionRect { size, align });
 record!(PositioningContainer {
     padding_box,
-    writing
+    writing,
+    scrolls
 });
 record!(ExclusionRect { rect, side });
-record!(ExclusionSpace { rects });
+record!(ExclusionSpace { rects, bands_from });
 record!(PlacedChild { offset, fragment });
 record!(ConstraintSpace {
     available,
@@ -136,6 +154,9 @@ record!(ConstraintSpace {
     ignore_own_bounds,
     layout_root,
     new_formatting_context,
+    leading_margin_only,
+    margin_origin,
+    adjoining_floats,
     margin_strut,
     bfc_offset,
     clearance_floor,

@@ -26,10 +26,7 @@ pub(crate) fn graph_base_from_compiled(
             origin: origin.clone(),
         })
         .collect();
-    let images = contract_lower::image_svg_paths(file)
-        .into_iter()
-        .map(|path| app_root.join(path))
-        .collect();
+    let images = contract_lower::SvgImages::collect(file);
     let params = contract_lower::params::tokens(file);
     let identities = contract_lower::params::identities(file);
     GraphBase {
@@ -51,8 +48,7 @@ pub struct GraphBase {
     pub(super) sources: Sources,
     /// The loaded sources, the root first.
     pub(super) base: Vec<Source>,
-    /// Literal bundled SVG images, present or not.
-    pub(crate) images: Vec<PathBuf>,
+    pub(crate) images: contract_lower::SvgImages,
     /// The Contract components' params, before scoping.
     pub(super) params: Vec<contract_lower::params::ParamToken>,
     /// The components' identities before scoping (the compile load's), and after.
@@ -65,6 +61,15 @@ pub struct GraphBase {
 }
 
 impl GraphBase {
+    /// The designs of the packages these sources use (LLP 1121 D11), as they are on disk now.
+    pub fn package_designs(&self) -> Vec<contract_syntax::DesignSource> {
+        packages::read(None, &self.sources, false, |_, _| {})
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(design, _)| design)
+            .collect()
+    }
+
     /// What the compile load reads from the app's design, the app's Contract sources and its packages' designs aside
     /// (the design server keys the app's params by it with those, LLP 1121 D15): whether there is a design and it
     /// parses, its native components' params and their refusals (`params::design_tokens`), and the motion tokens it
@@ -128,19 +133,18 @@ impl GraphBase {
     pub fn tail_with_design(&self, design: Option<&Path>) -> SourceGraph {
         let root_key = &self.root_key;
         let mut sources = self.base.clone();
-        let (images, missing_images): (Vec<_>, Vec<_>) =
-            self.images.iter().cloned().partition(|p| p.is_file());
+        let (images, missing_images): (Vec<_>, Vec<_>) = self
+            .images
+            .paths(&self.app_root)
+            .map(|path| self.app_root.join(path))
+            .partition(|p| p.is_file());
         sources.extend(images.into_iter().map(|path| Source {
             path,
             origin: Origin::App,
         }));
         // A package design's components' too: an icon param's SVG is read by the build as the
         // app's own are.
-        let package_designs: Vec<_> = packages::read(None, &self.sources, false, |_, _| {})
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(d, _)| d)
-            .collect();
+        let package_designs = self.package_designs();
         let params: Vec<_> = self
             .params
             .iter()

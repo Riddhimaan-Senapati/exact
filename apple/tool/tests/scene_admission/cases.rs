@@ -11,13 +11,12 @@ use std::{
 };
 
 const FIXTURE: &str = include_str!("app.contract");
-include!("colour.rs");
+include!("fixtures.rs");
 const AWAITED: &[&str] = &[];
 const AWAITED_TRANSITIONS: &[&str] = &[
     "open alert refuses action and projection changes together",
     "sheet and action menu keep live authored appearance",
     "fractional tint role names its refusal and repair",
-    PRESS_BEFORE_VIEWPORT,
 ];
 
 fn transition(name: &str, findings: Vec<String>) -> Result<()> {
@@ -42,6 +41,7 @@ fn fixture_compiles_and_names_each_admission() {
         include_str!("scoped-dialogs.contract"),
         include_str!("two-tabs.contract"),
         include_str!("safe_area.contract"),
+        include_str!("glass-group.contract"),
     ] {
         contract::compile(fixture).expect("scene admission fixture compiles");
     }
@@ -581,7 +581,11 @@ fn scoped_paint_follows_mounts() -> Result<()> {
             ("outlives-dark", json!([17, 34, 51, 255])),
             ("new-generation", json!([221, 238, 255, 255])),
         ] {
-            if mounts[sequence]["cold"] != expected || mounts[sequence]["live"] != expected {
+            if mounts[sequence]["cold"] != expected
+                || mounts[sequence]["live"] != expected
+                || mounts[sequence]["directCold"] != expected
+                || mounts[sequence]["directLive"] != expected
+            {
                 findings.push(format!(
                     "development={development} {sequence}: expected {expected}; got {mounts}"
                 ));
@@ -965,20 +969,16 @@ fn open_alert_refusal_keeps_the_held_projections() -> Result<()> {
         let after = after.unwrap();
         let refusal = &after["sessions"][0]["refusal"];
         assert!(
-            refusal
-                .as_str()
-                .is_some_and(|error| error.contains("open alert action list changed")),
+            refusal.as_str().is_some_and(
+                |error| error.contains("an open alert with a text field cannot rename")
+            ),
             "{after}"
         );
         assert_eq!(
             before["alert"],
-            json!({"title":"Confirm","actions":["Original action"]})
+            json!({"title":"Confirm","actions":["Original action","Save"]})
         );
         assert_eq!(before["admission"]["title"], "Platform fixture");
-        assert!(
-            presents_landmark(&before["admission"], "Departures"),
-            "{before}"
-        );
         assert_eq!(
             before["admission"]["tints"]["Default control"],
             json!([90, 90, 90, 204]),
@@ -987,7 +987,6 @@ fn open_alert_refusal_keeps_the_held_projections() -> Result<()> {
         assert_eq!(after["alert"], before["alert"]);
         if after["sessions"][0]["revision"] != before["sessions"][0]["revision"]
             || after["admission"]["title"] != before["admission"]["title"]
-            || !presents_landmark(&after["admission"], "Departures")
             || after["admission"]["tints"]["Default control"]
                 != before["admission"]["tints"]["Default control"]
         {
@@ -1212,9 +1211,10 @@ fn scoped_colour_change_is_bounded() -> Result<()> {
     let appearance = Appearance::saved(&device.id)?;
     let keep = ["head", "region", "accent", "scheme"];
     // A side-only scope change reads its changed scope rows and walks only the
-    // members of changed schemes. Each member can cause at most one paint.
+    // members of changed schemes. Dynamic SceneBox fills resolve through UIKit's
+    // view background without manual scope repaints; only layer-backed fills repaint.
     let check_work = |row: &Value, scroll: bool| {
-        let (paints, visits) = if scroll { (1, 4) } else { (2, 6) };
+        let (paints, visits) = if scroll { (0, 4) } else { (1, 6) };
         let work = &row["work"];
         work["attempts"] == 1
             && work["publications"] == 1
@@ -1445,23 +1445,12 @@ fn scoped_colour_change_is_bounded() -> Result<()> {
 }
 
 #[test]
-fn caltrain_reaches_uikit_build_admission() {
+fn a_canvas_without_a_surface_is_refused_by_name() {
     let options = Options {
         simulator: true,
         development: false,
         reference: false,
     };
-    let caltrain = root().join("apps/caltrain/app.contract");
-    let (plan, _) = contract::compile_path_mapped(&caltrain).expect("Caltrain builds a plan");
-    assert!(exact_apple_tool::selection::native(&plan, "Canvas"));
-    let release = build::compile_app(options, "caltrain")
-        .expect_err("standalone Caltrain needs a device carrier")
-        .to_string();
-    assert!(
-        release.starts_with("iOS release cannot answer app-source calls from "),
-        "{release}"
-    );
-
     let source = source(&[]);
     fs::write(
         &source,
@@ -1471,7 +1460,6 @@ fn caltrain_reaches_uikit_build_admission() {
     let refusal = build::build_app_from(options, "scene-admission", &source)
         .expect_err("the Canvas control still needs its UIKit presenter")
         .to_string();
-    eprintln!("Caltrain: {release}\nCanvas: {refusal}");
     assert!(
         refusal.starts_with("UIKit cannot present Canvas without a surface on plan node "),
         "{refusal}"

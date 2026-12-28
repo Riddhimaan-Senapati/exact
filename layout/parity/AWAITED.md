@@ -914,10 +914,6 @@ Of the attributed rows whose first measured browser–solver disagreement is a r
 
 The `fit-predicate-modes` controls (`layout/corpus/src/controls/every_solver.rs`) balance five 20 px words at 10 px Ahem into three lines in a 50 px offer, at two units over, at and one unit under. Three balances have equal squared slack. The pinned browser lays out `XX XX / XX / XX XX`, with the short line in the middle; the engine's balancer keeps the first optimum it reaches, `XX / XX XX / XX XX`. Both modes agree on fit at every offer of the family (a line one unit over its offer fits, two units over does not). The three controls are named in the test and await a tie rule taken from the browser's balancer.
 
-## A cleared box's adjoining child
-
-The `cleared-nested-negative-descendant` controls (`layout/corpus/src/controls/clearance_nested.rs`) put a block with `clear` below a 143 px float, a child with no padding or border inside it, and a grandchild with a negative top margin. With 7 px padding on the cleared box and a margin of −97 or −179 px, the pinned browser places the grandchild at the float's edge (143 px) and leaves the child at the cleared box's content edge (150 px), 12 px tall; the engine places both at 143 px. The eight controls (two directions, two prior heights, two margins) are named in the test. Every grandchild that stays below the floor keeps its margin in both.
-
 ## A flex item's bars after an outer scroller gains one
 
 The `scrollbar-offer-change` controls put an `overflow: auto` item, 50 px tall with 80 px of content, in a grid or flex container inside a 100 px `overflow: auto` scroller that overflows. Both scrollers gain a vertical bar in the first round; the outer gutter then narrows the item. The pinned browser keeps the item's bars as its first layout chose them: no horizontal bar, even where its content now overflows its narrower scrollport. The ten grid controls match through the host's measured-item rule. In the five flex controls whose content overflows after narrowing, the host adds a horizontal bar, because a flex item is laid out rather than measured and the host has no measurement to keep. They are named in the test.
@@ -960,7 +956,7 @@ LLP 1177.010 W2 suspends the source ceiling verdict until M2. The piece check pr
 
 ## Browser admission by solver refusal
 
-Each turn is counted at its first newly selected product refusal. The two counts refer to formerly published turns compared with the pinned browser. The witness is the smallest observed or reduced document that still has a visible disagreement without the refusal and reaches that refusal with it. Each reduced node gives its ID, parent after `<`, kind, declarations and text in source order. It uses the generated document’s usual 320 × 480 viewport and font. The last row is decided by the block solver. All other rows are decided by the columns solver.
+Each turn is counted at its first newly selected product refusal. The two counts refer to formerly published turns compared with the pinned browser. The witness is the smallest observed or reduced document that still has a visible disagreement without the refusal and reaches that refusal with it. Each reduced node gives its ID, parent after `<`, kind, declarations and text in source order. It uses the generated document’s usual 320 × 480 viewport and font. The columns solver decides every row.
 
 | Product refusal | Disagreements refused | Agreements refused | Witness (mode, turn, boxes) | Why the cut or offer matters | Smallest document |
 |---|---:|---:|---|---|---|
@@ -981,7 +977,6 @@ Each turn is counted at its first newly selected product refusal. The two counts
 | uncut block containing an indivisible box across the column end | 4 | 4 | `panes/00000056/baseline`, 1, 5 reduced | The parent offered no internal break but its indivisible child straddles the actual band. A whole-parent placement cannot place the child independently. | `1 View height:480px`<br>`3<1 ScrollView height:57%`<br>`14<3 View height:48%;column-width:42px`<br>`20<14 View margin-top:15.5px`<br>`23<20 View height:131px;overflow-y:hidden` |
 | automatic cut through overlapping column flex items | 2 | 2 | `panes/00000120/geometry`, 14, 22 captured | The automatic cut enters nonstacked items in a column-axis flex container. Their progress cannot be expressed by one flow position. | Full generated document at the named turn. |
 | forced scrolling flex or grid item across a column boundary | 2 | 0 | `random/0000002d/geometry`, 0, 25 captured | The forced edge crosses the block end of a scrolling flex or grid item. Its child’s overflow goes beyond the track. | Full generated document at the named turn. |
-| relative compound control supplying a flex item baseline | 2 | 0 | `random/00000170/baseline`, 8, 21 captured | A shifted compound control supplies the baseline of a row flex item. Its shifted position cannot supply the normal-flow baseline. | Full generated document at the named turn. |
 
 Of the original 2,447 disagreements, 2,197 were in the divided-box cohort (1,582 with a divided browser box and 615 divided only by the solver), 248 were in the hidden-control cohort and two involved parallel flows. Every hidden-control disagreement includes a measurable difference on a visible box. Missing coordinates on a hidden control do not explain them.
 

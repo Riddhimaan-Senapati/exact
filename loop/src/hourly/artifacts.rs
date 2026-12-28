@@ -666,11 +666,19 @@ resolve_output() (
  cd -P "$path" && printf '%s/%s' "${PWD%/}" "$tail"
 )
 
+# A per-app archive and its generated links live under this guard's product directory.
+owns_session_product() {
+ [ "${EXACT_HOURLY_APPLE_SESSION-}" = 1 ] || return 1
+ base=$(resolve_output "${guard_directory-}") || return 1
+ case "$1" in "${base}products/"?*) return 0;; *) return 1;; esac
+}
+
 owns_output() {
  resolved=$(resolve_output "$1") || return 1
  # An override inside an owned directory keeps this row's writes isolated.
  case "$resolved" in "$private_root"*) return 0;; esac
  [ "$resolved" = "${carrier_output-}" ] && return 0
+ case "$resolved" in */rust-core/*) owns_session_product "$resolved" && return 0;; esac
  [ "${EXACT_HOURLY_NATIVE_CACHE-}" = 1 ] || return 1
  case "$resolved" in
   "$guard_root/target/skelios/"?*|"$guard_root/target/carrier/host/"*|\
@@ -872,7 +880,7 @@ effective_wrapper() {
   else
    case "$value" in
     build.rustc-wrapper=*) device=1; wrapper=$value;;
-    build.build-dir=*|build.rustflags=*) ;;
+    build.build-dir=*|build.rustflags=*|'build.fingerprint="content"') ;;
     *) if config_names_build "$value"; then device=1; wrapper=; fi;;
    esac
   fi
@@ -931,10 +939,18 @@ check_private_config() {
   profile.*=*) profile_assignment "$1";;
   build.build-dir=*)
    directory=$(literal_config_path "$1") && owns_build_output "$directory";;
+  resolver.lockfile-path=*)
+   lockfile=$(literal_config_path "$1") && [ "${lockfile##*/}" = Cargo.lock ] &&
+    [ ! -L "$lockfile" ] && owns_output "${lockfile%/*}";;
   build.rustc-wrapper=*) can_read_device_recipe;;
+  env.EXACT_CORE_LINKS.value=*)
+   links=$(literal_config_path "$1") && [ "${links##*/}" = core-links.rs ] &&
+    [ ! -L "$links" ] && product=$(resolve_output "${links%/*}") && owns_session_product "$product";;
+  env.EXACT_CORE_LINKS.force=true) [ "${EXACT_HOURLY_APPLE_SESSION-}" = 1 ];;
   env.EXACT_ANDROID_PLAN.value=*|env.EXACT_ANDROID_PLAN.force=true|env.EXACT_ANDROID_PLAN.relative=false)
    [ "${EXACT_HOURLY_DEVICE_RECIPE-}" = 1 ];;
   build.rustflags=*) [ "${EXACT_HOURLY_NATIVE_CACHE-}" = 1 ];;
+  'build.fingerprint="content"') ;;
   *) return 1;;
  esac
 }
@@ -998,7 +1014,7 @@ record_config_output() {
    else
     require_own_config_check
    fi;;
-  build.rustflags=*) ;;
+  build.rustflags=*|'build.fingerprint="content"') ;;
   build.rustc-wrapper=*)
    if directory=$(wrapper_snapshot_directory "$1"); then
     record_checkout_path "$directory"
@@ -1022,7 +1038,7 @@ record_carrier_output() {
  carrier=${generation%/*}
  case "$carrier" in */.exact/carrier|*/.exact/drawing) ;; *) return 0;; esac
  case "$key" in ''|*[!0-9a-f]*) return 0;; esac
- [ "${#key}" -eq 16 ] || return 0
+ [ "${#key}" -eq 64 ] || return 0
  {
   IFS= read -r header && IFS= read -r package &&
    [ "$header" = '[package]' ] && [ "$package" = 'name = "exact-carrier"' ]
@@ -1072,10 +1088,12 @@ pub(super) struct Guard {
     tools: Option<String>,
     pub shared_build_directory: bool,
     pub native_cache: bool,
+    apple_session: bool,
     device_recipe: bool,
     carrier_cache: bool,
-    pub prebuilt: Vec<String>,
-    pub publishes: Option<String>,
+    prebuilt: Vec<String>,
+    publishes: Option<String>,
+    developer: Option<String>,
     pub shared_products: Vec<String>,
     pub simulator: bool,
     pub simctl_trace: Option<PathBuf>,
@@ -1202,8 +1220,10 @@ exec xcrun "$@"
             tools: None,
             shared_build_directory: false,
             native_cache: false,
+            apple_session: false,
             device_recipe: false,
             carrier_cache: false,
+            developer: None,
             prebuilt: vec![],
             publishes: None,
             shared_products: vec![],
@@ -1217,6 +1237,25 @@ exec xcrun "$@"
     pub fn own_target(&mut self, target: &Path) {
         self.target = Some(target.into());
     }
+    pub fn catalogues(&mut self, unit: &crate::units::Unit) -> Result<(), String> {
+        self.prebuilt = unit.prebuilt.clone();
+        self.publishes = unit.publishes.clone();
+        // DEVELOPER_DIR keys Apple archives. A reader that resolves the default Xcode
+        // before launching a child must see the same key as the publisher.
+        if cfg!(target_os = "macos")
+            && self.prebuilt.iter().chain(&self.publishes).any(|r| r.starts_with("cache:apple-"))
+            && std::env::var_os("DEVELOPER_DIR").is_none_or(|s| s.is_empty())
+        {
+            let selected = capture(
+                &self.root,
+                &["/usr/bin/xcode-select", "-p"],
+                &[],
+                Some(Instant::now() + HELPER_LIMIT),
+            )?;
+            self.developer = Some(selected.trim_end().to_owned());
+        }
+        Ok(())
+    }
     pub fn reserve_caches(&mut self, unit: Option<&crate::units::Unit>, resources: &[String]) {
         self.native_cache = unit.is_some_and(|unit| {
             unit.exclusive.iter().any(|r| r.starts_with("cache:apple-") || r == "cache:carrier")
@@ -1224,6 +1263,7 @@ exec xcrun "$@"
         self.device_recipe =
             unit.is_some_and(|unit| unit.exclusive.iter().any(|r| r == "build:android-tool-apk"));
         self.carrier_cache = resources.iter().any(|r| r == "cache:carrier");
+        self.apple_session = self.declared && resources.iter().any(|r| r == "cache:apple-session");
     }
     /// Whether `text` is a root-workspace `cargo build` that `Guard::prepare` runs through
     /// `Plan::build` inside the wrapper's private target directory rather than a shared shell step.
@@ -1249,6 +1289,9 @@ exec xcrun "$@"
         }
     }
     fn environment(&self, command: &mut Command) {
+        if let Some(developer) = &self.developer {
+            command.env("DEVELOPER_DIR", developer);
+        }
         command.env_remove("EXACT_HOURLY_TRACE_SIMCTL");
         if let Some(path) = &self.simctl_trace {
             command.env("EXACT_HOURLY_TRACE_SIMCTL", path);
@@ -1271,6 +1314,7 @@ exec xcrun "$@"
         let flag = |b: bool| if b { "1" } else { "0" };
         command
             .env("EXACT_HOURLY_NATIVE_CACHE", flag(self.native_cache))
+            .env("EXACT_HOURLY_APPLE_SESSION", flag(self.apple_session))
             .env("EXACT_HOURLY_DEVICE_RECIPE", flag(self.device_recipe))
             .env("EXACT_HOURLY_CARRIER_CACHE", flag(self.carrier_cache))
             .env("EXACT_HOURLY_SHARED_BUILD_DIRECTORY", flag(self.shared_build_directory))

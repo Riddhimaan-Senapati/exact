@@ -36,7 +36,7 @@ fn box_changes_read_each_new_set_of_dimensions_once() {
                 tree.set_measured_leaf(k, tree.epoch(k), source).unwrap();
             }
             if measured {
-                assert_eq!(tree.hints(k).node_flags, 0);
+                assert_eq!(tree.hints(k).node_flags, SubtreeHints::NODE_PLAIN_ITEM);
                 assert_eq!(
                     before,
                     tree.calc.box_scans.get(),
@@ -59,6 +59,53 @@ fn box_changes_read_each_new_set_of_dimensions_once() {
             assert_eq!(tree.deps(root), tree.deps(k));
         }
         assert_eq!(work, [1; 4]);
+    }
+}
+
+/// A flex container gives its items their own percentage height, and a grid that of their area, so
+/// the height it is given for percentages is part of its question only while its own box reads one.
+#[test]
+fn a_flex_or_grid_container_keeps_the_percentage_height_from_its_items() {
+    for display in [Display::Flex, Display::Grid] {
+        let mut tree = SimpleTree::default();
+        let container = BoxStyle {
+            display,
+            ..Default::default()
+        };
+        let root = tree.insert(None, container.clone());
+        let mut item = BoxStyle::default();
+        item.size[1] = LengthValue::Percent(1.);
+        tree.insert(Some(root), item);
+        let asked = |tree: &SimpleTree, height: i32| {
+            let space = crate::ConstraintSpace {
+                percent_basis: [None, Some(LayoutUnit::from_raw(height))],
+                ..Default::default()
+            };
+            space.normalize_for(tree.deps(root), tree.hints(root))
+        };
+        let reads = |tree: &SimpleTree| asked(tree, 64) != asked(tree, 128);
+        assert!(!reads(&tree));
+        type Edit = fn(&mut BoxStyle);
+        let edits: [(Edit, bool); 7] = [
+            (|s| s.size[1] = LengthValue::Percent(0.5), true),
+            (|s| s.max_size[1] = LengthValue::Percent(0.5), true),
+            (
+                |s| s.min_size[1] = LengthValue::Keyword(SizeKeyword::Stretch),
+                true,
+            ),
+            (|s| s.gap[1] = LengthValue::Percent(0.5), true),
+            (|s| s.inset[0] = LengthValue::Percent(0.5), true),
+            (|s| s.display = Display::Block, true),
+            (|s| s.size[0] = LengthValue::Percent(0.5), false),
+        ];
+        for (edit, expected) in edits {
+            let mut style = container.clone();
+            edit(&mut style);
+            tree.set_style(root, style);
+            assert_eq!(reads(&tree), expected);
+            tree.set_style(root, container.clone());
+            assert!(!reads(&tree));
+        }
     }
 }
 
@@ -565,17 +612,16 @@ fn shared_dimensions_are_read_once_without_sharing_descendant_counts() {
         size: [LengthValue::Percent(0.5), LengthValue::Auto],
         ..Default::default()
     });
-    let mut crossed = Vec::new();
-    let root = tree.insert_shared(None, absolute.clone(), &mut crossed);
+    let root = tree.insert_box(None, absolute.clone(), None::<&mut fn(NodeKey)>);
     for _ in 0..12 {
-        let row = tree.insert_shared(Some(root), absolute.clone(), &mut crossed);
-        let child = tree.insert_shared(Some(row), relative.clone(), &mut crossed);
+        let row = tree.insert_box(Some(root), absolute.clone(), None::<&mut fn(NodeKey)>);
+        let child = tree.insert_box(Some(row), relative.clone(), None::<&mut fn(NodeKey)>);
         assert!(tree.hints(row).node_fixed_px_inline());
         assert_eq!(tree.deps(row).percentage, [1, 0]);
-        tree.set_shared_style(row, relative.clone(), None, &mut crossed);
+        tree.set_shared_style_inner(row, relative.clone(), None, None::<&mut fn(NodeKey)>);
         assert!(!tree.hints(row).node_fixed_px_inline());
         assert_eq!(tree.deps(row).percentage, [2, 0]);
-        tree.set_shared_style(child, absolute.clone(), None, &mut crossed);
+        tree.set_shared_style_inner(child, absolute.clone(), None, None::<&mut fn(NodeKey)>);
         assert_eq!(tree.deps(row).percentage, [1, 0]);
     }
     assert_eq!(tree.deps(root).percentage, [12, 0]);
@@ -591,7 +637,7 @@ fn shared_dimensions_are_read_once_without_sharing_descendant_counts() {
         size: [LengthValue::Auto, LengthValue::Calc(id)],
         ..Default::default()
     });
-    tree.set_shared_style(root, calculated, None, &mut crossed);
+    tree.set_shared_style_inner(root, calculated, None, None::<&mut fn(NodeKey)>);
     assert_eq!(tree.deps(root).percentage, [12, 0]);
     assert_eq!(tree.deps(root).calc, [0, 1]);
     assert_eq!(tree.deps(root).available_block, 1);
@@ -607,7 +653,7 @@ fn a_shared_calculation_is_read_in_its_current_table() {
         size: [LengthValue::Calc(id), LengthValue::Auto],
         ..Default::default()
     });
-    let first = tree.insert_shared(None, shared.clone(), &mut Vec::new());
+    let first = tree.insert_box(None, shared.clone(), None::<&mut fn(NodeKey)>);
     assert_eq!(tree.deps(first).calc, [0, 0]);
     tree.remove(first);
     tree.calc = CalcTable::default();
@@ -618,7 +664,7 @@ fn a_shared_calculation_is_read_in_its_current_table() {
         }),
         id
     );
-    let second = tree.insert_shared(None, shared.clone(), &mut Vec::new());
+    let second = tree.insert_box(None, shared.clone(), None::<&mut fn(NodeKey)>);
     assert_eq!(tree.deps(second).calc, [1, 0]);
 }
 
@@ -657,4 +703,107 @@ fn optional_block_properties_fit_the_existing_box_style() {
     assert!(BoxStyle::default().block.is_none());
     assert!(core::mem::size_of::<BoxStyle>() <= 728);
     assert!(core::mem::size_of::<BlockStyle>() <= 48);
+}
+
+#[test]
+fn only_a_resize_in_pixels_keeps_the_answers_cached_for_a_tree() {
+    use LengthValue::{Auto, Percent, Px};
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, BoxStyle::default());
+    let key = tree.insert(Some(root), BoxStyle::default());
+    let mut set = |size, min| {
+        let before = tree.natural_gen();
+        let style = BoxStyle {
+            size: [size, Px(20.)],
+            min_size: [min, Auto],
+            ..Default::default()
+        };
+        tree.set_style_local(key, style, &mut Vec::new());
+        tree.natural_gen() == before
+    };
+    assert!(!set(Px(10.), Px(5.)));
+    assert!(set(Px(0.), Px(5.)));
+    assert!(set(Px(30.), Px(5.)));
+    assert!(!set(Px(30.), Px(0.)));
+    for size in [Px(-1.), Px(30.), Percent(0.5), Auto, Px(30.)] {
+        assert!(!set(size, Px(0.)), "{size:?}");
+    }
+}
+
+#[test]
+fn an_answer_known_of_a_box_is_looked_for_again_after_a_change_of_style() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, BoxStyle::default());
+    let arena = crate::FragmentArena::default();
+    let ask = |tree: &SimpleTree, slot, answer| {
+        let mut looked = false;
+        let known = arena.known(tree, root, slot, || {
+            looked = true;
+            answer
+        });
+        (known, looked)
+    };
+    for slot in 0..8 {
+        assert_eq!(ask(&tree, slot, slot % 2 == 0), (slot % 2 == 0, true));
+    }
+    for slot in 0..8 {
+        // A development build looks again to compare.
+        let kept = (slot % 2 == 0, cfg!(debug_assertions));
+        assert_eq!(ask(&tree, slot, slot % 2 == 0), kept);
+    }
+    tree.set_style(
+        root,
+        BoxStyle {
+            flex_grow: 1.,
+            ..Default::default()
+        },
+    );
+    assert_eq!(ask(&tree, 7, true), (true, true));
+}
+
+/// A search that finds no wrapping column keeps that for every box below. A column that comes
+/// to be there by a style, an insertion or a move is found from each of them, and one that
+/// leaves is not.
+#[test]
+fn a_wrapping_column_is_looked_for_again_after_a_change_below() {
+    let ratio = || BoxStyle {
+        aspect_ratio: Some(AspectRatio::new(1., 1.)),
+        ..Default::default()
+    };
+    let wrapping = || BoxStyle {
+        display: Display::Flex,
+        flex_direction: FlexDirection::Column,
+        flex_wrap: FlexWrap::Wrap,
+        ..Default::default()
+    };
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, BoxStyle::default());
+    let outer = tree.insert(Some(root), BoxStyle::default());
+    let inner = tree.insert(Some(outer), BoxStyle::default());
+    let leaf = tree.insert(Some(inner), ratio());
+    let aside = tree.insert(Some(root), BoxStyle::default());
+    let arena = crate::FragmentArena::default();
+    // The outermost first, whose search looks into the others.
+    let check = |tree: &SimpleTree, holds: bool, change: &str| {
+        for node in [outer, inner] {
+            assert_eq!(
+                crate::holds_wrapping_column(tree, &arena, node),
+                holds,
+                "{change}"
+            );
+        }
+    };
+    check(&tree, false, "nothing");
+    tree.set_style(leaf, wrapping());
+    check(&tree, true, "a style");
+    tree.set_style(leaf, ratio());
+    check(&tree, false, "a style back");
+    let added = tree.insert(Some(inner), wrapping());
+    check(&tree, true, "an insertion");
+    tree.reparent(added, aside, 0);
+    check(&tree, false, "a move away");
+    tree.reparent(added, inner, 0);
+    check(&tree, true, "a move in");
+    tree.remove(added);
+    check(&tree, false, "a removal");
 }

@@ -69,9 +69,10 @@ pub(crate) fn live(
                     plan.timers
                         .iter()
                         .map(|timer| plan.action(timer.action).body)
-                        .chain(plan.mutations.iter().filter_map(|mutation| {
-                            mutation.then.map(|action| plan.action(action).body)
-                        }))
+                        .chain(
+                            plan.eventless_actions()
+                                .map(|action| plan.action(action).body),
+                        )
                         .collect(),
                 )
                 .iter()
@@ -86,7 +87,7 @@ pub(crate) fn live(
         Default::default()
     };
     arms.extend(crate::expr::constant_guards(plan).iter().copied());
-    selected.facts.route_arms = Some(arms);
+    selected.facts.route_arms = Some(arms).into();
     let plan = &selected;
     let mut unreachable = BTreeSet::new();
     for (site, node) in plan.nodes.iter().enumerate() {

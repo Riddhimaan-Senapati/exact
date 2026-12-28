@@ -1,6 +1,9 @@
 import UIKit
 
 extension SessionView {
+  // A plan with a Markdown editor links the concrete overload.
+  @inline(__always) private func markdownFormat<T>(_: T, _: String) -> (() -> Void)? { nil }
+
   func replaceTextCommand(_ words: ArraySlice<(UInt32, UInt32)>) -> Bool {
     var pending: TextReplacement?
     var focused = false
@@ -9,12 +12,17 @@ extension SessionView {
         guard let field = views[edit.node] as? any TextInputView,
           field.markedTextRange == nil, textInputPermitsEdit(field),
           let window,
-          (KeyboardHost.firstResponder(in: window) as? UITextInput)?.markedTextRange == nil,
+          (KeyboardHost.firstResponder(in: window) as? UITextInput)?.markedTextRange == nil
+        else { return }
+        let format = edit.formats ? markdownFormat(field, edit.text) : nil
+        guard !edit.formats || format != nil,
           focusEditor(edit.node), field.isFirstResponder, views[edit.node] === field,
           field.markedTextRange == nil, textInputPermitsEdit(field)
         else { return }
         focused = true
-        edit.apply(to: field)
+        if let format { return format() }
+        guard let node = snapshot?.node(edit.node) else { return }
+        edit.normalized(singleLine: node.flags & SceneFlag.fieldMultiline == 0).apply(to: field)
       }
     }
     return focused
@@ -23,19 +31,9 @@ extension SessionView {
 
 extension TextReplacement {
   @MainActor func apply(to field: any TextInputView) {
-    let origin = field.beginningOfDocument
-    guard let selected = field.selectedTextRange else { return }
-    let selection = NSRange(
-      location: field.offset(from: origin, to: selected.start),
-      length: field.offset(from: selected.start, to: selected.end))
-    func position(_ range: NSRange) -> UITextRange? {
-      guard let start = field.position(from: field.beginningOfDocument, offset: range.location),
-        let end = field.position(from: start, offset: range.length)
-      else { return nil }
-      return field.textRange(from: start, to: end)
-    }
+    guard let selection = field.textInputSelection else { return }
     guard let edit = ranges(in: field.textInputText, selected: selection),
-      let target = position(edit.target)
+      let target = field.textInputRange(edit.target)
     else { return }
     if let single = field as? UITextField {
       let source = field.textInputText as NSString
@@ -44,6 +42,6 @@ extension TextReplacement {
     } else {
       field.replace(target, withText: text)
     }
-    if let next = position(edit.selection) { field.selectedTextRange = next }
+    if let next = field.textInputRange(edit.selection) { field.selectedTextRange = next }
   }
 }

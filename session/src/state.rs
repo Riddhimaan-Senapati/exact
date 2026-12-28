@@ -10,9 +10,11 @@ use crate::Carries;
 mod between;
 mod layout;
 mod reads;
+mod replay;
 mod replies;
 #[path = "selection.rs"]
 mod selection;
+pub(crate) mod streams;
 mod style;
 use crate::abandoned::{Abandoned, AbandonedStore};
 use between::{Between, SourceEdit};
@@ -28,6 +30,7 @@ pub(crate) const CALL: &str = "call";
 pub(crate) struct Asked {
     pub epoch: u64,
     pub ticket: Ticket,
+    pub issued: crate::carried::Issued,
     pub source: String,
     pub args: Vec<u8>,
     pub saved: Option<Reply>,
@@ -36,9 +39,12 @@ pub(crate) struct Asked {
 enum Entry {
     Open(String),
     Event(Event, Option<Arrival>),
+    SecureInput,
     Clock(Box<exact_engine_api::ClockFiring>),
     /// `None`: the turn was a delivery the session did not make, so it cannot replay it.
     Deliver(Ticket, Option<Reply>),
+    Stream(Ticket, exact_core_engine::StreamTurn),
+    StreamChange,
     /// An edit the engine recorded as a turn; the session replays its own between turns.
     Edit,
 }
@@ -237,9 +243,11 @@ pub(crate) struct State<E: Engine> {
     /// The app's directory, whose source typed edits write; and that source's tracked bytes
     /// across typed edits.
     pub(super) app: Option<PathBuf>,
+    /// How the session compiles the app.
+    pub(super) mode: crate::test_driver::CompileMode,
     source: Option<TrackedFile>,
     selection: selection::History,
-    pub(super) authored: Option<Result<crate::authored::Sources, String>>,
+    pub(super) authored: std::cell::OnceCell<Option<Result<crate::authored::Sources, String>>>,
     source_shifts: Vec<(usize, crate::authored::Shift)>,
     edit_serial: u64,
     /// Hook invoked during replay just before compiling a fresh engine (used by tests to
@@ -273,8 +281,28 @@ pub(crate) struct State<E: Engine> {
     /// Released and cancelled since an engine client's last take.
     work: Vec<Seen>,
     test_work: Option<Vec<Seen>>,
-    /// Some until the first data wait in a test that opens with `before data`.
-    deferred: Option<Vec<(CapabilityInfo, Reply)>>,
+    streams: BTreeMap<Ticket, streams::Subscription>,
+    /// A test's time, and the subscriptions that started at it.
+    stream_starts: (f64, u32),
+    browsers: BTreeSet<Ticket>,
+    withheld: BTreeSet<Ticket>,
+    /// Calls that `app.ts` has not answered.
+    scripted: BTreeSet<Ticket>,
+    /// Calls that were ever in `scripted`.
+    waited: BTreeSet<Ticket>,
+    /// The numbers of the requests that `app.ts` waits for.
+    requests: BTreeSet<u64>,
+    /// The unanswered calls of the session actor: the epoch each was asked in, and its source.
+    actor_calls: BTreeMap<Ticket, (u64, String)>,
+    asking: Option<replies::Asking>,
+    /// The session was rebuilt, so the functions of `app.ts` that run belong to its past.
+    pub(crate) restarted: bool,
+    sends: crate::test_faults::DeferredSends,
+    held_replies: crate::test_faults::DeferredReplies,
+    /// Replies that a test released and the session has not delivered yet.
+    released: std::collections::VecDeque<crate::test_faults::Ready>,
+    /// Held until the next data wait after `before data` or `burst`.
+    deferred: Option<replies::Deferred>,
     pending_failures: Option<Result<Vec<api::TestFailure>, String>>,
     cancelled: Vec<Ticket>,
     /// The session's name, which qualifies its tickets for `why`.
@@ -295,7 +323,30 @@ pub(crate) struct State<E: Engine> {
     pub(super) seed: Option<crate::calls_tests::Seed>,
 }
 impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
+    #[cfg(test)]
     pub fn new(
+        engine: E,
+        make: Box<dyn Fn() -> Result<E, String>>,
+        app: Option<&Path>,
+        name: String,
+    ) -> Self {
+        let mut state = Self::with_lazy_sources(engine, make, app, name);
+        state.read_sources();
+        state
+    }
+
+    /// Read the sources of the session's portable preview.
+    pub(super) fn read_sources(&mut self) {
+        self.authored = self.preview_sources().into();
+    }
+
+    pub(super) fn preview_sources(&self) -> Option<Result<crate::authored::Sources, String>> {
+        let app = self.app.as_deref()?;
+        Some(crate::authored::Sources::read(app, self.mode.platform()))
+    }
+
+    /// Verification and tests only need source snapshots when resolving declarations.
+    pub fn with_lazy_sources(
         engine: E,
         make: Box<dyn Fn() -> Result<E, String>>,
         app: Option<&Path>,
@@ -313,9 +364,10 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             design: app.and_then(|app| contract::design_path(&app.join("app.contract"))),
             kept: None,
             app: app.map(Path::to_path_buf),
+            mode: crate::test_driver::CompileMode::Development,
             source: None,
             selection: Default::default(),
-            authored: app.map(crate::authored::Sources::read),
+            authored: Default::default(),
             source_shifts: vec![],
             edit_serial: 0,
             #[cfg(test)]
@@ -338,6 +390,19 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             authorization_counts: std::cell::Cell::new([0; 4]),
             work: vec![],
             test_work: None,
+            streams: BTreeMap::new(),
+            stream_starts: (0., 0),
+            browsers: BTreeSet::new(),
+            withheld: BTreeSet::new(),
+            scripted: BTreeSet::new(),
+            waited: BTreeSet::new(),
+            requests: BTreeSet::new(),
+            actor_calls: BTreeMap::new(),
+            asking: None,
+            restarted: false,
+            sends: Default::default(),
+            held_replies: Default::default(),
+            released: Default::default(),
             deferred: None,
             pending_failures: None,
             cancelled: vec![],
@@ -490,20 +555,43 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             Op::State(read) => Answer::State(self.read_state(&read)),
             Op::TestValue(path) => return Ok(Answer::TestValue(self.read_test_value(&path))),
             Op::TestPreference { .. } | Op::TestViewport(..) => return Ok(self.configure_test(op)),
-            Op::TestDeadline => {
-                let engine = self.require_test().map(|()| self.engine.read_engine());
-                return Ok(Answer::TestDeadline(engine.map(Deadlines::deadline)));
+            Op::TestDeadline => return Ok(Answer::TestDeadline(self.test_schedule())),
+            Op::TestClock(step) => {
+                Answer::TestClock(self.require_test().and_then(|()| self.advance_test(step)))
             }
-            Op::TestClock(step) => Answer::TestClock(
-                self.require_test()
-                    .and_then(|()| self.engine.test_clock(step)),
-            ),
             Op::TestMatches { path, comparison } => {
                 return Ok(Answer::TestMatches(
                     self.require_test()
-                        .and_then(|()| self.engine.test_matches(&path, &comparison)),
+                        .and_then(|()| self.test_matches(&path, &comparison)),
                 ));
             }
+            Op::TestBurst | Op::TestPointerMount { .. } | Op::TestDismissBrowser
+                if self.require_test().is_err() =>
+            {
+                return Ok(Answer::Verdict(Verdict::AppRefused));
+            }
+            Op::TestBurst => {
+                self.deferred.get_or_insert_default().burst = true;
+                return Ok(Answer::Verdict(Verdict::Accepted));
+            }
+            Op::TestSend { .. } | Op::TestDefer(_) | Op::TestRelease { .. } => {
+                return self.hold_replies(op);
+            }
+            Op::TestPointerMount { node, by } => {
+                return Ok(match self.engine.read_engine().pointer_mount(node) {
+                    Ok(None) => self
+                        .scroll_drag(node, by)
+                        .unwrap_or(Answer::TestPointerMount(None)),
+                    Ok(mount) => Answer::TestPointerMount(mount),
+                    Err(verdict) => Answer::Verdict(verdict),
+                });
+            }
+            Op::TestViewMount { node, event } => {
+                return Ok(Answer::TestViewMount(self.require_test().and_then(|()| {
+                    self.engine.read_engine().view_mount(node, &event)
+                })));
+            }
+            Op::TestDismissBrowser => Answer::Verdict(self.dismiss_browser()),
             Op::TestFailures => return Ok(Answer::TestFailures(self.test_failures())),
             Op::Screen => Answer::Screen(self.engine.screen()),
             Op::ImageNodes => {
@@ -511,6 +599,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             }
             Op::Layout(measures) => Answer::Layout(self.layout(&measures)),
             Op::Named(name) => Answer::Named(self.engine.named(&name)),
+            Op::ElementActions(node) => Answer::ElementActions(self.engine.element_actions(node)),
             Op::TestName(target) => return Ok(Answer::TestName(self.test_name(&target))),
             Op::TestFocus(target) => return Ok(Answer::TestFocus(self.test_focus(&target))),
             Op::DragOffer(target) => return Ok(Answer::DragOffer(self.drag_formats(&target))),
@@ -564,9 +653,9 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 )
             }
             Op::Turns(from) => Answer::Turns(self.engine.turns(from)),
-            Op::Progress => Answer::Progress(self.progress()),
+            Op::Progress | Op::RunAs(_) => Answer::Progress(self.progress()),
             Op::Effects { from, reply } => self.effects(from, reply),
-            Op::Outstanding => Answer::Work(self.books.outstanding()),
+            Op::Outstanding => Answer::Work(self.outstanding()),
             Op::Reopen(id) => return self.reopen(&id),
             Op::Record(range) => return self.record(&range).map(Answer::Record),
             Op::Why(subject) => return Ok(Answer::Why(self.why(&subject).map(Box::new))),
@@ -581,8 +670,10 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             Op::Studio { .. }
             | Op::Wait { .. }
             | Op::StartOpen { .. }
+            | Op::StartLiveOpen { .. }
             | Op::WaitHandle { .. }
             | Op::Handles
+            | Op::VerifierExecutable { .. }
             | Op::StartVerify(_)
             | Op::Close
             | Op::Host { .. }
@@ -609,7 +700,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 self.kept.take().map_or(file, |k| k.0),
                 std::fs::read(path).unwrap_or_default(),
             ));
-            self.authored = self.app.as_deref().map(crate::authored::Sources::read);
+            self.read_sources();
         }
         // The replay maps accepted presentation records to the candidate's stamps.
         let retain = |op: &Op| match op {
@@ -750,14 +841,19 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         work
     }
 
-    fn absorb(&mut self, mut admitted: Option<(Ticket, Reply)>) {
+    fn absorb(&mut self, mut admitted: Option<(Ticket, Entry)>) {
         #[cfg(test)]
         let generation = self.restore_generation;
         #[cfg(not(test))]
         let generation = None;
         let work = self.test_work.as_mut().unwrap_or(&mut self.work);
+        let cancelled = self.cancelled.len();
         let sinks = Some((work, &mut self.cancelled, &mut self.asked));
         self.books.take(&mut self.engine, generation, sinks);
+        if self.cancelled.len() > cancelled {
+            self.record_timeouts(cancelled);
+            self.drop_cancelled_replies();
+        }
         let turns = self.engine.turns(self.turns());
         let moved = !turns.is_empty();
         for turn in turns {
@@ -766,12 +862,25 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 && matches!(&turn.cause, Cause::Event(event) if !matches!(event, Event::Clock { .. }));
             let entry = match turn.cause {
                 Cause::Open(url) => Entry::Open(url),
+                Cause::Event(_)
+                    if self
+                        .engine
+                        .read_engine()
+                        .detail(turn.index)
+                        .is_some_and(|d| d.secure_input) =>
+                {
+                    Entry::SecureInput
+                }
+                Cause::Event(Event::Clock { .. })
+                    if matches!(admitted, Some((_, Entry::StreamChange))) =>
+                {
+                    Entry::StreamChange
+                }
                 Cause::Event(event) => Entry::Event(event, turn.arrival),
                 Cause::ClockFired(firing) => Entry::Clock(firing),
-                Cause::Deliver(ticket) => {
-                    let reply = admitted.take_if(|(t, _)| *t == ticket);
-                    Entry::Deliver(ticket, reply.map(|(_, reply)| reply))
-                }
+                Cause::Deliver(ticket) => admitted
+                    .take_if(|(t, _)| *t == ticket)
+                    .map_or(Entry::Deliver(ticket, None), |(_, entry)| entry),
                 Cause::Edit(_) => Entry::Edit,
             };
             let (moved, at) = self.digests[self.journal.len()];
@@ -820,6 +929,10 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 Some(Asked {
                     epoch: seen.capability.generation,
                     ticket,
+                    issued: crate::carried::Issued {
+                        capability: seen.capability.clone(),
+                        target: seen.target.clone(),
+                    },
                     source: seen.url.clone(),
                     args: seen.body.clone(),
                     saved,
@@ -827,41 +940,12 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             })
             .collect()
     }
-    /// Only a test inspecting the initial screen may read through outstanding calls.
-    pub fn waiting_for_calls(&self) -> bool {
-        self.deferred.is_none() && self.books.outstanding.iter().any(|t| self.books.is_call(t))
-    }
-    /// Deliver only to the verified release the carrier was asked for.
-    pub fn called(&mut self, epoch: u64, ticket: Ticket, reply: Reply) -> bool {
-        let Some((capability, seen)) = self.books.held.get(&ticket) else {
-            return false;
-        };
-        if seen.capability.generation != epoch
-            || seen.method != CALL
-            || !self.dispatched_calls.contains(&ticket)
-        {
-            return false;
-        }
-        let live = self.books.outstanding.contains(&ticket);
-        #[cfg(test)]
-        let live = live || self.seed == Some(crate::calls_tests::Seed::AppliesLate);
-        if !live {
-            if self.books.retired.contains(&ticket) {
-                // This is the carrier's completed execution. Keep its outcome for a
-                // rewind of that release. A retired answer has no delivery journal entry.
-                self.saved_calls.entry(ticket).or_insert(reply);
-            }
-            return false;
-        }
-        if let Some(pending) = &mut self.deferred {
-            pending.push((seen.capability.clone(), reply));
-            return false;
-        }
-        self.land(ticket, capability.clone(), reply);
-        true
-    }
     /// Deliver what the partition's writer answered, and journal the turns it caused.
     pub fn collected(&mut self) {
+        if let Some(held) = self.deferred.as_mut().filter(|d| d.burst) {
+            held.collected = true;
+            return;
+        }
         self.engine.collected();
         self.absorb(None);
     }
@@ -1071,298 +1155,6 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             found
         })
     }
-    /// Replay to turn `n` and between-turn call `cursor`, from the app the engine's maker
-    /// reads, and take the result if it reproduces the journal.
-    pub(super) fn rebuild_with_session(
-        &mut self,
-        n: usize,
-        cursor: usize,
-        restore: Option<&str>,
-        commit: Option<(crate::edit::Staged, bool)>,
-        compile_session: Option<&mut contract::CompileSession>,
-    ) -> Result<Answer, Refused> {
-        let not = |message: String| Refused::new(Code::NotReproduced, message);
-        let replay_design = commit
-            .as_ref()
-            .is_none_or(|(_, replay_design)| *replay_design);
-        let was = self.engine.turns(0);
-        let (mut fresh, mut books, mut seen, mounts) = self
-            .replay(n, cursor, replay_design, &was, compile_session)
-            .map_err(not)?;
-        let now = fresh.turns(0);
-        let (prefix, suffix) = was.split_at(n.min(was.len()));
-        let changed = "; the app or the engine changed since";
-        if let Some(i) = (0..n.max(now.len())).find(|&i| prefix.get(i) != now.get(i)) {
-            let (now, was) = (now.get(i), prefix.get(i));
-            return Err(not(format!(
-                "turn {i} replays as {now:?}, not {was:?}{changed}"
-            )));
-        }
-        for (t, (_, seen)) in &mut books.held {
-            let old = self.books.held.get(t);
-            if let Some((_, released)) = old {
-                seen.capability.generation = released.capability.generation;
-                if seen == released {
-                    continue;
-                }
-            }
-            return Err(not(format!(
-                "request {t} replays as {seen:?}, not {:?}{changed}",
-                old.map(|h| &h.1)
-            )));
-        }
-        let url = prefix.last().map_or("", |t| t.url.as_str());
-        let fresh_url = fresh.url();
-        if fresh_url != url {
-            return Err(not(format!(
-                "the replay ends at {fresh_url}, not {url}{changed}"
-            )));
-        }
-        let board = commit
-            .is_none()
-            .then(|| self.replay_board(cursor))
-            .transpose()?;
-        if let Some((staged, _)) = commit {
-            self.check_saved_design().map_err(not)?;
-            staged
-                .commit()
-                .map_err(|error| Refused::new(Code::Malformed, error))?;
-        }
-        if let Some(checkpoint) = restore {
-            for release in self.abandoned_requests(&books, n, suffix, checkpoint) {
-                self.abandoned.insert(release);
-            }
-            #[cfg(test)]
-            if self.generation_seed == Some(tests::GenerationSeed::KeepStamp) {
-                self.restore_generation = self
-                    .books
-                    .held
-                    .values()
-                    .next()
-                    .map(|(_, work)| work.capability.generation);
-            }
-        }
-        self.legacy_reoffered
-            .retain(|ticket| books.held.contains_key(ticket));
-        self.legacy_offers.clear();
-        self.saved_calls
-            .retain(|ticket, _| books.held.contains_key(ticket));
-        for entry in &self.journal[n..] {
-            if let Entry::Deliver(ticket, Some(reply)) = entry {
-                if books.outstanding.contains(ticket) && books.is_call(ticket) {
-                    self.saved_calls.insert(*ticket, reply.clone());
-                }
-            }
-        }
-        self.dispatched_calls
-            .retain(|ticket| books.held.contains_key(ticket));
-        self.asked = books
-            .outstanding
-            .iter()
-            .filter(|ticket| {
-                books.is_call(ticket)
-                    && (!self.dispatched_calls.contains(ticket)
-                        || self.saved_calls.contains_key(ticket))
-            })
-            .copied()
-            .collect();
-        if let Some(board) = board {
-            self.board = board;
-        }
-        let reset = fresh.finish_journal_replay();
-        if reset {
-            seen = Revisions::default();
-        }
-        (self.engine, self.books) = (fresh, books);
-        self.state_schema = None;
-        // Mounts are cited by the rebuilt plan's sites and uses, which a source change renumbers.
-        self.mounts = mounts;
-        self.shown = Self::scene_of(&self.engine);
-        self.journal.truncate(n);
-        self.between.truncate(cursor);
-        self.between_cache.set(None);
-        if reset {
-            self.between.push((n, Between::ResetPresentation));
-        }
-        self.source_shifts.retain(|(at, _)| *at <= cursor);
-        self.authored = self.app.as_deref().map(crate::authored::Sources::read);
-        self.digests.truncate(n + 1);
-        self.revisions.truncate(n);
-        shrink!(self.journal, self.between, self.source_shifts);
-        shrink!(self.digests, self.revisions);
-        self.seen = seen;
-        (self.work, self.cancelled) = (self.books.outstanding(), vec![]);
-        #[cfg(test)]
-        if self.seed == Some(crate::calls_tests::Seed::ReopenAsks) {
-            let calls = self.books.held.keys().filter(|t| self.books.is_call(t));
-            self.asked = calls.copied().collect();
-        }
-        Ok(Answer::Url(fresh_url))
-    }
-    fn replay(
-        &self,
-        n: usize,
-        cursor: usize,
-        replay_design: bool,
-        original_turns: &[Turn],
-        mut compile_session: Option<&mut contract::CompileSession>,
-    ) -> Result<(E, Books<E::Capability>, Revisions, Vec<Mounts>), String> {
-        #[cfg(test)]
-        let cursor = self
-            .ignore_cursor
-            .then_some(self.between.len())
-            .unwrap_or(cursor);
-        #[cfg(test)]
-        if let Some(hook) = &self.before_replay {
-            hook();
-        }
-        let made = compile_session
-            .as_deref_mut()
-            .zip(self.app.as_deref())
-            .and_then(|(session, app)| self.engine.from_session(session, app));
-        let (mut engine, mut books, mut seen) = (
-            made.unwrap_or_else(&self.make)?,
-            Books::new(),
-            Revisions::default(),
-        );
-        if let Some(generation) = self.engine.scene_generation() {
-            engine.restore_scene_generation(generation);
-        }
-        let (mut taken, mut applied) = (None::<exact_engine_api::Acknowledgement>, None);
-        let (mut mounts, mut shown, mut b_idx) = (Vec::with_capacity(n), Vec::new(), 0);
-        for i in 0..=n {
-            while b_idx < cursor && self.between[b_idx].0 == i {
-                let record = &self.between[b_idx].1;
-                b_idx += 1;
-                let Some(op) = record.call() else {
-                    if engine.finish_journal_replay() {
-                        (taken, applied) = (None, None);
-                        seen = Revisions::default();
-                    }
-                    continue;
-                };
-                match op {
-                    Op::TakeRevision => {
-                        if let Some(revision) = engine.take_revision()? {
-                            let h = revision.header;
-                            seen.engine = h.revision;
-                            taken = Some(exact_engine_api::Acknowledgement::new(
-                                h.session,
-                                h.revision,
-                                h.generation,
-                            ));
-                        }
-                    }
-                    Op::TestPreference { name, value } => {
-                        let verdict = engine.test_preference(name, value);
-                        if !matches!(verdict, Verdict::Accepted | Verdict::Idle) {
-                            return Err(format!(
-                                "preference {name} before turn {i} replays as {verdict:?}"
-                            ));
-                        }
-                    }
-                    Op::Resize(_) | Op::TestViewport(..) => {
-                        let Between::Resize(_, arrival) = record else {
-                            unreachable!("a viewport record")
-                        };
-                        let (verdict, _) = between::resize(&mut engine, op, *arrival);
-                        if verdict != Verdict::Accepted {
-                            return Err(format!("resize before turn {i} replays as {verdict:?}"));
-                        }
-                    }
-                    Op::Refuse(recorded) => {
-                        if taken.is_some_and(|s| {
-                            s.revision == recorded.revision && engine.refuse(s) == Verdict::Accepted
-                        }) {
-                            taken = None;
-                        }
-                    }
-                    Op::Acknowledge(recorded) => {
-                        if let Some(stamp) = taken
-                            .into_iter()
-                            .chain(applied)
-                            .find(|stamp| stamp.revision == recorded.revision)
-                        {
-                            if engine.acknowledge(stamp) == Verdict::Accepted {
-                                seen.presented = stamp.revision;
-                                applied = Some(stamp);
-                                if taken == Some(stamp) {
-                                    taken = None;
-                                }
-                            }
-                        }
-                    }
-                    Op::Sync(edit) if replay_design => {
-                        if let (
-                            exact_engine_api::Question::SetToken { name, value },
-                            Some(session),
-                        ) = (edit, compile_session.as_deref_mut())
-                        {
-                            if let Some(res) = engine.replay_design_token(session, name, value) {
-                                res.map_err(|v| format!("an edit replays as {v:?}"))?;
-                                books.take(&mut engine, None, None);
-                                continue;
-                            }
-                        }
-                        engine
-                            .sync(edit.clone())
-                            .map_err(|v| format!("an edit replays as {v:?}"))?;
-                    }
-                    // An edit candidate already includes the accepted source and design.
-                    Op::Sync(_) | Op::SetStyle { .. } | Op::Studio { .. } => {}
-                    _ => unreachable!("only host operations and edits are recorded"),
-                }
-                books.take(&mut engine, None, None);
-            }
-            if i == n {
-                break;
-            }
-            match &self.journal[i] {
-                Entry::Open(url) => {
-                    let _ = engine.open(url);
-                }
-                Entry::Event(event, arrival) => {
-                    let admitted_observation = matches!(event, Event::Observed { .. })
-                        && original_turns.get(i).is_some_and(|turn| {
-                            // These outcomes reached the live publisher's generation check.
-                            matches!(
-                                turn.verdict,
-                                Verdict::Accepted | Verdict::CommitRefused | Verdict::Dropped
-                            )
-                        });
-                    engine.replay_event(event.clone(), *arrival, admitted_observation);
-                }
-                Entry::Clock(firing) => {
-                    let verdict = engine.replay_clock_step(firing);
-                    if !matches!(verdict, Verdict::Accepted | Verdict::CommitRefused) {
-                        return Err(format!("clock step in turn {i} replays as {verdict:?}"));
-                    }
-                }
-                #[cfg(test)]
-                Entry::Deliver(_, Some(Reply::Called(_)))
-                    if self.seed == Some(crate::calls_tests::Seed::ReopenAsks) => {}
-                Entry::Deliver(ticket, Some(reply)) => {
-                    let held = books.held.get(ticket).map(|h| &h.0);
-                    let capability = held.ok_or(format!("turn {i} answers work never released"))?;
-                    let arrival = original_turns.get(i).and_then(|turn| turn.arrival);
-                    engine.replay_delivery(capability, reply.clone(), arrival);
-                    books.outstanding.remove(ticket);
-                }
-                Entry::Deliver(_, None) | Entry::Edit => {
-                    return Err(format!("turn {i}'s input was not recorded"));
-                }
-            }
-            books.take(&mut engine, None, None);
-            mounts.push(match self.mounts.get(i) {
-                Some((.., true)) => {
-                    let before = std::mem::replace(&mut shown, Self::scene_of(&engine));
-                    delta(&before, &shown)
-                }
-                _ => Mounts::default(),
-            });
-        }
-        Ok((engine, books, seen, mounts))
-    }
     pub(super) fn check_state_schema(
         &mut self,
         read: &exact_session_host::StateRead,
@@ -1450,45 +1242,6 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             Ok(Answered::Texts(texts)) => Err(format!("{texts:?}")),
             _ => Err(format!("no node has test id {test_id}")),
         }
-    }
-
-    fn style_trace(
-        &mut self,
-        target: &str,
-        property: &str,
-    ) -> Result<exact_style_api::StyleTrace, String> {
-        exact_style::style_property(property)?;
-        let node = target
-            .strip_prefix("node ")
-            .unwrap_or(target)
-            .parse::<u32>()
-            .ok()
-            .or_else(|| record::shown_node(&self.engine.scene(), target).map(|(node, _)| node))
-            .ok_or_else(|| format!("no node has test id `{target}`"))?;
-        self.engine.style_trace(node, property)
-    }
-
-    /// The value `property` resolves to on the first node with `test_id`, in the engine's
-    /// resolved scene: none where no node has it.
-    fn style(&mut self, test_id: &str, property: &str) -> Result<Answer, Refused> {
-        let found = self.engine.sync(Question::Find {
-            test_id: test_id.into(),
-        });
-        // A question drains posted input, so it may have run turns.
-        self.absorb(None);
-        let Ok(Answered::Node(Some(node))) = found else {
-            return Ok(Answer::Style(Ok(None)));
-        };
-        if property == "row_gap" {
-            // A length is read from the scene laid out at the viewport the engine stands at,
-            // which nothing else lays out until a client takes a revision.
-            let viewport = self.engine.read_engine().viewport_sample().viewport();
-            self.engine.resize(viewport);
-        }
-        let refused = |e: String| Refused::new(Code::Malformed, format!("the scene: {e}"));
-        let scene = self.engine.resolved().map_err(refused)?;
-        let read = |s: exact_scene::Tables| crate::resolved(&s, node, property);
-        Ok(Answer::Style(scene.map_or(Ok(None), read)))
     }
 }
 

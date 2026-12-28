@@ -11,7 +11,10 @@ use crate::{
     spans::VisitSpans,
     Attr, File, Lexer, Node, Span, SyntaxError, Token, TokenKind, TypeExpr,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Bound::{Excluded, Unbounded},
+};
 
 /// The preferred width; indivisible literals and comments may exceed it.
 pub const WIDTH: usize = 100;
@@ -65,8 +68,9 @@ pub(crate) fn format_checked_in<E: From<SyntaxError>>(
     if let Some(err) = errors.into_iter().next() {
         return Err(SyntaxError::from(err).into());
     }
-    let (file, tokens, events) = parse_tokens(src, tokens, normalize, true)?;
+    let (file, mut tokens, events) = parse_tokens(src, tokens, normalize, true)?;
     check(&file)?;
+    shorten_provides(&file, &mut tokens);
     let cst = crate::cst_build::build_cst(src, &raw, events);
     let lines: Vec<&str> = src.lines().collect();
     let mut layout = Layout::new(&tokens, &lines, &cst);
@@ -108,6 +112,40 @@ pub(crate) fn format_checked_in<E: From<SyntaxError>>(
         .into());
     }
     Ok(out)
+}
+
+/// Keep the last name and its trailing comment. Normalization can turn
+/// `saved.ok` into `saved` and move the root component ahead of its siblings.
+/// Check the authored tokens and apply the edits in source order.
+fn shorten_provides(file: &File, tokens: &mut Vec<Token>) {
+    let mut prefixes: Vec<_> = file
+        .components
+        .iter()
+        .flat_map(|c| c.provider_bindings())
+        .filter_map(|binding| {
+            let start = tokens
+                .binary_search_by_key(&binding.span, |t| t.span)
+                .ok()?;
+            let [_, eq, value, end, ..] = &tokens[start..] else {
+                return None;
+            };
+            (eq.kind == TokenKind::Punct("=")
+                && matches!(&value.kind, TokenKind::Ident(name) if name == &binding.name)
+                && matches!(end.kind, TokenKind::Newline | TokenKind::Punct(";")))
+            .then_some(binding.span..value.span)
+        })
+        .collect();
+    if prefixes.is_empty() {
+        return;
+    }
+    prefixes.sort_unstable_by_key(|prefix| prefix.start);
+    let mut prefixes = prefixes.into_iter().peekable();
+    tokens.retain(|token| {
+        prefixes.next_if(|prefix| prefix.end == token.span);
+        !prefixes
+            .peek()
+            .is_some_and(|prefix| prefix.contains(&token.span))
+    });
 }
 
 /// Compare two parsed [`File`]s for semantic AST equality, ignoring purely positional
@@ -317,6 +355,15 @@ impl<'a> Layout<'a> {
                 attached.insert(pair[1].span);
             }
         }
+        // An optional header slot keeps its `?` on its name (`@footer?: view`, LLP 1218.000).
+        for w in tokens.windows(3) {
+            if w[0].kind == TokenKind::Punct("@")
+                && matches!(w[1].kind, TokenKind::Ident(_))
+                && w[2].kind == TokenKind::Punct("?")
+            {
+                attached.insert(w[2].span);
+            }
+        }
         // Keep `parseId<Note, string>(...)` angles and `(` tight (never `parseId < Note, string > (`).
         for (i, tok) in tokens.iter().enumerate() {
             if matches!(&tok.kind, TokenKind::Ident(w) if w == "parseId")
@@ -467,8 +514,8 @@ impl<'a> Layout<'a> {
         }
         if let Some(routes) = &file.routes {
             self.attributes.extend(routes.fields.iter().map(|a| a.span));
-            for route in &routes.rows {
-                self.attributes.extend(route.fields.iter().map(|a| a.span));
+            for route in routes.rows.iter().chain(&routes.unused_rows) {
+                self.mark_attributes(&route.fields);
                 // Route query params `?edit: bool = false` are not ternary expressions
                 // (`LLP 1212.002` D1): keep `?` attached to its param name and remove the
                 // param's type `:` from `ternary_colons`.
@@ -510,8 +557,18 @@ impl<'a> Layout<'a> {
                         previous = Some(t);
                     }
                     if indent * 2 + one.chars().count() > WIDTH {
-                        for field in header_fields {
-                            self.breaks.insert(field.span, indent + 1);
+                        // Only a suffix of complete fields can move. A block colon
+                        // or screen component must stay on the route header.
+                        let mut end = previous.map(|t| &t.span);
+                        for field in header_fields.into_iter().rev() {
+                            if file.names.extents.get(&field.span) != end {
+                                break;
+                            }
+                            let Some(start) = self.position(field.span) else {
+                                break;
+                            };
+                            self.breaks.insert(self.tokens[start].span, indent + 1);
+                            end = self.tokens[..start].last().map(|t| &t.span);
                         }
                     }
                 }
@@ -573,7 +630,8 @@ impl<'a> Layout<'a> {
             }
         }
         // A test step's numbers are signed literals, not arithmetic:
-        // `drag 10 -4`, and `size 1200x800` is one word.
+        // `drag 10 -4`, and `size 1200x800` is one word. A layout check can subtract:
+        // `layout "guide" right - 8`.
         for step in file
             .launch
             .iter()
@@ -600,8 +658,9 @@ impl<'a> Layout<'a> {
             let line = self.tokens[start..]
                 .iter()
                 .take_while(|t| !matches!(t.kind, TokenKind::Newline | TokenKind::Eof));
+            let subtracts = matches!(step, crate::Step::ExpectLayout { .. });
             for (t, next) in line.clone().zip(line.skip(1)) {
-                if t.kind == TokenKind::Punct("-") {
+                if t.kind == TokenKind::Punct("-") && !subtracts {
                     self.prefixes.insert(t.span);
                 }
                 if matches!(step, crate::Step::Size { .. } | crate::Step::Resize { .. })
@@ -653,6 +712,20 @@ impl<'a> Layout<'a> {
             for mutation in &component.mutations {
                 self.ty(&mutation.shape);
             }
+            for send in component
+                .actions
+                .iter()
+                .flat_map(crate::Action::effects)
+                .filter(|e| e.send)
+            {
+                // Skip `send target =` so a mutation named `key` keeps the assignment spaces.
+                if let Some(source) = self
+                    .position(send.span)
+                    .and_then(|i| self.tokens.get(i + 3))
+                {
+                    self.keys(source.span);
+                }
+            }
             for span in component
                 .tasks
                 .iter()
@@ -676,7 +749,7 @@ impl<'a> Layout<'a> {
                 .windows(2)
                 .take_while(|pair| !matches!(pair[0].kind, TokenKind::Newline | TokenKind::Eof))
                 .filter(|pair| {
-                    matches!(&pair[0].kind, TokenKind::Ident(name) if name == "key")
+                    matches!(&pair[0].kind, TokenKind::Ident(name) if name == crate::grammar_table::VIEW_KEY)
                         && pair[1].kind == TokenKind::Punct("=")
                 })
                 .map(|pair| pair[0].span),
@@ -690,9 +763,15 @@ impl<'a> Layout<'a> {
         match ty {
             TypeExpr::Named(..) => start + 1,
             TypeExpr::Enum(..) | TypeExpr::Id(..) => {
-                if let Some(open) = self.tokens.get(start + 1) {
-                    self.type_angles.insert(open.span);
-                }
+                // A named enum resolves to this type but is spelled as one name.
+                let Some(open) = self
+                    .tokens
+                    .get(start + 1)
+                    .filter(|open| open.kind == TokenKind::Punct("<"))
+                else {
+                    return start + 1;
+                };
+                self.type_angles.insert(open.span);
                 let Some(end) = (start + 2..self.tokens.len())
                     .find(|&i| self.tokens[i].kind == TokenKind::Punct(">"))
                 else {
@@ -999,7 +1078,14 @@ impl<'a> Layout<'a> {
         last_positional: Option<Span>,
     ) {
         self.mark_attributes(attrs);
-        let Some(last) = attrs.last() else { return };
+        // The attributes of a listed style stand in its declaration, which keeps its lines.
+        let next_item = (span.line as usize..self.lines.len())
+            .find(|&line| self.indents[line] == 0 && !self.by_line[line].is_empty())
+            .unwrap_or(self.lines.len());
+        let own: BTreeSet<Span> = (attrs.iter().map(|a| a.span))
+            .filter(|at| *at > span && at.line as usize <= next_item)
+            .collect();
+        let Some(last) = own.last() else { return };
         let start = self.position(span).unwrap();
         let mut end = start;
         let mut brackets = 0usize;
@@ -1016,7 +1102,7 @@ impl<'a> Layout<'a> {
                 {
                     return;
                 }
-                if t.span.line >= last.span.line {
+                if t.span.line >= last.line {
                     end = i;
                     break;
                 }
@@ -1039,7 +1125,10 @@ impl<'a> Layout<'a> {
             previous = Some(t);
         }
         if indent * 2 + one.chars().count() > WIDTH {
-            for (at, a) in attrs.iter().enumerate().skip(usize::from(!component)) {
+            for a in attrs.iter().skip(usize::from(!component)) {
+                if !own.contains(&a.span) {
+                    continue;
+                }
                 // Positional expressions are legal anywhere on the element's
                 // head, but not on an attribute-only continuation. Keep that
                 // prefix intact, including the normalized button label.
@@ -1066,9 +1155,10 @@ impl<'a> Layout<'a> {
                     // expression (and comments inside it) moves with it.
                     let line = a.span.line as usize - 1;
                     let delta = (indent + 1).saturating_sub(self.levels[line]);
-                    let until = attrs
-                        .get(at + 1)
-                        .map_or(end, |next| self.position(next.span).unwrap());
+                    let until = own
+                        .range((Excluded(a.span), Unbounded))
+                        .find_map(|next| self.position(*next))
+                        .unwrap_or(end);
                     let last_line = self.tokens[..until]
                         .iter()
                         .rev()
@@ -1143,7 +1233,7 @@ impl<'a> Layout<'a> {
                     && (self
                         .position(previous.span)
                         .and_then(|i| i.checked_sub(1))
-                        .is_some_and(|i| self.tokens[i].kind == TokenKind::Punct("&"))
+                        .is_some_and(|i| matches!(self.tokens[i].kind, TokenKind::Punct("&" | "(")))
                         || self
                             .lines
                             .get(previous.span.line as usize - 1)

@@ -44,7 +44,7 @@ pub const PROBES: &[Probe] = &[
         swift: "local-auth.swift",
         support: &["IdentitySupport.swift"],
         rust_core: None,
-        checks: 10,
+        checks: 16,
     },
 ];
 
@@ -123,10 +123,10 @@ pub const SEEDS: &[Seed] = &[
         dir: "local-auth",
         file: "ExactLocalAuth.swift",
         edits: &[(
-            "        if Task.isCancelled {\n          throw ModuleCallError.custom(code: \"UserCancelled\", message: \"authentication cancelled\")\n        }\n        return passed\n",
-            "        return passed\n",
+            "        if Task.isCancelled {\n          throw ModuleCallError.custom(code: \"UserCancelled\", message: \"authentication cancelled\")\n        }\n        return LocalAuthResult(status: passed ? .authenticated : .failed)\n",
+            "        return LocalAuthResult(status: passed ? .authenticated : .failed)\n",
         )],
-        message: "a cancelled prompt whose evaluation then succeeded gave true",
+        message: "a cancelled prompt whose evaluation then succeeded gave authenticated",
     },
     // An evaluation that succeeded as destroy() ran answers true to a destroyed session.
     Seed {
@@ -135,7 +135,7 @@ pub const SEEDS: &[Seed] = &[
         dir: "local-auth",
         file: "ExactLocalAuth.swift",
         edits: &[("        try ensureAlive()\n        if Task.isCancelled {\n", "        if Task.isCancelled {\n")],
-        message: "a prompt whose evaluation succeeded after destroy() gave true",
+        message: "a prompt whose evaluation succeeded after destroy() gave authenticated",
     },
     // A refresh commits although a sign-out advanced the epoch while it was in flight.
     Seed {
@@ -286,10 +286,7 @@ pub const SEEDS: &[Seed] = &[
         probe: "auth-session",
         dir: "auth-session",
         file: "ExactAuthSession.swift",
-        edits: &[
-            ("          self?.clearInFlight()\n          if let returned {", "          _ = self\n          if let returned {"),
-            ("        if !webSession.start() {\n          clearInFlight()\n", "        if !webSession.start() {\n"),
-        ],
+        edits: &[("              st.inFlight = false\n", "")],
         message: "a failed start left the session busy",
     },
     Seed {

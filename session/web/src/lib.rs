@@ -1,10 +1,11 @@
 //! A page and its byte-stream carrier, owned by one session (LLP 1172.025 A2a, A7).
 #![forbid(unsafe_code)]
 use exact_session::authored::{Shift, Sources};
+use exact_session::cli::web_test::Unpublished;
 use exact_session_host::selection::Candidate as SelectionCandidate;
 use exact_session_host::{
     About, Answer, Answered, Diagnostic, Host, InPlaceStyle, JournalDisposition, JournalReceipt,
-    Record, Revisions,
+    Record, Revisions, SiteRead,
 };
 use std::io::{BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -27,6 +28,7 @@ pub struct Web {
     output: BufReader<ChildStdout>,
     pipe_failed: bool,
     test: Option<Arc<AtomicBool>>,
+    settings: Option<exact_static_web::TestSettings>,
     dir: PathBuf,
     design: exact_static_web::Design,
     sources: Sources,
@@ -132,7 +134,7 @@ impl Web {
         Self::start(app, scratch, session_id, &installed_helper()?)
     }
     fn start(app: &Path, scratch: &Path, session_id: &str, helper: &Path) -> Result<Self, String> {
-        Self::start_with(app, scratch, session_id, helper, None)
+        Self::start_with(app, scratch, session_id, helper, None).map_err(|why| why.to_string())
     }
     fn start_with(
         app: &Path,
@@ -140,8 +142,9 @@ impl Web {
         session_id: &str,
         helper: &Path,
         test: Option<Arc<AtomicBool>>,
-    ) -> Result<Self, String> {
-        let sources = Sources::read(app)?;
+    ) -> Result<Self, Unpublished> {
+        check_bun()?;
+        let sources = Sources::read(app, Some("web"))?;
         let source = sources
             .text("app.contract")
             .ok_or("Read the launched source; restore app.contract")?;
@@ -187,10 +190,10 @@ impl Web {
         })?;
         let publication = dir.join("publication");
         exact_session_host::stage::advance(&dir, "compile")?;
-        let built = design.publish(&publication);
+        let (built, settings) = design.publish_session(&publication, test.is_some());
         if built.exit_code != 0 {
             let _ = std::fs::remove_dir_all(&dir);
-            return Err(format!("Development publication: {:?}", built.findings));
+            return Err(Unpublished::Refused(built.findings));
         }
         let build = build::launched(
             format!("{session_id}/publication"),
@@ -218,7 +221,7 @@ impl Web {
             design: source_revision,
             host: "web".into(),
             platform: Some("web".into()),
-            refuses: vec!["clock".into()],
+            refuses: Vec::new(),
         };
         let mut host = Self {
             launch_key: build.key.clone(),
@@ -231,6 +234,7 @@ impl Web {
             output,
             pipe_failed: false,
             test,
+            settings,
             dir,
             design,
             launched_sources: sources.clone(),
@@ -255,7 +259,7 @@ impl Web {
                     why.push_str(&format!(". Cleanup: {error}"));
                 }
             }
-            return Err(why);
+            return Err(why.into());
         }
         Ok(host)
     }
@@ -511,7 +515,7 @@ impl Web {
     ) -> Result<(exact_static_web::Design, String), String> {
         let built = design.publish(&publication.0);
         if built.exit_code != 0 {
-            return Err(format!("Publish the replacement: {:?}", built.findings));
+            return Err(Unpublished::Refused(built.findings).to_string());
         }
         Ok((design, build::key(&built.receipt.input["inputs_sha256"])?))
     }
@@ -584,9 +588,13 @@ impl Web {
         if let Record::MountedAt { .. } = record {
             wire["mounted_at"]["live_revision"] = serde_json::json!(self.sources.revision());
         }
-        if let Record::PublishedSite(id) = record {
-            wire["published_site"] =
-                serde_json::json!({"id": id, "source_revision": self.sources.revision()});
+        if let Record::PublishedSite(query) = record {
+            let site = &mut wire["published_site"];
+            match query {
+                SiteRead::Id(id) => *site = serde_json::json!({"id": id}),
+                SiteRead::TextLines { .. } => site["text_lines"] = true.into(),
+            }
+            site["source_revision"] = self.sources.revision().into();
         }
         if matches!(record, Record::Selected { .. }) {
             wire["selected"]["source_revision"] = serde_json::json!(self.sources.revision());
@@ -757,6 +765,11 @@ impl Web {
                 return Ok(self.refused_for(id, message.into(), verb));
             }
             if let Some(error) = reply["error"].as_str() {
+                if reply["noApp"] == true {
+                    let verb = record.verb().unwrap_or("show");
+                    let why = error.trim_start_matches("Error: ").to_owned();
+                    return Ok(self.refused_for(exact_diag::ids::SESSION_REFUSED, why, verb));
+                }
                 return Err(error.into());
             }
             let edit_id = reply["offer"].as_u64();
@@ -983,6 +996,13 @@ impl Web {
                 "The web host is closed; launch a new host".into(),
             );
         }
+        if matches!(record, Record::OpenLive(_)) || record.needs_live_host() {
+            return self.refused_for(
+                exact_diag::ids::SESSION_REFUSED,
+                "Use `exact open ios / --live` for device time.".into(),
+                "open",
+            );
+        }
         if record != Record::Close {
             if let Err(error) = self.ready() {
                 return self.refused(exact_diag::ids::SESSION_REFUSED, error);
@@ -1183,6 +1203,7 @@ impl Web {
             place,
             &self.design.source_overlays(),
             self.design.selected_design(),
+            Some("web"),
             None,
         );
         let edit = match edit {
@@ -1353,13 +1374,34 @@ impl Drop for Web {
 }
 
 #[cfg(test)]
+#[path = "../tests/support/authored.rs"]
+mod authored_tests;
+#[cfg(test)]
 #[path = "../tests/support/carrier.rs"]
 mod tests;
+
+/// On macOS, Bun 1.1 does not open the two pipes through which the helper speaks to the browser.
+const BUN: (u32, u32) = (1, 2);
+
+fn check_bun() -> Result<(), String> {
+    let output = Command::new("bun").arg("--version").output();
+    let output = output.map_err(|error| format!("Start Bun: {error}; install Bun"))?;
+    let version = String::from_utf8_lossy(&output.stdout);
+    let version = version.trim();
+    let mut parts = version.split('.').map_while(|part| part.parse().ok());
+    if (parts.next().zip(parts.next())).is_some_and(|found| found < BUN) {
+        let (major, minor) = BUN;
+        return Err(format!(
+            "The `bun` on your PATH is version {version}, and a web session needs {major}.{minor} or later. Update it, or put a newer one first on your PATH"
+        ));
+    }
+    Ok(())
+}
 
 fn installed_helper() -> Result<PathBuf, String> {
     helper_at(
         &std::env::current_exe().map_err(|e| e.to_string())?,
-        Path::new(env!("CARGO_MANIFEST_DIR")),
+        &contract::root::checkout().join("session/web"),
     )
 }
 

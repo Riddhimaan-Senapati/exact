@@ -9,6 +9,7 @@ use crate::Request;
 use exact_plan::launch_set::{Launch, LaunchBody, LaunchRow, LaunchSet};
 use exact_plan::{Plan, Value};
 use exact_route::{Entry, Route, Router, Table};
+use exact_sort::SmallSort;
 
 #[inline]
 fn push_hex(out: &mut String, b: u8, upper: bool) {
@@ -21,23 +22,55 @@ fn push_hex(out: &mut String, b: u8, upper: bool) {
 /// Resolved launch-set requests for `url`, derived from an encoded plan.
 #[inline]
 pub fn requests(plan_bytes: &[u8], url: &str) -> Vec<Request> {
-    let Ok(plan) = Plan::decode(plan_bytes) else {
+    let requests = requests_with::<true>(plan_bytes, url);
+    requests.into_iter().map(|(request, _)| request).collect()
+}
+
+/// Like [`requests`], omitting route resolution when `ROUTED` is `false`. Each comes with the
+/// milliseconds its source allows, or 0.
+#[inline]
+pub fn requests_with<const ROUTED: bool>(plan_bytes: &[u8], url: &str) -> Vec<(Request, u32)> {
+    requests_for_product::<ROUTED, { exact_plan::table_id::ALL_MASK }>(plan_bytes, url)
+}
+
+/// Use the product's table mask so preload and open share a plan validator.
+#[inline]
+pub fn requests_for_product<const ROUTED: bool, const TABLES: u128>(
+    plan_bytes: &[u8],
+    url: &str,
+) -> Vec<(Request, u32)> {
+    let Ok(plan) = Plan::decode_product::<TABLES, false>(plan_bytes) else {
         return Vec::new();
     };
     let set: LaunchSet<String> = LaunchSet::derive(&plan);
     let path = url.find("://").map_or(url, |i| {
         url[i + 3..].find('/').map_or("/", |j| &url[i + 3 + j..])
     });
-    if set.rows.is_empty() {
-        return Vec::new();
-    }
-    let Some((entry, params, route_idx)) = top(&plan, path) else {
+    let Some((entry, params, route_idx)) = (!set.rows.is_empty())
+        .then(|| top::<ROUTED>(&plan, path))
+        .flatten()
+    else {
         return Vec::new();
     };
     set.rows
         .iter()
-        .filter_map(|row| resolve_with(&plan, row, entry.as_ref(), &params, route_idx))
+        .filter_map(|row| {
+            #[cfg(all(exact_event_streams, not(exact_packaged_streams)))]
+            if streams(&row.resource) {
+                return None;
+            }
+            let request = resolve_with::<ROUTED>(&plan, row, entry.as_ref(), &params, route_idx)?;
+            Some((request, plan.timeout_named(&row.source).unwrap_or(0)))
+        })
         .collect()
+}
+
+/// Whether `event_streams` declares this resource. The host opens it after the session does.
+#[cfg(all(exact_event_streams, not(exact_packaged_streams)))]
+fn streams(resource: &str) -> bool {
+    env!("EXACT_EVENT_STREAMS")
+        .lines()
+        .any(|row| row.split(' ').next() == Some(resource))
 }
 
 #[inline]
@@ -67,7 +100,7 @@ pub fn guard_safe_pre_url(plan: &Plan, row: &LaunchRow) -> bool {
     // Group other plan producers' rows before taking the union per route.
     let mut guards = alloc::borrow::Cow::Borrowed(plan.route_guards.as_slice());
     if !guards.is_sorted_by_key(|g| g.route.0) {
-        guards.to_mut().sort_unstable_by_key(|g| g.route.0);
+        guards.to_mut().small_sort_by_key(|g| g.route.0);
     }
     guards.chunk_by(|a, b| a.route == b.route).all(|group| {
         group
@@ -89,22 +122,22 @@ fn is_pure_literal(t: &Launch) -> bool {
 /// The request `row` makes when `plan` opens `url`, or `None` when `Open` there would not.
 #[inline]
 pub fn resolve(plan: &Plan, row: &LaunchRow, url: &str) -> Option<Request> {
-    let (entry, params, route_idx) = top(plan, url)?;
-    resolve_with(plan, row, entry.as_ref(), &params, route_idx)
+    let (entry, params, route_idx) = top::<true>(plan, url)?;
+    resolve_with::<true>(plan, row, entry.as_ref(), &params, route_idx)
 }
 
 #[inline]
-fn resolve_with(
+fn resolve_with<const ROUTED: bool>(
     plan: &Plan,
     row: &LaunchRow,
     entry: Option<&Entry>,
     params: &[String],
     route_idx: Option<usize>,
 ) -> Option<Request> {
-    if route_idx.is_some_and(|r| !admitted_by_route_guards(plan, r, &row.resource)) {
+    if ROUTED && route_idx.is_some_and(|r| !admitted_by_route_guards(plan, r, &row.resource)) {
         return None;
     }
-    let value = |t| eval(t, entry, params);
+    let value = |t| eval::<ROUTED>(t, entry, params);
     if value(&row.gate)? != Value::Bool(true) {
         return None;
     }
@@ -142,14 +175,14 @@ fn resolve_with(
         LaunchBody::Empty => {}
         LaunchBody::Json => {
             buf.reserve(32 + row.args.len() * 16);
-            write_fields_json(&row.args, entry, params, &mut buf)?;
+            write_fields_json::<ROUTED>(&row.args, entry, params, &mut buf)?;
         }
         LaunchBody::Graphql(doc) => {
             buf.reserve(doc.len() + 48 + row.args.len() * 16);
             buf.push_str("{\"query\":");
             write_json_string(doc, &mut buf);
             buf.push_str(",\"variables\":");
-            write_fields_json(&row.args, entry, params, &mut buf)?;
+            write_fields_json::<ROUTED>(&row.args, entry, params, &mut buf)?;
             buf.push('}');
         }
     }
@@ -197,9 +230,15 @@ fn admitted_by_route_guards(plan: &Plan, route: usize, resource: &str) -> bool {
 
 /// The top route entry, its parameter record, and its matched route index when `plan` opens `url`.
 #[inline]
-fn top(plan: &Plan, url: &str) -> Option<(Option<Entry>, Vec<String>, Option<usize>)> {
+fn top<const ROUTED: bool>(
+    plan: &Plan,
+    url: &str,
+) -> Option<(Option<Entry>, Vec<String>, Option<usize>)> {
     if plan.router.is_none() {
         return (url == "/").then(|| (None, Vec::new(), None));
+    }
+    if !ROUTED {
+        return None;
     }
     let table = Table {
         routes: plan
@@ -250,31 +289,34 @@ fn top(plan: &Plan, url: &str) -> Option<(Option<Entry>, Vec<String>, Option<usi
 
 /// What `t` is at the top entry `entry` with the parameter record `params`.
 #[inline]
-fn eval(t: &Launch, entry: Option<&Entry>, params: &[String]) -> Option<Value> {
-    let bool = |t| match eval(t, entry, params)? {
+fn eval<const ROUTED: bool>(t: &Launch, entry: Option<&Entry>, params: &[String]) -> Option<Value> {
+    let bool = |t| match eval::<ROUTED>(t, entry, params)? {
         Value::Bool(b) => Some(b),
         _ => None,
     };
     Some(match t {
         Launch::Literal(v) => v.clone(),
-        Launch::RouteName => Value::str(&entry?.name),
+        Launch::RouteName if ROUTED => Value::str(&entry?.name),
         Launch::Param(k) => Value::str(params.get(usize::from(*k))?),
-        Launch::Query(q) => Value::str(&exact_route::search_param(entry?, q)),
-        Launch::Eq(a, b) => Value::Bool(eval(a, entry, params)? == eval(b, entry, params)?),
+        Launch::Query(q) if ROUTED => Value::str(&exact_route::search_param(entry?, q)),
+        Launch::RouteName | Launch::Query(_) => return None,
+        Launch::Eq(a, b) => {
+            Value::Bool(eval::<ROUTED>(a, entry, params)? == eval::<ROUTED>(b, entry, params)?)
+        }
         Launch::Not(a) => Value::Bool(!bool(a)?),
-        Launch::If(c, a, b) => eval(if bool(c)? { a } else { b }, entry, params)?,
+        Launch::If(c, a, b) => eval::<ROUTED>(if bool(c)? { a } else { b }, entry, params)?,
         Launch::Record(fields) => Value::record(
             fields
                 .iter()
-                .map(|(_, v)| eval(v, entry, params))
+                .map(|(_, v)| eval::<ROUTED>(v, entry, params))
                 .collect::<Option<Vec<_>>>()?,
         ),
-        Launch::OptSome(inner) => Value::some(eval(inner, entry, params)?),
+        Launch::OptSome(inner) => Value::some(eval::<ROUTED>(inner, entry, params)?),
     })
 }
 
 #[inline]
-fn write_fields_json(
+fn write_fields_json<const ROUTED: bool>(
     fields: &[(String, Launch)],
     entry: Option<&Entry>,
     params: &[String],
@@ -287,7 +329,7 @@ fn write_fields_json(
     } else {
         (0..fields.len()).collect()
     };
-    idx.sort_unstable_by(|&a, &b| fields[a].0.cmp(&fields[b].0).then(a.cmp(&b)));
+    idx.small_sort_by(|&a, &b| fields[a].0.cmp(&fields[b].0).then(a.cmp(&b)));
     let mut first = true;
     for pos in 0..fields.len() {
         let i = if ordered { pos } else { idx[pos] };
@@ -297,7 +339,7 @@ fn write_fields_json(
         {
             // Only the last value is sent, but a bad earlier value still refuses the row.
             let start = out.len();
-            write_launch_json(&fields[i].1, entry, params, out)?;
+            write_launch_json::<ROUTED>(&fields[i].1, entry, params, out)?;
             out.truncate(start);
             continue;
         }
@@ -306,28 +348,30 @@ fn write_fields_json(
         }
         write_json_string(&fields[i].0, out);
         out.push(':');
-        write_launch_json(&fields[i].1, entry, params, out)?;
+        write_launch_json::<ROUTED>(&fields[i].1, entry, params, out)?;
     }
     out.push('}');
     Some(())
 }
 
 #[inline]
-fn write_launch_json(
+fn write_launch_json<const ROUTED: bool>(
     t: &Launch,
     entry: Option<&Entry>,
     params: &[String],
     out: &mut String,
 ) -> Option<()> {
     match t {
-        Launch::Record(fields) => write_fields_json(fields, entry, params, out),
-        Launch::OptSome(inner) => write_launch_json(inner, entry, params, out),
-        Launch::If(c, a, b) => match eval(c, entry, params)? {
-            Value::Bool(v) => write_launch_json(if v { a } else { b }, entry, params, out),
+        Launch::Record(fields) => write_fields_json::<ROUTED>(fields, entry, params, out),
+        Launch::OptSome(inner) => write_launch_json::<ROUTED>(inner, entry, params, out),
+        Launch::If(c, a, b) => match eval::<ROUTED>(c, entry, params)? {
+            Value::Bool(v) => {
+                write_launch_json::<ROUTED>(if v { a } else { b }, entry, params, out)
+            }
             _ => None,
         },
         _ => {
-            let val = eval(t, entry, params)?;
+            let val = eval::<ROUTED>(t, entry, params)?;
             let mut cur = &val;
             while let Value::Option(Some(inner)) = cur {
                 cur = inner;
@@ -390,6 +434,13 @@ component App:
 "#;
         let plan = contract::compile(source).expect("compile contract");
         let encoded = plan.encode();
+        use exact_plan::table_id::{BASE_MASK, RESOURCES};
+        const WITHOUT_RESOURCES: u128 = BASE_MASK & !(1 << RESOURCES);
+        let preload = requests_for_product::<false, BASE_MASK>(&encoded, "exact3:///");
+        assert_eq!(preload.len(), 1);
+        assert!(
+            requests_for_product::<false, WITHOUT_RESOURCES>(&encoded, "exact3:///").is_empty()
+        );
         let reqs = requests(&encoded, "exact3:///");
         assert_eq!(reqs.len(), 1);
         assert_eq!(reqs[0].method, "GET");

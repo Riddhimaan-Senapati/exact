@@ -30,11 +30,21 @@ fn target(catalyst: bool) -> String {
     }
 }
 
-fn compile_swift(files: &[&Path], out: &Path, catalyst: bool) {
+pub(super) fn compile_swift(files: &[&Path], out: &Path, catalyst: bool) {
     compile_scene(files, out, catalyst, false);
 }
 
-fn compile_scene(files: &[&Path], out: &Path, catalyst: bool, native: bool) {
+pub(super) fn compile_scene(files: &[&Path], out: &Path, catalyst: bool, native: bool) {
+    compile_scene_with_defines(files, out, catalyst, native, &[]);
+}
+
+pub(super) fn compile_scene_with_defines(
+    files: &[&Path],
+    out: &Path,
+    catalyst: bool,
+    native: bool,
+    defines: &[&str],
+) {
     let platform = if catalyst {
         "macosx"
     } else {
@@ -51,7 +61,11 @@ fn compile_scene(files: &[&Path], out: &Path, catalyst: bool, native: bool) {
     let target = target(catalyst);
     let header = out.with_extension("h");
     let scene = out.with_extension("swift");
-    let (c, swift) = if native {
+    let (c, swift) = if defines.contains(&"COLOUR_SCOPES") {
+        exact_scene::scene_headers(true, false, true, false, false)
+    } else if defines.contains(&"TIER2") {
+        exact_scene::scene_headers(false, false, true, false, true)
+    } else if native {
         (exact_scene::NATIVE_C_HEADER, exact_scene::NATIVE_SWIFT)
     } else {
         (exact_scene::C_HEADER, exact_scene::SWIFT)
@@ -78,6 +92,9 @@ fn compile_scene(files: &[&Path], out: &Path, catalyst: bool, native: bool) {
     if native {
         cmd.arg("-DAPPEARANCE");
     }
+    for def in defines {
+        cmd.arg(format!("-D{def}"));
+    }
     cmd.args(["-DBOX_PAINT", "-import-objc-header"])
         .arg(header)
         .arg(scene)
@@ -91,7 +108,7 @@ fn compile_scene(files: &[&Path], out: &Path, catalyst: bool, native: bool) {
     );
 }
 
-const BOX_HOST: &str = r#"
+pub(super) const BOX_HOST: &str = r#"
 import Foundation
 import UIKit
 
@@ -100,15 +117,24 @@ typealias SceneControlBase = UIControl
 func isSceneScrollSurface(_ view: UIView) -> Bool { view is SceneScroll }
 func hasGestureBridge(_ view: UIView) -> Bool { false }
 
-extension SceneBox {
-  func refreshScopedPaint(after _: UITraitCollection?) {}
-}
+#if !COLOUR_SCOPES
+  extension SceneBox {
+    func refreshScopedPaint(after _: UITraitCollection?) {}
+  }
+#endif
 final class Snapshot {
   var nodes: [UInt32: ExactSceneNode] = [:]
   var clips: [UInt32: ExactSceneClipRect] = [:]
   var paints: [UInt32: ExactScenePaint] = [:]
   #if APPEARANCE
+    var inks: [UInt32: ExactSceneTextColour] = [:]
+    var gradient: ExactSceneLinearGradient?
     var materials: [UInt32: ExactSceneMaterial] = [:]
+    var effects: [UInt32: ExactSceneEffect] = [:]
+    var transform: ExactSceneTransform?
+  #endif
+  #if COLOUR_SCOPES
+    var scopes: [UInt32: ExactSceneColourScope] = [:]
   #endif
   var accents: [UInt32: ExactSceneBorderPattern] = [:]
   var pattern: ExactSceneBorderPattern?
@@ -116,7 +142,14 @@ final class Snapshot {
   func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
     switch table {
     #if APPEARANCE
+      case .textcolour: return inks[id] as? T
+      case .lineargradient: return gradient as? T
       case .material: return materials[id] as? T
+      case .effect: return effects[id] as? T
+      case .transform: return transform as? T
+    #endif
+    #if COLOUR_SCOPES
+      case .colourscope: return scopes[id] as? T
     #endif
     case .cliprect: return clips[id] as? T
     case .paint: return paints[id] as? T
@@ -124,21 +157,33 @@ final class Snapshot {
     default: return nil
     }
   }
-  func parent(_ id: UInt32) -> Int64 { -1 }
-  func children(_ id: UInt32) -> [UInt32] { [] }
+  func parent(_ id: UInt32) -> Int64 {
+    childIDs.first { $0.value.contains(id) }.map { Int64($0.key) } ?? -1
+  }
+  var childIDs: [UInt32: [UInt32]] = [:]
+  func children(_ id: UInt32) -> [UInt32] { childIDs[id] ?? [] }
+  func firstChild(_ id: UInt32) -> UInt32? { children(id).first }
 }
 final class SessionView: UIView {
+  var projectedBarItems: [UInt32: UIBarButtonItem] = [:]
   var snapshot: Snapshot? = Snapshot()
   var views: [UInt32: UIView] = [:]
   var layers: [UInt32: CALayer] = [:]
   var paintCache: [ObjectIdentifier: LayerPaint] = [:]
   var inkCache: [UInt64: UIColor] = [:]
   var paintOrderNodes = Set<UInt32>()
+  var recyclePool: AnyObject?
+  var installedColourScopes = Set<UInt32>()
+  var barChanges = Set<UInt32>()
+  var mountedRoots: [UInt32] = []
+  var viewportGroundUpdates = 0
   func placement(_ id: UInt32) -> (UIView, CGRect)? {
     snapshot?.node(id).map { (self, $0.frame) }
   }
-  func takePooledLayer() -> CALayer? { nil }
-  func poolRemovedLayer(_ layer: CALayer) { layer.removeFromSuperlayer() }
+  #if !COLOUR_SCOPES
+    func takePooledLayer() -> CALayer? { nil }
+    func poolRemovedLayer(_ layer: CALayer) { layer.removeFromSuperlayer() }
+  #endif
   func frameLayer(_ layer: CALayer, _ rect: CGRect) { layer.frame = rect }
   func placeLayer(_ layer: CALayer, below: CALayer, in parent: CALayer) {
     parent.insertSublayer(layer, below: below)
@@ -217,6 +262,48 @@ struct SolidDirectCornerMain {
 "#;
 
 #[test]
+fn opacity_composites_box_paint_and_contents_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let harness = temp.path().join("Probe.swift");
+    let link = include_str!("../../../controls/LinkFeedbackControl.swift");
+    let reorder = include_str!("../../../motion/AppleReorder.swift");
+    let preview = &reorder[reorder
+        .find("@MainActor final class ReorderPreview")
+        .unwrap()
+        ..reorder
+            .find("  func cancel(_ session: GestureSessionHost)")
+            .unwrap()];
+    let host = BOX_HOST.replace(
+        "SceneControlBase = UIControl",
+        "SceneControlBase = LinkFeedbackControl",
+    );
+    let probe = include_str!("OpacityProbe.swift");
+    fs::write(&harness, format!("{link}\n{host}{preview}}}\n{probe}")).unwrap();
+    let bin = temp.path().join("opacity");
+    compile_scene_with_defines(
+        &[
+            &root().join("apple/swift/Style.swift"),
+            &root().join("apple/swift/NativeAppearance.swift"),
+            &root().join("apple/shadow/GroupOpacity.swift"),
+            &root().join("apple/swift/FitSheet.swift"),
+            &root().join("apple/transform/TransitionTiming.swift"),
+            &root().join("apple/transform/TransformHost.swift"),
+            &harness,
+        ],
+        &bin,
+        true,
+        true,
+        &["VISUAL_STYLE"],
+    );
+    let run = Command::new(bin).output().unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+#[test]
 fn only_the_pressed_glass_gets_room_outside_the_scroll_clip() {
     let temp = tempfile::tempdir().unwrap();
     let harness = temp.path().join("Probe.swift");
@@ -230,6 +317,9 @@ fn only_the_pressed_glass_gets_room_outside_the_scroll_clip() {
         &[
             &root().join("apple/swift/Style.swift"),
             &root().join("apple/glass/GlassHost.swift"),
+            &root().join("apple/clip/ScrollPaint.swift"),
+            &root().join("apple/image-pipeline/EdgeBands.swift"),
+            &root().join("apple/image-pipeline/BoxEdges.swift"),
             &harness,
         ],
         &bin,
@@ -242,6 +332,48 @@ fn only_the_pressed_glass_gets_room_outside_the_scroll_clip() {
         "{}",
         String::from_utf8_lossy(&run.stderr)
     );
+}
+
+#[test]
+fn an_extended_border_needs_no_effect_table() {
+    let temp = tempfile::tempdir().unwrap();
+    let harness = temp.path().join("Chart.swift");
+    let bin = temp.path().join("plain");
+    let chart = r#"
+@main @MainActor struct Chart {
+  static func main() {
+    guard #available(iOS 26, *) else { return }
+    let host = SessionView()
+    let box = SceneBox()
+    host.views[1] = box
+    var node = ExactSceneNode()
+    node.node = 1
+    node.width = 150
+    node.height = 40
+    host.snapshot!.nodes[1] = node
+    var paint = ExactScenePaint()
+    paint.top = 2
+    host.snapshot!.paints[1] = paint
+    applyBoxEdges(box, 8)
+    host.style(1)
+    precondition(host.layers[1]?.superlayer === boxEdgeFace(box).layer)
+  }
+}
+"#;
+    fs::write(&harness, [BOX_HOST, chart].concat()).unwrap();
+    let apple = root().join("apple");
+    compile_swift(
+        &[
+            &apple.join("swift/Style.swift"),
+            &apple.join("shadow/GroupOpacity.swift"),
+            &apple.join("image-pipeline/EdgeBands.swift"),
+            &apple.join("image-pipeline/BoxEdges.swift"),
+            &harness,
+        ],
+        &bin,
+        true,
+    );
+    assert!(Command::new(bin).status().unwrap().success());
 }
 
 #[test]
@@ -365,8 +497,8 @@ fn solid_direct_borderless_scene_box_preserves_corner_radius_with_w1_seed() {
     compile_swift(&[&style_path, &harness_path], &bin, false);
 
     let seeded_style = style_src.replacen(
-        "clipBoxCorners(id, fallbackRadius: r)",
-        "clipBoxCorners(id)",
+        "directBackground(fill ?? dynamicColor(p.background_light, p.background_dark), r)",
+        "directBackground(fill ?? dynamicColor(p.background_light, p.background_dark))",
         1,
     );
     assert_ne!(
@@ -408,10 +540,10 @@ struct AccentPaintMain {
     }
   }
 
-  static func bytes(_ colour: CGColor?) -> [Int] {
-    guard let colour else { return [] }
+  static func bytes(_ color: CGColor?) -> [Int] {
+    guard let color else { return [] }
     var (r, g, b, a) = (CGFloat(0), CGFloat(0), CGFloat(0), CGFloat(0))
-    guard UIColor(cgColor: colour).getRed(&r, green: &g, blue: &b, alpha: &a) else { return [] }
+    guard UIColor(cgColor: color).getRed(&r, green: &g, blue: &b, alpha: &a) else { return [] }
     return [r, g, b, a].map { Int(($0 * 255).rounded()) }
   }
 
@@ -573,4 +705,250 @@ fn accent_paint_follows_the_tint_of_its_view_and_refuses_the_seed() {
             && failure.contains("accent fill kept its bright pair behind a presentation"),
         "unexpected failure in the seeded style: {failure}"
     );
+}
+
+include!("dynamic_colour.rs");
+
+const HALF_OPAQUE_SHEET_HARNESS: &str = r#"
+struct InspectorModalProbe {
+  var inspectorFills: (owner: ObjectIdentifier?, route: UInt32, scroll: UInt32) = (nil, 0, 0)
+}
+struct ChromeProbe {
+  var implicit_backgrounds: UInt32 = 1
+  var scroll: UInt32 = 0
+}
+extension SessionView {
+  var modals: InspectorModalProbe {
+    get { (objc_getAssociatedObject(self, Self.modalsKey) as? Box<InspectorModalProbe>)?.value ?? InspectorModalProbe() }
+    set { objc_setAssociatedObject(self, Self.modalsKey, Box(newValue), .OBJC_ASSOCIATION_RETAIN_NONATOMIC) }
+  }
+  var entryByNode: [UInt32: ExactSceneEntry] {
+    get { (objc_getAssociatedObject(self, Self.entryKey) as? Box<[UInt32: ExactSceneEntry]>)?.value ?? [:] }
+    set { objc_setAssociatedObject(self, Self.entryKey, Box(newValue), .OBJC_ASSOCIATION_RETAIN_NONATOMIC) }
+  }
+  var controllers: [UInt64: UIViewController] {
+    get { (objc_getAssociatedObject(self, Self.ctrlKey) as? Box<[UInt64: UIViewController]>)?.value ?? [:] }
+    set { objc_setAssociatedObject(self, Self.ctrlKey, Box(newValue), .OBJC_ASSOCIATION_RETAIN_NONATOMIC) }
+  }
+  func chrome(_ id: UInt32) -> ChromeProbe? { ChromeProbe() }
+  private final class ModalsKey {}
+  private final class EntryKey {}
+  private final class CtrlKey {}
+  private static let modalsKey = unsafeBitCast(ModalsKey.self, to: UnsafeRawPointer.self)
+  private static let entryKey = unsafeBitCast(EntryKey.self, to: UnsafeRawPointer.self)
+  private static let ctrlKey = unsafeBitCast(CtrlKey.self, to: UnsafeRawPointer.self)
+}
+final class Box<T> {
+  var value: T
+  init(_ value: T) { self.value = value }
+}
+
+@main
+@MainActor
+struct HalfOpaqueSheetMain {
+  static let lightBytes = [242, 242, 247, 255]
+
+  static func check(_ cond: Bool, _ msg: String) {
+    if !cond {
+      fputs("FAIL: \(msg)\n", stderr)
+      exit(2)
+    }
+  }
+
+  static func bytes(_ color: UIColor?, in traits: UITraitCollection) -> [Int] {
+    guard let color else { return [] }
+    var (r, g, b, a) = (CGFloat(0), CGFloat(0), CGFloat(0), CGFloat(0))
+    guard color.resolvedColor(with: traits).getRed(&r, green: &g, blue: &b, alpha: &a) else {
+      return []
+    }
+    return [r, g, b, a].map { Int(($0 * 255).rounded()) }
+  }
+
+  static func main() {
+    let host = SessionView(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+    host.overrideUserInterfaceStyle = .light
+    host.updateTraitsIfNeeded()
+    let s = host.snapshot!
+
+    let box = SceneBox(frame: CGRect(x: 0, y: 0, width: 320, height: 240))
+    box.host = host
+    box.tag = 1
+    host.views[1] = box
+    host.addSubview(box)
+    var node = ExactSceneNode()
+    node.node = 1; node.width = 320; node.height = 240
+    s.nodes[1] = node
+
+    var halfOpaque = ExactScenePaint()
+    halfOpaque.background_light = 0xf2f2f7ff
+    halfOpaque.background_dark = 0x1c1c1e80
+    s.paints[1] = halfOpaque
+    host.style(1)
+
+    let vc = UIViewController()
+    let content = UIView(frame: CGRect(x: 0, y: 0, width: 320, height: 320))
+    vc.view = content
+    content.overrideUserInterfaceStyle = .light
+    content.updateTraitsIfNeeded()
+    var entry = ExactSceneEntry()
+    entry.node = 1
+    entry.visit = 7
+    entry.modal_group = 1
+    entry.presentation = UInt32(ScenePresentation.sheet.rawValue)
+    host.entryByNode[1] = entry
+    host.controllers[7] = vc
+
+    let body = CGRect(x: 0, y: 0, width: 320, height: 240)
+    let lightTraits = UITraitCollection(userInterfaceStyle: .light)
+
+    // Light baseline: both FitSheet and InspectorPaint apply the opaque light fill.
+    applyFitSheetGround(content, body, box.layer, traits: host.traitCollection)
+    check(
+      bytes(content.backgroundColor, in: lightTraits) == lightBytes,
+      "FitSheet light baseline must match opaque light fill"
+    )
+    content.backgroundColor = .systemBackground
+    paintInspectorSheet(host, 1)
+    check(
+      bytes(content.backgroundColor, in: lightTraits) == lightBytes,
+      "InspectorPaint light baseline must match opaque light fill"
+    )
+
+    // Session flips dark BEFORE sheet content traits update (still .light).
+    host.overrideUserInterfaceStyle = .dark
+    host.updateTraitsIfNeeded()
+    applyFitSheetGround(content, body, box.layer, traits: host.traitCollection)
+    check(
+      content.backgroundColor == .systemBackground,
+      "FitSheet must use session traits when dark fill is translucent; got \(bytes(content.backgroundColor, in: lightTraits))"
+    )
+    content.backgroundColor = UIColor(red: 242 / 255, green: 242 / 255, blue: 247 / 255, alpha: 1)
+    paintInspectorSheet(host, 1)
+    check(
+      content.backgroundColor == .systemBackground,
+      "InspectorPaint must use session traits when dark fill is translucent; got \(bytes(content.backgroundColor, in: lightTraits))"
+    )
+
+    // Sheet catches up to .dark, then session flips back to .light BEFORE sheet updates.
+    content.overrideUserInterfaceStyle = .dark
+    content.updateTraitsIfNeeded()
+    host.overrideUserInterfaceStyle = .light
+    host.updateTraitsIfNeeded()
+    applyFitSheetGround(content, body, box.layer, traits: host.traitCollection)
+    check(
+      bytes(content.backgroundColor, in: lightTraits) == lightBytes,
+      "FitSheet must restore opaque light fill using session traits while sheet is still dark"
+    )
+    content.backgroundColor = .systemBackground
+    paintInspectorSheet(host, 1)
+    check(
+      bytes(content.backgroundColor, in: lightTraits) == lightBytes,
+      "InspectorPaint must restore opaque light fill using session traits while sheet is still dark"
+    )
+
+    // In landscape a page is as wide as its area, between the side safe areas.
+    let narrow = CGRect(x: 0, y: 0, width: 200, height: 240)
+    applyFitSheetGround(content, narrow, box.layer, traits: lightTraits, width: 200)
+    check(
+      bytes(content.backgroundColor, in: lightTraits) == lightBytes,
+      "a page between side safe areas left the sheet bare")
+    applyFitSheetGround(
+      content, narrow, box.layer, traits: lightTraits, width: 216, base: .systemGroupedBackground)
+    check(
+      content.backgroundColor == .systemGroupedBackground,
+      "a page short of its area must leave the sheet its own ground")
+    check(
+      pageGround(narrow, box.layer, lightTraits, in: CGRect(x: 0, y: 0, width: 200, height: 241))
+        == nil, "a page short of its screen must leave it its own ground")
+    print("HALF_OPAQUE_SHEET_PASSED")
+    exit(0)
+  }
+}
+"#;
+
+#[test]
+fn half_opaque_sheet_ground_uses_session_traits_without_colour_scopes_and_refuses_seeds() {
+    let style = root().join("apple/swift/Style.swift");
+    let fit_src = fs::read_to_string(root().join("apple/swift/FitSheet.swift")).unwrap();
+    let inspector_src =
+        fs::read_to_string(root().join("apple/panes/InspectorPaint.swift")).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let fit_path = tmp.path().join("FitSheet.swift");
+    let inspector_path = tmp.path().join("InspectorPaint.swift");
+    let harness_path = tmp.path().join("Harness.swift");
+    fs::write(&fit_path, &fit_src).unwrap();
+    fs::write(&inspector_path, &inspector_src).unwrap();
+    fs::write(
+        &harness_path,
+        [BOX_HOST, HALF_OPAQUE_SHEET_HARNESS].concat(),
+    )
+    .unwrap();
+
+    let bin = tmp.path().join("half_opaque_sheet");
+    compile_scene(
+        &[&style, &fit_path, &inspector_path, &harness_path],
+        &bin,
+        true,
+        true,
+    );
+    let run = Command::new(&bin).output().unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    let fit_seed_path = tmp.path().join("FitSheetSeed.swift");
+    for (anchor, seed, failure) in [
+        (
+            "traits ?? content.traitCollection",
+            "content.traitCollection",
+            "FitSheet must use session traits when dark fill is translucent",
+        ),
+        (
+            "width ?? content.bounds.width",
+            "content.bounds.width",
+            "a page between side safe areas left the sheet bare",
+        ),
+        (
+            "var ground = base",
+            "var ground = UIColor.systemBackground",
+            "a page short of its area must leave the sheet its own ground",
+        ),
+    ] {
+        let fit_seed = fit_src.replacen(anchor, seed, 1);
+        assert_ne!(fit_seed, fit_src, "W1 FitSheet anchor must exist: {anchor}");
+        fs::write(&fit_seed_path, &fit_seed).unwrap();
+        compile_scene(
+            &[&style, &fit_seed_path, &inspector_path, &harness_path],
+            &bin,
+            true,
+            true,
+        );
+        let run = Command::new(&bin).output().unwrap();
+        assert_eq!(run.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&run.stderr).contains(failure));
+    }
+
+    let inspector_seed = inspector_src.replacen(
+        "sheetGroundTraits(host, content)",
+        "content.traitCollection",
+        1,
+    );
+    assert_ne!(
+        inspector_seed, inspector_src,
+        "W1 InspectorPaint traits anchor must exist"
+    );
+    let inspector_seed_path = tmp.path().join("InspectorPaintSeed.swift");
+    fs::write(&inspector_seed_path, &inspector_seed).unwrap();
+    compile_scene(
+        &[&style, &fit_path, &inspector_seed_path, &harness_path],
+        &bin,
+        true,
+        true,
+    );
+    let run = Command::new(&bin).output().unwrap();
+    assert_eq!(run.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&run.stderr)
+        .contains("InspectorPaint must use session traits when dark fill is translucent"));
 }

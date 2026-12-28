@@ -6,9 +6,9 @@ use crate::boot::{Launch, LaunchOwner, PriorTermination};
 use crate::directory::Directory;
 use crate::record::{self, BootRecord, Release, SignedStage, Stage, TrustCheckpoint, TrustRecord};
 use crate::{
-    blob_index, check_envelope, verify_blob, verify_head, ActiveRelease, BinaryEnvelope, Blob,
-    BlobDigest, BundleManifest, EmbeddedAssets, EmbeddedBundle, Error, Generation,
-    QuarantinedRelease, ReleaseId, Result, Schema, SignedUpdate,
+    blob_index, check_envelope, check_needs, verify_blob, verify_head, ActiveRelease,
+    BinaryEnvelope, Blob, BlobDigest, BundleManifest, EmbeddedAssets, EmbeddedBundle, Error,
+    Generation, QuarantinedRelease, ReleaseId, Result, Schema, SignedUpdate,
 };
 use exact_trust::{
     sha256_bytes, verify_release, verify_root_chain, FreshnessPolicy, RingEd25519Verifier,
@@ -50,6 +50,8 @@ pub struct Delivery {
     embedded_directory: PathBuf,
     bootstrap: TrustState,
     pub(crate) launch_owner: Option<LaunchOwner>,
+    #[cfg(feature = "refusals")]
+    verified_targets: Option<(BlobDigest, u64)>,
     #[cfg(test)]
     hooks: tests::Hooks,
 }
@@ -131,6 +133,8 @@ impl Delivery {
             embedded_directory: embedded.directory.canonicalize()?,
             bootstrap,
             launch_owner: None,
+            #[cfg(feature = "refusals")]
+            verified_targets: None,
             #[cfg(test)]
             hooks: tests::Hooks::default(),
         };
@@ -287,6 +291,10 @@ impl Delivery {
         schema_version: u32,
         published: bool,
     ) -> Result<ReleaseId> {
+        #[cfg(feature = "refusals")]
+        {
+            self.verified_targets = None;
+        }
         #[cfg(test)]
         let verifier = tests::ObservedVerifier(self.hooks.during_signature.as_deref());
         #[cfg(not(test))]
@@ -337,6 +345,14 @@ impl Delivery {
             Default::default(),
         )
         .map_err(Error::Trust)?;
+        // The disk can fill before the verified sequence reaches the trust record.
+        #[cfg(feature = "refusals")]
+        {
+            self.verified_targets = Some((
+                verified.next_state.targets_sha256,
+                verified.targets.sequence,
+            ));
+        }
         self.accept_staging_trust(&root.next_state, &verified.next_state)?;
         let (id, mut manifest) = verify_head(&verified, update.manifest, &self.envelope)?;
         let schema = manifest.schema;
@@ -693,11 +709,22 @@ impl Delivery {
         if before.binary == self.binary {
             return Ok((lock, before, BinarySelection::Current));
         }
-        if before.active.is_none() && before.healthy.is_none() {
-            let boot = BootRecord {
+        let selected = before.active.is_some() || before.healthy.is_some();
+        let host = crate::feature_host(&self.envelope);
+        if !selected || host.is_some_and(|host| host.starts_embedded) {
+            let mut boot = BootRecord {
                 binary: self.binary,
                 ..before
             };
+            if selected {
+                if schema.is_some_and(|schema| !self.embedded.reads(schema)) {
+                    return Err(Error::Schema("embedded bundle cannot read on-disk state"));
+                }
+                boot.active = None;
+                boot.healthy = None;
+                boot.stable = false;
+                boot.next_activation()?;
+            }
             return Ok((
                 lock,
                 boot,
@@ -808,8 +835,20 @@ impl Delivery {
             trust.root_version = self.bootstrap.root_version;
             trust.root_bytes.clone_from(&self.bootstrap.root_bytes);
         }
+        // A binary that starts with its embedded release can refuse the updates it replaces.
+        // Without a digest, the floor refuses its own sequence too.
+        let host = crate::feature_host(&self.envelope);
+        let floor = self.bootstrap.targets_seq_floor;
+        let upgrade_targets = floor > 0
+            && host.is_some_and(|host| host.starts_embedded)
+            && trust.targets_seq_floor <= floor
+            && (trust.targets_seq_floor, trust.targets_sha256) != (floor, [0; 32]);
+        if upgrade_targets {
+            trust.targets_seq_floor = floor;
+            trust.targets_sha256 = [0; 32];
+        }
         let time_floor = boot.bootstrap_time_floor.max(self.bootstrap.time_floor);
-        if upgrade_root || trust.time_floor < time_floor {
+        if upgrade_root || upgrade_targets || trust.time_floor < time_floor {
             trust.time_floor = trust.time_floor.max(time_floor);
             self.write_trust(&trust)?;
         }
@@ -961,7 +1000,7 @@ impl Delivery {
 
     fn compatible(&self, release: Release, receipt: &BundleManifest, schema: Option<u32>) -> bool {
         schema.is_none_or(|schema| release.schema.reads(schema))
-            && check_envelope(receipt, &self.envelope).is_ok()
+            && check_needs(receipt, &self.envelope).is_ok()
     }
 
     fn release_receipt(&self, release: Release) -> Result<BundleManifest> {
@@ -1180,3 +1219,9 @@ fn compact_receipt(manifest: &mut BundleManifest) -> Result<Vec<u8>> {
 fn reads_both(schema: Schema, current: u32, migrated: u32) -> bool {
     schema.reads(current) && schema.reads(migrated)
 }
+
+#[cfg(feature = "refusals")]
+#[path = "refusal.rs"]
+mod refusal;
+#[cfg(feature = "refusals")]
+pub use refusal::{Refusal, RefusedReason};

@@ -1,7 +1,28 @@
 import UIKit
 
-private func flushPushLayout(_: some UIView, _: Revision) -> Bool { false }
+private func finishSelectPicks(_: some UIView) {}
+@inline(__always) private func settleLeavingField(_: some UIView, through: UInt64, next: Bool) {}
+private func offerDefaultFocus(_: some UIView) {}
+private func watchAccessFocus(_: some UIView) {}
+private func refreshAccessActions(_: some UIView, _: Revision) {}
+private func refreshAccessDetails(_: some UIView, _: Revision) {}
+private func refreshSpokenText(_: some UIView, _: Revision?) {}
+private func flushOwnerLayout(_: some UIView, _: Revision) -> Bool { false }
 private func refreshUnpublishedPadding(_: some UIView) {}
+
+#if RESIDENT
+  final class OpenPresentation {
+    enum End {
+      case presented
+      case refused(String)
+    }
+    private(set) var end: End?
+    var attempts = 0
+    func finish(_ result: End) {
+      if end == nil { end = result }
+    }
+  }
+#endif
 
 extension SessionView {
   @inline(__always)
@@ -10,6 +31,15 @@ extension SessionView {
       wake.rearm(self)
     #endif
   }
+  private func clearFailure() {
+    if let error = publication.failure {
+      publication.failure = nil
+      // A repair can replace the rows without resolving another refusal.
+      guard failure?.text == error else { return }
+    }
+    failure = nil
+  }
+  private func drainImmediateCommands() { drainLinkedCommands(self) }
   @discardableResult
   private func applyFieldCommands<T>(_ session: T, _ ack: ExactSceneAcknowledgement?) -> Bool {
     false
@@ -20,9 +50,8 @@ extension SessionView {
 
   #if RESIDENT
     func takeOpening(_ attempt: OpenPresentation) {
-      guard acknowledgement == nil else {
-        attempt.finish(.refused("present the previous frame before opening a URL"))
-        return
+      guard acknowledgement == nil, !publication.unapplied, nextOpenFrame == nil else {
+        return attempt.finish(.refused("present the previous frame before opening a URL"))
       }
       let earlierError = sessionError()
       if !earlierError.isEmpty { refuse(earlierError) }
@@ -31,9 +60,9 @@ extension SessionView {
     }
   #endif
 
-  func take() {
-    // A field's acknowledgement takes a keyboard resize after the edit is current.
-    guard !applyingFieldRevision else { return }
+  func take(resizingDialog: Bool = false) {
+    // The acknowledgement of the revision being applied takes what changes meanwhile.
+    guard !applyingRevision else { return drainImmediateCommands() }
     #if VIEWPORT && DEVELOPMENT
       operationWork["viewport-takes", default: 0] += 1
     #endif
@@ -50,19 +79,12 @@ extension SessionView {
       }
     #endif
     guard acknowledgement == nil, let session = session else {
-      drainHapticCommands(self)
-      drainDeliveryChecks(self)
-      drainClipboardWrites(self)
+      drainImmediateCommands()
       rearmWakeIfClock()
       return
     }
     beginHatchBorrow(self)
     defer { endHatchBorrow(self) }
-    #if RESIDENT
-      let opening = nextOpenFrame
-      nextOpenFrame = nil
-      opening?.attempts += 1
-    #endif
     fieldCompletionDidRun(session)
     _ = pumpIbexCarrier(self)
     rearmWakeIfClock()
@@ -74,41 +96,71 @@ extension SessionView {
     #if FIELD
       let queuedEdits = fieldEditsQueued(session)
     #endif
-    drainHapticCommands(self)
-    drainDeliveryChecks(self)
-    drainClipboardWrites(self)
+    let error = taken == nil ? sessionError() : ""
+    // A nested take can see no rows while the engine still owns a refused or applying frame.
+    if taken == nil && publication.unapplied {
+      if !error.isEmpty { NSLog("Exact blocked take: %@", error) }
+      return drainImmediateCommands()
+    }
+    if taken != nil { publication.unapplied = true }
+    #if RESIDENT
+      // An empty take leaves the opening for any synchronous successor.
+      let opening = nextOpenFrame
+      if taken != nil { nextOpenFrame = nil }
+      opening?.attempts += 1
+    #endif
+    publication.sequence &+= 1
+    let sequence = publication.sequence
+    drainImmediateCommands()
     syncScreenRequests(self)
+    saveWidgetValues(self)
+    sendActivities(self)
+    #if VIEWPORT
+      let priorPlaced = placedViewport
+      if error.isEmpty { placedViewport = viewport }
+    #endif
     guard let raw = taken else {
-      let error = sessionError()
-      completeModuleCommands(self, error.isEmpty)
+      if error.isEmpty, sequence == publication.sequence { finishSelectPicks(self) }
+      if sequence == publication.sequence { settleSheetReturn(self, error.isEmpty) }
+      if sequence == publication.sequence { completeModuleCommands(self, error.isEmpty) }
       guard hatchSessionAlive(self, session) else { return }
-      if !error.isEmpty { refuse(error) }
-      #if RESIDENT
-        #if CANVAS && IMAGES
-          if let opening, error.isEmpty, exact_canvas_waiting_on_mount(session) {
-            nextOpenFrame = opening
-            exerciseDeferredCanvasOpen()
-            return
-          }
-        #endif
-        opening?.finish(error.isEmpty ? .presented : .refused(error))
+      guard sequence == publication.sequence else { return }
+      #if RESIDENT && CANVAS && IMAGES
+        if opening != nil, error.isEmpty, exact_canvas_waiting_on_mount(session) {
+          return exerciseDeferredCanvasOpen()
+        }
       #endif
-      if error.isEmpty {
+      if !error.isEmpty {
+        publication.failure = error
+        refuse(error)
+      } else {
+        if publication.failure != nil { clearFailure() }
         finishListRestHook(self)
         settleFoldDisplay(self)
         syncTestIdentifiers(session)
-        guard hatchSessionAlive(self, session) else { return }
+        guard hatchSessionAlive(self, session), sequence == publication.sequence else { return }
         // Equal padding can change which safe edge it pays for without moving a row.
         refreshUnpublishedPadding(self)
         drainWorldCommands()
+        guard sequence == publication.sequence else { return }
+        // An answer or a timer can open or close a window and change nothing on the screen.
+        drainWindowIntents()
+        guard hatchSessionAlive(self, session), sequence == publication.sequence else { return }
       }
       #if FIELD
         settleFields(queuedEdits)
         if error.isEmpty { fieldCompletionInputsDrained(postedRuns) }
       #endif
       if error.isEmpty { applyFieldCommands(session, nil) }
+      #if RESIDENT
+        if let opening, sequence == publication.sequence {
+          nextOpenFrame = nil
+          opening.finish(error.isEmpty ? .presented : .refused(error))
+        }
+      #endif
       return
     }
+    let autofocus: [UInt32]
     #if CANVAS
       let canvasFrame = CanvasFrame(raw)
       var revision = Revision(canvasFrame)
@@ -117,12 +169,16 @@ extension SessionView {
       defer { CATransaction.commit() }
     #else
       var revision = Revision(raw)
+      // This opens the run loop's own transaction. Without it, the first nested transaction to
+      // commit would show its part of the frame before the rest (LLP 1250.000 D2).
+      CATransaction.setDisableActions(CATransaction.disableActions())
     #endif
     seedCanvasRevision(&revision)
-    #if !CANVAS
-      let autofocus: [UInt32]
-    #endif
+    let intersections = pendingIntersections(self, revision)
+    let applyStops = pendingSheetStops(self, revision)
     do {
+      // The frame can refuse a part of itself, so only an earlier refusal ends here.
+      clearFailure()
       try loadVectorsIfNeeded()
       #if CANVAS
         if canvasFrame.drawingOnly, let snapshot {
@@ -130,13 +186,12 @@ extension SessionView {
             throw NSError(domain: stringBytes { exact_snapshot_error(snapshot.raw, $0) }, code: 1)
           }
           publishShownInputs(snapshot, session)
+          autofocus = []
         } else {
-          try withHatchApply(self) { try apply(revision) }
+          autofocus = try withHatchApply(self) { try apply(revision) }
         }
         guard hatchSessionAlive(self, session) else { return }
         canvasFrame.present(self, revision: revision.header.revision)
-        failure?.removeFromSuperview()
-        failure = nil
         notifyCanvasPublished()
       #else
         autofocus = try withHatchApply(self) { try apply(revision) }
@@ -152,63 +207,67 @@ extension SessionView {
       #endif
       guard hatchSessionAlive(self, session) else { return }
     } catch {
+      #if VIEWPORT
+        placedViewport = priorPlaced
+      #endif
       guard hatchSessionAlive(self, session) else { return }
+      intersections.apply(self, false)
       notifyCanvasRefused(error)
       var ack = ExactSceneAcknowledgement(
         session: revision.header.session, revision: revision.header.revision,
         generation: revision.header.generation)
-      #if CANVAS
-        if revision.header.whole != 0 {
-          var message = String(describing: error)
-          if !settleCanvasPublication(session, &ack, refused: true) {
-            message += "; " + sessionError()
-          }
-          #if DEVELOPMENT
-            refusedChanges += 1
-          #endif
-          #if RESIDENT
-            opening?.finish(.refused(message))
-          #endif
-          refuse(message)
-          return
-        }
-      #endif
-      #if RESIDENT
-        if let opening {
-          refusedChanges += 1
-          let message = String(describing: error)
-          #if CANVAS
-            let retry = settleCanvasPublication(session, &ack, refused: true)
-          #else
-            let retry = revision.header.whole == 0 && exact_session_refuse(session, &ack)
-          #endif
-          if retry {
-            nextOpenFrame = opening
-            take()
-          } else {
-            opening.finish(.refused(message))
-            refuse(message)
-          }
-          return
-        }
-      #endif
-      completeModuleCommands(self, false)
-      refuse(String(describing: error))
       #if DEVELOPMENT
         refusedChanges += 1
       #endif
-      #if CANVAS
-        if settleCanvasPublication(session, &ack, refused: true) { take() }
+      let whole = revision.header.whole != 0
+      #if RESIDENT
+        let isOpening = opening != nil
       #else
-        if revision.header.whole == 0 && exact_session_refuse(session, &ack) { take() }
+        let isOpening = false
       #endif
+      #if CANVAS
+        let finishCommands = !isOpening && !whole
+      #else
+        let finishCommands = !isOpening
+      #endif
+      if finishCommands {
+        settleSheetReturn(self, false)
+        completeModuleCommands(self, false)
+        guard hatchSessionAlive(self, session) else { return }
+      }
+      #if CANVAS
+        let accepted = settleCanvasPublication(session, &ack, refused: true)
+      #else
+        let accepted = exact_session_refuse(session, &ack)
+      #endif
+      publication.unapplied = !accepted
+      let detail = accepted ? "" : sessionError()
+      let message = String(describing: error) + (detail.isEmpty ? "" : "; " + detail)
+      publication.failure = message
+      settleLeavingField(self, through: sequence, next: false)
+      let retry = accepted && !whole
+      #if RESIDENT
+        if let opening {
+          if retry {
+            nextOpenFrame = opening
+            return take()
+          }
+          opening.finish(.refused(message))
+        }
+      #endif
+      refuse(message)
+      if retry { take() }
       return
     }
     observeLaunchCommit(self, revision.header.revision)
     markDeliveryFirstPixel(self)
     syncTestIdentifiers(session)
+    refreshAccessActions(self, revision)
+    refreshAccessDetails(self, revision)
+    refreshSpokenText(self, revision)
     guard hatchSessionAlive(self, session) else { return }
     renewNearbyImagesHook(self)
+    takeLaterRowsHook(self, revision)
     captureViewportFrame(revision.header.revision)
     // The acknowledgement is after this turn's layout and before another input turn.
     // Back waits for the outgoing bar items to disappear, even after didShow.
@@ -219,6 +278,8 @@ extension SessionView {
       beginHatchBorrow(self)
       defer { endHatchBorrow(self) }
       self.layoutIfNeeded()
+      // That layout can settle this revision and take the next.
+      guard self.acknowledgement === observer else { return }
       self.notifyLateScrollFrame()
       #if ALERTS
         if self.dialogues.moving { return }
@@ -232,18 +293,25 @@ extension SessionView {
       #endif
       CFRunLoopObserverInvalidate(observer)
       guard hatchObserverAlive(self, session, snapshot, observer) else { return }
+      var fields = modalFields(self)
       let h = snapshot.header
       var ack = ExactSceneAcknowledgement(
         session: h.session, revision: h.revision, generation: h.generation)
       #if CANVAS
         let accepted = settleCanvasPublication(session, &ack, refused: false)
       #elseif DIALOG_COMMANDS
+        let receipt = ack
+        @MainActor func beforeModal(_ id: UInt32) -> Bool {
+          fields.beforeModal(id, self, session, receipt) {
+            self.session == session && hatchObserverAlive(self, session, snapshot, observer)
+          }
+        }
         #if RESIDENT
           let unselectedStart =
             self.dialogWitness != nil && !self.usesDialogCommands ? CACurrentMediaTime() : 0
           let accepted =
             self.usesDialogCommands
-            ? self.dialogues.acknowledge(session, &ack)
+            ? self.dialogues.acknowledge(session, &ack, beforeModal: beforeModal)
             : exact_session_acknowledge(session, &ack)
           if accepted, !self.usesDialogCommands {
             if self.usesNativeDialogInvokers { self.dialogues.publishRetiredStack() }
@@ -254,33 +322,31 @@ extension SessionView {
             }
           }
         #else
-          let accepted = self.dialogues.acknowledge(session, &ack)
+          let accepted = self.dialogues.acknowledge(session, &ack, beforeModal: beforeModal)
         #endif
       #else
         let accepted = exact_session_acknowledge(session, &ack)
       #endif
+      let error = accepted ? "" : self.sessionError()
       #if RESIDENT
-        if accepted {
-          opening?.finish(.presented)
-        } else {
-          let error = self.sessionError()
-          opening?.finish(.refused(error))
-          self.refuse(error)
-        }
-      #else
-        if !accepted { self.refuse(self.sessionError()) }
+        opening?.finish(accepted ? .presented : .refused(error))
       #endif
+      if !accepted { self.refuse(error) }
       // Placement precedes the turn's reveals, which supersede it (LLP 1172.002.001).
-      if accepted { applyListPlacementsHook(self) }
+      if accepted && !fields.placed { applyListPlacementsHook(self) }
       guard hatchObserverAlive(self, session, snapshot, observer) else { return }
-      #if !CANVAS
-        if accepted, !self.applyFieldCommands(session, ack) {
-          self.applyAutofocus(autofocus, owner: session)
-        }
-      #endif
+      if accepted, !(fields.finish(self, session) ?? self.applyFieldCommands(session, ack)) {
+        self.applyAutofocus(autofocus, owner: session)
+      }
       guard hatchObserverAlive(self, session, snapshot, observer) else { return }
+      intersections.apply(self, accepted)
       self.acknowledgement = nil
+      setViewportAck(self, nil)
+      settleSheetReturn(self, accepted)
       if accepted {
+        // UIKit can ask for the resized page inside animateChanges. Its measured
+        // layout needs the previous revision's acknowledgement to be clear.
+        applyStops?(self)
         settleBarSelection(self, true)
         self.drainWorldCommands()
         sampleScrollGeometry(self)
@@ -294,14 +360,23 @@ extension SessionView {
         if accepted { held.forEach { $0() } }
       #endif
       if accepted { self.notifyCanvasImageMountAcknowledged() }
-      let tookPushLayout = takePushLayout && accepted
-      if tookPushLayout { self.take() }
+      if accepted { offerDefaultFocus(self) }
+      if accepted { watchAccessFocus(self) }
+      let tookOwnerLayout = takePushLayout && accepted
+      if tookOwnerLayout { self.take() }
+      #if IMAGES
+        let flushedButtonFaces =
+          accepted && !tookOwnerLayout && self.acknowledgement == nil && self.flushButtonFaceSizes()
+      #else
+        let flushedButtonFaces = false
+      #endif
       DispatchQueue.main.async { [weak self] in
         guard let self else { return }
         #if CANVAS && IMAGES
           if accepted { self.flushCanvasImageSizes() }
         #endif
-        if !tookPushLayout { self.take() }
+        if !tookOwnerLayout && !flushedButtonFaces { self.take() }
+        settleLeavingField(self, through: sequence, next: self.acknowledgement != nil)
         resumeImageLoadHost(self)
         reconcileRefreshHost(self, 0)
         #if DEVELOPMENT
@@ -312,12 +387,25 @@ extension SessionView {
     acknowledgement = CFRunLoopObserverCreateWithHandler(
       nil, CFRunLoopActivity.beforeWaiting.rawValue, true, 1_500_000, acknowledge)
     CFRunLoopAddObserver(CFRunLoopGetMain(), acknowledgement, .commonModes)
-    // UIKit can commit a push before the run loop waits. Deliver the pending
-    // measurement now that the page and bar are installed and the scene is held.
-    if flushPushLayout(self, revision) { acknowledge(acknowledgement, .beforeWaiting) }
+    publication.unapplied = false
+    setViewportAck(self, acknowledge)
+    #if CLOCK && CAPTURED_CLOCK
+      let observer = acknowledgement
+      wake.applied { acknowledge(observer, .beforeWaiting) }
+    #endif
+    // UIKit can commit a push or deliver another drag position before the
+    // run loop waits. Finish the measured layout while the scene is held.
+    if flushOwnerLayout(self, revision) || resizingDialog {
+      acknowledge(acknowledgement, .beforeWaiting)
+    }
   }
 
-  @objc func press(_ control: UIControl) {
+  @inline(__always) private func scanText<T>(_: T) -> Bool { false }
+  private func pointerPress<T>(_ target: T, value: String) -> Bool { false }
+  // A plan with selection actions links the concrete overload.
+  @inline(__always) private func addPressRange<T>(_: T, to value: inout String) {}
+
+  func controlPress(_ control: UIControl, value: String) {
     guard let snapshot = snapshot,
       views[UInt32(clamping: control.tag)] === control,
       let n = snapshot.node(UInt32(control.tag)), !snapshot.inert(n.node),
@@ -331,8 +419,7 @@ extension SessionView {
       #endif
       if waitsForDialogCommands && acknowledgement != nil {
         guard heldDialogPresses.count < 64 else {
-          refuse("finish presenting the dialog before pressing again")
-          return
+          return refuse("finish presenting the dialog before pressing again")
         }
         let target = pressTarget(n.node, n.generation, in: snapshot)
         #if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
@@ -342,7 +429,7 @@ extension SessionView {
           let shown: CapturedPress? = nil
           let captured = target
         #endif
-        heldDialogPresses.append { [weak self, weak control] in
+        return heldDialogPresses.append { [weak self, weak control] in
           guard let self, let control, control.window != nil else { return }
           if let front = self.dialogues.owner(), front !== self.dialogues.hostController() {
             guard let view = front.viewIfLoaded, control.isDescendant(of: view) else { return }
@@ -353,12 +440,11 @@ extension SessionView {
             else { return nil }
             return node.node
           }
-          self.dispatchPress(node, target: captured, shown: shown)
+          self.dispatchPress(node, target: captured, shown: shown, value: value)
         }
-        return
       }
     #endif
-    dispatchPress(n.node, generation: n.generation, snapshot: snapshot)
+    dispatchPress(n.node, generation: n.generation, snapshot: snapshot, value: value)
   }
 
   private func pressTarget(_ node: UInt32, _ generation: UInt32, in snapshot: Snapshot)
@@ -367,19 +453,21 @@ extension SessionView {
     ExactSceneTarget(revision: snapshot.header.revision, node: node, generation: generation)
   }
 
-  func dispatchPress(_ node: UInt32, generation: UInt32, snapshot: Snapshot) {
+  func dispatchPress(_ node: UInt32, generation: UInt32, snapshot: Snapshot, value: String = "") {
     let target = pressTarget(node, generation, in: snapshot)
-    dispatchPress(node, target: target, snapshot: snapshot)
+    dispatchPress(node, target: target, snapshot: snapshot, value: value)
   }
 
   private func dispatchPress(
     _ node: UInt32?, target: ExactSceneTarget, snapshot: Snapshot? = nil,
-    shown: CapturedPress? = nil
+    shown: CapturedPress? = nil, value: String
   ) {
+    var value = value
     if let node {
-      if followHref(node) { return }
+      if scanText(node) || followHref(node) { return }
+      addPressRange(node, to: &value)
       #if ALERTS
-        if dialogues.activate(node) { return }
+        if dialogues.activate(node, value: value) { return }
       #endif
     }
     #if DEVELOPMENT
@@ -389,15 +477,15 @@ extension SessionView {
       #endif
     #endif
     #if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
-      if let input = shown ?? snapshot?.shown(target) { deliverPress(input) }
+      if let input = shown ?? snapshot?.shown(target), !pointerPress(input, value: value) {
+        deliverPress(input)
+      }
     #elseif !CAPTURED_SESSION
       guard let session = session else { return }
+      if pointerPress(target, value: value) { return }
       var press = target
-      if exact_session_press(session, &press) {
-        runPosted(activation: true)
-      } else {
-        refuse(sessionError())
-      }
+      guard exact_session_press(session, &press) else { return refuse(sessionError()) }
+      runPosted(activation: true)
     #endif
   }
 
@@ -433,7 +521,8 @@ extension SessionView {
         completion?(false)
         return
       }
-      let ready = self.acknowledgement == nil
+      let ready =
+        self.acknowledgement == nil && !self.publication.unapplied && !self.applyingRevision
       // A recorded input turn requests a take even when it only changed focus.
       var publish = true
       #if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
@@ -458,10 +547,11 @@ extension SessionView {
         if needsTake {
           self.take()
         } else {
-          drainHapticCommands(self)
-          drainDeliveryChecks(self)
-          drainClipboardWrites(self)
-          if ready && accepted { self.drainWorldCommands() }
+          let sequence = self.publication.sequence
+          let settled = ready && accepted && self.publication.failure == nil
+          if ready { settleSheetReturn(self, settled) }
+          self.drainImmediateCommands()
+          if settled && sequence == self.publication.sequence { self.drainWorldCommands() }
         }
         if accepted && publish && observeClose { self.recordListCloseWake() }
       #else
@@ -469,7 +559,9 @@ extension SessionView {
       #endif
       self.drainWindowIntents()
       reconcileRefreshHost(self, refreshTurn)
-      completion?(ready && accepted && publish && self.session == session)
+      completion?(
+        ready && accepted && publish && self.session == session && !self.publication.unapplied
+          && self.publication.failure == nil)
       #if FIELD
         self.postedRuns -= 1
         #if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
@@ -480,34 +572,38 @@ extension SessionView {
         if self.presentationIsSettled { self.afterPresentation?() }
       #endif
     }
-    if immediately {
-      run()
-    } else {
-      DispatchQueue.main.async(execute: run)
-    }
+    if immediately { return run() }
+    DispatchQueue.main.async(execute: run)
   }
 }
 
 // Without `delivery.json` there is no first-pixel hook; `Links.swift`'s outranks this one.
 private func markDeliveryFirstPixel(_: some UIView) {}
 private func pumpIbexCarrier(_: some UIView) -> Bool { false }
-private func drainDeliveryChecks(_: some UIView) {}
-private func drainHapticCommands(_: some UIView) {}
+private func drainLinkedCommands(_: some UIView) {}
 @MainActor private func resumeImageLoadHost(_: some UIView) {}
+@MainActor private func takeLaterRowsHook(_: some UIView, _: Revision) {}
 @MainActor private func beginRefreshPostedTurnHook(_: some UIView) -> UInt64 { 0 }
 @MainActor private func reconcileRefreshHost(_: some UIView, _: UInt64) {}
+private struct NoIntersections {
+  @inline(__always) func apply(_: SessionView, _: Bool) {}
+}
+@inline(__always) private func pendingIntersections(_: some UIView, _: Revision) -> NoIntersections
+{
+  NoIntersections()
+}
 private func sampleScrollGeometry(_: some UIView) {}
 private func renewNearbyImagesHook(_: some UIView) {}
-private func applyListPlacementsHook(_: some UIView) {}
+func applyListPlacementsHook(_: some UIView) {}
 @MainActor private func finishListRestHook(_: some UIView) {}
-
-private func drainClipboardWrites(_: some UIView) {}
 
 private func completeModuleCommands(_: some UIView, _: Bool) {}
 
 private func activateNativeModules(_: some UIView) {}
 
 @MainActor private func syncScreenRequests(_: some UIView) {}
+@MainActor private func saveWidgetValues(_: some UIView) {}
+@MainActor private func sendActivities(_: some UIView) {}
 private func sampleViewGeometry(_: some UIView) -> Bool { false }
 @MainActor @inline(__always) func settleFoldDisplay<T: UIView>(_: T) {}
 @inline(__always) private func beginHatchBorrow<T: UIView>(_: T) {}
@@ -521,3 +617,18 @@ private func sampleViewGeometry(_: some UIView) -> Bool { false }
 @inline(__always) private func hatchObserverAlive<T: UIView>(
   _: T, _: UnsafeMutableRawPointer, _: Snapshot, _: CFRunLoopObserver?
 ) -> Bool { true }
+
+private func pendingSheetStops(_: some UIView, _: Revision) -> ((SessionView) -> Void)? { nil }
+
+@MainActor private func settleSheetReturn(_: some UIView, _: Bool) {}
+
+private struct NoModalFields {
+  let placed = false
+  @inline(__always) func beforeModal(
+    _: UInt32, _: SessionView, _: UnsafeMutableRawPointer, _: ExactSceneAcknowledgement,
+    _: () -> Bool
+  ) -> Bool { true }
+  @inline(__always) func finish(_: SessionView, _: UnsafeMutableRawPointer) -> Bool? { nil }
+}
+
+@inline(__always) private func modalFields(_: some UIView) -> NoModalFields { .init() }

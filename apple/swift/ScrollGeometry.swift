@@ -12,25 +12,21 @@ class GeometryScroll: GeometryScrollBase {
   // UIKit moves the frame guide with the bounds. A size-only reader should
   // not send a report for every change in content offset.
   private func guides(_ sample: inout ExactScrollMeasurement) {
-    func rect(_ r: CGRect, axes: UInt8) -> ExactSegmentRect {
-      ExactSegmentRect(
+    // Manual sizing can leave either guide unallocated.
+    func rect(_ guide: CGRect, _ fallback: @autoclosure () -> CGSize, axes: UInt8)
+      -> ExactSegmentRect
+    {
+      let size = guide.size == .zero ? fallback() : .zero
+      let r = size == .zero ? guide : CGRect(origin: .zero, size: size)
+      return ExactSegmentRect(
         x: axes & 1 == 0 ? 0 : Float(r.origin.x), y: axes & 2 == 0 ? 0 : Float(r.origin.y),
         width: Float(r.width), height: Float(r.height))
     }
     if geometryFields & 2 != 0 {
-      var frame = frameLayoutGuide.layoutFrame
-      if frame.size == .zero && bounds.size != .zero {
-        frame = CGRect(origin: .zero, size: bounds.size)
-      }
-      sample.frame = rect(frame, axes: geometryFields >> 3)
+      sample.frame = rect(frameLayoutGuide.layoutFrame, bounds.size, axes: geometryFields >> 3)
     }
     if geometryFields & 4 != 0 {
-      var content = contentLayoutGuide.layoutFrame
-      // With manual content sizing UIKit can leave the guide unallocated.
-      if content.size == .zero && contentSize != .zero {
-        content = CGRect(origin: .zero, size: contentSize)
-      }
-      sample.content = rect(content, axes: geometryFields >> 5)
+      sample.content = rect(contentLayoutGuide.layoutFrame, contentSize, axes: geometryFields >> 5)
     }
   }
 
@@ -71,7 +67,7 @@ class GeometryScroll: GeometryScrollBase {
     return host
   }
 
-  private func requestSample(checking previous: ExactScrollMeasurement? = nil) {
+  fileprivate func requestSample(checking previous: ExactScrollMeasurement? = nil) {
     guard !pendingSample, readerHost != nil else { return }
     if let previous {
       var current = ExactScrollMeasurement()
@@ -110,7 +106,8 @@ class GeometryScroll: GeometryScrollBase {
         left: Float(edges.left))
     }
     if geometryFields & 6 != 0 { guides(&sample) }
-    if let reported, sameGuides(reported, sample) {
+    if geometryFields & 128 != 0 { sample.phase = scrollPhase(self) }
+    if let reported, reported.phase == sample.phase, sameGuides(reported, sample) {
       let a = reported.adjusted
       let b = sample.adjusted
       if a.top == b.top && a.right == b.right && a.bottom == b.bottom && a.left == b.left {
@@ -122,6 +119,10 @@ class GeometryScroll: GeometryScrollBase {
     return result > 0
   }
 }
+
+@inline(__always) private func pruneTracking(_: some UIView, _: UInt64) {}
+@inline(__always) private func observeTracking(_: some UIScrollView) {}
+@inline(__always) private func scrollPhase(_: some UIScrollView) -> UInt8 { 0 }
 
 // The acknowledgement already schedules a take. Sample once after layout,
 // including first mounts and readers that changed targets.
@@ -139,8 +140,12 @@ class GeometryScroll: GeometryScrollBase {
     else { continue }
     port.geometryHost = host
     port.readerRevision = snapshot.header.revision
-    port.geometryFields = fields
+    if fields != port.geometryFields {
+      port.geometryFields = fields
+      observeTracking(port)
+    }
     port.reported = target == 2 ? prior : nil
     _ = port.report(host, id)
   }
+  pruneTracking(host, snapshot.header.revision)
 }

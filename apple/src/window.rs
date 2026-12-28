@@ -7,7 +7,7 @@
 use crate::{read, Session, SessionState};
 #[cfg(exact_core_product)]
 use crate::{Measure, PlatformMeasure, StyledMeasure};
-use core::{ffi::c_void, ptr, slice};
+use core::{ffi::c_void, ops::RangeInclusive, ptr, slice};
 #[cfg(exact_core_product)]
 use exact_engine_api::Viewport;
 use exact_engine_api::{Engine, WindowIntent};
@@ -56,6 +56,8 @@ pub struct WindowIo {
     pub intent_url: String,
     pub intent_target: String,
     pub nav_bytes: Vec<u8>,
+    #[cfg(exact_apple_world)]
+    pub surface_args: Vec<u8>,
     #[cfg(not(exact_core_product))]
     pub(crate) wake_guard: Option<WakeBox>,
 }
@@ -120,6 +122,7 @@ pub unsafe fn write_window_intent_out(
             url,
             target_id,
             reuse,
+            placement,
             issued_epoch,
         } => {
             io.intent_url = url;
@@ -132,7 +135,12 @@ pub unsafe fn write_window_intent_out(
             }
             set_out(flag_out, reuse);
             set_out(epoch_out, issued_epoch);
-            1
+            use exact_engine_api::WindowPlacement;
+            match placement {
+                WindowPlacement::Automatic => 1,
+                WindowPlacement::Tab => 3,
+                WindowPlacement::Separate => 4,
+            }
         }
         WindowIntent::Close {
             force,
@@ -155,6 +163,25 @@ pub unsafe fn write_export_nav_out<E: Engine>(
         let io = s.window_io();
         io.nav_bytes = nav;
         io.nav_bytes.as_slice()
+    });
+    borrowed_bytes(value, len)
+}
+
+#[cfg(exact_apple_world)]
+#[doc(hidden)]
+pub unsafe fn write_surface_args_out<E: Engine>(
+    s: &mut SessionState<E>,
+    (args, pans): (Option<Vec<u8>>, Option<u32>),
+    len: *mut usize,
+    pans_out: *mut u32,
+) -> *const u8 {
+    if !pans_out.is_null() {
+        *pans_out = pans.unwrap_or(0);
+    }
+    let value = args.map(|args| {
+        let io = s.window_io();
+        io.surface_args = args;
+        io.surface_args.as_slice()
     });
     borrowed_bytes(value, len)
 }
@@ -271,13 +298,12 @@ pub unsafe extern "C" fn exact_app_create(bytes: *const u8, len: usize) -> *mut 
     #[cfg(exact_core_product)]
     {
         let Ok(input) =
-            crate::core_product::decode::<{ exact_plan::table_id::ALL_MASK }>(slice, false)
+            crate::core_product::decode::<{ crate::core_product::INSPECTION_TABLES }>(slice, false)
         else {
             return ptr::null_mut();
         };
-        let app = exact_core_engine::ExactApp::new(exact_core_plan::IntoPlan::into_plan(input));
         Box::into_raw(Box::new(AppHandle {
-            app,
+            product: crate::core_product::WindowProduct::new(input).into(),
             #[cfg(exact_host_appkit)]
             window_name: None,
         }))
@@ -318,6 +344,7 @@ pub unsafe extern "C" fn exact_app_find_window_by_target(
     };
     #[cfg(exact_core_product)]
     return (&*raw.cast::<AppHandle>())
+        .product
         .app
         .find_window_by_target(target)
         .unwrap_or(0);
@@ -334,7 +361,7 @@ pub unsafe extern "C" fn exact_app_find_window_by_target(
 pub unsafe extern "C" fn exact_app_auth_epoch(_raw: *mut c_void) -> u64 {
     #[cfg(exact_core_product)]
     if let Some(handle) = _raw.cast::<AppHandle>().as_ref() {
-        return handle.app.auth_epoch();
+        return handle.product.app.auth_epoch();
     }
     0
 }
@@ -346,7 +373,7 @@ pub unsafe extern "C" fn exact_app_auth_epoch(_raw: *mut c_void) -> u64 {
 pub unsafe extern "C" fn exact_app_scheme(_raw: *mut c_void) -> u8 {
     #[cfg(exact_core_product)]
     if let Some(handle) = _raw.cast::<AppHandle>().as_ref() {
-        return handle.app.app_scheme();
+        return handle.product.app.app_scheme();
     }
     0
 }
@@ -367,6 +394,10 @@ pub unsafe fn deliver_host_commands(
         Some(ack) => engine.take_acknowledged_host_commands(ack),
         None => engine.take_host_commands(),
     };
+    #[cfg(all(target_vendor = "apple", exact_core_dynamic))]
+    if let Some(id) = engine.take_missed_reveal() {
+        crate::settings::log(&format!("scrollIntoView({id:?}): no such id on screen."));
+    }
     let count = commands.len() as u32;
     if let Some(cb) = receive {
         for (kind, arg) in commands.into_iter().flat_map(host_command_wire) {
@@ -425,46 +456,125 @@ fn prepare_window(
 #[doc(hidden)]
 pub use exact_core_engine::HostCommand;
 
-/// Shared by the direct, captured and worker presenters (LLP 1258.001 D3).
+/// The bytes of a text, four to a word of the first kind, then their count in the last.
+#[cfg(any(exact_mac_text_export, exact_document_commands))]
+fn text_words(parts: &mut Vec<(u32, u32)>, kinds: RangeInclusive<u32>, text: &str) {
+    parts.reserve(text.len().div_ceil(4) + 1);
+    for chunk in text.as_bytes().chunks(4) {
+        let mut word = [0; 4];
+        word[..chunk.len()].copy_from_slice(chunk);
+        parts.push((*kinds.start(), u32::from_le_bytes(word)));
+    }
+    parts.push((*kinds.end(), text.len() as u32));
+}
+
+/// The kind at a place in the range that one command takes.
+fn kind_at(kinds: RangeInclusive<u32>, place: u32) -> u32 {
+    let kind = kinds.start() + place;
+    debug_assert!(kinds.contains(&kind));
+    kind
+}
+
+/// Shared by the direct, captured and worker presenters (LLP 1258.001 D3). Both hosts tell words
+/// apart by their kind, so each arm names all of its kinds and `command_tests` reads them here.
 #[doc(hidden)]
 pub fn host_command_wire(command: HostCommand) -> impl Iterator<Item = (u32, u32)> {
     let mut rest = [0; 6];
     let mut len = 0;
-    let mut fixed = |kind, first, words: &[u32]| {
+    let mut fixed = |kinds: RangeInclusive<u32>, first, words: &[u32]| {
+        debug_assert_eq!(kinds.clone().count(), 1 + words.len());
         rest[..words.len()].copy_from_slice(words);
         len = words.len();
-        (kind, first)
+        (*kinds.start(), first)
     };
     let mut parts = Vec::new();
+    let encode_url = |parts: &mut Vec<_>, url: &str, receiver, query: bool| {
+        parts.reserve(url.chars().count() + 1);
+        parts.extend(url.chars().map(|c| (58, u32::from(c))));
+        parts.push((59, u32::from(query)));
+        (57, receiver)
+    };
     let first = match command {
+        #[cfg(any(not(exact_core_product), exact_share_results))]
+        HostCommand::ShareTicket(ticket) => {
+            fixed(110..=111, ticket as u32, &[(ticket >> 32) as u32])
+        }
         HostCommand::Share(None) => (15, 0),
         HostCommand::Share(Some(request)) => share::encode(*request, &mut parts),
-        HostCommand::RevealInsets(node, values) => fixed(48, node, &values.map(|v| v as u32)),
-        HostCommand::ScrollBy(node, deltas) => fixed(54, node, &deltas),
-        HostCommand::SetPageZoom(bits) => fixed(74, bits as u32, &[(bits >> 32) as u32]),
-        // Start, one word per scalar, then the word that opens it.
-        HostCommand::OpenUrl(url) => {
-            parts.reserve(url.chars().count() + 1);
-            parts.extend(url.chars().map(|c| (58, u32::from(c))));
-            parts.push((59, 0));
-            (57, 0)
+        HostCommand::RevealInsets(node, values) => fixed(48..=52, node, &values.map(|v| v as u32)),
+        HostCommand::FlashScrollIndicators(node) => (106, node),
+        HostCommand::ScrollBy(node, deltas) => fixed(54..=56, node, &deltas),
+        HostCommand::SetPageZoom(bits) => fixed(74..=75, bits as u32, &[(bits >> 32) as u32]),
+        #[cfg(any(not(exact_core_product), exact_reveal_results))]
+        HostCommand::RevealTicket(ticket, target) => (kind_at(100..=101, target as u32), ticket),
+        #[cfg(exact_motion_transaction)]
+        HostCommand::StillTransitions => unreachable!("the revision owns its transition policy"),
+        #[cfg(exact_motion_results)]
+        HostCommand::AwaitMotion(..) => unreachable!("no Apple host admits `then=` of `motion`"),
+        #[cfg(any(not(exact_core_product), exact_audio_reports))]
+        HostCommand::SeekMedia(node, bits) => {
+            fixed(80..=82, node, &[bits as u32, (bits >> 32) as u32])
         }
+        #[cfg(any(not(exact_core_product), exact_video_picture))]
+        HostCommand::FloatVideo(Some(node)) => (84, node),
+        #[cfg(any(not(exact_core_product), exact_video_picture))]
+        HostCommand::FloatVideo(None) => (85, 0),
+        HostCommand::OpenUrl(url) => encode_url(&mut parts, &url, 0, false),
+        #[cfg(any(not(exact_core_product), exact_url_results))]
+        HostCommand::UrlResult { id, url, query } => encode_url(&mut parts, &url, id, query),
+        #[cfg(exact_mac_text_export)]
+        HostCommand::TextExport(token, request) => {
+            let (name, text) = *request;
+            parts.extend(name.chars().map(|c| (77, u32::from(c))));
+            text_words(&mut parts, 78..=79, &text);
+            (76, token)
+        }
+        #[cfg(exact_document_commands)]
+        HostCommand::Frame(node, command) => match command {
+            exact_core_engine::FrameCommand::Post(text) => {
+                text_words(&mut parts, 87..=88, &text);
+                (86, node)
+            }
+            exact_core_engine::FrameCommand::Reload => (89, node),
+            exact_core_engine::FrameCommand::Find => (103, node),
+        },
         HostCommand::SetScheme(v) => (1, u32::from(v)),
         HostCommand::Focus(node) => (2, node),
         HostCommand::SelectText(node) => (60, node),
+        #[cfg(any(exact_show_picker, not(exact_core_product)))]
+        HostCommand::ShowPicker { id, opener, .. } => fixed(107..=109, id, &opener),
         HostCommand::RemoveAllRanges => (66, 0),
-        HostCommand::TextRange(node, range) => fixed(
-            67,
-            node,
-            &[
+        HostCommand::TextRange(node, range) => {
+            let words = [
+                node,
                 range.generation,
                 range.revision as u32,
                 (range.revision >> 32) as u32,
                 range.offsets[0],
                 range.offsets[1],
                 range.mode as u32,
-            ],
-        ),
+            ];
+            match range.ticket() {
+                0 => fixed(67..=73, node, &words[1..]),
+                ticket => {
+                    parts.extend((67..=73).zip(words));
+                    (102, ticket)
+                }
+            }
+        }
+        #[cfg(any(not(exact_core_product), exact_text_ranges))]
+        HostCommand::CommitRange(commit) => {
+            let ([node, mount, edits], [start, end]) = (commit.text, commit.offsets);
+            let ticket = [commit.ticket as u32, (commit.ticket >> 32) as u32];
+            let replacement = commit.replacement.as_deref();
+            parts.extend((replacement.unwrap_or("").chars()).map(|c| (97, u32::from(c))));
+            parts.push((98, replacement.is_some().into()));
+            fixed(
+                90..=96,
+                node,
+                &[mount, edits, start, end, ticket[0], ticket[1]],
+            )
+        }
         HostCommand::ReplaceText(node, edit) => {
             parts.reserve(usize::from(edit.range.is_some()) * 2 + edit.text.chars().count() + 1);
             if let Some([start, end]) = edit.range {
@@ -474,12 +584,21 @@ pub fn host_command_wire(command: HostCommand) -> impl Iterator<Item = (u32, u32
             parts.push((65, edit.selection as u32));
             (61, node)
         }
+        HostCommand::Format(node, words) => {
+            let text = words[0].chars().chain(['\n']).chain(words[1].chars());
+            parts.extend(text.map(|c| (64, u32::from(c))));
+            parts.push((65, 4));
+            (61, node)
+        }
         HostCommand::Blur => (3, 0),
+        #[cfg(any(exact_modal_blur, not(exact_core_product)))]
+        HostCommand::BlurBeforeModal(node) => (3, node),
         // Kind 4 releases a context menu request on the worker.
         HostCommand::FocusWindow => (5, 0),
         HostCommand::HideWindow => (6, 0),
+        HostCommand::CloseWindow => (99, 0),
         HostCommand::SetWindowOpacity(bits) => (7, bits),
-        HostCommand::ExitFullscreen => (8, 0),
+        HostCommand::Fullscreen(on) => (8, u32::from(on)),
         // Kind 9 releases a worker shortcut. Keep the full node id in the second word.
         HostCommand::Reveal(node, position) => {
             let kind = match position {
@@ -487,7 +606,10 @@ pub fn host_command_wire(command: HostCommand) -> impl Iterator<Item = (u32, u32
                     block,
                     inline,
                     smooth,
-                } => 16 + u32::from(block) + 4 * u32::from(inline) + 16 * u32::from(smooth),
+                } => kind_at(
+                    16..=47,
+                    u32::from(block) + 4 * u32::from(inline) + 16 * u32::from(smooth),
+                ),
                 // Invert the exponent so every finite signed offset clears the small tags.
                 exact_core_engine::RevealPosition::Offset(bits) => bits ^ f32::INFINITY.to_bits(),
             };
@@ -508,10 +630,6 @@ pub fn host_command_wire(command: HostCommand) -> impl Iterator<Item = (u32, u32
 mod command_tests;
 mod controller;
 mod share;
-pub use controller::{
-    exact_session_update_controller, exact_session_update_controller_chain,
-    exact_session_update_controller_regions,
-};
 pub use exact_core_plan::NativeBand;
 
 /// The plain and captured ABIs bind the same window operations to their
@@ -520,12 +638,6 @@ pub use exact_core_plan::NativeBand;
 macro_rules! window_entries {
     ($prefix:literal, $engine:ty) => {
         $crate::window_entries!(@shared $prefix, $crate::captured_session::Session<$engine>, all());
-        $crate::controller_entry!(
-            $crate::captured_session::Session<$engine>,
-            export_name = concat!($prefix, "update_controller"),
-            export_name = concat!($prefix, "update_controller_regions"),
-            export_name = concat!($prefix, "update_controller_chain")
-        );
     };
     // Both constructor families transfer the same initial URL and wake callbacks.
     // Captured sessions also consult the links handle for the default route.
@@ -629,8 +741,8 @@ macro_rules! window_entries {
         }
     )+};
     (@reports $prefix:literal, $session:ty, $export:meta;
-        $($name:ident($($arg:ident: $ty:ty),*) => $symbol:literal, $canvas:expr,
-          $method:ident($($value:expr),*);)*
+        $($name:ident($($arg:ident: $ty:ty),*) => $symbol:literal, $canvas:expr
+          => $method:ident($($value:expr),*);)*
     ) => {$(
         /// Record the layout or interaction change for the next publication.
         /// # Safety
@@ -640,8 +752,7 @@ macro_rules! window_entries {
             let s = &mut *raw.cast::<$session>();
             #[cfg(not(exact_apple_canvas))]
             {
-                let result = s.engine().map(|loaded| loaded.engine.$method($($value),*));
-                s.record_resize_with_insets(result)
+                s.report_layout(|engine| engine.$method($($value),*))
             }
             #[cfg(exact_apple_canvas)]
             {
@@ -681,29 +792,30 @@ macro_rules! window_entries {
             let _ = (s, dual_screen, hinge_x, hinge_w);
         }
 
+        $crate::controller_entry!($prefix, $session, $export);
         $crate::window_entries!(@reports $prefix, $session, $export;
+            exact_session_set_split_width(route: u32, width: u32)
+                => "set_split_width", -1 => set_split_width(route, width);
             exact_session_set_modal_bounds(modal_group: u32, width: f32, height: f32)
-                => "set_modal_bounds", 0, set_modal_container_bounds(modal_group, width, height);
+                => "set_modal_bounds", 0 => set_modal_container_bounds(modal_group, width, height);
+            exact_session_set_search_selection(visit: u64, field: $crate::ContentOwnerId, active: bool)
+                => "set_search_selection", -1 => set_search_selection(visit, field, active);
             exact_session_attach_inspector(visit: u64, owner: $crate::ContentOwnerId, attached: bool)
-                => "attach_inspector", -1, attach_inspector(visit, owner, attached);
+                => "attach_inspector", -1 => attach_inspector(visit, owner, attached);
             exact_session_set_sheet_interaction(visit: u64, owner: $crate::ContentOwnerId, live: bool)
-                => "set_sheet_interaction", -1, set_sheet_interaction(visit, owner, live);
-            exact_session_update_owner(owner: $crate::ContentOwnerId, sample: *const $crate::OwnerSample)
-                => "update_owner", -1, update_owner(owner, sample.as_ref().copied());
-            exact_session_update_owner_with_keyboard(
-                owner: $crate::ContentOwnerId, sample: *const $crate::OwnerSample, keyboard: f32
-            ) => "update_owner_with_keyboard", -1,
-                update_owner_with_keyboard(owner, sample.as_ref().copied(), keyboard);
+                => "set_sheet_interaction", -1 => set_sheet_interaction(visit, owner, live);
         );
 
         /// # Safety
-        /// The session is live and exclusive. Returns true after a cross-window reset.
+        /// The session is live and exclusive. Returns true after a cross-window reset, and
+        /// after this window took a setting that another one saved.
         #[cfg_attr($export, export_name = concat!($prefix, "sync_auth_fence"))]
         pub unsafe extern "C" fn exact_session_sync_auth_fence(raw: *mut c_void) -> bool {
             let s = &mut *raw.cast::<$session>();
             #[cfg(exact_core_product)]
             if let Ok(loaded) = s.engine() {
-                return loaded.engine.sync_auth_fence();
+                let fenced = loaded.engine.sync_auth_fence();
+                return loaded.engine.take_adopted_settings() || fenced;
             }
             #[cfg(not(exact_core_product))]
             let _ = s;
@@ -773,6 +885,38 @@ macro_rules! window_entries {
             )
         }
 
+        /// The arguments that a shown canvas passes its surface, readable until the next call.
+        /// `pans` gets the scrolls that stay with the page: 1 for left and right, plus 2 for up
+        /// and down.
+        ///
+        /// # Safety
+        /// The session is exclusive. Non-null output pointers are writable.
+        #[cfg(exact_apple_world)]
+        #[cfg_attr($export, export_name = concat!($prefix, "surface_args"))]
+        pub unsafe extern "C" fn exact_session_surface_args(
+            raw: *mut c_void,
+            node: u32,
+            generation: u32,
+            len: *mut usize,
+            pans: *mut u32,
+        ) -> *const u8 {
+            let s = &mut *raw.cast::<$session>();
+            #[cfg(exact_core_product)]
+            let shown = s.engine().ok().map_or((None, None), |loaded| {
+                let engine = &loaded.engine;
+                (
+                    engine.surface_args(node, generation),
+                    engine.surface_pans(node, generation),
+                )
+            });
+            #[cfg(not(exact_core_product))]
+            let shown = {
+                let _ = (node, generation);
+                (None, None)
+            };
+            $crate::window::write_surface_args_out(s, shown, len, pans)
+        }
+
         /// # Safety
         /// `raw` is a live exclusive `Session` pointer; `bytes` is readable for `len`.
         #[cfg_attr($export, export_name = concat!($prefix, "set_webpage_origin"))]
@@ -804,7 +948,7 @@ macro_rules! window_entries {
 
         /// # Safety
         /// `raw` is a live exclusive `Session` pointer; out pointers are writable when non-null.
-        /// Drains one pending `WindowIntent`: returns `0` if empty, `1` for `Open`, `2` for `Close`.
+        /// Drains one pending `WindowIntent`: returns `0` if empty, `2` to close, or `1`, `3`, `4` to open automatically, in a tab or separately.
         #[cfg_attr($export, export_name = concat!($prefix, "take_window_intent"))]
         pub unsafe extern "C" fn exact_session_take_window_intent(
             raw: *mut c_void,

@@ -1,6 +1,21 @@
 //! Evaluate an action against the committed snapshot and stage its intents together.
 use super::*;
 
+/// Contract MouseEvent fields in declaration order. A non-pointer press uses zeroes.
+pub fn mouse_record(flags: u8, x: f64, y: f64, detail: f64, offset: [f64; 2]) -> Value {
+    Value::record(vec![
+        Value::Bool(flags & 1 != 0),
+        Value::Bool(flags & 2 != 0),
+        Value::Bool(flags & 4 != 0),
+        Value::Bool(flags & 8 != 0),
+        Value::Number(x),
+        Value::Number(y),
+        Value::Number(detail),
+        Value::Number(offset[0]),
+        Value::Number(offset[1]),
+    ])
+}
+
 /// Follow each binding out to its caller and evaluate its curried arguments there.
 /// The resolved action runs in the final caller's context (LLP 1243.002 D2).
 pub(super) fn resolve_action_prop<const DATA: bool, const SELECT: u32>(
@@ -54,13 +69,49 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     pub(super) fn press_invocation(
         &self,
         target: SlotId,
-        mouse: Option<Value>,
+        mouse: impl FnOnce() -> Option<Value>,
     ) -> Result<(ActionsId, Vec<Value>, Context<Value>), ActionError> {
+        #[cfg(exact_list_selection)]
+        if const { SELECT & crate::WINDOWS != 0 } {
+            if let Some(row) = self.row_selection(target).filter(|row| row.editing()) {
+                return Ok(self.press_row(&row, mouse()));
+            }
+        }
         let (action, mut args, context) = self.invocation(target, EventKind::Press, None)?;
-        if args.len() < self.plan.action(action).params.len as usize {
-            args.push(mouse.unwrap_or_else(|| mouse_record(0, 0., 0., 0.)));
+        let params = self.plan.action(action).params;
+        if args.len() < params.len as usize {
+            let last = params.iter().last();
+            let ranges = crate::TEXT_RANGES
+                && last.is_some_and(|p| self.plan.is_text_range(self.plan.param(p).ty));
+            args.push(if ranges {
+                // Only the host of an editor has a range to give.
+                (mouse().filter(|v| matches!(v, Value::Record(fields) if fields.len() == 3)))
+                    .unwrap_or_else(|| {
+                        let zero = || Value::Number(0.);
+                        Value::record(vec![zero(), zero(), Value::str("")])
+                    })
+            } else {
+                mouse().unwrap_or_else(|| {
+                    let record = mouse_record(0, 0., 0., 0., [0.; 2]);
+                    if crate::EVENT_FACTS {
+                        with_facts(record, self.press_facts(target, None))
+                    } else {
+                        record
+                    }
+                })
+            });
         }
         Ok((action, args, context))
+    }
+
+    /// Resolve component bindings before allocating a mouse record.
+    pub fn dispatch_press_at(
+        &mut self,
+        target: SlotId,
+        now: Option<f64>,
+        record: &dyn Fn(&Self) -> Value,
+    ) -> Result<Vec<SlotsId>, ActionError> {
+        self.dispatch_input(target, EventKind::Press, None, now, Some(record), false)
     }
 
     /// Only the resolved action can tell us whether to build a keyboard record.
@@ -87,6 +138,17 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             .map(drop)
     }
 
+    pub fn action_at(
+        &mut self,
+        id: ActionsId,
+        params: &[Value],
+        now: Option<f64>,
+    ) -> Result<(), ActionError> {
+        self.sampled(now, ActionError::UnknownAction(id), |s| {
+            s.action(id, params)
+        })
+    }
+
     /// Sample live time for a multi-argument event delivery (`LLP 1215.003` D3).
     pub fn dispatch_at_args(
         &mut self,
@@ -104,8 +166,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             let before = s.commands().len();
             let changed = s.invoke(action, &args, context, |_, _| Ok(()))?;
             #[cfg(exact_host_appkit)]
-            if kind == EventKind::Wheel {
-                // AppKit applied the veto at hit testing. Only this turn's veto is spent.
+            if kind == EventKind::Wheel
+                || (crate::PARAGRAPH_MENUS && kind == EventKind::Contextmenu)
+            {
+                // AppKit already applied the veto. Only this turn's veto is spent.
                 s.state
                     .as_mut()
                     .unwrap()
@@ -123,42 +187,48 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         context: Context<Value>,
         before_settlement: impl FnOnce(&mut Turn<'_>, &State) -> Result<(), CoreFault>,
     ) -> Result<Vec<SlotsId>, ActionError> {
+        let input = Call::new(&self.plan, id, params)?;
         let writes = |plan: &Plan, state: &State| {
             let snapshot = BTreeMap::new();
             let mut scope = Image::<DATA, SELECT>::new(state, &snapshot);
             scope.context = context.clone();
-            scope.evaluate(plan, id, params)?;
+            scope.evaluate(plan, input)?;
             scope.intents()
         };
         self.settle(&context, writes, before_settlement)
     }
 }
 
-impl<'a, const DATA: bool, const SELECT: u32> Image<'a, DATA, SELECT> {
-    pub(super) fn evaluate(
-        &mut self,
-        plan: &'a Plan,
-        id: ActionsId,
-        params: &'a [Value],
-    ) -> Result<(), ActionError> {
-        let state = self.state;
-        let row = plan
-            .actions
-            .get(id.0 as usize)
-            .ok_or(ActionError::UnknownAction(id))?;
-        if params.len() != row.params.len as usize {
+/// Refuse an invalid input before reserving a turn. Calls made within a turn use the same check.
+pub(super) struct Call<'a>(ActionsId, &'a [Value]);
+
+impl<'a> Call<'a> {
+    pub(super) fn new(plan: &Plan, id: ActionsId, args: &'a [Value]) -> Result<Self, ActionError> {
+        let Some(row) = plan.actions.get(id.0 as usize) else {
+            return Err(ActionError::UnknownAction(id));
+        };
+        if args.len() != row.params.len as usize {
             return Err(ActionError::Arity {
                 action: plan.str(row.name).into(),
                 expected: row.params.len as usize,
-                actual: params.len(),
+                actual: args.len(),
             });
         }
-        for (id, value) in row.params.iter().zip(params) {
+        for (id, value) in row.params.iter().zip(args) {
             let param = plan.param(id);
             let name = plan.str(param.name);
             check_value(plan, param.ty, value, name.starts_with('@'))
                 .map_err(|e| ActionError::argument(e, plan.str(row.name), name))?;
         }
+        Ok(Self(id, args))
+    }
+}
+
+impl<'a, const DATA: bool, const SELECT: u32> Image<'a, DATA, SELECT> {
+    pub(super) fn evaluate(&mut self, plan: &'a Plan, input: Call<'a>) -> Result<(), ActionError> {
+        let Call(id, params) = input;
+        let state = self.state;
+        let row = plan.action(id);
         let body = state
             .bodies
             .resolve(plan, row.body)
@@ -212,13 +282,49 @@ impl<'a, const DATA: bool, const SELECT: u32> Image<'a, DATA, SELECT> {
             state.running_action.set(caller);
             result.map_err(ActionError::Trap)?;
         }
+        #[cfg(exact_route_results)]
+        if let Ok(index) = plan
+            .route_results
+            .binary_search_by_key(&id.0, |row| row.action.0)
+        {
+            let row = &plan.route_results[index];
+            self.turn.result = Some(match row.receiver {
+                Some(action) => results::Intent::Push(action),
+                None => {
+                    let arg = row.args.iter().next().ok_or(ActionError::RouterRefused)?;
+                    let code = state
+                        .bodies
+                        .resolve(plan, plan.arg(arg).expr)
+                        .map_err(|_| ActionError::RouterRefused)?;
+                    results::Intent::Back(
+                        eval(state.run, &code, plan, self).map_err(ActionError::Trap)?,
+                    )
+                }
+            });
+        }
         Ok(())
     }
 
-    fn intents(self) -> Result<ActionIntents, ActionError> {
+    pub(super) fn intents(mut self) -> Result<ActionIntents, ActionError> {
         if DATA {
-            for send in &self.turn.sends {
-                send.check_arguments().map_err(ActionError::Trap)?;
+            for send in &mut self.turn.sends {
+                if let Err(trap) = send.check_arguments() {
+                    #[cfg(all(
+                        not(exact_core_no_std),
+                        any(not(exact_core_product), exact_activities)
+                    ))]
+                    if self.allowed.is_some_and(|(plan, _)| {
+                        crate::queries::sends_activity(plan.str(send.source))
+                    }) {
+                        // An empty argument descriptor preserves the ticket for an ordered
+                        // encoding refusal without putting a non-finite number on the wire.
+                        send.args.clear();
+                        send.args.push(Value::str(""));
+                        send.check_arguments().map_err(ActionError::Trap)?;
+                        continue;
+                    }
+                    return Err(ActionError::Trap(trap));
+                }
             }
         }
         Ok(self.turn)
@@ -226,7 +332,8 @@ impl<'a, const DATA: bool, const SELECT: u32> Image<'a, DATA, SELECT> {
 }
 
 #[cfg(exact_host_appkit)]
-pub enum HistoryStep {
+pub enum HistoryStep<'a> {
+    Modal(&'a mut bool),
     Navigate(Value),
     Guard(SlotId),
     Route(Value),
@@ -240,7 +347,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         &mut self,
         root: SlotId,
         record: Value,
-        step: HistoryStep,
+        step: HistoryStep<'_>,
         now: Option<f64>,
     ) -> Result<Vec<SlotsId>, ActionError> {
         self.sampled(now, ActionError::MissingRouter, |s| {
@@ -249,12 +356,13 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             if args.len() < s.plan.action(report).params.len as usize {
                 args.push(record);
             }
+            let report = Call::new(&s.plan, report, &args)?;
             let next = match step {
                 HistoryStep::Navigate(ref url) => {
                     Some(s.invocation(root, EventKind::Navigate, Some(url.clone()))?)
                 }
-                HistoryStep::Guard(id) => Some(s.press_invocation(id, None)?),
-                HistoryStep::Route(_) => None,
+                HistoryStep::Guard(id) => Some(s.press_invocation(id, || None)?),
+                HistoryStep::Route(_) | HistoryStep::Modal(_) => None,
             };
             let owner = next.as_ref().map_or(&context, |n| &n.2);
             s.settle(
@@ -263,7 +371,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     let changes = BTreeMap::new();
                     let mut scope = Image::<DATA, SELECT>::new(state, &changes);
                     scope.context = context.clone();
-                    scope.evaluate(plan, report, &args)?;
+                    scope.evaluate(plan, report)?;
                     if !scope.turn.writes.iter().any(|(slot, _)| *slot == router) {
                         if let Some((action, params, frame)) = &next {
                             let staged = scope
@@ -273,12 +381,15 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                                 .map(|(slot, value)| (slot.0 as usize, value.clone()))
                                 .collect();
                             scope.changes = &staged;
+                            scope.shared = Default::default();
                             scope.context = frame.clone();
-                            scope.evaluate(plan, *action, params)?;
+                            scope.evaluate(plan, Call::new(plan, *action, params)?)?;
                             return scope.intents();
                         }
-                        if let HistoryStep::Route(value) = step {
-                            scope.turn.writes.push((router, value));
+                        match step {
+                            HistoryStep::Route(value) => scope.turn.writes.push((router, value)),
+                            HistoryStep::Modal(open) => *open = true,
+                            _ => {}
                         }
                     }
                     scope.intents()

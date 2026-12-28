@@ -12,13 +12,15 @@ use exact_gpu_bake::{
     bake_game, check_compute_entry, check_render_entries, reflect_wgsl, shader_key,
     GameShaderLedger, GameTarget, ShaderRequest, SpirvValidator,
 };
+pub use exact_gpu_bake::{PlatformShader, ShaderPlatform};
 use exact_gpu_device::{
     arena, Capabilities, Command, Handle, Kind, ShaderKey, ShaderModule, ShaderReflection, Stages,
     VertexLayout,
 };
 use exact_gpu_manifest::{
-    decode_metal_manifest, decode_vulkan_manifest, sha256, vertex_layouts_digest, MetalMathMode,
-    MetalTarget, BUFFER_LIMIT, MANIFEST_VERSION, SAMPLER_LIMIT, TEXTURE_LIMIT,
+    decode_metal_manifest, decode_platform_manifest, decode_vulkan_manifest, sha256,
+    vertex_layouts_digest, MetalMathMode, MetalTarget, BUFFER_LIMIT, MANIFEST_VERSION,
+    SAMPLER_LIMIT, TEXTURE_LIMIT,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -40,18 +42,21 @@ pub enum TargetKind {
     MetalMacOs,
     MetalIos,
     MetalIosSimulator,
+    /// A target whose compiler and validator a platform package supplies.
+    Platform(&'static dyn ShaderPlatform),
 }
 
 impl TargetKind {
-    /// Parse a CLI target name (`vulkan`, `macos`, `ios`, `ios-sim`).
+    /// Parse a built-in CLI target name (`vulkan`, `gles`, `macos`, `ios`, `ios-sim`).
     pub fn parse(name: &str) -> Result<Self, String> {
         match name {
             "vulkan" => Ok(Self::Vulkan),
+            "gles" => Ok(Self::Platform(&exact_gpu_bake::Gles)),
             "macos" => Ok(Self::MetalMacOs),
             "ios" => Ok(Self::MetalIos),
             "ios-sim" => Ok(Self::MetalIosSimulator),
             other => Err(format!(
-                "unsupported shader bake target `{other}`; use vulkan, macos, ios, or ios-sim"
+                "unsupported shader bake target `{other}`; use vulkan, gles, macos, ios, or ios-sim, or bake with a platform package's own command, which passes TargetKind::Platform"
             )),
         }
     }
@@ -63,6 +68,7 @@ impl TargetKind {
             Self::MetalMacOs => "macos",
             Self::MetalIos => "ios",
             Self::MetalIosSimulator => "ios-sim",
+            Self::Platform(platform) => platform.name(),
         }
     }
 
@@ -71,6 +77,7 @@ impl TargetKind {
         match self {
             Self::MetalIosSimulator => Capabilities(0),
             Self::Vulkan | Self::MetalMacOs | Self::MetalIos => Capabilities::BASE_INSTANCE,
+            Self::Platform(platform) => platform.capabilities(),
         }
     }
 
@@ -79,13 +86,14 @@ impl TargetKind {
         match self {
             Self::Vulkan => Format::Rgba8Unorm,
             Self::MetalMacOs | Self::MetalIos | Self::MetalIosSimulator => Format::Bgra8Unorm,
+            Self::Platform(platform) => platform.target_format(),
         }
     }
 
     /// Corresponding Metal compilation target, if this is a Metal target.
     pub fn metal_target(self) -> Option<MetalTarget> {
         match self {
-            Self::Vulkan => None,
+            Self::Vulkan | Self::Platform(_) => None,
             Self::MetalMacOs => Some(MetalTarget::MacOs),
             Self::MetalIos => Some(MetalTarget::Ios),
             Self::MetalIosSimulator => Some(MetalTarget::IosSimulator),
@@ -147,6 +155,27 @@ pub struct AssetBakeSpec<'a> {
     pub probes: &'static [ProbeStep],
     pub compute_shaders: Option<fn(Capabilities) -> Vec<ComputeShaderDecl>>,
     pub render_shaders: Option<fn(Capabilities) -> Vec<RenderShaderDecl>>,
+}
+
+impl BakeSpec {
+    /// Plain producers ignore the target capabilities and have no asset load to refuse.
+    fn with_asset_spec<T>(&self, run: impl FnOnce(&AssetBakeSpec<'_>) -> T) -> T {
+        run(&AssetBakeSpec {
+            name: self.name,
+            renderer: self.renderer,
+            producers: &|r, _| {
+                (self.producers)(r);
+                Ok(())
+            },
+            make_world: &self.make_world,
+            view: self.view,
+            frames: self.frames,
+            period_ns: self.period_ns,
+            probes: self.probes,
+            compute_shaders: self.compute_shaders,
+            render_shaders: self.render_shaders,
+        })
+    }
 }
 
 /// One WGSL shader module and every distinct vertex layout combination captured for it.
@@ -350,18 +379,7 @@ pub fn add_render_keys(
 /// Derive a world's authoritative `EXGSKEY1` selection table from its producers
 /// and optional compute/render shader declarations using the exact target capabilities.
 pub fn expected_table(spec: &BakeSpec, target: TargetKind) -> Result<ShaderKeys, String> {
-    let producers = spec.producers;
-    expected_table_inner(
-        spec.name,
-        spec.renderer,
-        &|r, _| {
-            producers(r);
-            Ok(())
-        },
-        spec.compute_shaders,
-        spec.render_shaders,
-        target,
-    )
+    spec.with_asset_spec(|s| expected_table_with_assets(s, target))
 }
 
 /// Derive a world's authoritative `EXGSKEY1` selection table from an [`AssetBakeSpec`].
@@ -369,50 +387,30 @@ pub fn expected_table_with_assets(
     spec: &AssetBakeSpec<'_>,
     target: TargetKind,
 ) -> Result<ShaderKeys, String> {
-    expected_table_inner(
-        spec.name,
-        spec.renderer,
-        spec.producers,
-        spec.compute_shaders,
-        spec.render_shaders,
-        target,
-    )
-}
-
-fn expected_table_inner(
-    name: &str,
-    renderer_kind: RendererKind,
-    producers: &dyn Fn(&mut Renderer, Capabilities) -> Result<(), String>,
-    compute_shaders: Option<fn(Capabilities) -> Vec<ComputeShaderDecl>>,
-    render_shaders: Option<fn(Capabilities) -> Vec<RenderShaderDecl>>,
-    target: TargetKind,
-) -> Result<ShaderKeys, String> {
+    let name = spec.name;
     let caps = target.capabilities();
-    let mut renderer = match renderer_kind {
+    let mut renderer = match spec.renderer {
         RendererKind::Standard => Renderer::new(caps, 1, 0),
         RendererKind::ForPost => Renderer::for_post(caps, 1, 0),
     };
     renderer.record_selections()?;
-    producers(&mut renderer, caps)?;
+    (spec.producers)(&mut renderer, caps)?;
     let key_error = std::cell::RefCell::new(None);
     let mut table = renderer.shader_table(|text| match shader_key(text) {
         Ok(key) => key,
         Err(err) => {
-            let mut slot = key_error.borrow_mut();
-            if slot.is_none() {
-                *slot = Some(err);
-            }
+            key_error.borrow_mut().get_or_insert(err);
             ShaderKey([0; 32])
         }
     })?;
     if let Some(err) = key_error.into_inner() {
         return Err(format!("{name}: shader key derivation failed: {err}"));
     }
-    if let Some(compute_fn) = compute_shaders {
+    if let Some(compute_fn) = spec.compute_shaders {
         let decls = compute_fn(caps);
         add_compute_keys(&mut table, name, &decls)?;
     }
-    if let Some(render_fn) = render_shaders {
+    if let Some(render_fn) = spec.render_shaders {
         let decls = render_fn(caps);
         add_render_keys(&mut table, name, &decls)?;
     }
@@ -630,38 +628,12 @@ pub fn capture_render_decls(
 /// Capture every shader module and vertex layout emitted by `spec` under
 /// `target.capabilities()` with `materialize_pipelines()` enabled.
 pub fn capture_shaders(spec: &BakeSpec, target: TargetKind) -> Result<CapturedShaders, String> {
-    let producers = spec.producers;
-    let make_world = spec.make_world;
-    capture_shaders_inner(
-        &AssetBakeSpec {
-            name: spec.name,
-            renderer: spec.renderer,
-            producers: &|r, _| {
-                producers(r);
-                Ok(())
-            },
-            make_world: &|caps, eager| make_world(caps, eager),
-            view: spec.view,
-            frames: spec.frames,
-            period_ns: spec.period_ns,
-            probes: spec.probes,
-            compute_shaders: spec.compute_shaders,
-            render_shaders: spec.render_shaders,
-        },
-        target,
-    )
+    spec.with_asset_spec(|s| capture_shaders_with_assets(s, target))
 }
 
 /// Capture every shader module and vertex layout emitted by an [`AssetBakeSpec`]
 /// under `target.capabilities()` with `materialize_pipelines()` enabled.
 pub fn capture_shaders_with_assets(
-    spec: &AssetBakeSpec<'_>,
-    target: TargetKind,
-) -> Result<CapturedShaders, String> {
-    capture_shaders_inner(spec, target)
-}
-
-fn capture_shaders_inner(
     spec: &AssetBakeSpec<'_>,
     target: TargetKind,
 ) -> Result<CapturedShaders, String> {
@@ -677,14 +649,7 @@ fn capture_shaders_inner(
         }
     }
 
-    let table = expected_table_inner(
-        spec.name,
-        spec.renderer,
-        spec.producers,
-        spec.compute_shaders,
-        spec.render_shaders,
-        target,
-    )?;
+    let table = expected_table_with_assets(spec, target)?;
     let made = (spec.make_world)(target.capabilities(), true)
         .map_err(|e| format!("{}: construct hosted world failed: {}", spec.name, e.0))?
         .into_made(None, WallTime(0))
@@ -790,17 +755,22 @@ fn bake_for_target(
     captured: CapturedShaders,
     target: TargetKind,
 ) -> Result<BakeReport, String> {
-    let game_target = match target.metal_target() {
-        Some(metal) => GameTarget::Metal(metal, MetalMathMode::DefaultFast),
-        None => GameTarget::Vulkan(open_pinned_spirv_validator()?),
+    let metal = |target| GameTarget::Metal(target, MetalMathMode::DefaultFast);
+    let game_target = match target {
+        TargetKind::Vulkan => GameTarget::Vulkan(open_pinned_spirv_validator()?),
+        TargetKind::MetalMacOs => metal(MetalTarget::MacOs),
+        TargetKind::MetalIos => metal(MetalTarget::Ios),
+        TargetKind::MetalIosSimulator => metal(MetalTarget::IosSimulator),
+        TargetKind::Platform(platform) => GameTarget::Platform(platform),
     };
     bake_captured(world, &captured, target, &game_target)
 }
 
 /// Bake one world's complete shader bundle for `target` using default backend settings
-/// (pinned `spirv-val` for Vulkan, `MetalMathMode::DefaultFast` for Metal).
+/// (pinned `spirv-val` for Vulkan, `MetalMathMode::DefaultFast` for Metal, a platform's own
+/// compiler and validator).
 pub fn bake_spec(spec: &BakeSpec, target: TargetKind) -> Result<BakeReport, String> {
-    bake_for_target(spec.name, capture_shaders(spec, target)?, target)
+    spec.with_asset_spec(|s| bake_asset_spec(s, target))
 }
 
 /// Bake one asset-backed world's complete shader bundle for `target` (LLP 1232.001 D3).
@@ -865,12 +835,7 @@ pub fn verify_bundle(
     bundle: &[u8],
     target: TargetKind,
 ) -> Result<VerifyReport, String> {
-    let expected = capture_shaders(spec, target)?;
-    let validator = match target {
-        TargetKind::Vulkan => Some(open_pinned_spirv_validator()?),
-        TargetKind::MetalMacOs | TargetKind::MetalIos | TargetKind::MetalIosSimulator => None,
-    };
-    verify_bundle_with_captured(spec.name, bundle, &expected, target, validator.as_ref())
+    spec.with_asset_spec(|s| verify_asset_bundle(s, bundle, target))
 }
 
 /// Verify an asset-backed world's baked bundle against its source-derived table,
@@ -883,7 +848,10 @@ pub fn verify_asset_bundle(
     let expected = capture_shaders_with_assets(spec, target)?;
     let validator = match target {
         TargetKind::Vulkan => Some(open_pinned_spirv_validator()?),
-        TargetKind::MetalMacOs | TargetKind::MetalIos | TargetKind::MetalIosSimulator => None,
+        TargetKind::MetalMacOs
+        | TargetKind::MetalIos
+        | TargetKind::MetalIosSimulator
+        | TargetKind::Platform(_) => None,
     };
     verify_bundle_with_captured(spec.name, bundle, &expected, target, validator.as_ref())
 }
@@ -1021,6 +989,26 @@ fn verify_manifest_for_keys(
                 actual_pairs.insert((variant.key, variant.vertex_layouts_hash));
             }
             "Metal"
+        }
+        TargetKind::Platform(platform) => {
+            let shaders = decode_platform_manifest(manifest, platform.abi())
+                .map_err(|e| format!("{world}: decode {} manifest failed: {e}", platform.name()))?;
+            for shader in shaders {
+                let reflection = shader.reflection;
+                for (entry, artifact) in reflection.entries.iter().zip(&shader.artifacts) {
+                    platform.validate(entry, artifact).map_err(|e| {
+                        format!(
+                            "{world}: {} rejected shader {} entry `{}`: {e}",
+                            platform.name(),
+                            hex_encode(&reflection.key.0),
+                            entry.name
+                        )
+                    })?;
+                }
+                actual_pairs.extend(shader.vertex_layouts.iter().map(|l| (reflection.key, *l)));
+                present.insert(reflection.key, reflection);
+            }
+            platform.name()
         }
     };
     for (selection, row) in &keys.0 {

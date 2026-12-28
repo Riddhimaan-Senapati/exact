@@ -1,13 +1,33 @@
 //! Windows presentation trial (LLP 1197 D1 and D4). One engine per window.
+#[cfg(feature = "pointers")]
+pub use display::host::Button;
 use display::host::ExactApp;
-pub use display::paint::{Effect, Quad};
-pub use display::{Answer, Calls, Frame, Held, Host};
+#[cfg(feature = "tray")]
+pub use display::host::{bar, status};
+pub use display::paint::{self, Effect, Quad};
+#[cfg(feature = "place")]
+pub use display::place;
+#[cfg(feature = "modules")]
+pub use display::providers as modules;
+/// What an embedding gives a window that writes or keeps values.
+#[cfg(feature = "storage")]
+pub use display::{
+    local::Local,
+    record::Record,
+    sends::{Notice, Sends, Service},
+    Http,
+};
+pub use display::{Answer, Calls, Frame, Held};
 #[cfg(feature = "player")]
 pub use display::{AudioEvent, AudioTrack};
 /// An off-thread interpreter for packaged TypeScript functions.
 #[cfg(feature = "script")]
-pub type Script = display::worker::Worker<false>;
-use exact_core_plan::{vocab::NodeType, Links, StyleColumn};
+pub type Script<S = ()> = display::worker::Worker<false, S>;
+#[cfg(feature = "script-http")]
+pub use display::{app_files::AppFiles, worker::Requests};
+use exact_core_plan::{app_source_names, vocab::NodeType, Admitted, IntoPlan, Links, StyleColumn};
+#[cfg(all(windows, feature = "screen-capture"))]
+pub use exact_pkg_screen_capture as screen_capture;
 use exact_plan::Plan;
 use std::sync::{
     atomic::{AtomicU64, Ordering},
@@ -15,35 +35,141 @@ use std::sync::{
 };
 use std::{collections::HashMap, time::Duration};
 
-#[cfg(all(windows, any(feature = "files", feature = "player", feature = "chat")))]
+#[cfg(feature = "artwork")]
+mod artwork;
+#[cfg(all(windows, feature = "file-picker"))]
 #[path = "win32/choose.rs"]
 mod choose;
 #[cfg(all(windows, feature = "clipboard-write"))]
 pub mod clipboard;
+#[cfg(feature = "artwork")]
+pub use artwork::Artwork;
 #[cfg(feature = "fields")]
 pub mod field;
+#[cfg(feature = "forms")]
+mod fonts;
+#[cfg(feature = "forms")]
+pub use fonts::Fonts;
+#[cfg(feature = "forms")]
+pub mod forms;
+#[cfg(feature = "web")]
+pub mod frames;
+#[cfg(feature = "hints")]
+pub mod hints;
 #[cfg(feature = "picture-preview")]
 mod picture;
 #[cfg(feature = "picture-preview")]
 pub use picture::PicturePreview;
+#[cfg(feature = "web-pictures")]
+pub use picture::{Codec, Decode};
+#[cfg(feature = "player")]
+mod playlist;
+#[cfg(feature = "player")]
+pub use playlist::PlaylistNames;
+#[cfg(feature = "modules")]
+pub mod shape;
+#[cfg(feature = "surfaces")]
+mod surfaces;
+mod turns;
+pub use turns::{dispatch, dispatch_composed, dispatch_layers, dispatch_reusing};
+use turns::{dispatch_frame, position};
+#[cfg(all(feature = "titlebar", any(windows, test)))]
+mod caption;
+#[cfg(all(windows, feature = "titlebar"))]
+pub mod titlebar;
 #[cfg(windows)]
 mod win32;
-#[cfg(all(windows, any(feature = "files", feature = "player", feature = "chat")))]
-pub use choose::choose;
-#[cfg(all(windows, feature = "quads"))]
-pub use win32::run_animated;
+#[cfg(all(windows, feature = "new-document"))]
+pub use choose::choose_file_or_new;
+#[cfg(all(windows, feature = "file-picker"))]
+pub use choose::{choose, choose_file, sort_file_names};
+
+/// A new document has no path or permission to open the selected file.
+#[cfg(feature = "new-document")]
+pub enum DocumentChoice {
+    Open(std::path::PathBuf),
+    New,
+    Cancel,
+}
+
+#[cfg(feature = "new-document")]
+impl From<std::path::PathBuf> for DocumentChoice {
+    fn from(path: std::path::PathBuf) -> Self {
+        Self::Open(path)
+    }
+}
+
+#[cfg(all(windows, feature = "place"))]
+pub use win32::place as system_place;
+#[cfg(all(windows, feature = "resident"))]
+pub use win32::resident::raise;
+#[cfg(all(windows, feature = "shell"))]
+pub use win32::shell::{alert, Shell, Window, WindowKind};
 #[cfg(windows)]
-pub use win32::{run, run_program, run_with_calls, with_window};
+pub use win32::*;
 
 #[cfg(all(windows, feature = "directwrite"))]
 mod labels;
 #[cfg(all(windows, feature = "directwrite", feature = "quads"))]
 pub use labels::hardware::DeviceText;
 #[cfg(all(windows, feature = "directwrite"))]
-pub use labels::{Labels, Measurer as LabelMeasurer, Style as LabelStyle};
+pub use labels::{Face as LabelFace, Labels, Measurer as LabelMeasurer, Style as LabelStyle};
+#[cfg(feature = "button-access")]
+pub mod buttons;
+#[cfg(feature = "loopback")]
+mod loopback;
+#[cfg(feature = "local-form")]
+pub use loopback::LocalForm;
+#[cfg(feature = "loopback")]
+pub use loopback::LocalGet;
+mod preview;
+#[cfg(feature = "semantics")]
+pub mod tree;
+#[cfg(feature = "fields")]
+pub use preview::Preview;
+#[cfg(feature = "own-pictures")]
+mod own_pictures;
+mod reads;
+mod sources;
+pub use reads::Host;
+pub use sources::Sources;
+#[cfg(feature = "web-pictures")]
+mod detail;
+#[cfg(all(test, feature = "web-pictures"))]
+mod tests;
+mod viewport;
+#[cfg(feature = "web-pictures")]
+mod web_pictures;
 #[path = "win32/wheel.rs"]
 mod wheel;
 use display::paint::Effects;
+
+/// The declared streams that a window reads.
+#[cfg(feature = "event-streams")]
+pub type Streams = display::event_streams::Declared;
+
+/// `rows` as `CoreEngine::declare_event_streams` reads them.
+#[cfg(feature = "event-streams")]
+pub fn streams(rows: &str) -> Streams {
+    Streams {
+        rows: rows.into(),
+        interrupt,
+    }
+}
+
+/// End the call in which a thread waits for a server. Socket shutdown can leave a synchronous
+/// receive waiting for the peer.
+#[cfg(any(feature = "event-streams", feature = "local-stream"))]
+fn interrupt(_thread: &std::thread::JoinHandle<()>) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        // SAFETY: the handle is open for as long as the borrow.
+        unsafe {
+            windows_sys::Win32::System::IO::CancelSynchronousIo(_thread.as_raw_handle());
+        }
+    }
+}
 
 type Sample<C> = dyn FnMut(&Host<C>, Duration, &mut HashMap<u32, Effect>) -> Result<Option<Duration>, String>
     + Send
@@ -121,17 +247,49 @@ const LINKS: Links = Links {
     ..exact_core_link::dynamic(StyleColumn::Neutral)
 };
 
-#[cfg(any(feature = "range-text", feature = "text-export"))]
+#[cfg(any(
+    feature = "range-text",
+    all(feature = "text-export", not(feature = "outside")),
+    feature = "before-unload"
+))]
 const fn display_tables() -> exact_core_plan::native_tables::NativeTables {
     let tables = exact_core_plan::native_tables::NativeTables::DYNAMIC;
+    #[cfg(feature = "before-unload")]
+    let tables = tables.with_before_unload();
     #[cfg(feature = "range-text")]
     let tables = tables.with_range_text();
     tables
 }
 
+#[cfg(feature = "player")]
+use exact_core_plan::native_tables::NativeTables;
+
+#[cfg(feature = "player")]
+const fn media_tables<C: Sources>(tables: NativeTables) -> NativeTables {
+    #[cfg(feature = "before-unload")]
+    let tables = tables.with_before_unload();
+    let tables = tables
+        .with_pointer_events()
+        .with_media_time(C::MEDIA_TIME)
+        .with_media_seek(C::MEDIA_SEEK)
+        .with_media_rate(C::MEDIA_RATE)
+        .with_media_volume(C::MEDIA_VOLUME);
+    if C::TEXT_EXPORT {
+        tables.with_text_export()
+    } else {
+        tables
+    }
+}
+
 /// Read the selected regular file once, including a bound on concurrent growth.
 #[cfg(any(feature = "script-file", feature = "player"))]
 pub fn snapshot(path: &std::path::Path, limit: u64, too_large: &str) -> Result<Vec<u8>, String> {
+    bounded_snapshot(path, limit)?.ok_or_else(|| too_large.to_owned())
+}
+
+/// Return None only when the regular file exceeds the snapshot budget.
+#[cfg(any(feature = "script-file", feature = "player"))]
+pub fn bounded_snapshot(path: &std::path::Path, limit: u64) -> Result<Option<Vec<u8>>, String> {
     use std::io::Read;
     let mut options = std::fs::File::options();
     options.read(true);
@@ -147,16 +305,16 @@ pub fn snapshot(path: &std::path::Path, limit: u64, too_large: &str) -> Result<V
         return Err("Choose a regular file.".into());
     }
     if metadata.len() > limit {
-        return Err(too_large.into());
+        return Ok(None);
     }
     let mut bytes = Vec::new();
     file.take(limit.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
     if bytes.len() as u64 > limit {
-        return Err(too_large.into());
+        return Ok(None);
     }
-    Ok(bytes)
+    Ok(Some(bytes))
 }
 
 #[cfg(feature = "player")]
@@ -169,175 +327,46 @@ pub struct AudioFile {
 #[cfg(feature = "player")]
 pub type AudioFiles = Arc<HashMap<String, AudioFile>>;
 
-/// The packaged application supplies both the provider and its allowed sources.
-pub trait Sources: Calls + Send + std::panic::UnwindSafe + 'static {
-    /// Open a confirmed folder in a new window. Runs on a worker thread.
-    #[cfg(feature = "folder-drop")]
-    const OPEN_FOLDER: Option<fn(&std::path::Path) -> Result<(), String>> = None;
-    const NAMES: &'static [&'static str];
-    /// The packaged GET endpoint and its app.json, independent of the loaded plan.
-    #[cfg(feature = "loopback")]
-    fn local_get(&self) -> Option<&LocalGet> {
-        None
-    }
-    #[cfg(feature = "loopback")]
-    fn local_post(&self) -> Option<&str> {
-        None
-    }
-    /// One explicitly requested snapshot at a time, shared with this window's worker.
-    #[cfg(feature = "picture-preview")]
-    fn preview(&self) -> Option<&PicturePreview> {
-        None
-    }
-    /// The embedding presents one permanent native input or textarea.
-    #[cfg(feature = "fields")]
-    const SINGLE_INPUT: bool = false;
-    /// Route Windows play, pause, toggle, previous and next commands to this audio window.
-    #[cfg(feature = "player")]
-    const MEDIA_KEYS: bool = false;
-    /// A packaged playlist may present video from the same window-local map.
-    #[cfg(feature = "player")]
-    const VIDEO: bool = false;
-    /// Deliver elapsed time and duration in seconds for the active media element.
-    #[cfg(feature = "player")]
-    const MEDIA_TIME: bool = false;
-    /// Accept fastSeek(id, seconds) on a loaded, timed media element.
-    #[cfg(feature = "player")]
-    const MEDIA_SEEK: bool = false;
-    /// Publish play and pause for this window in the system media panel.
-    /// Requires MEDIA_KEYS. Other apps can observe playback status.
-    #[cfg(feature = "player")]
-    const SYSTEM_PLAYBACK: bool = false;
-    #[cfg(feature = "player")]
-    fn audio(&self) -> Option<&AudioFiles> {
-        None
-    }
-    /// The packaged application's app.json, supplied by the embedding.
-    #[cfg(feature = "copy-text")]
-    const MANIFEST: Option<&'static str> = None;
-    #[cfg(feature = "copy-text")]
-    fn output_manifest(&self) -> Option<&str> {
-        Self::MANIFEST
-    }
-    /// Allow an application with a chosen-document write grant to export text.
-    #[cfg(feature = "text-export")]
-    const TEXT_EXPORT: bool = false;
+#[cfg(all(windows, feature = "player"))]
+#[path = "win32/stream.rs"]
+mod stream;
+#[cfg(all(windows, feature = "player"))]
+pub use stream::LocalTrack;
+
+/// A window grants either immutable snapshots or selected local handles.
+#[cfg(feature = "player")]
+#[derive(Clone)]
+pub enum MediaFiles {
+    Snapshots(AudioFiles),
+    #[cfg(windows)]
+    Selected(Arc<HashMap<String, LocalTrack>>),
 }
 
-impl Sources for () {
-    const NAMES: &'static [&'static str] = &[];
-}
-
-#[cfg(feature = "loopback")]
-pub struct LocalGet {
-    pub url: String,
-    pub manifest: String,
-}
-
-#[cfg(feature = "loopback")]
-impl Calls for LocalGet {
-    fn call(&mut self, source: &str, args: &[exact_plan::Value], answer: Answer) {
-        ().call(source, args, answer);
+#[cfg(any(feature = "loopback", feature = "global-shortcuts"))]
+fn require_grant(manifest: &serde_json::Value, grant: &str) -> Result<(), String> {
+    let grants = manifest["grants"].as_array();
+    if !grants.is_some_and(|grants| grants.iter().any(|g| g == grant)) {
+        return Err(format!("add {grant} to app.json"));
     }
+    Ok(())
 }
 
-#[cfg(feature = "loopback")]
-impl Sources for LocalGet {
-    const NAMES: &'static [&'static str] = &[];
-    fn local_get(&self) -> Option<&LocalGet> {
-        Some(self)
-    }
-}
-
-/// A permanent editor, a catalogue GET and a separate JSON submission on the same origin.
-#[cfg(feature = "local-form")]
-pub struct LocalForm {
-    pub read: LocalGet,
-    pub post: String,
-}
-
-#[cfg(feature = "local-form")]
-impl Calls for LocalForm {
-    fn call(&mut self, source: &str, args: &[exact_plan::Value], answer: Answer) {
-        ().call(source, args, answer);
-    }
-}
-
-#[cfg(feature = "local-form")]
-impl Sources for LocalForm {
-    const NAMES: &'static [&'static str] = &[];
-    const SINGLE_INPUT: bool = true;
-    #[cfg(feature = "text-export")]
-    const TEXT_EXPORT: bool = true;
-    #[cfg(feature = "copy-text")]
-    fn output_manifest(&self) -> Option<&str> {
-        Some(&self.read.manifest)
-    }
-    fn local_get(&self) -> Option<&LocalGet> {
-        Some(&self.read)
-    }
-    fn local_post(&self) -> Option<&str> {
-        Some(&self.post)
-    }
-}
-
-#[cfg(feature = "loopback")]
-impl LocalGet {
-    fn admit(&self, plan: &Plan, mut post: Option<&str>) -> Result<(), String> {
-        let origin = display::Loopback::origin(&self.url)?;
-        let mut get = Some(self.url.as_str());
-        for row in plan.fetches.iter() {
-            let source = plan
-                .sources
-                .get(row.source.0 as usize)
-                .ok_or("missing loopback source")?;
-            let url = plan.str(row.url);
-            let valid = match plan.str(row.method) {
-                "GET" => {
-                    get.take() == Some(url)
-                        && plan.str(row.body).is_empty()
-                        && row.params.is_empty()
-                }
-                "POST" if cfg!(feature = "local-form") => {
-                    post.take() == Some(url)
-                        && url != self.url
-                        && display::Loopback::origin(url)? == origin
-                        && plan.str(row.body) == "json"
-                        && !row.params.is_empty()
-                }
-                _ => false,
-            };
-            if !valid
-                || plan.str(row.origin) == Plan::SERVING_ORIGIN
-                || !row.headers.is_empty()
-                || plan.resources.iter().any(|r| r.source == source.name)
-            {
-                return Err("use a fixed loopback GET or JSON POST from a button action".into());
-            }
-        }
-        if get.is_some() || post.is_some() {
-            return Err("declare each packaged loopback operation once".into());
-        }
-        let manifest: serde_json::Value =
-            serde_json::from_str(&self.manifest).map_err(|e| format!("app.json: {e}"))?;
-        let grant = format!("net.fetch {origin}");
-        if !manifest["grants"]
-            .as_array()
-            .is_some_and(|grants| grants.iter().any(|g| g == &grant))
-        {
-            return Err(format!("add {grant} to app.json"));
-        }
-        Ok(())
-    }
-}
-
-/// Only checked plans can reach CreateWindowExW. The loose-plan runner has
-/// no application functions, network, picture loader or native editor.
+/// Only checked plans can reach CreateWindowExW.
 pub struct Program {
     app: Arc<ExactApp>,
+    needs_wake: bool,
+    admitted: Admitted<true, { u32::MAX }>,
+    #[cfg(all(windows, feature = "before-unload"))]
+    guarded: bool,
+    #[cfg(feature = "local-stream")]
+    stream: Option<display::PostStream>,
     #[cfg(windows)]
     caption: bool,
-    links: Links,
+    /// Whether each icon's menu ends with a row that ends the app, in a plan that has one.
+    #[cfg(all(windows, feature = "tray"))]
+    tray: Option<bool>,
+    #[cfg(all(windows, feature = "tray"))]
+    bar: Option<win32::bar::Menus>,
     next: AtomicU64,
     url: String,
     #[cfg(all(windows, feature = "directwrite"))]
@@ -345,10 +374,13 @@ pub struct Program {
 }
 
 impl Program {
+    #[cfg(any(windows, all(test, feature = "web-pictures")))]
+    fn notifier<T: Clone>(&self, tx: &T, platform_events: bool) -> Option<Arc<T>> {
+        (platform_events || self.needs_wake).then(|| Arc::new(tx.clone()))
+    }
+
     pub fn decode(bytes: &[u8], url: &str) -> Result<Self, String> {
-        let plan = Plan::decode_admitted::<{ LINKS.admitted_tables_mask() }>(bytes)
-            .map_err(|e| format!("rebuild with contract build --target windows: {e:?}"))?;
-        Self::admit(plan, url)
+        Self::admit(preview::decode(bytes)?, url)
     }
 
     /// Compare native paragraph layout with the default bitmap preview.
@@ -366,30 +398,58 @@ impl Program {
         Self::checked(plan, url, &())
     }
 
+    /// Check a plan against the provider its window will use.
+    #[cfg(feature = "shell")]
+    pub fn admit_with<C: Sources>(plan: Plan, url: &str, calls: &C) -> Result<Self, String> {
+        Self::checked(plan, url, calls)
+    }
+
     fn checked<C: Sources>(plan: Plan, url: &str, _calls: &C) -> Result<Self, String> {
-        #[cfg(feature = "picture-preview")]
-        let pictures = !C::NAMES.is_empty() && _calls.preview().is_some();
-        #[cfg(not(feature = "picture-preview"))]
-        let pictures = false;
-        let offline = plan.fetches.is_empty();
-        if !offline {
-            #[cfg(not(feature = "loopback"))]
-            return Err("Windows preview has no HTTP carrier".into());
-            #[cfg(feature = "loopback")]
-            _calls
-                .local_get()
-                .ok_or("Windows preview has no HTTP carrier")?
-                .admit(&plan, _calls.local_post())?;
+        #[cfg(feature = "paired-arrows")]
+        wheel::check_arrows::<C>(&plan)?;
+        let pictures = reads::pictures(&plan, _calls);
+        #[cfg(feature = "artwork")]
+        if let Some(artwork) = _calls.artwork() {
+            artwork.covers(&plan)?;
         }
-        let links = if C::NAMES.is_empty() && offline {
-            LINKS
-        } else if pictures {
-            exact_core_link::dynamic_images(StyleColumn::Neutral)
-        } else {
-            exact_core_link::dynamic(StyleColumn::Neutral)
-        };
-        #[cfg(feature = "copy-text")]
+        let offline = reads::offline(&plan, _calls);
+        #[cfg(feature = "post-attention")]
+        if C::POST_ATTENTION.is_some() && (offline || _calls.local_post().is_none()) {
+            return Err("post attention requires a packaged POST".into());
+        }
+        if !offline {
+            match reads::local(_calls) {
+                #[cfg(feature = "loopback")]
+                Some(local) => local.admit(&plan, _calls.local_post())?,
+                #[cfg(feature = "storage")]
+                _ if _calls.answers_http(&plan) => (),
+                _ => reads::admit(&plan)?,
+            }
+        }
+        let needs_wake = (cfg!(feature = "surfaces") && !plan.surfaces.is_empty())
+            || C::DATA
+            || !C::NAMES.is_empty()
+            || !offline;
+        let mut links = LINKS;
+        if needs_wake {
+            #[cfg(any(feature = "artwork", feature = "surfaces"))]
+            let window = exact_core_link::dynamic_desktop(StyleColumn::Neutral);
+            #[cfg(not(any(feature = "artwork", feature = "surfaces")))]
+            let window = match pictures {
+                true => exact_core_link::dynamic_images(StyleColumn::Neutral),
+                false => exact_core_link::dynamic(StyleColumn::Neutral),
+            };
+            links = exact_core_link::split_readers(window, false);
+        } else if plan.mutations.is_empty()
+            && matches!(&*plan.sources, [s] if plan.split_source(s.name)
+                && plan.resources.iter().all(|r| r.source == s.name))
+        {
+            links.data = Some(&const { exact_core_plan::READS.with_split_reads() });
+        }
+        #[cfg(any(feature = "copy-text", feature = "global-shortcuts"))]
         let output_manifest = _calls.output_manifest();
+        #[cfg(feature = "global-shortcuts")]
+        buttons::check_shortcut::<C>(&plan, output_manifest)?;
         #[cfg(feature = "copy-text")]
         let writer = match output_manifest {
             Some(json) if exact_core_plan::clipboard_writer_required(&plan) => {
@@ -401,10 +461,37 @@ impl Program {
         #[cfg(not(feature = "copy-text"))]
         let writer = false;
         let links = links.with_clipboard_writer(writer);
+        #[cfg(feature = "surfaces")]
+        let links = links.with_surface_errors(!plan.surfaces.is_empty());
+        #[cfg(feature = "before-unload")]
+        let guarded = {
+            let event = exact_plan::EventKind::Beforeunload;
+            let mut listeners = exact_core_plan::native_tables::listeners(&plan, event);
+            if let Some((_, node)) = listeners.next() {
+                if node.parent.is_some()
+                    || node.arm.is_some()
+                    || node.node_type != NodeType::View as u8
+                    || listeners.next().is_some()
+                    || plan.handlers.iter().filter(|h| h.event == event).count() != 1
+                {
+                    return Err(
+                        "Windows needs one beforeunload listener on a permanent root view".into(),
+                    );
+                }
+                true
+            } else {
+                false
+            }
+        };
+        #[cfg(all(not(feature = "before-unload"), feature = "range-text"))]
+        let guarded = false;
         #[cfg(feature = "range-text")]
-        let links = if C::SINGLE_INPUT
-            && exact_core_plan::any_command(&plan, |name, _| name == "setRangeText")
-        {
+        let range =
+            C::INPUTS != 0 && exact_core_plan::any_command(&plan, |name, _| name == "setRangeText");
+        #[cfg(all(not(feature = "range-text"), feature = "before-unload"))]
+        let range = false;
+        #[cfg(any(feature = "range-text", feature = "before-unload"))]
+        let links = if guarded || range {
             Links {
                 native: Some(&const { display_tables() }),
                 ..links
@@ -413,31 +500,9 @@ impl Program {
             links
         };
         #[cfg(feature = "player")]
-        let mut audio = _calls.audio().is_some();
+        let mut audio = _calls.media().is_some();
         #[cfg(feature = "player")]
         let mut video = C::VIDEO && audio && !pictures;
-        #[cfg(feature = "player")]
-        let links = if audio {
-            use exact_core_plan::native_tables::NativeTables;
-            Links {
-                native: Some(if video {
-                    &const {
-                        NativeTables::DESKTOP_VIDEO
-                            .with_media_time(C::MEDIA_TIME)
-                            .with_media_seek(C::MEDIA_SEEK)
-                    }
-                } else {
-                    &const {
-                        NativeTables::DESKTOP_AUDIO
-                            .with_media_time(C::MEDIA_TIME)
-                            .with_media_seek(C::MEDIA_SEEK)
-                    }
-                }),
-                ..links
-            }
-        } else {
-            links
-        };
         #[cfg(feature = "text-export")]
         let links = if C::TEXT_EXPORT
             && exact_core_plan::any_command(&plan, |name, n| name == "saveFile" && n == 4)
@@ -452,56 +517,63 @@ impl Program {
                     "saveFile with text requires the fs.write doc:/ grant in app.json".into(),
                 );
             }
-            let tables = &const { display_tables().with_text_export() };
-            #[cfg(feature = "player")]
-            let tables = if audio {
-                &const {
-                    exact_core_plan::native_tables::NativeTables::DESKTOP_AUDIO
-                        .with_media_time(C::MEDIA_TIME)
-                        .with_media_seek(C::MEDIA_SEEK)
-                        .with_text_export()
-                }
-            } else {
-                tables
+            #[cfg(not(feature = "outside"))]
+            let links = Links {
+                native: Some(&const { display_tables().with_text_export() }),
+                ..links
             };
+            links
+        } else {
+            links
+        };
+        #[cfg(feature = "player")]
+        let links = if audio {
             Links {
-                native: Some(tables),
+                native: Some(if video {
+                    &const { media_tables::<C>(NativeTables::DESKTOP_VIDEO) }
+                } else {
+                    &const { media_tables::<C>(NativeTables::DESKTOP_AUDIO) }
+                }),
                 ..links
             }
         } else {
             links
         };
-        let admission = if C::NAMES.is_empty() && offline {
-            links.admit_selected::<false>(&plan)?
-        } else {
-            links.admit_selected::<true>(&plan)?
-        };
+        // The checks below read a sound plan, and name an unsupported construct for Windows.
+        let plan = plan.into_plan();
+        #[cfg(feature = "forms")]
+        let links = links.with_windows_fields(C::FORMS);
+        let admitted = Host::<C>::admit(plan.clone(), links);
+        if admitted.is_err() {
+            links.admit(&plan)?;
+        }
         #[cfg(feature = "fields")]
-        if C::SINGLE_INPUT {
-            field::admit::single(&plan)?;
+        if C::INPUTS != 0 {
+            field::admit::inputs(&plan, C::INPUTS, C::FIND_KEYS)?;
         }
         let mut caption = false;
         for node in plan.nodes.iter() {
             use NodeType::*;
             match NodeType::from_wire(node.node_type) {
-                Some(View | Text | ScrollView | List | Pressable | Control) => (),
+                #[cfg(feature = "follow-end")]
+                Some(ScrollView) => {
+                    exact_core_plan::lists::plain_follow_end(&plan, &node)?;
+                }
+                #[cfg(not(feature = "follow-end"))]
+                Some(ScrollView) => (),
+                #[cfg(not(feature = "slider"))]
+                Some(Control) if exact_core_plan::range_input(&plan, &node) => {
+                    return Err("Enable the slider feature for input type=range on Windows".into());
+                }
+                Some(View | Text | List | Pressable | Control) => (),
+                #[cfg(feature = "surfaces")]
+                Some(Canvas) if node.surface.is_some() => (),
                 Some(Image) if pictures => (),
+                #[cfg(feature = "artwork")]
+                Some(kind) if pictures && (kind == Svg || kind.is_svg_element()) => (),
+                Some(Image) => return Err(reads::no_pictures(&plan)),
                 Some(Head) => {
-                    if caption
-                        || node.arm.is_some()
-                        || !node.parent.is_some_and(|id| {
-                            let parent = plan.node(id);
-                            parent.parent.is_none()
-                                && parent.arm.is_none()
-                                && parent.node_type == View as u8
-                        })
-                        || node.bindings.len != 1
-                        || !node.bindings.iter().all(|id| {
-                            let b = plan.binding(id);
-                            b.kind == exact_plan::BindingKind::Prop
-                                && b.id == exact_core_plan::vocab::PropId::HeadTitle as u16
-                        })
-                    {
+                    if caption || !exact_core_plan::permanent_title(&plan, &node) {
                         return Err(
                             "put one permanent head with only a title under the root view".into(),
                         );
@@ -517,33 +589,64 @@ impl Program {
                     video = false;
                 }
                 #[cfg(feature = "fields")]
-                Some(TextInput) if C::SINGLE_INPUT => (),
-                Some(TextInput) => return Err("Windows text services are unavailable".into()),
+                Some(TextInput) if C::INPUTS != 0 => (),
+                #[cfg(feature = "forms")]
+                Some(TextInput) if C::FORMS => (),
+                #[cfg(feature = "web")]
+                Some(WebView) if _calls.web().is_some() => (),
+                Some(TextInput) => return Err(
+                    "This display has no text field. Build exact-windows with --features fields."
+                        .into(),
+                ),
                 Some(kind) => return Err(format!("Windows preview cannot display {kind:?}")),
                 None => return Err("unknown node type".into()),
             }
         }
-        if let Some(name) =
-            exact_core_plan::app_source_names(&plan).find(|name| !C::NAMES.contains(name))
-        {
-            return Err(format!(
-                "Windows preview has no application function for {name}"
-            ));
+        if let Some(name) = app_source_names(&plan).find(|name| !_calls.answers(name)) {
+            return Err(format!("Missing Windows application function `{name}`"));
         }
-        if !plan.modules.is_empty() {
+        if exact_core_plan::native_tables::plan_uses_transfers(&plan) {
+            #[cfg(feature = "text-drag")]
+            viewport::admit_drag::<C>(&plan, writer)?;
+            #[cfg(not(feature = "text-drag"))]
+            return Err("Windows preview does not support Contract drag and drop".into());
+        }
+        #[cfg(feature = "modules")]
+        let linked = _calls.modules();
+        #[cfg(not(feature = "modules"))]
+        let linked = false;
+        if !linked && !plan.modules.is_empty() {
             return Err("Windows preview cannot load native modules".into());
         }
         let mut command = None;
         exact_core_plan::any_command(&plan, |name, arity| match (name, arity) {
-            ("focus", 1) | ("preventDefault", 0) | ("scrollIntoView", 4) => false,
+            ("focus" | "setLocale", 1)
+            | ("preventDefault" | "stopPropagation", 0)
+            | ("scrollIntoView", 4) => false,
+            #[cfg(feature = "before-unload")]
+            ("close", 0) => false,
+            #[cfg(feature = "resident")]
+            ("close" | "focus" | "hideWindow" | "requestFullscreen" | "exitFullscreen", 0) => false,
+            #[cfg(feature = "shell")]
+            ("showModal" | "close", 1) => false,
             ("scrollIntoView", 7) if cfg!(feature = "list-seek") => false,
             #[cfg(feature = "range-text")]
-            ("setRangeText", 2 | 4 | 5) if C::SINGLE_INPUT => false,
+            ("setRangeText", 2 | 4 | 5) if C::INPUTS != 0 => false,
+            #[cfg(feature = "forms")]
+            ("setSelectionRange", 3 | 4) if C::FORMS => false,
             ("copyText", 1) if writer => false,
+            #[cfg(feature = "outside")]
+            ("openURL" | "setScheme", 1) | ("blur", 0) if C::OUTSIDE => false,
             #[cfg(feature = "player")]
             ("fastSeek", 2) if C::MEDIA_SEEK && C::MEDIA_TIME => false,
             #[cfg(feature = "text-export")]
             ("saveFile", 4) if C::TEXT_EXPORT => false,
+            #[cfg(feature = "web")]
+            ("postMessage", 3) | ("navigate" | "traverseHistory", 2) | ("stopLoading", 1) => false,
+            #[cfg(feature = "surfaces")]
+            ("postMessage", 2) if !plan.surfaces.is_empty() => false,
+            // It does nothing in an app without an `iframe`.
+            ("reload", 2) => false,
             _ => {
                 command = Some(name.to_owned());
                 true
@@ -554,18 +657,38 @@ impl Program {
                 "Windows preview cannot execute the host command {command}"
             ));
         }
-        if plan.bindings.iter().any(|binding| {
-            binding.kind == exact_plan::BindingKind::Prop
-                && binding.id == exact_core_plan::vocab::PropId::Target as u16
+        let targets = |node: &exact_plan::NodesRow| {
+            use exact_core_plan::{node_bindings, vocab::PropId, BindingKey};
+            node_bindings(&plan, node).any(|b| b.is_prop(PropId::Target))
+        };
+        if (plan.nodes.iter()).any(|n| {
+            targets(&n) && !exact_core_plan::opens_browser(&plan, &n, &["https://", "http://"])
         }) {
-            return Err("Windows preview does not support link targets".into());
+            return Err("Windows preview opens only web addresses with a link target".into());
         }
-        exact_core_plan::require_supported::<{ u32::MAX }>(&admission)?;
+        let admitted = admitted?;
+        #[cfg(all(windows, feature = "tray"))]
+        let (tray, bar) = (win32::tray::exits(&plan), win32::bar::menus(&plan));
+        let app = ExactApp::new(plan);
+        #[cfg(feature = "local-stream")]
+        let stream = match _calls.local_get() {
+            Some(local) => display::PostStream::from_manifest(app.plan(), &local.manifest)?,
+            None => None,
+        };
         Ok(Self {
-            app: ExactApp::new(plan),
+            app,
+            needs_wake,
+            admitted,
+            #[cfg(all(windows, feature = "before-unload"))]
+            guarded,
+            #[cfg(feature = "local-stream")]
+            stream,
             #[cfg(windows)]
             caption,
-            links,
+            #[cfg(all(windows, feature = "tray"))]
+            tray,
+            #[cfg(all(windows, feature = "tray"))]
+            bar,
             next: AtomicU64::new(1),
             url: url.into(),
             #[cfg(all(windows, feature = "directwrite"))]
@@ -581,12 +704,40 @@ pub enum Input {
     /// A physical extent and DPI for a window with a persistent viewport.
     Resize((u32, u32), u32),
     Down(i32, i32),
+    #[cfg(feature = "slider")]
+    Drag(i32),
+    /// The pointer moved over the window, or during a press beyond it.
+    #[cfg(feature = "shell")]
+    Move(i32, i32),
+    #[cfg(feature = "shell")]
+    Leave,
+    /// Sideways travel in layout pixels, right when positive.
+    #[cfg(feature = "shell")]
+    Pan(i32, i32, f32),
     Up(i32, i32),
+    /// Primary press with the modifiers from the window message.
+    #[cfg(feature = "pointers")]
+    MouseDown(i32, i32, Held),
+    /// A move with the modifiers and the primary button.
+    #[cfg(feature = "pointers")]
+    MouseMove(i32, i32, Held, Button),
+    /// A primary release over a page that moved since the message, which presses nothing.
+    #[cfg(feature = "pointers")]
+    Lift(i32, i32, Held),
+    /// Primary release with the modifiers from the window message.
+    MouseUp(i32, i32, Held),
     /// Secondary press at a client point, or on the focused control.
     Context(Option<(i32, i32)>),
     Cancel,
     Wheel(i32, i32, f32),
     Stroke(&'static str, Held, bool),
+    #[cfg(feature = "surfaces")]
+    Physical(&'static str, bool),
+    #[cfg(feature = "surfaces")]
+    BlurCanvas,
+    /// A key that types a character, outside a field.
+    #[cfg(feature = "tray")]
+    Typed(char, Held, bool),
     #[cfg(feature = "fields")]
     FieldFocus(bool),
     #[cfg(feature = "fields")]
@@ -599,59 +750,102 @@ pub enum Input {
 /// A window gives messages the identity of the targets visible at receipt.
 #[derive(Clone, Default)]
 pub struct Targets {
+    #[cfg(feature = "semantics")]
+    tree: tree::Slot,
+    #[cfg(feature = "button-access")]
+    buttons: buttons::Slot,
+    #[cfg(feature = "picker-result")]
+    picker: Option<&'static (char, &'static str)>,
+    #[cfg(all(windows, feature = "post-attention"))]
+    attention: Option<Arc<std::sync::Mutex<win32::attention::Attention>>>,
     #[cfg(all(windows, feature = "player"))]
     playback: Option<Arc<std::sync::Mutex<win32::playback::Status>>>,
     #[cfg(all(windows, feature = "system-theme"))]
     dark: Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(all(windows, feature = "appearance"))]
+    look: Arc<win32::appearance::Look>,
     #[cfg(windows)]
     caption: Option<Arc<std::sync::Mutex<Option<Vec<u16>>>>>,
     #[cfg(all(windows, feature = "fields"))]
     field: Arc<std::sync::Mutex<win32::entry::Pending>>,
+    #[cfg(all(windows, feature = "forms"))]
+    forms: Arc<std::sync::Mutex<win32::forms::Pending>>,
+    #[cfg(all(windows, feature = "web"))]
+    frames: Arc<std::sync::Mutex<win32::frames::Pending>>,
+    #[cfg(feature = "web")]
+    reports: frames::Reports,
     version: Arc<AtomicU64>,
+    #[cfg(all(windows, feature = "shell"))]
+    cursor: Arc<std::sync::atomic::AtomicU8>,
     #[cfg(all(windows, feature = "copy-text"))]
     copies: Arc<std::sync::Mutex<win32::copies::Pending>>,
+    #[cfg(all(windows, feature = "controls"))]
+    options: Arc<std::sync::Mutex<win32::options::Pending>>,
+    #[cfg(all(windows, feature = "hints"))]
+    hint: Arc<win32::hints::Slot>,
     #[cfg(all(windows, feature = "shortcut-menu"))]
     popup: Arc<std::sync::Mutex<win32::shortcut::Pending>>,
+    #[cfg(all(windows, feature = "tray"))]
+    tray: Arc<win32::tray::Slot>,
+    #[cfg(all(windows, feature = "tray"))]
+    bar: Arc<win32::bar::Slot>,
 }
 
 pub struct Message {
+    #[cfg(feature = "semantics")]
+    element: Option<tree::Request>,
+    #[cfg(all(windows, feature = "text-drag"))]
+    lift: Option<Arc<win32::lift::Ticket>>,
+    #[cfg(feature = "button-access")]
+    button: Option<buttons::Request>,
     input: Input,
+    #[cfg(all(windows, feature = "slider"))]
+    drag: Option<win32::Drag>,
+    #[cfg(all(windows, feature = "shell"))]
+    moved: Option<win32::shell::Moved>,
+    #[cfg(all(windows, feature = "post-attention"))]
+    minimized_at: u64,
+    #[cfg(all(windows, feature = "player"))]
+    navigation: Option<std::sync::Weak<()>>,
     #[cfg(feature = "fields")]
     field: Option<field::Event>,
+    #[cfg(feature = "web")]
+    heard: Option<frames::Heard>,
     #[cfg(all(windows, feature = "copy-text"))]
     press: Option<u64>,
     #[cfg(all(windows, feature = "text-export"))]
     save: Option<Box<win32::save::Job>>,
     #[cfg(all(windows, feature = "shortcut-menu"))]
     choice: Option<(Arc<display::host::shortcut::Shortcut>, usize)>,
+    /// The node and generation that a person picked in a menu of the system.
+    #[cfg(all(windows, feature = "tray"))]
+    status: Option<(u32, u32)>,
     window: Targets,
     version: u64,
 }
 
-impl Targets {
-    pub fn capture(&self, input: Input) -> Message {
-        Message {
-            input,
-            #[cfg(feature = "fields")]
-            field: None,
-            #[cfg(all(windows, feature = "copy-text"))]
-            press: None,
-            #[cfg(all(windows, feature = "text-export"))]
-            save: None,
-            #[cfg(all(windows, feature = "shortcut-menu"))]
-            choice: None,
-            window: self.clone(),
-            version: self.version.load(Ordering::Acquire),
-        }
-    }
-}
+#[cfg(feature = "picker-result")]
+mod picker;
 
 struct Viewport {
+    #[cfg(feature = "surfaces")]
+    surfaces: Box<surfaces::Canvases>,
     #[cfg(feature = "fields")]
-    entry: Option<field::Entry>,
+    entries: [Option<field::Entry>; field::LIMIT],
+    #[cfg(feature = "forms")]
+    forms: forms::Forms,
+    #[cfg(feature = "web")]
+    frames: frames::Frames,
+    #[cfg(feature = "hints")]
+    hints: hints::Hints,
     targets: Targets,
     text: TextLayer,
     wheel_since: u64,
+    /// The first version whose controls are where they are now.
+    #[cfg(feature = "shell")]
+    placed_since: u64,
+    #[cfg(feature = "shell")]
+    generations: Vec<u32>,
     sampled: bool,
     pending: Vec<Quad>,
     revision: u64,
@@ -659,38 +853,6 @@ struct Viewport {
     shown: (u32, u32),
     #[cfg(all(windows, feature = "directwrite"))]
     labels: Option<labels::Labels>,
-}
-
-impl Viewport {
-    fn accept(&self, message: &Message) -> Option<Input> {
-        if !Arc::ptr_eq(&message.window.version, &self.targets.version) {
-            return None;
-        }
-        let current = self.targets.version.load(Ordering::Acquire);
-        Some(match message.input {
-            Input::Wheel(..) if message.version >= self.wheel_since => message.input,
-            Input::Down(..)
-            | Input::Up(..)
-            | Input::Context(..)
-            | Input::Wheel(..)
-            | Input::Stroke(..)
-                if message.version == 0 || message.version != current =>
-            {
-                Input::Cancel
-            }
-            input => input,
-        })
-    }
-
-    fn publish(&mut self, changed: bool, same_port: bool) {
-        if changed || self.shown != self.pixels {
-            let version = self.targets.version.fetch_add(1, Ordering::Release) + 1;
-            if !same_port || self.shown != self.pixels {
-                self.wheel_since = version;
-            }
-        }
-        self.shown = self.pixels;
-    }
 }
 
 #[derive(Default, Clone)]
@@ -743,6 +905,18 @@ impl Display {
 }
 
 impl<C: Sources> Display<C> {
+    /// How many pixels of the last frame the box of `node` covers.
+    #[cfg(feature = "player")]
+    pub fn box_size(&self, node: u32) -> (u32, u32) {
+        let shown = self.view.shown;
+        let Some(item) = self.host.snapshot().item(node).filter(|_| shown.0 != 0) else {
+            return (0, 0);
+        };
+        let (x, y) = display::frame::Grid::new(self.host.size(), shown).scale();
+        let pixels = |length: f32, scale: f32| (length * scale).round() as u32;
+        (pixels(item.node.width, x), pixels(item.node.height, y))
+    }
+
     /// Bind a trusted plan to one window's provider. Loose plans never use this path.
     pub fn with_calls(
         plan: Plan,
@@ -752,10 +926,16 @@ impl<C: Sources> Display<C> {
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self, String> {
         let program = Program::checked(plan, "/", &calls)?;
-        Self::start(&program, calls, pixels, dpi, Targets::default(), wake)
+        let targets = Targets {
+            #[cfg(feature = "picker-result")]
+            picker: C::PICKER_SHORTCUT,
+            ..Default::default()
+        };
+        Self::start(&program, calls, pixels, dpi, targets, wake)
     }
 
-    fn start(
+    /// Open a program with the painter that it names.
+    pub fn start(
         program: &Program,
         calls: C,
         pixels: (u32, u32),
@@ -764,6 +944,8 @@ impl<C: Sources> Display<C> {
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self, String> {
         let size = layout(pixels, dpi)?;
+        #[cfg(feature = "web")]
+        let frames = frames::Frames::new(calls.web().cloned());
         let id = program.next.fetch_add(1, Ordering::Relaxed);
         #[cfg(all(windows, feature = "directwrite"))]
         let labels = program
@@ -771,20 +953,30 @@ impl<C: Sources> Display<C> {
             .then(labels::Labels::new)
             .transpose()
             .map_err(|e| e.to_string())?;
+        #[cfg(all(windows, feature = "forms"))]
+        let labels = labels.map(|labels| labels.with_fonts(calls.fonts().cloned()));
         #[cfg(all(windows, feature = "directwrite"))]
-        let platform = labels
-            .as_ref()
-            .map(Labels::platform)
-            .unwrap_or_else(|| Box::new(display::font::Measurer));
+        let platform = match &labels {
+            Some(labels) => labels.platform(),
+            None => display::font::platform(program.app.plan())?,
+        };
         #[cfg(not(all(windows, feature = "directwrite")))]
-        let platform = Box::new(display::font::Measurer);
-        let host = if C::NAMES.is_empty() && program.app.plan().fetches.is_empty() {
+        let platform = display::font::platform(program.app.plan())?;
+        #[cfg(feature = "surfaces")]
+        let wake = Arc::new(wake);
+        #[cfg(feature = "surfaces")]
+        let surfaces = Box::new(surfaces::Canvases::new(
+            wake.clone(),
+            calls.surface_library(),
+        ));
+        #[cfg(feature = "surfaces")]
+        let wake = move || wake();
+        let host = if !program.needs_wake {
             Host::boot_window_measured(
-                &program.app,
+                (&program.app, &program.admitted),
                 (id, &program.url),
-                (calls, ()),
+                (calls, Default::default()),
                 size,
-                program.links,
                 wake,
                 platform,
             )?
@@ -792,23 +984,33 @@ impl<C: Sources> Display<C> {
             let wake = Arc::new(wake);
             let notify = Arc::downgrade(&wake);
             #[cfg(feature = "picture-preview")]
-            let pictures = calls.preview().cloned();
+            let pictures = reads::provider(program.app.plan(), &calls, notify.clone())?;
+            #[cfg(feature = "loopback")]
+            let local = calls.local_get().is_some();
+            let http = reads::open(program.app.plan(), &calls, notify.clone())?;
             let mut host = Host::boot_window_measured(
-                &program.app,
+                (&program.app, &program.admitted),
                 (id, &program.url),
-                (calls, ()),
+                (calls, http),
                 size,
-                program.links,
                 move || wake(),
                 platform,
             )?;
             #[cfg(feature = "picture-preview")]
-            if let Some(preview) = pictures {
-                host.pictures_with(Box::new(move |key| preview.take(key)));
+            if let Some(install) = pictures {
+                install(&mut host)?;
             }
             #[cfg(feature = "loopback")]
-            if !program.app.plan().fetches.is_empty() {
+            if local {
                 host.loopback_with(program.app.plan())?;
+                #[cfg(feature = "post-attention")]
+                if let Some((gate, success)) = C::POST_ATTENTION {
+                    host.post_attention(gate, success)?;
+                }
+                #[cfg(feature = "local-stream")]
+                if let Some(stream) = &program.stream {
+                    host.stream_with(stream.clone(), interrupt)?;
+                }
             }
             host.wake_with(Box::new(move || {
                 if let Some(wake) = notify.upgrade() {
@@ -819,15 +1021,29 @@ impl<C: Sources> Display<C> {
             host.settle()?;
             host
         };
+        #[cfg(any(feature = "fields", feature = "follow-end"))]
+        let mut host = host;
+        #[cfg(feature = "follow-end")]
+        host.scroll_scale(dpi as f32 / 96.);
         Ok(Self {
             view: Viewport {
+                #[cfg(feature = "surfaces")]
+                surfaces,
                 #[cfg(feature = "fields")]
-                entry: C::SINGLE_INPUT
-                    .then(|| field::Entry::mount(&host))
-                    .transpose()?,
+                entries: field::mount(&mut host)?,
+                #[cfg(feature = "forms")]
+                forms: Default::default(),
+                #[cfg(feature = "web")]
+                frames,
+                #[cfg(feature = "hints")]
+                hints: Default::default(),
                 targets,
                 text: TextLayer::default(),
                 wheel_since: 1,
+                #[cfg(feature = "shell")]
+                placed_since: 1,
+                #[cfg(feature = "shell")]
+                generations: Vec::new(),
                 sampled: false,
                 pending: Vec::new(),
                 revision: 0,
@@ -842,17 +1058,67 @@ impl<C: Sources> Display<C> {
         })
     }
 
+    /// The editor that the shown frame needs, and the fields that keep a draft.
+    #[cfg(feature = "forms")]
+    pub fn forms(&self) -> forms::Shown {
+        self.view.forms.publish(&self.host, self.view.shown)
+    }
+
+    /// The web views that the shown frame needs.
+    #[cfg(feature = "web")]
+    pub fn frames(&mut self) -> Arc<[frames::Shown]> {
+        self.view.frames.publish(&self.host, self.view.shown)
+    }
+
+    /// What the app asked of these web views, by the number of the document.
+    #[cfg(feature = "web")]
+    pub fn asks(&mut self) -> Vec<(u64, display::host::pages::Ask)> {
+        self.view.frames.asks(&mut self.host)
+    }
+
     pub fn targets(&self) -> Targets {
         self.view.targets.clone()
     }
 
     fn receive(&mut self, message: Message) -> Result<Option<Input>, String> {
-        let input = self.view.accept(&message);
+        let input = self.read(message)?;
+        #[cfg(feature = "hints")]
+        let input = input.map(|input| self.view.hints.heed(input));
+        Ok(input)
+    }
+
+    fn read(&mut self, message: Message) -> Result<Option<Input>, String> {
+        let input = self.view.accept_for::<C>(&message);
+        #[cfg(feature = "web")]
+        let input = {
+            let view = &mut self.view;
+            let told = view.frames.told(&mut self.host, &view.targets.reports)?;
+            input.or(told.then_some(Input::Tick))
+        };
+        #[cfg(feature = "button-access")]
+        if let (Some(_), Some(request)) = (input, message.button) {
+            request.deliver(&mut self.host)?;
+        }
+        #[cfg(feature = "semantics")]
+        if let (Some(_), Some(request)) = (input, message.element) {
+            self.view.act(&mut self.host, request)?;
+        }
+        #[cfg(feature = "web")]
+        if let (Some(_), Some(heard)) = (input, message.heard) {
+            #[cfg(feature = "hints")]
+            self.view.hints.heard(&heard);
+            let shown = self.view.shown;
+            self.view.frames.deliver(&mut self.host, heard, shown)?;
+        }
+        #[cfg(feature = "forms")]
+        if C::FORMS {
+            let event = message.field.filter(|_| input.is_some());
+            let key = event.map(|e| self.view.forms.deliver(&mut self.host, e));
+            return Ok(key.transpose()?.flatten().or(input));
+        }
         #[cfg(feature = "fields")]
-        if let (Some(_), Some(event), Some(entry)) =
-            (input, message.field, self.view.entry.as_mut())
-        {
-            entry.deliver(&mut self.host, event, message.version)?;
+        if let (Some(_), Some(event)) = (input, message.field) {
+            self.deliver_field(event, message.version)?;
         }
         Ok(input)
     }
@@ -867,406 +1133,4 @@ impl<C: Sources> Display<C> {
         };
         self.dispatch(input, show)
     }
-
-    pub fn dispatch(
-        &mut self,
-        input: Input,
-        mut show: impl FnMut(Frame, (u32, u32)) -> Result<Frame, String>,
-    ) -> Result<bool, String> {
-        dispatch_frame::<false, false, _>(
-            &mut self.host,
-            input,
-            &mut self.spare,
-            None,
-            None,
-            Some(&mut self.view),
-            |frame, batch, pixels, _| show(frame, pixels).map(|frame| (frame, batch)),
-        )
-    }
-
-    #[cfg(windows)]
-    pub fn composed_text(
-        &mut self,
-        message: Message,
-        animation: Option<(&mut Animation<C>, Duration)>,
-        show: impl FnMut(Frame, Vec<Quad>, (u32, u32), TextLayer) -> Result<(Frame, Vec<Quad>), String>,
-    ) -> Result<bool, String> {
-        let Some(input) = self.receive(message)? else {
-            return Ok(true);
-        };
-        dispatch_frame::<true, true, _>(
-            &mut self.host,
-            input,
-            &mut self.spare,
-            Some(&mut self.batch),
-            animation,
-            Some(&mut self.view),
-            show,
-        )
-    }
-
-    /// Retain the hardware commands and the hit map for the same displayed frame.
-    pub fn composed(
-        &mut self,
-        message: Message,
-        animation: Option<(&mut Animation<C>, Duration)>,
-        mut show: impl FnMut(Frame, Vec<Quad>, (u32, u32)) -> Result<(Frame, Vec<Quad>), String>,
-    ) -> Result<bool, String> {
-        let Some(input) = self.receive(message)? else {
-            return Ok(true);
-        };
-        dispatch_frame::<true, false, _>(
-            &mut self.host,
-            input,
-            &mut self.spare,
-            Some(&mut self.batch),
-            animation,
-            Some(&mut self.view),
-            |frame, batch, pixels, _| show(frame, batch, pixels),
-        )
-    }
-}
-
-pub fn dispatch(
-    host: &mut Host,
-    input: Input,
-    show: impl FnMut(Frame) -> Result<Frame, String>,
-) -> Result<bool, String> {
-    dispatch_reusing(host, input, &mut Vec::new(), show)
-}
-
-/// Reuse at most one retired allocation per engine, up to eight MiB.
-pub fn dispatch_reusing(
-    host: &mut Host,
-    input: Input,
-    spare: &mut Vec<u32>,
-    mut show: impl FnMut(Frame) -> Result<Frame, String>,
-) -> Result<bool, String> {
-    dispatch_layers(host, input, spare, None, |frame, quads| {
-        show(frame).map(|frame| (frame, quads))
-    })
-}
-
-/// Retain the commands belonging to the displayed frame across expose events.
-pub fn dispatch_layers(
-    host: &mut Host,
-    input: Input,
-    spare: &mut Vec<u32>,
-    batch: Option<&mut Vec<Quad>>,
-    mut show: impl FnMut(Frame, Vec<Quad>) -> Result<(Frame, Vec<Quad>), String>,
-) -> Result<bool, String> {
-    dispatch_frame::<false, false, _>(host, input, spare, batch, None, None, |frame, q, _, _| {
-        show(frame, q)
-    })
-}
-
-/// A hardware presenter clears its target before drawing a nonempty batch.
-/// Only frames with no commands carry a pixel buffer.
-pub fn dispatch_composed(
-    host: &mut Host,
-    input: Input,
-    spare: &mut Vec<u32>,
-    batch: &mut Vec<Quad>,
-    animation: Option<(&mut Animation, Duration)>,
-    mut show: impl FnMut(Frame, Vec<Quad>) -> Result<(Frame, Vec<Quad>), String>,
-) -> Result<bool, String> {
-    dispatch_frame::<true, false, _>(
-        host,
-        input,
-        spare,
-        Some(batch),
-        animation,
-        None,
-        |frame, q, _, _| show(frame, q),
-    )
-}
-
-fn position<C: Sources>(host: &Host<C>, view: Option<&Viewport>, x: i32, y: i32) -> (f32, f32) {
-    let Some(view) = view else {
-        return (x as f32, y as f32);
-    };
-    #[cfg(all(windows, feature = "directwrite"))]
-    if let Some(labels) = &view.labels {
-        return labels.shown.logical(x, y);
-    }
-    // Invert the displayed stretch, including rounding at fractional DPI.
-    let (width, height) = host
-        .presented()
-        .map_or(host.size(), |p| (p.frame.width, p.frame.height));
-    (
-        x as f32 * width as f32 / view.shown.0 as f32,
-        y as f32 * height as f32 / view.shown.1 as f32,
-    )
-}
-
-fn dispatch_frame<const HARDWARE: bool, const COLLECT: bool, C: Sources>(
-    host: &mut Host<C>,
-    input: Input,
-    spare: &mut Vec<u32>,
-    mut batch: Option<&mut Vec<Quad>>,
-    mut animation: Option<(&mut Animation<C>, Duration)>,
-    mut view: Option<&mut Viewport>,
-    mut show: impl FnMut(Frame, Vec<Quad>, (u32, u32), TextLayer) -> Result<(Frame, Vec<Quad>), String>,
-) -> Result<bool, String> {
-    if (!C::NAMES.is_empty() || cfg!(feature = "loopback")) && !matches!(input, Input::Close) {
-        host.settle()?;
-    }
-    let revision = animation
-        .as_ref()
-        .and_then(|(a, _)| a.projected)
-        .and_then(|_| host.presentation_offsets().map(|p| p.0));
-    if let Some((a, _)) = animation.as_mut() {
-        if a.projected != revision {
-            a.next = Some(Duration::ZERO);
-        }
-    }
-    let expose = matches!(input, Input::Expose);
-    match input {
-        Input::Size(w, h) | Input::Resize((w, h), _) if w == 0 || h == 0 => (),
-        Input::Size(w, h) | Input::Resize((w, h), _) => {
-            let pixels = (w, h);
-            let size = if let Input::Resize(_, dpi) = input {
-                layout(pixels, dpi)?
-            } else {
-                pixels
-            };
-            if view.is_none() && size != pixels {
-                return Err("scaled input needs a window viewport".into());
-            }
-            if size != host.size() {
-                host.resize(size)?;
-            }
-            if let Some(v) = view.as_mut() {
-                v.pixels = pixels;
-            }
-        }
-        Input::Down(px, py) => {
-            let (x, y) = position(host, view.as_deref(), px, py);
-            host.pointer_down(x, y)?;
-        }
-        Input::Up(px, py) => {
-            let (x, y) = position(host, view.as_deref(), px, py);
-            host.pointer_up(x, y)?;
-        }
-        Input::Context(at) => {
-            let at = at.map(|(x, y)| position(host, view.as_deref(), x, y));
-            host.context_menu(at)?;
-        }
-        Input::Cancel => host.pointer_leave(),
-        Input::Wheel(px, py, dy) => {
-            let (x, y) = position(host, view.as_deref(), px, py);
-            host.wheel(x, y, dy)?;
-        }
-        #[cfg(feature = "fields")]
-        Input::FieldFocus(focused) => {
-            if let Some(field) = view.as_ref().and_then(|v| v.entry.as_ref()) {
-                if field.focused(host) != focused {
-                    host.set_focus(focused.then_some(field.node()));
-                }
-            }
-        }
-        #[cfg(feature = "fields")]
-        Input::FieldTab(shift) => {
-            if let Some(field) = view.as_ref().and_then(|v| v.entry.as_ref()) {
-                if field.focused(host) {
-                    host.stroke(
-                        "Tab",
-                        Held {
-                            shift,
-                            ..Held::default()
-                        },
-                        false,
-                    )?;
-                }
-            }
-        }
-        // A focused field receives text from its native store, including
-        // space and backspace. Let Tab move through the shared focus order.
-        #[cfg(feature = "fields")]
-        Input::Stroke(key, _, _)
-            if key != "Tab"
-                && C::SINGLE_INPUT
-                && view
-                    .as_ref()
-                    .and_then(|v| v.entry.as_ref())
-                    .is_some_and(|entry| entry.focused(host)) =>
-        {
-            ()
-        }
-        Input::Stroke(key, held, repeat) => {
-            if host.stroke(key, held, repeat)? != display::After::Stay {
-                return Ok(false);
-            }
-        }
-        Input::Close => return Ok(false),
-        Input::Expose | Input::Tick => (),
-    }
-    let mut due = animation
-        .as_ref()
-        .is_some_and(|(a, now)| a.next.is_some_and(|t| t <= *now));
-    let dest = view.as_ref().map_or(host.size(), |v| v.pixels);
-    let resized = view.as_ref().is_some_and(|v| v.shown != dest);
-    #[cfg(all(windows, feature = "directwrite"))]
-    let native = view.as_ref().is_some_and(|v| v.labels.is_some());
-    #[cfg(not(all(windows, feature = "directwrite")))]
-    let native = false;
-    due |= native && resized;
-    due |= !COLLECT && view.as_ref().is_some_and(|v| !v.text.is_empty());
-    if (expose || resized) && !host.stale() && !due {
-        if let Some(previous) = host.presented() {
-            show(
-                previous.frame.clone(),
-                batch.as_deref().cloned().unwrap_or_default(),
-                dest,
-                view.as_ref().map(|v| v.text.clone()).unwrap_or_default(),
-            )?;
-            if let Some(v) = view.as_mut() {
-                v.publish(false, false);
-            }
-        }
-    }
-    // Acknowledging a frame can release a queued revision. Show that one
-    // before sleeping for the next input, too.
-    while host.stale() || due {
-        due = false;
-        const LIMIT: usize = 2 * 1024 * 1024;
-        let (width, height) = if native { dest } else { host.size() };
-        let count = width as usize * height as usize;
-        let limit = LIMIT.min(count.saturating_mul(2));
-        let mut pixels = std::mem::take(spare);
-        if pixels.capacity() > limit {
-            pixels = Vec::new();
-        } else if pixels.capacity() != 0 && pixels.capacity() < count && count <= LIMIT {
-            pixels = Vec::with_capacity(count.next_power_of_two());
-        }
-        // Keep the displayed commands available until the presenter accepts
-        // their replacement, even when a resize switches to a CPU upload.
-        let mut commands = if let Some((a, _)) = animation.as_mut() {
-            std::mem::take(&mut a.pending)
-        } else if let Some(v) = view.as_mut() {
-            std::mem::take(&mut v.pending)
-        } else {
-            Vec::new()
-        };
-        let mut next = None;
-        let effects = if let Some((a, now)) = animation.as_mut() {
-            a.effects.clear();
-            let effects = if let Some(sample) = &mut a.sample {
-                next = sample(host, *now, &mut a.effects)?;
-                if next.is_some_and(|t| t <= *now) {
-                    return Err("request an animation deadline after the sample time".into());
-                }
-                Effects::Indexed(&a.effects)
-            } else {
-                let rows = host
-                    .presentation_offsets()
-                    .map(|(_, rows)| rows)
-                    .unwrap_or_default();
-                Effects::rows(rows, &mut a.effects)
-            };
-            Some(effects)
-        } else {
-            None
-        };
-        let (mut painted, text) = match (effects, view.as_deref_mut()) {
-            #[cfg(all(windows, feature = "directwrite"))]
-            (
-                effects,
-                Some(Viewport {
-                    labels: Some(labels),
-                    ..
-                }),
-            ) => {
-                commands.clear();
-                labels.grid = display::frame::Grid::new(host.size(), dest);
-                let painted = host.stage_native_layers::<HARDWARE>(
-                    pixels,
-                    labels,
-                    COLLECT.then_some(&mut commands),
-                    |id| effects.as_ref().map_or_else(Effect::default, |e| e.get(id)),
-                );
-                let pending = std::mem::take(&mut labels.pending);
-                labels.check()?;
-                (
-                    painted,
-                    TextLayer {
-                        labels: (!pending.is_empty()).then(|| pending.into()),
-                    },
-                )
-            }
-            (Some(effects), _) => (
-                host.stage_layers::<HARDWARE>(pixels, &mut commands, |id| effects.get(id)),
-                TextLayer::default(),
-            ),
-            (None, _) if batch.is_some() => (
-                host.stage_static_layers::<HARDWARE>(pixels, &mut commands),
-                TextLayer::default(),
-            ),
-            (None, _) => (host.stage_in(pixels, |_, _, _| false), TextLayer::default()),
-        };
-        if !painted.has_only_readonly_rows()
-            && painted.controls.iter().any(|control| {
-                #[cfg(feature = "fields")]
-                if view
-                    .as_ref()
-                    .and_then(|v| v.entry.as_ref())
-                    .is_some_and(|entry| entry.matches(host, control.node))
-                {
-                    return false;
-                }
-                host.snapshot()
-                    .item(control.node)
-                    .is_some_and(|item| item.node.flags & exact_scene::flag::EDITABLE != 0)
-            })
-        {
-            return Err(
-                "this Windows trial has no text services yet; use a page without fields".into(),
-            );
-        }
-        let (frame, quads) = show(painted.frame, commands, dest, text.clone())?;
-        if let Some(v) = view.as_mut() {
-            let revision = host.snapshot().header.revision;
-            // Focus ink alone must not cancel a button-up already in the queue.
-            let changed = v.revision != revision
-                || host.presented().is_none_or(|old| {
-                    old.controls != painted.controls || old.scrollers != painted.scrollers
-                });
-            // Rows can move under the cursor while the list itself stays put.
-            let same_port = std::mem::take(&mut v.sampled)
-                && host.presented().is_some_and(|old| {
-                    let ([a], [b]) = (&old.scrollers[..], &painted.scrollers[..]) else {
-                        return false;
-                    };
-                    a.node == b.node
-                        && a.port == b.port
-                        && a.content == b.content
-                        && a.offset != b.offset
-                });
-            #[cfg(all(windows, feature = "directwrite"))]
-            if let Some(labels) = &mut v.labels {
-                labels.shown = labels.grid;
-            }
-            v.text = text;
-            v.publish(changed, same_port);
-            v.revision = revision;
-        }
-        if let Some(current) = batch.as_deref_mut() {
-            let previous = std::mem::replace(current, quads);
-            if let Some((a, _)) = animation.as_mut() {
-                a.pending = previous;
-                a.next = next;
-            } else if let Some(v) = view.as_mut() {
-                v.pending = previous;
-            }
-        }
-        painted.frame = frame;
-        let retired = host.present_recycling(painted)?;
-        if retired.capacity() <= limit {
-            *spare = retired;
-        }
-    }
-    if let Some((a, _)) = animation {
-        a.projected = revision;
-    }
-    Ok(true)
 }

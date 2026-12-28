@@ -14,44 +14,16 @@ use std::sync::{Once, OnceLock, RwLock};
 
 #[derive(PartialEq)]
 pub(crate) enum Source {
-    Dimension(u32, Option<Combine>),
-    FontTemplate(Node),
+    Dimension(u32),
+    Template(Node),
 }
 
 impl Source {
     pub(crate) fn lower(&self, ops: &mut Vec<MathOp>) -> Option<u16> {
         match self {
-            Self::FontTemplate(tree) => lower_node(tree, ops),
-            Self::Dimension(id, combine) => with_entry(*id, |entry| {
-                let root = lower_dimension(&entry.dim, ops)?;
-                combine.map_or(Some(root), |op| op.apply(ops, root))
-            }),
+            Self::Template(tree) => lower_node(tree, ops),
+            Self::Dimension(id) => with_entry(*id, |entry| lower_dimension(&entry.dim, ops)),
         }
-    }
-}
-
-/// Combine the statically linked reading with one live length. Operand roots
-/// are adjacent in the math table, including when the first one has children.
-#[derive(Clone, Copy, PartialEq)]
-pub(crate) enum Combine {
-    Sum,
-    Min,
-    Max,
-}
-
-impl Combine {
-    fn apply(self, ops: &mut Vec<MathOp>, fixed: u16) -> Option<u16> {
-        if usize::from(fixed) + 1 != ops.len() {
-            return None;
-        }
-        ops.push(MathOp::InputPx);
-        let root = u16::try_from(ops.len()).ok()?;
-        ops.push(match self {
-            Self::Sum => MathOp::Sum(fixed, 2),
-            Self::Min => MathOp::Min(fixed, 2),
-            Self::Max => MathOp::Max(fixed, 2),
-        });
-        Some(root)
     }
 }
 
@@ -106,18 +78,16 @@ pub fn dimension(id: u32) -> Option<Dimension> {
 pub(crate) fn resolve_font(
     id: u32,
     input_px: f64,
-    viewport: [f32; 2],
-    root_font: f32,
-    parent: f32,
+    bases: exact_core::layout_seam::FontBases<'_>,
 ) -> Option<exact_core::layout_seam::FontCalculation> {
     with_entry(id, |entry| {
         let (root, ops) = entry.ops()?;
-        exact_core_layout::math::eval_font_ops(ops, *root, input_px, viewport, root_font, parent)
+        exact_core_layout::math::eval_font_ops(ops, *root, input_px, bases)
     })
 }
 
 pub fn attach(driver: Box<dyn LayoutDriver>) -> Result<Box<dyn LayoutDriver>, String> {
-    exact_core_layout::with_math(driver, resolve_at)
+    exact_core_layout::with_math(driver, resolve_at).and_then(exact_core_layout::with_lines)
 }
 
 /// Convert `LayoutEnv` into a `kernel_style::Env` solely for dynamic CSS `env()` fallback
@@ -131,6 +101,7 @@ fn to_kernel_env(env: &LayoutEnv) -> Env {
         k.regions = Some(env.regions.edges);
     }
     k.titlebar_area = env.titlebar_area.map(|[x, y, w, h]| Rect::new(x, y, w, h));
+    k.display_corner = env.display_corner;
     k.cols = env.fold.cols.max(1);
     k.rows = env.fold.rows.max(1);
     if env.fold.segment_count > 0 {
@@ -239,7 +210,9 @@ fn lower_node_op(node: &Node, ops: &mut Vec<MathOp>) -> Option<MathOp> {
         }
         Node::Value(v, Unit::Viewport(u)) => Some(Op::ViewportF64(lower_viewport_unit(*u), *v)),
         Node::Value(v, Unit::Rem) => Some(Op::Rem(*v)),
-        Node::Env(EnvTerm::InputPx) => Some(Op::InputPx),
+        Node::Value(v, Unit::Lh) => Some(Op::Lh(*v)),
+        Node::Env(EnvTerm::Input(Unit::Px)) => Some(Op::InputPx),
+        Node::Env(EnvTerm::Input(unit)) => lower_node(&Node::Value(1., *unit), ops).map(Op::Input),
         Node::Env(EnvTerm::Inset(edge)) => Some(Op::EnvInset(*edge as u8)),
         Node::Env(EnvTerm::Region(region, edge)) => Some(Op::Region(*region as u8, *edge as u8)),
         Node::Env(EnvTerm::Segment(var, x, y)) => Some(Op::Segment(*var as u8, *x, *y)),
@@ -257,6 +230,7 @@ fn lower_node_op(node: &Node, ops: &mut Vec<MathOp>) -> Option<MathOp> {
                 I::SafeArea => Op::LocalInset(edge),
                 I::Region(r) => Op::LocalRegion(*r as u8, edge),
                 I::Window { screen } => Op::WindowInset(*screen, edge, fb.map(f32::from_bits)),
+                I::Container => Op::ContainerMargin(*end, fb.map(f32::from_bits)),
             })
         }
         Node::Env(EnvTerm::Bar(end)) => Some(Op::Bar(*end)),
@@ -265,6 +239,10 @@ fn lower_node_op(node: &Node, ops: &mut Vec<MathOp>) -> Option<MathOp> {
         Node::Env(EnvTerm::TitleBarOr(var, p, px)) => {
             let fallback = (f32::from_bits(*p), f32::from_bits(*px));
             Some(Op::TitleBar(*var as u8, Some(fallback)))
+        }
+        Node::Env(EnvTerm::DisplayCorner(fallback)) => {
+            let fallback = fallback.map(|(p, px)| (f32::from_bits(p), f32::from_bits(px)));
+            Some(Op::DisplayCorner(fallback))
         }
         Node::Negate(inner) => lower_node(inner, ops).map(Op::Negate),
         Node::Invert(inner) => lower_node(inner, ops).map(Op::Invert),
@@ -328,6 +306,16 @@ pub fn lower_dimension(dim: &Dimension, ops: &mut Vec<MathOp>) -> Option<u16> {
     }
 }
 
+/// Whether the interned calculation `id` reads the line height of its element.
+pub(crate) fn in_lines(id: u32) -> bool {
+    with_entry(id, |entry| Some(reads_lines(&entry.ops()?.1))).unwrap_or(false)
+}
+
+/// Whether an expression reads the line height of its element.
+pub(crate) fn reads_lines(ops: &[MathOp]) -> bool {
+    ops.iter().any(|op| matches!(op, MathOp::Lh(_)))
+}
+
 /// Whether a change to the layout environment can invalidate this expression.
 pub(crate) fn reads_env(ops: &[MathOp]) -> bool {
     ops.iter().any(|op| {
@@ -336,6 +324,7 @@ pub(crate) fn reads_env(ops: &[MathOp]) -> bool {
             MathOp::Env(..)
                 | MathOp::EnvInset(_)
                 | MathOp::Bar(_)
+                | MathOp::ContainerMargin(..)
                 | MathOp::KeyboardBottom
                 | MathOp::LocalInset(_)
                 | MathOp::WindowInset(..)
@@ -345,53 +334,33 @@ pub(crate) fn reads_env(ops: &[MathOp]) -> bool {
                 | MathOp::Segment(..)
                 | MathOp::SegmentPlus(..)
                 | MathOp::TitleBar(..)
+                | MathOp::DisplayCorner(_)
         )
     })
 }
 
 /// Format one `MathOp` as a valid Rust expression assuming `exact_core_layout::math::{MathOp as Op, ViewportAxis as Axis}` are in scope.
 pub(crate) fn format_op(op: MathOp) -> String {
-    use exact_core_layout::math::{MathOp as Op, ViewportAxis as A};
-    let axis = |a: A| match a {
-        A::Width => "Axis::Width",
-        A::Height => "Axis::Height",
-        A::Min => "Axis::Min",
-        A::Max => "Axis::Max",
-    };
+    use exact_core_layout::math::MathOp as Op;
     let f32_lit = |v: f32| format!("f32::from_bits(0x{:08x})", v.to_bits());
     let f64_lit = |v: f64| format!("f64::from_bits(0x{:016x})", v.to_bits());
     match op {
-        Op::Auto => "Op::Auto".into(),
-        Op::InputPx => "Op::InputPx".into(),
         Op::Points(v) => format!("Op::Points({})", f32_lit(v)),
         Op::Percent(v) => format!("Op::Percent({})", f32_lit(v)),
         Op::Number(v) => format!("Op::Number({})", f64_lit(v)),
         Op::Calc(p, v) => format!("Op::Calc({}, {})", f32_lit(p), f32_lit(v)),
         Op::Env(e, v) => format!("Op::Env({e}, {})", f32_lit(v)),
-        Op::Viewport(a, v) => format!("Op::Viewport({}, {})", axis(a), f32_lit(v)),
+        Op::Viewport(a, v) => format!("Op::Viewport(Axis::{a:?}, {})", f32_lit(v)),
         Op::Rem(v) => format!("Op::Rem({})", f64_lit(v)),
+        Op::Lh(v) => format!("Op::Lh({})", f64_lit(v)),
         Op::Px(v) => format!("Op::Px({})", f64_lit(v)),
         Op::PercentF64(v) => format!("Op::PercentF64({})", f64_lit(v)),
-        Op::Container(a, v) => format!("Op::Container({}, {})", axis(a), f64_lit(v)),
-        Op::ViewportF64(a, v) => format!("Op::ViewportF64({}, {})", axis(a), f64_lit(v)),
-        Op::Bar(end) => format!("Op::Bar({end})"),
-        Op::KeyboardBottom => "Op::KeyboardBottom".into(),
-        Op::LocalInset(e) => format!("Op::LocalInset({e})"),
-        Op::WindowInset(s, e, fb) => format!("Op::WindowInset({s}, {e}, {fb:?})"),
-        Op::LocalRegion(r, e) => format!("Op::LocalRegion({r}, {e})"),
-        Op::EnvInset(e) => format!("Op::EnvInset({e})"),
-        Op::Region(r, e) => format!("Op::Region({r}, {e})"),
+        Op::Container(a, v) => format!("Op::Container(Axis::{a:?}, {})", f64_lit(v)),
+        Op::ViewportF64(a, v) => format!("Op::ViewportF64(Axis::{a:?}, {})", f64_lit(v)),
         Op::RegionPlus(r, e, v) => format!("Op::RegionPlus({r}, {e}, {})", f32_lit(v)),
-        Op::Segment(var, x, y) => format!("Op::Segment({var}, {x}, {y})"),
         Op::SegmentPlus(v, x, y, p) => format!("Op::SegmentPlus({v}, {x}, {y}, {})", f32_lit(p)),
-        Op::TitleBar(var, fallback) => format!("Op::TitleBar({var}, {fallback:?})"),
-        Op::Sum(s, l) => format!("Op::Sum({s}, {l})"),
-        Op::Product(s, l) => format!("Op::Product({s}, {l})"),
-        Op::Negate(i) => format!("Op::Negate({i})"),
-        Op::Invert(i) => format!("Op::Invert({i})"),
-        Op::Min(s, l) => format!("Op::Min({s}, {l})"),
-        Op::Max(s, l) => format!("Op::Max({s}, {l})"),
-        Op::Clamp(lo, val, hi) => format!("Op::Clamp({lo}, {val}, {hi})"),
+        // The remaining constructors have no qualified arguments or bit literals.
+        _ => format!("Op::{op:?}"),
     }
 }
 

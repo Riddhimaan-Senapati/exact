@@ -4,6 +4,7 @@
 #![cfg(target_os = "macos")]
 
 use exact_macos::{build_app, MacosBuildOptions};
+use floor::{build_floor_app, zip_bytes};
 use package::WindowMode;
 use std::{
     fs,
@@ -32,6 +33,15 @@ fn run_with_probe_and_script(
     probe_path: &Path,
     script: Option<&str>,
 ) -> serde_json::Value {
+    run_with_probe_and_options(exec, probe_path, script, &[])
+}
+
+fn run_with_probe_and_options(
+    exec: &Path,
+    probe_path: &Path,
+    script: Option<&str>,
+    more: &[&str],
+) -> serde_json::Value {
     let _ = fs::remove_file(probe_path);
     let mut cmd = Command::new(exec);
     cmd.args([
@@ -40,20 +50,27 @@ fn run_with_probe_and_script(
         probe_path.to_str().unwrap(),
         "--exact-exit-after-probe",
     ]);
+    cmd.args(more);
     if let Some(s) = script {
         cmd.args(["--exact-script", s]);
     }
     let status = run_probe_command(exec, &mut cmd);
-    assert!(status.success(), "{} exited with {status}", exec.display());
     let text = fs::read_to_string(probe_path)
         .unwrap_or_else(|e| panic!("read probe {}: {e}", probe_path.display()));
-    serde_json::from_str(&text).unwrap()
+    let probe: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let missed = !probe["script"]["reasons"].is_null();
+    assert_eq!(status.code(), Some(missed.into()), "{probe}");
+    probe
 }
 
 fn run_probe_command(exec: &Path, cmd: &mut Command) -> std::process::ExitStatus {
-    let mut child = cmd
+    let child = cmd
         .spawn()
         .unwrap_or_else(|e| panic!("spawn {}: {e}", exec.display()));
+    wait_for_probe(exec, child)
+}
+
+fn wait_for_probe(exec: &Path, mut child: std::process::Child) -> std::process::ExitStatus {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         if let Some(status) = child.try_wait().unwrap() {
@@ -146,107 +163,6 @@ fn measure_memory_at_rest(exec: &Path, probe_path: &Path, settle_secs: u64) -> S
     memory_report(sample, settle_secs)
 }
 
-fn build_floor_app(out_dir: &Path) -> (PathBuf, PathBuf) {
-    let ws = workspace_root();
-    let sdk = exact_apple_tool::sdk_tool(
-        "xcrun",
-        &exact_apple_tool::strings(&["--sdk", "macosx", "--show-sdk-path"]),
-    )
-    .unwrap();
-    let work = out_dir.join("floor-work");
-    fs::create_dir_all(&work).unwrap();
-    let clock_o = work.join("Clock.o");
-    let st = Command::new("xcrun")
-        .args([
-            "--sdk",
-            "macosx",
-            "clang",
-            "-target",
-            "arm64-apple-macos14.0",
-            "-isysroot",
-            &sdk,
-            "-O2",
-            "-I",
-            ws.join("apple/include").to_str().unwrap(),
-            "-c",
-            ws.join("apple/swift/Clock.c").to_str().unwrap(),
-            "-o",
-            clock_o.to_str().unwrap(),
-        ])
-        .status()
-        .unwrap();
-    assert!(st.success());
-
-    let bundle = out_dir.join("Floor.app");
-    let _ = fs::remove_dir_all(&bundle);
-    let macos = bundle.join("Contents/MacOS");
-    fs::create_dir_all(&macos).unwrap();
-    let exec = macos.join("Floor");
-    let bridge = work.join("FloorBridge.h");
-    fs::write(&bridge, "#include \"Clock.h\"\n").unwrap();
-    let st = Command::new("xcrun")
-        .args([
-            "--sdk",
-            "macosx",
-            "swiftc",
-            "-parse-as-library",
-            "-swift-version",
-            "5",
-            "-Osize",
-            "-whole-module-optimization",
-            "-target",
-            "arm64-apple-macos14.0",
-            "-sdk",
-            &sdk,
-            "-import-objc-header",
-            bridge.to_str().unwrap(),
-            "-I",
-            ws.join("apple/include").to_str().unwrap(),
-            "-framework",
-            "AppKit",
-            ws.join("host/macos/bench/floor.swift").to_str().unwrap(),
-            clock_o.to_str().unwrap(),
-            "-o",
-            exec.to_str().unwrap(),
-        ])
-        .status()
-        .unwrap();
-    assert!(st.success());
-    let _ = Command::new("/usr/bin/strip")
-        .args(["-x", exec.to_str().unwrap()])
-        .status();
-    fs::write(
-        bundle.join("Contents/Info.plist"),
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-  <key>CFBundleExecutable</key><string>Floor</string>
-  <key>CFBundleIdentifier</key><string>com.exact.floor</string>
-  <key>CFBundlePackageType</key><string>APPL</string>
-  <key>LSMinimumSystemVersion</key><string>14.0</string>
-  <key>NSHighResolutionCapable</key><true/>
-</dict></plist>"#,
-    )
-    .unwrap();
-    let _ = Command::new("/usr/bin/codesign")
-        .args(["--force", "--sign", "-"])
-        .arg(&bundle)
-        .status();
-    (bundle, exec)
-}
-
-fn zip_bytes(bundle: &Path, out_zip: &Path) -> u64 {
-    let _ = fs::remove_file(out_zip);
-    let st = Command::new("/usr/bin/ditto")
-        .args(["-c", "-k", "--keepParent"])
-        .arg(bundle)
-        .arg(out_zip)
-        .status()
-        .unwrap();
-    assert!(st.success());
-    fs::metadata(out_zip).unwrap().len()
-}
-
 #[test]
 #[ignore = "runs the macOS text normalizer with the Swift toolchain"]
 fn windows_line_endings_collapse_to_one_space() {
@@ -274,669 +190,41 @@ fn run_swift(parts: &[&str]) {
 #[ignore = "runs the native AppKit editor with the Swift toolchain"]
 fn seeded_text_area_undo_cannot_escape_the_edited_note() {
     let source = include_str!("../swift/Field.swift");
-    let section =
-        |start: &str, end: &str| &source[source.find(start).unwrap()..source.find(end).unwrap()];
+    let section = |start: &str, end: &str| {
+        let rest = &source[source.find(start).unwrap()..];
+        &rest[..rest.find(end).unwrap()]
+    };
     run_swift(&[
         field_input::text_comparison(),
+        section("private let macAreaInset", "/// What AppKit adds"),
+        "let macFieldBorder: (line: Float, area: Float) = (0, 0)",
         section("private let macAreaLight", "extension NSTextField {"),
         section(
             "class SceneTextAreaView:",
             "final class SceneTextAreaScroll:",
         ),
+        section(
+            "@MainActor protocol MacDraftEditor:",
+            "extension SessionView {",
+        ),
         include_str!("../../../apple/selection/TextReplacement.swift"),
+        include_str!("../../../apple/selection/EditorText.swift"),
         include_str!("../swift/ReplaceText.swift"),
         include_str!("../swift/PlainReplacement.swift"),
         include_str!("FieldSelectionStub.swift"),
+        // The stub of a plan without `maxlength`.
+        "@MainActor func insertAppText(_ editor: NSTextView, _ text: String, _ range: NSRange) { editor.insertText(text, replacementRange: range) }",
+        include_str!("../swift/WritingSuggestionsStub.swift"),
+        include_str!("../swift/CompositionStartStub.swift"),
+        include_str!("../swift/Composition.swift")
+            .split("extension SessionView")
+            .next()
+            .unwrap(),
         include_str!("Replacement.swift"),
         include_str!("../swift/MarkdownImages.swift"),
         include_str!("ImageReplacement.swift"),
+        include_str!("EditorText.swift"),
     ]);
-}
-
-#[test]
-#[ignore = "compiles, signs, launches, and measures real macOS .app bundles on Apple hardware (P16)"]
-fn slice1a_builds_launches_and_measures_hello_appearance_and_text_against_appkit_floor() {
-    let ws = workspace_root();
-    let out_root = ws.join("target/macos-slice1a-qual");
-    fs::create_dir_all(&out_root).unwrap();
-
-    // 1. Build & measure AppKit floor baseline (`LLP 1158.003`).
-    let (floor_bundle, floor_exec) = build_floor_app(&out_root);
-    let floor_exec_bytes = fs::metadata(&floor_exec).unwrap().len();
-    let floor_zip_bytes = zip_bytes(&floor_bundle, &out_root.join("Floor.zip"));
-    let floor_cold = run_with_probe(&floor_exec, &out_root.join("floor-cold.json"));
-    let floor_warm = run_with_probe(&floor_exec, &out_root.join("floor-warm.json"));
-    let floor_memory = measure_memory_at_rest(&floor_exec, &out_root.join("floor-mem.json"), 3);
-
-    // 2. Build & verify release `no_std` `apps/hello`.
-    let hello = build_app(
-        &ws.join("apps/hello"),
-        &release_in(out_root.join("hello-release")),
-    )
-    .expect("build release apps/hello");
-    assert!(hello.no_std, "release apps/hello must compile as no_std");
-    assert!(hello.signed, "release apps/hello must be ad-hoc signed");
-    let hello_zip_bytes = zip_bytes(&hello.bundle, &out_root.join("Hello.zip"));
-
-    // Verify P9 symbol isolation on `apps/hello` via both `nm` and `strings`.
-    let syms = ["/usr/bin/nm", "/usr/bin/strings"]
-        .map(|tool| {
-            let output = Command::new(tool).arg(&hello.executable).output().unwrap();
-            assert!(output.status.success(), "{tool} failed");
-            String::from_utf8_lossy(&output.stdout).into_owned()
-        })
-        .join("\n");
-    for forbidden in [
-        "URLCarrier",
-        "GlyphTextView",
-        "SceneScrollView",
-        "MacMenuHost",
-        "MacDialogHost",
-        "MacSheetHeight",
-        "MacToolbarHost",
-        "MacMaterialView",
-        "MacDragDropHost",
-        "SceneTextField",
-        "SceneSecureTextField",
-        "SceneTextAreaView",
-        "SceneImageView",
-        "SceneVectorView",
-        "MacOriginStartup",
-        "MacControlServer",
-        "row_pairs",
-        "collect_from_revision",
-    ] {
-        assert!(
-            !syms.contains(forbidden),
-            "apps/hello macOS binary unexpectedly links `{forbidden}` (P9)"
-        );
-    }
-
-    // Verify `apps/hello` paints real non-zero glyph pixels into its rendered window (`P16`).
-    let hello_png = out_root.join("hello.png");
-    let _ = fs::remove_file(&hello_png);
-    let st_snap = Command::new(&hello.executable)
-        .args([
-            "--exact-background",
-            "--exact-probe",
-            out_root.join("hello-snap.json").to_str().unwrap(),
-            "--exact-snapshot-png",
-            hello_png.to_str().unwrap(),
-            "--exact-exit-after-probe",
-        ])
-        .status()
-        .unwrap();
-    assert!(st_snap.success());
-    assert!(
-        hello_png.is_file() && fs::metadata(&hello_png).unwrap().len() > 2000,
-        "Hello.app PNG snapshot missing or blank: {}",
-        hello_png.display()
-    );
-
-    let hello_cold = run_with_probe(&hello.executable, &out_root.join("hello-cold.json"));
-    let hello_warm = run_with_probe(&hello.executable, &out_root.join("hello-warm.json"));
-    assert_eq!(hello_warm["tracking_areas"].as_u64(), Some(1));
-    assert_eq!(hello_warm["key_loop_rebuilds"].as_u64(), Some(0));
-    let texts = probe_texts(&hello_warm);
-    assert!(
-        texts.iter().any(|t| t.contains("Hello world")),
-        "apps/hello did not present Hello world: {texts:?}"
-    );
-    let hello_memory =
-        measure_memory_at_rest(&hello.executable, &out_root.join("hello-mem3.json"), 3);
-
-    // 3. Build & verify interactive `apps/apple-appearance` (buttons, opacity, pointer-events, scroll).
-    let appearance = build_app(
-        &ws.join("apps/apple-appearance"),
-        &release_in(out_root.join("apple-appearance")),
-    )
-    .expect("build release apps/apple-appearance");
-    let app_probe = run_with_probe(&appearance.executable, &out_root.join("appearance.json"));
-    assert_eq!(app_probe["tracking_areas"].as_u64(), Some(1));
-    assert_eq!(app_probe["key_loop_rebuilds"].as_u64(), Some(0));
-    assert!(app_probe["view_count"].as_u64().unwrap_or(0) >= 8);
-
-    // 4. Build & verify `apps/apple-text` (styled typography + horizontal scroll strip).
-    let text_app = build_app(
-        &ws.join("apps/apple-text"),
-        &release_in(out_root.join("apple-text")),
-    )
-    .expect("build release apps/apple-text");
-    let text_probe = run_with_probe(&text_app.executable, &out_root.join("apple-text.json"));
-    assert_eq!(text_probe["tracking_areas"].as_u64(), Some(1));
-    assert_eq!(text_probe["key_loop_rebuilds"].as_u64(), Some(0));
-    assert!(text_probe["view_count"].as_u64().unwrap_or(0) >= 6);
-
-    eprintln!(
-        "\n=== LLP 1252 Slice 1a macOS Hardware Measurements ===\n\
-         AppKit Floor: exec={floor_exec_bytes} B, zip={floor_zip_bytes} B, cold={:.1} ms, warm={:.1} ms, {floor_memory}\n\
-         apps/hello  : exec={} B, zip={hello_zip_bytes} B, cold={:.1} ms, warm={:.1} ms, {hello_memory} (no_std={}, piece={}, tracking_areas={}, key_loop_rebuilds={})\n\
-         apple-appear: exec={} B, views={}, tracking_areas={}, key_loop_rebuilds={}, warm={:.1} ms (piece={}, cat={})\n\
-         apple-text  : exec={} B, views={}, tracking_areas={}, key_loop_rebuilds={}, warm={:.1} ms (piece={}, cat={})\n",
-        floor_cold["launch_ms"].as_f64().unwrap_or(-1.0),
-        floor_warm["launch_ms"].as_f64().unwrap_or(-1.0),
-        hello.executable_bytes,
-        hello_cold["launch_ms"].as_f64().unwrap_or(-1.0),
-        hello_warm["launch_ms"].as_f64().unwrap_or(-1.0),
-        hello.no_std,
-        hello.piece,
-        hello_warm["tracking_areas"],
-        hello_warm["key_loop_rebuilds"],
-        appearance.executable_bytes,
-        app_probe["view_count"],
-        app_probe["tracking_areas"],
-        app_probe["key_loop_rebuilds"],
-        app_probe["launch_ms"].as_f64().unwrap_or(-1.0),
-        appearance.piece,
-        appearance.catalogue,
-        text_app.executable_bytes,
-        text_probe["view_count"],
-        text_probe["tracking_areas"],
-        text_probe["key_loop_rebuilds"],
-        text_probe["launch_ms"].as_f64().unwrap_or(-1.0),
-        text_app.piece,
-        text_app.catalogue,
-    );
-}
-
-#[test]
-#[ignore = "compiles, signs, launches, and benchmarks Slice 1b apps (tier2-text, apple-fields, virtualized list) on Apple hardware (P16)"]
-fn slice1b_verifies_tier2_exgl_fields_and_virtualized_list_work_laws() {
-    let ws = workspace_root();
-    let out_root = ws.join("target/macos-slice1b-qual");
-    fs::create_dir_all(&out_root).unwrap();
-
-    // 1. Tier-2 inline text (9 scripts + EXGL v3 + auto-promotion).
-    let tier2 = build_app(
-        &ws.join("apps/tier2-text"),
-        &release_in(out_root.join("tier2-text")),
-    )
-    .expect("build release apps/tier2-text");
-    let tier2_probe =
-        run_with_probe_and_script(&tier2.executable, &out_root.join("tier2.json"), Some("tab"));
-    assert_eq!(tier2_probe["tracking_areas"].as_u64(), Some(1));
-    assert_eq!(tier2_probe["key_loop_rebuilds"].as_u64(), Some(1));
-    let glyph_views = tier2_probe["script"]["glyph_views"].as_u64().unwrap_or(0);
-    assert!(
-        glyph_views >= 10,
-        "expected >= 10 MacGlyphTextView instances in apps/tier2-text, got {glyph_views}"
-    );
-
-    // 2. Fields & placeholder hints (`apps/apple-fields`).
-    let fields = build_app(
-        &ws.join("apps/apple-fields"),
-        &release_in(out_root.join("apple-fields")),
-    )
-    .expect("build release apps/apple-fields");
-    let fields_probe = run_with_probe_and_script(
-        &fields.executable,
-        &out_root.join("fields.json"),
-        Some("press:advance;press:advance"),
-    );
-    assert_eq!(fields_probe["tracking_areas"].as_u64(), Some(1));
-    assert_eq!(fields_probe["key_loop_rebuilds"].as_u64(), Some(0));
-    assert_eq!(fields_probe["script"]["field_views"].as_u64(), Some(3));
-    assert_eq!(fields_probe["script"]["steps"].as_u64(), Some(2));
-
-    // 3. 1,000-row virtualized list benchmark app exercising cursor moves (`press`),
-    //    scroll quiet-band skips, and `RowRecycle` adoption (`LLP 1251`, `LLP 1252` D3/W10).
-    let bench_dir = out_root.join("list-bench-app");
-    fs::create_dir_all(&bench_dir).unwrap();
-    fs::write(
-        bench_dir.join("app.contract"),
-        r##"component ListBench:
-  state cursor = 0
-  state batch = 0
-  action nextRow:
-    cursor = cursor + 1
-  action swapDataset:
-    batch = batch + 1
-  view:
-    column width="100%" height="100%" gap=4:
-      row gap=8:
-        button press=nextRow testId="next":
-          text `Cursor ${cursor}`
-        button press=swapDataset testId="swap":
-          text `Batch ${batch}`
-      list virtualized=true flex=1 min-height=0 width="100%" estimated-item-height=36 testId="rows":
-        for i in range(1000) key=(batch * 10000 + i):
-          row height=36 padding=6 background-color=(i == cursor ? "#dceaff" : "#ffffff"):
-            text `Batch ${batch} Row ${i} — subject line` font-size=13 color="#111111"
-"##,
-    )
-    .unwrap();
-    let bench = build_app(&bench_dir, &release_in(out_root.join("list-bench-build")))
-        .expect("build 1000-row virtualized list benchmark");
-
-    // Check quiet offsets on the first measured frame. Yield the run loop
-    // before inspecting the result of the burst and the dataset swap.
-    let script = "scroll:rows:2;scroll:rows:6;scroll:rows:12;bench-press:next:40;scroll:rows:900;scroll:rows:1800;scroll-settle:rows;wait:100;press:swap;wait:150";
-    let bench_probe = run_with_probe_and_script(
-        &bench.executable,
-        &out_root.join("list-bench.json"),
-        Some(script),
-    );
-    let labels = probe_texts(&bench_probe);
-    assert!(labels.contains(&"Cursor 40") && labels.contains(&"Batch 1"));
-    assert_eq!(bench_probe["tracking_areas"].as_u64(), Some(1));
-    assert_eq!(
-        bench_probe["key_loop_rebuilds"].as_u64(),
-        Some(0),
-        "40 cursor moves + scrolling + dataset swap must perform 0 key-view-loop rebuilds (W10)"
-    );
-    let median_ms = bench_probe["script"]["median_ms"].as_f64().unwrap_or(999.0);
-    let p95_ms = bench_probe["script"]["p95_ms"].as_f64().unwrap_or(999.0);
-    let quiet_hits = bench_probe["scroll_quiet_hits"].as_u64().unwrap_or(0);
-    let recycled = bench_probe["recycled_views"].as_u64().unwrap_or(0);
-    assert!(
-        median_ms < 16.0,
-        "1000-row list turn median {median_ms:.3} ms exceeded 16 ms budget"
-    );
-    assert!(
-        quiet_hits >= 1,
-        "expected >= 1 quiet-band scroll skip, got {quiet_hits}"
-    );
-    assert!(
-        recycled >= 1,
-        "expected RowRecycle to adopt views on scroll/dataset swap, got {recycled}"
-    );
-
-    eprintln!(
-        "\n=== LLP 1252 Slice 1b macOS Hardware Measurements ===\n\
-         tier2-text  : exec={} B, glyph_views={glyph_views}, tracking_areas={}, key_loop_rebuilds={} (after 1 Tab), warm={:.1} ms\n\
-         apple-fields: exec={} B, field_views={}, tracking_areas={}, key_loop_rebuilds={}, warm={:.1} ms\n\
-         list-1000   : exec={} B, median={median_ms:.3} ms, p95={p95_ms:.3} ms, quiet_hits={quiet_hits}, recycled_views={recycled}, created_views={}, tracking_areas={}, key_loop_rebuilds={}\n",
-        tier2.executable_bytes,
-        tier2_probe["tracking_areas"],
-        tier2_probe["key_loop_rebuilds"],
-        tier2_probe["launch_ms"].as_f64().unwrap_or(-1.0),
-        fields.executable_bytes,
-        fields_probe["script"]["field_views"],
-        fields_probe["tracking_areas"],
-        fields_probe["key_loop_rebuilds"],
-        fields_probe["launch_ms"].as_f64().unwrap_or(-1.0),
-        bench.executable_bytes,
-        bench_probe["created_views"],
-        bench_probe["tracking_areas"],
-        bench_probe["key_loop_rebuilds"],
-    );
-}
-
-#[test]
-#[ignore = "compiles, signs, launches, and verifies Slice 1c apps (apple-vectors, apple-images, notes, dev-host stamp) on Apple hardware (P16)"]
-fn slice1c_verifies_vectors_images_transport_notes_and_dev_host_stamping() {
-    let ws = workspace_root();
-    let out_root = ws.join("target/macos-slice1c-qual");
-    fs::create_dir_all(&out_root).unwrap();
-
-    // 1. Baked SVG vectors (`apps/apple-vectors`) — verify CAShapeLayer views + dynamic paint press.
-    let vec_app = build_app(
-        &ws.join("apps/apple-vectors"),
-        &release_in(out_root.join("apple-vectors")),
-    )
-    .expect("build release apps/apple-vectors");
-    assert!(
-        vec_app
-            .bundle
-            .join("Contents/Resources/vectors.bin")
-            .is_file(),
-        "apple-vectors bundle must contain Resources/vectors.bin"
-    );
-    let vec_probe = run_with_probe_and_script(
-        &vec_app.executable,
-        &out_root.join("vectors.json"),
-        Some("press:icon-button;press:unrelated"),
-    );
-    assert_eq!(vec_probe["tracking_areas"].as_u64(), Some(1));
-    assert_eq!(vec_probe["key_loop_rebuilds"].as_u64(), Some(0));
-    let vec_views = vec_probe["script"]["vector_views"].as_u64().unwrap_or(0);
-    assert!(
-        vec_views >= 10,
-        "expected >= 10 SceneVectorView instances in apps/apple-vectors, got {vec_views}"
-    );
-    let vec_texts = probe_texts(&vec_probe);
-    assert!(vec_texts.contains(&"Pressed"), "{vec_texts:?}");
-    assert!(vec_texts.contains(&"1"), "{vec_texts:?}");
-
-    // 2. Native images (`apps/shop` + custom SF Symbol / bundled asset / remote image app) —
-    //    verify SF Symbol + bundled asset + remote image views + `SceneImageView` tinting.
-    let img_dir = out_root.join("mac-images-app");
-    fs::create_dir_all(img_dir.join("assets")).unwrap();
-    fs::copy(
-        ws.join("apps/apple-images/assets/sample.png"),
-        img_dir.join("assets/sample.png"),
-    )
-    .unwrap();
-    fs::write(
-        img_dir.join("app.contract"),
-        r##"component MacImages:
-  state tinted = false
-  action toggleTint:
-    tinted = !tinted
-  view:
-    column gap=8 padding=12:
-      button press=toggleTint testId="toggle":
-        text (tinted ? "Tinted" : "Default")
-      image "symbol:sf/star.fill" width=40 height=40 color=(tinted ? "#ff3b30" : "#007aff") aria-label="Favourite" testId="symbol"
-      image "assets/sample.png" width=80 height=40 object-fit="contain" aria-label="Bundled" testId="asset"
-      image "assets/sample.png" width=80 height=80 object-fit="cover" aria-label="Cover" testId="cover"
-"##,
-    )
-    .unwrap();
-    let img_app = build_app(&img_dir, &release_in(out_root.join("mac-images-build")))
-        .expect("build release mac-images-app");
-    let img_probe = run_with_probe_and_script(
-        &img_app.executable,
-        &out_root.join("images.json"),
-        Some("press:toggle"),
-    );
-    assert_eq!(img_probe["tracking_areas"].as_u64(), Some(1));
-    assert_eq!(img_probe["key_loop_rebuilds"].as_u64(), Some(0));
-    let img_views = img_probe["script"]["image_views"].as_u64().unwrap_or(0);
-    assert_eq!(
-        img_views, 3,
-        "expected 3 SceneImageView instances (SF Symbol + contain asset + cover asset), got {img_views}"
-    );
-    package::check_image_results(&img_dir, &out_root);
-    let img_texts = probe_texts(&img_probe);
-    assert!(img_texts.contains(&"Tinted"), "{img_texts:?}");
-
-    // 3. Transport + Router (`apps/notes`) against a live loopback HTTP server (real `URLCarrier`).
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let server_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let stop_flag = server_stop.clone();
-    listener.set_nonblocking(true).unwrap();
-    let server = std::thread::spawn(move || {
-        use std::io::{Read, Write};
-        while !stop_flag.load(std::sync::atomic::Ordering::Relaxed) {
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    let mut buf = [0u8; 4096];
-                    let n = stream.read(&mut buf).unwrap_or(0);
-                    let req = String::from_utf8_lossy(&buf[..n]);
-                    let first_line = req.lines().next().unwrap_or("");
-                    let body = if first_line.contains("/notes/1") {
-                        r#"{"id":1,"title":"Alpha note"}"#
-                    } else {
-                        r#"[{"id":1,"title":"Alpha note"},{"id":2,"title":"Beta note"}]"#
-                    };
-                    let resp = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                        body.len(),
-                        body
-                    );
-                    let _ = stream.write_all(resp.as_bytes());
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(_) => break,
-            }
-        }
-    });
-
-    // Development build enables `--transport-origin` loopback redirection on `URLCarrier`.
-    let notes_app = build_app(
-        &ws.join("apps/notes"),
-        &MacosBuildOptions {
-            release: false,
-            out_dir: Some(out_root.join("notes-dev")),
-            ..Default::default()
-        },
-    )
-    .expect("build dev apps/notes");
-    let notes_probe_path = out_root.join("notes.json");
-    let _ = fs::remove_file(&notes_probe_path);
-    let origin = format!("http://127.0.0.1:{port}");
-    let mut child = Command::new(&notes_app.executable)
-        .args([
-            "--exact-background",
-            "--transport-origin",
-            &origin,
-            "--exact-probe",
-            notes_probe_path.to_str().unwrap(),
-            "--exact-probe-wait-ms",
-            "350",
-            "--exact-exit-after-probe",
-        ])
-        .spawn()
-        .unwrap();
-    let st = child.wait().unwrap();
-    server_stop.store(true, std::sync::atomic::Ordering::Relaxed);
-    let _ = server.join();
-    assert!(st.success(), "apps/notes exited with {st}");
-    let notes_probe: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&notes_probe_path).unwrap()).unwrap();
-    let notes_texts = probe_texts(&notes_probe);
-    assert!(
-        notes_texts.contains(&"Alpha note") && notes_texts.contains(&"Beta note"),
-        "apps/notes did not render fetched notes via URLCarrier: {notes_texts:?}"
-    );
-
-    // 4. Stampable dynamic-core macOS dev host (`exact dev macos`): cold build + hot stamp < 150 ms.
-    let dev_cache = out_root.join("dev-host-cache");
-    let dev_first = exact_macos::build::build_or_stamp_dev_host(&ws.join("apps/hello"), &dev_cache)
-        .expect("cold build dynamic macOS dev host");
-    let t_stamp = Instant::now();
-    let dev_second =
-        exact_macos::build::build_or_stamp_dev_host(&ws.join("apps/apple-vectors"), &dev_cache)
-            .expect("warm stamp apps/apple-vectors into cached dev host");
-    let stamp_ms = t_stamp.elapsed().as_secs_f64() * 1000.0;
-    let dev_probe = run_with_probe(&dev_second.executable, &out_root.join("dev-stamped.json"));
-    assert_eq!(dev_probe["tracking_areas"].as_u64(), Some(1));
-    assert!(
-        dev_probe["view_count"].as_u64().unwrap_or(0) >= 10,
-        "stamped dev host failed to render apple-vectors: {dev_probe}"
-    );
-
-    eprintln!(
-        "\n=== LLP 1252 Slice 1c macOS Hardware Measurements ===\n\
-         apple-vectors: exec={} B, vector_views={vec_views}, tracking_areas={}, key_loop_rebuilds={}, warm={:.1} ms\n\
-         apple-images : exec={} B, image_views={img_views}, tracking_areas={}, key_loop_rebuilds={}, warm={:.1} ms\n\
-         apps/notes   : exec={} B, live URLCarrier notes={notes_texts:?}, tracking_areas={}\n\
-         dev-host     : exec={} B, warm_stamp={stamp_ms:.1} ms, stamped_views={}\n",
-        vec_app.executable_bytes,
-        vec_probe["tracking_areas"],
-        vec_probe["key_loop_rebuilds"],
-        vec_probe["launch_ms"].as_f64().unwrap_or(-1.0),
-        img_app.executable_bytes,
-        img_probe["tracking_areas"],
-        img_probe["key_loop_rebuilds"],
-        img_probe["launch_ms"].as_f64().unwrap_or(-1.0),
-        notes_app.executable_bytes,
-        notes_probe["tracking_areas"],
-        dev_first.executable_bytes,
-        dev_probe["view_count"],
-    );
-}
-
-#[test]
-#[ignore = "compiles, signs, launches, and verifies Slice 2 & 3 on macOS hardware (Origin Notebook, ControlServer AF_UNIX, DragDrop/Menus/Dialogs/Chrome, Plant Life Metal world, .dmg packaging)"]
-fn slice2_and_3_verifies_origin_control_server_metal_world_and_dmg_packaging() {
-    use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::net::UnixStream;
-
-    let ws = workspace_root();
-    let out_root = ws.join("target/macos-slice23-qual");
-    fs::create_dir_all(&out_root).unwrap();
-
-    // 1. Local-first Origin app (`apps/notes/fixtures/local`) persisting across process restarts (`Slice 2`).
-    let notebook = build_app(
-        &ws.join("apps/notes/fixtures/local"),
-        &release_in(out_root.join("notebook")),
-    )
-    .expect("build release apps/notes/fixtures/local Origin app");
-    assert!(
-        notebook
-            .bundle
-            .join("Contents/Resources/origin.plan")
-            .is_file(),
-        "Origin bundle must embed Resources/origin.plan"
-    );
-    let origin_dir = out_root.join("notebook-origin-store");
-    let _ = fs::remove_dir_all(&origin_dir);
-    let nb_probe_path = out_root.join("notebook.json");
-    let _ = fs::remove_file(&nb_probe_path);
-    let mut nb_child = Command::new(&notebook.executable)
-        .args([
-            "--exact-background",
-            "--exact-origin-dir",
-            origin_dir.to_str().unwrap(),
-            "--exact-probe",
-            nb_probe_path.to_str().unwrap(),
-            "--exact-probe-wait-ms",
-            "300",
-            "--exact-script",
-            "type:draft:Mac Origin Note;press:add",
-            "--exact-exit-after-probe",
-        ])
-        .spawn()
-        .unwrap();
-    let nb_deadline = Instant::now() + Duration::from_secs(20);
-    let nb_status = loop {
-        if let Some(st) = nb_child.try_wait().unwrap() {
-            break st;
-        }
-        if Instant::now() > nb_deadline {
-            let _ = nb_child.kill();
-            let _ = nb_child.wait();
-            panic!("timed out waiting for apps/notes/fixtures/local");
-        }
-        std::thread::sleep(Duration::from_millis(25));
-    };
-    assert!(
-        nb_status.success(),
-        "apps/notes/fixtures/local exited with {nb_status}"
-    );
-    let nb_probe: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&nb_probe_path).unwrap()).unwrap();
-    assert_eq!(nb_probe["tracking_areas"].as_u64(), Some(1));
-    assert_eq!(nb_probe["key_loop_rebuilds"].as_u64(), Some(0));
-    assert!(
-        origin_dir.is_dir(),
-        "apps/notes/fixtures/local must initialize its local Origin store directory"
-    );
-
-    // 2. Interactive CLI `ControlServer` AF_UNIX session (`ping` -> `show` -> `press` -> `close`).
-    let dev_cache = out_root.join("session-dev-cache");
-    let dev_host =
-        exact_macos::build::build_or_stamp_dev_host(&ws.join("apps/apple-appearance"), &dev_cache)
-            .expect("stamp apps/apple-appearance into dev host for AF_UNIX control session");
-    let sock = out_root.join("control.sock");
-    let _ = fs::remove_file(&sock);
-    let mut srv = Command::new(&dev_host.executable)
-        .args([
-            "--exact-background",
-            "--exact-control-socket",
-            sock.to_str().unwrap(),
-        ])
-        .spawn()
-        .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !sock.exists() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(25));
-    }
-    assert!(
-        sock.exists(),
-        "MacControlServer did not bind AF_UNIX socket"
-    );
-    let call_sock = |req: &str| -> serde_json::Value {
-        let mut s = UnixStream::connect(&sock).unwrap();
-        s.write_all(req.as_bytes()).unwrap();
-        s.write_all(b"\n").unwrap();
-        let mut line = String::new();
-        BufReader::new(s).read_line(&mut line).unwrap();
-        serde_json::from_str(&line).unwrap()
-    };
-    let ping = call_sock(r#"{"op":"ping"}"#);
-    assert_eq!(ping["ok"], serde_json::json!(true));
-    assert_eq!(ping["host"], serde_json::json!("macos"));
-    let shown = call_sock(r#"{"op":"show"}"#);
-    assert_eq!(shown["ok"], serde_json::json!(true));
-    assert!(shown["view_count"].as_u64().unwrap_or(0) >= 8);
-    let closed = call_sock(r#"{"op":"close"}"#);
-    assert_eq!(closed["ok"], serde_json::json!(true));
-    let srv_st = srv.wait().unwrap();
-    assert!(
-        srv_st.success(),
-        "ControlServer process exited with {srv_st}"
-    );
-
-    // 3. Embedded 3D Metal World (`apps/plant-life`, `Slice 3`).
-    let plant_life = build_app(
-        &ws.join("apps/plant-life"),
-        &release_in(out_root.join("plant-life")),
-    )
-    .expect("build release apps/plant-life Metal 3D world");
-    let pl_probe_path = out_root.join("plant-life.json");
-    let _ = fs::remove_file(&pl_probe_path);
-    let mut pl_child = Command::new(&plant_life.executable)
-        .args([
-            "--exact-background",
-            "--exact-probe",
-            pl_probe_path.to_str().unwrap(),
-            "--exact-probe-wait-ms",
-            "350",
-            "--exact-exit-after-probe",
-        ])
-        .spawn()
-        .unwrap();
-    let pl_deadline = Instant::now() + Duration::from_secs(20);
-    let pl_st = loop {
-        if let Some(st) = pl_child.try_wait().unwrap() {
-            break st;
-        }
-        if Instant::now() > pl_deadline {
-            let _ = pl_child.kill();
-            let _ = pl_child.wait();
-            panic!("timed out waiting for apps/plant-life");
-        }
-        std::thread::sleep(Duration::from_millis(25));
-    };
-    assert!(pl_st.success(), "apps/plant-life exited with {pl_st}");
-    let pl_probe: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&pl_probe_path).unwrap()).unwrap();
-    assert_eq!(pl_probe["tracking_areas"].as_u64(), Some(1));
-    assert!(pl_probe["view_count"].as_u64().unwrap_or(0) >= 1);
-
-    // 4. Release `.dmg` & `.dSYM` packaging (`Slice 3`, `hdiutil` + `dsymutil`).
-    let hello = build_app(
-        &ws.join("apps/hello"),
-        &release_in(out_root.join("hello-pkg")),
-    )
-    .expect("build release apps/hello for .dmg packaging");
-    let pkg = exact_macos::package::package_release(&hello, &out_root.join("dist"), None)
-        .expect("package release Hello.dmg");
-    assert!(pkg.dmg.is_file() && pkg.dmg_bytes > 100_000);
-
-    let previous = fs::read(&pkg.dmg).unwrap();
-    let note = hello.bundle.join("Contents/Resources/note.txt");
-    fs::write(&note, "edited after signing").unwrap();
-    let error = exact_macos::package::package_release(&hello, &out_root.join("dist"), None)
-        .expect_err("a changed signed app must not replace the release");
-    fs::remove_file(note).unwrap();
-    assert!(error.contains("codesign"), "{error}");
-    assert!(fs::read(&pkg.dmg).unwrap() == previous);
-
-    eprintln!(
-        "\n=== LLP 1252 Slices 2 & 3 macOS Hardware Measurements ===\n\
-         apps/notes/fixtures/local  : exec={} B, views={}, tracking_areas={}, key_loop_rebuilds={}\n\
-         ControlServer  : AF_UNIX ping+show+close OK (views={})\n\
-         apps/plant-life: exec={} B, Metal world mounted, views={}, tracking_areas={}\n\
-         Release .dmg   : {} ({} B, dSYM={})\n",
-        notebook.executable_bytes,
-        nb_probe["view_count"],
-        nb_probe["tracking_areas"],
-        nb_probe["key_loop_rebuilds"],
-        shown["view_count"],
-        plant_life.executable_bytes,
-        pl_probe["view_count"],
-        pl_probe["tracking_areas"],
-        pkg.dmg.display(),
-        pkg.dmg_bytes,
-        pkg.dsym_archive.is_some(),
-    );
 }
 
 #[test]
@@ -976,217 +264,31 @@ fn reversing_keyed_siblings_reorders_existing_views() {
     assert_eq!(probe["last_apply_reorder_parents"], 1);
 }
 
-#[test]
-#[ignore = "verifies dialogs (preventDefault cancel), href navigation, hover/key events, and full apps/shop on macOS hardware (P16)"]
-fn slice4_verifies_alerts_navigation_hover_keys_and_full_shop_on_macos() {
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
-
-    let ws = workspace_root();
-    let out_root = ws.join("target/macos-slice4-qual");
-    fs::create_dir_all(&out_root).unwrap();
-    let build_dev = |source: &Path, name: &str| {
-        let options = MacosBuildOptions {
-            release: false,
-            out_dir: Some(out_root.join(name)),
-            ..Default::default()
-        };
-        build_app(source, &options).unwrap_or_else(|err| panic!("build {name}: {err}"))
-    };
-
-    // 1. `apps/apple-alerts`: show-modal, action parts (`keep`/`remove`), `cancel=preventDefault()`,
-    //    and modal sheet dismiss.
-    let alerts = build_dev(&ws.join("apps/apple-alerts"), "apple-alerts");
-    let alerts_probe = run_with_probe_and_script(
-        &alerts.executable,
-        &out_root.join("alerts.json"),
-        Some("press:open;press:keep;press:open;press:remove;press:open-guarded;request-close:guarded;press:open-sheet;press:close-sheet"),
-    );
-    let alert_texts = probe_texts(&alerts_probe);
-    assert!(
-        alert_texts.contains(&"remove|3"),
-        "expected chosen=remove and closes=3 in apps/apple-alerts: {alert_texts:?}"
-    );
-    assert!(
-        alert_texts.contains(&"cancels:1"),
-        "expected guarded dialog cancel=preventDefault() to record cancels:1: {alert_texts:?}"
-    );
-    assert_eq!(
-        alerts_probe["dialogs_open"].as_u64(),
-        Some(1),
-        "guarded dialog must remain open when cancel calls preventDefault()"
-    );
-    assert_eq!(alerts_probe["dialogs_presented"].as_u64(), Some(4));
-
-    // 2. `apps/apple-navigation`: real internal `href="/detail"` link navigation.
-    let nav = build_dev(&ws.join("apps/apple-navigation"), "apple-navigation");
-    let nav_probe = run_with_probe_and_script(
-        &nav.executable,
-        &out_root.join("nav.json"),
-        Some("press:detail"),
-    );
-    let nav_texts = probe_texts(&nav_probe);
-    assert!(
-        nav_texts.contains(&"Detail screen"),
-        "href='/detail' must navigate to Detail screen: {nav_texts:?}"
-    );
-
-    // 3. Real hover + W3C keyboard event delivery app (`hover-enter`, `hover-leave`, `key`).
-    let hk_dir = out_root.join("hover-key-app");
-    fs::create_dir_all(&hk_dir).unwrap();
-    fs::write(
-        hk_dir.join("app.contract"),
-        r##"component HoverKey:
-  state hovered = 0
-  state lastKey = "none"
-  action onHover(over: bool):
-    hovered = over ? 1 : 2
-  action onKey(keyName: string):
-    lastKey = keyName
-  view:
-    column width=300 height=200 padding=12 gap=8:
-      text `hover:${hovered}|key:${lastKey}` testId="status"
-      input keydown=onKey aria-label="Key input" width=180 height=36 testId="keybox"
-      column hover=onHover width=160 height=44 background-color="#e5e5ea" border-radius=8 testId="target":
-        text "Target"
-"##,
-    )
-    .unwrap();
-    let hk = build_dev(&hk_dir, "hover-key-out");
-    let hk_probe = run_with_probe_and_script(
-        &hk.executable,
-        &out_root.join("hk.json"),
-        Some("hover:target;key:Enter:36"),
-    );
-    let hk_texts = probe_texts(&hk_probe);
-    assert!(
-        hk_texts.iter().any(|t| t.contains("hover:1|key:Enter")),
-        "hover and W3C keydown did not both deliver: {hk_texts:?}"
-    );
-    assert_eq!(hk_probe["tracking_areas"].as_u64(), Some(1));
-    assert_eq!(hk_probe["key_loop_rebuilds"].as_u64(), Some(0));
-
-    // 4. Full `apps/shop` (Alder & Spindle): GraphQL POST transport, Tier-2 balanced text,
-    //    rounded images, SVG icons, multi-tab router, and live debounced Search.
-    let shop = build_dev(&ws.join("apps/shop"), "shop");
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let shop_data = ws.join("apps/shop/data");
-    let srv_thread = std::thread::spawn(move || {
-        let _ = listener.set_nonblocking(false);
-        for _ in 0..40 {
-            let Ok((mut stream, _)) = listener.accept() else {
-                break;
-            };
-            let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-            let mut req_buf = [0u8; 8192];
-            let n = stream.read(&mut req_buf).unwrap_or(0);
-            let req = String::from_utf8_lossy(&req_buf[..n]);
-            if req.starts_with("POST ") {
-                let file = if req.contains("\"Search\"") {
-                    "search-1.json"
-                } else {
-                    "home.json"
-                };
-                let body = fs::read(shop_data.join(file)).unwrap();
-                let header = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                );
-                let _ = stream.write_all(header.as_bytes());
-                let _ = stream.write_all(&body);
-            } else {
-                // Minimal 1x1 valid PNG so image requests succeed without network access.
-                const ONE_PX_PNG: &[u8] = &[
-                    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49,
-                    0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06,
-                    0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44,
-                    0x41, 0x54, 0x78, 0x9C, 0x63, 0x60, 0x00, 0x00, 0x00, 0x02, 0x00, 0x01, 0xE5,
-                    0x27, 0xDE, 0xFC, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42,
-                    0x60, 0x82,
-                ];
-                let header = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    ONE_PX_PNG.len()
-                );
-                let _ = stream.write_all(header.as_bytes());
-                let _ = stream.write_all(ONE_PX_PNG);
-            }
-        }
-    });
-    let shop_probe_path = out_root.join("shop.json");
-    let _ = fs::remove_file(&shop_probe_path);
-    let mut shop_child = Command::new(&shop.executable)
-        .args([
-            "--exact-background",
-            "--transport-origin",
-            &format!("http://127.0.0.1:{port}"),
-            "--exact-probe-wait-ms",
-            "500",
-            "--exact-script",
-            "press:tab-search;type:search-input:jacket;wait:600",
-            "--exact-probe",
-            shop_probe_path.to_str().unwrap(),
-            "--exact-exit-after-probe",
-        ])
-        .spawn()
-        .unwrap();
-    let shop_deadline = Instant::now() + Duration::from_secs(20);
-    let shop_st = loop {
-        if let Some(st) = shop_child.try_wait().unwrap() {
-            break st;
-        }
-        if Instant::now() > shop_deadline {
-            let _ = shop_child.kill();
-            let _ = shop_child.wait();
-            panic!("timed out waiting for apps/shop");
-        }
-        std::thread::sleep(Duration::from_millis(25));
-    };
-    assert!(shop_st.success(), "apps/shop exited with {shop_st}");
-    drop(srv_thread);
-    let shop_probe: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&shop_probe_path).unwrap()).unwrap();
-    let shop_texts = probe_texts(&shop_probe);
-    assert!(
-        shop_texts.contains(&"Alder & Spindle")
-            && shop_texts.contains(&"Hearthline Jacket")
-            && shop_texts.contains(&"Breakwater Jacket"),
-        "apps/shop did not render live GraphQL Home + Search results: {shop_texts:?}"
-    );
-    assert_eq!(shop_probe["tracking_areas"].as_u64(), Some(1));
-    assert_eq!(shop_probe["key_loop_rebuilds"].as_u64(), Some(0));
-
-    eprintln!(
-        "\n=== LLP 1252 Hardening macOS Hardware Measurements ===\n\
-         apps/apple-alerts    : exec={} B, dialogs_presented={}, dialogs_open={}, texts={alert_texts:?}\n\
-         apps/apple-navigation: exec={} B, href='/detail' navigated OK\n\
-         hover+key            : tracking_areas={}, key_loop_rebuilds={}, status={hk_texts:?}\n\
-         apps/shop            : exec={} B, views={}, glyph_views={}, image_views={}, vector_views={}, tracking_areas={}\n",
-        alerts.executable_bytes,
-        alerts_probe["dialogs_presented"],
-        alerts_probe["dialogs_open"],
-        nav.executable_bytes,
-        hk_probe["tracking_areas"],
-        hk_probe["key_loop_rebuilds"],
-        shop.executable_bytes,
-        shop_probe["view_count"],
-        shop_probe["script"]["glyph_views"],
-        shop_probe["script"]["image_views"],
-        shop_probe["script"]["vector_views"],
-        shop_probe["tracking_areas"],
-    );
-}
-
 #[path = "package/mod.rs"]
 mod package;
 
+#[path = "control/mod.rs"]
+mod control;
+
 #[test]
 fn appkit_reports_title_and_toolbar_bands_at_fixed_size() {
-    check_viewport(&[
+    let source = check_viewport(&[
         include_str!("../swift/ViewInsets.swift"),
         include_str!("Viewport.swift"),
     ]);
+    let leaked = source.replace(
+        "window.contentView === view || pageBesideSidebar(window) === view",
+        "true",
+    );
+    assert_ne!(leaked, source);
+    let result = Command::new("xcrun")
+        .args(["swift", "-e", &leaked])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&result.stderr).contains("embedded fit changed the window chrome")
+    );
 }
 
 #[test]
@@ -1198,17 +300,43 @@ fn appkit_reports_the_system_scheme_under_window_overrides() {
     ]);
 }
 
-fn check_viewport(parts: &[&str]) {
+#[test]
+fn appkit_reports_each_display_setting_that_the_app_reads() {
+    check_viewport(&[
+        include_str!("../swift/WindowInsets.swift"),
+        include_str!("../swift/SystemScheme.swift"),
+        include_str!("../swift/DisplayPreferences.swift"),
+        include_str!("DisplayPreferences.swift"),
+    ]);
+}
+
+#[test]
+fn show_borders_calls_back_while_somebody_observes_it() {
+    let source = [
+        include_str!("../swift/ShowBorders.swift"),
+        include_str!("ShowBorders.swift"),
+    ]
+    .join("\n");
+    let status = Command::new("xcrun")
+        .args(["swift", "-e", &source])
+        .status();
+    assert!(status.unwrap().success());
+}
+
+fn check_viewport(parts: &[&str]) -> String {
     let shared = concat!(
         include_str!("../swift/PageZoom.swift"),
         include_str!("../swift/Viewport.swift"),
+        "extension NSWindow { func keepTop(of _: NSRect) {} }\n",
         include_str!("ViewportSession.swift")
     );
+    let source = format!("{shared}\n{}", parts.join("\n"));
     assert!(Command::new("xcrun")
-        .args(["swift", "-e", &format!("{shared}\n{}", parts.join("\n"))])
+        .args(["swift", "-e", &source])
         .status()
         .unwrap()
         .success());
+    source
 }
 
 #[test]
@@ -1294,7 +422,21 @@ fn build_window_fixture(
     let executable = contents.join("MacOS").join(name);
     fs::create_dir_all(executable.parent().unwrap()).unwrap();
     let shipped = product.bundle.join("Contents");
-    package::window_plist(&shipped, &contents, &root, name, mode);
+    let bundle_id = package::window_plist(&shipped, &contents, &root, name, mode);
+    if matches!(name, "ListVideo" | "ListAudio") {
+        // Offscreen windows can mount the first row before exerciseWindow runs.
+        let data = root
+            .join("Library/Application Support")
+            .join(bundle_id)
+            .join("data");
+        fs::create_dir_all(&data).unwrap();
+        let (source, saved) = if name == "ListAudio" {
+            ("tone.wav", "next.wav")
+        } else {
+            ("clip.mp4", "saved.mp4")
+        };
+        fs::copy(app.join("assets").join(source), data.join(saved)).unwrap();
+    }
     assert!(Command::new("/bin/cp")
         .arg("-R")
         .arg(shipped.join("Resources"))
@@ -1313,14 +455,17 @@ fn build_window_fixture(
             .replace("app.run()", exercise)
             .replace("RunLoop.main.run()", exercise)
     };
+    let fixture = if matches!(name, "ListWindows" | "Links") {
+        fixture.replace("NSApplication.shared", "PageApplication.shared")
+    } else {
+        fixture
+    };
     let entry = root.join("App.swift");
     fs::write(&entry, format!("{fixture}\n{exercise}")).unwrap();
     let mut compile = Command::new("xcrun");
     compile.args(["--sdk", "macosx", "swiftc"]);
-    if selected.captured.is_some_and(|c| c.shown) {
-        compile.args(["-D", "CAPTURED_SHOWN"]);
-    }
     compile
+        .args(exact_macos::select::swift_defines(&selected))
         .args([
             "-parse-as-library",
             "-swift-version",
@@ -1350,58 +495,174 @@ fn build_window_fixture(
         let path = match source {
             "App.swift" => entry.clone(),
             "Input.swift" if live => mail::window_input(&root, "MailWheelWindow"),
+            "Input.swift" if name == "ListWindows" => mail::window_input(&root, "PageWindow"),
+            "Input.swift" if name == "ListScreen" => mail::window_input(&root, "ScreenWindow"),
             "Input.swift" if name == "ListWeights" => mail::window_input(&root, "LabelScaleWindow"),
+            "Input.swift" if name == "Words" => mail::window_input(&root, "WordsWindow"),
+            "Input.swift" if name == "ListEditorEvents" => {
+                mail::window_input(&root, "EditorWindow")
+            }
             _ => host.join(source),
         };
         compile.arg(path);
     }
-    compile.args([work.join("Links.swift"), work.join("Scene.swift")]);
+    let mut links = work.join("Links.swift");
+    if matches!(name, "Pickup" | "Types") {
+        // Hold the pick's frame at the same boundary as a sheet resize.
+        let source = fs::read_to_string(&links)
+            .unwrap()
+            .replace(
+                "struct AppRouteSheets {",
+                "final class AppRouteSheets { var applying = false",
+            )
+            .replace(
+                "func deferTake() -> Bool { false }",
+                "func deferTake() -> Bool { applying }",
+            );
+        links = root.join("Links.swift");
+        fs::write(&links, source).unwrap();
+    }
+    if let Some((right, wrong)) = buttons::faces::seed(name) {
+        let source = fs::read_to_string(&links).unwrap();
+        assert!(source.contains(right), "{name} seeds nothing");
+        links = root.join("Links.swift");
+        fs::write(&links, source.replace(right, wrong)).unwrap();
+    }
+    if name == "TextExport" {
+        links = export::isolated_panel(&links, &root);
+    }
+    if name == "ListSheetReturn" {
+        // Let the host mount the authored editors. Supply only the plain paste action.
+        let source = fs::read_to_string(&links).unwrap();
+        let area = "typealias MacAreaView = SceneTextAreaView";
+        assert!(source.contains(area));
+        links = root.join("Links.swift");
+        fs::write(
+            &links,
+            source.replace(area, "typealias MacAreaView = SheetEditor"),
+        )
+        .unwrap();
+    }
+    if name == "ListProtocol" && selected.worker_engine {
+        // Hold admission at the worker boundary until the test delivers the capacity wake.
+        let source = fs::read_to_string(&links).unwrap();
+        let held = source
+            .replace(
+                "final class AppProtocolOpens {",
+                "final class AppProtocolOpens {\n  var full = false",
+            )
+            .replace(
+                "exact_worker_protocol_open(session,",
+                "!full && exact_worker_protocol_open(session,",
+            );
+        links = root.join("Links.swift");
+        fs::write(&links, held).unwrap();
+    }
+    if name == "Panes" {
+        // The checks fill the worker's queue for the split.
+        let source = fs::read_to_string(&links).unwrap();
+        let binding = "private let macSetSplitWidth = ";
+        assert!(source.contains(binding) && selected.worker_engine);
+        let held = "@MainActor var macSplitQueueFull = false
+@MainActor private func macSetSplitWidth(
+  _ session: UnsafeMutableRawPointer, _ route: UInt32, _ width: UInt32
+) -> Int32 { macSplitQueueFull ? -2 : macSendSplitWidth(session, route, width) }
+private let macSendSplitWidth = ";
+        links = root.join("Links.swift");
+        fs::write(&links, source.replace(binding, held)).unwrap();
+    }
+    if name == "ListHeaders" {
+        let source = fs::read_to_string(&links).unwrap();
+        let counted = source
+            .replace(
+                "final class MacSectionHeaders {",
+                "final class MacSectionHeaders {\n  var bindings = 0",
+            )
+            .replace(
+                "mounted.removeAll(keepingCapacity: true)",
+                "bindings += 1\n    mounted.removeAll(keepingCapacity: true)",
+            );
+        links = root.join("Links.swift");
+        fs::write(&links, counted).unwrap();
+    }
+    compile.args([links, work.join("Scene.swift")]);
+    if selected.workspace {
+        compile.arg(work.join("Workspace.swift"));
+    }
     let menus = selected.dialogs || selected.menus || selected.shortcuts || selected.context_menus;
     let chrome = selected.nav_chrome
         || selected.material
         || selected.multi_window
         || selected.router
         || selected.workspace;
+    let calls = config.store || app.join("app.ts").is_file();
     for (enabled, file) in [
         (
             selected.workspace || selected.field || selected.field_keys || menus || chrome,
             "WorkspaceRules",
         ),
-        (config.store || app.join("app.ts").is_file(), "Calls"),
+        (calls, "Calls"),
         (selected.scroll, "Scroll"),
         (selected.scroll, "ScrollReports"),
+        (selected.scroll, "ListPlacement"),
+        (selected.scroll, "ListReader"),
         (selected.scroll, "RowRecycle"),
         (menus, "Menus"),
+        (menus && !selected.menu_shortcuts, "NoMenuShortcuts"),
         (selected.field, "DragDrop"),
         (selected.field, "Field"),
         (selected.recipient_fields, "Recipients"),
-        (selected.workspace, "Workspace"),
         (selected.workspace, "Documents"),
         (selected.router, "Router"),
-        (selected.segmented_controls(), "TabStrip"),
         (selected.dialogs, "Dialogs"),
         (
             selected.form_controls && selected.native_hints,
             "FormControls",
         ),
         (chrome, "Chrome"),
+        (
+            selected.context_menus && selected.native_hints && chrome,
+            "ToolbarMenu",
+        ),
         (selected.archive_plan.images, "Images"),
         (selected.tier2, "GlyphText"),
+        (selected.definitions, "Definitions"),
+        (selected.definitions && selected.tier2, "GlyphDefinitions"),
+        (selected.character_ranges, "CharacterRange"),
         (selected.vectors, "Vectors"),
         (selected.custom_fonts, "Fonts"),
         (selected.clock, "Wake"),
         (selected.transport, "TransportHost"),
         (selected.video_controls, "VideoControls"),
+        (selected.video_picture, "MacVideoPicture"),
+        (selected.video_reports, "MacVideoReports"),
     ] {
-        if enabled {
+        if name == "ListScrollDrag" && file == "Scroll" {
+            let source = fs::read_to_string(host.join("Scroll.swift")).unwrap();
+            let scroll = root.join("Scroll.swift");
+            fs::write(
+                &scroll,
+                source.replace(
+                    "SceneScrollView: NSScrollView",
+                    "SceneScrollView: ReplayScrollView",
+                ),
+            )
+            .unwrap();
+            compile.arg(scroll);
+        } else if enabled {
             compile.arg(host.join(format!("{file}.swift")));
         }
     }
     if selected.box_shadow && selected.native_hints {
         compile.args([host.join("BoxShadow.swift"), work.join("ShadowWire.swift")]);
     }
+    if calls {
+        compile.arg(ws.join("apple/native-views/AppWorker.swift"));
+    }
     if selected.tier2 {
-        compile.arg(ws.join("apple/selection/GlyphLayout.swift"));
+        for file in ["GlyphLayout", "GlyphInks", "GlyphCharacter"] {
+            compile.arg(ws.join(format!("apple/selection/{file}.swift")));
+        }
         compile.arg(work.join("ExglWire.swift"));
     }
     if selected.transport {
@@ -1411,29 +672,98 @@ fn build_window_fixture(
         compile.args(["-D", "TEST_WORKER_ENGINE"]);
         compile.arg(ws.join("apple/worker/CoreTextMeasure.swift"));
     }
+    if selected.audio {
+        compile.arg(ws.join("apple/video/AudioPlayer.swift"));
+    }
+    if selected.archive_plan.images || selected.video || selected.audio {
+        compile.arg(ws.join("apple/image-pipeline/ExactAppFiles.swift"));
+    }
+    if selected.video_part {
+        compile.arg(ws.join("apple/video/VideoPart.swift"));
+    }
+    if selected.video_picture {
+        compile.arg(ws.join("apple/video/VideoPicture.swift"));
+    }
+    if selected.video_reports {
+        compile.arg(ws.join("apple/video/VideoReports.swift"));
+    }
     if selected.video {
         compile
             .arg(host.join("VideoView.swift"))
             .args(["-framework", "AVFoundation"]);
     }
-    if name == "ProcessIdentity" {
+    if !config.url_schemes.is_empty() {
+        compile.arg(work.join("ProtocolRoutes.swift"));
+    }
+    if matches!(name, "Presenter" | "Size" | "Frames") {
+        compile
+            .arg(work.join("AppModules.swift"))
+            .arg(ws.join("modules/apple-runtime/ExactAppModules.swift"))
+            .arg(ws.join("apple/native-views/NativeProviders.swift"))
+            .arg(ws.join("apple/native-views/NativeMount.swift"))
+            .arg(ws.join("apple/native-views/NativeViewHost.swift"))
+            .arg(app.join(format!("modules/apple/{name}.swift")));
+    }
+    if let Some(provider) = match name {
+        "ProcessIdentity" => Some("-lLocalDiagnostics"),
+        "ListFileDrop" | "Paste" | "PasteDirect" => Some("-lLocalReader"),
+        "Activation" => Some("-lLocalAsker"),
+        "Streams" => Some("-lLocalDeck"),
+        "Pads" => Some("-lLocalGamepad"),
+        "Definitions" => Some("-lExactDictionary"),
+        "Pasteboard" | "Article" | "Copied" => Some("-lExactClipboard"),
+        _ => None,
+    } {
         compile
             .arg(work.join("AppModules.swift"))
             .arg(ws.join("apple/native-views/NativeProviders.swift"))
             .arg(ws.join("apple/native-views/NativeCalls.swift"))
             .arg("-L")
             .arg(&work)
-            .args(["-lLocalDiagnostics", "-lExactAppModules", "-lExactModules"]);
+            .args([provider, "-lExactAppModules", "-lExactModules"]);
+    }
+    if matches!(name, "Library" | "Forms" | "Meter") {
+        if name == "Library" {
+            compile.arg(ws.join("apple/native-views/NativeCalls.swift"));
+        }
+        for file in ["NativeProviders", "NativeMount", "NativeViewHost"] {
+            compile.arg(ws.join(format!("apple/native-views/{file}.swift")));
+        }
+        compile
+            .arg(work.join("AppModules.swift"))
+            .arg("-L")
+            .arg(&work)
+            .args(match name {
+                "Forms" => &["-lLocalDeckPopup", "-lLocalImportBar"][..],
+                "Meter" => &["-lLocalDesktopWindow"],
+                _ => &["-lLocalLibrary", "-lLocalProbe"],
+            })
+            .args(["-lExactAppModules", "-lExactModules"]);
     }
     if selected.archive_plan.clipboard_writer {
         mail::clipboard::link_named_board(&mut compile, &ws, &work, &root);
+    } else if selected.archive_plan.clipboard_html {
+        compile
+            .arg("-I")
+            .arg(ws.join("modules/packages/clipboard/swift/include"));
     }
     if selected.webview {
         compile.arg(ws.join("modules/packages/webview/swift/ExactWebView.swift"));
         compile.args(["-framework", "WebKit"]);
     }
-    if selected.vectors {
+    if selected.vectors || selected.template_icons {
         compile.arg(ws.join("apple/vectors/swift/VectorRecord.swift"));
+    }
+    if selected.vector_dashes {
+        compile.arg(ws.join("apple/vectors/swift/VectorDashes.swift"));
+    }
+    if selected.uniform {
+        compile.args([host.join("Uniform.swift"), host.join("DrawnTexts.swift")]);
+        compile.args([ws.join("apple/uniform/Pages.swift"), work.join("uniform.o")]);
+        compile.arg("-I").arg(ws.join("uniform/apple/include"));
+        for framework in ["Metal", "MetalPerformanceShaders", "Accelerate"] {
+            compile.args(["-framework", framework]);
+        }
     }
     let core = if selected.tier2 {
         "rust-core-tier2"
@@ -1453,18 +783,33 @@ fn build_window_fixture(
     home
 }
 
+fn launch_window<'a>(
+    root: &Path,
+    name: &str,
+    args: impl IntoIterator<Item = &'a str>,
+) -> std::process::Output {
+    let executable = root.join(format!("{name}.app/Contents/MacOS/{name}"));
+    Command::new(executable)
+        .args(args)
+        .current_dir(root)
+        .env("HOME", root)
+        .env("CFFIXED_USER_HOME", root)
+        .env("TMPDIR", root)
+        .output()
+        .unwrap()
+}
+
 fn run_window<'a>(home: &tempfile::TempDir, name: &str, args: impl IntoIterator<Item = &'a str>) {
     let root = home.path().canonicalize().unwrap();
-    let executable = root.join(format!("{name}.app/Contents/MacOS/{name}"));
-    let result = Command::new(executable)
-        .args(args)
-        .current_dir(&root)
-        .env("HOME", &root)
-        .env("CFFIXED_USER_HOME", &root)
-        .env("TMPDIR", &root)
-        .output()
-        .unwrap();
+    let result = launch_window(&root, name, args);
     let stderr = String::from_utf8_lossy(&result.stderr);
+    if name == "ListProtocol" && result.status.success() {
+        assert!(stderr.contains("CommitRefused"), "{stderr}");
+    }
+    if name == "ListScreen" && result.status.success() {
+        let refused = stderr.matches("this window cannot enter full screen now");
+        assert_eq!(refused.count(), 4, "{stderr}");
+    }
     if !result.status.success() || (name == "Fieldbook" && stderr.contains("exact-macos refusal:"))
     {
         let report = fs::read_to_string(root.join("report.json")).unwrap_or_default();
@@ -1475,6 +820,7 @@ fn run_window<'a>(home: &tempfile::TempDir, name: &str, args: impl IntoIterator<
 #[path = "mail/field_input.rs"]
 mod field_input;
 
+mod export;
 mod mail;
 
 #[path = "reader/mod.rs"]
@@ -1490,6 +836,41 @@ mod select;
 #[path = "buttons/mod.rs"]
 mod buttons;
 
+#[path = "subtitle/mod.rs"]
+mod subtitle;
+
+#[test]
+#[ignore = "sorts a keyed Contract table in an AppKit workspace window"]
+fn seeded_workspace_table_headers() {
+    let home = exercise_window(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/words"),
+        &workspace_root().join("target/macos-words"),
+        "Words",
+        include_str!("words/Window.swift"),
+        false,
+    );
+    let report = fs::read_to_string(home.path().join("report.json")).unwrap();
+    eprintln!("{report}");
+    for i in 0..5 {
+        let path = format!("sort-{i}.png");
+        fs::copy(
+            home.path().join(&path),
+            workspace_root().join("target/macos-words").join(path),
+        )
+        .unwrap();
+    }
+}
+
 mod cold_boot;
+mod document;
+mod files;
+mod floor;
 mod geometry;
+mod guides;
 mod images;
+mod pages;
+mod panes;
+mod paste;
+mod reorder;
+mod slices;
+mod wheel;

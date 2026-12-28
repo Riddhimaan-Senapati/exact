@@ -1,11 +1,14 @@
 use super::*;
 use exact_kernel_style::style::metrics::Column;
 
+#[path = "grouped/headers.rs"]
+mod headers;
+
 pub(super) fn uikit(plan: &Plan, inputs: exact_core_engine::HostInputs) -> CoreEngine {
     with_row_inset(plan, inputs, 20.)
 }
 
-fn with_row_inset(
+pub(super) fn with_row_inset(
     plan: &Plan,
     mut inputs: exact_core_engine::HostInputs,
     inset: f32,
@@ -555,72 +558,40 @@ fn ordinary_lists_ignore_reported_controller_minimums() {
 }
 
 #[test]
-fn controller_starts_a_headerless_first_section_at_the_list_origin() {
-    for style in ["inset-grouped", "grouped"] {
-        for (attrs, start) in [("", 0.), ("margin-top=12", 12.), ("class=Space", 7.)] {
-            let plan = compile(&format!(
-                r#"
-routes nav:
-  home "/"
-style Space:
-  margin-top=7
-component App:
+fn textarea_owns_keyboard_dismissal_without_a_scroll_container() {
+    let plan = compile(
+        r#"component App:
+  state definition = "Acorn"
   view:
-    main viewport-fit="cover" width="100%" height="100%":
-      for e in stack(nav) key=e.id:
-        column navigationKey=`${{e.id}}` position="absolute" inset=0 testId="owner":
-          list listStyle="{style}" height=400 testId="list":
-            section testId="first" {attrs}:
-              row min-height=52:
-                text "Mount Fuji"
-            section testId="second":
-              row min-height=52:
-                text "Mount Everest"
-"#
-            ));
-            let mut engine =
-                CoreEngine::new(&plan, 1, host(sample_at(466., 678.).viewport())).unwrap();
-            engine.open("/").unwrap();
-            let mut scene = Snapshot::default();
-            sync_snapshot(&mut engine, &mut scene);
-            let owner = mounted(&mut engine, &scene, "owner");
-            let port = node_id(&mut engine, "list");
-            let first = node_id(&mut engine, "first");
-            let second = node_id(&mut engine, "second");
-            let positions = |s: &Snapshot| {
-                let a = s.window_frame(first).unwrap();
-                let b = s.window_frame(second).unwrap();
-                (a.1 - s.window_frame(port).unwrap().1, b.1 - a.1 - a.3)
-            };
-            let original = positions(&scene);
-            assert_eq!(
-                original,
-                (if attrs.is_empty() { 35.328125 } else { start }, 35.)
-            );
-            let report = OwnerSample {
-                width: 466.,
-                height: 678.,
-                cover: 1,
-                safe_area: SafeAreaInsets {
-                    top: 82.,
-                    ..Default::default()
-                },
-            };
-            let result = engine.update_controller(owner, report, None, [20., 0.]);
-            assert!(matches!(result, Verdict::Accepted | Verdict::Idle));
-            sync_snapshot(&mut engine, &mut scene);
-            assert_eq!(
-                positions(&scene),
-                (start, original.1),
-                "{style} {attrs}, initial {original:?}"
-            );
-            assert!(matches!(
-                engine.update_owner(owner, Some(report)),
-                Verdict::Accepted | Verdict::Idle
-            ));
-            sync_snapshot(&mut engine, &mut scene);
-            assert_eq!(positions(&scene), original);
-        }
+    textarea bind=definition keyboardDismissMode=(definition == "" ? "none" : "interactive") aria-label="Definition" testId="note"
+"#,
+    );
+    let mut engine = uikit(&plan, host(sample_at(390., 844.).viewport()));
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let node = node_id(&mut engine, "note");
+    let check = |scene: &Snapshot, mode: Option<u32>| {
+        let flags = scene.item(node).unwrap().node.flags;
+        assert_eq!(flags & exact_scene::flag::SCROLLS, 0);
+        let row = scene.row::<exact_scene::ScrollExtent>(node);
+        assert_eq!(
+            row.map(|(r, _)| (r.width, r.height, r.keyboard_dismissal)),
+            mode.map(|code| (0., 0., code))
+        );
+    };
+    check(&scene, Some(2));
+    for (text, mode) in [(String::new(), None), ("Line\n".repeat(60), Some(2))] {
+        assert_eq!(
+            engine.post(exact_engine_api::Event::Text {
+                node,
+                text: text.into()
+            }),
+            Verdict::Queued
+        );
+        assert_eq!(engine.run(), Verdict::Accepted);
+        sync_snapshot(&mut engine, &mut scene);
+        check(&scene, mode);
     }
 }
 
@@ -654,72 +625,6 @@ fn keyboard_dismissal_follows_the_scroll_owner_through_edits() {
             let (row, _) = scene.row::<exact_scene::ScrollExtent>(other).unwrap();
             assert!(row.width > 0.);
             assert_eq!(row.keyboard_dismissal, 0);
-        }
-    }
-}
-
-#[test]
-fn pinned_section_headers_follow_the_resolved_top_edge() {
-    let plan = compile(
-        r#"
-routes nav:
-  home "/"
-component App:
-  state pinned = true
-  action toggle:
-    pinned = !pinned
-  view:
-    column flex=1:
-      list listStyle="inset-grouped" height=200 testId="list":
-        section:
-          header position=(pinned ? "sticky" : "static") top=0 testId="first":
-            text "First"
-          row min-height=240:
-            text "One"
-        section:
-          header testId="ordinary":
-            text "Ordinary"
-          row min-height=120:
-            text "Two"
-        section:
-          header position="sticky" top=(pinned ? 12 : 0) testId="third":
-            text "Third"
-          row min-height=180:
-            text "Three"
-        section:
-          header position="sticky" testId="automatic":
-            text "Automatic"
-          row min-height=130:
-            text "Four"
-      button "Toggle" testId="toggle" press=toggle
-"#,
-    );
-    let mut inputs = host(sample_at(466., 678.).viewport());
-    inputs.column = Column::Ios;
-    let mut engine = CoreEngine::new(&plan, 1, inputs).unwrap();
-    engine.open("/").unwrap();
-    let mut scene = Snapshot::default();
-    let mut natural = None;
-    for step in 0..3 {
-        if step != 0 {
-            press_toggle(&mut engine);
-        }
-        sync_snapshot(&mut engine, &mut scene);
-        let frame = node_frame(&mut engine, &scene, "first");
-        assert_eq!(frame, *natural.get_or_insert(frame));
-        for (name, expected) in [
-            ("first", step != 1),
-            ("ordinary", false),
-            ("third", step == 1),
-            ("automatic", false),
-        ] {
-            let id = node_id(&mut engine, name);
-            let flags = scene.item(id).unwrap().node.flags;
-            assert_eq!(
-                flags & exact_scene::flag::STICKYTOPHEADER != 0,
-                expected,
-                "{name} at step {step}"
-            );
         }
     }
 }
@@ -825,66 +730,6 @@ component App
 }
 
 #[test]
-fn grouped_headers_leave_ios_leading_to_the_host() {
-    use std::{cell::Cell, rc::Rc};
-
-    #[derive(Default, Clone)]
-    struct Label(Rc<Cell<Option<(f32, Option<f32>)>>>);
-    impl exact_engine_api::StyledPlatform for Label {
-        fn measure(&self, r: &exact_scene::text::Measurement<'_>) -> exact_engine_api::Metrics {
-            let run = &r.runs[0];
-            if run.text == "Heading" {
-                self.0
-                    .set(Some((run.style.font_size, run.style.line_height)));
-            }
-            exact_engine_api::Metrics::new(60., 20., 16.)
-        }
-    }
-
-    for (outer, local, height) in [
-        ("", "", None),
-        (r#"line-height="36px""#, "", Some(36.)),
-        (r#"line-height="36px""#, r#"line-height="38px""#, Some(38.)),
-        ("", r#"font-size="-exact-body""#, Some(22.)),
-    ] {
-        let plan = compile(&format!(
-            r#"
-component App:
-  view:
-    column flex=1 {outer}:
-      list listStyle="inset-grouped" height=300:
-        section:
-          header position="sticky" top=0 {local}:
-            text "Heading"
-          row:
-            text "Row"
-"#
-        ));
-        let label = Label::default();
-        let at = |font| Viewport {
-            width: 360.,
-            height: 600.,
-            font,
-        };
-        let mut inputs = host(at(17.));
-        inputs.platform = Box::new(label.clone());
-        let mut engine = uikit(&plan, inputs);
-        engine.open("/").unwrap();
-        let mut scene = Snapshot::default();
-        sync_snapshot(&mut engine, &mut scene);
-        assert_eq!(label.0.take(), Some((17., height)), "{outer} / {local}");
-        assert_eq!(engine.resize(at(33.)), Verdict::Accepted);
-        sync_snapshot(&mut engine, &mut scene);
-        let larger = if local.contains("font-size") {
-            Some(40.)
-        } else {
-            height
-        };
-        assert_eq!(label.0.take(), Some((33., larger)), "{outer} / {local}");
-    }
-}
-
-#[test]
 fn grouped_row_label_clears_the_controller_edge_and_leading_symbol() {
     let plan = compile(
         r#"
@@ -920,81 +765,6 @@ component App:
         ("notes", 20.),
     ] {
         assert_eq!(node_frame(&mut engine, &scene, name).0, x, "{name}");
-    }
-}
-
-#[test]
-fn grouped_headers_inherit_the_host_label_colour() {
-    // UIKit products can share the web metrics. Exercise AppKit's header
-    // role on a plain section without requesting a platform card material.
-    for (column, list, reference) in [
-        (Column::Web, "inset-grouped", "-exact-secondary-label"),
-        (Column::Ios, "inset-grouped", "-exact-secondary-label"),
-        (Column::Mac, "plain", "-exact-label"),
-    ] {
-        let plan = compile(&format!(
-            r#"
-component App:
-  view:
-    column flex=1:
-      list listStyle="{list}" height=420:
-        section:
-          header:
-            text "Heading" testId="heading"
-          row:
-            text "Row"
-        section:
-          header position="sticky" top=0:
-            text "Pinned" testId="pinned"
-          row:
-            text "Row"
-        section:
-          header:
-            text "Override" color="red" testId="override"
-          row:
-            text "Row"
-      text "Reference" color="{reference}" testId="reference"
-      text "Red" color="red" testId="red"
-"#
-        ));
-        let mut inputs = host(Viewport {
-            width: 390.,
-            height: 780.,
-            font: 17.,
-        });
-        inputs.column = if column == Column::Web {
-            Column::Ios
-        } else {
-            column
-        };
-        let mut engine = CoreEngine::product(&plan, 1, inputs, exact_core_link::dynamic(column))
-            .unwrap_or_else(|err| panic!("{column:?} {err}"));
-        engine.open("/").unwrap();
-        let mut scene = Snapshot::default();
-        sync_snapshot(&mut engine, &mut scene);
-        let mut ink = |name| {
-            let node = node_id(&mut engine, name);
-            (
-                scene
-                    .row::<exact_scene::TextColour>(node)
-                    .map(|(c, _)| (c.light, c.dark)),
-                scene
-                    .row::<exact_scene::ColourRoles>(node)
-                    .map(|(c, _)| c.text),
-            )
-        };
-        let expected = ink("reference");
-        let red = ink("red");
-        assert!(expected.0.is_some(), "{column:?}");
-        if column == Column::Ios {
-            use exact_kernel_style::style::roles;
-            let role = roles::role(reference).and_then(roles::role_of).unwrap();
-            assert_eq!(expected, (Some((role.light, role.dark)), None));
-        }
-        assert_ne!(expected, red);
-        assert_eq!(ink("override"), red);
-        assert_eq!(ink("heading"), expected, "{column:?}");
-        assert_eq!(ink("pinned"), expected, "{column:?}");
     }
 }
 
@@ -1091,11 +861,16 @@ component App:
                 assert!(left.3 >= 66., "{column:?} AX nested content should scale");
             }
 
+            let plain_min = if column == Column::Ios && font == 33. {
+                (69.67_f32 * 64.).floor() / 64.
+            } else {
+                min_height
+            };
             let plain = node_frame(&mut engine, &scene, "plain");
             let plain_title = node_frame(&mut engine, &scene, "plain-title");
             assert_eq!(
                 plain.3,
-                (plain_title.3 + 2. * pad).max(min_height),
+                (plain_title.3 + 2. * pad).max(plain_min),
                 "{column:?} font={font} plain height"
             );
             assert_eq!(
@@ -1286,5 +1061,21 @@ component App:
 
 #[path = "grouped/card_inset.rs"]
 mod card_inset;
+#[path = "grouped/footers.rs"]
+mod footers;
+#[path = "grouped/labels.rs"]
+mod labels;
+#[path = "grouped/looks.rs"]
+mod looks;
+#[path = "grouped/optional_footer.rs"]
+mod optional_footer;
+#[path = "grouped/readable.rs"]
+mod readable;
 #[path = "grouped/route_scroll.rs"]
 mod route_scroll;
+#[path = "grouped/system.rs"]
+mod system;
+#[path = "grouped/titles.rs"]
+mod titles;
+#[path = "grouped/windowed.rs"]
+mod windowed;

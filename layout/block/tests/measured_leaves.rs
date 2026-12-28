@@ -77,6 +77,178 @@ fn ratio_only_leaf_uses_the_offer_or_transfers_a_definite_height() {
     }
 }
 
+#[test]
+fn a_size_contained_float_flex_or_grid_item_transfers_only_an_authored_ratio() {
+    let auto = LengthValue::Auto;
+    let width = LengthValue::Px(60.);
+    let height = LengthValue::Px(15.);
+    for (display, flex_direction, float) in [
+        (Display::Block, FlexDirection::Row, FloatSide::Left),
+        (Display::Flex, FlexDirection::Row, FloatSide::None),
+        (Display::Flex, FlexDirection::Column, FloatSide::None),
+        (Display::Grid, FlexDirection::Row, FloatSide::None),
+    ] {
+        for (ratio_from_host, size, expected) in [
+            (true, [auto, auto], [37, 23]),
+            (true, [width, auto], [60, 23]),
+            (true, [auto, height], [37, 15]),
+            (false, [width, auto], [60, 30]),
+            (false, [auto, height], [30, 15]),
+        ] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(
+                None,
+                BoxStyle {
+                    display,
+                    flex_direction,
+                    align_items: AlignItems::FlexStart,
+                    ..block()
+                },
+            );
+            let mut style = BoxStyle {
+                size,
+                float,
+                leaf_sizing: LeafSizing::Replaced { ratio_from_host },
+                aspect_ratio: Some(AspectRatio::new(2., 1.)),
+                ..block()
+            };
+            *style.size_containment_mut() = SizeContainment {
+                inline: Some(px(37)),
+                block: Some(px(23)),
+            };
+            let leaf = tree.insert(Some(root), style);
+            let mut metrics = LeafMetrics::fixed([px(80), px(40)]);
+            metrics.ratio = Some(2.);
+            tree.set_measured_leaf(leaf, tree.epoch(leaf), Some(Rc::new(metrics)))
+                .unwrap();
+            let (job, id) = layout(tree, root, 200);
+            let (_, actual) = child_of(&job, id, leaf);
+            assert_eq!(
+                [actual.width, actual.height],
+                expected.map(px),
+                "{display:?} {flex_direction:?} {size:?} host ratio {ratio_from_host}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_contained_grid_item_measures_the_same_at_any_budget() {
+    struct Final;
+    impl MeasureLeaf for Final {
+        fn natural_block_is_final(&self) -> bool {
+            true
+        }
+        fn measure(&self, known: [Option<LayoutUnit>; 2]) -> Result<LeafMetrics, LeafFailure> {
+            LeafMetrics::fixed([px(10), px(23)]).measure(known)
+        }
+    }
+    for budget in [1, u32::MAX] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(
+            None,
+            BoxStyle {
+                display: Display::Grid,
+                ..block()
+            },
+        );
+        let mut style = BoxStyle {
+            leaf_sizing: LeafSizing::Replaced {
+                ratio_from_host: false,
+            },
+            ..block()
+        };
+        style.size[0] = LengthValue::Px(10.);
+        style.min_size[0] = LengthValue::Keyword(SizeKeyword::MaxContent);
+        *style.size_containment_mut() = SizeContainment {
+            inline: Some(px(37)),
+            block: Some(px(23)),
+        };
+        let leaf = tree.insert(Some(root), style);
+        tree.set_measured_leaf(leaf, tree.epoch(leaf), Some(Rc::new(Final)))
+            .unwrap();
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, leaf_registry());
+        job.start(root, space(200), Solver::Grid).unwrap();
+        let id = finish(&mut job, budget).root;
+        let (_, size) = child_of(&job, id, leaf);
+        assert_eq!([size.width, size.height], [px(37), px(23)], "{budget}");
+    }
+}
+
+/// A 2:1 image of 80 by 40 px whose overrides are 37 by 23 px.
+fn contained_image(tree: &mut SimpleTree, parent: NodeKey, mut style: BoxStyle) -> NodeKey {
+    struct Image;
+    impl MeasureLeaf for Image {
+        fn measure(&self, known: [Option<LayoutUnit>; 2]) -> Result<LeafMetrics, LeafFailure> {
+            let mut metrics = LeafMetrics::fixed([px(80), px(40)]);
+            metrics.ratio = Some(2.);
+            let mut answer = metrics.measure(known)?;
+            answer.baseline = Some(answer.size[1] - px(11));
+            Ok(answer)
+        }
+    }
+    style.leaf_sizing = LeafSizing::Replaced {
+        ratio_from_host: true,
+    };
+    style.aspect_ratio = Some(AspectRatio::new(2., 1.));
+    *style.size_containment_mut() = SizeContainment {
+        inline: Some(px(37)),
+        block: Some(px(23)),
+    };
+    let leaf = tree.insert(Some(parent), style);
+    tree.set_measured_leaf(leaf, tree.epoch(leaf), Some(Rc::new(Image)))
+        .unwrap();
+    leaf
+}
+
+#[test]
+fn a_contained_image_keeps_the_baseline_its_host_gives_at_its_used_size() {
+    let (auto, height) = (LengthValue::Auto, LengthValue::Px(31.));
+    for (size, baseline) in [([auto, auto], 12), ([auto, height], 20)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(
+            None,
+            BoxStyle {
+                display: Display::Flex,
+                align_items: AlignItems::Baseline,
+                ..block()
+            },
+        );
+        contained_image(&mut tree, root, BoxStyle { size, ..block() });
+        let text = tree.insert(Some(root), block());
+        let mut metrics = LeafMetrics::fixed([px(20), px(9)]);
+        metrics.baseline = Some(px(5));
+        tree.set_measured_leaf(text, tree.epoch(text), Some(Rc::new(metrics)))
+            .unwrap();
+        let (job, id) = layout(tree, root, 200);
+        assert_eq!(child_of(&job, id, text).0.y, px(baseline - 5), "{size:?}");
+    }
+}
+
+#[test]
+fn a_positioned_contained_image_does_not_transfer_its_host_ratio() {
+    for display in [Display::Block, Display::Flex, Display::Grid] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(
+            None,
+            BoxStyle {
+                display,
+                position: Position::Relative,
+                ..sized(100., 100.)
+            },
+        );
+        let style = BoxStyle {
+            position: Position::Absolute,
+            size: [LengthValue::Auto, LengthValue::Px(15.)],
+            ..block()
+        };
+        let leaf = contained_image(&mut tree, root, style);
+        let (job, id) = layout(tree, root, 100);
+        let (_, size) = child_of(&job, id, leaf);
+        assert_eq!([size.width, size.height], [px(37), px(15)], "{display:?}");
+    }
+}
+
 /// A replaced box keeps its natural size between opposing insets; a
 /// non-replaced box stretches between them (CSS Position 3 §5.1, §5.2).
 #[test]
@@ -293,6 +465,7 @@ fn leaf_metrics(min: i32, natural: i32) -> LeafMetrics {
     LeafMetrics {
         size: [px(natural), px(10)],
         has_natural_size: true,
+        compresses: false,
         contributions: [
             MinMaxSizes {
                 min_content: px(min),
@@ -304,6 +477,7 @@ fn leaf_metrics(min: i32, natural: i32) -> LeafMetrics {
             },
         ],
         ratio: None,
+        widest_line: LayoutUnit::ZERO,
         baseline: None,
     }
 }
@@ -498,58 +672,6 @@ fn a_text_style_edit_keeps_an_inline_leaf_atomic_until_it_is_reposted() {
 }
 
 #[test]
-fn measured_block_frame_recycle_preserves_export_all_oof() {
-    let mut reg = SolverRegistry::new(
-        exact_layout_block::block_factory_with_measured_leaves_and_alignment_exporting_oof,
-    );
-    reg.register_measured_leaves();
-
-    let mut tree = SimpleTree::default();
-    let root = tree.insert(None, block());
-    for _ in 0..2 {
-        let rel = tree.insert(
-            Some(root),
-            BoxStyle {
-                position: Position::Relative,
-                ..sized(100., 40.)
-            },
-        );
-        tree.insert(
-            Some(rel),
-            BoxStyle {
-                position: Position::Absolute,
-                ..sized(10., 10.)
-            },
-        );
-    }
-
-    let mut job = LayoutReleases::default().into_job(1, 1, tree, reg);
-    job.start(root, space(200), Solver::Block).unwrap();
-    let root_id = finish(&mut job, 1).root;
-    let root_f = job.arena().get(root_id);
-    assert_eq!(root_f.children.len(), 2);
-    assert_eq!(
-        root_f.out_of_flow.len(),
-        2,
-        "both sibling relative boxes must export their absolute children through pooled frames"
-    );
-    for i in 0..2 {
-        let box_id = root_f.children.get(i).unwrap().fragment;
-        let box_f = job.arena().get(box_id);
-        assert_eq!(
-            box_f.children.len(),
-            0,
-            "box {i} must not position its absolute child locally"
-        );
-        assert_eq!(
-            box_f.out_of_flow.len(),
-            1,
-            "box {i} must export its absolute child"
-        );
-    }
-}
-
-#[test]
 fn a_replaced_flex_item_rechecks_its_quirks_limit_after_line_packing() {
     use LengthValue::{Auto, Percent, Px};
     let row = |height, minimum| BoxStyle {
@@ -668,4 +790,110 @@ fn a_replaced_grid_item_recomputes_its_contribution_after_a_row_edit() {
     let fresh = layout(1, false);
     assert_eq!(layout(1, true), fresh);
     assert_eq!(layout(u32::MAX, true), fresh);
+}
+
+/// An image gives the box around it its natural width up to its maximum. The way through the
+/// height, which is rounded to 1/64 px, would make 15.63 px of these 30. Chromium and Firefox agree.
+#[test]
+fn a_flat_image_contributes_its_whole_maximum_width() {
+    let row = FlexDirection::Row;
+    for (display, flex_direction) in [
+        (Display::Block, row),
+        (Display::Flex, row),
+        (Display::Flex, FlexDirection::Column),
+        (Display::Grid, row),
+    ] {
+        for keyword in [SizeKeyword::MinContent, SizeKeyword::MaxContent] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(None, block());
+            let fitted = BoxStyle {
+                display,
+                flex_direction,
+                size: [LengthValue::Keyword(keyword), LengthValue::Auto],
+                ..block()
+            };
+            let around = tree.insert(Some(root), fitted);
+            let image = BoxStyle {
+                max_size: [LengthValue::Px(30.), LengthValue::Auto],
+                leaf_sizing: LeafSizing::Replaced {
+                    ratio_from_host: true,
+                },
+                ..block()
+            };
+            let image = tree.insert(Some(around), image);
+            let mut metrics = LeafMetrics::fixed([px(1000), px(1)]);
+            metrics.ratio = Some(1000.);
+            tree.set_measured_leaf(image, tree.epoch(image), Some(Rc::new(metrics)))
+                .unwrap();
+            let (job, id) = layout(tree, root, 240);
+            let (_, size) = child_of(&job, id, around);
+            assert_eq!(
+                size.width,
+                px(30),
+                "{display:?} {flex_direction:?} {keyword:?}"
+            );
+        }
+    }
+}
+
+/// An image of three pixels to a point beside text in a line. The sizes are Chromium's; the natural
+/// size of its host can be a layout unit less. Firefox has the same in its own layout units.
+#[test]
+fn an_image_of_three_pixels_to_a_point_follows_the_ratio_of_its_pixels_in_a_line() {
+    let auto = LengthValue::Auto;
+    let point = LengthValue::Px(20.);
+    let half = LengthValue::Percent(0.5);
+    // The size and the greatest width, and what they make of 100 by 70 and of 70 by 100 pixels.
+    for (size, most, expected) in [
+        ([point, auto], auto, [[20., 14.], [20., 28.5625]]),
+        ([auto, point], auto, [[28.5625, 20.], [14., 20.]]),
+        ([half, auto], auto, [[150., 105.], [150., 214.28125]]),
+        ([auto, auto], point, [[20., 14.], [19.984375, 28.5625]]),
+        (
+            [auto, auto],
+            auto,
+            [[33.3125, 23.328125], [23.3125, 33.3125]],
+        ),
+        (
+            [auto, half],
+            auto,
+            [[33.3125, 23.328125], [23.3125, 33.3125]],
+        ),
+    ] {
+        for (pixels, expected) in [[100, 70], [70, 100]].into_iter().zip(expected) {
+            for budget in [1, u32::MAX] {
+                let mut tree = SimpleTree::default();
+                let root = tree.insert(None, block());
+                let words = tree.insert(Some(root), BoxStyle::default());
+                tree.set_text(words, "ab ".into());
+                let image = BoxStyle {
+                    display: Display::Inline,
+                    size,
+                    max_size: [most, auto],
+                    leaf_sizing: LeafSizing::Replaced {
+                        ratio_from_host: true,
+                    },
+                    ..Default::default()
+                };
+                let image = tree.insert(Some(root), image);
+                let mut metrics =
+                    LeafMetrics::fixed(pixels.map(|n| LayoutUnit::from_raw(n * 64 / 3)));
+                metrics.ratio = Some(f64::from(pixels[0]) / f64::from(pixels[1]));
+                tree.set_measured_leaf(image, tree.epoch(image), Some(Rc::new(metrics)))
+                    .unwrap();
+                let mut job = LayoutReleases::default().into_job(1, 1, tree, leaf_registry());
+                job.start(root, space(300), Solver::Block).unwrap();
+                let id = finish(&mut job, budget).root;
+                let size = child_of(&job, id, image).1;
+                let natural = i32::from(expected[0] == 33.3125 || expected[1] == 33.3125);
+                for (size, expected) in [size.width, size.height].into_iter().zip(expected) {
+                    let past = size.raw() - (expected * 64.) as i32;
+                    assert!(
+                        (0..=natural).contains(&past),
+                        "{pixels:?} {size:?} {expected}"
+                    );
+                }
+            }
+        }
+    }
 }

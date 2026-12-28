@@ -1,16 +1,23 @@
-use super::sites::selected_layout_kind;
+use super::sites::{selected_layout_kind, BindingKey};
 use super::support::{Field, Lower};
-use crate::vocab::StyleId as S;
+use crate::vocab::{NodeType, StyleId as S};
+use crate::{Admission, AdmissionHost, AdmissionSite, StyleColumn};
 use alloc::{boxed::Box, string::String, vec::Vec};
-use core::any::Any;
-use exact_core::keyed::{instances::Instances, schedule::Interval, tree::Node};
+use core::{any::Any, cell};
+use exact_core::keyed::{
+    instances::Instances,
+    schedule::Interval,
+    tree::{Node, StyleOf},
+};
 use exact_core::{CoreFault, SlotId, Turn};
 use exact_core_regions::template::{component_scopes, Template};
-use exact_plan::{NodesId, Plan, Value};
+use exact_plan::{BindingCache, NodesId, Plan, Value};
+
+pub(crate) type RegionStyles<'a> = (&'a crate::StyleUnit, StyleOf<Value>, Option<StyleColumn>);
 
 pub(crate) type RegionTemplate = fn(
     &Plan,
-    Option<&'static crate::StyleUnit>,
+    Option<RegionStyles<'static>>,
     Option<&'static crate::ColumnLink>,
 ) -> Result<Template, &'static str>;
 
@@ -22,6 +29,7 @@ pub struct DescriptionMargins {
 
 /// The renderer shares these operations so each region needs only one pointer to them.
 pub struct RegionTree {
+    pub(super) paragraphs: Option<fn(&Plan, &mut Admission, &mut dyn FnMut(AdmissionSite, &str))>,
     pub attach: fn(&mut Turn<'_>, SlotId) -> Result<(), CoreFault>,
     pub reconcile: fn(
         &mut Turn<'_>,
@@ -31,6 +39,7 @@ pub struct RegionTree {
         &mut Instances<Value>,
         Option<&exact_core::keyed::tree::Siblings<Value>>,
         &crate::Repeated<'_>,
+        Option<StyleOf<Value>>,
     ) -> Result<(), CoreFault>,
 }
 
@@ -46,7 +55,7 @@ pub struct RegionLinks {
     pub lower: fn(
         &Plan,
         crate::BodyLink,
-        Option<&'static crate::StyleUnit>,
+        Option<RegionStyles<'static>>,
         Option<&'static crate::ColumnLink>,
         Option<RegionTemplate>,
     ) -> Result<Box<dyn Any>, String>,
@@ -56,6 +65,8 @@ pub struct RegionLinks {
     pub descriptions: Option<&'static DescriptionMargins>,
     /// A plan whose regions are all conditional links no kept rows.
     pub kept: Option<crate::KeptLinks>,
+    /// A plan whose root has no list among other content links none.
+    pub beside: Option<crate::RootLists>,
 }
 
 /// The keyed forest also mounts static siblings between outer regions and their descendants.
@@ -78,7 +89,13 @@ pub(crate) fn in_forest(
     }
 }
 
-type CheckedBindings = alloc::collections::BTreeMap<(u8, u16, bool, u32, u32), Option<Field>>;
+/// A computed border also needs the authored edge ordinal to select its reader.
+pub(crate) fn computed_field(ordinal: u16, field: Field) -> Field {
+    match field {
+        Field::Style(p, written) => Field::border(ordinal, p, written).unwrap_or(field),
+        _ => field,
+    }
+}
 
 fn unread<const ROWS: u32>(b: &exact_plan::BindingsRow) -> bool {
     ROWS & crate::UNREAD_ROWS != 0
@@ -86,15 +103,33 @@ fn unread<const ROWS: u32>(b: &exact_plan::BindingsRow) -> bool {
         && super::support::unread_style::<ROWS>(b.id)
 }
 
+/// An authored test leaves a style it cannot read at its initial value.
 #[inline(always)]
 fn classify_binding<const LISTS: bool, const ROWS: u32>(
     p: &Plan,
     b: &exact_plan::BindingsRow,
-    unit: Option<&crate::StyleUnit>,
+    styles: Option<RegionStyles<'_>>,
     columns: Option<&'static crate::ColumnLink>,
-    checked: &core::cell::RefCell<CheckedBindings>,
 ) -> Result<Option<Field>, &'static str> {
-    if const { ROWS & crate::HIDDEN_TEXT != 0 } && crate::visibility::declaration(b) {
+    let field = classify_read::<LISTS, ROWS>(p, b, styles, columns);
+    #[cfg(not(exact_core_product))]
+    if b.kind == exact_plan::BindingKind::Style && columns.is_some_and(|c| c.authored) {
+        return Ok(field.unwrap_or(None));
+    }
+    field
+}
+
+#[inline(always)]
+fn classify_read<const LISTS: bool, const ROWS: u32>(
+    p: &Plan,
+    b: &exact_plan::BindingsRow,
+    styles: Option<RegionStyles<'_>>,
+    columns: Option<&'static crate::ColumnLink>,
+) -> Result<Option<Field>, &'static str> {
+    if const { ROWS & crate::HIDDEN_TEXT != 0 }
+        && crate::visibility::declaration(b)
+        && !columns.is_some_and(crate::ColumnLink::authored)
+    {
         return Ok(None);
     }
     let scalar = crate::code::Scan::scalar(&p.code_at(b.expr)).is_some();
@@ -103,11 +138,9 @@ fn classify_binding<const LISTS: bool, const ROWS: u32>(
             .then_some(None)
             .ok_or("regions.style-binding.computed");
     }
-    let key = (!scalar).then_some((b.kind as u8, b.id, b.written, b.expr.offset, b.expr.len));
-    if let Some(field) = key.and_then(|k| checked.borrow().get(&k).copied()) {
-        return Ok(field);
-    }
-    let result = (|| match crate::rule_of(b, columns) {
+    let unit = styles.map(|(unit, ..)| unit);
+    let column = styles.and_then(|(_, _, column)| column);
+    match crate::rule_of(b, columns) {
         Some(Lower::Metadata) => Ok(None),
         Some(Lower::ControlType) => {
             Ok(columns.and_then(|_| crate::theme::dynamic_control_field(p, b)))
@@ -116,55 +149,54 @@ fn classify_binding<const LISTS: bool, const ROWS: u32>(
             if scalar {
                 return Ok(None);
             }
-            unit.and_then(|unit| unit.prepare(p, b, true))
+            unit.and_then(|unit| unit.prepare(p, b, true, None, column))
                 .map(|_| rule.field(b.written))
                 .ok_or("regions.style-binding.computed")
         }
         Some(rule) => {
             let Some(mut f) = rule.field(b.written) else {
-                return if ROWS & crate::CONTROLS != 0 {
-                    Ok(None)
-                } else {
-                    Err("regions.arm-bindings")
-                };
+                return (ROWS & crate::CONTROLS != 0)
+                    .then_some(None)
+                    .ok_or("regions.arm-bindings");
             };
             if let Field::Style(property, _) = f {
                 if !scalar {
                     let closed = super::code::guarded_values::<ROWS>(p, b, |v| {
-                        crate::baked::region_value(p, b, property, &v, unit)
+                        crate::baked::region_value(p, b, property, &v, styles)
                     });
                     if closed.is_none()
                         && (super::code::guarded_values::<ROWS>(p, b, |_| Some(())).is_some()
-                            // Regional line heights read live values through the mounted table.
-                            || (property == exact_core::style_ir::StylePropId::LINE_HEIGHT
-                                && unit.and_then(|u| u.baked).is_none())
-                            || unit.and_then(|u| u.prepare(p, b, false)).is_none())
+                            || unit
+                                .and_then(|u| {
+                                    if property == exact_core::style_ir::StylePropId::LINE_HEIGHT {
+                                        u.region_height(p, b, column)
+                                    } else {
+                                        u.prepare(p, b, false, None, column)
+                                    }
+                                })
+                                .is_none())
                     {
                         return Err("regions.style-binding.computed");
                     }
-                    f = Field::border(b.id, property, b.written).unwrap_or(f);
+                    f = computed_field(b.id, f);
                 }
             }
             Ok(Some(f))
         }
         None if (p.surface == "terminal" || crate::IMAGE_NODES || ROWS & crate::IMAGES != 0)
-            && b.kind == exact_plan::BindingKind::Prop
-            && b.id == crate::vocab::PropId::ImageSource as u16 =>
+            && b.is_prop(crate::vocab::PropId::ImageSource) =>
         {
             Ok(Some(Field::String(
                 exact_core::scene_delta::StringProperty::ImageSource,
             )))
         }
         None if ROWS & crate::IMAGES != 0
-            && b.kind == exact_plan::BindingKind::Style
-            && matches!(
-                crate::vocab::StyleId::from_bit(u32::from(b.id)),
-                Some(S::Mode | S::Widows | S::Orphans)
-            ) =>
+            && matches!(b.style_id(), Some(S::Mode | S::Widows | S::Orphans)) =>
         {
             Ok(None)
         }
         None if LISTS && crate::lists::owned_option(b) => Ok(None),
+        None if crate::support::noted(b) => Ok(None),
         None if const { ROWS & crate::CONTROLS != 0 }
             && !crate::visibility::declaration(b)
             && !crate::style_selection::outline_binding(b) =>
@@ -172,65 +204,197 @@ fn classify_binding<const LISTS: bool, const ROWS: u32>(
             Ok(None)
         }
         None => Err("regions.arm-bindings"),
-    })()?;
-    if let Some(k) = key {
-        checked.borrow_mut().insert(k, result);
     }
-    Ok(result)
+}
+
+// Standalone iOS sessions use the dynamic engine even when their menus are fixed.
+pub(super) const LIVE_OPTIONS: bool =
+    cfg!(exact_live_options) || !cfg!(any(exact_core_product, target_os = "ios"));
+
+/// Selects, and groups in them, whose options can change without replacing the control.
+pub fn select_mounts(p: &Plan) -> impl Iterator<Item = NodesId> + '_ {
+    crate::mount_parents(p).filter(|&id| {
+        crate::sites::form_control(p, &p.node(id))
+            == Some(exact_core::layout_seam::LayoutKind::Select)
+            || option_group(p, &p.node(id))
+    })
+}
+
+/// Headings over the options of a select's menu.
+pub fn option_groups(p: &Plan) -> impl Iterator<Item = NodesId> + '_ {
+    nodes(p, option_group)
+}
+
+/// Options whose text holds a title and the line under it.
+pub fn option_lines(p: &Plan) -> impl Iterator<Item = NodesId> + '_ {
+    nodes(p, |p, n| {
+        option(p, n)
+            && n.bindings
+                .iter()
+                .any(|id| p.binding(id).is_prop(crate::vocab::PropId::Rows))
+    })
+}
+
+fn nodes(
+    p: &Plan,
+    test: fn(&Plan, &exact_plan::NodesRow) -> bool,
+) -> impl Iterator<Item = NodesId> + '_ {
+    let rows = (0..).map(NodesId).zip(p.nodes.iter());
+    rows.filter(move |(_, n)| test(p, n)).map(|(id, _)| id)
+}
+
+fn option(p: &Plan, n: &exact_plan::NodesRow) -> bool {
+    n.node_type == crate::vocab::NodeType::Text as u8
+        && crate::sites::literal_text(p, n, crate::vocab::PropId::SemanticTag) == Some("option")
+}
+
+fn option_group(p: &Plan, n: &exact_plan::NodesRow) -> bool {
+    n.node_type == crate::vocab::NodeType::View as u8
+        && crate::sites::literal_text(p, n, crate::vocab::PropId::SemanticTag) == Some("optgroup")
+}
+
+pub(super) fn check_options<const SELECT: u32>(
+    mounts: &crate::Mounts<'_, SELECT>,
+    admission: &mut crate::Admission,
+    site: &mut dyn FnMut(crate::AdmissionSite, &str),
+) {
+    let p = mounts.plan;
+    let mut refuse = |id, key| {
+        site(crate::AdmissionSite::Node(id), key);
+        admission.count_str(key, 1, false);
+    };
+    let selects: alloc::collections::BTreeSet<_> = select_mounts(p).collect();
+    if selects.is_empty() {
+        return;
+    }
+    // The outer interval can sit above the select. Check every attachment,
+    // including inactive arms and fills shared between component calls.
+    mounts.visit_children(|child, parent, _| {
+        if selects.contains(&parent) {
+            let n = p.node(child);
+            if !option(p, &n) && !option_group(p, &n) {
+                refuse(child, "select.child");
+            }
+        }
+    });
+}
+
+fn scopes<const ROWS: u32>(p: &Plan) -> Vec<exact_core_regions::template::ComponentScope> {
+    (ROWS & crate::COMPONENTS != 0)
+        .then(|| component_scopes(p))
+        .unwrap_or_default()
 }
 
 /// The template of a plan's regions. `ROWS` selects the bindings, layout kinds
 /// and component calls an arm can declare.
 pub(crate) fn shape<const LISTS: bool, const ROWS: u32>(
     p: &Plan,
-    unit: Option<&'static crate::StyleUnit>,
+    styles: Option<RegionStyles<'static>>,
     columns: Option<&'static crate::ColumnLink>,
 ) -> Result<Template, &'static str> {
-    let checked = core::cell::RefCell::new(CheckedBindings::new());
+    let slots = p.bindings.cacheable_len().min(64);
+    let checked = cell::LazyCell::new(move || cell::RefCell::new(BindingCache::new(slots)));
     Template::declared(
         p,
-        if const { ROWS & crate::COMPONENTS != 0 } {
-            component_scopes(p)
-        } else {
-            Vec::new()
+        scopes::<ROWS>(p),
+        (ROWS & crate::UNREAD_ROWS != 0).then_some(unread::<ROWS>),
+        selected_layout_kind::<LISTS, ROWS>,
+        move |p, b| {
+            checked.borrow_mut().get_or_insert_with(*b, || {
+                classify_binding::<LISTS, ROWS>(p, b, styles, columns)
+            })
         },
-        if const { ROWS & crate::UNREAD_ROWS != 0 } {
-            Some(unread::<ROWS>)
-        } else {
-            None
-        },
-        move |p, n| selected_layout_kind::<LISTS, ROWS>(p, n),
-        move |p, b| classify_binding::<LISTS, ROWS>(p, b, unit, columns, &checked),
     )
+}
+
+/// A region, component or slot can supply runs to a paragraph.
+pub fn paragraph_regions(p: &Plan) -> bool {
+    crate::mount_parents(p).any(|id| p.node(id).node_type == NodeType::Text as u8)
+}
+
+pub(super) fn reject(
+    id: NodesId,
+    admission: &mut Admission,
+    site: &mut dyn FnMut(AdmissionSite, &str),
+) {
+    site(AdmissionSite::Node(id), "regions.container");
+    admission.count_str("regions.container", 1, true);
+}
+
+pub(super) fn paragraphs<const ROWS: u32>(
+    p: &Plan,
+    admission: &mut Admission,
+    site: &mut dyn FnMut(AdmissionSite, &str),
+) {
+    let text = NodeType::Text as u8;
+    let paragraph = |id| p.node(id).node_type == text;
+    // An arm root can attach at multiple calls or slot outlets, even
+    // when the initial state selects a different arm.
+    let cache = (ROWS & crate::COMPONENTS != 0).then(Default::default);
+    let mounts = crate::Mounts::<ROWS> {
+        plan: p,
+        components: cache.as_ref(),
+    };
+    for (i, n) in p.nodes.iter().enumerate() {
+        if n.parent.is_none()
+            && n.arm.is_some()
+            && n.node_type != text
+            && !mounts
+                .ancestors_until(None, n.arm, Some(&paragraph), |_, _, _| true)
+                .is_empty()
+        {
+            reject(NodesId(i as u32), admission, site);
+        }
+    }
 }
 
 pub(super) fn check<const LISTS: bool, const ROWS: u32>(
     p: &Plan,
-    styles: Option<&crate::StyleUnit>,
+    styles: Option<&(
+        AdmissionHost,
+        crate::StyleUnit,
+        StyleOf<Value>,
+        Option<StyleColumn>,
+    )>,
     columns: Option<&'static crate::ColumnLink>,
 ) -> Result<(), &'static str> {
-    let checked = core::cell::RefCell::new(CheckedBindings::new());
+    // An update can introduce a select mount below the outer region's root.
+    if !LIVE_OPTIONS && select_mounts(p).next().is_some() {
+        return Err("select.options");
+    }
+    let uikit = matches!(styles, Some((AdmissionHost::UIKit, ..)));
+    let styles = styles.map(|(_, unit, read, column)| (unit, *read, *column));
+    let checked = cell::RefCell::new(BindingCache::new(p.bindings.cacheable_len()));
     Template::check(
         p,
-        if const { ROWS & crate::COMPONENTS != 0 } {
-            component_scopes(p)
-        } else {
-            Vec::new()
-        },
+        scopes::<ROWS>(p),
         |n| selected_layout_kind::<LISTS, ROWS>(p, n),
-        |b| classify_binding::<LISTS, ROWS>(p, b, styles, columns, &checked),
+        |b| {
+            // UIKit checks every filter at its declaration, where a refusal
+            // can name the binding even when several arms share it.
+            if uikit && b.is_style(S::Filter) {
+                return Ok(None);
+            }
+            checked.borrow_mut().get_or_insert_with(*b, || {
+                classify_binding::<LISTS, ROWS>(p, b, styles, columns)
+            })
+        },
     )
 }
 
 pub(super) fn lower<const ROWS: u32>(
     p: &Plan,
     body: crate::BodyLink,
-    styles: Option<&'static crate::StyleUnit>,
+    styles: Option<RegionStyles<'static>>,
     columns: Option<&'static crate::ColumnLink>,
     template: Option<RegionTemplate>,
 ) -> Result<Box<dyn Any>, String> {
     let template = template.unwrap_or(shape::<false, ROWS>)(p, styles, columns)?;
-    Ok(Box::new(template.lower_forest(p, body)?))
+    let forest = template.lower_forest(p, body)?;
+    if const { ROWS & crate::TIMERS != 0 } {
+        forest.scope_timed_arms(p);
+    }
+    Ok(Box::new(forest))
 }
 
 impl crate::RegionLinks {
@@ -239,6 +403,12 @@ impl crate::RegionLinks {
         return self.hostless_lists;
         #[cfg(exact_core_product)]
         false
+    }
+
+    /// Link the paragraph child check only for plans with inline regions.
+    pub const fn with_paragraphs<const ROWS: u32>(mut self) -> Self {
+        self.tree = crate::links::tree::<true, ROWS>();
+        self
     }
 
     /// Install the implied margins of fixed description tags on each region mount.
@@ -250,10 +420,18 @@ impl crate::RegionLinks {
         self
     }
 
+    /// Keep the rows of the root's lists that stand among other content.
+    pub const fn with_rows_beside(mut self) -> Self {
+        self.beside = Some(crate::links::ROOT_LISTS);
+        self
+    }
+
     /// Select the same regional features for admission and lowering.
     /// [`crate::tab_regions_with`] wraps the lowering to place panels.
     pub(crate) const fn with_rows<const ROWS: u32>(self) -> Self {
         Self {
+            beside: None,
+            tree: crate::links::tree::<false, ROWS>(),
             shape: check::<false, ROWS>,
             lower: lower::<ROWS>,
             ..self
@@ -262,6 +440,14 @@ impl crate::RegionLinks {
 }
 
 impl crate::Links {
+    pub fn region_styles<const SELECT: u32>(&self) -> Option<RegionStyles<'static>> {
+        Some((
+            self.styles?,
+            crate::baked::row_literals::<SELECT>()?,
+            self.style_column,
+        ))
+    }
+
     pub(super) fn selects_list_shape<const SELECT: u32>(&self, p: &Plan) -> bool {
         SELECT & self.property_mask & crate::LISTS != 0
             && p.nodes

@@ -226,8 +226,21 @@ struct Labels {
 }
 
 impl StyledPlatform for Labels {
+    #[cfg(exact_host_appkit)]
+    fn control_metrics(&self, kind: exact_schema::text::ControlSample, size: u32) -> [f32; 3] {
+        self.platform.control_metrics(kind, size)
+    }
+
     fn measure_single_line_field(&self, request: &Measurement<'_>) -> Metrics {
         self.platform.measure_single_line_field(request)
+    }
+
+    fn measure_field(&self, request: &Measurement<'_>) -> Metrics {
+        self.platform.measure_field(request)
+    }
+
+    fn measure_bare_field(&self, request: &Measurement<'_>) -> Metrics {
+        self.platform.measure_bare_field(request)
     }
 
     fn measure(&self, request: &Measurement<'_>) -> Metrics {
@@ -288,6 +301,20 @@ mod tests {
             }
         }
 
+        fn measure_field(&self, request: &Measurement<'_>) -> Metrics {
+            Metrics {
+                height: 23.,
+                ..self.measure(request)
+            }
+        }
+
+        fn measure_bare_field(&self, request: &Measurement<'_>) -> Metrics {
+            Metrics {
+                height: 24.,
+                ..self.measure(request)
+            }
+        }
+
         fn measure(&self, _: &Measurement<'_>) -> Metrics {
             self.0.set(self.0.get() + 1);
             Metrics {
@@ -298,20 +325,35 @@ mod tests {
         }
     }
 
+    fn label<'a>(runs: &'a [TextRun<'a>], width: AxisOffer) -> Measurement<'a> {
+        Measurement {
+            runs,
+            paragraph: Paragraph::initial(runs[0].style),
+            width,
+            height: AxisOffer::MaxContent,
+            atoms: Default::default(),
+            exclusions: &[],
+        }
+    }
+
+    fn measure_label(labels: &Labels, text: &str, family: u16, size: f32, width: AxisOffer) -> f32 {
+        let style = ResolvedStyle {
+            font_family: family,
+            font_size: size,
+            ..ResolvedStyle::initial()
+        };
+        labels
+            .measure(&label(&[TextRun::new(text, style)], width))
+            .width
+    }
+
     #[test]
     fn dynamic_links_alone_do_not_enable_reuse_without_a_list() {
         let plan = contract::compile("component Hello\n  view\n    text \"Hello\"\n").unwrap();
         let count = Rc::new(Cell::new(0));
         let platform = for_plan(Box::new(Counter(count.clone())), &plan);
-        let style = ResolvedStyle::initial();
-        let label = Measurement {
-            runs: &[TextRun::new("Hello", style)],
-            paragraph: Paragraph::initial(style),
-            width: AxisOffer::MaxContent,
-            height: AxisOffer::MaxContent,
-            atoms: Default::default(),
-            exclusions: &[],
-        };
+        let runs = [TextRun::new("Hello", ResolvedStyle::initial())];
+        let label = label(&runs, AxisOffer::MaxContent);
         platform.measure(&label);
         platform.measure(&label);
         assert_eq!(count.get(), 2, "enabled list caching for a plain label");
@@ -324,20 +366,15 @@ mod tests {
         let first = open();
         let style = ResolvedStyle::initial();
         let runs = [TextRun::new("Invoice", style)];
-        let mut r = Measurement {
-            runs: &runs,
-            paragraph: Paragraph::initial(style),
-            width: AxisOffer::Definite(70.),
-            height: AxisOffer::MaxContent,
-            atoms: Default::default(),
-            exclusions: &[],
-        };
+        let mut r = label(&runs, AxisOffer::Definite(70.));
         let value = |r: &Measurement<'_>| first.measure(r).width;
         assert_eq!(value(&r), 1.);
         assert_eq!(value(&r), 1., "remeasured identical replacement");
-        let separate = cached(Box::new(Counter(Rc::new(Cell::new(0)))));
+        let separate = cached(Box::new(Counter(Rc::default())));
         assert_eq!(separate.measure(&r).height, 12.);
         assert_eq!(separate.measure_single_line_field(&r).height, 22.);
+        assert_eq!(separate.measure_field(&r).height, 23.);
+        assert_eq!(separate.measure_bare_field(&r).height, 24.);
         assert_eq!(separate.measure(&r).height, 12.);
         assert_eq!(open().measure(&r).width, 2., "shared windows");
         r.width = AxisOffer::Definite(69.);
@@ -365,24 +402,9 @@ mod tests {
 
     #[test]
     fn seeded_style_collisions_evict_and_oversized_labels_bypass() {
-        let count = Rc::new(Cell::new(0));
-        let labels = cached(Box::new(Counter(count.clone())));
-        let measure = |text: &str, family: u16, size: f32| {
-            let style = ResolvedStyle {
-                font_family: family,
-                font_size: size,
-                ..ResolvedStyle::initial()
-            };
-            labels
-                .measure(&Measurement {
-                    runs: &[TextRun::new(text, style)],
-                    paragraph: Paragraph::initial(style),
-                    width: AxisOffer::MaxContent,
-                    height: AxisOffer::MaxContent,
-                    atoms: Default::default(),
-                    exclusions: &[],
-                })
-                .width
+        let labels = cached(Box::new(Counter(Rc::default())));
+        let measure = |text: &str, family, size| {
+            measure_label(&labels, text, family, size, AxisOffer::MaxContent)
         };
         // Font family is deliberately absent from the bucket hash.
         for family in 0..=WAYS as u16 {
@@ -399,29 +421,14 @@ mod tests {
 
     #[test]
     fn lazy_init_inline_vs_heap_labels_lru_promotion_and_paragraph_reclamation() {
-        let count = Rc::new(Cell::new(0));
-        let labels = cached(Box::new(Counter(count)));
+        let labels = cached(Box::new(Counter(Rc::default())));
         assert!(
             labels.cache.borrow().is_none(),
             "cache must remain unallocated before first measure"
         );
 
-        let measure_with = |text: &str, family: u16| {
-            let style = ResolvedStyle {
-                font_family: family,
-                font_size: 13.,
-                ..ResolvedStyle::initial()
-            };
-            labels
-                .measure(&Measurement {
-                    runs: &[TextRun::new(text, style)],
-                    paragraph: Paragraph::initial(style),
-                    width: AxisOffer::Definite(200.),
-                    height: AxisOffer::MaxContent,
-                    atoms: Default::default(),
-                    exclusions: &[],
-                })
-                .width
+        let measure_with = |text: &str, family| {
+            measure_label(&labels, text, family, 13., AxisOffer::Definite(200.))
         };
 
         let s22 = "é".repeat(INLINE_BYTES / 2);

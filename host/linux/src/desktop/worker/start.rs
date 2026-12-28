@@ -31,7 +31,7 @@ pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
     catalogue: vector::Catalogue,
     images: api::Images,
     font: text::Font,
-    channels: Channels,
+    mut channels: Channels,
     #[cfg(feature = "facts")] installed: Option<exact_core_plan::host_facts::DeliveryFacts>,
     #[cfg(feature = "activities")] activities: Option<Box<activity::Service>>,
 ) -> Result<(), String> {
@@ -47,6 +47,9 @@ pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
             Ok(Action::Size(w, h)) => break (w, h),
             // A sibling may finish a submission before this window maps.
             Ok(Action::Wake) => continue,
+            Ok(action @ (Action::Appearance(_) | Action::Screen(_))) => {
+                channels.seen.hear(&action);
+            }
             #[cfg(feature = "commands")]
             Ok(Action::Active(value)) => focused = value,
             #[cfg(feature = "commands")]
@@ -69,6 +72,19 @@ pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
         channels.entry.url(),
         |_: &mut exact_core_engine::CoreEngine| {},
     );
+    let (id, url, attach) = start;
+    let start = (id, url, |engine: &mut exact_core_engine::CoreEngine| {
+        // Attach after installing the store so the engine can share it across windows.
+        if let Some(store) = &channels.settings {
+            engine.set_root_settings(store.clone());
+        }
+        // The first requests can depend on what the window reports.
+        let now = engine.viewport_sample().preferences;
+        if let Some(next) = channels.seen.facts().news(now) {
+            engine.resize_preferences(next);
+        }
+        attach(engine);
+    });
     #[cfg(feature = "wall-clock")]
     let wall = wall::Clock::new(&plan)?;
     #[cfg(feature = "facts")]
@@ -98,7 +114,7 @@ pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
     #[cfg(feature = "clipboard")]
     let links = api::providers::links(&plan);
     #[cfg(not(feature = "clipboard"))]
-    let links = api::desktop_links();
+    let links = api::window_links(&plan);
     let symbol_size = font.row;
     #[cfg(feature = "commands")]
     let Some(turn) = ticket.enter()?
@@ -114,10 +130,20 @@ pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
         links,
         Box::new(measure.unwrap_or_else(|| font.measurer())),
     )?;
+    #[cfg(feature = "commands")]
+    if exact_core_plan::uses_range_frame(host.engine.plan()) {
+        let reader = native::ranges::reader(channels.frames.clone());
+        host.engine.read_ranges(reader);
+    }
     #[cfg(feature = "activities")]
     {
         host.activities = activities;
     }
+    #[cfg(feature = "event-streams")]
+    host.read_streams(crate::event_streams::Declared {
+        rows: std::mem::take(&mut channels.streams),
+        interrupt: |_| {},
+    });
     host.take_native_aim();
     // GTK may have replaced its requested size while the session opened.
     // Stop at the first other input and never wait for another allocation.

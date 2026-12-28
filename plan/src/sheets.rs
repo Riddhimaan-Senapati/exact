@@ -17,6 +17,46 @@ impl crate::RouteSheetOptionsRow {
 }
 
 impl Plan {
+    /// A compiler-owned viewport record. Its sole field names a zero-based split row.
+    pub const SPLIT_READ: &str = "@splitCollapsed";
+
+    /// A compiler-owned Boolean slot, true while the person has the pane of a split hidden. The
+    /// rest of its name is the zero-based split row.
+    pub const PANE_HIDDEN: &str = "@paneHidden:";
+
+    /// The row and the slot of every split, in an app that names a pane in one of the three calls.
+    pub fn pane_slots(&self) -> impl Iterator<Item = (usize, crate::SlotsId)> + '_ {
+        self.slots.iter().enumerate().filter_map(|(at, slot)| {
+            let split = self.str(slot.name).strip_prefix(Self::PANE_HIDDEN)?;
+            Some((split.parse().ok()?, crate::SlotsId(at as u32)))
+        })
+    }
+
+    /// Whether the app reads the collapse decision of any declared split.
+    pub fn reads_split(&self) -> bool {
+        self.resources
+            .iter()
+            .any(|r| self.str(self.type_(r.ty).name) == Self::SPLIT_READ)
+    }
+
+    /// A split query cannot grant a presenter access to other viewport fields.
+    pub fn split_source(&self, source: crate::StrId) -> bool {
+        if self.str(source) != "exactViewport" {
+            return false;
+        }
+        let mut found = false;
+        for r in self.resources.iter().filter(|r| r.source == source) {
+            if self.str(self.type_(r.ty).name) != Self::SPLIT_READ {
+                return false;
+            }
+            found = true;
+        }
+        found
+    }
+
+    /// Guidance for targets without a split reader.
+    pub const SPLIT_REMEDY: &str = "This host cannot read splitCollapsed. Use empty= for the initial detail or a host bridge for the split state.";
+
     /// The authored order is stable even when the host sorts the stops by height.
     pub fn sheet_stops(&self, route: &crate::RoutesRow) -> impl Iterator<Item = &str> {
         self.str(route.detents)
@@ -29,6 +69,39 @@ impl Plan {
         let mut stops = self.sheet_stops(route);
         let declared = stops.position(|s| s == word)?;
         (!stops.any(|s| s == word)).then_some(declared)
+    }
+
+    /// The stops of `route` that `words` names, a bit for each in declaration order. Zero stands
+    /// for every stop, also when the route has none of the words.
+    pub fn sheet_stop_set(&self, route: &crate::RoutesRow, words: &str) -> u32 {
+        let named = words
+            .split_ascii_whitespace()
+            .filter_map(|word| self.sheet_stop(route, word))
+            .fold(0, |set, i| set | 1u32.checked_shl(i as u32).unwrap_or(0));
+        let every = named.count_ones() as usize == self.sheet_stops(route).count();
+        if every {
+            0
+        } else {
+            named
+        }
+    }
+
+    /// Presentations and their optional widths in route order.
+    pub fn sheet_sizes(&self) -> impl Iterator<Item = (crate::RoutesId, bool, Option<f64>)> + '_ {
+        let mut widths = self.route_form_widths.iter().peekable();
+        self.route_sheet_sizes.iter().map(move |size| {
+            let width = widths.next_if(|w| w.route == size.route).map(|w| w.width);
+            (size.route, size.form, width)
+        })
+    }
+
+    /// The preferred logical position of a route by zero-based index.
+    pub fn sheet_placement(&self, route: usize) -> Option<&str> {
+        let i = self
+            .route_sheet_placements
+            .binary_search_by_key(&route, |r| r.route.0 as usize)
+            .ok()?;
+        Some(self.str(self.route_sheet_placements[i].placement))
     }
 
     pub(super) fn validate_sheet_routes(&self) -> Result<(), PlanError> {
@@ -63,6 +136,39 @@ impl Plan {
                     table: "route_sheet_sizes",
                     row: i as u32,
                     field: "route",
+                });
+            }
+        }
+        for (i, row) in self.route_sheet_placements.iter().enumerate() {
+            if !matches!(
+                self.str(row.placement),
+                "automatic" | "leading" | "center" | "trailing"
+            ) || !self.routes.get(row.route.0 as usize).is_some_and(|r| {
+                matches!(
+                    r.presentation,
+                    RoutePresentation::Sheet | RoutePresentation::ModalOnCompact
+                )
+            }) || i > 0 && self.route_sheet_placements[i - 1].route >= row.route
+                || self
+                    .route_inspectors
+                    .binary_search_by_key(&row.route, |r| r.route)
+                    .is_ok()
+            {
+                return Err(PlanError::BadReference {
+                    table: "route_sheet_placements",
+                    row: i as u32,
+                    field: "placement",
+                });
+            }
+        }
+        let mut forms = self.route_sheet_sizes.iter().filter(|s| s.form).peekable();
+        for (i, row) in self.route_form_widths.iter().enumerate() {
+            while forms.next_if(|s| s.route.0 < row.route.0).is_some() {}
+            if row.width <= 0. || forms.next_if(|s| s.route == row.route).is_none() {
+                return Err(PlanError::BadReference {
+                    table: "route_form_widths",
+                    row: i as u32,
+                    field: "width",
                 });
             }
         }

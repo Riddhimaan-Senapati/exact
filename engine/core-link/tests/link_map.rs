@@ -194,12 +194,6 @@ const FAMILIES: &[Family] = &[
         bound: None,
     },
     Family {
-        path: &["exact_core_plan", "computed", "control_ancestors"],
-        named: &[],
-        users: &["colour", "panel"],
-        bound: None,
-    },
-    Family {
         path: &["exact_core_plan", "baked", "mount_operands"],
         named: &[],
         users: &["style", "colour", "unread", "panel"],
@@ -343,6 +337,20 @@ const FAMILIES: &[Family] = &[
     },
     Family {
         path: &["exact_text_tables"],
+        named: &[],
+        users: &[],
+        bound: None,
+    },
+    // `normalize`, `foldAccents` and `isIdeographic` read their data by the call, and no
+    // product here makes one.
+    Family {
+        path: &["icu_normalizer"],
+        named: &[],
+        users: &[],
+        bound: None,
+    },
+    Family {
+        path: &["icu_properties"],
         named: &[],
         users: &[],
         bound: None,
@@ -615,6 +623,43 @@ fn workspace() -> PathBuf {
 #[path = "../../../tools/browser/cargo.rs"]
 mod cargo_artifacts;
 
+/// The plan's table groups have hundreds of combinations, each with a whole validator. A
+/// library that compiles them all spends minutes on code that every product then discards.
+#[test]
+#[ignore = "runs a nested build; the hourly row runs it"]
+fn libraries_compile_only_the_validators_that_a_constant_chooses() {
+    let run = |command: &mut Command| {
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{command:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let build = run(Command::new(env!("CARGO")).current_dir(workspace()).args([
+        "build",
+        "-p",
+        "exact-core-link",
+        "--message-format=json",
+    ]));
+    let count = |library: &str| {
+        let row = build
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .find(|row| row["reason"] == "compiler-artifact" && row["target"]["name"] == library)
+            .unwrap_or_else(|| panic!("Cargo did not report {library}"));
+        let files = row["filenames"].as_array().unwrap().iter();
+        let mut files = files.filter_map(|file| file.as_str());
+        let rlib = files.find(|file| file.ends_with(".rlib")).unwrap();
+        let symbols = run(Command::new("nm").args(["--defined-only", rlib]));
+        let validators = |line: &&str| line.contains("20validate_admitted_in");
+        symbols.lines().filter(validators).count()
+    };
+    let (plan, core_plan) = (count("exact_plan"), count("exact_core_plan"));
+    assert!(plan > 0, "exact-plan decodes every table for tools");
+    assert!(
+        plan + core_plan < 8,
+        "{plan} in exact-plan, {core_plan} in exact-core-plan"
+    );
+}
+
 /// Relink one example with a link map, run it on its plan and read the map.
 fn product(example: &str, plan: &[u8]) -> Map {
     product_in("exact-core-link", example, plan)
@@ -861,6 +906,29 @@ fn check_products(relink: bool) {
 fn step_held(map: &Map, step: &call_steps::Step) -> bool {
     let held = |module: &&str| map.family(&["exact_core_eval", module, step.name]) > 0;
     step.modules().iter().any(held)
+}
+
+#[test]
+#[ignore = "builds release products; the hourly row runs it"]
+fn regions_link_the_literal_parser_only_with_styles() {
+    let mut mismatches = Vec::new();
+    for product_plan in &PRODUCTS {
+        let plan = plan(product_plan.contract);
+        if plan.regions.is_empty() {
+            continue;
+        }
+        let name = product_plan.name;
+        let map = product(&format!("product_{name}"), &plan.encode());
+        let bytes = map.family(&["exact_core", "style_ir", "literal", "value_in"]);
+        let styled = exact_core_link::linked_styles(&plan).is_some();
+        if (bytes != 0) != styled {
+            mismatches.push((name, styled, bytes));
+        }
+    }
+    assert!(
+        mismatches.is_empty(),
+        "product, styled, parser bytes: {mismatches:?}"
+    );
 }
 
 /// The public keyed link brings both kept rows and the unread style predicate

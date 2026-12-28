@@ -7,6 +7,42 @@ fn links(entries: FieldEntries) -> (Vec<PathBuf>, String, String) {
 }
 
 #[test]
+fn only_a_submit_pad_with_a_possible_next_hint_needs_the_title() {
+    let numeric = r#"inputmode="numeric""#;
+    let next = r#"enterkeyhint="next" submit=advance"#;
+    let decimal = r#"inputmode="decimal""#;
+    let changing_hint = r#"enterkeyhint=(last ? "done" : "next") submit=advance"#;
+    let changing_code = r#"autocomplete=(last ? "off" : "one-time-code")"#;
+    let qualified_code = r#"autocomplete="section-pin ONE-TIME-CODE webauthn""#;
+    for (field, hints, autocomplete, expected) in [
+        (numeric, next, "", true),
+        (decimal, changing_hint, "", true),
+        (r#"type="number""#, next, "", true),
+        (numeric, r#"enterkeyhint="done" submit=advance"#, "", false),
+        (numeric, r#"enterkeyhint="next""#, "", false),
+        ("", next, "", false),
+        (numeric, next, r#"autocomplete="one-time-code""#, false),
+        (decimal, next, qualified_code, false),
+        (numeric, next, changing_code, true),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  state last = false
+  action advance:
+    last = true
+  view:
+    column:
+      input aria-label="Quantity" {field} {hints} {autocomplete}
+      input aria-label="Total" inputmode="decimal" submit=advance
+"#
+        ))
+        .unwrap();
+        let selected = crate::selection::next_on_pad(&plan);
+        assert_eq!(selected, expected, "{field} {hints} {autocomplete}");
+    }
+}
+
+#[test]
 fn uikit_focus_commands_bind_only_the_core_turn_and_revision_drains() {
     for (action, attribute, expected) in [
         ("focus(\"search\")", "", true),
@@ -61,10 +97,7 @@ fn secure_edits_and_submit_share_the_post_prefix() {
         let (_, header, swift) = links(FieldEntries {
             canvas,
             companion,
-            selected: Some(CapturedInputs {
-                clock: true,
-                shown: true,
-            }),
+            selected: Some(CapturedInputs::CLOCK_SHOWN),
             shown: true,
             submit: true,
             secure: true,
@@ -137,12 +170,68 @@ fn canvas_capture_requires_the_secure_field_and_shown_text() {
 
 #[test]
 fn date_picker_in_a_scroll_without_handlers_needs_shown_input() {
-    let plan = contract::compile(
-        "component App:\n  view:\n    scroll height=120:\n      input type=\"date\" aria-label=\"Due\"\n",
-    )
-    .unwrap();
-    let scroll = crate::selection::native(&plan, "Scroll");
-    assert!(scroll && plan.handlers.is_empty());
-    let captured = CapturedInputs::for_plan(&plan, false, scroll, false, false).unwrap();
-    assert!(captured.shown);
+    for kind in ["date", "time", "datetime-local"] {
+        let plan = contract::compile(&format!(
+            "component App:\n  view:\n    scroll height=120:\n      input type=\"{kind}\" aria-label=\"Due\"\n"
+        ))
+        .unwrap();
+        let scroll = crate::selection::native(&plan, "Scroll");
+        assert!(scroll && plan.handlers.is_empty());
+        let captured = CapturedInputs::for_plan(&plan, false, scroll, false, false).unwrap();
+        assert!(captured.shown, "{kind}");
+    }
+}
+
+#[test]
+fn a_split_links_its_divider_and_its_pane_choice_only_when_used() {
+    let bounds = " minPane=390 maxPane=610";
+    let plain = "chosen = true";
+    for (limits, command, resize, choice) in [
+        ("", plain, false, false),
+        (bounds, plain, true, false),
+        ("", r#"hidePane("library")"#, false, true),
+        (bounds, r#"showPane("library")"#, true, true),
+    ] {
+        let source = format!(
+            r#"routes nav:
+  library "/" split Library width=440{limits} empty=Empty:
+    article "/article" Article
+component App:
+  view:
+    main navigationKey=`${{top(nav).id}}`:
+      outlet
+component Library:
+  state chosen = false
+  action choose:
+    {command}
+  view:
+    link href="/article":
+      text "Article"
+    button "Choose" press=choose
+component Empty:
+  view:
+    text "Choose an article"
+component Article:
+  view:
+    text "Reading"
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        let mut hooks = crate::build::swift_hooks::SwiftHooks {
+            owner: crate::build::swift_hooks::owner_policy(&plan),
+            pane_choice: exact_apple_stamp::classify::unlinked_pane_choice(&plan).is_some(),
+            ..Default::default()
+        };
+        hooks.configure_window_hosts(&plan, true, false, false, false, false);
+        let mut sources = Vec::new();
+        hooks.attach_window_sources(&mut sources);
+        hooks.select_editors(false, false, &mut sources);
+        for (file, linked) in [
+            ("Inspector.swift", resize || choice),
+            ("SplitResize.swift", resize),
+            ("PaneChoice.swift", choice),
+        ] {
+            assert_eq!(sources.iter().any(|p| p.ends_with(file)), linked, "{file}");
+        }
+    }
 }

@@ -1,13 +1,11 @@
 //! Worker transport and clock C FFI entries (`LLP 1250.001`).
 use super::*;
 
-type Request = Work<WorkerCapability>;
+pub(super) type Request = exact_apple_session::CarrierRequest<Work<WorkerCapability>>;
 pub(super) type FixturesRx = Arc<(AtomicBool, Mutex<Option<Vec<u8>>>)>;
 
 pub(super) fn take_faults(rx: &FixturesRx) -> Option<Faults> {
-    if !rx.0.load(Ordering::Acquire) {
-        return None;
-    }
+    return_if!(!rx.0.load(Ordering::Acquire) => None);
     let bytes = {
         let mut g = rx.1.lock().unwrap();
         rx.0.store(false, Ordering::Release);
@@ -19,9 +17,7 @@ pub(super) fn take_faults(rx: &FixturesRx) -> Option<Faults> {
 
 worker_ffi! {
     unsafe fn exact_worker_fixtures(&mut s, bytes: *const u8, len: usize) -> bool {
-        if bytes.is_null() || len == 0 {
-            return false;
-        }
+        return_if!(bytes.is_null() || len == 0 => false);
         let data = slice::from_raw_parts(bytes, len).to_vec();
         *s.fixtures_rx.1.lock().unwrap() = Some(data);
         s.fixtures_rx.0.store(true, Ordering::Release);
@@ -52,9 +48,7 @@ impl WorkerSession {
                 if let Some(set) = &mut large {
                     return set.remove(&ticket);
                 }
-                let Some(i) = cancelled.iter().position(|&t| t == ticket) else {
-                    return false;
-                };
+                let_or_return!(Some(i) = cancelled.iter().position(|&t| t == ticket) => false);
                 let bit = 1 << i;
                 let first = taken & bit == 0;
                 taken |= bit;
@@ -64,13 +58,9 @@ impl WorkerSession {
                 .retain(|request| !take(request.capability.ticket));
             self.pending_replies.retain(|(capability, _)| {
                 #[cfg(exact_mac_modules)]
-                if capability.module.is_some() {
-                    return true;
-                }
+                return_if!(capability.module.is_some() => true);
                 #[cfg(exact_mac_calls)]
-                if capability.app_call.is_some() {
-                    return true;
-                }
+                return_if!(capability.app_call.is_some() => true);
                 !take(capability.ticket)
             });
             self.cancelled_queue
@@ -95,7 +85,7 @@ impl WorkerSession {
 pub unsafe extern "C" fn exact_worker_carrier_poll(
     raw: *mut c_void,
     context: *mut c_void,
-    start: extern "C" fn(*mut c_void, *mut c_void),
+    start: extern "C" fn(*mut c_void, *mut c_void, u32),
     abort: extern "C" fn(*mut c_void, u64),
 ) {
     let s = &mut *raw.cast::<WorkerSession>();
@@ -108,9 +98,15 @@ pub unsafe extern "C" fn exact_worker_carrier_poll(
     }
     trim_deque(&mut s.cancelled_queue);
     while let Some(request) = s.work_queue.pop_front() {
-        start(context, Box::into_raw(Box::new(request)).cast());
+        let limit = request.capability.limit;
+        start(context, into_request(request), limit);
     }
     trim_deque(&mut s.work_queue);
+}
+
+pub(super) fn into_request(mut work: Work<WorkerCapability>) -> *mut c_void {
+    let request = exact_apple_session::CarrierRequest(work.capability.picture.take(), work);
+    Box::into_raw(Box::new(request)).cast()
 }
 
 #[no_mangle]
@@ -122,7 +118,7 @@ pub unsafe extern "C" fn exact_worker_carrier_release(raw: *mut c_void) {
 
 #[no_mangle]
 pub unsafe extern "C" fn exact_worker_carrier_ticket(raw: *const c_void) -> u64 {
-    (*raw.cast::<Request>()).capability.ticket
+    (&*raw.cast::<Request>()).capability.ticket
 }
 
 request_bytes!(Request, exact_worker_carrier_url, url);
@@ -131,7 +127,7 @@ request_bytes!(Request, exact_worker_carrier_request_body, body);
 
 #[no_mangle]
 pub unsafe extern "C" fn exact_worker_carrier_header_count(raw: *const c_void) -> usize {
-    (*raw.cast::<Request>()).headers.len()
+    (&*raw.cast::<Request>()).headers.len()
 }
 
 request_header!(Request, exact_worker_carrier_header_name, 0);
@@ -236,9 +232,7 @@ pub unsafe extern "C" fn exact_worker_live_clock(
     raw: *mut c_void,
     now: unsafe extern "C" fn() -> f64,
 ) -> bool {
-    if raw.is_null() {
-        return false;
-    }
+    return_if!(raw.is_null() => false);
     let s = &mut *raw.cast::<WorkerSession>();
     let result = s.clock.lock().unwrap().set_host(now);
     match result {
@@ -252,6 +246,19 @@ pub unsafe extern "C" fn exact_worker_live_clock(
 
 worker_ffi! {
     /// # Safety
+    /// `read` accepts `host` on any thread until `release` has run.
+    #[cfg(any(exact_range_frames, not(exact_core_product)))]
+    unsafe fn exact_worker_read_ranges(
+        &session,
+        host: *mut c_void,
+        read: exact_apple_session::ReadRange,
+        release: unsafe extern "C" fn(*mut c_void),
+    ) {
+        let reader = exact_apple_session::ranges(host, read, release);
+        *session.ranges.lock().unwrap() = Some(Box::new(reader));
+    }
+
+    /// # Safety
     /// The caller exclusively owns this worker handle during the post.
     #[cfg(exact_wall_clock)]
     unsafe fn exact_worker_refresh_wall_clock(&mut session) -> bool {
@@ -264,6 +271,25 @@ worker_ffi! {
         }
     }
 
+    /// The worker publishes what changes, so main has nothing to take yet.
+    ///
+    /// # Safety
+    /// The caller exclusively owns this worker handle during the post.
+    #[cfg(any(exact_page, test))]
+    unsafe fn exact_worker_window_visibility(&mut session, focused: bool, hidden: bool) -> i32 {
+        match session.queue_signal(WorkerSignal::Page { focused, hidden }) {
+            Ok(_) => 0,
+            Err(error) => {
+                session.error = format!("window visibility refused ({error:?})");
+                -1
+            }
+        }
+    }
+
+    unsafe fn exact_worker_present_frames(&s, interval_ms: f64) -> bool {
+        s.queue_signal(WorkerSignal::Frames(interval_ms)).is_ok()
+    }
+
     unsafe fn exact_worker_deadline(
         &s,
         now: f64,
@@ -272,9 +298,7 @@ worker_ffi! {
         out_arm: *mut *mut ArmedDeadline,
     ) -> bool {
         let m = s.meta.0.lock().unwrap();
-        let Some(arm) = m.armed_deadline else {
-            return false;
-        };
+        let_or_return!(Some(arm) = m.armed_deadline => false);
         let (host_at, tol) = s.clock.lock().unwrap().project_deadline(arm.time, now);
         if !when.is_null() {
             *when = host_at;
@@ -297,9 +321,7 @@ worker_ffi! {
         if !ran.is_null() {
             *ran = false;
         }
-        if arm.is_null() {
-            return true;
-        }
+        return_if!(arm.is_null() => true);
         let engine_now = s.clock.lock().unwrap().to_engine_ms(now);
         let mut m = s.meta.0.lock().unwrap();
         let queued = s
@@ -340,12 +362,8 @@ pub unsafe extern "C" fn exact_worker_image_sizes_try(
     arena: *const u8,
     len: usize,
 ) -> i32 {
-    if n == 0 {
-        return 1;
-    }
-    if raw.is_null() {
-        return 0;
-    }
+    return_if!(n == 0 => 1);
+    return_if!(raw.is_null() => 0);
     let s = &mut *raw.cast::<WorkerSession>();
     let decoded = match exact_apple_session::decode_image_sizes(records, n, arena, len) {
         Ok(d) => d,

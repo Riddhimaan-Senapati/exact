@@ -12,10 +12,9 @@ use std::process::Command;
 pub(super) fn check_snapshot(
     tools: &Tools,
     req: &BuildRequest<'_>,
-    snapshot: &mut snapshot::Snapshot,
+    snapshot: &snapshot::Snapshot,
     roots: Option<&snapshot::PackageRoots>,
 ) -> Result<PathBuf, BuildError> {
-    snapshot.work.allow_ts_extensions = true;
     let stage = snapshot.path().canonicalize()?;
     let source = fs::read_to_string(snapshot::input(&stage, req.entry_file)?)?;
     fs::write(stage.join("app.contract.d.ts"), req.contract_dts)?;
@@ -56,8 +55,6 @@ struct BundleKey {
     contract_reads: BTreeMap<String, String>,
     types: String,
     exports: Vec<String>,
-    pick_files: bool,
-    save_file: bool,
     account: bool,
 }
 
@@ -83,12 +80,13 @@ fn staged_sources(root: &Path) -> std::io::Result<BTreeMap<PathBuf, [u8; 32]>> {
 
 /// Wrap a checked graph in the same per-login factory as named app.ts sources.
 pub fn account_esm<'a>(
+    tools: &Tools,
     entry: &str,
     files: impl IntoIterator<Item = (&'a str, &'a [u8])>,
+    maps: Option<&mut Vec<crate::SourceMap>>,
 ) -> Result<Vec<u8>, BuildError> {
-    let tools = Tools::resolve()?;
     let stage = tempfile::tempdir()?;
-    for (name, bytes) in files {
+    for (i, (name, bytes)) in files.into_iter().enumerate() {
         if !Path::new(name)
             .components()
             .all(|part| matches!(part, std::path::Component::Normal(_)))
@@ -97,29 +95,49 @@ pub fn account_esm<'a>(
         }
         let path = stage.path().join(name);
         fs::create_dir_all(path.parent().unwrap())?;
-        fs::write(path, bytes)?;
+        if let Some(inputs) = &maps {
+            let map = inputs
+                .get(i)
+                .ok_or_else(|| bundle_error("missing browser input map"))?;
+            let js = std::str::from_utf8(bytes).map_err(|e| bundle_error(e.to_string()))?;
+            crate::maps::stage(&path, js, map)?;
+        } else {
+            fs::write(path, bytes)?;
+        }
     }
-    let mut files = emit(Command::new(tools.bundler()), stage.path(), entry, true)?;
+    let mut files = emit(
+        Command::new(tools.bundler()),
+        stage.path(),
+        entry,
+        true,
+        maps.is_some(),
+    )?;
+    if let Some(inputs) = maps {
+        crate::maps::compose(
+            &stage.path().join("__exact_web/index.mjs.map"),
+            inputs,
+            true,
+        )?;
+    }
     files
         .remove("index.mjs")
         .ok_or_else(|| bundle_error("Missing account module"))
 }
 
-/// Bundle the source methods the web host calls. Account pages instantiate the graph per login.
+/// Bundle the source methods and file `handlers` that the web host calls. Account pages instantiate the graph per login.
 pub fn bundle_app_sources(
+    tools: &Tools,
     app: &Path,
     app_id: &str,
     settings: &BTreeMap<String, Option<String>>,
     contract_reads: &BTreeMap<String, String>,
     contract_dts: &str,
     expected_sources: &[String],
-    pick_files: bool,
-    save_file: bool,
+    handlers: &[&str],
     account: bool,
     cache: Option<&mut AppBundleCache>,
     mut observe: impl FnMut(&Path),
 ) -> Result<Files, BuildError> {
-    let tools = Tools::resolve()?;
     let mut types = contract_dts.to_owned();
     crate::define::declare_settings(&mut types, settings);
     types.push_str(include_str!("web-storage.d.ts"));
@@ -145,6 +163,8 @@ pub fn bundle_app_sources(
         observe(&path);
     }
     let mut snapshot = staged?;
+    let sources = expected_sources.iter().map(String::as_str);
+    let exports: Vec<_> = sources.chain(handlers.iter().copied()).collect();
     let pending = if let Some(cache) = cache {
         let key = BundleKey {
             app: app.to_owned(),
@@ -154,9 +174,7 @@ pub fn bundle_app_sources(
             settings: settings.clone(),
             contract_reads: contract_reads.clone(),
             types: types.clone(),
-            exports: expected_sources.to_vec(),
-            pick_files,
-            save_file,
+            exports: exports.iter().map(|name| name.to_string()).collect(),
             account,
         };
         if let Some((previous, files)) = cache.last.as_deref() {
@@ -171,18 +189,15 @@ pub fn bundle_app_sources(
     crate::define::check_settings(settings, &snapshot.work.env_reads, |key| {
         contract_reads.contains_key(key)
     })?;
-    let stage = check_snapshot(&tools, &req, &mut snapshot, Some(&roots))?;
+    let stage = check_snapshot(tools, &req, &mut snapshot, Some(&roots))?;
     if crate::local::enabled(&stage) {
         return Err(bundle_error(
             "Use the plain app.ts path for local package calls",
         ));
     }
     // An entry point retains all its exports. Re-export just the selected methods.
-    let exports = expected_sources
+    let exports = exports
         .iter()
-        .map(String::as_str)
-        .chain(pick_files.then_some("pickFiles"))
-        .chain(save_file.then_some("saveFile"))
         .map(|key| serde_json::json!(key).to_string())
         .collect::<Vec<_>>()
         .join(",");
@@ -206,7 +221,7 @@ pub fn bundle_app_sources(
         bundler.arg("--inject:./__exact_storage.mjs");
     }
     bundler.args(crate::define::setting_args(settings));
-    let files = emit(bundler, &stage, "__exact_entry.mjs", account)?;
+    let files = emit(bundler, &stage, "__exact_entry.mjs", account, false)?;
     if let Some((cache, key)) = pending {
         cache.last = Some(Box::new((key, files.clone())));
         cache.builds += 1;
@@ -219,7 +234,11 @@ fn emit(
     stage: &Path,
     entry: &str,
     account: bool,
+    source_map: bool,
 ) -> Result<Files, BuildError> {
+    if source_map {
+        bundler.args(["--sourcemap=external", "--sources-content=false"]);
+    }
     if account {
         // A fresh entry URL would still share its dependencies through the browser's
         // module map. Cache only the factory. Its body owns every module initializer.
@@ -252,13 +271,17 @@ fn emit(
         ])
         .arg(format!("--target={TARGET_ECMASCRIPT_EDITION}"))
         .env_remove("NODE_PATH")
-        .output()?;
+        .output()
+        .map_err(|error| crate::cannot_start(Path::new(bundler.get_program()), error))?;
     if !out.status.success() {
         return Err(bundle_error(String::from_utf8_lossy(&out.stderr).trim()));
     }
     let meta = crate::checked_metafile(stage)?;
     let mut files = BTreeMap::new();
     for path in meta.outputs.keys() {
+        if source_map && path == "__exact_web/index.mjs.map" {
+            continue;
+        }
         let name = path
             .strip_prefix("__exact_web/")
             .filter(|s| s.ends_with(".mjs"))

@@ -2,6 +2,9 @@ use super::*;
 use crate::{paint::Reader, vocab::StyleId};
 use exact_core::{style_ir::literal::Literal, CoreSession};
 
+#[path = "blur_tests.rs"]
+mod blur;
+
 fn plan(source: &str) -> Plan {
     Plan::decode(&contract::compile(source).unwrap().encode()).unwrap()
 }
@@ -34,16 +37,18 @@ fn preview_keeps_column_rotations_in_paint() {
     };
     let p = plan(
         r#"component App:
+  state angle = -12.5
   view:
     column rotate=0 testId="flat":
       column rotate="30deg" testId="turned":
         text "Hello" testId="hello"
+      column rotate=angle testId="tilted"
 "#,
     );
     let bounds = Constraints::new(320 * 64, 640 * 64);
     let session = boot_selected(&p, 1, bounds, "/", 0., preview).unwrap();
     assert!(session.target("hello").is_some());
-    for (name, degrees) in [("flat", 0.), ("turned", 30.)] {
+    for (name, degrees) in [("flat", 0.), ("turned", 30.), ("tilted", -12.5)] {
         let id = session.target(name).unwrap();
         let declaration = session.node_site(id).unwrap().0;
         let row = session.reader().get(id).unwrap();
@@ -59,11 +64,11 @@ fn preview_keeps_column_rotations_in_paint() {
     let ordinary = DYNAMIC
         .admit_on(AdmissionHost::Portable, &p, |_, _| {})
         .unwrap();
-    assert_eq!(ordinary.missing["style.rotate"], 2);
+    assert_eq!(ordinary.missing["style.rotate"], 3);
 
     for attr in ["rotate=angle", r#"gesture="pan" rotate="x 30deg""#] {
         let p = plan(&format!(
-            "component App:\n  state angle = 0\n  view:\n    column {attr}\n"
+            "component App:\n  state angle = \"0deg\"\n  view:\n    column {attr}\n"
         ));
         let report = preview.admit(&p).unwrap();
         assert!(report.missing.contains_key("value.style.rotate"), "{attr}");
@@ -91,7 +96,7 @@ fn paint_rows_isolate_choices_and_empty_declarations() {
     let [a, b] = sites.map(|site| core.reader().get(site).unwrap());
     let read = reader(&p, &paint, &core);
     let first = read.paint(1, &a, [0.; 2]).unwrap();
-    assert_eq!((first.scale, first.opacity), (Some(1.5), Some(0.25)));
+    assert_eq!((first.scale, first.opacity), (Some([1.5; 2]), Some(0.25)));
     assert_eq!(read.paint(66, &a, [0.; 2]).unwrap().opacity, Some(0.5));
     assert_eq!(read.paint(1, &b, [0.; 2]).unwrap().opacity, None);
     for id in [0, 2, 65, 130, u32::MAX] {
@@ -239,23 +244,6 @@ fn paint_rows_reuse_the_operation_range_for_repeated_guards() {
     let single = allocations(1);
     let repeated = allocations(512);
     assert!(repeated <= single + 2, "{single} vs {repeated}");
-}
-
-#[test]
-fn translation_borrows_the_plan_when_checking_for_paint() {
-    for (style, needs_session) in [("", false), (" opacity=0.5", true)] {
-        let mut p = plan(&format!("component App\n  view\n    view{style}\n"));
-        p.strings.push("x".repeat(128 * 1024));
-        let (_, bytes) = state::work_tests::allocation_work(|| {
-            let result = translate(&p, Constraints::new(640, 640), DYNAMIC);
-            if needs_session {
-                assert!(result.unwrap_err().contains("host style rows"));
-            } else {
-                result.unwrap();
-            }
-        });
-        assert!(bytes < 128 * 1024, "translation allocated {bytes} bytes");
-    }
 }
 
 #[test]
@@ -443,7 +431,7 @@ fn fixed_scale_read_does_not_shift_dynamic_opacity_choice_index() {
         if read_fixed_first {
             let empty = core.reader().get(site).unwrap();
             let first = reader(&p, &paint, &core).paint(1, &empty, [0.; 2]).unwrap();
-            assert_eq!(first.scale.map(f32::to_bits), Some(1.5f32.to_bits()));
+            assert_eq!(first.scale, Some([1.5; 2]));
             assert_eq!(first.background, [0x112233ff; 2]);
             let third = reader(&p, &paint, &core).paint(3, &empty, [0.; 2]).unwrap();
             assert_eq!(third.opacity, None);
@@ -482,9 +470,9 @@ fn fixed_scale_read_does_not_shift_dynamic_opacity_choice_index() {
         let r2 = read.paint(2, &a, [0.; 2]).unwrap();
         let r3 = read.paint(3, &b, [0.; 2]).unwrap();
         (
-            r1.scale.map(f32::to_bits),
+            r1.scale.map(|v| v.map(f32::to_bits)),
             r1.background,
-            r2.scale.map(f32::to_bits),
+            r2.scale.map(|v| v.map(f32::to_bits)),
             r2.opacity.map(f32::to_bits),
             r3.opacity.map(f32::to_bits),
         )
@@ -495,9 +483,9 @@ fn fixed_scale_read_does_not_shift_dynamic_opacity_choice_index() {
     assert_eq!(
         read_first,
         (
-            Some(1.5f32.to_bits()),
+            Some([1.5f32.to_bits(); 2]),
             [0x112233ff; 2],
-            Some(2.0f32.to_bits()),
+            Some([2.0f32.to_bits(); 2]),
             Some(0.375f32.to_bits()),
             Some(0.625f32.to_bits()),
         )
@@ -550,4 +538,274 @@ fn dynamic_colour_hits_borrow_the_lookup_text() {
         }
     });
     assert_eq!(hits, 0);
+}
+
+#[test]
+fn computed_position_checks_each_choice_before_selecting_stacking() {
+    let nested = |parent: &str, badge: &str| {
+        plan(&format!(
+            r#"component App:
+  state raised = false
+  view:
+    view position="relative":
+      view position={parent}:
+        view position={badge}
+      view
+"#
+        ))
+    };
+    let unlinked = Links {
+        property_mask: DYNAMIC.property_mask & !PAINT_ORDER,
+        ..DYNAMIC
+    };
+    let mixed = r#"(raised ? "absolute" : "static")"#;
+    let positioned = r#"(raised ? "relative" : "absolute")"#;
+    for (parent, badge, needed) in [
+        (r#""static""#, mixed, true),
+        (r#""static""#, positioned, true),
+        (r#""static""#, r#"(raised ? "sticky" : "sticky")"#, true),
+        (r#""static""#, r#"(raised ? "static" : "static")"#, false),
+        (r#""static""#, r#"(raised ? "static" : "relative")"#, true),
+        (r#""static""#, r#"(raised ? "static" : "sticky")"#, true),
+        (mixed, r#""relative""#, true),
+        (positioned, r#""absolute""#, false),
+        (r#""relative""#, mixed, false),
+    ] {
+        let p = nested(parent, badge);
+        let report = admit(&p).unwrap();
+        assert!(report.missing.is_empty(), "{:?}", report.missing);
+        assert_eq!(needs_paint_order(&report.used), needed, "{parent} {badge}");
+        let missing = unlinked.admit(&p).unwrap().missing;
+        assert_eq!(
+            missing
+                .get("layout.positioned-paint-order-unlinked")
+                .copied(),
+            needed.then_some(1),
+            "{parent} {badge}"
+        );
+    }
+    let ordered = plan("component App:\n  view:\n    column:\n      view order=1\n");
+    assert!(needs_paint_order(&admit(&ordered).unwrap().used));
+    let refused = unlinked.admit(&ordered).unwrap().missing;
+    assert!(refused.contains_key("layout.positioned-paint-order-unlinked"));
+}
+
+#[test]
+fn computed_position_checks_geometry_even_when_absolute_is_inactive() {
+    let p = plan(
+        r#"component App:
+  state raised = false
+  view:
+    view max-height=240:
+      view position=(raised ? "absolute" : "static")
+"#,
+    );
+    let missing = admit(&p).unwrap().missing;
+    let key = "layout.positioned-viewport-geometry";
+    assert_eq!(missing.get(key), Some(&1), "{missing:?}");
+}
+
+#[test]
+fn computed_position_with_an_open_domain_names_the_node() {
+    let badge = |value: &str, position: &str| {
+        plan(&format!(
+            r#"component App:
+  state mode = "static"
+  state up = false
+  action change(value: string):
+    mode = {value}
+  view:
+    view position="relative":
+      view:
+        view testId="badge" position={position}
+      view
+"#
+        ))
+    };
+    let mixed = r#"(up ? "static" : mode)"#;
+    let bound = badge(r#""absolute""#, mixed);
+    let report = admit(&bound).unwrap();
+    assert!(report.missing.is_empty());
+    assert!(needs_paint_order(&report.used));
+    let mut persisted = badge(r#""absolute""#, "mode");
+    assert!(admit(&persisted).unwrap().missing.is_empty());
+    persisted.slots[0].persist = true;
+    for p in [persisted, badge("value", "mode"), badge("value", mixed)] {
+        let mut sites = Vec::new();
+        let report = DYNAMIC
+            .admit_with_sites(&p, |site, key| {
+                if key == "style-binding.computed" {
+                    sites.push(site);
+                }
+            })
+            .unwrap();
+        assert_eq!(
+            report.missing.get("style-binding.computed"),
+            Some(&1),
+            "{report:?}"
+        );
+        assert!(
+            matches!(
+                sites.as_slice(),
+                [AdmissionSite::NodeBinding(exact_plan::NodesId(2), _)]
+            ),
+            "{sites:?}"
+        );
+    }
+}
+
+#[test]
+fn optional_display_and_computed_position_select_independent_readers() {
+    assert!(!links::positions(BOUND_STYLE | GUARD_CALLS));
+    let optional = r#"(match fixed { case some(h) => "flex", case none => "none" })"#;
+    let bound = r#"(fixed == none ? "static" : "relative")"#;
+    for display in [r#""flex""#, optional] {
+        for position in [r#""relative""#, bound] {
+            let p = plan(&format!(
+                r#"component App:
+  state fixed = some(24)
+  action hide:
+    fixed = none
+  view:
+    view display={display} position={position}
+"#
+            ));
+            let product = Links {
+                property_mask: optional_displays(&p) | (position_choices(&p) & POSITION_CHOICES),
+                product: Some(&Product {
+                    flex: true,
+                    grid: false,
+                    buttons: false,
+                    bound_edges: &[],
+                }),
+                ..DYNAMIC
+            };
+            let selection = product.selection();
+            assert_eq!(selection & OPTIONAL_DISPLAY != 0, display == optional);
+            assert_eq!(links::positions(selection), position == bound);
+            assert_ne!(selection & STYLE_MASK, 0);
+        }
+    }
+}
+
+#[test]
+fn unreadable_paint_names_the_binding_at_open_and_on_a_later_mount() {
+    let source = r#"keyframes wiggle:
+  from rotate="0deg"
+  to rotate="10deg"
+
+component App:
+  state open = false
+  state delay = 1200
+  state prefix = "0."
+  action show:
+    open = true
+  view:
+    main:
+      if open:
+        view PAINT
+"#;
+    // The product has a dynamic paint reader, but no entry for the computed string.
+    let links = Links {
+        native: Some(
+            &const {
+                let mut tables = native_tables::NativeTables::DYNAMIC;
+                tables.host = Some(AdmissionHost::AndroidCanvas);
+                tables
+            },
+        ),
+        styles: Some(
+            &const {
+                StyleUnit {
+                    parse: parse_scalar_open_with::<false>,
+                    bind: Some(bind_painted_style),
+                    ..*DYNAMIC.styles.unwrap()
+                }
+            },
+        ),
+        ..DYNAMIC
+    };
+    let space = Constraints::new(320 * 64, 640 * 64);
+    let open = |p: &Plan| boot_selected(p, 1, space, "/", 0., links);
+    let no_reader = Links {
+        native: links.native,
+        styles: Some(
+            &const {
+                StyleUnit {
+                    paint: Some(&paint::BOUND),
+                    ..*DYNAMIC.styles.unwrap()
+                }
+            },
+        ),
+        ..DYNAMIC
+    };
+    for (attr, name) in [
+        ("animation=`wiggle 5s ${delay}ms`", "animation"),
+        (
+            "background-image=`linear-gradient(${delay}deg, red, blue)`",
+            "background-image",
+        ),
+        ("z-index=`${prefix}${delay}`", "z-index"),
+        ("border-width=`0.${delay}`", "border-width-top"),
+    ] {
+        let source = source.replace("PAINT", attr);
+        let list = source
+            .replace("state open", "state rows = [1]\n  state open")
+            .replace("view ", "list:\n          for item in rows key=item:\n            row:\n              view ");
+        for source in [source, list] {
+            let hidden = plan(&source);
+            if matches!(name, "animation" | "background-image") {
+                let missing = no_reader.admit(&hidden).unwrap().missing;
+                assert_eq!(
+                    missing.get(&format!("{name}.unreadable")),
+                    Some(&1),
+                    "{missing:?}"
+                );
+            }
+            let prefix = format!("Invalid `{name}` binding ");
+            let visible = plan(&source.replace("open = false", "open = true"));
+            let reason = open(&visible).err().expect("first publication must fail");
+            assert!(reason.starts_with(&prefix), "{name}: {reason}");
+            let mut session = open(&hidden).unwrap();
+            let epoch = session.reader().epoch();
+            for _ in 0..2 {
+                let error = session.action(exact_plan::ActionsId(0), &[]).unwrap_err();
+                let ActionError::MalformedStyle { binding } = error else {
+                    panic!("{name}: {error:?}")
+                };
+                assert!(style_refusal(&hidden, binding).starts_with(&prefix));
+                assert_eq!(session.reader().epoch(), epoch);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_slider_keeps_the_current_symbol_level_inline() {
+    let p = plan(
+        r#"component App:
+  state level = 0
+  action toggle:
+    level = 1 - level
+  view:
+    image "symbol:sf/wifi" alt="Wi-Fi" -exact-symbol-value=level
+"#,
+    );
+    let paint = rows(&p).unwrap();
+    let image = p
+        .nodes
+        .iter()
+        .position(|n| crate::sites::node_bindings(&p, &n).any(|b| b.is_style(StyleId::SymbolValue)))
+        .unwrap() as u32;
+    let choice = |value| paint.choice_index(&p, image, StyleId::SymbolValue as u16, &value);
+    for n in [0., 0.375, 1., -0.] {
+        assert_eq!(
+            choice(Value::Number(n)),
+            Some((n as f32).abs().to_bits() + 1)
+        );
+    }
+    assert_eq!(choice(Value::str("none")), Some(0));
+    for n in [-0.1, 1.1, f64::NAN] {
+        assert_eq!(choice(Value::Number(n)), None);
+    }
 }

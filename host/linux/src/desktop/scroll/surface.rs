@@ -111,15 +111,22 @@ fn plain(c: &Control) -> bool {
         && c.material.is_none()
         && c.port.is_none()
         && c.meta.opacity == 1.
+        && !c.meta.mouse_press
         && !c.meta.has_hover
+        && !layers::hears_pointer(&c.meta)
+        && inline::parts(c).is_none()
+        && !layers::asks_context(&c.meta)
         && !c.meta.has_gesture
         && !c.meta.has_key
         && !c.meta.height_owner
         && !c.meta.height_drag
         && c.meta.popover.is_none()
+        && c.meta.interest.is_none()
+        && c.meta.described_by.is_none()
+        && c.meta.widget.is_none()
         && !c.meta.toggle
         && !c.meta.pointer_ignored
-        && !c.meta.negative_tab_index
+        && !c.meta.negative_tab_index()
         && !c.meta.retain_focus
         && c.meta.href.is_none()
         && c.meta.translation.is_none()
@@ -131,7 +138,7 @@ fn plain(c: &Control) -> bool {
         && !c.meta.role_log
 }
 
-#[cfg(all(feature = "wayland-desktop", not(feature = "commands")))]
+#[cfg(feature = "wayland-desktop")]
 pub(in crate::desktop) fn matches_template(
     owner: Target,
     program: &Snapshot,
@@ -167,6 +174,7 @@ fn eligible(owner: Target, controls: &[Control]) -> bool {
             || !plain(button)
             || button.rect != crate::Rect::new(0, 0, w, h)
             || button.runs.len() != 1
+            || button.runs[0].decoration & text::COLOURED != 0
             || !native::plain_caption(button)
             || !native::solid(button).is_some_and(|rgba| rgba & 255 == 255)
         {
@@ -372,9 +380,9 @@ impl Layer {
                 continue;
             }
             let item = old.remove(&y).unwrap_or_else(|| {
-                let (row, button) = s
-                    .mounts
-                    .reveal(data.rows[i].name(), first.rect.w, data.height);
+                let (row, button) =
+                    s.mounts
+                        .reveal(data.rows.at(i).name(), first.rect.w, data.height);
                 let weak = self.downgrade();
                 let data = data.clone();
                 let signal = button.connect_clicked(move |_| {
@@ -787,7 +795,7 @@ impl Surface {
                 let pair = current.as_ref().and_then(|_| batch.pair_at(r.y));
                 (
                     r,
-                    &p.rows[i].caption,
+                    p.rows.at(i).caption,
                     p.fill(i),
                     rows[1].runs[0].whole(),
                     pair,
@@ -804,7 +812,7 @@ impl Surface {
                 let c = &pair[1];
                 (
                     r,
-                    &c.title,
+                    c.title.as_str(),
                     c.background.unwrap().background_light,
                     c.runs[0],
                     Some(pair),
@@ -828,7 +836,7 @@ impl Surface {
                     title: String::new(),
                 }
             });
-            if &slot.title != caption || slot.run != run {
+            if slot.title != caption || slot.run != run {
                 if batch.program.is_none() {
                     let attrs = self
                         .sources
@@ -840,7 +848,7 @@ impl Surface {
                 }
                 slot.layout.set_text(caption);
                 slot.run = run;
-                slot.title.clone_from(caption);
+                caption.clone_into(&mut slot.title);
             }
             text::draw_caption(snapshot, r, &slot.layout, &ink);
         }

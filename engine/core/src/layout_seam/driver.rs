@@ -14,6 +14,9 @@ pub struct ViewRegions {
     pub measured_edges: u16,
     pub generation: u32,
     pub measured: Option<alloc::rc::Rc<[[i32; 4]; 4]>>,
+    /// Whether rows keep to the readable content guide of this view, and the insets of the guide.
+    pub reads_guide: bool,
+    pub guide: Option<[i32; 4]>,
 }
 
 /// A mounted measurement can wait for publication while the style changes.
@@ -22,6 +25,7 @@ pub struct ViewReport {
     pub generation: u32,
     pub edges: u16,
     pub bands: Option<[[i32; 4]; 4]>,
+    pub guide: Option<[i32; 4]>,
 }
 
 impl ViewRegions {
@@ -51,30 +55,146 @@ pub struct OwnerBlock {
     pub reserved: u8,
     /// Physical left and right system minimums, independent of the safe band.
     pub minimum_margins: Option<[i32; 2]>,
+    /// Opening gap before the first headerless grouped card, in layout units.
+    pub first_section_top: i32,
+    /// The route's named title scroller. Without one, follow the first child at each level.
+    pub title_scroll: Option<SlotId>,
     /// A local list margin lets the list consume the distance to the controller edge.
     pub grouped_card_floor: Option<i32>,
     /// Physical regions for this allocation, in the document region order.
     pub regions: Option<[[i32; 4]; 5]>,
 }
 
-impl OwnerBlock {
-    /// Safe edges and a docked keyboard can cover the same bottom band.
-    pub fn clearance(&self) -> [i32; 4] {
-        let mut edges = core::array::from_fn(|i| {
-            if self.reserved & (1 << i) != 0 {
-                self.band[i]
-            } else {
-                0
+/// Distances from one reader to the reserving boxes between it and its
+/// controller or scroll view. An ordinary path allocates nothing.
+#[derive(Default)]
+pub struct PaddingPath(alloc::vec::Vec<([i64; 2], Constraints, [i32; 4])>);
+
+impl PaddingPath {
+    pub fn push(&mut self, offset: [i64; 2], width: i32, height: i32, edges: [i32; 4]) {
+        self.0.push((offset, Constraints { width, height }, edges));
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// A scroll surface consumes the outer band. A reservation below
+    /// that surface still contributes to its own descendants.
+    pub fn observed(
+        self,
+        owner: Option<OwnerBlock>,
+        consumed: bool,
+        [x, y, w, h]: [i64; 4],
+    ) -> Option<[i32; 4]> {
+        let outer = owner.filter(|_| !consumed).map(|o| (o, x, y));
+        self.resolve(outer)
+            .map(|(local, left, top)| local.overlap(left, top, w, h))
+            .or_else(|| owner.map(|_| [0; 4]))
+    }
+
+    /// Project incoming bands into each box before adding its own reservation.
+    /// The reader keeps its controller coordinates for geometry and native guides.
+    pub fn resolve(self, outer: Option<(OwnerBlock, i64, i64)>) -> Option<(OwnerBlock, i64, i64)> {
+        let mut result = outer;
+        for ([x, y], size, edges) in self.0.into_iter().rev() {
+            let mut band = result.map_or([0; 4], |(owner, left, top)| {
+                let (w, h) = (i64::from(size.width), i64::from(size.height));
+                owner.overlap(left - x, top - y, w, h)
+            });
+            for (depth, edge) in band.iter_mut().zip(edges) {
+                *depth = depth.saturating_add(edge).max(0);
             }
-        });
-        if self.reserved & 16 != 0 {
-            let keys = self
-                .keyboard
-                .unwrap_or_default()
-                .min(self.size.height - edges[0]);
-            edges[2] = edges[2].max(keys);
+            let local = OwnerBlock {
+                size,
+                band,
+                reserved: 15,
+                ..Default::default()
+            };
+            result = Some((local, x, y));
         }
-        edges
+        result
+    }
+}
+
+impl OwnerBlock {
+    pub fn with_title_scroll(mut self, scroll: Option<SlotId>) -> Self {
+        self.title_scroll = scroll.filter(|_| self.first_section_top == 0);
+        self
+    }
+
+    pub const GROUPED_GAP: i32 = 35 * 64;
+
+    /// Only the title scroller omits the ordinary grouped section gap (LLP 1263 R115).
+    pub fn section_top(&self, port: SlotId, automatic: bool) -> i32 {
+        if self.first_section_top == 0 && !self.title_scroll.map_or(automatic, |id| id == port) {
+            Self::GROUPED_GAP
+        } else {
+            self.first_section_top
+        }
+    }
+
+    /// The same bottom band can be reserved by the safe area and the keyboard.
+    pub fn reserved_depth(&self, edge: usize, ignored: u16) -> i32 {
+        self.depth(edge, ignored, self.keyboard.unwrap_or_default())
+    }
+
+    fn depth(&self, edge: usize, ignored: u16, keyboard: i32) -> i32 {
+        let bits = u16::from(self.reserved) & !ignored;
+        let safe = if bits & (1 << edge) != 0 {
+            self.band[edge]
+        } else {
+            0
+        };
+        if edge == 2 && bits & 16 != 0 {
+            safe.max(keyboard)
+        } else {
+            safe
+        }
+    }
+
+    pub fn clearance(&self) -> [i32; 4] {
+        // A docked keyboard can cover the remaining height of a short pane.
+        let height = self.size.height - self.reserved_depth(0, 0);
+        let keyboard = self.keyboard.unwrap_or_default().min(height);
+        core::array::from_fn(|i| self.depth(i, 0, keyboard))
+    }
+
+    /// The port reaches back through clearance paid to the controller.
+    /// Padding internal to a descendant leaves the keyboard gap unchanged.
+    pub fn port_terms(
+        &self,
+        [x, y, w, h]: [i64; 4],
+        mut overlap: [i32; 4],
+        ignored: u8,
+        consumed: bool,
+    ) -> ([i32; 4], [i32; 4], i64, Option<i32>) {
+        for (edge, depth) in overlap.iter_mut().enumerate() {
+            if ignored & (1 << edge) != 0 {
+                *depth = 0;
+            }
+        }
+        if consumed {
+            return (overlap, [0; 4], i64::MAX, None);
+        }
+        let gaps = self.gaps(x, y, w, h);
+        let mut reach = [0; 4];
+        for (i, gap) in gaps.into_iter().enumerate() {
+            if !self.cover && gap == i64::from(self.band[i]) {
+                reach[i] = self.band[i];
+            }
+        }
+        let gap = (gaps[2] - i64::from(reach[2])).max(0);
+        (overlap, reach, gap, self.keyboard)
+    }
+
+    pub fn gaps(&self, x: i64, y: i64, width: i64, height: i64) -> [i64; 4] {
+        [
+            y,
+            i64::from(self.size.width) - x - width,
+            i64::from(self.size.height) - y - height,
+            x,
+        ]
     }
 
     /// A box reaching beyond the allocation observes at most the full band.
@@ -90,12 +210,7 @@ impl OwnerBlock {
         width: i64,
         height: i64,
     ) -> [i32; 4] {
-        let gaps = [
-            y,
-            i64::from(self.size.width) - x - width,
-            i64::from(self.size.height) - y - height,
-            x,
-        ];
+        let gaps = self.gaps(x, y, width, height);
         for (depth, gap) in band.iter_mut().zip(gaps) {
             *depth = (i64::from(*depth) - gap.max(0)).max(0) as i32;
         }
@@ -126,7 +241,6 @@ impl OwnerBlock {
 pub enum LayoutRefusalKey {
     GridTrackLimit,
     WritingMode,
-    PositionedBlockAlignment,
     UnlinkedFlex,
     UnlinkedGrid,
     UnlinkedInline,
@@ -140,15 +254,39 @@ pub enum LayoutRefusalKey {
     /// A font size outside its range, or an `em` length past the coordinates.
     FontRange,
     ReverseScroll,
+    #[cfg(exact_layout_diagnostics)]
+    UnstableInsets,
 }
 impl LayoutRefusalKey {
-    const KEYS: [(Self, &'static str); 15] = [
+    // Mobile release builds keep the same rollback without linking the diagnostic.
+    #[cfg(exact_layout_diagnostics)]
+    pub const UNSTABLE_INSETS: CoreFault = CoreFault::LayoutRefused(Self::UnstableInsets);
+    #[cfg(not(exact_layout_diagnostics))]
+    pub const UNSTABLE_INSETS: CoreFault = CoreFault::InvalidPlan;
+
+    /// What the author does about the refusal.
+    pub fn fix(self) -> &'static str {
+        match self {
+            Self::GridTrackLimit => "limit the grid to 4,096 tracks per axis",
+            Self::ReverseScroll => "put the reversed row or column inside the scroll container",
+            #[cfg(exact_layout_diagnostics)]
+            Self::UnstableInsets => "Layout did not settle. If a local inset moves the box that reads it, use the inset as padding on a stationary parent.",
+            Self::FontRange => "keep each font size at or under 3,355,443 points",
+            _ => "repair the plan or launch URL, or regenerate its evaluator links",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        Self::KEYS[self as usize].1
+    }
+    /// The refusal a key names.
+    pub fn named(key: &str) -> Option<Self> {
+        Self::KEYS.iter().find(|&&(_, s)| s == key).map(|&(k, _)| k)
+    }
+
+    const KEYS: &'static [(Self, &'static str)] = &[
         (Self::GridTrackLimit, "layout.grid-track-limit"),
         (Self::WritingMode, "layout.writing-mode"),
-        (
-            Self::PositionedBlockAlignment,
-            "layout.positioned-block-alignment",
-        ),
         (Self::UnlinkedFlex, "layout.solver.flex"),
         (Self::UnlinkedGrid, "layout.solver.grid"),
         (Self::UnlinkedInline, "layout.solver.inline"),
@@ -161,23 +299,9 @@ impl LayoutRefusalKey {
         (Self::Node, "layout.node"),
         (Self::FontRange, "layout.font-range"),
         (Self::ReverseScroll, "layout.reverse-scroll"),
+        #[cfg(exact_layout_diagnostics)]
+        (Self::UnstableInsets, "layout.unstable-insets"),
     ];
-    pub fn key(self) -> &'static str {
-        Self::KEYS[self as usize].1
-    }
-    /// What the author does about the refusal.
-    pub fn fix(self) -> &'static str {
-        match self {
-            Self::GridTrackLimit => "limit the grid to 4,096 tracks per axis",
-            Self::ReverseScroll => "put the reversed row or column inside the scroll container",
-            Self::FontRange => "keep each font size at or under 3,355,443 points",
-            _ => "repair the plan or launch URL, or regenerate its evaluator links",
-        }
-    }
-    /// The refusal a key names.
-    pub fn named(key: &str) -> Option<Self> {
-        Self::KEYS.iter().find(|&&(_, s)| s == key).map(|&(k, _)| k)
-    }
 }
 
 /// Scrollport and scrollable extent in 1/64 px units from the solver's `ScrollGeometry`.
@@ -195,21 +319,26 @@ pub struct ScrollBounds {
 }
 
 impl super::LayoutRow {
-    pub(super) fn scroll_flags(&self) -> u8 {
+    pub(super) fn edge_flags(&self, style: &ComputedStyle) -> u8 {
+        use crate::style_ir::{StylePropId, StyleValue};
         let present = matches!(
             self.interior.as_deref(),
             Some([super::LayoutInterior::Scroll(_)])
         );
         let mut flags = u8::from(present) << 1;
         if self.kind == LayoutKind::Scroll {
-            use crate::style_ir::{StylePropId, StyleValue};
-            if self.style.get().horizontal_scroll() {
+            if style.horizontal_scroll() {
                 flags |= super::HORIZONTAL_SCROLL;
             }
-            if let Some(StyleValue::Keyword(width)) =
-                self.style.get().extension(StylePropId::SCROLLBAR_WIDTH)
+            if let Some(StyleValue::Keyword(width)) = style.extension(StylePropId::SCROLLBAR_WIDTH)
             {
                 flags |= (width as u8) << 4;
+            }
+            #[cfg(exact_host_appkit)]
+            if let Some(StyleValue::Keyword(value)) =
+                style.extension(StylePropId::OVERSCROLL_BEHAVIOR_Y)
+            {
+                flags |= (value as u8) << 2;
             }
         }
         flags
@@ -219,7 +348,7 @@ impl super::LayoutRow {
 impl super::Extended {
     /// A box without its own scroll geometry is its own port.
     pub fn scroll(&self) -> Option<ScrollBounds> {
-        (self.scroll_flags & 2 != 0).then_some(self.bounds)
+        (self.edge_flags & 2 != 0).then_some(self.bounds)
     }
 
     pub(super) fn field_margin_units(&self) -> [i32; 2] {
@@ -239,18 +368,22 @@ impl super::Extended {
         (self.scroll().is_none() && edges != [0; 4]).then(|| edges.map(super::points))
     }
 
+    pub fn overscroll_y(&self) -> u8 {
+        (self.edge_flags & super::OVERSCROLL_Y) >> 2
+    }
+
     pub fn scrollbar_width(&self) -> u8 {
-        (self.scroll_flags >> 4) & 3
+        (self.edge_flags >> 4) & 3
     }
 
     pub fn horizontal_scroll(&self) -> bool {
-        self.scroll_flags & super::HORIZONTAL_SCROLL != 0
+        self.edge_flags & super::HORIZONTAL_SCROLL != 0
     }
 
     #[cfg(test)]
     pub(crate) fn clear_scroll(&mut self) {
         if self.scroll().is_some() {
-            self.scroll_flags &= !2;
+            self.edge_flags &= !2;
             self.bounds = ScrollBounds::default();
         }
     }
@@ -284,6 +417,9 @@ pub struct LayoutDelta {
     /// A measured leaf's first baseline from its content top, as the host measured
     /// it; zero for any other box. The box's `baseline` is held inside its height.
     pub first_line: i32,
+    /// The size a text shrank to in its box (`text-fit`), in 1/64 px; zero at its own size.
+    #[cfg(exact_text_fit)]
+    pub shrunk: i32,
     pub participates: bool,
     pub interior: Option<LayoutInterior>,
 }
@@ -309,12 +445,50 @@ pub type LayoutFlush<'a> =
 /// A closing host keeps polling this queue until it reports that storage is empty.
 pub type LayoutRetirement = Box<dyn FnMut() -> bool>;
 
+/// A reader that changed its computed layout on the final pass. Depths are
+/// top, right, bottom, left and keyboard clearance in layout units.
+pub type InsetChange = (SlotId, usize, i32, i32);
+
+/// The box whose solver refused last, its refusal, and the solver's words if it has any.
+pub type RefusedBox = (SlotId, CoreFault, &'static str);
+
+// The session, driver and host share the core's diagnostic selection.
+#[cfg(exact_layout_diagnostics)]
+#[derive(Default)]
+pub struct InsetChanges {
+    pub reads: u8,
+    pub changes: alloc::vec::Vec<InsetChange>,
+}
+#[cfg(not(exact_layout_diagnostics))]
+pub type InsetChanges = ();
+
+#[cfg(exact_layout_diagnostics)]
+#[macro_export]
+macro_rules! layout_diagnostics {
+    ($($body:tt)*) => { $($body)* };
+}
+#[cfg(not(exact_layout_diagnostics))]
+#[macro_export]
+macro_rules! layout_diagnostics {
+    ($($body:tt)*) => {};
+}
+
 /// Per-session persistent layout driver. All mutations and flushes between `begin`
 /// and `commit`/`rollback` are transactional (LLP 1190 C5).
 pub trait LayoutDriver: core::any::Any {
+    #[cfg(exact_layout_diagnostics)]
+    fn inset_changes(&self) -> &[InsetChange] {
+        &[]
+    }
+    fn refused(&self) -> Option<RefusedBox> {
+        None
+    }
     fn retire(self: Box<Self>) -> LayoutRetirement;
     /// Install the session's text measurer before its first turn.
     fn set_text_source(&mut self, source: &TextSource);
+    /// Record what a first layout left out, between turns (LLP 1186.006 D3). The
+    /// session calls it when the host acknowledges a revision.
+    fn settle(&mut self) {}
     fn begin(&mut self);
     #[must_use]
     fn commit(&mut self) -> bool;
@@ -357,6 +531,16 @@ pub trait LayoutDriver: core::any::Any {
         self.set_style(id, style)?;
         Ok(None)
     }
+    /// Share `to`, which differs from `from` only in its insets, and move the box. `from` is the
+    /// value the session holds. `false` changes nothing: the box needs `set_and_retain_style`.
+    fn move_box(
+        &mut self,
+        _id: SlotId,
+        _from: &ComputedStyle,
+        _to: &alloc::rc::Rc<ComputedStyle>,
+    ) -> Result<bool, CoreFault> {
+        Ok(false)
+    }
     /// One part of the text edit. While it answers `false`, repeat with the same arguments.
     fn set_text(&mut self, id: SlotId, text: &str) -> Result<bool, CoreFault>;
     /// Whether the host measures a text leaf as rendered Markdown.
@@ -382,11 +566,26 @@ pub trait LayoutDriver: core::any::Any {
     fn set_button_symbol(&mut self, _id: SlotId, _source: &str) -> Result<bool, CoreFault> {
         Ok(false)
     }
+    /// Whether the last cell measurement confirmed that the caption has no glyph.
+    #[cfg(all(exact_host_appkit, any(not(exact_core_product), exact_canvas_images)))]
+    fn button_symbol_missing(&self, _id: SlotId) -> bool {
+        false
+    }
     /// Update or clear a replaced box's host-reported natural size in points.
     fn set_intrinsic_size(
         &mut self,
         _id: SlotId,
         _size: Option<(f32, f32)>,
+    ) -> Result<(), CoreFault> {
+        Ok(())
+    }
+    /// Update or clear the first baseline that a native view reported with its size, in points
+    /// from its top.
+    #[cfg(any(not(exact_core_product), exact_native))]
+    fn set_native_baseline(
+        &mut self,
+        _id: SlotId,
+        _baseline: Option<f32>,
     ) -> Result<(), CoreFault> {
         Ok(())
     }
@@ -428,6 +627,10 @@ pub trait LayoutDriver: core::any::Any {
     fn set_env(&mut self, env: &super::LayoutEnv) -> Result<(), CoreFault> {
         env.safe_area_units().map_or(Ok(()), |u| self.set_insets(u))
     }
+    /// Fixed content axes of this pane in layout units, before descendant layout.
+    fn pane_size(&self, _id: SlotId) -> Option<(i32, Option<i32>)> {
+        None
+    }
     /// The physical allocation supplies insets. The pane's fixed content axes
     /// after clearance supply container lengths, including before a host report.
     fn set_owner(
@@ -440,6 +643,11 @@ pub trait LayoutDriver: core::any::Any {
     /// Cover (`covered == true`, solver `display: none`) or uncover a box in layout without
     /// changing its authored `ComputedStyle`.
     fn set_covered(&mut self, _id: SlotId, _covered: bool) -> Result<(), CoreFault> {
+        Ok(())
+    }
+    /// Take a page that another covers out of the flow, in the box the last layout gave it, or
+    /// put it back. Its authored `ComputedStyle` stays.
+    fn set_aside(&mut self, _page: SlotId, _aside: bool) -> Result<(), CoreFault> {
         Ok(())
     }
     /// Opt-in native button caption sizing policy (`LLP 1258.003` D1). Off by default so
@@ -489,6 +697,12 @@ pub trait LayoutDriver: core::any::Any {
         _default_decorations: u8,
     ) -> Option<alloc::string::String> {
         self.glyph_lines(id)
+    }
+
+    /// Whether a line limit or an ellipsis leaves out part of this text in its settled box.
+    #[cfg(any(not(exact_core_product), exact_geometry_observers))]
+    fn cuts_text(&self, _id: SlotId) -> bool {
+        false
     }
 
     /// Update the host font/typography environment revision so cached Tier-2

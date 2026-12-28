@@ -5,9 +5,9 @@
 //! v1 animates the four CSS properties a compositor applies without relayout:
 //! the individual transform properties `translate`, `scale`, `rotate`, and
 //! `opacity`. Names, units, identity values, and interpolation are CSS's:
-//! `translate` is two lengths in points, `scale` one number, `rotate` an angle
-//! in degrees, `opacity` a number; each interpolates componentwise and
-//! linearly (CSS Transitions §4, "animation type: by computed value"). The
+//! `translate` is two lengths in points, `rotate` an angle in degrees and
+//! `opacity` a number. A style supplies one scale factor. Keyframes store a
+//! factor for each axis. Each component interpolates linearly (CSS Transitions §4). The
 //! numeric `height` trial adds a scalar in pixels, with host-owned admission
 //! and layout (LLP 1041 §8.12). Its CSS initial `auto` has no numeric value.
 //! SVG 2's `stroke-dashoffset` and `r` are scalars in user units (LLP 1055 D6),
@@ -48,7 +48,7 @@
 pub enum Property {
     /// `translate: <x> <y>`, in points.
     Translate = 0,
-    /// `scale: <n>`, uniform; one is the natural size.
+    /// `scale` is uniform in styles and can vary by axis in keyframes.
     Scale = 1,
     /// `rotate: <angle>`, in degrees.
     Rotate = 2,
@@ -143,6 +143,15 @@ impl Property {
             28 => Property::D,
             slot => Property::ALL[slot as usize],
         }
+    }
+
+    /// Whether only the elements of an SVG drawing have this property.
+    pub const fn is_svg(self) -> bool {
+        use Property::*;
+        matches!(
+            self,
+            Fill | Stroke | StrokeDashoffset | D | R | Cx | Cy | X | Y | Rx | Ry
+        )
     }
 
     /// Every authorable property, in wire order ([`Property::Layout`] is
@@ -294,11 +303,13 @@ impl Property {
 
     /// How many components the value carries: four for `translate` (its x
     /// and y lengths, then its x and y percentages of the box, which CSS
-    /// interpolates componentwise as a `calc()`), three for `box-shadow`'s
+    /// interpolates componentwise as a `calc()`), two for `scale`, of which a gesture
+    /// uses the first, three for `box-shadow`'s
     /// geometry and for a variation axis, four for a colour and for `layout`'s box, else one.
     pub fn components(self) -> usize {
         match self {
             Property::Translate => 4,
+            Property::Scale => 2,
             Property::BoxShadow | Property::FontVariationSettings => 3,
             Property::Layout => 4,
             p if p.is_color() => 4,

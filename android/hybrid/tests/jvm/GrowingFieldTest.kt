@@ -76,27 +76,33 @@ internal fun testGrowingFieldSizing() {
         "tight line-height capped by max-height enables scroll and reaches DynamicLayout bottom",
     )
 
-    // TextView metric flags pinned to match TextMeasurer (no font padding, fallback line spacing, or elegant height).
-    var fontPadding = true
-    var fallbackSpacing = true
-    var elegantHeight = true
-    applyGrowingTextMetricFlags(
-        setIncludeFontPadding = { fontPadding = it },
-        setFallbackLineSpacing = { fallbackSpacing = it },
-        setElegantTextHeight = { elegantHeight = it },
-    )
-    requireHybridEquals(
-        listOf(false, false, false),
-        listOf(fontPadding, fallbackSpacing, elegantHeight),
-        "growing EditText disables font padding, fallback line spacing, and elegant text height",
-    )
+    // TextView metric flags pinned to match TextMeasurer. Only a line of the font's own height grows for other fonts.
+    for ((fallbacks, elegant) in listOf(false to true, true to false)) {
+        var fontPadding = true
+        var fallbackSpacing = !fallbacks
+        var elegantHeight = !elegant
+        applyGrowingTextMetricFlags(
+            fallbacks,
+            elegant,
+            setIncludeFontPadding = { fontPadding = it },
+            setFallbackLineSpacing = { fallbackSpacing = it },
+            setElegantTextHeight = { elegantHeight = it },
+        )
+        requireHybridEquals(
+            listOf(false, fallbacks, elegant),
+            listOf(fontPadding, fallbackSpacing, elegantHeight),
+            "metric flags of a growing EditText",
+        )
+    }
 
     // The scene rounds the whole two-line box once, including at a fractional density.
-    requireHybridEquals(Int.MAX_VALUE, growingLineLimit(24, 18, 12f), "two tight lines fit")
-    requireHybridEquals(Int.MAX_VALUE, growingLineLimit(105, 53, 52.5f), "two lines fit at 420 dpi")
-    requireHybridEquals(Int.MAX_VALUE, growingLineLimit(94, 49, 47.25f), "rounded padding leaves two 47 px lines")
-    requireHybridEquals(1, growingLineLimit(30, 20, 20f), "a capped field hides a partial line")
-    requireHybridEquals(1, growingLineLimit(24, 18, 0f), "a fixed field keeps its natural pitch")
+    requireHybridEquals(Int.MAX_VALUE, growingLineLimit(24, 12f, true), "two tight lines fit")
+    requireHybridEquals(Int.MAX_VALUE, growingLineLimit(105, 52.5f, true), "two lines fit at 420 dpi")
+    requireHybridEquals(Int.MAX_VALUE, growingLineLimit(94, 47.25f, true), "rounded padding leaves two 47 px lines")
+    requireHybridEquals(1, growingLineLimit(30, 20f, true), "a capped field hides a partial line")
+    requireHybridEquals(Int.MAX_VALUE, growingLineLimit(103, 52f, true), "a one-pixel rounding loss still fits")
+    requireHybridEquals(1, growingLineLimit(102, 52f, true), "a two-pixel shortfall clips the second line")
+    requireHybridEquals(1, growingLineLimit(103, 52f, false), "a fixed field requires two whole lines")
     requireHybridEquals(4f, computeLineSpacingAddPx(20f, 2.625f, 49), "line spacing uses whole pixel advances")
     requireHybridEquals(
         12f,

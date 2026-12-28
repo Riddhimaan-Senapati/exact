@@ -101,21 +101,51 @@ impl Parser<'_> {
                 ),
             );
         }
+        if self.at_punct(":") {
+            return self.err(
+                "syntax-expected-newline",
+                format!(
+                    "a mutation's first line takes no `:`, and `on failed(e):` goes under it, {}",
+                    names::ON_FAILED
+                ),
+            );
+        }
         let failed = if self.clause_ahead("on", &mut continued) {
             let at = self.bump();
             self.expect_word("failed")?;
             self.expect_punct("(")?;
             let (param, binder) = self.ident()?;
+            let mut params = vec![Param {
+                name: param,
+                ty: Some(TypeExpr::Named("Failure".into(), binder)),
+                span: binder,
+            }];
+            if self.eat_punct(",") {
+                let (name, span) = self.ident()?;
+                if name == params[0].name {
+                    return duplicate("action parameter", &name, span, binder);
+                }
+                params.push(Param {
+                    name,
+                    ty: None,
+                    span,
+                });
+            }
             self.expect_punct(")")?;
+            if self.at_punct(":") && !matches!(self.peek2(), TokenKind::Newline) {
+                return self.err(
+                    "syntax-expected-newline",
+                    format!(
+                        "the actions of `on failed(e):` go on the next lines, {}",
+                        names::ON_FAILED
+                    ),
+                );
+            }
             let (requires, body) = self.action_body(at)?;
             let handler = format!("@failed:{name}");
             actions.push(Action {
                 name: handler.clone(),
-                params: vec![Param {
-                    name: param,
-                    ty: Some(TypeExpr::Named("Failure".into(), binder)),
-                    span: binder,
-                }],
+                params,
                 requires,
                 body,
                 span: at,
@@ -347,6 +377,7 @@ impl Parser<'_> {
             transient,
             keep,
             gate,
+            tests_idle: false,
             span,
         })
     }
@@ -478,8 +509,8 @@ impl Parser<'_> {
     pub(super) fn task(&mut self) -> R<Task> {
         let span = self.expect_word("task")?;
         let name = self.named_ident(span)?;
-        // @ref LLP 1092 D7 — `mount`, or a gate: `when cond [key=expr]`, or
-        // `key=expr` alone (`when true`), spelled as `for` spells its key.
+        // @ref LLP 1092 D7 — `mount`, or a gate: `when cond`, `key=expr`
+        // or both, spelled as `for` spells its key.
         let Some((gate, key)) = self.gate()? else {
             return self.err(
                 "syntax-task-start",

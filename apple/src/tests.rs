@@ -1,5 +1,20 @@
 use super::*;
-struct Measured;
+mod activities;
+#[cfg(unix)]
+mod live_return;
+mod page;
+mod refusals;
+mod turn_retention;
+struct StyledFixed;
+impl exact_scene::text::StyledPlatform for StyledFixed {
+    fn measure(&self, r: &exact_scene::text::Measurement<'_>) -> Metrics {
+        let text: String = r.runs.iter().map(|run| run.text.as_ref()).collect();
+        let size = r.runs[0].style.font_size;
+        Metrics::new((text.len() as f32) * (size / 2.), size, size * 0.75)
+    }
+}
+
+pub(crate) struct Measured;
 impl Platform for Measured {
     fn measure(&self, text: &str, size: f32, width: f32) -> Metrics {
         let count = text.chars().count() as f32;
@@ -11,7 +26,7 @@ impl Platform for Measured {
         }
     }
 }
-fn presented(session: &mut Session) -> Revision {
+pub(crate) fn presented(session: &mut Session) -> Revision {
     let revision = session.take().unwrap();
     let h = revision.header;
     assert_eq!(
@@ -23,6 +38,15 @@ fn presented(session: &mut Session) -> Revision {
         Verdict::Accepted
     );
     revision
+}
+
+/// The words of a frame, without the names of their languages.
+pub(crate) fn drawn(revision: &Revision) -> String {
+    let words = revision.texts.iter().map(|row| {
+        let start = row.text_offset as usize;
+        &revision.utf8[start..start + row.text_count as usize]
+    });
+    String::from_utf8(words.flatten().copied().collect()).unwrap()
 }
 
 fn hello(id: u64) -> Session {
@@ -121,6 +145,61 @@ fn standalone_wall_clock_matches_the_first_elapsed_reading() {
     assert_eq!(hello(2).engine().unwrap().engine.wall_time(), (0., 0.));
 }
 
+/// Two launches roll the same with a chance of one in 2^32.
+#[cfg(target_vendor = "apple")]
+#[test]
+fn each_launch_has_a_seed_of_its_own_and_keeps_it() {
+    let plan = contract::compile(
+        "type Time = { seed: number }\ncomponent App:\n  resource time = exactTime() as shape Time\n  view:\n    text `${time.seed}`\n",
+    )
+    .unwrap()
+    .encode();
+    let seeds = [1, 2].map(|id| {
+        let mut session =
+            Session::boot::<true>(&plan, id, 390., 700., 17., Box::new(Measured)).unwrap();
+        let engine = &mut session.engine().unwrap().engine;
+        let time = engine.resource_by_name("time").cloned();
+        engine.refresh_wall_clock().unwrap();
+        assert_eq!(engine.resource_by_name("time"), time.as_ref());
+        time
+    });
+    assert_ne!(seeds[0], seeds[1]);
+}
+
+#[cfg(unix)]
+#[test]
+fn standalone_wall_clock_starts_and_resumes_an_interval_without_a_resource() {
+    const START: f64 = 1_700_000_000_000.;
+    let plan = contract::compile(
+        r#"component Break:
+  view:
+    progress start=1700000000000 end=1700000120000 format="countdown"
+"#,
+    )
+    .unwrap();
+    let mut session =
+        Session::boot::<false>(&plan.encode(), 1, 390., 700., 17., Box::new(Measured)).unwrap();
+    let loaded = session.engine().unwrap();
+    loaded.engine.set_wall_clock(|_| Ok((START + 45_000., 0.)));
+    loaded.open("/").unwrap();
+    let mut scene = exact_scene::Snapshot::default();
+    scene.apply(&presented(&mut session)).unwrap();
+    let bar = scene.tables().roots[0];
+    let value = |scene: &exact_scene::Snapshot| {
+        let row = scene.row::<exact_scene::Authored>(bar).unwrap().0;
+        assert_ne!(row.state & exact_scene::state::VALUED, 0);
+        row.value
+    };
+    assert_eq!(value(&scene), 625_000);
+    let engine = &mut session.engine().unwrap().engine;
+    assert!(engine.armed_deadline().is_some());
+    engine.set_wall_clock(|_| Ok((START + 130_000., 0.)));
+    engine.refresh_wall_clock().unwrap();
+    scene.apply(&presented(&mut session)).unwrap();
+    assert_eq!(value(&scene), 0);
+    assert!(session.engine().unwrap().engine.armed_deadline().is_none());
+}
+
 #[cfg(unix)]
 #[test]
 fn standalone_wall_clock_refresh_preserves_the_armed_tick() {
@@ -201,7 +280,10 @@ component App:
         Session::boot::<false>(&bytes, 1, 390., 700., 17., Box::new(Measured)).unwrap();
     let loaded = session.engine().unwrap();
     loaded.engine.set_wall_clock(|facts| {
-        core_product::clock_place::apply(facts, "America/St_Johns", "en_CA@calendar=gregorian");
+        core_product::clock_place::apply(
+            facts,
+            ("America/St_Johns", "en_CA@calendar=gregorian", 1),
+        );
         Ok((1_700_000_000_000., -210.))
     });
     loaded.open("/").unwrap();
@@ -251,7 +333,7 @@ fn standalone_wall_clock_keeps_each_missing_setting_at_its_default() {
         ("", "en_CA1234567", "UTC", "en-US"),
     ] {
         let mut facts = HostFacts::default();
-        core_product::clock_place::apply(&mut facts, zone, identifier);
+        core_product::clock_place::apply(&mut facts, (zone, identifier, 0));
         assert_eq!(facts.time_zone, expected_zone);
         assert_eq!(facts.locale, expected_locale);
         assert_eq!(facts.resolved_locale, expected_locale);
@@ -587,138 +669,6 @@ fn fixture_case(seed: bool) -> bool {
     true
 }
 
-#[test]
-fn refused_change_recovers_whole_and_a_dropped_refusal_stalls() {
-    for drop_refusal in [false, true] {
-        let mut session = hello(81);
-        let first = presented(&mut session);
-        let mut held = exact_scene::Snapshot::default();
-        held.apply(&first).unwrap();
-        session.resize(190., 500., 17.).unwrap();
-        let next = session.take().unwrap();
-        let mut bad = next.clone();
-        bad.header.base += 1;
-        assert!(held.apply(&bad).is_err());
-        assert_eq!(held.header.revision, first.header.revision);
-        if !drop_refusal {
-            let ack = Acknowledgement::new(
-                next.header.session,
-                next.header.revision,
-                next.header.generation,
-            );
-            assert!(unsafe { exact_session_refuse((&mut session as *mut Session).cast(), &ack) });
-        }
-        let recovered = session.take();
-        assert_eq!(
-            recovered.is_some(),
-            !drop_refusal,
-            "dropping refusal must stall this same take path"
-        );
-        if let Some(recovered) = recovered {
-            assert_ne!(recovered.header.whole, 0);
-            held.apply(&recovered).unwrap();
-            assert_eq!(
-                frames(&recovered),
-                frames(&hello_at(82, 190., 500., 17.).take().unwrap())
-            );
-        }
-    }
-}
-
-#[test]
-fn refused_drive_open_reports_once_then_quiet_take_has_no_apply_error() {
-    let mut s = hello(90);
-    presented(&mut s);
-    let step = br#"{"open":"/missing"}"#;
-    unsafe {
-        let mut len = 0;
-        let bytes = exact_session_drive(
-            (&mut s as *mut Session).cast(),
-            step.as_ptr(),
-            step.len(),
-            &mut len,
-        );
-        let result: serde_json::Value =
-            serde_json::from_slice(slice::from_raw_parts(bytes, len)).unwrap();
-        assert!(result["refusal"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("unknown location"));
-    }
-    assert!(s.take().is_none());
-    assert!(
-        s.error.is_empty(),
-        "reported open refusal became an apply error: {}",
-        s.error
-    );
-}
-
-#[test]
-fn a_reported_location_refusal_does_not_become_a_later_apply_error() {
-    let mut s = hello(91);
-    presented(&mut s);
-    assert!(!s.open("/missing"));
-    unsafe {
-        let raw = (&mut s as *mut Session).cast();
-        let mut len = 0;
-        let error = exact_session_error(raw, &mut len);
-        assert!(std::str::from_utf8(slice::from_raw_parts(error, len))
-            .unwrap()
-            .contains("unknown location"));
-        assert!(s.take().is_none());
-        exact_session_error(raw, &mut len);
-        assert_eq!(len, 0, "reported refusal survived into the quiet take");
-    }
-}
-
-#[test]
-fn withheld_acknowledgement_keeps_the_shown_revision_during_two_updates() {
-    fn accepts(early: bool, updates: usize) -> bool {
-        let plan=contract::compile("component Counter\n  state count = 0\n  action increment\n    count = count + 1\n  view\n    button press=increment\n      text `${count}`\n").unwrap();
-        let mut s =
-            Session::boot::<true>(&plan.encode(), 91, 390., 700., 17., Box::new(Measured)).unwrap();
-        let shown = s.take().unwrap();
-        let mut held = exact_scene::Snapshot::default();
-        held.apply(&shown).unwrap();
-        let node = shown
-            .nodes
-            .iter()
-            .find(|n| n.flags & exact_scene::flag::PRESSABLE != 0)
-            .unwrap();
-        let ack = Acknowledgement::new(91, shown.header.revision, shown.header.generation);
-        if early {
-            s.engine().unwrap().acknowledge(ack);
-        }
-        for _ in 0..updates {
-            assert!(s.post(Event::Shown {
-                revision: shown.header.revision,
-                generation: node.generation,
-                input: Box::new(Event::Press { node: node.node })
-            }));
-            assert_eq!(s.engine().unwrap().run(), Verdict::Accepted);
-            if s.take().is_some() {
-                return false;
-            }
-        }
-        assert_eq!(held.header.revision, shown.header.revision);
-        assert_eq!(s.engine().unwrap().acknowledge(ack), Verdict::Accepted);
-        let next = s.take().unwrap();
-        held.apply(&next).unwrap();
-        held.tables()
-            .sides
-            .texts
-            .values()
-            .any(|(_, text)| text == &updates.to_string())
-    }
-    for updates in [1, 2] {
-        assert!(accepts(false, updates));
-        assert!(
-            !accepts(true, updates),
-            "early acknowledgement seed escaped"
-        );
-    }
-}
-
 fn pressed(session: &mut Session, test_id: &str) -> Verdict {
     let engine = session.engine().unwrap();
     let node = match engine.sync(Question::Find {
@@ -813,110 +763,6 @@ fn a_pushed_url_the_location_table_refuses_is_a_refused_turn_on_a_device_host() 
     assert_eq!(s.engine().unwrap().url(), "/items/b?q=second");
 }
 
-const TURN_RETENTION_COUNTER: &str = "component Counter
-  state count = 0
-  action increment
-    count = count + 1
-  view
-    button press=increment
-      text \"Press\"
-";
-
-fn check_turn_retention(steps: u64, expected: u64, prepare: impl FnOnce(&mut Session)) {
-    let plan = contract::compile(TURN_RETENTION_COUNTER).unwrap().encode();
-    let mut session =
-        Session::boot::<true>(&plan, 10, 390., 700., 17., Box::new(Measured)).unwrap();
-    let revision = presented(&mut session);
-    let node = revision
-        .nodes
-        .iter()
-        .find(|node| node.flags & exact_scene::flag::PRESSABLE != 0)
-        .unwrap();
-    let target = Target::new(revision.header.revision, node.node, node.generation);
-    let engine = &mut session.engine().unwrap().engine;
-    let first = engine.turns(0)[0].index;
-    let start = engine.next_turn_index();
-    assert_eq!(start, first + 1);
-    prepare(&mut session);
-    let raw = (&mut session as *mut Session).cast();
-    let clock = std::time::Instant::now();
-    for _ in 0..steps {
-        assert!(unsafe { exact_session_press(raw, &target) });
-        assert!(unsafe { exact_session_run(raw) });
-    }
-    let engine = &mut session.engine().unwrap().engine;
-    let retained = engine.turns(0);
-    eprintln!(
-        "fixed {steps} presses: {} records in {:?}",
-        retained.len(),
-        clock.elapsed()
-    );
-    assert_eq!(engine.next_turn_index(), start + steps);
-    assert_eq!(retained.len() as u64, expected, "turn record retention");
-    assert_eq!(retained[0].index, start + steps - expected);
-}
-
-fn keep_turn_records(session: &mut Session) {
-    unsafe { exact_session_keep_turns((session as *mut Session).cast()) };
-}
-
-#[test]
-fn fixed_session_forgets_finished_turns() {
-    for steps in [1_000, 100] {
-        check_turn_retention(steps, 1, |_| {});
-    }
-}
-
-#[test]
-fn fixed_session_keeps_turns_when_requested() {
-    for steps in [100, 1_000] {
-        check_turn_retention(steps, steps + 1, keep_turn_records);
-    }
-}
-
-#[test]
-#[should_panic(expected = "turn record retention")]
-fn keeping_without_a_reader_exceeds_the_fixed_session_bound() {
-    check_turn_retention(100, 1, keep_turn_records);
-}
-
-#[test]
-#[should_panic(expected = "turn record retention")]
-fn forgetting_with_a_reader_loses_fixed_session_history() {
-    check_turn_retention(100, 101, |_| {});
-}
-
-// A release product installs its bundled fixtures, so neither reader may keep records.
-#[test]
-fn fixed_session_forgets_through_inspection_and_fixtures() {
-    for steps in [12, 100] {
-        check_turn_retention(steps, 1, |session| {
-            let step = br#"{"inspect":true}"#;
-            let mut len = 0;
-            let record: serde_json::Value = unsafe {
-                let bytes = exact_session_drive(
-                    (session as *mut Session).cast(),
-                    step.as_ptr(),
-                    step.len(),
-                    &mut len,
-                );
-                serde_json::from_slice(slice::from_raw_parts(bytes, len)).unwrap()
-            };
-            assert_eq!(record["turns"][0]["index"], 0);
-        });
-        check_turn_retention(steps, 1, |session| {
-            let fixtures = b"[]";
-            assert!(unsafe {
-                exact_session_fixtures(
-                    (session as *mut Session).cast(),
-                    fixtures.as_ptr(),
-                    fixtures.len(),
-                )
-            });
-        });
-    }
-}
-
 #[test]
 fn snapshot_tracks_modals_scroll_extent_and_lazy_order() {
     let source = "component App:
@@ -1009,15 +855,6 @@ fn styled_selected_with_lists_registry_emits_row_pairs_while_without_lists_emits
         height: 240.,
         font: 16.,
     };
-    struct StyledFixed;
-    impl exact_scene::text::StyledPlatform for StyledFixed {
-        fn measure(&self, r: &exact_scene::text::Measurement<'_>) -> Metrics {
-            let text: String = r.runs.iter().map(|run| run.text.as_ref()).collect();
-            let size = r.runs[0].style.font_size;
-            Metrics::new((text.len() as f32) * (size / 2.), size, size * 0.75)
-        }
-    }
-
     let run = |select_lists: bool| {
         let mut links = crate::links::Registry::core();
         if select_lists {
@@ -1249,12 +1086,12 @@ fn ibex_live_clock_anchors_at_construction_and_validates_samples() {
         session.clock_origin.is_some(),
         "ibex-carrier session must record clock_origin at construction"
     );
-    let backdated = std::time::Instant::now() - std::time::Duration::from_millis(25);
+    let backdated = crate::running_ms() - 25.;
     session.clock_origin = Some(backdated);
     let uptime = 250_000_000.;
     let base = session.resolve_uptime_anchor(|| uptime, 0.).unwrap();
     let elapsed = uptime - base;
-    let upper = backdated.elapsed().as_secs_f64() * 1000. + 5.;
+    let upper = crate::running_ms() - backdated + 5.;
     assert!(
         elapsed >= 25. && elapsed <= upper,
         "anchor must include time since session creation: elapsed={elapsed} upper={upper}"
@@ -1288,14 +1125,15 @@ fn ibex_live_clock_anchors_at_construction_and_validates_samples() {
 
 #[cfg(not(feature = "ibex-carrier"))]
 #[test]
-fn non_ibex_session_keeps_zero_uptime_anchor() {
+fn a_session_without_ibex_counts_from_the_first_clock_lent() {
     let mut session = hello(3);
-    assert_eq!(
-        session.resolve_uptime_anchor(|| 250_000_000., 0.).unwrap(),
-        0.
-    );
-    session.commit_uptime_anchor(123.);
-    assert_eq!(session.uptime_at_zero(), 0.);
+    let uptime = 1_209_600_000.;
+    let base = session.resolve_uptime_anchor(|| uptime, 0.).unwrap();
+    session.commit_uptime_anchor(base);
+    assert_eq!((base, session.uptime_at_zero()), (uptime, uptime));
+    // A second lend keeps the first clock's zero.
+    let later = session.resolve_uptime_anchor(|| uptime + 50., 0.).unwrap();
+    assert_eq!(later, base);
 }
 
 #[test]
@@ -1388,23 +1226,189 @@ fn translations_use_the_device_place_without_exact_time() {
         Session::boot::<false>(&plan.encode(), 1, 390., 700., 17., Box::new(Measured)).unwrap();
     let loaded = session.engine().unwrap();
     loaded.engine.set_wall_clock(|facts| {
-        core_product::clock_place::apply(facts, "UTC", "fr_CA");
+        core_product::clock_place::apply(facts, ("UTC", "de_DE", 0));
+        facts.preferred_languages = vec!["de-DE".into(), "fr-CA".into()];
         Ok((0., 0.))
     });
     loaded.open("/").unwrap();
-    assert_eq!(
-        String::from_utf8_lossy(&presented(&mut session).utf8),
-        "Sans paramètres"
-    );
+    assert_eq!(drawn(&presented(&mut session)), "Sans paramètres");
     let engine = &mut session.engine().unwrap().engine;
     engine.set_wall_clock(|facts| {
-        core_product::clock_place::apply(facts, "UTC", "en_US");
+        core_product::clock_place::apply(facts, ("UTC", "de_DE", 0));
+        facts.preferred_languages = vec!["de-DE".into(), "en-US".into()];
         Ok((0., 0.))
     });
     engine.refresh_wall_clock().unwrap();
     assert!(session.run(), "{}", session.error);
+    assert_eq!(drawn(&presented(&mut session)), "No placeholders");
+}
+
+#[test]
+fn staged_workspace_table_uses_the_installed_declaration() {
+    let words = include_str!("../../host/macos/tests/words/app.contract");
+    let schema = "vocabulary\0café\0cafe\u{301}\0reads\0last\0level";
+    let installed = |source: &str, activation, type_select| {
+        let bytes = contract::compile(source).unwrap().encode();
+        unsafe {
+            core_product::exact_mac_table_matches(
+                bytes.as_ptr(),
+                bytes.len(),
+                schema.as_ptr(),
+                schema.len(),
+                activation,
+                type_select,
+            )
+        }
+    };
+    assert!(!installed(words, false, true));
+    assert!(!installed(words, true, false));
+    let plain = words.replace(" -exact-type-select=w.reading", "");
+    assert!(installed(&plain, true, false));
+    let accepts = |source: &str| installed(source, true, true);
+    assert!(!accepts(&words.replace(
+        "button press=sort",
+        "button dblclick=lock press=sort"
+    )));
+    assert!(!accepts(&words.replace(
+        "button press=sort",
+        r#"button -exact-type-select="bad" press=sort"#
+    )));
+    assert!(accepts(&words.replace("Last Read", "Most Recent")));
+    assert!(!accepts(&words.replace("id=\"last\"", "id=\"reads\"")));
+    assert!(!accepts(
+        &words.replace("id=\"cafe\u{301}\"", "id=\"café\"")
+    ));
+    assert!(!accepts(&words.replace("id=\"last\"", "id=\"changed\"")));
+    assert!(!accepts(
+        &words.replace("id=\"last\"", "id=\"last\" colspan=2")
+    ));
+    let sixth = words
+        .replace(
+            "                tbody:",
+            "                    th id=\"last\":\n                      text \"Extra\"\n                tbody:",
+        )
+        .replace(
+            "text w.last",
+            "text w.last\n                      td:\n                        text w.last",
+        );
+    assert!(!accepts(&sixth));
+    assert!(!accepts(&words.replace("vocabulary", "other")));
+}
+
+#[test]
+fn resident_session_boots_a_split_reader() {
+    let plan = contract::compile(include_str!("../../host/linux/tests/split.contract")).unwrap();
+    let mut session =
+        Session::boot::<true>(&plan.encode(), 1, 667., 375., 17., Box::new(Measured)).unwrap();
+    presented(&mut session);
+}
+
+#[test]
+fn app_intent_returns_the_count_it_presents_once() {
+    let mut plan = contract::compile(
+        r#"component App:
+  state count = 0
+  state last = ""
+  tool addNote writes additive "Add a note by title." = addNote
+    returns count
+    fails when count == 2
+  action addNote(title: string):
+    count = count + 1
+    last = title
+    haptic("success")
+  view:
+    main:
+      text `${count} ${last}`
+"#,
+    )
+    .unwrap();
+    let tool = plan.tools.pop().unwrap();
+    let result = tool.returns.unwrap().0;
+    let mut session =
+        Session::boot::<true>(&plan.encode(), 5, 390., 700., 17., Box::new(Measured)).unwrap();
+    presented(&mut session);
+    let mut ignored = 0.;
+    let mut failed = false;
+    assert!(!unsafe {
+        core_product::exact_session_tool(
+            &mut session,
+            tool.action.0,
+            u32::MAX,
+            u32::MAX,
+            ptr::null(),
+            0,
+            &mut ignored,
+            &mut failed,
+        )
+    });
+    assert!(!session.error.is_empty());
+    for (n, title) in [(1, "First"), (2, "Été"), (3, "Third")] {
+        let mut answer = 0.;
+        assert!(unsafe {
+            core_product::exact_session_tool(
+                &mut session,
+                tool.action.0,
+                result,
+                tool.fails.unwrap().0,
+                title.as_ptr(),
+                title.len(),
+                &mut answer,
+                &mut failed,
+            )
+        });
+        assert_eq!(failed, n == 2);
+        assert!(session.error.is_empty());
+        session
+            .engine()
+            .unwrap()
+            .engine
+            .take_haptics(|_| panic!("tool played a haptic"));
+        assert_eq!(answer, n as f64);
+        assert_eq!(drawn(&presented(&mut session)), format!("{n} {title}"));
+    }
+}
+
+#[cfg(exact_inset_clip)]
+#[test]
+fn inset_clip_reaches_the_snapshot_reader() {
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    column:
+      text "Today" clip-path="inset(2px 10% 3 4)"
+      button "Next" clip-path="inset(50%)"
+      button "Previous" appearance="none" clip-path="inset(50%)"
+      text "Clear" clip-path="none"
+"#,
+    )
+    .unwrap();
+    let host = exact_core_engine::HostInputs {
+        viewport: Viewport {
+            width: 390.,
+            height: 700.,
+            font: 17.,
+        },
+        platform: Box::new(StyledFixed),
+        column: exact_core_plan::StyleColumn::Ios,
+    };
+    let mut links = exact_core_link::dynamic(host.column);
+    links.native = Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST);
+    let mut engine = exact_core_engine::CoreEngine::selected(&plan, 1, host, links).unwrap();
+    engine.open("/").unwrap();
+    let revision = engine.take_revision().unwrap().unwrap();
+    let mut held = snapshot::Held::default();
+    let raw = (&mut held as *mut snapshot::Held).cast();
+    assert!(unsafe { exact_snapshot_apply(raw, (&revision as *const Revision).cast()) });
+    let clips: Vec<_> = revision
+        .nodes
+        .iter()
+        .filter_map(|node| {
+            let row = unsafe { inset_clip::exact_snapshot_inset_clip(raw, node.node).as_ref() }?;
+            Some(([row.top, row.right, row.bottom, row.left], row.percent))
+        })
+        .collect();
     assert_eq!(
-        String::from_utf8_lossy(&presented(&mut session).utf8),
-        "No placeholders"
+        clips,
+        [([2., 10., 3., 4.], 2), ([50.; 4], 15), ([50.; 4], 15)]
     );
 }

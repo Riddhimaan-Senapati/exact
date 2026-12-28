@@ -44,8 +44,13 @@ fn run_press(raw: *mut c_void) {
 
 fn mounted_press(source: &str) -> (SelectedSession, Target) {
     let plan = contract::compile(source).unwrap().encode();
-    let engine = exact_apple_session::core_engine(
-        &plan,
+    mounted_plan(&plan)
+}
+
+fn mounted_plan(plan: &[u8]) -> (SelectedSession, Target) {
+    #[cfg_attr(not(exact_native), allow(unused_mut))]
+    let mut engine = exact_apple_session::core_engine(
+        plan,
         3,
         Box::new(Measured),
         Viewport {
@@ -55,6 +60,8 @@ fn mounted_press(source: &str) -> (SelectedSession, Target) {
         },
     )
     .unwrap();
+    #[cfg(exact_native)]
+    engine.install_field_submit();
     let mut session = Session::prepared::<true>(engine).unwrap();
     let revision = session.take().unwrap();
     let h = revision.header;
@@ -67,6 +74,307 @@ fn mounted_press(source: &str) -> (SelectedSession, Target) {
     });
     let target = press_target(&mut session, &revision);
     (session, target)
+}
+
+#[cfg(not(any(exact_apple_canvas, exact_host_appkit)))]
+mod activation {
+    use super::*;
+
+    fn module_calls(
+        session: &mut SelectedSession,
+        activated: bool,
+    ) -> Vec<(String, bool, u32, u32)> {
+        unsafe extern "C" fn start(
+            ctx: *mut c_void,
+            _: u64,
+            _: u64,
+            _: u64,
+            _: u64,
+            gesture: bool,
+            node: u32,
+            generation: u32,
+            _: *const u8,
+            _: usize,
+            args: *const u8,
+            len: usize,
+        ) {
+            let calls = &mut *ctx.cast::<Vec<(String, bool, u32, u32)>>();
+            let body = std::slice::from_raw_parts(args, len);
+            calls.push((
+                serde_json::from_slice(body).unwrap_or_default(),
+                gesture,
+                node,
+                generation,
+            ));
+        }
+        unsafe extern "C" fn cancel(_: *mut c_void, _: u64) {}
+        let mut calls = Vec::new();
+        unsafe {
+            exact_apple_session::app_modules::exact_app_modules_take(
+                std::ptr::from_mut(session).cast(),
+                std::ptr::from_mut(&mut calls).cast(),
+                activated,
+                start,
+                cancel,
+            )
+        };
+        calls
+    }
+
+    fn module_plan() -> Vec<u8> {
+        probe_plan(
+            r#"component App:
+  state taps = 0
+  mutation automatic as shape bool
+  mutation tapped as shape bool
+  task clock mount:
+    after(5, tick)
+  task later mount:
+    after(9, tick)
+  action tick:
+    send automatic = confirm("timer")
+  action tap:
+    let next = taps + 1
+    taps = next
+    send tapped = confirm(`press ${next}`)
+  view:
+    button "Confirm" press=tap testId="press"
+"#,
+        )
+    }
+
+    fn probe_plan(source: &str) -> Vec<u8> {
+        use exact_plan::{builder::PlanBuilder, SourcesId};
+
+        let mut plan = PlanBuilder::from_plan(contract::compile(source).unwrap());
+        plan.module(
+            SourcesId(0),
+            ("probe", "local/probe"),
+            "confirm",
+            true,
+            false,
+            "",
+            "",
+            "",
+        );
+        plan.finish().unwrap().encode()
+    }
+
+    #[cfg(exact_native)]
+    #[test]
+    fn only_a_submit_from_the_shown_native_view_activates_its_call() {
+        let plan = probe_plan(
+            r#"component App:
+  mutation answer as shape bool
+  action confirmView:
+    send answer = confirm("submit")
+  view:
+    probe-view submit=confirmView testId="press" width=80 height=40
+"#,
+        );
+        let (mut session, target) = mounted_plan(&plan);
+        let engine = &mut session.engine().unwrap().engine;
+        let shown = engine.shown_identity();
+        let submit = Event::Native {
+            target,
+            kind: exact_scene::NativeEvent::Submit,
+            request: 0,
+            value: String::new(),
+        };
+        let other = Target::new(target.revision, target.node + 1, target.generation);
+        assert_eq!(
+            engine.dispatch_published_shown(shown, other, submit.clone(), |_, _| true),
+            Verdict::Dropped
+        );
+        assert_eq!(
+            engine.post_shown(shown, target.revision, target.generation, submit),
+            Verdict::Queued
+        );
+        assert_eq!(engine.run(), Verdict::Accepted);
+        assert_eq!(
+            module_calls(&mut session, false),
+            [("submit".into(), true, target.node, target.generation)]
+        );
+    }
+
+    #[cfg(exact_native)]
+    #[test]
+    fn a_choice_activates_its_call_and_a_drag_does_not() {
+        use exact_scene::NativeEvent::*;
+        type Post = Box<dyn Fn(Target) -> Event>;
+        let native = |kind, value: &'static str| -> Post {
+            Box::new(move |target| Event::Native {
+                target,
+                kind,
+                request: 0,
+                value: value.into(),
+            })
+        };
+        let typed: Post = Box::new(|target| Event::Text {
+            node: target.node,
+            text: "a".into(),
+        });
+        let field_return: Post = Box::new(|target| Event::Submit { target });
+        let switch = r#"input type="checkbox" switch checked=false change=ask"#;
+        let checkbox = r#"input type="checkbox" checked=false input=ask"#;
+        for (post, activates, takes, view) in [
+            (native(ControlChange, "true"), true, "(on: bool)", switch),
+            (native(ControlInput, "true"), true, "(on: bool)", checkbox),
+            (
+                native(ControlChange, "4"),
+                true,
+                "(to: number)",
+                r#"input type="range" value=1 change=ask"#,
+            ),
+            (
+                native(ControlInput, "4"),
+                false,
+                "(to: number)",
+                r#"input type="range" value=1 input=ask"#,
+            ),
+            (typed, true, "(to: string)", r#"input value="" input=ask"#),
+            (field_return, true, "", r#"input value="" submit=ask"#),
+            (native(Activate, ""), true, "", "button press=ask"),
+            (native(SwipeLeft, ""), true, "", "box swipeleft=ask"),
+            (native(DoubleTap, ""), true, "", "box dblclick=ask"),
+            (native(Blur, ""), false, "", r#"input value="" blur=ask"#),
+        ] {
+            let plan = probe_plan(&format!(
+                r#"component App:
+  mutation answer as shape bool
+  action ask{takes}:
+    send answer = confirm("call")
+  view:
+    {view} width=80 height=40 aria-label="Ask" testId="press"
+"#
+            ));
+            let (mut session, target) = mounted_plan(&plan);
+            let engine = &mut session.engine().unwrap().engine;
+            let shown = engine.shown_identity();
+            let event = post(target);
+            let posted = engine.post_shown(shown, target.revision, target.generation, event);
+            assert_eq!(posted, Verdict::Queued, "{view}");
+            assert_eq!(engine.run(), Verdict::Accepted, "{view}");
+            let calls = engine.take_module_calls(false);
+            let [(call, activated, owner)] = &calls[..] else {
+                panic!("{view}: {calls:?}");
+            };
+            assert_eq!(
+                (*activated, owner.is_some()),
+                (activates, activates),
+                "{view}"
+            );
+            // A development build names the action of a call that it refuses.
+            if !activates {
+                assert_eq!(engine.issuer(&call.capability), Some("ask"), "{view}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_press_activates_its_module_call_whichever_callback_runs_first() {
+        let plan = module_plan();
+        for wake_first in [true, false] {
+            let (mut session, target) = mounted_plan(&plan);
+            let clock = fixture_clock(&mut session, 0.);
+            let shown = session.engine().unwrap().engine.shown_identity();
+            let raw = (&mut session as *mut SelectedSession).cast();
+            let arm = deadline(raw, clock.get()).unwrap().0;
+            clock.set(8.);
+            press(raw, &shown, &target);
+            if wake_first {
+                // This mutation replaces its outstanding request before either is taken.
+                press(raw, &shown, &target);
+            }
+            clock.set(10.);
+            if wake_first {
+                let mut ran = false;
+                assert!(unsafe { fire(raw, &arm, clock.get(), &mut ran) } && ran);
+            } else {
+                run_press(raw);
+            }
+            let last = if wake_first { "press 2" } else { "press 1" };
+            assert_eq!(
+                module_calls(&mut session, !wake_first),
+                [
+                    ("timer".into(), false, 0, 0),
+                    (last.into(), true, target.node, target.generation)
+                ]
+            );
+            let raw = std::ptr::from_mut(&mut session).cast();
+            let next = deadline(raw, clock.get()).unwrap().0;
+            let mut ran = false;
+            assert!(unsafe { fire(raw, &next, clock.get(), &mut ran) } && ran);
+            assert_eq!(
+                module_calls(&mut session, false),
+                [("timer".into(), false, 0, 0)]
+            );
+            assert!(module_calls(&mut session, true).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_companion_press_needs_the_published_target() {
+        let (mut session, target) = mounted_plan(&module_plan());
+        let engine = &mut session.engine().unwrap().engine;
+        let shown = engine.shown_identity();
+        let event = Event::Press { node: target.node };
+        let other = Target::new(target.revision, target.node + 1, target.generation);
+        assert_eq!(
+            engine.dispatch_published_shown(shown, other, event.clone(), |_, _| true),
+            Verdict::Dropped
+        );
+        assert_eq!(
+            engine.dispatch_published_shown(shown, target, event.clone(), |_, _| false),
+            Verdict::Dropped
+        );
+        assert_eq!(
+            engine.dispatch_published_shown(shown, target, event.clone(), |_, _| true),
+            Verdict::Accepted
+        );
+        assert_eq!(
+            module_calls(&mut session, false),
+            [("press 1".into(), true, target.node, target.generation)]
+        );
+
+        // A raw post to that same button has no publisher's authority.
+        assert!(session.post(event) && session.run());
+        assert_eq!(
+            module_calls(&mut session, true),
+            [("press 2".into(), false, 0, 0)]
+        );
+    }
+
+    #[test]
+    fn layout_can_drain_a_press_before_its_callback() {
+        let (mut session, target) = mounted_plan(&module_plan());
+        let shown = session.engine().unwrap().engine.shown_identity();
+        let raw = (&mut session as *mut SelectedSession).cast();
+        press(raw, &shown, &target);
+        session.resize(415., 720., 17.).unwrap();
+        assert_eq!(
+            module_calls(&mut session, false),
+            [("press 1".into(), true, target.node, target.generation)]
+        );
+        assert!(module_calls(&mut session, true).is_empty());
+    }
+
+    #[test]
+    fn replaying_a_shown_press_cannot_activate_a_module() {
+        let (mut session, target) = mounted_plan(&module_plan());
+        let engine = &mut session.engine().unwrap().engine;
+        engine.shown_identity();
+        let recorded = Event::Shown {
+            revision: target.revision,
+            generation: target.generation,
+            input: Box::new(Event::Press { node: target.node }),
+        };
+        assert_eq!(engine.replay_event(recorded, None), Verdict::Accepted);
+        assert_eq!(
+            module_calls(&mut session, true),
+            [("press 1".into(), false, 0, 0)]
+        );
+    }
 }
 
 fn refused_press(session: &mut SelectedSession, target: Target, captured: bool) -> &str {
@@ -508,13 +816,13 @@ fn a_refused_arm_reports_the_interval_and_keeps_the_live_deadline() {
     let source = r#"component App:
   state delay = 250
   action invalid:
-    delay = 1.5
+    delay = 4294967296
   action stop:
     delay = 0
   task retry when delay > 0 key=delay:
     after(delay, stop)
   view:
-    button "Fraction" press=invalid testId="press"
+    button "Overflow" press=invalid testId="press"
 "#;
     for captured in [true, false] {
         let (mut session, target) = mounted_press(source);
@@ -523,7 +831,7 @@ fn a_refused_arm_reports_the_interval_and_keeps_the_live_deadline() {
         let before = deadline(raw, clock.get()).unwrap().0;
         let error = refused_press(&mut session, target, captured);
         assert!(
-            error.contains("TaskInterval") && error.contains("whole"),
+            error.contains("TaskInterval") && error.contains("finite"),
             "{error}"
         );
 

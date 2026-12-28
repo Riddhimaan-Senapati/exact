@@ -41,36 +41,6 @@ private final class LinkDocumentData: NSObject, NSPasteboardItemDataProvider {
   }
 }
 
-private final class LinkFile: NSObject, NSFilePromiseProviderDelegate {
-  let photo: LinkPhoto
-  let queue: OperationQueue
-
-  init(_ photo: LinkPhoto, queue: OperationQueue) {
-    self.photo = photo
-    self.queue = queue
-  }
-
-  func filePromiseProvider(_ provider: NSFilePromiseProvider, fileNameForType type: String)
-    -> String
-  {
-    photo.name
-  }
-
-  func operationQueue(for provider: NSFilePromiseProvider) -> OperationQueue { queue }
-
-  func filePromiseProvider(
-    _ provider: NSFilePromiseProvider, writePromiseTo url: URL,
-    completionHandler: @escaping (Error?) -> Void
-  ) {
-    do {
-      try FileManager.default.copyItem(at: photo.url, to: url)
-      completionHandler(nil)
-    } catch {
-      completionHandler(error)
-    }
-  }
-}
-
 @MainActor
 final class LinkSource: NSObject, NSDraggingSource {
   let localTransfer: LocalLinkTransfer?
@@ -85,14 +55,7 @@ final class LinkSource: NSObject, NSDraggingSource {
     style = offer.style
     localTransfer = offer.localTransfer
     if offer.files {
-      let queue = OperationQueue()
-      writers = offer.photos.map { photo in
-        let file = LinkFile(photo, queue: queue)
-        let promise = NSFilePromiseProvider(fileType: photo.type.identifier, delegate: file)
-        // AppKit holds its delegate weakly. Retain it for the life of the promise.
-        promise.userInfo = file
-        return promise
-      }
+      writers = linkFileWriters(offer.photos)
     } else {
       writers = [item]
       if let document = offer.document {
@@ -225,19 +188,14 @@ final class LinkDrag: NSPanGestureRecognizer {
     self.origin = nil
     control.setPressed(false)
     guard hit(origin) != nil else { return }
-    func previewRect() -> NSRect {
-      guard let window = control.window else { return .zero }
-      // An unclipped view can see past its bounds, including behind a toolbar.
-      let content = control.convert(window.contentLayoutRect, from: nil)
-      return control.bounds.intersection(control.visibleRect).intersection(content)
-    }
-    let rect = previewRect()
+    let rect = control.visibleContentBounds
     guard !rect.isEmpty, let rep = control.bitmapImageRepForCachingDisplay(in: rect) else { return }
     control.cacheDisplay(in: rect, to: rep)
     let image = NSImage(size: rect.size)
     image.addRepresentation(rep)
     // Drawing can run application code. Recheck the original window hit at handoff.
-    guard previewRect() == rect, let source = source(at: origin) else { return }
+    guard control.visibleContentBounds == rect, let source = source(at: origin) else { return }
+    if let host = control.enclosingSessionView() { host.pointerInput.end(host) }
     let (frame, preview) = source.preview(image, in: rect, on: control)
     let items = source.writers.enumerated().map { index, writer in
       let item = NSDraggingItem(pasteboardWriter: writer)

@@ -6,6 +6,7 @@ import importlib.util
 import json
 from pathlib import Path
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -24,10 +25,13 @@ NAME = "Apple Development: José Test (ABC1234567)"
 PHONE = "TEST-PHONE"
 ID = "org.example.test"
 DOMAIN = "com.apple.developer.associated-domains"
+SIGN_IN = "com.apple.developer.applesignin"
+PRIVATE_CLOUD = "com.apple.developer.private-cloud-compute"
+HEALTH = "com.apple.developer.healthkit"
 GROUPS = "keychain-access-groups"
 TASK = "get-task-allow"
 REQUIRED = {dev.APP: dev.PREFIX + ID, dev.TEAM: "$(TeamIdentifier)", TASK: True,
-            GROUPS: [dev.PREFIX + ID], DOMAIN: ["applinks:example.org"]}
+            GROUPS: [dev.PREFIX + ID], DOMAIN: ["applinks:example.org"], SIGN_IN: ["Default"]}
 
 
 def tool(name, *args, data=b""):
@@ -97,6 +101,7 @@ extendedKeyUsage = codeSigning
             "Entitlements": {
                 dev.APP: PREFIX + ".org.example.*", GROUPS: [PREFIX + ".*", "com.apple.token"],
                 TASK: True, dev.TEAM: TEAM, DOMAIN: "*", "aps-environment": "development",
+                SIGN_IN: ["Default"],
             },
             "ExpirationDate": cls.now + datetime.timedelta(days=2),
             "Name": "Test", "ProvisionedDevices": [PHONE], "TeamIdentifier": [TEAM],
@@ -125,7 +130,10 @@ class Publication(Identity):
                     host_bytes=binary.stat().st_size)
         (pack / "apple/manifest.json").write_text(json.dumps(manifest))
         (self.root / "app.contract").write_text('component Test\n  view\n    text "Test"\n')
-        (self.root / "app.json").write_text(json.dumps({"app": {"name": "Test", "id": ID}}))
+        shared = "org.example.signin"
+        (self.root / "app.json").write_text(json.dumps({
+            "app": {"name": "Test", "id": ID}, "host": {"ios": {"keychainGroups": [shared]}}
+        }))
         ios = self.root / ".exact/build/ios"
         signed, unsigned = ios / "device-signed", ios / "device"
 
@@ -162,15 +170,33 @@ class Publication(Identity):
         tool("codesign", "-d", "--extract-certificates=" + str(self.root / "leaf"), bundle)
         self.assertEqual((self.root / "leaf0").read_bytes(), self.profile["DeveloperCertificates"][0])
         grants = tool("codesign", "-d", "--entitlements", "-", "--xml", bundle)
-        self.assertEqual(plistlib.loads(grants), {dev.APP: PREFIX + "." + ID, dev.TEAM: TEAM, TASK: True})
+        self.assertEqual(plistlib.loads(grants), {
+            dev.APP: PREFIX + "." + ID, dev.TEAM: TEAM, TASK: True,
+            GROUPS: [PREFIX + "." + ID, PREFIX + "." + shared]
+        })
         self.assertTrue((bundle / "embedded.mobileprovision").read_bytes() == self.path.read_bytes())
         prior = files(signed)
+        with patch.dict(self.profile["Entitlements"], {GROUPS: [PREFIX + "." + ID]}):
+            limited = self.root / "limited.mobileprovision"
+            limited.write_bytes(self.cms(plistlib.dumps(self.profile)))
+            refusal = build("--sign-identity", self.pin, "--provisioning-profile", str(limited))
+            self.assertIn("host.ios.keychainGroups", refusal["findings"][0]["message"])
+            self.assertEqual(files(signed), prior)
         for args, field in [([*pair, "--bundle-id", "com.example.other"], dev.APP),
                             (["--unsigned", "--out", str(signed)], "separate --out")]:
             refusal = build(*args)
             self.assertIn(field, refusal["findings"][0]["message"])
             self.assertTrue(files(signed) == prior)
-        (template / "image.png").write_bytes(b"#!/bin/sh")
+        script = template / "image.png"
+        script.write_bytes(b"#!/bin/sh")
+        message = build(*pair)["findings"][0]["message"]
+        self.assertIn("stamp.signed-template-refused", message)
+        self.assertIn(f"Remove `{script}`", message)
+        self.assertTrue(files(signed) == prior)
+        self.assertTrue(files(unsigned) == before)
+        assets = self.root / "assets"
+        assets.mkdir()
+        script.rename(assets / script.name)
         self.assertIn("bundle: supply only unsigned", build(*pair)["findings"][0]["message"])
         self.assertTrue(files(signed) == prior)
         self.assertTrue(files(unsigned) == before)
@@ -202,6 +228,32 @@ class Signing(Identity):
             self.assertIn(field, result["findings"][0]["message"])
             self.assertEqual(prior, (files(unsigned), files(signed)))
             self.assertFalse(list(signed.parent.glob(".exact-ios-stage-*")))
+
+        module = app_dir / "modules/probe"
+        (module / "ios").mkdir(parents=True)
+        (module / "ios/Probe.swift").write_text("// provider")
+        (module / "module.contract").write_text("module:\n  requires signin.apple\n  async read() -> string\n")
+        (app_dir / "app.json").write_text(json.dumps({
+            "app": {"name": "Test", "id": ID}, "grants": ["signin.apple"], "packages": ["local/probe"]
+        }))
+        (app_dir / "app.contract").write_text("""use read from "local/probe"
+component App:
+  mutation answer as shape string
+  action start:
+    send answer = read()
+  view:
+    button "Read" press=start
+""")
+        grants = self.profile["Entitlements"].copy()
+        del grants[SIGN_IN]
+        missing = self.root / "missing.mobileprovision"
+        missing.write_bytes(self.cms(plistlib.dumps(dict(self.profile, Entitlements=grants))))
+        finding = build("--sign-identity", self.pin, "--provisioning-profile", missing)["findings"][0]
+        self.assertIn("Enable Sign in with Apple for the App ID. Regenerate the development "
+                      f'provisioning profile with {SIGN_IN} = ["Default"] and build again. '
+                      "Use --unsigned if this build does not need to sign in.", finding["message"])
+        self.assertEqual(finding["fixes"][0]["action"]["argv"], ["exact", "build", "ios", "--unsigned"])
+        self.assertEqual(prior, (files(unsigned), files(signed)))
 
     def test_snapshot(self):
         self.assertTrue(dev.read_profile(self.path) == (self.path.read_bytes(), self.profile))
@@ -252,13 +304,92 @@ class Signing(Identity):
         for key, value in [(TASK, False), (TASK, 1), (dev.TEAM, PREFIX), (dev.APP, TEAM + ".*"),
                            (dev.APP, PREFIX + ".org.other.*"), (dev.APP, "*"),
                            (GROUPS, [TEAM + ".*"]), (GROUPS, "*"), (DOMAIN, ["example.org"]),
-                           (DOMAIN, {"unknown": True}), (DOMAIN, ["*", 1])]:
+                           (DOMAIN, {"unknown": True}), (DOMAIN, ["*", 1]),
+                           (SIGN_IN, "Default"), (SIGN_IN, ["*"]), (SIGN_IN, [])]:
             for replacement in [{key: value}, {}]:
                 allowed = self.profile["Entitlements"].copy()
                 del allowed[key]
                 with self.assertRaisesRegex(dev.Refusal, key):
                     dev.grants(dict(self.profile, Entitlements={**allowed, **replacement}),
                                REQUIRED, None, self.now)
+        icloud = {dev.SERVICES: ["CloudKit"], dev.CONTAINERS: ["iCloud.org.example.shared"],
+                  dev.ENVIRONMENT: "Development"}
+        profile = {**self.profile["Entitlements"], dev.SERVICES: "*",
+                   dev.CONTAINERS: ["iCloud.org.example.other", "iCloud.org.example.shared"],
+                   dev.ENVIRONMENT: ["Production", "Development"]}
+        required = {**REQUIRED, **icloud}
+        result = dev.grants(dict(self.profile, Entitlements=profile), required, None, self.now)
+        self.assertEqual({key: result[key] for key in icloud}, icloud)
+        for key, values in ((dev.SERVICES, ["CloudDocuments"]), (dev.CONTAINERS, ["iCloud.org.example"]),
+                            (dev.ENVIRONMENT, "Production")):
+            for value in (values, None):
+                with self.assertRaisesRegex(dev.Refusal, key) as refused:
+                    dev.grants(dict(self.profile, Entitlements={**profile, key: value}), required, None, self.now)
+                self.assertIn("iCloud.org.example.shared", refused.exception.fix)
+        other = "com.apple.developer.icloud-other"
+        wide = dict(self.profile, Entitlements={**profile, **dict.fromkeys((*icloud, other), "*")})
+        for key, value in ((dev.SERVICES, []), (dev.CONTAINERS, []), (dev.CONTAINERS, None),
+                           (dev.ENVIRONMENT, ""), (dev.ENVIRONMENT, "Production"), (other, ["CloudKit"])):
+            with self.subTest(key=key, value=value), self.assertRaisesRegex(dev.Refusal, key):
+                dev.grants(wide, {**required, key: value}, None, self.now)
+        with self.assertRaisesRegex(dev.Refusal, dev.CONTAINERS):
+            dev.grants(wide, {k: v for k, v in required.items() if k != dev.CONTAINERS}, None, self.now)
+        # iCloud Documents, beside CloudKit in another container.
+        books = "iCloud.org.example.books"
+        both = {**icloud, dev.SERVICES: ["CloudDocuments", "CloudKit"],
+                dev.CONTAINERS: [books, "iCloud.org.example.shared"], dev.UBIQUITY: [books]}
+        profile = {**profile, dev.CONTAINERS: both[dev.CONTAINERS], dev.UBIQUITY: [books]}
+        required = {**REQUIRED, **both}
+        result = dev.grants(dict(self.profile, Entitlements=profile), required, None, self.now)
+        self.assertEqual({key: result[key] for key in both}, both)
+        for key, value in ((dev.SERVICES, ["CloudKit"]), (dev.CONTAINERS, ["iCloud.org.example.shared"]),
+                           (dev.UBIQUITY, ["iCloud.org.example.shared"]), (dev.UBIQUITY, None)):
+            with self.subTest(key=key, value=value), self.assertRaisesRegex(dev.Refusal, key) as refused:
+                dev.grants(dict(self.profile, Entitlements={**profile, key: value}), required, None, self.now)
+            self.assertIn("Turn on iCloud for the App ID", refused.exception.fix)
+            self.assertIn(books, refused.exception.fix)
+        shared = ["group.org.example.shared", "group.org.example.files"]
+        required = {**REQUIRED, dev.APP_GROUPS: shared}
+        for allowed, accepted in ((["group.other", *reversed(shared)], True), (shared[:1], False),
+                                  (["group.*"], False), (shared[0], False), (None, False)):
+            entitlements = {**self.profile["Entitlements"], dev.APP_GROUPS: allowed}
+            profile = dict(self.profile, Entitlements=entitlements)
+            with self.subTest(allowed=allowed):
+                if accepted:
+                    self.assertEqual(dev.grants(profile, required, None, self.now)[dev.APP_GROUPS], shared)
+                    continue
+                with self.assertRaisesRegex(dev.Refusal, dev.APP_GROUPS) as refused:
+                    dev.grants(profile, required, None, self.now)
+                self.assertIn(shared[1], refused.exception.fix)
+        for suffix, capability in (("extended-virtual-addressing", "Extended Virtual Addressing"),
+                                   ("increased-memory-limit", "Increased Memory Limit")):
+            key = "com.apple.developer.kernel." + suffix
+            required = {**REQUIRED, key: True}
+            for allowed in (True, False, None, 1):
+                profile = dict(self.profile, Entitlements={**self.profile["Entitlements"], key: allowed})
+                if allowed is True:
+                    self.assertIs(dev.grants(profile, required, None, self.now)[key], True)
+                else:
+                    with self.assertRaisesRegex(dev.Refusal, key) as refused:
+                        dev.grants(profile, required, None, self.now)
+                    self.assertIn(capability, refused.exception.fix)
+        required = {**REQUIRED, PRIVATE_CLOUD: True}
+        for allowed in (None, False, 1):
+            with patch.dict(self.profile["Entitlements"], {PRIVATE_CLOUD: allowed}):
+                with self.assertRaisesRegex(dev.Refusal, PRIVATE_CLOUD) as refused:
+                    dev.grants(self.profile, required, None, self.now)
+                self.assertIn("Private Cloud Compute", refused.exception.fix)
+        required = {**REQUIRED, dev.MAIL_CLIENT: True}
+        for allowed in (True, False, None, "true"):
+            entitlements = {**self.profile["Entitlements"], dev.MAIL_CLIENT: allowed}
+            profile = dict(self.profile, Entitlements=entitlements)
+            with self.subTest(allowed=allowed):
+                if allowed is True:
+                    self.assertIs(dev.grants(profile, required, None, self.now)[dev.MAIL_CLIENT], True)
+                    continue
+                with self.assertRaisesRegex(dev.Refusal, dev.MAIL_CLIENT) as refused:
+                    dev.grants(profile, required, None, self.now)
+                self.assertIn("Apple grants this entitlement on request", refused.exception.fix)
         push = "aps-environment"
         required = {**REQUIRED, push: "development"}
         self.assertEqual(dev.grants(self.profile, required, None, self.now)[push], "development")
@@ -325,9 +456,29 @@ class Signing(Identity):
             return data
 
         with patch.object(dev, "run", local):
-            snapshot = dev.prepare(self.root / "new", self.root / "unsigned", self.path,
-                                   self.pin, REQUIRED, PHONE.lower())
-            self.assertEqual(snapshot["entitlements"], {**REQUIRED, dev.APP: PREFIX + "." + ID,
+            background = HEALTH + ".background-delivery"
+            capabilities = {HEALTH: True, background: True, PRIVATE_CLOUD: True,
+                            "com.apple.developer.kernel.extended-virtual-addressing": True,
+                            "com.apple.developer.kernel.increased-memory-limit": True,
+                            dev.SERVICES: ["CloudKit"], dev.CONTAINERS: ["iCloud." + ID],
+                            dev.ENVIRONMENT: "Development"}
+            required = {**REQUIRED, **capabilities}
+            for refused, allowed in ((HEALTH, None), (HEALTH, False), (HEALTH, 1), (background, None),
+                                     (background, 1), (None, True)):
+                profile = self.root / "health.mobileprovision"
+                permits = capabilities.copy()
+                if refused:
+                    permits[refused] = allowed
+                permits = {key: value for key, value in permits.items() if value is not None}
+                with patch.dict(self.profile["Entitlements"], permits):
+                    profile.write_bytes(self.cms(plistlib.dumps(self.profile)))
+                # A missing purpose during linking must still precede a HealthKit refusal.
+                snapshot = dev.prepare(self.root / "new", self.root / "unsigned", profile,
+                                       self.pin, required, PHONE.lower())
+                if refused:
+                    with self.assertRaisesRegex(dev.Refusal, refused + "$"):
+                        dev.sign(self.root / "unlinked", [], snapshot)
+            self.assertEqual(snapshot["entitlements"], {**required, dev.APP: PREFIX + "." + ID,
                              dev.TEAM: TEAM, GROUPS: [PREFIX + "." + ID]})
             template = self.root / "Test.app"
             framework = template / "Frameworks/Kit.framework"
@@ -349,7 +500,118 @@ class Signing(Identity):
                     else:
                         dev.sign(app, paths, snapshot)
                         self.assertEqual(order, ["Kit.framework", "Test.app"])
-                        self.assertEqual((app / "embedded.mobileprovision").read_bytes(), self.path.read_bytes())
+                        self.assertEqual((app / "embedded.mobileprovision").read_bytes(), profile.read_bytes())
+
+
+class Domains(Identity):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.binary = cls.root / "device"
+        compile_ios(cls.binary)
+
+    def make_app(self, parent):
+        app = parent / "Test.app"
+        app.mkdir(parents=True)
+        info = dict(CFBundleIdentifier=ID, CFBundleExecutable="Test", CFBundlePackageType="APPL")
+        (app / "Info.plist").write_bytes(plistlib.dumps(info))
+        shutil.copy2(self.binary, app / "Test")
+        return app
+
+    def assert_signed(self, app, expected):
+        tool("codesign", "--verify", "--strict", app)
+        read = partial(tool, "codesign", "-d", "--entitlements", "-")
+        self.assertEqual(plistlib.loads(read("--xml", app)), expected)
+        der = read("--der", app)
+        self.assertEqual(plistlib.loads(tool("derq", "query", "--xml", data=der)), expected)
+
+    def test_simulator(self):
+        expected = {DOMAIN: domains}
+        self.assertEqual(plistlib.loads(inputs["simulator"].encode()), expected)
+        binary = self.root / "simulator"
+        tool("xcrun", "--sdk", "iphonesimulator", "clang", "-x", "c", "-arch", "arm64",
+             "-mios-simulator-version-min=17", *inputs["link"], "-", "-o", binary,
+             data=b"int main(void) {return 0;}")
+        tool("codesign", "--force", "--sign", "-", binary)
+        self.assertFalse(tool("codesign", "-d", "--entitlements", "-", "--xml", binary))
+        headers = tool("xcrun", "otool", "-l", binary).decode()
+        image = binary.read_bytes()
+        for name in ("__entitlements", "__ents_der"):
+            section = re.search(rf"sectname {name}\s+segname __TEXT\s+addr \S+\s+size (\S+)\s+offset (\d+)", headers)
+            self.assertIsNotNone(section, name)
+            size, offset = (int(value, 0) for value in section.groups())
+            data = image[offset:offset + size]
+            if name == "__ents_der":
+                data = tool("derq", "query", "--xml", data=data)
+            self.assertEqual(plistlib.loads(data), expected)
+
+    def test_device(self):
+        app = self.make_app(self.root)
+        with patch.object(dev, "run", partial(private_tools, self.chain)):
+            snapshot = dev.prepare(self.root / "signed", self.root / "unsigned", self.path,
+                                   self.pin, inputs["device"], PHONE)
+            dev.sign(app, [], snapshot)
+        self.assert_signed(app, {dev.APP: PREFIX + "." + ID, dev.TEAM: TEAM, TASK: True, DOMAIN: domains})
+        for allowed in (None, domains[:1], ["*", 1]):
+            with patch.dict(self.profile["Entitlements"], {DOMAIN: allowed}), \
+                 self.assertRaises(dev.Refusal) as failure:
+                dev.grants(self.profile, inputs["device"], PHONE, self.now)
+            self.assertIn("Enable Associated Domains", failure.exception.fix)
+
+    def test_store(self):
+        sys.path.insert(0, str(source.parents[3] / "toolchain"))
+        import mobile_release as release
+
+        self.assertEqual(plistlib.loads(inputs["release"].encode()), {DOMAIN: domains})
+        src, worker = self.root / "source", self.root / "worker"
+        src.mkdir()
+        (src / "app.contract").write_text('component Test:\n  view:\n    text "Test"\n')
+        archive = worker / "App.xcarchive"
+        app = self.make_app(archive / "Products/Applications")
+        (archive / "Info.plist").write_bytes(plistlib.dumps({"ApplicationProperties": {}}))
+        meta = dict(id=ID, name="Test", product="ios", platform="ios", version="1", build="1",
+                    compiler="a" * 40, plan="b" * 64, rehearsal=False,
+                    native=self.profile["UUID"])
+        meta[GROUPS] = []
+        expected = {dev.APP: TEAM + "." + ID, dev.TEAM: TEAM, TASK: False, DOMAIN: domains}
+        permissions = {**expected, DOMAIN: "*"}
+        profile = dict(self.profile, Entitlements=permissions)
+        del profile["ProvisionedDevices"]
+        env = dict(EXACT_APPLE_TEAM=TEAM, EXACT_APPLE_PROFILE=profile["UUID"], EXACT_STORE_CERT_SHA256=self.pin)
+
+        def approve(value):
+            with patch.dict(inputs["manifest"]["host"]["ios"], associatedDomains=value):
+                (src / "app.json").write_bytes(release.encode(inputs["manifest"]))
+            receipt = release.seal(worker, dict(meta, source=release.source_id(src)))
+            return release.approve(src, worker, receipt, "ios", "", "")
+
+        with patch.dict(release.os.environ, env, clear=True):
+            for empty in (False, True, []):
+                self.assertNotIn(DOMAIN, release.profile_grants(profile, approve(empty)))
+                (worker / "input.json").unlink()
+            approved = approve(domains)
+            for allowed in ("*", ["*"], domains + ["applinks:other.example"]):
+                with patch.dict(permissions, {DOMAIN: allowed}):
+                    self.assertEqual(release.profile_grants(profile, approved), expected)
+            for allowed in (None, domains[:1], ["*", 1]):
+                with patch.dict(permissions, {DOMAIN: allowed}), \
+                     self.assertRaisesRegex(ValueError, "Enable Associated Domains"):
+                    release.profile_grants(profile, approved)
+            path = self.root / "store.mobileprovision"
+            path.write_bytes(self.cms(plistlib.dumps(profile)))
+            identity = path, profile, release.profile_grants(profile, approved), self.sha1, NAME
+            with patch.object(release, "apple_identity", return_value=identity), \
+                 patch.object(release, "run", side_effect=lambda cmd, *args, **kw:
+                              tool(cmd, "--keychain", self.chain, *args) if cmd == "codesign"
+                              else tool(cmd, *args)):
+                release.sign_archive(archive, approved, self.root)
+            self.assert_signed(app, expected)
+            for product in ("ios", "ios-archive"):
+                with patch.dict(approved, product=product), patch.object(release, "check_distribution_leaf"):
+                    release.distribution(app, approved)
+                    with patch.dict(approved, associated_domains=domains[:1]), \
+                         self.assertRaisesRegex(ValueError, DOMAIN):
+                        release.distribution(app, approved)
 
 
 if __name__ == "__main__":
@@ -357,7 +619,11 @@ if __name__ == "__main__":
         with patch.object(dev, "run", partial(private_tools, sys.argv[2])):
             dev.main()
         sys.exit()
-    if sys.argv[1] == "publish":
+    if sys.argv[1] == "domains":
+        inputs = json.loads(sys.argv[2])
+        domains = inputs["manifest"]["host"]["ios"]["associatedDomains"]
+        suite = "Domains"
+    elif sys.argv[1] == "publish":
         suite = "Publication"
     else:
         exact, app_dir, pack = map(Path, sys.argv[1:])

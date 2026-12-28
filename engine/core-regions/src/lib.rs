@@ -4,7 +4,9 @@
 extern crate alloc;
 use alloc::{format, string::String, vec, vec::Vec};
 pub mod template;
-use exact_core_eval::{Scope, Step, Trap};
+use exact_core_eval::{Scope, Trap};
+#[cfg(exact_shared_derives)]
+use exact_core_eval::{Shareable, Shared};
 use exact_plan::{Plan, Value};
 struct Region<B = template::ExecBody> {
     subject: B,
@@ -55,6 +57,8 @@ pub(crate) struct Item<'a> {
     track_owned: bool,
     forward_siblings: bool,
     track: Option<&'a dyn Fn(template::WindowRead)>,
+    #[cfg(exact_shared_derives)]
+    shared: Shared,
 }
 impl<'a> Item<'a> {
     fn inputs(
@@ -63,15 +67,10 @@ impl<'a> Item<'a> {
         track: Option<&'a dyn Fn(template::WindowRead)>,
     ) -> Self {
         Self {
-            region: None,
-            value: None,
-            index: None,
-            outer,
             context: context.clone(),
-            initializing: Default::default(),
             track_owned: true,
-            forward_siblings: false,
             track,
+            ..Self::branch(outer, None, None)
         }
     }
 
@@ -93,7 +92,15 @@ impl<'a> Item<'a> {
             track_owned: false,
             forward_siblings: false,
             track: None,
+            #[cfg(exact_shared_derives)]
+            shared: Default::default(),
         }
+    }
+
+    /// The region whose at-read derives this frame holds.
+    #[cfg(exact_shared_derives)]
+    fn owner(&self) -> Option<u32> {
+        self.region
     }
 
     fn forwards_payload(&self) -> bool {
@@ -110,50 +117,11 @@ impl<'a> Item<'a> {
 // dependencies belong to the same outer graph and read set.
 macro_rules! forward_reads {
     ($outer:ident $(, $before:ident)?) => {
-        fn derive(&mut self, id: u32, pc: usize) -> Result<Value, Trap> {
-            $(self.$before();)?
-            self.$outer.derive(id, pc)
-        }
-        fn resource(
-            &mut self,
-            index: u32,
-            part: exact_core_eval::ResourcePart,
-            pc: usize,
-        ) -> Result<Value, Trap> {
-            $(self.$before();)?
-            self.$outer.resource(index, part, pc)
-        }
-        fn mutation(&mut self, index: usize, failed: bool, pc: usize) -> Result<Value, Trap> {
-            $(self.$before();)?
-            self.$outer.mutation(index, failed, pc)
-        }
-        fn resource_failure(&mut self, index: usize, pc: usize) -> Result<Value, Trap> {
-            $(self.$before();)?
-            self.$outer.resource_failure(index, pc)
-        }
-        fn mutation_failure(&mut self, index: usize, pc: usize) -> Result<Value, Trap> {
-            $(self.$before();)?
-            self.$outer.mutation_failure(index, pc)
-        }
-        fn executable(&self, id: u32) -> Option<alloc::rc::Rc<[Step]>> {
-            self.$outer.executable(id)
-        }
-        fn clock(&mut self) -> Option<f64> {
-            $(self.$before();)?
-            self.$outer.clock()
-        }
-        fn routes(&self) -> Option<&exact_core_eval::routes::Routes> {
-            $(self.$before();)?
-            self.$outer.routes()
-        }
-        fn refuse(&mut self, intent: &str, message: &str) {
-            $(self.$before();)?
-            self.$outer.refuse(intent, message)
-        }
-        fn reads(&mut self) -> Option<&mut alloc::collections::BTreeSet<usize>> {
-            $(self.$before();)?
-            self.$outer.reads()
-        }
+        exact_core_eval::forward_scope!($outer $(, $before)?;
+            derive, resource, mutation, resource_failure, mutation_failure,
+            clock, routes, refuse, reads,
+        );
+        exact_core_eval::forward_scope!($outer; executable, slot_changes);
     };
 }
 pub(crate) use forward_reads;
@@ -161,6 +129,18 @@ pub(crate) use forward_reads;
 // Item and component frames share local initialization and sibling ownership.
 macro_rules! forward_frame {
     () => {
+        #[cfg(exact_shared_derives)]
+        fn shareable(&self) -> Option<&Shareable> {
+            self.outer.shareable()
+        }
+        #[cfg(exact_shared_derives)]
+        fn values(&mut self, region: Option<u32>) -> Option<&mut Shared> {
+            if region.is_some() && region == self.owner() {
+                Some(&mut self.shared)
+            } else {
+                self.outer.values(region)
+            }
+        }
         fn slot(&mut self, id: SlotsId, pc: usize) -> Result<Value, Trap> {
             if let Some(v) = self.initializing.get(&id.0) {
                 return Ok(v.clone());
@@ -248,8 +228,8 @@ impl Scope for Item<'_> {
         }
     }
 }
-// A cached argument or a kept row records its own reads and contributes them to its caller.
-fn finish_reads(scope: &mut dyn Scope, prior: Option<BTreeSet<usize>>) -> BTreeSet<usize> {
+/// A cached argument or a kept row records its own reads and contributes them to its caller.
+pub fn finish_reads(scope: &mut dyn Scope, prior: Option<BTreeSet<usize>>) -> BTreeSet<usize> {
     let (Some(cells), Some(prior)) = (scope.reads(), prior) else {
         return BTreeSet::new();
     };
@@ -281,6 +261,17 @@ pub(crate) struct ComponentFrame<'a> {
     pub(crate) outer: &'a mut dyn Scope,
     pub(crate) track_owned: bool,
     pub(crate) forward_siblings: bool,
+    #[cfg(exact_shared_derives)]
+    pub(crate) shared: Shared,
+}
+
+impl ComponentFrame<'_> {
+    /// Every use of the def has this region. The nearest frame is the reader's own, because
+    /// a component cannot contain itself.
+    #[cfg(exact_shared_derives)]
+    fn owner(&self) -> Option<u32> {
+        Some(self.carrier_region)
+    }
 }
 
 fn caller_depth(depth: u16, pc: usize) -> Result<u16, Trap> {
@@ -312,7 +303,7 @@ impl Scope for ComponentFrame<'_> {
                     }
                     return Ok(Some(value.clone()));
                 }
-                if depth >= 64 {
+                if depth >= exact_core_eval::MAX_CALL_DEPTH {
                     return Err(Trap::CallDepth { pc });
                 }
                 let prior = self.outer.reads().map(core::mem::take);
@@ -442,6 +433,7 @@ impl<'a, 'h> Run<'a, 'h> {
         path: &str,
         rows: usize,
         guard_unchanged: bool,
+        may_stand: bool,
     ) -> bool {
         let (parts, reads) = scope.siblings().unwrap();
         let bytes = parts.begin(
@@ -452,9 +444,11 @@ impl<'a, 'h> Run<'a, 'h> {
             exact_plan::strings::MAX_STRING - self.budget.0,
             guard_unchanged,
             |outer| {
-                self.hook
-                    .as_deref_mut()
-                    .is_none_or(|h| h.retain(path, outer))
+                may_stand
+                    && self
+                        .hook
+                        .as_deref_mut()
+                        .is_none_or(|h| h.retain(path, outer))
             },
         );
         if let Some(bytes) = bytes {
@@ -487,12 +481,13 @@ impl Region {
         &self,
         p: &Plan,
         scope: &mut dyn Scope,
-        (region, path, watch_row): (u32, &str, Option<u32>),
+        (region, path, watch_row, subject): (u32, &str, Option<u32>, Option<Value>),
         run: &mut Run<'_, '_>,
         mut emit: impl FnMut(usize, String, &mut Item<'_>, &mut Run<'_, '_>) -> Result<(), Trap>,
     ) -> Result<(), Trap> {
-        let subject = match (&self.subject, watch_row) {
-            (body, Some(_)) => run.evaluate(body, p, scope, watch_row)?,
+        let subject = match (subject, watch_row) {
+            (Some(subject), _) => subject,
+            (_, Some(_)) => run.evaluate(&self.subject, p, scope, watch_row)?,
             _ => self.subject(p, scope, &mut run.scratch)?,
         };
         let mismatch = Trap::TypeMismatch {
@@ -536,7 +531,7 @@ impl Region {
             }
         }
         let mut addresses = keys
-            .numbered(&template::Fresh, 0)
+            .numbered(&template::Fresh(0), 0)
             .map(|id| template::address(path, &id));
         let mut buffered = Vec::new();
         if let Some((parts, _)) = scope.siblings() {
@@ -597,8 +592,9 @@ impl Region {
         }
         let mut keyed = Vec::new();
         let mut keys = Keys::default();
-        let mut budget = Budget(0);
+        let mut budget = Budget(kept.charged());
         let key_pc = key.return_pc();
+        let direct_item_key = key.direct_item0();
         for (index, value) in items.iter().enumerate() {
             if keys.ends.is_empty() {
                 if let Some(bytes) = kept.stands(index, value) {
@@ -606,15 +602,25 @@ impl Region {
                     continue;
                 }
             }
-            let mut frame = Own {
-                frame: Item::row(scope, Some(region), value, index),
-                beyond: core::cell::Cell::new(false),
+            let (raw, bytes, own) = if let Some(field) = direct_item_key {
+                let raw = match field {
+                    Some(i) => exact_core_eval::op::record_field(value, i, 3)?,
+                    None => value.clone(),
+                };
+                let bytes = raw.text_len().saturating_add(24);
+                budget.charge_pc(bytes, key_pc)?;
+                (raw, bytes, true)
+            } else {
+                let mut frame = Own {
+                    frame: Item::row(scope, Some(region), value, index),
+                    beyond: core::cell::Cell::new(false),
+                };
+                // A key is charged as it is read, before its type is checked, as a whole
+                // render charges it: a key that crosses the budget and is not a key at all
+                // refuses for its size.
+                let (raw, bytes) = self.raw(key, p, &mut frame, &mut scratch, &mut budget)?;
+                (raw, bytes, !frame.beyond.get())
             };
-            // A key is charged as it is read, before its type is checked, as a whole
-            // render charges it: a key that crosses the budget and is not a key at all
-            // refuses for its size.
-            let (raw, bytes) = self.raw(key, p, &mut frame, &mut scratch, &mut budget)?;
-            let own = !frame.beyond.get();
             let standing = keys
                 .ends
                 .is_empty()
@@ -624,6 +630,12 @@ impl Region {
                 id
             } else {
                 keys.push(key_pc, &raw)?;
+                if keys.ends.len() == 1 {
+                    let remaining = items.len() - index - 1;
+                    keys.ends.reserve(remaining);
+                    keys.text.reserve(remaining.saturating_mul(12));
+                    keyed.reserve(remaining + 1);
+                }
                 String::new()
             };
             keyed.push((
@@ -767,37 +779,15 @@ impl Own<'_> {
         self.beyond.set(true);
     }
 }
-macro_rules! forward_outside {
-    ($($name:ident($($arg:ident: $ty:ty),*) -> $ret:ty;)*) => {
-        $(
-            fn $name(&mut self, $($arg: $ty),*) -> $ret {
-                self.outside();
-                self.frame.$name($($arg),*)
-            }
-        )*
-    };
-}
-
 impl Scope for Own<'_> {
     crate::forward_reads!(frame, outside);
-    forward_outside! {
-        component_prop(plan: &Plan, derive: u32, pc: usize, depth: usize) -> Result<Option<Value>, Trap>;
-        slot(id: SlotsId, pc: usize) -> Result<Value, Trap>;
-        store(slot: SlotsId, value: Value, pc: usize) -> Result<(), Trap>;
-        demand(resource: usize, demand: exact_core_eval::Demand, pc: usize) -> Result<(), Trap>;
-        send(index: usize, source: exact_plan::StrId, args: Vec<Value>, pc: usize) -> Result<(), Trap>;
-    }
-    fn param(&self, index: u16, pc: usize) -> Result<Value, Trap> {
-        self.outside();
-        self.frame.param(index, pc)
-    }
-    fn bound(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
-        self.outside();
-        self.frame.bound(depth, pc)
-    }
-    fn cut(&self, region: Option<u32>) -> Option<u16> {
-        self.frame.cut(region)
-    }
+    exact_core_eval::forward_scope!(frame, outside;
+        component_prop, slot, store, demand, send, param, bound,
+    );
+    // A kept value adds to `reads`, which notes that the key read beyond its item.
+    exact_core_eval::forward_scope!(frame; cut);
+    #[cfg(exact_shared_derives)]
+    exact_core_eval::forward_scope!(frame; shareable, values);
     fn index(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
         if depth != 0 {
             self.outside();
@@ -871,6 +861,9 @@ impl Keys {
         prefix: usize,
     ) -> impl Iterator<Item = alloc::borrow::Cow<'a, str>> {
         use alloc::borrow::Cow;
+        #[cfg(not(exact_core_no_std))]
+        let mut counts = std::collections::HashMap::with_capacity(prefix + self.ends.len());
+        #[cfg(exact_core_no_std)]
         let mut counts = BTreeMap::new();
         for i in 0..prefix {
             let id = kept.at(i);
@@ -886,7 +879,7 @@ impl Keys {
         self.ends.iter().map(move |&end| {
             let key = &self.text[start..end];
             start = end;
-            let n = counts.entry(key).or_default();
+            let n = counts.entry(key).or_insert(0usize);
             let id = if *n == 0 {
                 Cow::Borrowed(key)
             } else {
@@ -898,3 +891,6 @@ impl Keys {
     }
 }
 pub mod mounted;
+
+#[cfg(test)]
+mod tests;

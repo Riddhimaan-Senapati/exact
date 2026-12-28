@@ -7,19 +7,19 @@
 //! - Single-row patch (Sparse): when a single row's height changes by `dy`,
 //!   re-solves only the `<= ncols` cells on that row and shifts subsequent rows
 //!   via `ChildList::shift_y_from`.
-use super::patch_env::{recover_extent, rect_fits_in_box, ItemCell, PatchEnv};
+use super::patch_env::{recover_extent, ItemCell, PatchEnv, Prebuilt};
 use crate::geometry::*;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
+use crate::simple_inline::placer::{Cell, Placer};
 use crate::simple_inline::support::{
-    auto_col_h_margin, check_auto_min_col, exact_intrinsic_inline, init_simple_cols,
-    parse_simple_placement, signed_h_margin, step_sparse_place, MAX_MIN_PROBE_DEPTH,
+    check_auto_min_col, grid_columns, init_simple_cols, item_widths, signed_h_margin,
 };
 use crate::simple_inline::{MAX_SIMPLE_COLS, MAX_SIMPLE_ITEMS};
 use crate::sizing::finalize_simple_tracks;
 use crate::style::ContentAlign;
-use crate::tracks::{unit, Breadth, SmallBuf, Track};
+use crate::tracks::{track_reads_basis, unit, Breadth, SmallBuf, Track, ONE_FR};
 use exact_layout::*;
 
 const MAX_DIRTY: usize = 8;
@@ -40,29 +40,37 @@ fn parse_dense_span(line: [GridLine; 2], limit: usize) -> Option<usize> {
 
 fn place_items_into(
     tree: &dyn LayoutTree,
+    s: &BoxStyle,
     kids: &[NodeKey],
     ncols: usize,
     is_dense: bool,
     dirty: &[usize],
     cells: &mut [ItemCell],
 ) -> Option<(usize, [Option<usize>; MAX_SIMPLE_COLS])> {
-    let mut max_row = 0usize;
+    let mut last_dense = (0, 0, 0);
     let mut clean_col_sample = [None; MAX_SIMPLE_COLS];
-    let (mut cur_row, mut cur_col, mut first_open) = (0usize, 0usize, 0usize);
+    let mut placer = Placer::new(s, ncols, kids.len(), true);
+    let mut first_open = 0usize;
     let mut occ = [0u32; MAX_DENSE_ROWS];
     let full_mask = u32::MAX >> (32 - ncols);
     for (i, &ch) in kids.iter().enumerate() {
         let cs = tree.style(ch);
-        if cs.display == Display::None || cs.order != 0 {
+        // A clean wrapper affects baseline export even when only its siblings need layout.
+        if cs.display == Display::None
+            || cs.order != 0
+            || cs.grid_container.projected_subgrid
+            || !matches!(cs.position, Position::Static | Position::Relative)
+        {
             return None;
         }
         let (r0, r1, c0, c1) = if !is_dense {
-            let place = parse_simple_placement(
-                cs.grid_item.placement[0],
-                cs.grid_item.placement[1],
-                ncols,
-            )?;
-            let (row, c0, c1) = step_sparse_place(place, ncols, &mut cur_row, &mut cur_col);
+            let Cell::At(row, c0, c1) = placer.next(&cs.grid_item)? else {
+                return None;
+            };
+            // A row below others can hold earlier items.
+            if placer.names_rows() {
+                return None;
+            }
             (row, row + 1, c0, c1)
         } else {
             let cspan = parse_dense_span(cs.grid_item.placement[0], ncols)?;
@@ -97,9 +105,10 @@ fn place_items_into(
                     }
                 }
             }
-            placed?
+            let (r0, r1, c0, c1) = placed?;
+            last_dense = last_dense.max((r1, c0, i));
+            (r0, r1, c0, c1)
         };
-        max_row = max_row.max(r1 - 1);
         if c1 - c0 == 1 && clean_col_sample[c0].is_none() && !dirty.contains(&i) {
             clean_col_sample[c0] = Some(i);
         }
@@ -110,7 +119,12 @@ fn place_items_into(
             col_end: c1 as u8,
         };
     }
-    Some((max_row, clean_col_sample))
+    let last_item = if is_dense {
+        last_dense.2
+    } else {
+        kids.len() - 1
+    };
+    Some((last_item, clean_col_sample))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -127,7 +141,8 @@ fn verify_columns(
     (col_gap, old_width): (LayoutUnit, LayoutUnit),
     (any_auto_col, any_auto_min_col): (bool, bool),
     env: EnvRevision,
-    memos: &mut Pages<LeafMemo>,
+    cold: &mut ColdContext<'_>,
+    budget: &mut Budget,
 ) -> Option<()> {
     let (tree, arena, calc) = (ctx.tree, ctx.arena, ctx.tree.calc_table());
     let recover_clean_col_w = |si: usize| -> Option<LayoutUnit> {
@@ -137,7 +152,7 @@ fn verify_columns(
 
     let ncols = cols.len();
     if !any_auto_col {
-        let inner_x = finalize_simple_tracks(cols, col_gap, geom, 0);
+        let (inner_x, _) = finalize_simple_tracks(cols, col_gap, geom, 0);
         if old_width != inner_x + geom.edges[0] {
             return None;
         }
@@ -152,14 +167,15 @@ fn verify_columns(
             for &di in dirty {
                 let cell = cells[di];
                 check_auto_min_col(
-                    tree,
+                    ctx,
                     kids[di],
                     usize::from(cell.col_start),
                     usize::from(cell.col_end),
                     cols,
                     col_gap,
                     env,
-                    memos,
+                    cold,
+                    budget,
                     0,
                 )?;
             }
@@ -168,6 +184,7 @@ fn verify_columns(
     }
 
     let mut settled_w = [LayoutUnit::ZERO; MAX_SIMPLE_COLS];
+    let mut saved_min = [Breadth::Auto; MAX_SIMPLE_COLS];
     let mut was_auto_mask = 0u32;
     let mut settled_sum = i64::from(col_gap.raw()) * ncols.saturating_sub(1) as i64;
     for c in 0..ncols {
@@ -175,18 +192,21 @@ fn verify_columns(
         let w = recover_clean_col_w(si)?;
         settled_w[c] = w;
         settled_sum += i64::from(w.raw());
-        if cols[c].min == Breadth::Auto && cols[c].max == Breadth::Auto {
+        if matches!(cols[c].min, Breadth::Auto | Breadth::MinContent)
+            && cols[c].max == Breadth::Auto
+        {
             was_auto_mask |= 1u32 << c;
+            saved_min[c] = cols[c].min;
             cols[c].min = Breadth::Fixed(w);
             cols[c].max = Breadth::Fixed(w);
             cols[c].base = w;
             cols[c].limit = Some(w);
         }
     }
-    let inner_x = finalize_simple_tracks(cols, col_gap, geom, 0);
+    let (inner_x, _) = finalize_simple_tracks(cols, col_gap, geom, 0);
     for c in 0..ncols {
         if (was_auto_mask & (1u32 << c)) != 0 {
-            cols[c].min = Breadth::Auto;
+            cols[c].min = saved_min[c];
             cols[c].max = Breadth::Auto;
         }
     }
@@ -214,58 +234,73 @@ fn verify_columns(
             off += i64::from(settled_w[c].raw());
         }
     }
+    // An automatic column short of its content's width took what the others left: what a
+    // flexible column's items need, or the minimum of another automatic column's.
+    let shares = was_auto_mask.count_ones() > 1
+        || any_auto_min_col
+            && dirty.iter().any(|&di| {
+                let cell = cells[di];
+                (usize::from(cell.col_start)..usize::from(cell.col_end))
+                    .any(|c| matches!(cols[c].max, Breadth::Flex(_)))
+            });
+    if shares {
+        auto_cols_hold_content(ctx, kids, cells, cols, env, cold, budget)?;
+    }
+    // Several automatic columns may have grown by a share of the free space. One then takes more
+    // of it once new content is as wide as the column was with its share.
+    let shared = was_auto_mask.count_ones() > 1
+        && geom.align[0] == ContentAlign::Stretch
+        && settled_sum == i64::from(inner_x.raw())
+        && !cols
+            .iter()
+            .any(|t| matches!(t.max, Breadth::Flex(f) if i128::from(f) >= ONE_FR));
     for &di in dirty {
         let cell = cells[di];
         let (c0, c1) = (usize::from(cell.col_start), usize::from(cell.col_end));
-        let touches_auto =
-            (c0..c1).any(|c| cols[c].min == Breadth::Auto && cols[c].max == Breadth::Auto);
+        let touches_auto = (c0..c1).any(|c| {
+            matches!(cols[c].min, Breadth::Auto | Breadth::MinContent)
+                && cols[c].max == Breadth::Auto
+        });
         if touches_auto {
-            if c1 - c0 != 1 {
+            // Columns wider than the grid are as wide as the least width of an item in each. The
+            // longest lines below do not show which item that is.
+            if c1 - c0 != 1 || settled_sum > i64::from(inner_x.raw()) {
                 return None;
             }
             let c = c0;
             let cs = tree.style(kids[di]);
-            let m = auto_col_h_margin(cs, calc)?;
-            let (min_c, max_c) =
-                exact_intrinsic_inline(tree, kids[di], env, memos, MAX_MIN_PROBE_DEPTH)?;
+            let m = signed_h_margin(cs, calc)?;
+            let max_c = item_widths(ctx, kids[di], env, LayoutUnit::MAX, cold, budget)?.max_content;
             let col_w = cols[c].base;
-            if min_c + m > col_w || max_c + m > col_w {
+            if max_c + m > col_w {
                 return None;
             }
-            if max_c + m < col_w {
-                let mut witnessed = false;
-                for (j, cj) in cells.iter().enumerate() {
-                    if j == di
-                        || dirty.contains(&j)
-                        || usize::from(cj.col_start) != c
-                        || usize::from(cj.col_end) != c + 1
-                    {
-                        continue;
-                    }
-                    let mj = signed_h_margin(tree.style(kids[j]), calc)?;
-                    if let Some((_, cmax)) =
-                        exact_intrinsic_inline(tree, kids[j], env, memos, MAX_MIN_PROBE_DEPTH)
-                    {
-                        if cmax + mj >= col_w {
-                            witnessed = true;
-                            break;
-                        }
-                    }
-                }
-                if !witnessed {
+            if max_c + m < col_w || shared {
+                let mut width = |j: usize| {
+                    let max =
+                        item_widths(ctx, kids[j], env, LayoutUnit::MAX, cold, budget)?.max_content;
+                    Some(max + signed_h_margin(tree.style(kids[j]), calc)?)
+                };
+                let filled = cells.iter().enumerate().any(|(j, cj)| {
+                    !dirty.contains(&j)
+                        && (cj.col_start, cj.col_end) == (cell.col_start, cell.col_end)
+                        && width(j).is_some_and(|w| w >= col_w)
+                });
+                if !filled {
                     return None;
                 }
             }
         } else if any_auto_min_col {
             check_auto_min_col(
-                tree,
+                ctx,
                 kids[di],
                 c0,
                 c1,
                 cols,
                 col_gap,
                 env,
-                memos,
+                cold,
+                budget,
                 i64::from(!exact_match),
             )?;
         }
@@ -273,23 +308,38 @@ fn verify_columns(
     Some(())
 }
 
-#[inline(never)]
-pub(super) fn try_patch_prev_grid(
-    kind: &QuestionKind,
+/// `None` unless each automatic column is as wide as the content of its items.
+fn auto_cols_hold_content(
     ctx: &StepContext<'_>,
+    kids: &[NodeKey],
+    cells: &[ItemCell],
+    cols: &[Track],
+    env: EnvRevision,
     cold: &mut ColdContext<'_>,
     budget: &mut Budget,
-) -> Option<Result<FrameAnswer, LayoutRefusal>> {
-    let obs_mark = cold.obs_mark();
-    let res = try_patch_prev_grid_inner(kind, ctx, cold, budget);
-    if res.is_none() {
-        cold.truncate_obs(obs_mark);
+) -> Option<()> {
+    for (&ch, cell) in kids.iter().zip(cells) {
+        let span = &cols[usize::from(cell.col_start)..usize::from(cell.col_end)];
+        let auto = |t: &Track| t.max == Breadth::Auto;
+        // The content of an item that spans a flexible column only adds to that one.
+        if !span.iter().any(auto) || span.iter().any(|t| matches!(t.max, Breadth::Flex(_))) {
+            continue;
+        }
+        let [track] = span else { return None };
+        let margins = signed_h_margin(ctx.tree.style(ch), ctx.tree.calc_table())?;
+        if item_widths(ctx, ch, env, LayoutUnit::MAX, cold, budget)?.max_content + margins
+            > track.base
+        {
+            return None;
+        }
     }
-    res.map(|id| Ok(FrameAnswer::Layout(id)))
+    Some(())
 }
 
+/// Lays out only what changed since `cold.prev`. The caller drops the observations of a
+/// patch that returns `None`.
 #[inline(never)]
-fn try_patch_prev_grid_inner(
+pub(super) fn try_patch_prev_grid(
     kind: &QuestionKind,
     ctx: &StepContext<'_>,
     cold: &mut ColdContext<'_>,
@@ -311,12 +361,32 @@ fn try_patch_prev_grid_inner(
     let calc = tree.calc_table();
     let geom = BoxGeometry::new(s, kind, calc).ok()?;
     let basis_x = geom.basis[0]?;
-    let ncols = s.grid.columns.len();
+    let columns = grid_columns(s);
+    let ncols = columns.len();
 
     let mut col_tracks: [Track; MAX_SIMPLE_COLS] = core::array::from_fn(|_| Track::collapsed());
     let (any_auto_min_col, any_auto_col) =
-        init_simple_cols(&s.grid.columns, basis_x, calc, &mut col_tracks)?;
+        init_simple_cols(columns, Some(basis_x), calc, &mut col_tracks)?;
     if is_dense && any_auto_col {
+        return None;
+    }
+    // A width that follows a height sizes the columns again once the rows are known. The rows then
+    // share what is left of the height that they had before (CSS Grid 2 §12.1), and an edit of one
+    // changes them all.
+    let columns_read_rows =
+        (any_auto_min_col || any_auto_col) && info.hints.intrinsic_depends_on_block != 0;
+    // In an automatic height, a row that is a percentage of it counts as `auto`, and flex factors
+    // that add up to less than 1 take a part (CSS Grid 2 §7.2.1, §12.7.1). The `auto` rows then
+    // stretch into the space that is left, and an edit of one changes them all.
+    let leaves_space = |row: &GridTrackSize| {
+        let largest = match row {
+            GridTrackSize::MinMax(pair) => &pair.1,
+            row => row,
+        };
+        matches!(largest, GridTrackSize::Fr(factor) if *factor < 1.) || track_reads_basis(row, calc)
+    };
+    let mut rows = s.grid.rows.iter().chain(&s.grid_container.auto_tracks[1]);
+    if geom.basis[1].is_none() && (columns_read_rows || rows.any(leaves_space)) {
         return None;
     }
     let [col_gap, row_gap] = geom.simple_gaps(s, calc)?;
@@ -342,9 +412,9 @@ fn try_patch_prev_grid_inner(
         // A flex column parent stores its Pass-2 grid fragment with
         // `fixed[1] = Some((natural_h, Definite(true)))`, then probes Pass 1 with
         // `fixed[1] = None` (or Pass 2 with the updated natural height).
-        let auto_block = s.size[1] == LengthValue::Auto
-            && s.min_size[1] == LengthValue::Auto
-            && s.max_size[1] == LengthValue::Auto
+        let auto_block = s.size[1].is_auto()
+            && s.min_size[1].is_auto()
+            && s.max_size[1].is_auto()
             && !s.gap[1].reads_basis(calc)
             && s.grid.rows.is_empty()
             && s.grid_container.auto_tracks[1].is_empty()
@@ -370,20 +440,11 @@ fn try_patch_prev_grid_inner(
 
     let mut dirty_buf = [0usize; MAX_DIRTY];
     let mut dirty_len = 0usize;
-    for (i, &ch) in kids.iter().enumerate() {
-        let p = list.get(i)?;
-        let clean = !cold.has_patched(ch)
-            && ctx
-                .arena
-                .with(p.fragment, |f| f.node == ch && f.key.1 == tree.epoch(ch));
-        if !clean {
-            if dirty_len == MAX_DIRTY {
-                return None;
-            }
-            dirty_buf[dirty_len] = i;
-            dirty_len += 1;
-        }
-    }
+    cold.each_changed_child(ctx, pf, kids, |i| {
+        *dirty_buf.get_mut(dirty_len)? = i;
+        dirty_len += 1;
+        Some(())
+    })?;
     if dirty_len == 0 {
         return None;
     }
@@ -403,9 +464,10 @@ fn try_patch_prev_grid_inner(
     }
 
     let mut cells_buf = SmallBuf::<ItemCell, 64>::from_elem(ItemCell::default(), kids.len());
-    let (max_row, clean_col_sample) =
-        place_items_into(tree, kids, ncols, is_dense, dirty, &mut cells_buf)?;
+    let (last_item, clean_col_sample) =
+        place_items_into(tree, s, kids, ncols, is_dense, dirty, &mut cells_buf)?;
     let cells: &[ItemCell] = &cells_buf;
+    let max_row = usize::from(cells[last_item].row_end) - 1;
     let cols = &mut col_tracks[..ncols];
     verify_columns(
         ctx,
@@ -420,14 +482,30 @@ fn try_patch_prev_grid_inner(
         (col_gap, old_size.width),
         (any_auto_col, any_auto_min_col),
         sp.env,
-        cold.leaf_memos,
+        cold,
+        budget,
     )?;
 
-    let solvers = super::ItemSolvers::new(cold);
+    // A changed item can leave the baseline it shared with others in its rows.
+    let near = |c: &ItemCell| {
+        let meets = |&d: &usize| c.row_start < cells[d].row_end && cells[d].row_start < c.row_end;
+        dirty.iter().any(meets)
+    };
+    let shares = |k: usize| {
+        let align = item_alignment(s, tree.style(kids[k]), 1).0;
+        matches!(align, AlignSelf::Baseline | AlignSelf::LastBaseline)
+    };
+    if (0..kids.len()).any(|k| near(&cells[k]) && !dirty.contains(&k) && shares(k)) {
+        return None;
+    }
+
+    let solvers = super::ItemSolvers::new(cold, s, any_auto_min_col || any_auto_col);
     let mut dirty_flags = [(false, false); MAX_DIRTY];
     for (k, &di) in dirty.iter().enumerate() {
         let cinfo = tree.node_info(kids[di]);
-        dirty_flags[k] = solvers.eligible(tree, s, calc, kids[di], &cinfo)?;
+        dirty_flags[k] = solvers
+            .eligible((tree, ctx.arena), s, calc, kids[di], &cinfo)?
+            .0;
     }
 
     let env = PatchEnv {
@@ -440,13 +518,13 @@ fn try_patch_prev_grid_inner(
         calc,
         pf,
         solvers,
-        rec_obs,
         prev_serial,
         kids,
         cells,
         dirty,
         dirty_flags: &dirty_flags[..dirty_len],
         max_row,
+        last_item,
         row_gap,
         old_size,
         old_bl,
@@ -456,7 +534,7 @@ fn try_patch_prev_grid_inner(
     };
 
     if relaxed_block_fixed {
-        // Prove `pf`'s fixed[1] equaled the grid's natural content height (not clamped/stretched).
+        // Prove `pf`'s fixed[1] equaled the grid's natural content height (not clamped).
         let bottom_edge = i64::from(geom.edges[1].raw()) - i64::from(geom.start[1].raw());
         let mut natural_verified = false;
         for j in (0..kids.len()).rev() {
@@ -471,7 +549,7 @@ fn try_patch_prev_grid_inner(
                 j_ry + i64::from(j_rh.raw()) + bottom_edge == i64::from(old_size.height.raw());
             break;
         }
-        if !natural_verified {
+        if !natural_verified || !rows_fit_content(&env, &list, cold, budget)? {
             return None;
         }
     }
@@ -481,7 +559,7 @@ fn try_patch_prev_grid_inner(
         let (area_x, col_w) = env.col_area_x(cell);
         let old_p = *list.get(di)?;
         let old_sp = ctx.arena.space(ctx.arena.with(old_p.fragment, |f| f.key.0));
-        if old_sp.percent_basis[0].is_some_and(|w| w != col_w) {
+        if old_sp.orthogonal_flow || old_sp.percent_basis[0].is_some_and(|w| w != col_w) {
             return None;
         }
         if let Some(next_i) = ((di + 1)..kids.len()).find(|&j| !dirty.contains(&j)) {
@@ -496,7 +574,7 @@ fn try_patch_prev_grid_inner(
                 .recover_row_h(kids[next_i], &n_sp, n_cw)
                 .unwrap_or(n_sz.height);
             let ninfo = tree.node_info(kids[next_i]);
-            let (exp_off, _) = env.expected_offset(
+            let exp_off = env.expected_offset(
                 ninfo.style,
                 ninfo.children.is_empty() && ninfo.has_leaf,
                 [(n_ax, n_cw), (0, n_rh)],
@@ -542,9 +620,75 @@ fn try_patch_prev_grid_inner(
     patch_in_place_multi(&env, row_track_for, list, cold, budget)
 }
 
+/// Whether the rows keep their heights when changed content is exactly as tall as its row was.
+/// They do not if they shared free space, as the row now takes that height before it is shared.
+fn rows_keep_heights(
+    env: &PatchEnv<'_, '_>,
+    list: &ChildList,
+    cold: &mut ColdContext<'_>,
+    budget: &mut Budget,
+) -> Option<bool> {
+    let fits = env.relaxed_block_fixed
+        || env.geom.basis[1].is_none() && env.geom.limits[1][0] == LayoutUnit::ZERO;
+    Some(fits || rows_fit_content(env, list, cold, budget)?)
+}
+
+/// Whether an automatic row is as tall as the content of an unchanged item. Such rows stretch by
+/// one amount, so then none did. The last few items are tried.
+fn rows_fit_content(
+    env: &PatchEnv<'_, '_>,
+    list: &ChildList,
+    cold: &mut ColdContext<'_>,
+    budget: &mut Budget,
+) -> Option<bool> {
+    // Rows that grow up to a length share the free space first, whatever the alignment.
+    let sized = env.s.grid.rows.len() + env.s.grid_container.auto_tracks[1].len();
+    let grows = |row| {
+        let track = env.geom.simple_row(env.s, row, env.calc);
+        track.is_none_or(|t| matches!(t.max, Breadth::Fixed(_)) && t.limit() > t.base)
+    };
+    if (0..sized).any(grows) {
+        return Some(false);
+    }
+    if env.geom.align[1] != ContentAlign::Stretch {
+        return Some(true);
+    }
+    let single = |&j: &usize| {
+        let row = usize::from(env.cells[j].row_start);
+        let track = || env.geom.simple_row(env.s, row, env.calc);
+        !env.dirty.contains(&j)
+            && usize::from(env.cells[j].row_end) == row + 1
+            && track().is_some_and(|t| t.max == Breadth::Auto)
+    };
+    let mut last = (0..env.kids.len()).rev().filter(single).take(4);
+    Some(last.any(|j| fills_row(env, list, j, cold, budget) == Some(true)))
+}
+
+/// Whether the content of an unchanged item is as tall as its row.
+fn fills_row(
+    env: &PatchEnv<'_, '_>,
+    list: &ChildList,
+    j: usize,
+    cold: &mut ColdContext<'_>,
+    budget: &mut Budget,
+) -> Option<bool> {
+    let (arena, ch) = (env.ctx.arena, env.kids[j]);
+    let fragment = list.get(j)?.fragment;
+    let sp = arena.space(arena.with(fragment, |f| f.key.0));
+    let row = env.recover_row_h(ch, &sp, env.col_area_x(env.cells[j]).1)?;
+    let info = env.ctx.tree.node_info(ch);
+    let flags = env.item_eligible(ch, &info)?;
+    let (content, prebuilt) =
+        env.measure_natural_height(j, &info, flags, fragment, cold, budget)?;
+    if let Some((id, _, _)) = prebuilt {
+        arena.release(id);
+    }
+    Some(content >= row)
+}
+
 struct PrebuiltsGuard<'a, const N: usize> {
     arena: &'a FragmentArena,
-    slots: [Option<(FragmentId, ConstraintSpace, u64)>; N],
+    slots: [Option<Prebuilt>; N],
 }
 
 impl<const N: usize> Drop for PrebuiltsGuard<'_, N> {
@@ -600,7 +744,8 @@ fn patch_single_sparse_row(
         }
         row_y_opt = Some(ry);
     }
-    if row_y_opt.is_none() {
+    let packed = env.rows_are_packed();
+    if row_y_opt.is_none() && packed {
         if target_row == 0 {
             row_y_opt = Some(i64::from(env.geom.start[1].raw()));
         } else if row_lo > 0 && usize::from(cells[row_lo - 1].row_start) + 1 == target_row {
@@ -614,7 +759,7 @@ fn patch_single_sparse_row(
     }
     let row_y = row_y_opt?;
     if old_row_h_opt.is_none() {
-        if row_hi < kids.len() && usize::from(cells[row_hi].row_start) == target_row + 1 {
+        if packed && row_hi < kids.len() && usize::from(cells[row_hi].row_start) == target_row + 1 {
             let ni = row_hi;
             let np = *list.get(ni)?;
             if let Some((_, Some(n_ry))) = env.recover_cell_row(np, kids[ni], cells[ni]) {
@@ -624,6 +769,7 @@ fn patch_single_sparse_row(
                 }
             }
         } else if target_row == env.max_row
+            && target_row + 1 >= env.s.grid.rows.len()
             && (env.relaxed_block_fixed
                 || (env.geom.basis[1].is_none()
                     && env.geom.limits[1][0] == LayoutUnit::ZERO
@@ -683,6 +829,9 @@ fn patch_single_sparse_row(
 
     let dy_raw = i64::from(new_row_h.raw()) - i64::from(old_row_h.raw());
     let dy = LayoutUnit::from_raw(dy_raw as i32);
+    if row_auto && dy == LayoutUnit::ZERO && !rows_keep_heights(env, &list, cold, budget)? {
+        return None;
+    }
     if dy != LayoutUnit::ZERO
         && !env.relaxed_block_fixed
         && (env.geom.basis[1].is_some()
@@ -709,18 +858,9 @@ fn patch_single_sparse_row(
     {
         return None;
     }
-    if dy < LayoutUnit::ZERO {
-        for j in row_hi..kids.len() {
-            let p = list.get(j)?;
-            let ov_y = arena.with(p.fragment, |f| f.overflow.y);
-            if i64::from(p.offset.y.raw()) + i64::from(ov_y.raw()) + dy_raw < 0 {
-                return None;
-            }
-        }
-    }
 
     let mut touched = 0u32;
-    let mut bl_changed = dy != LayoutUnit::ZERO;
+    let mut baselines = env.old_bl;
     let count = if dy == LayoutUnit::ZERO {
         dirty.len()
     } else {
@@ -735,90 +875,39 @@ fn patch_single_sparse_row(
         let cinfo = tree.node_info(kids[j]);
         let flags = env.item_eligible(kids[j], &cinfo)?;
         let old_p = *list.get(j)?;
-        let (old_sz_c, old_bl_c) = arena.with(old_p.fragment, |f| (f.size, f.baselines));
-        let pb = prebuilts.slots[j - row_lo].take();
-        let (cid, f_sz, f_ov, f_bls, new_off, child_run, reused_p) = env.finalize_item(
+        let item = env.finalize_item(
             j,
             &cinfo,
             flags,
             (row_y, new_row_h),
             old_p.fragment,
-            pb,
+            &mut prebuilts.slots[j - row_lo],
+            &mut baselines,
             cold,
             budget,
         )?;
-        if !rect_fits_in_box(f_ov, new_off, new_size) {
-            arena.release(cid);
+        if !rect_fits_in_box(item.child.overflow, item.offset, new_size) {
+            arena.release(item.id);
             return None;
         }
-        if f_sz.height != old_sz_c.height || f_bls != old_bl_c || new_off.y != old_p.offset.y {
-            bl_changed = true;
-        }
-        env.commit_child(
-            &mut list,
-            j,
-            cinfo.style.display,
-            row_auto,
-            cid,
-            new_off,
-            child_run,
-            reused_p,
-            cold,
-        );
+        env.commit_child(&mut list, j, row_auto, item, cold);
         touched += 1;
     }
     drop(prebuilts);
 
     if dy != LayoutUnit::ZERO {
         list.shift_y_from(arena, row_hi, dy);
-    }
-
-    let mut first_bl = env.old_bl.first;
-    let mut last_bl = if dy != LayoutUnit::ZERO && target_row < env.max_row {
-        env.old_bl.last.map(|v| v + dy)
-    } else {
-        env.old_bl.last
-    };
-    if bl_changed && (target_row == 0 || target_row == env.max_row) {
-        let mut f_best: Option<(usize, LayoutUnit)> = None;
-        let mut l_best: Option<(usize, LayoutUnit)> = None;
-        for j in row_lo..row_hi {
-            let p = list.get(j)?;
-            let (sz, bls) = arena.with(p.fragment, |f| (f.size, f.baselines));
-            let jinfo = tree.node_info(kids[j]);
-            let (ax, cw) = env.col_area_x(cells[j]);
-            let (_, oy) = env.expected_offset(
-                jinfo.style,
-                jinfo.children.is_empty() && jinfo.has_leaf,
-                [(ax, cw), (row_y, new_row_h)],
-                sz,
-            )?;
-            let own_f = unit(oy + i64::from(bls.first.unwrap_or(sz.height).raw()));
-            let own_l = unit(oy + i64::from(bls.last.or(bls.first).unwrap_or(sz.height).raw()));
-            let col_s = usize::from(cells[j].col_start);
-            if f_best.is_none_or(|(c, _)| col_s < c) {
-                f_best = Some((col_s, own_f));
-            }
-            if l_best.is_none_or(|(c, _)| col_s >= c) {
-                l_best = Some((col_s, own_l));
-            }
-        }
-        if target_row == 0 {
-            first_bl = f_best.map(|(_, v)| v);
-        }
-        if target_row == env.max_row {
-            last_bl = l_best.map(|(_, v)| v);
+        if target_row < env.max_row {
+            baselines.last = baselines.last.map(|v| v + dy);
         }
     }
-
-    let bls = Baselines {
-        first: first_bl,
-        last: last_bl,
-    };
+    if dy < LayoutUnit::ZERO && !arena.holds_overflow(tree, &list, new_size.height) {
+        return None;
+    }
     Some(env.finish_fragment(
         new_size,
         list,
-        bls,
+        baselines,
         dy != LayoutUnit::ZERO,
         touched,
         cold,
@@ -842,17 +931,20 @@ fn patch_in_place_multi<F: Fn(usize) -> Option<Track>>(
     let (arena, tree, kids, cells, dirty) =
         (env.ctx.arena, env.ctx.tree, env.kids, env.cells, env.dirty);
     let mut touched = 0u32;
-
+    let mut baselines = env.old_bl;
     for (k, &di) in dirty.iter().enumerate() {
         let cell = cells[di];
         let ch = kids[di];
         let cinfo = tree.node_info(ch);
         let (_, cw) = env.col_area_x(cell);
         let old_p = *list.get(di)?;
-        let (old_sp_id, old_sz, old_bl_c) =
-            arena.with(old_p.fragment, |f| (f.key.0, f.size, f.baselines));
-        let old_sp = arena.space(old_sp_id);
-        let mut old_row_h_opt = env.recover_row_h(ch, &old_sp, cw);
+        let (old_key, old_sz, old_bl_c) =
+            arena.with(old_p.fragment, |f| (f.key, f.size, f.baselines));
+        let old_sp = arena.space(old_key.0);
+        // The old space gives the row's height less the margins, which an edit may have changed.
+        let same_style = cinfo.style_epoch <= old_key.1;
+        let from_style = || env.recover_row_h(ch, &old_sp, cw).filter(|_| same_style);
+        let mut old_row_h_opt = old_sp.percent_basis[1].or_else(from_style);
         let mut area_y_opt = None;
         for (j, cj) in cells.iter().enumerate() {
             if j == di || dirty.contains(&j) || cj.row_start != cell.row_start {
@@ -865,12 +957,12 @@ fn patch_in_place_multi<F: Fn(usize) -> Option<Track>>(
             if old_row_h_opt.is_none() && cj.row_end == cell.row_end {
                 old_row_h_opt = Some(j_rh);
             }
-            area_y_opt = j_ry;
-            if area_y_opt.is_some() {
+            area_y_opt = area_y_opt.or(j_ry);
+            if area_y_opt.is_some() && old_row_h_opt.is_some() {
                 break;
             }
         }
-        if area_y_opt.is_none() && cell.row_start == 0 {
+        if area_y_opt.is_none() && cell.row_start == 0 && env.rows_are_packed() {
             area_y_opt = Some(i64::from(env.geom.start[1].raw()));
         }
         let old_row_h = old_row_h_opt?;
@@ -896,7 +988,9 @@ fn patch_in_place_multi<F: Fn(usize) -> Option<Track>>(
                 budget,
             )?;
             pb.slots[0] = measured_pb;
-            if contrib_h > old_row_h {
+            if contrib_h > old_row_h
+                || contrib_h == old_row_h && !rows_keep_heights(env, &list, cold, budget)?
+            {
                 return None;
             }
             if contrib_h < old_row_h {
@@ -905,76 +999,43 @@ fn patch_in_place_multi<F: Fn(usize) -> Option<Track>>(
                     if tr.min != Breadth::Auto && tr.max != Breadth::Auto {
                         continue;
                     }
-                    let mut r_witnessed = false;
-                    for (j, cj) in cells.iter().enumerate() {
-                        if j == di
-                            || dirty.contains(&j)
-                            || usize::from(cj.row_start) != r
-                            || usize::from(cj.row_end) != r + 1
-                        {
-                            continue;
-                        }
-                        let jp = *list.get(j)?;
-                        let j_sp = arena.space(arena.with(jp.fragment, |f| f.key.0));
-                        let (_, j_cw) = env.col_area_x(*cj);
-                        let Some(j_rh) = env.recover_row_h(kids[j], &j_sp, j_cw) else {
-                            continue;
-                        };
-                        let jinfo = tree.node_info(kids[j]);
-                        let Some(jflags) = env.item_eligible(kids[j], &jinfo) else {
-                            continue;
-                        };
-                        if let Some((j_contrib, j_pb)) =
-                            env.measure_natural_height(j, &jinfo, jflags, jp.fragment, cold, budget)
-                        {
-                            if let Some((jpid, _, _)) = j_pb {
-                                arena.release(jpid);
-                            }
-                            if j_contrib >= j_rh {
-                                r_witnessed = true;
-                                break;
-                            }
-                        }
-                    }
-                    if !r_witnessed {
+                    let filled = cells.iter().enumerate().any(|(j, cj)| {
+                        !dirty.contains(&j)
+                            && usize::from(cj.row_start) == r
+                            && usize::from(cj.row_end) == r + 1
+                            && fills_row(env, &list, j, cold, budget) == Some(true)
+                    });
+                    if !filled {
                         return None;
                     }
                 }
             }
         }
 
-        let (cid, f_sz, f_ov, f_bls, new_off, child_run, reused_p) = env.finalize_item(
+        let item = env.finalize_item(
             di,
             &cinfo,
             env.dirty_flags[k],
             (area_y, old_row_h),
             old_p.fragment,
-            pb.slots[0].take(),
+            &mut pb.slots[0],
+            &mut baselines,
             cold,
             budget,
         )?;
-        if !rect_fits_in_box(f_ov, new_off, env.old_size)
+        let child = &item.child;
+        if !rect_fits_in_box(child.overflow, item.offset, env.old_size)
             || ((r0 == 0 || r1 > env.max_row)
-                && (f_sz.height != old_sz.height
-                    || f_bls != old_bl_c
-                    || new_off.y != old_p.offset.y))
+                && (child.size.height != old_sz.height
+                    || child.baselines != old_bl_c
+                    || item.offset.y != old_p.offset.y))
         {
-            arena.release(cid);
+            arena.release(item.id);
             return None;
         }
-        env.commit_child(
-            &mut list,
-            di,
-            cinfo.style.display,
-            any_row_auto,
-            cid,
-            new_off,
-            child_run,
-            reused_p,
-            cold,
-        );
+        env.commit_child(&mut list, di, any_row_auto, item, cold);
         touched += 1;
     }
 
-    Some(env.finish_fragment(env.old_size, list, env.old_bl, false, touched, cold, budget))
+    Some(env.finish_fragment(env.old_size, list, baselines, false, touched, cold, budget))
 }

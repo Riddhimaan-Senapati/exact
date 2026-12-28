@@ -4,6 +4,8 @@
 //! [`super::GestureRuntime`] on committed `Up` release, eliminating per-host
 //! direction heuristics, velocity fallbacks, and multi-event coalescing drift.
 
+use core::fmt;
+
 /// Native scene wire ID for `NativeEvent::SwipeRight`.
 pub const COMMIT_WIRE_SWIPE_RIGHT: u32 = 9;
 /// Native scene wire ID for `NativeEvent::SwipeLeft`.
@@ -22,12 +24,18 @@ pub const COMMIT_WIRE_LONG_PRESS: u32 = 15;
 pub const COMMIT_WIRE_PAN_RELEASE: u32 = 16;
 /// Native scene wire ID for `NativeEvent::ReorderDrop`.
 pub const COMMIT_WIRE_REORDER_DROP: u32 = 17;
+/// Native scene wire ID for `NativeEvent::Pinch`.
+pub const COMMIT_WIRE_PINCH: u32 = 77;
+/// Native scene wire ID for `NativeEvent::PinchRelease`.
+pub const COMMIT_WIRE_PINCH_RELEASE: u32 = 78;
 /// Maximum UTF-8 byte length of a serialized `ReorderDrop` payload (`LLP 1215.004` D2).
 pub const REORDER_DROP_MAX_PAYLOAD_BYTES: usize = 1024;
 
 /// Boxed payload for [`GestureCommitKind::ReorderDrop`] (`8 B` inline, `LLP 1215.004`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReorderDropCommit {
+    /// The app inserts a fresh key and retains the source.
+    pub copy: bool,
     /// Raw string key of the moved row (decoded, without `"s:"` prefix).
     pub item_key: String,
     /// Insertion-before raw string key (`None` denotes logical end of target list).
@@ -75,18 +83,31 @@ pub enum GestureCommitKind {
         vscale: f64,
     },
     /// Multi-tap recognizer commit (`dblclick` from `tap(taps=2)`).
-    DoubleTap,
+    DoubleTap {
+        /// Logical distance from the left edge of the handling box.
+        x: f64,
+        /// Logical distance from its top edge.
+        y: f64,
+    },
     /// Long-press recognizer commit (`longpress` from `long-press(...)`).
     LongPress,
-    /// Standalone or sequenced pan recognizer release (`panrelease(vx, vy)`).
+    /// Standalone or sequenced pan recognizer release (`panrelease(vx, vy, PanEvent)`).
     PanRelease {
         /// Release X velocity in logical px/s.
         vx: f64,
         /// Release Y velocity in logical px/s.
         vy: f64,
+        /// X travel since the pan began, in logical px.
+        dx: f64,
+        /// Y travel since the pan began, in logical px.
+        dy: f64,
+        /// Index of the pan's clause in the `gesture` declaration, as combinators count.
+        clause: u32,
     },
     /// Drag-to-reorder drop commit (`reorderdrop(item, before, ReorderEvent)`, `LLP 1215.004`).
     ReorderDrop(Box<ReorderDropCommit>),
+    /// Two fingers moved in a pinch, or ended it (`pinch(scale, x, y)`, `pinchrelease(scale, x, y)`).
+    Pinch(super::PinchCommit),
 }
 
 /// One committed gesture outcome bound to `node` (`LLP 1215.003` D2).
@@ -104,7 +125,7 @@ impl GestureCommit {
         self.kind.wire_id()
     }
 
-    /// Formats the canonical comma-separated UTF-8 payload for native event intake (`""` for swipe).
+    /// Formats the canonical UTF-8 payload for native event intake.
     pub fn format_payload(&self) -> String {
         self.kind.format_payload()
     }
@@ -124,20 +145,49 @@ impl GestureCommitKind {
             Self::DetentRelease { .. } => COMMIT_WIRE_DETENT_RELEASE,
             Self::HeightRelease { .. } => COMMIT_WIRE_HEIGHT_RELEASE,
             Self::TransformRelease { .. } => COMMIT_WIRE_TRANSFORM_RELEASE,
-            Self::DoubleTap => COMMIT_WIRE_DOUBLE_TAP,
+            Self::DoubleTap { .. } => COMMIT_WIRE_DOUBLE_TAP,
             Self::LongPress => COMMIT_WIRE_LONG_PRESS,
             Self::PanRelease { .. } => COMMIT_WIRE_PAN_RELEASE,
+            Self::Pinch(pinch) if pinch.parts().1 => COMMIT_WIRE_PINCH_RELEASE,
+            Self::Pinch(_) => COMMIT_WIRE_PINCH,
             Self::ReorderDrop(_) => COMMIT_WIRE_REORDER_DROP,
         }
     }
 
     /// Formats the canonical UTF-8 payload consumed by `runner::Event` / `exact_scene` parsers.
     pub fn format_payload(&self) -> String {
-        match self {
-            Self::SwipeRight | Self::SwipeLeft | Self::DoubleTap | Self::LongPress => String::new(),
-            Self::DetentRelease { target, velocity } => format!("{target},{velocity}"),
-            Self::HeightRelease { height, velocity } => format!("{height},{velocity}"),
-            Self::PanRelease { vx, vy } => format!("{vx},{vy}"),
+        if let Self::ReorderDrop(drop) = self {
+            if drop.copy {
+                return self.payload().to_string();
+            }
+            return format_reorder_drop_payload(
+                &drop.item_key,
+                drop.before_key.as_deref(),
+                &drop.from_list_id,
+                &drop.to_list_id,
+            );
+        }
+        self.payload().to_string()
+    }
+
+    /// Lends the same wire representation to hosts with a bounded output buffer.
+    pub fn payload(&self) -> impl fmt::Display + '_ {
+        fmt::from_fn(move |out| match self {
+            Self::SwipeRight | Self::SwipeLeft | Self::LongPress => Ok(()),
+            Self::DoubleTap { x, y } => write!(out, "{x},{y}"),
+            Self::DetentRelease { target, velocity } => write!(out, "{target},{velocity}"),
+            Self::HeightRelease { height, velocity } => write!(out, "{height},{velocity}"),
+            Self::Pinch(pinch) => {
+                let ([scale, x, y], _) = pinch.parts();
+                write!(out, "{scale},{x},{y}")
+            }
+            Self::PanRelease {
+                vx,
+                vy,
+                dx,
+                dy,
+                clause,
+            } => write!(out, "{vx},{vy},{dx},{dy},{clause}"),
             Self::TransformRelease {
                 x,
                 y,
@@ -145,22 +195,31 @@ impl GestureCommitKind {
                 vx,
                 vy,
                 vscale,
-            } => format!("{x},{y},{scale},{vx},{vy},{vscale}"),
-            Self::ReorderDrop(drop) => format_reorder_drop_payload(
+            } => write!(out, "{x},{y},{scale},{vx},{vy},{vscale}"),
+            Self::ReorderDrop(drop) => write_reorder_drop_payload(
+                out,
                 &drop.item_key,
                 drop.before_key.as_deref(),
                 &drop.from_list_id,
                 &drop.to_list_id,
+                drop.copy,
             ),
-        }
+        })
     }
 
     /// Returns `true` when all numeric values are finite and within domain (`height >= 0`, `scale > 0`).
     pub fn is_valid(&self) -> bool {
         match self {
-            Self::SwipeRight | Self::SwipeLeft | Self::DoubleTap | Self::LongPress => true,
+            Self::SwipeRight | Self::SwipeLeft | Self::LongPress => true,
+            Self::DoubleTap { x, y } => (*x as f32).is_finite() && (*y as f32).is_finite(),
             Self::DetentRelease { target, velocity } => target.is_finite() && velocity.is_finite(),
-            Self::PanRelease { vx, vy } => vx.is_finite() && vy.is_finite(),
+            Self::PanRelease { vx, vy, dx, dy, .. } => {
+                [vx, vy, dx, dy].iter().all(|v| v.is_finite())
+            }
+            Self::Pinch(pinch) => {
+                let (values, _) = pinch.parts();
+                values.iter().all(|v| (*v as f32).is_finite()) && values[0] as f32 > 0.0
+            }
             Self::HeightRelease { height, velocity } => {
                 height.is_finite()
                     && *height >= 0.0
@@ -194,7 +253,8 @@ impl GestureCommitKind {
                         drop.before_key.as_deref(),
                         &drop.from_list_id,
                         &drop.to_list_id,
-                    ) <= REORDER_DROP_MAX_PAYLOAD_BYTES
+                    ) + if drop.copy { COPY_SUFFIX.len() } else { 0 }
+                        <= REORDER_DROP_MAX_PAYLOAD_BYTES
             }
         }
     }
@@ -215,19 +275,43 @@ pub fn format_reorder_drop_payload(
             + to_list_id.len()
             + 16,
     );
-    out.push('[');
-    push_json_string(&mut out, item_key);
-    out.push(',');
-    match before_key {
-        Some(before) => push_json_string(&mut out, before),
-        None => out.push_str("null"),
-    }
-    out.push(',');
-    push_json_string(&mut out, from_list_id);
-    out.push(',');
-    push_json_string(&mut out, to_list_id);
-    out.push(']');
+    write_reorder_drop_payload(
+        &mut out,
+        item_key,
+        before_key,
+        from_list_id,
+        to_list_id,
+        false,
+    )
+    .expect("writing to a String cannot fail");
     out
+}
+
+const COPY_SUFFIX: &str = r#","copy""#;
+
+fn write_reorder_drop_payload(
+    out: &mut impl fmt::Write,
+    item_key: &str,
+    before_key: Option<&str>,
+    from_list_id: &str,
+    to_list_id: &str,
+    copy: bool,
+) -> fmt::Result {
+    out.write_char('[')?;
+    write_json_string(out, item_key)?;
+    out.write_char(',')?;
+    match before_key {
+        Some(before) => write_json_string(out, before)?,
+        None => out.write_str("null")?,
+    }
+    out.write_char(',')?;
+    write_json_string(out, from_list_id)?;
+    out.write_char(',')?;
+    write_json_string(out, to_list_id)?;
+    if copy {
+        out.write_str(COPY_SUFFIX)?;
+    }
+    out.write_char(']')
 }
 
 fn json_string_len(s: &str) -> usize {
@@ -254,32 +338,35 @@ fn reorder_drop_payload_len(
         + json_string_len(to_list_id)
 }
 
-fn push_json_string(out: &mut String, s: &str) {
-    use core::fmt::Write;
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\u{08}' => out.push_str("\\b"),
-            '\u{0C}' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
+fn write_json_string(out: &mut impl fmt::Write, s: &str) -> fmt::Result {
+    out.write_char('"')?;
+    let mut start = 0;
+    for (i, byte) in s.bytes().enumerate() {
+        if byte >= b' ' && byte != b'"' && byte != b'\\' {
+            continue;
         }
+        out.write_str(&s[start..i])?;
+        match byte {
+            b'"' => out.write_str("\\\""),
+            b'\\' => out.write_str("\\\\"),
+            8 => out.write_str("\\b"),
+            12 => out.write_str("\\f"),
+            b'\n' => out.write_str("\\n"),
+            b'\r' => out.write_str("\\r"),
+            b'\t' => out.write_str("\\t"),
+            _ => write!(out, "\\u{byte:04x}"),
+        }?;
+        start = i + 1;
     }
-    out.push('"');
+    out.write_str(&s[start..])?;
+    out.write_char('"')
 }
 
 /// Drives a standalone or compound recognizer clause (`tap(taps=2)`, `long-press`, `pan`,
 /// `sequence(long-press, pan)`) against `engine` and emits typed [`GestureCommit`] events.
 pub(crate) fn apply_recognizer_event(
     pid: super::ProgramId,
-    node: u64,
+    clause: u32,
     active: &mut Option<crate::HoldStart>,
     ev: super::GestureEvent,
     now_s: f64,
@@ -289,6 +376,7 @@ pub(crate) fn apply_recognizer_event(
     use super::{GestureEventKind, GesturePayload, GestureProgramEvent, HapticCue, HapticKind};
     use crate::{Change, HoldEnd, Property, Value};
 
+    let node = ev.node;
     let moved = |caught: Value, by: [f64; 2]| Value {
         x: caught.x + by[0],
         y: caught.y + by[1],
@@ -316,10 +404,10 @@ pub(crate) fn apply_recognizer_event(
         }
     };
     match ev.payload {
-        GesturePayload::Tap { taps, .. } if ev.kind == GestureEventKind::Ended && taps >= 2 => {
+        GesturePayload::Tap { taps, x, y } if ev.kind == GestureEventKind::Ended && taps >= 2 => {
             out.push(GestureProgramEvent::Commit(GestureCommit {
                 node,
-                kind: GestureCommitKind::DoubleTap,
+                kind: GestureCommitKind::DoubleTap { x, y },
             }));
         }
         GesturePayload::LongPress { .. } if ev.kind == GestureEventKind::Began => {
@@ -372,13 +460,6 @@ pub(crate) fn apply_recognizer_event(
             GestureEventKind::Ended => {
                 let (vx, vy) = (clamp_vel(velocity[0]), clamp_vel(velocity[1]));
                 if let Some(start) = active.take() {
-                    let _ = engine.advance(now_s);
-                    let _ = engine.observe(Change {
-                        node,
-                        property: Property::Translate,
-                        value: Value::new(0.0, 0.0),
-                        velocity: None,
-                    });
                     let _ = engine.end_hold_with_fallback(
                         start.token,
                         now_s,
@@ -390,13 +471,19 @@ pub(crate) fn apply_recognizer_event(
                     push_life(
                         out,
                         GestureEventKind::Ended,
-                        Some(Value::new(0.0, 0.0)),
+                        engine.target(node, Property::Translate),
                         [vx, vy],
                     );
                 }
                 out.push(GestureProgramEvent::Commit(GestureCommit {
                     node,
-                    kind: GestureCommitKind::PanRelease { vx, vy },
+                    kind: GestureCommitKind::PanRelease {
+                        vx,
+                        vy,
+                        dx: translation[0],
+                        dy: translation[1],
+                        clause,
+                    },
                 }));
             }
             GestureEventKind::Cancelled => {
@@ -406,7 +493,7 @@ pub(crate) fn apply_recognizer_event(
                 push_life(out, GestureEventKind::Cancelled, None, [0.0, 0.0]);
             }
         },
-        _ => {}
+        _ => super::pinch::report(&ev, out),
     }
     Ok(())
 }

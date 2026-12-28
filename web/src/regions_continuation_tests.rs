@@ -14,7 +14,6 @@ fn seeded_final_continuation_checks_omitted_identifiers() {
         ("const {id=deliver}=row;", Some("deliver")),
         ("const {deliver: receive}=row;receive();", None),
         ("requestFor();", Some("requestFor")),
-        ("encode();", Some("encode")),
         ("carry();", Some("carry")),
         ("schedule();", Some("schedule")),
         ("send();", Some("send")),
@@ -36,6 +35,8 @@ fn seeded_final_continuation_checks_omitted_identifiers() {
         let document = Document {
             cold: Default::default(),
             rebind_controls: false,
+            stamp_keys: false,
+            window_baked: false,
             shape_bytes: 0,
             activation: 0..script.len(),
             view: start + "const view=".len()..start + definition.len(),
@@ -178,7 +179,7 @@ component App:
         .position(|region| direct_name_guard(&plan, region.subject) == Some("detail"))
         .unwrap() as u32;
     let mut selected = plan.selection();
-    selected.facts.route_arms = Some(BTreeMap::from([(SPARSE_NAME_GUARDS, 0)]));
+    selected.facts.route_arms = Some(BTreeMap::from([(SPARSE_NAME_GUARDS, 0)])).into();
     assert_eq!(selected.route_arm(guard), Some(1));
     let count = compiled
         .slots

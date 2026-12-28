@@ -160,7 +160,7 @@ pub(crate) fn compile_match(
     LocalScope { scope, locals }: LocalScope<'_>,
 ) -> Result<Ty, LowerError> {
     let kind = crate::match_view::classify_subject(l, subject, outcome, scope, span)?;
-    let want_ty = contract_types::infer(e, scope, &l.types.shapes).ok();
+    let want_ty = scope.probe(e, &l.types.shapes).ok();
 
     let subj_local = if outcome.is_none() {
         let _ = compile(l, asm, subject, scope, locals)?;
@@ -170,6 +170,7 @@ pub(crate) fn compile_match(
         None
     };
 
+    let mut load_subject = crate::match_view::subject_loader(subject, subj_local);
     let end = asm.label();
     let mut out_ty = Ty::Unknown;
     for (idx, arm) in arms.iter().enumerate() {
@@ -183,12 +184,7 @@ pub(crate) fn compile_match(
                 &arm.pattern,
                 scope,
                 locals,
-                &mut |_, asm, _, _| {
-                    if let Some(slot) = subj_local {
-                        asm.load_local(slot);
-                    }
-                    Ok(())
-                },
+                &mut load_subject,
             )?;
             asm.jump_if_false(next);
         }
@@ -204,12 +200,7 @@ pub(crate) fn compile_match(
                 &bty,
                 scope,
                 locals,
-                &mut |_, asm, _, _| {
-                    if let Some(slot) = subj_local {
-                        asm.load_local(slot);
-                    }
-                    Ok(())
-                },
+                &mut load_subject,
             )?;
             asm.bind_local();
             let slot_idx = crate::next_local(locals, arm.span)?;

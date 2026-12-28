@@ -4,9 +4,10 @@ import android.content.Context
 import android.text.Spannable
 import android.text.SpannableString
 import android.text.Spanned
+import android.text.TextPaint
 import android.text.style.LineHeightSpan
-import android.view.Gravity
 import android.view.View
+import android.widget.TextView
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
@@ -14,7 +15,7 @@ internal const val EXACT_FIELD_SIZING_ENABLED: Boolean = true
 internal const val CONTENT_SIZING_BIT: Int = 1 shl 19
 
 internal val SceneNode.growsWithContent: Boolean
-    get() = isFieldMultiline && ((fieldHints?.traits ?: 0) and CONTENT_SIZING_BIT) != 0
+    get() = ((fieldHints?.traits ?: 0) and CONTENT_SIZING_BIT) != 0
 
 /**
  * Scroll-enablement and clamped vertical scroll-offset decision for a content-sized `EditText`
@@ -65,18 +66,21 @@ internal fun decideGrowingScroll(
 }
 
 /**
- * Pin `TextView` line-metric flags to match `TextMeasurer`'s `StaticLayout` (`Native.kt`):
- * disable font padding, fallback-script line spacing, and Android 15+ elegant text height so
- * fallback scripts (such as Thai) and emoji never expand `DynamicLayout` past the measured box.
+ * Pin `TextView` line-metric flags to match `TextMeasurer`'s `StaticLayout` (`Native.kt`): no font
+ * padding, the [elegant] text height of a label's paint, and [fallbacks] when glyphs of other fonts
+ * (such as Thai and emoji) make their line higher. They do not with an authored `line-height`, and
+ * in a font with a line gap `syncFontLines` makes the room for them.
  */
 internal fun applyGrowingTextMetricFlags(
+    fallbacks: Boolean,
+    elegant: Boolean,
     setIncludeFontPadding: (Boolean) -> Unit,
     setFallbackLineSpacing: (Boolean) -> Unit,
     setElegantTextHeight: (Boolean) -> Unit,
 ) {
     setIncludeFontPadding(false)
-    setFallbackLineSpacing(false)
-    setElegantTextHeight(false)
+    setFallbackLineSpacing(fallbacks)
+    setElegantTextHeight(elegant)
 }
 
 /**
@@ -154,12 +158,15 @@ internal class GrowingEditText(context: Context) : ExactFieldHost.ExactEditText(
     var contentSized: Boolean = false
     var allowVerticalScroll: Boolean = false
     var appliedLineHeight: Float = -1f
+    var linePitchPx: Float = 0f
+    var lineRoomPx: Int = 0
     var appliedDensity: Float = 0f
     var appliedFontSize: Float = -1f
     var appliedTypeface: Long = -1L
-    var appliedTextAlign: Int = -1
     var savedFallbackLineSpacing: Boolean = true
     var savedElegantTextHeight: Boolean = false
+    // The default is on from Android 15, and labels keep it.
+    val labelElegance: Boolean = TextPaint(TextPaint.ANTI_ALIAS_FLAG).isElegantTextHeight
     var tightLineHeightPx: Int = 0
     var tightLineHeightSpan: LineHeightSpan.Standard? = null
     var tightHintPx: Int = 0
@@ -245,11 +252,6 @@ internal class GrowingEditText(context: Context) : ExactFieldHost.ExactEditText(
 
     internal fun refreshScrollState() {
         val textLayout = layout ?: return
-        val explicitLineHeightPx = if (appliedLineHeight > 0f && appliedDensity > 0f) {
-            appliedLineHeight * appliedDensity
-        } else {
-            0f
-        }
         val decision = decideGrowingScroll(
             contentHeightPx = textLayout.height,
             viewHeightPx = height,
@@ -257,7 +259,8 @@ internal class GrowingEditText(context: Context) : ExactFieldHost.ExactEditText(
             paddingBottomPx = extendedPaddingBottom,
             currentScrollY = scrollY,
             lineCount = textLayout.lineCount,
-            explicitLineHeightPx = explicitLineHeightPx,
+            explicitLineHeightPx = if (tightLineHeightPx > 0 && lineRoomPx == 0) linePitchPx else 0f,
+            tolerancePx = 1 + lastLineRoom(textLayout),
         )
         allowVerticalScroll = decision.allowVerticalScroll
         if (isVerticalScrollBarEnabled != decision.allowVerticalScroll) {
@@ -287,10 +290,10 @@ internal fun syncGrowingField(
             growing.contentSized = false
             growing.allowVerticalScroll = false
             growing.appliedLineHeight = -1f
+            growing.linePitchPx = 0f
             growing.appliedDensity = 0f
             growing.appliedFontSize = -1f
             growing.appliedTypeface = -1L
-            growing.appliedTextAlign = -1
             growing.isFallbackLineSpacing = growing.savedFallbackLineSpacing
             growing.isElegantTextHeight = growing.savedElegantTextHeight
             growing.clearTightLineHeightSpan()
@@ -298,11 +301,7 @@ internal fun syncGrowingField(
             growing.setLineSpacing(0f, 1f)
             growing.isVerticalScrollBarEnabled = node.isFieldMultiline
             growing.overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
-            growing.gravity = if (node.isFieldMultiline) {
-                Gravity.TOP or Gravity.START
-            } else {
-                Gravity.CENTER_VERTICAL or Gravity.START
-            }
+            growing.scrollTo(0, 0)
         }
         return
     }
@@ -312,43 +311,52 @@ internal fun syncGrowingField(
         growing.savedFallbackLineSpacing = growing.isFallbackLineSpacing
         growing.savedElegantTextHeight = growing.isElegantTextHeight
     }
+    val own = lineOf(node.lineHeight)
+    val fallbacks = own == 0f && !growing.paint.hasLineGap
     if (!wasContentSized ||
         growing.includeFontPadding ||
-        growing.isFallbackLineSpacing ||
-        growing.isElegantTextHeight
+        growing.isFallbackLineSpacing != fallbacks ||
+        growing.isElegantTextHeight != growing.labelElegance
     ) {
         applyGrowingTextMetricFlags(
+            fallbacks,
+            growing.labelElegance,
             setIncludeFontPadding = { growing.includeFontPadding = it },
             setFallbackLineSpacing = { growing.isFallbackLineSpacing = it },
             setElegantTextHeight = { growing.isElegantTextHeight = it },
         )
     }
-    val horiz = when (node.textAlign) {
-        1 -> Gravity.CENTER_HORIZONTAL
-        2 -> Gravity.END
-        else -> Gravity.START
+    val lineHeight = if (FONT_LINES && own == 0f && growing.paint.hasLineGap) {
+        growing.paint.lineBox(density).run { above + below }.toFloat()
+    } else {
+        own
     }
-    val targetGravity = Gravity.TOP or horiz
-    if (!wasContentSized || growing.appliedTextAlign != node.textAlign || growing.gravity != targetGravity) {
-        growing.appliedTextAlign = node.textAlign
-        growing.gravity = targetGravity
-    }
-    val fSize = if (node.fontSize > 0f) node.fontSize else 14f
+    val room = roomPx(lineRoom(node.lineHeight), density)
+    val fSize = node.fieldFontSize
     val face = typefaceKey(node.fontFamily, if (node.fontWeight > 0) node.fontWeight else 400, node.italic)
     if (!wasContentSized ||
         growing.appliedDensity != density ||
-        growing.appliedLineHeight != node.lineHeight ||
+        growing.appliedLineHeight != lineHeight ||
+        LINE_ROOM && growing.lineRoomPx != room ||
         growing.appliedFontSize != fSize ||
         growing.appliedTypeface != face
     ) {
         growing.appliedDensity = density
-        growing.appliedLineHeight = node.lineHeight
+        growing.appliedLineHeight = lineHeight
+        growing.lineRoomPx = room
         growing.appliedFontSize = fSize
         growing.appliedTypeface = face
-        val natural = growing.paint.getFontMetricsInt(null)
-        val tightPx = resolveTightLineHeightPx(node.lineHeight, density, natural)
+        val pitch = lineHeight * density
+        val natural = if (pitch > 0f) {
+            growing.paint.layoutAdvancePx(pitch.roundToInt())
+        } else {
+            // EditText.lineHeight includes the font gap that Android omits between baselines.
+            growing.paint.fontMetricsInt.run { descent - ascent }
+        }
+        growing.linePitchPx = (if (pitch > 0f) pitch else natural.toFloat()) + room
+        val tightPx = resolveTightLineHeightPx(lineHeight, density, natural)
         if (tightPx > 0) {
-            growing.setLineSpacing(0f, 1f)
+            growing.setLineSpacing(room.toFloat(), 1f)
             if (growing.tightLineHeightPx != tightPx || growing.tightLineHeightSpan == null) {
                 growing.clearTightLineHeightSpan()
                 growing.tightLineHeightPx = tightPx
@@ -356,8 +364,8 @@ internal fun syncGrowingField(
             }
         } else {
             growing.clearTightLineHeightSpan()
-            val addPx = computeLineSpacingAddPx(node.lineHeight, density, natural)
-            growing.setLineSpacing(addPx, 1f)
+            val addPx = computeLineSpacingAddPx(lineHeight, density, natural)
+            growing.setLineSpacing(addPx + room, 1f)
         }
     }
     growing.ensureTightLineHeightSpan()
@@ -366,12 +374,12 @@ internal fun syncGrowingField(
 }
 
 internal fun textareaLineLimit(edit: GrowingEditText, innerHeight: Int): Int {
-    val pitch = if (edit.contentSized) edit.appliedLineHeight * edit.appliedDensity else 0f
-    return growingLineLimit(innerHeight, edit.lineHeight, pitch)
+    val pitch = if (edit.contentSized) edit.linePitchPx else (edit as TextView).linePitchPx.toFloat()
+    return growingLineLimit(innerHeight, pitch, edit.contentSized)
 }
 
-internal fun growingLineLimit(innerHeight: Int, lineHeight: Int, pitch: Float): Int {
+internal fun growingLineLimit(innerHeight: Int, pitch: Float, contentSized: Boolean): Int {
     // The frame and its opposing insets round separately. Use the same tolerance as scrolling.
-    val fits = if (pitch > 0f) innerHeight + 1 >= (2 * pitch).roundToInt() else innerHeight >= 2 * lineHeight
-    return if (fits) Int.MAX_VALUE else 1
+    val tolerance = if (contentSized) 1 else 0
+    return if (innerHeight + tolerance >= (2 * pitch).roundToInt()) Int.MAX_VALUE else 1
 }

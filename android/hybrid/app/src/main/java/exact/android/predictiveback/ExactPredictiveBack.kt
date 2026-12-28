@@ -49,6 +49,9 @@ internal object ExactPredictiveBack {
         val primaryIncomingNodeId: Int
             get() = if (incomingNodeIds.isNotEmpty()) incomingNodeIds[0] else 0
 
+        /** The same page over `beneath`, whether or not it guards Back. */
+        fun over(beneath: IntArray) = StackTarget(outgoingVisit, outgoingNodeId, beneath, backGuarded = false)
+
         fun containsIncoming(nodeId: Int): Boolean {
             for (i in incomingNodeIds.indices) {
                 if (incomingNodeIds[i] == nodeId) return true
@@ -87,7 +90,15 @@ internal object ExactPredictiveBack {
         val borderAlpha: Float,
         val incomingTxPx: Float,
         val incomingScale: Float,
-    )
+        val outgoingWidthPx: Float = Float.MAX_VALUE,
+        val outgoingHeightPx: Float = Float.MAX_VALUE,
+        val outgoingAlpha: Float = 1f,
+        val incomingAlpha: Float = 1f,
+        /** The pages fade one after the other over their outlet, so neither needs a surface behind it. */
+        val slides: Boolean = false,
+        /** Only the outgoing page moves. The incoming one is in its place. */
+        val over: Boolean = false,
+    ) : PageTurn()
 
     /** Clamp raw progress to `[0, 1]`, treating `NaN` or non-finite inputs as `0`. */
     fun clampProgress(rawProgress: Float): Float =
@@ -334,8 +345,8 @@ internal object ExactPredictiveBack {
         var steps = 0
         while (cur != 0 && steps < MAX_SCENE_DEPTH) {
             val n = scene.nodes[cur] ?: break
-            absX += n.x + (scene.columnOf(cur)?.colX ?: 0f)
-            absY += n.y
+            absX += n.shownX + (scene.columnOf(cur)?.colX ?: 0f)
+            absY += n.shownY
             val pid = n.parentId
             if (pid != 0) {
                 val parent = scene.nodes[pid]
@@ -383,18 +394,18 @@ internal object ExactPredictiveBack {
                 val packed = absOriginPx(scene, cur, density)
                 val ax = unpackOriginX(packed)
                 val ay = unpackOriginY(packed)
-                if ((isDirectParent && anc.width > 0f && anc.height > 0f) || anc.isScrollable) {
+                if ((isDirectParent && anc.shownWidth > 0f && anc.shownHeight > 0f) || anc.isScrollable) {
                     cl = max(cl, ax)
                     ct = max(ct, ay)
-                    cr = min(cr, ax + anc.width * density)
-                    cb = min(cb, ay + anc.height * density)
+                    cr = min(cr, ax + anc.shownWidth * density)
+                    cb = min(cb, ay + anc.shownHeight * density)
                     hasClip = true
                 }
                 if (anc.clipEnabled) {
                     cl = max(cl, ax + anc.clipX * density)
                     ct = max(ct, ay + anc.clipY * density)
-                    cr = min(cr, ax + (anc.clipX + anc.clipW) * density)
-                    cb = min(cb, ay + (anc.clipY + anc.clipH) * density)
+                    cr = min(cr, ax + (anc.clipX + anc.shownClipW) * density)
+                    cb = min(cb, ay + (anc.clipY + anc.shownClipH) * density)
                     hasClip = true
                 }
             }
@@ -515,47 +526,47 @@ internal object ExactPredictiveBack {
                     // Outgoing card's own box moves with the transform; split-column bounds stay stationary.
                     visL = max(visL, ax)
                     visT = max(visT, ay)
-                    visR = min(visR, ax + anc.width * density)
-                    visB = min(visB, ay + anc.height * density)
+                    visR = min(visR, ax + anc.shownWidth * density)
+                    visB = min(visB, ay + anc.shownHeight * density)
                     if (colEntry != null && colEntry.colW > 0f) {
                         hasOuterClip = true
                         outerL = max(outerL, ax)
                         outerT = max(outerT, ay)
                         outerR = min(outerR, ax + colEntry.colW * density)
-                        outerB = min(outerB, ay + anc.height * density)
+                        outerB = min(outerB, ay + anc.shownHeight * density)
                     }
                     if (anc.clipEnabled) {
                         visL = max(visL, ax + anc.clipX * density)
                         visT = max(visT, ay + anc.clipY * density)
-                        visR = min(visR, ax + (anc.clipX + anc.clipW) * density)
-                        visB = min(visB, ay + (anc.clipY + anc.clipH) * density)
+                        visR = min(visR, ax + (anc.clipX + anc.shownClipW) * density)
+                        visB = min(visB, ay + (anc.clipY + anc.shownClipH) * density)
                     }
                 } else if (!isAboveOut) {
                     if (anc.isScrollable) {
                         visL = max(visL, ax)
                         visT = max(visT, ay)
-                        visR = min(visR, ax + anc.width * density)
-                        visB = min(visB, ay + anc.height * density)
+                        visR = min(visR, ax + anc.shownWidth * density)
+                        visB = min(visB, ay + anc.shownHeight * density)
                     }
                     if (anc.clipEnabled) {
                         visL = max(visL, ax + anc.clipX * density)
                         visT = max(visT, ay + anc.clipY * density)
-                        visR = min(visR, ax + (anc.clipX + anc.clipW) * density)
-                        visB = min(visB, ay + (anc.clipY + anc.clipH) * density)
+                        visR = min(visR, ax + (anc.clipX + anc.shownClipW) * density)
+                        visB = min(visB, ay + (anc.clipY + anc.shownClipH) * density)
                     }
                 } else {
                     hasOuterClip = true
                     if (anc.isScrollable) {
                         outerL = max(outerL, ax)
                         outerT = max(outerT, ay)
-                        outerR = min(outerR, ax + anc.width * density)
-                        outerB = min(outerB, ay + anc.height * density)
+                        outerR = min(outerR, ax + anc.shownWidth * density)
+                        outerB = min(outerB, ay + anc.shownHeight * density)
                     }
                     if (anc.clipEnabled) {
                         outerL = max(outerL, ax + anc.clipX * density)
                         outerT = max(outerT, ay + anc.clipY * density)
-                        outerR = min(outerR, ax + (anc.clipX + anc.clipW) * density)
-                        outerB = min(outerB, ay + (anc.clipY + anc.clipH) * density)
+                        outerR = min(outerR, ax + (anc.clipX + anc.shownClipW) * density)
+                        outerB = min(outerB, ay + (anc.clipY + anc.shownClipH) * density)
                     }
                 }
             }
@@ -591,7 +602,7 @@ internal object ExactPredictiveBack {
 /**
  * Pure per-session state machine for Activity stack Predictive Back previews.
  */
-internal class PredictiveBackController {
+internal class PredictiveBackController : RouteZoom() {
     var phase: ExactPredictiveBack.Phase = ExactPredictiveBack.Phase.IDLE
         private set
     var target: ExactPredictiveBack.StackTarget? = null
@@ -624,16 +635,60 @@ internal class PredictiveBackController {
     private var priorCommitVisit: Long = ExactPredictiveBack.UNSET_VISIT
     private var bypassCacheIds: IntArray = SceneNode.EMPTY_INTS
 
+    private val slide = PageSlide()
+
+    /** The pages in view at the last change. A push leaves one of them beneath the new page. */
+    private var shown = LongArray(0)
+
+    /** Whether pages move without a finger. */
+    val sliding get() = slide.running
+
+    /** Only the old page moves, as a picture over the new one. */
+    val slidesOver get() = slide.over
+
+    /** Whether the page that `leavingPage` gave will go over the one beneath it. */
+    val leavesOver get() = slide.leavesOver
+    val leavesTo get() = slide.leavesTo
+
+    /** The page beneath the one that slides in, or 0. */
+    val coveredNodeId get() = slide.covered
+    val incomingNodeId get() = target?.primaryIncomingNodeId ?: 0
+    val incomingNodeIds get() = target?.incomingNodeIds ?: SceneNode.EMPTY_INTS
+
+    /** The page that a finger moves, or that returns from there, or 0. */
+    val followed get() = if (sliding || zooming || phase == ExactPredictiveBack.Phase.SETTLING_COMMIT) 0 else outgoingNodeId
+
+    /** How far that page has moved, from 0 to 1. */
+    val easedProgress get() = ExactPredictiveBack.easeProgress(progress)
+
+    /**
+     * That page fades as it moves, because its elements go to the page beneath. The platform's preview has it
+     * from then on, also once it leaves, and its keyframes do not come back.
+     */
+    var fades = false
+        set(value) {
+            if (PAGE_KEYFRAMES && value) slide.releasePage()
+            if (field != value) invalidateCachedFrame()
+            field = value
+        }
+
     private var cachedFrame: ExactPredictiveBack.StackFrame? = null
     private var cachedFrameW: Float = -1f
     private var cachedFrameH: Float = -1f
     private var cachedFrameDensity: Float = -1f
+
+    internal val inProgress: Boolean
+        get() = swipeActive || phase != ExactPredictiveBack.Phase.IDLE
 
     val isActive: Boolean
         get() = phase != ExactPredictiveBack.Phase.IDLE && target != null
 
     val outgoingNodeId: Int
         get() = if (isActive) target?.outgoingNodeId ?: 0 else 0
+
+    /** A page that moves or fades, so that what is behind it shows. */
+    val movingNodeId: Int
+        get() = if (sliding && outgoingNodeId == 0) incomingNodeId else outgoingNodeId
 
     fun isIncomingNode(nodeId: Int): Boolean =
         isActive && (target?.containsIncoming(nodeId) == true)
@@ -680,21 +735,15 @@ internal class PredictiveBackController {
             }
             return false
         }
-        if (phase == ExactPredictiveBack.Phase.SETTLING_COMMIT) {
+        if (phase == ExactPredictiveBack.Phase.SETTLING_COMMIT || zooming || sliding) {
             resetPreviewOnly()
         }
         swipeInvalidated = false
         swipeActive = false
         swipeExpectedVisit = ExactPredictiveBack.UNSET_VISIT
-        if (hasOpenDialog) {
-            // A swipe started on the Activity while a native dialog is open/opening must not
-            // release as an unqualified Activity Back if the dialog dismisses mid-gesture.
-            swipeInvalidated = true
-            resetPreviewOnly()
-            this.reducedMotion = reducedMotion
-            return false
-        }
-        val topVisit = ExactPredictiveBack.resolveBackTopVisit(scene)
+        // A Back that starts in a dialog cannot later dismiss the underlying route.
+        this.reducedMotion = reducedMotion
+        val topVisit = if (hasOpenDialog) ExactPredictiveBack.UNSET_VISIT else ExactPredictiveBack.resolveBackTopVisit(scene)
         if (topVisit < 0L) {
             swipeInvalidated = true
             resetPreviewOnly()
@@ -704,24 +753,78 @@ internal class PredictiveBackController {
         // an unmounted, zero-sized, or covered top route skips only the preview and never drops Back.
         swipeActive = true
         swipeExpectedVisit = topVisit
-        val resolved = if (reducedMotion || renderConflict) null else ExactPredictiveBack.resolveStackTarget(scene)
+        val preview = swipeEdge != BackEvent.EDGE_NONE && !reducedMotion && !renderConflict
+        val resolved = if (preview && !(PAGE_KEYFRAMES && scene.entries.any { it.isBackTop && it.leavesAtOnce })) {
+            ExactPredictiveBack.resolveStackTarget(scene)
+        } else {
+            null
+        }
         if (resolved == null) {
             resetPreviewOnly()
-            this.reducedMotion = reducedMotion
             return false
         }
-        this.reducedMotion = false
         this.target = resolved
         this.swipeEdge = swipeEdge
         this.startTouchYPx = touchYPx
         this.touchYPx = touchYPx
         this.progress = 0f
         this.phase = ExactPredictiveBack.Phase.SCRUBBING
+        if (PAGE_KEYFRAMES) slide.holdPage(scene, resolved)
         this.bypassCacheIds = ExactPredictiveBack.collectPreviewBypassIds(
             scene,
             resolved.outgoingNodeId,
             resolved.incomingNodeIds,
         )
+        invalidateCachedFrame()
+        return true
+    }
+
+    /** The top page, if the change that is about to remove these nodes lets it slide away. */
+    fun leavingPage(scene: SceneState, removed: IntArray, density: Float): SceneNode? {
+        // A finger moves the page already.
+        val held = target != null && (phase == ExactPredictiveBack.Phase.SCRUBBING || phase == ExactPredictiveBack.Phase.COMMITTING)
+        return if (held || swipeActive) null else slide.leave(scene, removed, density)
+    }
+
+    /** Let the page that `leavingPage` gave go at once. */
+    fun forgetLeavingPage() {
+        slide.takeLeaving()
+    }
+
+    /**
+     * Let the page that a change has opened grow out of its source or slide in, or let the one that it
+     * has closed slide away. A page that does not grow slides. Returns true if that needs frames.
+     */
+    fun onPagesChanged(
+        scene: SceneState,
+        still: Boolean,
+        density: Float,
+        widthPx: Float,
+        heightPx: Float,
+        nowMs: Long,
+        grows: Boolean = true,
+    ): Boolean {
+        val before = shown
+        shown = scene.entries.filter { scene.nodes[it.nodeId]?.isCovered == false }.map { it.visit }.toLongArray()
+        // A Back without a gesture is still committing when its change arrives.
+        val pressed = phase == ExactPredictiveBack.Phase.COMMITTING && target == null && commitExpectedVisit < 0L && !swipeActive
+        val left = slide.takeLeaving()
+        if (still || inProgress && !pressed) return false
+        val closed = left?.let { slide.close(scene, it, density) }
+        val page = closed ?: ExactPredictiveBack.resolveStackTarget(scene).let { top ->
+            (if (grows) growing(scene, top, before, density, widthPx, heightPx) else null) ?: slide.open(scene, top, before, density)
+        } ?: return false
+        target = page
+        if (closed != null || slidesOver) {
+            commitExitStartMs = nowMs
+            phase = ExactPredictiveBack.Phase.SETTLING_COMMIT
+        } else {
+            progress = 1f
+            cancelStartProgress = 1f
+            cancelStartMs = nowMs
+            phase = ExactPredictiveBack.Phase.SETTLING_CANCEL
+        }
+        bypassCacheIds = ExactPredictiveBack.collectPreviewBypassIds(scene, page.outgoingNodeId, page.incomingNodeIds)
         invalidateCachedFrame()
         return true
     }
@@ -775,12 +878,13 @@ internal class PredictiveBackController {
     fun stepCancel(nowMs: Long): Boolean {
         if (phase != ExactPredictiveBack.Phase.SETTLING_CANCEL || target == null) return false
         val elapsed = (nowMs - cancelStartMs).coerceAtLeast(0L)
-        if (elapsed >= ExactPredictiveBack.CANCEL_SETTLE_MS) {
+        val duration = if (sliding) (if (PAGE_KEYFRAMES) slide.duration else PAGE_SLIDE_MS) else if (zooming) ROUTE_ZOOM_MS else ExactPredictiveBack.CANCEL_SETTLE_MS
+        if (elapsed >= duration) {
             resetPreviewOnly()
             return false
         }
-        val frac = elapsed.toFloat() / ExactPredictiveBack.CANCEL_SETTLE_MS.toFloat()
-        val remain = 1f - ExactPredictiveBack.easeCancelSettle(frac)
+        val frac = elapsed.toFloat() / duration.toFloat()
+        val remain = 1f - if (sliding) frac else ExactPredictiveBack.easeCancelSettle(frac)
         progress = (cancelStartProgress * remain).coerceAtLeast(0f)
         touchYPx = startTouchYPx + (cancelStartTouchY - startTouchYPx) * remain
         invalidateCachedFrame()
@@ -797,11 +901,16 @@ internal class PredictiveBackController {
     private fun stepCommitExit(nowMs: Long): Boolean {
         if (phase != ExactPredictiveBack.Phase.SETTLING_COMMIT || target == null) return false
         val elapsed = (nowMs - commitExitStartMs).coerceAtLeast(0L)
-        if (elapsed >= ExactPredictiveBack.COMMIT_EXIT_MS) {
+        val duration = when {
+            sliding -> slide.duration
+            PAGE_KEYFRAMES && slide.holdsPage -> ((1f - commitExitStartProgress) * slide.duration).toLong()
+            else -> ExactPredictiveBack.COMMIT_EXIT_MS
+        }
+        if (elapsed >= duration) {
             resetPreviewOnly()
             return false
         }
-        commitExitProgress = (elapsed.toFloat() / ExactPredictiveBack.COMMIT_EXIT_MS.toFloat()).coerceIn(0f, 1f)
+        commitExitProgress = elapsed.toFloat() / duration
         invalidateCachedFrame()
         return true
     }
@@ -873,6 +982,10 @@ internal class PredictiveBackController {
         }
     }
 
+    /** Whether one of the pages that slide has got a view of its own, which would stay in place. */
+    private fun cannotSlide(scene: SceneState, pages: IntArray) =
+        sliding && pages.any { scene.nodes[it]?.let(scene::isDrawn) != true }
+
     fun onSceneUpdated(
         scene: SceneState,
         hasOpenDialog: Boolean,
@@ -909,10 +1022,12 @@ internal class PredictiveBackController {
                 return true
             }
             val liveIncoming = filterLiveUncoveredIncoming(scene, cur.incomingNodeIds)
-            if (liveIncoming.isEmpty() ||
+            val conflicts = !slidesOver && (
                 ExactPredictiveBack.anyHasEditableDescendant(scene, liveIncoming) ||
-                anyHasVideoDescendant(scene, liveIncoming, videoAncestorCheck)
-            ) {
+                    anyHasVideoDescendant(scene, liveIncoming, videoAncestorCheck) ||
+                    cannotSlide(scene, liveIncoming)
+                )
+            if (liveIncoming.isEmpty() || conflicts) {
                 resetPreviewOnly()
                 return true
             }
@@ -991,11 +1106,16 @@ internal class PredictiveBackController {
             resetPreviewOnly()
             return true
         }
-        target = next
+        val shown = if (zooming || sliding) next.over(cur.incomingNodeIds) else next
+        if (cannotSlide(scene, shown.incomingNodeIds + shown.outgoingNodeId)) {
+            resetPreviewOnly()
+            return true
+        }
+        target = shown
         bypassCacheIds = ExactPredictiveBack.collectPreviewBypassIds(
             scene,
-            next.outgoingNodeId,
-            next.incomingNodeIds,
+            shown.outgoingNodeId,
+            shown.incomingNodeIds,
         )
         invalidateCachedFrame()
         return false
@@ -1055,7 +1175,13 @@ internal class PredictiveBackController {
         ) {
             return cached
         }
-        val frame = if (phase == ExactPredictiveBack.Phase.SETTLING_COMMIT) {
+        val frame = if (sliding) {
+            slide.frame(if (phase == ExactPredictiveBack.Phase.SETTLING_COMMIT) commitExitProgress else 1f - progress, density)
+        } else if (PAGE_KEYFRAMES && slide.holdsPage) {
+            // The page plays its own keyframes under the finger, and to their end once Back is certain.
+            val start = commitExitStartProgress
+            slide.frame(if (phase == ExactPredictiveBack.Phase.SETTLING_COMMIT) start + (1f - start) * commitExitProgress else progress, density)
+        } else if (phase == ExactPredictiveBack.Phase.SETTLING_COMMIT) {
             ExactPredictiveBack.computeCommitExitIncomingFrame(
                 startProgress = commitExitStartProgress,
                 commitExitFraction = commitExitProgress,
@@ -1064,7 +1190,7 @@ internal class PredictiveBackController {
                 density = density,
             )
         } else {
-            ExactPredictiveBack.computeStackFrame(
+            zoomFrame(progress, containerWidthPx, containerHeightPx) ?: ExactPredictiveBack.computeStackFrame(
                 rawProgress = progress,
                 swipeEdge = swipeEdge,
                 touchYPx = touchYPx,
@@ -1073,7 +1199,7 @@ internal class PredictiveBackController {
                 containerHeightPx = containerHeightPx,
                 density = density,
                 backGuarded = cur.backGuarded,
-            )
+            ).let { if (fades) it.copy(outgoingAlpha = 1f - easedProgress) else it }
         }
         cachedFrame = frame
         cachedFrameW = containerWidthPx
@@ -1111,6 +1237,7 @@ internal class PredictiveBackController {
             swipeExpectedVisit = ExactPredictiveBack.UNSET_VISIT
         }
         lastInvokedExpectedVisit = ExactPredictiveBack.UNSET_VISIT
+        forgetLeavingPage()
         resetPreviewOnly()
     }
 
@@ -1159,6 +1286,9 @@ internal class PredictiveBackController {
         commitExpectedVisit = ExactPredictiveBack.UNSET_VISIT
         priorCommitVisit = ExactPredictiveBack.UNSET_VISIT
         bypassCacheIds = SceneNode.EMPTY_INTS
+        fades = false
+        endZoom()
+        slide.end()
         invalidateCachedFrame()
     }
 }

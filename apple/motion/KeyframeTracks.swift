@@ -25,6 +25,8 @@ extension MotionEasingSpec {
     case .easeInOut: return easeInOutTiming
     case .cubicBezier(let x1, let y1, let x2, let y2):
       return CAMediaTimingFunction(controlPoints: x1, y1, x2, y2)
+    case .piecewiseLinear, .steps:
+      return linearTiming
     }
   }
 
@@ -44,10 +46,15 @@ extension MotionEasingSpec {
       return .easeInOut
     case .cubicBezier(let x1, let y1, let x2, let y2):
       return .cubicBezier(1.0 - x2, 1.0 - y2, 1.0 - x1, 1.0 - y1)
+    case .steps(let count, let position):
+      return .steps(count, position < 2 ? 1 - position : position)
+    case .piecewiseLinear(let stops):
+      return .piecewiseLinear(
+        stops.reversed().map { MotionLinearStop(input: 1.0 - $0.input, output: 1.0 - $0.output) })
     }
   }
 
-  func evaluate(at input: Double) -> Double {
+  func evaluate(at input: Double, before: Bool = false) -> Double {
     let x = min(max(input, 0.0), 1.0)
     switch self {
     case .linear:
@@ -64,7 +71,35 @@ extension MotionEasingSpec {
       return Self.solveBezier(
         x1: Double(x1), y1: Double(y1), x2: Double(x2), y2: Double(y2), x: x
       )
+    case .steps(let count, let position):
+      let index = x * Double(count)
+      let prior = before && index.rounded() == index
+      return Self.step(count, position, Int(index) - (prior ? 1 : 0))
+    case .piecewiseLinear(let stops):
+      return Self.evaluatePiecewiseLinear(stops, at: x)
     }
+  }
+
+  // StepPosition wire order is jump-start, jump-end, jump-none, jump-both.
+  static func step(_ count: Int, _ position: UInt8, _ index: Int) -> Double {
+    let jumps = count + (position == 3 ? 1 : position == 2 ? -1 : 0)
+    let first = position == 0 || position == 3 ? 1 : 0
+    return Double(max(0, min(index + first, jumps))) / Double(jumps)
+  }
+
+  private static func evaluatePiecewiseLinear(_ stops: [MotionLinearStop], at x: Double) -> Double {
+    // At a repeated input the last stop wins. Outside the stops continue
+    // the first or last segment, as in the shared motion evaluator.
+    let index = stops.firstIndex { Double($0.input) > x } ?? stops.count
+    if index > 0 && Double(stops[index - 1].input) == x {
+      return Double(stops[index - 1].output)
+    }
+    let upper = max(1, min(index, stops.count - 1))
+    let a = stops[upper - 1]
+    let b = stops[upper]
+    if a.input == b.input { return Double(b.output) }
+    let t = (x - Double(a.input)) / (Double(b.input) - Double(a.input))
+    return Double(a.output) + (Double(b.output) - Double(a.output)) * t
   }
 
   private static func solveBezier(
@@ -111,9 +146,34 @@ extension MotionEasingSpec {
 }
 
 extension MotionAnimSpec {
+  func timelineTime(_ progress: Double) -> Double {
+    let delay = Double(delayMs) / 1000
+    return infinite ? max(0, delay) : progress * max(0, delay + activeDuration)
+  }
+
+  var discrete: Bool {
+    guard case .steps = easing else { return false }
+    return stops.allSatisfy { $0.easing == nil }
+  }
+
   var fillsBefore: Bool { fillMode == 2 || fillMode == 3 }
   var fillsAfter: Bool { fillMode == 1 || fillMode == 3 }
   var initialProgress: Double { direction == 0 || direction == 2 ? 0 : 1 }
+  // CSS Easing uses the value just before a jump while filling backwards
+  // on a forward iteration or forwards on a reverse iteration.
+  var finalBefore: Bool {
+    let flipped =
+      direction >= 2 && iterations > 0 && ceil(iterations).truncatingRemainder(dividingBy: 2) == 0
+    return (initialProgress == 1) != flipped
+  }
+
+  func beforeFlag(at time: Double) -> Bool {
+    let delay = Double(delayMs) / 1000
+    if time < max(0, delay) { return initialProgress == 0 }
+    return time >= max(0, delay + activeDuration) && finalBefore
+  }
+
+  var scalesAxes: Bool { stops.contains { $0.scale.map { $0.x != $0.y } == true } }
 
   var activeDuration: Double {
     if durationMs == 0 { return 0 }
@@ -223,7 +283,7 @@ extension AppleKeyframeTracks {
 
   func sampleTrack<T>(
     spec: MotionAnimSpec,
-    progress p: Double,
+    progress p: Double, before: Bool = false,
     resting: T,
     extract: (MotionStopSpec) -> T?,
     lerp: (T, T, Double) -> T
@@ -248,27 +308,97 @@ extension AppleKeyframeTracks {
     guard let lo = lower else { return hi.value }
     let span = hi.offset - lo.offset
     if span <= 0 { return p >= hi.offset ? hi.value : lo.value }
-    return lerp(lo.value, hi.value, lo.easing.evaluate(at: (p - lo.offset) / span))
+    return lerp(lo.value, hi.value, lo.easing.evaluate(at: (p - lo.offset) / span, before: before))
+  }
+
+  func buildTrack<T: BinaryFloatingPoint>(
+    spec: MotionAnimSpec, reverse: Bool, resting: T, extract: (MotionStopSpec) -> T?
+  ) -> ResolvedTrack<T>? {
+    buildTrack(spec: spec, reverse: reverse, resting: resting, extract: extract) { a, b, t in
+      T(Double(a) + (Double(b) - Double(a)) * t)
+    }
   }
 
   func buildTrack<T>(
     spec: MotionAnimSpec,
     reverse: Bool,
     resting: T,
-    extract: (MotionStopSpec) -> T?
+    extract: (MotionStopSpec) -> T?, lerp: (T, T, Double) -> T
   ) -> ResolvedTrack<T>? {
     var times: [NSNumber] = []
     var values: [T] = []
     var timings: [CAMediaTimingFunction] = []
+    let discrete = spec.discrete
     var previous = spec.easing
     var needsEnd = false
+    var last = resting
+    var displacedEnd = false
     func emit(_ time: Double, _ easing: MotionEasingSpec, _ value: T) {
-      // The easing belongs to the lower offset in the original direction.
-      if !times.isEmpty {
-        timings.append((reverse ? easing.reversed() : previous).timingFunction())
+      var end = value
+      if let start = times.last?.doubleValue {
+        let curve = reverse ? easing.reversed() : previous
+        // At a jump the incoming and outgoing segments need separate values at the same time.
+        func begin(_ first: T) {
+          if times.count == 1 {
+            values[0] = first
+          } else {
+            times.append(keyTimeNumber(start))
+            values.append(first)
+            timings.append(linearTiming)
+          }
+        }
+        if case .steps(let count, let position) = curve, time > start {
+          // Core Animation has one calculation mode per track. For a mixed
+          // track put the held value and its successor at the same key time.
+          // A reversed step still shows the higher-progress value at the
+          // boundary. Start its successor at the next representable time.
+          let holdStart = reverse || (start == 0 && spec.fillsBefore && spec.delayMs > 0)
+          func jump(_ i: Int) -> Double {
+            if i == count { return time }
+            let edge = start + (time - start) * Double(i) / Double(count)
+            return reverse || (i == 0 && holdStart) ? min(edge.nextUp, time) : edge
+          }
+          for i in 0..<count {
+            let held = lerp(last, value, MotionEasingSpec.step(count, position, i))
+            if i == 0 && !holdStart {
+              if discrete { values[values.count - 1] = held } else { begin(held) }
+            } else {
+              if i == 0 && !discrete {
+                times.append(keyTimeNumber(jump(0)))
+                values.append(last)
+                timings.append(linearTiming)
+              }
+              times.append(keyTimeNumber(jump(i)))
+              values.append(held)
+              if !discrete { timings.append(linearTiming) }
+            }
+            if !discrete {
+              times.append(keyTimeNumber(jump(i + 1)))
+              values.append(held)
+              timings.append(linearTiming)
+            }
+          }
+          displacedEnd = false
+        } else if case .piecewiseLinear(let stops) = curve, time > start {
+          let initial = curve.evaluate(at: 0)
+          if displacedEnd || initial != 0 { begin(lerp(last, value, initial)) }
+          for stop in stops where stop.input > 0 && stop.input < 1 {
+            times.append(keyTimeNumber(start + (time - start) * Double(stop.input)))
+            values.append(lerp(last, value, Double(stop.output)))
+            timings.append(linearTiming)
+          }
+          let final = curve.evaluate(at: 1)
+          end = lerp(last, value, final)
+          displacedEnd = final != 1
+        } else {
+          if displacedEnd && time > start { begin(last) }
+          displacedEnd = false
+        }
+        if !discrete { timings.append(curve.timingFunction()) }
       }
       times.append(keyTimeNumber(time))
-      values.append(value)
+      values.append(end)
+      last = value
       previous = easing
     }
     let stops = spec.stops
@@ -313,7 +443,11 @@ extension AppleKeyframeTracks {
     let anim = CAKeyframeAnimation(keyPath: keyPath)
     anim.keyTimes = keyTimes
     anim.values = values
-    anim.timingFunctions = timings
+    if spec.discrete {
+      anim.calculationMode = .discrete
+    } else {
+      anim.timingFunctions = timings
+    }
     anim.duration = safeDur
     anim.autoreverses = autoreverses
     anim.repeatCount = repeatCount

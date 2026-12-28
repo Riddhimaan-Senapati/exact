@@ -38,6 +38,30 @@ func bindDragLink(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) 
   if let node, binding != nil { view.addInteraction(LinkDrag(host, node)) }
 }
 
+@MainActor
+func linkLiftParameters(_ scene: Snapshot, _ id: UInt32, _ view: UIView) -> UIDragPreviewParameters?
+{
+  guard let window = view.window, let offer: ExactSceneDragOffer = scene.row(id, .dragoffer)
+  else { return nil }
+  let parameters = UIDragPreviewParameters()
+  let style = LinkLiftStyle(offer)
+  let (rect, radius) =
+    style.outline(in: view.bounds, limit: window.bounds.size)
+    ?? (view.bounds, view.layer.cornerRadius)
+  if radius > 0 || rect != view.bounds {
+    parameters.visiblePath = UIBezierPath(roundedRect: rect, cornerRadius: radius)
+  }
+  switch style.ground {
+  case .automatic: parameters.backgroundColor = view.backgroundColor ?? .clear
+  case .transparent: parameters.backgroundColor = .clear
+  case .background: parameters.backgroundColor = .systemBackground
+  case .grouped: parameters.backgroundColor = .systemGroupedBackground
+  case .secondaryGrouped: parameters.backgroundColor = .secondarySystemGroupedBackground
+  case .tertiaryGrouped: parameters.backgroundColor = .tertiarySystemGroupedBackground
+  }
+  return parameters
+}
+
 extension SessionView: UIDragInteractionDelegate {
   func dragInteraction(
     _ interaction: UIDragInteraction, itemsForBeginning session: UIDragSession
@@ -46,7 +70,8 @@ extension SessionView: UIDragInteractionDelegate {
     return linkDragItems(interaction, at: session.location(in: window), session: session)
   }
 
-  func dragInteraction(_ interaction: UIDragInteraction, sessionWillBegin session: UIDragSession) {
+  // The system can also ask for the items without a person who drags them. Only a drag moves.
+  func dragInteraction(_ interaction: UIDragInteraction, sessionDidMove session: UIDragSession) {
     (session.localContext as? LinkLift)?.begin()
   }
 
@@ -72,26 +97,9 @@ extension SessionView: UIDragInteractionDelegate {
 
   func linkPreview(_ interaction: UIDragInteraction, _ item: UIDragItem) -> UITargetedDragPreview? {
     guard let drag = interaction as? LinkDrag, let scene = snapshot, drag.carries(item, scene),
-      let view = drag.view, views[drag.id] === view, let window = view.window,
-      let target = linkPreviewTarget(view),
-      let offer: ExactSceneDragOffer = scene.row(drag.id, .dragoffer)
+      let view = drag.view, views[drag.id] === view, let target = linkPreviewTarget(view),
+      let parameters = linkLiftParameters(scene, drag.id, view)
     else { return nil }
-    let parameters = UIDragPreviewParameters()
-    let style = LinkLiftStyle(offer)
-    let (rect, radius) =
-      style.outline(in: view.bounds, limit: window.bounds.size)
-      ?? (view.bounds, view.layer.cornerRadius)
-    if radius > 0 || rect != view.bounds {
-      parameters.visiblePath = UIBezierPath(roundedRect: rect, cornerRadius: radius)
-    }
-    switch style.ground {
-    case .automatic: parameters.backgroundColor = view.backgroundColor ?? .clear
-    case .transparent: parameters.backgroundColor = .clear
-    case .background: parameters.backgroundColor = .systemBackground
-    case .grouped: parameters.backgroundColor = .systemGroupedBackground
-    case .secondaryGrouped: parameters.backgroundColor = .secondarySystemGroupedBackground
-    case .tertiaryGrouped: parameters.backgroundColor = .tertiarySystemGroupedBackground
-    }
     return UITargetedDragPreview(view: view, parameters: parameters, target: target)
   }
 
@@ -120,20 +128,7 @@ extension SessionView: UIDragInteractionDelegate {
 
 extension LinkOffer {
   @MainActor func dragItems() -> [UIDragItem] {
-    if files {
-      return photos.map { photo in
-        let provider = NSItemProvider()
-        provider.suggestedName = photo.name
-        provider.registerFileRepresentation(
-          forTypeIdentifier: photo.type.identifier, fileOptions: [], visibility: .all
-        ) { done in
-          // The system copies the immutable resource for the receiver.
-          done(photo.url, false, nil)
-          return nil
-        }
-        return UIDragItem(itemProvider: provider)
-      }
-    }
+    if files { return linkFileItems(photos) }
     let provider = NSItemProvider()
     let fallback = document == nil ? html : Data()
     for type in document?.types ?? (fallback.isEmpty ? [] : [.html]) {

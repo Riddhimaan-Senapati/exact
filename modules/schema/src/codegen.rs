@@ -5,7 +5,8 @@
 //! `exact vocab` entries, Markdown reference docs, and `buildServer.json` BSP metadata.
 
 use crate::{
-    EnumDecl, ExecutionAffinity, FieldDecl, ModuleSchema, OperationDecl, ShapeDecl, TypeRef,
+    EnumDecl, ExecutionAffinity, FieldDecl, GrantSpec, ModuleSchema, OperationDecl, ShapeDecl,
+    StreamDecl, Target, TypeRef,
 };
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -27,20 +28,37 @@ pub struct VocabEntry {
     pub doc: String,
 }
 
-/// The enums and shapes a set of slices reaches, each in schema declaration order.
+/// Reachable ID entities in lexical order and enums and shapes in declaration order.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ReachableTypes<'a> {
+    pub ids: BTreeSet<&'a str>,
     pub enums: Vec<&'a EnumDecl>,
     pub shapes: Vec<&'a ShapeDecl>,
 }
 
 impl ReachableTypes<'_> {
     pub fn is_empty(&self) -> bool {
-        self.enums.is_empty() && self.shapes.is_empty()
+        self.ids.is_empty() && self.enums.is_empty() && self.shapes.is_empty()
     }
 }
 
-/// The enums and shapes `slices` reach: each type named by their operations (arguments,
+fn view_types(view: &crate::ViewDecl) -> impl Iterator<Item = &TypeRef> {
+    view.props
+        .iter()
+        .chain(view.commands.iter().flat_map(|c| &c.args))
+        .map(|f| &f.ty)
+        .chain(view.commands.iter().map(|c| &c.result))
+        .chain(view.events.iter().map(|e| &e.payload))
+}
+
+fn nested(ty: &TypeRef) -> impl Iterator<Item = &TypeRef> {
+    std::iter::successors(Some(ty), |ty| match ty {
+        TypeRef::Option { inner } | TypeRef::List { item: inner, .. } => Some(inner),
+        _ => None,
+    })
+}
+
+/// The types `slices` reach: each type named by their operations (arguments,
 /// result and callbacks), published values, streams and views, and each type named by a
 /// field of a reached shape, to a fixed point. This is a slice's type projection in its
 /// `target_schema_digest` too, so a type no requested slice reaches is neither generated
@@ -60,36 +78,34 @@ pub fn reachable_types<'a>(schema: &'a ModuleSchema, slices: &[&str]) -> Reachab
         pending.push(&pv.ty);
     }
     for st in schema.streams.iter().filter(|s| wanted(&s.slice)) {
+        pending.extend(st.args.iter().map(|f| &f.ty));
         pending.push(&st.item);
     }
     for v in schema.views.iter().filter(|v| wanted(&v.slice)) {
-        pending.extend(v.props.iter().map(|f| &f.ty));
-        for c in &v.commands {
-            pending.extend(c.args.iter().map(|f| &f.ty));
-        }
-        pending.extend(v.events.iter().map(|e| &e.payload));
+        pending.extend(view_types(v));
     }
     let shapes: BTreeMap<&str, &ShapeDecl> = if schema.shapes.is_empty() {
         BTreeMap::new()
     } else {
         schema.shapes.iter().map(|s| (s.name.as_str(), s)).collect()
     };
+    let mut ids = BTreeSet::new();
     let mut reached: BTreeSet<&str> = BTreeSet::new();
     while let Some(ty) = pending.pop() {
-        match ty {
-            TypeRef::Named { name } => {
-                if reached.insert(name) {
-                    if let Some(shape) = shapes.get(name.as_str()) {
-                        pending.extend(shape.fields.iter().map(|f| &f.ty));
-                    }
+        match nested(ty).last() {
+            Some(TypeRef::Id { entity }) => {
+                ids.insert(entity.as_str());
+            }
+            Some(TypeRef::Named { name }) if reached.insert(name) => {
+                if let Some(shape) = shapes.get(name.as_str()) {
+                    pending.extend(shape.fields.iter().map(|f| &f.ty));
                 }
             }
-            TypeRef::Option { inner } => pending.push(inner),
-            TypeRef::List { item, .. } => pending.push(item),
             _ => {}
         }
     }
     ReachableTypes {
+        ids,
         enums: (schema.enums.iter())
             .filter(|e| reached.contains(e.name.as_str()))
             .collect(),
@@ -97,6 +113,37 @@ pub fn reachable_types<'a>(schema: &'a ModuleSchema, slices: &[&str]) -> Reachab
             .filter(|s| reached.contains(s.name.as_str()))
             .collect(),
     }
+}
+
+/// The ID entities that a binding of the whole module names. It declares each shape, also one that
+/// no slice reaches.
+pub fn declared_ids(schema: &ModuleSchema) -> BTreeSet<&str> {
+    let slices: Vec<_> = schema.slices.iter().map(|s| s.name.as_str()).collect();
+    let mut ids = reachable_types(schema, &slices).ids;
+    for field in schema.shapes.iter().flat_map(|s| &s.fields) {
+        if let Some(TypeRef::Id { entity }) = nested(&field.ty).last() {
+            ids.insert(entity);
+        }
+    }
+    ids
+}
+
+/// The type that keeps the IDs of `entity` apart from other strings, in every language.
+pub fn id_type(entity: &str) -> impl fmt::Display + '_ {
+    fmt::from_fn(move |f| write!(f, "ExactId_{entity}"))
+}
+
+/// The class has the package name in full because a record can have the name `JvmInline`.
+pub fn kotlin_id(entity: &str) -> String {
+    let name = id_type(entity);
+    format!("@kotlin.jvm.JvmInline\nvalue class {name}(val value: String)\n")
+}
+
+/// The mark exists only in the type, so a string needs `as` to become an ID and a bundle has no
+/// trace of it.
+pub fn typescript_id(entity: &str) -> String {
+    let name = id_type(entity);
+    format!("export type {name} = string & {{ readonly __exactId: {entity:?} }};")
 }
 
 /// Refuses an empty slice list, a slice `schema` does not declare and a slice named twice.
@@ -126,8 +173,22 @@ fn operations<'a>(schema: &'a ModuleSchema, slice: &str) -> Vec<&'a OperationDec
         .collect()
 }
 
-fn args_name(type_prefix: &str, op: &OperationDecl) -> String {
-    format!("{type_prefix}_{}Args", pascal_ident(&op.name))
+/// Swift and Kotlin argument types preserve underscores in operation identifiers.
+pub fn args_name<'a>(schema: &'a ModuleSchema, op: &'a OperationDecl) -> impl fmt::Display + 'a {
+    let prefix = pascal_slug(&schema.package_id);
+    let name = pascal_ident(&op.name);
+    fmt::from_fn(move |f| write!(f, "{prefix}_{name}Args"))
+}
+
+/// The streams that take arguments, each with the name of its Swift argument type. An operation can
+/// share the stream's name, and its type ends in `Args`.
+pub fn keyed_streams(schema: &ModuleSchema) -> impl Iterator<Item = (&StreamDecl, String)> {
+    let prefix = pascal_slug(&schema.package_id);
+    let keyed = schema.streams.iter().filter(|st| !st.args.is_empty());
+    keyed.map(move |st| {
+        let name = pascal_ident(&st.name);
+        (st, format!("{prefix}_{name}StreamInput"))
+    })
 }
 
 fn callback_name(type_prefix: &str, op: &OperationDecl, callback: &str) -> String {
@@ -144,12 +205,16 @@ fn interface_name(type_prefix: &str, slice: &str) -> String {
 
 #[derive(Clone, Copy)]
 enum DeclSource<'a> {
+    Id(&'a str),
     Enum(&'a str),
     Shape(&'a str),
     OpArgs(&'a str, &'a str),
     OpCallback(&'a str, &'a str, &'a str),
+    StreamArgs(&'a str, &'a str),
     SliceInterface(&'a str),
     SliceTrait(&'a str),
+    Provider(&'a str),
+    View(&'a str),
     SharedTypesFile,
     SliceFile(&'a str),
 }
@@ -157,14 +222,18 @@ enum DeclSource<'a> {
 impl fmt::Display for DeclSource<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Id(entity) => write!(f, "Id<{entity}>"),
             Self::Enum(name) => write!(f, "enum `{name}`"),
             Self::Shape(name) => write!(f, "shape `{name}`"),
             Self::OpArgs(slice, op) => write!(f, "slice `{slice}` operation `{op}` arguments"),
             Self::OpCallback(slice, op, cb) => {
                 write!(f, "slice `{slice}` operation `{op}` callback `{cb}`")
             }
+            Self::StreamArgs(slice, st) => write!(f, "slice `{slice}` stream `{st}` arguments"),
             Self::SliceInterface(slice) => write!(f, "slice `{slice}` interface"),
             Self::SliceTrait(slice) => write!(f, "slice `{slice}` trait"),
+            Self::Provider(id) => write!(f, "provider of `{id}`"),
+            Self::View(tag) => write!(f, "view `{tag}`"),
             Self::SharedTypesFile => f.write_str("the shared types file"),
             Self::SliceFile(slice) => write!(f, "slice `{slice}`"),
         }
@@ -196,56 +265,65 @@ fn check_distinct<'a>(
     ))
 }
 
-fn check_native_declarations<'a>(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Language {
+    Swift,
+    Kotlin,
+    Rust,
+}
+
+fn check_declarations<'a>(
     schema: &'a ModuleSchema,
     slices: &[&'a str],
     types: &ReachableTypes<'a>,
+    language: Language,
 ) -> Result<(), String> {
-    let type_prefix = pascal_slug(&schema.package_id);
-    let mut first: HashMap<Cow<'a, str>, DeclSource<'a>> =
-        HashMap::with_capacity(types.enums.len() + types.shapes.len() + slices.len() * 4);
-    let mut clashes = Vec::new();
-    let mut record = |name: Cow<'a, str>, source: DeclSource<'a>| {
-        if let Some(&earlier) = first.get(&name) {
-            clashes.push(format!(
-                "{earlier} and {source} both generate the declaration `{name}`"
-            ));
-        } else {
-            first.insert(name, source);
-        }
-    };
+    use DeclSource::*;
+    let prefix = pascal_slug(&schema.package_id);
+    let mut entries = Vec::new();
     for e in &types.enums {
-        record(Cow::Borrowed(e.name.as_str()), DeclSource::Enum(&e.name));
+        entries.push((Cow::Borrowed(e.name.as_str()), Enum(&e.name)));
     }
     for s in &types.shapes {
-        record(Cow::Borrowed(s.name.as_str()), DeclSource::Shape(&s.name));
+        entries.push((Cow::Borrowed(s.name.as_str()), Shape(&s.name)));
+    }
+    let mut record = |name: String, source| entries.push((Cow::Owned(name), source));
+    for &entity in &types.ids {
+        record(id_type(entity).to_string(), Id(entity));
+    }
+    if language == Language::Swift {
+        for (st, args) in keyed_streams(schema).filter(|(st, _)| slices.contains(&&*st.slice)) {
+            record(args, StreamArgs(&st.slice, &st.name));
+        }
     }
     for &slice in slices {
-        for op in schema.operations.iter().filter(|o| o.slice == slice) {
-            record(
-                Cow::Owned(args_name(&type_prefix, op)),
-                DeclSource::OpArgs(slice, &op.name),
-            );
+        for op in schema.operations.iter().filter(|op| op.slice == slice) {
+            let source = OpArgs(slice, &op.name);
+            if language == Language::Rust {
+                record(rust_args(&op.name), source);
+                continue;
+            }
+            record(args_name(schema, op).to_string(), source);
             for cb in &op.callbacks {
                 record(
-                    Cow::Owned(callback_name(&type_prefix, op, &cb.name)),
-                    DeclSource::OpCallback(slice, &op.name, &cb.name),
+                    callback_name(&prefix, op, &cb.name),
+                    OpCallback(slice, &op.name, &cb.name),
                 );
             }
         }
-        record(
-            Cow::Owned(interface_name(&type_prefix, slice)),
-            DeclSource::SliceInterface(slice),
-        );
+        if language == Language::Rust {
+            record(rust_shim(schema, slice), SliceTrait(slice));
+        } else {
+            record(interface_name(&prefix, slice), SliceInterface(slice));
+        }
     }
-    if clashes.is_empty() {
-        return Ok(());
+    if language == Language::Swift && schema.kind == crate::ModuleKind::AppLocal {
+        record(swift_provider(&prefix), Provider(&schema.package_id));
+        for v in &schema.views {
+            record(swift_view(&prefix, &v.name), View(&v.name));
+        }
     }
-    Err(format!(
-        "{}: {}; rename one of each pair",
-        schema.package_id,
-        clashes.join("; ")
-    ))
+    check_distinct(&schema.package_id, "the declaration", entries)
 }
 
 fn types_label(slices: &[&str]) -> String {
@@ -255,6 +333,7 @@ fn types_label(slices: &[&str]) -> String {
 /// One target language's file layout and emitters, shared by its single-slice and package
 /// generators.
 struct Native<'a> {
+    language: Language,
     path: fn(&ModuleSchema, &str) -> String,
     header: &'a dyn Fn(&str) -> String,
     types: fn(&mut String, &ReachableTypes),
@@ -268,7 +347,7 @@ fn native_slice(
 ) -> Result<GeneratedFile, String> {
     declared_slices(schema, &[slice])?;
     let types = reachable_types(schema, &[slice]);
-    check_native_declarations(schema, &[slice], &types)?;
+    check_declarations(schema, &[slice], &types, native.language)?;
     let mut out = (native.header)(&format!("slice: {slice}"));
     (native.types)(&mut out, &types);
     (native.slice)(&mut out, schema, slice);
@@ -285,7 +364,7 @@ fn native_package(
 ) -> Result<Vec<GeneratedFile>, String> {
     declared_slices(schema, slices)?;
     let types = reachable_types(schema, slices);
-    check_native_declarations(schema, slices, &types)?;
+    check_declarations(schema, slices, &types, native.language)?;
     let mut files: Vec<(GeneratedFile, DeclSource<'_>)> = Vec::with_capacity(slices.len() + 1);
     if !types.is_empty() {
         let mut out = (native.header)(&types_label(slices));
@@ -320,6 +399,17 @@ fn native_package(
     Ok(files.into_iter().map(|(file, _)| file).collect())
 }
 
+pub(crate) mod names;
+use names::Position::{Argument, Operation, TypeKeyword};
+pub use names::{
+    host_identifiers, pascal_slug, swift_command, swift_event, swift_label, swift_member,
+    swift_provider, swift_type_name, swift_view,
+};
+use names::{
+    kotlin, kotlin_case, pascal_ident, rust, rust_args, rust_case, rust_command, rust_event,
+    rust_field, rust_shim, snake_case, snake_ident, snake_slug, swift_case, ts,
+};
+
 /// Generates Swift 6 (`-swift-version 6`) strict-concurrency typed stubs importing
 /// `module_alias` (`ExactModules` or `ExactModules_<ToolchainABI>`) for one slice, with the
 /// enums and shapes it reaches ([`reachable_types`]) and no other. Two slices of one package
@@ -351,6 +441,7 @@ pub fn generate_swift6_package(
 
 fn swift_native<'a>(header: &'a dyn Fn(&str) -> String) -> Native<'a> {
     Native {
+        language: Language::Swift,
         path: swift_path,
         header,
         types: emit_swift_types,
@@ -379,58 +470,46 @@ fn swift_header(schema: &ModuleSchema, label: &str, module_alias: &str) -> Strin
 }
 
 fn emit_swift_types(out: &mut String, types: &ReachableTypes) {
+    for entity in &types.ids {
+        writeln!(
+            out,
+            "public struct {}: Swift.RawRepresentable, Codable, Swift.Hashable, Sendable {{
+    public let rawValue: String
+    public init(rawValue: String) {{ self.rawValue = rawValue }}
+}}\n",
+            id_type(entity)
+        )
+        .unwrap();
+    }
     for e in &types.enums {
         emit_swift_enum(out, e);
     }
     for s in &types.shapes {
-        emit_swift_shape(out, s);
+        writeln!(
+            out,
+            "public struct {}: Sendable, Equatable {{",
+            swift_type_name(&s.name)
+        )
+        .unwrap();
+        emit_swift_fields(out, &s.fields);
+        writeln!(out, "}}\n").unwrap();
     }
 }
 
 /// The argument structs, callback handles and protocol of `slice`.
 fn emit_swift_slice(out: &mut String, schema: &ModuleSchema, slice: &str) {
-    let type_prefix = PascalSlug(&schema.package_id);
+    let type_prefix = pascal_slug(&schema.package_id);
     let ops = operations(schema, slice);
+    for (st, args) in keyed_streams(schema).filter(|(st, _)| st.slice == slice) {
+        emit_swift_args(out, schema, &args, &st.args);
+    }
     for op in &ops {
-        let op_pascal = PascalIdent(&op.name);
-        writeln!(
-            out,
-            "public struct {type_prefix}_{op_pascal}Args: Sendable, Equatable {{"
-        )
-        .unwrap();
-        for f in &op.args {
-            writeln!(
-                out,
-                "    public let {}: {}",
-                f.name,
-                SwiftType(&f.ty, f.optional)
-            )
-            .unwrap();
-        }
-        write!(out, "    public init(").unwrap();
-        for (i, f) in op.args.iter().enumerate() {
-            if i > 0 {
-                out.push_str(", ");
-            }
-            write!(out, "{}: {}", f.name, SwiftType(&f.ty, f.optional)).unwrap();
-        }
-        writeln!(out, ") {{").unwrap();
-        for f in &op.args {
-            writeln!(out, "        self.{} = {}", f.name, f.name).unwrap();
-        }
-        writeln!(out, "    }}").unwrap();
-        writeln!(out, "    public func validate() throws {{").unwrap();
-        for f in &op.args {
-            emit_swift_validation(out, &f.name, &f.ty, f.optional);
-        }
-        writeln!(out, "    }}").unwrap();
-        writeln!(out, "}}\n").unwrap();
-
+        emit_swift_args(out, schema, &args_name(schema, op).to_string(), &op.args);
         for cb in &op.callbacks {
             writeln!(
                 out,
-                "public struct {type_prefix}_{op_pascal}_{}Callback: Sendable {{",
-                PascalIdent(&cb.name)
+                "public struct {}: Sendable {{",
+                callback_name(&type_prefix, op, &cb.name)
             )
             .unwrap();
             writeln!(out, "    public let authority: CallbackAuthority").unwrap();
@@ -444,8 +523,8 @@ fn emit_swift_slice(out: &mut String, schema: &ModuleSchema, slice: &str) {
 
     writeln!(
         out,
-        "public protocol {type_prefix}{}Slice: ExactModuleSlice, Sendable {{",
-        PascalSlug(slice)
+        "public protocol {}: ExactModuleSlice, Sendable {{",
+        interface_name(&type_prefix, slice)
     )
     .unwrap();
     for op in &ops {
@@ -454,9 +533,9 @@ fn emit_swift_slice(out: &mut String, schema: &ModuleSchema, slice: &str) {
         }
         writeln!(
             out,
-            "    func {}(context: CallContext, args: {type_prefix}_{}Args) async throws -> {}",
-            op.name,
-            PascalIdent(&op.name),
+            "    func {}(context: CallContext, args: {}) async throws -> {}",
+            swift_member(&op.name),
+            args_name(schema, op),
             SwiftType(&op.result, false)
         )
         .unwrap();
@@ -465,43 +544,68 @@ fn emit_swift_slice(out: &mut String, schema: &ModuleSchema, slice: &str) {
     writeln!(out, "}}").unwrap();
 }
 
+fn emit_swift_args(out: &mut String, schema: &ModuleSchema, name: &str, fields: &[FieldDecl]) {
+    writeln!(out, "public struct {name}: Sendable, Equatable {{").unwrap();
+    emit_swift_fields(out, fields);
+    writeln!(out, "    public func validate() throws {{").unwrap();
+    for f in fields {
+        emit_swift_validation(out, schema, &f.name, &f.ty, f.optional);
+    }
+    writeln!(out, "    }}\n}}\n").unwrap();
+}
+
 fn emit_swift_enum(out: &mut String, e: &EnumDecl) {
     writeln!(
         out,
         "public enum {}: String, Sendable, Equatable, CaseIterable {{",
-        e.name
+        swift_type_name(&e.name)
     )
     .unwrap();
     for m in &e.members {
-        writeln!(out, "    case {} = {:?}", SwiftCaseIdent(m), m).unwrap();
+        writeln!(out, "    case {} = {:?}", swift_member(&swift_case(m)), m).unwrap();
     }
     writeln!(out, "}}\n").unwrap();
 }
 
-fn emit_swift_shape(out: &mut String, s: &ShapeDecl) {
-    writeln!(out, "public struct {}: Sendable, Equatable {{", s.name).unwrap();
-    for f in &s.fields {
+fn emit_swift_fields(out: &mut String, fields: &[FieldDecl]) {
+    for f in fields {
         writeln!(
             out,
             "    public let {}: {}",
-            f.name,
+            swift_member(&f.name),
             SwiftType(&f.ty, f.optional)
         )
         .unwrap();
     }
     write!(out, "    public init(").unwrap();
-    for (i, f) in s.fields.iter().enumerate() {
+    let mut self_arg = Cow::Borrowed("_self");
+    for (i, f) in fields.iter().enumerate() {
         if i > 0 {
             out.push_str(", ");
         }
-        write!(out, "{}: {}", f.name, SwiftType(&f.ty, f.optional)).unwrap();
+        write!(out, "{}", swift_member(&f.name)).unwrap();
+        // Even in backticks a parameter named self hides the instance.
+        if f.name == "self" {
+            while fields.iter().any(|field| field.name == self_arg) {
+                self_arg.to_mut().push('_');
+            }
+            write!(out, " {self_arg}").unwrap();
+        }
+        write!(out, ": {}", SwiftType(&f.ty, f.optional)).unwrap();
+        if f.optional {
+            out.push_str(" = nil");
+        }
     }
     writeln!(out, ") {{").unwrap();
-    for f in &s.fields {
-        writeln!(out, "        self.{} = {}", f.name, f.name).unwrap();
+    for f in fields {
+        let member = swift_member(&f.name);
+        let value = match f.name.as_str() {
+            "self" => self_arg.as_ref(),
+            name => name,
+        };
+        writeln!(out, "        self.{member} = {}", swift_member(value)).unwrap();
     }
     writeln!(out, "    }}").unwrap();
-    writeln!(out, "}}\n").unwrap();
 }
 
 fn has_swift_validation(ty: &TypeRef) -> bool {
@@ -509,71 +613,80 @@ fn has_swift_validation(ty: &TypeRef) -> bool {
         TypeRef::Int { min, max } => min.is_some() || max.is_some(),
         TypeRef::Float { .. } => true,
         TypeRef::String { max_bytes } => max_bytes.is_some(),
+        TypeRef::List { max_len, .. } => max_len.is_some(),
         _ => false,
     }
 }
 
-fn emit_swift_validation(out: &mut String, name: &str, ty: &TypeRef, optional: bool) {
+fn emit_swift_validation(
+    out: &mut String,
+    schema: &ModuleSchema,
+    name: &str,
+    ty: &TypeRef,
+    optional: bool,
+) {
     if !has_swift_validation(ty) {
         return;
     }
     let indent = if optional { "            " } else { "        " };
-    let val = if optional { "v" } else { name };
+    let member = swift_member(name);
+    let prefix = if name == "self" { "self." } else { "" };
+    let field = format_args!("{prefix}{member}");
+    let val = if optional { format_args!("v") } else { field };
     if optional {
-        writeln!(out, "        if let v = {name} {{").unwrap();
+        writeln!(out, "        if let v = {field} {{").unwrap();
+    }
+    fn bounds<T: fmt::Display>(
+        out: &mut String,
+        field: &str,
+        value: fmt::Arguments,
+        indent: &str,
+        min: &Option<T>,
+        max: &Option<T>,
+    ) {
+        if let Some(lo) = min {
+            writeln!(out, "{indent}if {value} < {lo} {{ throw ModuleCallError.invalidArgument(field: {field:?}, detail: \"below minimum {lo}\") }}").unwrap();
+        }
+        if let Some(hi) = max {
+            writeln!(out, "{indent}if {value} > {hi} {{ throw ModuleCallError.invalidArgument(field: {field:?}, detail: \"above maximum {hi}\") }}").unwrap();
+        }
     }
     match ty {
-        TypeRef::Int { min, max } => {
-            if let Some(lo) = min {
-                writeln!(
-                    out,
-                    "{indent}if {val} < {lo} {{ throw ModuleCallError.invalidArgument(field: {:?}, detail: \"below minimum {lo}\") }}",
-                    name
-                )
-                .unwrap();
-            }
-            if let Some(hi) = max {
-                writeln!(
-                    out,
-                    "{indent}if {val} > {hi} {{ throw ModuleCallError.invalidArgument(field: {:?}, detail: \"above maximum {hi}\") }}",
-                    name
-                )
-                .unwrap();
-            }
-        }
+        TypeRef::Int { min, max } => bounds(out, name, val, indent, min, max),
         TypeRef::Float { min, max } => {
-            writeln!(
-                out,
-                "{indent}if !{val}.isFinite {{ throw ModuleCallError.invalidArgument(field: {:?}, detail: \"must be finite\") }}",
-                name
-            )
-            .unwrap();
-            if let Some(lo) = min {
-                writeln!(
-                    out,
-                    "{indent}if {val} < {lo} {{ throw ModuleCallError.invalidArgument(field: {:?}, detail: \"below minimum {lo}\") }}",
-                    name
-                )
-                .unwrap();
-            }
-            if let Some(hi) = max {
-                writeln!(
-                    out,
-                    "{indent}if {val} > {hi} {{ throw ModuleCallError.invalidArgument(field: {:?}, detail: \"above maximum {hi}\") }}",
-                    name
-                )
-                .unwrap();
-            }
+            writeln!(out, "{indent}if !{val}.isFinite {{ throw ModuleCallError.invalidArgument(field: {name:?}, detail: \"must be finite\") }}").unwrap();
+            bounds(out, name, val, indent, min, max);
         }
         TypeRef::String {
             max_bytes: Some(max),
         } => {
-            writeln!(
-                out,
-                "{indent}if {val}.utf8.count > {max} {{ throw ModuleCallError.invalidArgument(field: {:?}, detail: \"exceeds {max} bytes\") }}",
-                name
-            )
-            .unwrap();
+            writeln!(out, "{indent}if {val}.utf8.count > {max} {{ throw ModuleCallError.invalidArgument(field: {name:?}, detail: \"exceeds {max} bytes\") }}").unwrap();
+        }
+        TypeRef::List {
+            item,
+            max_len: Some(max),
+        } => {
+            writeln!(out, "{indent}if {val}.count > {max} {{ throw ModuleCallError.invalidArgument(field: {name:?}, detail: \"exceeds {max} items\") }}").unwrap();
+            let shape = match item.as_ref() {
+                TypeRef::Named { name } => schema.shapes.iter().find(|s| s.name == *name),
+                _ => None,
+            };
+            for field in shape.into_iter().flat_map(|s| &s.fields) {
+                let TypeRef::String {
+                    max_bytes: Some(limit),
+                } = field.ty
+                else {
+                    continue;
+                };
+                let member = swift_member(&field.name);
+                let bytes = if field.optional {
+                    format!("($0.{member}?.utf8.count ?? 0)")
+                } else {
+                    format!("$0.{member}.utf8.count")
+                };
+                let path = format!("{name}.{}", field.name);
+                writeln!(out, "{indent}if {val}.contains(where: {{ {bytes} > {limit} }}) {{ throw ModuleCallError.invalidArgument(field: {path:?}, detail: \"exceeds {limit} bytes\") }}").unwrap();
+            }
         }
         _ => {}
     }
@@ -592,6 +705,7 @@ impl fmt::Display for SwiftType<'_> {
             TypeRef::Bool => f.write_str("Bool")?,
             TypeRef::Int { .. } => f.write_str("Int64")?,
             TypeRef::Float { .. } => f.write_str("Double")?,
+            TypeRef::Id { entity } => write!(f, "{}", id_type(entity))?,
             TypeRef::String { .. } => f.write_str("String")?,
             TypeRef::Bytes { .. } => f.write_str("[UInt8]")?,
             TypeRef::Option { inner } => {
@@ -601,7 +715,7 @@ impl fmt::Display for SwiftType<'_> {
             TypeRef::List { item, .. } => write!(f, "[{}]", SwiftType(item, false))?,
             TypeRef::Handle { .. } => f.write_str("ModuleHandleRef")?,
             TypeRef::Named { name } => {
-                f.write_str(name)?;
+                write!(f, "{}", swift_type_name(name))?;
                 ends_opt = name.ends_with('?');
             }
         }
@@ -640,6 +754,7 @@ pub fn generate_kotlin_package(
 
 fn kotlin_native<'a>(header: &'a dyn Fn(&str) -> String) -> Native<'a> {
     Native {
+        language: Language::Kotlin,
         path: kotlin_path,
         header,
         types: emit_kotlin_types,
@@ -665,7 +780,7 @@ fn kotlin_header(schema: &ModuleSchema, label: &str) -> String {
     writeln!(
         out,
         "package exact.modules.{}\n",
-        SnakeSlug(&schema.package_id)
+        snake_slug(&schema.package_id)
     )
     .unwrap();
     writeln!(out, "import exact.runtime.CallContext").unwrap();
@@ -674,90 +789,71 @@ fn kotlin_header(schema: &ModuleSchema, label: &str) -> String {
     out
 }
 
+/// An optional field defaults to null, so adding one keeps the callers of the class compiling.
+fn emit_kotlin_fields(out: &mut String, fields: &[FieldDecl]) {
+    for (i, f) in fields.iter().enumerate() {
+        let default = if f.optional { " = null" } else { "" };
+        let comma = if i + 1 == fields.len() { "" } else { "," };
+        writeln!(
+            out,
+            "    val {}: {}{default}{comma}",
+            kotlin(&f.name),
+            KotlinType(&f.ty, f.optional)
+        )
+        .unwrap();
+    }
+}
+
 fn emit_kotlin_types(out: &mut String, types: &ReachableTypes) {
+    for entity in &types.ids {
+        writeln!(out, "{}", kotlin_id(entity)).unwrap();
+    }
     for e in &types.enums {
-        writeln!(out, "enum class {}(val wire: String) {{", e.name).unwrap();
+        writeln!(out, "enum class {}(val wire: String) {{", kotlin(&e.name)).unwrap();
         for (i, m) in e.members.iter().enumerate() {
             let sep = if i + 1 == e.members.len() { ";" } else { "," };
-            writeln!(out, "    {}({:?}){sep}", UpperSnake(m), m).unwrap();
+            writeln!(out, "    {}({:?}){sep}", kotlin_case(m), m).unwrap();
         }
         writeln!(out, "}}\n").unwrap();
     }
     for s in &types.shapes {
-        writeln!(out, "data class {}(", s.name).unwrap();
-        for (i, f) in s.fields.iter().enumerate() {
-            let comma = if i + 1 == s.fields.len() { "" } else { "," };
-            writeln!(
-                out,
-                "    val {}: {}{comma}",
-                f.name,
-                KotlinType(&f.ty, f.optional)
-            )
-            .unwrap();
-        }
+        writeln!(out, "data class {}(", kotlin(&s.name)).unwrap();
+        emit_kotlin_fields(out, &s.fields);
         writeln!(out, ")\n").unwrap();
     }
 }
 
 /// The argument classes, callback handles and interface of `slice`.
 fn emit_kotlin_slice(out: &mut String, schema: &ModuleSchema, slice: &str) {
-    let type_prefix = PascalSlug(&schema.package_id);
+    let type_prefix = pascal_slug(&schema.package_id);
     let ops = operations(schema, slice);
     for op in &ops {
-        let op_pascal = PascalIdent(&op.name);
+        let args = args_name(schema, op);
         if op.args.is_empty() {
-            writeln!(out, "object {type_prefix}_{op_pascal}Args {{").unwrap();
+            writeln!(out, "object {args} {{").unwrap();
             writeln!(out, "    fun validate() {{}}").unwrap();
             writeln!(out, "}}\n").unwrap();
         } else {
-            writeln!(out, "data class {type_prefix}_{op_pascal}Args(").unwrap();
-            for (i, f) in op.args.iter().enumerate() {
-                let comma = if i + 1 == op.args.len() { "" } else { "," };
-                writeln!(
-                    out,
-                    "    val {}: {}{comma}",
-                    f.name,
-                    KotlinType(&f.ty, f.optional)
-                )
-                .unwrap();
-            }
+            writeln!(out, "data class {args}(").unwrap();
+            emit_kotlin_fields(out, &op.args);
             writeln!(out, ") {{").unwrap();
             writeln!(out, "    fun validate() {{").unwrap();
             for f in &op.args {
                 if let TypeRef::Int { min, max } = &f.ty {
-                    if let Some(lo) = min {
+                    let name = &f.name;
+                    let member = kotlin(name);
+                    let mut bound = |op, limit, detail| {
                         if f.optional {
-                            writeln!(
-                                out,
-                                "        {}?.let {{ require(it >= {lo}L) {{ \"{}: below minimum {lo}\" }} }}",
-                                f.name, f.name
-                            )
-                            .unwrap();
+                            writeln!(out, "        {member}?.let {{ require(it {op} {limit}L) {{ \"{name}: {detail} {limit}\" }} }}").unwrap();
                         } else {
-                            writeln!(
-                                out,
-                                "        require({} >= {lo}L) {{ \"{}: below minimum {lo}\" }}",
-                                f.name, f.name
-                            )
-                            .unwrap();
+                            writeln!(out, "        require({member} {op} {limit}L) {{ \"{name}: {detail} {limit}\" }}").unwrap();
                         }
+                    };
+                    if let Some(lo) = min {
+                        bound(">=", lo, "below minimum");
                     }
                     if let Some(hi) = max {
-                        if f.optional {
-                            writeln!(
-                                out,
-                                "        {}?.let {{ require(it <= {hi}L) {{ \"{}: above maximum {hi}\" }} }}",
-                                f.name, f.name
-                            )
-                            .unwrap();
-                        } else {
-                            writeln!(
-                                out,
-                                "        require({} <= {hi}L) {{ \"{}: above maximum {hi}\" }}",
-                                f.name, f.name
-                            )
-                            .unwrap();
-                        }
+                        bound("<=", hi, "above maximum");
                     }
                 }
             }
@@ -767,8 +863,8 @@ fn emit_kotlin_slice(out: &mut String, schema: &ModuleSchema, slice: &str) {
         for cb in &op.callbacks {
             writeln!(
                 out,
-                "data class {type_prefix}_{op_pascal}_{}Callback(",
-                PascalIdent(&cb.name)
+                "data class {}(",
+                callback_name(&type_prefix, op, &cb.name)
             )
             .unwrap();
             writeln!(out, "    val authority: CallbackAuthority,").unwrap();
@@ -779,13 +875,13 @@ fn emit_kotlin_slice(out: &mut String, schema: &ModuleSchema, slice: &str) {
         }
     }
 
-    writeln!(out, "interface {type_prefix}{}Slice {{", PascalSlug(slice)).unwrap();
+    writeln!(out, "interface {} {{", interface_name(&type_prefix, slice)).unwrap();
     for op in &ops {
         writeln!(
             out,
-            "    suspend fun {}(context: CallContext, args: {type_prefix}_{}Args): {}",
-            op.name,
-            PascalIdent(&op.name),
+            "    suspend fun {}(context: CallContext, args: {}): {}",
+            kotlin(&op.name),
+            args_name(schema, op),
             KotlinType(&op.result, false)
         )
         .unwrap();
@@ -804,6 +900,7 @@ impl fmt::Display for KotlinType<'_> {
             TypeRef::Bool => f.write_str("Boolean")?,
             TypeRef::Int { .. } => f.write_str("Long")?,
             TypeRef::Float { .. } => f.write_str("Double")?,
+            TypeRef::Id { entity } => write!(f, "{}", id_type(entity))?,
             TypeRef::String { .. } => f.write_str("String")?,
             TypeRef::Bytes { .. } => f.write_str("ByteArray")?,
             TypeRef::Option { inner } => {
@@ -813,7 +910,7 @@ impl fmt::Display for KotlinType<'_> {
             TypeRef::List { item, .. } => write!(f, "List<{}>", KotlinType(item, false))?,
             TypeRef::Handle { .. } => f.write_str("ModuleHandleRef")?,
             TypeRef::Named { name } => {
-                f.write_str(name)?;
+                write!(f, "{}", kotlin(name))?;
                 ends_opt = name.ends_with('?');
             }
         }
@@ -831,36 +928,28 @@ pub fn generate_rust(schema: &ModuleSchema, slice: &str) -> Result<GeneratedFile
     rust_bindings(schema, slice, false)
 }
 
+fn emit_rust_struct(out: &mut String, name: &str, fields: &[FieldDecl]) {
+    writeln!(out, "#[derive(Clone, Debug, PartialEq)]").unwrap();
+    writeln!(out, "pub struct {name} {{").unwrap();
+    for f in fields {
+        writeln!(
+            out,
+            "    pub {}: {},",
+            snake_ident(&f.name),
+            RustType(&f.ty, f.optional)
+        )
+        .unwrap();
+    }
+    writeln!(out, "}}\n").unwrap();
+}
+
 fn rust_bindings(schema: &ModuleSchema, slice: &str, linux: bool) -> Result<GeneratedFile, String> {
     declared_slices(schema, &[slice])?;
     let types = reachable_types(schema, &[slice]);
-    let mod_name = format!("{}_{}", SnakeSlug(&schema.package_id), SnakeSlug(slice));
+    let mod_name = format!("{}_{}", snake_slug(&schema.package_id), snake_slug(slice));
     let ops = operations(schema, slice);
-    let trait_name = format!("{}Shim", PascalSlug(&mod_name));
-    check_distinct(
-        &schema.package_id,
-        "the declaration",
-        types
-            .enums
-            .iter()
-            .map(|e| (Cow::Borrowed(e.name.as_str()), DeclSource::Enum(&e.name)))
-            .chain(
-                types
-                    .shapes
-                    .iter()
-                    .map(|s| (Cow::Borrowed(s.name.as_str()), DeclSource::Shape(&s.name))),
-            )
-            .chain(ops.iter().map(|op| {
-                (
-                    Cow::Owned(format!("{}Args", PascalIdent(&op.name))),
-                    DeclSource::OpArgs(slice, &op.name),
-                )
-            }))
-            .chain(std::iter::once((
-                Cow::Borrowed(trait_name.as_str()),
-                DeclSource::SliceTrait(slice),
-            ))),
-    )?;
+    let trait_name = rust_shim(schema, slice);
+    check_declarations(schema, &[slice], &types, Language::Rust)?;
     let mut out = String::with_capacity(2048);
     writeln!(
         out,
@@ -871,45 +960,40 @@ fn rust_bindings(schema: &ModuleSchema, slice: &str, linux: bool) -> Result<Gene
     writeln!(out, "// Do not edit by hand (LLP 1172.008 E3, P15).").unwrap();
     writeln!(out, "#![forbid(unsafe_code)]\n").unwrap();
 
+    for entity in &types.ids {
+        writeln!(
+            out,
+            "#[allow(non_camel_case_types)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct {}(pub String);\n",
+            id_type(entity)
+        )
+        .unwrap();
+        if linux {
+            let ty = id_type(entity);
+            writeln!(out, "impl ::std::convert::From<{ty}> for Json {{ fn from(id: {ty}) -> Self {{ id.0.into() }} }}\n").unwrap();
+        }
+    }
     for e in &types.enums {
         writeln!(out, "#[derive(Clone, Copy, Debug, PartialEq, Eq)]").unwrap();
-        writeln!(out, "pub enum {} {{", e.name).unwrap();
+        writeln!(out, "pub enum {} {{", rust(&e.name)).unwrap();
         for m in &e.members {
-            writeln!(out, "    {},", PascalSlug(m)).unwrap();
+            writeln!(out, "    {},", rust_case(m)).unwrap();
         }
         writeln!(out, "}}\n").unwrap();
+        if linux {
+            service::choices(&mut out, e);
+        }
     }
 
     for s in &types.shapes {
-        writeln!(out, "#[derive(Clone, Debug, PartialEq)]").unwrap();
-        writeln!(out, "pub struct {} {{", s.name).unwrap();
-        for f in &s.fields {
-            writeln!(
-                out,
-                "    pub {}: {},",
-                SnakeIdent(&f.name),
-                RustType(&f.ty, f.optional)
-            )
-            .unwrap();
-        }
-        writeln!(out, "}}\n").unwrap();
+        emit_rust_struct(&mut out, &rust(&s.name), &s.fields);
     }
 
     for op in &ops {
-        let op_pascal = PascalIdent(&op.name);
-        writeln!(out, "#[derive(Clone, Debug, PartialEq)]").unwrap();
-        writeln!(out, "pub struct {op_pascal}Args {{").unwrap();
-        for f in &op.args {
-            writeln!(
-                out,
-                "    pub {}: {},",
-                SnakeIdent(&f.name),
-                RustType(&f.ty, f.optional)
-            )
-            .unwrap();
-        }
-        writeln!(out, "}}\n").unwrap();
-        writeln!(out, "impl {op_pascal}Args {{").unwrap();
+        let args = rust_args(&op.name);
+        emit_rust_struct(&mut out, &args, &op.args);
+        writeln!(out, "impl {args} {{").unwrap();
         writeln!(out, "    pub fn validate(&self) -> Result<(), String> {{").unwrap();
         for f in &op.args {
             emit_rust_validation(&mut out, f);
@@ -929,9 +1013,9 @@ fn rust_bindings(schema: &ModuleSchema, slice: &str, linux: bool) -> Result<Gene
     for op in &ops {
         writeln!(
             out,
-            "    fn {}(&self, args: &{}Args) -> Result<{}, String>;",
-            SnakeIdent(&op.name),
-            PascalIdent(&op.name),
+            "    fn {}(&self, args: &{}) -> Result<{}, String>;",
+            snake_ident(&op.name),
+            rust_args(&op.name),
             RustType(&op.result, false)
         )
         .unwrap();
@@ -946,89 +1030,226 @@ fn rust_bindings(schema: &ModuleSchema, slice: &str, linux: bool) -> Result<Gene
 }
 
 mod linux;
+mod service;
 
 /// Emit the worker and GTK bindings of a Linux package (LLP 1231.000 D29).
 pub fn generate_linux(schema: &ModuleSchema) -> Result<String, String> {
     let id = &schema.package_id;
-    if !schema.streams.is_empty() || !schema.published_values.is_empty() {
-        return Err(format!("Linux has no streams or published values for {id}"));
+    if let Some(value) = schema.published_values.first() {
+        return Err(format!(
+            "Linux has no published values, so it refuses `value {}` of {id}. Declare it as a `latest-value` stream",
+            value.name
+        ));
     }
+    let (schema, streams) = &split_streams(schema);
     if schema.operations.is_empty() && schema.views.is_empty() {
         return Err(format!("{id} needs an operation or view on Linux"));
     }
     let mut out = rust_bindings(schema, "core", true)?.content;
     out.push_str("pub use exact_linux::providers::Context;\n");
+    if !streams.is_empty() {
+        refuse_sender(schema)?;
+        out.push_str("pub use exact_linux::providers::Sender;\n");
+    }
     out.push_str("use exact_linux::providers::{Fields, Json, Service};\n");
-    linux::results(schema, &mut out)?;
+    service::results(linux::HOST, schema, &mut out)?;
     linux::emit(schema, &mut out)?;
-    linux::operations(schema, &mut out)?;
+    linux::operations(schema, streams, &mut out)?;
     Ok(out)
 }
 
+/// A stream's `Sender` stands beside the types of the module.
+fn refuse_sender(schema: &ModuleSchema) -> Result<(), String> {
+    let types = schema.shapes.iter().map(|shape| &shape.name);
+    let mut types = types.chain(schema.enums.iter().map(|e| &e.name));
+    if types.any(|name| name == "Sender") {
+        return Err(format!(
+            "Rename the type `Sender` of {}. A stream in Rust has a `Sender` of its own",
+            schema.package_id
+        ));
+    }
+    Ok(())
+}
+
+fn refuse_windows_grants(schema: &ModuleSchema) -> Result<(), String> {
+    for grant in schema.slices.iter().flat_map(|slice| &slice.grants) {
+        if !matches!(grant, GrantSpec::Capability { name } if name == "clipboard.write" || name.starts_with("device."))
+        {
+            return Err(format!(
+                "Windows gives a module only `clipboard.write` and `device` grants. {} requires {grant:?}",
+                schema.package_id
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Emit the bindings of a Windows package (LLP 1271.008).
+pub fn generate_windows(schema: &ModuleSchema) -> Result<String, String> {
+    const HOST: service::Host = service::Host {
+        name: "Windows",
+        bytes: false,
+        nested: true,
+    };
+    let id = &schema.package_id;
+    if let Some(value) = schema.published_values.first() {
+        return Err(format!(
+            "Windows has no published values yet. Declare `value {}` of {id} as a `latest-value` stream",
+            value.name
+        ));
+    }
+    let (schema, streams) = &split_streams(schema);
+    let operations = worker_operations(HOST, schema)?;
+    refuse_windows_grants(schema)?;
+    refuse_sender(schema)?;
+    let mut out = rust_bindings(schema, "core", true)?.content;
+    out.push_str(
+        "pub use exact_windows_app::modules::{app_window, hold_shape, shaped, windows_sys, Context, Sender};\n",
+    );
+    out.push_str("use exact_windows_app::modules::{Fields, Json, Service};\n");
+    service::results(HOST, schema, &mut out)?;
+    service::operations(HOST, &schema.enums, &operations, streams, &mut out)?;
+    Ok(out)
+}
+
+/// A stream opens as an operation does, and then has a sender.
+fn split_streams(schema: &ModuleSchema) -> (ModuleSchema, Vec<StreamDecl>) {
+    let mut schema = schema.clone();
+    let streams = std::mem::take(&mut schema.streams);
+    schema
+        .operations
+        .extend(streams.iter().map(StreamDecl::call));
+    (schema, streams)
+}
+
+/// Emit the Rust interface of a provider in `rust/` for `target` (LLP 1172.008.003 D3).
+/// The build puts it beside the provider and the `module` that runs it.
+pub fn generate_rust_provider(schema: &ModuleSchema, target: Target) -> Result<String, String> {
+    let (id, system) = (&schema.package_id, target.as_str());
+    let sends = matches!(
+        target,
+        Target::Ios | Target::Macos | Target::Android | Target::Linux | Target::Windows
+    );
+    if let Some(value) = schema.published_values.first() {
+        let remedy = match sends {
+            true => ". Declare it as a `latest-value` stream",
+            false => "",
+        };
+        return Err(format!(
+            "A provider in Rust has no published values yet, so {system} refuses `value {}` of {id}{remedy}",
+            value.name
+        ));
+    }
+    let (schema, streams) = &split_streams(schema);
+    if let Some(stream) = streams.first().filter(|_| !sends) {
+        return Err(format!(
+            "A provider in Rust sends streams on iOS, macOS, Android, Linux and Windows alone, so {system} refuses `stream {}` of {id}",
+            stream.name
+        ));
+    }
+    let host = service::Host {
+        name: "Rust",
+        bytes: matches!(target, Target::Ios | Target::Macos | Target::Android),
+        nested: matches!(target, Target::Linux | Target::Windows),
+    };
+    let operations = worker_operations(host, schema)?;
+    if operations.is_empty() {
+        return Err(format!("{id} needs an operation in Rust"));
+    }
+    if target == Target::Windows {
+        refuse_windows_grants(schema)?;
+    }
+    if !streams.is_empty() {
+        refuse_sender(schema)?;
+    }
+    let mut out = rust_bindings(schema, "core", true)?.content;
+    out.push_str("pub use super::module::Context;\n");
+    out.push_str("use super::module::{Fields, Json, Service};\n");
+    service::results(host, schema, &mut out)?;
+    if !streams.is_empty() {
+        out.push_str("pub use super::stream::Sender;\n");
+    }
+    service::operations(host, &schema.enums, &operations, streams, &mut out)?;
+    // The encoding of the plan has the values of a record in the order of their names.
+    out.push_str("pub(super) fn arguments(operation: &str) -> &'static [&'static str] {\nmatch operation {\n");
+    for op in operations {
+        let names: BTreeSet<_> = op.args.iter().map(|arg| &arg.name).collect();
+        writeln!(out, "{:?} => &{:?},", op.name, Vec::from_iter(names)).unwrap();
+    }
+    out.push_str("_ => &[],\n}\n}\n");
+    Ok(out)
+}
+
+/// A worker thread answers `async` and `read` operations. It has no view.
+fn worker_operations<'a>(
+    host: service::Host,
+    schema: &'a ModuleSchema,
+) -> Result<Vec<&'a OperationDecl>, String> {
+    let id = &schema.package_id;
+    if !schema.views.is_empty() {
+        return Err(format!("{host} cannot show the native views of {id} yet"));
+    }
+    let operations: Vec<_> = schema.operations.iter().collect();
+    match operations
+        .iter()
+        .find(|op| op.affinity != ExecutionAffinity::Pool)
+    {
+        Some(op) => Err(format!(
+            "{host} runs `async` and `read` operations. Change `present {}` of {id}",
+            op.name
+        )),
+        None => Ok(operations),
+    }
+}
+
 fn emit_rust_validation(out: &mut String, f: &FieldDecl) {
-    let field = SnakeIdent(&f.name);
+    let name = snake_case(&f.name);
+    let (field, key) = rust_field(&f.name, &name);
     match &f.ty {
         TypeRef::Int { min, max } => {
             if let Some(lo) = min {
                 if f.optional {
-                    writeln!(out, "        if let Some(v) = self.{field} {{ if v < {lo} {{ return Err(\"{field}: below minimum {lo}\".into()); }} }}").unwrap();
+                    writeln!(out, "        if let Some(v) = self.{field} {{ if v < {lo} {{ return Err(\"{key}: below minimum {lo}\".into()); }} }}").unwrap();
                 } else {
-                    writeln!(out, "        if self.{field} < {lo} {{ return Err(\"{field}: below minimum {lo}\".into()); }}").unwrap();
+                    writeln!(out, "        if self.{field} < {lo} {{ return Err(\"{key}: below minimum {lo}\".into()); }}").unwrap();
                 }
             }
             if let Some(hi) = max {
                 if f.optional {
-                    writeln!(out, "        if let Some(v) = self.{field} {{ if v > {hi} {{ return Err(\"{field}: above maximum {hi}\".into()); }} }}").unwrap();
+                    writeln!(out, "        if let Some(v) = self.{field} {{ if v > {hi} {{ return Err(\"{key}: above maximum {hi}\".into()); }} }}").unwrap();
                 } else {
-                    writeln!(out, "        if self.{field} > {hi} {{ return Err(\"{field}: above maximum {hi}\".into()); }}").unwrap();
+                    writeln!(out, "        if self.{field} > {hi} {{ return Err(\"{key}: above maximum {hi}\".into()); }}").unwrap();
                 }
             }
         }
         TypeRef::Float { min, max } => {
-            if f.optional {
+            let value = if f.optional {
                 write!(out, "        if let Some(v) = self.{field} {{ ").unwrap();
-                write!(
-                    out,
-                    "if !v.is_finite() {{ return Err(\"{field}: must be finite\".into()); }}"
-                )
-                .unwrap();
-                if let Some(lo) = min {
-                    write!(
-                        out,
-                        " if v < {lo:?} {{ return Err(\"{field}: below minimum {lo}\".into()); }}"
-                    )
-                    .unwrap();
-                }
-                if let Some(hi) = max {
-                    write!(
-                        out,
-                        " if v > {hi:?} {{ return Err(\"{field}: above maximum {hi}\".into()); }}"
-                    )
-                    .unwrap();
-                }
-                writeln!(out, " }}").unwrap();
+                format_args!("v")
             } else {
+                out.push_str("        ");
+                format_args!("self.{field}")
+            };
+            write!(
+                out,
+                "if !{value}.is_finite() {{ return Err(\"{key}: must be finite\".into()); }}"
+            )
+            .unwrap();
+            if let Some(lo) = min {
                 write!(
                     out,
-                    "        if !self.{field}.is_finite() {{ return Err(\"{field}: must be finite\".into()); }}"
+                    " if {value} < {lo:?} {{ return Err(\"{key}: below minimum {lo}\".into()); }}"
                 )
                 .unwrap();
-                if let Some(lo) = min {
-                    write!(
-                        out,
-                        " if self.{field} < {lo:?} {{ return Err(\"{field}: below minimum {lo}\".into()); }}"
-                    )
-                    .unwrap();
-                }
-                if let Some(hi) = max {
-                    write!(
-                        out,
-                        " if self.{field} > {hi:?} {{ return Err(\"{field}: above maximum {hi}\".into()); }}"
-                    )
-                    .unwrap();
-                }
-                out.push('\n');
             }
+            if let Some(hi) = max {
+                write!(
+                    out,
+                    " if {value} > {hi:?} {{ return Err(\"{key}: above maximum {hi}\".into()); }}"
+                )
+                .unwrap();
+            }
+            out.push_str(if f.optional { " }\n" } else { "\n" });
         }
         _ => {}
     }
@@ -1052,12 +1273,13 @@ impl fmt::Display for RustType<'_> {
             TypeRef::Bool => f.write_str("bool")?,
             TypeRef::Int { .. } => f.write_str("i64")?,
             TypeRef::Float { .. } => f.write_str("f64")?,
+            TypeRef::Id { entity } => write!(f, "{}", id_type(entity))?,
             TypeRef::String { .. } => f.write_str("String")?,
             TypeRef::Bytes { .. } => f.write_str("Vec<u8>")?,
             TypeRef::Option { inner } => write!(f, "Option<{}>", RustType(inner, false))?,
             TypeRef::List { item, .. } => write!(f, "Vec<{}>", RustType(item, false))?,
             TypeRef::Handle { .. } => f.write_str("u64")?,
-            TypeRef::Named { name } => f.write_str(name)?,
+            TypeRef::Named { name } => write!(f, "{}", rust(name))?,
         }
         if wrap {
             f.write_str(">")?;
@@ -1076,8 +1298,22 @@ pub fn generate_typescript_dts(schema: &ModuleSchema) -> GeneratedFile {
     )
     .unwrap();
     writeln!(out, "declare module {:?} {{", schema.package_id).unwrap();
+    for entity in declared_ids(schema) {
+        writeln!(out, "  {}", typescript_id(entity)).unwrap();
+    }
+    let mut aliases = BTreeSet::new();
+    let mut declaration = |out: &mut String, kind: &str, name: &str, at| {
+        let ident = ts(name, at);
+        if ident != name {
+            aliases.insert(name.to_owned());
+            write!(out, "  {kind} {ident}").unwrap();
+        } else {
+            write!(out, "  export {kind} {name}").unwrap();
+        }
+    };
     for e in &schema.enums {
-        write!(out, "  export type {} = ", e.name).unwrap();
+        declaration(&mut out, "type", &e.name, TypeKeyword);
+        out.push_str(" = ");
         for (i, m) in e.members.iter().enumerate() {
             if i > 0 {
                 out.push_str(" | ");
@@ -1087,27 +1323,32 @@ pub fn generate_typescript_dts(schema: &ModuleSchema) -> GeneratedFile {
         out.push_str(";\n");
     }
     for s in &schema.shapes {
-        writeln!(out, "  export interface {} {{", s.name).unwrap();
+        declaration(&mut out, "interface", &s.name, TypeKeyword);
+        out.push_str(" {\n");
         for f in &s.fields {
             let opt = if f.optional { "?" } else { "" };
             writeln!(out, "    {}{opt}: {};", f.name, TsType(&f.ty)).unwrap();
         }
         writeln!(out, "  }}").unwrap();
     }
-    for op in &schema.operations {
-        write!(out, "  export function {}(", op.name).unwrap();
+    for op in schema.operations.iter().filter(|op| !op.read_only) {
+        declaration(&mut out, "function", &op.name, Operation);
+        out.push('(');
         for (i, f) in op.args.iter().enumerate() {
             if i > 0 {
                 out.push_str(", ");
             }
             let opt = if f.optional { "?" } else { "" };
-            write!(out, "{}{opt}: {}", f.name, TsType(&f.ty)).unwrap();
+            write!(out, "{}{opt}: {}", ts(&f.name, Argument), TsType(&f.ty)).unwrap();
         }
         writeln!(out, "): Promise<{}>;", TsType(&op.result)).unwrap();
     }
+    for name in aliases {
+        writeln!(out, "  export {{ {} as {name} }};", ts(&name, TypeKeyword)).unwrap();
+    }
     writeln!(out, "}}").unwrap();
     GeneratedFile {
-        relative_path: format!("generated/ts/{}.d.ts", SnakeSlug(&schema.package_id)),
+        relative_path: format!("generated/ts/{}.d.ts", snake_slug(&schema.package_id)),
         content: out,
     }
 }
@@ -1125,7 +1366,7 @@ pub fn generate_js_mock_harness(schema: &ModuleSchema) -> GeneratedFile {
     writeln!(out, "  const calls = [];").unwrap();
     writeln!(out, "  return {{").unwrap();
     writeln!(out, "    calls,").unwrap();
-    for op in &schema.operations {
+    for op in schema.operations.iter().filter(|op| !op.read_only) {
         writeln!(
             out,
             "    async {}(...args) {{ calls.push({{ op: {:?}, args }}); if (overrides.{}) return overrides.{}(...args); throw new Error(\"unmocked operation: {}::{}\"); }},",
@@ -1136,7 +1377,7 @@ pub fn generate_js_mock_harness(schema: &ModuleSchema) -> GeneratedFile {
     writeln!(out, "  }};").unwrap();
     writeln!(out, "}}").unwrap();
     GeneratedFile {
-        relative_path: format!("generated/ts/{}.mock.mjs", SnakeSlug(&schema.package_id)),
+        relative_path: format!("generated/ts/{}.mock.mjs", snake_slug(&schema.package_id)),
         content: out,
     }
 }
@@ -1155,12 +1396,18 @@ pub fn generate_vocab_and_docs(schema: &ModuleSchema) -> (Vec<VocabEntry>, Strin
     for op in &schema.operations {
         entries.push(VocabEntry {
             package_id: schema.package_id.clone(),
-            kind: "operation".into(),
+            kind: if op.read_only { "read" } else { "operation" }.into(),
             name: op.name.clone(),
             slice: op.slice.clone(),
             doc: op.doc.clone(),
         });
-        writeln!(md, "- `{}` (slice `{}`): {}", op.name, op.slice, op.doc).unwrap();
+        let prefix = if op.read_only { "read " } else { "" };
+        writeln!(
+            md,
+            "- `{prefix}{}` (slice `{}`): {}",
+            op.name, op.slice, op.doc
+        )
+        .unwrap();
     }
     if !schema.streams.is_empty() {
         md.push_str("\n## Streams\n\n");
@@ -1216,138 +1463,15 @@ impl fmt::Display for TsType<'_> {
             TypeRef::Unit => f.write_str("void"),
             TypeRef::Bool => f.write_str("boolean"),
             TypeRef::Int { .. } | TypeRef::Float { .. } => f.write_str("number"),
+            TypeRef::Id { entity } => write!(f, "{}", id_type(entity)),
             TypeRef::String { .. } => f.write_str("string"),
             TypeRef::Bytes { .. } => f.write_str("Uint8Array"),
             TypeRef::Option { inner } => write!(f, "{} | null", TsType(inner)),
             TypeRef::List { item, .. } => write!(f, "Array<{}>", TsType(item)),
             TypeRef::Handle { handle_kind, .. } => write!(f, "ExactHandle<{handle_kind:?}>"),
-            TypeRef::Named { name } => f.write_str(name),
+            TypeRef::Named { name } => f.write_str(&ts(name, TypeKeyword)),
         }
     }
-}
-
-#[derive(Clone, Copy)]
-struct PascalSlug<'a>(&'a str);
-
-impl fmt::Display for PascalSlug<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for part in self
-            .0
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .filter(|part| !part.is_empty())
-        {
-            write!(f, "{}", PascalIdent(part))?;
-        }
-        Ok(())
-    }
-}
-
-#[derive(Clone, Copy)]
-struct PascalIdent<'a>(&'a str);
-
-impl fmt::Display for PascalIdent<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut chars = self.0.chars();
-        if let Some(first) = chars.next() {
-            f.write_char(first.to_ascii_uppercase())?;
-            f.write_str(chars.as_str())?;
-        }
-        Ok(())
-    }
-}
-
-#[derive(Clone, Copy)]
-struct SnakeSlug<'a>(&'a str);
-
-impl fmt::Display for SnakeSlug<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut first = true;
-        for part in self
-            .0
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .filter(|part| !part.is_empty())
-        {
-            if !first {
-                f.write_char('_')?;
-            }
-            first = false;
-            for ch in part.chars() {
-                f.write_char(ch.to_ascii_lowercase())?;
-            }
-        }
-        Ok(())
-    }
-}
-
-#[derive(Clone, Copy)]
-struct SnakeIdent<'a>(&'a str);
-
-impl fmt::Display for SnakeIdent<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (i, ch) in self.0.chars().enumerate() {
-            if ch.is_ascii_uppercase() {
-                if i > 0 {
-                    f.write_char('_')?;
-                }
-                f.write_char(ch.to_ascii_lowercase())?;
-            } else {
-                f.write_char(ch)?;
-            }
-        }
-        Ok(())
-    }
-}
-
-#[derive(Clone, Copy)]
-struct SwiftCaseIdent<'a>(&'a str);
-
-impl fmt::Display for SwiftCaseIdent<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut cap_next = false;
-        for ch in self.0.chars() {
-            if ch == '-' || ch == '_' {
-                cap_next = true;
-            } else if cap_next {
-                f.write_char(ch.to_ascii_uppercase())?;
-                cap_next = false;
-            } else {
-                f.write_char(ch)?;
-            }
-        }
-        Ok(())
-    }
-}
-
-#[derive(Clone, Copy)]
-struct UpperSnake<'a>(&'a str);
-
-impl fmt::Display for UpperSnake<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for ch in self.0.chars() {
-            if ch == '-' {
-                f.write_char('_')?;
-            } else {
-                f.write_char(ch.to_ascii_uppercase())?;
-            }
-        }
-        Ok(())
-    }
-}
-
-pub fn pascal_slug(s: &str) -> String {
-    format!("{}", PascalSlug(s))
-}
-
-fn pascal_ident(s: &str) -> String {
-    format!("{}", PascalIdent(s))
-}
-
-fn snake_slug(s: &str) -> String {
-    format!("{}", SnakeSlug(s))
-}
-
-fn snake_ident(s: &str) -> String {
-    format!("{}", SnakeIdent(s))
 }
 
 fn rust_type(ty: &TypeRef, optional: bool) -> String {

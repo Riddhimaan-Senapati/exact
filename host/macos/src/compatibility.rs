@@ -17,31 +17,26 @@ pub(super) fn requirements(
     worlds: bool,
 ) -> (bool, Value) {
     let plan = &app.plan;
-    let mut required = select::select_with_modules(
-        plan,
-        config,
-        false,
-        app.packages.local_views(),
-        app.packages.calls,
-    )
-    .capabilities();
+    let mut required = app.select_modules(config, false).capabilities();
+    let delivery = dir.join("delivery.json").is_file();
     for (selected, binding) in [
         (app.packages.selected(), "packages"),
         (!app.resources.is_empty(), "resources"),
         (app.origin_envelope.is_some(), "origin"),
         (worlds, "worlds"),
+        (crate::calls::live_queries(plan, dir, config), "queries"),
         (config.workspace.is_some(), "workspace_bindings"),
         (!config.url_schemes.is_empty(), "url_schemes"),
-        (dir.join("delivery.json").is_file(), "delivery"),
+        (delivery, "delivery"),
         (
-            dir.join("app.ts").is_file() || exact_core_plan::has_app_sources(plan),
-            "app_sources",
+            super::mapped_manifest(dir, Some(&app.map)).is_ok_and(|m| !m.data_actor().is_empty()),
+            "data_actor",
         ),
         (crate::reader::selected(plan), "reader"),
+        // The shared host links no secret store (LLP 1172.009.000 P9).
+        (exact_apple_tool::build::keeps_secrets(dir), "secrets"),
     ] {
-        if selected {
-            required.insert(binding);
-        }
+        required.extend(selected.then_some(binding));
     }
     let provided = select::dynamic_dev_selection(&config.minimum_os).capabilities();
     let missing: Vec<_> = required.difference(&provided).collect();
@@ -53,6 +48,35 @@ pub(super) fn requirements(
             "plan_format": format!("{:016x}", exact_plan::FORMAT_DIGEST),
         }),
     )
+}
+
+/// Whether a build has compiled an engine in this slot. A new slot holds other files.
+pub(super) fn compiled(core: &Path) -> bool {
+    fs::read_dir(core)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|entry| {
+            entry
+                .file_name()
+                .as_encoded_bytes()
+                .starts_with(b"rust-core")
+        })
+}
+
+/// Why the first compile in `core`, which is silent for minutes, does not use the shared host.
+pub(super) fn first_compile(report: &Value, core: &Path) -> Option<String> {
+    let missing = report["missing"].as_array()?;
+    let mut names: Vec<_> = missing
+        .iter()
+        .filter_map(|name| name.as_str()?.rsplit('.').next())
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    (!compiled(core) && !names.is_empty()).then(|| {
+        let names = names.join(", ");
+        format!("exact: the shared macOS host lacks what this app uses: {names}")
+    })
 }
 
 pub(super) fn manifest(inputs: &str, report: &Value) -> Result<Value, String> {
@@ -143,15 +167,11 @@ fn visit_inputs(
 ) -> Option<String> {
     let data = fs::read_to_string(deps).ok()?;
     let (_, files) = data.trim_end().split_once(": ")?;
-    if files.is_empty() || files.contains(['\\', '\n']) {
-        return None;
-    }
+    (!files.is_empty() && !files.contains(['\\', '\n'])).then_some(())?;
 
     let mut dirs = std::collections::BTreeSet::new();
     for file in files.split_whitespace().map(Path::new) {
-        if !file.is_absolute() {
-            return None;
-        }
+        file.is_absolute().then_some(())?;
         source(file)?;
         for dir in file.parent()?.ancestors() {
             if !dir.starts_with(root) || !dirs.insert(dir) {
@@ -217,14 +237,13 @@ pub(super) fn snapshot(
     inputs: &str,
     started: SystemTime,
 ) -> Option<(String, Value)> {
+    use exact_apple_tool::developer_dir;
     use std::env;
     let root = super::root();
     let record = fs::read(current.join(".host-key")).ok()?;
     let host: Value = serde_json::from_slice(&record).ok()?;
     let manifest = host.get("manifest")?;
-    if manifest["inputs"] != inputs {
-        return None;
-    }
+    (manifest["inputs"] == inputs).then_some(())?;
     let archive = archive_path(work, manifest)?;
     let mut hash = rust_inputs(&archive.with_extension("d"), &root, started)?;
     hash.update(&record);
@@ -255,16 +274,8 @@ pub(super) fn snapshot(
         }
     }
 
-    let dev = env::var_os("DEVELOPER_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| "/var/db/xcode_select_link".into());
-    for name in [
-        "Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc",
-        "Toolchains/XcodeDefault.xctoolchain/usr/bin/swift-frontend",
-        "Toolchains/XcodeDefault.xctoolchain/usr/bin/clang",
-        "Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/SDKSettings.json",
-    ] {
-        stamp(&mut hash, &dev.join(name))?;
+    for file in developer_dir::mac_tools(developer_dir::selected().0)? {
+        stamp(&mut hash, &file)?;
     }
     for name in ["cargo", "rustc", "xcrun"] {
         let path = env::split_paths(&env::var_os("PATH")?)
@@ -275,10 +286,8 @@ pub(super) fn snapshot(
     let rustup = location("RUSTUP_HOME", ".rustup");
     let pin = fs::read_to_string(root.join("rust-toolchain.toml")).ok()?;
     let channel = pin.split_once("channel = \"")?.1.split_once('"')?.0;
-    let bin = rustup.join(format!(
-        "toolchains/{channel}-{}/bin",
-        macos_target_triple()
-    ));
+    let target = macos_target_triple();
+    let bin = rustup.join(format!("toolchains/{channel}-{target}/bin"));
     for name in ["cargo", "rustc"] {
         stamp(&mut hash, &bin.join(name))?;
     }

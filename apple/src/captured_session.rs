@@ -73,6 +73,22 @@ macro_rules! core_entries {
             exact_session_wakelock(raw: *const $crate::Session, out: *mut $crate::WakeRecord) -> bool
                 => "wakelock";
             /// # Safety
+            /// The session is live and exclusive. The receiver must not reenter it.
+            #[cfg(exact_sounds)]
+            exact_session_take_sounds(raw: *mut $crate::Session, context: *mut c_void, emit: $crate::sounds::SoundEmit)
+                => "take_sounds";
+            /// # Safety
+            /// As [`exact_apple_session::exact_session_take_streams`].
+            #[cfg(exact_event_streams)]
+            exact_session_take_streams(raw: *mut $crate::Session, context: *mut c_void, emit: $crate::StreamEmit) -> bool
+                => "take_streams";
+            /// # Safety
+            /// As [`exact_apple_session::exact_session_stream_input`].
+            #[cfg(exact_event_streams)]
+            exact_session_stream_input(
+                raw: *mut $crate::Session, id: u64, kind: u32, status: u16, bytes: *const u8, len: usize, now: f64
+            ) -> bool => "stream_input";
+            /// # Safety
             /// The session is live and exclusive and `out` is writable.
             #[cfg(exact_orientationlock)]
             exact_session_orientationlock(
@@ -93,5 +109,48 @@ macro_rules! core_entries {
                 raw: *mut $crate::captured_session::Session<$engine>, context: *mut c_void, emit: $crate::HapticEmit
             ) => "take_haptics";
         );
+    };
+}
+
+// Share only the C signature. Some entries allow queued to overlap an input,
+// so each body controls when it reads the records and borrows or clears the flag.
+// Stale input and decoding failures both leave the flag clear.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! shown_posts {
+    (|$raw:ident, $target:ident, $shown:ident, $queued:ident| $(
+        $(#[$attr:meta])*
+        $vis:vis unsafe fn $name:ident($($arg:ident: $ty:ty),* $(,)?) $body:block
+    )+) => {$(
+        $(#[$attr])*
+        $vis unsafe extern "C" fn $name(
+            $raw: *mut core::ffi::c_void,
+            $target: *const Target,
+            $shown: *const ShownIdentity,
+            $($arg: $ty,)*
+            $queued: *mut bool,
+        ) -> bool $body
+    )+};
+}
+
+// Boundary calls have different idle, stale and refusal values. Keep each
+// fallback at its call site and evaluate it only when the guard fails.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! let_or_return {
+    ($pattern:pat = $value:expr => $fallback:expr) => {
+        let $pattern = $value else {
+            return $fallback;
+        };
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! return_if {
+    ($condition:expr => $fallback:expr) => {
+        if $condition {
+            return $fallback;
+        }
     };
 }

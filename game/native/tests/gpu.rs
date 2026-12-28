@@ -47,7 +47,7 @@ fn agrees(picture: &[u8], drawn: &held::Drawn, colours: &[[u8; 4]]) -> Check {
         "the picture is not the view's size {width}x{height}"
     );
     let mut counts = BTreeMap::new();
-    for pixel in picture.chunks_exact(4) {
+    for pixel in picture.as_chunks::<4>().0 {
         *counts
             .entry([pixel[0], pixel[1], pixel[2], pixel[3]])
             .or_insert(0i64) += 1;
@@ -751,3 +751,34 @@ mod metal_checks;
 #[cfg(target_os = "linux")]
 #[path = "gpu/native.rs"]
 mod vulkan_checks;
+
+#[test]
+fn held_producer_ranges_preserve_drifts_pixels_and_draws() {
+    if !adapter("held_producer_ranges") {
+        return;
+    }
+    let run = |flags: &str| {
+        let args = format!("--held --ticks 2 --report shot.json --screenshot shot.png {flags}");
+        let command = Command::parse(args.split_whitespace().map(String::from)).unwrap();
+        held::run(&drift(DriftArgs::default()), &command).unwrap().1
+    };
+    let plain = run("");
+    let timed = run("--gpu-timings");
+    let split = run("--gpu-timings --gpu-producer sprites --gpu-producer meshes");
+    assert_eq!(plain.frames, timed.frames);
+    assert_eq!(plain.render_workload, timed.render_workload);
+    assert_eq!(plain.picture, timed.picture);
+    assert!(plain.picture.is_some());
+    assert_eq!(plain.hash, split.hash);
+    assert_eq!(plain.picture, split.picture);
+    let mut work = plain.render_workload.unwrap();
+    assert_eq!(work.render_passes, 1);
+    let json = held::json(&split);
+    if json.contains(r#""reason":"split_pass""#) {
+        work.render_passes += 1;
+    } else {
+        assert!(json.contains(r#""status":"unsupported""#));
+    }
+    assert_eq!(split.render_workload, Some(work));
+    assert_eq!(json.matches(r#""producer_id""#).count(), 2);
+}

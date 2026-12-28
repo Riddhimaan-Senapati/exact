@@ -17,7 +17,7 @@ pub(super) fn builtin_types() -> HashSet<String> {
 pub(super) fn compiler_call(name: &str) -> bool {
     exact_plan::Stdlib::from_name(name).is_some()
         || STATUS_CALLS.contains(&name)
-        || matches!(name, "path" | "t" | "formatId")
+        || matches!(name, "path" | "t" | "formatId" | "localId")
 }
 
 /// A file's own top-level names, by namespace, in source order.
@@ -90,6 +90,11 @@ pub(super) fn unknown(u: &UseDecl, n: &UseName, from: &Scope) -> CompileError {
         ),
         n.span,
     )
+}
+
+pub(super) fn source_outside_root(name: &str, span: Span) -> CompileError {
+    let why = format!("`source {name}` is declared outside the app's root file. Move it to `app.contract`. Every file can call it by name, without `use`");
+    name_error("contract-source-root", why, span)
 }
 
 /// Keep the unreadable file's public name alongside the declaration that refers to it.

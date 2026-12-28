@@ -5,14 +5,21 @@ struct MacPointerTarget {
   var wheel = false
   var cursor: NSCursor?
   var touch: UInt32 = 0
+  var double = false
 
   var listens: Bool { down || motion || up || touch & 4 != 0 }
-  var hits: Bool { listens || wheel || cursor != nil }
+  /// `touch` marks a swipe beside the bits of `touch-action` and a layout pan.
+  var swipes: Bool { macosHasSwipes && touch & 32 != 0 }
+  /// A double-click needs no capture: AppKit sends its release to the view that the click went
+  /// down in.
+  var takesDrag: Bool { listens || swipes || double }
+  var hits: Bool { takesDrag || wheel || cursor != nil }
 }
 
 func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
   exact_snapshot_row(snapshot.raw, SceneTable.pointertarget.rawValue, UInt64(id)) != nil
     || exact_snapshot_row(snapshot.raw, SceneTable.transform.rawValue, UInt64(id)) != nil
+    || macSwipes(snapshot, id)
 }
 
 @MainActor private let macPointerCursors: [String: NSCursor] = [
@@ -30,64 +37,77 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
     return applyMacTextWheel(view, snapshot, id)
   }
   let transform: ExactSceneTransform? = snapshot.row(id, .transform)
-  let touch = transform?.touch_action ?? 0
-  guard let row: ExactScenePointerTarget = snapshot.row(id, .pointertarget) else {
-    box.pointerTarget = MacPointerTarget(touch: touch)
-    return
-  }
+  let row: ExactScenePointerTarget? = snapshot.row(id, .pointertarget)
   box.pointerTarget = MacPointerTarget(
-    down: row.down != 0, motion: row.motion != 0, up: row.up != 0,
-    wheel: row.wheel != 0 || row.history != 0,
-    cursor: macPointerCursors[snapshot.sideText(id, .pointertarget)], touch: touch)
+    down: row?.down ?? 0 != 0, motion: row?.motion ?? 0 != 0, up: (row?.up ?? 0) & 1 != 0,
+    wheel: row?.wheel ?? 0 != 0 || row?.history ?? 0 != 0,
+    cursor: row.flatMap { _ in macPointerCursors[snapshot.sideText(id, .pointertarget)] },
+    touch: (transform?.touch_action ?? 0) | (macSwipes(snapshot, id) ? 32 : 0),
+    double: (row?.up ?? 0) & 2 != 0)
 }
 
-@MainActor final class MacPointerInput {
+@MainActor func macMounts(_ host: SessionView, _ id: UInt32, _ view: NSView) -> Bool {
+  let mounted = host.views[id]
+  return mounted === view || (mounted as? SceneIdentifiedView)?.pad === view
+}
+
+@MainActor func macPointerBox(_ hit: NSView?, _ accepts: (SceneBoxView) -> Bool) -> SceneBoxView? {
+  guard let box = hit as? SceneBoxView else { return nil }
+  let path = sequence(first: box) { $0.isPressable ? nil : $0.enclosingBox }
+  return path.first { !$0.isDisabled && !$0.pointerEventsNone && accepts($0) }
+}
+
+@MainActor /* $final */ class MacPointerInput {
   private let wheelInput = MacWheelInput()
 
-  private final class Contact {
+  fileprivate class Listener {
     weak var owner: SceneBoxView?
-    var node: UInt32
-    var generation: UInt32
-    let start: NSPoint
+    var target: (node: UInt32, generation: UInt32)
+
+    init(_ box: SceneBoxView?, _ node: ExactSceneNode) {
+      owner = box
+      target = (node.node, node.generation)
+    }
+  }
+
+  fileprivate final class Contact: Listener {
+    weak var slider: NSView?
+    var observers: [Listener] = []
+    var button: Listener?
+    var nativeLink = false
+    var canDrag = false
     var last: NSEvent
     var dragged = false
     var ending = false
-    let touch: UInt32
+    var touch: UInt32
     var panning = false
+    var movement = MacMovement()
     var delivered: NSPoint
     var velocity: NSPoint = .zero
     private var lastMotion: TimeInterval
 
-    @MainActor init(_ box: SceneBoxView, _ node: ExactSceneNode, _ event: NSEvent) {
-      owner = box
-      self.node = node.node
-      generation = node.generation
-      start = event.locationInWindow
+    @MainActor init(_ box: SceneBoxView?, _ node: ExactSceneNode, _ event: NSEvent) {
       last = event
-      touch = box.pointerTarget.touch
-      delivered = start
+      touch = box?.pointerTarget.touch ?? 0
+      delivered = event.locationInWindow
       lastMotion = event.timestamp
+      super.init(box, node)
     }
 
-    func recognize(_ event: NSEvent) {
-      let p = event.locationInWindow
-      let dx = abs(p.x - start.x)
-      let dy = abs(p.y - start.y)
-      guard !dragged, dx * dx + dy * dy > 16 else { return }
-      dragged = true
-      guard event.type == .leftMouseDragged, touch & 4 != 0 else { return }
-      switch touch & 3 {
-      case 2: panning = dy > dx
-      case 3: panning = dx > dy
-      default: panning = true
-      }
-    }
-
-    // Use the raw samples for speed, even when one frame combines several deltas.
     func record(_ event: NSEvent) {
       defer { last = event }
-      guard panning else { return }
       let p = event.locationInWindow
+      guard canDrag else { return }
+      if !dragged {
+        let dx = abs(p.x - delivered.x)
+        let dy = abs(p.y - delivered.y)
+        guard dx * dx + dy * dy > 16 else { return }
+        dragged = true
+        guard event.type == .leftMouseDragged, touch & 4 != 0 else { return }
+        let axis = touch & 3
+        panning = axis < 2 || (axis == 2 ? dy > dx : dx > dy)
+      }
+      guard panning else { return }
       let q = last.locationInWindow
       let dt = event.timestamp - last.timestamp
       if p != q {
@@ -99,219 +119,415 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
     }
   }
 
-  private var held: Contact?
+  fileprivate var held: Contact?
   private var pending: Contact?
-  private var hoverSpare: Contact?
+  private var hoverContact: Contact?
   private var frame: CADisplayLink?
-  private weak var host: SessionView?
+  fileprivate weak var sessionView: SessionView?
 
   func cursor(_ hit: NSView?) -> NSCursor? {
-    if let held, !held.ending, let host, let box = live(held, host),
-      let cursor = box.pointerTarget.cursor
-    {
-      return cursor
-    }
-    var view = hit
-    while let box = view as? SceneBoxView {
-      if !box.isDisabled, !box.pointerEventsNone, let cursor = box.pointerTarget.cursor {
-        return cursor
-      }
-      if box.isPressable { break }
-      view = box.superview
-    }
-    return nil
+    let captured = held.flatMap { c in sessionView.flatMap { live(c, $0) } }
+    if held?.ending == false, let cursor = captured?.pointerTarget.cursor { return cursor }
+    return macPointerBox(hit) { $0.pointerTarget.cursor != nil }?.pointerTarget.cursor
   }
 
-  private func contactTarget(
-    _ host: SessionView, _ hit: NSView?, requireMotion: Bool = false
-  ) -> (SceneBoxView, ExactSceneNode)? {
-    guard let snapshot = host.snapshot else { return nil }
-    var view = hit
-    while let box = view as? SceneBoxView {
-      if box.pointerTarget.listens, !box.isDisabled, !box.pointerEventsNone,
-        let node = snapshot.node(box.nodeId), !snapshot.inert(box.nodeId)
-      {
-        return !requireMotion || box.pointerTarget.motion ? (box, node) : nil
-      }
-      if box.isPressable { break }
-      view = box.superview
+  fileprivate func grip(_ id: UInt32) -> Bool { false }
+  fileprivate func track(_ c: Contact, _ phase: UInt32) -> Bool { false }
+  fileprivate func key(_ event: NSEvent, _ active: () -> NSWindow?) -> Bool { false }
+  fileprivate func animate() -> Bool { false }
+
+  fileprivate func startsPan(_ box: SceneBoxView, _ event: NSEvent) -> Bool {
+    let policy = box.pointerTarget.touch
+    guard policy & 4 != 0 else { return false }
+    guard policy >> 8 != 0 else { return true }
+    let p = event.locationInWindow
+    let b = box.convert(box.bounds, to: nil)
+    guard p.x >= b.minX, p.x <= b.maxX, p.y >= b.minY, p.y <= b.maxY else { return false }
+    let distance: CGFloat
+    switch (policy >> 6) & 3 {
+    case 0: distance = p.x - b.minX
+    case 1: distance = b.maxX - p.x
+    case 2: distance = b.maxY - p.y
+    default: distance = p.y - b.minY
     }
-    return nil
+    return distance <= CGFloat(Float(bitPattern: (policy >> 8) << 7))
   }
 
-  private func live(_ contact: Contact, _ host: SessionView) -> SceneBoxView? {
-    guard let box = contact.owner, host.views[contact.node] === box, box.nodeId == contact.node,
-      let snapshot = host.snapshot, snapshot.node(contact.node)?.generation == contact.generation,
-      !snapshot.inert(contact.node), !box.isDisabled, !box.pointerEventsNone,
+  private func listeners(_ host: SessionView, _ hit: NSView?, up: Bool = false) -> [Listener] {
+    guard let box = hit as? SceneBoxView, let scene = host.snapshot else { return [] }
+    return sequence(first: box, next: \.enclosingBox).compactMap { view in
+      let target = view.pointerTarget
+      guard target.up || (!up && target.down), !view.isDisabled,
+        !view.pointerEventsNone, !scene.inert(view.nodeId), let node = scene.node(view.nodeId)
+      else { return nil }
+      return Listener(view, node)
+    }
+  }
+
+  fileprivate func contact(_ host: SessionView, _ hit: NSView?, _ event: NSEvent) -> Contact? {
+    guard let snapshot = host.snapshot, let first = hit as? SceneBoxView else { return nil }
+    if event.type == .leftMouseDown {
+      let path = sequence(first: first, next: \.enclosingBox)
+      let eligible = path.lazy.filter {
+        !$0.isDisabled && !$0.pointerEventsNone && !snapshot.inert($0.nodeId)
+      }
+      // An enclosing listener can observe a button, but a layout pan stops at the button.
+      let drag = macPointerBox(hit) { box in
+        let t = box.pointerTarget
+        return !snapshot.inert(box.nodeId)
+          && (startsPan(box, event) || (t.motion && t.down && t.up) || grip(box.nodeId))
+      }
+      let box =
+        drag
+        ?? eligible.first {
+          let t = $0.pointerTarget
+          return t.down || t.motion || t.up
+        }
+      guard let box,
+        macMovesWindow(hit, unless: box) != true, let node = snapshot.node(box.nodeId)
+      else { return nil }
+      let c = Contact(box, node, event)
+      c.canDrag = drag != nil
+      if !startsPan(box, event) { c.touch &= ~4 }
+      return c
+    }
+    guard let box = macPointerBox(hit, { $0.pointerTarget.motion && !snapshot.inert($0.nodeId) }),
+      let node = snapshot.node(box.nodeId)
+    else { return nil }
+    let c = pending ?? hoverContact ?? Contact(box, node, event)
+    if hoverContact == nil || c.owner !== box || c.target != (node.node, node.generation) {
+      c.owner = box
+      c.movement.previous = nil
+    }
+    hoverContact = c
+    c.target = (node.node, node.generation)
+    c.last = event
+    c.ending = false
+    return c
+  }
+
+  private func live(_ contact: Listener, _ host: SessionView) -> SceneBoxView? {
+    let (id, generation) = contact.target
+    guard let box = contact.owner, macMounts(host, id, box), box.nodeId == id,
+      let snapshot = host.snapshot, snapshot.node(id)?.generation == generation,
+      !snapshot.inert(id), !box.isDisabled, !box.pointerEventsNone,
       !box.isHiddenOrHasHiddenAncestor, box.window === host.pointerRoot.window
     else { return nil }
     return box
   }
 
-  private func post(_ host: SessionView, _ c: Contact, _ kind: SceneNativeEvent) {
+  /// Several elements can hear one event, and each reports the same distance.
+  private func reach(_ host: SessionView, _ c: Contact, _ event: NSEvent) {
+    guard macPointerMovement else { return }
+    c.movement.previous = host.pointerRoot.convert(event.locationInWindow, from: nil)
+  }
+
+  private func post(
+    _ host: SessionView, _ c: Listener, _ kind: SceneNativeEvent, _ event: NSEvent,
+    _ movement: MacMovement
+  ) {
     guard let box = live(c, host) else { return }
-    let event = c.last
+    post(host, c, box, kind, event, movement)
+  }
+
+  private func post(
+    _ host: SessionView, _ c: Listener, _ box: NSView, _ kind: SceneNativeEvent,
+    _ event: NSEvent, _ movement: MacMovement
+  ) {
     let offset = box.convert(event.locationInWindow, from: nil)
     let point = host.pointerRoot.convert(event.locationInWindow, from: nil)
-    let modifiers = macMouseModifiers(event)
-    let pressed = kind != .pointerup && event.type != .mouseMoved
+    let pressed = kind != .pointerup && kind != .pointercancel && event.type != .mouseMoved
     let pressure = pressed ? (event.pressure > 0 ? min(event.pressure, 1) : 0.5) : 0
-    let payload =
-      "\(offset.x),\(offset.y),\(point.x),\(point.y),\(pressure),\(pressed ? 1 : 0),\(modifiers)"
-    send(host, c, kind, payload)
+    var payload =
+      "\(offset.x),\(offset.y),\(point.x),\(point.y),\(pressure),\(pressed ? 1 : 0),\(macPointerModifiers(event))"
+      + macCharacterRange(nil, nil)
+    // A display turn can combine several moves. Measure from the last point the action heard.
+    if macPointerMovement {
+      let last = movement.previous ?? point
+      payload += ";\(point.x - last.x),\(point.y - last.y)"
+    }
+    // A drag takes the pointer, so its events name the element that holds it.
+    if macPointerTarget, let held, held.dragged { payload += "!\(held.target.node)" }
+    send(host, c.target, kind, payload)
   }
 
   private func pan(
     _ host: SessionView, _ c: Contact, ending: Bool = false, interrupted: Bool = false
   ) {
-    guard c.panning, live(c, host)?.pointerTarget.touch == c.touch else { return }
+    guard c.panning, (live(c, host)?.pointerTarget.touch ?? 0) & 63 == c.touch & 63 else { return }
     let p = c.last.locationInWindow
     let scale = host.pointerRoot === host ? host.pageZoom.factor : 1
     if p != c.delivered {
       let previous = c.delivered
       c.delivered = p
-      send(host, c, .pan, "\((p.x - previous.x) / scale),\((previous.y - p.y) / scale)")
+      send(host, c.target, .pan, "\((p.x - previous.x) / scale),\((previous.y - p.y) / scale)")
     }
-    guard ending, held === c, live(c, host)?.pointerTarget.touch == c.touch else { return }
+    guard ending, held === c, (live(c, host)?.pointerTarget.touch ?? 0) & 63 == c.touch & 63 else {
+      return
+    }
+    finishPan(
+      host, c, interrupted ? .zero : NSPoint(x: c.velocity.x / scale, y: c.velocity.y / scale),
+      interrupted)
+  }
+
+  private func finishPan(
+    _ host: SessionView, _ c: Contact, _ velocity: NSPoint, _ interrupted: Bool
+  ) {
+    guard c.panning else { return }
+    c.panning = false
     if interrupted && c.touch & 16 != 0 {
-      send(host, c, .pancancel, "")
+      send(host, c.target, .pancancel, "")
     } else if c.touch & 8 != 0 {
-      send(host, c, .panrelease, "\(c.velocity.x / scale),\(c.velocity.y / scale)")
+      send(host, c.target, .panrelease, "\(velocity.x),\(velocity.y)")
     }
   }
 
-  private func send(_ host: SessionView, _ c: Contact, _ kind: SceneNativeEvent, _ payload: String)
-  {
-    guard let snapshot = host.snapshot, let session = host.session else { return }
+  @discardableResult fileprivate func send(
+    _ host: SessionView, _ key: (UInt32, UInt32), _ kind: SceneNativeEvent, _ value: String
+  ) -> Bool {
+    guard let snapshot = host.snapshot, let session = host.session else { return false }
     let target = ExactSceneTarget(
-      revision: snapshot.header.revision, node: c.node, generation: c.generation)
-    if postAppNativeEvent(session, target, kind.rawValue, payload, snapshot) { host.take() }
+      revision: snapshot.header.revision, node: key.0, generation: key.1)
+    guard postAppNativeEvent(session, target, kind.rawValue, value, snapshot) else { return false }
+    host.take()
+    return true
   }
 
-  // Keep only the latest position per display frame. A hidden view has no display callbacks.
-  private func schedule(_ host: SessionView, _ c: Contact) {
-    let waiting = pending != nil
+  fileprivate func schedule(_ host: SessionView, _ c: Contact? = nil) {
+    guard pending == nil else { return }
     pending = c
-    guard !waiting else { return }
-    self.host = host
+    sessionView = host
     let root = host.pointerRoot
     if root.window?.occlusionState.contains(.visible) == true {
-      if let frame {
-        frame.isPaused = false
-        return
+      if frame == nil {
+        frame = root.displayLink(target: self, selector: #selector(step))
+        frame?.add(to: .main, forMode: .common)
       }
-      let link = root.displayLink(target: self, selector: #selector(step))
-      link.add(to: .main, forMode: .common)
-      frame = link
+      frame?.isPaused = false
+    } else if c == nil {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 60) { [weak self] in self?.step() }
     } else {
       DispatchQueue.main.async { [weak self] in self?.step() }
     }
   }
 
-  @objc private func step() {
-    if held != nil {
+  @objc fileprivate func step() {
+    if let c = pending, let host = sessionView {
+      pending = nil
+      let movement = c.movement
+      reach(host, c, c.last)
+      if c.owner?.pointerTarget.motion == true { post(host, c, .pointermove, c.last, movement) }
+      if held === c { pan(host, c) }
+    }
+    if animate() {
+      if frame == nil, let host = sessionView { schedule(host) }
+    } else if held != nil {
       frame?.isPaused = true
     } else {
       frame?.invalidate()
       frame = nil
     }
-    guard let c = pending, let host else { return }
-    pending = nil
-    if c.owner?.pointerTarget.motion == true { post(host, c, .pointermove) }
-    if held === c { pan(host, c) } else { hoverSpare = c }
   }
 
-  // A page can hide and reveal the same row between two mouse events.
+  // NSSlider consumes the drag and release inside mouseDown. Keep the contact here so
+  // losing the key window or opening a sheet can still end it during that loop.
+  func sliderMoved(_ host: SessionView, _ slider: NSView) -> Bool {
+    guard let c = held, c.slider === slider else { return false }
+    guard let event = NSApp.currentEvent, event.type == .leftMouseDragged, c.last !== event
+    else { return true }
+    c.record(event)
+    let movement = c.movement
+    reach(host, c, event)
+    if let row: ExactScenePointerTarget = host.snapshot?.row(c.target.node, .pointertarget),
+      row.motion != 0
+    {
+      post(host, c, slider, .pointermove, event, movement)
+    }
+    return held === c
+  }
+
+  func trackSlider(
+    _ host: SessionView, _ view: NSView, _ id: UInt32, _ event: NSEvent, _ track: (Bool) -> Void
+  ) -> Bool {
+    guard let generation = host.snapshot?.node(id)?.generation else { return false }
+    if held != nil || pending != nil { end(host) }
+    leaveHover()
+    host.flushPendingFocusOut()
+    guard held == nil, host.views[id] === view, macFormControlNodeId(view) == id,
+      let scene = host.snapshot, let node = scene.node(id), node.generation == generation,
+      node.flags & SceneFlag.disabled == 0, !scene.inert(id), !view.isHiddenOrHasHiddenAncestor
+    else { return false }
+    guard let row: ExactScenePointerTarget = scene.row(id, .pointertarget),
+      row.down != 0 || row.up & 1 != 0 || row.motion != 0
+    else {
+      track(false)
+      return true
+    }
+    let c = Contact(nil, node, event)
+    sessionView = host
+    c.slider = view
+    held = c
+    reach(host, c, event)
+    if row.down != 0 { post(host, c, view, .pointerdown, event, c.movement) }
+    guard held === c else { return false }
+    track(true)
+    guard held === c else { return false }
+    let up = NSApp.currentEvent
+    return end(host, release: up?.type == .leftMouseUp ? up : c.last)
+  }
+
   func revalidate(_ host: SessionView) {
-    if let c = held ?? pending, live(c, host) == nil { cancel() }
+    guard let c = held ?? pending else { return }
+    if let slider = c.slider {
+      let (id, generation) = c.target
+      guard host.views[id] === slider, macFormControlNodeId(slider) == id,
+        let scene = host.snapshot,
+        let node = scene.node(id), node.generation == generation
+      else { return cancel() }
+      if scene.inert(id) || node.flags & SceneFlag.disabled != 0
+        || slider.isHiddenOrHasHiddenAncestor
+      {
+        end(host)
+      }
+      return
+    }
+    guard let box = live(c, host) else { return cancel() }
+    guard c === held, c.touch & 4 != 0, box.pointerTarget.touch & 4 == 0 else { return }
+    // A pointer listener can still own this contact. A pan needs a new down.
+    c.touch &= ~4
+    if !box.pointerTarget.listens { cancel() }
+    finishPan(host, c, .zero, true)
   }
 
   func cancel() {
+    if held?.slider != nil, let host = sessionView { end(host) }
     wheelInput.cancel()
     frame?.invalidate()
     frame = nil
     pending = nil
-    hoverSpare = nil
-    (held?.owner as? SceneControlView)?.setPressed(false)
+    hoverContact = nil
+    (held?.button?.owner as? SceneControlView)?.setPressed(false)
     held = nil
   }
 
   @discardableResult func end(_ host: SessionView, release: NSEvent? = nil) -> Bool {
-    // A final delta can open a dialog. Keep the contact cancellable through each callback.
     if release == nil { wheelInput.cancel() }
     guard let c = held ?? pending, !c.ending else { return false }
     c.ending = true
+    if let slider = c.slider {
+      held = nil
+      let (id, generation) = c.target
+      guard host.views[id] === slider, macFormControlNodeId(slider) == id,
+        let scene = host.snapshot,
+        scene.node(id)?.generation == generation
+      else { return false }
+      if let row: ExactScenePointerTarget = scene.row(id, .pointertarget), row.up & 1 != 0 {
+        post(
+          host, c, slider, release == nil ? .pointercancel : .pointerup, release ?? c.last,
+          c.movement)
+      }
+      return release != nil
+    }
     if pending != nil { step() }
     guard held === c else { return false }
     if let release { c.record(release) } else { c.velocity = .zero }
     pan(host, c, ending: true, interrupted: release == nil)
     guard held === c else { return false }
-    if c.owner?.pointerTarget.up == true { post(host, c, .pointerup) }
+    var recipients: [Listener] = []
+    if let release, !c.dragged {
+      recipients = listeners(host, host.contentHit(at: release.locationInWindow), up: true)
+    }
+    recipients.removeAll { hit in c.observers.contains { $0.target == hit.target } }
+    recipients += c.observers.filter { $0.owner?.pointerTarget.up == true }
+    for listener in recipients {
+      guard held === c else { return false }
+      post(
+        host, listener, release == nil ? .pointercancel : .pointerup, c.last, c.movement)
+    }
     guard held === c else { return false }
-    cancel()
+    if release == nil || !track(c, 2) { cancel() }
     return true
   }
 
+  /// A move that still waits for the display must not arrive after the pointer has left.
+  func leaveHover() {
+    if macPointerMovement { hoverContact = nil }
+    if pending !== held { pending = nil }
+  }
+
   func moved(_ host: SessionView, _ event: NSEvent, _ hit: NSView?) {
-    guard held == nil, let (box, node) = contactTarget(host, hit, requireMotion: true) else {
-      return
-    }
-    if let existing = pending, existing.owner === box, existing.node == node.node,
-      existing.generation == node.generation
-    {
-      existing.last = event
-      return
-    }
-    if let spare = hoverSpare {
-      hoverSpare = nil
-      spare.owner = box
-      spare.node = node.node
-      spare.generation = node.generation
-      spare.last = event
-      spare.ending = false
-      schedule(host, spare)
-    } else {
-      schedule(host, Contact(box, node, event))
-    }
+    guard held == nil else { return }
+    guard let c = contact(host, hit, event) else { return leaveHover() }
+    schedule(host, c)
   }
 
   func route(_ host: SessionView, _ event: NSEvent, from sender: NSWindow? = nil) -> Bool {
-    if event.type == .scrollWheel {
-      return wheelInput.route(host, event, sender ?? host.window)
+    func activeWindow() -> NSWindow? {
+      guard let window = sender ?? host.window, event.belongs(to: window) else { return nil }
+      return host.activePointerRoot(in: window)?.window
     }
-    guard
-      event.type == .leftMouseDown || event.type == .leftMouseDragged || event.type == .leftMouseUp
-    else { return false }
-    guard let window = sender ?? host.window, event.belongs(to: window) else { return false }
-    func active() -> Bool { host.activePointerRoot(in: window) != nil }
-    guard active() else { return false }
     switch event.type {
+    case .scrollWheel: return wheelInput.route(host, event, sender ?? host.window)
+    case .keyDown, .flagsChanged: return key(event, activeWindow)
     case .leftMouseDown:
+      guard activeWindow() != nil else { return false }
       if pending != nil || held != nil { end(host) }
-      guard held == nil, active() else { return false }
-      let hit = host.contentHit(at: event.locationInWindow)
-      guard let (targetBox, targetNode) = contactTarget(host, hit) else { return false }
-      let c = Contact(targetBox, targetNode, event)
+      guard held == nil, activeWindow() != nil else { return false }
+      guard let hit = host.contentHit(at: event.locationInWindow) as? SceneBoxView,
+        !hit.isDisabled
+      else { return false }
+      let button = sequence(first: hit, next: \.enclosingBox).first {
+        $0.isPressable && !$0.isDisabled && !$0.pointerEventsNone && !$0.isInert
+      }
+      guard let c = contact(host, hit, event) else { return false }
+      // Keep observing the click while AppKit tracks a draggable link outside a card.
+      if let button, button.axRole == .link, !c.canDrag {
+        c.nativeLink = button.accessibilityURL() != nil || !button.gestureRecognizers.isEmpty
+      }
+      c.observers = listeners(host, hit)
+      if !c.nativeLink, let button, let node = host.snapshot?.node(button.nodeId) {
+        c.button = Listener(button, node)
+      }
       host.flushPendingFocusOut()
-      guard held == nil, active(), let box = live(c, host) else { return true }
-      self.host = host
+      guard held == nil, activeWindow() != nil, live(c, host) != nil else { return true }
+      sessionView = host
       held = c
-      (box as? SceneControlView)?.setPressed(true)
-      if box.pointerTarget.down { post(host, c, .pointerdown) }
+      if let button = c.button, let control = live(button, host) as? SceneControlView {
+        focusMacList(control)
+        control.setPressed(true)
+      }
+      _ = track(c, 0)
+      reach(host, c, event)
+      for listener in c.observers where listener.owner?.pointerTarget.down == true {
+        guard held === c else { break }
+        post(host, listener, .pointerdown, event, c.movement)
+      }
+      return !c.nativeLink
     case .leftMouseDragged, .leftMouseUp:
-      guard let c = held, !c.ending else { return false }
-      let p = event.locationInWindow
-      c.recognize(event)
+      guard let c = held, !c.ending, activeWindow() != nil else { return false }
+      if c.nativeLink {
+        if event.type == .leftMouseUp { end(host, release: event) }
+        return false
+      }
       if event.type == .leftMouseUp {
-        if end(host, release: event), !c.dragged, active(), let box = live(c, host),
-          box.isPressable,
-          box.acceptsPointerPress(at: p)
-        {
-          _ = host.performAccessiblePress(c.node, mouse: event)
+        if end(host, release: event), !c.dragged, activeWindow() != nil, live(c, host) != nil {
+          if c.button == nil {
+            releaseMacDoubleClick(host, event, from: c.delivered)
+          } else if let button = c.button, let box = live(button, host),
+            box.acceptsPointerPress(at: event.locationInWindow)
+          {
+            _ = host.performAccessiblePress(button.target.node, mouse: event)
+          }
         }
       } else {
         c.record(event)
-        if c.panning || c.owner?.pointerTarget.motion == true { schedule(host, c) }
+        if track(c, 1) { c.panning = false }
+        if !c.dragged, let button = c.button, let control = live(button, host) as? SceneControlView
+        {
+          let inside = control.acceptsPointerPress(at: event.locationInWindow)
+          if control.pressed != inside { control.setPressed(inside) }
+        }
+        if held === c, c.panning || c.owner?.pointerTarget.motion == true { schedule(host, c) }
       }
     default: return false
     }

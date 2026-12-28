@@ -10,7 +10,10 @@ fn launch<const MOTION: bool, const TRANSFER: bool>(
         return Ok(None);
     };
     let (app, plan) = bundle.decode(api::decode_for::<MOTION>)?;
-    entry.check(&plan)?;
+    entry.admit(&plan)?;
+    let Some(entry) = entry.first(&plan, dev)? else {
+        return Ok(None);
+    };
     if provider != app.provider(&plan) || (dev && !app.dev) {
         return Err("wrong Linux host or launch mode".into());
     }
@@ -74,7 +77,10 @@ pub fn sends<const MOTION: bool, const TRANSFER: bool>() -> Result<(), String> {
             options.notices = Some(notices);
             let service = service.clone();
             move |_: &Plan| {
-                let window = service.window(id, sender, closing, move || {
+                let notify = move |notice| {
+                    let _ = sender.unbounded_send(notice);
+                };
+                let window = service.window(id, notify, closing, move || {
                     let _ = input.send(Action::Wake);
                 })?;
                 Ok(((), window))

@@ -6,13 +6,20 @@
 
 #![forbid(unsafe_code)]
 
-use exact_plan::{Plan, TypeKind, TypesId, Value};
+use exact_plan::{Plan, SlotsId, TypeKind, TypesId, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::rc::Rc;
+
+mod widgets;
+pub use widgets::{placed_answer, restore_choices, save_widget_value};
 
 /// The most a persisted value's text may hold.
 pub const PERSIST_LIMIT: usize = 256 * 1024;
+
+/// The deepest a Contract type may nest.
+const MAX_TYPE_DEPTH: usize = 64;
 
 /// Maximum input bytes accepted by [`decode_observed`].
 pub const OBSERVED_MAX_BYTES: usize = 2 * 1024 * 1024;
@@ -42,7 +49,7 @@ pub fn quote_json(text: &str, out: &mut String) {
     out.push('"');
 }
 
-/// Encode a persisted value as canonical JSON text.
+/// Encode a value as canonical JSON text, a record as its fields in order.
 pub fn encode(v: &Value, out: &mut String) {
     match v {
         Value::Number(n) if n.is_nan() => out.push_str("\"NaN\""),
@@ -69,7 +76,136 @@ pub fn encode(v: &Value, out: &mut String) {
     }
 }
 
-/// Decode `text` as a persisted value of type `ty`: `None` when it does not fit.
+/// The names and types of the fields in every record that `ty` holds, as text, or `None`
+/// when it holds none. A record is kept as its fields in order, so a value is read back
+/// only under the shape it was kept under.
+pub fn record_shape(plan: &Plan, ty: TypesId) -> Option<String> {
+    fn write(plan: &Plan, ty: TypesId, out: &mut String) {
+        let row = plan.type_(ty);
+        match row.kind {
+            TypeKind::Record => {
+                out.push('{');
+                for id in row.fields.iter() {
+                    let field = plan.field(id);
+                    out.push_str(plan.str(field.name));
+                    out.push(':');
+                    write(plan, field.ty, out);
+                    out.push(',');
+                }
+                out.push('}');
+            }
+            TypeKind::Number => out.push('n'),
+            TypeKind::Bool => out.push('b'),
+            TypeKind::String => out.push('s'),
+            TypeKind::Option => out.push('?'),
+            _ => out.push('*'),
+        }
+        if let Some(elem) = row.elem {
+            write(plan, elem, out);
+        }
+    }
+    let mut shape = String::new();
+    write(plan, ty, &mut shape);
+    shape.contains('{').then_some(shape)
+}
+
+/// What comes before a kept value that holds a record. A `]` ends it.
+fn shape_prefix(plan: &Plan, ty: TypesId) -> Option<String> {
+    let mut prefix = String::from("[");
+    quote_json(&record_shape(plan, ty)?, &mut prefix);
+    prefix.push(',');
+    Some(prefix)
+}
+
+/// The text a host keeps for a persisted value of type `ty`: `None` when it is too long.
+pub fn save(plan: &Plan, ty: TypesId, value: &Value) -> Option<String> {
+    let prefix = shape_prefix(plan, ty);
+    let mut text = prefix.clone().unwrap_or_default();
+    encode(value, &mut text);
+    if prefix.is_some() {
+        text.push(']');
+    }
+    (text.len() <= PERSIST_LIMIT).then_some(text)
+}
+
+/// What a host logs when [`save`] refuses the value of the state `name`.
+pub fn not_saved(name: &str) -> String {
+    let limit = PERSIST_LIMIT / 1024;
+    format!("Exact did not save {name}. The next start reads the last saved value. Keep its JSON within {limit} KiB.")
+}
+
+/// The value in kept text: `None` when any part of it no longer fits `ty`.
+pub fn restore(plan: &Plan, ty: TypesId, text: &[u8]) -> Option<Value> {
+    if text.len() > PERSIST_LIMIT {
+        return None;
+    }
+    let text = match shape_prefix(plan, ty) {
+        Some(prefix) => text.strip_prefix(prefix.as_bytes())?.strip_suffix(b"]")?,
+        None => text,
+    };
+    decode(plan, ty, text).filter(|value| value.conforms(plan, ty))
+}
+
+/// The most entries that an app saves for one widget.
+const WIDGET_ENTRIES: usize = 100;
+
+/// The values that a widget shows (LLP 1126.000 D8): a line for each entry of `value`, in the order
+/// of their dates, with the date and the props as [`save`] writes them. `None` when they are too
+/// many or too long.
+pub fn save_entries(plan: &Plan, ty: TypesId, value: &Value) -> Option<String> {
+    let entry = plan.type_(plan.type_(ty).elem?);
+    let mut fields = entry.fields.iter().map(|id| plan.field(id));
+    let props = fields.position(|field| plan.str(field.name) == "props")?;
+    let ty = plan.field(entry.fields.iter().nth(props)?).ty;
+    let Value::List(rows) = value else {
+        return None;
+    };
+    let mut entries = Vec::new();
+    for row in rows.iter() {
+        let Value::Record(values) = row else {
+            return None;
+        };
+        let (Value::Number(date), props) = (&values[1 - props], &values[props]) else {
+            return None;
+        };
+        entries.push((*date, save(plan, ty, props)?));
+    }
+    entries.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut text = String::new();
+    for (date, line) in &entries {
+        let _ = writeln!(text, "{date} {line}");
+    }
+    (entries.len() <= WIDGET_ENTRIES && text.len() <= PERSIST_LIMIT).then_some(text)
+}
+
+/// The state of a widget's plan that holds its props, and their value in `text`, one entry that
+/// [`save_entries`] wrote. Those of another version of the app can have another shape.
+pub fn restore_snapshot(plan: &Plan, text: &[u8]) -> Result<(SlotsId, Value), String> {
+    let mut slots = plan.slots.iter();
+    let index = slots.position(|slot| plan.str(slot.name) == "snapshot_props");
+    let id = SlotsId(index.ok_or("the plan is no widget")? as u32);
+    let value = restore(plan, plan.slot(id).ty, text);
+    Ok((id, value.ok_or("the saved props have another shape")?))
+}
+
+/// The value in the text that a host kept for the state `id`. `log` hears when the state cannot
+/// take it, and nothing of the text.
+pub fn restore_state(
+    plan: &Plan,
+    id: SlotsId,
+    text: &[u8],
+    log: impl FnOnce(&str),
+) -> Option<Value> {
+    let slot = plan.slot(id);
+    let value = restore(plan, slot.ty, text);
+    if value.is_none() {
+        let name = plan.str(slot.name);
+        log(&format!("Exact did not read {name}, so the state starts from its declared value. What was saved is too long or does not fit the state's type."));
+    }
+    value
+}
+
+/// Decode `text` as a value of type `ty`: `None` when it does not fit.
 pub fn decode(plan: &Plan, ty: TypesId, text: &[u8]) -> Option<Value> {
     let mut r = Reader {
         b: text,
@@ -193,7 +329,7 @@ impl<'a> Reader<'a> {
 
     fn depth_limit(&mut self) -> Option<usize> {
         let Some(observed) = &mut self.observed else {
-            return Some(2);
+            return Some(MAX_TYPE_DEPTH);
         };
         observed.remaining = observed.remaining.checked_sub(1)?;
         Some(32)
@@ -225,7 +361,8 @@ impl<'a> Reader<'a> {
                 },
                 None => self.number().map(Value::Number),
             },
-            TypeKind::String | TypeKind::Record if self.observes() => self.special(plan, ty, depth),
+            TypeKind::Record => self.special(plan, ty, depth),
+            TypeKind::String if self.observes() => self.special(plan, ty, depth),
             TypeKind::String => self.string().map(|s| Value::str(&s)),
             TypeKind::Bool if self.eat("true") => Some(Value::Bool(true)),
             TypeKind::Bool if self.eat("false") => Some(Value::Bool(false)),

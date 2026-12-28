@@ -1,10 +1,10 @@
 //! Target-host plan-admission diagnostics with source ranges for native checks and builds.
 
-use exact_core_plan::AdmissionSite;
+use exact_core_plan::{AdmissionSite, BindingKey};
 use exact_diag::{ids, Applicability, Diagnostic, Fix, Range};
 use exact_op::Outcome;
-use exact_plan::{bytecode::Instruction, ActionsId, BindingKind, Opcode, Plan};
-use exact_schema::{NodeType, PropId, StyleId};
+use exact_plan::Plan;
+use exact_schema::StyleId;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -27,9 +27,86 @@ pub(super) fn read_entry(root: &Path) -> std::io::Result<String> {
     std::fs::read_to_string(path)
 }
 
-/// Desktop checks already compile the module. Mobile and preview checks need
-/// only the entry declaration, even on a machine without TypeScript tools.
-pub(super) fn app_grants(ctx: &AdmissionContext<'_>) -> Option<Diagnostic> {
+pub(super) fn android_queries(
+    ctx: &AdmissionContext<'_>,
+    request: &exact_op::Request,
+    pack: bool,
+    origin: bool,
+) -> Result<bool, String> {
+    if let Some((manifest, _)) = ctx.map.admitted_manifest() {
+        let standalone = !pack
+            && request.flags.get("export-host-pack") != Some(&true)
+            && std::env::var_os("EXACT_TOOLCHAIN_ROOT").is_none()
+            && !(cfg!(windows) && request.verb == "build");
+        return exact_android_tool::queries::select(
+            ctx.map.compiled_app_root(),
+            manifest,
+            ctx.plan,
+            standalone,
+            origin,
+        )
+        .map(|queries| queries.is_some());
+    }
+    Ok(false)
+}
+
+pub(super) fn release_inputs(
+    ctx: &AdmissionContext<'_>,
+    origin: bool,
+    android_queries: bool,
+) -> Option<Diagnostic> {
+    let root = ctx.map.compiled_app_root();
+    let manifest = ctx.map.admitted_manifest().map(|(m, _)| m);
+    if ctx.host == "linux" {
+        return super::linux::release_manifest(root);
+    }
+    // admit_ios_collection already checks providers. Android checks a collection as an ordinary plan.
+    if origin || root.join("app.ts").is_file() || !exact_core_plan::has_app_sources(ctx.plan) {
+        return None;
+    }
+    let message = match ctx.host {
+        "ios" => {
+            if manifest
+                .is_some_and(|m| exact_apple_tool::build::queries::package(root, m).is_some())
+            {
+                return None;
+            }
+            let message =
+                exact_apple_tool::build::actor::check_module(ctx.plan, ctx.map, true).err()?;
+            if root.join("app.ibc").is_file() {
+                return Some(Diagnostic::new(ids::CHECK_FINDING, message));
+            }
+            message
+        }
+        "android" if !android_queries => {
+            // The APK stage gets app.ibc only from compiling app.ts.
+            let sources = exact_core_plan::app_sources(ctx.plan).join(", ");
+            format!("Android app sources require nonempty assets/app.ibc. Export {sources} from app.ts beside app.contract.")
+        }
+        _ => return None,
+    };
+    let names = exact_core_plan::app_source_names(ctx.plan).collect::<BTreeSet<_>>();
+    let sites = ctx
+        .plan
+        .sources
+        .iter()
+        .filter(|s| names.contains(ctx.plan.str(s.name)))
+        .map(|s| AdmissionSite::ModuleSource(s.name))
+        .collect();
+    Some(host_finding(
+        message,
+        None,
+        None,
+        mapped_ranges(ctx, &sites),
+    ))
+}
+
+/// Check grants before invoking the compiler so a refusal keeps its source
+/// range even on a machine without the TypeScript tools.
+pub(super) fn app_module(
+    ctx: &AdmissionContext<'_>,
+    request: &exact_op::Request,
+) -> Option<Diagnostic> {
     if !matches!(ctx.host, "ios" | "android" | "preview")
         || !exact_core_plan::has_app_sources(ctx.plan)
     {
@@ -45,13 +122,49 @@ pub(super) fn app_grants(ctx: &AdmissionContext<'_>) -> Option<Diagnostic> {
         Ok(source) => source,
         Err(e) => return Some(Diagnostic::new(ids::CHECK_FINDING, format!("{file}: {e}"))),
     };
-    let error = exact_js_ts_build::check_app_grants(&source).err()?;
-    let range = Range::in_text(file, &source, error.range.start, error.range.end);
-    Some(
-        Diagnostic::new(ids::CHECK_FINDING, error.message)
-            .actual("contract-ts-grants")
-            .range(range),
-    )
+    if let Err(error) = exact_js_ts_build::check_app_grants(&source) {
+        let range = Range::in_text(file, &source, error.range.start, error.range.end);
+        return Some(
+            Diagnostic::new(ids::CHECK_FINDING, error.message)
+                .actual("contract-ts-grants")
+                .range(range),
+        );
+    }
+    // `check_standalone` already requires the compiler for a data actor.
+    if !matches!(ctx.host, "ios" | "android")
+        || request.verb != "check"
+        || ctx
+            .map
+            .admitted_manifest()
+            .is_some_and(|(m, _)| !m.data_actor().is_empty())
+    {
+        return None;
+    }
+    if let Err(e) = exact_js_ts_build::Tools::resolve() {
+        let message = format!(
+            "Skipped compiling app.ts. A build for {} requires the TypeScript tools. {e}",
+            ctx.host
+        );
+        return Some(Diagnostic::new(ids::CHECK_WARNING, message).actual(e.code()));
+    }
+    let release = request.flags.get("release") == Some(&true);
+    let message = exact_apple_tool::build::actor::check_module(ctx.plan, ctx.map, release).err()?;
+    Some(Diagnostic::new(ids::CHECK_FINDING, message))
+}
+
+/// An Android build runs `exact-ts-build` for any `app.ts`, also one that no source names.
+pub(super) fn android_driver(ctx: &AdmissionContext<'_>, verb: &str) -> Option<Diagnostic> {
+    let entry = ctx.map.compiled_app_root().join("app.ts");
+    // Windows builds no Android app with an app.ts.
+    if cfg!(windows) || ctx.host != "android" || verb != "check" || !entry.is_file() {
+        return None;
+    }
+    let missing = contract::ts_driver().err()?;
+    let message = format!(
+        "An Android build of this app will stop. {}",
+        missing.message
+    );
+    Some(Diagnostic::new(ids::CHECK_WARNING, message).actual(missing.id))
 }
 
 pub(super) fn check_source_fix(host: &str) -> Fix {
@@ -68,12 +181,240 @@ pub(super) fn source_finding(host: &str, message: String) -> Outcome {
     ])
 }
 
+pub(super) const FIXED_REPAIR: &str = r#"`position="fixed"` is drawn on the web and in Linux windows only. Pin the box with `position="absolute"` directly inside a viewport-sized root and put the scrolling content in a `scroll` beside it."#;
+
+const FORMAT_REPAIR: &str = "Remove `format` here and edit the Markdown source directly, or keep formatting commands in an entry for the web, iOS, macOS, Android or Linux.";
+
+const DROP_ACCEPT: &str = "value.prop.dropAccept";
+
+/// Only expand the link refusal the presenter actually returned. An earlier
+/// packaging error (for example an invalid app id) keeps its own diagnostic.
+pub(super) fn linux_findings(
+    ctx: &AdmissionContext<'_>,
+    message: &str,
+    findings: &mut Vec<Diagnostic>,
+) -> bool {
+    use exact_linux_api as linux;
+    let plan = ctx.plan;
+    let has_video = exact_core_link::plan_uses_video(plan);
+    let mut video = linux::VIDEO_REFUSAL.to_owned();
+    if message != video {
+        let links = [
+            linux::window_links(plan),
+            linux::providers::links(plan),
+            linux::account::links(plan),
+            linux::delivery::live_links(),
+        ];
+        let Some((mut missing, mut sites)) = links.into_iter().find_map(|links| {
+            let mut sites = Sites::new();
+            let missing = links
+                .admit_with_sites(plan, |id, key| {
+                    sites.entry(key.to_owned()).or_default().insert(id);
+                })
+                .ok()?
+                .missing;
+            (!missing.is_empty() && linux::unsupported(plan, &missing) == message)
+                .then_some((missing, sites))
+        }) else {
+            return false;
+        };
+        if let Some(drops) = sites.get_mut(DROP_ACCEPT) {
+            // Admission names the `drop` handler, and the repair is for the attribute beside it.
+            *drops = std::mem::take(drops)
+                .into_iter()
+                .map(|site| {
+                    let AdmissionSite::Handler(node, _) = site else {
+                        return site;
+                    };
+                    let mut bindings = plan.node(node).bindings.iter();
+                    bindings
+                        .find(|&id| plan.binding(id).is_prop(exact_schema::PropId::DropAccept))
+                        .map_or(site, |id| AdmissionSite::NodeBinding(node, id))
+                })
+                .collect();
+        }
+        if has_video {
+            // The player and its picture-in-picture controls have one repair.
+            let controls = missing
+                .extract_if(.., |key, _| picture_in_picture(key))
+                .map(|(key, _)| key)
+                .collect::<Vec<_>>();
+            if !controls.is_empty() {
+                video.push_str(&format!(" Remove {} with the player.", controls.join(", ")));
+            }
+        }
+        push_admission_missing(
+            ctx,
+            &missing,
+            &sites,
+            |key, _, _| {
+                let remove = || format!("Remove `{key}` from the Linux entry.");
+                if key == "value.style.fit" {
+                    return Some(LINUX_TEXT_FIT_REPAIR.into());
+                }
+                if key == "command.hideWindow" {
+                    return Some(format!("{} {}", remove(), linux::HIDE_REPAIR));
+                }
+                if key == DROP_ACCEPT {
+                    return Some(linux::DROP_REPAIR.into());
+                }
+                binding_repair(key).is_none().then(remove)
+            },
+            findings,
+        );
+        if !has_video {
+            return true;
+        }
+    }
+    let key = "node.video";
+    findings.push(host_finding(
+        video,
+        Some(key.into()),
+        Some("Omit the player and its controls from the Linux entry.".into()),
+        refusal_ranges(ctx, Some(key), &BTreeSet::new()),
+    ));
+    true
+}
+
+fn picture_in_picture(key: &str) -> bool {
+    matches!(
+        key,
+        "command.requestPictureInPicture"
+            | "command.exitPictureInPicture"
+            | "handlers.event.enterpictureinpicture"
+            | "handlers.event.leavepictureinpicture"
+            | "handlers.event.pictureinpictureerror"
+    )
+}
+
+const LINUX_TEXT_FIT_REPAIR: &str = r#"Put `text-fit` on a `text` without `markup`. Inside it, use only `text` elements without `markup`. To shrink a button title, put that `text` in a `button appearance="none"`. To cut off a long line at full size, use `white-space="nowrap" overflow="hidden" text-overflow="ellipsis"`."#;
+
+/// The web, iOS, macOS and Linux also shrink a text that wraps. A native host of these has its own hint.
+const TEXT_FIT_REPAIR: &str = r#"Put `text-fit` on a `text` that has a literal `white-space="nowrap"` and no children. To shrink a button title, put that `text` in a `button appearance="none"`. To cut off a long line at full size, use `white-space="nowrap" overflow="hidden" text-overflow="ellipsis"`."#;
+
+const GRID_REPAIR: &str = r#"Write one literal track list, which can fit its columns to the width: `repeat(auto-fill, minmax(160px, 1fr))`. For other tracks in a wide window, put a grid for each width under an `if` that reads `exactViewport()`, not in `@media`. A `state` of type `bool` can choose between two literals, as in `(open ? "1fr 1fr" : "1fr")`, in an app that sets no `grid-column` or `grid-row`."#;
+
+/// The values that keep a computed overflow from choosing between showing and clipping.
+fn overflow_repair(plan: &Plan, sites: &BTreeSet<AdmissionSite>) -> Option<String> {
+    use exact_core_plan::BindingKey;
+    let mut scrolls = BTreeSet::new();
+    let in_scroll = |id| {
+        plan.nodes.iter().any(|node| {
+            exact_schema::NodeType::from_wire(node.node_type)
+                .is_some_and(exact_schema::NodeType::scrolls_by_default)
+                && node.bindings.iter().any(|bound| bound == id)
+        })
+    };
+    for site in sites {
+        let (AdmissionSite::Binding(id) | AdmissionSite::NodeBinding(_, id)) = *site else {
+            return None;
+        };
+        let binding = plan.binding(id);
+        let overflow = matches!(binding.style_id()?, StyleId::OverflowX | StyleId::OverflowY);
+        if !overflow || in_scroll(id) {
+            return None;
+        }
+        exact_core_plan::binding_closed_values(plan, &binding, |value| {
+            let word = value
+                .as_str()
+                .filter(|word| matches!(*word, "auto" | "scroll"));
+            scrolls.extend(word.map(|word| format!("`{word}`")));
+            Some(())
+        });
+    }
+    let scrolls = Vec::from_iter(scrolls).join(" and ");
+    (!scrolls.is_empty()).then(|| {
+        format!("Take {scrolls} out of the choice and put content that scrolls in a `scroll`. A box or a text can choose between `visible`, `hidden` and `clip`.")
+    })
+}
+
+/// The style attributes that a refusal is about. Its key names an inner feature.
+fn authored_styles(plan: &Plan, sites: &BTreeSet<AdmissionSite>) -> Option<BTreeSet<String>> {
+    use exact_core_plan::BindingKey;
+    let name = |id: StyleId| format!("`{}`", id.name().replace('_', "-"));
+    let styles = sites.iter().map(|site| site.binding(plan)?.style_id());
+    styles.map(|id| id.map(name)).collect()
+}
+
+/// Names the attributes for which Android refuses an audio.
+fn audio_repair(plan: &Plan) -> Option<String> {
+    use exact_core_plan::native_tables::{audio_takes, is_audio};
+    use exact_core_plan::BindingKey;
+    use exact_schema::PropId;
+    let audios = plan.nodes.iter().filter(|node| is_audio(plan, node));
+    let bindings = audios.flat_map(|node| node.bindings.iter());
+    let names = bindings.map(|id| plan.binding(id)).filter_map(|b| {
+        let timed = [PropId::StartTime, PropId::EndTime];
+        let refused = timed.iter().any(|&id| b.is_prop(id)) || !audio_takes(plan, &b);
+        let name = PropId::from_wire(b.id).filter(|_| refused)?.name();
+        Some(format!("`{name}`"))
+    });
+    let names = Vec::from_iter(names.collect::<BTreeSet<_>>()).join(", ");
+    (!names.is_empty())
+        .then(|| format!("Remove {names} from the audio. Android has no such player setting."))
+}
+
+fn omit_call(host: &str) -> String {
+    format!("To keep the call on the other hosts, put it under `if page.platform != \"{host}\":`, with `resource page = exactPage() as shape Page` in the component and `type Page = {{ platform: string }}` in the file.")
+}
+
 /// A target may supply a more specific repair for the same binding.
 fn binding_repair(key: &str) -> Option<&'static str> {
     Some(match key {
+        "select.options" => "For a changing list, put a button for each choice in a column.",
+        "select.child" => "Return only option elements inside a select.",
+        _ if picture_in_picture(key) => "Keep the video inline on this host. Remove the picture-in-picture commands and listeners.",
+        "command.requestFullscreen" | "handlers.event.fullscreenchange" => "Remove this use from the native entry. Only the web can show an individual element full screen.",
+        "handlers.event.compositionstart" => exact_core_link::COMPOSITION_START_REPAIR,
+        "command.requestFullscreen.window" | "command.exitFullscreen" => "Remove this call from this entry. Only the web, macOS, Linux and Windows can show a whole page or window full screen.",
+        "handlers.event.toggle" => "Remove `toggle` here. On a row with `delete=`, only iOS, Android and macOS report it, and on a `scroll` with `SwipeActions` iOS, macOS and the web. For a popover, change your state in the action that shows or hides it.",
+        "handlers.event.-exact-detent-change" => "Only iOS reports the selected sheet stop. Remove -exact-detent-change and display the requested stop.",
+        "handlers.event.accessibilityfocuschange" => "Only iOS reports accessibility focus. Remove `accessibilityfocuschange` and keep the controls on screen.",
+        "handlers.event.truncationchange" => "Remove `truncationchange` here and always offer the full text. The web, iOS, macOS and Android tell whether a text is cut.",
+        "handlers.event.compositionend" => "Use submit on a single-line input.",
+        "handlers.event.scrolldragstart" => "Use `scroll` for movement and `scrollend` when it stops. Only Android, standalone iOS apps and macOS report the start of a drag.",
+        "handlers.event.scrolldragend" => "Use `scrollend` when movement stops, including momentum. Only Android, standalone iOS apps and macOS report release or cancellation.",
+        "handlers.event.pointerdown" | "handlers.event.pointermove" | "handlers.event.pointerup" => "This host does not report it yet. The web, iOS, macOS, Android, Linux and Windows do. Here use `press` for a tap or `longpress` for a hold.",
+        "handlers.event.scrollsnapchange" => "The web, standalone iOS apps, macOS and Android report which element a scroller came to rest on. Here, keep the offset that `scroll` reports and work out the element from the width of a card and the gap in `scrollend`.",
+        "handlers.event.pinch" | "handlers.event.pinchrelease" => "Only the web and Android report a pinch. Here, put buttons beside it that run the same action.",
+        "resource.exactGeometry.visibleKeys" => "Only the web and Android report which rows of a list show. On iOS and macOS, put `intersect` on each row and keep the keys whose last entry had `isIntersecting`. On Linux, `scroll` on the list reports the first row as `firstVisibleKey`.",
+        "stdlib.elementFromPoint" | "stdlib.elementsFromPoint" => "Only the web, Android and Linux answer what is under a point. Put the handler on each element that can be under it, or compare the point with `frame(id)`.",
+        "command.format" => FORMAT_REPAIR,
+        "command.motion" => exact_core_link::MOTION_REPAIR,
+        "command.motion.then" => exact_core_link::MOTION_THEN_REPAIR,
+        "command.captureScreenshot" | "handlers.event.capture" => "Keep `captureScreenshot` and `capture` in an entry for Android. No other native host saves a picture of a `canvas` yet.",
+        "command.openFind" => "Remove `openFind` from this entry. Only iOS and macOS open the system's Find bar in an `iframe`.",
+        "command.setSelectionRange.then" => "Remove `then=` from this call. Only the web, iOS, macOS and Linux can say what a field has selected.",
+        "command.showModal.target" => "Give this id to a `dialog` for `showModal`. To open this popover, use a button with `popovertarget`.",
+        "style.content_transition" => "Omit `-exact-content-transition` here. Use `font-variant-numeric=\"tabular-nums\"` for a readout that updates in place.",
+        "style.fit" => "Omit `text-fit`. `white-space=\"nowrap\" overflow=\"hidden\" text-overflow=\"ellipsis\"` cuts off a long line at its font size.",
+        "value.style.fit" => TEXT_FIT_REPAIR,
+        "style.symbol_value" => "Omit `-exact-symbol-value` here. Only iOS and macOS draw variable system symbols.",
+        "value.style.symbol_value" => "Set `-exact-symbol-value` on an image to a number from 0 to 1 or `none`.",
+        "style.max_text_size" => "Omit `-exact-max-text-size` in this entry. Only iOS stops text from growing in part of a page. Here all text follows the reader's setting, so let the row wrap.",
+        "style.text_decoration_color" => "Omit `text-decoration-color`, or the colour in `text-decoration`, in this entry. The web, Android and Linux draw it. Here `text-decoration` draws the line in the text's own colour.",
+        "style.writing_mode" => "Remove `writing-mode` for horizontal text or target web.",
+        "layout.position.fixed" => FIXED_REPAIR,
         "style.field_sizing" => "Omit `field-sizing`. For a fixed-height textarea set `rows` to the desired line count.",
         "value.style.control_size" => exact_apple_tool::admit::CONTROL_SIZE_HINT,
         "style.control_size" => "Omit `-exact-control-size` to use the default size for this control.",
+        _ if key.ends_with(exact_core_link::COMPUTED) => "Write a literal value here, or put an element for each value under an `if`.",
+        "style-binding.control-inheritance" => "Give this control a fixed `appearance`.",
+        "handlers.event.paste" => "Use `input` or `change` to read the updated field value, including pasted text.",
+        exact_core_plan::presentation::SWIPE_HAPTIC => "Omit `haptic` or write `haptic=none`. A swipe on this host plays no cue.",
+        "prop.decorations" => "Omit `decorations` to keep the plain editable text on this host. Use a plain `textarea` or text `input` on the web or in a standalone Android, iOS or macOS app.",
+        "value.SwipeActions" => "Use explicit action buttons on this host. SwipeActions requires iOS, macOS or the web.",
+        "node.Audio" => "Use audio on the web, on Android or in a standalone iOS or macOS app. Omit controls on native hosts. On Android, omit the event handlers that this check refuses.",
+        "timers.tolerance_ms" => "No host groups timers yet. Remove `tolerance=`, and the timer runs at its deadline.",
+        "timers.wait.1" => "No host runs `wait=frame` yet. Remove it, and the timer runs at its deadline. To act on the next frame, use `every(frame, action)` in a task with `when`, and let the action end that condition.",
+        "timers.wait.2" => "Only macOS runs `wait=update`. Remove it, and the timer runs at its deadline.",
+        "timers.wait.3" | "timers.wait.4" => "No host runs `wait=scrollend` or `wait=idle` yet. Remove `wait=` and `max=`, and the timer runs at its deadline.",
+        "handlers.event.seeked" => "Use `seeked` on a `video` in a standalone iOS or macOS app, or on the web. Remove it from other native elements.",
+        "handlers.ratechange-target" => "Put `ratechange` on a `video`. The speed of an `audio` changes only when the app binds another `playbackRate`.",
+        "handlers.event.ratechange" => "Remove `ratechange` here. The player on this host has no speed menu, so the speed is the `playbackRate` that the app binds.",
+        "handlers.audio-target" | "handlers.event.waiting" => exact_apple_tool::admit::AUDIO_BUFFER_HINT,
+        "handlers.player-target" => "Put this handler on a `video` or an `audio`.",
+        "prop.audiovisualBackgroundPlaybackPolicy" => "Remove audiovisualBackgroundPlaybackPolicy from this entry. Background video playback requires the web or a standalone iOS or Android app.",
         "prop.wakelock" => "Omit `wakelock`. This target cannot keep the screen awake on request.",
         "prop.orientationlock" => "Omit `orientationlock`. This target cannot change the orientation policy for a mounted view.",
         _ => return exact_core_plan::lists::repair_for(key),
@@ -82,25 +423,49 @@ fn binding_repair(key: &str) -> Option<&'static str> {
 
 /// Remove only the computed bindings for which UIKit gives a specific repair.
 pub(super) fn prefer_style_refusals(
+    plan: &Plan,
     missing: &mut BTreeMap<String, usize>,
     sites: &mut Sites,
-    refusals: &[exact_apple_tool::IosAdmissionRefusal],
+    refusals: &mut Vec<exact_apple_tool::IosAdmissionRefusal>,
 ) {
-    const KEY: &str = "style-binding.computed";
-    let (Some(count), Some(ids)) = (missing.get_mut(KEY), sites.get_mut(KEY)) else {
-        return;
-    };
-    let bindings = refusals
-        .iter()
-        .filter(|r| r.key.as_deref().and_then(host_style).is_some())
-        .filter_map(|r| r.binding);
-    for id in bindings {
-        if ids.remove(&AdmissionSite::Binding(id)) {
-            *count -= 1;
+    use exact_apple_tool::admit::collect_paint_refusals;
+    use exact_core_link::{refused_filter, unlinked_uikit_paint, COMPUTED, FILTER_VALUE};
+    use AdmissionSite::{Binding, NodeBinding};
+    let mut covered = sites.get(FILTER_VALUE).cloned().unwrap_or_default();
+    if missing.get(FILTER_VALUE) == Some(&covered.len()) {
+        let gaps = covered.iter().map(|&site| (FILTER_VALUE, site));
+        if collect_paint_refusals(plan, gaps, [], refusals) {
+            missing.remove(FILTER_VALUE);
         }
     }
+    // A rejected filter can stop link generation before it reports other open paints.
+    if refused_filter(plan, |key| sites.get(key)) {
+        let other = unlinked_uikit_paint(plan, missing);
+        collect_paint_refusals(plan, other, sites.values().flatten().copied(), refusals);
+    }
+    let (Some(count), Some(ids)) = (missing.get_mut(COMPUTED), sites.get_mut(COMPUTED)) else {
+        return;
+    };
+    let styles = refusals
+        .iter()
+        .filter(|r| r.key.as_deref().and_then(host_style).is_some())
+        .flat_map(exact_apple_tool::IosAdmissionRefusal::sites);
+    covered.extend(styles);
+    let before = ids.len();
+    let mut shared = BTreeSet::new();
+    for &site in &covered {
+        let NodeBinding(_, id) = site else { continue };
+        if ids.remove(&Binding(id)) {
+            shared.insert(Binding(id));
+        }
+    }
+    for (owner, id) in contract::binding_declarations(plan, shared) {
+        ids.insert(owner.map_or(Binding(id), |n| NodeBinding(n, id)));
+    }
+    ids.retain(|site| !covered.contains(site));
+    *count = count.saturating_sub(before) + ids.len();
     if *count == 0 {
-        missing.remove(KEY);
+        missing.remove(COMPUTED);
     }
 }
 
@@ -117,7 +482,18 @@ fn ios_module_refusal(
             calls.insert(format!("`{name}` from `{package}`"));
         }
     }
+    let blur = calls.len() == 1 && calls.contains("`dismiss` from `@exact/keyboard`");
     let calls = calls.into_iter().collect::<Vec<_>>().join(", ");
+    if blur {
+        let repair = "Call `blur()`, which needs no package and works on every host.";
+        let message = format!("The iOS host has no linked provider for {calls}. {repair}");
+        return host_finding(
+            message,
+            Some("modules.send".into()),
+            Some(repair.into()),
+            ranges,
+        );
+    }
     let repair = "Create an app-owned module with `exact module new <slug>`. Implement the operation in `modules/<slug>/ios/` and import it from `local/<slug>`.";
     let message = format!(
         "The iOS host has no linked provider for {calls}. Grants cannot add a provider. {repair}"
@@ -153,12 +529,81 @@ fn module_consequence(
         .is_some_and(|row| missing(plan.sources[row.source.0 as usize].name))
 }
 
+fn occurrences(n: usize) -> String {
+    let plural = if n == 1 { "" } else { "s" };
+    format!("{n} occurrence{plural}")
+}
+
+fn push_percentage_repair(
+    ctx: &AdmissionContext<'_>,
+    key: &str,
+    repair: contract::percentages::Repair,
+    findings: &mut Vec<Diagnostic>,
+) {
+    let (hint, mut ranges) = repair.advice();
+    for r in &mut ranges {
+        let file = ctx.map.compiled_app_root().join(&r.file);
+        r.file = rel_display(ctx.cwd, &file.to_string_lossy());
+    }
+    let host = ctx.host;
+    let uses = occurrences(ranges.len().max(1));
+    let message = format!("The percentage is too precise for `{host}` ({uses}). {hint}");
+    let mut finding = host_finding(message, Some(key.to_owned()), Some(hint), ranges);
+    // Literal shorthands have a separate capability key for each side.
+    if let Some(root) = findings.iter_mut().find(|d| {
+        d.range.is_some()
+            && d.range == finding.range
+            && d.related
+                .iter()
+                .map(|r| &r.range)
+                .eq(finding.related.iter().map(|r| &r.range))
+            && d.expected == finding.expected
+    }) {
+        finding.message = format!("The same declaration also sets `{key}`.");
+        finding.expected = None;
+        root.consequences.push(finding);
+    } else {
+        findings.push(finding);
+    }
+}
+
+/// Keep repeated uses together, but never suggest a blur for a sibling style.
+fn push_mixed_filter_repairs(
+    ctx: &AdmissionContext<'_>,
+    sites: &BTreeSet<AdmissionSite>,
+    findings: &mut Vec<Diagnostic>,
+) -> bool {
+    use exact_core_link::{paint_refusal, COMPUTED};
+    use exact_core_plan::BindingKey;
+    let mut groups = BTreeMap::<_, BTreeSet<_>>::new();
+    for &site in sites {
+        let Some(style) = site.binding(ctx.plan).and_then(|b| b.style_id()) else {
+            return false;
+        };
+        groups.entry(style).or_default().insert(site);
+    }
+    if groups.len() < 2 || !groups.contains_key(&StyleId::Filter) {
+        return false;
+    }
+    for group in groups.into_values() {
+        let gaps: Vec<_> = group.iter().map(|&site| (COMPUTED, site)).collect();
+        let (message, repair) = paint_refusal(ctx.plan, &gaps);
+        findings.push(host_finding(
+            message,
+            Some(COMPUTED.into()),
+            Some(repair.into()),
+            mapped_ranges(ctx, &group),
+        ));
+    }
+    true
+}
+
 /// Emit ranged per-construct diagnostics for a `core-plan` admission refusal.
 pub(super) fn push_admission_missing(
     ctx: &AdmissionContext<'_>,
     missing: &BTreeMap<String, usize>,
     admission_sites: &Sites,
-    guidance_for: impl Fn(&str) -> Option<String>,
+    guidance_for: impl Fn(&str, usize, Option<&BTreeSet<AdmissionSite>>) -> Option<String>,
     findings: &mut Vec<Diagnostic>,
 ) {
     let sources: BTreeMap<&Path, &str> = ctx.map.compiled_sources().collect();
@@ -166,34 +611,126 @@ pub(super) fn push_admission_missing(
         .get("modules.send")
         .filter(|_| ctx.host == "ios" && missing.contains_key("modules.send"))
         .map(|ids| {
-            let ranges = mapped_ranges(ctx, &sources, ids);
+            let ranges = mapped_ranges(ctx, ids);
             (ids, ios_module_refusal(ctx.plan, ids, ranges))
         });
-    for (key, &count) in missing {
+    for (key, &total) in missing {
+        let mut count = total;
         if key == "modules.send" && module.is_some() {
             continue;
         }
-        let ranges = match admission_sites.get(key) {
-            Some(ids) => mapped_ranges(ctx, &sources, ids),
+        let host = ctx.host;
+        let mut sites = admission_sites.get(key);
+        let remaining;
+        if let Some(ids) = sites.filter(|_| contract::percentages::applies(key)) {
+            if let Some(repair) = contract::percentages::repair(ctx.plan, ctx.map, ids) {
+                count -= repair.covered.len();
+                remaining = ids - &repair.covered;
+                push_percentage_repair(ctx, key, repair, findings);
+                if count == 0 {
+                    continue;
+                }
+                sites = Some(&remaining);
+            }
+        }
+        if host == "ios"
+            && key == exact_core_link::COMPUTED
+            && count > 1
+            && sites.is_some_and(|ids| {
+                ids.len() == count && push_mixed_filter_repairs(ctx, ids, findings)
+            })
+        {
+            continue;
+        }
+        if host == "preview" && key == "node.SvgFe" {
+            let mut filters = BTreeMap::<_, BTreeSet<_>>::new();
+            for (i, node) in ctx.plan.nodes.iter().enumerate() {
+                if node.node_type == exact_schema::NodeType::SvgFe as u8 {
+                    if let Some(tag) =
+                        exact_core_plan::literal_text(ctx.plan, &node, exact_schema::PropId::Fe)
+                    {
+                        filters
+                            .entry(tag)
+                            .or_default()
+                            .insert(AdmissionSite::Node(exact_plan::NodesId(i as u32)));
+                    }
+                }
+            }
+            if filters.values().map(BTreeSet::len).sum::<usize>() == count {
+                for (tag, ids) in filters {
+                    let hint = "Remove the inline filter and its references or target web.";
+                    findings.push(host_finding(
+                        format!("The preview cannot draw SVG `{tag}`. {hint}"),
+                        Some(format!("node.{tag}")),
+                        Some(hint.into()),
+                        mapped_ranges(ctx, &ids),
+                    ));
+                }
+                continue;
+            }
+        }
+        if key == "regions.container" {
+            push_regions(ctx, &sources, sites, findings);
+            continue;
+        }
+        let ranges = match sites {
+            Some(ids) => mapped_ranges(ctx, ids),
             None => ranges_for_key(ctx, &sources, key),
         };
-        let host = ctx.host;
-        let plural = if count == 1 { "" } else { "s" };
-        let uses = format_args!("{count} occurrence{plural}");
-        let (msg, hint) = if host == "ios" && key == "handlers.event.paste" {
-            let repair = r#"Use `input` or `change` to read the updated field value, including pasted text. For attachments from Files, use a separate image picker (`input type="file" accept="image/*" change=picked`)."#;
-            let message = format!("iOS does not support `paste=` handlers ({uses}). {repair}");
-            (message, Some(repair.into()))
-        } else {
-            let hint = if key == "regions.container"
-                && !ranges.is_empty()
-                && !admission_sites.contains_key(key)
-            {
-                Some("Wrap the root `svg` in a `column`. The conditional selects whole drawings and needs a stable parent.".into())
-            } else {
-                guidance_for(key).or_else(|| binding_repair(key).map(String::from))
+        let uses = occurrences(count);
+        let (msg, hint) = if let Some(repair) = exact_core_plan::native_tables::video_repair(key) {
+            let message =
+                format!("The `{host}` player cannot apply this setting ({uses}). {repair}");
+            (message, Some(repair))
+        } else if host == "ios" && key == "value.style.user_select" && sites.is_some_and(|ids| ids.iter().any(|site| {
+            matches!(site, AdmissionSite::NodeBinding(id, _) if exact_core_plan::paragraph_context_menu(ctx.plan, &ctx.plan.node(*id)))
+        })) {
+            let hint = "Keep `user-select=\"text\"` and put the action on a separate button on iOS. macOS and the web support both on the same paragraph.";
+            (format!("On iOS, a context menu (`contextmenu` or `contextPopover`) and `user-select=\"text\"` need the same long press to open the context menu and the edit menu. {hint}"), Some(hint.into()))
+        } else if let Some(refusal) = (key == "theme.contextual")
+            .then(|| exact_core_plan::modes::refusal(ctx.plan))
+            .flatten()
+        {
+            (refusal, None)
+        } else if key == "resources.delivery-refusal" {
+            let hint = match host {
+                "ios" => "Read `checkStatus` there, which is `\"failed\"` after a refused update.",
+                _ => "Read `version` and `buildNumber` there, which name the installed app.",
             };
-            let mut msg = format!("{host} host does not admit `{key}` ({uses})");
+            (format!("The `{host}` host does not say why it refused an update, so its `exactDelivery()` has no `refusedReason` and no `refusedSeq` ({uses}). {hint}"), Some(hint.into()))
+        } else {
+            let computed = key.ends_with(exact_core_link::COMPUTED);
+            let styles = sites.and_then(|ids| authored_styles(ctx.plan, ids));
+            let styles = styles.filter(|_| computed || key.contains("style."));
+            let names = Vec::from_iter(styles.into_iter().flatten()).join(", ");
+            let hint = if computed && names.contains("grid-template") {
+                Some(GRID_REPAIR.into())
+            } else if let Some(repair) = sites
+                .filter(|_| computed)
+                .and_then(|ids| overflow_repair(ctx.plan, ids))
+            {
+                Some(repair)
+            } else {
+                let audio = (host, key.as_str()) == ("android", "node.Audio");
+                let audio = audio.then(|| audio_repair(ctx.plan)).flatten();
+                (audio.or_else(|| guidance_for(key, count, sites)))
+                    .or_else(|| binding_repair(key).map(String::from))
+            };
+            let elsewhere = !matches!(key.as_str(), "command.requestMIDIAccess" | "command.sendMIDI");
+            let hint = match key.starts_with("command.") && host != "preview" && elsewhere {
+                true => Some(match hint {
+                    Some(hint) => format!("{}. {}", hint.trim_end_matches('.'), omit_call(host)),
+                    None => omit_call(host),
+                }),
+                false => hint,
+            };
+            let what = match names.as_str() {
+                "" => format!("`{key}` ({uses})"),
+                _ if computed => format!("a computed {names} (`{key}`, {uses})"),
+                _ if key.starts_with("value.") => format!("this value of {names} (`{key}`, {uses})"),
+                _ => format!("{names} (`{key}`, {uses})"),
+            };
+            let mut msg = format!("{host} host does not admit {what}");
             if let Some(h) = &hint {
                 msg.push_str("; fix: ");
                 msg.push_str(h);
@@ -237,34 +774,31 @@ pub(super) fn host_finding(
     diag
 }
 
+/// The warning about a translated app whose session never hears the person's languages. `app` names
+/// the kind of app. A language picker still works there.
+pub(super) fn untold_languages(ctx: &AdmissionContext<'_>, app: &str) -> Option<Diagnostic> {
+    let plan = ctx.plan;
+    if plan.locale.is_none() || plan.locales.len() < 2 || plan.chooses_locale() {
+        return None;
+    }
+    let message = format!("{app} does not read the person's languages, so it starts in the same language for everyone. An action that calls `setLocale` works there: add a language picker, or keep one table in strings/. On Linux, an app with a collection starts in the person's language.");
+    let mut warning = Diagnostic::new(ids::CHECK_WARNING, message).actual("strings");
+    let tables = refusal_ranges(ctx, Some("table.locales"), &BTreeSet::new());
+    warning.range = tables.into_iter().next();
+    Some(warning)
+}
+
 pub(super) fn refusal_ranges(
     ctx: &AdmissionContext<'_>,
     key: Option<&str>,
     sites: &BTreeSet<AdmissionSite>,
 ) -> Vec<Range> {
-    let sources = ctx.map.compiled_sources().collect();
     if sites.is_empty() {
         return key
-            .map(|key| ranges_for_key(ctx, &sources, key))
+            .map(|key| ranges_for_key(ctx, &ctx.map.compiled_sources().collect(), key))
             .unwrap_or_default();
     }
-    mapped_ranges(ctx, &sources, sites)
-}
-
-fn host_style_range(
-    ctx: &AdmissionContext<'_>,
-    sources: &BTreeMap<&Path, &str>,
-    index: usize,
-    name: &str,
-) -> Option<Range> {
-    let (kind, id) = style_id_by_key(name)
-        .map(|id| (BindingKind::Style, id as u16))
-        .or_else(|| prop_id_by_key(name).map(|id| (BindingKind::Prop, id)))?;
-    let (file, span) = ctx
-        .map
-        .binding_source(index, kind, id)
-        .or_else(|| ctx.map.node(index).map(|(file, (start, _))| (file, start)))?;
-    span_to_range(ctx.cwd, sources, file, span)
+    mapped_ranges(ctx, sites)
 }
 
 fn host_style(key: &str) -> Option<(usize, &str)> {
@@ -293,18 +827,89 @@ pub(super) fn reported_host_style(
     })
 }
 
+fn push_regions(
+    ctx: &AdmissionContext<'_>,
+    sources: &BTreeMap<&Path, &str>,
+    sites: Option<&BTreeSet<AdmissionSite>>,
+    findings: &mut Vec<Diagnostic>,
+) {
+    let key = "regions.container";
+    let move_region = "Move the conditional or loop to a container such as a `column`.";
+    let mut report = |ranges: Vec<Range>, hint: &str| {
+        let uses = occurrences(ranges.len().max(1));
+        findings.push(host_finding(
+            format!("{} host does not admit `{key}` ({uses}). {hint}", ctx.host),
+            Some(key.into()),
+            Some(hint.into()),
+            ranges,
+        ));
+    };
+    let Some(ids) = sites else {
+        let ranges = ranges_for_key(ctx, sources, key);
+        let hint = if (exact_core_plan::REGIONS.interval)(ctx.plan).is_none() && !ranges.is_empty()
+        {
+            "Wrap the root `svg` in a `column`. The conditional selects whole drawings and needs a stable parent."
+        } else {
+            move_region
+        };
+        return report(ranges, hint);
+    };
+    // Admission marks a leaf that received a region, or the offending run inside a paragraph.
+    let parents: BTreeSet<_> = exact_core_plan::mount_parents(ctx.plan)
+        .map(AdmissionSite::Node)
+        .filter(|id| ids.contains(id))
+        .collect();
+    if !parents.is_empty() {
+        let mut ranges = region_ranges(ctx, sources, |id| {
+            parents.contains(&AdmissionSite::Node(id))
+        });
+        if ranges.is_empty() {
+            ranges = mapped_ranges(ctx, &parents);
+        }
+        report(ranges, move_region);
+    }
+    let runs = ids - &parents;
+    if !runs.is_empty() {
+        report(mapped_ranges(ctx, &runs), "Keep only text runs inside the paragraph. Move other elements to a surrounding `column`.");
+    }
+}
+
+fn region_ranges(
+    ctx: &AdmissionContext<'_>,
+    sources: &BTreeMap<&Path, &str>,
+    rejected: impl Fn(exact_plan::NodesId) -> bool,
+) -> Vec<Range> {
+    ctx.plan
+        .regions
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.parent.is_some_and(&rejected))
+        .filter_map(|(i, _)| ctx.map.region(i))
+        .filter_map(|(file, (start, _))| span_to_range(ctx.cwd, sources, file, start))
+        .collect()
+}
+
 fn ranges_for_key(
     ctx: &AdmissionContext<'_>,
     sources: &BTreeMap<&Path, &str>,
     key: &str,
 ) -> Vec<Range> {
     let to_range = |(file, span)| span_to_range(ctx.cwd, sources, file, span);
-    if key == "host.macos.collection" {
-        let Some(mut range) = exact_apple_tool::build::collection_declaration_range(ctx.map) else {
-            return Vec::new();
-        };
+    if let Some(mut range) = exact_macos::admit::declaration_range(ctx.map, key) {
         range.file = rel_display(ctx.cwd, &range.file);
         return vec![range];
+    }
+    if key == "regions.container" {
+        if let Some(span) = (exact_core_plan::REGIONS.interval)(ctx.plan) {
+            let leaves = region_ranges(ctx, sources, |id| {
+                exact_schema::NodeType::from_wire(ctx.plan.node(id).node_type)
+                    .is_some_and(|kind| !kind.can_hold_children())
+            });
+            if !leaves.is_empty() {
+                return leaves;
+            }
+            return region_ranges(ctx, sources, |id| id == span.parent);
+        }
     }
     if key == "table.tools" {
         return ctx.map.tool_names().filter_map(to_range).collect();
@@ -312,7 +917,7 @@ fn ranges_for_key(
     if matches!(key, "stdlib.t" | "table.texts") {
         return ctx.map.translation_calls().filter_map(to_range).collect();
     }
-    if matches!(key, "header.locale" | "table.locales") {
+    if matches!(key, "header.locale" | "header.format" | "table.locales") {
         let directory = ctx.map.compiled_app_root().join("strings");
         return ctx
             .plan
@@ -327,193 +932,25 @@ fn ranges_for_key(
             .collect();
     }
     if let Some((index, name)) = host_style(key) {
-        return host_style_range(ctx, sources, index, name)
+        return ctx
+            .map
+            .named_binding_source(index, name)
+            .and_then(to_range)
             .into_iter()
             .collect();
     }
-    if let Some(name) = key.strip_prefix("command.") {
-        let command = |ins: Instruction, id| {
-            let called = ctx.plan.str(id);
-            ins.op == Opcode::Command
-                && match name {
-                    "openURL.reply" => called == "openURL" && ins.args[1] == 2,
-                    _ => called == name,
-                }
-        };
-        let sites = if name == "copyText" && ctx.plan.module_named(name).is_none() {
-            call_sites(
-                ctx,
-                exact_core_plan::native_action_entries(ctx.plan),
-                |ins, id| {
-                    ins.op == Opcode::Command
-                        && exact_core_plan::clipboard_command(ctx.plan, ctx.plan.str(id))
-                },
-            )
-        } else {
-            call_sites(ctx, all_actions(ctx.plan), command)
-        };
-        return sites.into_iter().filter_map(to_range).collect();
-    }
-    let style = key
-        .strip_prefix("style.")
-        .or_else(|| key.strip_prefix("value.style."))
-        .and_then(style_id_by_key)
-        .map(|id| (BindingKind::Style, id as u16));
-    let binding = style.or_else(|| {
-        let name = key
-            .strip_prefix("prop.")
-            .or_else(|| key.strip_prefix("value.prop."))?;
-        prop_id_by_key(name).map(|id| (BindingKind::Prop, id))
-    });
-    if let Some((kind, wire)) = binding {
-        let ids = ctx
-            .plan
-            .bindings
-            .iter()
-            .enumerate()
-            .filter(|(_, b)| b.kind == kind && b.id == wire)
-            .map(|(idx, _)| AdmissionSite::Binding(exact_plan::BindingsId(idx as u32)))
-            .collect();
-        return mapped_ranges(ctx, sources, &ids);
-    }
-    let event_name = key.strip_prefix("handlers.event.");
-    let node_name = key.strip_prefix("node.");
-    let sites = ctx
-        .plan
-        .nodes
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, node)| {
-            let start = || ctx.map.node(idx).map(|(file, (span, _))| (file, span));
-            // A direct conditional can lift the root SVG into one drawing per arm.
-            if key == "regions.container" {
-                let region = ctx.plan.region(ctx.plan.arm(node.arm?).region);
-                return (node.parent.is_none()
-                    && region.parent.is_none()
-                    && node.node_type == NodeType::Svg as u8)
-                    .then(start)
-                    .flatten();
-            }
-            if let Some(name) = event_name {
-                let event = node
-                    .handlers
-                    .iter()
-                    .map(|id| ctx.plan.handler(id).event)
-                    .find(|event| format!("{event:?}").eq_ignore_ascii_case(name))?;
-                ctx.map.handler_source(idx, event).or_else(start)
-            } else {
-                let name = node_name?;
-                NodeType::from_wire(node.node_type)
-                    .filter(|ty| ty.name().eq_ignore_ascii_case(name))?;
-                start()
-            }
-        })
-        .collect::<BTreeSet<_>>();
-    sites.into_iter().filter_map(to_range).collect()
+    relative_ranges(ctx, ctx.map.admission_key_ranges(ctx.plan, ctx.host, key))
 }
 
-fn all_actions(plan: &Plan) -> impl Iterator<Item = ActionsId> {
-    (0..plan.actions.len() as u32).map(ActionsId)
+fn mapped_ranges(ctx: &AdmissionContext<'_>, ids: &BTreeSet<AdmissionSite>) -> Vec<Range> {
+    relative_ranges(ctx, ctx.map.admission_ranges(ctx.plan, ids))
 }
 
-fn call_sites<'a>(
-    ctx: &'a AdmissionContext<'_>,
-    actions: impl Iterator<Item = ActionsId>,
-    matches: impl Fn(Instruction, exact_plan::StrId) -> bool,
-) -> BTreeSet<(&'a Path, contract_syntax::Span)> {
-    let mut sites = BTreeSet::new();
-    for id in actions {
-        let action = ctx.plan.action(id);
-        for op in exact_plan::bytecode::instructions(ctx.plan.code(action.body)).flatten() {
-            let name = match op.op {
-                Opcode::Command => op.args[0],
-                Opcode::Send => op.args[1],
-                _ => continue,
-            };
-            if matches(op, exact_plan::StrId(name as u32)) {
-                sites.extend(ctx.map.command(id, op.pc));
-            }
-        }
+fn relative_ranges(ctx: &AdmissionContext<'_>, mut ranges: Vec<Range>) -> Vec<Range> {
+    for range in &mut ranges {
+        range.file = rel_display(ctx.cwd, &range.file);
     }
-    sites
-}
-
-fn mapped_ranges(
-    ctx: &AdmissionContext<'_>,
-    sources: &BTreeMap<&Path, &str>,
-    ids: &BTreeSet<AdmissionSite>,
-) -> Vec<Range> {
-    let mut sites = BTreeSet::new();
-    let binding_source = |index: usize, id| {
-        let binding = ctx.plan.binding(id);
-        ctx.map
-            .binding_source(index, binding.kind, binding.id)
-            .or_else(|| ctx.map.node(index).map(|(file, (span, _))| (file, span)))
-    };
-    let node_source = |node: exact_plan::NodesId| {
-        ctx.map
-            .node(node.0 as usize)
-            .map(|(file, (span, _))| (file, span))
-    };
-    for row in ids {
-        match row {
-            AdmissionSite::Node(node) => sites.extend(node_source(*node)),
-            AdmissionSite::Handler(node, handler) => sites.extend(
-                ctx.map
-                    .handler_source(node.0 as usize, ctx.plan.handler(*handler).event)
-                    .or_else(|| node_source(*node)),
-            ),
-            AdmissionSite::ModuleSource(_) | AdmissionSite::Send(_) => {}
-            AdmissionSite::Resource(id) => sites.extend(ctx.map.resource_source(*id)),
-            AdmissionSite::NodeBinding(node, id) => {
-                sites.extend(binding_source(node.0 as usize, *id))
-            }
-            AdmissionSite::Binding(_) => {}
-        }
-    }
-    if ids
-        .iter()
-        .any(|row| matches!(row, AdmissionSite::ModuleSource(_) | AdmissionSite::Send(_)))
-    {
-        sites.extend(call_sites(ctx, all_actions(ctx.plan), |ins, name| {
-            ids.contains(&AdmissionSite::ModuleSource(name))
-                || (ins.op == Opcode::Send && ids.contains(&AdmissionSite::Send(name)))
-        }));
-        for (index, resource) in ctx.plan.resources.iter().enumerate() {
-            if ids.contains(&AdmissionSite::ModuleSource(resource.source)) {
-                sites.extend(
-                    ctx.map
-                        .resource_source(exact_plan::ResourcesId(index as u32)),
-                );
-            }
-        }
-    }
-    if ids
-        .iter()
-        .any(|row| matches!(row, AdmissionSite::Binding(_)))
-    {
-        for (idx, node) in ctx.plan.nodes.iter().enumerate() {
-            for id in node
-                .bindings
-                .iter()
-                .filter(|id| ids.contains(&AdmissionSite::Binding(*id)))
-            {
-                sites.extend(binding_source(idx, id));
-            }
-        }
-    }
-    sites
-        .into_iter()
-        .filter_map(|(file, span)| span_to_range(ctx.cwd, sources, file, span))
-        .collect()
-}
-
-fn style_id_by_key(name: &str) -> Option<StyleId> {
-    let kebab = name.replace('_', "-");
-    StyleId::ALL.iter().copied().find(|id| {
-        let s = id.name();
-        s == name || s == kebab || s.trim_start_matches('-') == kebab
-    })
+    ranges
 }
 
 pub(super) fn rel_display(cwd: &Path, file: &str) -> String {
@@ -542,9 +979,17 @@ fn span_to_range(
     Some(Range::in_text(&display, text, start, end))
 }
 
-fn prop_id_by_key(name: &str) -> Option<u16> {
-    PropId::ALL
-        .iter()
-        .find(|id| id.name().eq_ignore_ascii_case(name))
-        .map(|&id| id as u16)
+#[test]
+fn select_repairs_distinguish_host_support_from_invalid_children() {
+    for name in ["elementFromPoint", "elementsFromPoint"] {
+        assert!(binding_repair(&format!("stdlib.{name}"))
+            .unwrap()
+            .contains("Only the web, Android and Linux"));
+    }
+    assert!(binding_repair("select.options")
+        .unwrap()
+        .contains("button for each choice"));
+    assert!(binding_repair("select.child")
+        .unwrap()
+        .contains("only option"));
 }

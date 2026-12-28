@@ -13,21 +13,27 @@ use crate::capsec_carriers::{
     ExactEnvCarrier, ExactFsCarrier, ExactHttpCarrier, ExactNativeModuleCarrier, FsBackend,
     HttpTransport, NativeModuleDispatcher,
 };
+use crate::download::{self, Download, Written};
 use crate::host::borrow_vm_str;
+use crate::upload::{self, RequestBody};
 use exact_grants::policy::{
     ApprovedDeployRecord, CarrierBudgetSpec, ResolvedPolicy, APP_PRINCIPAL,
 };
 use exact_grants::{GrantSet, HttpMethod, Operation, Origin};
 use ibex_bc::CapManifest;
+use ibex_heap::ElementsKind;
 use ibex_value::Value as JsValue;
 use ibex_vm::cap_table::RevocationEpoch;
 use ibex_vm::descriptor::freeze_object;
 use ibex_vm::modules_rt::CapabilityResolver;
-use ibex_vm::object::{alloc_object_with_proto, put_own_prop_unchecked};
+use ibex_vm::object::{
+    alloc_array, alloc_object_with_proto, array_push, get_prop_result, put_own_prop_unchecked,
+};
 use ibex_vm::Vm;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 macro_rules! budget_families {
     ($($variant:ident => $name:literal),+ $(,)?) => {
@@ -105,6 +111,10 @@ impl DenialReason {
         }
     }
 }
+
+/// The one suggestion that the app reads too: its own grants name the host, but not the place that
+/// the name leads to.
+pub(crate) const LOCAL_NETWORK_GRANT: &str = "net.fetch local-network";
 
 /// Structured host diagnostic emitted on capability denial (`Ibex design record 0013` §3.6, `Ibex design record 0013.000` §3.4).
 ///
@@ -514,6 +524,20 @@ impl CapSecSession {
         lease: &BudgetLease,
         bytes: u64,
     ) -> Result<(), DenialRecord> {
+        let debit = BudgetDebit {
+            response_bytes: bytes,
+            ..BudgetDebit::default()
+        };
+        self.debit(lease, debit)
+    }
+
+    /// Debit what an admitted operation uses as it goes. An empty debit only checks that the
+    /// lease still holds.
+    pub(crate) fn debit(
+        &self,
+        lease: &BudgetLease,
+        debit: BudgetDebit,
+    ) -> Result<(), DenialRecord> {
         let fam = lease.family;
         let family = fam.as_str();
         let principal = lease.principal();
@@ -521,13 +545,9 @@ impl CapSecSession {
             let mut state = self.live.lock().unwrap_or_else(|e| e.into_inner());
             let result = if state.revoked || state.session_epoch != lease.session_epoch {
                 Err(DenialReason::Revoked)
-            } else if bytes == 0 {
+            } else if debit == BudgetDebit::default() {
                 Ok(())
             } else {
-                let debit = BudgetDebit {
-                    response_bytes: bytes,
-                    ..BudgetDebit::default()
-                };
                 state.debit(
                     principal,
                     fam,
@@ -591,6 +611,7 @@ pub struct CapSecResolver {
     env: Option<Arc<ExactEnvCarrier>>,
     fs: Option<Arc<ExactFsCarrier>>,
     http: Option<Arc<ExactHttpCarrier>>,
+    secrets: Option<crate::capsec_secrets::Mint>,
     native_modules: Option<Arc<ExactNativeModuleCarrier>>,
 }
 
@@ -603,6 +624,7 @@ impl CapSecResolver {
             env: None,
             fs: None,
             http: None,
+            secrets: None,
             native_modules: None,
         }
     }
@@ -625,6 +647,26 @@ impl CapSecResolver {
             self.session.clone(),
             backend,
         )));
+        self
+    }
+
+    /// Like [`Self::with_http`], but a request leaves only while `armed` is set. The host sets
+    /// it for the duration of a declared operation, so evaluating the module or calling any
+    /// other export sends nothing.
+    pub fn with_gated_http(
+        mut self,
+        backend: Arc<dyn HttpTransport>,
+        armed: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        self.http = Some(Arc::new(
+            ExactHttpCarrier::new(self.session.clone(), backend).gated(armed),
+        ));
+        self
+    }
+
+    /// Bind `exact:secrets` to what `mint` makes.
+    pub(crate) fn with_secrets(mut self, mint: crate::capsec_secrets::Mint) -> Self {
+        self.secrets = Some(mint);
         self
     }
 
@@ -753,6 +795,22 @@ impl CapSecResolver {
                     let Some(url) = args.first().copied().and_then(|v| js_str(vm, v)) else {
                         return Err(vm.make_type_error("http.fetch(url, method?) requires a URL"));
                     };
+                    if let Some(options) = args.get(1).copied().filter(|v| v.is_object()) {
+                        let url = url.into_owned();
+                        let files = carrier.transport.file_bodies();
+                        let replies = carrier.transport.file_replies();
+                        let (method, headers, body, to) =
+                            http_options(vm, options, files, replies)?;
+                        let limit = http_headroom(vm);
+                        let began = Instant::now();
+                        let answer =
+                            carrier.fetch_to(&pkg, &url, &method, headers, body, limit, to);
+                        exclude_wait(vm, began);
+                        return match answer {
+                            Ok((resp, written)) => http_response_js(vm, resp, written),
+                            Err(err) => Err(err.into_js_error(vm)),
+                        };
+                    }
                     let method = args
                         .get(1)
                         .copied()
@@ -764,14 +822,17 @@ impl CapSecResolver {
                         .and_then(|v| js_str(vm, v))
                         .map(Cow::into_owned)
                         .unwrap_or_default();
-                    let heap_headroom = vm
-                        .heap
-                        .max_heap_bytes
-                        .saturating_sub(vm.heap.charged_bytes());
-                    let fetch_res =
-                        carrier.fetch_simple(&pkg, &url, &method, body.into_bytes(), heap_headroom);
+                    let began = Instant::now();
+                    let fetch_res = carrier.fetch_simple(
+                        &pkg,
+                        &url,
+                        &method,
+                        body.into_bytes(),
+                        http_headroom(vm),
+                    );
                     drop(method);
                     drop(url);
+                    exclude_wait(vm, began);
                     match fetch_res {
                         Ok(resp) => {
                             let text = String::from_utf8_lossy(&resp.body);
@@ -839,6 +900,14 @@ impl CapSecResolver {
     }
 }
 
+/// A script's time limit stops a loop that never ends. Waiting for a server or sending
+/// a file does not count.
+fn exclude_wait(vm: &mut Vm, began: Instant) {
+    if let Some(deadline) = vm.deadline() {
+        vm.set_deadline(deadline.checked_add(began.elapsed()));
+    }
+}
+
 impl CapabilityResolver for CapSecResolver {
     /// Lock-free Gate 1 capability ceiling check (NEVER consults narrowed `session_grant`).
     fn allows(&self, package_id: &str, cap_spec: &str) -> bool {
@@ -887,6 +956,14 @@ impl CapabilityResolver for CapSecResolver {
             "exact:env" => self.mint_env_binding(vm, package_id),
             "exact:fs" => self.mint_fs_binding(vm, package_id),
             "exact:http" => self.mint_http_binding(vm, package_id),
+            "exact:secrets" => match &self.secrets {
+                Some(mint) => mint(vm, package_id),
+                None => Err(vm.make_cap_denied_error(
+                    DenialReason::OutsideGrant.as_str(),
+                    "secret.keep",
+                    "exact:secrets carrier not configured",
+                )),
+            },
             other if other.starts_with("exact:mod/") => {
                 let module_name = &other["exact:mod/".len()..];
                 self.mint_native_module_binding(vm, package_id, module_name)
@@ -901,10 +978,16 @@ impl CapabilityResolver for CapSecResolver {
 }
 
 pub(crate) fn cap_denied_js(vm: &mut Vm, denial: &DenialRecord) -> JsValue {
-    vm.make_cap_denied_error(denial.reason.as_str(), &denial.cap, "capability denied")
+    let message = match denial.suggested_minimal_grant.as_deref() {
+        Some(LOCAL_NETWORK_GRANT) => {
+            "the address is on the local network. Add `net.fetch local-network` to `grants`"
+        }
+        _ => "capability denied",
+    };
+    vm.make_cap_denied_error(denial.reason.as_str(), &denial.cap, message)
 }
 
-fn js_str(vm: &Vm, val: JsValue) -> Option<Cow<'_, str>> {
+pub(crate) fn js_str(vm: &Vm, val: JsValue) -> Option<Cow<'_, str>> {
     if !val.is_string() {
         return None;
     }
@@ -912,7 +995,294 @@ fn js_str(vm: &Vm, val: JsValue) -> Option<Cow<'_, str>> {
     Some(borrow_vm_str(vm, ptr))
 }
 
-fn wrap_frozen_binding(vm: &mut Vm, entries: &[(&str, JsValue)]) -> Result<JsValue, JsValue> {
+type HttpOptions = (String, Vec<(String, String)>, RequestBody, Option<Download>);
+
+pub(crate) fn http_headroom(vm: &Vm) -> usize {
+    vm.heap
+        .max_heap_bytes
+        .saturating_sub(vm.heap.charged_bytes())
+}
+
+pub(crate) fn http_bytes(vm: &Vm, body: JsValue) -> Option<&[u8]> {
+    use ibex_heap::{ArrayBufferCell, CellHeader, CellKind, TypedArrayCell};
+    let view = ibex_vm::dataview::try_dataview_parts(vm, body);
+    let source = view.map_or(body, |(buffer, _, _)| JsValue::from_object(buffer));
+    let bytes = ibex_seam::views::as_bytes(vm, source)?;
+    if bytes.is_empty() {
+        // as_bytes also returns an empty slice after transfer. Only an attached
+        // buffer can mean an intentionally empty upload.
+        let raw = vm.heap.ptr_to_raw(source.as_ptr()?);
+        // SAFETY: as_bytes verified the cell kind and the borrow prevents GC.
+        let handle = unsafe {
+            match (*raw.cast::<CellHeader>()).kind()? {
+                CellKind::ArrayBuffer => (*raw.cast::<ArrayBufferCell>()).ept_handle,
+                CellKind::TypedArray => (*raw.cast::<TypedArrayCell>()).ept_handle,
+                _ => return None,
+            }
+        };
+        if !vm.heap.ept.is_buffer_attached(handle) {
+            return None;
+        }
+    }
+    match view {
+        Some((_, start, len)) => bytes.get(start..start.checked_add(len)?),
+        None => Some(bytes),
+    }
+}
+
+fn http_body(vm: &mut Vm, body: JsValue) -> Result<Vec<u8>, JsValue> {
+    use ibex_seam::views::{as_latin1_bytes, as_utf16_bytes};
+    fn encode(chars: impl Iterator<Item = char> + Clone, limit: usize) -> Option<Vec<u8>> {
+        let len = chars.clone().map(char::len_utf8).sum::<usize>();
+        (len <= limit).then(|| {
+            let mut text = String::with_capacity(len);
+            text.extend(chars);
+            text.into_bytes()
+        })
+    }
+    if body.is_undefined() {
+        return Ok(Vec::new());
+    }
+    let limit = http_headroom(vm);
+    let copy = |bytes: &[u8]| (bytes.len() <= limit).then(|| bytes.to_vec());
+    let bytes = if let Some(raw) = as_latin1_bytes(vm, body) {
+        if raw.is_ascii() {
+            copy(raw)
+        } else {
+            encode(raw.iter().copied().map(char::from), limit)
+        }
+    } else if let Some(raw) = as_utf16_bytes(vm, body) {
+        let units = raw
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .copied()
+            .map(u16::from_le_bytes);
+        encode(
+            char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)),
+            limit,
+        )
+    } else if let Some(bytes) = http_bytes(vm, body) {
+        copy(bytes)
+    } else {
+        return Err(vm.make_type_error(
+            "fetch: body must be a string, an attached ArrayBuffer or an in-bounds view",
+        ));
+    };
+    bytes.ok_or_else(|| vm.make_range_error("request exceeds VM heap headroom"))
+}
+
+pub(crate) fn http_options(
+    vm: &mut Vm,
+    options: JsValue,
+    files: Result<upload::Read, &str>,
+    replies: Result<download::Read, &str>,
+) -> Result<HttpOptions, JsValue> {
+    use ibex_seam::views::ArrayView;
+    let mut scope = vm.root_scope();
+    let options = scope.root(options);
+    let vm = scope.vm();
+    let field = |vm: &mut Vm, name: &str| {
+        let atom = vm.roots.atoms.intern(name);
+        get_prop_result(vm, vm.root_at(options.index()), atom, None)
+    };
+    let method = field(vm, "method")?;
+    let method = if method.is_undefined() {
+        "GET".to_owned()
+    } else {
+        match js_str(vm, method) {
+            Some(text) => text.into_owned(),
+            None => return Err(vm.make_type_error("fetch: method must be a string")),
+        }
+    };
+    let file = field(vm, "exactBodyFrom")?;
+    let file = match files {
+        _ if file.is_undefined() => None,
+        Ok(read) => Some(read(vm, file, &method)?),
+        Err(why) => return Err(vm.make_type_error(why)),
+    };
+    let body = field(vm, "body")?;
+    if file.is_some() && !body.is_undefined() {
+        let why = "fetch: a request has one body: body or exactBodyFrom";
+        return Err(vm.make_type_error(why));
+    }
+    let bytes = http_body(vm, body)?;
+    let held = bytes.len();
+    let body = file.map_or(RequestBody::Bytes(bytes), RequestBody::File);
+    let to = field(vm, "exactBodyTo")?;
+    let to = match replies {
+        _ if to.is_undefined() => None,
+        Ok(read) => Some(read(vm, to, &method)?),
+        Err(why) => return Err(vm.make_type_error(why)),
+    };
+    let headers = field(vm, "headers")?;
+    if headers.is_undefined() {
+        return Ok((method, Vec::new(), body, to));
+    }
+    if !headers.is_object() {
+        return Err(vm.make_type_error("fetch: headers must be an object"));
+    }
+    let entries = ibex_vm::descriptor::builtin_object_keys_values_entries(vm, headers, 2)?;
+    let Some(list) = ArrayView::new(vm, entries) else {
+        return Err(vm.make_type_error("fetch: expected header entries"));
+    };
+    // Many fields can reference one string. Bound their combined size before
+    // expanding those references into separate native copies.
+    let Some(mut remaining) = http_headroom(vm).checked_sub(held) else {
+        return Err(vm.make_range_error("request exceeds VM heap headroom"));
+    };
+    let mut pairs = Vec::new();
+    for entry in list {
+        let pair = ArrayView::new(vm, entry);
+        let text = |i| js_str(vm, pair?.get(i)?);
+        let (Some(name), Some(value)) = (text(0), text(1)) else {
+            return Err(vm.make_type_error("fetch: each header value must be a string"));
+        };
+        let Some(left) = remaining.checked_sub(name.len() + value.len()) else {
+            return Err(vm.make_range_error("request exceeds VM heap headroom"));
+        };
+        remaining = left;
+        pairs.push((name.into_owned(), value.into_owned()));
+    }
+    Ok((method, pairs, body, to))
+}
+
+#[test]
+fn an_oversized_body_is_refused_before_reading_headers() {
+    for binary in [false, true] {
+        let mut vm = Vm::new(ibex_vm::VmConfig::default()).unwrap();
+        let body = if binary {
+            JsValue::from_object(ibex_vm::typed_array::alloc_array_buffer(&mut vm, 8193).unwrap())
+        } else {
+            JsValue::from_string(vm.alloc_str(&"語".repeat(3000)).unwrap())
+        };
+        // Reading the invalid headers first would give a TypeError.
+        let options =
+            wrap_frozen_binding(&mut vm, &[("body", body), ("headers", JsValue::FALSE)]).unwrap();
+        vm.heap.max_heap_bytes = vm.heap.charged_bytes() + 8192;
+        let exception = http_options(&mut vm, options, Err(""), Err("")).unwrap_err();
+        let name = vm.roots.atoms.intern("name");
+        let kind = get_prop_result(&mut vm, exception, name, None).unwrap();
+        assert_eq!(js_str(&vm, kind).as_deref(), Some("RangeError"));
+    }
+}
+
+pub(crate) fn http_response_js(
+    vm: &mut Vm,
+    resp: crate::capsec_carriers::HttpResponse,
+    written: Option<Written>,
+) -> Result<JsValue, JsValue> {
+    let mut joined = BTreeMap::<String, String>::new();
+    let mut set_cookies = Vec::<String>::new();
+    for (name, value) in resp.headers {
+        let lower = name.to_ascii_lowercase();
+        if lower == "set-cookie" {
+            set_cookies.push(value.clone());
+        }
+        joined
+            .entry(lower)
+            .and_modify(|all| {
+                all.push_str(", ");
+                all.push_str(&value);
+            })
+            .or_insert(value);
+    }
+    let mut scope = vm.root_scope();
+    let vm = scope.vm();
+    let oom = |vm: &mut Vm| vm.make_range_error("out of memory");
+    let object =
+        alloc_object_with_proto(vm, ibex_value::HeapPtr32::NULL, 8).map_err(|_| oom(vm))?;
+    let r_headers = vm.push_root(JsValue::from_object(object));
+    for (name, value) in &joined {
+        let text = vm.alloc_str(value).map_err(|_| oom(vm))?;
+        let atom = vm.roots.atoms.intern(name);
+        let live = vm.root_at(r_headers).as_ptr().unwrap();
+        put_own_prop_unchecked(vm, live, atom, JsValue::from_string(text)).map_err(|_| oom(vm))?;
+    }
+    freeze_object(vm, vm.root_at(r_headers).as_ptr().unwrap());
+    let cookies_arr =
+        alloc_array(vm, set_cookies.len(), ElementsKind::PackedValues).map_err(|_| oom(vm))?;
+    let r_cookies = vm.push_root(JsValue::from_object(cookies_arr));
+    for value in &set_cookies {
+        let text = vm.alloc_str(value).map_err(|_| oom(vm))?;
+        let live = vm.root_at(r_cookies).as_ptr().unwrap();
+        array_push(vm, live, JsValue::from_string(text)).map_err(|_| oom(vm))?;
+    }
+    freeze_object(vm, vm.root_at(r_cookies).as_ptr().unwrap());
+    let buffer =
+        ibex_vm::typed_array::alloc_array_buffer_from_box(vm, resp.body.into_boxed_slice())
+            .map_err(|_| oom(vm))?;
+    let r_body = vm.push_root(JsValue::from_object(buffer));
+    let written = match written {
+        Some(Written { path, bytes }) => {
+            let path = vm.alloc_str(&path).map_err(|_| oom(vm))?;
+            let (path, bytes) = (JsValue::from_string(path), JsValue::from_f64(bytes as f64));
+            Some(wrap_frozen_binding(
+                vm,
+                &[("path", path), ("bytes", bytes)],
+            )?)
+        }
+        None => None,
+    };
+    let fields = [
+        ("status", JsValue::from_f64(f64::from(resp.status))),
+        ("headers", vm.root_at(r_headers)),
+        ("setCookies", vm.root_at(r_cookies)),
+        ("body", vm.root_at(r_body)),
+        ("exactBodyTo", written.unwrap_or(JsValue::UNDEFINED)),
+    ];
+    let set = fields.len() - usize::from(written.is_none());
+    wrap_frozen_binding(vm, &fields[..set])
+}
+
+#[test]
+fn http_response_preserves_individual_set_cookies() {
+    use ibex_seam::views::ArrayView;
+    let mut vm = Vm::new(ibex_vm::VmConfig::default()).unwrap();
+    let first = "session=abc; Path=/; Expires=Wed, 21 Oct 2026 07:28:00 GMT; HttpOnly";
+    let second = "csrf=xyz; Path=/; SameSite=Lax";
+    let response = http_response_js(
+        &mut vm,
+        crate::capsec_carriers::HttpResponse {
+            status: 200,
+            headers: vec![
+                ("Set-Cookie".into(), first.into()),
+                ("set-cookie".into(), second.into()),
+                ("Content-Type".into(), "application/json".into()),
+            ],
+            body: Vec::new(),
+        },
+        None,
+    )
+    .unwrap();
+    let cookies_atom = vm.roots.atoms.intern("setCookies");
+    let cookies = get_prop_result(&mut vm, response, cookies_atom, None).unwrap();
+    let view = ArrayView::new(&vm, cookies).unwrap();
+    assert_eq!(view.len(), 2);
+    assert_eq!(js_str(&vm, view.get(0).unwrap()).as_deref(), Some(first));
+    assert_eq!(js_str(&vm, view.get(1).unwrap()).as_deref(), Some(second));
+    let headers_atom = vm.roots.atoms.intern("headers");
+    let headers = get_prop_result(&mut vm, response, headers_atom, None).unwrap();
+    let set_cookie_atom = vm.roots.atoms.intern("set-cookie");
+    let joined = get_prop_result(&mut vm, headers, set_cookie_atom, None).unwrap();
+    assert_eq!(
+        js_str(&vm, joined).as_deref(),
+        Some(format!("{first}, {second}").as_str()),
+    );
+    let without = crate::capsec_carriers::HttpResponse {
+        status: 200,
+        headers: Vec::new(),
+        body: Vec::new(),
+    };
+    let response = http_response_js(&mut vm, without, None).unwrap();
+    let cookies = get_prop_result(&mut vm, response, cookies_atom, None).unwrap();
+    assert_eq!(ArrayView::new(&vm, cookies).unwrap().len(), 0);
+}
+
+pub(crate) fn wrap_frozen_binding(
+    vm: &mut Vm,
+    entries: &[(&str, JsValue)],
+) -> Result<JsValue, JsValue> {
     let saved = vm.push_root(JsValue::UNDEFINED);
     for (_, val) in entries {
         vm.push_root(*val);

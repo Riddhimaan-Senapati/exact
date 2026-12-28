@@ -1,7 +1,11 @@
 //! Off-main app work for Apple sessions (LLP 1208, LLP 1252, P2, P14).
 //! Only owned requests cross the thread boundary. Session pointers stay on the caller's thread.
+#[cfg(all(feature = "ibex-carrier", any(exact_app_http, test)))]
+use crate::url_session;
 use crate::{BootBytes, Interim, Session};
 use exact_engine_api::{Call, CallFailure, CallFailureKind, Engine, Reply};
+#[cfg(feature = "ibex-carrier")]
+use exact_js_ibex::IbexAppCarrier;
 use std::{
     ffi::{c_char, c_void, CStr},
     slice,
@@ -17,6 +21,8 @@ mod app_store {
 }
 
 type Ticket = <Interim as Engine>::Capability;
+#[cfg(all(feature = "ibex-carrier", any(exact_app_http, test)))]
+type Calls = exact_js_ibex::capsec_carriers::HttpCalls<Ticket>;
 type Batch = Vec<Call<Ticket>>;
 type Answers = Vec<(Ticket, Reply)>;
 type Callback = unsafe extern "C" fn(*mut c_void);
@@ -41,11 +47,34 @@ impl Drop for Wake {
     }
 }
 
+#[cfg(all(exact_live_queries, target_os = "watchos"))]
+pub use crate::watch_queries::Queries;
+
+#[cfg(all(exact_live_queries, not(target_os = "watchos")))]
+pub type Queries = Box<dyn FnMut(&str, &[u8]) -> Reply>;
+
+#[cfg(exact_live_queries)]
+unsafe extern "Rust" {
+    // The product crate supplies the constructor in the same Cargo build.
+    safe fn exact_open_queries() -> Queries;
+}
+
+#[cfg(exact_live_queries)]
+pub(super) fn open_queries() -> Queries {
+    std::panic::catch_unwind(exact_open_queries).unwrap_or_else(|_| {
+        Box::new(|_, _| Runtime::unavailable("The Rust data source failed to open"))
+    })
+}
+
 struct Runtime {
+    #[cfg(exact_live_queries)]
+    queries: Queries,
+    #[cfg(all(feature = "ibex-carrier", any(exact_app_http, test)))]
+    http: std::sync::Weak<Calls>,
     #[cfg(exact_mac_store)]
     store: Result<app_store::Store, String>,
     #[cfg(feature = "ibex-carrier")]
-    ibex: Result<crate::ibex_carrier::AppleIbexCarrier, String>,
+    ibex: Result<IbexAppCarrier, String>,
 }
 
 impl Runtime {
@@ -55,14 +84,15 @@ impl Runtime {
         #[cfg(not(feature = "ibex-carrier"))]
         let _ = (plan, bytecode);
         Self {
+            #[cfg(all(feature = "ibex-carrier", any(exact_app_http, test)))]
+            http: Default::default(),
             #[cfg(feature = "ibex-carrier")]
-            ibex: crate::ibex_carrier::AppleIbexCarrier::open(
-                plan,
-                bytecode,
-                exact_js_api::EngineConfig::default(),
-            ),
+            ibex: IbexAppCarrier::from_bytes(plan, bytecode, Default::default())
+                .and_then(crate::ibex_carrier::keep_secrets),
             #[cfg(exact_mac_store)]
             store: app_store::Store::open(library.into()),
+            #[cfg(exact_live_queries)]
+            queries: open_queries(),
         }
     }
 
@@ -74,14 +104,19 @@ impl Runtime {
     fn discard(&mut self) -> bool {
         use exact_plan::Value;
         let args = Value::list(vec![]).to_bytes();
-        let Reply::Called(Ok(bytes)) = self.call("discardDraft", &args) else {
+        let Reply::Called(Ok(bytes)) = self.call(None, "discardDraft", &args) else {
             return false;
         };
         Value::from_bytes(&bytes).ok() == Some(Value::Bool(true))
     }
 
-    #[cfg(any(exact_mac_store, not(feature = "app-modules")))]
-    fn call(&mut self, name: &str, args: &[u8]) -> Reply {
+    #[cfg(any(exact_mac_store, exact_live_queries, not(feature = "app-modules")))]
+    fn call(
+        &mut self,
+        target: Option<(&str, exact_engine_api::Kind)>,
+        name: &str,
+        args: &[u8],
+    ) -> Reply {
         // The compiled archive fixes which calls may reach local storage. A JavaScript
         // exception must never cause a request to fall through to the other provider.
         #[cfg(exact_mac_store)]
@@ -93,14 +128,21 @@ impl Runtime {
                 Err(error) => Self::unavailable(error),
             };
         }
-        #[cfg(feature = "ibex-carrier")]
+        #[cfg(all(feature = "ibex-carrier", exact_live_queries))]
+        compile_error!("Choose either ibex-carrier or exact_live_queries for app calls.");
+        #[cfg(all(feature = "ibex-carrier", not(exact_live_queries)))]
         {
             match &mut self.ibex {
-                Ok(ibex) => ibex.call(name, args),
+                Ok(ibex) => ibex.reply(target, name, args),
                 Err(error) => Self::unavailable(error),
             }
         }
-        #[cfg(not(feature = "ibex-carrier"))]
+        #[cfg(exact_live_queries)]
+        {
+            let _ = target;
+            (self.queries)(name, args)
+        }
+        #[cfg(not(any(feature = "ibex-carrier", exact_live_queries)))]
         unreachable!()
     }
 }
@@ -112,6 +154,10 @@ mod modules;
 pub(crate) mod actor;
 
 enum Request {
+    #[cfg(all(feature = "ibex-carrier", any(exact_app_http, test)))]
+    Configure(url_session::Sender<Ticket>),
+    #[cfg(all(feature = "data-actor", any(exact_app_http, test)))]
+    Fetched(exact_js_ibex::actor::http::FetchReply, actor::Lease, Ticket),
     #[cfg(feature = "data-actor")]
     Reset(actor::Scope),
     #[cfg(feature = "data-actor")]
@@ -124,6 +170,12 @@ enum Request {
 }
 
 struct Worker {
+    #[cfg(all(feature = "ibex-carrier", any(exact_app_http, test)))]
+    http: std::sync::Arc<Calls>,
+    #[cfg(all(feature = "ibex-carrier", any(exact_app_upload, test)))]
+    upload: Option<url_session::upload::Upload>,
+    #[cfg(all(feature = "ibex-carrier", any(exact_app_download, test)))]
+    download: Option<url_session::download::Download>,
     requests: mpsc::Sender<Request>,
     replies: mpsc::Receiver<Answers>,
     #[cfg(feature = "data-actor")]
@@ -141,7 +193,7 @@ impl Worker {
         bytecode: Vec<u8>,
         library: String,
         wake: Wake,
-        #[cfg(feature = "data-actor")] source: &'static str,
+        #[cfg(feature = "data-actor")] sources: actor::Sources,
     ) -> Result<Self, String> {
         let (requests, receive) = mpsc::channel();
         let (send, replies) = mpsc::channel();
@@ -151,11 +203,13 @@ impl Worker {
         let scope = actor::Scope::default();
         #[cfg(feature = "data-actor")]
         let initial = scope.clone();
+        #[cfg(all(feature = "data-actor", any(exact_app_http, test)))]
+        let resume = requests.clone();
         thread::Builder::new()
             .name("exact.mac.calls".into())
             .spawn(move || {
                 #[cfg(feature = "data-actor")]
-                let Ok(actor) = actor::Actor::new(source, initial, &bytecode) else {
+                let Ok(actor) = actor::Actor::new(sources, initial, &bytecode) else {
                     wake.post(true);
                     return;
                 };
@@ -173,12 +227,33 @@ impl Worker {
                 }
                 for request in receive {
                     let answers = match request {
+                        #[cfg(all(feature = "ibex-carrier", any(exact_app_http, test)))]
+                        Request::Configure(sender) => {
+                            #[cfg(feature = "data-actor")]
+                            jobs.actor.configure_http(&sender, resume.clone());
+                            runtime.http = sender.owner.clone();
+                            runtime.ibex = runtime.ibex.and_then(|ibex| {
+                                ibex.with_http_transport(std::sync::Arc::new(sender))
+                            });
+                            if runtime.ibex.is_err() {
+                                wake.post(true);
+                            }
+                            continue;
+                        }
+                        #[cfg(all(feature = "data-actor", any(exact_app_http, test)))]
+                        Request::Fetched(reply, lease, cap) => {
+                            jobs.actor.fetched(reply, lease, cap, &jobs.dispatch)
+                        }
                         #[cfg(feature = "data-actor")]
                         Request::Reset(scope) => jobs.actor.reset(scope),
                         #[cfg(feature = "data-actor")]
                         Request::Close => break,
                         #[cfg(all(feature = "app-modules", feature = "ibex-carrier"))]
-                        Request::Complete(done) => jobs.complete(done),
+                        Request::Complete(done) => {
+                            #[cfg(any(exact_app_http, test))]
+                            Calls::enter(&runtime.http, done.ticket);
+                            jobs.complete(done)
+                        }
                         #[cfg(feature = "data-actor")]
                         Request::Calls(batch, lease) => jobs.start(&mut runtime, batch, lease),
                         #[cfg(all(
@@ -191,7 +266,13 @@ impl Worker {
                         Request::Calls(batch) => batch
                             .into_iter()
                             .map(|call| {
-                                let result = runtime.call(&call.source, &call.args);
+                                #[cfg(all(feature = "ibex-carrier", any(exact_app_http, test)))]
+                                Calls::enter(&runtime.http, Interim::info(&call.capability).ticket);
+                                let result = runtime.call(
+                                    Some((&call.target, Interim::info(&call.capability).kind())),
+                                    &call.source,
+                                    &call.args,
+                                );
                                 (call.capability, result)
                             })
                             .collect::<Answers>(),
@@ -216,9 +297,15 @@ impl Worker {
         Ok(Self {
             requests,
             replies,
+            #[cfg(all(feature = "ibex-carrier", any(exact_app_http, test)))]
+            http: Default::default(),
+            #[cfg(all(feature = "ibex-carrier", any(exact_app_upload, test)))]
+            upload: None,
+            #[cfg(all(feature = "ibex-carrier", any(exact_app_download, test)))]
+            download: None,
             waiting: 0,
             #[cfg(feature = "data-actor")]
-            issued: actor::Issued::new(source),
+            issued: actor::Issued::new(sources),
             #[cfg(feature = "data-actor")]
             scope,
             #[cfg(all(feature = "app-modules", feature = "ibex-carrier"))]
@@ -251,7 +338,15 @@ impl Worker {
         if self.waiting != 0 {
             return Ok(());
         }
+        #[cfg(all(feature = "ibex-carrier", any(exact_app_http, test)))]
+        self.http
+            .finish(answers.iter().map(|a| Interim::info(&a.0).ticket));
         let calls = next(self, answers)?;
+        #[cfg(all(feature = "ibex-carrier", any(exact_app_http, test)))]
+        for call in &calls {
+            let ticket = Interim::info(&call.capability).ticket;
+            self.http.issue(ticket, call.capability.clone());
+        }
         #[cfg(feature = "data-actor")]
         self.issued.record(&calls, self.scope.epoch);
         if !calls.is_empty() {
@@ -275,6 +370,11 @@ impl Worker {
     }
 
     fn pump(&mut self, session: &mut Session) -> Result<(), String> {
+        #[cfg(all(feature = "ibex-carrier", any(exact_app_http, test)))]
+        {
+            let engine = &session.engine()?.engine;
+            self.http.retain(|cap| engine.accepts_reply(cap));
+        }
         #[cfg(all(feature = "app-modules", feature = "ibex-carrier"))]
         for work in self.drain_nested() {
             let pending = session.modules.as_mut().ok_or("provider host missing")?;
@@ -366,6 +466,70 @@ pub unsafe extern "C" fn exact_mac_calls_transfer(raw: *mut c_void, session: *mu
     modules.as_ref().is_some_and(|p| !p.inbox.is_empty())
 }
 
+/// # Safety
+/// The owner exclusively borrows a live worker before pumping it. The callbacks live for the
+/// worker's lifetime. The sender borrows the buffers only during preparation. The delegate
+/// serializes events off the worker and waits for resume before reporting any response.
+#[cfg(all(feature = "ibex-carrier", any(exact_app_http, test)))]
+#[no_mangle]
+pub unsafe extern "C" fn exact_http_sender_install(
+    raw: *mut c_void,
+    start: url_session::Start,
+    control: url_session::Control,
+) -> bool {
+    let Some(worker) = raw.cast::<Worker>().as_ref() else {
+        return false;
+    };
+    let sender = url_session::Sender {
+        owner: std::sync::Arc::downgrade(&worker.http),
+        start,
+        control,
+        #[cfg(any(exact_app_upload, test))]
+        upload: worker.upload,
+        #[cfg(any(exact_app_download, test))]
+        download: worker.download.clone(),
+    };
+    worker.requests.send(Request::Configure(sender)).is_ok()
+}
+
+/// Let the sender that is installed next send app files.
+///
+/// # Safety
+/// As for [`exact_http_sender_install`]. The path and the descriptor are borrowed for the call.
+#[cfg(all(feature = "ibex-carrier", any(exact_app_upload, test)))]
+#[no_mangle]
+pub unsafe extern "C" fn exact_http_upload_install(
+    raw: *mut c_void,
+    open: url_session::upload::Open,
+    start: url_session::upload::Start,
+) {
+    if let Some(worker) = raw.cast::<Worker>().as_mut() {
+        worker.upload = Some(url_session::upload::Upload { open, start });
+    }
+}
+
+/// Let the sender that is installed next write replies below `folder`.
+///
+/// # Safety
+/// As for [`exact_http_sender_install`]. The folder is `len` bytes of UTF-8 for the call.
+#[cfg(all(feature = "ibex-carrier", any(exact_app_download, test)))]
+#[no_mangle]
+pub unsafe extern "C" fn exact_http_download_install(
+    raw: *mut c_void,
+    folder: *const u8,
+    len: usize,
+    start: url_session::Start,
+) {
+    if folder.is_null() {
+        return;
+    }
+    let folder = std::str::from_utf8(std::slice::from_raw_parts(folder, len));
+    if let (Some(worker), Ok(folder)) = (raw.cast::<Worker>().as_mut(), folder) {
+        let folder = std::path::Path::new(folder).into();
+        worker.download = Some(url_session::download::Download { folder, start });
+    }
+}
+
 /// Exchange owned application calls. Only the engine thread can redeem the answers.
 ///
 /// # Safety
@@ -374,12 +538,13 @@ pub unsafe extern "C" fn exact_mac_calls_transfer(raw: *mut c_void, session: *mu
 #[cfg(not(feature = "data-actor"))]
 pub unsafe fn exchange_worker_calls(
     raw: *mut c_void,
+    #[cfg(all(feature = "ibex-carrier", any(exact_app_http, test)))] retired: &[u64],
     next: impl FnOnce(Answers) -> Result<Batch, String>,
 ) -> Result<(), String> {
-    raw.cast::<Worker>()
-        .as_mut()
-        .ok_or("missing app worker")?
-        .exchange(|_, answers| next(answers))
+    let worker = raw.cast::<Worker>().as_mut().ok_or("missing app worker")?;
+    #[cfg(all(feature = "ibex-carrier", any(exact_app_http, test)))]
+    worker.http.finish(retired.iter().copied());
+    worker.exchange(|_, answers| next(answers))
 }
 
 /// # Safety
@@ -402,8 +567,7 @@ pub unsafe extern "C" fn exact_mac_calls_start(
         notify,
         release,
     };
-    if plan.is_null()
-        || plan_len == 0
+    if (!cfg!(exact_live_queries) && (plan.is_null() || plan_len == 0))
         || (input_len != 0 && input.is_null())
         || cfg!(feature = "ibex-carrier") != (input_len > 0)
         || cfg!(exact_mac_store) != !library.is_null()
@@ -418,7 +582,7 @@ pub unsafe extern "C" fn exact_mac_calls_start(
             _ => return std::ptr::null_mut(),
         }
     };
-    // Only the script carrier reads the plan, so a store-only worker takes no copy.
+    // Only the script carrier reads the plan.
     let plan = if cfg!(feature = "ibex-carrier") {
         BootBytes::from(slice::from_raw_parts(plan, plan_len))
     } else {
@@ -435,7 +599,7 @@ pub unsafe extern "C" fn exact_mac_calls_start(
         library,
         wake,
         #[cfg(feature = "data-actor")]
-        option_env!("EXACT_DATA_ACTOR").unwrap_or(""),
+        actor::Sources(option_env!("EXACT_DATA_ACTOR").unwrap_or("")),
     )
     .map_or(std::ptr::null_mut(), |worker| {
         Box::into_raw(Box::new(worker)).cast()
@@ -498,7 +662,11 @@ pub unsafe extern "C" fn exact_mac_calls_discard(
 #[no_mangle]
 pub unsafe extern "C" fn exact_mac_calls_close(raw: *mut c_void) {
     if !raw.is_null() {
-        drop(Box::from_raw(raw.cast::<Worker>()));
+        let worker = Box::from_raw(raw.cast::<Worker>());
+        // A concurrent start can briefly own a strong reference during close.
+        #[cfg(all(feature = "ibex-carrier", any(exact_app_http, test)))]
+        worker.http.retain(|_| false);
+        drop(worker);
     }
 }
 

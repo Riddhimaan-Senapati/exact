@@ -66,9 +66,17 @@ pub struct DevSession {
 struct DevCache {
     assets: std::sync::Arc<crate::assets::Cache>,
     app_bundle: exact_js_ts_build::AppBundleCache,
+    surfaces: Option<crate::world::Compile>,
 }
 
 impl DevSession {
+    /// A session whose builds compile the types under `surfaces` in `app.json`.
+    pub fn with_surfaces(compile: crate::world::Compile) -> Self {
+        let mut session = Self::default();
+        session.cache.surfaces = Some(compile);
+        session
+    }
+
     #[cfg(test)]
     pub(crate) fn bundle_builds(&self) -> usize {
         self.cache.app_bundle.builds()
@@ -111,44 +119,20 @@ fn build_cached(
     if let Some(cache) = &mut cache {
         census.asset_cache = Some(std::mem::take(&mut cache.assets));
         census.app_bundle = Some(std::mem::take(&mut cache.app_bundle));
+        census.surfaces = crate::world::Compiler::new(cache.surfaces);
     }
-    let compiled;
-    let checked = match options.app.canonicalize() {
-        Ok(app)
-            if options
-                .fragment
-                .as_ref()
-                .is_none_or(|id| crate::static_pages::valid_root(id)) =>
-        {
-            let entry = app.join("app.contract");
-            match session.compile_path_mapped_with_omissions(&entry, options.development) {
-                Ok(pair) => {
-                    compiled = pair;
-                    Ok(Some(&compiled))
-                }
-                Err(errors) => Err(errors
-                    .into_iter()
-                    .map(|error| {
-                        crate::diagnostic::compiler_refusal(error, &entry, &app, Some(session))
-                    })
-                    .collect()),
-            }
-        }
-        _ => Ok(None),
-    };
-    let result = build_for_checked(
+    let start = Instant::now();
+    let prepared = prepare_for(
         options,
+        &mut census,
         None,
         ColdEntries::Automatic,
         drawing::Transport::Worker,
-        measure,
-        &mut census,
-        checked,
-        &mut |path| {
-            session.record_input_lookup(path);
-            path.canonicalize()
-        },
+        None,
+        Some(session),
+        &mut Path::canonicalize,
     );
+    let result = publish(options, &mut census, measure, start, prepared);
     if let Some(cache) = cache.filter(|_| result.exit_code == 0) {
         cache.assets = census.asset_cache.unwrap_or_default();
         cache.app_bundle = census.app_bundle.unwrap_or_default();
@@ -211,42 +195,33 @@ pub(crate) fn build_for(
     measure: Measure,
     census: &mut census::Census,
 ) -> Envelope {
-    build_for_checked(
+    let start = Instant::now();
+    census.offline = true;
+    census.surfaces = crate::world::Compiler::new(recording.and_then(|r| r.surfaces));
+    let prepared = prepare_for(
         options,
+        census,
         recording,
         cold_entries,
         drawing_transport,
-        measure,
-        census,
-        Ok(None),
+        None,
+        None,
         &mut Path::canonicalize,
-    )
+    );
+    publish(options, census, measure, start, prepared)
 }
 
-fn build_for_checked(
+fn publish(
     options: &Build,
-    recording: Option<&build_record::Recording<'_>>,
-    cold_entries: ColdEntries,
-    drawing_transport: drawing::Transport,
-    measure: Measure,
     census: &mut census::Census,
-    checked: Result<Option<&Compiled>, Vec<exact_diag::Diagnostic>>,
-    resolve: &mut crate::ResolveInput,
+    measure: Measure,
+    start: Instant,
+    prepared: Result<crate::Prepared, Vec<exact_diag::Diagnostic>>,
 ) -> Envelope {
-    let start = Instant::now();
-    let prepared = checked.and_then(|checked| {
-        prepare_for(
-            options,
-            census,
-            recording,
-            cold_entries,
-            drawing_transport,
-            checked,
-            resolve,
-        )
-    });
     let (outcome, hash, wasm) = match prepared {
         Ok(mut prepared) => {
+            #[cfg(test)]
+            crate::unbound_tests::check(&prepared.files);
             match output::publish_recorded(
                 &options.out,
                 prepared.files,
@@ -259,6 +234,10 @@ fn build_for_checked(
                         census.asset_cache = Some(std::sync::Arc::new(prepared.assets));
                     }
                     outcome.result["closure"] = prepared.closure;
+                    if let Some(maps) = prepared.app_source_maps {
+                        outcome.result["app_source_maps"] =
+                            serde_json::Value::Object(maps.into_iter().collect());
+                    }
                     for warning in &prepared.warnings {
                         if warning.id == crate::app_data::types::SKIPPED.name {
                             outcome
@@ -268,15 +247,15 @@ fn build_for_checked(
                     }
                     outcome.findings = prepared.warnings;
                     if !prepared.control_needs.is_empty() {
-                        outcome.text += &control::admission::notes(
+                        outcome.text += &control::large_presses::notes(
                             prepared.control_needs.iter().filter_map(|(file, needs)| {
-                                Some((
-                                    file.as_str(),
-                                    needs.early_input.as_ref()?,
-                                    needs.early_input_source.as_ref(),
-                                ))
+                                Some((file.as_str(), needs.early_presses.as_ref()?))
                             }),
                         );
+                        outcome.text +=
+                            &control::admission::notes(prepared.control_needs.iter().filter_map(
+                                |(file, needs)| Some((file.as_str(), needs.early_input.as_ref()?)),
+                            ));
                         outcome.result["control_needs"] = json!(prepared.control_needs);
                     }
                     if !prepared.layout_warnings.is_empty() {
@@ -289,9 +268,25 @@ fn build_for_checked(
                         outcome.result["static_route_reasons"] =
                             json!(prepared.static_route_reasons);
                     }
+                    if let Some(loading) = &prepared.route_loading {
+                        let carried: Vec<&str> = loading.carried().collect();
+                        if !carried.is_empty() {
+                            outcome.text.push_str(&format!(
+                                "\nOther pages carry the views of: {}. See route_loading in --json",
+                                carried.join(", ")
+                            ));
+                        }
+                        outcome.result["route_loading"] = json!(loading);
+                    }
                     list_hint::attach(&mut outcome.result, &prepared.long_list_hints);
                     if let Some(regions) = prepared.regions {
                         outcome.result["regions"] = regions;
+                    }
+                    if let Some(policies) = prepared.head_policies {
+                        outcome.result["head_policies"] = policies;
+                    }
+                    if prepared.local_workers {
+                        outcome.result["local_workers"] = true.into();
                     }
                     if let Some((policies, worker)) = prepared.reader_policies {
                         if let Some(name) = worker {
@@ -362,22 +357,24 @@ fn build_for_checked(
     )
 }
 
+#[cfg(test)]
 pub(super) fn compile_publication(
     entry: &Path,
     census: &mut census::Census,
 ) -> Result<(exact_plan::Plan, contract::SourceMap), Vec<contract::CompileError>> {
-    compile_publication_warned(entry, census).map(|(plan, map, _)| (plan, map))
+    compile_publication_warned(entry, census, None).map(|(source, _)| source)
 }
 
 pub(super) fn compile_publication_warned(
     entry: &Path,
     census: &mut census::Census,
-) -> Result<(exact_plan::Plan, contract::SourceMap, Vec<String>), Vec<contract::CompileError>> {
+    session: Option<&mut contract::CompileSession>,
+) -> Result<(Compiled, Vec<String>), Vec<contract::CompileError>> {
     let development = census.development;
     #[cfg(test)]
     let development = development || census.seed_release_omissions;
     let mut lowered_warnings = Vec::new();
-    let (plan, map) = match census.compile_session.as_mut() {
+    let source = match session.or(census.compile_session.as_mut()) {
         Some(session) => session.compile_path_mapped_with_omissions_and_warnings(
             entry,
             development,
@@ -389,28 +386,36 @@ pub(super) fn compile_publication_warned(
             &mut lowered_warnings,
         )?,
     };
-    let layout_warnings = lowered_warnings
+    let file = entry
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("app.contract");
+    let (layout, others): (Vec<_>, Vec<_>) = lowered_warnings.into_iter().partition(|w| {
+        matches!(
+            w.id.as_str(),
+            "lower-width-padding" | "lower-visible-ellipsis"
+        )
+    });
+    let mut layout_warnings: Vec<_> = layout
         .into_iter()
-        .filter(|w| w.id == "lower-width-padding")
         .map(|w| {
             format!(
-                "{}:{}:{}: [{}] {}",
-                entry
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("app.contract"),
-                w.span.line,
-                w.span.col,
-                w.id,
-                w.message
+                "{file}:{}:{}: [{}] {}",
+                w.span.line, w.span.col, w.id, w.message
             )
         })
         .collect();
+    if !others.is_empty() {
+        let (n, s) = (others.len(), if others.len() == 1 { "" } else { "s" });
+        layout_warnings.push(format!(
+            "run `exact check web` to read {n} compiler warning{s}"
+        ));
+    }
     #[cfg(test)]
     {
-        census.omitted_records += map.omitted_style_record_count();
+        census.omitted_records += source.1.omitted_style_record_count();
     }
-    Ok((plan, map, layout_warnings))
+    Ok((source, layout_warnings))
 }
 
 #[cfg(test)]

@@ -46,23 +46,43 @@ impl StyleSite {
         kind: crate::layout_seam::LayoutKind,
         body: BodyFont,
         work: &TokenWork,
-        environment: Option<&crate::layout_seam::insets::Insets>,
+        environment: Option<(
+            &crate::layout_seam::insets::Insets,
+            &dyn Fn() -> [Option<i32>; 2],
+        )>,
         borders: Option<BorderGrid>,
     ) -> Result<ComputedStyle, CoreFault> {
-        let safe_area = environment.map(|e| e.values);
+        let rules = self.0.as_ref().map_or(&[][..], |ir| ir.rules.as_slice());
+        let safe_area = environment.map(|(e, _)| e.values);
+        let reader = body;
+        let outer = reader.limited(parent.map_or(0, ComputedStyle::text_limit));
+        #[cfg_attr(not(exact_text_limit), allow(unused_mut))]
+        let mut body = outer;
         let mut style = ComputedStyle::default();
         style.font_size = body.size.units;
-        style.text.precise_size = body.size.precise;
+        style.text.precise_size = body.precise();
         if let Some(p) = parent {
             style.text = p.text;
             style.text.presence &= !8;
             style.direction = p.direction;
             style.font_size = p.font_size;
+            style.system_line = p.system_line;
         }
-        let rules = self.0.as_ref().map_or(&[][..], |ir| ir.rules.as_slice());
         let metadata = kind == crate::layout_seam::LayoutKind::Metadata;
+        let mut declared = 0u128;
         let mut implied = 0u64;
-        if rules.is_empty() && inline.is_empty() {
+        // Translation gives even an unstyled label the initial content box.
+        // Keep the body font and safe area without linking the cascade.
+        if cfg!(exact_text_root) || (rules.is_empty() && inline.is_empty()) {
+            if cfg!(exact_text_root) {
+                if parent.is_some() || !inline.is_empty() {
+                    return Err(CoreFault::InvalidPlan);
+                }
+                if !rules.is_empty() {
+                    style.border_box = false;
+                    implied |= 1 << (StylePropId::BOX_SIZING.0 - 1);
+                }
+            }
             if let Some(p) = parent.filter(|p| p.has_custom_tokens()) {
                 style.tokens = tokens::resolve_tokens(Vec::new(), Some(p), work)?;
             }
@@ -75,7 +95,6 @@ impl StyleSite {
         } else {
             const _: () = assert!((StylePropId::LAST.0 as usize) <= 128);
             let mut winners = [None; StylePropId::LAST.0 as usize];
-            let mut written_mask = 0u128;
             let mut custom = Vec::new();
             let cascade = rules
                 .iter()
@@ -86,7 +105,7 @@ impl StyleSite {
                 if property < 0x8000 {
                     let idx = usize::from(property) - 1;
                     winners[idx] = Some(operand);
-                    written_mask |= 1u128 << idx;
+                    declared |= 1u128 << idx;
                 } else {
                     custom.try_reserve(1)?;
                     custom.push(tokens::declaration(
@@ -103,6 +122,20 @@ impl StyleSite {
                 StyleOperand::Value(v) | StyleOperand::Implied(v) => Some(v),
                 StyleOperand::Var { token, fallback } => style.token(token).or(fallback),
             };
+            // Every size below reads the body, so the box's own limit comes first.
+            #[cfg(exact_text_limit)]
+            if let Some(StyleValue::Keyword(category)) = winners
+                [usize::from(StylePropId::MAX_TEXT_SIZE.0 - 1)]
+            .and_then(|op| resolve(&style, op))
+            .filter(|&v| StylePropId::MAX_TEXT_SIZE.accepts(v))
+            {
+                body = body.limited(category);
+                style.named = column.tracks_body();
+                if parent.is_none() {
+                    style.font_size = body.size.units;
+                    style.text.precise_size = body.precise();
+                }
+            }
             if safe_area.is_some() {
                 let display = winners[usize::from(StylePropId::DISPLAY.0 - 1)]
                     .and_then(|op| resolve(&style, op));
@@ -112,12 +145,42 @@ impl StyleSite {
                 }
                 style.inset_hidden = hidden_here || parent.is_some_and(|p| p.inset_hidden);
             }
+            // Resolve before recording written edges or deferring em lengths. An
+            // authored logical side overrides the box's implied physical default.
+            if cfg!(exact_inline_sides) {
+                use StylePropId as P;
+                let mut logical = declared & P::INLINE_MASK;
+                if logical != 0 {
+                    let direction = match winners[usize::from(P::DIRECTION.0 - 1)]
+                        .and_then(|op| resolve(&style, op))
+                    {
+                        Some(StyleValue::Direction(d)) => d,
+                        _ => style.direction,
+                    };
+                    declared &= !logical;
+                    while logical != 0 {
+                        let i = logical.trailing_zeros() as usize;
+                        logical &= logical - 1;
+                        let edge = P(i as u16 + 1).physical(direction);
+                        let target = usize::from(edge.0 - 1);
+                        // Lowering refuses both kinds of side on one element, so an explicit
+                        // left or right is the place the engine gives a native pane.
+                        if matches!(edge, P::LEFT | P::RIGHT)
+                            && matches!(winners[target], Some(StyleOperand::Value(_)))
+                        {
+                            continue;
+                        }
+                        winners[target] = winners[i];
+                        declared |= 1 << target;
+                    }
+                }
+            }
             let mut named = None;
             let mut shorthand = false;
             let mut relative = 0u128;
             let mut insets_read = 0u16;
             let parent_font = parent.map_or(body.points(), |s| s.text.size(s.font_size));
-            let mut mask = written_mask;
+            let mut mask = declared;
             while mask != 0 {
                 let i = mask.trailing_zeros() as usize;
                 mask &= mask - 1;
@@ -138,13 +201,21 @@ impl StyleSite {
                         relative |= 1 << i;
                         continue;
                     }
-                    let v = if let StyleValue::LengthRamp(id) = v {
+                    let v = if let StyleValue::OverlayWidth(width) = v {
+                        style.overlay_edges |=
+                            1 << prop.border_width_side().ok_or(MalformedStyle)?;
+                        StyleValue::Factor(width)
+                    } else if let StyleValue::LengthRamp(id) = v {
                         style.named = true;
                         StyleValue::Points(column.length(id, body)?.to_bits())
                     } else if let StyleValue::Rem(bits) = v {
-                        style.named = column.tracks_body();
+                        style.named |= column.tracks_body();
                         let resolved = range::em_length(body.points(), f32::from_bits(bits))?;
-                        StyleValue::Points(resolved.to_bits())
+                        if prop.border_width_side().is_some() {
+                            StyleValue::Factor(resolved.to_bits())
+                        } else {
+                            StyleValue::Points(resolved.to_bits())
+                        }
                     } else if let StyleValue::Inset(inset) = v {
                         if style.inset_hidden {
                             continue;
@@ -159,16 +230,11 @@ impl StyleSite {
                         let units = sample[usize::from(inset.edge)]
                             .checked_add(inset.adjustment)
                             .ok_or(CoreFault::IntegerOverflow)?;
-                        let signed = prop.margin_side().is_some()
-                            || prop.scroll_margin()
-                            || matches!(
-                                prop,
-                                StylePropId::TOP
-                                    | StylePropId::RIGHT
-                                    | StylePropId::BOTTOM
-                                    | StylePropId::LEFT
-                            );
-                        StyleValue::Length(if signed { units } else { units.max(0) })
+                        StyleValue::Length(if prop.signed_inset() {
+                            units
+                        } else {
+                            units.max(0)
+                        })
                     } else {
                         v
                     };
@@ -179,9 +245,11 @@ impl StyleSite {
                         _ if prop.font_math()
                             && let Some(input) = v.math_input() =>
                         {
-                            use crate::layout_seam::insets::{FONT_ROOT, FONT_VIEWPORT};
+                            use crate::layout_seam::insets::{FONT_PANE, FONT_ROOT, FONT_VIEWPORT};
                             let font = environment
-                                .and_then(|e| e.font(input, body.points(), parent_font))
+                                .and_then(|(e, pane)| {
+                                    e.font(input, body.points(), parent_font, pane)
+                                })
                                 .ok_or(MalformedStyle)?;
                             if prop == StylePropId::LINE_HEIGHT {
                                 style.apply(
@@ -197,6 +265,9 @@ impl StyleSite {
                             }
                             if font.reads_root {
                                 insets_read |= u16::from(FONT_ROOT);
+                            }
+                            if font.reads_pane {
+                                insets_read |= u16::from(FONT_PANE);
                             }
                             if font.reads_viewport {
                                 insets_read |= u16::from(FONT_VIEWPORT);
@@ -248,7 +319,7 @@ impl StyleSite {
             if insets_read != 0 {
                 style.set_extension(INSETS_READ, StyleValue::Keyword(insets_read))?;
             }
-            if style.grid_columns().is_some() {
+            if style.grid_columns().is_some() || style.grid_rows().is_some() {
                 style.named |= column.tracks_body();
                 style.set_extension(GRID_REM, StyleValue::Points(body.points().to_bits()))?;
             }
@@ -256,24 +327,83 @@ impl StyleSite {
         if metadata {
             style.display = Display::None;
         }
-        style.finish_typography(parent)?;
+        // A link without href gets the browser's button default. A sheet
+        // that resolves to unset still declares alignment and blocks it.
+        const ALIGN: u64 = 1 << (StylePropId::TEXT_ALIGN.0 - 1);
+        if kind == crate::layout_seam::LayoutKind::ButtonBox && declared & u128::from(ALIGN) == 0 {
+            style.apply(StylePropId::TEXT_ALIGN, StyleValue::Keyword(2), 0.)?;
+            implied |= ALIGN;
+        }
+        style.finish_typography(parent, kind)?;
         if parent.and_then(ComputedStyle::interactive) == Some(false)
             && style.interactive().is_none()
         {
             style.set_extension(StylePropId::POINTER_EVENTS, StyleValue::Keyword(0))?;
+        }
+        // A style that is not computed again when the body changes cannot rely on having its size.
+        let at_body = style.named && style.text.size(style.font_size) == reader.points();
+        // A host draws a text without a size row at the reader's size, so a limit sends one.
+        #[cfg(exact_text_limit)]
+        if body != outer {
+            style.text.presence |= 1;
         }
         style.text.author(
             implied,
             style.written,
             kind,
             style.appearance,
+            at_body,
             &mut style.inherits,
         );
+        #[cfg(exact_host_appkit)]
+        if reader.app_selected()
+            && matches!(
+                kind,
+                crate::layout_seam::LayoutKind::Field
+                    | crate::layout_seam::LayoutKind::Select
+                    | crate::layout_seam::LayoutKind::Button
+            )
+        {
+            style.text.presence |= 1;
+        }
         if let Some(p) = parent.filter(|_| style.inherits & INHERITS_COLOR != 0) {
             style.color = p.color;
             style.dark = p.dark;
+            #[cfg(exact_theme_modes)]
+            {
+                style.ink = p.ink;
+            }
+        }
+        if super::ANDROID_IMAGE_SIZES && !kind.is_top_layer() {
+            let definite = style
+                .height
+                .definite_image_height(!matches!(style.position, 2 | 4))
+                .unwrap_or_else(|| {
+                    style.inherits |= super::INHERITS_IMAGE_HEIGHT;
+                    parent.is_none_or(ComputedStyle::has_image_height)
+                });
+            if definite {
+                style.inherits |= super::DEFINITE_IMAGE_HEIGHT;
+            }
         }
         Ok(style)
+    }
+}
+
+impl StyleValue {
+    /// `None` means an in-flow percentage depends on its parent's height.
+    pub fn definite_image_height(self, in_flow: bool) -> Option<bool> {
+        match self {
+            Self::Length(_) | Self::Points(_) => Some(true),
+            Self::Percent(_) if in_flow => None,
+            _ => Some(false),
+        }
+    }
+}
+
+impl ComputedStyle {
+    pub(super) fn has_image_height(&self) -> bool {
+        self.inherits & super::DEFINITE_IMAGE_HEIGHT != 0
     }
 }
 
@@ -282,6 +412,11 @@ impl StyleSite {
 mod tests;
 
 impl ComputedStyle {
+    /// Whether each two boxes of this column have the distance that SwiftUI gives them.
+    pub fn system_gap(&self) -> bool {
+        super::SYSTEM_SPACING && self.gap[0] == StyleValue::SYSTEM_GAP
+    }
+
     /// A single scrolling axis takes precedence over the layout of the children.
     pub fn horizontal_scroll(&self) -> bool {
         // Layout computes visible (0) opposite hidden (1) as auto (3).
@@ -293,6 +428,25 @@ impl ComputedStyle {
         }
     }
 
+    /// Whether a scroll container starts at the right edge of its content and continues to the
+    /// left (CSS Overflow 3 §2.2). Of the reversed containers, only the ones that can scroll count.
+    /// Content that is hidden at the left stays there.
+    pub fn scrolls_left(&self) -> bool {
+        use super::{Direction, FlexDirection};
+        let wraps_back = self.display == Display::Flex
+            && self.flex_direction == FlexDirection::Column
+            && self.wrap == 2;
+        !matches!(self.overflow[0], 1 | 4) && (self.direction == Direction::Rtl) != wraps_back
+    }
+
+    /// Whether both axes clip. Beside `hidden`, the other axis computes to a clipped value
+    /// (CSS Overflow 3 §3.1), and `clip` leaves it as it is.
+    pub fn clips(&self) -> bool {
+        const HIDDEN: u16 = 1;
+        const CLIP: u16 = 4;
+        matches!(self.overflow, [HIDDEN, _] | [_, HIDDEN] | [CLIP, CLIP])
+    }
+
     pub fn justify_items(&self) -> Option<u16> {
         match self.extension(StylePropId::JUSTIFY_ITEMS) {
             Some(StyleValue::Keyword(code)) => Some(code),
@@ -300,9 +454,30 @@ impl ComputedStyle {
         }
     }
 
+    #[inline]
+    pub fn order(&self) -> i32 {
+        match self.extension(StylePropId::ORDER) {
+            Some(StyleValue::Integer(bits)) if cfg!(exact_item_order) => bits as i32,
+            _ => 0,
+        }
+    }
+
     pub fn grid_columns(&self) -> Option<u32> {
-        match self.extension(StylePropId::GRID_COLUMNS) {
-            Some(StyleValue::GridColumns(id)) => Some(id),
+        self.grid_tracks(StylePropId::GRID_COLUMNS)
+    }
+
+    #[inline]
+    pub fn grid_rows(&self) -> Option<u32> {
+        if cfg!(exact_grid_rows) {
+            self.grid_tracks(StylePropId::GRID_ROWS)
+        } else {
+            None
+        }
+    }
+
+    fn grid_tracks(&self, axis: StylePropId) -> Option<u32> {
+        match self.extension(axis) {
+            Some(StyleValue::GridTracks(id)) => Some(id),
             _ => None,
         }
     }

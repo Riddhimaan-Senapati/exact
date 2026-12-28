@@ -6,13 +6,24 @@ use crate::no_std_prelude::*;
 use crate::*;
 use alloc::collections::BinaryHeap;
 
+mod calculations;
+pub(crate) use calculations::{bits, Lengths, Sharing, Use};
 mod children;
+mod deferred;
 pub(crate) use children::Bookmarks;
 pub use children::{ChildAnswers, ChildResume, CompletedChildren, SavedChildren};
+pub(crate) use deferred::Deferred;
 mod observe;
-pub(crate) use observe::{parent_summary_eq, IntrinsicAnswer, ObservedEntry, ObservedNode};
+#[doc(hidden)]
+pub use observe::RENEWED_CHILDREN;
+pub(crate) use observe::{
+    parent_summary_eq, within, Caller, Held, IntrinsicAnswer, Missed, ObservedEntry, ObservedNode,
+    Reads,
+};
+mod pending;
 mod revalidate;
 mod rollback;
+mod standing;
 mod state;
 mod unfinished;
 pub(crate) use unfinished::{finished, in_turn};
@@ -23,7 +34,7 @@ pub struct RevalidationResult {
     /// Diff receipts for every re-laid-out root or short-circuited subtree.
     /// Each `(root, is_layout_root, receipt)` names the root node of that diff;
     /// when `is_layout_root` is `false`, `root`'s own placement in its parent did not change.
-    pub receipts: Vec<(NodeKey, bool, LayoutReceipt)>,
+    pub receipts: Receipts,
     /// The boxes of a layout whose root the turn removed or gave a parent. No
     /// receipt names them: a scene retires each before it applies the receipts.
     pub retired: Vec<SceneKey>,
@@ -34,18 +45,6 @@ pub struct RevalidationResult {
     pub child_questions: u32,
     #[cfg(debug_assertions)]
     pub measured_leaf_questions: u32,
-}
-
-impl RevalidationResult {
-    /// Adds a receipt with `queued` boxes still to revalidate. Each of those yields at
-    /// most one receipt, so the list takes its room with its first receipt and no later
-    /// one moves those before it.
-    fn receive(&mut self, queued: usize, receipt: (NodeKey, bool, LayoutReceipt)) {
-        if self.receipts.len() == self.receipts.capacity() {
-            self.receipts.reserve_exact(queued + 1);
-        }
-        self.receipts.push(receipt);
-    }
 }
 
 type Displaced = (NodeKey, Option<NodeCache>, Option<LeafMemo>);
@@ -95,6 +94,8 @@ pub(crate) enum TxnUndo {
         key: NodeKey,
         old_epoch: Epoch,
     },
+    /// The height of a root's page.
+    Page(NodeKey, Option<Option<LayoutUnit>>),
     Reparent(Box<ReparentUndo>),
     Remove(Box<RemoveUndo>),
     Observed {
@@ -108,17 +109,23 @@ pub(crate) enum TxnUndo {
     },
     AcceptedRoot {
         key: NodeKey,
-        old: Option<(SpaceId, Solver, FragmentId)>,
+        old: Option<Box<(SpaceId, Solver, FragmentId)>>,
     },
     PatchedLive {
         key: NodeKey,
         old: Option<Box<(FragmentId, Vec<NodeKey>)>>,
     },
+    /// The held boundary answers with another fragment than this one, on the same chain.
+    PatchedFragment(NodeKey, FragmentId),
     /// A `PatchedLive` record part of the way through its rollback: the boundary has
     /// its fragment back, and is counted again on as many of these boxes, from the
     /// first, as its entry's chain holds.
     PatchedChain(Box<(NodeKey, Vec<NodeKey>)>),
     AcceptedLegacy(Option<FragmentId>),
+    Calculation(CalcId, Use),
+    Cached(NodeKey),
+    /// A resize of an earlier turn, recorded in this one: it waits again.
+    Recorded(Box<deferred::Resize>),
 }
 
 const _: () = assert!(core::mem::size_of::<TxnUndo>() <= 40);
@@ -139,14 +146,15 @@ impl TxnUndo {
                 }
             }
             TxnUndo::AcceptedRoot {
-                old: Some((s, _, f)),
-                ..
+                old: Some(root), ..
             } => {
+                let (s, _, f) = *root;
                 arena.release_space(s);
                 arena.release(f);
             }
             TxnUndo::PatchedLive { old: Some(old), .. } => arena.release(old.0),
-            TxnUndo::AcceptedLegacy(Some(f)) => arena.release(f),
+            TxnUndo::Recorded(resize) => resize.release(arena),
+            TxnUndo::AcceptedLegacy(Some(f)) | TxnUndo::PatchedFragment(_, f) => arena.release(f),
             _ => {}
         }
     }
@@ -250,17 +258,56 @@ pub(crate) struct TxnState {
     /// parent can take it from cache in this flush with the very same child observations.
     /// A change that goes up a chain adds a box a level: the table grows a page at a
     /// time, and no poll moves what it holds.
-    pub(crate) isolated: crate::pages::Pages<(FragmentId, u64)>,
-    scratch_heap: BinaryHeap<(usize, NodeKey)>,
+    pub(crate) isolated: crate::pages::Pages<u64>,
+    pub(crate) scratch_heap: BinaryHeap<(usize, NodeKey)>,
     scratch_queued: NodeMarks,
+    /// Empty between replays.
+    pub(crate) scratch_answers: Vec<ObservedEntry>,
+    /// A box known to be isolated, if it is the next one read. Its walk to the root is the
+    /// rest of the walk made for the box below it. That box's run wrote no record above
+    /// itself, and the epoch the edit gave this box is read only in the step from below.
+    /// With `true` its height follows the box below, which changed its own: it is not laid
+    /// out alone, and the box above it is next.
+    walked: Option<(NodeKey, bool)>,
+    as_wide: AsWide,
+    /// The charges of the widths asked for `as_wide`.
+    pub(crate) spent_alone: u32,
+    /// A box got another parent in this turn, or lost its own.
+    moved: bool,
+    /// The turn's fragments begin here: each gets the next id, and none is used again.
+    first_made: FragmentId,
+    /// The fragments of the last turn, if a rollback undid it.
+    #[cfg(debug_assertions)]
+    pub(crate) undone: Option<core::ops::Range<FragmentId>>,
+    /// Frames of this turn recorded what they asked while the fast run around them waits.
+    pub(crate) framed: bool,
+    /// The boxes handed over in the turn, each with a layout it got and the run that made that,
+    /// in the order of the layouts.
+    pub(crate) handed_over: Vec<(NodeKey, FragmentId, u64)>,
     /// Transient partial multi-question prefix matches during one revalidation pass.
-    pub(crate) pending_obs: crate::no_std_collections::HashMap<NodeKey, (Epoch, u64, u8)>,
+    pub(crate) pending_obs: pending::PendingQuestions,
+    /// The last run before the turn.
+    pub(crate) run_before: u64,
+}
+
+/// Whether the boxes whose widths were read without records are as wide as before the edit.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum AsWide {
+    /// They are not, or the turn does not ask.
+    #[default]
+    No,
+    /// They are not, up to a box that this one asked. Its climb asks the others once it is here.
+    From(NodeKey),
+    Ask,
+    Yes,
 }
 
 pub(crate) enum Retiring {
     Held(FragmentId),
     Fragment(FragmentId),
     Children(crate::child_list::Released),
+    /// A held boundary, forgotten once the fragment it answered with has been read.
+    Boundary(NodeKey),
 }
 
 impl Retiring {
@@ -299,8 +346,25 @@ impl TxnState {
             self.undo.push(TxnUndo::Remove(removing.undo));
         }
     }
+    /// Whether the turn still has to save the record of `key`, once.
+    fn saves_observed(&mut self, key: NodeKey) -> bool {
+        self.active && !self.inserted(key) && self.observed_saved.insert(key)
+    }
     fn inserted(&self, key: NodeKey) -> bool {
         key.index as usize >= self.initial_slots || self.recycled.contains(&key)
+    }
+    /// The cache of `key` gets an answer that the turn may not record. A rollback has to empty the
+    /// cache: an edit that leaves a text's size changes no epoch above the text, so the answer
+    /// would still hold.
+    pub(crate) fn note_cached(&mut self, key: NodeKey) {
+        if self.active && !self.inserted(key) {
+            self.undo.push(TxnUndo::Cached(key));
+        }
+    }
+    /// Whether a rollback needs the earlier fields of `key`. Not for a box of this turn, unless
+    /// its parent went: that parent comes back with the counts the box gave it then.
+    fn saves_fields(&self, key: NodeKey) -> bool {
+        self.active && (self.moved || !self.inserted(key))
     }
 
     fn mark_dirty(&mut self, node: NodeKey) {
@@ -324,6 +388,13 @@ impl TxnState {
         ] {
             marks.reclaim(arena);
         }
+        self.pending_obs.retire(arena);
+    }
+
+    /// The run that made `layout`, of a box handed over in this turn.
+    pub(crate) fn recorded_at_once(&self, layout: FragmentId) -> Option<u64> {
+        let at = self.handed_over.binary_search_by_key(&layout, |h| h.1);
+        at.ok().map(|at| self.handed_over[at].2)
     }
 
     fn clear(&mut self) {
@@ -340,12 +411,13 @@ impl TxnState {
         if self.scratch_heap.capacity() > KEPT {
             self.scratch_heap = BinaryHeap::new();
         }
-        self.pending_obs.clear();
-        if self.pending_obs.capacity() > KEPT {
-            self.pending_obs = Default::default();
-        }
+        self.pending_obs.clear(KEPT);
         self.legacy_saved = false;
         self.active = false;
+        self.moved = false;
+        self.framed = false;
+        self.handed_over.clear();
+        release_empty(&mut self.handed_over);
         self.turn_begun = false;
         // A revalidation's end and a rollback's beginning gave the table to the arena.
         debug_assert!(self.isolated.is_empty());
@@ -356,6 +428,7 @@ impl TxnState {
 impl crate::job::JobState {
     pub(crate) fn discard_node_caches(&mut self, key: NodeKey) {
         self.leaf_memos.remove(&key);
+        self.declined.remove(&key);
         // A flex or grid item's anonymous text box has no removal record of its own.
         for node in [key, key.anonymous_text()] {
             self.caches.remove(&node);
@@ -375,6 +448,7 @@ impl LayoutJob {
             self.writes = alloc::collections::VecDeque::new();
         }
         self.state.txn.clear();
+        self.state.txn.run_before = self.state.pass_serial;
         self.tree.clear_shared_dependencies();
         if let Some(table) = &mut self.tree.leaves {
             table.clear_saved(KEPT);
@@ -388,35 +462,60 @@ impl LayoutJob {
     }
     pub fn intern_calc(&mut self, expr: CalcExpression) -> CalcId {
         finished!(self, "intern_calc", "turn", "batch of writes", "layout");
-        for (i, existing) in self.tree.calc.expressions.iter().enumerate() {
-            if existing.px.to_bits() == expr.px.to_bits()
-                && existing.fraction.to_bits() == expr.fraction.to_bits()
-                && existing.percent == expr.percent
-            {
-                return CalcId(i as u32);
+        let added = self.tree.calc.insert(expr);
+        self.interned(added)
+    }
+
+    /// Adds `added` to a length, whose own pixels count as no less than `least`. `auto` counts
+    /// as none, and a sizing keyword stays as it is.
+    pub fn add_length(
+        &mut self,
+        value: LengthValue,
+        added: LayoutUnit,
+        least: LayoutUnit,
+    ) -> LengthValue {
+        finished!(self, "add_length", "turn", "batch of writes", "layout");
+        let calc = &self.tree.calc;
+        let own = match value {
+            _ if added == LayoutUnit::ZERO => return value,
+            LengthValue::Px(_) => resolve_length(value, None, calc).ok().flatten(),
+            LengthValue::Calc(id) if calc.get(id).fraction.is_infinite() => {
+                let sum = self.tree.calc.add_to_comparison(id, added, least);
+                return LengthValue::Calc(self.interned(sum));
             }
+            _ => None,
+        };
+        let mut sum = match value.sum(calc) {
+            Some(sum) => sum,
+            None if value.is_auto() => CalcExpression::default(),
+            None => return value,
+        };
+        sum.px = own.map_or(sum.px, |own| own.max(least).to_f64()) + added.to_f64();
+        // Single precision holds no 1/64 px from 262,144 px on.
+        match LengthValue::Px(sum.px as f32) {
+            px if px.sum(calc) == Some(sum) => px,
+            _ => LengthValue::Calc(self.intern_calc(sum)),
         }
-        self.tree.calc.insert(expr)
     }
 
     /// Intern a general CSS calculation or comparison tree (`min()`, `max()`, `clamp()`).
     pub fn intern_calc_value(&mut self, value: crate::CalcValue) -> CalcId {
         finished!(self, "intern_calc", "turn", "batch of writes", "layout");
-        self.tree.calc.insert_value(value)
+        let added = self.tree.calc.insert_value(value);
+        self.interned(added)
     }
 }
 
-impl<T: LayoutTree> LayoutJob<T> {
-    pub(crate) fn save_observed_for_txn(&mut self, key: NodeKey) {
-        if !self.state.txn.active
-            || self.state.txn.inserted(key)
-            || !self.state.txn.observed_saved.insert(key)
-        {
-            return;
+impl crate::job::JobState {
+    /// Whether this is the first time in the turn.
+    pub(crate) fn save_observed_for_txn(&mut self, key: NodeKey) -> bool {
+        if !self.txn.saves_observed(key) {
+            return false;
         }
-        let obs = self.state.caches.observation(&key);
-        let old = obs.map(|o| Box::new(o.clone_retaining(&self.state.arena)));
-        self.state.txn.undo.push(TxnUndo::Observed { key, old });
+        let obs = self.caches.observation(&key);
+        let old = obs.map(|o| Box::new(o.clone_retaining(&self.arena)));
+        self.txn.undo.push(TxnUndo::Observed { key, old });
+        true
     }
 }
 
@@ -433,7 +532,7 @@ impl LayoutJob {
             .map(|(s, sol, f)| {
                 self.state.arena.retain_space(s);
                 self.state.arena.retain(f);
-                (s, sol, f)
+                Box::new((s, sol, f))
             });
         self.state.txn.undo.push(TxnUndo::AcceptedRoot { key, old });
     }
@@ -460,13 +559,17 @@ impl LayoutJob {
         mut parent: Option<NodeKey>,
         slices: &LayoutCheckpoints,
     ) {
-        self.save_patched_for_txn(node);
         self.state.arena.retain(frag);
-        if let Some((old_f, _)) = self.state.patched_live.get_mut(&node) {
-            let prev = core::mem::replace(old_f, frag);
-            self.state.arena.release(prev);
+        if let Some((live, _)) = self.state.patched_live.get_mut(&node) {
+            let undo = TxnUndo::PatchedFragment(node, core::mem::replace(live, frag));
+            let txn = &mut self.state.txn;
+            match txn.active && !txn.patched_saved.contains(&node) {
+                true => txn.undo.push(undo),
+                false => undo.release(&self.state.arena),
+            }
             return;
         }
+        self.save_patched_for_txn(node);
         self.state.patched_live.insert(
             node,
             (frag, Vec::with_capacity(usize::from(parent.is_some()) * 8)),
@@ -492,27 +595,18 @@ impl LayoutJob {
         }
     }
 
-    /// Forgets the fragment a held boundary answered with, once the boundary is
-    /// counted on no box.
-    pub(super) fn forget_patched(&mut self, key: NodeKey) {
-        if let Some((fragment, chain)) = self.state.patched_live.remove(&key) {
-            debug_assert!(chain.is_empty());
-            self.state.arena.release(fragment);
-        }
-    }
-
-    /// Takes the boundary `key` off `LEVELS` more of the boxes it is counted on, from
-    /// the top of its chain; whether it is counted on none. A box leaves the chain as
-    /// its count is taken back, so the entry holds the boxes still counted at every
-    /// return.
-    pub(super) fn uncount_chain(&mut self, key: NodeKey) -> bool {
+    /// Takes the held boundary `key` off `LEVELS` more of the boxes it is counted on, from
+    /// the top of its chain, and forgets it once it is counted on none; whether it is
+    /// forgotten. A box leaves the chain as its count is taken back, so the entry holds
+    /// the boxes still counted at every return.
+    pub(super) fn forget_patched(&mut self, key: NodeKey) -> bool {
         let state = &mut self.state;
         let Some((_, chain)) = state.patched_live.get_mut(&key) else {
             return true;
         };
         for _ in 0..LEVELS {
             let Some(above) = chain.pop() else {
-                return true;
+                break;
             };
             if let Some(count) = state.patched_above.get_mut(&above) {
                 *count -= 1;
@@ -521,7 +615,12 @@ impl LayoutJob {
                 }
             }
         }
-        chain.is_empty()
+        if !chain.is_empty() {
+            return false;
+        }
+        let (fragment, _) = state.patched_live.remove(&key).expect("read above");
+        state.arena.release(fragment);
+        true
     }
 
     async fn consume_patched_live(&mut self, consumed: Vec<NodeKey>, slices: &LayoutCheckpoints) {
@@ -531,10 +630,9 @@ impl LayoutJob {
             }
             if self.state.patched_live.contains_key(&key) {
                 self.save_patched_for_txn(key);
-                while !self.uncount_chain(key) {
+                while !self.forget_patched(key) {
                     slices.charge().await;
                 }
-                self.forget_patched(key);
             }
         }
     }
@@ -555,10 +653,25 @@ impl LayoutJob {
 
     fn ensure_txn_turn(&mut self) {
         if !self.state.txn.turn_begun || self.state.txn.flushed_since_turn {
-            self.tree.begin_turn();
+            let turn = self.tree.begin_turn();
+            self.state.memos_from = self.state.memos_from.min(turn);
             self.state.txn.turn_begun = true;
             self.state.txn.flushed_since_turn = false;
         }
+    }
+
+    /// Before the turn's edit of a box below a root.
+    fn begin_edit(&mut self) {
+        self.state.placed.get_mut().clear();
+        self.asking().apply_waiting();
+        self.ensure_txn_turn();
+    }
+
+    /// The same, where the edit changes what `node` holds and no other box.
+    fn begin_edit_in(&mut self, node: NodeKey) {
+        self.state.placed.get_mut().clear();
+        self.asking().write_around(node);
+        self.ensure_txn_turn();
     }
 
     /// Begin a transactional turn. All `txn_*` mutations and `txn_revalidate_roots`
@@ -566,11 +679,17 @@ impl LayoutJob {
     pub fn begin_txn(&mut self) {
         finished!(self, "begin_txn", "layout");
         self.cancel();
+        self.settle();
+        #[cfg(debug_assertions)]
+        self.assert_no_undone_layout();
+        self.state.refused = None;
+        self.state.txn.run_before = self.state.pass_serial;
         self.state.txn.active = true;
         self.state.txn.turn_begun = false;
         self.state.txn.flushed_since_turn = false;
         self.state.txn.calculations = self.tree.calc.expressions.len();
         self.state.txn.initial_slots = self.tree.slot_count();
+        self.state.txn.first_made = self.state.arena.next_id();
     }
 
     /// Report every box of an accepted layout whose root is one no longer, reading
@@ -591,31 +710,18 @@ impl LayoutJob {
             Some(Retiring::Held(root)) => self.state.arena.release(root),
             Some(_) if !report => (),
             Some(Retiring::Fragment(id)) => {
-                let mut inline_ids = [None; 4];
-                let mut inline_len = 0usize;
-                let (key, children) = self.state.arena.with(id, |fragment| {
-                    let children = if let Some(slice) = fragment.children.inline_slice() {
-                        for (dst, child) in inline_ids.iter_mut().zip(slice.iter()) {
-                            *dst = Some(child.fragment);
-                            inline_len += 1;
-                        }
-                        None
-                    } else {
-                        (!fragment.children.is_empty())
-                            .then(|| Retiring::Children(fragment.children.released()))
-                    };
-                    ((fragment.node, fragment.index), children)
+                let (key, inline, chunks) = self.state.arena.with(id, |f| {
+                    let inline = f.children.inline_slice();
+                    let ids = inline.unwrap_or_default();
+                    let ids: [_; 4] = core::array::from_fn(|i| Some(ids.get(i)?.fragment));
+                    let chunked = inline.is_none() && !f.children.is_empty();
+                    let chunks = chunked.then(|| Retiring::Children(f.children.released()));
+                    ((f.node, f.index), ids, chunks)
                 });
                 self.state.txn.retired.push(key);
-                if let Some(children) = children {
-                    self.state.txn.retiring.push(children);
-                } else {
-                    for frag in inline_ids[..inline_len].iter().flatten().copied() {
-                        let node = self.state.arena.with(frag, |f| f.node);
-                        let live = self.state.patched_live.get(&node).map(|&(live, _)| live);
-                        let next = Retiring::Fragment(live.unwrap_or(frag));
-                        self.state.txn.retiring.push(next);
-                    }
+                self.state.txn.retiring.extend(chunks);
+                for child in inline.into_iter().flatten() {
+                    self.retire_child(child);
                 }
             }
             Some(Retiring::Children(mut children)) => {
@@ -626,14 +732,29 @@ impl LayoutJob {
                     self.state.txn.retiring.push(Retiring::Children(children));
                 }
                 for child in chunk.iter() {
-                    let node = self.state.arena.with(child.fragment, |f| f.node);
-                    let live = self.state.patched_live.get(&node).map(|&(live, _)| live);
-                    let next = Retiring::Fragment(live.unwrap_or(child.fragment));
-                    self.state.txn.retiring.push(next);
+                    self.retire_child(child.fragment);
+                }
+            }
+            Some(Retiring::Boundary(key)) => {
+                self.save_patched_for_txn(key);
+                if !self.forget_patched(key) {
+                    self.state.txn.retiring.push(Retiring::Boundary(key));
                 }
             }
         }
         true
+    }
+
+    /// Queues a child of a retired fragment. A box moved to another root is laid out
+    /// there from nothing, so what a boundary of the retired layout held must not be
+    /// compared with it.
+    fn retire_child(&mut self, mut fragment: FragmentId) {
+        let node = self.state.arena.with(fragment, |f| f.node);
+        if let Some(&(live, _)) = self.state.patched_live.get(&node) {
+            fragment = live;
+            self.state.txn.retiring.push(Retiring::Boundary(node));
+        }
+        self.state.txn.retiring.push(Retiring::Fragment(fragment));
     }
 
     pub fn txn_insert(&mut self, parent: Option<NodeKey>, style: BoxStyle) -> NodeKey {
@@ -648,7 +769,8 @@ impl LayoutJob {
         style: alloc::rc::Rc<BoxStyle>,
     ) -> NodeKey {
         in_turn!(self, "txn_insert");
-        self.ensure_txn_turn();
+        self.begin_edit();
+        self.use_calculations(|_, count| count(Use::Attached, Lengths::Box(&style)));
         let grew_slots = self.tree.will_grow_slots();
         let (undo_parent, undo_parent_epoch) = match parent {
             Some(p) => {
@@ -699,7 +821,7 @@ impl LayoutJob {
     }
 
     fn save_fields(&mut self, key: NodeKey, touches_parent: bool) {
-        if !self.state.txn.active || self.state.txn.inserted(key) {
+        if !self.state.txn.saves_fields(key) {
             return;
         }
         let parent_epoch = if touches_parent {
@@ -721,6 +843,10 @@ impl LayoutJob {
             return;
         }
         in_turn!(self, "txn_set_style");
+        self.state.placed.get_mut().clear();
+        if self.state.deferred.waiting.iter().all(|r| r.root != key) {
+            self.asking().apply_waiting();
+        }
         let observed = self.state.caches.observation(&key);
         let placed_by = observed.and_then(|o| o.parent());
         let prev_size = observed
@@ -730,6 +856,24 @@ impl LayoutJob {
         self.state
             .bookmarks
             .restyle(&self.state.arena, &self.tree, key, &style);
+        self.use_calculations(|tree, count| {
+            count(Use::Attached, Lengths::Box(&style));
+            count(Use::Detached, Lengths::Box(tree.style(key)));
+        });
+        // An item with new lines or spans can move the others and change the implicit tracks, and
+        // one with a new alignment can take or leave the grid's baseline. Its grid counts as
+        // restyled, so that no patch keeps the cells and baselines of its earlier layout.
+        let in_grid = |s: &BoxStyle| (s.grid_item.placement, s.grid_item.align_self, s.align_self);
+        if in_grid(self.tree.style(key)) != in_grid(&style) {
+            if let Some(grid) = self.tree.parent(key) {
+                self.save_fields(grid, false);
+                self.tree.touch_style(grid);
+            }
+        }
+        if style.display == Display::None {
+            self.leaves_containing_blocks(key);
+        }
+        let shown = self.tree.style(key).display == Display::None && style.display != Display::None;
         self.save_fields(key, true);
         let txn = &mut self.state.txn;
         let change = self.tree.set_shared_style_inner(
@@ -760,6 +904,10 @@ impl LayoutJob {
                 }
             }
         }
+        // The page's height can have changed while the box was hidden.
+        if shown {
+            self.mark_page_readers(key);
+        }
     }
 
     pub fn txn_set_leaf(&mut self, key: NodeKey, source: Option<alloc::rc::Rc<dyn MeasureLeaf>>) {
@@ -767,9 +915,12 @@ impl LayoutJob {
         if !self.tree.has_source(key, source.as_ref()) {
             in_turn!(self, "txn_set_leaf");
         }
+        self.begin_edit_in(key);
         self.state.bookmarks.remove(&self.state.arena, &key);
-        self.state.leaf_memos.remove(&key);
-        self.ensure_txn_turn();
+        // Its epoch tells it from the memo of the new source: see `keeps_widths`.
+        if self.tree.epoch(key) == self.tree.turn() {
+            self.state.leaf_memos.remove(&key);
+        }
         // Replacing a source can withdraw the guarantee under which flex reused
         // its natural answer as final. Its parent must establish a new contract.
         let prior = self.tree.measured_leaf(key);
@@ -807,10 +958,14 @@ impl LayoutJob {
             return;
         }
         in_turn!(self, "txn_set_text_style");
+        self.begin_edit_in(key);
+        self.use_calculations(|tree, count| {
+            count(Use::Attached, Lengths::Text(&style));
+            count(Use::Detached, Lengths::Text(tree.text_style(key)));
+        });
         self.state.bookmarks.remove(&self.state.arena, &key);
         self.state.leaf_memos.remove(&key);
-        self.ensure_txn_turn();
-        if self.state.txn.active && !self.state.txn.inserted(key) {
+        if self.state.txn.saves_fields(key) {
             if !self.tree.has_measured_leaf(key) {
                 self.state.txn.undo.push(TxnUndo::TextField {
                     key,
@@ -833,9 +988,9 @@ impl LayoutJob {
             return;
         }
         in_turn!(self, "txn_set_paragraph_limit");
+        self.begin_edit_in(key);
         self.state.bookmarks.remove(&self.state.arena, &key);
         self.state.leaf_memos.remove(&key);
-        self.ensure_txn_turn();
         if self.state.txn.active && !self.state.txn.inserted(key) {
             self.state.txn.undo.push(TxnUndo::TextField {
                 key,
@@ -853,10 +1008,10 @@ impl LayoutJob {
             return;
         }
         in_turn!(self, "txn_set_text");
+        self.begin_edit_in(key);
         self.state.bookmarks.remove(&self.state.arena, &key);
         self.state.leaf_memos.remove(&key);
-        self.ensure_txn_turn();
-        if self.state.txn.active && !self.state.txn.inserted(key) {
+        if self.state.txn.saves_fields(key) {
             self.state.txn.undo.push(TxnUndo::TextField {
                 key,
                 field: crate::style::TextFieldUndo::Text(self.tree.stored_text(key)),
@@ -871,7 +1026,7 @@ impl LayoutJob {
 
     pub fn txn_reparent(&mut self, key: NodeKey, parent: NodeKey, index: usize) {
         in_turn!(self, "txn_reparent");
-        self.ensure_txn_turn();
+        self.begin_edit();
         let old_parent = self.tree.parent(key);
         let old_index = self.tree.child_index(key);
         if let (Some(old), Some(i)) = (old_parent, old_index) {
@@ -887,7 +1042,13 @@ impl LayoutJob {
             }
         }
         if old_parent != Some(parent) {
-            self.forget_parent_run(key);
+            self.state.txn.moved = true;
+            // Another root may record its layouts, and it would reuse these answers.
+            if !self.state.deferred.roots.is_empty() {
+                self.drop_answers_below(key);
+            }
+            self.forget_parent_run(key, old_parent);
+            self.leaves_containing_blocks(key);
             if let Some(mark) = self.state.bookmarks.get_mut(&parent) {
                 mark.changed(index, usize::MAX);
             }
@@ -926,6 +1087,10 @@ impl LayoutJob {
                 self.state.txn.mark_dirty(op);
             }
         }
+        // The new page can have another height.
+        if old_parent != Some(parent) {
+            self.mark_page_readers(key);
+        }
     }
 
     /// Takes `key` out of the tree; its children stay as boxes without a parent once
@@ -934,7 +1099,11 @@ impl LayoutJob {
     /// no call that removes one and runs to completion (LLP 1186 §3.3).
     pub fn txn_remove_begin(&mut self, key: NodeKey) {
         in_turn!(self, "txn_remove_begin");
-        self.ensure_txn_turn();
+        self.begin_edit();
+        self.use_calculations(|tree, count| {
+            count(Use::Detached, Lengths::Box(tree.style(key)));
+            count(Use::Detached, Lengths::Text(tree.text_style(key)));
+        });
         let parent = self.tree.parent(key);
         let mut crossed = Vec::new();
         let removed = self
@@ -971,6 +1140,7 @@ impl LayoutJob {
             return true;
         };
         for &c in self.tree.orphan_children(&mut removing.undo.removed) {
+            self.state.txn.moved = true;
             self.state.txn.mark_dirty(c);
         }
         if !removing.undo.removed.orphaned() {
@@ -1000,9 +1170,24 @@ impl LayoutJob {
 
     pub fn mark_dirty(&mut self, key: NodeKey) {
         finished!(self, "mark_dirty", "turn");
+        self.mark_dirty_unchecked(key);
+    }
+
+    /// `mark_dirty` in a revalidation too.
+    fn mark_dirty_unchecked(&mut self, key: NodeKey) {
+        self.asking().apply_waiting();
         self.state.bookmarks.remove(&self.state.arena, &key);
         self.child_changed(key);
         self.state.txn.mark_dirty(key);
+    }
+
+    /// Marks what reads the height of the page in `root`.
+    #[cold]
+    #[inline(never)]
+    fn mark_page_readers(&mut self, root: NodeKey) {
+        for node in self.tree.page_readers(root) {
+            self.mark_dirty_unchecked(node);
+        }
     }
 
     fn touch_local_with_undo(&mut self, key: NodeKey) {
@@ -1017,262 +1202,4 @@ impl LayoutJob {
     }
 }
 
-impl LayoutJob {
-    /// Run a single isolated question on `node` (preserving `space.layout_root`) without
-    /// updating `self.state.accepted` or running `ReceiptDiffJob`.
-    async fn run_isolated(
-        &mut self,
-        node: NodeKey,
-        solver: Solver,
-        kind: QuestionKind,
-        slices: &LayoutCheckpoints,
-        counts: &mut RevalidationResult,
-    ) -> Result<FrameAnswer, LayoutRefusal> {
-        self.state.last_root_run_serial = 0;
-        let mut work = self.state.work();
-        work.preserve_layout_root = true;
-        work.record_observations = true;
-        let root_q = Question { solver, node, kind };
-        if self.state.bookmarks.get(&node).is_some()
-            && !self.tree.style(node).display.is_grid_lanes()
-        {
-            self.ask(&mut work, root_q, None)?;
-        } else {
-            work.pending_ask = Some(root_q);
-        }
-        self.state.current = Some(work);
-        slices
-            .advance(|budget| {
-                let before = budget.spent;
-                let answer = self.step_until_answer(budget, counts);
-                counts.spent = counts.spent.saturating_add(budget.spent - before);
-                answer.transpose()
-            })
-            .await
-    }
-
-    /// Step an isolated `Work` until its root stack finishes and yields `FrameAnswer`.
-    fn step_until_answer(
-        &mut self,
-        budget: &mut Budget,
-        counts: &mut RevalidationResult,
-    ) -> Result<Option<FrameAnswer>, LayoutRefusal> {
-        while budget.remaining > 0 {
-            let Some(w) = self.state.current.as_mut() else {
-                return Err(LayoutRefusal::UnsupportedSpace);
-            };
-            if w.pending_ask.is_some() {
-                let mut w = self.state.current.take().unwrap();
-                let q = w.pending_ask.take().unwrap();
-                if let Err(e) = self.ask(&mut w, q, Some(budget)) {
-                    self.state.retire(w);
-                    return Err(e);
-                }
-                let (cold_q, cold_leaf) = w.cold_obs.take_counts();
-                if cold_q != 0 {
-                    counts.child_questions = counts.child_questions.saturating_add(cold_q);
-                    #[cfg(debug_assertions)]
-                    {
-                        budget.layout_work.child_questions =
-                            budget.layout_work.child_questions.saturating_add(cold_q);
-                        counts.measured_leaf_questions =
-                            counts.measured_leaf_questions.saturating_add(cold_leaf);
-                    }
-                    #[cfg(not(debug_assertions))]
-                    let _ = cold_leaf;
-                }
-                if w.stack.is_empty() {
-                    let ans = w.answer.take().expect("isolated question answered")?;
-                    self.state.recycle_work(w);
-                    return Ok(Some(ans));
-                }
-                self.state.current = Some(w);
-                continue;
-            }
-            if w.stack.is_empty() {
-                let mut w = self.state.current.take().unwrap();
-                let ans = w.answer.take().expect("isolated question answered")?;
-                self.state.recycle_work(w);
-                return Ok(Some(ans));
-            }
-            // A frame that waits for what its box saved takes a charge for each part read.
-            if w.resuming.get_mut().is_some() {
-                let mut w = self.state.current.take().unwrap();
-                budget.charge(1);
-                self.state.enter(&self.tree, &mut w);
-                self.state.current = Some(w);
-                continue;
-            }
-            let next = self.state.step_frame(&self.tree, budget);
-            match next {
-                FrameStep::Continue => {}
-                FrameStep::Ask(q) => {
-                    counts.child_questions = counts.child_questions.saturating_add(1);
-                    #[cfg(debug_assertions)]
-                    {
-                        budget.layout_work.child_questions += 1;
-                        counts.measured_leaf_questions +=
-                            u32::from(self.tree.has_measured_leaf(q.node));
-                    }
-                    // Consume the previous answer now, even if the next question
-                    // has to wait for a fresh budget.
-                    let w = self.state.current.as_mut().unwrap();
-                    w.clear_answer(&self.state.arena);
-                    w.pending_ask = Some(q);
-                }
-                FrameStep::Refuse(error) => {
-                    let w = self.state.current.take().unwrap();
-                    self.state.retire(w);
-                    return Err(error);
-                }
-                FrameStep::Shape(inputs) => {
-                    let mut w = self.state.current.take().unwrap();
-                    if self.shape_sync(&mut w, inputs) {
-                        self.state.current = Some(w);
-                    } else {
-                        self.state.retire(w);
-                        return Err(LayoutRefusal::UnlinkedSolver("shaping"));
-                    }
-                }
-                FrameStep::Finish(mut answer) => {
-                    let mut w = self.state.current.take().unwrap();
-                    w.clear_answer(&self.state.arena);
-                    let frame = w.stack.pop().unwrap();
-                    let cache = self.state.caches.cache_for(&self.state.arena, frame.node);
-                    let mut provisional = frame.provisional;
-                    let mut proof = None;
-                    match (answer, frame.input) {
-                        (FrameAnswer::Layout(id), CacheInput::Box(kind, space, epoch)) => {
-                            let id = if provisional.is_none() {
-                                let (f_proof, f_prov) = cache.store_finished(
-                                    frame.solver_id,
-                                    kind,
-                                    id,
-                                    space,
-                                    epoch,
-                                    false,
-                                );
-                                proof = Some(f_proof);
-                                provisional = f_prov;
-                                id
-                            } else {
-                                let (f_proof, f_prov, updated) = Self::finish_provisional(
-                                    &self.state.arena,
-                                    cache,
-                                    frame.solver_id,
-                                    kind,
-                                    id,
-                                    space,
-                                    epoch,
-                                    provisional,
-                                    false,
-                                );
-                                proof = Some(f_proof);
-                                provisional = f_prov;
-                                answer = updated;
-                                let FrameAnswer::Layout(id) = updated else {
-                                    unreachable!()
-                                };
-                                id
-                            };
-                            frame.finished_children(
-                                &mut self.state.bookmarks,
-                                &self.state.arena,
-                                id,
-                            );
-                            if w.stack.is_empty() {
-                                self.state.last_root_run_serial = frame.run_serial;
-                            }
-                        }
-                        (FrameAnswer::Intrinsic(s), CacheInput::Intrinsic(k)) => {
-                            if provisional.is_none() {
-                                cache.store_intrinsic(frame.solver_id, k, s);
-                            }
-                        }
-                        _ => panic!("solver answered a different question"),
-                    }
-                    if !w.stack.is_empty() {
-                        self.record_observation(
-                            frame.caller,
-                            frame.node,
-                            frame.solver_id,
-                            frame.input,
-                            answer,
-                            Some(frame.run_serial),
-                        );
-                    }
-                    if let Some(parent) = w.stack.last_mut() {
-                        parent.provisional = parent.provisional.max(provisional);
-                    }
-                    if frame.poolable {
-                        w.recycle_frame(frame.solver_id, frame.solver);
-                    }
-                    if w.stack.is_empty() {
-                        self.state.recycle_work(w);
-                        return Ok(Some(answer));
-                    }
-                    w.answer = Some(Ok(answer));
-                    w.answer_proof = proof;
-                    self.state.current = Some(w);
-                }
-            }
-        }
-        Ok(None)
-    }
-
-    async fn depth_of(&self, mut node: NodeKey, slices: &LayoutCheckpoints) -> usize {
-        let mut depth = 0usize;
-        while let Some(p) = self.tree.parent(node) {
-            depth += 1;
-            node = p;
-            if depth % LEVELS == 0 {
-                slices.charge().await;
-            }
-        }
-        depth
-    }
-
-    /// Mark every box above a boundary that held. The walk does not stop at a marked
-    /// box: a box asked since its mark is unmarked while boxes above it still are.
-    async fn mark_patched_ancestors(
-        &mut self,
-        child: NodeKey,
-        mut node: Option<NodeKey>,
-        slices: &LayoutCheckpoints,
-    ) {
-        // The overlay looks the parent's bookmark up, once.
-        if let (Some(parent), Some(i)) = (node, self.tree.child_index(child)) {
-            self.state.bookmarks.overlay(&parent, i);
-        }
-        let mut walked = 0;
-        while let Some(id) = node {
-            self.child_changed(id);
-            let Some(obs) = self.state.caches.observation(&id) else {
-                break;
-            };
-            node = obs.parent();
-            if !obs.has_patched_descendant {
-                self.save_observed_for_txn(id);
-                self.state.any_patched_descendant = true;
-                self.state
-                    .caches
-                    .observation_mut(&id)
-                    .unwrap()
-                    .has_patched_descendant = true;
-            }
-            walked += 1;
-            if walked % LEVELS == 0 {
-                slices.charge().await;
-            }
-        }
-    }
-
-    /// Read the currently accepted fragment for `node` (works for both layout roots and
-    /// short-circuited subtrees). Public for tests.
-    pub fn accepted_fragment(&self, node: NodeKey) -> Option<FragmentId> {
-        self.state
-            .caches
-            .observation(&node)
-            .and_then(|o| o.accepted())
-    }
-}
+mod layout_job;

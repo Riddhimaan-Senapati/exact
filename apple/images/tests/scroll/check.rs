@@ -133,7 +133,7 @@ impl Host {
         unsafe { &mut *self.0.cast::<ImageSession>() }
     }
 
-    fn publish(&mut self) {
+    fn take(&mut self) -> Acknowledgement {
         let raw = unsafe { exact_images_take(self.0) };
         assert!(!raw.is_null(), "expected a new publication");
         let revision = unsafe { Box::from_raw(raw.cast::<Revision>()) };
@@ -141,12 +141,16 @@ impl Host {
         assert!(!shown.is_null());
         unsafe { captured::exact_shown_identity_release(shown) };
         let h = revision.header;
-        assert!(unsafe {
-            exact_images_acknowledge(
-                self.0,
-                &Acknowledgement::new(h.session, h.revision, h.generation),
-            )
-        });
+        Acknowledgement::new(h.session, h.revision, h.generation)
+    }
+
+    fn acknowledge(&mut self, ack: Acknowledgement) {
+        assert!(unsafe { exact_images_acknowledge(self.0, &ack) });
+    }
+
+    fn publish(&mut self) {
+        let ack = self.take();
+        self.acknowledge(ack);
     }
 
     fn target(&mut self, name: &str) -> Target {
@@ -207,23 +211,278 @@ impl Host {
 }
 
 #[test]
-fn a_tint_edit_alone_publishes_one_acknowledged_image_frame() {
+fn the_image_snapshot_exports_the_shelf_margin() {
+    unsafe extern "C" {
+        fn exact_images_snapshot_scroll_clip(
+            raw: *const c_void,
+            node: u32,
+        ) -> *const scene::ScrollClip;
+    }
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    scroll height=120 overflow-x="scroll" overflow-y="hidden" -exact-scroll-clip-margin=8:
+      image "symbol:star" alt="" width=500 height=120
+"#,
+    )
+    .unwrap();
+    let mut engine = engine_for(&plan.encode()).unwrap();
+    engine.open("/").unwrap();
+    let mut images = ImageScene::new(SESSION).unwrap();
+    let revision = images.take(&mut engine).unwrap().unwrap();
+    let mut held = snapshot::Held::default();
+    held.scene.apply(&revision).unwrap();
+    let node = held.scene.tables().roots[0];
+    let raw = std::ptr::from_ref(&held).cast();
+    unsafe {
+        let row = exact_images_snapshot_scroll_clip(raw, node)
+            .as_ref()
+            .unwrap();
+        assert_eq!((row.node, row.x, row.y), (node, 0., 8.));
+        assert!(exact_images_snapshot_scroll_clip(raw, u32::MAX).is_null());
+    }
+}
+
+#[test]
+fn safe_area_changes_reuse_the_core_projection_for_images() {
+    for rows in [8, 512] {
+        let source = format!(
+            r#"component App:
+  view:
+    column width="100%" height="100%" box-sizing="border-box" padding-top="env(safe-area-inset-top)":
+      scroll height=100 testId="port" flex-shrink=0:
+        image "symbol:star" width=16 height=16
+        for i in range({rows}) key=i:
+          text `Row ${{i}}` height=44 flex-shrink=0
+"#
+        );
+        let plan = contract::compile(&source).unwrap().encode();
+        let mut control = engine_for(&plan).unwrap();
+        let mut engine = engine_for(&plan).unwrap();
+        control.open("/").unwrap();
+        engine.open("/").unwrap();
+        let mut images = ImageScene::new(SESSION).unwrap();
+        let sites = |engine: &CoreEngine| engine.table_work().unwrap().sites_projected;
+        let mut previous = Vec::new();
+        for top in [0., 62., 24., 0.] {
+            let mut sample = engine.viewport_sample();
+            sample.safe_area.top = top;
+            let before = (sites(&control), sites(&engine));
+            let changed = engine.resize_with_sample(sample);
+            assert_eq!(control.resize_with_sample(sample), changed);
+            if changed == Verdict::Accepted {
+                assert!(engine.project_companion_snapshot().unwrap().is_none());
+            }
+            let core = control.take_image_revision().unwrap().unwrap().header;
+            let image = images
+                .take_with_access(&mut engine, true)
+                .unwrap()
+                .unwrap()
+                .header;
+            let work = (sites(&control) - before.0, sites(&engine) - before.1);
+            assert_eq!(work.1, work.0, "{rows} rows at inset {top}");
+            if cfg!(debug_assertions) && changed == Verdict::Accepted && before.0 != 0 {
+                assert!(work.0 <= 2, "{rows} rows at inset {top}");
+            }
+            eprintln!(
+                "{rows} rows, top {top}: {} core sites, {} with images",
+                work.0, work.1
+            );
+            let held = images.producer.snapshot().tables();
+            let port = held
+                .items
+                .iter()
+                .find(|i| i.node.flags & scene::flag::SCROLLS != 0)
+                .unwrap();
+            assert_eq!((port.node.y, port.node.height), (top, 100.));
+            assert_eq!(held.sides.images.len(), 1);
+            let prior = sites(&engine);
+            assert_eq!(held, images.project_live(&engine).unwrap().unwrap());
+            if cfg!(debug_assertions) {
+                assert!(sites(&engine) >= prior + rows as u64);
+            }
+            assert_eq!(
+                control.acknowledge(Acknowledgement::new(
+                    core.session,
+                    core.revision,
+                    core.generation
+                )),
+                Verdict::Accepted
+            );
+            assert_eq!(
+                images.acknowledge(
+                    &mut engine,
+                    Acknowledgement::new(image.session, image.revision, image.generation)
+                ),
+                Verdict::Accepted
+            );
+            let text = images.retained_text();
+            assert_eq!(text.len(), rows);
+            if !previous.is_empty() {
+                let copied = text.iter().zip(previous).filter(|(a, b)| **a != *b).count();
+                assert_eq!(copied, 0, "{rows} rows at inset {top}");
+            }
+            previous = text;
+            let prior = sites(&engine);
+            assert_eq!(engine.resize_with_sample(sample), Verdict::Idle);
+            assert!(images.take(&mut engine).unwrap().is_none());
+            assert_eq!(sites(&engine), prior);
+        }
+    }
+}
+
+#[test]
+fn image_scroll_reuses_the_presented_rows_for_offset_only_reports() {
+    for rows in [8, 512] {
+        let source = format!(
+            r#"component App:
+  view:
+    column width="100%":
+      image "symbol:star" width=16 height=16
+      scroll height=100 testId="port":
+        for i in range({rows}) key=i:
+          text `Row ${{i}}` height=44 flex-shrink=0
+"#
+        );
+        let mut host = Host::open(&contract::compile(&source).unwrap().encode());
+        let port = host.target("port");
+        let projected = |host: &mut Host| {
+            host.session()
+                .base
+                .engine()
+                .unwrap()
+                .engine
+                .table_work()
+                .unwrap()
+                .sites_projected
+        };
+        let start = host.turns().len();
+        let maximum = 44. * f64::from(rows) - 100.;
+        let before = projected(&mut host);
+        for offset in 1..=8 {
+            assert!(unsafe {
+                SCROLL_ENTRY(host.0, SESSION, &port, f64::from(offset), maximum, false)
+            });
+        }
+        let added = projected(&mut host) - before;
+        let turns = host.turns();
+        assert_eq!(turns.len(), start + 8);
+        assert!(turns[start..]
+            .iter()
+            .all(|turn| turn.verdict == Verdict::Accepted));
+        assert_eq!(added, 0, "{rows} rows, eight offsets");
+        // Demonstrate that an unnecessary projection would trip the work check.
+        if cfg!(debug_assertions) {
+            let engine = &host.session().base.engine().unwrap().engine;
+            engine.project_tables().unwrap().unwrap();
+            assert!(projected(&mut host) >= before + rows as u64);
+        }
+    }
+}
+
+#[test]
+fn scroll_completion_follows_the_acknowledged_frame_until_replacement() {
+    let src = r#"component App:
+  state count = 0
+  action settled:
+    count = count + 1
+  view:
+    column width="100%":
+      image "symbol:star" width=16 height=16
+      text `Count: ${count}` testId="count"
+      scroll height=100 testId="list" scrollend=settled:
+        view height=600 flex-shrink=0
+"#;
+    let mut host = Host::open(&contract::compile(src).unwrap().encode());
+    let list = host.target("list");
+    let count = host.target("count");
+    let finish = |host: &Host, offset| {
+        assert!(unsafe { SCROLL_ENTRY(host.0, SESSION, &list, offset, 500., true) });
+    };
+    finish(&host, 65.);
+    assert_eq!(host.edges(count), ["Count: 1"]);
+    let ack = host.take();
+    assert_ne!(list.revision, ack.revision);
+    finish(&host, 95.);
+    assert_eq!(host.edges(count), ["Count: 2"]);
+    assert_eq!(host.turns().last().unwrap().verdict, Verdict::Accepted);
+    host.acknowledge(ack);
+    finish(&host, 120.);
+    assert!(dropped(host.turns().last().unwrap(), list));
+    let next = host.take();
+    finish(&host, 150.);
+    assert!(dropped(host.turns().last().unwrap(), list));
+    host.acknowledge(next);
+    assert_eq!(host.edges(count), ["Count: 2"]);
+}
+
+#[test]
+fn moving_insets_recheck_accessibility_when_the_host_changes_mode() {
+    let source = r#"component App:
+  view:
+    column:
+      image "symbol:star" width=16 height=16
+      column height=150 box-sizing="border-box" padding-top="env(safe-area-inset-top)":
+        button "Selected" role="checkbox" aria-checked=true
+"#;
+    let mut engine = engine_for(&contract::compile(source).unwrap().encode()).unwrap();
+    engine.open("/").unwrap();
+    let mut images = ImageScene::new(SESSION).unwrap();
+    for (top, accessible) in [(0., false), (62., true), (24., false)] {
+        let mut sample = engine.viewport_sample();
+        sample.safe_area.top = top;
+        engine.resize_with_sample(sample);
+        let h = images
+            .take_with_access(&mut engine, accessible)
+            .unwrap()
+            .unwrap()
+            .header;
+        let shown = images.producer.snapshot().tables();
+        assert_eq!(
+            shown.sides.roles.values().any(|(role, _)| role.state != 0),
+            accessible
+        );
+        assert_eq!(
+            images.acknowledge(
+                &mut engine,
+                Acknowledgement::new(h.session, h.revision, h.generation)
+            ),
+            Verdict::Accepted
+        );
+    }
+}
+
+#[test]
+fn a_tint_edit_alone_or_with_a_moving_inset_reaches_one_image_frame() {
     let src = r#"component App:
   state red = false
   action toggle:
     red = !red
   view:
     column:
-      button "Swap" press=toggle testId="swap"
-      image "assets/photo.png" testId="photo" -exact-tint-color=(red ? "red" : "blue")
+      image "assets/photo.png" testId="photo" width=16 height=16 -exact-tint-color=(red ? "red" : "blue")
+      column height=150 box-sizing="border-box" padding-top="env(safe-area-inset-top)":
+        button "Swap" press=toggle testId="swap"
 "#;
     let mut host = Host::open(&contract::compile(src).unwrap().encode());
     let photo = host.target("photo").node;
-    for expected in [0xff0000ff, 0x0000ffff] {
+    for (top, expected) in [
+        (0., 0xff0000ff),
+        (0., 0x0000ffff),
+        (62., 0xff0000ff),
+        (24., 0x0000ffff),
+    ] {
         let swap = host.target("swap");
         assert!(host.press(swap) && unsafe { exact_images_run(host.0) });
+        if top != 0. {
+            let engine = &mut host.session().base.engine().unwrap().engine;
+            let mut sample = engine.viewport_sample();
+            sample.safe_area.top = top;
+            assert_eq!(engine.resize_with_sample(sample), Verdict::Accepted);
+        }
         host.publish();
         let shown = host.session().images.producer.snapshot();
+        assert_eq!(shown.item(swap.node).unwrap().node.y, top);
         let (style, _) = shown.row::<scene::ImageStyle>(photo).unwrap();
         assert_eq!((style.light, style.dark), (expected, expected));
         assert!(unsafe { exact_images_take(host.0) }.is_null());
@@ -233,7 +492,7 @@ fn a_tint_edit_alone_publishes_one_acknowledged_image_frame() {
 fn fixture(image: bool) -> Vec<u8> {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../images/tests/scroll/app.contract");
     let source = std::fs::read_to_string(fixture).unwrap();
-    let image_row = "            image \"symbol:star\" width=16 height=16\n";
+    let image_row = "            image \"symbol:star\" alt=\"\" width=16 height=16\n";
     assert_eq!(source.matches(image_row).count(), 1);
     let source = if image {
         source
@@ -422,7 +681,17 @@ fn scroll_resolves_after_an_earlier_queued_press() {
     eprintln!("queued-input seed refused: {cause}");
 }
 
-fn queued_input<const SEED: u8>(earlier: usize, later: usize) -> Result<(), &'static str> {
+/// How a broken companion hands its waiting press to the engine.
+#[derive(Clone, Copy, PartialEq)]
+enum Handover {
+    InOrder,
+    /// It posts the press again behind the later inputs.
+    Reposted,
+    /// It runs the press and leaves a copy in the queue.
+    Copied,
+}
+
+fn queued_input(earlier: usize, later: usize, handover: Handover) -> Result<(), &'static str> {
     let mut host = Host::new();
     let removed = host.target("second");
     let press = host.target("remove");
@@ -446,9 +715,17 @@ fn queued_input<const SEED: u8>(earlier: usize, later: usize) -> Result<(), &'st
     for _ in 0..later {
         post(&mut host);
     }
-    if !host.seeded_report::<SEED>(removed) {
-        return Err("a full engine queue refused the earlier companion press");
+    if handover != Handover::InOrder {
+        let session = host.session();
+        let event = session.pending[earlier].input().event().clone();
+        if handover == Handover::Reposted {
+            session.pending.remove(earlier);
+        }
+        if session.base.engine().unwrap().post(event) != Verdict::Queued {
+            return Err("a full engine queue refused the earlier companion press");
+        }
     }
+    assert!(host.report(removed));
     let turns = host.turns();
     if turns[before..turns.len() - 1]
         .iter()
@@ -475,34 +752,21 @@ fn queued_input<const SEED: u8>(earlier: usize, later: usize) -> Result<(), &'st
 
 #[test]
 fn companion_press_precedes_later_engine_inputs_even_at_capacity() {
-    for (later, seeded_failure) in [
-        (
-            2,
-            "later engine inputs overtook the companion press or were lost",
-        ),
-        (
-            16,
-            "a full engine queue refused the earlier companion press",
-        ),
-    ] {
+    const OVERTOOK: &str = "later engine inputs overtook the companion press or were lost";
+    const REFUSED: &str = "a full engine queue refused the earlier companion press";
+    for (later, seeded_failure) in [(2, OVERTOOK), (16, REFUSED)] {
         let start = std::time::Instant::now();
-        queued_input::<0>(0, later).unwrap();
-        queued_input::<0>(1, later).unwrap();
+        queued_input(0, later, Handover::InOrder).unwrap();
+        queued_input(1, later, Handover::InOrder).unwrap();
         eprintln!(
             "queue: {later} later inputs, {} and {} total recorded turns, {:?}",
             later + 2,
             later + 3,
             start.elapsed()
         );
-        let cause = queued_input::<POP_THEN_POST>(0, later).unwrap_err();
-        assert_eq!(cause, seeded_failure);
-        eprintln!("pop-then-post seed refused: {cause}");
-        let cause = queued_input::<DUPLICATE_INPUT>(0, later).unwrap_err();
-        assert_eq!(
-            cause,
-            "later engine inputs overtook the companion press or were lost"
-        );
-        eprintln!("extra-transfer seed refused: {cause}");
+        for handover in [Handover::Reposted, Handover::Copied] {
+            assert_eq!(queued_input(0, later, handover), Err(seeded_failure));
+        }
     }
 }
 
@@ -524,20 +788,18 @@ fn companion_edit_refuses_a_full_engine_queue_at_post() {
     .unwrap();
     let seed = check_full_queue(|host, target, text| {
         let session = host.session();
-        let queued = session.base.engine().unwrap().engine.take_posted_events();
+        let shown = session.shown.unwrap();
+        let engine = &mut session.base.engine().unwrap().engine;
+        while let Some(input) = engine.park_input() {
+            session.pending.push_back(Pending::Engine(input));
+        }
+        let text = std::str::from_utf8(text).unwrap().into();
+        let node = target.node;
+        assert_eq!(engine.post(Event::Text { node, text }), Verdict::Queued);
+        let input = engine.park_input().unwrap();
         session
             .pending
-            .extend(queued.into_iter().map(Pending::Engine));
-        session.pending.push_back(Pending::Shown(
-            session.shown.unwrap(),
-            target,
-            Event::Text {
-                node: target.node,
-                text: std::str::from_utf8(text).unwrap().into(),
-            },
-            #[cfg(exact_native)]
-            false,
-        ));
+            .push_back(Pending::Shown(shown, target, input));
         true
     });
     assert_eq!(seed, Err("the companion accepted an edit at capacity"));
@@ -1109,7 +1371,13 @@ fn image_placement_answers_and_gestures_follow_the_displayed_revision() {
         )
     };
     assert!(notice(list));
+    let live = |host: &mut Host, on| {
+        let engine = host.session().base.engine().unwrap();
+        engine.engine.set_scroll_interactive(on);
+    };
+    live(&mut host, true);
     assert!(unsafe { scroll(raw, h.session, &list, 600., 600., true) });
+    live(&mut host, false);
     let append = host.target("append");
     assert!(host.press(append));
     assert!(notice(list), "rest must drain the earlier append");

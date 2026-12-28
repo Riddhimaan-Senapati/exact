@@ -7,7 +7,7 @@ use alloc::{
     string::{String, ToString},
 };
 use exact_core_engine::HostInputs;
-use exact_core_plan::StyleColumn as Column;
+use exact_core_plan::{Admitted, PlanInput, StyleColumn as Column};
 use exact_engine_api::{Metrics, Platform, Viewport};
 use exact_scene::text::{AxisOffer, Measurement, StyledPlatform};
 
@@ -55,25 +55,35 @@ const LINKS: exact_core_plan::Links = {
     not(any(exact_apple_world, exact_core_dynamic, exact_text_root))
 ))]
 const LINKS: exact_core_plan::Links = include!(env!("EXACT_CORE_LINKS"));
-#[cfg(all(
-    exact_core_product,
-    not(exact_apple_world),
-    exact_core_dynamic,
-    not(exact_canvas_images)
-))]
-const LINKS: exact_core_plan::Links =
-    exact_core_link::dynamic(COLUMN).with_clipboard_writer(cfg!(feature = "clipboard-writer"));
-#[cfg(all(
-    exact_core_product,
-    not(exact_apple_world),
-    exact_core_dynamic,
-    exact_canvas_images
-))]
-const LINKS: exact_core_plan::Links = exact_core_link::dynamic_images(COLUMN);
+#[cfg(all(exact_core_product, not(exact_apple_world), exact_core_dynamic))]
+const LINKS: exact_core_plan::Links = {
+    let mac = cfg!(exact_host_appkit);
+    let mut links = exact_core_link::apple_window(mac, cfg!(exact_canvas_images))
+        .with_clipboard_writer(cfg!(feature = "clipboard-writer"))
+        .with_wakelock(cfg!(exact_wakelock));
+    if mac {
+        links.columns = Some(exact_core_link::STATUS_COLUMNS);
+    }
+    // The full text engine attaches its shaper to a driver of its own.
+    #[cfg(feature = "tier2-text")]
+    let links = exact_core_plan::Links {
+        layout: Some(exact_core_layout::driver_all_tier2),
+        ..links
+    };
+    links
+};
 #[cfg(any(not(exact_core_product), exact_apple_world))]
-pub(super) const LINKS: exact_core_plan::Links = exact_core_link::dynamic_images(COLUMN)
-    .with_wakelock(cfg!(any(exact_wakelock, test)))
-    .with_orientationlock(cfg!(test));
+pub(super) const LINKS: exact_core_plan::Links = {
+    let mut links = exact_core_link::dynamic_window(COLUMN, true)
+        .with_clipboard_writer(cfg!(feature = "clipboard-writer"))
+        .with_wakelock(cfg!(any(exact_wakelock, test)))
+        .with_orientationlock(cfg!(test));
+    // Hostless tests take the sound operations without a player.
+    if cfg!(not(exact_core_product)) {
+        links.native = Some(&exact_core_plan::native_tables::NativeTables::COMMAND_OBSERVER);
+    }
+    links
+};
 
 /// The session's engine: the core, with what this plan's links select and nothing else.
 #[cfg(all(exact_core_product, not(exact_apple_world)))]
@@ -87,11 +97,11 @@ pub(super) type Interim = exact_core_engine::CoreEngine<
 pub(super) type Interim = exact_core_engine::CoreEngine;
 
 /// Keep per-app and stamped products on the same style metrics.
-pub(super) const COLUMN: Column = if cfg!(all(
-    not(exact_core_product),
-    any(
-        exact_button_metrics,
-        all(exact_key_routes, not(target_os = "ios"))
+pub(super) const COLUMN: Column = if cfg!(any(
+    target_os = "ios",
+    all(
+        not(exact_core_product),
+        any(exact_button_metrics, exact_key_routes)
     )
 )) {
     // The portable worker harness requests the same UIKit admission as a device.
@@ -100,22 +110,85 @@ pub(super) const COLUMN: Column = if cfg!(all(
     Column::Web
 };
 
-pub(super) fn product(
-    plan: impl exact_core_plan::IntoPlan,
+#[cfg(all(exact_core_product, not(exact_apple_world)))]
+type Admission = Admitted<{ LINKS.data.is_some() }, { LINKS.selection() }>;
+#[cfg(any(not(exact_core_product), exact_apple_world))]
+type Admission = Admitted<true, { u32::MAX }>;
+
+type AdmissionResult = Result<Admission, String>;
+
+#[cfg(all(exact_core_product, not(exact_core_no_std)))]
+pub(super) struct WindowProduct {
+    pub(super) app: std::sync::Arc<exact_core_engine::ExactApp>,
+    admission: std::sync::Mutex<Option<(Option<i32>, AdmissionResult)>>,
+}
+
+#[cfg(all(exact_core_product, not(exact_core_no_std)))]
+impl WindowProduct {
+    pub(super) fn new(input: PlanInput) -> Self {
+        Self {
+            app: exact_core_engine::ExactApp::new(input),
+            admission: Default::default(),
+        }
+    }
+
+    // AppKit workers can open sibling windows concurrently. The archive fixes
+    // the product, presenter and style column. Only UIKit's inset can vary.
+    fn admitted(
+        &self,
+        inset: Option<i32>,
+        inspect: impl FnOnce() -> AdmissionResult,
+    ) -> AdmissionResult {
+        let mut cached = self
+            .admission
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match &*cached {
+            Some((first, result)) if *first == inset => result.clone(),
+            Some(_) => {
+                drop(cached);
+                inspect()
+            }
+            None => {
+                let result = inspect();
+                *cached = Some((inset, result.clone()));
+                result
+            }
+        }
+    }
+
+    pub(super) fn window(
+        &self,
+        id: u64,
+        measure: impl Measurer,
+        viewport: Viewport,
+    ) -> Result<Interim, String> {
+        product(
+            self.app.plan_input(),
+            id,
+            measure,
+            viewport,
+            |input, links| self.admitted(links.uikit_row_inset, || Admission::new(input, links)),
+        )
+    }
+}
+
+#[cfg(all(test, exact_core_product, not(exact_core_no_std)))]
+#[path = "window_admission_tests.rs"]
+mod window_admission_tests;
+
+fn product(
+    plan: PlanInput,
     id: u64,
     measure: impl Measurer,
     viewport: Viewport,
+    admit: impl FnOnce(PlanInput, exact_core_plan::Links) -> AdmissionResult,
 ) -> Result<Interim, String> {
     let links = LINKS.in_column(COLUMN);
-    let plan = plan.into_input();
     let host = HostInputs {
         viewport,
         platform: measure.for_plan(plan.plan()),
-        column: if cfg!(target_os = "ios") {
-            Column::Ios
-        } else {
-            COLUMN
-        },
+        column: COLUMN,
     };
     #[cfg(all(exact_grouped_rows, target_os = "ios"))]
     let (links, card_floor) = {
@@ -156,15 +229,14 @@ pub(super) fn product(
         any(test, exact_core_dynamic, exact_bundle_version)
     ))]
     let reads_version = exact_core_plan::host_facts::reads_bundle_version(plan.plan());
-    let mut engine = Interim::product(plan, id, host, links)?;
+    let mut engine = Interim::product_with(plan, id, host, links, admit)?;
     #[cfg(all(
         target_vendor = "apple",
         not(exact_core_no_std),
         any(test, exact_core_dynamic, exact_bundle_version)
     ))]
     if reads_version {
-        let info = core_foundation::bundle::CFBundle::main_bundle().info_dictionary();
-        engine.update_host_facts(|facts| set_bundle_version(&mut facts.delivery, &info));
+        engine.set_delivery(bundle_delivery());
     }
     prepare_apple(&mut engine);
     #[cfg(all(exact_grouped_rows, target_os = "ios"))]
@@ -236,11 +308,49 @@ pub(super) fn decode<const TABLES: u128>(
     Ok(input)
 }
 
+/// Check the reader installed with this binary before accepting a staged plan.
+/// The workspace test ID and column IDs cannot contain NUL.
+///
+/// # Safety
+/// Both buffers must remain readable for the duration of the call.
+#[cfg(any(test, exact_mac_table))]
+#[no_mangle]
+pub unsafe extern "C" fn exact_mac_table_matches(
+    bytes: *const u8,
+    len: usize,
+    identifiers: *const u8,
+    count: usize,
+    activation: bool,
+    type_select: bool,
+) -> bool {
+    use exact_core_plan::{native_tables::workspace_table, node_bindings, BindingKey};
+    let bytes = core::slice::from_raw_parts(bytes, len);
+    crate::let_or_return!(Ok(input) = decode::<INSPECTION_TABLES>(bytes, false) => false);
+    let plan = input.plan();
+    let mut ids = core::slice::from_raw_parts(identifiers, count).split(|&b| b == 0);
+    let name = ids.next().unwrap();
+    let mut tables = plan.nodes.iter().enumerate().filter(|(_, node)| {
+        node_bindings(plan, node)
+            .find(|b| b.is_prop(exact_schema::PropId::TestId))
+            .and_then(|b| b.direct_text(plan))
+            .is_some_and(|s| s.as_bytes() == name)
+    });
+    crate::let_or_return!(Some((i, _)) = tables.next() => false);
+    tables.next().is_none()
+        && workspace_table(plan, exact_plan::NodesId(i as u32)).is_ok_and(|table| {
+            table.unsupported_double_click(plan, activation).is_none()
+                && table.unsupported_type_select(plan, type_select).is_none()
+                && table.columns.iter().map(|s| s.as_bytes()).eq(ids)
+        })
+}
+
+pub(super) const INSPECTION_TABLES: u128 = LINKS.inspection_tables::<{ LINKS.selection() }>();
+
 // Styled sessions inspect run tables even in a fixed product. Only styled
 // AppKit list windows cache CoreText answers for the loaded plan.
 pub(super) trait Measurer {
     fn load(bytes: &[u8], check_seek: bool) -> Result<exact_core_plan::PlanInput, String> {
-        decode::<{ LINKS.inspection_tables::<{ LINKS.selection() }>() }>(bytes, check_seek)
+        decode::<INSPECTION_TABLES>(bytes, check_seek)
     }
     fn for_plan(self, plan: &exact_plan::Plan) -> Box<dyn StyledPlatform>;
 }
@@ -273,7 +383,48 @@ pub(super) fn engine<M: Measurer>(
     viewport: Viewport,
     check_seek: bool,
 ) -> Result<Interim, String> {
-    product(M::load(bytes, check_seek)?, id, measure, viewport)
+    product(
+        M::load(bytes, check_seek)?,
+        id,
+        measure,
+        viewport,
+        Admission::new,
+    )
+}
+
+pub const ROUTES_LINKED: bool = exact_core_engine::routes(&LINKS);
+
+/// Fixed products share the session's plan validator with preload.
+pub const LAUNCH_TABLES: u128 = launch_tables(&LINKS);
+
+const fn launch_tables(links: &exact_core_plan::Links) -> u128 {
+    if links.product.is_some() {
+        links.admitted_tables_mask()
+    } else {
+        exact_plan::table_id::ALL_MASK
+    }
+}
+
+#[cfg(all(test, not(exact_core_product)))]
+#[test]
+fn launch_tables_follow_the_product() {
+    use exact_core_plan::{Decoder, Links, Product, TEXT_ROOT};
+    use exact_plan::table_id::ALL_MASK;
+
+    let fixed = Links {
+        product: Some(&Product {
+            flex: false,
+            grid: false,
+            buttons: false,
+            bound_edges: &[],
+        }),
+        property_mask: TEXT_ROOT,
+        decoder: Decoder::new(TEXT_ROOT, false),
+        ..LINKS
+    };
+    assert_ne!(fixed.admitted_tables_mask(), ALL_MASK);
+    assert_eq!(launch_tables(&fixed), fixed.admitted_tables_mask());
+    assert_eq!(LAUNCH_TABLES, ALL_MASK);
 }
 
 #[cfg(exact_host_appkit)]
@@ -287,7 +438,7 @@ pub const PAGE_LINKED: bool = match LINKS.data {
 mod local;
 
 #[cfg(any(exact_wall_clock, all(test, unix)))]
-fn wall_clock(
+pub fn wall_clock(
     facts: &mut exact_core_plan::host_facts::HostFacts,
 ) -> Result<(f64, f64), &'static str> {
     let mut now = core::mem::MaybeUninit::<libc::timespec>::uninit();
@@ -305,7 +456,11 @@ fn wall_clock(
     #[cfg(target_vendor = "apple")]
     {
         let (zone, locale) = clock_place::device();
-        clock_place::apply(facts, &zone, &locale);
+        clock_place::apply(facts, (&zone, &locale, clock_place::first_weekday()));
+        if facts.seed == 0. {
+            // SAFETY: arc4random has no preconditions.
+            facts.seed = unsafe { libc::arc4random() }.into();
+        }
     }
     #[cfg(not(target_vendor = "apple"))]
     let _ = facts;
@@ -319,6 +474,18 @@ fn wall_clock(
 ))]
 #[path = "clock_place.rs"]
 pub(super) mod clock_place;
+
+#[cfg(all(
+    target_vendor = "apple",
+    not(exact_core_no_std),
+    any(test, exact_core_dynamic, exact_bundle_version)
+))]
+pub fn bundle_delivery() -> exact_core_plan::host_facts::DeliveryFacts {
+    let mut delivery = Default::default();
+    let info = core_foundation::bundle::CFBundle::main_bundle().info_dictionary();
+    set_bundle_version(&mut delivery, &info);
+    delivery
+}
 
 #[cfg(all(
     target_vendor = "apple",
@@ -347,6 +514,8 @@ fn prepare_apple(engine: &mut Interim) {
     #[cfg(any(exact_wall_clock, all(test, unix)))]
     engine.set_wall_clock(wall_clock);
     engine.set_native_button_sizing(true);
+    #[cfg(all(target_os = "ios", not(exact_no_system_spacing)))]
+    engine.set_display_scale(crate::display::scale());
     // A newly constructed window is not key yet. Seed before the first open, including
     // secondary windows that run their launch actions inside the constructor.
     #[cfg(exact_host_appkit)]
@@ -357,7 +526,7 @@ fn prepare_apple(engine: &mut Interim) {
 
 /// # Safety
 /// The caller exclusively owns this live standalone session for the turn.
-#[cfg(all(any(exact_wall_clock, all(test, unix)), not(exact_apple_canvas)))]
+#[cfg(any(exact_wall_clock, all(test, unix)))]
 #[no_mangle]
 pub unsafe extern "C" fn exact_session_refresh_wall_clock(raw: *mut core::ffi::c_void) -> bool {
     let session = &mut *raw.cast::<crate::Session>();
@@ -373,3 +542,40 @@ pub unsafe extern "C" fn exact_session_refresh_wall_clock(raw: *mut core::ffi::c
 #[cfg(all(test, target_vendor = "apple", not(exact_core_no_std)))]
 #[path = "bundle_version_tests.rs"]
 mod bundle_version_tests;
+
+/// # Safety
+/// The session owner lends the session exclusively, a readable UTF-8 buffer and writable result and failure outputs.
+#[cfg(all(any(exact_app_intents, test), not(exact_apple_canvas)))]
+#[no_mangle]
+pub unsafe extern "C" fn exact_session_tool(
+    raw: *mut crate::Session,
+    action: u32,
+    result: u32,
+    fails: u32,
+    bytes: *const u8,
+    len: usize,
+    answer: *mut f64,
+    failed: *mut bool,
+) -> bool {
+    let session = &mut *raw;
+    let mut call = || {
+        let input = if len == 0 {
+            ""
+        } else {
+            core::str::from_utf8(core::slice::from_raw_parts(bytes, len))
+                .map_err(|_| String::from("App Intent input must be UTF-8"))?
+        };
+        let settle = session.settler();
+        let loaded = session.engine()?;
+        let value =
+            loaded
+                .engine
+                .local_tool(action, result, (fails != u32::MAX).then_some(fails), input);
+        settle(loaded);
+        (*answer, *failed) =
+            value.ok_or_else(|| String::from("App Intent could not read the tool outcome"))?;
+        Ok(())
+    };
+    let result = call();
+    session.record(result)
+}

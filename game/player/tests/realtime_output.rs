@@ -6,7 +6,7 @@
 //! - Atomic pause/interrupt fade-out to silence and resume fade-in.
 //! - W1 seeded refusals for invalid banks, invalid sample rates, and rate mismatches.
 
-use exact_game_audio::{Audio, Envelope, Gain, Oscillator, SoundId, Source, Wave};
+use exact_game_audio::{Audio, Envelope, Gain, Oscillator, Samples, SoundId, Source, Wave};
 use exact_game_audio_player::{AudioRenderNode, Count, MAX_REALTIME_CHUNK};
 use exact_game_core::{
     data, Data, Game, Identity, Inbound, Input as SimInput, Present, Read, Registration, Settings,
@@ -22,6 +22,7 @@ use exact_game_sound::Sound;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
 struct CountingAlloc;
 
@@ -334,6 +335,20 @@ fn dynamic_sample_rate_reconfigure_and_pause_interrupt_fade_work_cleanly() {
 }
 
 #[test]
+fn rate_changes_reuse_the_registered_samples() {
+    let clip = Samples::mono(48_000, vec![100; 64]);
+    let samples = clip.data.clone();
+    let audio = bank().sound("clip", Source::Samples(clip));
+    let sound = Sound::new(&audio, Session::new(0, 0).reader());
+    let node = AudioRenderNode::from_bank(sound.bank(), HZ, 0, true).unwrap();
+    let holders = Arc::strong_count(&samples);
+    for rate in [48_000, 44_100, 44_100] {
+        node.configure(rate).unwrap();
+        assert_eq!(Arc::strong_count(&samples), holders + 1);
+    }
+}
+
+#[test]
 fn seeded_invalid_audio_bank_rates_and_mismatch_are_refused() {
     assert!(AudioRenderNode::new(b"corrupt-bank".to_vec(), 60, 0, true).is_err());
     assert!(AudioRenderNode::new(bank().encode(), 0, 0, true).is_err());
@@ -599,7 +614,7 @@ fn master_volume_survives_silent_interruptions_and_route_changes() {
         assert_eq!(full.render_interleaved_realtime(&mut stereo, rate), 0);
         assert_eq!(quiet.render_planar_realtime(&mut left, &mut right, rate), 0);
         assert!(stereo.iter().any(|&s| s.abs() > 0.01));
-        for (i, pair) in stereo.chunks_exact(2).enumerate() {
+        for (i, pair) in stereo.as_chunks::<2>().0.iter().enumerate() {
             assert_eq!([left[i], right[i]], [pair[0] * gain, pair[1] * gain]);
         }
         assert_eq!(

@@ -20,25 +20,34 @@ pub fn host_viewport(width: f32, height: f32, font: f32) -> Viewport {
 }
 
 impl<E: Engine> SessionState<E> {
+    /// A measurement can drain a queued input before its callback, even when it changes
+    /// nothing or its controller has left the scene.
     #[doc(hidden)]
-    pub fn record_resize_with_insets(&mut self, result: Result<Verdict, String>) -> i32 {
-        match result.and_then(|verdict| match verdict {
-            Verdict::Accepted => Ok(1),
-            Verdict::Idle => Ok(0),
-            verdict => Err(format!(
-                "viewport update {verdict:?}; supply finite dimensions and insets and check viewport resources"
-            )),
+    pub fn report_layout(&mut self, report: impl FnOnce(&mut E) -> Verdict) -> i32 {
+        let error = match self.run_recorded(|loaded| {
+            // An earlier refusal must not explain this one.
+            loaded.engine.take_measure_error();
+            report(&mut loaded.engine)
         }) {
-            Ok(0) => 0,
-            Ok(status) => {
+            Ok((Verdict::Idle | Verdict::StaleGeneration, false)) => return 0,
+            Ok((Verdict::Accepted | Verdict::Idle | Verdict::StaleGeneration, _)) => {
                 self.record(Ok(()));
-                status
+                return 1;
             }
-            Err(error) => {
-                self.record(Err(error));
-                -1
+            Ok((verdict, _)) => {
+                let why = self
+                    .engine()
+                    .ok()
+                    .and_then(|e| e.engine.take_measure_error());
+                let why = why
+                    .as_deref()
+                    .unwrap_or("supply finite dimensions and insets and check viewport resources");
+                format!("viewport update {verdict:?}; {why}")
             }
-        }
+            Err(error) => error,
+        };
+        self.record(Err(error));
+        -1
     }
 }
 
@@ -119,8 +128,7 @@ macro_rules! appkit_inset_entry {
                 return -1;
             };
             let s = &mut *raw.cast::<$session>();
-            let result = s.engine().map(|e| e.engine.$method(owner, $($arg),+));
-            s.record_resize_with_insets(result)
+            s.report_layout(|engine| engine.$method(owner, $($arg),+))
         }
     )+};
     ($prefix:literal, $session:ty) => {
@@ -156,7 +164,7 @@ macro_rules! appkit_inset_entry {
         $crate::appkit_window_entries!(
             $prefix,
             exact_session_resize_with_window_insets,
-            exact_session_resize_with_window_insets_and_scheme,
+            exact_session_resize_with_window_insets_and_preferences,
             resize_appkit_window
         );
 
@@ -167,10 +175,7 @@ macro_rules! appkit_inset_entry {
             window: exact_engine_api::WindowInsets,
         ) -> i32 {
             let s = &mut *raw.cast::<$session>();
-            let result = s
-                .engine()
-                .map(|e| e.engine.resize_with_window_insets(viewport, insets, window));
-            s.record_resize_with_insets(result)
+            s.report_layout(|engine| engine.resize_with_window_insets(viewport, insets, window))
         }
     };
 }
@@ -181,15 +186,18 @@ macro_rules! appkit_window_entries {
     ($prefix:literal, $insets:ident, $sample:ident, $submit:ident) => {
         $crate::appkit_window_entries!(
             $prefix, "resize_with_window_insets", $insets, $submit,
-            () => None
+            () => (None, None, None, None)
         );
         $crate::appkit_window_entries!(
-            $prefix, "resize_with_window_insets_and_scheme", $sample, $submit,
-            (has_scheme, dark) => has_scheme.then_some(dark)
+            $prefix, "resize_with_window_insets_and_preferences", $sample, $submit,
+            (has_scheme: bool, dark: bool, has_reader: bool, reader: bool, fullscreen: bool,
+                display: u32) =>
+                (has_scheme.then_some(dark), has_reader.then_some(reader), Some(fullscreen),
+                    Some(display))
         );
     };
     ($prefix:literal, $suffix:literal, $entry:ident, $submit:ident,
-        ($($flag:ident),*) => $scheme:expr) => {
+        ($($flag:ident: $ty:ty),*) => $scheme:expr) => {
         /// # Safety
         /// The session is live and exclusive. Non-null frames are readable.
         #[export_name = concat!($prefix, $suffix)]
@@ -204,13 +212,17 @@ macro_rules! appkit_window_entries {
             has_screen: bool,
             screen: SafeAreaInsets,
             frames: *const exact_engine_api::WindowFrames,
-            $($flag: bool,)*
+            $($flag: $ty,)*
         ) -> i32 {
+            let (system_dark, screen_reader, fullscreen, display) = $scheme;
             let window = exact_engine_api::WindowInsets {
                 content: has_content.then_some(content),
                 screen: has_screen.then_some(screen),
                 frames: frames.as_ref().copied(),
-                system_dark: $scheme,
+                system_dark,
+                screen_reader,
+                fullscreen,
+                display,
             };
             let viewport = $crate::host_viewport(width, height, font);
             $submit(raw, viewport, insets, window)
@@ -232,7 +244,7 @@ macro_rules! view_geometry_entries {
             raw: *mut c_void,
             cursor: *mut usize,
             out: *mut $crate::ContentOwnerId,
-        ) -> u8 {
+        ) -> u16 {
             let s = &mut *raw.cast::<$session>();
             let Ok(loaded) = s.engine() else {
                 return 0;
@@ -247,9 +259,11 @@ macro_rules! view_geometry_entries {
         $crate::viewport_entries!(@update $session, $update,
             exact_session_update_view_geometry(
                 revision: u64, id: $crate::ContentOwnerId,
-                regions: *const $crate::LayoutRegions, guide: *const SafeAreaInsets
+                regions: *const $crate::LayoutRegions, guide: *const SafeAreaInsets,
+                bar: *const SafeAreaInsets, placement: u16
             ) => update_view_geometry(
-                revision, id, regions.as_ref().copied().unwrap_or_default(), guide.as_ref().copied()
+                revision, id, regions.as_ref().copied().unwrap_or_default(),
+                guide.as_ref().copied(), bar.as_ref().copied(), placement
             )
         );
     };
@@ -323,21 +337,50 @@ scroll_geometry_entries!(
     cfg_attr(not(feature = "captured-archive"), no_mangle)
 );
 
+#[cfg(any(exact_range_frames, not(exact_core_product)))]
+crate::range_entries!(
+    Session,
+    cfg_attr(
+        any(not(feature = "captured-archive"), exact_apple_canvas),
+        no_mangle
+    )
+);
+
+#[repr(C)]
+pub struct ReservedRegions {
+    rows: *const exact_core_plan::ReservedRegion,
+    count: usize,
+}
+
+/// # Safety
+/// Non-null inputs are readable for the duration of the returned report.
+pub unsafe fn native_report<'a>(
+    chain: *const crate::NativeBand,
+    count: usize,
+    regions: *const ReservedRegions,
+) -> Option<exact_core_plan::NativeReport<'a>> {
+    unsafe fn rows<'a, T>(ptr: *const T, count: usize) -> Option<&'a [T]> {
+        if count == 0 {
+            Some(&[])
+        } else if ptr.is_null() || count > isize::MAX as usize / size_of::<T>() {
+            None
+        } else {
+            Some(core::slice::from_raw_parts(ptr, count))
+        }
+    }
+    Some(exact_core_plan::NativeReport {
+        reserved: match regions.as_ref() {
+            Some(list) => Some(rows(list.rows, list.count)?),
+            None => None,
+        },
+        ..exact_core_plan::NativeReport::chain(rows(chain, count)?)
+    })
+}
+
 #[doc(hidden)]
 #[macro_export]
 macro_rules! document_chain_entry {
-    (@bands $chain:ident, $count:ident) => {
-        if $count == 0 {
-            Some(&[][..])
-        } else if $chain.is_null()
-            || $count > isize::MAX as usize / ::core::mem::size_of::<$crate::NativeBand>()
-        {
-            None
-        } else {
-            Some(::core::slice::from_raw_parts($chain, $count))
-        }
-    };
-    ($session:ty, $export:meta) => {
+    ($session:ty, $export:meta, $native:meta) => {
         /// # Safety
         /// The session is exclusive. The sample and all count entries are readable during the call.
         #[$export]
@@ -348,15 +391,30 @@ macro_rules! document_chain_entry {
             chain: *const $crate::NativeBand,
             count: usize,
         ) -> i32 {
+            exact_session_resize_native(raw, sample, gap, chain, count, ::core::ptr::null())
+        }
+
+        /// # Safety
+        /// The session is exclusive. The sample and all count entries are readable during the call.
+        #[$native]
+        pub unsafe extern "C" fn exact_session_resize_native(
+            raw: *mut c_void,
+            sample: *const $crate::ViewportSample,
+            gap: f32,
+            chain: *const $crate::NativeBand,
+            count: usize,
+            reserved: *const $crate::ReservedRegions,
+        ) -> i32 {
             let s = &mut *raw.cast::<$session>();
-            let result = if sample.is_null() {
-                None
-            } else {
-                $crate::document_chain_entry!(@bands chain, count)
-            }
-            .ok_or_else(|| "supply a viewport sample and its document hierarchy".into())
-            .and_then(|bands| s.engine().map(|e| e.engine.resize_placed_chain(*sample, gap, bands)));
-            s.record_resize_with_insets(result)
+            let Some((sample, bands)) = sample.as_ref().and_then(|sample| {
+                $crate::native_report(chain, count, reserved).map(|bands| (sample, bands))
+            }) else {
+                s.record(Err(
+                    "supply a viewport sample and its document hierarchy".into()
+                ));
+                return -1;
+            };
+            s.report_layout(|engine| engine.resize_native(*sample, gap, bands))
         }
     };
 }
@@ -369,9 +427,36 @@ pub type RouteStop = extern "C" fn(*mut c_void, u32, usize, *const core::ffi::c_
 #[cfg(not(exact_core_no_std))]
 #[doc(hidden)]
 pub fn route_stops(plan: &exact_plan::Plan, context: *mut c_void, emit: RouteStop) {
+    let routes = plan.routes.iter().enumerate().map(|(route, row)| {
+        (
+            route as u32 + 1,
+            plan.sheet_stops(row).map(str::to_owned).collect(),
+        )
+    });
+    emit_stops(routes, context, emit);
+}
+
+#[cfg(all(
+    not(exact_core_no_std),
+    any(not(exact_core_product), exact_core_dynamic)
+))]
+#[doc(hidden)]
+pub fn page_stops(plan: &exact_plan::Plan, context: *mut c_void, emit: RouteStop) {
+    emit_stops(
+        exact_core_plan::native_tables::page_stops(plan),
+        context,
+        emit,
+    );
+}
+
+#[cfg(not(exact_core_no_std))]
+fn emit_stops(
+    stops: impl Iterator<Item = (u32, Vec<String>)>,
+    context: *mut c_void,
+    emit: RouteStop,
+) {
     use exact_schema::detents::{route_order, Detent};
-    for (route, row) in plan.routes.iter().enumerate() {
-        let words: Vec<_> = plan.sheet_stops(row).map(str::to_owned).collect();
+    for (key, words) in stops {
         for (index, stop) in route_order(&words) {
             let (unit, value) = match stop {
                 Detent::Medium => (c"medium", 0.),
@@ -380,20 +465,20 @@ pub fn route_stops(plan: &exact_plan::Plan, context: *mut c_void, emit: RouteSto
                 Detent::Points(v) => (c"pt", v),
                 Detent::Percent(v) => (c"pct", v / 100.),
             };
-            emit(context, route as u32 + 1, index, unit.as_ptr(), value);
+            emit(context, key, index, unit.as_ptr(), value);
         }
     }
 }
 
 #[cfg(not(exact_core_no_std))]
 #[doc(hidden)]
-pub type SheetSize = extern "C" fn(*mut c_void, u32, bool);
+pub type SheetSize = extern "C" fn(*mut c_void, u32, bool, f64);
 
 #[cfg(not(exact_core_no_std))]
 #[doc(hidden)]
 pub type SheetOptions = extern "C" fn(*mut c_void, u32, bool, *const bool, *const bool, usize);
 
-/// The two sparse tables preserve absent preferences, including an omitted size.
+/// The sparse tables preserve absent preferences, including an omitted size.
 /// The undimmed limit uses a one-based declaration index, as in selected_detent.
 #[cfg(not(exact_core_no_std))]
 #[doc(hidden)]
@@ -402,9 +487,19 @@ pub fn sheet_preferences(
     context: *mut c_void,
     size: SheetSize,
     options: SheetOptions,
+    place: extern "C" fn(*mut c_void, u32, i32),
 ) {
-    for row in &plan.route_sheet_sizes {
-        size(context, row.route.0 + 1, row.form);
+    for (route, form, width) in plan.sheet_sizes() {
+        size(context, route.0 + 1, form, width.unwrap_or_default());
+    }
+    for row in &plan.route_sheet_placements {
+        let placement = match plan.str(row.placement) {
+            "leading" => 1,
+            "center" => 2,
+            "trailing" => 3,
+            _ => 0,
+        };
+        place(context, row.route.0 + 1, placement);
     }
     for row in &plan.route_sheet_options {
         let limit = plan.sheet_stop(&plan.routes[row.route.0 as usize], plan.str(row.undimmed));
@@ -435,8 +530,7 @@ macro_rules! viewport_entries {
         #[$export]
         pub unsafe extern "C" fn $name(raw: *mut c_void, $($arg: $ty),+) -> i32 {
             let s = &mut *raw.cast::<$session>();
-            let result = s.engine().map(|e| e.engine.$method($($value),+));
-            s.record_resize_with_insets(result)
+            s.report_layout(|engine| engine.$method($($value),+))
         }
     };
     ($prefix:literal, $engine:ty) => {
@@ -452,6 +546,11 @@ macro_rules! viewport_entries {
         );
         #[cfg(exact_host_appkit)]
         $crate::appkit_inset_entry!($prefix, $crate::captured_session::Session<$engine>);
+        #[cfg(any(exact_range_frames, not(exact_core_product)))]
+        $crate::range_entries!(
+            $crate::captured_session::Session<$engine>,
+            export_name = concat!($prefix, "read_ranges")
+        );
 
         $crate::viewport_entries!(@shared $prefix, $crate::captured_session::Session<$engine>, all());
 
@@ -463,6 +562,53 @@ macro_rules! viewport_entries {
                 .engine()
                 .is_ok_and(|e| e.engine.viewport_cover())
         }
+    };
+    (@samples $prefix:literal, $session:ty, $export:meta) => {
+        $crate::document_chain_entry!(
+            $session,
+            cfg_attr($export, export_name = concat!($prefix, "resize_placed_chain")),
+            cfg_attr($export, export_name = concat!($prefix, "resize_native"))
+        );
+
+        $crate::viewport_entries!(@update $session,
+            cfg_attr($export, export_name = concat!($prefix, "resize_with_insets")),
+            exact_session_resize_with_insets(width: f32, height: f32, font: f32, insets: SafeAreaInsets)
+                => resize_with_insets($crate::host_viewport(width, height, font), insets)
+        );
+
+        /// # Safety
+        /// The session is live and exclusive. A non-null sample is readable.
+        #[cfg_attr($export, export_name = concat!($prefix, "resize_with_sample"))]
+        pub unsafe extern "C" fn exact_session_resize_with_sample(
+            raw: *mut c_void,
+            sample: *const $crate::ViewportSample,
+        ) -> i32 {
+            exact_session_resize_placed(raw, sample, 0.)
+        }
+
+        /// # Safety
+        /// The session is live and exclusive. The sample is readable for this call.
+        #[cfg_attr($export, export_name = concat!($prefix, "resize_placed"))]
+        pub unsafe extern "C" fn exact_session_resize_placed(
+            raw: *mut c_void,
+            sample: *const $crate::ViewportSample,
+            gap: f32,
+        ) -> i32 {
+            let s = &mut *raw.cast::<$session>();
+            let Some(sample) = sample.as_ref() else {
+                s.record(Err(
+                    "viewport sample pointer must be non-null; pass a valid ExactViewportSample"
+                        .into(),
+                ));
+                return -1;
+            };
+            s.report_layout(|engine| engine.resize_placed(*sample, gap))
+        }
+
+        $crate::viewport_entries!(@update $session,
+            cfg_attr($export, export_name = concat!($prefix, "keyboard_settled")),
+            exact_session_keyboard_settled(height: f32) => keyboard_settled(height)
+        );
     };
     (@shared $prefix:literal, $session:ty, $export:meta) => {
         /// # Safety
@@ -497,6 +643,21 @@ macro_rules! viewport_entries {
         }
 
         /// # Safety
+        /// The session is exclusive. The callback accepts its context synchronously
+        /// and does not call back into the session.
+        #[cfg(all(any(not(exact_core_product), exact_core_dynamic), not(any(exact_core_no_std, exact_apple_canvas))))]
+        #[cfg_attr($export, export_name = concat!($prefix, "page_stops"))]
+        pub unsafe extern "C" fn exact_session_page_stops(
+            raw: *mut c_void,
+            context: *mut c_void,
+            emit: $crate::RouteStop,
+        ) {
+            if let Ok(e) = (*raw.cast::<$session>()).engine() {
+                $crate::page_stops(e.engine.plan(), context, emit);
+            }
+        }
+
+        /// # Safety
         /// The session is exclusive. The callbacks borrow the context and preferences
         /// for the duration of each call and cannot reenter the session.
         #[cfg(not(any(exact_core_no_std, exact_apple_canvas)))]
@@ -506,57 +667,14 @@ macro_rules! viewport_entries {
             context: *mut c_void,
             size: $crate::SheetSize,
             options: $crate::SheetOptions,
+            place: extern "C" fn(*mut c_void, u32, i32),
         ) {
             if let Ok(e) = (*raw.cast::<$session>()).engine() {
-                $crate::sheet_preferences(e.engine.plan(), context, size, options);
+                $crate::sheet_preferences(e.engine.plan(), context, size, options, place);
             }
         }
 
-        $crate::document_chain_entry!(
-            $session,
-            cfg_attr($export, export_name = concat!($prefix, "resize_placed_chain"))
-        );
-
-        $crate::viewport_entries!(@update $session,
-            cfg_attr($export, export_name = concat!($prefix, "resize_with_insets")),
-            exact_session_resize_with_insets(width: f32, height: f32, font: f32, insets: SafeAreaInsets)
-                => resize_with_insets($crate::host_viewport(width, height, font), insets)
-        );
-
-        /// # Safety
-        /// The session is live and exclusive. A non-null sample is readable.
-        #[cfg_attr($export, export_name = concat!($prefix, "resize_with_sample"))]
-        pub unsafe extern "C" fn exact_session_resize_with_sample(
-            raw: *mut c_void,
-            sample: *const $crate::ViewportSample,
-        ) -> i32 {
-            exact_session_resize_placed(raw, sample, 0.)
-        }
-
-        /// # Safety
-        /// The session is live and exclusive. The sample is readable for this call.
-        #[cfg_attr($export, export_name = concat!($prefix, "resize_placed"))]
-        pub unsafe extern "C" fn exact_session_resize_placed(
-            raw: *mut c_void,
-            sample: *const $crate::ViewportSample,
-            gap: f32,
-        ) -> i32 {
-            let s = &mut *raw.cast::<$session>();
-            let result = if sample.is_null() {
-                Err(
-                    "viewport sample pointer must be non-null; pass a valid ExactViewportSample"
-                        .into(),
-                )
-            } else {
-                s.engine().map(|e| e.engine.resize_placed(*sample, gap))
-            };
-            s.record_resize_with_insets(result)
-        }
-
-        $crate::viewport_entries!(@update $session,
-            cfg_attr($export, export_name = concat!($prefix, "keyboard_settled")),
-            exact_session_keyboard_settled(height: f32) => keyboard_settled(height)
-        );
+        $crate::viewport_entries!(@samples $prefix, $session, $export);
 
         $crate::apple_scroll_query!(@queries $prefix, $session, $export;
             exact_session_scroll_terms => scroll_terms: $crate::ScrollTerms;

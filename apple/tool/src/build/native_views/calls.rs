@@ -1,6 +1,8 @@
 //! Typed trampolines live in the provider target with its internal provider class.
 use exact_module_schema::{codegen, FieldDecl, ModuleSchema, StreamContract, TypeRef};
+use exact_plan::Plan;
 use std::fmt::Write;
+use std::path::Path;
 
 pub const WORKER: &str = "\
 bool exact_mac_calls_transfer(void *, void *);\n\
@@ -11,10 +13,42 @@ void exact_ibex_local_bridge_free(void *);\n\
 bool exact_ibex_carrier_call_local(void *, void *, const uint8_t *, size_t, const uint8_t *, size_t, void *, void (*)(void *, uint64_t, const uint8_t *, size_t, const uint8_t *, size_t), const uint8_t **, size_t *);\n";
 
 pub const HEADER: &str = "\
-void exact_app_modules_take(void *, void *, bool, void (*)(void *, uint64_t, uint64_t, uint64_t, uint64_t, bool, const uint8_t *, size_t, const uint8_t *, size_t), void (*)(void *, uint64_t));\n\
+void exact_app_modules_take(void *, void *, bool, void (*)(void *, uint64_t, uint64_t, uint64_t, uint64_t, bool, uint32_t, uint32_t, const uint8_t *, size_t, const uint8_t *, size_t), void (*)(void *, uint64_t));\n\
 bool exact_app_modules_live(void *, uint64_t);\n\
-bool exact_app_modules_publish(void *, uint64_t, const uint8_t *, size_t);\n\
-bool exact_app_modules_reply(void *, uint64_t, bool, const uint8_t *, size_t);\n";
+const uint8_t *exact_app_modules_issuer(void *, uint64_t, size_t *);\n\
+bool exact_app_modules_publish(void *, uint64_t, const uint8_t *, size_t, bool *);\n\
+bool exact_app_modules_reply(void *, uint64_t, bool, const uint8_t *, size_t);\n\
+void exact_app_modules_elements(void *, const uint8_t *, size_t, void *, void (*)(void *, uint32_t));\n";
+
+/// Each selected media feature extends the same module instance.
+pub(super) fn provider_type(schema: &ModuleSchema, module: &str, out: &mut String) -> String {
+    use exact_module_schema::local::media;
+    let mut provider = codegen::swift_provider(module);
+    if schema.package_id != media::PACKAGE_ID {
+        return provider;
+    }
+    if schema
+        .streams
+        .iter()
+        .any(|stream| stream.name == media::LEVEL)
+    {
+        provider.insert_str(0, "Metered");
+    }
+    if schema.slice(media::CAMERA).is_some() {
+        let records = schema.slice(media::AUDIO).is_some() || schema.slice(media::VIDEO).is_some();
+        let base = if records {
+            provider.as_str()
+        } else {
+            "ExactModule"
+        };
+        writeln!(out, "typealias PhotoBase = {base}").unwrap();
+        if schema.slice(media::VIDEO).is_some() {
+            out.push_str("extension PhotoProvider: MoviePreview {}\n");
+        }
+        return "PhotoProvider".into();
+    }
+    provider
+}
 
 fn record(schema: &ModuleSchema, fields: &[FieldDecl], depth: usize) -> Option<String> {
     let layout = fields
@@ -49,19 +83,40 @@ pub(super) fn input(schema: &ModuleSchema, fields: &[FieldDecl]) -> String {
     }
 }
 
+// Check the original Int64. The plan represents both int and number as binary64.
+// Named records check their own fields in encode(to:).
+fn integer_predicate(ty: &TypeRef, optional: bool) -> Option<String> {
+    let inner = match ty {
+        TypeRef::Option { inner } => inner.as_ref(),
+        _ if optional => ty,
+        TypeRef::Int { .. } => return Some("$0.magnitude <= 9_007_199_254_740_991".into()),
+        TypeRef::List { item, .. } => {
+            return integer_predicate(item, false).map(|p| format!("$0.allSatisfy({{ {p} }})"))
+        }
+        _ => return None,
+    };
+    integer_predicate(inner, false).map(|p| format!("$0.map({{ {p} }}) ?? true"))
+}
+
 pub(super) fn encode(schema: &ModuleSchema, ty: &TypeRef) -> String {
-    let json = "JSONEncoder().encode(result)";
+    let value = match integer_predicate(ty, false) {
+        Some(predicate) => format!("_ExactUnsafeInteger.checked(result) {{ {predicate} }}"),
+        None => "result".into(),
+    };
+    let json = format!("JSONEncoder().encode({value})");
     match layout(schema, ty, 0) {
         Some(layout) => format!("ExactByteLayout{layout}.transcode({json}, toProvider: false)"),
-        None => json.to_string(),
+        None => json,
     }
 }
 
 fn codable_record(name: &str, fields: &[FieldDecl], out: &mut String) {
-    if !fields
-        .iter()
-        .any(|f| f.optional || matches!(f.ty, TypeRef::Option { .. }))
-    {
+    let name = codegen::swift_type_name(name);
+    if !fields.iter().any(|f| {
+        f.optional
+            || matches!(f.ty, TypeRef::Option { .. })
+            || integer_predicate(&f.ty, false).is_some()
+    }) {
         writeln!(out, "extension {name}: Codable {{}}").unwrap();
         return;
     }
@@ -74,42 +129,78 @@ fn codable_record(name: &str, fields: &[FieldDecl], out: &mut String) {
 ",
     );
     for field in fields {
-        let key = &field.name;
-        writeln!(out, "    try fields.encode(self.{key}, forKey: .{key})").unwrap();
+        let key = codegen::swift_member(&field.name);
+        let value = match integer_predicate(&field.ty, field.optional) {
+            Some(predicate) => format!(
+                "_ExactUnsafeInteger.checked(self.{key}, at: encoder.codingPath + [CodingKeys.{key}]) {{ {predicate} }}"
+            ),
+            None => format!("self.{key}"),
+        };
+        writeln!(out, "    try fields.encode({value}, forKey: .{key})").unwrap();
     }
     out.push_str("  }\n}\n");
 }
 
-pub(super) fn adapter(schema: &ModuleSchema, module: &str, stem: &str, out: &mut String) {
+pub(in crate::build) fn adapter(
+    schema: &ModuleSchema,
+    module: &str,
+    provider_type: &str,
+    out: &mut String,
+) {
     let slices: Vec<_> = schema.slices.iter().map(|s| s.name.as_str()).collect();
     let types = codegen::reachable_types(schema, &slices);
     for shape in types.shapes {
         codable_record(&shape.name, &shape.fields, out);
     }
     for e in types.enums {
-        writeln!(out, "extension {}: Codable {{}}", e.name).unwrap();
+        writeln!(
+            out,
+            "extension {}: Codable {{}}",
+            codegen::swift_type_name(&e.name)
+        )
+        .unwrap();
     }
-    if schema.operations.is_empty()
-        && schema.published_values.is_empty()
-        && schema.streams.is_empty()
-    {
-        return;
-    }
-    let args = |name: &str| format!("{module}_{}Args", codegen::pascal_slug(name));
+    return_if!(
+        schema.operations.is_empty()
+            && schema.published_values.is_empty()
+            && schema.streams.is_empty()
+    );
     for op in &schema.operations {
-        writeln!(out, "extension {}: Decodable {{}}", args(&op.name)).unwrap();
+        let arg = codegen::args_name(schema, op);
+        writeln!(out, "extension {arg}: Decodable {{}}").unwrap();
+    }
+    for (_, args) in codegen::keyed_streams(schema) {
+        writeln!(out, "extension {args}: Decodable {{}}").unwrap();
     }
     writeln!(out,r#"
-@MainActor public func {module}Invoke(_ instance: ExactModule, _ name: String, _ context: CallContext, _ bytes: Data, _ publish: @MainActor (Data) -> Bool = {{ _ in false }}) async throws -> Data {{
-  guard let provider = instance as? {stem}Module else {{ throw ModuleCallError.declaredRefusal(reason: "wrong provider") }}
+@MainActor public func {module}Invoke(_ instance: ExactModule, _ name: String, _ context: CallContext, _ bytes: Data, _ publish: @MainActor (Data) async -> Bool = {{ _ in false }}) async throws -> Data {{
+  guard let provider = instance as? {provider_type} else {{ throw ModuleCallError.declaredRefusal(reason: "wrong provider") }}
   switch name {{"#).unwrap();
     for op in &schema.operations {
         let name = &op.name;
-        let arg = args(name);
+        let method = codegen::swift_member(name);
+        let arg = codegen::args_name(schema, op);
         let result = codegen::swift_type(&op.result, false);
-        let input = input(schema, &op.args);
-        let activation = if op.requires_user_activation {
-            r#"    guard context.userActivation && context.foreground else { throw ModuleCallError.declaredRefusal(reason: "Presentation needs a foreground user action") }
+        let decode = match op.args.as_slice() {
+            // The bytes decode off the main actor, and the call can be cancelled meanwhile.
+            [field] if !field.optional && matches!(field.ty, TypeRef::Bytes { .. }) => {
+                let key = &field.name;
+                let label = codegen::swift_label(key);
+                format!(
+                    "{arg}({label}: try await ExactByteLayout.argument(bytes, named: {key:?}))
+    try Swift.Task.checkCancellation()"
+                )
+            }
+            _ => format!(
+                "try JSONDecoder().decode({arg}.self, from: {})",
+                input(schema, &op.args)
+            ),
+        };
+        let guard = if op.requires_user_activation {
+            r#"    guard context.userActivation && context.foreground else { throw ModuleCallError.presentationRefused }
+"#
+        } else if op.requires_foreground {
+            r#"    guard context.foreground else { throw ModuleCallError.declaredRefusal(reason: "\(name) requires a foreground app") }
 "#
         } else {
             ""
@@ -117,18 +208,20 @@ pub(super) fn adapter(schema: &ModuleSchema, module: &str, stem: &str, out: &mut
         writeln!(
             out,
             r#"  case {name:?}:
-{activation}    let args = try JSONDecoder().decode({arg}.self, from: {input})
+{guard}    let args = {decode}
     try args.validate()
-    let call: (CallContext, {arg}) async throws -> {result} = provider.{name}(context:args:)"#
+    let call: (CallContext, {arg}) async throws -> {result} = provider.{method}(context:args:)"#
         )
         .unwrap();
         if op.result == TypeRef::Unit {
             out.push_str("    try await call(context, args)\n    return Data(\"null\".utf8)\n");
         } else {
+            let output = encode(schema, &op.result);
             writeln!(
                 out,
-                "    let result = try await call(context, args)\n    return try {}",
-                encode(schema, &op.result)
+                r#"    let result = try await call(context, args)
+    try Swift.Task.checkCancellation()
+    return try {output}"#
             )
             .unwrap();
         }
@@ -136,21 +229,38 @@ pub(super) fn adapter(schema: &ModuleSchema, module: &str, stem: &str, out: &mut
     for stream in &schema.streams {
         let item = codegen::swift_type(&stream.item, false);
         let name = &stream.name;
+        let member = codegen::swift_member(name);
         let output = encode(schema, &stream.item);
-        let source = if matches!(stream.contract, StreamContract::LatestValue { .. }) {
-            format!("let (stream, producer) = ExactLatestSamples<{item}>.observe(provider.{name}(context: context), provider.context)\n    defer {{ producer.cancel() }}")
-        } else {
-            format!("let stream: AsyncStream<{item}> = provider.{name}(context: context)")
-        };
+        let mut args = "";
+        writeln!(out, "  case {name:?}:").unwrap();
+        if let Some((_, ty)) = codegen::keyed_streams(schema).find(|(st, _)| st.name == *name) {
+            args = ", args: args";
+            let input = input(schema, &stream.args);
+            writeln!(
+                out,
+                "    let args = try JSONDecoder().decode({ty}.self, from: {input})
+    try args.validate()"
+            )
+            .unwrap();
+        }
+        if matches!(stream.contract, StreamContract::LatestValue { .. }) {
+            writeln!(
+                out,
+                r#"    let latest = ExactLatestSamples<{item}>(provider.context)
+    return try await latest.observe(provider.{member}(context: context{args}), publish) {{ result in
+      try {output}
+    }}"#
+            )
+            .unwrap();
+            continue;
+        }
         writeln!(
             out,
-            r#"  case {name:?}:
-    {source}
-    var last: Data?
-    for await result in stream {{
-      try Task.checkCancellation()
+            r#"    var last: Data?
+    try await exactSamples(provider.{member}(context: context{args})) {{ (result: {item}) in
+      try Swift.Task.checkCancellation()
       let sample = try {output}
-      guard publish(sample) else {{ throw CancellationError() }}
+      guard await publish(sample) else {{ throw CancellationError() }}
       last = sample
     }}
     guard let last else {{ throw ModuleCallError.declaredRefusal(reason: "empty stream") }}
@@ -161,16 +271,20 @@ pub(super) fn adapter(schema: &ModuleSchema, module: &str, stem: &str, out: &mut
     for value in &schema.published_values {
         let result = codegen::swift_type(&value.ty, false);
         let name = &value.name;
+        let member = codegen::swift_member(name);
         let output = encode(schema, &value.ty);
         writeln!(
             out,
             r#"  case {name:?}:
-    let result: {result} = provider.{name}
+    let result: {result} = provider.{member}
     return try {output}"#
         )
         .unwrap();
     }
     out.push_str("  default: throw ModuleCallError.declaredRefusal(reason: name)\n  }\n}\n");
+    if !schema.streams.is_empty() {
+        out.push_str(include_str!("../../../../native-views/Samples.swift"));
+    }
     if schema
         .streams
         .iter()
@@ -180,11 +294,72 @@ pub(super) fn adapter(schema: &ModuleSchema, module: &str, stem: &str, out: &mut
     }
 }
 
+/// The compiler's errors with their notes, by path in the app. `text` itself when it has none.
+pub(super) fn swift_errors(text: String, lock: &Path) -> String {
+    let app = lock.ancestors().nth(2).unwrap_or(lock);
+    // The compiler drops the current directory from a path, and SwiftPM resolves links.
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let real = app.canonicalize().unwrap_or(app.into());
+    let roots = [app, app.strip_prefix(cwd).unwrap_or(app), &real];
+    let mut errors = Vec::new();
+    for line in text.lines() {
+        // An indented or numbered line belongs to the excerpt below an error.
+        let excerpt = line.starts_with(|c: char| c.is_whitespace() || c.is_ascii_digit());
+        // Swift Build writes `error: path:1:8 message`.
+        let bare = line.strip_prefix("error: ").unwrap_or(line);
+        let place = roots
+            .iter()
+            .find_map(|root| bare.strip_prefix(&format!("{}/", root.display())));
+        let found = line.contains(": error: ") || line.contains(": note: ");
+        let shown = place.unwrap_or(line);
+        if (found || (place.is_some() && bare != line)) && !excerpt && !errors.contains(&shown) {
+            errors.push(shown);
+        }
+    }
+    if errors.is_empty() {
+        return text;
+    }
+    errors.join("\n")
+}
+
+/// An error in the generated calls comes from a method that the module's class lacks. Move it to
+/// that class, with the declaration that the calls need.
+pub(super) fn at_class(error: String, provider: &super::local::Provider) -> String {
+    let class = provider.sources.iter().find_map(|path| {
+        let text = std::fs::read_to_string(path).ok()?;
+        let is_class = |line: &str| line.contains("class ") && line.contains(": ExactModule");
+        let at = text.lines().position(is_class)?;
+        Some(format!("{}:{}:1", path.display(), at + 1))
+    });
+    let generated = format!("{}Bindings.swift:", provider.module);
+    let moved = |line: &str| {
+        let (place, message) = line.split_once(&generated)?.1.split_once(": error: ")?;
+        let at = place.split(':').next()?.parse::<usize>().ok()?;
+        let call = provider.bindings.lines().nth(at.checked_sub(1)?)?;
+        let wanted = (call.trim().strip_prefix("let call: (CallContext, "))
+            .and_then(|call| call.split_once(") async throws -> "))
+            .and_then(|(args, rest)| Some((args, rest.split_once(" = provider.")?)))
+            .map(|(args, (result, method))| {
+                let name = method.split('(').next().unwrap_or(method);
+                format!(". Declare `func {name}(context: CallContext, args: {args}) async throws -> {result}`")
+            });
+        let class = class.as_ref()?;
+        Some(format!(
+            "{class}: error: {message}{}",
+            wanted.unwrap_or_default()
+        ))
+    };
+    let lines = error.lines().map(|line| moved(line).unwrap_or(line.into()));
+    lines.collect::<Vec<_>>().join("\n")
+}
+
+#[derive(Debug)]
 pub(super) struct Operation {
     pub(super) key: String,
     pub(super) module: String,
     pub(super) name: String,
     pub(super) grants: String,
+    pub(super) reads_picks: bool,
 }
 
 // This file belongs to the host. Only the session owner may acquire a live instance
@@ -200,13 +375,23 @@ import struct ExactModules.CallContext
 }
 "#;
 
-pub(super) fn registry(entries: &[Operation], commands: &str, separate: bool, out: &mut String) {
+pub(super) fn registry(
+    entries: &[Operation],
+    commands: &str,
+    start: &str,
+    separate: bool,
+    out: &mut String,
+) {
+    if entries.iter().any(|op| op.reads_picks) {
+        out.push_str("@_spi(Picker) import ExactAppModules\n");
+    }
     let mut operations = String::new();
     for Operation {
         key,
         module,
         name,
         grants,
+        reads_picks,
     } in entries
     {
         writeln!(operations, "  case {key:?}:").unwrap();
@@ -223,6 +408,14 @@ pub(super) fn registry(entries: &[Operation], commands: &str, separate: bool, ou
       (host.services as? ExactSDKHost)?.bind(provider.context, context, grants: [{grants}])"#
             )
             .unwrap();
+            if *reads_picks {
+                operations.push_str(
+                    "      let sdk = host.services as? ExactSDKHost
+      sdk?.pickedFileArguments(bytes, for: context)
+      defer { sdk?.pickedFileArguments(nil, for: context) }
+",
+                );
+            }
         }
         writeln!(
             operations,
@@ -252,6 +445,9 @@ import Foundation
   }}
 }}
 
+@MainActor {access}func startAppModules(_ start: @MainActor (ExactModule.Type) -> Void) {{
+{start}}}
+
 @MainActor {access}func {entry}, _ target: String, _ context: CallContext, _ bytes: Data, _ publish: @MainActor (Data) -> Bool{default}) async throws -> Data {{
   switch target {{
 {operations}
@@ -263,7 +459,22 @@ import Foundation
 
 pub const VIEW_ONLY_ACK:&str = "@MainActor func completeModuleCommands(_ view: SessionView, _ accepted: Bool) { AppModuleHost.attached(to: view)?.applied(accepted) }\n";
 
-pub(crate) fn pump(modules: bool, js: bool, views: bool, hatches: bool, out: &mut String) {
+/// A development build names the action behind a call that was refused for want of a press.
+pub fn notice(development: bool) -> &'static str {
+    if development {
+        include_str!("../../../../native-views/CallNotice.swift")
+    } else {
+        "extension AppModuleHost { @inline(__always) func noteRefusal<C>(_: UnsafeMutableRawPointer, _: C, _: String, _: Error, live: () -> Bool) {} }\n"
+    }
+}
+
+pub(crate) fn pump(
+    modules: bool,
+    (js, queries): (bool, bool),
+    views: bool,
+    hatches: bool,
+    out: &mut String,
+) {
     if modules || views {
         out.push_str(super::NAVIGATION_ITEM_HOOK);
     }
@@ -279,6 +490,16 @@ pub(crate) fn pump(modules: bool, js: bool, views: bool, hatches: bool, out: &mu
         out.push_str(super::HATCH_HOOKS);
     }
 
+    if queries {
+        // Admission refuses module calls here, so no query waits for a module.
+        let first = if modules {
+            "view.pumpAppModules(); "
+        } else {
+            ""
+        };
+        out.push_str(&format!("@MainActor func pumpIbexCarrier(_ view: SessionView) -> Bool {{ {first}return pumpQueries(view) }}\n"));
+        return;
+    }
     match (modules,js) {
         (true,true) => out.push_str(r#"
 @MainActor func pumpIbexCarrier(_ view: SessionView) -> Bool {
@@ -309,4 +530,20 @@ extension SessionView {
 "#),
         (false,false) => {}
     }
+}
+
+/// UIKit reports a window drag from iOS 26, so an app that reads it cannot support less.
+pub(super) fn check_window_resize(plan: &Plan, app: &Path) -> Result<(), String> {
+    if !super::local::calls(plan).any(|m| {
+        plan.str(m.package) == "local/window-resize" && plan.str(m.declared) == "windowResize"
+    }) {
+        return Ok(());
+    }
+    let manifest = contract::Manifest::read(app)?;
+    if manifest.json.pointer("/host/ios/minimumOS").is_none()
+        || exact_apple_stamp::plist::minimum_os(&manifest, Some("26.0")).is_err()
+    {
+        return Err("windowResize needs iOS 26 or later. Set host.ios.minimumOS to \"26.0\" or remove windowResize.".into());
+    }
+    Ok(())
 }

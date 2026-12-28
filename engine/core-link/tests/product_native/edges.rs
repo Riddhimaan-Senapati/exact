@@ -24,7 +24,6 @@ fn only_uikit_admits_unconditional_length_aliases_to_one_base_name() {
         plan("space.huge", 1, "", false, &[]),
         plan("space.xs", 2, "", false, &[]),
         plan("space.xs", 1, "AccentColor", false, &[]),
-        plan("space.xs", 1, "", true, &[]),
         plan("space.xs", 1, "", false, &["space.xs", "space.md"]),
     ] {
         assert_eq!(missing(UIKit, &bad).get("theme.contextual"), Some(&1));
@@ -33,8 +32,10 @@ fn only_uikit_admits_unconditional_length_aliases_to_one_base_name() {
     for host in [AppKit, AndroidCanvas, Gtk] {
         assert_eq!(missing(host, &alias).get("theme.contextual"), Some(&1));
     }
-    let gaps = missing(UIKit, &alias);
-    assert!(gaps.is_empty(), "{gaps:?}");
+    for good in [alias, plan("space.xs", 1, "", true, &[])] {
+        let gaps = missing(UIKit, &good);
+        assert!(gaps.is_empty(), "{gaps:?}");
+    }
 }
 
 #[test]
@@ -388,6 +389,29 @@ fn root_paint_subscriptions_follow_a_design_replacement() {
     }
 }
 
+/// A product without the reader keeps a mounted box at the text size it opened with.
+#[test]
+fn a_literal_rem_follows_a_text_size_changed_in_an_open_app() {
+    for (style, reads) in [
+        ("font-size=\"1rem\"", true),
+        ("line-height=\"1.5rem\"", true),
+        ("padding=\"1rem\"", true),
+        ("width=\"10rem\"", true),
+        ("margin-top=\"-1rem\"", true),
+        ("font-size=\"16px\" padding=16", false),
+    ] {
+        let source = format!("component App:\n  view:\n    text \"A\" {style}\n");
+        let plan = contract::compile(&source).unwrap();
+        for links in [
+            exact_core_link::emit(&plan).unwrap(),
+            exact_core_link::emit_appkit(&plan, false, false, false, false).unwrap(),
+            exact_core_link::emit_uikit(&plan, false, false, false, false).unwrap(),
+        ] {
+            assert_eq!(links.contains("BODY_READERS"), reads, "{style}\n{links}");
+        }
+    }
+}
+
 #[test]
 fn closed_rem_box_bindings_emit_body_readers_and_track_root_font_changes() {
     use exact_core::style_ir::{BodyFont, StyleValue};
@@ -624,7 +648,7 @@ fn negative_and_unsupported_rem_box_bindings_fail_closed() {
 }
 
 #[test]
-fn grouped_button_with_bound_disabled_links_both_ink_choices_on_ios() {
+fn grouped_button_with_bound_disabled_links_both_ink_choices_on_apple_hosts() {
     for disabled in [
         "busy",
         r#"draft.trim() == """#,
@@ -650,8 +674,12 @@ fn grouped_button_with_bound_disabled_links_both_ink_choices_on_ios() {
         );
         let plan = contract::compile(&source).unwrap();
         exact_core_link::admit_ios(&plan, false).unwrap();
-        let links = exact_core_link::emit_uikit(&plan, false, true, true, true).unwrap();
-        assert!(!links.contains("parse_scalar_open"), "{disabled}");
+        let ios = exact_core_link::emit_uikit(&plan, false, true, true, true).unwrap();
+        exact_core_link::admit_appkit(&plan, false, true, true).unwrap();
+        let mac = exact_core_link::emit_appkit(&plan, false, true, true, true).unwrap();
+        for links in [ios, mac] {
+            assert!(!links.contains("parse_scalar_open"), "{disabled}");
+        }
     }
 }
 
@@ -725,4 +753,64 @@ fn switching_to_scale_clears_the_rotation() {
     }
     let product = exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap();
     assert!(product.contains("PaintOp::clear_rotation()"));
+}
+
+#[test]
+fn apple_products_resolve_auto_safe_area_padding_before_layout() {
+    let plan = contract::compile(
+        r#"
+component App
+  state active = true
+  action toggle
+    active = !active
+  view
+    column
+      column -exact-safe-area-padding="auto 0"
+      column -exact-safe-area-padding=(active ? "auto 3px 0 1px" : "0")
+      button "Toggle" press=toggle
+"#,
+    )
+    .unwrap();
+    for emit in [exact_core_link::emit_uikit, exact_core_link::emit_appkit] {
+        let product = emit(&plan, false, false, true, true).unwrap();
+        for expected in [
+            "SafePadding([1024, 0, 1024, 0])",
+            "SafePadding([1024, 192, 0, 64])",
+            "SafePadding([0, 0, 0, 0])",
+        ] {
+            assert!(
+                product.contains(expected),
+                "{expected} missing from {product}"
+            );
+        }
+    }
+}
+
+#[test]
+fn apple_products_keep_signed_adjustments_with_independent_waivers() {
+    let plan = contract::compile(
+        r#"
+component App
+  state active = true
+  state reach = true
+  action toggle
+    active = !active
+    reach = !reach
+  view
+    column
+      column -exact-additional-safe-area="-0.5px 1px"
+      column -exact-additional-safe-area=(active ? "0 0 -20px" : "0") -exact-safe-area-ignore=(reach ? "container bottom" : "none")
+      button "Toggle" press=toggle
+"#,
+    ).unwrap();
+    for emit in [exact_core_link::emit_uikit, exact_core_link::emit_appkit] {
+        let product = emit(&plan, false, false, true, true).unwrap();
+        for expected in [
+            "SafeAdjustment(0, [-32, 64, -32, 64])",
+            "SafeAdjustment(4, [0, 0, -1280, 0])",
+            "SafeAdjustment(0, [0, 0, 0, 0])",
+        ] {
+            assert!(product.contains(expected), "missing {expected}");
+        }
+    }
 }
