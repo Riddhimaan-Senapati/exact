@@ -42,6 +42,7 @@ calls! {
     glCreateShader(c_uint) -> c_uint;
     glShaderSource(c_uint, c_int, *const *const c_char, *const c_int);
     glCompileShader(c_uint);
+    glGetShaderiv(c_uint, c_uint, *mut c_int);
     glGetShaderInfoLog(c_uint, c_int, *mut c_int, *mut c_char);
     glCreateProgram() -> c_uint;
     glAttachShader(c_uint, c_uint);
@@ -131,7 +132,10 @@ impl Gl {
                 let (text, length) = (text.as_ptr().cast(), text.len() as c_int);
                 (self.glShaderSource)(shader, 1, &text, &length);
                 (self.glCompileShader)(shader);
+                let mut compiled = 0;
+                (self.glGetShaderiv)(shader, 0x8B81, &mut compiled);
                 (self.glGetShaderInfoLog)(shader, 1024, null_mut(), log.as_mut_ptr());
+                assert_eq!(compiled, 1, "{:?}", CStr::from_ptr(log.as_ptr()));
                 (self.glAttachShader)(program, shader);
             }
             if let Some(name) = captured {
@@ -141,9 +145,8 @@ impl Gl {
             (self.glLinkProgram)(program);
             let mut linked = 0;
             (self.glGetProgramiv)(program, 0x8B82, &mut linked);
-            let compiled = CStr::from_ptr(log.as_ptr()).to_owned();
             (self.glGetProgramInfoLog)(program, 1024, null_mut(), log.as_mut_ptr());
-            assert_eq!(linked, 1, "{compiled:?} {:?}", CStr::from_ptr(log.as_ptr()));
+            assert_eq!(linked, 1, "{:?}", CStr::from_ptr(log.as_ptr()));
             self.check();
             program
         }

@@ -112,6 +112,12 @@ fn seeded_what_es_cannot_do_is_refused_by_name() {
         @fragment fn fs() -> @location(0) vec4f { return vec4f(h[0]); }",
     );
     assert!(half.contains("2-byte numbers"), "{half}");
+    let length = refused(
+        "enable f16;
+        @group(0) @binding(0) var<storage, read> h: array<f16>;
+        @fragment fn fs() -> @location(0) vec4f { return vec4f(f32(arrayLength(&h))); }",
+    );
+    assert!(length.contains("2-byte elements"), "{length}");
     // Seventeen textures are one more than ES 3.1 promises a stage.
     let many: String = (0..17)
         .map(|i| format!("@group(0) @binding({i}) var t{i}: texture_2d<f32>;\n"))

@@ -600,6 +600,11 @@ impl Body<'_, '_> {
     /// The words from one element to the next, and an element's type.
     fn element(&mut self, ty: Ty) -> Result<(u32, Ty), String> {
         Ok(match self.all.out.module.types[ty].inner {
+            TypeInner::Array { stride, .. } if !stride.is_multiple_of(4) => {
+                return Err(format!(
+                    "a storage buffer holds {stride}-byte elements; fix: use f32, u32 or i32"
+                ));
+            }
             TypeInner::Array { base, stride, .. } => (stride / 4, base),
             TypeInner::Matrix { rows, scalar, .. } => {
                 let stride = if rows == VectorSize::Bi { 2 } else { 4 };
