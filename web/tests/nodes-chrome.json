@@ -748,6 +748,10 @@
   {
    "property": "navigationFullSizeContent",
    "reason": "the browser has no status bar over a sheet"
+  },
+  {
+   "property": "accessibilityAction",
+   "reason": "Remove `-exact-accessibility-action` and keep the visible button."
   }
  ],
  "View": {
