@@ -82,11 +82,14 @@ test('a late permission reply cannot start a listener after the owner leaves', a
 });
 
 test('the button works without a grant, sensor or secure origin', async () => {
-  for (const [browser, status] of [
+  for (const [browser, status, blocked] of [
     [{ isSecureContext: true, DeviceMotionEvent: { requestPermission: async () => 'denied' } }, 'denied'],
+    [{ isSecureContext: true, DeviceMotionEvent: {} }, 'denied', 'gyroscope'],
+    [{ isSecureContext: true, DeviceMotionEvent: {} }, 'denied', 'accelerometer'],
     [{ isSecureContext: true }, 'unavailable'], [{ isSecureContext: false, DeviceMotionEvent: {} }, 'unavailable'],
   ]) {
     const p = await page(undefined, { browser });
+    if (blocked) p.doc.featurePolicy = { allowsFeature: name => name !== blocked };
     try {
       assert.equal(await p.game.shake(true), status);
       p.game.triggerShake();

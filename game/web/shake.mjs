@@ -60,7 +60,7 @@ export function motion(target, signal, listen, active, triggerShake) {
     const sensor = window.DeviceMotionEvent;
     if (!window.isSecureContext || !sensor) return 'unavailable';
     const policy = document.permissionsPolicy ?? document.featurePolicy;
-    if (policy && !policy.allowsFeature('accelerometer')) return 'denied';
+    if (policy && (!policy.allowsFeature('accelerometer') || !policy.allowsFeature('gyroscope'))) return 'denied';
     return new Promise(resolve => {
       pending = resolve;
       const listenIfGranted = grant => {
