@@ -231,7 +231,6 @@ fn inspect(
     const BRACE_ASYNC: u8 = 1 << 1;
     const BRACE_OBJ: u8 = 1 << 2;
     const BRACE_EXPR: u8 = 1 << 3;
-    const BRACE_CLASS: u8 = 1 << 4;
     let mut brace_flags: Vec<u8> = Vec::with_capacity(16);
     // For each open `(`, the brace depth at which `of` can be the loop keyword: that of a
     // `for (` until its first `;`. In a function body inside the header, `of` is a variable.
@@ -341,9 +340,6 @@ fn inspect(
                 if is_expr {
                     flags |= BRACE_EXPR;
                 }
-                if is_class {
-                    flags |= BRACE_CLASS;
-                }
                 brace_flags.push(flags);
             }
             TokKind::RBrace => {
@@ -368,7 +364,6 @@ fn inspect(
         let in_fn = fn_depth > 0;
         let top_brace = brace_flags.last().copied().unwrap_or(0);
         let in_obj_literal = top_brace & BRACE_OBJ != 0;
-        let in_class_body = top_brace & BRACE_CLASS != 0;
         let is_name = follows_name_op(&tokens, i);
         let prev_is_typeof = i > 0
             && matches!(&tokens[i - 1].kind, TokKind::Ident(id) if id == "typeof")
@@ -609,45 +604,28 @@ fn inspect(
             i = last + 1;
             continue;
         }
-        // `with (...)` creates dynamic object environments and is forbidden in ES modules.
-        if matches!(&tok.kind, TokKind::Ident(id) if id == "with")
-            && matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokKind::LParen))
-            && !bundle.locals().methods.contains(&(base + tok.start))
-        {
-            refuse(
-                "with".into(),
-                tok.end,
-                "with statement creates dynamic object scope and is build-refused",
-            );
+        let restricted = match &tok.kind {
+            TokKind::Ident(id)
+                if id == "with"
+                    && matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokKind::LParen)) =>
+            {
+                Some((
+                    "with",
+                    "with statement creates dynamic object scope and is build-refused",
+                ))
+            }
+            TokKind::Ident(id) if id == "constructor" => Some((
+                "constructor",
+                "constructor identifier/destructuring access is build-refused",
+            )),
+            _ => None,
+        };
+        if let Some((symbol, reason)) = restricted {
+            if !bundle.locals().methods.contains(&(base + tok.start)) {
+                refuse(symbol.into(), tok.end, reason);
+            }
             i += 1;
             continue;
-        }
-        // Only a class element's `constructor(...)` defines a method. Any other bare use can
-        // reach a function constructor.
-        if matches!(&tok.kind, TokKind::Ident(id) if id == "constructor") {
-            let prev_is_expr_op = i > 0
-                && matches!(
-                    &tokens[i - 1].kind,
-                    TokKind::LParen
-                        | TokKind::LBracket
-                        | TokKind::Dot
-                        | TokKind::OptDot
-                        | TokKind::Other(
-                            '=' | ',' | ':' | '?' | '!' | '+' | '-' | '*' | '/' | '&' | '|' | '^'
-                        )
-                );
-            let is_class_ctor = in_class_body
-                && !prev_is_expr_op
-                && matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokKind::LParen));
-            if !is_class_ctor {
-                refuse(
-                    "constructor".into(),
-                    tok.end,
-                    "constructor identifier/destructuring access is build-refused",
-                );
-                i += 1;
-                continue;
-            }
         }
         if matches!(&tok.kind, TokKind::Ident(id) if id == "require") {
             if matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokKind::LParen)) {

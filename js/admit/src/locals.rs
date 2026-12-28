@@ -197,6 +197,29 @@ fn build_locals(src: &str, scope: Scope, parsed: &ParserReturn<'_>) -> Locals {
     };
     for node in nodes.iter() {
         let span = match node.kind() {
+            // Resolve a callback in the whole bundle. Each site still needs package origin.
+            AstKind::BindingIdentifier(id)
+                if id.name == "constructor"
+                    && matches!(scope, Scope::Confined)
+                    && matches!(nodes.parent_kind(node.id()), AstKind::FormalParameter(p) if p.initializer.is_none()) =>
+            {
+                let Some(read) = only_use(&built.semantic, id.symbol_id.get()) else {
+                    continue;
+                };
+                if matches!(nodes.parent_kind(read), AstKind::CallExpression(c)
+                        if c.callee.node_id() == read && !c.optional)
+                {
+                    locals.confined_reads.extend([
+                        id.span.start as usize,
+                        nodes.kind(read).span().start as usize,
+                    ]);
+                }
+                continue;
+            }
+            AstKind::MethodDefinition(m) if !m.computed && m.key.is_specific_id("constructor") => {
+                locals.methods.insert(m.key.span().start as usize);
+                continue;
+            }
             AstKind::IdentifierReference(id)
                 if matches!(scope, Scope::Confined)
                     && matches!(id.name.as_str(), "Function" | "globalThis")
@@ -453,6 +476,18 @@ fn unmodified(sem: &Semantic<'_>, name: &str) -> bool {
         .is_some_and(|refs| refs.iter().all(|&r| !scopes.get_reference(r).is_write()))
 }
 
+fn only_use(sem: &Semantic<'_>, symbol: Option<SymbolId>) -> Option<NodeId> {
+    let symbol = symbol?;
+    let scopes = sem.scoping();
+    let [read] = scopes.get_resolved_reference_ids(symbol) else {
+        return None;
+    };
+    scopes
+        .symbol_redeclarations(symbol)
+        .is_empty()
+        .then(|| scopes.get_reference(*read).node_id())
+}
+
 // The alias cannot escape. Only the confined VM sees the construction,
 // where compiling strings raises the catchable error used by JIT probes.
 fn compiler_alias(sem: &Semantic<'_>, id: NodeId) -> Option<()> {
@@ -460,19 +495,12 @@ fn compiler_alias(sem: &Semantic<'_>, id: NodeId) -> Option<()> {
     let AstKind::VariableDeclarator(d) = nodes.parent_kind(id) else {
         return None;
     };
-    let symbol = d.id.get_binding_identifier()?.symbol_id.get()?;
-    let scopes = sem.scoping();
-    let [use_id] = scopes.get_resolved_reference_ids(symbol) else {
-        return None;
-    };
-    let read = scopes.get_reference(*use_id).node_id();
+    let read = only_use(sem, d.id.get_binding_identifier()?.symbol_id.get())?;
     let AstKind::NewExpression(new) = nodes.parent_kind(read) else {
         return None;
     };
-    (new.callee.node_id() == read
-        && scopes.symbol_redeclarations(symbol).is_empty()
-        && nodes.ancestor_kinds(id).any(|p| p.is_function_like()))
-    .then_some(())
+    (new.callee.node_id() == read && nodes.ancestor_kinds(id).any(|p| p.is_function_like()))
+        .then_some(())
 }
 
 // Match only these guest data slots. A prefix could also grant access

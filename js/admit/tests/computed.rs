@@ -169,3 +169,42 @@ fn private_arrow_dispatch_needs_no_locale_provider() {
             .expect(src);
     }
 }
+
+#[test]
+fn confined_package_can_call_its_constructor_parameter() {
+    let src = "const wrap = (params, constructor) =>\nkey => constructor(key);";
+    let bundle = Bundle::confined_stateless(src).unwrap();
+    let split = src.find("key").unwrap();
+    for segment in [0..split, split..src.len()] {
+        assert!(bundle
+            .admit_segment(segment.clone(), AppAuthored, Default::default())
+            .is_err());
+        assert!(Bundle::new(src)
+            .admit_segment(segment.clone(), NodeModules, Default::default())
+            .is_err());
+        let (_, report) = bundle
+            .admit_segment(segment, NodeModules, Default::default())
+            .unwrap();
+        assert_eq!(report.runtime_keys.len(), 1);
+    }
+    for denied in [
+        "constructor(key)",
+        "class C { f = typeof constructor(key) }",
+        "constructor => constructor(key) + constructor(key)",
+        "({constructor}) => constructor(key)",
+        "(constructor = other) => constructor(key)",
+        "constructor => constructor",
+        "constructor => new constructor(key)",
+        "constructor => constructor?.(key)",
+        "constructor => (constructor = other, constructor(key))",
+        "constructor => constructor(eval(key))",
+    ] {
+        assert!(
+            Bundle::confined_stateless(denied)
+                .unwrap()
+                .admit_segment(0..denied.len(), NodeModules, Default::default())
+                .is_err(),
+            "{denied}"
+        );
+    }
+}
