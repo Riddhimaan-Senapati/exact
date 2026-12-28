@@ -22,6 +22,8 @@ internal class StandIn(val source: String, val fadeMs: Float) {
     var url = ""
     /** When a frame first missed the picture, or 0. */
     var missedAt = 0L
+    /** When the store reported the picture that a frame missed, or 0. A row out of view is not drawn then. */
+    var arrivedAt = 0L
     /** When the picture began to fade in, or 0. */
     var fadesFrom = 0L
     /** The stand-in as drawn last, kept for the fade also when the cache drops it. */
@@ -29,6 +31,7 @@ internal class StandIn(val source: String, val fadeMs: Float) {
 
     fun settle() {
         missedAt = 0L
+        arrivedAt = 0L
         fadesFrom = 0L
         picture = null
     }
@@ -71,6 +74,10 @@ internal fun SceneState.readStandIn(node: SceneNode, buf: ByteBuffer) {
 /** Whether [url] is only the stand-in of [node], so its result is no news of the image. */
 internal fun SceneState.standsIn(node: SceneNode, url: String) = url != node.imageUrl && standIns[node]?.source == url
 
+internal fun SceneState.pictureArrived(node: SceneNode) {
+    standIns[node]?.arrivedAt = SystemClock.uptimeMillis()
+}
+
 /** Draws the rows of the fading images again. Each of them that still fades then asks for another frame. */
 internal fun SceneState.stepFades() {
     for (id in fading) markEnclosingRowDirty(id)
@@ -87,6 +94,7 @@ internal fun ExactCanvasView.drawFading(canvas: Canvas, node: SceneNode, ready: 
     }
     if (ready == null) {
         if (state == null) return
+        state.arrivedAt = 0L
         state.fadesFrom = 0L
         if (state.missedAt == 0L) {
             state.missedAt = SystemClock.uptimeMillis()
@@ -94,8 +102,9 @@ internal fun ExactCanvasView.drawFading(canvas: Canvas, node: SceneNode, ready: 
         }
         if (state.source.isNotEmpty()) {
             val fit = if (IMAGE_BLUR) scene.imageFit(node, density) else node.objectFit
-            images.getOrFetch(state.source, ceil(node.width * density).toInt(), ceil(node.height * density).toInt(), fit)
-                ?.let { state.picture = it }
+            val wide = ceil((scene.keyboardMotion.imageWidth(node) ?: node.width) * density).toInt()
+            val high = ceil((scene.keyboardMotion.imageHeight(node) ?: node.height) * density).toInt()
+            images.getOrFetch(state.source, wide, high, fit)?.let { state.picture = it }
         }
         state.picture?.let { drawPicture(canvas, it, node, w, h, rounded) }
         return
@@ -122,9 +131,10 @@ private fun SceneState.shownPart(node: SceneNode, state: StandIn): Float {
     val now = SystemClock.uptimeMillis()
     if (state.missedAt != 0L) {
         useStandIn(node, state.source, false)
-        val fades = state.fadeMs > 0f && now - state.missedAt >= AT_ONCE_MS && ValueAnimator.areAnimatorsEnabled()
+        val from = if (state.arrivedAt == 0L) now else state.arrivedAt
+        val fades = state.fadeMs > 0f && from - state.missedAt >= AT_ONCE_MS && ValueAnimator.areAnimatorsEnabled()
         state.missedAt = 0L
-        if (fades) state.fadesFrom = now
+        if (fades) state.fadesFrom = from
     }
     val part = if (state.fadesFrom == 0L) 1f else (now - state.fadesFrom) / state.fadeMs
     if (part >= 1f) state.settle()

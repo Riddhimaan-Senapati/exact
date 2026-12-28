@@ -14,11 +14,21 @@ public final class ImageStore {
     public final Map<String, Integer> sides = new HashMap<>();
     public final Set<String> missing = new HashSet<>();
     public final List<String> asked = new ArrayList<>();
+    /** The last size that each URL was asked for in. */
+    public final Map<String, String> sizes = new HashMap<>();
+    /** The URLs that the next drain reports. */
+    public final List<String> ready = new ArrayList<>();
 
     public Bitmap getOrFetch(String url, int width, int height, int fit) {
         asked.add(url);
+        sizes.put(url, width + "x" + height);
         if (url.isEmpty() || url.equals("loading") || missing.contains(url)) return null;
         int size = sides.getOrDefault(url, side);
         return Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+    }
+
+    public void drainReadyUrls(List<String> into) {
+        into.addAll(ready);
+        ready.clear();
     }
 }

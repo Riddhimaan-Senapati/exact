@@ -11,6 +11,7 @@ const RED = [255, 0, 0], GREEN = [0, 128, 0], BLUE = [0, 0, 255], NAVY = [0, 0, 
 const pair = (left, right, size = 1) => `<svg xmlns="http://www.w3.org/2000/svg" width="${4 * size}" height="${2 * size}" viewBox="0 0 4 2" shape-rendering="crispEdges">${left ? `<path fill="rgb(${left})" d="M0 0h2v2H0z"/>` : ''}<path fill="rgb(${right})" d="M2 0h2v2H2z"/></svg>`;
 const pictures = {
   '/small': pair(RED, GREEN),
+  '/late': '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="2" shape-rendering="crispEdges"><path fill="rgb(0,128,0)" d="M0 0h3v2H0z"/><path fill="red" d="M3 0h1v2H3z"/></svg>',
   '/photo': pair(BLUE, NAVY, 100),
   '/other': pair(NAVY, BLUE, 100),
   '/clear': pair(null, NAVY, 100),
@@ -20,6 +21,9 @@ const app = more => `component App:
   state shown = true
   state loads = 0
   state errors = 0
+  state time = 0
+  action slow:
+    time = 100000
   action loaded:
     loads = loads + 1
   action failed(message: string):
@@ -41,6 +45,7 @@ const app = more => `component App:
       button "Broken" press=broken testId="broken"
       button "Clear" press=clear testId="clear"
       button "Toggle" press=toggle testId="toggle"
+      button "Slow" press=slow testId="slow"
 `;
 const STAND_IN = 'placeholder="/photos/small"';
 const LONG = 'fadeDuration=100000';
@@ -227,6 +232,37 @@ test('a source that fails keeps the stand-in and reports it once', () => open(`$
   await at.reply('/other');
   await at.paints([NAVY, BLUE]);
   expect(await at.counts()).toBe('2 loads, 1 errors');
+}), 20000);
+
+for (const [fit, above, end] of [['contain', WHITE, RED], ['cover', null, GREEN], ['none', WHITE, RED]]) {
+  test(`the stand-in keeps its place with ${fit} after a failure`, () => open(`${STAND_IN} object-fit="${fit}"`, async at => {
+    const shows = async (left, right) => {
+      await at.paints([left, right]);
+      expect(await at.colours([25, 75], 10)).toEqual(above ? [above, above] : [left, right]);
+    };
+    await at.reply('/small');
+    await shows(RED, GREEN);
+    await at.press('broken');
+    await at.reply('/broken');
+    await until(async () => await at.counts() === '0 loads, 1 errors', 'error');
+    await shows(RED, GREEN);
+    // So does one that is set after the failure. A copy in its own size would be red right of the middle.
+    await at.box.evaluate(node => { node.dataset.exactImagePlaceholder = '/photos/late'; });
+    await at.reply('/late');
+    await at.paints([GREEN, end]);
+    expect(await at.colours([51])).toEqual([GREEN]);
+  }), 20000);
+}
+
+test('a fade that is set while the image waits counts', () => open(`${STAND_IN} fadeDuration=time object-fit="fill"`, async at => {
+  await at.reply('/small');
+  await at.press('slow');
+  await at.paints([RED, GREEN]);
+  await Bun.sleep(60);
+  await at.reply('/photo');
+  if (engine === 'firefox') return at.paints([BLUE, NAVY]);
+  await at.half();
+  await at.paints([[128, 0, 128], [0, 64, 64]]);
 }), 20000);
 
 test('an image that changes its source while it waits shows only the new picture', () => open(`${STAND_IN} fadeDuration=250 object-fit="fill"`, async at => {

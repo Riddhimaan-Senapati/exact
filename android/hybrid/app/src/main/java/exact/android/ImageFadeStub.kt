@@ -11,5 +11,6 @@ typealias ImageFadeHost = BorderHost
 internal fun SceneState.removeStandIn(node: SceneNode) {}
 internal fun SceneState.readStandIn(node: SceneNode, buf: ByteBuffer) {}
 internal fun SceneState.standsIn(node: SceneNode, url: String) = false
+internal fun SceneState.pictureArrived(node: SceneNode) {}
 internal fun SceneState.stepFades() {}
 internal fun ExactCanvasView.drawFading(canvas: Canvas, node: SceneNode, ready: Bitmap?, w: Float, h: Float, rounded: Boolean) {}

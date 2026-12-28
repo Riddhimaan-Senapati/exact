@@ -44,14 +44,14 @@ pub(crate) fn check(tag: &str, source: Option<&Expr>, attrs: &[Attr]) -> Result<
             a.span,
         );
     }
-    // The web draws the stand-in as the image's background.
-    match named("background-image").filter(|_| stand_in.is_some()) {
-        Some(a) => err(
+    // The web draws both as the image's background.
+    match (stand_in.or(fade), named("background-image")) {
+        (Some(ours), Some(a)) => err(
             "lower-attr-tag",
-            "an `image` with a `placeholder` takes no `background-image`. Put the background on a box around the image",
+            format!("an `image` with a `{}` takes no `background-image`. Put the background on a box around the image", ours.name),
             a.span,
         ),
-        None => Ok(()),
+        _ => Ok(()),
     }
 }
 

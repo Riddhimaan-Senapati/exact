@@ -951,6 +951,10 @@ fn a_stand_in_and_a_fade_belong_to_an_image_that_loads() {
             "takes no `background-image`",
         ),
         (
+            format!("{URL} fadeDuration=250 background-image=\"linear-gradient(red, blue)\""),
+            "takes no `background-image`",
+        ),
+        (
             "column fadeDuration=250".into(),
             "belongs to `image`, not `column`",
         ),

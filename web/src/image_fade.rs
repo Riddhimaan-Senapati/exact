@@ -13,7 +13,7 @@ pub(crate) const SCRIPT: BoxScript = BoxScript {
     holds: |plan: &Plan, site, _| {
         has_prop(plan, site, PropId::ImagePlaceholder) || has_prop(plan, site, PropId::FadeDuration)
     },
-    added: "const images=new MutationObserver(find);images.observe(root,{childList:true,subtree:true,attributeFilter:['src','data-exact-image-placeholder']});",
+    added: "const images=new MutationObserver(find);images.observe(root,{childList:true,subtree:true,attributeFilter:['src','data-exact-image-placeholder','data-exact-image-fade']});",
     ended: "images.disconnect();near.disconnect();",
 };
 

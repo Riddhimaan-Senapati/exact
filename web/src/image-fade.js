@@ -49,10 +49,10 @@ function start(image){
     // The stand-in also takes the place of the browser's sign for a missing picture.
     if(standIn)held.push(hold(image,{content:url(standIn)}));
   };
-  if(image.complete)return failed();
   // Until then it hides what the browser has: the last picture, or a part of this one.
   const veil=(standIn||fades)&&hold(image,away);
   if(veil)held.push(veil);
+  if(image.complete)return failed();
   image.addEventListener('error',failed,{signal,once:true});
   image.addEventListener('load',async()=>{
     const waited=performance.now()-asked;

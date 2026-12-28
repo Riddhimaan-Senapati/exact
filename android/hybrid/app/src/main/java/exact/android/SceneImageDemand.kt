@@ -26,6 +26,7 @@ internal fun SceneState.takeReadyImages(images: ImageStore, urls: ArrayList<Stri
             nodes[id]?.let { n ->
                 n.cachedShader = null
                 n.cachedShaderBmp = null
+                if (IMAGE_FADES && n.imageUrl == urls[i]) pictureArrived(n)
             }
             markEnclosingRowDirty(id)
             anyDirty = true

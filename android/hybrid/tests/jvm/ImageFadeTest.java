@@ -11,6 +11,7 @@ import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import kotlin.Unit;
 
@@ -191,6 +192,64 @@ final class ImageFadeTest {
         check(!test.uses(SMALL), "the stand-in of a picture that is here is not wanted");
     }
 
+    /** The store reports [url], as when its picture arrives. */
+    private void arrives(String url, long ms) {
+        SystemClock.setUptimeMillisForTest(now += ms);
+        images.missing.remove(url);
+        images.ready.add(url);
+        SceneImageDemandKt.takeReadyImages(scene, images, new ArrayList<>());
+    }
+
+    /** A row out of view is not drawn, so its fade is over by the time that it comes back. */
+    private static void fadesWhenThePictureArrives() {
+        var test = new ImageFadeTest(SMALL, 200);
+        test.images.missing.add(PHOTO);
+        expect("the stand-in", test.after(0), "20 255");
+        test.arrives(SMALL, 100);
+        test.arrives(PHOTO, 400);
+        expect("back in view", test.after(5000), "80 255");
+
+        var seen = new ImageFadeTest(SMALL, 200);
+        seen.images.missing.add(PHOTO);
+        seen.after(0);
+        seen.arrives(PHOTO, 500);
+        expect("in view", seen.after(50), "20 191", "80 64");
+    }
+
+    /** The box moves with the keyboard, and its pictures are asked for in the size that it ends with. */
+    private static void asksForOneSizeWhileTheKeyboardMoves() {
+        var test = new ImageFadeTest(SMALL, 200);
+        test.images.missing.addAll(Set.of(PHOTO, SMALL));
+        var motion = test.scene.getKeyboardMotion$main();
+        motion.hold(window(0));
+        motion.release();
+        motion.begin(test);
+        motion.hold(window(300));
+        test.image.setWidth(50);
+        test.image.setHeight(50);
+        motion.release();
+        motion.move(100);
+        check(test.image.getWidth() > 50, "the box is on its way");
+        test.after(16);
+        check(test.images.sizes.equals(Map.of(PHOTO, "50x50", SMALL, "50x50")), "asked for " + test.images.sizes);
+    }
+
+    private static WindowSample window(float keyboard) {
+        return new WindowSample(400, 800, 16, 0, 0, 0, 0, keyboard, 0);
+    }
+
+    /** An image that is mounted again in one update keeps the stand-in that shows and still fades. */
+    private static void fadesAfterAMountInPlace() {
+        var test = new ImageFadeTest(SMALL, 200);
+        test.images.missing.add(PHOTO);
+        expect("the stand-in", test.after(0), "20 255");
+        test.image.setMountedAt$main(7);
+        test.standIn(SMALL, 200);
+        expect("after the mount", test.after(500), "20 255");
+        test.images.missing.clear();
+        expect("the start", test.after(500), "20 255", "80 0");
+    }
+
     /** A shared picture waits for the image itself and leaves the fade on the screen alone. */
     private static void sharesOnlyThePicture() {
         var test = new ImageFadeTest(SMALL, 200);
@@ -217,6 +276,9 @@ final class ImageFadeTest {
         startsOverForAnotherItem();
         forgetsTheStandInOfTheLastItem();
         sharesOnlyThePicture();
+        fadesWhenThePictureArrives();
+        asksForOneSizeWhileTheKeyboardMoves();
+        fadesAfterAMountInPlace();
         System.out.println("ImageFadeTest passed");
     }
 }
