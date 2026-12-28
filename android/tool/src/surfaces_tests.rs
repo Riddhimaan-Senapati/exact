@@ -48,10 +48,23 @@ fn an_app_has_surfaces_or_a_world_and_both_need_the_same_minimum() {
     assert!(!world.surfaces && world.world.is_some());
 }
 
+fn empty_plan(dir: &Path) -> std::path::PathBuf {
+    let plan = contract::compile("component App:\n  view:\n    text \"\"\n").unwrap();
+    let path = dir.join("app.plan");
+    fs::write(&path, plan.encode()).unwrap();
+    path
+}
+
 /// The manifest and the source of the library that a build of `dir` writes.
 fn library(dir: &Path) -> Result<(toml::Value, String), String> {
     let out = tempfile::tempdir().unwrap();
-    assert!(surfaces::generate(&workspace().unwrap(), dir, out.path())?);
+    let plan = empty_plan(out.path());
+    assert!(surfaces::generate(
+        &workspace().unwrap(),
+        dir,
+        &plan,
+        out.path()
+    )?);
     assert!(out.path().join("Cargo.lock").is_file());
     let manifest = fs::read_to_string(out.path().join("Cargo.toml")).unwrap();
     let source = fs::read_to_string(out.path().join("src/lib.rs")).unwrap();
@@ -82,7 +95,12 @@ fn the_library_holds_the_types_of_app_json_and_no_game() {
     let plain = app(json!({}));
     let out = plain.path().join("table");
     assert_eq!(
-        surfaces::generate(&workspace().unwrap(), plain.path(), &out),
+        surfaces::generate(
+            &workspace().unwrap(),
+            plain.path(),
+            &empty_plan(plain.path()),
+            &out
+        ),
         Ok(false)
     );
     assert!(!out.exists());
@@ -95,7 +113,7 @@ fn the_library_and_the_bake_take_a_changed_app_lock_and_keep_an_unchanged_one() 
     let surfaces = app(json!({"surfaces": {"meter": METER}}));
     let dir = surfaces.path();
     fs::write(dir.join("Cargo.toml"), "[package]\nname = 'meter-view'\n").unwrap();
-    let plan = dir.join("app.plan");
+    let plan = empty_plan(dir);
     let saved = json!({"digest": "", "role": "app", "importer": "", "packages": {}});
     fs::write(contract::package_admission_path(&plan), saved.to_string()).unwrap();
     let game = app(json!({"worlds": {"world": "exact-game-plant-life"}}));
@@ -109,7 +127,7 @@ fn the_library_and_the_bake_take_a_changed_app_lock_and_keep_an_unchanged_one() 
         for app in [dir, game.path()] {
             fs::write(app.join("Cargo.lock"), &lock).unwrap();
         }
-        assert!(surfaces::generate(&root, dir, &table).unwrap());
+        assert!(surfaces::generate(&root, dir, &plan, &table).unwrap());
         let why = surfaces::bake(&root, dir, &plan, &table, &dir.join("built")).unwrap_err();
         assert!(why.contains("meter_view must also build"), "{why}");
         crate::generate_world_table(&root, game.path(), &world)
@@ -166,6 +184,94 @@ fn a_canvas_needs_its_type_in_app_json_and_only_a_surface_raises_errors() {
     );
     let sample = workspace().unwrap().join("apps/surface-meter");
     check_manifests(&compile("meter(level=1) error=failed"), &sample, 33).unwrap();
+}
+
+const FOG: &str = "struct Uniforms { time: f32, level: f32, tint: vec3f }
+@group(0) @binding(0) var<uniform> u: Uniforms;
+@fragment fn fog() -> @location(0) vec4f { return vec4f(u.tint * u.level, u.time); }
+";
+
+/// Compiles an app whose view is `view`, with `fog.wgsl` in its assets.
+fn shaded(rest: serde_json::Value, view: &str) -> (tempfile::TempDir, exact_plan::Plan) {
+    let dir = app(rest);
+    let path = dir.path().join("app.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    manifest["packages"] = json!(["@exact/shader"]);
+    fs::write(path, manifest.to_string()).unwrap();
+    fs::create_dir(dir.path().join("assets")).unwrap();
+    fs::write(dir.path().join("assets/fog.wgsl"), FOG).unwrap();
+    let source = format!("use shader, ShaderState from \"@exact/shader\"\ncomponent App:\n  resource fx = exactSurface(\"fog\") as shape ShaderState\n  state level = 1\n  state wide = false\n  view:\n    column:\n{view}      text fx.error\n");
+    let file = dir.path().join("app.contract");
+    fs::write(&file, source).unwrap();
+    let (plan, map) = contract::compile_path_all(&file, false).unwrap();
+    let plan_file = dir.path().join("app.plan");
+    fs::write(&plan_file, plan.encode()).unwrap();
+    drop(map);
+    (dir, plan)
+}
+
+const TINTED: &str = "      canvas id=\"fog\" surface=shader(src=\"assets/fog.wgsl\", level=level, tint=[1, 0, 0]) height=80\n";
+
+#[test]
+fn a_shader_canvas_has_a_type_of_its_own_in_the_library() {
+    let view = format!("{TINTED}      canvas surface=shader(src=\"assets/fog.wgsl\", level=1, tint=[1, 1, 1], maxFps=30) height=80\n");
+    let (dir, plan) = shaded(json!({"surfaces": {"meter": METER}}), &view);
+    fs::write(
+        dir.path().join("Cargo.toml"),
+        "[package]\nname = 'meter-view'\n",
+    )
+    .unwrap();
+    assert_eq!(check_manifests(&plan, dir.path(), 33), Ok(()));
+    let table = dir.path().join("table");
+    let file = dir.path().join("app.plan");
+    assert!(surfaces::generate(&workspace().unwrap(), dir.path(), &file, &table).unwrap());
+    let library = fs::read_to_string(table.join("src/lib.rs")).unwrap();
+    for row in [
+        "name: \"@exact/shader:fog\",\n            make: |name, wake, link| make::<exact_app_shaders::Shader0>(name, include_bytes!(\"../surface-0.shaders\")",
+        "make::<exact_app_shaders::Shader1>(name, include_bytes!(\"../surface-1.shaders\")",
+        "make::<meter_view::Meter>(name, include_bytes!(\"../surface-2.shaders\")",
+    ] {
+        assert!(library.contains(row), "{row}\n{library}");
+    }
+    let types = fs::read_to_string(table.join("exact_app_shaders/src/lib.rs")).unwrap();
+    for part in [
+        "&[Arg::string(\"src\"), Arg::number(\"level\"), Arg::list(\"tint\"), Arg::number(\"maxFps\"), ];",
+        "&[pipeline(wgsl!(\"1/assets/fog.wgsl\"), \"fog\", true)];",
+        "const SIZE: usize = 32;",
+        "&[(\"time\", \"f32\", 0), (\"level\", \"f32\", 4), (\"tint\", \"vec3f\", 16)];",
+    ] {
+        assert!(types.contains(part), "{part}\n{types}");
+    }
+}
+
+#[test]
+fn a_shader_canvas_that_android_cannot_draw_is_refused() {
+    let refusal = |rest, view: &str| {
+        let (dir, plan) = shaded(rest, view);
+        let refusals = surfaces::shader_refusals(&plan, dir.path());
+        let nodes: Vec<_> = refusals
+            .iter()
+            .map(|(id, _)| plan.node(*id).surface)
+            .collect();
+        assert!(nodes.iter().all(Option::is_some));
+        let first = refusals.into_iter().next().map(|(_, why)| why);
+        first
+            .or(check_manifests(&plan, dir.path(), 29).err())
+            .unwrap_or_default()
+    };
+    assert_eq!(refusal(json!({}), TINTED), "");
+    let world = json!({"worlds": {"world": "exact-game-plant-life"}});
+    assert_eq!(refusal(world, TINTED), BOTH);
+    let short = TINTED.replace("[1, 0, 0]", "[1, 0]");
+    let why = "shader: `tint: vec3f` takes a list of 3 numbers";
+    assert_eq!(refusal(json!({}), &short), why);
+    let listed = format!(
+        "      for n in [1, 2] key=n:\n  {}",
+        TINTED.trim_end_matches('\n')
+    ) + "\n";
+    let why = refusal(json!({}), &listed);
+    assert!(why.contains("outside a repeated region"), "{why}");
 }
 
 /// Checks a package whose `assets/event-streams` holds `rows`, compressed as `aapt2` leaves it.

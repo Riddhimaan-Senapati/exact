@@ -1,8 +1,10 @@
 package exact.android
 
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.graphics.Canvas
 import android.graphics.Rect
+import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import android.view.InputDevice
@@ -17,6 +19,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
 import dev.exact.shell.ExactAppSurface
 import dev.exact.shell.ExactWorldSurface
+import org.json.JSONObject
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
@@ -25,6 +28,9 @@ import kotlin.math.roundToInt
 
 /** A mounted canvas that names a surface. */
 internal class ShownSurface(val node: Int, val generation: Int, val name: String, val args: ByteArray, val pans: Int = 0) {
+    /** Whether a shader of `@exact/shader` draws it. */
+    val isShader = name.startsWith("@exact/shader:")
+
     fun isSame(other: ShownSurface): Boolean = node == other.node && generation == other.generation
 
     companion object {
@@ -41,6 +47,27 @@ internal class ShownSurface(val node: Int, val generation: Int, val name: String
 }
 
 internal const val APP_SURFACES = true
+
+/** What a canvas of `@exact/shader` asks of its view (LLP 1181). The library's shader reads the rest. */
+internal class ShaderView(args: ByteArray) {
+    var renderScale: Float? = null
+    var premultiplied = false
+
+    init {
+        val buffer = ByteBuffer.wrap(args).order(ByteOrder.LITTLE_ENDIAN)
+        fun field() = ByteArray(buffer.int).also(buffer::get)
+        while (buffer.hasRemaining()) {
+            val name = String(field(), Charsets.UTF_8)
+            field()
+            val value = field()
+            if (name == "alphaMode") premultiplied = String(value, Charsets.UTF_8) == "premultiplied"
+            if (name != "renderScale" || value.size != 8) continue
+            // The shader reports a scale that is out of range, and the last good one stays.
+            renderScale = ByteBuffer.wrap(value).order(ByteOrder.LITTLE_ENDIAN).double.toFloat()
+                .takeIf { it > 0f && it <= 1f }
+        }
+    }
+}
 
 open class CanvasOwner : MotionOwner() {
     internal var shownSurfaces: List<ShownSurface> = emptyList()
@@ -84,6 +111,7 @@ abstract class SurfaceCanvas(context: android.content.Context) : KeyCanvas(conte
             current.texture.draw(canvas)
             canvas.restoreToCount(save)
         }
+        if (canvas.isHardwareAccelerated) for (view in surfaces) view.onShown(view.painted)
     }
 
     private fun surfaceOf(node: SceneNode) = surfaces.find { it.matches(node) }
@@ -117,6 +145,9 @@ internal class CanvasSurface(
     lateinit var input: SurfaceInput
     val ancestors = HashSet<Int>()
     var painted = false
+
+    /** Hears after each draw of the page whether it drew this surface. */
+    var onShown: (Boolean) -> Unit = {}
 
     fun beginFrame() {
         painted = false
@@ -187,6 +218,28 @@ internal class ExactWorldHost {
         lateinit var surface: ExactAppSurface
         lateinit var view: CanvasSurface
         var ending = false
+        private var running = false
+        private var holds = false
+
+        /** Whether the surface makes frames. */
+        fun run(on: Boolean) {
+            if (on == running) return
+            running = on
+            if (on) surface.onStart() else surface.onStop()
+        }
+
+        fun setArgs(args: ByteArray) {
+            surface.setArgs(args)
+            if (row.isShader) ShaderView(args).renderScale?.let(surface::setRenderScale)
+        }
+
+        /** Stops the time of a shader while the system removes animations. */
+        fun followMotion() {
+            val still = row.isShader && !ValueAnimator.areAnimatorsEnabled()
+            if (still == holds) return
+            if (surface.postMessage(if (still) "hold" else "run") == ExactWorldSurface.POST_ACCEPTED) holds = still
+        }
+
         val reader = AccessibilityManager.AccessibilityStateChangeListener { surface.setReading(it) }
 
         /** Read and written on the owner thread. */
@@ -221,11 +274,19 @@ internal class ExactWorldHost {
             mounted.count { it.view.input.touch(event) } > 0
         }
         this.activity = activity as ExactActivity
+        if (Build.VERSION.SDK_INT >= 33) ValueAnimator.registerDurationScaleChangeListener(motion)
         // The owner thread starts the page before the activity has its views.
         activity.owner.execute { activity.sessionHandle.takeIf { it != 0L }?.let(::turned) }
     }
 
     fun latestRecord(): String? = null
+
+    // Before Android 13 a change is read when the activity starts or resumes.
+    private val motion by lazy { ValueAnimator.DurationScaleChangeListener { followMotion() } }
+
+    private fun followMotion() {
+        for (current in mounted) current.followMotion()
+    }
 
     /** What the page shows and sends, after each turn on the owner thread. */
     fun turned(session: Long) {
@@ -262,21 +323,27 @@ internal class ExactWorldHost {
         for (row in shown) {
             val current = mounted.find { it.row.isSame(row) }
             when {
-                current != null -> current.surface.setArgs(row.args)
+                current != null -> current.setArgs(row.args)
                 ended.any { it.row.isSame(row) } -> continue
                 mounted.count { !it.ending } < 4 -> mount(row)
                 else -> {
                     val report = SurfaceReport(row)
                     ended = ended + report
+                    val why = "At most 4 app surfaces can be mounted at a time. Remove one before showing \"${row.name}\"."
+                    if (row.isShader) fail(row, why)
                     activity.owner.execute {
-                        report.failure = "At most 4 app surfaces can be mounted at a time. Remove one before showing \"${row.name}\"."
-                        Log.e("Exact", "surface ${row.name}: ${report.failure}")
+                        report.failure = why
+                        Log.e("Exact", "surface ${row.name}: $why")
                         hear(report)
                     }
                 }
             }
         }
     }
+
+    /** Gives `exactSurface` why a shader draws no more. The library publishes the state of one that does. */
+    private fun fail(row: ShownSurface, why: String) =
+        record(row.name, JSONObject().put("ready", false).put("error", why).toString())
 
     private fun mount(row: ShownSurface) {
         val next = Mounted(row)
@@ -292,14 +359,21 @@ internal class ExactWorldHost {
             }
         }
         val listener = object : ExactWorldSurface.Listener {
+            /** The state of a shader that has shown no picture. */
+            private var early: String? = null
+
             // The surface has shown its first picture.
             override fun onReady() {
-                if (next in mounted) next.view.ready = true
+                if (next !in mounted) return
+                next.view.ready = true
+                early?.let { record(row.name, it) }
+                early = null
             }
 
             override fun onFailure(message: String) {
                 if (next !in mounted || next.ending) return
                 next.ending = true
+                if (row.isShader) fail(row, message)
                 activity.owner.execute {
                     // Preserve unread messages before destroying their native queue.
                     val report = next.report
@@ -317,26 +391,31 @@ internal class ExactWorldHost {
             }
 
             override fun onRecord(json: String) {
-                if (next in mounted) record(row.name, json)
+                if (next !in mounted) return
+                if (row.isShader && !next.view.ready) early = json else record(row.name, json)
             }
         }
         next.report.take = { next.surface.takeMessage() }
         next.surface = ExactAppSurface(activity, row.name, listener, hear, SurfaceGlyphs(checkNotNull(page.primitives.measurer.fonts)))
-        next.surface.setArgs(row.args)
+        next.setArgs(row.args)
+        next.followMotion()
         val texture = TextureView(activity)
+        if (row.isShader) texture.isOpaque = !ShaderView(row.args).premultiplied
         texture.surfaceTextureListener = next.surface
         next.view = CanvasSurface(row, texture, page, listener)
+        // An app's own type hides with the activity alone.
+        if (row.isShader) next.view.onShown = { next.run(started && it) }
         mounted = mounted + next
         root.addView(next.view, 0, FrameLayout.LayoutParams(0, 0))
         next.view.input = SurfaceInput(page, row, next.surface)
         page.changeSurface(next.view, true)
-        page.scene.shownSurfaces = mounted.map { it.row }
+        page.scene.shownSurfaces = mounted.map { it.row }.filter { !it.isShader }
         page.context.getSystemService(AccessibilityManager::class.java)?.let { manager ->
             manager.addAccessibilityStateChangeListener(next.reader)
             next.surface.setReading(manager.isEnabled)
         }
         hear.run()
-        if (started) next.surface.onStart()
+        if (started) next.run(true)
         if (resumed) next.surface.onResume()
         next.surface.onWindowFocusChanged(focused)
     }
@@ -345,7 +424,7 @@ internal class ExactWorldHost {
         mounted = mounted - last
         last.view.input.cancel()
         page.changeSurface(last.view, false)
-        page.scene.shownSurfaces = mounted.map { it.row }
+        page.scene.shownSurfaces = mounted.map { it.row }.filter { !it.isShader }
         page.context.getSystemService(AccessibilityManager::class.java)
             ?.removeAccessibilityStateChangeListener(last.reader)
         last.surface.onDestroy()
@@ -381,12 +460,14 @@ internal class ExactWorldHost {
 
     fun onStart() {
         started = true
-        for (current in mounted) current.surface.onStart()
+        followMotion()
+        // The next draw of the page starts a shader that it had not shown.
+        for (current in mounted) current.run(!current.row.isShader || current.view.painted)
     }
 
     fun onStop() {
         started = false
-        for (current in mounted) current.surface.onStop()
+        for (current in mounted) current.run(false)
     }
 
     fun onPause() {
@@ -397,11 +478,13 @@ internal class ExactWorldHost {
 
     fun onResume() {
         resumed = true
+        followMotion()
         for (current in mounted) current.surface.onResume()
     }
 
     fun onDestroy() {
         destroyed = true
+        if (Build.VERSION.SDK_INT >= 33) ValueAnimator.unregisterDurationScaleChangeListener(motion)
         for (current in mounted) unmount(current)
         ended = emptyList()
     }
@@ -491,7 +574,8 @@ internal class SurfaceInput(
     private var pinching = false
     private var ended = false
 
-    private fun live() = isCanvasTargetLive(page.scene, row.node, row.generation)
+    // A shader hears no input, so the page takes it.
+    private fun live() = !row.isShader && isCanvasTargetLive(page.scene, row.node, row.generation)
 
     private fun hits(event: MotionEvent) = page.hitTest(event.x / page.density, event.y / page.density)
 

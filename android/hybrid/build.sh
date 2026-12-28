@@ -277,9 +277,24 @@ require_ndk() {
 require_build_tools
 require_kotlin
 
-# Fail-closed single-"world" app.json parsing + per-app world-table crate generation (LLP 1225.001 D2).
+r8_jar="${R8_JAR:-/Applications/Android Studio.app/Contents/plugins/android/lib/r8.jar}"
+if [ ! -f "$r8_jar" ] && [ -f "$sdk/cmdline-tools/latest/lib/r8.jar" ]; then
+    r8_jar="$sdk/cmdline-tools/latest/lib/r8.jar"
+fi
+android_jar="$platform/android.jar"
+
+echo "[1/6] Compiling Contract plan from $app_dir/app.contract..." >&3
+# `--json` reports refusals and warnings as one value, before the plan-size prose; it is shown
+# only when the build refuses.
+if ! host_tool contract \
+    build "$app_dir/app.contract" --target android -o "$stage/assets/app.plan" --json > "$stage/contract.json"; then
+    cat "$stage/contract.json" >&2
+    exit 1
+fi
+# The crate of the one world of app.json (LLP 1225.001 D2), or of the app's surfaces and shader
+# canvases (LLP 1009, LLP 1181).
 host_tool exact-android-tool \
-    gen-world-table "$app_dir" "$stage/world-table" > "$stage/world-table.meta"
+    gen-world-table "$app_dir" "$stage/assets/app.plan" "$stage/world-table" > "$stage/world-table.meta"
 
 world_crate=$(awk -F= '$1=="world_package"{print $2}' "$stage/world-table.meta")
 world_game=$(awk -F= '$1=="world_stem"{print $2}' "$stage/world-table.meta")
@@ -297,20 +312,6 @@ if [ -n "$export_kit" ] && [ "$use_core:$drawn:$play_input:${CARGO_TARGET_DIR:-}
     exit 2
 fi
 
-r8_jar="${R8_JAR:-/Applications/Android Studio.app/Contents/plugins/android/lib/r8.jar}"
-if [ ! -f "$r8_jar" ] && [ -f "$sdk/cmdline-tools/latest/lib/r8.jar" ]; then
-    r8_jar="$sdk/cmdline-tools/latest/lib/r8.jar"
-fi
-android_jar="$platform/android.jar"
-
-echo "[1/6] Compiling Contract plan from $app_dir/app.contract..." >&3
-# `--json` reports refusals and warnings as one value, before the plan-size prose; it is shown
-# only when the build refuses.
-if ! host_tool contract \
-    build "$app_dir/app.contract" --target android -o "$stage/assets/app.plan" --json > "$stage/contract.json"; then
-    cat "$stage/contract.json" >&2
-    exit 1
-fi
 if [ "$origin_set" = "1" ]; then
     printf '%s\n%s\n' "$origin_from" "$origin_to" > "$stage/assets/exact-origin.txt"
 fi

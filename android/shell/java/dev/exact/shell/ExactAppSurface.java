@@ -14,6 +14,27 @@ import android.view.TextureView;
 public final class ExactAppSurface extends ExactWorldSurface implements TextureView.SurfaceTextureListener {
     private SurfaceTexture source;
     private Surface window;
+    private float renderScale = 1;
+    private int width;
+    private int height;
+
+    /** Draws this many pixels for each pixel of the view, on each axis. */
+    public void setRenderScale(float scale) {
+        if (scale == renderScale) return;
+        renderScale = scale;
+        if (window != null) resize();
+    }
+
+    @Override float density() {
+        return super.density() * renderScale;
+    }
+
+    private void resize() {
+        int w = Math.max(1, Math.round(width * renderScale));
+        int h = Math.max(1, Math.round(height * renderScale));
+        source.setDefaultBufferSize(w, h);
+        windowChanged(source, PixelFormat.RGBA_8888, w, h);
+    }
 
     @Override public void onSurfaceTextureAvailable(SurfaceTexture texture, int width, int height) {
         if (window != null) onSurfaceTextureDestroyed(source);
@@ -24,7 +45,9 @@ public final class ExactAppSurface extends ExactWorldSurface implements TextureV
     }
 
     @Override public void onSurfaceTextureSizeChanged(SurfaceTexture texture, int width, int height) {
-        windowChanged(texture, PixelFormat.RGBA_8888, width, height);
+        this.width = width;
+        this.height = height;
+        resize();
     }
 
     @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture texture) {

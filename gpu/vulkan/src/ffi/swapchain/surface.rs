@@ -223,15 +223,19 @@ impl NativeSurface {
         let usage = usage
             | (caps.supported_usage_flags
                 & (vk::ImageUsageFlags::TRANSFER_SRC | vk::ImageUsageFlags::COLOR_ATTACHMENT));
-        let alpha = [
+        // On Android the view that holds the window says whether its pixels are opaque.
+        let own = cfg!(target_os = "android").then_some(vk::CompositeAlphaFlagsKHR::INHERIT);
+        let common = [
             vk::CompositeAlphaFlagsKHR::OPAQUE,
             vk::CompositeAlphaFlagsKHR::INHERIT,
             vk::CompositeAlphaFlagsKHR::PRE_MULTIPLIED,
             vk::CompositeAlphaFlagsKHR::POST_MULTIPLIED,
-        ]
-        .into_iter()
-        .find(|a| caps.supported_composite_alpha.contains(*a))
-        .ok_or_else(|| "no supported surface alpha mode; fix: use another surface".to_string())?;
+        ];
+        let alpha = (own.into_iter().chain(common))
+            .find(|a| caps.supported_composite_alpha.contains(*a))
+            .ok_or_else(|| {
+                "no supported surface alpha mode; fix: use another surface".to_string()
+            })?;
         let count = caps.min_image_count.max(3);
         let info = vk::SwapchainCreateInfoKHR::default()
             .surface(self.raw)

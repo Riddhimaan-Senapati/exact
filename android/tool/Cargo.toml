@@ -17,6 +17,7 @@ exact-pkg-location = { path = "../../modules/packages/location" }
 exact-pkg-notifications = { path = "../../modules/packages/notifications" }
 exact-pkg-passkeys = { path = "../../modules/packages/passkeys" }
 exact-toolchain-api = { path = "../../toolchain/api" }
+exact-shader-build = { path = "../../toolchain/shader" }
 exact-surface-build = { path = "../../toolchain/surfaces" }
 exact-core-eval = { path = "../../engine/core-eval" }
 exact-core-link = { path = "../../engine/core-link" }
@@ -29,6 +30,7 @@ exact-js-ibex = { path = "../../js/ibex" }
 exact-loader = { path = "../../loader" }
 exact-pkg-media = { path = "../../modules/packages/media" }
 exact-module-schema = { path = "../../modules/schema" }
+exact-plan-analysis = { path = "../../plan/analysis" }
 exact-plan = { path = "../../plan" }
 exact-schema = { path = "../../kernel/schema" }
 exact-vector = { path = "../../vector" }

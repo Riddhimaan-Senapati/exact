@@ -552,6 +552,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let mut out = Vec::new();
         for (name, value) in names.iter().zip(values) {
             let number;
+            let list: Vec<u8>;
             let (kind, value): (&str, &[u8]) = match value {
                 Value::Number(n) => {
                     number = n.to_le_bytes();
@@ -559,7 +560,15 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 }
                 Value::Bool(value) => ("boolean", if *value { &[1] } else { &[0] }),
                 Value::Option(_) => ("value that may be absent", &[]),
-                Value::List(_) => ("list", &[]),
+                // The numbers of a shader's vector. Any other item leaves the list too short for one.
+                Value::List(items) => {
+                    let numbers = items.iter().filter_map(|item| match item {
+                        Value::Number(n) => Some(n.to_le_bytes()),
+                        _ => None,
+                    });
+                    list = numbers.flatten().collect();
+                    ("list", &list)
+                }
                 Value::Record(_) => ("record", &[]),
                 value => match value.as_str() {
                     Some(text) => ("string", text.as_bytes()),

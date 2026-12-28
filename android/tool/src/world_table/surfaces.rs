@@ -1,8 +1,12 @@
-//! The Android library of an app's own surfaces: `surfaces` in `app.json` (LLP 1009).
+//! The Android library of an app's canvases: `surfaces` in `app.json` (LLP 1009) and the canvases
+//! of `@exact/shader` in its Contract (LLP 1181).
 use super::{package_dir, read_app_json, valid_workspace, TABLE_PACKAGE};
 use crate::Result;
+use exact_plan::{NodesId, Plan};
+use exact_shader_build::{read_from_two_places, Canvas, ONE_PLACE};
 use exact_surface_build as shared;
 use sha2::{Digest, Sha256};
+use exact_plan_analysis::surface_record::SHADER;
 use shared::Rows;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -10,15 +14,60 @@ use std::path::{Path, PathBuf};
 
 /// The surfaces that `app.json` declares. Android draws them or a game's world.
 pub(crate) fn declared(app: &serde_json::Value) -> Result<Rows> {
+    drawn(app, None)
+}
+
+/// The surfaces that `app.json` declares, and a row for each shader canvas of the plan.
+fn drawn(app: &serde_json::Value, plan: Option<&Plan>) -> Result<Rows> {
     let mut rows = Rows::new();
     shared::declared(app, &mut rows)?;
+    for (index, (name, _)) in plan.map(shaders).into_iter().flatten().enumerate() {
+        rows.insert(name.into(), format!("{SHADERS}::Shader{index}"));
+    }
     let worlds = app["worlds"]
         .as_object()
         .is_some_and(|rows| !rows.is_empty());
     if worlds && !rows.is_empty() {
-        bail!("Android draws \"worlds\" or \"surfaces\", not both yet. Keep one of them in app.json, or build this app for iOS or macOS.");
+        return Err(BOTH.into());
     }
     Ok(rows)
+}
+
+const BOTH: &str = "Android draws \"worlds\" or \"surfaces\", not both yet. Keep one of them in app.json, or build this app for iOS or macOS.";
+
+/// The crate that the build writes for the shader canvases, as Rust and as Cargo call it.
+const SHADERS: &str = "exact_app_shaders";
+const SHADERS_PACKAGE: &str = "exact-app-shaders";
+
+/// The first canvas of each name that draws a shader.
+fn shaders(plan: &Plan) -> BTreeMap<&str, NodesId> {
+    let mut canvases = BTreeMap::new();
+    for (id, node) in (0..).map(NodesId).zip(plan.nodes.iter()) {
+        let name = node.surface.map(|id| plan.str(plan.surface(id).name));
+        if let Some(name) = name.filter(|name| name.starts_with(SHADER)) {
+            canvases.entry(name).or_insert(id);
+        }
+    }
+    canvases
+}
+
+/// Whether a canvas of the plan draws a shader.
+pub(crate) fn has_shaders(plan: &Plan) -> bool {
+    !shaders(plan).is_empty()
+}
+
+/// Why the build refuses the shader canvases of the plan, each with its node.
+pub fn shader_refusals(plan: &Plan, app: &Path) -> Vec<(NodesId, String)> {
+    let refusals = shaders(plan).into_iter().filter_map(|(name, node)| {
+        let surface = plan.node(node).surface?;
+        let why = if read_from_two_places(plan, node.0 as usize, name) {
+            ONE_PLACE.into()
+        } else {
+            Canvas::read(plan, surface, app).err()?
+        };
+        Some((node, format!("shader: {why}")))
+    });
+    refusals.collect()
 }
 
 struct Resolved {
@@ -40,6 +89,9 @@ fn resolve(workspace: &Path, app: &Path, rows: &Rows) -> Result<Resolved> {
     let (mut dirs, mut packages) = (BTreeMap::new(), BTreeMap::new());
     for (name, path) in rows {
         let (krate, _) = shared::drawer(path).expect("a declared surface names its crate");
+        if krate == SHADERS {
+            continue;
+        }
         let package = shared::package(&manifest, krate);
         let dir = package_dir(workspace, Some(&app), &package).map_err(|_| {
             format!(
@@ -58,7 +110,7 @@ fn resolve(workspace: &Path, app: &Path, rows: &Rows) -> Result<Resolved> {
 }
 
 /// Checks the manifest and the plan. The bake links the Rust crate to check its argument types.
-pub(crate) fn check(workspace: Option<&Path>, app: &Path, plan: &exact_plan::Plan) -> Result<()> {
+pub(crate) fn check(workspace: Option<&Path>, app: &Path, plan: &Plan) -> Result<()> {
     let rows = admit(&crate::hybrid_verify::app_config(app)?, plan)?;
     if rows.is_empty() {
         return Ok(());
@@ -80,9 +132,9 @@ pub(crate) fn check(workspace: Option<&Path>, app: &Path, plan: &exact_plan::Pla
     workspace.map_or(Ok(()), |root| resolve(root, app, &rows).map(drop))
 }
 
-/// [`declared`], once the plan's canvases agree with it.
-pub(crate) fn admit(app: &serde_json::Value, plan: &exact_plan::Plan) -> Result<Rows> {
-    let rows = declared(app)?;
+/// Every canvas that the library draws, once the plan's canvases agree with `app.json`.
+pub(crate) fn admit(app: &serde_json::Value, plan: &Plan) -> Result<Rows> {
+    let rows = drawn(app, Some(plan))?;
     if let Some(why) = shared::canvas_refusals(plan, &rows).into_iter().next() {
         return Err(why);
     }
@@ -104,13 +156,24 @@ pub(crate) fn admit(app: &serde_json::Value, plan: &exact_plan::Plan) -> Result<
     Ok(rows)
 }
 
-/// Writes the crate of the app's surface library, and answers whether the app declares any.
-pub fn generate(workspace: &Path, app: &Path, out: &Path) -> Result<bool> {
+fn rows(app: &Path, plan: &Plan) -> Result<Rows> {
     let path = app.join("app.json");
-    let rows = match path.is_file() {
-        true => declared(&read_app_json(&path)?)?,
-        false => Rows::new(),
+    let config = match path.is_file() {
+        true => read_app_json(&path)?,
+        false => serde_json::Value::Null,
     };
+    drawn(&config, Some(plan))
+}
+
+fn read_plan(path: &Path) -> Result<Plan> {
+    let bytes = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    Plan::decode(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Writes the crate of the app's surface library, and answers whether the app has any surface.
+pub fn generate(workspace: &Path, app: &Path, plan: &Path, out: &Path) -> Result<bool> {
+    let plan = read_plan(plan)?;
+    let rows = rows(app, &plan)?;
     if rows.is_empty() {
         return Ok(false);
     }
@@ -138,6 +201,12 @@ pub fn generate(workspace: &Path, app: &Path, out: &Path) -> Result<bool> {
     }
     for (package, dir) in &resolved.packages {
         dependencies.insert(package.clone(), shared::path_dependency(dir));
+    }
+    let shaders = shaders(&plan);
+    if !shaders.is_empty() {
+        write_shaders(&resolved.app, &plan, &shaders, &engine, &out.join(SHADERS))?;
+        let dependency = shared::path_dependency(Path::new(SHADERS));
+        dependencies.insert(SHADERS_PACKAGE.into(), dependency);
     }
     let mut manifest = toml::toml! {
         [workspace]
@@ -188,7 +257,85 @@ pub fn generate(workspace: &Path, app: &Path, out: &Path) -> Result<bool> {
     Ok(true)
 }
 
-const LIBRARY: &str = r#"//! The app's surfaces, written by the Android build from `surfaces` in `app.json`.
+/// Writes the crate with the type of each shader canvas.
+fn write_shaders(
+    app: &Path,
+    plan: &Plan,
+    shaders: &BTreeMap<&str, NodesId>,
+    engine: &Path,
+    out: &Path,
+) -> Result<()> {
+    let mut dependencies = toml::map::Map::new();
+    for (name, dir) in [
+        ("exact-gpu-shader", "gpu/shader"),
+        ("exact-gpu-surface", "gpu/surface"),
+    ] {
+        dependencies.insert(name.into(), shared::path_dependency(&engine.join(dir)));
+    }
+    let mut manifest = toml::toml! {
+        [package]
+        name = SHADERS_PACKAGE
+        version = "0.1.0"
+        edition = "2021"
+        publish = false
+    };
+    manifest.insert("dependencies".into(), dependencies.into());
+    let manifest = toml::to_string(&manifest).map_err(|e| e.to_string())?;
+    let mut source = String::from(
+        "//! The app's shader canvases, written by the Android build.\n#![forbid(unsafe_code)]\nuse exact_gpu_shader::{pipeline, wgsl, Canvas, Shader};\nuse exact_gpu_surface::{Arg, Pipeline};\n",
+    );
+    let write = |file: &Path, text: &str| {
+        std::fs::write(file, text).map_err(|e| format!("write {}: {e}", file.display()))
+    };
+    std::fs::create_dir_all(out.join("src")).map_err(|e| format!("{}: {e}", out.display()))?;
+    for (index, (_, node)) in shaders.iter().enumerate() {
+        let surface = plan.node(*node).surface.expect("a shader canvas");
+        let canvas = Canvas::read(plan, surface, app).map_err(|why| format!("shader: {why}"))?;
+        let shader = &canvas.shader;
+        let args: String = (plan.surface(surface).args.iter())
+            .map(|id| {
+                let name = plan.str(plan.surface_arg(id).name);
+                let member = shader.members.iter().find(|m| m.name == name);
+                let kind = match (name, member) {
+                    ("src" | "alphaMode", _) => "string",
+                    (_, Some(member)) if member.kind.starts_with("vec") => "list",
+                    _ => "number",
+                };
+                format!("Arg::{kind}({name:?}), ")
+            })
+            .collect();
+        let members: Vec<_> = (shader.members.iter())
+            .map(|m| (m.name.as_str(), m.kind, m.offset))
+            .collect();
+        // A refusal of the bake names the file.
+        let file = format!("{index}/{}", canvas.src);
+        let path = out.join("src").join(&file);
+        let parent = path.parent().expect("a file under src");
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        write(&path, &canvas.wgsl)?;
+        write!(
+            source,
+            "
+pub struct Uniforms{index};
+impl Shader for Uniforms{index} {{
+    const ARGS: &'static [Arg] = &[{args}];
+    const PIPELINES: &'static [Pipeline] = &[pipeline(wgsl!({file:?}), {:?}, {})];
+    const SIZE: usize = {};
+    const MEMBERS: &'static [(&'static str, &'static str, usize)] = &{members:?};
+}}
+pub type Shader{index} = Canvas<Uniforms{index}>;
+",
+            shader.entry,
+            shader.size > 0,
+            shader.size,
+        )
+        .unwrap();
+    }
+    write(&out.join("Cargo.toml"), &manifest)?;
+    write(&out.join("src/lib.rs"), &source)
+}
+
+const LIBRARY: &str = r#"//! The app's surfaces, written by the Android build.
 #![deny(unsafe_code)]
 #![cfg(target_os = "android")]
 
@@ -234,10 +381,15 @@ pub fn bake(
     table: &Path,
     built: &Path,
 ) -> Result<String> {
-    let rows = declared(&read_app_json(&app.join("app.json"))?)?;
+    let rows = rows(app, &read_plan(plan)?)?;
     let calls = contract::saved_surface_calls(plan)?;
     let root = valid_workspace(workspace)?;
-    let resolved = resolve(&root, app, &rows)?;
+    let mut resolved = resolve(&root, app, &rows)?;
+    for (name, path) in &rows {
+        if shared::drawer(path).is_some_and(|(krate, _)| krate == SHADERS) {
+            resolved.dirs.insert(name.clone(), table.join(SHADERS));
+        }
+    }
     let lock = table.join(shared::APP_LOCK);
     let lock = lock.is_file().then_some(lock.as_path());
     let bundles = shared::bake(

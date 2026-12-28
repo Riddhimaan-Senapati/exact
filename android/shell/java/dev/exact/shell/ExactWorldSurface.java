@@ -257,7 +257,8 @@ public class ExactWorldSurface implements SurfaceHolder.Callback, InputManager.I
         }
     }
 
-    private float density() {
+    /** Pixels of the window for each point of the page. */
+    float density() {
         return activity.getResources().getDisplayMetrics().density;
     }
 

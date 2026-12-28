@@ -782,6 +782,16 @@ pub fn verify_hybrid_apk(options: &HybridVerifyOptions) -> Result<HybridSizes> {
     verify_hybrid_with(&bytes, options, &expected, &tools)
 }
 
+/// Whether the packed plan has a shader canvas. The checks of the package refuse a damaged plan.
+fn draws_shaders(apk: &[u8]) -> bool {
+    let plan = verify::zip_directory(Cursor::new(apk)).and_then(|dir| {
+        let mut entries = dir.entries(apk, None, INVALID_ZIP).flatten();
+        let plan = entries.find(|item| item.name == HYBRID_PLAN && item.method == 0)?;
+        exact_plan::Plan::decode(plan.data).ok()
+    });
+    plan.is_some_and(|plan| surfaces::has_shaders(&plan))
+}
+
 /// Core Stage 1 + Stage 2 verifier decoupled from filesystem/SDK for hostless W1 tests.
 pub(crate) fn verify_hybrid_with(
     bytes: &[u8],
@@ -797,7 +807,8 @@ pub(crate) fn verify_hybrid_with(
         check_dynamic_colour_symbols(options.expect_dynamic_colours, &symbols)?;
         unstripped_has_views = Some(symbols.contains("exact_android::native_views::"));
     }
-    let draws = expected.world.is_some() || expected.surfaces;
+    let surfaces = expected.surfaces || draws_shaders(bytes);
+    let draws = expected.world.is_some() || surfaces;
     if draws {
         if let Some(unstripped_surface) = &options.unstripped_surface {
             let symbols = tools.unstripped_symbols(SURFACE_LIB, unstripped_surface)?;
@@ -1377,7 +1388,7 @@ pub(crate) fn verify_hybrid_with(
         reject_if!(!dex_classes.contains(WORLD_SURFACE_CLASS) =>
             "{}: DEX is missing {WORLD_SURFACE_CLASS}", expected.package);
     }
-    jni::surfaces(expected.surfaces, &dex_classes, &android_dynsym)?;
+    jni::surfaces(surfaces, &dex_classes, &android_dynsym)?;
     if let Some(source) = &expected.world {
         let world = &source.spec.stem;
         let package = &source.spec.package;
@@ -1401,7 +1412,7 @@ pub(crate) fn verify_hybrid_with(
             .map_err(|e| format!("{package}: {e}"))?;
     } else if let Some(leaked) = [WORLD_SURFACE_CLASS, WORLD_GLYPHS_CLASS]
         .into_iter()
-        .find(|class| !expected.surfaces && defined(class))
+        .find(|class| !surfaces && defined(class))
     {
         bail!("non-world APK DEX leaked {leaked} (violates P9 zero-world isolation)");
     }

@@ -4,7 +4,7 @@ use super::*;
 const HOST: &str = "app/src/main/java/exact/android/world/ExactSurfaceHost.kt";
 
 /// A fault of the host that the test must refuse: its name, and a text to replace once.
-const SEEDS: [(&str, &str, &str); 65] = [
+const SEEDS: [(&str, &str, &str); 80] = [
     ("page_key", "!focused || !page.isFocused", "!page.isFocused"),
     ("back_touch", "page.predictiveBackTakes(event)", "false"),
     ("page_hears_all", "page.handleTouch(event, hit.scrolling())", "page.handleTouch(event, null)"),
@@ -81,10 +81,10 @@ const SEEDS: [(&str, &str, &str); 65] = [
     ("no_limit", "w > limit || h > limit", "false"),
     (
         "changed_args",
-        "current != null -> current.surface.setArgs(row.args)",
+        "current != null -> current.setArgs(row.args)",
         "current != null -> Unit",
     ),
-    ("first_args", "        next.surface.setArgs(row.args)\n", ""),
+    ("first_args", "        next.setArgs(row.args)\n", ""),
     (
         "mounts_again",
         "if (shown.none(current.row::isSame))",
@@ -140,12 +140,12 @@ const SEEDS: [(&str, &str, &str); 65] = [
     ("after_the_end", "        if (destroyed) return\n", ""),
     (
         "no_start",
-        "        if (started) next.surface.onStart()\n",
+        "        if (started) next.run(true)\n",
         "",
     ),
     (
         "no_stop",
-        "for (current in mounted) current.surface.onStop()",
+        "for (current in mounted) current.run(false)",
         "Unit",
     ),
     (
@@ -160,12 +160,12 @@ const SEEDS: [(&str, &str, &str); 65] = [
     ),
     (
         "never_ready",
-        "if (next in mounted) next.view.ready = true",
+        "next.view.ready = true",
         "Unit",
     ),
     (
         "old_picture",
-        "if (next in mounted) next.view.ready = true",
+        "if (next !in mounted) return\n                next.view.ready = true",
         "page.surfaces.firstOrNull()?.ready = true",
     ),
     (
@@ -178,6 +178,21 @@ const SEEDS: [(&str, &str, &str); 65] = [
         "page.changeSurface(last.view, false)",
         "Unit",
     ),
+    ("shader_runs_hidden", "view.onShown(view.painted)", "Unit"),
+    ("shader_outlives_activity", "next.run(started && it)", "next.run(it)"),
+    ("hidden_shader_restarts", "!current.row.isShader || current.view.painted", "true"),
+    ("type_stops_hidden", "if (row.isShader) next.view.onShown", "next.view.onShown"),
+    ("full_scale", "?.let(surface::setRenderScale)", ""),
+    ("any_scale", ".takeIf { it > 0f && it <= 1f }", ""),
+    ("covers_page", "texture.isOpaque = !ShaderView(row.args).premultiplied", "Unit"),
+    ("moves_anyway", "!ValueAnimator.areAnimatorsEnabled()", "false"),
+    ("late_motion", "DurationScaleChangeListener { followMotion() }", "DurationScaleChangeListener { }"),
+    ("missed_motion", "        started = true\n        followMotion()\n", "        started = true\n"),
+    ("motion_listener_stays", "ValueAnimator.unregisterDurationScaleChangeListener(motion)", "Unit"),
+    ("shader_takes_touch", "!row.isShader && isCanvasTargetLive", "isCanvasTargetLive"),
+    ("early_ready", "if (row.isShader && !next.view.ready) early = json else ", ""),
+    ("silent_shader", "if (row.isShader) fail(row, message)", "Unit"),
+    ("silent_fifth_shader", "if (row.isShader) fail(row, why)", "Unit"),
 ];
 
 /// Each seeded copy has a package of its own, so one compile holds them all.
@@ -197,7 +212,16 @@ fn an_app_surface_and_its_page_hear_each_other_in_order() {
         .arg(std::env::join_paths([&sdk, &stdlib]).unwrap())
         .args(
             [
-                "Access", "Android", "Clock", "Context", "Graphics", "Layout", "Log", "Surface",
+                "Access",
+                "Animation",
+                "Android",
+                "Clock",
+                "Context",
+                "Graphics",
+                "Json",
+                "Layout",
+                "Log",
+                "Surface",
                 "View",
             ]
             .map(|n| doubles.join(format!("{n}.kt"))),

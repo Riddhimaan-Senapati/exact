@@ -14,6 +14,8 @@ class ExactWorldSurface {
     Surface surface;
     Insets insets;
     int width, height;
+    float scale;
+    float density() { return 2; }
 
     ExactWorldSurface(Activity activity, Listener listener) {}
     void open(String name) {}
@@ -27,6 +29,7 @@ class ExactWorldSurface {
         assert key == holder && format == PixelFormat.RGBA_8888;
         width = w;
         height = h;
+        scale = density();
     }
     void windowDestroyed(Object key) {
         assert key == holder;
@@ -62,6 +65,10 @@ public final class AppSurfaceTest {
         assert app.onSurfaceTextureDestroyed(a);
         app.onSurfaceTextureSizeChanged(b, 96, 64);
         assert app.width == 96 && app.height == 64;
+        app.setRenderScale(0.5f);
+        assert app.width == 48 && app.height == 32 && b.width == 48 && b.height == 32 && app.scale == 1;
+        app.onSurfaceTextureSizeChanged(b, 31, 1);
+        assert app.width == 16 && app.height == 1 && b.width == 16;
         assert app.onSurfaceTextureDestroyed(b);
         assert app.onSurfaceTextureDestroyed(b);
         assert app.surface.releases == 1 && app.holder == null;

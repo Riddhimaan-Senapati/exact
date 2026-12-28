@@ -59,6 +59,8 @@ class ExactAppSurface(activity: Activity, name: String, listener: Listener, priv
 
     fun setArgs(args: ByteArray) = note("args ${String(args)}")
 
+    fun setRenderScale(scale: Float) = note("scale $scale")
+
     val events = ArrayList<String>()
     fun pointer(action: Int, slot: Int, x: Float, y: Float) { events.add("$action/$slot $x,$y") }
     fun pinch(action: Int, x: Float, y: Float, scale: Float) { events.add("pinch $action $x $scale") }

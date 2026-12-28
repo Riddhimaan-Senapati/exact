@@ -11,6 +11,7 @@ enum Kind {
     Number,
     String,
     Boolean,
+    List,
 }
 impl Arg {
     pub const fn number(name: &'static str) -> Self {
@@ -31,11 +32,20 @@ impl Arg {
             kind: Kind::Boolean,
         }
     }
+    /// A list of numbers, which only a shader canvas takes (LLP 1181).
+    #[doc(hidden)]
+    pub const fn list(name: &'static str) -> Self {
+        Self {
+            name,
+            kind: Kind::List,
+        }
+    }
     fn kind(&self) -> &'static str {
         match self.kind {
             Kind::Number => "number",
             Kind::String => "string",
             Kind::Boolean => "boolean",
+            Kind::List => "list",
         }
     }
 }
@@ -50,6 +60,7 @@ enum Value {
     Number(f64),
     String(String),
     Boolean(bool),
+    List(Vec<f64>),
 }
 impl Args {
     pub fn with_boolean(mut self, name: &'static str, value: bool) -> Self {
@@ -60,6 +71,18 @@ impl Args {
         match self.values.iter().find(|(n, _)| *n == name) {
             Some((_, Value::Boolean(value))) => Ok(*value),
             _ => Err(missing(name, "boolean")),
+        }
+    }
+    #[doc(hidden)]
+    pub fn with_list(mut self, name: &'static str, value: Vec<f64>) -> Self {
+        self.values.push((name, Value::List(value)));
+        self
+    }
+    #[doc(hidden)]
+    pub fn list(&self, name: &str) -> Result<&[f64], Refusal> {
+        match self.values.iter().find(|(n, _)| *n == name) {
+            Some((_, Value::List(value))) => Ok(value),
+            _ => Err(missing(name, "list")),
         }
     }
     pub fn with_number(mut self, name: &'static str, value: f64) -> Self {
@@ -84,7 +107,7 @@ impl Args {
     }
     /// Reads what a host's engine wrote: the name, the type and the value of each argument,
     /// each a little-endian `u32` length and that many bytes. A number's value is its `f64`.
-    /// A boolean is one byte, 0 for false or 1 for true.
+    /// A boolean is one byte, 0 for false or 1 for true. A list is the `f64` of each number.
     #[doc(hidden)]
     pub fn read(surface: &str, declared: &[Arg], mut bytes: &[u8]) -> Result<Self, Refusal> {
         let mut fields = Vec::new();
@@ -112,6 +135,11 @@ impl Args {
                     args.with_number(arg.name, f64::from_le_bytes(bytes))
                 }
                 Kind::String => args.with_string(arg.name, text(value)),
+                Kind::List => {
+                    let (numbers, _) = value.as_chunks::<8>();
+                    let numbers = numbers.iter().map(|n| f64::from_le_bytes(*n)).collect();
+                    args.with_list(arg.name, numbers)
+                }
                 Kind::Boolean => match value {
                     [0] => args.with_boolean(arg.name, false),
                     [1] => args.with_boolean(arg.name, true),
