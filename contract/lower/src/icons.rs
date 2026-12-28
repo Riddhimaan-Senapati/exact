@@ -16,6 +16,26 @@ use contract_syntax::{DesignSource, Span};
 use exact_forma as forma;
 use std::path::Path;
 
+/// A host can tint a template only if every path takes its colour from the caller.
+pub fn current_color_symbol(text: &str) -> Result<String, String> {
+    let svg = crate::icon_svg::read(text)?;
+    if let Some(reason) = svg.not_template {
+        return Err(reason);
+    }
+    if !svg.current_color {
+        return Err("expected currentColor paths".into());
+    }
+    Ok(exact_kernel_style::Icon {
+        sf: "",
+        view_box: &svg.view_box,
+        path: &svg.path,
+        svg: "",
+        role: None,
+        even_odd: svg.even_odd,
+    }
+    .form())
+}
+
 /// An icon as the build resolved it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Resolved {
