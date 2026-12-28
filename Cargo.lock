@@ -1662,6 +1662,7 @@ name = "exact-android-widget"
 version = "0.1.0"
 dependencies = [
  "contract",
+ "exact-android",
  "exact-core-engine",
  "exact-core-link",
  "exact-core-plan",
@@ -1670,6 +1671,7 @@ dependencies = [
  "exact-plan-observe",
  "exact-scene",
  "exact-schema",
+ "exact-svg-parse",
  "jni",
 ]
 
