@@ -1,0 +1,10 @@
+use shake-toggle from "local/shake"
+
+component App:
+  action roll:
+    postMessage("roll", "world")
+  view:
+    canvas surface=world() width="100%" height="100%":
+      row position="absolute" bottom=32 left=12 right=12 background-color="-exact-secondary-grouped-background" align-items="center" border-radius=12 padding=8:
+        shake-toggle(shaken=roll, width="68%", height=52)
+        button "Roll" press=roll width="32%" height=52
