@@ -1,6 +1,20 @@
 package android.net;
 
-public class Uri {
+public class Uri implements android.os.Parcelable {
+    public int describeContents() { return 0; }
+    public void writeToParcel(android.os.Parcel out, int flags) { throw new UnsupportedOperationException(); }
+    public String getAuthority() { return uri.getAuthority(); }
+    public java.util.List<String> getPathSegments() { return java.util.List.of(uri.getPath().substring(1).split("/")); }
+    public Uri normalizeScheme() { return this; }
+
+    public static class Builder {
+        private String scheme, authority, path;
+        public Builder scheme(String s) { scheme = s; return this; }
+        public Builder authority(String a) { authority = a; return this; }
+        public Builder appendPath(String p) { path = p; return this; }
+        public Uri build() { return parse(scheme + "://" + authority + "/" + path); }
+    }
+
     private final java.net.URI uri;
 
     private final String text;

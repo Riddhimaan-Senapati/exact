@@ -490,3 +490,24 @@ pub(crate) fn pump_loader_with_ibex<T: exact_loader::Transport>(
         }
     }
 }
+
+#[cfg(all(
+    test,
+    exact_android_share,
+    not(exact_android_share_pictures),
+    not(exact_core_product)
+))]
+#[test]
+fn a_text_only_host_refuses_a_picture_before_it_can_send_the_text() {
+    let plan = contract::compile(
+        r##"component App:
+  action send:
+    share(text="private", files=["#open"])
+  view:
+    button "Share" id="open" press=send
+"##,
+    )
+    .unwrap();
+    let reason = check_presenters(&plan).unwrap_err();
+    assert!(reason.contains("exact_android_share_pictures") && !reason.contains("private"));
+}

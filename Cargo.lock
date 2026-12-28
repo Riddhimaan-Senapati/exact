@@ -2447,6 +2447,7 @@ dependencies = [
  "exact-num",
  "exact-origin-state",
  "exact-plan",
+ "exact-plan-analysis",
  "exact-scene",
  "serde_json",
 ]

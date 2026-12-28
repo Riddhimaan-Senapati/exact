@@ -131,3 +131,43 @@ fn only_a_share_with_files_links_the_android_picture_provider() {
         assert_eq!(super::android_share_pictures(&plan), expected, "{args}");
     }
 }
+
+#[test]
+fn a_geometry_read_before_html_does_not_add_the_picture_provider() {
+    for (call, expected) in [
+        (r#"share(text="Notes", html=body)"#, false),
+        (r##"share(text="Notes", files=["#card"], html=body)"##, true),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  action send:
+    let box = frame("card")
+    let body = box.width > 0 ? "<b>Notes</b>" : "Notes"
+    {call}
+  view:
+    button "Share" id="card" press=send
+"#
+        ))
+        .unwrap();
+        assert_eq!(super::android_share_pictures(&plan), expected, "{call}");
+    }
+}
+
+#[test]
+fn a_web_only_file_share_does_not_link_the_picture_provider() {
+    let plan = contract::compile(
+        r##"type Page = { canShareFiles: bool }
+component App:
+  resource page = exactPage() as shape Page
+  action send:
+    if page.canShareFiles:
+      share(files=["app:/data/notes.txt"])
+    else:
+      share(text="Notes")
+  view:
+    button "Share" press=send
+"##,
+    )
+    .unwrap();
+    assert!(!super::android_share_pictures(&plan));
+}

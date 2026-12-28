@@ -54,7 +54,7 @@ public final class PixelGridTest {
         }
     }
 
-    private static final class Page {
+    static final class Page {
         final SceneState scene = new SceneState();
         final ExactCanvasView view;
         final float density;
@@ -235,6 +235,32 @@ public final class PixelGridTest {
         }
     }
 
+    private static void sharesOnlyPaintedImages() {
+        var page = new Page(1, 0);
+        var card = page.node(GROUP, OUTER, 0, 0, 30, 20, IMAGE, CHILD);
+        card.setClipEnabled(true);
+        card.setClipW(30);
+        card.setClipH(20);
+        page.node(CHILD, GROUP, 5, 5, 10, 10).setBgColor(0xff00ff00);
+        var photo = page.node(IMAGE, GROUP, 0, 0, 30, 20);
+        photo.setKind(SceneKt.KIND_IMAGE);
+        var refused = new ArrayList<String>();
+        for (String state : List.of("empty", "transparent", "covered", "clipped", "loading")) {
+            photo.setImageUrl(state.equals("empty") ? "" : "loading");
+            photo.setOpacity(state.equals("transparent") ? 0 : 1);
+            photo.setFlags(state.equals("covered") ? SceneKt.FLAG_COVERED : 0);
+            photo.setX(state.equals("clipped") ? 50 : 0);
+            try {
+                var picture = SharePicturesKt.sharePicture(page.view, card, 600);
+                if (picture.getPixel(6, 6) != 0xff00ff00)
+                    throw new AssertionError("lost the visible child");
+            } catch (IllegalStateException error) {
+                refused.add(state);
+            }
+        }
+        if (!refused.equals(List.of("loading"))) throw new AssertionError("refused " + refused);
+    }
+
     private static void readsOnlyLivePictures() throws Exception {
         var folder = Files.createTempDirectory("exact-share");
         var name = java.util.UUID.randomUUID() + ".png";
@@ -258,6 +284,7 @@ public final class PixelGridTest {
     public static void main(String[] args) throws Exception {
         sharesOnlyTheCard();
         readsOnlyLivePictures();
+        sharesOnlyPaintedImages();
         for (float density : new float[]{1, 2.625f}) {
             keepsHeldHeightOfEmptied(density);
             followsTranslation(density);

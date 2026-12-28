@@ -21,6 +21,7 @@ exact-core-plan = { path = "../core-plan" }
 exact-core-eval = { path = "../core-eval" }
 exact-origin-state = { path = "../origin-state" }
 exact-plan = { path = "../../plan" }
+exact-plan-analysis = { path = "../../plan/analysis" }
 exact-scene = { path = "../../scene" }
 
 serde_json = "1"

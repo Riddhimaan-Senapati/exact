@@ -47,33 +47,25 @@ class ExactCanvasView(
 
     private var showsLooks = false
 
-    /**
-     * Put the fills of keyframes, the paint of the pointer and that of a press on the scene, each over the last.
-     * False where they are there already.
-     */
-    private fun beginLooks(): Boolean {
-        if (showsLooks) return false
+    /** Apply keyframes, hover and press once, even when placing overlays during a draw. */
+    internal inline fun withLooks(place: () -> Unit) {
+        if (!(KEYFRAMES || HOVER_LOOK || PRESS_FEEDBACK) || showsLooks) return place()
         showsLooks = true
         if (KEYFRAMES) gestures.swapFills()
-        if (gestures.hiddenReorderRowId != 0) return true
-        if (HOVER_LOOK) hover?.beginDraw()
-        if (PRESS_FEEDBACK) press?.beginDraw()
-        return true
+        if (gestures.hiddenReorderRowId == 0) {
+            if (HOVER_LOOK) hover?.beginDraw()
+            if (PRESS_FEEDBACK) press?.beginDraw()
+        }
+        try {
+            place()
+        } finally {
+            if (PRESS_FEEDBACK) press?.endDraw()
+            if (HOVER_LOOK) hover?.endDraw()
+            if (KEYFRAMES) gestures.swapFills()
+            showsLooks = false
+        }
     }
 
-    private fun endLooks() {
-        if (PRESS_FEEDBACK) press?.endDraw()
-        if (HOVER_LOOK) hover?.endDraw()
-        if (KEYFRAMES) gestures.swapFills()
-        showsLooks = false
-    }
-
-    /** Place views over the canvas by the paint that shows. */
-    internal fun withLooks(place: () -> Unit) {
-        val looks = beginLooks()
-        place()
-        if (looks) endLooks()
-    }
     internal fun hasActiveGestureTransforms(): Boolean =
         gestures.hasActiveTransforms() || SCROLL_ZOOM && scene.anyZoomed()
     internal fun hiddenReorderRowId(): Int = gestures.hiddenReorderRowId
@@ -563,33 +555,33 @@ class ExactCanvasView(
         }
         if (HOVER_LOOK) hover?.follow()
         followRipple()
-        val looks = (HOVER_LOOK || PRESS_FEEDBACK || KEYFRAMES) && beginLooks()
         try {
-            if (onlyRoot != 0) {
-                val root = scene.nodeById(onlyRoot)
-                if (root != null) {
-                    if (EXACT_BACKDROP_BLUR_ENABLED) {
-                        scene.backdrops.prepare(scene, onlyRoot, this, density, true, themeState.surfaceArgb(isDarkMode)) { drawDialog(it, root) }
+            withLooks {
+                if (onlyRoot != 0) {
+                    val root = scene.nodeById(onlyRoot)
+                    if (root != null) {
+                        if (EXACT_BACKDROP_BLUR_ENABLED) {
+                            scene.backdrops.prepare(scene, onlyRoot, this, density, true, themeState.surfaceArgb(isDarkMode)) { drawDialog(it, root) }
+                        }
+                        drawDialog(canvas, root)
                     }
-                    drawDialog(canvas, root)
+                } else {
+                    if (EXACT_BACKDROP_BLUR_ENABLED) {
+                        scene.backdrops.prepare(scene, 0, this, density, drawPbFrame == null, themeState.surfaceArgb(isDarkMode)) { drawPage(it) }
+                    }
+                    drawPage(canvas)
+                    if (pb != null && pb.phase == ExactPredictiveBack.Phase.SETTLING_COMMIT) {
+                        drawOldPage(canvas, pb)
+                    }
+                    if (SHARED_ELEMENTS) scene.shared.paint(scene, canvas, this)
                 }
-            } else {
-                if (EXACT_BACKDROP_BLUR_ENABLED) {
-                    scene.backdrops.prepare(scene, 0, this, density, drawPbFrame == null, themeState.surfaceArgb(isDarkMode)) { drawPage(it) }
+                if (EXIT_MOTION && canvas.isHardwareAccelerated) scene.exits.paint(this)
+                gestures.drawReorderOverlay(canvas) { rec, row ->
+                    drawNodeBody(rec, row, row.width * density, row.height * density, childrenCanCache = false, childCacheDepth = 1)
                 }
-                drawPage(canvas)
-                if (pb != null && pb.phase == ExactPredictiveBack.Phase.SETTLING_COMMIT) {
-                    drawOldPage(canvas, pb)
-                }
-                if (SHARED_ELEMENTS) scene.shared.paint(scene, canvas, this)
-            }
-            if (EXIT_MOTION && canvas.isHardwareAccelerated) scene.exits.paint(this)
-            gestures.drawReorderOverlay(canvas) { rec, row ->
-                drawNodeBody(rec, row, row.width * density, row.height * density, childrenCanCache = false, childCacheDepth = 1)
             }
         } finally {
             if (EXACT_VIDEO_ENABLED) videoPaint?.endFrame?.invoke()
-            if (looks) endLooks()
             drawPbFrame = null
         }
         if (TEXT_SELECTION) scene.drawHandles(this, canvas)
@@ -910,6 +902,8 @@ class ExactCanvasView(
                 val bmp = imageBitmap(node)
                 if (bmp != null) {
                     primitives.drawFittedBitmap(canvas, bmp, node, wPx, hPx, hasRadius)
+                } else {
+                    canvas.missingShareImage(wPx, hPx)
                 }
             }
         }

@@ -84,6 +84,7 @@ pub(super) fn check(jdk: &tools::Jdk, full_classes: &Path, stub_classes: &Path) 
             "WheelStep.class",
             "OpenUrlNative.class",
             "ShareProvider.class",
+            "ShareActivity.class",
             "PageNative.class",
             "PlayerNative.class",
             "SchemeNative.class",
@@ -149,7 +150,7 @@ pub(super) fn check(jdk: &tools::Jdk, full_classes: &Path, stub_classes: &Path) 
         assert!(!activity.contains("HapticsStubKt."));
         assert_eq!(activity.contains("OpenUrlKt.drainActions:"), selected);
         assert!(!activity.contains("OpenUrlStubKt."));
-        let capture = "extends exact.android.CaptureActivity";
+        let capture = "extends exact.android.ShareActivity";
         assert_eq!(activity.contains(capture), selected);
         assert!(!activity.contains("VideoPictureStubKt."));
         assert_eq!(activity.contains("Method bindAudio"), selected);

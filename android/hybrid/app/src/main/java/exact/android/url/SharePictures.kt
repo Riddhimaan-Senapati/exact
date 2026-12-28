@@ -15,11 +15,25 @@ import android.util.Log
 import java.io.File
 import java.io.FileNotFoundException
 import java.util.UUID
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
 private const val PNG = "image/png"
 private const val LIFETIME_MS = 60 * 60 * 1000L
 private const val MAX_PIXELS = 8 * 1024 * 1024L
+
+private class ShareCanvas(bitmap: Bitmap) : Canvas(bitmap) {
+    var complete = true
+}
+
+/** Only a missing image that would paint into the picture can spoil it. */
+@Suppress("DEPRECATION")
+internal fun Canvas.missingShareImage(width: Float, height: Float) {
+    if (this is ShareCanvas && !quickReject(0f, 0f, width, height, Canvas.EdgeType.AA)) complete = false
+}
 
 /** Draw only the requested subtree. A screenshot could include an unrelated view above it. */
 internal fun ExactCanvasView.sharePicture(node: SceneNode, remaining: Long): Bitmap {
@@ -29,17 +43,19 @@ internal fun ExactCanvasView.sharePicture(node: SceneNode, remaining: Long): Bit
     })
     val (x, y) = scene.origin(node)
     check(scene.isInView(node, x, y) && scene.isCanvasOnly(node))
-    fun ready(part: SceneNode): Boolean {
-        if (part.kind == KIND_IMAGE && !part.imageUrl.startsWith("exact-vec:") && imageBitmap(part) == null) return false
-        return part.children.all { ready(checkNotNull(scene.nodeById(it))) }
-    }
-    check(ready(node))
     val w = (node.shownWidth * density).roundToInt()
     val h = (node.shownHeight * density).roundToInt()
     check(w > 0 && h > 0 && w.toLong() * h <= remaining)
     val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-    drawNodeBody(Canvas(bitmap), node, w.toFloat(), h.toFloat(), childrenCanCache = false)
-    return bitmap
+    try {
+        val canvas = ShareCanvas(bitmap)
+        withLooks { drawNodeBody(canvas, node, w.toFloat(), h.toFloat(), childrenCanCache = false) }
+        check(canvas.complete)
+        return bitmap
+    } catch (failure: RuntimeException) {
+        bitmap.recycle()
+        throw failure
+    }
 }
 
 private fun Context.shareDirectory() = File(cacheDir, "exact-share")
@@ -74,6 +90,16 @@ private fun Context.encodePictures(images: List<Bitmap>): Intent {
     }
 }
 
+open class ShareActivity : CaptureActivity() {
+    internal val pictureWriter = ThreadPoolExecutor(1, 1, 5, TimeUnit.SECONDS, LinkedBlockingQueue())
+        .apply { allowCoreThreadTimeOut(true) }
+
+    override fun onDestroy() {
+        pictureWriter.shutdown()
+        super.onDestroy()
+    }
+}
+
 /** Queue links and pictures together so an encode off the UI thread cannot reorder a launch. */
 internal fun ExactActivity.prepareLaunch(entry: String, ready: (String, Intent?) -> Unit) {
     val images = ArrayList<Bitmap>()
@@ -98,15 +124,20 @@ internal fun ExactActivity.prepareLaunch(entry: String, ready: (String, Intent?)
         Log.w("Exact", "Share refused. Choose a visible, fully drawn element within the picture size limit.")
         return
     }
-    owner.post {
-        try {
-            val send = if (images.isEmpty()) null else encodePictures(images)
-            postOwnerResult { ready(text, send) }
-        } catch (_: Exception) {
-            Log.w("Exact", "Share refused. Could not save the picture. Check free space.")
-        } finally {
-            images.forEach { it.recycle() }
+    try {
+        pictureWriter.execute {
+            try {
+                if (pictureWriter.isShutdown) return@execute
+                val send = if (images.isEmpty()) null else encodePictures(images)
+                postOwnerResult { ready(text, send) }
+            } catch (_: Exception) {
+                Log.w("Exact", "Share refused. Could not save the picture. Check free space.")
+            } finally {
+                images.forEach { it.recycle() }
+            }
         }
+    } catch (_: RejectedExecutionException) {
+        images.forEach { it.recycle() }
     }
 }
 
@@ -122,23 +153,25 @@ internal fun File.sharedPicture(name: String): File? {
 class ShareProvider : ContentProvider() {
     override fun onCreate() = true
 
-    private fun picture(uri: Uri): File {
+    private fun picture(uri: Uri): File? {
         val app = checkNotNull(context)
-        val name = uri.pathSegments.singleOrNull() ?: throw FileNotFoundException()
-        if (uri.authority != "${app.packageName}.exact.share") throw FileNotFoundException()
-        return app.shareDirectory().sharedPicture(name) ?: throw FileNotFoundException()
+        if (uri.scheme != "content" || uri.authority != "${app.packageName}.exact.share") return null
+        val name = uri.pathSegments.singleOrNull() ?: return null
+        return app.shareDirectory().sharedPicture(name)
     }
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
         if (mode != "r") throw FileNotFoundException()
-        return ParcelFileDescriptor.open(picture(uri), ParcelFileDescriptor.MODE_READ_ONLY)
+        return ParcelFileDescriptor.open(picture(uri) ?: throw FileNotFoundException(), ParcelFileDescriptor.MODE_READ_ONLY)
     }
 
     override fun getType(uri: Uri) = PNG
 
-    override fun query(uri: Uri, projection: Array<out String>?, selection: String?, args: Array<out String>?, order: String?): MatrixCursor {
-        val file = picture(uri)
-        val columns = arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE).filter { projection == null || it in projection }
+    override fun query(uri: Uri, projection: Array<out String>?, selection: String?, args: Array<out String>?, order: String?): MatrixCursor? {
+        val file = picture(uri) ?: return null
+        val columns = (projection ?: arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE))
+            .filter { it == OpenableColumns.DISPLAY_NAME || it == OpenableColumns.SIZE }
+        if (columns.isEmpty()) return null
         return MatrixCursor(columns.toTypedArray()).apply {
             val row = newRow()
             for (column in columns) row.add(if (column == OpenableColumns.SIZE) file.length() else "Picture.png")
