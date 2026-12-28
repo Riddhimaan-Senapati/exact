@@ -14,7 +14,7 @@ const APP: &str = r#"component App:
   action loaded:
     loads = loads + 1
   action follow(e: FrameNavigation):
-    said = `${e.url} to ${e.destination}`
+    said = `${said} ${e.url} to ${e.destination}`
     preventDefault()
   action heard(text: string):
     said = text
@@ -39,7 +39,7 @@ const APP: &str = r#"component App:
       column height=600 flex-shrink=0
         text "End"
 "#;
-const MAIL: &str = r#"<style>body{margin:0;height:60px;background:#00ff00}</style><body><a href="https://example.invalid/read" tabindex="-1">Read</a><script>document.body.style.background = "red"</script>"#;
+const MAIL: &str = r#"<style>body{margin:0;height:60px;background:#00ff00}</style><body><a href="https://example.invalid/read" tabindex="-1">Read</a><br><a href="https://example.invalid/new" target="_blank" tabindex="-1">New</a><script>document.body.style.background = "red"</script>"#;
 const DECK: &str = r#"<style>body{margin:0;height:80px;background:#0000ff}</style><input style="width:90%;height:30px" onfocus="parent.postMessage('focus', '*')" onkeydown="if (event.key == 'x') parent.postMessage('typed', '*')"><script>
 addEventListener("mousedown", () => parent.postMessage("press", "*"));
 addEventListener("message", event => { if (event.source !== null) return; if (event.data == "finish") return close(); parent.postMessage("heard " + event.data, "*"); location = "about:blank"; });
@@ -189,8 +189,9 @@ fn seeded_documents_show_between_native_text_and_talk_with_the_app() {
         until("the passive page", || colour(&mail) == [0, 255, 0]).await;
         until("the page with scripts", || colour(&deck) == [0, 0, 255]).await;
 
+        input(&window, Some((&mail, 10., 28.)), &["click", "1"]).await;
         input(&window, Some((&mail, 10., 10.)), &["click", "1"]).await;
-        says("Said about:blank to https://example.invalid/read").await;
+        says("Said nothing about:blank to https://example.invalid/read").await;
         assert_eq!(colour(&mail), [0, 255, 0]);
         says("Loads 1").await;
 

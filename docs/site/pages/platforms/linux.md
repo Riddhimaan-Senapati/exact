@@ -181,7 +181,7 @@ An app can move a page of the web and follow where it goes, as the page of a bro
 - `traverseHistory("status", -1)` goes back a page and `1` goes forward, if there is one. `stopLoading("status")` stops a page that is on its way. A new `src` starts with an empty history.
 - `currententrychange`, `navigatesuccess`, `navigateerror` and `navigate` tell the app where the page is, its title, whether it can go back or forward, why it failed and which link the person follows. [Frames and canvases](../contract-grammar.md#frames-and-canvases) has an example. The page cannot tell that the app listens. The app gets each address whole, with what its query carries.
 
-A link in a document of the app opens in the browser by default. With `sandbox=""` and `navigate=`, the document stays open and your action gets the link instead. Read `e.destination` for the HTTP or HTTPS address. The document’s own address, `e.url`, stays `about:blank`. Only web pages support the other navigation events and the three commands above.
+A link in a document of the app opens in the browser by default. With `sandbox=""` and `navigate=`, the document stays open. Your action gets same-frame HTTP and HTTPS links in `e.destination`. A link to a new window does nothing. The document’s own address, `e.url`, stays `about:blank`. Only web pages support the other navigation events and the three commands above.
 
 An app with a collection, an account, Rust packages or queries, live activities, `exactDelivery()`, signed updates, server regions or a game cannot have an `iframe` on Linux.
 
