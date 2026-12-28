@@ -153,6 +153,19 @@ Protected system windows can still cover the panel. The `route_panels`
 check sends a key press and release with the main window hidden, samples
 the capsule and its corners, then dismisses a second panel on a timer.
 
+For a recording meter, set `edge="right" edgeInset=12`. The panel stays
+centered along that edge of its display's visible frame as the Dock moves
+or the panel changes size. The inset counts points from the outer frame
+and stops at the opposite edge. If the display disappears, the primary
+display takes its place. Use `panelWidth` and `panelHeight` for content
+size in points (defaults 200 and 48).
+
+Dragging releases the anchor. Changing the route or size leaves it free.
+Change the edge or inset to anchor on the current display. To reuse the
+same settings, set `edge="free"` first. The other edges are `left`,
+`top` and `bottom`. The `route_panels` check grows the meter from 200 to
+300 points, checks the 12-point inset and releases it with a move notification.
+
 The macOS CLI checks the SDK in `DEVELOPER_DIR`, then the selected developer directory
 when no override is set. An explicit selection takes precedence over the default Xcode bundle.
 The iOS readiness check and the Mac development snapshot follow the same rule.

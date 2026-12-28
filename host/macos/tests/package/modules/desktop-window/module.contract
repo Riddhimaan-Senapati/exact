@@ -1,6 +1,12 @@
+enum PanelEdge = "free" | "left" | "right" | "top" | "bottom"
+
 module:
   view route-panel:
     prop panelName: string
     prop route: string
     prop chrome: string?
     prop level: string?
+    prop edge: PanelEdge?
+    prop edgeInset: number?
+    prop panelWidth: number?
+    prop panelHeight: number?

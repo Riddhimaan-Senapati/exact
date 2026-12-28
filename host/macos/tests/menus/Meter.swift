@@ -51,6 +51,13 @@ extension ExactMacAppDelegate {
     key(.keyDown)
     until("show") { panels().count == 1 }
     let panel = panels()[0]
+    func checkAnchor(_ width: CGFloat) {
+      let area = panel.screen!.visibleFrame
+      precondition(panel.frame.width == width)
+      precondition(abs(area.maxX - panel.frame.maxX - 12) <= 0.5)
+      precondition(abs(area.midY - panel.frame.midY) <= 0.5)
+    }
+    checkAnchor(200)
     let child = panel.contentView!.subviews.first as! SessionView
     precondition(panel.styleMask == [.nonactivatingPanel] && !panel.isOpaque)
     precondition(panel.backgroundColor.alphaComponent == 0 && panel.alphaValue == 1)
@@ -111,6 +118,13 @@ extension ExactMacAppDelegate {
     key(.keyDown, repeatKey: true)
     press("change")
     until("update") { stringBytes { exact_session_url(child.session, $0) } == "/hud/two" }
+    checkAnchor(300)
+    NotificationCenter.default.post(name: NSWindow.willMoveNotification, object: panel)
+    panel.center()
+    let dragged = panel.frame.origin
+    NotificationCenter.default.post(
+      name: NSApplication.didChangeScreenParametersNotification, object: NSApp)
+    precondition(panel.frame.origin == dragged)
     precondition(panels() == [panel])
     child.layoutSubtreeIfNeeded()
     let bitmap = child.bitmapImageRepForCachingDisplay(in: child.bounds)!
@@ -124,6 +138,7 @@ extension ExactMacAppDelegate {
     precondition(panel.contentView!.subviews.isEmpty)
     press("change")
     until("show again") { panels() == [panel] }
+    precondition(panel.frame.width == 200 && panel.frame.minX == dragged.x)
     let replacement = panel.contentView!.subviews.first as! SessionView
     precondition(replacement !== child && !replacement.retired)
     key(.keyUp)
