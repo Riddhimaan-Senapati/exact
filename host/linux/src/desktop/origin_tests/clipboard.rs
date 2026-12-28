@@ -200,7 +200,7 @@ const pending = new Map();
 export function share(title) {
     const args = JSON.stringify({ html: `<b>${title}</b>`, text: title });
     return new Promise((resolve, reject) => {
-        pending.set(__exact_turn_host("@exact/clipboard#writeHtml", args), [resolve, reject]);
+        pending.set(__exact_turn_host("{scope}/clipboard#writeHtml", args), [resolve, reject]);
     });
 }
 export function __exactLocalPump() {
@@ -226,11 +226,12 @@ fn app_ts_copies_beside_the_calls_of_its_collection() {
     assert!(source.contains(call));
     let source = source.replace(call, r#"share("Tea")"#);
     std::fs::write(app.join("app.contract"), source.replace("writeHtml, ", "")).unwrap();
-    let script = r#"import { writeHtml } from "@exact/clipboard";
+    let script = r#"import { writeHtml } from "{scope}/clipboard";
 export const share = (title: string): Promise<string> => writeHtml({ html: `<b>${title}</b>`, text: title });
 "#;
-    std::fs::write(app.join("app.ts"), script).unwrap();
-    let module = exact_js_ibex_compile::compile_module("app.ts", BUNDLE).unwrap();
+    std::fs::write(app.join("app.ts"), script.replace("{scope}", "@exact")).unwrap();
+    let bundle = BUNDLE.replace("{scope}", "@exact");
+    let module = exact_js_ibex_compile::compile_module("app.ts", &bundle).unwrap();
     let mut sent = None;
     let connect = |_: &Plan, calls: &mut Services| sent = Some(Sent::connect(calls));
     let mut notes = Notes::open_in(app, Some(module.bytes), connect);
