@@ -71,7 +71,7 @@ mod several {
     fn five(slot: fn(usize) -> ContactSlot) -> Result<(), String> {
         let mut live = start();
         let from = tray(&live).dice.map(|die| die.at);
-        let to = |n: usize| [from[n][0] + 0.5 + n as f32 * 0.1, from[n][1] - 0.5];
+        let to = |n: usize| [from[n][0] + 0.35 + n as f32 * 0.1, from[n][1] - 0.35];
         let steps: [(PointerPhase, &[usize], usize); 5] = [
             (Down, &[0, 1, 2, 3, 4], 5),
             (Move, &[4, 0, 3, 1, 2], 5),

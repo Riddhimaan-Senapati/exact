@@ -89,10 +89,10 @@ impl Tray {
             let Some(grab) = die.grab.as_mut().filter(|grab| grab.slot == slot) else {
                 continue;
             };
-            let by = [at[0] - grab.down[0], at[1] - grab.down[1]];
-            grab.dragged |= by.iter().any(|d| d.abs() > SLOP);
+            let [dx, dy] = [0, 1].map(|i| at[i] - grab.down[i]);
+            grab.dragged |= dx * dx + dy * dy > SLOP * SLOP;
             if grab.dragged {
-                die.at = [grab.from[0] + by[0], grab.from[1] + by[1]];
+                die.at = [grab.from[0] + dx, grab.from[1] + dy];
             }
             if matches!(phase, PointerPhase::Up | PointerPhase::Cancel) {
                 die.kept ^= phase == PointerPhase::Up && !grab.dragged;
