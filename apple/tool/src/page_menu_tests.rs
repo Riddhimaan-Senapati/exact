@@ -1,6 +1,29 @@
 use super::*;
 
 #[test]
+fn interestfor_allows_an_explicit_press_on_the_same_hint() {
+    let source = r#"component App:
+  view:
+    main:
+      button popovertarget="tip" interestfor="tip" aria-label="Save":
+        text "Save"
+      view id="tip" popover="hint" role="tooltip":
+        text "Save the draft"
+"#;
+    let (dir, plan) = compile_ios_plan(source);
+    admit_ios_plan(&plan, dir.path(), false).unwrap();
+    check_ios_plan(&plan, dir.path(), false, false).unwrap();
+    assert!(exact_apple_stamp::popovers::has_panel(&plan));
+    for invalid in [
+        source.replace("interestfor=\"tip\"", ""),
+        source.replace("popovertarget=\"tip\"", "popovertarget=\"other\""),
+    ] {
+        let (dir, plan) = compile_ios_plan(&invalid);
+        assert!(admit_ios_plan(&plan, dir.path(), false).is_err());
+    }
+}
+
+#[test]
 fn page_button_opens_the_menu_beside_it() {
     let source = r#"component App:
   state picked = "First"

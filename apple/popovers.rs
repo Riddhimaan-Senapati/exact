@@ -1193,7 +1193,7 @@ pub fn anchored<'p>(
     let plan = mounts.plan();
     let menus =
         std::cell::LazyCell::new(move || menu_nodes(mounts, inactive_site, &mut BTreeSet::new()));
-    let panels = std::cell::LazyCell::new(move || panel_nodes(plan));
+    let panels = std::cell::LazyCell::new(move || panel_nodes(plan, &hints::targets(plan)));
     move |site| {
         plan.node(site).node_type == NodeType::View as u8
             && (menus.contains(&site) || panels.as_ref().is_some_and(|ids| ids.contains(&site)))
@@ -1201,12 +1201,12 @@ pub fn anchored<'p>(
 }
 
 pub fn has_panel(plan: &Plan) -> bool {
-    panel_nodes(plan).is_some_and(|nodes| !nodes.is_empty())
+    panel_nodes(plan, &hints::targets(plan)).is_some_and(|nodes| !nodes.is_empty())
 }
 
 /// The engine resolves ordinary invocations by id. A repeated route or a
 /// second matching name needs the visit-aware menu resolver instead.
-fn panel_nodes(plan: &Plan) -> Option<BTreeSet<NodesId>> {
+fn panel_nodes(plan: &Plan, hints: &BTreeSet<NodesId>) -> Option<BTreeSet<NodesId>> {
     use exact_core_plan::native_tables::{uikit_panel_mode, uikit_panel_role};
     use PropId::*;
     let commands = panel_commands(plan, false)?;
@@ -1225,11 +1225,12 @@ fn panel_nodes(plan: &Plan) -> Option<BTreeSet<NodesId>> {
                     .insert(id);
             }) {
                 open_ids.push(open_id_pattern(plan, &binding));
-            } else if prop(Popover)
-                .is_some_and(|mode| all_closed_words(plan, &mode, uikit_panel_mode))
-                && prop(AccessibilityRole)
-                    .is_none_or(|role| all_closed_words(plan, &role, uikit_panel_role))
-                && prop(Popovertarget).is_none()
+            } else if prop(Popovertarget).is_none()
+                && (hints.contains(&id) && node.node_type == NodeType::View as u8
+                    || prop(Popover)
+                        .is_some_and(|mode| all_closed_words(plan, &mode, uikit_panel_mode))
+                        && prop(AccessibilityRole)
+                            .is_none_or(|role| all_closed_words(plan, &role, uikit_panel_role)))
             {
                 if let Some((name, (root, _))) = single_constant_word(plan, &binding)
                     .zip(node_scope(plan, id))
@@ -1239,8 +1240,7 @@ fn panel_nodes(plan: &Plan) -> Option<BTreeSet<NodesId>> {
                 }
             }
         }
-        let button = node.node_type == NodeType::Control as u8
-            && prop(Type).is_some_and(|b| all_closed_words(plan, &b, |s| s == "button"));
+        let button = is_button(plan, &node);
         if prop(ContextPopover).is_some() || prop(Popover).is_some() || prop(Href).is_some() {
             continue;
         }
@@ -1366,7 +1366,7 @@ pub fn inspect(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> Admiss
         &mut BTreeSet::new(),
     );
     let hints = hints::targets(plan);
-    let panels = panel_nodes(plan);
+    let panels = panel_nodes(plan, &hints);
     let invalid_command = panels.is_none();
     let panels = panels.unwrap_or_default();
     let mut refused = Vec::new();

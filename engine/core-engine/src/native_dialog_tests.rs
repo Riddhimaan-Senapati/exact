@@ -698,6 +698,28 @@ fn commands_require_the_right_target_kind_on_mount_and_afterwards() {
 
 #[test]
 #[cfg(exact_interest)]
+fn interestfor_and_a_press_can_name_the_same_hint() {
+    let mut host = presented(
+        r#"component App:
+  view:
+    main:
+      button "Save" popovertarget="tip" interestfor="tip" testId="save"
+      view id="tip" popover="hint" role="tooltip" testId="tip":
+        text "Save the draft"
+"#,
+    );
+    let tip = host.node("tip");
+    let save = host.node("save");
+    let inv = host.scene.row::<Invocation>(save).unwrap().0;
+    assert_eq!((inv.interest, inv.target), (tip, tip));
+    assert_eq!(
+        inv.command,
+        exact_scene::native_command("toggle-popover").unwrap()
+    );
+}
+
+#[test]
+#[cfg(exact_interest)]
 fn interestfor_does_not_take_the_press_of_a_keyed_button() {
     let mut host = presented(
         r#"component App:

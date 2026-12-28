@@ -128,37 +128,29 @@ impl Dialogs {
             }
             let name = root.id.as_ref().ok_or(POPOVER_ERR)?;
             let props = &self.parts.get(&node).ok_or(POPOVER_ERR)?.0;
-            // Interest names a text hint, never a menu or a command destination.
+            let columns = props.carried();
+            let Some(Value::Str(mode)) =
+                columns.as_ref().and_then(|c| c.get(PropId::Popover as u16))
+            else {
+                return Err(POPOVER_ERR.into());
+            };
+            let role = props.string(StringProperty::RoleTokens);
+            let panel = mode.with_str(exact_core_plan::native_tables::uikit_panel_mode)
+                && role
+                    .as_ref()
+                    .is_none_or(|r| r.with_str(exact_core_plan::native_tables::uikit_panel_role));
             #[cfg(exact_interest)]
-            if let Some(Value::Str(mode)) = props
-                .carried()
-                .as_ref()
-                .and_then(|c| c.get(PropId::Popover as u16))
-            {
-                if *mode == "hint"
-                    || (*mode == "manual"
-                        && props
-                            .string(StringProperty::RoleTokens)
-                            .is_some_and(|role| role == "tooltip"))
-                {
-                    continue;
-                }
-            }
-            if !name.with_str(str::is_empty)
-                && props.string(StringProperty::RoleTokens).is_none_or(|role| {
-                    role.with_str(exact_core_plan::native_tables::uikit_panel_role)
-                })
-                && matches!(props.carried().as_ref().and_then(|c| c.get(PropId::Popover as u16)), Some(Value::Str(mode)) if mode.with_str(exact_core_plan::native_tables::uikit_panel_mode))
-            {
+            let panel = panel
+                || *mode == "hint"
+                || *mode == "manual" && role.as_ref().is_some_and(|r| *r == "tooltip");
+            if !name.with_str(str::is_empty) && panel {
                 result.panels.insert(node);
                 continue;
             }
             if !UIKIT_BAR_MENUS
                 || name.with_str(str::is_empty)
-                || !props
-                    .string(StringProperty::RoleTokens)
-                    .is_some_and(|r| r == "menu")
-                || !matches!(props.carried().as_ref().and_then(|c|c.get(PropId::Popover as u16)),Some(Value::Str(mode)) if *mode=="auto")
+                || !role.is_some_and(|r| r == "menu")
+                || *mode != "auto"
             {
                 return Err(POPOVER_ERR.into());
             }

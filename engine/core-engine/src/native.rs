@@ -633,22 +633,8 @@ impl Dialogs {
             if let Some(menu) = context {
                 side(&mut tables.sides, menu);
             }
-            if UIKIT_BAR_MENUS {
-                if let Some(&menu) = menus.openers.get(&node) {
-                    side(
-                        &mut tables.sides,
-                        Invocation::new(
-                            node,
-                            menu,
-                            exact_scene::native_command("toggle-popover")?,
-                            menus::menu_order(props),
-                        ),
-                    );
-                    continue;
-                }
-                if menus.actions.contains_key(&node) {
-                    continue;
-                }
+            if UIKIT_BAR_MENUS && menus.actions.contains_key(&node) {
+                continue;
             }
             let Some(columns) = props.carried() else {
                 continue;
@@ -663,12 +649,22 @@ impl Dialogs {
             {
                 return Err(POPOVER_ERR.into());
             }
+            let mut invocation = None;
             if columns.get(PropId::Popovertarget as u16).is_some() {
-                if let Some((target, cmd_name)) = popover_target_cmd(props, node) {
-                    side(
-                        &mut tables.sides,
-                        Invocation::new(node, target, exact_scene::native_command(cmd_name)?, 0),
-                    );
+                if let Some(&menu) = menus.openers.get(&node) {
+                    invocation = Some(Invocation::new(
+                        node,
+                        menu,
+                        exact_scene::native_command("toggle-popover")?,
+                        menus::menu_order(props),
+                    ));
+                } else if let Some((target, cmd_name)) = popover_target_cmd(props, node) {
+                    invocation = Some(Invocation::new(
+                        node,
+                        target,
+                        exact_scene::native_command(cmd_name)?,
+                        0,
+                    ));
                 } else if !cfg!(exact_invokers) && !HOST_POPOVERS {
                     return Err(POPOVER_ERR.into());
                 }
@@ -692,19 +688,19 @@ impl Dialogs {
                         Some(text) => text.with_str(exact_scene::native_command)?,
                         None => exact_scene::native_command("")?,
                     };
-                    side(&mut tables.sides, Invocation::new(node, target, command, 0));
+                    invocation = Some(Invocation::new(node, target, command, 0));
                 }
             }
             #[cfg(exact_interest)]
             if let Some(Value::Str(id)) = columns.get(PropId::Interestfor as u16) {
                 if let Some(interest) = resolve(node, id, true) {
-                    let (inv, _) = tables
-                        .sides
-                        .invocations
-                        .entry(u64::from(node))
-                        .or_insert_with(|| (Invocation::new(node, 0, 0, 0), String::new()));
-                    inv.interest = interest;
+                    invocation
+                        .get_or_insert_with(|| Invocation::new(node, 0, 0, 0))
+                        .interest = interest;
                 }
+            }
+            if let Some(row) = invocation {
+                side(&mut tables.sides, row);
             }
         }
         for (&node, root) in &self.roots {

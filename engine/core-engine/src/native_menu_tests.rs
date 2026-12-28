@@ -498,6 +498,11 @@ fn page_button_opens_the_menu_beside_it_and_routes_the_choice() {
               text a
       text picked testId="picked"
 "#;
+    #[cfg(exact_interest)]
+    page_menu_routes_the_choice(&source.replace(
+        "        button popovertarget=",
+        "        text \"Pick one\" id=\"tip\" popover=\"hint\" testId=\"tip\"\n        button interestfor=\"tip\" popovertarget=",
+    ));
     page_menu_routes_the_choice(
         &source
             .replace(r#"popovertarget="picker" popovertargetaction="hide" "#, "")
@@ -554,6 +559,10 @@ fn page_menu_routes_the_choice(source: &str) {
         invocation.command,
         exact_scene::native_command("toggle-popover").unwrap()
     );
+    #[cfg(exact_interest)]
+    if source.contains("interestfor") {
+        assert_eq!(invocation.interest, h.node("tip"));
+    }
     assert_eq!(h.scene.role(menu), Some(Role::Menu));
     let target = |id| {
         Target::new(
