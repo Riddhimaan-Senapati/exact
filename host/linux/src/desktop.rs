@@ -941,8 +941,16 @@ async fn session(
     });
     // A pending kinetic scroll can still ask for its frame clock in the
     // same main-loop iteration. Keep the window mapped until the loop exits.
+    let before_unload = options.before_unload;
+    let close_input = input.clone();
+    let close_ground = ground.clone();
     window.connect_close_request(move |_| {
-        let _ = close.unbounded_send(Ok(()));
+        if !before_unload
+            || !close_ground.imp().first.get()
+            || close_input.send(Action::RequestClose).is_err()
+        {
+            let _ = close.unbounded_send(Ok(()));
+        }
         glib::Propagation::Stop
     });
     let context = window.pango_context();
@@ -1199,6 +1207,9 @@ async fn session(
             #[cfg(feature = "tray")]
             if let Some(tray) = &state.tray {
                 tray.release();
+            }
+            if before_unload {
+                break Ok(());
             }
             window.close();
             continue;

@@ -183,6 +183,12 @@ pub fn reads_page(plan: &Plan) -> bool {
     plan.sources.iter().any(|s| plan.str(s.name) == "exactPage")
 }
 
+pub fn before_unload(plan: &Plan) -> bool {
+    plan.handlers
+        .iter()
+        .any(|handler| handler.event == exact_plan::EventKind::Beforeunload)
+}
+
 /// Whether a command only changes the colours of its window, so that a window without other
 /// commands can take it.
 #[cfg(any(feature = "activities", feature = "signed-live"))]
@@ -387,7 +393,10 @@ pub fn symbol(source: &str) -> Option<&'static str> {
 
 use exact_core_plan::native_tables::NativeTables;
 const WINDOW: NativeTables = {
-    let window = NativeTables::GTK.with_full_screen().with_intersections();
+    let window = NativeTables::GTK
+        .with_full_screen()
+        .with_intersections()
+        .with_before_unload();
     #[cfg(feature = "reader")]
     let window = window.with_frame_moves();
     window
@@ -464,6 +473,25 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
     #[cfg(feature = "transfers")]
     app.images.photos.check(p)?;
     let presenter = app.provider(p);
+    if before_unload(p) {
+        let ordinary = matches!(
+            presenter.base(),
+            Provider::Plain
+                | Provider::Commands
+                | Provider::Reads
+                | Provider::ReadsCommands
+                | Provider::Sends
+                | Provider::SendsCommands
+                | Provider::Local
+                | Provider::LocalCommands
+        );
+        #[cfg(feature = "providers")]
+        let ordinary = ordinary
+            || matches!(&app.payload, Some(Payload::Providers(data)) if data.collection.is_none() && !providers::reminders(p));
+        if !ordinary {
+            return Err("Linux beforeunload needs an ordinary desktop window. Remove the handler from this presenter.".into());
+        }
+    }
     streams::admit(app, presenter)?;
     if cfg!(not(feature = "wall-clock")) && clock(app, p) {
         return Err(CLOCK_REPAIR.into());

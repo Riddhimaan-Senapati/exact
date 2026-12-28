@@ -52,6 +52,7 @@ struct Options {
     gesture: Option<gesture::Attach>,
     motion: Option<fn(&Window) -> Box<dyn motion::Play>>,
     reorder: bool,
+    before_unload: bool,
     drain_on_close: bool,
     #[cfg(feature = "event-streams")]
     streams: String,
@@ -128,6 +129,7 @@ impl Options {
             #[cfg(feature = "commands")]
             slider: exact_core_plan::needs_slider(plan),
             drain_on_close: cfg!(feature = "local") && app.binding.is_some(),
+            before_unload: api::before_unload(plan),
             #[cfg(feature = "commands")]
             commands: (provider.base() == api::Provider::Commands || provider.data_commands())
                 .then(|| commands::Policy::read(plan)),
@@ -142,7 +144,11 @@ fn window(
     launch: impl FnOnce(text::Font, worker::Channels) -> Result<(), String> + Send + 'static,
 ) -> Result<(), String> {
     #[cfg(feature = "wayland-desktop")]
-    if options.direct_id.is_some() && options.gesture.is_none() && direct::requested(options.dev) {
+    if options.direct_id.is_some()
+        && options.gesture.is_none()
+        && !options.before_unload
+        && direct::requested(options.dev)
+    {
         if let Some(display) = wayland_client::Connection::connect_to_env()
             .ok()
             .and_then(direct::prepare)

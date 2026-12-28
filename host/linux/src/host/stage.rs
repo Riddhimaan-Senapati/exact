@@ -99,6 +99,14 @@ impl<
         Ok(self.closed || !self.prevented)
     }
 
+    #[cfg(feature = "desktop")]
+    pub(crate) fn request_desktop_close(&mut self) -> Result<(), String> {
+        if self.request_close()? {
+            self.closed = true;
+        }
+        Ok(())
+    }
+
     pub fn take_close(&mut self) -> bool {
         std::mem::take(&mut self.closed)
     }

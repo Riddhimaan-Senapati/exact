@@ -53,6 +53,56 @@ fn seeded_an_action_closes_its_window() {
     worker.join().unwrap().unwrap();
 }
 
+const GUARD: &str = r#"component App:
+  state saving = false
+  action before:
+    saving = true
+    preventDefault()
+  action finish:
+    close()
+  view:
+    column beforeunload=before:
+      button (saving ? "Finish saving" : "Idle") press=finish
+"#;
+
+#[test]
+fn before_unload_can_keep_the_window_until_an_action_closes_it() {
+    let root = tempfile::tempdir().unwrap();
+    let plan = contract::compile(GUARD).unwrap();
+    let images = api::describe(root.path(), &plan, false).unwrap().images;
+    let (channels, mut pages) = channels(
+        LaunchUrl::default(),
+        #[cfg(feature = "commands")]
+        false,
+    );
+    let input = channels.input.clone();
+    let work =
+        worker::work::<false, _, ()>(plan, false, Default::default(), |_| Ok((images, (), ())));
+    let font = text::Font {
+        row: 20.,
+        edges: 0.,
+        slider: 0.,
+        round: true,
+        theme: None,
+    };
+    let worker = std::thread::spawn(move || work(font, channels));
+    input.send(Action::Size(540, 480)).unwrap();
+    let frame = wait_for(&input, &mut pages, |f| target(f, "Idle").is_some());
+    input.send(Action::Presented(frame.receipt.id)).unwrap();
+    input.send(Action::RequestClose).unwrap();
+    let held = wait_for(&input, &mut pages, |f| {
+        f.closes || target(f, "Finish saving").is_some()
+    });
+    assert!(!held.closes);
+    input.send(Action::Presented(held.receipt.id)).unwrap();
+    input
+        .send(Action::Press(target(&held, "Finish saving").unwrap()))
+        .unwrap();
+    wait_for(&input, &mut pages, |f| f.closes);
+    input.send(Action::End).unwrap();
+    worker.join().unwrap().unwrap();
+}
+
 #[test]
 fn seeded_an_action_closes_the_window_of_a_collection() {
     let source = r#"type Note = { id: string, title: string }
@@ -108,6 +158,21 @@ mod window_tests {
         let label = labelled(showing(page)[0].upcast_ref(), button).unwrap();
         let button = label.ancestor(Button::static_type()).unwrap();
         button.downcast::<Button>().unwrap().emit_clicked();
+    }
+
+    #[test]
+    #[ignore = "requires a GTK display"]
+    fn before_unload_defers_a_gtk_close_request() {
+        in_window(
+            "close_tests::window_tests::before_unload_defers_a_gtk_close_request",
+            contract::compile(GUARD).unwrap(),
+            async {
+                until("initial window", || showing("Idle").len() == 1).await;
+                showing("Idle")[0].close();
+                press("Finish saving", "Finish saving").await;
+                until("window closed", || showing("Finish saving").is_empty()).await;
+            },
+        );
     }
 
     async fn use_windows() {
