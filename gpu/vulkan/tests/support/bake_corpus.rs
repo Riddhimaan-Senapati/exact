@@ -367,8 +367,8 @@ fn fs(v: Vertex) -> @location(0) vec4<f32> { return v.color; }
 "#;
     use Specialization::{Baked, Native};
     for (name, wgsl, layouts, mode) in [
-        ("baked_atomic", atomic_wgsl, &[][..], Baked),
         ("baked_compute", compute_wgsl, &[][..], Baked),
+        ("baked_atomic", atomic_wgsl, &[], Baked),
         ("baked_reduction", reduction_wgsl, &[], Baked),
         ("baked_buffer_reduction", buffer_reduction_wgsl, &[], Baked),
         ("baked_texels", texels_wgsl, &[], Baked),

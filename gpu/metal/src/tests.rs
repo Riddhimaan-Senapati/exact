@@ -1288,4 +1288,4 @@ fn registration_makes_a_detached_replay_validate_again() {
     assert_eq!(validations, 1);
 }
 
-mod atlas_init;
+mod atlas;

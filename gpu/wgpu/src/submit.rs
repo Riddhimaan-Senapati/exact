@@ -78,7 +78,7 @@ impl WgpuDevice {
                     ) {
                         return Err(Refusal {
                             command_index: index as u32,
-                            reason: "image atomics require native Vulkan; fix: keep the keys in a storage buffer".into(),
+                            reason: "image atomics require native Vulkan; fix: keep the values in a storage buffer".into(),
                         });
                     }
                     if kind.texture_heap_width().is_some() {
