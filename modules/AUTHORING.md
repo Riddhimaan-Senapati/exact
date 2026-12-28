@@ -714,6 +714,15 @@ emits that sample. This can include a later frame. Capture reports
 for pending samples to reach `receive` and releases the encoder's buffers.
 Let `receive` return before waiting for `finish`.
 
+### Show an unread count on the Windows taskbar
+
+Run `exact module install desktop-shell` and import `setAppBadge` and
+`clearAppBadge` from `"local/desktop-shell"`. Call `setAppBadge(count=3)`
+to show 3 on the window's taskbar button. Use a whole number from 0 to
+2147483647. Ten or more shows a dot with the count in its description.
+Zero or `clearAppBadge()` clears it. The calls return true when Windows
+accepts the change. The taskbar decides whether to show it.
+
 ### Move the window and hold its shape
 
 A video app docks its window in a corner, expands it to read a page and

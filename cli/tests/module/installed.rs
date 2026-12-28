@@ -180,21 +180,25 @@ fn seeded_window_capture_requires_its_own_grant_on_macos_and_windows() {
     }
 }
 
-#[test]
-fn seeded_a_desktop_app_moves_its_window_without_a_press() {
-    use exact_module_schema::{local, Target};
-    let tmp = tempfile::tempdir().unwrap();
-    let app = tmp.path();
+fn reader(app: &std::path::Path) -> impl Fn(&str) -> (bool, String) + '_ {
     fs::write(
         app.join("app.json"),
         r#"{"app":{"id":"example.reader","name":"Reader"}}"#,
     )
     .unwrap();
-    let run = |line: &str| {
+    move |line: &str| {
         let arguments: Vec<String> = line.split(' ').map(String::from).collect();
         let out = exact_cli::run(&arguments, app);
         (out.verdict == Verdict::Pass, format!("{:?}", out.findings))
-    };
+    }
+}
+
+#[test]
+fn seeded_a_desktop_app_moves_its_window_without_a_press() {
+    use exact_module_schema::{local, Target};
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path();
+    let run = reader(app);
     let (passed, said) = run("module install desktop-window");
     assert!(passed, "{said}");
     let page =
@@ -215,6 +219,34 @@ fn seeded_a_desktop_app_moves_its_window_without_a_press() {
     let (passed, said) = run("check linux");
     let reason = "Wayland does not let an app place its window.";
     assert!(!passed && said.contains(reason), "{said}");
+}
+
+#[test]
+fn a_windows_reader_can_set_and_clear_its_taskbar_badge() {
+    let tmp = tempfile::tempdir().unwrap();
+    let run = reader(tmp.path());
+    let (passed, said) = run("module install desktop-shell");
+    assert!(passed, "{said}");
+    fs::write(
+        tmp.path().join("app.contract"),
+        r#"use { setAppBadge, clearAppBadge } from "local/desktop-shell"
+
+component App:
+  mutation changed as shape bool
+  action unread:
+    send changed = setAppBadge(count=3)
+  action read:
+    send changed = clearAppBadge()
+  view:
+    row:
+      button "Unread" press=unread
+      button "Read" press=read
+"#,
+    )
+    .unwrap();
+    let (passed, said) = run("check windows");
+    assert!(passed, "{said}");
+    assert!(!run("check linux").0);
 }
 
 #[test]

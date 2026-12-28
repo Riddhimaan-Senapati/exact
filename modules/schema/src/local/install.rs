@@ -102,6 +102,7 @@ pub fn files(name: &str) -> Result<Vec<(String, String)>, String> {
                 include_str!("install/desktop-accessibility/Provider.swift").into(),
             ),
         ],
+        "desktop-shell" => windows!("desktop-shell"),
         "desktop-window" => vec![
             (
                 "module.contract".into(),
@@ -237,7 +238,7 @@ pub fn files(name: &str) -> Result<Vec<(String, String)>, String> {
         ],
         _ => {
             return Err(
-                "Choose audio, camera, contacts, desktop-accessibility, desktop-window, documents, gallery, gamepad, global-shortcuts, group-storage, live-text, maps, microphone, midi, process, reading-text, reminders, scanner, scenes, screen-capture, shortcut-holds, speech, speech-synthesis, storage, system-audio, window-capture or window-resize."
+                "Choose audio, camera, contacts, desktop-accessibility, desktop-shell, desktop-window, documents, gallery, gamepad, global-shortcuts, group-storage, live-text, maps, microphone, midi, process, reading-text, reminders, scanner, scenes, screen-capture, shortcut-holds, speech, speech-synthesis, storage, system-audio, window-capture or window-resize."
                     .into(),
             )
         }

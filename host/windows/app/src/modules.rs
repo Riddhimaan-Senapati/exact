@@ -14,7 +14,7 @@ pub extern "C" fn window() -> *mut std::ffi::c_void {
 }
 /// The Win32 calls that a provider can make.
 #[cfg(windows)]
-pub use windows_sys;
+pub use {windows, windows_sys};
 
 /// Add `packages` to the page that this program was built for. Each package keeps
 /// its files in a folder of its own under `folder`.

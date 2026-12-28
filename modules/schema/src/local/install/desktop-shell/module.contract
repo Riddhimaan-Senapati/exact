@@ -1,0 +1,3 @@
+module:
+  async setAppBadge(count: number) -> boolean
+  async clearAppBadge() -> boolean
