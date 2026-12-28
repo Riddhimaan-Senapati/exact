@@ -67,21 +67,18 @@ impl Sources {
                 return;
             }
         }
-        // Keep the probe's expression helpers out of the publication. The probe has no
-        // templates or symbols in data: choosing its writer would ask for these sources again.
-        let mut probe = plan.unselected();
-        probe.facts.templates = Default::default();
-        probe.facts.data_symbols = false;
-        let mut scope = Scope::at_arm(&probe, arm);
-        scope.finite_items = !self.live;
-        scope.string_choices = !self.live;
-        scope.validate_only = !self.live;
-        let open = expr::finite(&probe, code, &scope, &mut |value| {
-            self.add(plan, value.as_str().unwrap_or_default());
-            Ok(String::new())
-        })
-        .is_err();
-        self.open |= open;
+        // Selecting a symbol writer in this proof would ask for the same sources again.
+        plan.with_argument_proof(|probe| {
+            let mut scope = Scope::at_arm(probe, arm);
+            scope.finite_items = !self.live;
+            scope.string_choices = !self.live;
+            scope.validate_only = !self.live;
+            self.open |= expr::finite(probe, code, &scope, &mut |value| {
+                self.add(plan, value.as_str().unwrap_or_default());
+                Ok(String::new())
+            })
+            .is_err();
+        });
     }
 
     fn add(&mut self, plan: &Plan, source: &str) {

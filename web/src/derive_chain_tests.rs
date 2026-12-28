@@ -76,7 +76,8 @@ fn a_page_holds_each_derive_of_a_long_chain_once() {
   view:
     column:
       button "More" press=more testId="run"
-      text `${{d{LINKS}}}` testId="value"
+      if d{LINKS} > 0:
+        text `${{d{LINKS}}}` testId="value"
 "#
             );
             let html = build(&source).unwrap();

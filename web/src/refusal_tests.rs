@@ -107,13 +107,16 @@ fn an_address_beside_a_component_with_a_symbol_carries_no_symbol_table() {
       Mark(name="symbol:add")
       button "Step" press=step
       image shown alt=""
+      image shown alt="Preview"
 component Mark(name: string):
   view:
     image name alt=""
 "#;
     let (_temp, mut request) = crate::regressions_tests::fixture(source);
     request.development = false;
-    let site = crate::prepare(&request).unwrap();
+    let mut census = crate::census::Census::default();
+    let site = crate::prepare_recorded(&request, &mut census).unwrap();
+    assert_eq!(census.publication_work.argument_plans.get(), 1);
     let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
     assert!(!html.contains("$symbols"), "{html}");
 }
