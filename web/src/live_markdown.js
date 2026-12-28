@@ -41,7 +41,7 @@ function pushRest(rows,text,end,key){
 }
 // The keyed element owns its current source and rendered result. Removing
 // the element releases both, and moving it preserves both.
-function patchMarkdown(node,{text,key/*mapped{*/,mapped/*}else{*//*}mapped*//*atoms{*/,kinds,faces,atompress/*}else{*//*}atoms*/}){
+function patchMarkdown(node,{text,key/*atoms{*/,kinds,faces,atompress/*}else{*//*}atoms*/}/*preview{*/,preview/*}else{*//*}preview*/){
   /*editor{*/const links=node.dataset.markdownPreview==='true'?1:node.dataset.markdownLinks==='true'?2:0;
   const tables=node.dataset.markdownTables==='true',mode=links+(tables?4:0);
   if(node._mode!==mode){
@@ -57,9 +57,10 @@ function patchMarkdown(node,{text,key/*mapped{*/,mapped/*}else{*//*}mapped*//*at
   }/*}else{*//*}atoms*/
   if(liveReader&&node._markdown===text)return;/*preview{*/
   // Markdown delimiters can change without changing any rendered text.
-  const preview=node.parentElement,range=preview?._sourceRange;
+  const range=preview._sourceRange;
   if(liveReader&&node._markdown!==undefined&&range)
-    queueMicrotask(()=>clearSource(preview,range));/*}else{*//*}preview*/
+    queueMicrotask(()=>clearSource(preview,range));/*}else{*//*}preview*//*mapped{*/
+  const mapped=preview.hasAttribute('data-markdown-source');/*}else{*//*}mapped*/
   const part=liveReader?readerPart(text,/*editor{*/links||tables?65536:/*}else{*//*}editor*/16384):undefined;
   let children=part!==undefined&&liveMarkdown(part,key/*mapped{*/,mapped/*}else{*//*}mapped*//*editor{*/,links,tables,false/*}else{*//*}editor*//*atoms{*/,node._atoms/*}else{*//*}atoms*/);
   node._markdown=liveReader?text:undefined;

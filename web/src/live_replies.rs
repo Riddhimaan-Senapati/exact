@@ -77,6 +77,7 @@ pub(crate) struct Replies {
     pub atom_texts: BTreeSet<usize>,
     pub markdown_editor: bool,
     pub sites: BTreeSet<usize>,
+    pub preview: BTreeSet<usize>,
     reader_inputs: HashSet<Code>,
     sends: bool,
     // Baking an earlier app resource can change the request index of a stream.
@@ -95,6 +96,10 @@ fn sends(plan: &Plan) -> bool {
 }
 
 impl Replies {
+    fn reads_preview(&self) -> bool {
+        !self.sites.is_disjoint(&self.preview)
+    }
+
     fn handles(&self) -> bool {
         !self.handle_sites.is_empty()
     }
@@ -149,7 +154,11 @@ impl Replies {
             dom.before(anchor, "if(node._styled)node._styled.sync();else ")?;
         }
         if !self.sites.is_empty() {
-            dom.before(anchor, "if(row.reader)patchMarkdown(node,row);else ")?;
+            let parent = crate::control_emission::pick(self.reads_preview(), ",parent");
+            dom.before(
+                anchor,
+                &format!("if(row.reader)patchMarkdown(node,row{parent});else "),
+            )?;
         }
         Ok(dom)
     }
@@ -215,6 +224,7 @@ impl Replies {
         };
         let shown = |site: &usize| props::has_prop(page, *site, PropId::Markup);
         self.sites.retain(shown);
+        self.preview = preview_paragraphs(page);
         if self.sites.is_empty() {
             self.reader_inputs.clear();
         }
@@ -239,7 +249,10 @@ impl Replies {
         map: &contract::SourceMap,
         development: bool,
     ) -> Result<Self, String> {
-        let mut result = Self::default();
+        let mut result = Self {
+            preview: preview_paragraphs(plan),
+            ..Self::default()
+        };
         if let Some(value) = manifest.get("web_live_markdown") {
             result.live = value
                 .as_bool()
@@ -256,7 +269,7 @@ impl Replies {
             let Some(kinds) = props::direct(plan, i, PropId::Atoms) else {
                 continue;
             };
-            if !area && crate::markup::preview_paragraph(plan, i) {
+            if !area && result.preview.contains(&i) {
                 return Err("A column with `data-markdown-source` needs the source of each paragraph as written. Remove `atoms` from the text in it.".into());
             }
             let kinds: Vec<serde_json::Value> =
@@ -371,18 +384,30 @@ pub fn presses_atoms(plan: &Plan, site: usize) -> bool {
     crate::events::handles(plan, &node, exact_plan::EventKind::Atompress)
 }
 
-pub fn content(plan: &Plan, site: usize, text: String) -> String {
-    if plan.facts.replies.sites.contains(&site) {
-        let mapped = !plan.facts.replies.editor && crate::markup::preview_paragraph(plan, site);
-        let press = presses_atoms(plan, site);
-        format!(
-            "reader:true,{}{}text:{text}",
-            crate::control_emission::pick(mapped, "mapped:true,"),
-            crate::control_emission::pick(press, "atompress:true,")
-        )
-    } else {
-        format!("text:{text}")
+// A shared paragraph can mount directly in a preview at any of its calls.
+fn preview_paragraphs(plan: &Plan) -> BTreeSet<usize> {
+    let mut sites = BTreeSet::new();
+    if crate::events::selects_source(plan) {
+        let mut index = exact_core_plan::ComponentCache::default();
+        let mounts = exact_core_plan::Mounts::new(plan, &mut index);
+        mounts.visit_child_sites(|child, parent, _| {
+            if crate::events::source_selection(plan, &plan.node(parent)) {
+                sites.insert(child.0 as usize);
+            }
+        });
     }
+    sites
+}
+
+pub fn content(plan: &Plan, site: usize, text: String) -> String {
+    let reader = if !plan.facts.replies.sites.contains(&site) {
+        ""
+    } else if presses_atoms(plan, site) {
+        "reader:true,atompress:true,"
+    } else {
+        "reader:true,"
+    };
+    format!("{reader}text:{text}")
 }
 
 pub fn stream_callbacks(plan: &Plan, census: &mut Census) -> String {
@@ -601,10 +626,7 @@ pub fn emit(plan: &Plan, picks: bool, callbacks: &str, development: bool, js: &m
         js.push_str(&upgrade(replies, picks));
     }
     if replies.reads() {
-        let preview = replies
-            .sites
-            .iter()
-            .any(|&site| crate::markup::preview_paragraph(plan, site));
+        let preview = replies.reads_preview();
         let read = replies.reads_atoms();
         let mapped = preview && !replies.editor;
         let module: &'static [u8] = if replies.editor {

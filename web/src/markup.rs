@@ -205,11 +205,6 @@ fn text_binding(plan: &Plan, site: NodesId) -> Result<Option<exact_plan::Binding
         .ok_or_else(|| "markup needs text".into())
 }
 
-pub(crate) fn preview_paragraph(plan: &Plan, site: usize) -> bool {
-    crate::mode::parent(plan, &plan.node(NodesId(site as u32)))
-        .is_some_and(|id| crate::events::source_selection(plan, &plan.node(id)))
-}
-
 fn parse(plan: &Plan, site: usize, source: &str, faces: &str) -> Result<Content, String> {
     let aligned = crate::mode::ancestry(plan, Some(NodesId(site as u32))).any(|id| {
         [StyleId::TextAlign, StyleId::Direction]
@@ -219,7 +214,7 @@ fn parse(plan: &Plan, site: usize, source: &str, faces: &str) -> Result<Content,
     let kinds = crate::projection::props::direct(plan, site, PropId::Atoms).unwrap_or_default();
     let atoms = Atoms::parse(kinds, faces);
     let press = crate::live_replies::presses_atoms(plan, site);
-    let preview = preview_paragraph(plan, site);
+    let preview = plan.facts.replies.preview.contains(&site);
     let read = if preview {
         exact_markdown::pieces_mapped
     } else {

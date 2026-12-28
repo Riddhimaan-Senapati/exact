@@ -39,20 +39,24 @@ component App:
     grid = ""
   view:
     column gap=16:
+      Paragraph(words=first, label="copy")
       column gap=16 user-select="text" data-markdown-source=source selectionchange=pick:
-        text first testId="before" markup="markdown"
+        Paragraph(words=first, label="before")
         if grid != "":
           column data-markdown-source=(stale ? "other" : grid) display="grid" grid-template-columns="1fr 1fr":
             text "Renamed" testId="card"
             text "Page not available"
             button "Open" press=openCard
-        text "**After**." markup="markdown" testId="after"
+        Paragraph(words="**After**.", label="after")
       text selected testId="quote"
       text presses.toString() testId="presses"
       text clears.toString() testId="clears"
       button "Mismatch" press=mismatch
       button "Replace" press=replace
       button "Remove" press=remove
+component Paragraph(words: string, label: string):
+  view:
+    text words testId=label markup="markdown"
 `);
     const built=Bun.spawnSync([cli,'--static-web','build',app,'--out',out,'--json']);
     expect(built.exitCode,built.stdout.toString().slice(0,1200)).toBe(0);
@@ -97,6 +101,7 @@ component App:
     const press=name=>page.getByRole('button',{name}).evaluate(n=>n.click());
     const clears=()=>page.getByTestId('clears').textContent();
     await before.waitFor();
+    expect(await page.getByTestId('copy').evaluate(n=>n._ranges)).toBeUndefined();
     const edges=await page.evaluate(async()=>{
       const preview=document.querySelector('[data-exact-selection]');
       const [first,card,last]=preview.children;
@@ -144,9 +149,12 @@ component App:
     await press('Mismatch');
     await drag([after,3],[before,2],7,end+7);
     await drag([card,1],[card,5],start,end);
-    await page.getByRole('button',{name:'Open'}).click();
+    // Activate without moving the caret. A pointer click can collapse the selection.
+    await press('Open');
     expect(await page.getByTestId('presses').textContent()).toBe('1');
     await quote(start+'/'+end+' '+grid);
+    await page.getByRole('button',{name:'Open'}).click();
+    expect(await page.getByTestId('presses').textContent()).toBe('2');
     await drag([before,2],[after,3],7,end+7);
     await press('Replace');
     await quote('0/0 ');
