@@ -414,6 +414,10 @@ pub(crate) fn read(text: &str) -> Result<Svg, String> {
             )
         });
     }
+    const MAX_SVG: usize = 64 * 1024;
+    if why.is_empty() && text.len() > MAX_SVG {
+        return Err(format!("it is over {} KiB", MAX_SVG / 1024));
+    }
     let mut fixes: Vec<&str> = Vec::new();
     for (_, fix) in &why {
         if !fixes.contains(fix) {
