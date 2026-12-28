@@ -216,12 +216,39 @@ fn read_mip1(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 }
 "#;
-    generated.push_str("pub(super) fn baked_compute() -> (&'static str, BakedVulkanShader) {\n");
-    emit_shader(&mut generated, compute_wgsl, &[]);
-    // Remove trailing comma after tuple so it returns a value expression.
-    let trimmed = generated.trim_end_matches(",\n").len();
-    generated.truncate(trimmed);
-    generated.push_str("\n}\n");
+    let reduction_wgsl = r#"
+@group(0) @binding(0) var keys: texture_storage_2d<r64uint, atomic>;
+
+@compute @workgroup_size(8)
+fn reduce(@builtin(local_invocation_index) i: u32) {
+    textureAtomicMax(keys, vec2i(0), (u64(i) << 32u) | u64(7u - i));
+}
+"#;
+    let texels_wgsl = r#"
+@group(0) @binding(0) var<storage, read_write> data: array<u32, 64>;
+@group(0) @binding(1) var blocks: texture_2d<f32>;
+
+@compute @workgroup_size(8, 8)
+fn texels(@builtin(global_invocation_id) id: vec3u) {
+    data[id.y * 8u + id.x] = u32(textureLoad(blocks, id.xy, 1).r);
+}
+"#;
+    for (name, wgsl) in [
+        ("baked_compute", compute_wgsl),
+        ("baked_reduction", reduction_wgsl),
+        ("baked_texels", texels_wgsl),
+    ] {
+        writeln!(
+            generated,
+            "pub(super) fn {name}() -> (&'static str, BakedVulkanShader) {{"
+        )
+        .unwrap();
+        emit_shader(&mut generated, wgsl, &[]);
+        // Remove trailing comma after tuple so it returns a value expression.
+        let trimmed = generated.trim_end_matches(",\n").len();
+        generated.truncate(trimmed);
+        generated.push_str("\n}\n");
+    }
     let output = PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("baked.rs");
     std::fs::write(output, generated).unwrap();
 }

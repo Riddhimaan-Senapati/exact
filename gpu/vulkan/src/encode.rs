@@ -72,7 +72,8 @@ impl<'a> Recording<'a> {
                         self.access.initialize_transient_image(h.index, texture);
                     } else {
                         if texture.raw.allocated().reused {
-                            encoder.acquire_alias();
+                            self.access
+                                .take_over(encoder, count, texture, |id| r.texture(id));
                         }
                         self.access.initialize_image(h.index, texture);
                         self.access.flush(encoder, count);

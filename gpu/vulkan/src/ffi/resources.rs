@@ -120,6 +120,15 @@ impl Image {
         self.handle.raw
     }
 
+    /// Whether both images are bound to one allocation.
+    pub fn shares_memory(&self, other: &Self) -> bool {
+        match (&self.backing, &other.backing) {
+            (Backing::Own(a), Backing::Own(b)) => Rc::ptr_eq(a, b),
+            #[cfg(target_os = "android")]
+            _ => false,
+        }
+    }
+
     /// Whether the window system reads it, between the frames that draw it.
     pub fn is_shown(&self) -> bool {
         !matches!(self.backing, Backing::Own(_))

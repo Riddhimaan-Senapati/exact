@@ -15,11 +15,10 @@ pub(super) fn initial_transition(
         .dst_stage_mask(vk::PipelineStageFlags2::ALL_TRANSFER)
         .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE);
     if reused {
-        // acquire_alias makes writes through the previous image available.
-        // Chain this transition to its global barrier, including prior reads.
+        // Follows the barrier that ended the use of the previous image.
         barrier
-            .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
-            .src_access_mask(vk::AccessFlags2::MEMORY_WRITE)
+            .src_stage_mask(vk::PipelineStageFlags2::ALL_TRANSFER)
+            .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
     } else {
         barrier
     }
