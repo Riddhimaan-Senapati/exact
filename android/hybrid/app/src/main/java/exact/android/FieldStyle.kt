@@ -1,6 +1,5 @@
 package exact.android
 
-import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.util.TypedValue
@@ -11,11 +10,35 @@ import exact.android.ExactFieldHost.FieldBinding
 import kotlin.math.roundToInt
 
 /**
- * Whether the editors paint the fill and the border of their fields. The canvas paints them, and painted twice, a
- * translucent colour is too strong. A prompt has no canvas. The uniform renderer gets neither the surface of a field
- * without colours nor each colour that a pointer or an animation changes.
+ * Shows the boxes of the editors or leaves them to the canvas, which has painted every one of them. Painted twice, a
+ * translucent colour is too strong. An opaque editor over another one hides its text. A prompt has no canvas. The
+ * uniform renderer gets neither the surface of a field without colours nor each colour that a pointer or an animation
+ * changes.
  */
-internal val ExactFieldHost.paintsBoxes get() = canvasView == null || UNIFORM && scene.uniform.draws
+internal fun ExactFieldHost.showBoxes() {
+    val all = canvasView == null || UNIFORM && scene.uniform.draws
+    for (binding in bindings.values) {
+        val opaque = binding.view.alpha == 1f && binding.bgColor ushr 24 == 255
+        binding.view.background?.alpha = if (all || opaque && liesOverAnother(binding)) 255 else 0
+    }
+}
+
+private fun ExactFieldHost.liesOverAnother(binding: FieldBinding): Boolean {
+    for (below in bindings.values) {
+        if (below === binding) return false
+        if (below.meets(binding)) return true
+    }
+    return false
+}
+
+private fun FieldBinding.meets(other: FieldBinding): Boolean {
+    val a = bounds
+    val b = other.bounds
+    return a.leftMargin < b.leftMargin + b.width * other.view.fieldScale &&
+        b.leftMargin < a.leftMargin + a.width * view.fieldScale &&
+        a.topMargin < b.topMargin + b.height * other.view.fieldScaleY &&
+        b.topMargin < a.topMargin + a.height * view.fieldScaleY
+}
 
 internal fun ExactFieldHost.syncVisualStyle(
     binding: FieldBinding,
@@ -97,13 +120,8 @@ internal fun ExactFieldHost.syncVisualStyle(
         binding.hintColor = hColor
         edit.setHintTextColor(hColor)
     }
-    val paints = paintsBoxes
-    val bg = when {
-        !paints -> Color.TRANSPARENT
-        // A transparent frame is a colour in its own right. The resting field already has its surface.
-        KEYFRAMES && node.hasKeyframes -> node.bgColor
-        else -> resolveFieldBackground(node, darkMode)
-    }
+    // A transparent frame is a colour in its own right. The resting field already has its surface.
+    val bg = if (KEYFRAMES && node.hasKeyframes) node.bgColor else resolveFieldBackground(node, darkMode)
     val rad = node.radiusTL * density
     val bPx = if (node.borderTop > 0f && node.borderColorTop != 0) {
         (node.borderTop * density).roundToInt().coerceAtLeast(1)
@@ -120,7 +138,7 @@ internal fun ExactFieldHost.syncVisualStyle(
         edit.background = GradientDrawable().apply {
             setColor(bg)
             cornerRadius = rad
-            if (paints && bPx > 0) setStroke(bPx, bColor)
+            if (bPx > 0) setStroke(bPx, bColor)
         }
     }
 }

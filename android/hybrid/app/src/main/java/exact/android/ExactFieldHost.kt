@@ -78,7 +78,8 @@ internal class ExactFieldHost(
         val selectionEnd: Int,
     )
 
-    @JvmField internal val bindings = HashMap<Int, FieldBinding>(4)
+    /** In the order of their views, the lowest first. */
+    @JvmField internal val bindings: HashMap<Int, FieldBinding> = LinkedHashMap(4)
     @JvmField internal var onPromptReturn: (() -> Unit)? = null
     @JvmField internal val savedFocusByScope = HashMap<Long, SavedFieldFocus>(4)
     private var predictiveBackFrame: ExactPredictiveBack.StackFrame? = null
@@ -475,11 +476,12 @@ internal class ExactFieldHost(
             if (place(node, cv.renderRootOverride, density) != (binding != null)) return sync(cv.isDarkMode)
             if (binding == null) continue
             syncGeometry(binding, node, density)
-            if (KEYFRAMES && node.hasKeyframes && paintsBoxes && binding.bgColorSet && binding.bgColor != node.bgColor) {
+            if (KEYFRAMES && node.hasKeyframes && binding.bgColorSet && binding.bgColor != node.bgColor) {
                 binding.bgColor = node.bgColor
                 (binding.view.background as GradientDrawable).setColor(node.bgColor)
             }
         }
+        showBoxes()
         if (LAYOUT_MOTION && ExactPredictiveBack.ENABLED && predictiveBackFrame != null) refreshPredictiveBackTransforms()
     }
 
@@ -572,6 +574,7 @@ internal class ExactFieldHost(
 
         if (DISCLOSURES && !promptOnly) closeEditors(live, canvasView)
         retireExcept(live, rootOverride, promptOnly)
+        showBoxes()
         pruneStaleFocusScopes()
         if (ExactPredictiveBack.ENABLED && !promptOnly && predictiveBackFrame != null) {
             refreshPredictiveBackTransforms()

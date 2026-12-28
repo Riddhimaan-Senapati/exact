@@ -50,6 +50,13 @@ class FieldOpacityTest {
         borderColorTop = colour; borderColorRight = colour; borderColorBottom = colour; borderColorLeft = colour
     }
 
+    private fun picture(width: Int, height: Int): Bitmap {
+        val (across, down) = listOf(width, height).map { MeasureSpec.makeMeasureSpec(it, MeasureSpec.EXACTLY) }
+        page.measure(across, down)
+        page.layout(0, 0, width, height)
+        return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { page.draw(Canvas(it)) }
+    }
+
     /** Fields are over the canvas, and so over an old page that goes away over the new one. */
     @Test fun aFieldComesIntoViewAsTheOldPageGoes() {
         val here = node(1, 0, KIND_BOX)
@@ -109,7 +116,10 @@ class FieldOpacityTest {
             { flags = styled; bgColor = Color.RED; opacity = 0.5f },
             // A field without colours has this surface.
             { flags = FLAG_EDITABLE; bgColor = 0xFFF1F5F9.toInt(); opacity = 0.5f },
+            { flags = styled; bgColor = Color.WHITE; borderBottom = 4f; borderColorBottom = Color.RED },
+            { flags = styled; bgColor = Color.WHITE; radiusBR = 12f; radiusBL = 12f },
         )
+        val fills = listOf(red, red, null, 0x80FF0000.toInt(), null, Color.WHITE, Color.WHITE)
         for ((row, look) in looks.withIndex()) for (what in listOf(KIND_BOX, KIND_FIELD)) {
             node(10 * row + what + 1, 0, what).apply {
                 x = if (what == KIND_FIELD) 200f else 0f
@@ -122,16 +132,40 @@ class FieldOpacityTest {
         page.addView(canvas)
         activity.setContentView(page)
         fields.sync(darkMode = false)
-        val image = Bitmap.createBitmap(400, 40 * looks.size, Bitmap.Config.ARGB_8888)
-        val (across, down) = listOf(image.width, image.height).map { MeasureSpec.makeMeasureSpec(it, MeasureSpec.EXACTLY) }
-        page.measure(across, down)
-        page.layout(0, 0, image.width, image.height)
-        page.draw(Canvas(image))
-        for ((row, colour) in listOf(red, red, null, 0x80FF0000.toInt(), null).withIndex()) {
+        val image = picture(400, 40 * looks.size)
+        for ((row, colour) in fills.withIndex()) {
             if (colour != null) assertEquals("Row $row", colour, image.getPixel(100, 40 * row + 20))
             for (y in 40 * row until 40 * row + 40) for (x in 0 until 200) {
                 assertEquals("Row $row at $x, $y", image.getPixel(x, y), image.getPixel(x + 200, y))
             }
+        }
+    }
+
+    /** Every editor is over the canvas, and so over the box of a later field. */
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun aFieldHidesTheTextOfTheOneBeneath() {
+        val styled = FLAG_EDITABLE or FLAG_FIELD_BARE
+        val below = node(1, 0, KIND_FIELD).apply { flags = styled; bgColor = Color.WHITE; text = "MMMMMMMMMMMMMMMM" }
+        val above = node(2, 0, KIND_FIELD).apply { flags = styled; bgColor = Color.RED; x = 200f }
+        scene.roots = intArrayOf(below.id, above.id)
+        scene.editableIds.addAll(listOf(below.id, above.id))
+        page.addView(canvas)
+        activity.setContentView(page)
+        fields.sync(darkMode = false)
+        above.x = 100f
+        fields.syncTransforms()
+        val image = picture(300, 40)
+        fun colours(across: IntRange) = across.flatMap { x -> (0 until 40).map { y -> image.getPixel(x, y) } }.toSet()
+        assertTrue("The text", colours(0 until 100).size > 1)
+        assertEquals("The field over it", setOf(Color.RED), colours(100 until 300))
+
+        // The field beneath shows through a translucent one, and each paints its colour once.
+        below.text = ""
+        for ((fill, faded) in listOf(0x33FF0000 to 1f, Color.RED to 0.2f)) {
+            above.bgColor = fill
+            above.opacity = faded
+            fields.sync(darkMode = false)
+            assertEquals(0xFFFFCCCC.toInt(), picture(300, 40).getPixel(150, 20))
         }
     }
 
@@ -148,7 +182,7 @@ class FieldOpacityTest {
         )
         prompt.syncPromptDialogFields(dialog.id, darkMode = false)
         val ground = prompt.bindings.getValue(name.id).view.background as GradientDrawable
-        assertEquals(name.bgColor, ground.color!!.defaultColor)
+        assertEquals(name.bgColor to 255, ground.color!!.defaultColor to ground.alpha)
     }
 
     @Test fun aFieldThatOpacityHidesKeepsTheKeyboard() {
