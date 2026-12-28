@@ -746,7 +746,7 @@ pub unsafe extern "C" fn exact_snapshot_visit_reorders(
     };
     let scene = &(*raw.cast::<Held>()).scene;
     for (row, text) in scene.rows::<exact_scene::Reorder>().values() {
-        let (row_y, row_height) = if row.role == 1 {
+        let (row_x, row_y, row_width, row_height) = if row.role == 1 {
             // Include the section and card offsets in the scroll document.
             let Some(item) = scene.item(row.row_node) else {
                 continue;
@@ -758,9 +758,9 @@ pub unsafe extern "C" fn exact_snapshot_visit_reorders(
                     node = parent;
                 }
             }
-            (y, item.node.height)
+            (item.node.x, y, item.node.width, item.node.height)
         } else {
-            (row.first_y, 0.0)
+            (0., row.first_y, 0., 0.)
         };
         let out = ExactReorderRow {
             node: row.node,
@@ -770,7 +770,9 @@ pub unsafe extern "C" fn exact_snapshot_visit_reorders(
             flags: row.flags,
             index: row.index,
             id_len: row.id_len,
+            row_x,
             row_y,
+            row_width,
             row_height,
         };
         emit(ctx, &out, text.as_ptr(), text.len());

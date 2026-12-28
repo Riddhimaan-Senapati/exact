@@ -109,7 +109,7 @@ extension GestureSessionHost {
   }
 
   func reorderActions<Action>(
-    _ handle: UInt64, make: (String, UInt32, UInt64, String) -> Action
+    _ handle: UInt64, tiles: Bool = false, make: (String, UInt32, UInt64, String) -> Action
   ) -> [Action] {
     var targets: [(UInt64, String)] = []
     let bits = withUnsafeMutablePointer(to: &targets) { ptr in
@@ -119,8 +119,10 @@ extension GestureSessionHost {
       }
     }
     var items: [Action] = []
-    if bits & 1 != 0 { items.append(make("Move up", 0, 0, "Moved up")) }
-    if bits & 2 != 0 { items.append(make("Move down", 1, 0, "Moved down")) }
+    let previous = tiles ? "earlier" : "up"
+    let next = tiles ? "later" : "down"
+    if bits & 1 != 0 { items.append(make("Move \(previous)", 0, 0, "Moved \(previous)")) }
+    if bits & 2 != 0 { items.append(make("Move \(next)", 1, 0, "Moved \(next)")) }
     for (lid, id) in targets { items.append(make("Move to \(id)", 2, lid, "Moved to \(id)")) }
     return items
   }
@@ -163,10 +165,10 @@ extension GestureSessionHost {
       layer.shadowOpacity = Float(0.22 * v[7])
       layer.shadowRadius = 12 * v[7]
     }
-    var offsets: [UInt32: Double] = [:]
+    var offsets: [UInt32: CGPoint] = [:]
     let active = withUnsafeMutablePointer(to: &offsets) { ptr in
-      exact_gesture_reorder_sibling_offsets(raw, now, ptr) { ctx, row, dy in
-        ctx?.assumingMemoryBound(to: [UInt32: Double].self).pointee[UInt32(row)] = dy
+      exact_gesture_reorder_sibling_offsets(raw, now, ptr) { ctx, row, dx, dy in
+        ctx?.assumingMemoryBound(to: [UInt32: CGPoint].self).pointee[UInt32(row)] = CGPoint(x: dx, y: dy)
       }
     }
     var hidden: [UInt32] = []
@@ -197,21 +199,21 @@ private func selectedRows(_: GestureSessionHost, on _: some CALayer, in _: Sessi
     overlay = nil
   }
 
-  func updateRows(_ host: SessionView, _ hidden: [UInt32], _ offsets: [UInt32: Double]) {
+  func updateRows(_ host: SessionView, _ hidden: [UInt32], _ offsets: [UInt32: CGPoint]) {
     let key = "exact.reorder"
     var next: Set<CALayer> = []
-    func apply(_ id: UInt32, offset: CGFloat?) {
-      let path = offset == nil ? "opacity" : "position.y"
+    func apply(_ id: UInt32, offset: CGPoint?) {
+      let path = offset == nil ? "opacity" : "position"
       for case let layer? in [host.views[id]?.layer, host.reorderPaintLayer(id)] {
         next.insert(layer)
         if let old = layer.animation(forKey: key) as? CABasicAnimation, old.keyPath == path,
-          old.toValue as? CGFloat == (offset ?? 0)
+          old.toValue as? CGPoint == offset
         {
           continue
         }
         let effect = CABasicAnimation(keyPath: path)
         effect.isAdditive = offset != nil
-        effect.fromValue = offset ?? 0
+        effect.fromValue = offset.map { $0 as Any } ?? 0
         effect.toValue = effect.fromValue
         effect.duration = 1
         effect.speed = 0
@@ -221,7 +223,9 @@ private func selectedRows(_: GestureSessionHost, on _: some CALayer, in _: Sessi
       }
     }
     for id in hidden { apply(id, offset: nil) }
-    for (id, offset) in offsets where abs(offset) > 0.01 { apply(id, offset: offset) }
+    for (id, offset) in offsets where abs(offset.x) > 0.01 || abs(offset.y) > 0.01 {
+      apply(id, offset: offset)
+    }
     for layer in displaced where !next.contains(layer) { layer.removeAnimation(forKey: key) }
     displaced = next
   }

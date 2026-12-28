@@ -378,8 +378,9 @@ fn seeded_apple_reorder_c_abi_drag_commit_and_a11y() {
         };
         out.push((node, wire_kind, s));
     }
-    extern "C" fn collect_offset(ctx: *mut c_void, row: u64, dy: f64) {
+    extern "C" fn collect_offset(ctx: *mut c_void, row: u64, dx: f64, dy: f64) {
         let out = unsafe { &mut *ctx.cast::<Vec<(u64, f64)>>() };
+        assert_eq!(dx, 0.);
         out.push((row, dy));
     }
     unsafe {

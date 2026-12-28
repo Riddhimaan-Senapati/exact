@@ -183,10 +183,11 @@ extension GestureSessionHost {
       rec.isEnabled = !disabled
       reorder.recognizers[h64] = rec
       let grip = reorder.grips[hid]
+      let list: ExactSceneReorder? = grip.flatMap { snap.row($0.list, .reorder) }
       let actions =
         grip == nil
         ? []
-        : reorderActions(h64) { title, kind, lid, msg in
+        : reorderActions(h64, tiles: (list?.flags ?? 0) & 4 != 0) { title, kind, lid, msg in
           ElementAction(name: title) { [weak self] _ in
             guard let self, self.reorder.contact.allowsAction, self.reorder.grips[hid] == grip,
               self.moveGrip(hid, kind, lid)

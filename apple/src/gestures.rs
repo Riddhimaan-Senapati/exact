@@ -547,8 +547,8 @@ pub type ExactGestureCommitEmit = extern "C" fn(
     payload_len: usize,
 );
 
-/// Callback signature for sibling reorder offset sampling (`row_node`, `dy`).
-pub type ExactReorderOffsetEmit = extern "C" fn(ctx: *mut c_void, row_node: u64, dy: f64);
+/// A sibling can move across a row and up or down to the next one.
+pub type ExactReorderOffsetEmit = extern "C" fn(*mut c_void, u64, f64, f64);
 
 /// Callback signature for VoiceOver cross-list move targets (`list_node`, `list_id_utf8`).
 pub type ExactReorderTargetEmit =
@@ -659,6 +659,8 @@ pub unsafe extern "C" fn exact_gesture_reorder_sync_snapshot(
         lists: Vec<(crate::ExactReorderRow, String)>,
         handles: Vec<ReorderHandleDesc>,
         slots: std::collections::BTreeMap<u32, Vec<ReorderSlot>>,
+        #[cfg(any(not(exact_core_product), exact_tile_reorder))]
+        bounds: std::collections::BTreeMap<u64, [f64; 2]>,
     }
     unsafe extern "C" fn collect(
         ctx: *mut c_void,
@@ -675,6 +677,11 @@ pub unsafe extern "C" fn exact_gesture_reorder_sync_snapshot(
         match row.role {
             0 if row.row_y.is_finite() => out.lists.push((*row, text.to_owned())),
             1 if row.row_y.is_finite() && row.row_height.is_finite() && row.row_height > 0. => {
+                #[cfg(any(not(exact_core_product), exact_tile_reorder))]
+                out.bounds.insert(
+                    u64::from(row.row_node),
+                    [f64::from(row.row_x), f64::from(row.row_width)],
+                );
                 out.slots
                     .entry(row.parent_list)
                     .or_default()
@@ -702,6 +709,8 @@ pub unsafe extern "C" fn exact_gesture_reorder_sync_snapshot(
         lists,
         handles,
         mut slots,
+        #[cfg(any(not(exact_core_product), exact_tile_reorder))]
+        bounds,
     } = collected;
     if lists.is_empty() && handles.is_empty() && !session.runtime.reorder().has_lists() {
         return false;
@@ -729,6 +738,13 @@ pub unsafe extern "C" fn exact_gesture_reorder_sync_snapshot(
                 max_scroll_y: port.maximum,
                 content_extent: port.extent,
                 total_count: row.index as usize,
+                // Snapshots visit nodes by number, which need not match the current key order.
+                #[cfg(any(not(exact_core_product), exact_tile_reorder))]
+                tiles: if row.flags & 4 != 0 {
+                    rows.iter().map(|slot| bounds[&slot.row_node]).collect()
+                } else {
+                    Vec::new()
+                },
                 slots: rows,
                 several: row.flags & 2 != 0,
                 ..Default::default()
@@ -911,7 +927,7 @@ pub unsafe extern "C" fn exact_gesture_reorder_lifted(
     true
 }
 
-/// Emits additive vertical displacement `dy` for every active reorder sibling row via `emit`;
+/// Emits each active sibling’s additive displacement in root coordinates and
 /// returns `true` while any reorder animation or drag remains active.
 ///
 /// # Safety
@@ -930,11 +946,11 @@ pub unsafe extern "C" fn exact_gesture_reorder_sibling_offsets(
     let rows = session.runtime.reorder().active_sibling_nodes();
     if let Some(emit) = emit {
         for row in &rows {
-            let dy = session
+            let [dx, dy] = session
                 .runtime
                 .reorder()
-                .sibling_offset(*row, &session.engine);
-            emit(ctx, *row, dy);
+                .sibling_shift(*row, &session.engine);
+            emit(ctx, *row, dx, dy);
         }
     }
     session.runtime.reorder().is_active() || session.engine.settle_time().is_some()
@@ -950,7 +966,7 @@ pub unsafe extern "C" fn exact_gesture_reorder_sibling_offsets(
 pub unsafe extern "C" fn exact_gesture_reorder_companions(
     raw: *mut c_void,
     ctx: *mut c_void,
-    emit: Option<ExactReorderOffsetEmit>,
+    emit: Option<extern "C" fn(*mut c_void, u64, f64)>,
 ) {
     let session = gesture_session!(raw);
     let_or_return!(Some(emit) = emit => ());

@@ -136,7 +136,7 @@ const uint8_t *exact_snapshot_side_text(const void *, uint32_t, uint64_t, size_t
 
 typedef struct {
     uint32_t node, role, parent_list, row_node, flags, index, id_len;
-    float row_y, row_height;
+    float row_x, row_y, row_width, row_height;
 } ExactReorderRow;
 typedef void (*ExactReorderRowEmit)(void *, const ExactReorderRow *, const uint8_t *, size_t);
 void exact_snapshot_visit_reorders(const void *, void *, ExactReorderRowEmit);

@@ -1355,7 +1355,9 @@ pub struct ExactReorderRow {
     pub flags: u32,
     pub index: u32,
     pub id_len: u32,
+    pub row_x: f32,
     pub row_y: f32,
+    pub row_width: f32,
     pub row_height: f32,
 }
 

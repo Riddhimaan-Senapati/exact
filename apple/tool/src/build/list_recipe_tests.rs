@@ -171,3 +171,27 @@ fn only_pinned_lists_link_keyed_realization() {
         assert!(!args.iter().any(|a| a.contains("exact_list_selection")));
     }
 }
+
+#[test]
+fn only_a_bound_grid_links_tile_reordering() {
+    for binding in ["", "reorderdrop=move"] {
+        let app = contract::compile(&format!(
+            r#"component App:
+  state last = ""
+  action move(item: string, before: string?):
+    last = item
+  view:
+    list id="tiles" display="flex" flex-wrap="wrap" {binding}:
+      for x in ["a", "b"] key=x:
+        column width=100 height=100:
+          text x
+"#
+        ))
+        .unwrap();
+        let args = native_archive_args(&app, true);
+        assert_eq!(
+            args.iter().any(|arg| arg.contains("exact_tile_reorder")),
+            !binding.is_empty()
+        );
+    }
+}

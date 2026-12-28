@@ -5,6 +5,7 @@ use exact_apple_images::snapshot as img_snapshot;
 use exact_apple_session::gestures;
 use exact_scene as scene;
 
+#[derive(Default)]
 struct SyncState {
     top: f64,
     height: f64,
@@ -90,129 +91,100 @@ fn image_only_revision(producer: &mut scene::Producer) -> scene::Revision {
     rev
 }
 
-fn image_and_reorder_revision(producer: &mut scene::Producer) -> scene::Revision {
-    let mut tables = scene::Tables {
-        roots: vec![100],
+fn image_and_reorder_revision(producer: &mut scene::Producer, grid: bool) -> scene::Revision {
+    use scene::{Item, Kind, Node, Reorder};
+    let mut tables = scene::Tables::default();
+    let image = 10;
+    let node = |node, width, height| Node {
+        node,
+        generation: 1,
+        kind: Kind::Box as u32,
+        width,
+        height,
         ..Default::default()
     };
-    tables.items.push(scene::Item {
-        node: scene::Node {
-            node: 100,
-            generation: 1,
-            kind: scene::Kind::Box as u32,
-            width: 320.0,
-            height: 200.0,
-            ..Default::default()
-        },
-        children: vec![10, 101, 102, 103],
-    });
-    tables.items.push(scene::Item {
-        node: scene::Node {
-            node: 10,
-            generation: 1,
-            kind: scene::Kind::Image as u32,
-            width: 24.0,
-            height: 24.0,
-            ..Default::default()
+    tables.items.push(Item {
+        node: Node {
+            kind: Kind::Image as u32,
+            ..node(image, 24., 24.)
         },
         children: vec![],
     });
     tables.sides.images.insert(
-        10,
+        image.into(),
         (
             scene::ImageSource {
-                node: 10,
+                node: image,
                 kind: 1,
                 ..Default::default()
             },
             "symbol:photo".into(),
         ),
     );
-    for (node, y, height, handle) in [
-        (101, 0.0, 50.0, 201),
-        (102, 50.0, 50.0, 202),
-        (103, 100.0, 0.0, 203),
-    ] {
-        tables.items.push(scene::Item {
-            node: scene::Node {
-                node,
-                generation: 1,
-                kind: scene::Kind::Box as u32,
+
+    tables.roots.push(100);
+    let parts = &mut tables.sides.reorders;
+    let (flags, count, name) = if grid {
+        (4, 6, "tiles")
+    } else {
+        (0, 2, "tasksboard")
+    };
+    parts.insert(
+        100,
+        (Reorder::new(100, 0, 0, 0, flags, count, 5, 0.), name.into()),
+    );
+    let mut children = vec![image];
+    let keys: &[&str] = if grid {
+        &["a", "b", "c", "d", "e", "f"]
+    } else {
+        &["alpha", "beta", "collapsed"]
+    };
+    for (index, &key) in keys.iter().enumerate() {
+        let i = index as u32;
+        // Node order differs from key order on a grid after a move.
+        let row = if grid { 106 - i } else { 101 + i };
+        let handle = row + 100;
+        children.push(row);
+        let (x, y, w, h) = if grid {
+            ((i % 3) as f32 * 108., (i / 3) as f32 * 108., 100., 100.)
+        } else {
+            (0., i as f32 * 50., 320., if i == 2 { 0. } else { 50. })
+        };
+        tables.items.push(Item {
+            node: Node {
+                x,
                 y,
-                width: 320.0,
-                height,
-                ..Default::default()
+                ..node(row, w, h)
             },
             children: vec![handle],
         });
-        tables.items.push(scene::Item {
-            node: scene::Node {
-                node: handle,
-                generation: 1,
-                kind: scene::Kind::Box as u32,
-                width: 24.0,
-                height: 24.0,
-                ..Default::default()
-            },
+        tables.items.push(Item {
+            node: node(handle, 24., 24.),
             children: vec![],
         });
+        parts.insert(
+            row.into(),
+            (Reorder::new(row, 1, 100, row, 0, i, 0, 0.), key.into()),
+        );
+        if i < count {
+            let disabled = u32::from(!grid && i == 1);
+            parts.insert(
+                handle.into(),
+                (
+                    Reorder::new(handle, 2, 100, row, disabled, 0, 0, 0.),
+                    String::new(),
+                ),
+            );
+        }
     }
-    tables.sides.reorders.insert(
-        100,
-        (
-            scene::Reorder {
-                node: 100,
-                role: 0,
-                parent_list: 0,
-                row_node: 0,
-                flags: 0,
-                index: 2,
-                id_len: 5,
-                ..Default::default()
-            },
-            "tasksboard".into(),
-        ),
+    tables.items.insert(
+        0,
+        Item {
+            node: node(100, 320., if grid { 208. } else { 200. }),
+            children,
+        },
     );
-    for (node, idx, key) in [
-        (101u32, 0, "alpha"),
-        (102, 1, "beta"),
-        (103, 2, "collapsed"),
-    ] {
-        tables.sides.reorders.insert(
-            u64::from(node),
-            (
-                scene::Reorder {
-                    node,
-                    role: 1,
-                    parent_list: 100,
-                    row_node: node,
-                    flags: 0,
-                    index: idx,
-                    id_len: 0,
-                    ..Default::default()
-                },
-                key.into(),
-            ),
-        );
-    }
-    for (handle, row_node, flags) in [(201u32, 101, 0), (202, 102, 1)] {
-        tables.sides.reorders.insert(
-            u64::from(handle),
-            (
-                scene::Reorder {
-                    node: handle,
-                    role: 2,
-                    parent_list: 100,
-                    row_node,
-                    flags,
-                    index: 0,
-                    id_len: 0,
-                    ..Default::default()
-                },
-                String::new(),
-            ),
-        );
-    }
+
     let rev = producer.walked(tables).unwrap().unwrap();
     producer
         .acknowledge(&scene::Acknowledgement::new(
@@ -234,7 +206,7 @@ fn image_snapshot_reorder_sync_cross_crate_abi_empty_and_populated() {
 
     let mut producer = scene::Producer::new(1, 1).unwrap();
     let empty_rev = image_only_revision(&mut producer);
-    let populated_rev = image_and_reorder_revision(&mut producer);
+    let populated_rev = image_and_reorder_revision(&mut producer, false);
     let cleared_rev = image_only_revision(&mut producer);
 
     unsafe {
@@ -522,6 +494,75 @@ fn image_snapshot_reorder_sync_cross_crate_abi_empty_and_populated() {
             0
         );
 
+        gestures::exact_gesture_session_free(gesture);
+        img_snapshot::exact_snapshot_free(snap);
+    }
+}
+
+#[test]
+fn a_grid_drop_moves_a_sibling_between_rows_and_names_the_next_key() {
+    extern "C" fn offset(ctx: *mut c_void, row: u64, x: f64, y: f64) {
+        if row == 103 {
+            unsafe { *ctx.cast::<[f64; 2]>() = [x, y] };
+        }
+    }
+    let rev = image_and_reorder_revision(&mut scene::Producer::new(1, 1).unwrap(), true);
+    let mut state = SyncState {
+        height: 208.,
+        ..Default::default()
+    };
+    unsafe {
+        let snap = img_snapshot::exact_snapshot_create();
+        assert!(img_snapshot::exact_snapshot_apply(
+            snap,
+            (&raw const rev).cast()
+        ));
+        let gesture = gestures::exact_gesture_session_create();
+        gestures::exact_gesture_reorder_sync_snapshot(
+            gesture,
+            snap,
+            Some(img_snapshot::exact_snapshot_visit_reorders),
+            0.,
+            (&raw mut state).cast(),
+            Some(query_list),
+            None,
+        );
+        // The grid starts at x=44. Drag b by its centre to the first place on row two.
+        let step = |phase, x, y, t| {
+            gestures::exact_gesture_reorder_step_pointer(
+                gesture,
+                1,
+                phase,
+                x,
+                y,
+                t,
+                &205,
+                1,
+                core::ptr::null_mut(),
+                None,
+            )
+        };
+        step(0, 202., 50., 0.01);
+        step(1, 94., 158., 0.04);
+        let mut shift = [0f64; 2];
+        gestures::exact_gesture_reorder_sibling_offsets(
+            gesture,
+            1.,
+            (&raw mut shift).cast(),
+            Some(offset),
+        );
+        assert!(
+            (shift[0] - 216.).abs() < 0.001 && (shift[1] + 108.).abs() < 0.001,
+            "d takes the place of c as the spring settles: {shift:?}"
+        );
+        step(2, 94., 158., 1.05);
+        let mut drops = Vec::<(u64, u32, String)>::new();
+        gestures::exact_gesture_take_commits(
+            gesture,
+            (&raw mut drops).cast(),
+            Some(collect_commit),
+        );
+        assert_eq!(drops, [(100, 17, r#"["b","e","tiles","tiles"]"#.into())]);
         gestures::exact_gesture_session_free(gesture);
         img_snapshot::exact_snapshot_free(snap);
     }
