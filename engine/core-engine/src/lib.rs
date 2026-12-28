@@ -162,10 +162,7 @@ mod refusal;
 mod reorder;
 #[cfg(any(not(exact_core_product), exact_reveal_results))]
 mod reveal_results;
-#[cfg(all(
-    not(exact_core_no_std),
-    any(not(exact_core_product), exact_shared_settings, exact_watch_state)
-))]
+#[cfg(not(exact_core_no_std))]
 mod root_state;
 #[cfg(all(
     not(exact_core_no_std),
@@ -184,6 +181,7 @@ pub use reorder::{ListAnchor, ListDestination, ReorderPart};
     not(exact_core_product),
     exact_orientationlock,
     exact_wakelock,
+    exact_window_requests,
     feature = "development"
 ))]
 mod screen;
@@ -196,8 +194,10 @@ mod state;
 mod tab_bar;
 mod taken;
 mod viewport;
-#[cfg(any(exact_wakelock, feature = "development"))]
+#[cfg(any(exact_wakelock, exact_window_requests, feature = "development"))]
 mod wake;
+#[cfg(any(exact_window_requests, feature = "development"))]
+mod window_requests;
 pub use refusal::ActionRefusal;
 use state::*;
 pub use viewport::KeyboardPolicy;
@@ -363,6 +363,8 @@ pub struct CoreEngine<
     /// The mounted wake holders and the result committed with them (LLP 1172.008.001).
     #[cfg(any(exact_wakelock, feature = "development"))]
     wake: wake::Holders,
+    #[cfg(any(exact_window_requests, feature = "development"))]
+    window_requests: Option<Box<window_requests::Window>>,
     #[cfg(any(exact_orientationlock, feature = "development"))]
     orientation: orientation::Holders,
     #[cfg(not(exact_core_no_std))]
@@ -812,6 +814,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             kept: None,
             #[cfg(any(exact_wakelock, feature = "development"))]
             wake: wake::Holders::of(plan),
+            #[cfg(any(exact_window_requests, feature = "development"))]
+            window_requests: window_requests::Window::of(plan),
             #[cfg(any(exact_orientationlock, feature = "development"))]
             orientation: orientation::Holders::of(plan),
             #[cfg(not(exact_core_no_std))]
@@ -1179,6 +1183,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         }
         #[cfg(any(exact_wakelock, feature = "development"))]
         self.wake.open();
+        #[cfg(any(exact_window_requests, feature = "development"))]
+        self.open_window_requests();
         #[cfg(any(exact_orientationlock, feature = "development"))]
         self.orientation.open();
         #[cfg(exact_live_reads)]
@@ -1272,8 +1278,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         {
             if question == Question::Wakelock {
                 self.session.as_ref().ok_or(Verdict::Ended)?;
-                let change = self.wake_change();
-                self.refresh_wake(change);
+                self.refresh_wake(self.request_change(&self.wake));
                 return Ok(Answered::Wakelock(self.wake.state()));
             }
         }
@@ -1445,6 +1450,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             self.closed = retired;
             #[cfg(any(exact_wakelock, feature = "development"))]
             self.wake.close();
+            #[cfg(any(exact_window_requests, feature = "development"))]
+            self.close_window_requests();
             #[cfg(any(exact_orientationlock, feature = "development"))]
             self.orientation.close();
         }
