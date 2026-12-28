@@ -4,7 +4,7 @@ use super::*;
 const HOST: &str = "app/src/main/java/exact/android/world/ExactSurfaceHost.kt";
 
 /// A fault of the host that the test must refuse: its name, and a text to replace once.
-const SEEDS: [(&str, &str, &str); 80] = [
+const SEEDS: [(&str, &str, &str); 82] = [
     ("page_key", "!focused || !page.isFocused", "!page.isFocused"),
     ("back_touch", "page.predictiveBackTakes(event)", "false"),
     ("page_hears_all", "page.handleTouch(event, hit.scrolling())", "page.handleTouch(event, null)"),
@@ -190,7 +190,9 @@ const SEEDS: [(&str, &str, &str); 80] = [
     ("missed_motion", "        started = true\n        followMotion()\n", "        started = true\n"),
     ("motion_listener_stays", "ValueAnimator.unregisterDurationScaleChangeListener(motion)", "Unit"),
     ("shader_takes_touch", "!row.isShader && isCanvasTargetLive", "isCanvasTargetLive"),
-    ("early_ready", "if (row.isShader && !next.view.ready) early = json else ", ""),
+    ("early_ready", "if (next.view.ready) record(row.name, json) else early = json", "record(row.name, json)"),
+    ("state_from_frame_thread", "if (!row.isShader) {", "if (!row.isShader || next.view.ready) {"),
+    ("ready_after_failure", "if (next !in mounted || next.ending) return@postOwnerResult", "if (next !in mounted) return@postOwnerResult"),
     ("silent_shader", "if (row.isShader) fail(row, message)", "Unit"),
     ("silent_fifth_shader", "if (row.isShader) fail(row, why)", "Unit"),
 ];

@@ -391,8 +391,15 @@ internal class ExactWorldHost {
             }
 
             override fun onRecord(json: String) {
-                if (next !in mounted) return
-                if (row.isShader && !next.view.ready) early = json else record(row.name, json)
+                if (!row.isShader) {
+                    if (next in mounted) record(row.name, json)
+                    return
+                }
+                // The frame thread calls this, and the main thread hears of the first picture.
+                activity.postOwnerResult {
+                    if (next !in mounted || next.ending) return@postOwnerResult
+                    if (next.view.ready) record(row.name, json) else early = json
+                }
             }
         }
         next.report.take = { next.surface.takeMessage() }

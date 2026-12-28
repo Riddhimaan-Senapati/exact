@@ -3,10 +3,10 @@
 use super::{package_dir, read_app_json, valid_workspace, TABLE_PACKAGE};
 use crate::Result;
 use exact_plan::{NodesId, Plan};
+use exact_plan_analysis::surface_record::SHADER;
 use exact_shader_build::{read_from_two_places, Canvas, ONE_PLACE};
 use exact_surface_build as shared;
 use sha2::{Digest, Sha256};
-use exact_plan_analysis::surface_record::SHADER;
 use shared::Rows;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -39,14 +39,21 @@ const BOTH: &str = "Android draws \"worlds\" or \"surfaces\", not both yet. Keep
 const SHADERS: &str = "exact_app_shaders";
 const SHADERS_PACKAGE: &str = "exact-app-shaders";
 
-/// The first canvas of each name that draws a shader.
+/// Every canvas that draws a shader, with its name.
+fn shader_canvases(plan: &Plan) -> impl Iterator<Item = (&str, NodesId)> {
+    let nodes = (0..).map(NodesId).zip(plan.nodes.iter());
+    nodes.filter_map(|(id, node)| {
+        let name = plan.str(plan.surface(node.surface?).name);
+        name.starts_with(SHADER).then_some((name, id))
+    })
+}
+
+/// The first canvas of each name that draws a shader. A component that is used twice gives its
+/// canvases one name, one WGSL file and the same argument names.
 fn shaders(plan: &Plan) -> BTreeMap<&str, NodesId> {
     let mut canvases = BTreeMap::new();
-    for (id, node) in (0..).map(NodesId).zip(plan.nodes.iter()) {
-        let name = node.surface.map(|id| plan.str(plan.surface(id).name));
-        if let Some(name) = name.filter(|name| name.starts_with(SHADER)) {
-            canvases.entry(name).or_insert(id);
-        }
+    for (name, id) in shader_canvases(plan) {
+        canvases.entry(name).or_insert(id);
     }
     canvases
 }
@@ -59,12 +66,12 @@ pub fn only_shaders(app: &Path) -> Result<bool> {
 
 /// Whether a canvas of the plan draws a shader.
 pub(crate) fn has_shaders(plan: &Plan) -> bool {
-    !shaders(plan).is_empty()
+    shader_canvases(plan).next().is_some()
 }
 
 /// Why the build refuses the shader canvases of the plan, each with its node.
 pub fn shader_refusals(plan: &Plan, app: &Path) -> Vec<(NodesId, String)> {
-    let refusals = shaders(plan).into_iter().filter_map(|(name, node)| {
+    let refusals = shader_canvases(plan).filter_map(|(name, node)| {
         let surface = plan.node(node).surface?;
         let why = if read_from_two_places(plan, node.0 as usize, name) {
             ONE_PLACE.into()
@@ -182,6 +189,9 @@ pub fn generate(workspace: &Path, app: &Path, plan: &Path, out: &Path) -> Result
     let rows = rows(app, &plan)?;
     if rows.is_empty() {
         return Ok(false);
+    }
+    if let Some((_, why)) = shader_refusals(&plan, app).into_iter().next() {
+        return Err(why);
     }
     let root = valid_workspace(workspace)?;
     let resolved = resolve(&root, app, &rows)?;

@@ -575,8 +575,11 @@ class SurfaceHostTest {
         expect(emptyList<String>(), mounted().events)
         expect(emptyList<ShownSurface>(), page.scene.shownSurfaces)
         mounted().listener.onRecord("{ready=true, error=}")
+        activity.settle()
         expect(emptyList<String>(), records)
         mounted().listener.onReady()
+        // The frame thread can publish a state that the main thread hears after the failure.
+        mounted().listener.onRecord("{ready=true, error=late}")
         mounted().listener.onFailure("no Vulkan 1.1")
         activity.settle()
         val name = "@exact/shader:fog"
@@ -585,6 +588,17 @@ class SurfaceHostTest {
         records.clear()
         shows(*four.drop(1).toTypedArray(), fifth, shader(9))
         check(records.single().startsWith("$name {ready=false, error=At most 4"))
+    }
+
+    fun aShadersStateReachesThePageFromTheMainThread() {
+        shows(shader(4))
+        val name = "@exact/shader:fog"
+        mounted().listener.onRecord("first")
+        mounted().listener.onReady()
+        mounted().listener.onRecord("second")
+        expect(emptyList<String>(), records)
+        activity.settle()
+        expect(listOf("$name first", "$name second"), records)
     }
 
     private fun touch(action: Int, vararg points: Pair<Int, Float>) =
@@ -618,5 +632,6 @@ fun main() {
     SurfaceHostTest().aShaderSaysHowItsViewDraws()
     SurfaceHostTest().aShaderHoldsItsTimeWithoutAnimations()
     SurfaceHostTest().aShaderTakesNoInputAndSaysWhyItStopped()
+    SurfaceHostTest().aShadersStateReachesThePageFromTheMainThread()
     println("SurfaceHostTest passed")
 }

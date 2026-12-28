@@ -274,6 +274,27 @@ fn a_shader_canvas_that_android_cannot_draw_is_refused() {
     ) + "\n";
     let why = refusal(json!({}), &listed);
     assert!(why.contains("outside a repeated region"), "{why}");
+
+    // Both uses of a component give their canvases one name.
+    let twice = "      Dial(scale=1)\n      Dial(scale=2)\n";
+    let (dir, _) = shaded(json!({}), TINTED);
+    let file = dir.path().join("app.contract");
+    let source = fs::read_to_string(&file).unwrap().replace(TINTED, twice);
+    let dial = TINTED
+        .replace("  canvas id=\"fog\"", "canvas")
+        .replace("level=level", "level=1, renderScale=scale");
+    let source = format!("{source}component Dial(scale: number):\n  view:\n{dial}");
+    fs::write(&file, source).unwrap();
+    let (plan, _) = contract::compile_path_all(&file, false).unwrap();
+    let refusals = surfaces::shader_refusals(&plan, dir.path());
+    let why = "shader: renderScale: expected a number above 0 and at most 1";
+    assert_eq!(refusals.len(), 1, "{refusals:?}");
+    assert_eq!(refusals[0].1, why);
+    let plan_file = dir.path().join("twice.plan");
+    fs::write(&plan_file, plan.encode()).unwrap();
+    let table = dir.path().join("table");
+    let built = surfaces::generate(&workspace().unwrap(), dir.path(), &plan_file, &table);
+    assert_eq!(built.unwrap_err(), why);
 }
 
 /// Checks a package whose `assets/event-streams` holds `rows`, compressed as `aapt2` leaves it.

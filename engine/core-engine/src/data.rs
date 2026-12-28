@@ -560,7 +560,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 }
                 Value::Bool(value) => ("boolean", if *value { &[1] } else { &[0] }),
                 Value::Option(_) => ("value that may be absent", &[]),
-                // The numbers of a shader's vector. Any other item leaves the list too short for one.
+                // A shader's vector. The items of a list have one type, so another list is empty here.
                 Value::List(items) => {
                     let numbers = items.iter().filter_map(|item| match item {
                         Value::Number(n) => Some(n.to_le_bytes()),
