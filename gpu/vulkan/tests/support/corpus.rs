@@ -420,7 +420,7 @@ pub(super) fn withheld(device: &VulkanDevice) -> u64 {
     late.withheld
 }
 
-fn assert_clean(device: VulkanDevice, fixture: &str) {
+pub(super) fn assert_clean(device: VulkanDevice, fixture: &str) {
     let profile = device.profile();
     let mut messages = validation_messages(device);
     if fixture == "four-sample resolve" {

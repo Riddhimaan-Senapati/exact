@@ -3,6 +3,9 @@
 mod device_frames;
 #[path = "draw_states.rs"]
 mod draw_states;
+#[allow(dead_code)] // The build uses only the shader source.
+#[path = "../../../wgpu/tests/fixtures/dynamic.rs"]
+mod dynamic;
 #[path = "fixtures.rs"]
 mod fixtures;
 #[path = "generated_frames.rs"]
@@ -20,7 +23,9 @@ pub fn main() {
         "tests/support/bake_corpus.rs",
         "tests/support/device_frames.rs",
         "tests/support/draw_states.rs",
+        "tests/support/heap.wgsl",
         "../wgpu/tests/fixtures/arrays.rs",
+        "../wgpu/tests/fixtures/dynamic.rs",
         "../wgpu/tests/fixtures/render_modes.rs",
         "../wgpu/tests/fixtures/packed_upload.rs",
         "../wgpu/tests/fixtures/blend_constant.rs",
@@ -180,6 +185,12 @@ pub fn main() {
     for (wgsl, layouts) in shaders {
         let layout_refs: Vec<_> = layouts.iter().map(Vec::as_slice).collect();
         emit_shader(&mut generated, &wgsl, &layout_refs);
+    }
+    generated.push_str(
+        "] }\npub(super) fn baked_bindings() -> Vec<(&'static str, BakedVulkanShader)> { vec![\n",
+    );
+    for wgsl in [dynamic::SOURCE, include_str!("heap.wgsl")] {
+        emit_shader(&mut generated, wgsl, &[&[]]);
     }
     generated.push_str("] }\n");
 

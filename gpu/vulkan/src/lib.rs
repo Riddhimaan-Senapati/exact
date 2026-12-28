@@ -1174,6 +1174,9 @@ mod tests;
 mod trace;
 
 #[cfg(all(test, feature = "corpus"))]
+#[path = "../tests/support/bindings.rs"]
+mod bindings;
+#[cfg(all(test, feature = "corpus"))]
 #[path = "../tests/support/corpus.rs"]
 mod corpus;
 #[cfg(all(test, feature = "corpus"))]
