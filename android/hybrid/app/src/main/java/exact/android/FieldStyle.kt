@@ -17,9 +17,20 @@ import kotlin.math.roundToInt
  */
 internal fun ExactFieldHost.showBoxes() {
     val all = canvasView == null || UNIFORM && scene.uniform.draws
+    val compare = !all && bindings.size > 1
+    if (compare) for (binding in bindings.values) {
+        val edit = binding.view
+        val place = binding.bounds
+        // The matrix includes mirroring and the predictive back preview.
+        edit.drawnBounds.apply {
+            set(0f, 0f, place.width.toFloat(), place.height.toFloat())
+            edit.matrix.mapRect(this)
+            offset(place.leftMargin.toFloat(), place.topMargin.toFloat())
+        }
+    }
     for (binding in bindings.values) {
         val edit = binding.view
-        val covers = edit.alpha == 1f && binding.bgColor ushr 24 == 255 &&
+        val covers = compare && edit.alpha == 1f && binding.bgColor ushr 24 == 255 &&
             (edit.parent as? FieldScrollLayout)?.isOverAnother(edit) == true
         edit.background?.alpha = if (all || covers) 255 else 0
     }

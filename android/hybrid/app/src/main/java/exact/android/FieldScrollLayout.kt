@@ -261,8 +261,6 @@ internal class HandoffTarget(node: SceneNode) {
 // move the original editor under a footer and remove it before the finger lifts.
 internal open class FieldScrollLayout(context: Context) : HoverLayout(context) {
     private var fields: SparseArray<ArrayList<ExactEditText>>? = null
-    private val upper = RectF()
-    private val lower = RectF()
 
     fun assignPort(edit: ExactEditText, port: Int) {
         if (edit.port == port) return
@@ -294,25 +292,18 @@ internal open class FieldScrollLayout(context: Context) : HoverLayout(context) {
     /** Whether [edit] is drawn over another editor. A scroller draws its own editors, and this view the others. */
     fun isOverAnother(edit: ExactEditText): Boolean {
         val group = if (edit.drawInPort) fields?.get(edit.port) else null
-        upper.setDrawn(edit)
-        // Two fields that touch can share a line of pixels, as the place and the size are rounded on their own.
-        upper.inset(1f, 1f)
+        val upper = edit.drawnBounds
         for (i in 0 until (group?.size ?: childCount)) {
             val other = if (group == null) getChildAt(i) else group[i]
             if (other === edit) return false
             if (other !is ExactEditText || other.drawInPort != edit.drawInPort || other.visibility != VISIBLE) continue
-            lower.setDrawn(other)
-            if (lower.intersect(upper)) return true
+            val lower = other.drawnBounds
+            // Rounding the origin and size separately can make adjacent fields share one pixel.
+            if (lower.left < upper.right - 1 && lower.right > upper.left + 1 &&
+                lower.top < upper.bottom - 1 && lower.bottom > upper.top + 1
+            ) return true
         }
         return false
-    }
-
-    /** Where [edit] is drawn, also when it is mirrored or moves with a page that goes back. */
-    private fun RectF.setDrawn(edit: ExactEditText) {
-        val place = edit.layoutParams as LayoutParams
-        set(0f, 0f, place.width.toFloat(), place.height.toFloat())
-        edit.matrix.mapRect(this)
-        offset(place.leftMargin.toFloat(), place.topMargin.toFloat())
     }
 
     fun drawFields(canvas: Canvas, port: Int) {

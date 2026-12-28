@@ -3,6 +3,7 @@ package exact.android
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
@@ -115,6 +116,7 @@ internal class ExactFieldHost(
         }
         var backPreview = false
         val drawInPort: Boolean get() = port != 0 && !backPreview
+        val drawnBounds = RectF()
         var viewportClip: Rect? = null
         var binding: FieldBinding? = null
 
