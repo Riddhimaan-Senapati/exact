@@ -767,24 +767,6 @@ fn classify_ios_key(key: &str, value: &serde_json::Value, reasons: &mut Vec<Nati
     push(reasons, kind, detail, Some("app.json"), Some(pointer));
 }
 
-fn hatches_exclude_ios(value: &serde_json::Value) -> bool {
-    let Some(words) = value.as_object() else {
-        return value.as_array().is_some_and(Vec::is_empty);
-    };
-    for targets in words.values() {
-        let Some(names) = targets.as_array() else {
-            return false;
-        };
-        for name in names {
-            let platform = name.as_str().unwrap_or_default();
-            if platform == "ios" || Plan::hatch_platform_bit(platform) == 0 {
-                return false;
-            }
-        }
-    }
-    true
-}
-
 fn classify_native_key(
     manifest: &contract::Manifest,
     key: &str,
@@ -797,7 +779,7 @@ fn classify_native_key(
         "frame_health" if !manifest.frame_health_core() => return,
         "rust" if manifest.rust_mode("ios", true).ok() == Some("off") => return,
         "color_scheme_dark" if value.get("icons").is_none() => return,
-        "hatches" if hatches_exclude_ios(value) => return,
+        "hatches" if contract::native::hatches_on(manifest, "ios").is_ok_and(|words| words.is_empty()) => return,
         "worlds" | "surfaces" if value.as_object().is_some_and(|m| m.is_empty()) => return,
         "worlds" | "surfaces" if value.is_object() => (
             "world_unlinked",

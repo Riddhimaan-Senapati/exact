@@ -285,6 +285,7 @@ fn only_hatches_handled_on_ios_require_a_native_host() {
     .unwrap();
     for (hatches, native) in [
         (serde_json::json!({"swatch":["android"]}), false),
+        (serde_json::json!({"swatch":["ios"]}), true),
         (serde_json::json!({"swatch":["android","ios"]}), true),
         (serde_json::json!(["swatch"]), true),
     ] {
@@ -297,6 +298,12 @@ fn only_hatches_handled_on_ios_require_a_native_host() {
             let plan = classify_template(root, sdk, &HostPackManifest::default_for(sdk));
             assert_eq!(plan.stampable, !native, "{sdk:?} {meta} {plan:?}");
             assert!(!plan.module_link);
+            assert_eq!(
+                plan.native_reasons
+                    .iter()
+                    .any(|r| r.key.as_deref() == Some("/hatches")),
+                native
+            );
             assert_eq!(
                 plan.native_reasons.iter().any(|r| r.kind == "native_hatch"),
                 native
