@@ -42,9 +42,7 @@ pub fn encode_fragment(fragment: &str) -> String {
 pub fn location_of(href: &str) -> String {
     let input = clean(href, true);
     let location = match scheme(&input) {
-        Some((name, after))
-            if !name.eq_ignore_ascii_case("http") && !name.eq_ignore_ascii_case("https") =>
-        {
+        Some((name, after)) if !is_web(name) => {
             let rest = after.strip_prefix("//").unwrap_or(after);
             path_query(rest.strip_prefix('/').unwrap_or(rest))
         }
@@ -55,6 +53,14 @@ pub fn location_of(href: &str) -> String {
         fragment if fragment.is_empty() => location,
         fragment => format!("{location}#{fragment}"),
     }
+}
+
+/// The location of a web address, with its fragment. `None` for a URL in another
+/// scheme and for a location without one.
+pub fn web_location_of(href: &str) -> Option<String> {
+    let input = clean(href, true);
+    let (name, _) = scheme(&input)?;
+    is_web(name).then(|| location_of(&input))
 }
 
 /// A declared Web App Manifest protocol handler's in-app location. The
@@ -215,6 +221,10 @@ fn scheme(input: &str) -> Option<(&str, &str)> {
     Some((name, rest))
 }
 
+fn is_web(scheme: &str) -> bool {
+    scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+}
+
 fn without_authority(input: &str) -> &str {
     let end = input.find(['/', '\\', '?', '#']).unwrap_or(input.len());
     let rest = &input[end..];
@@ -362,5 +372,23 @@ mod tests {
         assert_eq!(location_of("myapp://posts/42"), "/posts/42");
         assert_eq!(location_of("file:///tmp/x"), "/tmp/x");
         assert_eq!(location_of("myapp:/posts/42?a=1#h"), "/posts/42?a=1#h");
+    }
+
+    #[test]
+    fn only_a_web_address_has_a_web_location() {
+        for (href, location) in [
+            ("https://shop.example", Some("/")),
+            ("https://shop.example?a=1", Some("/?a=1")),
+            (
+                " HTTP://shop.example:80/a/../é?q=é#b",
+                Some("/%C3%A9?q=%C3%A9#b"),
+            ),
+            ("shop:/posts/42", None),
+            ("https-shop://posts/42", None),
+            ("/posts?next=https://shop.example", None),
+            ("shop.example/posts", None),
+        ] {
+            assert_eq!(web_location_of(href).as_deref(), location, "{href}");
+        }
     }
 }

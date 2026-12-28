@@ -43,9 +43,13 @@ pub fn requests_for_product<const ROUTED: bool, const TABLES: u128>(
         return Vec::new();
     };
     let set: LaunchSet<String> = LaunchSet::derive(&plan);
-    let path = url.find("://").map_or(url, |i| {
-        url[i + 3..].find('/').map_or("/", |j| &url[i + 3 + j..])
-    });
+    let path = match url.find("://") {
+        Some(i) if exact_location::web_location_of(url).is_none() => {
+            url[i + 3..].find('/').map_or("/", |j| &url[i + 3 + j..])
+        }
+        // `top` reads a web address as the engine does.
+        _ => url,
+    };
     let Some((entry, params, route_idx)) = (!set.rows.is_empty())
         .then(|| top::<ROUTED>(&plan, path))
         .flatten()
@@ -235,7 +239,8 @@ fn top<const ROUTED: bool>(
     url: &str,
 ) -> Option<(Option<Entry>, Vec<String>, Option<usize>)> {
     if plan.router.is_none() {
-        return (url == "/").then(|| (None, Vec::new(), None));
+        let opens = url == "/" || exact_location::web_location_of(url).is_some();
+        return opens.then(|| (None, Vec::new(), None));
     }
     if !ROUTED {
         return None;
@@ -271,6 +276,8 @@ fn top<const ROUTED: bool>(
         .collect();
     let names = table.param_names();
     let queries: Vec<_> = plan.query_params.iter().map(|q| plan.str(q.name)).collect();
+    let web = exact_location::web_entry(url, |name| queries.contains(&name)).ok()?;
+    let url = web.as_deref().unwrap_or(url);
     let location = exact_location::canonical(&declared, &names, &queries, Some(url)).ok()?;
     let router = match Router::launch_rooted(&table, &location) {
         (router, None) => router,
@@ -450,6 +457,44 @@ component App:
             .iter()
             .any(|(k, v)| k.eq_ignore_ascii_case("accept") && v == "application/json"));
         assert!(requests(b"not a valid plan", "exact3:///").is_empty());
+        // The app has no routes, so a web address opens its one page.
+        assert_eq!(requests(&encoded, "https://shop.example/a?b=1").len(), 1);
+        assert!(requests(&encoded, "/a").is_empty());
+    }
+
+    /// `Open` leaves out a web address's undeclared parameters, and the app's own location is strict.
+    #[test]
+    fn a_web_address_starts_the_requests_of_the_page_that_opens() {
+        let source = r#"routes nav:
+  home "/"
+  item "/item/:id" ?from: string = ""
+
+type Item = { id: string }
+
+source read(id: string, from: string) -> Item:
+  url "https://shop.example/api/{id}/{from}"
+
+component App:
+  resource item = read(top(nav).params.id, searchParam(top(nav), "from")) when top(nav).name == "item" as shape Item else empty()
+  view:
+    text "ok"
+"#;
+        let encoded = contract::compile(source)
+            .expect("compile contract")
+            .encode();
+        for (url, asked) in [
+            ("/item/7?from=mail", 1),
+            ("https://shop.example/item/7?from=mail", 1),
+            ("https://shop.example/item/7?utm_source=a&from=mail&_gl", 1),
+            ("/item/7?utm_source=a&from=mail", 0),
+            ("https://shop.example/item/7?from=mail&from=ad", 0),
+            ("https://shop.example?next=/item/7?from=mail", 0),
+        ] {
+            let requests = requests(&encoded, url);
+            assert_eq!(requests.len(), asked, "{url}");
+            let page = |r: &Request| r.url == "https://shop.example/api/7/mail";
+            assert!(requests.iter().all(page), "{url}");
+        }
     }
 
     #[test]

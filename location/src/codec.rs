@@ -435,6 +435,16 @@ pub fn web_entry_query(url: &str, declared: impl Fn(&str) -> bool) -> Result<Str
     })?;
     Ok(join_query(path, own_pairs(pairs)))
 }
+/// The location that a host opens for a web address. Other sites add query parameters to one, so
+/// it loses those that `declared` does not know, as in a document load on the web. Its fragment
+/// stays. `None` for a URL in another scheme and for a location without one.
+pub fn web_entry(url: &str, declared: impl Fn(&str) -> bool) -> Result<Option<String>, Refusal> {
+    let Some(location) = web_location_of(url) else {
+        return Ok(None);
+    };
+    let (page, fragment) = location.split_at(location.find('#').unwrap_or(location.len()));
+    Ok(Some(web_entry_query(page, declared)? + fragment))
+}
 pub(crate) fn push_escaped(value: &str, out: &mut String) {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut start = 0;

@@ -26,10 +26,20 @@ use exact_sort::SmallSort;
 /// Admit a document load or restore from outside the app on the web.
 /// A fragment belongs to the browser and is not passed here; supply the path and query.
 pub fn web_entry_url(plan: &Plan, raw: &str) -> Result<String, exact_location::Refusal> {
-    let filtered = exact_location::web_entry_query(raw, |name| {
-        plan.query_params.iter().any(|q| plan.str(q.name) == name)
-    })?;
+    let filtered = exact_location::web_entry_query(raw, |name| declares(plan, name))?;
     canonical_url(plan, Some(&filtered))
+}
+
+/// Admit a URL that a host opens. A web address reaches a native app with what other sites
+/// added to it, so it follows the rule of [`web_entry_url`] and keeps its fragment. A location
+/// without a scheme is the app's own and stays strict.
+pub fn entry_url(plan: &Plan, raw: &str) -> Result<String, exact_location::Refusal> {
+    let web = exact_location::web_entry(raw, |name| declares(plan, name))?;
+    canonical_url(plan, Some(web.as_deref().unwrap_or(raw)))
+}
+
+fn declares(plan: &Plan, name: &str) -> bool {
+    plan.query_params.iter().any(|q| plan.str(q.name) == name)
 }
 
 /// Canonicalize a route URL against the plan's declared router table.

@@ -459,7 +459,9 @@ impl Session {
         };
         match open(&mut engine, url) {
             // A link or an old reminder can name a page that this version does not have.
-            Err(_) if url.starts_with('/') && url != "/" => open(&mut engine, "/")?,
+            Err(_) if url != "/" && (url.starts_with('/') || window::is_web(url)) => {
+                open(&mut engine, "/")?
+            }
             opened => opened?,
         };
         if let Some(bytes) = saved_nav.filter(|b| !b.is_empty()) {

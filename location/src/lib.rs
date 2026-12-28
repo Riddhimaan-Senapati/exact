@@ -12,7 +12,7 @@ mod redirect;
 mod restore;
 pub mod url;
 
-pub use codec::{split_query, web_entry_query, Query, Spelling, Wire};
+pub use codec::{split_query, web_entry, web_entry_query, Query, Spelling, Wire};
 pub use declared::{
     canonical, canonical_resolved, canonical_typed, canonical_with_fragment, match_route_names,
     undeclared, Declared, DeclaredParam,
@@ -25,7 +25,7 @@ pub use projection::*;
 pub use redirect::{Redirect, RedirectTable, ResolvedRedirect};
 pub use url::{
     decode_url, encode_fragment, encode_route_segment, encode_uri_component, fragment_id,
-    fragment_of, location_of, protocol_location_of, search_param_url,
+    fragment_of, location_of, protocol_location_of, search_param_url, web_location_of,
 };
 
 #[cfg(test)]

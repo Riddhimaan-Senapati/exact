@@ -111,6 +111,10 @@ object AndroidHybridRegressionTest {
         )
         requireHybridEquals(null, exactProtocolRoute(raw, null, false), "unclaimed scheme")
         requireHybridEquals(null, exactProtocolRoute(raw, template, true), "restoration cannot replay a launch")
+        val link = "https://notes.example/a?utm_source=mail#b"
+        requireHybridEquals(link, webEntry(link), "a web address keeps its origin")
+        requireHybridEquals("/a?b=1", webEntry("https://localhost/a?b=1"), "a reminder names a path of the app")
+        requireHybridEquals("https://localhost.example/a", webEntry("https://localhost.example/a"), "another host")
         testNativeButtonCaption()
         testButtonCaptionPlaces()
         testPickerButtons { emptyScene().bytes() }
