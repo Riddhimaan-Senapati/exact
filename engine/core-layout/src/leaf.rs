@@ -36,7 +36,7 @@ mod subtitle;
 mod width_cache;
 use width_cache::TypographicLeaf;
 
-#[cfg(any(test, exact_button_metrics))]
+#[cfg(any(test, exact_button_metrics, exact_host_appkit))]
 pub(crate) fn has_custom_caption_style(style: &ComputedStyle) -> bool {
     use exact_core::style_ir::StylePropId as P;
     // FONT_VARIANT_CAPS lies outside the 64 properties tracked by written().

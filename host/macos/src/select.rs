@@ -537,6 +537,8 @@ selection_flags! {
         spring_links: true from selection::native_property(plan, &[PropId::Springload]),
         material: true [hint] => "macosHasMaterial" from exact_core_link::plan_uses_material(plan)
             || exact_core_link::plan_uses_glass_button(plan),
+        sized_button: true from plan.nodes.iter().any(|node| exact_core_plan::button(plan, &node)
+            && exact_core_plan::node_bindings(plan, &node).any(|b| exact_core_plan::button_size_binding(&b))),
         button_face: true [hint] from exact_core_link::plan_uses_button_face(plan),
         shrinking_titles: true from exact_core_plan::shrinking_titles(plan),
         button_accent: true derived(base.button_face && uses_button(plan, "push-accent")),

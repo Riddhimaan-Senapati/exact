@@ -377,7 +377,7 @@ impl StylePropId {
             | Self::HYPHENS => {
                 matches!(v, Keyword(0..=2))
             }
-            Self::CONTROL_SIZE => matches!(v, Keyword(1..=4)),
+            Self::CONTROL_SIZE => matches!(v, Keyword(1..=5)),
             Self::CONTROL_CORNER_STYLE => matches!(v, Keyword(1..=6)),
             Self::BUTTON_STYLE => matches!(v, Keyword(1..=12)),
             Self::TEXT_WRAP_STYLE => matches!(v, Keyword(0..=2)),

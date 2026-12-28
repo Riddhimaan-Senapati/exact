@@ -45,7 +45,7 @@ impl CoreLayoutDriver {
             if meta.style.display == exact_core::style_ir::Display::None {
                 continue;
             }
-            #[cfg(exact_button_metrics)]
+            #[cfg(any(exact_button_metrics, exact_host_appkit))]
             if leaf::has_custom_caption_style(&meta.style) {
                 *custom_caption = true;
             }

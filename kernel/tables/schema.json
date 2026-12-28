@@ -2192,7 +2192,8 @@
         "mini",
         "small",
         "medium",
-        "large"
+        "large",
+        "extra-large"
       ],
       "default": "medium"
     },

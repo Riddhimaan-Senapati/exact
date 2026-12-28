@@ -103,6 +103,26 @@ func workerTextFrame(
 }
 "#]);
     }
+    if selected.styled_measure && !selected.origin {
+        swift.push_str(
+            r#"
+@_cdecl("exact_mac_control_metrics")
+func macControlMetrics(
+  _ kind: UInt32, _ size: UInt32, _ inset: UnsafeMutablePointer<Float>,
+  _ height: UnsafeMutablePointer<Float>, _ font: UnsafeMutablePointer<Float>
+) {
+"#,
+        );
+        if selected.sized_button {
+            writeln!(
+                swift,
+                "  if kind == {} {{ macButtonSamples[Int(size - 1)].write(inset, height, font) }}",
+                exact_schema::text::ControlSample::Button as u32
+            )
+            .unwrap();
+        }
+        swift.push_str("}\n");
+    }
     let vectors = selected.vectors || selected.template_icons;
     updates::emit(&mut swift, delivery, ibex, framed, vectors);
     if delivery && selected.archive_plan.mac_table {
@@ -622,7 +642,8 @@ func refreshShownAuthority(_ session: UnsafeMutableRawPointer, _ snapshot: Snaps
     }
     swift.push_str("func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: Float, _ h: Float, _ font: Float, _ openAtCreation: Bool = true) -> UnsafeMutableRawPointer? {\n");
     swift_sources!(swift; selected.archive_plan.switch_control => ["  _ = macSwitchSize\n"]);
-    swift_sources!(swift; selected.field => ["  _ = macFieldBorder\n"]);
+    swift_sources!(swift; selected.sized_button => ["  _ = macButtonSamples\n"];
+            selected.field => ["  _ = macFieldBorder\n"]);
     swift.push_str("  return ");
     if worker_fonts {
         header.push_str("void *exact_worker_create_mac_fonts(const uint8_t *, size_t, uint64_t, float, float, float, void *, ExactWorkerCtxDrop, ExactWorkerStyledMeasure, void *);\n");

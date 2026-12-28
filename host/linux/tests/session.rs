@@ -687,3 +687,13 @@ fn seeded_an_item_opens_its_dialog_and_the_next_one_stays_open() {
     press(&mut host, "leave");
     told(&host, false, "", "B34;A12;B34;A12;", "0");
 }
+
+#[test]
+fn apple_control_sizes_keep_the_panel_button() {
+    let sized = r#"component App:
+  view:
+    button "Continue" -exact-control-size="extra-large"
+"#;
+    let plain = sized.replace(r#" -exact-control-size="extra-large""#, "");
+    assert!(boot(sized).frame().unwrap().pixels == boot(&plain).frame().unwrap().pixels);
+}
