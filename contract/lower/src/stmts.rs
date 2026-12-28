@@ -512,7 +512,7 @@ impl Lowerer<'_> {
         self.emit_command(asm, action, &command, held.len() + usize::from(moves), span)
     }
 
-    fn stmt(
+    fn leaf_stmt(
         &mut self,
         action: ActionsId,
         asm: &mut Asm,
@@ -522,8 +522,12 @@ impl Lowerer<'_> {
     ) -> Result<(), LowerError> {
         let root = self.root;
         match stmt {
-            Stmt::Let { .. } | Stmt::Call { .. } | Stmt::If { .. } => {
-                unreachable!("handled by the block")
+            Stmt::Let { .. }
+            | Stmt::Call { .. }
+            | Stmt::If { .. }
+            | Stmt::Match { .. }
+            | Stmt::MatchArms { .. } => {
+                unreachable!("handled before lowering a leaf")
             }
             Stmt::Assign { target, expr, span } => {
                 let have = expr::compile(self, asm, expr, scope, locals)?;
@@ -787,6 +791,21 @@ impl Lowerer<'_> {
                     self.command_then(name, action, asm, then, scope, locals)?;
                 }
             }
+        }
+        Ok(())
+    }
+
+    // Match arms lower nested blocks. Keep the frame for assignments and
+    // commands off the stack while descending into another action.
+    fn stmt(
+        &mut self,
+        action: ActionsId,
+        asm: &mut Asm,
+        stmt: &Stmt,
+        scope: &Scope,
+        locals: &mut u16,
+    ) -> Result<(), LowerError> {
+        match stmt {
             Stmt::Match {
                 subject,
                 some,
@@ -898,6 +917,7 @@ impl Lowerer<'_> {
                     asm.drop_local();
                 }
             }
+            _ => return self.leaf_stmt(action, asm, stmt, scope, locals),
         }
         Ok(())
     }

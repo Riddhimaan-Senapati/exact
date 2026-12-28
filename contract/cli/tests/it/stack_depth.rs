@@ -682,12 +682,20 @@ fn deep_types_statements_and_test_json_fit_a_small_stack() {
 
 #[test]
 fn nested_action_calls_fit_a_small_stack() {
-    for guard in ["", "if n > 0\n      "] {
+    for (guard, tail, depth) in [
+        ("", "", 120),
+        ("if n > 0\n      ", "", 120),
+        (
+            "match some(n)\n      case some(value)\n        ",
+            "\n      case none\n        n = 0",
+            80,
+        ),
+    ] {
         let mut src = String::from("component App\n  state n = 0\n");
-        for i in 0..120 {
-            src += &format!("  action a{i}\n    {guard}a{}()\n", i + 1);
+        for i in 0..depth {
+            src += &format!("  action a{i}\n    {guard}a{}(){tail}\n", i + 1);
         }
-        src += "  action a120\n    n = n + 1\n  view\n    button \"Go\" press=a0\n";
+        src += &format!("  action a{depth}\n    n = n + 1\n  view\n    button \"Go\" press=a0\n");
         assert_small_stack(vec![(src, None)]);
     }
 }
