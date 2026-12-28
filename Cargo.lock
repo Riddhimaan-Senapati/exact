@@ -4780,7 +4780,6 @@ name = "exact-web-bake"
 version = "0.1.0"
 dependencies = [
  "contract",
- "exact-engine-api",
  "exact-plan",
  "exact-static-web",
  "quote",

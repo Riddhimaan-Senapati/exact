@@ -355,95 +355,7 @@ impl DataSource for Caltrain {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn location(lat: f64, lon: f64) -> Value {
-        Value::record(vec![Value::Number(lat), Value::Number(lon)])
-    }
-
-    fn bad(result: Result<Value, DataError>) {
-        assert!(matches!(result, Err(DataError::BadArguments(_))));
-    }
-
-    #[test]
-    fn queries_reject_bad_arity_and_domains() {
-        let mut data = Caltrain;
-        bad(data.query("defaultLocation", &[Value::Unit]));
-        bad(data.query("stations", &[]));
-        bad(data.query("stations", &[location(91.0, 0.0)]));
-        bad(data.query("stations", &[location(f64::NAN, 0.0)]));
-        bad(data.query("stations", &[location(0.0, 181.0)]));
-        bad(data.query("nearest", &[location(0.0, 0.0)]));
-        for count in [
-            Value::str("3"),
-            Value::Number(-1.0),
-            Value::Number(1.5),
-            Value::Number(f64::INFINITY),
-            Value::Number(10.0),
-        ] {
-            bad(data.query("nearest", &[location(0.0, 0.0), count]));
-        }
-        bad(data.query(
-            "station",
-            &[Value::str("mv"), location(0.0, 0.0), Value::Unit],
-        ));
-        bad(data.query("board", &[Value::str("mv"), Value::str("north")]));
-        bad(data.query(
-            "board",
-            &[
-                Value::str("mv"),
-                Value::str("east"),
-                Value::Number(DAY_START_MS),
-            ],
-        ));
-        bad(data.query(
-            "board",
-            &[
-                Value::str("mv"),
-                Value::str("north"),
-                Value::Number(f64::NAN),
-            ],
-        ));
-        bad(data.query("search", &[Value::str("san"), Value::Unit]));
-    }
-
-    #[test]
-    fn board_contains_only_not_yet_departed_trains() {
-        let mut data = Caltrain;
-        let now = DAY_START_MS + 12.0 * 60.0 * 60_000.0;
-        let Value::List(board) = data
-            .query(
-                "board",
-                &[Value::str("mv"), Value::str("north"), Value::Number(now)],
-            )
-            .unwrap()
-        else {
-            panic!("board must be a list");
-        };
-        assert!(!board.is_empty());
-        assert!(board
-            .iter()
-            .all(|departure| matches!(departure, Value::Record(fields)
-            if matches!(fields.get(4), Some(Value::Number(at)) if *at >= now))));
-        let Value::List(after_service) = data
-            .query(
-                "board",
-                &[
-                    Value::str("mv"),
-                    Value::str("north"),
-                    Value::Number(DAY_START_MS + 24.0 * 60.0 * 60_000.0),
-                ],
-            )
-            .unwrap()
-        else {
-            panic!("board must be a list");
-        };
-        assert!(after_service.is_empty());
-    }
-}
-
+// Inline because `exact-web-bake` projects this file alone and drops `mod name;`.
 mod widget {
     //! The widget refresh uses the app's schedule. The fixture repeats that
     //! seeded day on the requested day; render receives only dated props.
@@ -538,5 +450,94 @@ mod widget {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn location(lat: f64, lon: f64) -> Value {
+        Value::record(vec![Value::Number(lat), Value::Number(lon)])
+    }
+
+    fn bad(result: Result<Value, DataError>) {
+        assert!(matches!(result, Err(DataError::BadArguments(_))));
+    }
+
+    #[test]
+    fn queries_reject_bad_arity_and_domains() {
+        let mut data = Caltrain;
+        bad(data.query("defaultLocation", &[Value::Unit]));
+        bad(data.query("stations", &[]));
+        bad(data.query("stations", &[location(91.0, 0.0)]));
+        bad(data.query("stations", &[location(f64::NAN, 0.0)]));
+        bad(data.query("stations", &[location(0.0, 181.0)]));
+        bad(data.query("nearest", &[location(0.0, 0.0)]));
+        for count in [
+            Value::str("3"),
+            Value::Number(-1.0),
+            Value::Number(1.5),
+            Value::Number(f64::INFINITY),
+            Value::Number(10.0),
+        ] {
+            bad(data.query("nearest", &[location(0.0, 0.0), count]));
+        }
+        bad(data.query(
+            "station",
+            &[Value::str("mv"), location(0.0, 0.0), Value::Unit],
+        ));
+        bad(data.query("board", &[Value::str("mv"), Value::str("north")]));
+        bad(data.query(
+            "board",
+            &[
+                Value::str("mv"),
+                Value::str("east"),
+                Value::Number(DAY_START_MS),
+            ],
+        ));
+        bad(data.query(
+            "board",
+            &[
+                Value::str("mv"),
+                Value::str("north"),
+                Value::Number(f64::NAN),
+            ],
+        ));
+        bad(data.query("search", &[Value::str("san"), Value::Unit]));
+    }
+
+    #[test]
+    fn board_contains_only_not_yet_departed_trains() {
+        let mut data = Caltrain;
+        let now = DAY_START_MS + 12.0 * 60.0 * 60_000.0;
+        let Value::List(board) = data
+            .query(
+                "board",
+                &[Value::str("mv"), Value::str("north"), Value::Number(now)],
+            )
+            .unwrap()
+        else {
+            panic!("board must be a list");
+        };
+        assert!(!board.is_empty());
+        assert!(board
+            .iter()
+            .all(|departure| matches!(departure, Value::Record(fields)
+            if matches!(fields.get(4), Some(Value::Number(at)) if *at >= now))));
+        let Value::List(after_service) = data
+            .query(
+                "board",
+                &[
+                    Value::str("mv"),
+                    Value::str("north"),
+                    Value::Number(DAY_START_MS + 24.0 * 60.0 * 60_000.0),
+                ],
+            )
+            .unwrap()
+        else {
+            panic!("board must be a list");
+        };
+        assert!(after_service.is_empty());
     }
 }
