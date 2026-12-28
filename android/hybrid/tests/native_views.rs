@@ -1103,6 +1103,7 @@ class ExactCanvasView(context: android.content.Context) : InterestCanvas(context
             .arg(root.join("app/src/main/java/exact/android/BorderPatternStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/BoxShadowStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/ImageBlurStub.kt"))
+            .arg(root.join("app/src/main/java/exact/android/ImageFadeStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/HitSlopStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/PressFeedbackStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/KeyframesStub.kt"))
@@ -1307,7 +1308,10 @@ class ExactCanvasView(context: android.content.Context) : InterestCanvas(context
         let calls = tools::diagnostic(&calls.stdout);
         assert!(calls.contains("Compiled from \"ExactNativeViewWire.kt\""));
         let removed = |class: &str| {
-            let build = include_str!("../build.sh");
+            let build = concat!(
+                include_str!("../build.sh"),
+                include_str!("../host-sources.sh")
+            );
             [" ", "/"]
                 .iter()
                 .any(|before| build.contains(&format!("{before}{class}.class")))

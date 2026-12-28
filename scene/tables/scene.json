@@ -5612,6 +5612,18 @@
       "raises": {"uikit": "View", "appkit": "View", "painted": "Nothing", "android": "Nothing"}
     },
     {
+      "name": "ImageStandIn",
+      "rows": "image_stand_ins",
+      "feature": "image_fade",
+      "sparse_extension": true,
+      "key": ["node"],
+      "fields": [
+        ["node", "u32"],
+        ["fade", "f32", "The milliseconds in which the image's picture fades in, 0 without a fade."],
+        ["source", "str", "The picture that shows until the image's own is ready, empty without one."]
+      ]
+    },
+    {
       "name": "KeyboardContext",
       "rows": "keyboard_contexts",
       "feature": "native",
