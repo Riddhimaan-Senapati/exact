@@ -85,7 +85,10 @@
     let end = parent.convert(point, from: nil)
     let delta = CGPoint(x: start.x - end.x, y: start.y - end.y)
     guard delta != .zero else { return }
-    let now = layer.convertTime(CACurrentMediaTime(), from: nil)
+    // A newly inserted AppKit layer can still be detached. Its clock
+    // will inherit the parent’s speed and offset when AppKit attaches it.
+    let clock = (parent.layer as CALayer?) ?? layer
+    let now = clock.convertTime(CACurrentMediaTime(), from: nil)
     let move = row.layout_timing.animation("position", from: delta, to: CGPoint.zero, now: now)
     move.isAdditive = true
     layer.add(move, forKey: "exact.label")

@@ -1421,3 +1421,24 @@ fn scroll_drag_toolbar() {
         );
     }
 }
+
+#[test]
+#[ignore = "moves a search label in an AppKit window"]
+fn shared_label_on_appkit() {
+    for rtl in [false, true] {
+        let source = include_str!("../../../../contract/corpus/shared-elements.contract")
+            .replace(
+                "text \"Find\" sharedElement=\"label\" class=Photo testId=\"leading\"",
+                "text \"Find\" font-size=28 sharedElement=\"label\" class=Photo testId=\"leading\"",
+            )
+            .replace(
+                "column testId",
+                if rtl {
+                    "column direction=\"rtl\" testId"
+                } else {
+                    "column testId"
+                },
+            );
+        exercise_list_fixture(rtl, "Labels", &source, include_str!("LabelsWindow.swift"));
+    }
+}

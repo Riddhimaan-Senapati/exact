@@ -611,6 +611,9 @@ extension Revision { var macTransformNodes: EmptyCollection<(UInt32, Bool)> { .i
 }
 @inline(__always) private func runFrame<T: NSView>(_: T, _ box: CGRect) -> CGRect { box }
 "#);
+    if selected.layout_transitions && selected.archive_plan.shared_labels {
+        swift.push_str(include_str!("../../../apple/transform/SharedLabels.swift"));
+    }
     let worker_layout = selected.layout_transitions && selected.worker_engine;
     swift_sources!(header; worker_layout => ["bool exact_worker_frame_resized(void *);\n"]);
     swift_sources! { swift;

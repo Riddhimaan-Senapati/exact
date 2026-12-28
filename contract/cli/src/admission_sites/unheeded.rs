@@ -12,8 +12,7 @@ pub fn unheeded_uses(plan: &Plan, target: &str) -> Vec<(AdmissionSite, String)> 
             let Some(id) = node.bindings.iter().find(shared) else {
                 continue;
             };
-            if target == "ios"
-                && node.node_type == NodeType::Text as u8
+            if node.node_type == NodeType::Text as u8
                 && exact_core_plan::node_bindings(plan, &node)
                     .any(|b| b.is_style(StyleId::LayoutTransition))
             {
@@ -33,11 +32,11 @@ pub fn unheeded_uses(plan: &Plan, target: &str) -> Vec<(AdmissionSite, String)> 
                 }
                 "On one iOS screen, this `sharedElement` appears in its new place at once. It can move between screens of a stack."
             } else {
-                "macOS shows a `sharedElement` in its new place at once."
+                "macOS shows this `sharedElement` in its new place at once."
             };
             let site = AdmissionSite::NodeBinding(NodesId(index as u32), id);
             let instead = if node.node_type == NodeType::Text as u8 {
-                " To move a label on one screen, keep it mounted in one row with `-exact-layout-transition`, and put only what appears beside it in an `if`."
+                " To move a label on one screen, give both texts the same name and an `-exact-layout-transition`."
             } else if node.node_type == NodeType::Image as u8 {
                 " To grow a picture on one screen, keep one `image` mounted with `-exact-layout-transition` and change its `width` and `height`."
             } else {

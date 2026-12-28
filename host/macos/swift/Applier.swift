@@ -123,6 +123,7 @@ extension SessionView {
       removed.contains(hov) || appRowRecycleContainsOld(recyclePlan, hov)
         || (whole && !revision.nodes.contains { $0.node == hov })
     }
+    let landLabels = captureLabels(self, snapshot, !whole)
     var transitions = MacTransitions(self, snapshot, revision)
     var focusTopologyChanged =
       whole || !removed.isEmpty || macTabRanksChanged(revision, snapshot)
@@ -644,6 +645,7 @@ extension SessionView {
     // Install the incoming keyframe before adding the transition to its scale.
     fades.apply(self, snapshot, updates)
     transitions.apply(self, snapshot)
+    landLabels?()
     press.refresh(self)
     let reordered = !reorderedParents.isEmpty
     syncAppMenuCommands(
@@ -1355,3 +1357,8 @@ private func applyBoxEdges(_: some NSView, _: UInt32) {}
 @inline(__always) private func macButtonShape<T>(_: T, _: Snapshot, _: UInt32) {}
 @inline(__always) private func macButtonRole<T>(_: T, _: Snapshot, _: UInt32) {}
 @inline(__always) private func macButtonEnable<T>(_: T, _: Bool, _: inout Bool) {}
+
+@inline(__always) private func captureLabels(_: some NSView, _: Snapshot, _: Bool) -> (() -> Void)?
+{
+  nil
+}
