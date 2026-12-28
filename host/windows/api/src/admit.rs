@@ -456,6 +456,7 @@ const STANDARD: &[&str] = &[
     "packed fonts",
     "the marks of a slider",
     "pictures downloaded by TypeScript",
+    "dialog backdrops",
 ];
 
 /// The engine compares the plan's own schema digest when it admits the plan.

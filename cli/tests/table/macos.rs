@@ -360,11 +360,7 @@ fn frame_sizing_names_the_targets_that_take_it() {
         };
         assert_eq!(lines, refused, "{host} {:?}", out.findings);
         let backdrop = |e: &exact_diag::Diagnostic| e.message.contains("::backdrop");
-        assert_eq!(
-            out.findings.iter().any(backdrop),
-            host == "windows",
-            "{host}"
-        );
+        assert!(!out.findings.iter().any(backdrop), "{host}");
         assert!(finding(&out, "[mouse-detail-target]").is_none());
     }
 }

@@ -36,7 +36,7 @@ pub fn only_blocks(plan: &Plan, node: &NodesRow) -> bool {
 #[cfg(not(exact_core_no_std))]
 pub(crate) fn only_keys(plan: &Plan, node: &NodesRow, keys: [&str; 2]) -> bool {
     let mut datasets = node_bindings(plan, node).filter(|b| b.is_prop(PropId::Dataset));
-    let Some(dataset) = datasets.next() else {
+    let (Some(dataset), None) = (datasets.next(), datasets.next()) else {
         return false;
     };
     if let Some(json) = crate::native_tables::literal_string(plan, dataset.expr) {
