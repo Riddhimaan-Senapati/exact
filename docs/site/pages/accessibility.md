@@ -151,14 +151,15 @@ A state that a host does not pass on is silent there, even though `exact check` 
 | --- | --- | --- | --- | --- | --- | --- |
 | `disabled` | Yes | Yes | Yes | Yes | Yes | Yes |
 | `aria-selected`, `aria-checked`, `aria-pressed` | Yes | As "selected" | Yes | Yes | On the matching role | Selected and checked on matching roles |
-| `aria-expanded` | Yes | iOS 18 and later | On a button | Android 16 and later | Yes | On pressable controls |
+| `aria-expanded` | Yes | iOS 18 and later | On a button or tree item | Android 16 and later | Yes | On pressable controls |
 | `aria-invalid` | Yes | No | No | Yes | On fields | No (refused outside fields) |
 | `aria-busy` | Yes | No | No | No | Yes | No |
-| `aria-current`, `aria-required`, `aria-disabled` | Yes | No | No | No | Refused | Refused |
+| `aria-disabled` | Yes | Yes | No | No | Refused | Refused |
+| `aria-current`, `aria-required` | Yes | No | No | No | Refused | Refused |
 | `aria-multiselectable` | Yes | No | No | Yes | Yes | Refused |
 | `aria-readonly` | Yes | No | No | No | Yes | Refused |
-| `aria-posinset`, `aria-setsize` | Yes | No | No | Yes | In an app that [draws its own window](platforms/linux.md#run-and-build-the-app) | Refused |
-| `aria-rowcount`, `aria-colcount`, `aria-rowindex`, `aria-colindex` | Yes | No | No | Yes | No | Refused |
+| `aria-posinset`, `aria-setsize` | Yes | No | Position on a tree item only | Yes | In an app that [draws its own window](platforms/linux.md#run-and-build-the-app) | Refused |
+| `aria-rowcount`, `aria-colcount`, `aria-rowindex`, `aria-colindex` | Yes | No | Counts and row index | Yes | No | Refused |
 | `aria-roledescription` | Yes | No | No | Yes | In an app that [draws its own window](platforms/linux.md#run-and-build-the-app) | Refused |
 | `aria-description`, `aria-describedby` | Yes | On [some elements](#names-images-and-headings) | Yes | Yes | `aria-describedby` on [some elements](#names-images-and-headings) | `aria-describedby` |
 
@@ -170,7 +171,7 @@ See [State-bound attributes on the web](controls.md#state-bound-attributes-on-th
 
 ### `aria-disabled` does not stop a press
 
-`disabled` stops the press of a button on every host, and a screen reader says that the button is off. `aria-disabled` does not stop a press. On the web, a screen reader says that the button is unavailable, but a click, a tap, Enter or Space still runs the action. On iOS, macOS and Android it does nothing to a button. Linux and Windows refuse it.
+`disabled` stops the press of a button on every host, and a screen reader says that the button is off. `aria-disabled` does not stop a press. On the web, a screen reader says that the button is unavailable, but a click, a tap, Enter or Space still runs the action. On iOS, VoiceOver gets the unavailable state too. On macOS and Android it does nothing to a button. Linux and Windows refuse it.
 
 On the web, Tab still stops at such a button, so a person can hear why it is unavailable. In a group with arrow keys, such as a `tablist` or a `toolbar`, the keys skip it. Check the state in the action, as `book` does here:
 
@@ -192,9 +193,11 @@ component App:
 
 ### Describe your own list, tree or grid
 
-A list box, a tree or a grid that you build from other elements needs roles. Write `role="listbox"`, `tree` or `grid` on the outer element, and `option`, `treeitem`, or `row` with `gridcell` on what is in it. A screen reader on the web, Android and Linux then says that a person is in a list and which item is selected. macOS presents these roles without the numbers below.
+A list box, a tree or a grid that you build from other elements needs roles. Write `role="listbox"`, `tree` or `grid` on the outer element, and `option`, `treeitem`, or `row` with `gridcell` on what is in it. A screen reader on the web, Android and Linux then says that a person is in a list and which item is selected.
 
-iOS presents a list box as a list and each `option` in it as a button that says whether it is selected. It takes `role="grid"` as a named group only, and [refuses a tree and the rows and cells of a grid](controls.md#accessible-names-and-roles). In place of those, use `role="list"` and `role="listitem"` with a `button` in each item that has `aria-selected`.
+On iOS, VoiceOver gets a list for `listbox` and `tree`, and a group for `grid` and `treegrid`. Name the container with `aria-label`. Use plain layout rows inside a grid because iOS [refuses an explicit `role="row"`](controls.md#accessible-names-and-roles). An `option`, `treeitem` or `gridcell` has its own stop. VoiceOver reads its name, selection and disabled state. It has no word for these roles. A `button` with `role="option"` keeps its button trait. Activating the item runs its `press`.
+
+On macOS, AppKit takes the dimensions of a grid or table from `aria-rowcount` and `aria-colcount`, and each row’s index from `aria-rowindex`. Nest a `treeitem` under its parent item to give it a deeper disclosure level. Use `aria-expanded` on the parent and `aria-posinset` on each item. Omit `aria-expanded` on leaves. AppKit has no position or set size for an `option`. Build a standalone app without a world to use tree roles or grid and table numbers.
 
 On the web, a `list virtualized=true` with no role numbers its rows for you. So does one with a fixed `listbox`, `menu`, `tree`, `tablist`, `radiogroup`, `feed`, `grid` or `treegrid` role. For these roles, put the matching role, such as `option`, `article` or `row`, on the root of each row. See the [virtualized listbox example](../../@main/web/ELEMENTS-AND-STYLES.md#text-dates-images-and-lists).
 
@@ -219,7 +222,7 @@ On Android, TalkBack says the place of an item, such as "3 of 60". TalkBack 16 s
 
 On Linux, an `option` or a `treeitem` without a position also has the number of its row in a virtualized list. In a GTK window, the screen reader gets `aria-multiselectable` and `aria-readonly`. GTK 4.20 and earlier do not pass on the position, the size and the role description. [A window that the app draws itself](platforms/linux.md#run-and-build-the-app) on Wayland passes on all three, and the size only when all the items in one element have the same one.
 
-Windows refuses the nine attributes. `exact check` warns about each one that a host never passes on: all nine on iOS and macOS, `aria-readonly` on Android, and the row and column numbers on Linux. Put what people need to know there in the `aria-label` of the item, such as "Apple, 3 of 200".
+Windows refuses the nine attributes. `exact check` warns about each one that a host never passes on: all nine on iOS, the unsupported states and numbers in the table above on macOS, `aria-readonly` on Android, and the row and column numbers on Linux. Put what people need to know there in the `aria-label` of the item, such as "Apple, 3 of 200".
 
 ## Announce a result
 
@@ -254,16 +257,68 @@ component App:
         h1 "Join the garden club"
         text "Email"
         input id="email" type="email" value=email input=typeEmail aria-label="Email" aria-invalid=(problem != "") testId="email"
-        text problem role="alert" aria-live="assertive" testId="problem"
+        text problem role="alert" aria-live="assertive" height=(problem == "" ? "0px" : "auto") testId="problem"
         button "Join" press=join testId="join"
 ```
 
+- **Give an empty region no height.** In a native app an empty `text` is still one line high. The `height` above takes that line away, and the region still speaks when its text changes. Padding, a background and the `gap` of the column around the region stay, so leave them out or make them depend on the text too.
 - **Keep the region on the page and change its text.** On Linux and macOS, a region that an `if` adds is silent until its text changes, except that macOS speaks a new alert at once. iOS is the opposite: it also speaks a region that already has text when the screen opens.
 - **Put `role="status"` on the `text` that changes.** On iOS an ordinary status reads only its own text. An alert or a [banner](interactions.md#popovers) can group several texts.
 - **End each message with a full stop,** or your language's own mark. iOS and Android hold back quick changes until a sentence ends or the text rests for about a third of a second.
 - **`aria-live="off"`** silences a region on iOS, Android, Linux and macOS.
 - **In a region with only `aria-live`,** such as a chat history, Linux and macOS speak just the texts that are new or changed. Android reads the whole region.
 - **On Android, a region inside another region** is spoken by itself and left out of the outer one.
+
+### Announce what other people change
+
+A [`live`](contract.md#keep-a-resource-up-to-date) resource brings other people's changes, and a task with `change` runs when its key changes. Give each resource a task, a state for what was heard and a region of its own:
+
+```contract
+type Note = { id: string, text: string }
+type Handover = { id: string, by: string }
+api ward:
+  url "https://ward.example"
+  source getNotes() -> Note[50]:
+    get "/notes"
+    live
+  source getHandovers() -> Handover[50]:
+    get "/handovers"
+    live
+
+component App:
+  state noteHeard = ""
+  state handoverHeard = ""
+  state noteNews = ""
+  state handoverNews = ""
+  resource notes = ward.getNotes()
+  resource handovers = ward.getHandovers()
+  derive note = notes.at(-1)?.id ?? ""
+  derive handover = handovers.at(-1)?.id ?? ""
+  task noteArrived when note != "" key=note:
+    change(tellNote)
+  task handoverArrived when handover != "" key=handover:
+    change(tellHandover)
+  action tellNote:
+    if noteHeard != "":
+      noteNews = `New note: ${notes.at(-1)?.text ?? ""}.`
+    noteHeard = note
+  action tellHandover:
+    if handoverHeard != "":
+      handoverNews = `${handovers.at(-1)?.by ?? ""} signed the handover.`
+    handoverHeard = handover
+  view:
+    column gap=8:
+      text noteNews role="status" aria-live="polite" height=(noteNews == "" ? "0px" : "auto") testId="note-news"
+      text handoverNews role="status" aria-live="polite" height=(handoverNews == "" ? "0px" : "auto") testId="handover-news"
+      if failed(notes) || failed(handovers):
+        text "Not up to date." role="status"
+      for n in notes key=n.id:
+        text n.text
+```
+
+One change on the server can alter both lists, such as a nurse who signs a handover and leaves a note with it. The two answers still arrive separately, in either order, and `noteArrived` can run before the new handover is there. If both tasks wrote one `heard` state, the first answer would mark the other as heard, and nobody would be told of it. The app would fail only now and then, because the order varies.
+
+The first answer after launch sets the state without a message, because it holds what was there before.
 
 ## Focus
 
@@ -276,7 +331,7 @@ On both hosts, it cannot send VoiceOver or TalkBack to a heading or a button. To
 
 The hosts move the screen reader themselves when a screen changes:
 
-- **iOS:** opening a sheet moves VoiceOver into it. Closing it returns to the element that opened it, and scrolls that row back into view if needed. A banner leaves VoiceOver where it is. You can reach its controls after those of the page or dialog it covers. Put `role="status"` or `role="alert"` on the banner to announce its text once each time it opens.
+- **iOS:** opening a sheet moves VoiceOver into it. Closing it returns to the element that opened it, and scrolls that row back into view if needed. A banner leaves VoiceOver where it is. You can reach its controls after those of the page or dialog it covers. Put `role="status"` or `role="alert"` on the banner to announce its text once each time it opens. When you go back to a screen, VoiceOver returns to the element it was on there.
 - **Android:** TalkBack goes to the first item of a new sheet. Each screen remembers where TalkBack was and returns there when you come back.
 - **Linux:** closing a dialog returns focus to the control that opened it.
 - **Web:** the browser handles dialogs and popovers.
@@ -302,7 +357,7 @@ On macOS, buttons, links and form controls without text, such as a checkbox or a
 
 A link inside a paragraph is a stop too, and the focus ring follows the link's words. Tab skips a link that is completely hidden behind an ellipsis, but still stops at one that is only partly cut off.
 
-On Android, Tab reaches the text fields. In an app with a slider, a `canvas` or `view` that takes keys, or a text field with its own `keydown`, `keyup` or `keycapture` (or a `keycapture` around it), it also reaches those and the buttons, in reading order.
+On Android, Tab reaches text fields, buttons, links and other controls, and each `canvas` or `view` that takes keys, in reading order. It passes by a link inside a paragraph.
 
 On the web, a box or text with `press` and the role `button`, `link`, `checkbox` or `switch` gets `tabindex=0` unless you write your own. Exact moves the focus in [toolbars and grids](controls.md#toolbars-and-grids), `tablist`, `radiogroup` and `menu`. For another [composite widget](controls.md#press-a-widget-on-the-web), give the group one Tab stop. Move `tabindex=0` with the active member, or keep focus on the group and set `aria-activedescendant` to that member’s ID. In the second case, handle activation on the group because the member never gets keyboard focus.
 
@@ -678,3 +733,13 @@ test "archiving a message says so":
 - No test step reads a state such as `aria-checked`. Check the state behind it with `expect state`.
 
 These checks do not run a screen reader. Before you ship, move through the app with the real one: VoiceOver and Accessibility Inspector on Apple platforms, TalkBack and Accessibility Scanner on Android, Orca on Linux, and the accessibility panel in your browser's developer tools.
+
+VoiceOver also runs in the iOS Simulator (seen with iOS 27.3). With your app open there, turn it on:
+
+```sh
+xcrun simctl spawn booted defaults write com.apple.Accessibility VoiceOverTouchEnabled -bool true
+xcrun simctl spawn booted defaults write com.apple.Accessibility VoiceOverTouchUserHasReadNoHomeButtonGestureDescription -bool true
+xcrun simctl spawn booted launchctl kickstart -p user/foreground/com.apple.VoiceOverTouch
+```
+
+The second line skips an introduction to its gestures, which would cover your app. A black frame shows where VoiceOver is. Move it with a UI test in Xcode: a fast drag to the right goes to the next element and one to the left to the previous one. `doubleTap()` on a link opens it. To turn VoiceOver off, run the first line with `false`.

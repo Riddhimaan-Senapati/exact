@@ -22,7 +22,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use AdmissionSite::{Binding, NodeBinding};
 
-/// One structured iOS target admission refusal with actionable guidance.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct IosAdmissionRefusal {
     pub key: Option<String>,
@@ -62,7 +61,7 @@ const TRANSITION_HINT: &str = "Use a literal transition list or `none`. On iOS, 
 const SCALE_ORIGIN_HINT: &str = "Remove `transform-origin` from this node. For a scale pivot on iOS or macOS, put `scale` and a literal `transform-origin` on a wrapper. Keep rotation, translation, gestures and layout transitions on the child.";
 
 pub const CONTROL_SIZE_HINT: &str = "Choose mini, small, regular or large on a native button.";
-pub const AUDIO_BUFFER_HINT: &str = "Use `waiting` on an `audio` in a standalone iOS app or on the web. Remove it from other native elements.";
+pub const AUDIO_BUFFER_HINT: &str = "Use `waiting` on an `audio` in a standalone iOS or macOS app or on the web. Remove it from other native elements.";
 
 pub const TEXT_FIT_HINT: &str = r#"Put `text-fit` on a `text` without `markup`. Inside it, use only `text` elements without `markup`. For a native title, put `text-fit` on the `button` or its first `text`. Use `buttonStyle` or `appearance="auto"`, a literal `white-space="nowrap"` and no subtitle. To cut off a long line at full size, use `white-space="nowrap" overflow="hidden" text-overflow="ellipsis"`."#;
 
@@ -87,10 +86,12 @@ pub fn format_refusal_guidance(raw: &str) -> (Option<String>, Option<String>) {
         (FILTER_VALUE, link::UIKIT_FILTER_REPAIR),
         ("value.style.background_image", r#"Use one to four literal linear or radial gradients on a view, with percentage stops, as in background-image="linear-gradient(white, black)"."#),
         ("value.style.text_shadow", "Apply `text-shadow` to a single text label. Use `drop-shadow()` on a container."),
-        ("value.style.field_sizing", "use literal `field-sizing=\"content\"` on a `textarea`, or on Android on an `input` with `-exact-text-axis=\"vertical\"`. Give it `value` and an `input` handler that updates it, or use fixed sizing"),
+        ("value.style.field_sizing", "use literal `field-sizing=\"content\"` on a `textarea`, or on an `input` with `-exact-text-axis=\"vertical\"`. Give it `value` and an `input` handler that updates it, or use fixed sizing"),
         ("value.style.resize", "use literal `resize=\"none\"` on a textarea or omit `resize` to leave sizing to layout"),
         ("value.style.symbol_effect", r#"Use `-exact-symbol-effect="replace"` on a symbol image or omit the effect."#),
         ("style.symbol_effect", "Remove `-exact-symbol-effect` on this host. The image will change immediately."),
+        ("value.style.clip_path", "On iOS, put clip-path on the enclosing text or button. Use a literal rectangular inset() or none. SVG shapes and groups accept a local url(#id)."),
+        ("style.clip_path", "Remove `clip-path` on this host. Keep the control visible to preserve its accessible name and action."),
         ("value.style.scroll_behavior", r#"On iOS, set `scroll-behavior` to the literal "auto" or "smooth" on a `scroll`."#),
         ("style.scroll_behavior", "Omit `scroll-behavior` on this host. Use `scrollLeft` or `scrollTop` for an immediate update."),
         ("style.backdrop_filter", "use `backgroundMaterial=\"thin\"` (or `\"regular\"` / `\"thick\"` / `\"ultra-thin\"`) for a system material or its translucent fallback"),
@@ -128,8 +129,7 @@ pub fn format_refusal_guidance(raw: &str) -> (Option<String>, Option<String>) {
     (None, None)
 }
 
-/// The guidance for a refused key. For a transition, it names the properties at `sites` that the
-/// host cannot animate.
+/// For a refused transition, name the properties at `sites` that the host cannot animate.
 pub fn refusal_guidance<'a>(
     plan: &Plan,
     key: &str,
@@ -265,8 +265,7 @@ fn minute_picker_supported(plan: &Plan, node: &NodesRow) -> bool {
 }
 
 pub const SPINBUTTON_REPAIR: &str = "Write the role on a `column`, `row` or `view` with `tabindex=0` and a `keydown` handler for `ArrowUp` and `ArrowDown`, and without `press`.";
-/// iOS presents a list and its items, and says which button is selected (LLP 1172.015 E2).
-pub const OWN_SET_REPAIR: &str = "On iOS, write `role=\"list\"` on the outer element and `role=\"listitem\"` on each item, with a `button` in it that has `aria-selected`.";
+pub const OWN_SET_REPAIR: &str = "On iOS, use a plain `row` inside `role=\"grid\"` or `role=\"treegrid\"` and put `role=\"gridcell\"` on each cell.";
 pub const DATE_TIME_REPAIR: &str =
     "Write literal values as YYYY-MM-DDTHH:mm and put min before max.";
 
@@ -551,9 +550,6 @@ pub(crate) fn playback(
     let policy = unlinked_video_policy(plan);
     let events = unlinked_video_events(plan);
     let part = unlinked_video_part(plan);
-    let audio_part = exact_core_plan::native_tables::media_parts(plan, true)
-        .next()
-        .is_some();
     let picture = unlinked_video_picture(plan);
     let button = mode && exact_core_plan::native_tables::picture_button(plan, false);
     let reason = policy
@@ -588,20 +584,7 @@ pub(crate) fn playback(
     if background && !(mode && matches!(session, Some("playback" | "playback-mix"))) {
         return Err((reason.0, "For background audio or audiovisualBackgroundPlaybackPolicy set to continuesIfPossible, set audio_session to playback or playback-mix and include audio in host.ios.backgroundModes."));
     }
-    let ticks = |n: &_| exact_core_plan::handles(plan, n, exact_plan::EventKind::Timeupdate);
     Ok(Playback {
-        audio: audio.is_some(),
-        audio_part,
-        audio_reports: audio_part
-            || seeks && audio.is_some()
-            || players().any(|n| {
-                !n.handlers.is_empty() || last_prop(plan, &n, PropId::CurrentTime).is_some()
-            }),
-        audio_ticks: players().any(|n| ticks(&n)),
-        audio_buffering: players()
-            .flat_map(|n| n.handlers.iter())
-            .map(|id| plan.handler(id))
-            .any(|h| buffering(h) || h.event == exact_plan::EventKind::Playing),
         remote_seek: background
             && session == Some("playback")
             && players().any(|n| last_prop(plan, &n, PropId::CurrentTime).is_some()),
@@ -616,6 +599,7 @@ pub(crate) fn playback(
         background,
         exclusive: mode && session == Some("playback"),
         artwork: link::plan_uses_media_artwork(plan),
+        ..Playback::foreground_audio(plan, seeks)
     })
 }
 
@@ -769,10 +753,23 @@ fn paste_refusals(
     })
 }
 
+pub(crate) fn keyboard_context_refusal(plan: &Plan) -> Option<IosAdmissionRefusal> {
+    let mut nodes = selection::unsupported_keyboard_contexts(plan);
+    nodes.retain(|&id| !inactive_site(plan, id));
+    (!nodes.is_empty()).then(|| IosAdmissionRefusal {
+        key: Some("host.ios.keyboard-context".into()),
+        message: "Use `-exact-keyboard-context` on a text input or textarea outside alert prompts and system search bars.".into(),
+        guidance: Some("Remove `-exact-keyboard-context` here or move the editor into the page.".into()),
+        nodes,
+        ..Default::default()
+    })
+}
+
 const CONTROL_REPAIR: &str = "use a styled pressable toggle/control or target `macos` / `web`";
 
 fn inspect_scene(plan: &Plan, canvas: bool, has_world: bool) -> SceneAdmission {
     let mut refusals = Vec::new();
+    refusals.extend(keyboard_context_refusal(plan));
     // Keep the more specific guidance for controls refused by the scene catalogue.
     let mut catalogued = BTreeSet::new();
     for r in selection::kind_refusals(plan, canvas || has_world) {
@@ -793,6 +790,15 @@ fn inspect_scene(plan: &Plan, canvas: bool, has_world: bool) -> SceneAdmission {
     let date_picker = selection::date_picker(plan, canvas, false);
     let bridge = exact_apple_stamp::gesture::needs_gesture_bridge(plan);
     let popovers = popovers::inspect(plan, inactive_site);
+    if !popovers.invalid_previews.is_empty() {
+        refusals.push(IosAdmissionRefusal {
+            key: Some("host.ios.context-preview".into()),
+            message: popovers::PREVIEW_MESSAGE.into(),
+            guidance: Some(popovers::PREVIEW_GUIDANCE.into()),
+            nodes: popovers.invalid_previews,
+            ..Default::default()
+        });
+    }
     if popovers.invalid_command || !popovers.refused.is_empty() {
         refusals.push(IosAdmissionRefusal {
             key: Some("host.ios.unpresented-popover".into()),
@@ -981,12 +987,7 @@ fn inspect_scene(plan: &Plan, canvas: bool, has_world: bool) -> SceneAdmission {
                                 "UIKit cannot present the `paragraph` role implied by `p`.".into(),
                                 "Replace `p` with `text` and keep its contents.",
                             );
-                        } else if let Role::Tree
-                        | Role::Treeitem
-                        | Role::Treegrid
-                        | Role::Row
-                        | Role::Gridcell = role
-                        {
+                        } else if role == Role::Row {
                             refuse(
                                 key,
                                 format!("UIKit cannot present `role=\"{name}\"`."),

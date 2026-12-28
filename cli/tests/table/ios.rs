@@ -122,7 +122,7 @@ fn a_timer_that_waits_names_the_hosts_that_run_it() {
 }
 
 #[test]
-fn a_host_typesets_a_text_in_its_language_or_names_lang() {
+fn a_host_typesets_a_text_in_its_language() {
     let source = "component App:\n  view:\n    text \"骨\" lang=\"ja\"\n";
     let manifest = br#"{"app":{"id":"org.example.language","name":"Language"}}"#;
     let files = [
@@ -131,14 +131,7 @@ fn a_host_typesets_a_text_in_its_language_or_names_lang() {
     ];
     for host in ["web", "android", "linux", "ios", "macos", "windows"] {
         let (out, _) = run(&format!("exact check {host}"), &files);
-        if host != "windows" {
-            assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
-            continue;
-        }
-        let [error] = &out.findings[..] else {
-            panic!("{host}: {:?}", out.findings)
-        };
-        assert!(error.message.contains("Remove `lang`"), "{}", error.message);
+        assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
     }
 }
 
@@ -265,7 +258,6 @@ fn multi_touch_worlds_are_refused_by_name_where_they_do_not_run() {
         run(&format!("exact check {host}"), files).0
     };
     for (host, instead) in [
-        ("ios", "name it in `apple.twoFingerWorlds` instead"),
         ("macos", "reads with `pointers()`"),
         ("linux", "reads with `pointers()`"),
         ("windows", "reads with `pointers()`"),
@@ -276,7 +268,7 @@ fn multi_touch_worlds_are_refused_by_name_where_they_do_not_run() {
         assert!(refused.message.contains(instead), "{}", refused.message);
         assert!(finding(&check(host, "[]"), "multiTouchWorlds").is_none());
     }
-    for host in ["web", "android"] {
+    for host in ["web", "android", "ios"] {
         let out = check(host, r#"["world"]"#);
         let warned = finding(&out, "multiTouchWorlds").map(|found| found.message.as_str());
         let opt_in = "Set `multiTouch: true` in the game's page.mjs";
@@ -422,11 +414,11 @@ fn a_text_says_that_it_is_cut_where_the_host_can_tell() {
 
 #[test]
 fn module_refusal_names_only_unlinked_calls_and_explains_the_repair() {
-    let entry = br#"use PhotoAsset, queryLibrary as browse from "@exact/photos"
+    let entry = br#"use PartitionSummary, listPartitions as browse from "@exact/webview"
 use scheduleLocal from "@exact/notifications"
 use writeText from "@exact/clipboard"
 component Recorder:
-  mutation saved as shape PhotoAsset[]
+  mutation saved as shape PartitionSummary[]
   action record:
     writeText(text="Recording")
     send saved = browse()
@@ -437,9 +429,8 @@ component Recorder:
     let manifest = br#"{
       "app": {"id": "com.example.sample", "name": "Sample"},
       "host": {"ios": {}},
-      "packages": ["@exact/photos", "@exact/notifications", "@exact/clipboard"],
-      "grants": ["photos.library", "notifications.deliver", "clipboard.write"],
-      "apple":{"permissions":{"NSPhotoLibraryUsageDescription":"Show photos."}}
+      "packages": ["@exact/webview", "@exact/notifications", "@exact/clipboard"],
+      "grants": ["webview.partition.admin", "webview.partition.attach", "notifications.deliver", "clipboard.write"]
     }"#;
     let (out, _) = run(
         "exact check ios",
@@ -455,7 +446,10 @@ component Recorder:
         .map(|c| c.actual.as_deref().unwrap())
         .collect();
     assert_eq!(consequences, ["completion.modules", "send.modules"]);
-    for detail in ["no linked provider", "`queryLibrary` from `@exact/photos`"] {
+    for detail in [
+        "no linked provider",
+        "`listPartitions` from `@exact/webview`",
+    ] {
         assert!(d.message.contains(detail), "{d:?}");
     }
     assert!(!d.message.contains("clipboard") && !d.message.contains("scheduleLocal"));
@@ -1182,6 +1176,27 @@ fn location_answers_on_supported_hosts() {
     );
 }
 
+#[test]
+fn a_photo_is_found_by_its_time_on_phones() {
+    let entry = include_bytes!("../../../modules/packages/photos/tests/find/app.contract");
+    let manifest = include_bytes!("../../../modules/packages/photos/tests/find/app.json");
+    let tests = include_bytes!("../../../modules/packages/photos/tests/find/app.test.contract");
+    let files = [
+        ("app.json", &manifest[..]),
+        ("app.contract", &entry[..]),
+        ("app.test.contract", &tests[..]),
+    ];
+    for op in ["exact check ios", "exact check android", "exact test"] {
+        let (out, _) = run(op, &files);
+        assert_eq!(out.exit_code, 0, "{op}: {:?}", out.findings);
+    }
+    for host in ["macos", "linux", "windows"] {
+        let (out, _) = run(&format!("exact check {host}"), &files);
+        let refusal = finding(&out, "[contract-module-target-unsupported]");
+        assert!(refusal.is_some(), "{host}: {:?}", out.findings);
+    }
+}
+
 pub(super) const ACCOUNT: Files = &[
     (
         "app.json",
@@ -1211,14 +1226,28 @@ fn local_auth_answers_on_supported_hosts() {
         ("app.contract", &entry[..]),
         ("app.test.contract", &tests[..]),
     ];
-    for op in [
-        "exact check ios",
-        "exact check android",
-        "exact check macos",
-        "exact test",
-    ] {
-        let (out, _) = run(op, &files);
-        assert_eq!(out.exit_code, 0, "{op}: {:?}", out.findings);
+    // Hides what it showed when the person leaves. The next prompt waits for a press.
+    let relock = [
+        ("app.json", &manifest[..]),
+        (
+            "app.contract",
+            include_bytes!("../../../modules/packages/local-auth/tests/relock/app.contract"),
+        ),
+        (
+            "app.test.contract",
+            include_bytes!("../../../modules/packages/local-auth/tests/relock/app.test.contract"),
+        ),
+    ];
+    for app in [files, relock] {
+        for op in [
+            "exact check ios",
+            "exact check android",
+            "exact check macos",
+            "exact test",
+        ] {
+            let (out, _) = run(op, &app);
+            assert_eq!(out.exit_code, 0, "{op}: {:?}", out.findings);
+        }
     }
     for host in ["web", "linux", "windows"] {
         let (out, _) = run(&format!("exact check {host}"), &files);

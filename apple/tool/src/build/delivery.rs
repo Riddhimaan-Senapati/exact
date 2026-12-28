@@ -347,9 +347,24 @@ pub fn font_table(table: &[u8]) -> String {
 
 const DRAG_READS: &str = "file:ExactDragReads.json#";
 
-fn drag_table(bundle: &Path) -> Result<String> {
-    let table = fs::read(bundle.join("ExactDragReads.json"))?;
-    Ok(format!("{DRAG_READS}{:x}", Sha256::digest(table)))
+fn file_grants(
+    caps: &mut std::collections::BTreeSet<String>,
+    host: &str,
+    bundle: &Path,
+    plan: &exact_plan::Plan,
+) -> Result<()> {
+    if needs_drag_reads(plan) {
+        let table = fs::read(bundle.join("ExactDragReads.json"))?;
+        caps.insert(format!("{host}.{DRAG_READS}{}", digest(table)));
+    }
+    let share = bundle.join("ExactShareReads.json");
+    if share.try_exists()? {
+        caps.insert(format!(
+            "{host}.file:ExactShareReads.json#{}",
+            digest(fs::read(share)?)
+        ));
+    }
+    Ok(())
 }
 
 const PLACED_KIND: &str = "host.ios.v1.placed:";
@@ -364,10 +379,7 @@ pub(super) fn record_ios_needs(
     let_or_return!(Some(bytes) = bootstrap => Ok(None));
     let mut cfg: exact_delivery::DeliveryBootstrap = serde_json::from_slice(&bytes)?;
     cfg.linked_capabilities.extend(ios_needs(plan));
-    if needs_drag_reads(plan) {
-        cfg.linked_capabilities
-            .insert(format!("host.ios.v1.{}", drag_table(bundle)?));
-    }
+    file_grants(&mut cfg.linked_capabilities, "host.ios.v1", bundle, plan)?;
     let worlds = publication::worlds(&manifest.json)?;
     let shown = worlds.keys().next();
     let shown = shown.and_then(|first| world_table_name(exact_delivery::IOS_WORLDS, plan, first));
@@ -469,9 +481,7 @@ pub fn record_mac_host<'a>(
         return Err("delivery.json cannot declare host.macos capabilities; the Mac build records the features it links".into());
     }
     caps.insert(MAC_HOST.into());
-    if needs_drag_reads(source) {
-        caps.insert(format!("{MAC_HOST}.{}", drag_table(bundle)?));
-    }
+    file_grants(caps, MAC_HOST, bundle, source)?;
     caps.extend(linked.into_iter().map(|name| format!("{MAC_HOST}.{name}")));
     let [host, _] = &FEATURE_HOSTS;
     let files = [(host.asset, plan), (VECTORS, vectors)];
@@ -654,6 +664,7 @@ pub(super) struct AccountArchive<'a> {
     pub access_options: bool,
     pub accessibility_actions: bool,
     pub access_focus: bool,
+    pub access_disabled: bool,
     pub press_detail: bool,
     pub pointer_events: bool,
     pub pointer_samples: bool,
@@ -696,6 +707,10 @@ pub(super) fn archive_command(
         (account.is_some_and(|a| a.context_events), "-context"),
         (account.is_some_and(|a| a.access_focus), "-access-focus"),
         (
+            account.is_some_and(|a| a.access_disabled),
+            "-access-disabled",
+        ),
+        (
             account.is_some_and(|a| a.accessibility_actions),
             "-access-actions",
         ),
@@ -729,11 +744,20 @@ pub(super) fn archive_command(
             "-slider-limits",
         ),
         (
+            account.is_some_and(|a| a.archive.keyboard_context),
+            "-keyboard-context",
+        ),
+        (
             account.is_some_and(|a| a.archive.suggestions),
             "-suggestions",
         ),
         (account.is_some_and(|a| a.archive.localized), "-localized"),
+        (account.is_some_and(|a| a.archive.inset_clip), "-inset-clip"),
         (account.is_some_and(|a| a.archive.box_edges), "-box-edges"),
+        (
+            account.is_some_and(|a| a.archive.scroll_clip),
+            "-scroll-clip",
+        ),
         (
             account.is_some_and(|a| a.archive.text_language),
             "-language",
@@ -788,6 +812,7 @@ pub(super) fn archive_command(
             (account.access_options, "exact_access_options"),
             (account.accessibility_actions, "exact_accessibility_actions"),
             (account.access_focus, "exact_access_focus"),
+            (account.access_disabled, "exact_access_disabled"),
             (account.press_detail, "exact_press_detail"),
             (account.pointer_events, "exact_pointer_events"),
             (account.pointer_samples, "exact_pointer_samples"),
@@ -805,12 +830,15 @@ pub(super) fn archive_command(
             (account.archive.localized, "exact_localized"),
             (account.archive.text_language, "exact_text_language"),
             (account.archive.box_edges, "exact_box_edges"),
+            (account.archive.scroll_clip, "exact_scroll_clip"),
+            (account.archive.inset_clip, "exact_inset_clip"),
             (account.archive.text_size_limit, "exact_text_size_limit"),
             (
                 account.archive.conditional_pan || development,
                 "exact_layout_pan",
             ),
             (account.archive.slider_limits, "exact_slider_limits"),
+            (account.archive.keyboard_context, "exact_keyboard_context"),
             (account.archive.suggestions, "exact_suggestions"),
             (account.archive.bundle_version, "exact_bundle_version"),
             (

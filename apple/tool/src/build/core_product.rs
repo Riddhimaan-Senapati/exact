@@ -264,6 +264,7 @@ impl Selected {
         self.config.access_options = exact_core_plan::access_options(plan);
         self.config.accessibility_actions = exact_core_plan::accessibility_actions(plan);
         self.config.uikit.access_focus = selection::accessibility_focus(plan);
+        self.config.uikit.access_disabled = selection::access_disabled(plan);
         self.config.uikit.show_picker = super::sharing::uses_show_picker(plan);
         reject_if!(standalone && self.own == Some(Own::Seed) && self.config.uikit.show_picker =>
             "showPicker requires a per-app UIKit archive. Build with core instead of core-seed.".into());
@@ -338,6 +339,7 @@ impl Selected {
             && !(per_app && self.config.timer_delays)
             && !self.config.uikit.button_metrics
             && !(per_app && exact_core_plan::text_language(plan))
+            && !(per_app && exact_core_plan::inset::inset_clip(plan))
             && !(per_app && exact_core_plan::text_size_limit(plan))
         {
             return Ok(());
@@ -377,6 +379,8 @@ impl Selected {
             resident || self.is_dynamic_core() || selection::text_popover(plan);
         self.config.popover_anchor =
             resident || self.is_dynamic_core() || selection::popover_anchor(plan);
+        self.config.scroll_clip =
+            resident || self.is_dynamic_core() || exact_core_plan::scroll_clip_margin(plan);
         self.config.box_edges = resident || self.is_dynamic_core() || selection::box_edges(plan);
         self.config.background_layers =
             resident || self.is_dynamic_core() || selection::background_layers(plan);

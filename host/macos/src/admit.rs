@@ -85,7 +85,14 @@ pub(crate) fn collection_product(
     };
     let config = MacosAppConfig::load(dir)?;
     let plan = collection.plan();
-    let selected = select_for_plan(plan, &config, false);
+    let selected = crate::select::select_with_modules(
+        plan,
+        &config,
+        false,
+        local::has_views(plan),
+        local::has_calls(plan),
+        true,
+    );
     let name = &collection.declaration().name;
     reject_if!(dir.join("app.ibc").is_file() =>
         "Remove bundled `app.ibc` from the macOS account collection `{name}`.");
@@ -101,6 +108,23 @@ pub(crate) fn collection_product(
         || config.store
         || crate::build::app_has_worlds(dir)? =>
         "Remove delivery.json, app.ts, worlds, surfaces and host.macos.store from the macOS account collection `{name}`.");
+    use exact_core_plan::{native_tables::literal_string, BindingKey};
+    for binding in plan
+        .bindings
+        .iter()
+        .filter(|b| b.is_prop(exact_schema::PropId::Target))
+    {
+        let placement = match literal_string(plan, binding.expr) {
+            Some("_exact_tab") => "tab",
+            Some("_exact_separate") => "separate",
+            _ => continue,
+        };
+        return Err(format!(
+            r#"The macOS account collection `{name}` cannot open `window="{placement}"`. Use an internal link with `target="_blank"` and no press handler."#
+        ));
+    }
+    reject_if!(selected.hrefs =>
+        "In the macOS account collection `{name}`, use an internal link with target=\"_blank\" and no press handler, or a button with openWindow.");
     reject_if!(selected.native_events
         || selected.host_commands
         || selected.custom_fonts
@@ -109,9 +133,10 @@ pub(crate) fn collection_product(
         || selection::navigation_chrome(plan)
         || selected.webview
         || selected.video
+        || selected.audio
         || selected.menus
         || selected.viewport =>
-        "The macOS account collection `{name}` supports plain text, input, buttons and lists. Remove native controls and events, custom fonts, host commands, app sources, navigation bars, embedded pages, video, menus and viewport reads.");
+        "The macOS account collection `{name}` supports plain text, input, buttons and lists. Remove native controls and events, custom fonts, host commands, app sources, navigation bars, embedded pages, audio, video, menus and viewport reads.");
     exact_core_link::admit_ios_account(plan)?;
     Ok(Some(account))
 }
@@ -157,6 +182,55 @@ pub(super) fn plan_refusals(
     use exact_schema::{NodeType, PropId};
 
     let mut refusals = std::collections::BTreeMap::new();
+    let mut cache = Default::default();
+    let mounts = std::cell::LazyCell::new(|| exact_core_plan::Mounts::new(plan, &mut cache));
+    let enclosing_popover = |node: &exact_plan::NodesRow| {
+        mounts
+            .ancestors(node)
+            .into_iter()
+            .find(|&id| last_prop(plan, &plan.node(id), PropId::Popover).is_some())
+    };
+    // Follow only menus reachable from a status or context opener. A page
+    // popover can have the same kinds of controls without AppKit tracking it.
+    let native_menus = std::cell::LazyCell::new(|| {
+        let mut roots = Vec::new();
+        let mut targets = Vec::new();
+        let mut children = BTreeMap::<_, Vec<_>>::new();
+        for (i, node) in plan.nodes.iter().enumerate() {
+            let id = exact_plan::NodesId(i as u32);
+            if inactive_site(plan, id) {
+                continue;
+            }
+            if last_prop(plan, &node, PropId::Popover).is_some() {
+                if let Some(name) = last_prop(plan, &node, PropId::Id) {
+                    roots.push((id, name));
+                }
+            }
+            targets.extend(last_prop(plan, &node, PropId::ContextPopover));
+            let Some(target) = last_prop(plan, &node, PropId::Popovertarget) else {
+                continue;
+            };
+            if last_prop(plan, &node, PropId::MenuPlacement).is_some_and(|b| {
+                exact_core_plan::native_tables::binding_uses_menu_placement(plan, &b, "status")
+            }) {
+                targets.push(target);
+            } else if let Some(owner) = enclosing_popover(&node) {
+                children.entry(owner).or_default().push(target);
+            }
+        }
+        let mut menus = BTreeSet::new();
+        while let Some(target) = targets.pop() {
+            for (id, name) in &roots {
+                if !menus.contains(id)
+                    && exact_apple_stamp::popovers::may_target(plan, &target, name)
+                {
+                    menus.insert(*id);
+                    targets.extend(children.remove(id).unwrap_or_default());
+                }
+            }
+        }
+        menus
+    });
     for (i, node) in plan.nodes.iter().enumerate() {
         let id = exact_plan::NodesId(i as u32);
         if let Some(step) = unkept_step(plan, &node).filter(|_| !inactive_site(plan, id)) {
@@ -178,6 +252,22 @@ pub(super) fn plan_refusals(
                 r.sites.insert(AdmissionSite::Node(id));
             }
         };
+        if is_origin
+            && exact_core_plan::literal_text(plan, &node, PropId::NativeViewModuleName).is_some_and(
+                |tag| {
+                    tag == "route-panel"
+                        || plan
+                            .view_named(tag)
+                            .is_some_and(|view| plan.str(view.package) == "local/desktop-window")
+                },
+            )
+        {
+            refuse(
+                "host.macos.route-panel".into(),
+                "route-panel requires a shared ExactApp.".into(),
+                "Remove route-panel from this Origin app or build a standalone macOS app.",
+            );
+        }
         if node
             .handlers
             .iter()
@@ -209,8 +299,8 @@ pub(super) fn plan_refusals(
         if is_origin && exact_core_plan::native_tables::is_audio(plan, &node) {
             refuse(
                 "node.Audio".into(),
-                "AppKit cannot play audio elements.".into(),
-                "Remove the audio element from the macOS view.",
+                "An Origin app cannot play audio elements.".into(),
+                "Build a standalone Mac app to play audio.",
             );
         }
         let native = (node.node_type == NodeType::Control as u8)
@@ -261,6 +351,18 @@ pub(super) fn plan_refusals(
             .map(exact_scene::Kind::role)
             .or_else(|| hosts_spinbutton(plan, &node).then_some(Role::Spinbutton));
         let check = |word: &str| match Role::authored(word) {
+            Ok(Some(Role::Menuitemcheckbox | Role::Menuitemradio))
+                if last_prop(plan, &node, PropId::Popovertarget).is_none()
+                    && last_prop(plan, &node, PropId::Commandfor).is_none()
+                    && exact_core_plan::handles(plan, &node, exact_plan::EventKind::Press)
+                    && enclosing_popover(&node).is_some_and(|id| native_menus.contains(&id)) =>
+            {
+                refuse(
+                    format!("host.macos.persistent-{word}"),
+                    format!("AppKit dismisses the native menu when a `{word}` action runs."),
+                    r#"Give the row a popovertarget and popovertargetaction="hide", or use an ordinary popover="auto" with role="checkbox" controls."#,
+                )
+            }
             Ok(Some(Role::Spinbutton)) if role != Some(Role::Spinbutton) => refuse(
                 "host.macos.unpresented-role.spinbutton".into(),
                 "AppKit cannot adjust this `role=\"spinbutton\"`.".into(),
@@ -333,8 +435,10 @@ pub(super) fn plan_refusals(
     }
     out.extend(refusals.into_values());
     if exact_core_plan::any_command(plan, |name, _| name == "fastSeek") {
-        let refusal = if !exact_core_link::plan_uses_video(plan) {
-            Some("Give fastSeek the id of a video.")
+        let refusal = if !exact_core_link::plan_uses_video(plan)
+            && !exact_core_plan::native_tables::uses_audio(plan)
+        {
+            Some("Give fastSeek the id of a video or an audio.")
         } else {
             is_origin.then_some("fastSeek requires a standalone Mac app. Bind currentTime instead.")
         };
@@ -435,6 +539,12 @@ pub(super) fn plan_refusals(
     );
     out.extend(why.into_iter().map(|message| keyed("surfaces", message)));
     for (required, key, missing, fix) in [
+        (
+            crate::select::mac_access_sets(plan),
+            "host.macos.access-sets",
+            "This macOS host cannot present tree, treeitem, aria-rowcount, aria-colcount or aria-rowindex",
+            "Build a standalone AppKit app without a world or omit these roles and attributes.",
+        ),
         (
             exact_core_plan::field_decorations(plan),
             "prop.decorations",
@@ -599,9 +709,6 @@ pub fn refusal_guidance<'a>(
     key: &str,
     sites: impl IntoIterator<Item = &'a AdmissionSite>,
 ) -> Option<String> {
-    if matches!(key, "handlers.player-target" | "handlers.ratechange-target") {
-        return Some("Put this handler on a `video`.".into());
-    }
     exact_apple_tool::admit::refusal_guidance(plan, key, sites)
 }
 

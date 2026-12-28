@@ -289,7 +289,7 @@ fn ios_and_macos_open_a_document_at_a_place_and_report_the_next() {
 }
 
 #[test]
-fn apple_readers_size_local_documents_with_scripts_off() {
+fn readers_size_local_documents_with_scripts_off() {
     let source = br#"component App
   view
     scroll height="100%"
@@ -304,7 +304,7 @@ fn apple_readers_size_local_documents_with_scripts_off() {
             br#"{"app":{"id":"org.example.reader","name":"Reader"}}"#,
         ),
     ];
-    for host in ["ios", "macos"] {
+    for host in ["ios", "macos", "linux", "windows"] {
         let (out, _) = run(&format!("exact check {host} --strict"), files);
         assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
     }
@@ -378,7 +378,7 @@ fn only_macos_says_that_a_document_lost_its_process() {
 }
 
 #[test]
-fn frame_sizing_names_the_targets_that_take_it() {
+fn only_the_web_and_android_fit_a_web_page() {
     let source = r#"component App:
   state count = 0
   action pick(e: MouseEvent):
@@ -404,28 +404,12 @@ fn frame_sizing_names_the_targets_that_take_it() {
     for host in ["macos", "ios", "android", "linux", "windows"] {
         let (out, _) = run(&format!("exact check {host}"), files);
         assert_eq!(out.exit_code, i32::from(host != "android"), "{host}");
-        let mut lines = Vec::new();
-        for error in &out.findings {
-            if error.message.contains("`frame-sizing`") {
-                assert!(error.message.contains(
-                    "The web and Android accept it, as do iOS and macOS for local documents."
-                ));
-                let own = error
-                    .message
-                    .contains("Omit `frame-sizing`. Without `height`, a document of the app");
-                assert!(own, "{host}");
-                assert_eq!(error.actual.as_deref(), Some("[lower-attr-tag]"));
-                let range = error.range.as_ref().unwrap();
-                assert_eq!(&source[range.start..range.end], "frame-sizing");
-                lines.push(range.line);
-            }
-        }
-        let refused: &[usize] = if matches!(host, "windows" | "linux") {
-            &[7, 8]
-        } else {
-            &[]
-        };
-        assert_eq!(lines, refused, "{host} {:?}", out.findings);
+        // The desktops measure a document of the app alone.
+        let fits =
+            |f: &&exact_diag::Diagnostic| f.message.contains("only from a document of the app");
+        let refused = out.findings.iter().filter(fits).count();
+        let desktop = matches!(host, "linux" | "windows");
+        assert_eq!(refused, usize::from(desktop), "{host} {:?}", out.findings);
         let backdrop = |e: &exact_diag::Diagnostic| e.message.contains("::backdrop");
         assert!(!out.findings.iter().any(backdrop), "{host}");
         assert!(finding(&out, "[mouse-detail-target]").is_none());
@@ -1104,11 +1088,12 @@ fn macos_window_dimensions_are_manifest_findings() {
 }
 
 #[test]
-fn check_admits_video_controls_and_refuses_audio() {
+fn check_admits_audio_and_video_but_only_video_controls() {
     let app = br#"component App:
   state shown = false
   view:
     column:
+      audio src="https://example.org/chapter.mp3" paused=shown playbackRate=1.25
       video src="https://media.example/clip.mp4" controls=shown width=320 height=180
       video src="https://media.example/clip.mp4" controls=false width=320 height=180
 "#;

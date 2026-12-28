@@ -466,10 +466,13 @@ pub(super) fn select_opt_in_hosts(
         button,
         destructive_button: reloadable || link::plan_uses_destructive_button(plan),
         app_accent,
+        accent_follows_dial: link::accent_follows_dial(plan),
         window_tint: reloadable || app_accent.is_some(),
         native_views: own.packages.views,
         hatches: own.packages.has_hatches(),
         select_control: selection::select_control(plan, canvas, reloadable),
+        sized_select: reloadable
+            || selection::sized_control(plan, exact_schema::text::ControlSample::Select),
         live_options: reloadable || exact_core_plan::select_mounts(plan).next().is_some(),
         option_groups: reloadable || exact_core_plan::option_groups(plan).next().is_some(),
         option_lines: reloadable || exact_core_plan::option_lines(plan).next().is_some(),
@@ -515,7 +518,10 @@ pub(super) fn select_opt_in_hosts(
     let fields = suggests(exact_core_plan::SuggestionKind::Text);
     sources.swift(hooks.date_picker.multiple, "calendar/MultipleDates");
     hooks.date_suggestions = suggests(exact_core_plan::SuggestionKind::Date);
-    hooks.suggestions = fields || hooks.date_suggestions;
+    hooks.slider_marks = hooks.slider && suggests(exact_core_plan::SuggestionKind::Range);
+    hooks.suggestions = fields || hooks.date_suggestions || hooks.slider_marks;
+    sources.swift(hooks.slider_marks, "scene/SliderMarks");
+    sources.swift(hooks.slider_marks, "controls/SliderTicks");
     sources.swift(fields, "search/FieldSuggestions");
     sources.swift(hooks.date_suggestions, "calendar/DateSuggestions");
     sources.swift(hooks.suggestions, "scene/Suggestions");
@@ -594,11 +600,14 @@ pub(super) fn select_opt_in_hosts(
     hooks.custom_fonts =
         hooks.font_lines || !hooks.app_fonts.is_empty() || link::plan_uses_font_typography(plan);
     hooks.face_options = reloadable || selection::face_options(plan);
+    hooks.inset_clip = reloadable || exact_core_plan::inset::inset_clip(plan);
     hooks.text_size_limit = reloadable || exact_core_plan::text_size_limit(plan);
     hooks.symbol_variants = reloadable || selection::symbol_variants(plan);
     hooks.middle_ellipsis = reloadable || selection::middle_ellipsis(plan);
     hooks.line_room = reloadable || selection::line_room(plan);
     sources.swift(hooks.refresh, "refresh/RefreshHost");
+    sources.swift(hooks.inset_clip, "clip/InsetClip");
+    sources.swift(hooks.inset_clip && hooks.button, "clip/ButtonClip");
     sources.swift(hooks.text_size_limit, "text-size/TextSizeCategory");
     sources.swift(hooks.text_size_limit, "text-size/TextSizeLimit");
     sources.swift(hooks.native_tab_bar, "tabs/TabBarHost");
@@ -607,6 +616,9 @@ pub(super) fn select_opt_in_hosts(
     sources.swift(hooks.remote_tab_icons, "tabs/TabPhotos");
     let sidebar = hooks.native_tab_bar && (reloadable || link::plan_uses_sidebar_tabs(plan));
     sources.swift(sidebar, "tabs/SidebarTabs");
+    hooks.tab_placement =
+        hooks.native_tab_bar && (reloadable || exact_core_plan::tab_placement(plan));
+    sources.swift(hooks.tab_placement, "tabs/SeparateTab");
     let inert = hooks.native_tab_bar && (reloadable || super::prebuilt::authored_inert(plan));
     sources.swift(inert, "tabs/InertTabs");
     let menus = hooks.native_tab_bar

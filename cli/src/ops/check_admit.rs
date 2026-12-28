@@ -183,7 +183,7 @@ pub(super) fn source_finding(host: &str, message: String) -> Outcome {
 
 pub(super) const FIXED_REPAIR: &str = r#"`position="fixed"` is drawn on the web and in Linux windows only. Pin the box with `position="absolute"` directly inside a viewport-sized root and put the scrolling content in a `scroll` beside it."#;
 
-const FORMAT_REPAIR: &str = "Remove `format` here and edit the Markdown source directly, or keep formatting commands in an entry for the web, iOS, macOS or Linux.";
+const FORMAT_REPAIR: &str = "Remove `format` here and edit the Markdown source directly, or keep formatting commands in an entry for the web, iOS, macOS, Android or Linux.";
 
 const DROP_ACCEPT: &str = "value.prop.dropAccept";
 
@@ -402,7 +402,7 @@ fn binding_repair(key: &str) -> Option<&'static str> {
         exact_core_plan::presentation::SWIPE_HAPTIC => "Omit `haptic` or write `haptic=none`. A swipe on this host plays no cue.",
         "prop.decorations" => "Omit `decorations` to keep the plain editable text on this host. Use a plain `textarea` or text `input` on the web or in a standalone Android, iOS or macOS app.",
         "value.SwipeActions" => "Use explicit action buttons on this host. SwipeActions requires iOS, macOS or the web.",
-        "node.Audio" => "Omit audio from this entry. Use audio on the web, on Android or in a standalone iOS app. On Android, omit the event handlers that this check refuses.",
+        "node.Audio" => "Use audio on the web, on Android or in a standalone iOS or macOS app. Omit controls on native hosts. On Android, omit the event handlers that this check refuses.",
         "timers.tolerance_ms" => "No host groups timers yet. Remove `tolerance=`, and the timer runs at its deadline.",
         "timers.wait.1" => "No host runs `wait=frame` yet. Remove it, and the timer runs at its deadline. To act on the next frame, use `every(frame, action)` in a task with `when`, and let the action end that condition.",
         "timers.wait.2" => "Only macOS runs `wait=update`. Remove it, and the timer runs at its deadline.",
@@ -604,7 +604,6 @@ pub(super) fn push_admission_missing(
     guidance_for: impl Fn(&str, usize, Option<&BTreeSet<AdmissionSite>>) -> Option<String>,
     findings: &mut Vec<Diagnostic>,
 ) {
-    use exact_core_plan::native_tables::{is_audio, listeners, BUFFER_EVENTS};
     let sources: BTreeMap<&Path, &str> = ctx.map.compiled_sources().collect();
     let mut module = admission_sites
         .get("modules.send")
@@ -619,15 +618,6 @@ pub(super) fn push_admission_missing(
             continue;
         }
         let host = ctx.host;
-        // Removing an unsupported audio element also removes its buffering handlers.
-        if host == "macos"
-            && missing.contains_key("node.Audio")
-            && BUFFER_EVENTS.iter().any(|&(event, name)| {
-                key == name && listeners(ctx.plan, event).all(|(_, n)| is_audio(ctx.plan, &n))
-            })
-        {
-            continue;
-        }
         let mut sites = admission_sites.get(key);
         let remaining;
         if let Some(ids) = sites.filter(|_| contract::percentages::applies(key)) {

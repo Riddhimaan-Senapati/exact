@@ -1681,6 +1681,19 @@ component App:
 6:7 [syntax-state] a second `:active` in `button`: write its rows in one block
 ```
 
+### `syntax-state-storage`
+
+```contract
+component App:
+  state selection = "" persist window
+  view:
+    text selection
+```
+
+```text
+2:32 [syntax-state-storage] Write `restore`. It keeps the value with its window.
+```
+
 ### `syntax-statement-depth`
 
 ```text
@@ -5494,7 +5507,7 @@ component BadPending:
 ### `route-guard-resource-shape`
 
 ```text
-guard on route `…` reads resource `…`, which must be an ungated, zero-argument root resource without `for` or `pages`
+guard on route `…` reads resource `…`, which must be an ungated, zero-argument root resource without `for` or `pages`: guard on a state instead, and set it when the answer arrives
 ```
 
 ### `route-guard-static-render`
@@ -7482,9 +7495,13 @@ component Composer:
 ### `lower-handler-type`
 
 ```text
+A `ListActionEvent` in a menu needs string keys. Use a string key and bind the list to its string selection.
+A `ListActionEvent` in the menu of a list takes its keys when the menu opens. Remove `contextmenu`, and write `contextPopover` on the list alone.
 A `ListActionEvent` needs string keys. Use a string key or pass the row key to a button action explicitly.
 Omit `scrollLeft` on a swipe row with a `ListActionEvent`. Its action closes the row when it finishes.
-Use a `ListActionEvent` on a button in a keyed list row. Outside the row, pass the key explicitly to an action taking a string.
+On `…`, a menu cannot take the selection of a list. Put the `ListActionEvent` button into the keyed row, or pass the row key explicitly.
+Two lists name this menu in `contextPopover`. Give each list with `bind` its own menu for a `ListActionEvent`.
+Use a `ListActionEvent` on a button in a keyed list row, or in the `role="menu"` that a `list` with `bind` names in `contextPopover`. Elsewhere, pass the key explicitly to an action taking a string.
 `reorderdrop` supplies string and option<string>, then optionally a `ReorderEvent`. To move all the rows that the list's `bind` selects, take their keys as `string[]` in place of the string
 `…` cannot complete a `ListActionEvent`. Pass the row key to an explicit button, for example `press=archive(card.id)` with `action archive(id: string)`, and send `archiveCards([id])`.
 `…` moves one row at a time, so `reorderdrop=…` cannot take `string[]`. Take the key of the row, `action …(key: string, before: string?)`, or target iOS or macOS.
@@ -9857,6 +9874,23 @@ component A:
 `…` has no plan type
 ```
 
+### `lower-unshown-app`
+
+```contract
+component Masthead:
+  view:
+    text "The Village Post"
+component App:
+  view:
+    column:
+      Masthead()
+      text "Today's stories"
+```
+
+```text
+4:1 warning [lower-unshown-app] nothing shows `App`: the app opens the first component in the file, which is `Masthead`. Move `App` above `Masthead`
+```
+
 ### `lower-view-no-height`
 
 ```contract
@@ -9937,6 +9971,12 @@ component App:
 
 ```text
 3:5 warning [lower-width-padding] `width="100%"` with padding is wider than its parent by the padding (the width is of the content, as in CSS's `content-box`), so it runs past its parent and, on a phone, past the screen's right side: drop the width (a block or a stretched flex item fills its parent; give a `flex=1` field `min-width=0`) or say `box-sizing="border-box"`
+```
+
+### `lower-window-restore`
+
+```text
+`restore` requires the web, macOS, iOS, iPadOS, Android or Linux. Use ordinary `state` for local values on this host.
 ```
 
 ### `lower-zero-size`
@@ -10059,6 +10099,7 @@ Declare `…` in `background_tasks` of app.json, as in `{"id": "…", "kind": "r
 Pass `at` for one time or `daily` for every day, not both.
 Pass `group` with `groupSummary`: a summary stands for the reminders of its group.
 Write `daily` as hours and minutes from "00:00" to "23:59", as in "08:30", not "…".
+Write `kind` as text: the `kind` of an entry of `widgets` in app.json.
 `…` declares no word `…` for `…`; its words are …
 `…` has no option `…`; its options are …
 `…` is one of …, given `…`
@@ -10090,8 +10131,12 @@ no implementation of `…` declares words for `…` on `…`; the platforms with
 ### `contract-module-declared`
 
 ```text
+Add an entry with the kind `…` and the family `systemSmall`, `systemMedium` or `systemLarge` to `widgets` in app.json, or pass the `kind` of one that is there.
 Declare the channel `…` in `host.android.notificationChannels` of app.json, or pass the id of a declared channel.
 List the icon `…` in `alternate_icons` of app.json, or pass the name of a listed icon.
+The `configuration` of the widget `…` in app.json has no parameter `…`. Add it there, or pass the `name` of one that it has.
+The parameter `…` of the widget `…` in app.json has no value `…`. Add it there, or pass one that it has.
+The widget `…` has no choices. Remove `configuration` from the call, or add a `configuration` to the widget in app.json.
 `…`'s `…` declares `…` twice, differently: an … means one thing in the app, so write it the same way each time: first …, here …
 a notification declares at most four actions
 notification action names must be nonempty, contain neither `,` nor `=`, and be unique within their list
@@ -11214,12 +11259,13 @@ This plan is for another platform. Rebuild it for ….
 
 ```text
 `…` cannot share files yet. Share them only where the `canShareFiles` field of `exactPage()` is true. It is false here, even with `fs.read`. Share text with `text=` or a picture with `files=["#id"]`.
+`…` needs an app file under `app:/data`, `app:/cache` or `app:/tmp` with a matching `fs.read` grant in app.json. Add a line such as `fs.read app:/data` to `grants`, or share the contents with `text=`.
 ```
 
 ### `share-outcome-target`
 
 ```text
-`…` cannot answer `send … = share(…)` yet. Only the web says how a share ended. ….
+`…` cannot answer `send … = share(…)` yet. iOS, macOS and the web report the outcome. ….
 ```
 
 ### `share-preview-target`

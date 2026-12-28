@@ -717,7 +717,8 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
             if media.is_some() && !sound {
                 a.count_str("node.UnsupportedVideo", 1, true);
             }
-            let plays = host == UIKit || host == AndroidCanvas && native_tables::whole_audio(p, &n);
+            let plays = matches!(host, UIKit | AppKit)
+                || host == AndroidCanvas && native_tables::whole_audio(p, &n);
             if sound && !(plays && native_tables::foreground_audio(p, &n)) {
                 site(AdmissionSite::Node(node_id), "node.Audio");
                 a.count_str("node.Audio", 1, true);
@@ -902,8 +903,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
                 }
                 #[cfg(any(not(exact_core_product), target_os = "linux", exact_file_error))]
                 E::Error if sites::file_input(p, &n) => {
-                    (host != AdmissionHost::Gtk && !apple && !preview)
-                        .then_some("handlers.file-error")
+                    (host == AdmissionHost::Portable && !preview).then_some("handlers.file-error")
                 }
                 #[cfg(any(not(exact_core_product), exact_core_dynamic, exact_mac_file_drops))]
                 E::Error if handles(p, &n, E::Drop) => {
@@ -921,7 +921,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
                 event if reports && apple && event == native_tables::SEEK_EVENT.0 => {
                     (!player || native_tables::is_audio(p, &n)).then_some("handlers.seeked-target")
                 }
-                event if reports && uikit && native_tables::buffer_event(event) => {
+                event if reports && apple && native_tables::buffer_event(event) => {
                     (!native_tables::is_audio(p, &n)).then_some("handlers.audio-target")
                 }
                 event if reports && native_tables::player_event(event) => {
@@ -1124,7 +1124,10 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
                 site(at, key);
                 a.count_str(key, usize::from(count), true);
             };
-            if let Some(reason) = selected::style_refusal::<SELECT>(p, &n, &b, rule.is_some(), host)
+            if let Some(reason) = selected::style_refusal::<
+                SELECT,
+                { cfg!(any(not(exact_core_product), exact_vector_clips)) },
+            >(p, &n, &b, rule.is_some(), host)
             {
                 mark(location, reason, true);
             }

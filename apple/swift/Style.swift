@@ -177,7 +177,7 @@ class SceneControl: SceneControlBase {
     menuHitHook(self, sceneHit(self, point, event))
   }
   override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-    bounds.inset(by: slop).contains(point)
+    bounds.inset(by: slop).contains(point) && leafClipContains(self, point)
   }
 }
 private let boxCorners: [CACornerMask] = [
@@ -221,6 +221,7 @@ private func sceneHitChild(
   _ scrollSurface: inout UIView?
 ) -> UIView? {
   let p = child.convert(point, from: view)
+  guard leafClipContains(child, p) else { return nil }
   if !mayHit(child, p, event) { return nil }
   guard
     let target = contextLabel(child, p, event)
@@ -266,6 +267,7 @@ private let sceneScrollHitTest = class_getMethodImplementation(SceneScroll.self,
   if view.isHidden { return false }
   if view.point(inside: point, with: event) { return true }
   if view.clipsToBounds { return false }
+  if inScrollMargin(view, point) { return false }
   if remaining == 0 { return true }
   // Convert the point in the same direction as the full walk, even for a singular transform.
   if let mask = view.layer.mask as? CAShapeLayer, let path = mask.path {
@@ -297,10 +299,12 @@ func sceneHitOrder(_ count: Int, depth: (Int) -> CGFloat) -> [Int]? {
 func sceneHit(_ view: UIView, _ point: CGPoint, _ event: UIEvent?) -> UIView? {
   guard cssCanTraverse(view) else { return nil }
   let inside = view.point(inside: point, with: event)
-  if !inside && view.clipsToBounds { return nil }
+  let inMargin = inScrollMargin(view, point)
+  if !inside && (view.clipsToBounds || inMargin) { return nil }
   let mask = view.layer.mask as? CAShapeLayer
   let clipped =
-    ((view as? SceneScroll)?.portBorder ?? 0 > 0 && view.clipsToBounds
+    inMargin
+    || ((view as? SceneScroll)?.portBorder ?? 0 > 0 && view.clipsToBounds
       && !view.bounds.contains(point))
     || (mask.flatMap { m in m.path.map { !$0.contains(view.layer.convert(point, to: m)) } }
       ?? inBoundsClipCutout(view.layer, point))
@@ -492,6 +496,7 @@ extension SessionView {
   func clip(_ id: UInt32, _ view: UIView) {
     let r: ExactSceneClipRect? = snapshot?.row(id, .cliprect)
     let scroll = view as? SceneScroll
+    if paintScrollMargin(self, id, scroll, r, scroll?.portBorder ?? 0) { return }
     let layer = boxEdgeContent(view).layer
     // Glyphs draw in the paragraph's own backing store, which ends at the same bounds.
     let boundsClipping =
@@ -652,6 +657,8 @@ extension SessionView {
   }
   func style(_ id: UInt32) {
     guard let snapshot = snapshot, let n = snapshot.node(id) else { return }
+    prepareLeafClip(self, id)
+    defer { applyLeafClip(self, id) }
     // Last, over all that the box paints.
     defer { scrollGroundHook(self, id) }
     defer { refreshDirectPaint(id) }
@@ -1144,3 +1151,13 @@ private func groupedColours(_: some UIView, _: UInt32, _: ExactScenePaint) -> (U
 @inline(__always) private func groupPaint(
   _: some UIView, _: CALayer, _: ExactSceneNode, _: ExactScenePaint
 ) -> Bool { false }
+
+@inline(__always) private func applyLeafClip(_: some UIView, _: UInt32) {}
+@inline(__always) private func leafClipContains(_: some UIView, _: CGPoint) -> Bool { true }
+@inline(__always) private func prepareLeafClip(_: some UIView, _: UInt32) {}
+
+@inline(__always) private func paintScrollMargin(
+  _: some UIView, _: UInt32, _: SceneScroll?, _: ExactSceneClipRect?, _: CGFloat
+) -> Bool { false }
+
+@inline(__always) private func inScrollMargin(_: some UIView, _: CGPoint) -> Bool { false }

@@ -24,15 +24,45 @@ fn seeked_names_the_unsupported_target_and_its_repair() {
 }
 
 #[test]
+fn a_check_without_a_host_names_the_hosts_that_it_left_out() {
+    let app = tempfile::tempdir().unwrap();
+    let write = |file: &str, text: &str| std::fs::write(app.path().join(file), text).unwrap();
+    write("app.contract", "component App:\n  view:\n    text \"Hi\"\n");
+    let next = |hosts: &str, args: &[&str]| {
+        let id = r#""app":{"id":"org.example.hosts","name":"Hosts"}"#;
+        write("app.json", &format!(r#"{{{id},"host":{{{hosts}}}}}"#));
+        let args: Vec<_> = args.iter().map(|arg| arg.to_string()).collect();
+        let out = crate::run(&args, app.path());
+        assert!(out.findings.is_empty(), "{:?}", out.findings);
+        out.next
+    };
+    let [left] = &next("", &["check"])[..] else {
+        panic!("one line names the hosts")
+    };
+    assert_eq!(left.argv, ["exact", "check", "web"]);
+    let all = "Not checked: ios, macos, android, web, linux, windows.";
+    assert!(left.why.starts_with(all), "{}", left.why);
+    let [left] = &next(r#""web":{},"android":{}"#, &["check"])[..] else {
+        panic!("one line names the hosts")
+    };
+    assert_eq!(left.argv, ["exact", "check", "ios"]);
+    assert!(
+        left.why
+            .starts_with("Not checked: ios, macos, linux, windows."),
+        "{}",
+        left.why
+    );
+    assert!(next("", &["check", "web"]).is_empty());
+}
+
+#[test]
 fn a_buffering_handler_gets_one_repair_on_each_unsupported_target() {
     let app = tempfile::tempdir().unwrap();
     let path = app.path().join("app.contract");
     for (host, element, event, key) in [
         ("ios", "video", "waiting", "handlers.audio-target"),
         ("android", "column", "waiting", "handlers.event.waiting"),
-        ("macos", "video", "waiting", "handlers.event.waiting"),
-        ("macos", "audio", "waiting", "node.Audio"),
-        ("macos", "audio", "playing", "node.Audio"),
+        ("macos", "video", "waiting", "handlers.audio-target"),
         ("macos", "column", "playing", "handlers.player-target"),
     ] {
         let source = format!(
@@ -45,7 +75,7 @@ fn a_buffering_handler_gets_one_repair_on_each_unsupported_target() {
         };
         assert_eq!(issue.actual.as_deref(), Some(key), "{issue:?}");
         assert_eq!(issue.range.as_ref().unwrap().line, 6);
-        if event == "waiting" && key != "node.Audio" {
+        if event == "waiting" {
             assert_eq!(issue.expected.as_deref(), Some(ios::AUDIO_BUFFER_HINT));
         }
     }

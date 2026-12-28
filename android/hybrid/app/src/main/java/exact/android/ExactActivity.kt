@@ -22,7 +22,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 // Load libraries, decode the plan and run layout and network work off the UI thread (LLP 1207 Q2).
-open class ExactActivity : ShareActivity() {
+open class ExactActivity : FileInputActivity() {
     // One FIFO for every owner result. A pending traversal can still draw a ready scene.
     private val presentations = presentationHandler(Looper.getMainLooper())
 
@@ -110,6 +110,7 @@ open class ExactActivity : ShareActivity() {
     } else null
     private val wallClock: WallClockSlot? =
         if (EXACT_WALL_CLOCK) wallClockHost(this, owner, { sessionHandle }, { nowMs() }) { drainOwner() } else null
+    private val widgets: WidgetSlot? = if (WIDGET_VALUES) widgetHost(this, ::readPlaced) else null
     private val liveUpdates: LiveUpdateSlot? =
         if (LIVE_UPDATES) liveUpdateHost(this, owner, { sessionHandle }, { nowMs() }) { drainOwner() } else null
 
@@ -149,6 +150,7 @@ open class ExactActivity : ShareActivity() {
         if (EXACT_LOCAL_CALLS) localCalls?.restoreRequests(savedInstanceState)
         if (EXACT_WALL_CLOCK) wallClock?.register()
         if (LIVE_UPDATES) liveUpdates?.listen()
+        if (WIDGET_VALUES) widgets?.listenForOffers()
         if (ORIENTATION_LOCK) bindOrientation { owner.scheduleDrain { drainOwner() } }
         if (WINDOW_REQUESTS) bindWindowRequests {
             ExactPredictiveBack.ENABLED && canvasView.predictiveBack?.isActive == true ||
@@ -504,6 +506,7 @@ open class ExactActivity : ShareActivity() {
             }
         }
         if (CANVAS_CAPTURE) captureCanvases()
+        if (SHOW_PICKER) readShowPicker()
         if (WEB_FRAMES) scene.videoTailHook = ExactFrameHost(rootLayout, scene, canvasView) { rev, id, gen, kind, value ->
             dispatchGestureCommitOnOwner(canvasView, rev, id, gen, kind, value)
         }
@@ -680,12 +683,14 @@ open class ExactActivity : ShareActivity() {
         deadlineWake.onResume()
         if (EXACT_WALL_CLOCK) wallClock?.onResume()
         if (LIVE_UPDATES) liveUpdates?.refresh()
-        if (WIDGET_VALUES) owner.execute { if (readPlacedWidgets(this, sessionHandle, nowMs())) drainOwner() }
+        if (WIDGET_VALUES) widgets?.refreshWidgets()
         if (DATE_PICKERS) namePickers()
         // The system can change the mode of a paused activity without onConfigurationChanged.
         requestTheme(isNightMode(resources.configuration), themeState.sampleFrom(this))
         syncAuthFenceAsync()
     }
+
+    private fun readPlaced() = owner.execute { if (readPlacedWidgets(this, sessionHandle, nowMs())) drainOwner() }
 
     override fun onWindowAttributesChanged(params: WindowManager.LayoutParams) {
         window.keepBarIcons { super.onWindowAttributesChanged(params) }
@@ -1129,12 +1134,9 @@ open class ExactActivity : ShareActivity() {
                                     val fields = if (sheet) dialogHost.topFields() else fieldHost
                                     commands.applyFieldCommands({ run, last ->
                                         run.revealOn(canvasView, sheetCanvas) { it.revealRows(run, last, inFront) }
-                                    }, { id, anchor, edge -> fields?.selectRange(id, anchor, edge) }) { id, blur ->
-                                        fields?.applyFieldCommand(id, blur)
-                                        if (KEY_SURFACES || SURFACE_KEYBOARD) {
-                                            (if (sheet) sheetCanvas else canvasView)?.commandKeys(id, blur)
-                                        }
-                                    }
+                                    }, { id, anchor, edge -> fields.inOrder(id) { fields?.selectRange(id, anchor, edge) } }, { id, blur ->
+                                        fields.moveFocus(if (sheet) sheetCanvas else canvasView, id, blur)
+                                    }) { id, words -> fields.inOrder(id) { fields?.formatField(id, words) } }
                                 } else {
                                     commands.revealOn(canvasView, sheetCanvas) { it.revealRows(commands, true, inFront) }
                                 }
@@ -1303,6 +1305,7 @@ open class ExactActivity : ShareActivity() {
         deadlineWake.onDestroy()
         if (EXACT_WALL_CLOCK) wallClock?.onDestroy()
         if (LIVE_UPDATES) liveUpdates?.retire()
+        if (WIDGET_VALUES) widgets?.retireWidgets()
         if (::dialogHost.isInitialized) dialogHost.onDestroy()
         // A view can still use a shared service as it goes. closeCalls closes the services.
         if (EXACT_NATIVE_VIEWS_ENABLED) nativeViewHost?.onDestroyNativeViewHost()
