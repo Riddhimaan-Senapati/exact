@@ -102,7 +102,63 @@ extension ExactMacAppDelegate {
     fills(from: 100)
     precondition(host.performAccessiblePress(plain))
     fills(from: 50)
-    range.resetForRecycle(newId: 42)
+    window.layoutIfNeeded()
+    func edges(_ expected: String) {
+      let texts = scene.order.map { scene.text($0) }
+      guard texts.contains("edges=\(expected)") else { fatalError("got \(texts)") }
+    }
+    edges("")
+    func mouse(_ type: NSEvent.EventType) -> NSEvent {
+      let knob = cell.knobRect(flipped: slider.isFlipped)
+      let point = slider.convert(NSPoint(x: knob.midX, y: knob.midY), to: nil)
+      return NSEvent.mouseEvent(
+        with: type, location: point, modifierFlags: [],
+        timestamp: ProcessInfo.processInfo.systemUptime,
+        windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+    }
+    precondition(range.setValueFromScript("50"))
+    NSApp.postEvent(mouse(.leftMouseUp), atStart: true)
+    slider.mouseDown(with: mouse(.leftMouseDown))
+    edges("DU")
+    let seek = scene.order.first { scene.name($0) == "Seek" }!
+    precondition(host.performAccessiblePress(seek))
+    check("2", 0)
+    func move(_ value: Double) {
+      slider.doubleValue = value
+      precondition(slider.sendAction(slider.action, to: slider.target))
+    }
+    range.trackDrag(mouse(.leftMouseDown)) {
+      move(4)
+      move(2)
+    }
+    edges("DUDIIU")
+    func counts(_ expected: String) {
+      let texts = scene.order.map { scene.text($0) }
+      guard texts.contains(expected) else { fatalError("expected \(expected), got \(texts)") }
+    }
+    counts("2/2 2/0")
+    range.trackDrag(mouse(.leftMouseDown)) {
+      move(4)
+      host.pointerInput.end(host)
+      move(5)
+    }
+    edges("DUDIIUDIC")
+    counts("2/2 3/0")
+    range.trackDrag(mouse(.leftMouseDown)) {
+      move(4)
+      precondition(host.performAccessiblePress(lock))
+    }
+    edges("DUDIIUDICDIC")
+    counts("2/2 4/0")
+    precondition(host.performAccessiblePress(lock))
+    range.trackDrag(mouse(.leftMouseDown)) { move(4) }
+    edges("DUDIIUDICDICDIUV")
+    counts("4/4 5/1")
+    range.trackDrag(mouse(.leftMouseDown)) {
+      range.resetForRecycle(newId: 42)
+      move(3)
+    }
+    edges("DUDIIUDICDICDIUVD")
     fills(from: 0)
     precondition(slider.altIncrementValue == 0)
   }

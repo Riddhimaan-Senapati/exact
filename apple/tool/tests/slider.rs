@@ -83,6 +83,8 @@ fn run_probe(host: &str, probe: &str, versions: &[(String, i32)]) {
             .arg(path.join("Scene.h"))
             .arg(path.join("Scene.swift"))
             .arg(here.join("../swift/RangeSteps.swift"))
+            .args((host == "Slider.swift").then(|| here.join("../swift/PointerInput.swift")))
+            .args((host == "Slider.swift").then(|| here.join("../pointer/PointerSamples.swift")))
             .arg(path.join(host))
             .arg(here.join("tests/slider").join(probe))
             .arg("-o")
@@ -131,6 +133,7 @@ fn slider_delivers_snapped_input_then_one_change() {
     let versions = [
         (source.clone(), 0),
         seed(&source, "send(.controlchange)", "send(.controlinput)", 42),
+        seed(&source, "    cancel()\n", "", 51),
         seed(&source, "#selector(cancel)", "#selector(end)", 47),
         seed(&source, "!matchesLastValue(next)", "next != lastValue", 46),
         seed(

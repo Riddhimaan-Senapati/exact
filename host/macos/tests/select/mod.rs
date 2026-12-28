@@ -137,10 +137,27 @@ fn range_actions_follow_the_authored_step() {
   state inputs = 0
   state changes = 0
   state saved = 100
+  state edges = ""
+  state low = 50
+  action seek:
+    low = 1
+    stride = "1"
+    level = 2
+    saved = 2
+    inputs = 0
+    changes = 0
+  action edge(e: string):
+    edges = edges + e
+    if e == "C":
+      level = saved
   action preview(next: number):
     level = next
     inputs = inputs + 1
+    if edges != "":
+      edges = edges + "I"
   action commit(next: number):
+    if edges != "":
+      edges = edges + "V"
     saved = next
     changes = changes + 1
   action setStep(next: string):
@@ -151,12 +168,14 @@ fn range_actions_follow_the_authored_step() {
     locked = !locked
   view:
     column:
-      input type="range" min=50 max=200 step=stride value=level input=preview change=commit disabled=locked -exact-enabled-max=available -exact-neutral-value=normal aria-label="Level" lang="fr" width=240 height=28
+      input type="range" min=low max=200 step=stride value=level pointerdown=edge("D") pointerup=edge("U") pointercancel=edge("C") input=preview change=commit disabled=locked -exact-enabled-max=available -exact-neutral-value=normal aria-label="Level" lang="fr" width=240 height=28
       button "Extend" press=extend aria-label="Extend"
       button "Refine" press=setStep("0.25") aria-label="Refine"
       button "Any step" press=setStep("any") aria-label="Any step"
       button "Lock" press=lock aria-label="Lock"
       button "Plain" press=setNormal("") aria-label="Plain"
+      button "Seek" press=seek aria-label="Seek"
+      text `edges=${edges}`
       text `${level}/${saved} ${inputs}/${changes}`
 "#,
     )

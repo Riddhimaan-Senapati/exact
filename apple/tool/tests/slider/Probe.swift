@@ -7,6 +7,14 @@ func sliderLimits(_ scene: Snapshot?, _ id: UInt32) -> (min: Float, max: Float)?
 }
 func linksSliderNeutral() -> Bool { true }
 
+typealias NativeTarget = ExactSceneTarget
+
+private final class Finger: UITouch {
+  var hit: UIView?
+  override var view: UIView? { hit }
+  override func preciseLocation(in view: UIView?) -> CGPoint { .zero }
+}
+
 final class Snapshot {
   var item = ExactSceneNode()
   var form = ExactSceneFormControl(node: 7, flags: 4, value: 4, min: 2, max: 9, step: 2)
@@ -16,6 +24,12 @@ final class Snapshot {
   var revision: UInt64 = 1
   func node(_ id: UInt32) -> ExactSceneNode? { id == 7 ? item : nil }
   func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
+    if table == .pointertarget {
+      var row = ExactScenePointerTarget()
+      row.down = 1
+      row.up = 1
+      return row as? T
+    }
     return id == 7 && table == .formcontrol ? form as? T : nil
   }
   func name(_ id: UInt32) -> String { "Level" }
@@ -37,7 +51,7 @@ final class SessionView: UIView {
   ) -> Bool {
     precondition(target.node == 7 && target.generation == snapshot?.item.generation)
     events.append(kind)
-    values.append(Float(value)!)
+    values.append(Float(value) ?? .nan)
     revisions.append(target.revision)
     return true
   }
@@ -107,6 +121,39 @@ struct Probe {
     fire(.touchCancel)
     precondition(host.events.count == beforeCancel + 2)
 
+    let finger = Finger()
+    finger.hit = slider
+    let event = UIEvent()
+    snap.form.value = 2
+    for cancel in [false, true] {
+      host.syncSliderFace(7)
+      let existing = Set(slider.gestureRecognizers ?? [])
+      applyPointer(host, snap, slider, 7, true)
+      let observer = slider.gestureRecognizers!.first { !existing.contains($0) }!
+      let start = host.events.count
+      observer.touchesBegan([finger], with: event)
+      fire(.touchDown)
+      slider.value = 4
+      fire(.valueChanged)
+      if cancel {
+        interruptPointer(host)
+      } else {
+        slider.value = 2
+        fire(.valueChanged)
+      }
+      observer.touchesEnded([finger], with: event)
+      fire(.touchUpInside)
+      let expected: [SceneNativeEvent] =
+        cancel
+        ? [.pointerdown, .controlinput, .pointercancel, .controlinput]
+        : [.pointerdown, .controlinput, .controlinput, .pointerup]
+      guard host.events[start...].elementsEqual(expected), slider.value == 2 else {
+        print("Expected \(expected), got \(host.events[start...]) at \(slider.value)")
+        exit(51)
+      }
+      detachPointer(slider)
+    }
+    snap.form.value = 4
     snap.valueText = "Low"
     host.syncSliderFace(7)
     precondition(slider.accessibilityValue == "Low")
