@@ -78,8 +78,7 @@ internal class ExactFieldHost(
         val selectionEnd: Int,
     )
 
-    /** In the order of their views, the lowest first. */
-    @JvmField internal val bindings: HashMap<Int, FieldBinding> = LinkedHashMap(4)
+    @JvmField internal val bindings = HashMap<Int, FieldBinding>(4)
     @JvmField internal var onPromptReturn: (() -> Unit)? = null
     @JvmField internal val savedFocusByScope = HashMap<Long, SavedFieldFocus>(4)
     private var predictiveBackFrame: ExactPredictiveBack.StackFrame? = null

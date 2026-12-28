@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.view.MotionEvent
+import android.view.View
 import android.view.View.MeasureSpec
 import exact.android.images.ImageStore
 import org.junit.Assert.assertEquals
@@ -167,6 +168,38 @@ class FieldOpacityTest {
             fields.sync(darkMode = false)
             assertEquals(0xFFFFCCCC.toInt(), picture(300, 40).getPixel(150, 20))
         }
+    }
+
+    /** The box of an editor covers what only the canvas paints, such as a border on one side. */
+    @Test fun anEditorShowsItsBoxOnlyOverAnother() {
+        page.addView(canvas)
+        activity.setContentView(page)
+        fun field(id: Int): ExactFieldHost.ExactEditText {
+            node(id, 0, KIND_FIELD).apply { flags = FLAG_EDITABLE or FLAG_FIELD_BARE; bgColor = Color.WHITE }
+            scene.roots += id
+            scene.editableIds.add(id)
+            fields.sync(darkMode = false)
+            return fields.bindings.getValue(id).view
+        }
+        // The newer view is the upper one, whatever its id.
+        val below = field(3)
+        val above = field(1)
+        fun box(change: () -> Unit): Int {
+            change()
+            fields.showBoxes()
+            return above.background.alpha
+        }
+        fun mirror(field: ExactFieldHost.ExactEditText) {
+            field.fieldScale = -1f
+            field.fieldScaleY = -1f
+        }
+        assertEquals("Over another", 255, box {})
+        assertEquals("Mirrored, the other is beside it", 0, box { mirror(below) })
+        assertEquals("Both mirrored", 255, box { mirror(above) })
+        assertEquals("The canvas draws the other in its scroller", 0, box { page.assignPort(below, 7) })
+        assertEquals("Both in the scroller", 255, box { page.assignPort(above, 7) })
+        assertEquals("The other is in a closed section", 0, box { below.visibility = View.GONE })
+        assertEquals("The lower one", 0, below.background.alpha)
     }
 
     /** A prompt shows the fields of a dialog alone, without the canvas. */
