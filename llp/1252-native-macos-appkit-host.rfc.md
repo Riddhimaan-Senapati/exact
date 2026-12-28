@@ -165,6 +165,7 @@ Change the edge or inset to anchor on the current display. To reuse the
 same settings, set `edge="free"` first. The other edges are `left`,
 `top` and `bottom`. The `route_panels` check grows the meter from 200 to
 300 points, checks the 12-point inset and releases it with a move notification.
+The capsule fills the panel. The check samples its center and right edge.
 
 The macOS CLI checks the SDK in `DEVELOPER_DIR`, then the selected developer directory
 when no override is set. An explicit selection takes precedence over the default Xcode bundle.

@@ -127,11 +127,15 @@ extension ExactMacAppDelegate {
     precondition(panel.frame.origin == dragged)
     precondition(panels() == [panel])
     child.layoutSubtreeIfNeeded()
+    until("expanded meter") {
+      child.testIds.contains { $0.value == "pill" && child.snapshot?.node($0.key)?.width == 300 }
+    }
     let bitmap = child.bitmapImageRepForCachingDisplay(in: child.bounds)!
     child.cacheDisplay(in: child.bounds, to: bitmap)
     precondition(bitmap.colorAt(x: 0, y: 0)!.alphaComponent == 0)
-    precondition(
-      bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 2)!.alphaComponent == 1)
+    for x in [bitmap.pixelsWide / 2, bitmap.pixelsWide - 4] {
+      precondition(bitmap.colorAt(x: x, y: bitmap.pixelsHigh / 2)!.alphaComponent == 1)
+    }
     let finish = child.testIds.first { $0.value == "finish" }!.key
     precondition(child.performAccessiblePress(finish))
     until("close") { !panel.isVisible && child.retired }
