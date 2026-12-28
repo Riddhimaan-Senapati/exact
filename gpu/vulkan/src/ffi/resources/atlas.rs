@@ -69,20 +69,24 @@ impl Context {
         }
         // SAFETY: The enabled sparse features and image limits cover this descriptor.
         // Maintenance4 reports the padded address range before creation. Older
-        // drivers only guarantee an upper bound for this format and usage.
+        // drivers report only a bound for the format, which can exceed the whole
+        // address space, so whole tiles decide whether the image fits.
         let (handle, mut needs, requirements, reservation) = unsafe {
-            let bytes = if let Some(query) = self.extensions.sparse_image {
+            let reservation = if let Some(query) = self.extensions.sparse_image {
                 let mut out = vk::MemoryRequirements2::default();
                 query(
                     self.raw.handle(),
                     &vk::DeviceImageMemoryRequirements::default().create_info(&info),
                     &mut out,
                 );
-                out.memory_requirements.size
+                self.sparse_space.reserve(out.memory_requirements.size)
             } else {
-                limits.max_resource_size
+                let tile = u64::from(tile.width) * u64::from(tile.height);
+                let least = count * tile * u64::from(desc.format.bytes_per_pixel());
+                self.sparse_space
+                    .reserve_between(least, limits.max_resource_size)
             };
-            let Some(reservation) = self.sparse_space.reserve(bytes) else {
+            let Some(reservation) = reservation else {
                 return Ok(Err(AtlasFallback::Allocation));
             };
             let handle = Owned::new(self.raw.create_image(&info, None)?, self);
