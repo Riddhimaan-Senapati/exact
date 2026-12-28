@@ -55,10 +55,10 @@ afterAll(async () => {
 });
 
 /** Opens the app with a server that holds each picture until `reply` names it. */
-async function open(more, run, reduced = false) {
+async function open(more, run, { reduced = false, contract = app(more), holds = true } = {}) {
   const dir = mkdtempSync(join(work, 'app-')), source = join(dir, 'app');
   mkdirSync(source);
-  writeFileSync(join(source, 'app.contract'), app(more));
+  writeFileSync(join(source, 'app.contract'), contract);
   writeFileSync(join(source, 'app.json'), '{"app":{"name":"Fade","id":"org.example.fade"}}');
   const site = join(dir, 'out');
   const build = Bun.spawnSync([webPublisher(process.env.EXACT_BIN), '--static-web', 'build', source, '--out', site]);
@@ -70,6 +70,7 @@ async function open(more, run, reduced = false) {
     if (!pathname.startsWith('/photos')) return new Response(Bun.file(join(site, pathname === '/' ? 'index.html' : pathname)));
     const name = pathname.slice('/photos'.length);
     asked.push(name);
+    if (!holds) return new Response(pictures['/small'], { headers: { 'content-type': 'image/svg+xml' } });
     return new Promise(answer => held.set(name, answer));
   } });
   const page = await browser.newPage();
@@ -80,9 +81,10 @@ async function open(more, run, reduced = false) {
   // The page counts as loaded only after its pictures.
   await page.goto(server.url.href, { waitUntil: 'domcontentloaded' });
   const box = page.getByTestId('photo');
-  const reply = async name => {
+  /** A browser may ask again for a picture that it must not store, so the script may not depend on a second reply. */
+  const reply = async (name, cache = 'no-store') => {
     await until(() => held.has(name), `request for ${name}`);
-    held.get(name)(new Response(pictures[name], { status: pictures[name] ? 200 : 404, headers: { 'content-type': 'image/svg+xml' } }));
+    held.get(name)(new Response(pictures[name], { status: pictures[name] ? 200 : 404, headers: { 'content-type': 'image/svg+xml', 'cache-control': cache } }));
     held.delete(name);
   };
   /** The colours of the image at these points, a quarter and three quarters across unless told otherwise. */
@@ -173,11 +175,12 @@ test('a picture without a stand-in fades in too', () => open(`${LONG} object-fit
   await at.reply('/photo');
   await at.half();
   await at.paints([[127, 127, 255], [127, 127, 191]]);
+  expect(at.asked).toEqual(['/photo']);
 }), 20000);
 
 test('a picture in memory has no stand-in and no fade', () => open(`${STAND_IN} ${LONG} object-fit="fill"`, async at => {
-  await at.reply('/small');
-  await at.reply('/photo');
+  await at.reply('/small', 'max-age=60');
+  await at.reply('/photo', 'max-age=60');
   await until(async () => await at.counts() === '1 loads, 0 errors', 'load');
   await at.press('toggle');
   await at.box.waitFor({ state: 'detached' });
@@ -194,7 +197,7 @@ test('Reduce Motion shows the picture without the fade', () => open(`${STAND_IN}
   await Bun.sleep(60);
   await at.reply('/photo');
   await at.paints([BLUE, NAVY]);
-}, true), 20000);
+}, { reduced: true }), 20000);
 
 test('a source that fails keeps the stand-in and reports it once', () => open(`${STAND_IN} fadeDuration=250 object-fit="fill"`, async at => {
   await at.reply('/small');
@@ -226,3 +229,16 @@ test('nothing of the stand-in stays behind a clear picture', () => open(`${STAND
   await at.reply('/clear');
   await at.paints([WHITE, NAVY]);
 }), 20000);
+
+test('a row far from the screen asks for neither picture', () => open('', async at => {
+  await until(() => at.asked.includes('/photo-0') && at.asked.includes('/small-0'), 'first row');
+  await Bun.sleep(300);
+  expect(at.asked.filter(name => name.endsWith('-199'))).toEqual([]);
+  await at.page.getByTestId('row-199').scrollIntoViewIfNeeded();
+  await until(() => at.asked.includes('/photo-199') && at.asked.includes('/small-199'), 'last row');
+}, { holds: false, contract: `component App:
+  view:
+    column:
+      for i in range(200) key=i:
+        image \`/photos/photo-\${i}\` placeholder=\`/photos/small-\${i}\` fadeDuration=250 width=100 height=100 alt="" testId=\`row-\${i}\`
+` }), 20000);

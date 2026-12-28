@@ -14,7 +14,7 @@ pub(crate) const SCRIPT: BoxScript = BoxScript {
         has_prop(plan, site, PropId::ImagePlaceholder) || has_prop(plan, site, PropId::FadeDuration)
     },
     added: "const images=new MutationObserver(find);images.observe(root,{childList:true,subtree:true,attributeFilter:['src','data-exact-image-placeholder']});",
-    ended: "images.disconnect();",
+    ended: "images.disconnect();near.disconnect();",
 };
 
 #[cfg(test)]

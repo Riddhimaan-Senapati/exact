@@ -6,8 +6,9 @@ const BLANK='url(data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAA
 // Firefox changes a background at once.
 const blends=CSS.supports('background-image',`-webkit-cross-fade(${BLANK},${BLANK},50%)`);
 const url=text=>text?`url(${JSON.stringify(text)})`:BLANK;
-// The background that covers what `object-fit` gives the picture. The second one only lets the
-// image's colour reach under its padding.
+// The background that covers what `object-fit` gives the picture. The second one is never seen: it
+// shares the request of the image while that runs, because later a browser can ask the server again
+// for a background. The last one only lets the image's colour reach under its padding.
 function backdrop(image,picture){
   const {objectFit,objectPosition,paddingLeft,paddingRight,paddingTop,paddingBottom}=getComputedStyle(image);
   const {naturalWidth:w,naturalHeight:h}=image;
@@ -15,12 +16,12 @@ function backdrop(image,picture){
   const high=image.clientHeight-parseFloat(paddingTop)-parseFloat(paddingBottom);
   const own=objectFit==='none'||objectFit==='scale-down'&&w<=wide&&h<=high;
   return {
-    backgroundImage:`${picture},${BLANK}`,
-    backgroundSize:objectFit==='fill'?'100% 100%':own&&w?`${w}px ${h}px`:objectFit==='cover'?'cover':'contain',
+    backgroundImage:`${picture},${url(image.src)},${BLANK}`,
+    backgroundSize:`${objectFit==='fill'?'100% 100%':own&&w?`${w}px ${h}px`:objectFit==='cover'?'cover':'contain'},0 0,auto`,
     backgroundPosition:objectPosition,
     backgroundRepeat:'no-repeat',
     backgroundOrigin:'content-box',
-    backgroundClip:'content-box,border-box'
+    backgroundClip:'content-box,content-box,border-box'
   };
 }
 const away={objectPosition:'-99999px 0'};
@@ -29,6 +30,10 @@ function hold(image,look){
   held.pause();
   return held;
 }
+// A background loads at once, so an image that the browser puts off waits here for its turn.
+const near=new IntersectionObserver(entries=>{
+  for(const {target,isIntersecting} of entries)if(isIntersecting){near.unobserve(target);start(target)}
+},{rootMargin:'50%'});
 function start(image){
   shown.get(image)?.abort();
   const end=new AbortController(),{signal}=end,asked=performance.now(),held=[];
@@ -37,14 +42,14 @@ function start(image){
   // The browser has the picture, or there is none to wait for.
   if(!image.getAttribute('src')||image.complete&&image.naturalWidth)return;
   const {exactImagePlaceholder:standIn,exactImageFade}=image.dataset,time=Math.max(0,+exactImageFade||0);
+  const fades=time&&!matchMedia('(prefers-reduced-motion:reduce)').matches&&(blends||!standIn);
   // Firefox writes the `alt` text over the background until the picture is there.
-  if(standIn)held.push(hold(image,{...backdrop(image,url(standIn)),color:'transparent'}));
+  if(standIn||fades)held.push(hold(image,{...backdrop(image,url(standIn)),...standIn&&{color:'transparent'}}));
   const failed=()=>{
     // The stand-in also takes the place of the browser's sign for a missing picture.
     if(standIn)held.push(hold(image,{content:url(standIn)}));
   };
   if(image.complete)return failed();
-  const fades=time&&!matchMedia('(prefers-reduced-motion:reduce)').matches&&(blends||!standIn);
   const veil=fades&&hold(image,away);
   if(veil)held.push(veil);
   image.addEventListener('error',failed,{signal,once:true});
@@ -56,7 +61,7 @@ function start(image){
     if(veil&&waited>=50){
       // The backdrop goes where the picture will be, so the picture has to be back.
       veil.cancel();
-      const from=backdrop(image,url(standIn)),to=backdrop(image,url(image.currentSrc));
+      const from=backdrop(image,url(standIn)),to=backdrop(image,url(image.src));
       const fade=image.animate(blends?[{...from,...away},{...to,...away}]:[{opacity:0},{opacity:getComputedStyle(image).opacity}],time);
       held.push(fade);
       await fade.finished.catch(()=>{});
@@ -69,7 +74,13 @@ function find(records){
     // A picture that is there has no more need of a stand-in.
     if(type==='attributes'&&(attributeName==='src'||!shown.get(target)?.signal.aborted))shown.delete(target);
   }
-  for(const image of root.querySelectorAll('img[data-exact-image-placeholder],img[data-exact-image-fade]'))if(!shown.has(image))start(image);
+  for(const image of root.querySelectorAll('img[data-exact-image-placeholder],img[data-exact-image-fade]')){
+    if(shown.has(image))continue;
+    if(image.loading==='lazy'&&!image.complete){
+      shown.set(image,new AbortController());
+      near.observe(image);
+    }else start(image);
+  }
 }
 /*added*/
 find();

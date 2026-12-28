@@ -54,8 +54,8 @@ HapticsStubKt.class
 HitSlopStubKt.class
 HoverLookStubKt.class
 ImageBlurStubKt.class
-ImageFadeStubKt.class
 ImageEventsStubKt.class
+ImageFadeStubKt.class
 InlineControlsStubKt.class
 InputEditTextStubKt.class
 InterestStubKt.class
