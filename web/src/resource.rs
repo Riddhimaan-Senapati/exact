@@ -354,7 +354,7 @@ impl<'a> NodeContext<'a> {
         if crate::css_sheet::anchor_scope(plan, node_id) {
             attrs.push("'data-exact-anchor-row':''".into());
         }
-        let mut scroll_frame = String::new();
+        let mut route_frame = String::new();
         let fixed = crate::css_sheet::fixed_context(plan, NodesId(id as u32));
         if !fixed.is_empty() {
             style_parts.static_css.push(quote(fixed));
@@ -597,7 +597,7 @@ impl<'a> NodeContext<'a> {
                         attrs.push(crate::head::attribute(plan, census, field, &value));
                     } else if inert_key {
                         if let Some(index) = crate::route_scroll::frame(plan, b.expr, scope) {
-                            scroll_frame = format!(",scrollFrame:items[{index}][0]");
+                            route_frame = format!(",scrollFrame:items[{index}][0]");
                         }
                         let value = keep(census, value)?;
                         let declared = sheets
@@ -622,14 +622,19 @@ impl<'a> NodeContext<'a> {
                             Some(id) => (id, "routeTop()[0]"),
                             None => (value.as_str(), outlet),
                         };
-                        if crate::routes::slide::names_page(plan, node_site)
+                        let report = plan.facts.worlds.reports_navigation();
+                        let visit_attribute = crate::routes::slide::names_page(plan, node_site)
                             || split::asks_over_loops(plan, node_site)
-                                && (!split || plan.route_splits.is_empty())
-                        {
+                                && (!split || plan.route_splits.is_empty());
+                        if report || visit_attribute {
                             // The key can be another text than the visit's id, such as its URL.
                             let entry = split::visit_entry(plan, scope, node.arm);
                             let id = entry.map_or_else(|| key.into(), |item| format!("{item}[0]"));
-                            attrs.push(format!("'data-exact-visit':{id}"));
+                            if visit_attribute {
+                                attrs.push(format!("'data-exact-visit':{id}"));
+                            } else {
+                                route_frame.push_str(&format!(",allocation:{id}"));
+                            }
                         }
                         let covered = format!("{key}!=={top}");
                         inert = format!(",inert:{covered}");
@@ -1159,7 +1164,7 @@ impl<'a> NodeContext<'a> {
                 props::artwork::namespace(namespace, &node, census.defer_art)
             });
             let row = format!(
-                "{{tag:'{tag}'{namespace_field}{},{fields},{content}{interaction}{event}{within}{inert}{split_row}{split_ask}{scroll_frame}{choice}{pins}{pin}{window}{focus}{media}{native_view}{editor}}}",
+                "{{tag:'{tag}'{namespace_field}{},{fields},{content}{interaction}{event}{within}{inert}{split_row}{split_ask}{route_frame}{choice}{pins}{pin}{window}{focus}{media}{native_view}{editor}}}",
                 ["", ",control:1", ",control:2"][control as usize]
             );
             let row = props::artwork::wrap(plan, &node, row);

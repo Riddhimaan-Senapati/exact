@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { join } from 'node:path';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { publishedPage, scriptIn, webPublisher, withBrowserApp, withDelayedWebModule, withWebModule } from './support/browser.mjs';
+import { publishedPage, scriptIn, until, webPublisher, withBrowserApp, withDelayedWebModule, withWebModule } from './support/browser.mjs';
 import { suiteBrowser } from '../../tools/browser/launch.mjs';
 
 test('an image-only page renders one error for a missing image after a live mount', async () => {
@@ -1375,3 +1375,108 @@ component App:
     expect(await page.locator('canvas').count()).toBe(0);
   });
 }, 30000);
+
+async function openReadingRoom(app, browser, fixture, measured) {
+  const manifest = {
+    app: {id: 'dev.example.placements', name: 'Reading desk'},
+    modules: ['app-sources'],
+    web_routes: {client_shell: true, ...(measured ? {report_visible_visits: true} : {})},
+  };
+  const seat = {id: "front-desk", interactive: true, width: 17};
+  const provider = measured ? '' : `
+    const seat = ${JSON.stringify(seat)};
+    globalThis.exact.surfaceRecord("exact.navigation", JSON.stringify({entries: [seat]}));`;
+  mkdirSync(join(app, 'modules/web'), {recursive: true});
+  writeFileSync(join(app, 'modules/web/index.mjs'), 'export function implementation() {' + provider + 'return {}}');
+  writeFileSync(join(app, 'app.json'), JSON.stringify(manifest));
+  copyFileSync(new URL(fixture, import.meta.url), join(app, 'app.contract'));
+  const page = await publishedPage(app, join(app, 'site'), browser);
+  const check = (panes, supplied = 'front-desk:true:17') => until(() => page.evaluate(({panes, measured, supplied}) => {
+    const get = id => document.querySelector('[data-testid="' + id + '"]');
+    const entries = [];
+    for (const [name, interactive] of Object.entries(panes)) {
+      const id = get(name + '-visit')?.textContent, width = get(name + '-pane')?.getBoundingClientRect().width;
+      if (!id || !width) return false;
+      entries.push([id, interactive, width].join(':'));
+    }
+    return get('allocations')?.textContent === (measured ? entries.join(',') : supplied);
+  }, {panes, measured, supplied}), (measured ? 'pane measurements' : 'host-supplied seat') + ' at ' + JSON.stringify(panes));
+  return {page, check, seat};
+}
+
+for (const measured of [false, true]) {
+  const title = measured ? 'the navigation record lists visible visits at their current widths' :
+    'a host keeps its navigation record when browser measurements are off';
+  test(title, () => withBrowserApp('placements', async (app, browser) => {
+    const {page, check, seat} = await openReadingRoom(app, browser, './support/route-allocations.contract', measured);
+    const resize = width => page.setViewportSize({width, height: 700});
+    await resize(393);
+    await check({home: true});
+    const supply = json => page.evaluate(json => globalThis.exact.surfaceRecord('exact.navigation', json), json);
+    await supply(null);
+    await check({home: true}, '');
+    await supply(JSON.stringify({entries: [seat]}));
+    await check({home: true});
+    const root = page.getByTestId('reading-pane');
+    for (const pixels of [1, 0, -1, 0, 1]) {
+      const height = await root.evaluate((root, pixels) => new Promise(resolve => {
+        const pane = root.querySelector('[data-testid="home-pane"]');
+        root.scrollTop = pane.offsetHeight - pixels;
+        const sample = new IntersectionObserver(([entry]) => {
+          sample.disconnect();
+          resolve(entry.intersectionRect.height);
+        });
+        sample.observe(pane);
+      }), pixels);
+      expect(height).toBe(Math.max(0, pixels));
+      await check(pixels > 0 ? {home: true} : {});
+    }
+    await root.evaluate(root => { root.scrollTop = 0; });
+    await page.getByTestId('open-detail').click();
+    await check({detail: true});
+    await resize(1220);
+    const ask = async (button, panes) => {
+      await page.getByTestId(button).click();
+      const dialog = page.getByRole('dialog', {name: 'Remove this bookmark?'});
+      await dialog.waitFor({state: 'visible'});
+      await check(panes);
+      await dialog.getByRole('button', {name: 'Keep bookmark'}).click();
+      await dialog.waitFor({state: 'hidden'});
+    };
+    await check({home: true, detail: true});
+    await ask('ask-in-detail', {home: false, detail: false});
+    await check({home: true, detail: true});
+    await resize(393);
+    await check({detail: true});
+    await page.getByTestId('open-sheet').click();
+    await check({detail: false, sheet: true});
+    await ask('ask-in-sheet', {detail: false, sheet: false});
+    await check({detail: false, sheet: true});
+    await page.getByTestId('open-reader').click();
+    await check({reader: true});
+    await page.getByTestId('close-reader').click();
+    await check({detail: false, sheet: true});
+    await page.getByRole('button', {name: 'Close'}).click();
+    await check({detail: true});
+    await page.getByTestId('go-back').click();
+    await check({home: true});
+  }), 30000);
+}
+
+test('a chapter keeps its visit ID and its settings dialog can take a click', () =>
+  withBrowserApp('chapter-settings', async (app, browser) => {
+    const {page, check} = await openReadingRoom(app, browser, './support/chapter-settings.contract', true);
+    await check({home: true});
+    await page.getByRole('button', {name: 'Settings'}).click();
+    await check({home: false, sheet: true});
+
+    // The native modal can receive clicks even though an ancestor is inert.
+    const [x, y, hit] = await page.getByTestId('close-sheet').evaluate(button => {
+      const rect = button.getBoundingClientRect(), x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
+      return [x, y, button.contains(document.elementFromPoint(x, y))];
+    });
+    expect(hit).toBe(true);
+    await page.mouse.click(x, y);
+    await page.getByTestId('sheet-pane').waitFor({state: 'hidden'});
+    await check({home: true});
+  }), 30000);
