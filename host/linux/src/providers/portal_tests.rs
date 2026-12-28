@@ -224,8 +224,10 @@ component App:
             capabilities: capabilities.clone(),
             ..Default::default()
         };
-        Services::start(plan, vec![package], grants, Some(root), Target::Linux).unwrap()
+        // A session bus and runtime directory suffice without HOME or XDG_DATA_HOME.
+        Services::start(plan, vec![package], grants, None, Target::Linux).unwrap()
     };
+    let root = &glib::user_runtime_dir().join("exact").join(&plan.app_id);
     let services = |package| serve(&plan, package);
     let failure = || {
         Package::with_reminders(&bytes, |package| {

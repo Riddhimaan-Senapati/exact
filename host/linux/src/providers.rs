@@ -531,13 +531,14 @@ impl Services {
             }
             let streams = schema.streams.iter().map(StreamDecl::call);
             schema.operations.extend(streams.collect::<Vec<_>>());
-            let data_dir = if schema.kind == exact_module_schema::ModuleKind::AppLocal {
-                let slug = exact_module_schema::local::slug(package)?;
-                app_dir.map(|dir| Arc::<Path>::from(dir.join("modules").join(slug)))
-            } else if package == NOTIFICATIONS {
-                app_dir.map(Arc::from)
-            } else {
-                None
+            let data_dir = match package.as_str() {
+                #[cfg(feature = "notifications")]
+                NOTIFICATIONS => Some(Arc::from(notifications::directory(&plan.app_id))),
+                _ if schema.kind == exact_module_schema::ModuleKind::AppLocal => {
+                    let slug = exact_module_schema::local::slug(package)?;
+                    app_dir.map(|dir| Arc::<Path>::from(dir.join("modules").join(slug)))
+                }
+                _ => None,
             };
             if workers.contains_key(package) {
                 return Err(format!("invalid module {package}"));

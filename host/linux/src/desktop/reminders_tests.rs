@@ -62,7 +62,7 @@ component App:
         let mut app = api::describe(&root, &plan, false).unwrap();
         app.id = format!("org.example.{name}");
         let token = glib::uuid_string_random().to_string();
-        let tickets = notifications::tickets(&data_dir(&app).unwrap());
+        let tickets = notifications::tickets(&notifications::directory(&app.id));
         fs::create_dir_all(&tickets).unwrap();
         if name == "notes" {
             seed(&tickets, 129, 60);
@@ -129,7 +129,7 @@ fn seeded_portable_launch_keeps_the_installed_copys_recent_tickets() {
     }
     let (_, requests) = unbounded();
     let receiver = Receiver {
-        directory: glib::user_data_dir().join("org.example.shared"),
+        directory: notifications::directory("org.example.shared"),
         requests,
         app: None,
         signal: None,

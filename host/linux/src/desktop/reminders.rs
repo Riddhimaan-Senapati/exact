@@ -29,7 +29,7 @@ impl Receiver {
         entry: &mut LaunchUrl,
         service: bool,
     ) -> Result<Option<Self>, String> {
-        let directory = data_dir(app)?;
+        let directory = notifications::directory(&app.id);
         let (send, requests) = unbounded();
         let mut receiver = Self {
             directory,
@@ -37,7 +37,7 @@ impl Receiver {
             app: None,
             signal: None,
         };
-        if notifications::installed(&receiver.directory) {
+        if notifications::installed_id(&receiver.directory).is_some() {
             let application = gio::Application::new(Some(&app.id), gio::ApplicationFlags::empty());
             let action = gio::SimpleAction::new("open-reminder", Some(glib::VariantTy::STRING));
             let open = send.clone();

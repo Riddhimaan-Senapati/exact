@@ -108,25 +108,20 @@ fn dock(ctx: &Context, count: u32) -> Result<(), String> {
         .map_err(failure)
 }
 
-pub(crate) fn installed(dir: &Path) -> bool {
-    let Some(id) = dir.file_name().and_then(|id| id.to_str()) else {
-        return false;
-    };
-    gio::DesktopAppInfo::new(&format!("{id}.desktop")).is_some_and(|app| {
-        app.boolean("DBusActivatable")
-            && std::env::current_exe()
-                .and_then(fs::canonicalize)
-                .is_ok_and(|exe| {
-                    fs::canonicalize(app.executable()).is_ok_and(|launcher| launcher == exe)
-                })
-    })
+pub(crate) fn installed_id(dir: &Path) -> Option<&str> {
+    let id = dir.file_name()?.to_str()?;
+    let app = gio::DesktopAppInfo::new(&format!("{id}.desktop"))?;
+    let exe = fs::canonicalize(std::env::current_exe().ok()?).ok()?;
+    (app.boolean("DBusActivatable") && fs::canonicalize(app.executable()).ok()? == exe)
+        .then_some(id)
+}
+
+pub(crate) fn directory(id: &str) -> PathBuf {
+    glib::user_runtime_dir().join("exact").join(id)
 }
 
 pub(crate) fn tickets(dir: &Path) -> PathBuf {
-    glib::user_runtime_dir()
-        .join("exact")
-        .join(dir.file_name().unwrap())
-        .join("reminders")
+    dir.join("reminders")
 }
 
 // A portable window can share the app id with an installed copy. Its live
@@ -201,7 +196,7 @@ impl Reminders {
         if let Some(bus) = &self.bus {
             return Ok(bus.clone());
         }
-        let Some(dir) = ctx.data_dir.as_deref().filter(|dir| installed(dir)) else {
+        let Some(id) = installed_id(ctx.data_dir()?) else {
             return gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)
                 .map_err(failure);
         };
@@ -217,7 +212,6 @@ impl Reminders {
             gio::Cancellable::NONE,
         )
         .map_err(failure)?;
-        let id = dir.file_name().unwrap().to_str().unwrap();
         bus.call_sync(
             Some(DESKTOP),
             PATH,
