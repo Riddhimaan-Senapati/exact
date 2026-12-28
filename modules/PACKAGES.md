@@ -2962,9 +2962,9 @@ such as this one.
 ```
 
 The worker shows the notification even with the page closed. A click
-focuses or opens the destination under the app's base URL. If the destination
-is missing or outside the app, the worker uses the app root and leaves
-`navigate` empty on both receipt and click.
+opens the destination under the app's base URL. The browser may open a new
+tab even if the app is already open. For a missing or external destination,
+the worker opens the app root and leaves `navigate` empty on receipt and click.
 
 In an open web page, import `PushEvent, pushEvents` and declare
 `resource alert = pushEvents() as shape PushEvent` as in

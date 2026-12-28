@@ -1162,7 +1162,11 @@ test("web push clicks open only destinations under the publication root", async 
   const self = {
     location: new URL("exact-pkg/notifications/push-worker.js", root),
     registration: {async showNotification(title, options) { shown = {title, ...options, close() {}}; }},
-    clients: {matchAll: async () => [], openWindow: async url => opened.push(url)},
+    clients: {
+      // After pushState, a tab can still report its original URL to the worker.
+      matchAll: async () => [root, root + "notes/3"].map(url => ({url, focus() { opened.push("other page"); }})),
+      openWindow: async url => opened.push(url),
+    },
     addEventListener(name, fn) { this[name] = fn; },
   };
   const source = readFileSync(join(ROOT, "modules/packages/notifications/web/push-worker.js"), "utf8");
@@ -1330,18 +1334,18 @@ test("published web push registers on demand and forwards receipt and click", as
         data: JSON.stringify({web_push: 8030, notification}),
       });
       await page.getByText("push Review", {exact: true}).waitFor();
+      await page.evaluate(() => history.pushState({}, "", "?editing=4"));
       const shown = await worker.evaluate(async () => {
         const note = self.shown ?? (await self.registration.getNotifications())[0];
-        // A synthetic click has no user activation to focus a window.
-        WindowClient.prototype.focus = async function () { self.focused = this.url; };
-        let done;
-        const click = Object.assign(new Event("notificationclick"), {
+        // A synthetic click has no user activation to open a window.
+        let opened, done;
+        self.clients.openWindow = async url => { opened = url; };
+        self.dispatchEvent(Object.assign(new Event("notificationclick"), {
           notification: self.shown ? {...note, close() {}} : note,
           waitUntil(job) { done = job; },
-        });
-        self.dispatchEvent(click);
+        }));
         await done;
-        return {title: note.title, body: note.body, tag: note.tag, data: note.data.data, navigate: self.focused};
+        return {title: note.title, body: note.body, tag: note.tag, data: note.data.data, navigate: opened};
       });
       expect(shown).toEqual(notification);
       await page.getByText("notificationclick Review", {exact: true}).waitFor();

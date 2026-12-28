@@ -38,12 +38,7 @@ self.addEventListener("notificationclick", event => {
   const {title, body, tag, data} = event.notification;
   const note = {title, body, tag, data: data?.data ?? null, navigate: destination(data?.navigate)};
   event.notification.close();
-  event.waitUntil((async () => {
-    publish("notificationclick", note, event.action);
-    const target = note.navigate || root.href;
-    const windows = await self.clients.matchAll({type: "window", includeUncontrolled: true});
-    const page = windows.find(client => client.url === target);
-    if (page) await page.focus();
-    else await self.clients.openWindow(target);
-  })());
+  publish("notificationclick", note, event.action);
+  // A window can still report the URL it loaded before the app changed routes.
+  event.waitUntil(self.clients.openWindow(note.navigate || root.href));
 });
