@@ -229,6 +229,8 @@ pub(super) struct Member {
     pub events: mpsc::Receiver<Action>,
     pub port: Port,
     pub kept: Rc<Cell<bool>>,
+    /// Set once the window closes, so that no request reuses it.
+    pub closing: Arc<AtomicBool>,
 }
 
 struct Entry {
@@ -248,19 +250,12 @@ impl Entry {
         let window = new_window(name);
         let (input, events) = mpsc::channel();
         let closing = Arc::new(AtomicBool::new(false));
-        let flag = closing.clone();
         let kept = Rc::new(Cell::new(false));
-        let asks = Rc::new(Cell::new(port.asks));
-        let (hides, open) = (kept.clone(), asks.clone());
-        window.connect_close_request(move |_| {
-            flag.store(!hides.get() && !open.get(), Ordering::Release);
-            glib::Propagation::Proceed
-        });
         let entry = Self {
             kept: kept.clone(),
             ticket: port.ticket.clone(),
-            closing,
-            asks,
+            closing: closing.clone(),
+            asks: Rc::new(Cell::new(port.asks)),
             window: window.clone(),
             input: input.clone(),
             url: port.url.clone(),
@@ -273,6 +268,7 @@ impl Entry {
                 events,
                 port,
                 kept,
+                closing,
             },
         )
     }
@@ -281,6 +277,14 @@ impl Entry {
         self.kept.set(false);
         self.asks.set(false);
         self.window.close();
+    }
+
+    /// Request a close as the title bar does, but never hide the window instead.
+    #[cfg(feature = "tray")]
+    fn quit(&self) {
+        let kept = self.kept.replace(false);
+        self.window.close();
+        self.kept.set(kept);
     }
 }
 
@@ -518,7 +522,7 @@ where
                 #[cfg(feature = "tray")]
                 Some(Event::Quit) => {
                     for entry in live.values() {
-                        let _ = entry.input.send(Action::RequestClose);
+                        entry.quit();
                     }
                 }
                 Some(Event::Stop) => {

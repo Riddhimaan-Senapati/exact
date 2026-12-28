@@ -561,7 +561,7 @@ impl Provider {
             Self::SendsCommands => "sends-commands-v5",
         };
         format!(
-            "linux-x86_64/gtk4-v20/{}/{:016x}/{:016x}/{flavor}",
+            "linux-x86_64/gtk4-v21/{}/{:016x}/{:016x}/{flavor}",
             env!("CARGO_PKG_VERSION"),
             exact_plan::FORMAT_DIGEST,
             exact_schema::SCHEMA_DIGEST
@@ -802,4 +802,45 @@ fn a_command_that_opens_a_picker_selects_the_window_that_runs_it() {
     let [(runs, protocol), (without, plain)] = windows;
     assert!(runs && protocol.contains("-picker"), "{protocol}");
     assert!(!without && !plain.contains("-picker"), "{plain}");
+}
+
+#[test]
+fn only_a_window_that_asks_admits_a_close_guard() {
+    let source = r#"component App:
+  action before:
+    preventDefault()
+  view:
+    column beforeunload=before:
+      text "Draft"
+"#;
+    let plan = contract::compile(source).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let app = crate::describe(root.path(), &plan, false).unwrap();
+    let refused = |change: &dyn Fn(&mut App)| {
+        let mut app = app.clone();
+        change(&mut app);
+        crate::admit::<false, true>(&mut app, &plan).unwrap_err() == BEFORE_UNLOAD_REFUSAL
+    };
+    assert!(refused(&|app| app.world = Some(crate::World::ChronoBounce)));
+    assert!(refused(&|app| {
+        app.regions = Some(crate::regions::Profile::Assistant)
+    }));
+    #[cfg(feature = "activities")]
+    assert!(refused(&|app| {
+        app.payload = Some(Payload::Activities(Vec::new()))
+    }));
+    for provider in [
+        Provider::Origin,
+        Provider::OriginCommands,
+        #[cfg(feature = "account")]
+        Provider::Account,
+        #[cfg(feature = "signed-live")]
+        Provider::Live,
+        #[cfg(feature = "activity-queries")]
+        Provider::ActivityQueries,
+        #[cfg(feature = "drawing-activities")]
+        Provider::DrawingActivities,
+    ] {
+        assert!(!provider.before_unload(), "{provider:?}");
+    }
 }

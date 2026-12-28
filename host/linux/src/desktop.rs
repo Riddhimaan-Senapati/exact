@@ -785,11 +785,18 @@ async fn session(
     #[cfg(feature = "world-trial")]
     let game = options.game;
     #[cfg(feature = "commands")]
-    let (window, input, events, port, kept) = match options.member {
-        Some(m) => (m.window, m.input, m.events, Some(m.port), m.kept),
+    let (window, input, events, port, kept, closing) = match options.member {
+        Some(m) => (
+            m.window,
+            m.input,
+            m.events,
+            Some(m.port),
+            m.kept,
+            Some(m.closing),
+        ),
         None => {
             let (input, events) = mpsc::channel();
-            (new_window(&name), input, events, None, Rc::default())
+            (new_window(&name), input, events, None, Rc::default(), None)
         }
     };
     #[cfg(not(feature = "commands"))]
@@ -949,6 +956,10 @@ async fn session(
     window.connect_close_request(move |_| {
         let shown = page.upgrade().is_some_and(|page| page.imp().first.get());
         if !(asks.get() && shown && tx.send(Action::RequestClose).is_ok()) {
+            #[cfg(feature = "commands")]
+            if let Some(closing) = &closing {
+                closing.store(true, std::sync::atomic::Ordering::Release);
+            }
             let _ = close.unbounded_send(Ok(()));
         }
         glib::Propagation::Stop

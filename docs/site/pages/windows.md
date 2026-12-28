@@ -104,7 +104,7 @@ component App:
         button "Close without saving" press=discard
 ```
 
-- Put the one listener on a root view outside any `if` or `for`. `exact check linux` refuses it elsewhere, and in an app with a collection, an account, reminders, live activities or a game.
+- Put the one listener on a root view outside any `if` or `for`. `exact check linux` refuses it elsewhere, and in an app with a collection, an account, reminders, live activities, signed updates, server regions or a game.
 - Hiding the window to a status item does not ask. If the app keeps a hidden window, the window comes back.
 - A sign-out that closes other windows does not ask them.
 - On the web, the browser [asks the person itself](../../@main/web/INTERACTIONS.md).

@@ -146,11 +146,7 @@ fn window(
     launch: impl FnOnce(text::Font, worker::Channels) -> Result<(), String> + Send + 'static,
 ) -> Result<(), String> {
     #[cfg(feature = "wayland-desktop")]
-    if options.direct_id.is_some()
-        && options.gesture.is_none()
-        && !options.before_unload.get()
-        && direct::requested(options.dev)
-    {
+    if options.direct_id.is_some() && options.gesture.is_none() && direct::requested(options.dev) {
         if let Some(display) = wayland_client::Connection::connect_to_env()
             .ok()
             .and_then(direct::prepare)

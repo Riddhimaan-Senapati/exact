@@ -556,6 +556,52 @@ fn seeded_quit_in_a_status_item_asks_before_unload() {
     });
 }
 
+#[cfg(feature = "origin")]
+#[test]
+#[ignore = "requires a GTK display and a session bus"]
+fn seeded_quit_closes_a_guarded_window_that_has_no_size_yet() {
+    let source = r#"routes nav:
+  home "/"
+component App:
+  state asked = 0
+  action before:
+    asked = asked + 1
+    preventDefault()
+  action open:
+    openWindow(path("home"), reuse=false)
+  action leave:
+    close()
+  view:
+    column beforeunload=before:
+      button -exact-menu="status" aria-label="Sessions" popovertarget="tools":
+        image "symbol:star-fill" width=16 height=16
+      column id="tools" popover="auto" role="menu":
+        button "Open" press=open popovertarget="tools" popovertargetaction="hide"
+      text `Asked ${asked}`
+      button "Leave" press=leave
+"#;
+    let plan = contract::compile(source).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let app = api::describe(root.path(), &plan, false).unwrap();
+    let operate = |context: &glib::MainContext| {
+        let mut panel = Panel::new(context);
+        panel.open();
+        // A hidden window gets no size.
+        on_gtk(|_| close_tests::window_tests::next_window(|window| window.set_visible(false)));
+        let windows = |n| move |_: &Panel| on_gtk(|_| Window::list_toplevels().len()) == n;
+        panel.click("Open");
+        panel.until("a second window", windows(2));
+        panel.rest();
+        panel.click("Quit");
+        panel.until("one window", windows(1));
+        panel.until("the handler", |_| on_gtk(|w| says(w, "Asked 1")));
+        press("Leave");
+    };
+    with_panel(operate, || {
+        windows::run::<false, _>(app, plan, LaunchUrl::default(), false, |_| Ok(())).unwrap();
+    });
+}
+
 #[test]
 fn seeded_the_page_leaves_a_status_item_to_the_panel() {
     let plan = contract::compile(APP).unwrap();
