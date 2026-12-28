@@ -670,10 +670,10 @@ component Price:
       text text-decoration="underline light-dark(#245c46, #7fd1ae)":
         text "Free delivery "
         text "this week" font-weight=600
-      text "$48" color="LabelColor" text-decoration="line-through #c0392b"
+      text "$48" color="LabelColor" text-decoration="line-through light-dark(#c0392b, #ff8a7a)"
 ```
 
-`text-decoration-color` sets the colour alone, for example from state: `text-decoration-color=(late ? "#c0392b" : "currentcolor")`. Without a colour, or with `currentcolor`, the line has the colour of the letters. Both take a token from a theme, and the line changes with the colour scheme.
+`text-decoration-color` sets the colour alone, for example from state: `text-decoration-color=(late ? "light-dark(#c0392b, #ff8a7a)" : "currentcolor")`. Without a colour, or with `currentcolor`, the line has the colour of the letters. Both take a token from a theme, and the line changes with the colour scheme.
 
 An inner `text` stands on the line of the `text` around it, in that line's colour. A link in it keeps its own underline.
 
@@ -1065,7 +1065,7 @@ These apps pass `exact check` on the web, iOS, Android, macOS and Linux. iOS 26 
 
 On the web, set `background-color` on the app's full-width root to extend it behind the iPhone status bar, below a short page and into the area revealed by overscrolling. Use an opaque color in both light and dark mode. If the color is dark in both modes, also set `color-scheme="dark"` there: colors that you leave unset, such as a link's, follow the scheme and not the background. A background on an inset or rounded panel or on an individual route stays inside it. If a media query controls the root’s background or width, the background also stays inside the root.
 
-An iPhone or iPad app also continues the root's opaque, square-cornered background behind the status bar and the home indicator. Without one, those strips show the system's background, white or black.
+An iPhone or iPad app also continues the root's background behind the status bar and the home indicator. The background must be opaque with square corners, and the root must cover the screen. On the same conditions, a [`background-color` on a route's outer element](navigation.md#hide-the-bar-or-make-it-clear) takes the place of the root's, except on a `fullscreen` route. Without either, those strips show the system's background, white or black.
 
 ## Foldables
 

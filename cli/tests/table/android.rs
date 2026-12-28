@@ -997,14 +997,12 @@ fn a_line_colour_is_admitted_or_refused_by_host() {
         }
         for host in ["ios", "macos", "windows"] {
             let out = run_app(&format!("exact check {host}"), &source);
-            let refused = (out.findings.iter()).find(|f| {
-                f.id.contains("text_decoration_color")
-                    || f.message.contains("text-decoration-color")
-            });
-            let refused = refused.unwrap_or_else(|| panic!("{host}: {:?}", out.findings));
+            assert_ne!(out.exit_code, 0, "{host}");
+            let repair = "the line in the text's own colour";
             assert!(
-                format!("{refused:?}").contains("the line in the text's own colour"),
-                "{host}: {refused:?}"
+                (out.findings.iter()).any(|f| format!("{f:?}").contains(repair)),
+                "{host}: {:?}",
+                out.findings
             );
         }
     }
