@@ -1,6 +1,6 @@
 //! The delegate pins one generation for all windows, including the embedded fallback.
 
-use exact_apple_tool::swift_sources;
+use exact_apple_tool::{build::delivery, swift_sources};
 
 /// Selection flags that shape the build or the window, not what a plan can call. `styled_measure`
 /// follows the archive choice that the core flags already name. A native store or data actor
@@ -11,7 +11,8 @@ const BUILD_ONLY: &str =
 
 /// The final selection's features that a delivered plan can need, the engine's native tables,
 /// which the core link emits only for a build with native hints, and the files that the plan's
-/// numbers point into: drawings come from the release, the font table has to be the installed one.
+/// numbers point into: drawings come from the release, the font table and the route settings have
+/// to be the installed ones.
 pub(crate) fn host_features(
     selected: &super::SelectedPlan,
     plan: &exact_plan::Plan,
@@ -30,12 +31,32 @@ pub(crate) fn host_features(
         .custom_fonts
         .then(|| exact_core_link::serialize_custom_font_stacks(plan));
     let fonts = fonts.flatten();
+    let routes = numbered_settings(selected);
+    let routes = delivery::table_name("routes#", &routes);
     linked
         .map(str::to_owned)
         .chain(bits.map(|bit| format!("tables.{bit}")))
         .chain(vectors)
-        .chain(fonts.map(|table| exact_apple_tool::build::delivery::font_table(&table)))
+        .chain(fonts.map(|table| delivery::font_table(&table)))
+        .chain(routes)
         .collect()
+}
+
+/// The settings that the build writes into the app by route number, one a line. An update cannot
+/// change them.
+fn numbered_settings(selected: &super::SelectedPlan) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    for split in &selected.route_dividers {
+        let _ = writeln!(out, "split {split:?}");
+    }
+    for height in &selected.route_heights {
+        let _ = writeln!(out, "height {height:?}");
+    }
+    for width in &selected.form_widths {
+        let _ = writeln!(out, "width {width:?}");
+    }
+    out
 }
 
 /// Adds the final selection to the bundled `delivery.json`.
@@ -48,15 +69,8 @@ pub(crate) fn record_host(
 ) -> Result<Option<Vec<u8>>, String> {
     let linked = host_features(selected, plan);
     let names = linked.iter().map(String::as_str);
-    let record = |json: Vec<u8>| {
-        exact_apple_tool::build::delivery::record_mac_host(
-            &json,
-            names,
-            bundle,
-            (plan, bytes),
-            vectors,
-        )
-    };
+    let record =
+        |json: Vec<u8>| delivery::record_mac_host(&json, names, bundle, (plan, bytes), vectors);
     let recorded = bootstrap.map(record).transpose();
     recorded.map_err(|e| format!("record Mac host features: {e:?}"))
 }
@@ -177,4 +191,50 @@ component App:
             required
         );
     }
+}
+
+#[test]
+fn an_update_names_the_route_settings_that_the_app_holds_by_number() {
+    let name = |source: &str| {
+        let plan = contract::compile(source).unwrap();
+        let config = crate::MacosAppConfig::defaults_for("mail");
+        let selected = crate::select::select_for_plan(&plan, &config, true);
+        let features = host_features(&selected, &plan);
+        features
+            .into_iter()
+            .find(|name| name.starts_with("routes#"))
+    };
+    let sheets = include_str!("../tests/mail/route-heights.contract");
+    let split = r#"routes nav:
+  home "/" split Home width=240 minWidth=600 minPane=200 maxPane=300:
+    item "/item"
+component App:
+  view:
+    main:
+      outlet
+component Home:
+  view:
+    text "Home"
+"#;
+    for (source, setting) in [
+        (sheets, "width=640"),
+        (sheets, "fit-content"),
+        (split, "maxPane=300"),
+    ] {
+        let installed = name(source);
+        assert!(installed.is_some());
+        let changed = setting.replace("640", "650").replace("300", "310");
+        let changed = changed.replace("fit-content", "50%");
+        let edited = source.replacen(setting, &changed, 1);
+        assert_ne!(installed, name(&edited), "{setting}");
+        let above = source.replacen("  home", "  first \"/first\"\n  home", 1);
+        assert_ne!(installed, name(&above));
+        let below = source.replacen("component App:", "  last \"/last\"\ncomponent App:", 1);
+        assert_eq!(installed, name(&below));
+        let text = source.replacen("text \"Home\"", "text \"New\"", 1);
+        let text = text.replacen("text \"Open\"", "text \"New\"", 1);
+        assert_ne!(source, text);
+        assert_eq!(installed, name(&text));
+    }
+    assert_eq!(name("component App:\n  view:\n    text \"Hello\"\n"), None);
 }

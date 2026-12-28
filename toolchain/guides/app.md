@@ -237,6 +237,9 @@ The list can also hold these names, which start with `host.ios.v1.`:
   `font-family` lists. An update cannot bring fonts, so the installed app
   refuses an update with another list and keeps its current release. Ship a
   new binary for new fonts.
+- `host.ios.v1.routes#<sha256>`, for an app with split widths, or with sheet
+  stops, sizes or options. See
+  [values that an update cannot change](#values-that-an-update-cannot-change).
 - `host.ios.v1.widget:<kind>#<sha256>`, for each entry of `widgets`. An
   update cannot bring a widget, so the installed app takes only updates with
   the same widgets, for example not one with
@@ -250,8 +253,8 @@ binary once to update them.
 
 `exact push --check` refuses an iOS candidate whose `vectors.bin` is not the
 file of its plan. It also refuses one that leaves out a name its plan needs,
-unless its drawings and font lists have the same numbers as in the
-`--recovery` release. You can leave a name out in that case to reach a
+unless its drawings, font lists and route settings have the same numbers as
+in the `--recovery` release. You can leave a name out in that case to reach a
 binary without it. Such a binary keeps the drawings it was built with, so
 pass the snapshot of its embedded generation as `--recovery`, also for a
 later update. The check reads `hello.plan` only, so compare the parts of an
@@ -290,10 +293,10 @@ installed app still checks other engine tables, such as expressions and
 properties, when it opens the plan, and returns to the last good release
 after two failed launches. An app with its own `font-family` lists names
 the digest of its font table, so it refuses an update with another one. The
-check does not cover the route and canvas [values that the build writes
-into the app without checking](#values-that-an-update-cannot-change). A Mac
-app whose build recorded no features refuses every update that lists them,
-and one that keeps its drawings in the app refuses an update with drawings
+list also names the digest of the [route
+settings](#values-that-an-update-cannot-change). The check does not cover
+which world a `canvas` shows. A Mac app whose build recorded no features
+refuses every update that lists them, and one that keeps its drawings in the app refuses an update with drawings
 (`capability host.macos.v1.vectors-file`). Give both a new executable. A
 candidate built with [`host.macos.updates`](#let-updates-use-new-expressions)
 lists `host.macos.v1.core.any_expression`, so build it without the setting
@@ -351,15 +354,28 @@ every earlier one, and waits for a higher sequence.
 
 ### Values that an update cannot change
 
-An iOS or Mac build writes some values into the app under the number of a
-route or element, and the installed app does not check them:
+An iOS or Mac build writes the split widths, sheet stops, sheet sizes and
+sheet options of a route into the app under the number of the route. On iOS, a
+page that sets its own `detents` has them under its place in the app.
+`linked_capabilities` names the digest of these settings, as
+`host.ios.v1.routes#<sha256>` or `host.macos.v1.routes#<sha256>`. The
+installed app refuses an update with other settings or numbers, with `route
+settings, which only a new binary can change`, and keeps its current release.
+Ship a new binary for an update that does one of these:
 
-- the split widths, sheet stops, sheet heights and sheet options of a route
-- which world a `canvas` shows, in an app with worlds
+- changes, adds or removes such a setting
+- adds or removes a route above a route that has one
+- adds or removes an element above a page that sets its own `detents`
 
-Ship a new binary for an update that changes one of these, adds or removes a
-route above a route that has one, or adds or removes an element above such a
-`canvas`.
+A new route below them, or a new text on a screen, needs no new binary. A
+binary from a build that did not record the name refuses an update that lists
+it, and a binary that has the name refuses one that leaves it out. Ship a new
+binary once to update such an app.
+
+The build also writes which world a `canvas` shows under the place of the
+`canvas` in the app, and the installed app does not check it. In an app with
+worlds, ship a new binary for an update that adds or removes an element above
+a `canvas`.
 
 An iOS or Mac build also records these `app.json` settings in
 `linked_capabilities` under `exact.module.v1.`, even for an app without a
