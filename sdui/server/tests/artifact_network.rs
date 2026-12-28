@@ -1,6 +1,6 @@
 //! Opens the artifact sheet of each mobile host on a simulator or an emulator. A document in it must
 //! not reach a server on the same device (`LLP 1020` §2), and the app hears only the document's own
-//! texts, within their limits (`LLP 1020` §3).
+//! texts, within their limits (`LLP 1020` §3). On Android they are events that follow a tap.
 
 use std::fs;
 use std::path::Path;
@@ -41,7 +41,7 @@ xcrun simctl install "$device" Sheet.app
 xcrun simctl launch --console "$device" com.exact.artifactsheet || true
 "#;
 
-/// `KOTLIN` or `JAVA` makes `classes.dex`, `stubs.c` and `$activity` between these two parts.
+/// `KOTLIN` or `JAVA` makes `classes.dex`, the host library and `$activity` between these two parts.
 const ANDROID_TOOLS: &str = r#"
 newest() { printf '%s\n' "$@" | sort -V | tail -1; }
 unavailable() { echo "The Android sheet cannot run here (exit 77): $1" >&2; exit 77; }
@@ -53,9 +53,11 @@ platform=$(newest "$ANDROID_HOME"/platforms/*)/android.jar
 adb get-state > /dev/null || unavailable "name one online device in EXACT_ANDROID_SERIAL"
 clang=$(newest "$ANDROID_HOME"/ndk/*/toolchains/llvm/prebuilt/*/bin/aarch64-linux-android26-clang)
 [ -f "$clang" ] || unavailable "it needs the Android NDK"
+library=lib/arm64-v8a/libsdui_android.so
+mkdir -p lib/arm64-v8a
 "#;
 
-/// The bridge in the package that an app uses.
+/// The bridge in the package that an app uses, with the host library that checks its events.
 const KOTLIN: &str = r#"
 cache=$HOME/.gradle/caches/modules-2/files-2.1
 webkit=$(newest "$cache"/androidx.webkit/webkit/*/*/*.aar)
@@ -75,15 +77,34 @@ kotlin() {
 }
 cat > dialog.kt <<'KOTLIN'
 package com.google.android.material.bottomsheet
-open class BottomSheetDialog(context: android.content.Context) : android.app.Dialog(context)
+/** Fills the window, so that a tap finds the document, and lets the test find the sheet. */
+open class BottomSheetDialog(context: android.content.Context) : android.app.Dialog(context) {
+    lateinit var web: android.webkit.WebView
+    override fun setContentView(view: android.view.View) {
+        super.setContentView(view)
+        window!!.setLayout(-1, -1)
+        web = view as android.webkit.WebView
+        opened += this
+    }
+    companion object {
+        val opened = java.util.concurrent.CopyOnWriteArrayList<BottomSheetDialog>()
+    }
+}
 KOTLIN
 kotlin -no-stdlib -no-reflect -jvm-target 11 -d sheet.jar \
   -cp "$platform:classes.jar:$kotlin_stdlib:$nullness" \
   bridge.kt dialog.kt "$root/sdui/android/ArtifactSheetTests.kt"
 d8 --min-api 26 --lib "$platform" --output . sheet.jar classes.jar "$kotlin_stdlib"
 activity=dev.exact.sdui.ArtifactSheetTests
-sed -n 's/.*external fun \(native[A-Za-z0-9]*\)(.*/long Java_dev_exact_sdui_ExactSduiBridge_\1(void) { return 1; }/p' \
-  bridge.kt > stubs.c
+# The folder selects the toolchain.
+android_rust() { (cd "$root" && "$@" --target aarch64-linux-android); }
+[ -d "$(android_rust rustc --print target-libdir)" ] \
+  || unavailable "it needs the Rust target aarch64-linux-android"
+target=$root/target/sdui-demo-android/rust-target
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$clang
+android_rust cargo build --locked --release -p exact-sdui-host --example sdui_android \
+  --target-dir "$target"
+cp "$target/aarch64-linux-android/release/examples/libsdui_android.so" "$library"
 "#;
 
 /// The bridge of the demo app, which that app compiles with `javac` alone.
@@ -98,11 +119,10 @@ activity=dev.exact.sdui.SheetTests
 sed -n 's/.* static native .* \(native[A-Za-z0-9]*\)(.*/static long \1_calls; long Java_dev_exact_sdui_ExactSduiBridge_\1(void) { return ++\1_calls; }/p' \
   bridge.java > stubs.c
 echo 'long Java_dev_exact_sdui_SheetTests_dismissals(void) { return nativeDismissArtifactSheet_calls; }' >> stubs.c
+"$clang" -shared -o "$library" stubs.c
 "#;
 
 const ANDROID_RUN: &str = r#"
-mkdir -p lib/arm64-v8a
-"$clang" -shared -o lib/arm64-v8a/libsdui_android.so stubs.c
 cat > AndroidManifest.xml <<XML
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.exact.artifactsheet">
   <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
@@ -283,11 +303,15 @@ fn seeded_a_document_in_the_android_sheet_reaches_no_network() {
             (" allow-forms", "", "did not run"),
             (trusted, "", "a call inside a child"),
             ("isMainFrame && ", "", "heard by the app"),
-            ("if (count <= 64)", "", "heard 202 texts"),
+            ("if (count <= 64)", "", "\"late\""),
+            // Without a tap, the document speaks when it opens.
+            ("text, webView.tapped)", "text, true)", "\"early\""),
+            ("webView.tapped = false", "", "\"ran\",\"payload\":{}}, {"),
+            ("if (presses) tapped = true", "", "Enter does not count"),
             (
                 "if (activeSheet !== sheet) return",
                 "",
-                "a closed sheet still speaks",
+                "a closed sheet stays open",
             ),
             // Without the default policy, `innerHTML` throws.
             (

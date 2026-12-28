@@ -46,8 +46,10 @@ The Android command also opens sheets through the Java bridge of the demo app an
 
 ## 3. Typed Bridge, Chrome, and Bounds
 
-- In the iOS and Android sheets the document calls `window.exactArtifactBridge.postMessage(text)`. The app hears a string of at most 4096 UTF-8 bytes from the main frame, and at most 64 texts a second. The count starts again with the first text after each second. The host drops the others without an error. A text from a closed sheet does not reach the next one's action.
-- Outbound events cross a single typed `WidgetEvent(action, payload)` channel capped at **≤ 4 KiB**, schema-validated, rate-limited, and strictly requiring a host-verified user activation gesture. The two sheets check neither the schema nor a gesture yet, so the app checks each text itself.
+- In the iOS and Android sheets the document calls `window.exactArtifactBridge.postMessage(text)`. The host takes a string of at most 4096 UTF-8 bytes from the main frame, and at most 64 texts a second. The count starts again with the first text after each second. The host drops the others without an error. A text from a closed sheet does not reach the next one's action.
+- Outbound events cross a single typed `WidgetEvent(action, payload)` channel capped at **≤ 4 KiB**, schema-validated, rate-limited, and strictly requiring a host-verified user activation gesture. The document writes it as a JSON object with two fields, `{"action": text, "payload": object}`.
+- The Android sheet gives the app such a text unchanged, once for each gesture. The host library refuses another shape, a repeated or unknown field, and an action that `registerAction` does not name. The sheet writes the reason to the log. A gesture is a single tap, Enter or the space bar, or a click of an accessibility service. The host sees it on the `WebView` itself, because the document can change what a script reads in its own world. It counts for five seconds, as in Chromium. A refused text does not use it up.
+- The iOS sheet checks neither the shape nor a gesture yet, so an iOS app checks each text itself.
 - Hosts inject only resolved Forma CSS custom properties (`--forma-*`, refusing `url(...)`, `@import`, and non-token strings) and zero host credentials or tokens.
 - Embedded frames clamp height to **≤ 60% of viewport height**, debounce resize messages to suppress unbounded resize loops, and display visible host attribution chrome.
 

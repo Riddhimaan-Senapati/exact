@@ -39,16 +39,33 @@ Put nothing secret in an artifact on the web or on Android.
 In the iOS and Android sheets an artifact has no cookies and no storage, and
 its scripts cannot reach into an `iframe` that it creates.
 
-In both sheets an artifact can send your app a text:
+In both sheets an artifact can send your app an event, as JSON with an `action`
+and an object as its `payload`:
 
 ```js
-exactArtifactBridge.postMessage(JSON.stringify({ action: "checkpoint" }))
+button.onclick = () =>
+  exactArtifactBridge.postMessage(JSON.stringify({ action: "checkpoint", payload: { step: 2 } }))
 ```
 
-Your app gets texts of at most 4 KiB, up to 64 a second. The sheet drops
-anything else, and whatever an `iframe` in the artifact sends. An artifact can
-send without a tap, and the host does not check that the text is JSON. Check it
-in your app before you use it. The demo's Android app has no such call.
+On Android, name each action in your app before you open the sheet:
+
+```kotlin
+bridge.registerAction("checkpoint")
+```
+
+A sheet takes texts of at most 4 KiB, up to 64 a second. It drops anything else,
+and whatever an `iframe` in the artifact sends. What else it checks differs:
+
+- On Android, your app gets one event for each tap, within five seconds of it.
+  Enter, the space bar and a screen reader's click count as a tap. The sheet
+  drops plain text, JSON of another shape and an action that you did not name,
+  and writes the reason to the log. If your artifacts send such texts, or send
+  when they load or from a timer, change them to the form above.
+- On iOS, your app gets every text, also without a tap. Check in your app that it
+  is an event before you use it.
+
+An event is still the word of a page that you did not write. Check its `payload`
+on both. The demo's Android app has no such call.
 
 With a version of Android System WebView that is too old to remove WebRTC, the
 Android sheet does not open the artifact. It asks for an update of WebView.

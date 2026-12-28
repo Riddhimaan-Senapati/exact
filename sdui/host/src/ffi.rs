@@ -14,7 +14,7 @@ use crate::runtime::{
 use crate::scene_project::{push_json_str, ProjectedScene};
 use crate::slot_delta::RecordedScene;
 use exact_core::sub_arena::{SubArenaId, SubArenaProfile, SubArenaQuota};
-use exact_pkg_webview::artifact_jail::{ArtifactSessionController, SheetDetent};
+use exact_pkg_webview::artifact_jail::{ArtifactJailError, ArtifactSessionController, SheetDetent};
 use exact_sdui_wire::{encode_length_prefixed_event, ScalarValue, WireError, MAX_STRING_BYTES};
 use std::cell::OnceCell;
 use std::collections::btree_map::Entry;
@@ -88,6 +88,17 @@ impl ExactSduiHost {
         self.host
             .arenas
             .set_poison_ledger(Box::new(FilePoisonLedger::new(path)));
+    }
+
+    /// Whether the app may hear a text of the open artifact (`LLP 1020` §3).
+    pub fn receive_artifact_event(&self, text: &str, user_gesture: bool) -> i32 {
+        match self.artifact_ctl.receive_widget_event(text, user_gesture) {
+            Ok(()) => SDUI_OK,
+            Err(ArtifactJailError::MissingUserGesture) => SDUI_ERR_PROFILE_MISMATCH,
+            Err(ArtifactJailError::DisallowedAction(_)) => SDUI_ERR_INVALID_ARG,
+            Err(ArtifactJailError::PayloadTooLarge) => SDUI_ERR_BUDGET_EXCEEDED,
+            Err(_) => SDUI_ERR_INVALID_DATA,
+        }
     }
 
     fn record_projection_owned(&mut self, arena_id: u32, texts: &[String], scene: ProjectedScene) {

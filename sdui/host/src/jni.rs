@@ -498,6 +498,15 @@ pub unsafe fn dismiss_artifact_sheet(raw: jlong) -> jint {
 
 /// # Safety
 /// `raw` must be an active handle returned by [`create_host`].
+pub unsafe fn receive_artifact_event(raw: jlong, text: &str, user_gesture: jboolean) -> jint {
+    let Some(ptr) = handle_from_jlong(raw) else {
+        return SDUI_ERR_INVALID_ARG;
+    };
+    unsafe { &*ptr }.receive_artifact_event(text, user_gesture)
+}
+
+/// # Safety
+/// `raw` must be an active handle returned by [`create_host`].
 pub unsafe fn copy_last_texts_bytes(raw: jlong) -> Option<Vec<u8>> {
     let ptr = handle_from_jlong(raw)?.cast_const();
     copy_sized(|out_ptr, out_cap, out_len| unsafe {
@@ -808,6 +817,13 @@ macro_rules! android_sdui_jni {
                 Ok(unsafe { dismiss_artifact_sheet(handle) })
             });
 
+            $crate::android_sdui_jni!(@entry Java_dev_exact_sdui_ExactSduiBridge_nativeReceiveArtifactEvent(
+                env, handle: jlong, text: JString<'frame>, user_gesture: jboolean
+            ) -> jint {
+                let text = text.try_to_string(env)?;
+                Ok(unsafe { receive_artifact_event(handle, &text, user_gesture) })
+            });
+
             $crate::android_sdui_jni!(@entry Java_dev_exact_sdui_ExactSduiBridge_nativeCopyLastTextsJson(
                 env, handle: jlong
             ) -> jbyteArray {
@@ -859,8 +875,9 @@ macro_rules! android_sdui_jni {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ffi::{SDUI_ERR_BUDGET_EXCEEDED, SDUI_ERR_INVALID_DATA, SDUI_ERR_PROFILE_MISMATCH};
 
-    // Expand all 29 JNI entry points under Linux tests so every signature typechecks against jni 0.22.4.
+    // Expand all 30 JNI entry points under Linux tests so every signature typechecks against jni 0.22.4.
     crate::android_sdui_jni!();
 
     #[test]
@@ -888,6 +905,27 @@ mod tests {
             unsafe { open_artifact_sheet(handle, "sim-1", true) },
             SDUI_OK
         );
+        for (text, tapped, status) in [
+            (r#"{"action":"open_note","payload":{}}"#, true, SDUI_OK),
+            (
+                r#"{"action":"open_note","payload":{}}"#,
+                false,
+                SDUI_ERR_PROFILE_MISMATCH,
+            ),
+            (
+                r#"{"action":"other","payload":{}}"#,
+                true,
+                SDUI_ERR_INVALID_ARG,
+            ),
+            ("open_note", true, SDUI_ERR_INVALID_DATA),
+            (&"a".repeat(4097), true, SDUI_ERR_BUDGET_EXCEEDED),
+        ] {
+            assert_eq!(
+                unsafe { receive_artifact_event(handle, text, tapped) },
+                status,
+                "{text}"
+            );
+        }
         assert_eq!(unsafe { dismiss_artifact_sheet(handle) }, SDUI_OK);
         let texts = unsafe { copy_last_texts_bytes(handle) }.expect("texts json");
         assert_eq!(texts, b"[]");
