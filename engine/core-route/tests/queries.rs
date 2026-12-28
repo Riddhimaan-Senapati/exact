@@ -263,6 +263,7 @@ component Home
     for (raw, opens) in [
         ("https://shop.example/item/7?q=1", true),
         ("http://shop.example", true),
+        ("HTTPS://shop.example/", true),
         ("/item/7", false),
         ("shop://item/7", false),
     ] {

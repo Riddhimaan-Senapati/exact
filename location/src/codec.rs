@@ -439,9 +439,10 @@ pub fn web_entry_query(url: &str, declared: impl Fn(&str) -> bool) -> Result<Str
 /// it loses those that `declared` does not know, as in a document load on the web. Its fragment
 /// stays. `None` for a URL in another scheme and for a location without one.
 pub fn web_entry(url: &str, declared: impl Fn(&str) -> bool) -> Result<Option<String>, Refusal> {
-    let Some(location) = web_location_of(url) else {
+    if !is_web_url(url) {
         return Ok(None);
-    };
+    }
+    let location = location_of(url);
     let (page, fragment) = location.split_at(location.find('#').unwrap_or(location.len()));
     Ok(Some(web_entry_query(page, declared)? + fragment))
 }

@@ -1059,7 +1059,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             (true, _) => exact_core_route::entry_url(&self.plan, url)?,
             (false, "/") => url.into(),
             // Without routes, every web address opens the app's one page.
-            (false, _) if url.starts_with("https://") || url.starts_with("http://") => "/".into(),
+            (false, _) if exact_location::is_web_url(url) => "/".into(),
             _ => {
                 return Err(Refusal {
                     reason: Reason::UnknownRoute,

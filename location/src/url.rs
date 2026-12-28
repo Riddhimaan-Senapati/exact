@@ -55,12 +55,10 @@ pub fn location_of(href: &str) -> String {
     }
 }
 
-/// The location of a web address, with its fragment. `None` for a URL in another
-/// scheme and for a location without one.
-pub fn web_location_of(href: &str) -> Option<String> {
-    let input = clean(href, true);
-    let (name, _) = scheme(&input)?;
-    is_web(name).then(|| location_of(&input))
+/// Whether a URL is a web address: its scheme is `http` or `https`, in any case.
+pub fn is_web_url(href: &str) -> bool {
+    let href = href.trim_start_matches(|c: char| c <= ' ');
+    scheme(href).is_some_and(|(name, _)| is_web(name))
 }
 
 /// A declared Web App Manifest protocol handler's in-app location. The
@@ -375,20 +373,16 @@ mod tests {
     }
 
     #[test]
-    fn only_a_web_address_has_a_web_location() {
-        for (href, location) in [
-            ("https://shop.example", Some("/")),
-            ("https://shop.example?a=1", Some("/?a=1")),
-            (
-                " HTTP://shop.example:80/a/../é?q=é#b",
-                Some("/%C3%A9?q=%C3%A9#b"),
-            ),
-            ("shop:/posts/42", None),
-            ("https-shop://posts/42", None),
-            ("/posts?next=https://shop.example", None),
-            ("shop.example/posts", None),
+    fn a_web_address_is_in_http_or_https() {
+        for (href, web) in [
+            ("https://shop.example", true),
+            (" HTTP://shop.example:80/posts/42", true),
+            ("shop:/posts/42", false),
+            ("https-shop://posts/42", false),
+            ("/posts?next=https://shop.example", false),
+            ("shop.example/posts", false),
         ] {
-            assert_eq!(web_location_of(href).as_deref(), location, "{href}");
+            assert_eq!(is_web_url(href), web, "{href}");
         }
     }
 }

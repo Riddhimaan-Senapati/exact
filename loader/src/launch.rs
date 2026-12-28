@@ -44,7 +44,7 @@ pub fn requests_for_product<const ROUTED: bool, const TABLES: u128>(
     };
     let set: LaunchSet<String> = LaunchSet::derive(&plan);
     let path = match url.find("://") {
-        Some(i) if exact_location::web_location_of(url).is_none() => {
+        Some(i) if !exact_location::is_web_url(url) => {
             url[i + 3..].find('/').map_or("/", |j| &url[i + 3 + j..])
         }
         // `top` reads a web address as the engine does.
@@ -239,7 +239,7 @@ fn top<const ROUTED: bool>(
     url: &str,
 ) -> Option<(Option<Entry>, Vec<String>, Option<usize>)> {
     if plan.router.is_none() {
-        let opens = url == "/" || exact_location::web_location_of(url).is_some();
+        let opens = url == "/" || exact_location::is_web_url(url);
         return opens.then(|| (None, Vec::new(), None));
     }
     if !ROUTED {
