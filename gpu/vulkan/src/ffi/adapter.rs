@@ -129,6 +129,10 @@ pub(super) struct Adapter {
     pub physical: vk::PhysicalDevice,
     pub family: u32,
     pub present_fences: bool,
+    /// Whether the driver orders the work of all devices by the priorities of their queues.
+    pub priorities: bool,
+    /// Whether the queue that is opened lets the work of other devices go first.
+    pub yields: bool,
     #[cfg(all(test, feature = "surface-tests"))]
     pub fixed_fifo: bool,
     pub properties: vk::PhysicalDeviceProperties,
@@ -413,6 +417,8 @@ impl Adapter {
                     && features.core.shader_sampled_image_array_dynamic_indexing != 0,
                 max_buffer_size,
                 present_fences,
+                priorities: has(ext::global_priority::NAME),
+                yields: false,
                 #[cfg(all(test, feature = "surface-tests"))]
                 fixed_fifo,
                 #[cfg(all(test, feature = "corpus"))]
@@ -435,9 +441,11 @@ impl Adapter {
         let p = self.profile;
         debug_assert!(p.grant(requested).is_ok(), "granted before ranking");
         let priorities = [1.0];
-        let queues = [vk::DeviceQueueCreateInfo::default()
+        let mut queue = vk::DeviceQueueCreateInfo::default()
             .queue_family_index(self.family)
-            .queue_priorities(&priorities)];
+            .queue_priorities(&priorities);
+        let mut low = vk::DeviceQueueGlobalPriorityCreateInfoKHR::default()
+            .global_priority(vk::QueueGlobalPriorityKHR::LOW);
         let mut rendering =
             vk::PhysicalDeviceDynamicRenderingFeatures::default().dynamic_rendering(true);
         let mut sync = vk::PhysicalDeviceSynchronization2Features::default().synchronization2(true);
@@ -493,6 +501,11 @@ impl Adapter {
         if self.sampled_indexing && p.api_version < vk::API_VERSION_1_2 {
             extensions.push(ext::descriptor_indexing::NAME.as_ptr());
         }
+        if self.yields {
+            queue = queue.push_next(&mut low);
+            extensions.push(ext::global_priority::NAME.as_ptr());
+        }
+        let queues = [queue];
         let enable_f16 = requested.has(Capability::ShaderF16);
         if enable_f16 && p.api_version < vk::API_VERSION_1_2 {
             extensions.push(khr::shader_float16_int8::NAME.as_ptr());
