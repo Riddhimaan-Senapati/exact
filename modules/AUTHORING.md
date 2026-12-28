@@ -330,8 +330,8 @@ context. Avoid logging or saving the prefix.
 On macOS, install `menu-commands`, grant `device.menu-commands` and allow
 the built app in Privacy & Security → Accessibility. Use a nonactivating
 panel so the editor stays in front when the user clicks a button.
-Use the [route panel example](../host/macos/tests/menus/Panel.contract).
-Copy [its desktop-window module](../host/macos/tests/package/modules/desktop-window)
+Use the [route panel example](https://github.com/expo/exact/blob/main/host/macos/tests/menus/Panel.contract).
+Copy [its desktop-window module](https://github.com/expo/exact/tree/main/host/macos/tests/package/modules/desktop-window)
 into your app's modules folder and add `local/desktop-window` to `packages`.
 That example supplies `route-panel`. The installed bounds module does not.
 Put the following component on the panel's route. A button in an ordinary
@@ -4184,9 +4184,9 @@ and exported view `item-entry`.
   return it from `widget`, update it in `update(&mut self, props: Props)` and
   call `events.emit_entered(value)` from its signal handler.
 
-For a folder hierarchy on iOS or macOS, copy [the outline module](../apps/apple-list/outline/modules/outline/)
+For a folder hierarchy on iOS or macOS, copy [the outline module](https://github.com/expo/exact/tree/main/apps/apple-list/outline/modules/outline)
 into your app’s `modules/` directory. Add `"local/outline"` to `packages` in
-`app.json`. The [example](../apps/apple-list/outline/app.contract) imports
+`app.json`. The [example](https://github.com/expo/exact/blob/main/apps/apple-list/outline/app.contract) imports
 `Folder` and `folder-outline`. Give each folder a unique, nonempty ID. Use
 `parent=""` for roots and a parent ID for each child. Keep up to 32 folders
 and 32 expanded IDs. Toggle only the ID the view sends so reopening a folder
