@@ -161,6 +161,43 @@ fn field_focus_during_stacking_and_sheet_presentation() -> Result<()> {
 }
 
 #[test]
+#[ignore = "switches between Kana and English on a fresh iOS simulator"]
+fn keyboard_context_restores_each_role_on_the_next_card() -> Result<()> {
+    hourly::catalogue(true)?;
+    let product = build::build_app(
+        Options {
+            simulator: true,
+            development: true,
+            reference: false,
+        },
+        "apple-fields",
+    )?;
+    let mut device = Simulator::fresh_named(&format!("keyboard-roles-{}", std::process::id()))?;
+    let result = (|| {
+        exact_apple_tool::simulator::simctl(&["bootstatus", &device.id, "-b"])?;
+        exact_apple_tool::simulator::simctl(&[
+            "spawn",
+            &device.id,
+            "defaults",
+            "write",
+            "NSGlobalDomain",
+            "AppleKeyboards",
+            "-array",
+            "en_US@sw=QWERTY;hw=Automatic",
+            "ja_JP-Kana@sw=Kana;hw=Automatic",
+        ])?;
+        device.install(&product)?;
+        xctest::ui::run_xctest(
+            &device,
+            "testKeyboardRoles",
+            &include_str!("fields/Burst.swift").replace("FIELD_IDENTIFIER", &product.identifier),
+        )
+    })();
+    device.delete()?;
+    result
+}
+
+#[test]
 #[ignore = "presents fields and independent UIKit controls on an owned simulator"]
 fn fields_match_uikit_and_refuse_trait_mutations() -> Result<()> {
     hourly::catalogue(true)?;

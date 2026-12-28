@@ -40,6 +40,15 @@ final class FieldChecks {
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.next() }
       return
     }
+    let word = host.views.values.first { $0.accessibilityLabel == "Word" }
+    let definition = host.views.values.first { $0.accessibilityLabel == "Definition" }
+    let draft = host.views.values.first { $0.accessibilityLabel == "Draft" }
+    if word?.textInputContextIdentifier != "word"
+      || definition?.textInputContextIdentifier != "definition"
+      || draft == nil || draft?.textInputContextIdentifier != nil
+    {
+      failures.append("stage \(stage) keyboard context")
+    }
     let rtl = CommandLine.arguments.contains("--rtl")
     let direction: UISemanticContentAttribute = rtl ? .forceRightToLeft : .forceLeftToRight
     field.semanticContentAttribute = direction

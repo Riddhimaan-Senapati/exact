@@ -250,6 +250,7 @@ pub(super) fn command(
     catalogue_flags(&mut flags, catalogue, images);
     let supported = if selected.list_selection
         || selected.slider_limits
+        || selected.keyboard_context
         || selected.suggestions
         || hooks.apple_backdrop
     {
@@ -327,6 +328,9 @@ pub(super) fn command(
     if selected.slider_limits {
         directory.as_mut_os_string().push("-slider-limits");
     }
+    if selected.keyboard_context {
+        directory.as_mut_os_string().push("-keyboard-context");
+    }
     if selected.suggestions {
         directory.as_mut_os_string().push("-suggestions");
     }
@@ -374,6 +378,7 @@ pub(super) fn command(
         (selected.text_size_limit, "exact_text_size_limit"),
         (selected.conditional_pan || development, "exact_layout_pan"),
         (selected.slider_limits, "exact_slider_limits"),
+        (selected.keyboard_context, "exact_keyboard_context"),
         (selected.suggestions, "exact_suggestions"),
         (selected.bundle_version, "exact_bundle_version"),
         (!selected.system_spacing, super::NO_SYSTEM_SPACING),

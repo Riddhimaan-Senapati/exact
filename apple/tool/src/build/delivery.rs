@@ -673,6 +673,10 @@ pub(super) fn archive_command(
             "-slider-limits",
         ),
         (
+            account.is_some_and(|a| a.archive.keyboard_context),
+            "-keyboard-context",
+        ),
+        (
             account.is_some_and(|a| a.archive.suggestions),
             "-suggestions",
         ),
@@ -754,6 +758,7 @@ pub(super) fn archive_command(
                 "exact_layout_pan",
             ),
             (account.archive.slider_limits, "exact_slider_limits"),
+            (account.archive.keyboard_context, "exact_keyboard_context"),
             (account.archive.suggestions, "exact_suggestions"),
             (account.archive.bundle_version, "exact_bundle_version"),
             (

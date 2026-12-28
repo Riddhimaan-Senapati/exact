@@ -635,6 +635,12 @@ pub(crate) use fields::{
     field_refuses, secure_field_text, suggestions, DatePickers,
 };
 
+pub(crate) fn keyboard_context(plan: &Plan) -> bool {
+    property_values(plan, PropId::KeyboardContext)
+        .next()
+        .is_some()
+}
+
 pub(crate) fn keyboard_accessory(plan: &Plan) -> bool {
     fields::textareas(plan).any(|node| has_prop(plan, &node, PropId::KeyboardAccessory))
 }

@@ -5561,6 +5561,17 @@
         ["extend", "u32", [1, 15], "LLP 1263.001 D2. The same physical bands as ImageStyle.extend."]
       ],
       "raises": {"uikit": "View", "appkit": "View", "painted": "Nothing", "android": "Nothing"}
+    },
+    {
+      "name": "KeyboardContext",
+      "rows": "keyboard_contexts",
+      "feature": "native",
+      "sparse_extension": true,
+      "key": ["node"],
+      "fields": [
+        ["node", "u32"],
+        ["role", "str", "The stable keyboard role of a UIKit editor."]
+      ]
     }
   ],
   "uikit_styles": {
@@ -6516,6 +6527,7 @@
     "textReplacement",
     "smartInsertDelete",
     "writingSuggestions",
+    "keyboardContext",
     "keyboardAccessory",
     "enterKeyHint",
     "inputMode",

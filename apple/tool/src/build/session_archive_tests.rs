@@ -172,6 +172,7 @@ fn selected_archive_keeps_other_session_features_and_isolates_the_cache() {
             ibex_carrier: mask & 2 != 0,
             select_control: mask & 4 != 0,
             live_options: false,
+            keyboard_context: false,
             suggestions: false,
             text_size_limit: false,
             switch_control: mask & 32 != 0,

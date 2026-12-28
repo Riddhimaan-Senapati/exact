@@ -9,6 +9,7 @@ fn main() {
         "box_edges",
         "language",
         "sliders",
+        "keyboard_context",
         "suggestions",
         "text_sizes",
     ] {

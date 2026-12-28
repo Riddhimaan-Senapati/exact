@@ -24,3 +24,7 @@ component App:
         ::placeholder:
           color=(stage == 0 ? "#ff000080" : stage == 1 ? "#0000ffff" : none)
       input type=(stage == 1 ? "search" : "text") aria-label="Draft" width=200 height=44
+      input value=(stage == 0 ? "木" : "花") aria-label="Word" padding=4
+        -exact-keyboard-context="word" height=40 width=200
+      textarea value=(stage == 0 ? "First card" : "Second card") aria-label="Definition"
+        -exact-keyboard-context="definition" height=80 width=200

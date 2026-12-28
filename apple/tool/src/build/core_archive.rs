@@ -359,6 +359,7 @@ pub(super) fn ios_dynamic_recipe(
         (true, "exact_slider_thumbless"),
         (true, "exact_select_wheel"),
         (true, "exact_slider_limits"),
+        (true, "exact_keyboard_context"),
         (true, "exact_suggestions"),
         (true, "exact_composition"),
         (true, "exact_paste"),
@@ -433,6 +434,7 @@ pub struct UIKitFeatures {
     /// A page of the app can have rows far below its port, which follow its first frame.
     pub(super) later_rows: bool,
     pub(super) delivery_check: bool,
+    pub(super) keyboard_context: bool,
     pub(super) keyboard_accessory: bool,
     pub(super) orientationlock: bool,
     pub(super) bar_menus: bool,
@@ -826,6 +828,7 @@ pub(super) fn plan_cfgs(plan: &CoreArchivePlan) -> impl Iterator<Item = &'static
         (plan.text_language, "exact_text_language"),
         (plan.text_size_limit, "exact_text_size_limit"),
         (plan.slider_limits, "exact_slider_limits"),
+        (plan.uikit.keyboard_context, "exact_keyboard_context"),
         (plan.suggestions, "exact_suggestions"),
     ])
 }

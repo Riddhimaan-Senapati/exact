@@ -18,6 +18,25 @@ pub(in super::super) struct FieldScope<'a> {
 }
 
 impl SwiftHooks {
+    pub(in super::super) fn emit_field_strings(
+        &self,
+        companion: bool,
+        header: &mut String,
+        registry: &mut String,
+    ) {
+        let prefix = if companion { "exact_images_" } else { "exact_" };
+        for (selected, symbol, function) in [
+            (self.keyboard_context, "keyboard_context", "keyboardContext"),
+            (self.suggestions, "suggestion", "suggestion"),
+        ] {
+            if selected {
+                let read = format!("{prefix}snapshot_{symbol}");
+                *header += &format!("const uint8_t *{read}(const void *, uint32_t, size_t *);\n");
+                *registry += &format!("func {function}(_ scene: Snapshot, _ id: UInt32) -> String {{ stringBytes {{ {read}(scene.raw, id, $0) }} }}\n");
+            }
+        }
+    }
+
     /// Selects the hooks and adds the sources. Returns whether the host links the `textarea`.
     pub(in super::super) fn select_fields(
         &mut self,
@@ -51,6 +70,8 @@ impl SwiftHooks {
             let pads_runs = enabled(exact_core_plan::pads_runs);
             self.select_text_checks(app, config, pads_runs, sources);
         }
+        self.keyboard_context = self.field && enabled(selection::keyboard_context);
+        config.uikit.keyboard_context = self.keyboard_context;
         config.uikit.keyboard_accessory = textarea && enabled(selection::keyboard_accessory);
         sources.swift(
             config.uikit.keyboard_accessory,
@@ -148,6 +169,24 @@ fn caret_colour_links_only_with_a_field_and_a_caret_declaration() {
             sources.iter().any(|p| p.ends_with("CaretColour.swift")),
             expected,
             "{style} on the parent of {child}"
+        );
+    }
+}
+
+#[test]
+fn keyboard_context_selects_only_the_editors_that_need_an_override() {
+    for (tag, attrs, selected) in [
+        ("input", "", false),
+        ("input", r#"-exact-keyboard-context="word""#, true),
+        ("textarea", r#"-exact-keyboard-context="definition""#, true),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  view:\n    {tag} aria-label=\"Word\" {attrs}\n"
+        ))
+        .unwrap();
+        assert_eq!(
+            field_sources(&plan, false, false).0.uikit.keyboard_context,
+            selected
         );
     }
 }

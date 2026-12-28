@@ -222,6 +222,7 @@ impl Recipe {
             (!canvas, "exact_select_control"),
             (!canvas, "exact_show_picker"),
             (!canvas, "exact_live_options"),
+            (!canvas, "exact_keyboard_context"),
             (!canvas, "exact_suggestions"),
             (!canvas, "exact_slider_limits"),
             (!canvas, "exact_switch_control"),
