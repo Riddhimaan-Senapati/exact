@@ -114,6 +114,7 @@ Use `prepare_detached` to keep a checked recording while submitting other work.
 Call `replay(&mut device, id)` on the original device and poll it for replies.
 A device change or recovery invalidates the recording. Resource changes trigger
 validation again. Metal also checks rate-map extents and sparse write coverage.
+Prepare again after a pass gains, loses or resizes its rate map.
 
 On native Metal, Vulkan and wgpu, `CreateDynamicBindGroupLayout` takes a
 strictly increasing list of buffer binding numbers. Supply one byte offset

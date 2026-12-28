@@ -23,7 +23,7 @@ pub fn main() {
         "tests/support/bake_corpus.rs",
         "tests/support/device_frames.rs",
         "tests/support/draw_states.rs",
-        "tests/support/heap.wgsl",
+        "../wgpu/tests/fixtures/heap.wgsl",
         "../wgpu/tests/fixtures/arrays.rs",
         "../wgpu/tests/fixtures/dynamic.rs",
         "../wgpu/tests/fixtures/render_modes.rs",
@@ -189,7 +189,10 @@ pub fn main() {
     generated.push_str(
         "] }\npub(super) fn baked_bindings() -> Vec<(&'static str, BakedVulkanShader)> { vec![\n",
     );
-    for wgsl in [dynamic::SOURCE, include_str!("heap.wgsl")] {
+    for wgsl in [
+        dynamic::SOURCE,
+        include_str!("../../../wgpu/tests/fixtures/heap.wgsl"),
+    ] {
         emit_shader(&mut generated, wgsl, &[&[]]);
     }
     generated.push_str("] }\n");
