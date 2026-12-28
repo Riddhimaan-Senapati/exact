@@ -701,6 +701,22 @@ pub(super) fn captured_defines(captured: Option<CapturedInputs>) -> [(bool, &'st
     ]
 }
 
+pub(super) fn presenter_bridge(
+    own: &core_product::Selected,
+    hooks: &swift_hooks::SwiftHooks,
+    sources: &mut Vec<PathBuf>,
+) -> String {
+    let mut bridge = String::new();
+    own.select_scene_fields(&mut bridge);
+    hooks.link_dialog_fields(&mut bridge, sources);
+    hooks.link_background_layers(&mut bridge, sources);
+    bridge
+}
+
+pub(super) fn document_head(hooks: &swift_hooks::SwiftHooks, own: &core_product::Selected) -> bool {
+    hooks.document_head || own.config.wakelock || own.config.uikit.orientationlock
+}
+
 pub(super) fn host_defines(
     hooks: &swift_hooks::SwiftHooks,
     flags: &SwiftFlags,
@@ -936,10 +952,7 @@ pub(super) fn compile_and_link(
         development,
         reference,
     } = ctx.options;
-    let mut bridge = String::new();
-    ctx.own.select_scene_fields(&mut bridge);
-    hooks.link_dialog_fields(&mut bridge, &mut sources);
-    hooks.link_background_layers(&mut bridge, &mut sources);
+    let mut bridge = presenter_bridge(ctx.own, hooks, &mut sources);
     if !reference {
         bridge += "#include \"Session.h\"\n#include \"Links.h\"\n";
     }
@@ -1168,13 +1181,12 @@ pub(super) fn compile_and_link(
     } else if per_app {
         let transport = sources.iter().any(|p| p.ends_with("TransportHost.swift"));
         let counted = ctx.probe.is_some_and(|p| p.name == "counted");
-        let lifecycle = ctx.own.config.wakelock || ctx.own.config.uikit.orientationlock;
         args.extend(swift_defines(host_defines(&hooks, &ctx.flags)));
         args.extend(swift_defines([
             (ctx.piece == "image_reports", "IMAGE_REPORTS"),
             (transport, "TRANSPORT"),
             // This flag links didMoveToWindow even without navigation or a canvas.
-            (hooks.document_head || lifecycle, "DOCUMENT_HEAD"),
+            (document_head(hooks, ctx.own), "DOCUMENT_HEAD"),
             (counted, "ORIGIN_ROW_REUSE"),
             (ctx.app == "notes", "NOTES"),
             (reference, "REFERENCE"),

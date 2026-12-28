@@ -71,7 +71,7 @@ pub(super) fn admit_hatches(
     .into_iter()
     .filter_map(|(used, name)| used.then_some(name))
     .collect();
-    if hatches.is_empty() {
+    if sdk.is_empty() || hatches.is_empty() {
         return Ok(());
     }
     let (major, minor) = sdk_version(sdk)?;

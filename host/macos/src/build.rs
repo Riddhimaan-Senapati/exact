@@ -214,11 +214,8 @@ pub fn embedded_swift(app: &Path, plan: &Plan, out: &Path) -> Result<EmbeddedSwi
     config.validate_workspace(plan)?;
     reject_if!(config.worker_engine || config.store || !config.store_sources.is_empty() =>
         "Set host.macos.workerEngine to false and remove host.macos.store when the app owns its session.");
-    let mut selected = select_for_plan(plan, &config, true);
-    selected.embedded_session = true;
-    selected.scene_admission = true;
-    selected.archive_plan.ibex_carrier = false;
-    selected.dialog_commands |= selected.dialogs;
+    let selected =
+        crate::select::select_host(plan, &config, true, crate::select::Session::Embedded);
     reject_if!(selected.tier2 => "An embedded session needs the native text scene.");
     exact_core_link::dynamic_images(exact_core_plan::StyleColumn::Web)
         .admit_appkit(plan)?
@@ -378,6 +375,9 @@ mod account_tests;
 #[cfg(test)]
 #[path = "dev_host_tests.rs"]
 mod dev_host_tests;
+#[cfg(all(test, unix))]
+#[path = "embedded_tests.rs"]
+mod embedded_tests;
 #[cfg(all(test, unix))]
 #[path = "build_tests.rs"]
 mod tests;

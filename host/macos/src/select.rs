@@ -798,6 +798,15 @@ pub fn swift_target_triple(minimum_os: &str) -> String {
 
 /// Select the single staticlib archive, scene catalogue, and Swift feature flags for `plan`.
 pub fn select_for_plan(plan: &Plan, config: &MacosAppConfig, release: bool) -> SelectedPlan {
+    select_host(plan, config, release, Session::App)
+}
+
+pub(crate) fn select_host(
+    plan: &Plan,
+    config: &MacosAppConfig,
+    release: bool,
+    session: Session,
+) -> SelectedPlan {
     use exact_apple_tool::build::native_views::local;
     select_with_modules(
         plan,
@@ -805,7 +814,7 @@ pub fn select_for_plan(plan: &Plan, config: &MacosAppConfig, release: bool) -> S
         release,
         local::has_views(plan),
         local::has_calls(plan),
-        false,
+        session,
     )
 }
 
@@ -984,18 +993,29 @@ fn uses_button(plan: &Plan, look: &str) -> bool {
         })
 }
 
+pub(crate) enum Session {
+    App,
+    Account,
+    Embedded,
+}
+
 pub(crate) fn select_with_modules(
     plan: &Plan,
     config: &MacosAppConfig,
     release: bool,
     local_views: bool,
     app_modules: bool,
-    account: bool,
+    session: Session,
 ) -> SelectedPlan {
     let mut s = SelectedPlan::from_plan(plan, config, release, local_views, app_modules);
     // The account view posts a press. Core resolves the window target itself.
     // AppKit's href handler would send a native event this view cannot take.
-    if account && s.hrefs && s.multi_window && !s.external_links && only_blank_links(plan) {
+    if matches!(session, Session::Account)
+        && s.hrefs
+        && s.multi_window
+        && !s.external_links
+        && only_blank_links(plan)
+    {
         s.hrefs = false;
     }
     let images = s.archive_plan.images;
@@ -1010,6 +1030,12 @@ pub(crate) fn select_with_modules(
         || s.toggle_events
         || context_popover
         || s.archive_plan.interest;
+    if matches!(session, Session::Embedded) {
+        s.embedded_session = true;
+        s.scene_admission = true;
+        s.archive_plan.ibex_carrier = false;
+        s.dialog_commands = s.dialogs;
+    }
     s.dialog_sheets = s.dialogs && selection::dialog_sheet(plan);
     s.prompt_fields = s.dialogs && s.field && selection::prompt_fields(plan);
     s.alert_icon = s.dialogs && images && exact_core_plan::alert_icon(plan);

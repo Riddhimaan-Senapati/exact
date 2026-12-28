@@ -127,3 +127,17 @@ fn embedded_host_selects_presenters_without_a_second_application() {
     let bridge = fs::read_to_string(out.join("EmbeddedBridge.h")).unwrap();
     assert!(bridge.contains("#define IMAGES 1"));
 }
+
+#[test]
+fn embedded_lifecycle_tracks_the_window_without_a_document_head() {
+    let app = tempfile::tempdir().unwrap();
+    let entry = app.path().join("app.contract");
+    fs::write(
+        &entry,
+        "component App:\n  view:\n    column wakelock=\"screen\":\n      text \"A\"\n",
+    )
+    .unwrap();
+    let (plan, map) = contract::compile_path_all(&entry, true).unwrap();
+    let swift = embedded_swift(app.path(), (plan, map.unwrap()), &app.path().join("out")).unwrap();
+    assert!(swift.defines.iter().any(|s| s == "DOCUMENT_HEAD"));
+}

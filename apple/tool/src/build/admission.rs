@@ -63,8 +63,10 @@ pub(super) fn admit(
     let mut share_code = None;
     let compiled = if let BuildAction::Embed { compiled, .. } = action {
         let compiled = *compiled.take().expect("one admission per build");
-        own.config.uikit.bar_menus =
-            selection::native_property(&compiled.0, &[exact_schema::PropId::Popover]);
+        let fix = build_fix(platform);
+        (own.config.uikit.bar_menus, own.packages) =
+            crate::admit::check_product(&compiled, app_dir, false, false, None, Vec::new(), &fix)?;
+        own.configure_plan_providers(&compiled.0, &manifest.json, (false, false, false))?;
         let bytes = compiled.0.encode();
         let vectors = own.vector_data(&compiled.0, false, false)?;
         Some((compiled, bytes, vectors))

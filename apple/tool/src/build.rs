@@ -1020,7 +1020,7 @@ fn build_at(
                     canvas,
                     selected: selected_inputs,
                     companion,
-                    submit: field_submit && !embedded,
+                    submit: field_submit,
                     next: enabled(selection::next_on_pad),
                     prompt_return: hooks.alerts
                         && hooks.alert_default
@@ -1305,9 +1305,7 @@ import ExactVectors
         link_moments(&out, &mut sources).map_err(|e| e.to_string())?;
         if let BuildAction::Embed { swift, .. } = action {
             own.mark(&mut sources);
-            let mut bridge = String::new();
-            hooks.link_dialog_fields(&mut bridge, &mut sources);
-            hooks.link_background_layers(&mut bridge, &mut sources);
+            let mut bridge = swift_link::presenter_bridge(&own, &hooks, &mut sources);
             for (enabled, flag) in swift_link::bridge_flags(
                 &hooks,
                 own.config.geometry_observers,
@@ -1326,7 +1324,7 @@ import ExactVectors
                     .chain(swift_link::captured_defines(captured_inputs))
                     .chain([
                         (flags.field_change, "FIELD_CHANGE"),
-                        (hooks.document_head, "DOCUMENT_HEAD"),
+                        (swift_link::document_head(&hooks, &own), "DOCUMENT_HEAD"),
                     ]),
             )
             .map(str::to_owned)

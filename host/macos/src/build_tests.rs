@@ -6,49 +6,6 @@ use super::compiler_work_dir;
 use std::{fs, os::unix::fs::symlink};
 
 #[test]
-fn embedded_host_includes_the_accessibility_tables_its_links_read() {
-    let app = tempfile::tempdir().unwrap();
-    let out = app.path().join("host");
-    let entry = app.path().join("app.contract");
-    fs::write(&entry,
-        "component App:\n  view:\n    column role=\"grid\" aria-rowcount=4 box-shadow=\"0 1px 2px black\":\n      input aria-label=\"Title\"\n",
-    ).unwrap();
-    let (plan, _) = contract::compile_path_all(&entry, true).unwrap();
-    assert!(super::embedded_swift(app.path(), &plan, &out)
-        .unwrap_err()
-        .contains("workerEngine"));
-    fs::write(
-        app.path().join("app.json"),
-        r#"{"host":{"macos":{"workerEngine":false}}}"#,
-    )
-    .unwrap();
-    let swift = super::embedded_swift(app.path(), &plan, &out).unwrap();
-    assert!(swift.defines.iter().any(|name| name == "CAPTURED_SHOWN"));
-    let sources = swift.sources;
-    assert!(sources.contains(&out.join("Scene.swift")));
-    assert!(sources.contains(&out.join("Links.swift")));
-    assert!(sources.contains(&out.join("ShadowWire.swift")));
-    assert!(out.join("Links.h").is_file());
-    assert!(fs::read_to_string(out.join("Scene.h"))
-        .unwrap()
-        .contains("ExactSceneAccessSet"));
-    assert!(fs::read_to_string(out.join("Scene.swift"))
-        .unwrap()
-        .contains("accessset"));
-    for file in &sources {
-        assert!(
-            !fs::read_to_string(file).unwrap().contains("@main"),
-            "{}",
-            file.display()
-        );
-    }
-    let links = fs::read_to_string(out.join("Links.swift")).unwrap();
-    assert!(!links.contains("func appLinks("));
-    assert!(!links.contains("func startMacCalls("));
-    assert!(links.contains("pumpEmbeddedCalls(host)"));
-}
-
-#[test]
 fn seeded_output_alias_keeps_one_compiler_path() {
     let temp = tempfile::tempdir().unwrap();
     let real = temp.path().join("original");

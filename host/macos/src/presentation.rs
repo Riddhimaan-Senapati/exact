@@ -104,7 +104,11 @@ impl PresentedApp {
             release,
             views,
             self.packages.calls,
-            self.account.is_some(),
+            if self.account.is_some() {
+                select::Session::Account
+            } else {
+                select::Session::App
+            },
         );
         selected.picked_files = self.packages.calls && self.packages.picked_files;
         selected.protocol_handlers = self.packages.opens_window_routes();
