@@ -103,6 +103,7 @@ paths = [
     "web/tests/route-guards-resets.mjs",
     "web/tests/route-results-browser.test.mjs",
     "web/tests/route-loading/admission-fixtures.mjs",
+    "web/tests/route-loading/app.json",
     "web/tests/route-loading/literal-browser.mjs",
     "web/tests/route-loading/publication-host.mjs",
     "web/tests/routes/captured-input-mutation.contract",

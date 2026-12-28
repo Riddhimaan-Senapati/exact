@@ -35,7 +35,8 @@ const pages = [
   ['a page before its regions, without a link', literal.replace(literalLink, ''), 'const regionDoor='],
 ];
 
-const ways = ['submit', 'requestSubmit', 'press'];
+// `outside` presses a button that names its form and stands beside it.
+const ways = ['submit', 'requestSubmit', 'press', 'outside'];
 
 // Answers each post, and returns what adds a form to the page and posts it.
 async function posts(page, title) {
@@ -50,11 +51,18 @@ async function posts(page, title) {
       const form = document.createElement('form');
       form.method = 'post';
       form.action = action;
-      form.innerHTML = '<input type="hidden" name="from" value="form"><button>Post</button>';
+      form.id = 'post';
+      form.innerHTML = '<input type="hidden" name="from" value="form">';
+      const button = document.createElement('button');
+      button.innerHTML = '<span>Post</span>';
       document.body.append(form);
-      if (how !== 'press') form[how]();
+      if (how === 'outside') {
+        button.setAttribute('form', form.id);
+        document.body.append(button);
+      } else form.append(button);
+      form[how]?.();
     }, [action, how]);
-    if (how === 'press') await page.getByRole('button', {name: 'Post', exact: true}).click();
+    if (how === 'press' || how === 'outside') await page.getByRole('button', {name: 'Post', exact: true}).click();
     await page.getByRole('heading', {name: 'Received from=form'}).waitFor()
       .catch(() => { throw Error(`${title}: no post to ${action} by ${how}`); });
     expect(new URL(page.url()).pathname, title).toBe(action);
@@ -82,6 +90,14 @@ for (const engine of ['chromium', 'firefox', 'webkit']) test(`the browser sends 
       inBrowser(browser, site, 'precommit', async ({page, open, errors}) => {
         page.setDefaultTimeout(10000);
         const post = await posts(page, title);
+        // A script can send an event to a text, which has no `closest`.
+        await open();
+        await page.evaluate(() => {
+          const text = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT).nextNode();
+          for (const type of ['pointerdown', 'focusin', 'input', 'click'])
+            text.dispatchEvent(new Event(type, {bubbles: true}));
+        });
+        expect(errors, title).toEqual([]);
         for (const how of ways) for (const action of ['/sign-out', '/b']) {
           await open();
           await post(action, how);

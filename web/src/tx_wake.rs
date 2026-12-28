@@ -179,9 +179,9 @@ pub(crate) const CLOSED_OR_LINK: &str = "a,[inert],:disabled:not(fieldset)";
 
 /// Listens while the page sleeps, and passes each event with its target. The app's own forms have no
 /// `method`. One that has it was added by a script of the site: the browser sends it, and waking
-/// would remove it.
-pub(crate) const LISTEN: &str =
-    "on=(t,n,f)=>t.addEventListener(n,e=>e.target.closest?.('[method]')||f(e,e.target),sig)";
+/// would remove it. A control can name its form with `form` and stand outside it.
+pub(crate) const LISTEN: &str = "on=(o,n,f)=>o.addEventListener(n,(e,t=e.target)=>\
+(t.closest?.('[form]')?.form||t).closest?.('[method]')||f(e,t),sig)";
 
 /// Restore edits before the actions that read them. An event still on its way to a field
 /// needs no replay. A cancelled click needs the browser to run the button's command too.
@@ -208,7 +208,8 @@ pub(crate) fn replay(plan: &Plan, held_clicks: bool) -> String {
         .replace("/*deliver*/", &delivery)
 }
 
-// Waking aborts every listener here, so none needs to test whether the page is awake.
+// Waking aborts every listener here, so none needs to test whether the page is awake. The browser
+// sets `canIntercept` only for a visit to the page's own origin.
 fn build_wake_door(plan: &Plan) -> String {
     let script = "(()=>{const s=document.currentScript,r=s.parentElement,/*address*/s.remove();\
 async function verifiedRegion(p,i){if(!('integrity'in Request.prototype))throw Error('SRI');\
@@ -222,27 +223,27 @@ inp='input,textarea,select',btn='button,[role=button],[role=tab]/*widgets*/',\
 hold=(e,k,t)=>{e.preventDefault();e.stopPropagation();q.push([k,t,e]);go()},\
 ev=(n,t)=>n.dispatchEvent(new Event(t,{bubbles:1,cancelable:1})),\
 go=e=>{w=e?250:w;wake().catch(()=>{if(!aw){q.length=0;/*retry*/addEventListener('online',go,{once:1})}})},\
-load=()=>mp||=(async()=>{const m=document.querySelector('script[type=\"importmap\"]'),\
+load=()=>mp||=(async()=>{const m=document.querySelector('[type=importmap]'),\
 e=m&&Object.entries(JSON.parse(m.textContent).integrity||{})[0];\
 if(!e)throw Error('SRI');return(await verifiedRegion(e[0].slice(1),e[1])).default;})().catch(e=>{mp=0;throw e}),\
-pre=(e,s)=>e.target.closest(s)&&load().catch(()=>{}),\
+pre=(e,s)=>e.target.closest?.(s)&&load().catch(()=>{}),\
 wake=()=>load().then(fn=>{if(api)return api;aw=1;ac.abort();\
 /*held*/\
 api=fn(r,verifiedRegion,iu);\
 /*replay*/\
 return api;}),\
-mk=(e,t)=>{if(t.matches(inp)){/*note*/go()}},\
+mk=(e,t)=>{if(t.matches?.(inp)){/*note*/go()}},\
 reload=()=>location.reload(),\
 tr=e=>e.navigationType==='traverse'&&wake().then(b=>b.onEntryChange(e),reload),nv=self.navigation;\
 on(r,'pointerdown',e=>{/*out*/pre(e,'a,'+btn+','+inp)});\
 on(r,'focusin',e=>pre(e,inp));\
 on(r,'input',mk);on(r,'change',mk);\
-on(r,'click',(e,t)=>{if(!(t=t.closest(btn))||/*closed*/)return;/*point*/hold(e,0,t)});\
+on(r,'click',(e,t)=>{if(!(t=t.closest?.(btn))||/*closed*/)return;/*point*/hold(e,0,t)});\
 on(r,'submit',(e,t)=>hold(e,1,t));\
 if(nv){\
 on(nv,'navigate',e=>{if(!r.isConnected||!e.canIntercept||e.hashChange||e.formData||e.downloadRequest!==null||!/push|replace/.test(e.navigationType))return;\
 const a=e.sourceElement?.closest('a'),u=new URL(e.destination.url);\
-if(a?.matches('/*native-link*/')||u.origin!==location.origin)return;/*external*/\
+if(a?.matches('/*native-link*/'))return;/*external*/\
 /*leave*/e.intercept({focusReset:'manual',scroll:/*scroll*/,async handler(){try{const b=await wake();e.signal.throwIfAborted();await b.runLink(e,u,a);}catch{e.signal.aborted||reload()}}});});\
 on(nv,'currententrychange',tr);\
 }else on(self,'popstate',()=>tr({navigationType:'traverse'}));\
