@@ -225,20 +225,6 @@ pub fn links(plan: &Plan) -> exact_core_plan::Links {
     .with_clipboard_writer(exact_core_plan::clipboard_writer_required(plan))
 }
 
-/// The ordinary clipboard presenter links window commands only for plans that use them.
-pub fn ordinary_commands(app: &App, plan: &Plan) -> bool {
-    let Some(Payload::Providers(data)) = &app.payload else {
-        return false;
-    };
-    if data.collection.is_some() || data.module.is_some() || !clipboard(plan) || reminders(plan) {
-        return false;
-    }
-    let needs = super::interactions(plan, false);
-    (needs.collection_commands || reads_page(plan))
-        && !needs.motion
-        && !presenter::commands(plan).open_window
-}
-
 #[derive(Clone, Copy)]
 pub enum Transport {
     Offline,
