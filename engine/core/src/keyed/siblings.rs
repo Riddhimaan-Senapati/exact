@@ -225,12 +225,7 @@ impl<V: Clone + Default> Siblings<V> {
             part.merge_reads(reads);
             return Some(part.bytes);
         }
-        // Even an enclosing local may be captured by a child's event handler.
-        let children = if part.item.is_some() && !self.writes.is_empty() {
-            Vec::with_capacity(part.child_slice().len())
-        } else {
-            part.child_slice().to_vec()
-        };
+        let children = part.child_slice().to_vec();
         self.stack.push(Frame {
             parents: core::mem::replace(&mut self.parts, children),
             earlier: core::mem::take(reads),

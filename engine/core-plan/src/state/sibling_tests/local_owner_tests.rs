@@ -1,8 +1,15 @@
 use super::*;
 
 #[test]
-fn a_display_change_after_hover_reuses_clean_children() {
-    let src = r#"component App:
+fn a_nested_hover_and_a_display_change_keep_clean_children() {
+    for header in ["", "      if alternate:\n        text \"Header\"\n"] {
+        let has_header = !header.is_empty();
+        for (control, nested) in [
+            ("Hover()", false),
+            ("if !alternate:\n              Hover()", true),
+        ] {
+            let input = format!(
+                r#"component App:
   state visible = true
   state alternate = false
   action flip:
@@ -11,18 +18,18 @@ fn a_display_change_after_hover_reuses_clean_children() {
     alternate = !alternate
   view:
     column:
-      for item in [1] key=item:
+{header}      for item in [1] key=item:
         if alternate:
           column:
             text "Alternative"
         else:
           column:
-            Hover()
+            {control}
             column display=(visible ? "flex" : "none"):
               text "Panel"
             column:
               for n in range(12) key=n:
-                text `Row ${n}`
+                text `Row ${{n}}`
       text "End"
 component Hover:
   state hovered = false
@@ -31,56 +38,42 @@ component Hover:
   view:
     button press=toggle testId="hover":
       text (hovered ? "inside" : "outside")
-"#;
-    for mixed in [false, true] {
-        let input = if mixed {
-            src.replace(
-                "      for item",
-                "      if alternate:\n        text \"Header\"\n      for item",
-            )
-        } else {
-            src.to_string()
-        };
-        let p = contract::compile(&input).unwrap();
-        let each = p
-            .regions
-            .iter()
-            .find(|r| r.kind == exact_plan::RegionKind::Each)
-            .unwrap();
-        let when = p
-            .regions
-            .iter()
-            .find(|r| r.arm == each.arms.iter().next() && r.parent.is_none())
-            .unwrap();
-        let branch = when.arms.iter().nth(1).unwrap();
-        assert!(p.slots.iter().any(|s| s.owner == Some(branch)));
-        let mut pair = pair(&p, crate::DYNAMIC);
-        assert_eq!(
-            pair[0]
-                .state
-                .as_ref()
-                .unwrap()
-                .region
-                .as_ref()
-                .unwrap()
-                .rows
-                .is_none(),
-            mixed
-        );
-        for _ in 0..2 {
-            for session in &mut pair {
-                let t = session.target("hover").unwrap();
-                session.dispatch(t, EventKind::Press, None).unwrap();
+"#
+            );
+            let p = contract::compile(&input).unwrap();
+            let each = p
+                .regions
+                .iter()
+                .find(|r| r.kind == exact_plan::RegionKind::Each)
+                .unwrap();
+            let when = p
+                .regions
+                .iter()
+                .find(|r| r.arm == each.arms.iter().next() && r.parent.is_none())
+                .unwrap();
+            let branch = when.arms.iter().nth(1).unwrap();
+            assert_eq!(p.slots.iter().any(|s| s.owner == Some(branch)), !nested);
+            let mut pair = pair(&p, crate::DYNAMIC);
+            let mounted = pair[0].state.as_ref().unwrap().region.as_ref().unwrap();
+            assert_eq!(mounted.rows.is_none(), has_header);
+            for _ in 0..2 {
+                let hovered = saved_nodes(&mut pair, |s| {
+                    let t = s.target("hover").unwrap();
+                    s.dispatch(t, EventKind::Press, None).unwrap();
+                });
+                for (saved, keep) in [
+                    (hovered, has_header && nested),
+                    (action(&mut pair, 0), has_header),
+                ] {
+                    if keep {
+                        assert!(saved >= 13, "saved {saved} nodes");
+                    } else {
+                        assert_eq!(saved, 0);
+                    }
+                }
+                action(&mut pair, 1);
+                action(&mut pair, 1);
             }
-            compare(&mut pair);
-            let saved = action(&mut pair, 0);
-            if mixed {
-                assert!(saved >= 13, "saved {saved} nodes");
-            } else {
-                assert_eq!(saved, 0);
-            }
-            action(&mut pair, 1);
-            action(&mut pair, 1);
         }
     }
 }

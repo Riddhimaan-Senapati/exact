@@ -872,7 +872,8 @@ fn two_windows_in_one_branch_keep_their_own_readers_and_scroll_positions() {
     compare(&mut sessions);
     refill(&mut sessions, 960.);
     assert_eq!(action(&mut sessions, 0), 10);
-    assert_eq!(action(&mut sessions, 1), 8);
+    // Reuse the eight fixed rows and the list that does not read the label.
+    assert_eq!(action(&mut sessions, 1), 9);
     let s = &sessions[0];
     for (id, label) in [("row-1-40", "b"), ("row-2-0", "stable")] {
         assert_eq!(s.reader().get(s.target(id).unwrap()).unwrap().text, label);
@@ -1052,14 +1053,36 @@ fn an_empty_page_can_start_reading_a_second_condition() {
       for i in range(3) key=i:
         column:
           if enabled && visible:
-            text "visible" testId=`page-${i}`
 "#;
-    for tail in ["", "      if enabled:\n        text \"heading\"\n"] {
-        let p = contract::compile(&format!("{source}{tail}")).unwrap();
-        let mut sessions = pair(&p, crate::DYNAMIC);
-        for (id, visible) in [(0, false), (1, true), (0, false), (0, true)] {
-            action(&mut sessions, id);
-            assert_eq!(sessions[0].target("page-2").is_some(), visible);
+    let label = r#"            text "visible" testId=`page-${i}`
+"#;
+    let list = r#"            column:
+              for line in [0,1] key=line:
+                column:
+                  if line == 0:
+                    text "visible" testId=`page-${i}`
+"#;
+    let toggles = [
+        (0, false),
+        (1, true),
+        (0, false),
+        (0, true),
+        (1, false),
+        (1, true),
+    ];
+    let siblings = [
+        "",
+        "      if enabled:\n        text \"heading\"\n",
+        "      if !visible:\n        text \"heading\"\n",
+    ];
+    for body in [label, list] {
+        for tail in siblings {
+            let p = contract::compile(&format!("{source}{body}{tail}")).unwrap();
+            let mut sessions = pair(&p, crate::DYNAMIC);
+            for (id, visible) in toggles {
+                action(&mut sessions, id);
+                assert_eq!(sessions[0].target("page-2").is_some(), visible);
+            }
         }
     }
 }

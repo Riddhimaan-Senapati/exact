@@ -435,6 +435,7 @@ impl<G: Gate> Walk<'_, G> {
                             run,
                             |branch, prefix, frame, run| {
                                 let row = frame.index.filter(|_| split_rows);
+                                let enclosing = self.first_branch;
                                 if let Some(index) = row {
                                     let unchanged = guard
                                         .as_mut()
@@ -463,6 +464,7 @@ impl<G: Gate> Walk<'_, G> {
                                         rows.len(),
                                         self.first_branch == Some(1),
                                     );
+                                    self.first_branch = enclosing;
                                 }
                                 Ok(())
                             },
