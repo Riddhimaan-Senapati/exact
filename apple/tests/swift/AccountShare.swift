@@ -56,8 +56,12 @@ struct AccountOriginHost { let entries: AccountOriginEntries }
     adapt(&entries)
     return AccountOriginHost(entries: entries)
   }
-  func mount(_ session: UnsafeMutableRawPointer?, at url: String = "exact3:///") {
+  func mount(
+    _ session: UnsafeMutableRawPointer?, at url: String = "exact3:///",
+    pictures: ((AnyObject) -> Void)? = nil
+  ) {
     mounted = session.map { _ in SessionView(at: url) }
+    if let mounted { pictures?(mounted) }
     shown = mounted
   }
 }
@@ -88,7 +92,9 @@ struct AccountOriginHost { let entries: AccountOriginEntries }
     meanwhile()
     next = later
     pump()
-    scene.mount(origin)
+    var pictured: AnyObject?
+    scene.mount(origin) { pictured = $0 }
+    if pictured !== scene.mounted { exit(11) }
   }
 }
 

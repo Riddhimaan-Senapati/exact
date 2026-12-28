@@ -152,6 +152,7 @@ fn a_share_stays_with_the_person_who_signs_in_from_its_page() {
         ("query.contains {", "query.isEmpty || query.contains {", 8),
         ("$0.value?.isEmpty == false", "true", 9),
         ("names.contains($0.name)", "true", 10),
+        (", pictures: pictures", "", 11),
     ];
     std::thread::scope(|scope| {
         for (at, (fault, instead, exit)) in faults.into_iter().enumerate() {
