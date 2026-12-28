@@ -222,7 +222,14 @@ private func keyboardNames(_ hid: Int) -> (String?, String) {
       "ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp",
     ][hid - 0x49]
     return (name, name)
+  case 0x53: return ("Clear", "NumLock")
+  case 0x54...0x57:
+    return (nil, ["NumpadDivide", "NumpadMultiply", "NumpadSubtract", "NumpadAdd"][hid - 0x54])
   case 0x58: return ("Enter", "NumpadEnter")
+  case 0x59...0x62: return (nil, "Numpad\((hid - 0x58) % 10)")
+  case 0x63: return (nil, "NumpadDecimal")
+  case 0x67: return (nil, "NumpadEqual")
+  case 0x85: return (nil, "NumpadComma")
   case 0xe0...0xe7:
     let name = ["Control", "Shift", "Alt", "Meta"][hid % 4]
     return (name, name + (hid < 0xe4 ? "Left" : "Right"))
