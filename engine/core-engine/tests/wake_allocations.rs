@@ -46,14 +46,19 @@ fn present(engine: &mut CoreEngine) {
     }
 }
 
-/// The cost of a renamed label and of an idle take, with `rows` columns binding `request`.
-fn costs(request: &str, rows: usize) -> [(usize, usize); 2] {
+/// The first edit mounts siblings. Both edits also repaint the routed root.
+fn costs(request: &str, rows: usize, routed: bool) -> [(usize, usize); 3] {
+    let (routes, root) = if routed {
+        ("routes nav\n  home \"/\" split width=240 minWidth=600\n    detail \"/detail\"\n", "main navigationKey=`${top(nav).id}` aria-label=label background-color=(label == \"xy\" ? \"teal\" : \"white\")")
+    } else {
+        ("", "column")
+    };
     let dir = tempfile::tempdir().unwrap();
     let entry = dir.path().join("app.contract");
     std::fs::write(
         &entry,
         format!(
-            "component App\n  state label = \"x\"\n  action rename\n    label = label + \"y\"\n  view\n    column\n      button \"Rename\" press=rename testId=\"rename\"\n      text label\n      for i in range({rows}) key=i\n        column {request} height=1\n"
+            "{routes}component App\n  state label = \"x\"\n  action rename\n    label = label + \"y\"\n  view\n    {root}\n      button \"Rename\" press=rename testId=\"rename\"\n      text label\n      for i in range({rows}) key=i\n        column {request} height=1\n      for j in range((label == \"x\" ? 0 : {rows})) key=j\n        text \"sibling\"\n"
         ),
     )
     .unwrap();
@@ -66,10 +71,6 @@ fn costs(request: &str, rows: usize) -> [(usize, usize); 2] {
     }) else {
         panic!("no rename button");
     };
-    // A first edit settles what the engine keeps between turns.
-    assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
-    assert_eq!(engine.run(), Verdict::Accepted);
-    present(&mut engine);
     let holders = engine.wakelock();
     assert_eq!(holders.held, request == r#"wakelock="screen""#);
     let orientation = engine.orientationlock();
@@ -77,11 +78,13 @@ fn costs(request: &str, rows: usize) -> [(usize, usize); 2] {
         assert_eq!(orientation.mask, 12);
     }
     let visits = engine.wake_visits();
-    let edit = measured(|| {
+    let mut edit = || {
         assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
         assert_eq!(engine.run(), Verdict::Accepted);
         present(&mut engine);
-    });
+    };
+    let first = measured(&mut edit);
+    let next = measured(edit);
     let idle = measured(|| present(&mut engine));
     assert_eq!(
         engine.wake_visits(),
@@ -90,14 +93,14 @@ fn costs(request: &str, rows: usize) -> [(usize, usize); 2] {
     );
     assert_eq!(engine.wakelock(), holders);
     assert_eq!(engine.orientationlock(), orientation);
-    [edit, idle]
+    [first, next, idle]
 }
 
 #[test]
 fn an_unrelated_edit_costs_a_thousand_holders_nothing() {
-    let held = costs(r#"wakelock="screen""#, 1000);
-    let none = costs(r#"wakelock="none""#, 1000);
-    for (what, (held, none)) in ["edit", "idle take"]
+    let held = costs(r#"wakelock="screen""#, 1000, false);
+    let none = costs(r#"wakelock="none""#, 1000, false);
+    for (what, (held, none)) in ["first", "next", "idle take"]
         .into_iter()
         .zip(held.into_iter().zip(none))
     {
@@ -112,12 +115,12 @@ fn an_unrelated_edit_costs_a_thousand_holders_nothing() {
 // AppKit has no orientation to lock.
 #[cfg(not(exact_host_appkit))]
 #[test]
-fn orientation_adds_no_allocations_to_a_label_edit_or_idle_take() {
-    for rows in [100, 1000] {
-        let plain = costs("", rows);
-        let locked = costs(r#"orientationlock="landscape""#, rows);
-        eprintln!("{rows} rows, edit and idle (allocations, bytes) with locks {locked:?}, without {plain:?}");
+fn orientation_adds_no_allocations_to_a_label_or_tint_edit_or_idle_take() {
+    for (rows, routed) in [(513, true), (100, false), (1000, false)] {
+        let plain = costs("", rows, routed);
+        let locked = costs(r#"orientationlock="landscape""#, rows, routed);
+        eprintln!("{rows} rows, first/next/idle (allocations, bytes): {locked:?} vs {plain:?}");
         assert_eq!(locked, plain);
-        assert_eq!(locked[1], (0, 0));
+        assert_eq!(locked[2], (0, 0));
     }
 }

@@ -3,7 +3,7 @@
 //! A turn observes only committed rows. The reverse index links a changed ancestor to
 //! its holders. A whole publication rebuilds those links but preserves continuous
 //! activations, including a current orientation latched before the publication.
-use crate::screen::Shown;
+use crate::screen::{is_dialog, visit, Shown};
 use alloc::{
     collections::{BTreeMap, BTreeSet},
     format,
@@ -11,7 +11,7 @@ use alloc::{
     vec::Vec,
 };
 use exact_core::{
-    scene_delta::{columns::Value, StringProperty, TextNode},
+    scene_delta::{columns::Value, TextNode},
     SlotId,
 };
 use exact_plan::orientation::{types, ALL};
@@ -49,6 +49,7 @@ fn request(row: &TextNode) -> Option<Request> {
 struct Link {
     parent: Option<SlotId>,
     hidden: bool,
+    visit: Option<u64>,
     modal: bool,
 }
 
@@ -331,11 +332,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let shown = Shown::new(open);
         let link = |row: &TextNode| Link {
             parent: row.layout.and_then(|l| l.parent),
-            hidden: row.layout.is_none() || self.hidden(row, &shown),
-            modal: row
-                .properties
-                .string(StringProperty::SemanticTag)
-                .is_some_and(|tag| tag == "dialog")
+            hidden: row.layout.is_none() || shown.locally_hidden(row),
+            visit: visit(row),
+            modal: is_dialog(row)
                 || row
                     .properties
                     .carried()
@@ -343,9 +342,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         };
         let mut stale = BTreeSet::new();
         if !holders.cold && !self.view.status.recovering() {
-            let previous = holders.seen.len();
-            holders.seen.extend(session.core().pending_edit_ids());
-            for &id in &holders.seen {
+            let edits = || session.core().pending_edit_ids();
+            for id in edits().chain(holders.seen.iter().copied()) {
                 let row = reader.get(id);
                 if let Some(node) = holders.ancestors.get(&id) {
                     if row.as_ref().map(link) != Some(node.link) {
@@ -360,7 +358,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     stale.insert(id);
                 }
             }
-            holders.seen.drain(..previous);
+            if !stale.is_empty() {
+                holders.seen.clear();
+                holders.seen.extend(edits());
+            }
             if (ROUTES && self.view.status.routed()) || holders.open != open {
                 stale.extend(holders.holders.keys().copied());
             }
@@ -405,7 +406,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     break;
                 };
                 let current = link(&node);
-                if current.hidden {
+                if current.hidden || self.hidden_visit(current.visit, &shown) {
                     active = Activation::Hidden;
                 } else if current.modal && active != Activation::Hidden {
                     active = Activation::Modal;

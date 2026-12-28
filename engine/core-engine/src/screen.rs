@@ -1,5 +1,18 @@
 //! Visibility shared by the independently linked screen requests (LLP 1172.008.001 D1).
 use alloc::{collections::BTreeSet, string::String};
+use exact_core::scene_delta::{StringProperty as Prop, TextNode};
+use exact_core::style_ir::Display;
+
+pub(super) fn visit(row: &TextNode) -> Option<u64> {
+    let key = row.properties.string(Prop::NavigationKey)?;
+    key.with_str(str::parse).ok()
+}
+
+pub(super) fn is_dialog(row: &TextNode) -> bool {
+    row.properties
+        .string(Prop::SemanticTag)
+        .is_some_and(|tag| tag == "dialog")
+}
 
 /// What hides a node's subtree beside its own display: the route entries hidden now, read
 /// once a revision, and the dialogs open.
@@ -15,66 +28,49 @@ impl<'a> Shown<'a> {
             open,
         }
     }
+
+    pub(super) fn locally_hidden(&self, row: &TextNode) -> bool {
+        if row.layout.is_some_and(|l| l.display == Display::None) {
+            return true;
+        }
+        is_dialog(row)
+            && !row
+                .properties
+                .string(Prop::Id)
+                .is_some_and(|id| self.open.iter().any(|name| id == name.as_str()))
+    }
 }
 
 /// A dialog and whether it owns input. An alert popover acts as a dialog only while on top.
 #[cfg(not(exact_core_product))]
-pub(super) fn dialog(
-    row: &exact_core::scene_delta::TextNode,
-    top: Option<&str>,
-) -> Option<(exact_core::SlotId, bool)> {
-    use exact_core::scene_delta::StringProperty::{Id, RoleTokens, SemanticTag};
+pub(super) fn dialog(row: &TextNode, top: Option<&str>) -> Option<(exact_core::SlotId, bool)> {
     use exact_core_plan::native_tables::is_alertdialog_role;
 
     let props = &row.properties;
-    let active = top.is_some_and(|name| props.string(Id).is_some_and(|id| id == name));
-    let dialog = props.string(SemanticTag).is_some_and(|tag| tag == "dialog");
+    let active = top.is_some_and(|name| props.string(Prop::Id).is_some_and(|id| id == name));
     let alert = active
         && props
-            .string(RoleTokens)
+            .string(Prop::RoleTokens)
             .is_some_and(|role| role.with_str(is_alertdialog_role));
-    (dialog || alert).then_some((row.id, active))
+    (is_dialog(row) || alert).then_some((row.id, active))
 }
 
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     crate::CoreEngine<DATA, EDITS, ROUTES, SELECT>
 {
-    /// Whether a node hides itself and its subtree: `display: none`, a `dialog` that is not
-    /// open, or the content of a hidden route entry.
-    pub(super) fn hidden(
-        &self,
-        row: &exact_core::scene_delta::TextNode,
-        shown: &Shown<'_>,
-    ) -> bool {
-        use exact_core::scene_delta::StringProperty;
-        if row
-            .layout
-            .is_some_and(|l| l.display == exact_core::style_ir::Display::None)
-        {
-            return true;
-        }
-        let props = &row.properties;
-        if props
-            .string(StringProperty::SemanticTag)
-            .is_some_and(|tag| tag == "dialog")
-        {
-            let id = props.owned(StringProperty::Id).ok().flatten();
-            if !id.is_some_and(|id| shown.open.contains(&id)) {
-                return true;
-            }
-        }
-        if !ROUTES || self.plan.router.is_none() {
-            return false;
-        }
-        let Ok(Some(key)) = props.owned(StringProperty::NavigationKey) else {
-            return false;
-        };
-        key.parse::<u64>().is_ok_and(|visit| {
-            shown
-                .routes
-                .get_or_init(|| self.hidden_entries())
-                .contains(&visit)
-        })
+    pub(super) fn hidden(&self, row: &TextNode, shown: &Shown<'_>) -> bool {
+        shown.locally_hidden(row) || self.hidden_visit(visit(row), shown)
+    }
+
+    pub(super) fn hidden_visit(&self, visit: Option<u64>, shown: &Shown<'_>) -> bool {
+        ROUTES
+            && self.plan.router.is_some()
+            && visit.is_some_and(|id| {
+                shown
+                    .routes
+                    .get_or_init(|| self.hidden_entries())
+                    .contains(&id)
+            })
     }
 
     pub(super) fn hidden_entries(&self) -> BTreeSet<u64> {

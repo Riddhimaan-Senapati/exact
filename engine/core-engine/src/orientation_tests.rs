@@ -170,6 +170,8 @@ fn each_eligible_interval_samples_once_even_when_the_host_skips_a_turn() {
         let node = app.node(button);
         assert_eq!(app.post(Event::Press { node }), Verdict::Accepted);
         assert_eq!(app.observe(bit).mask, ALL);
+        let rename = app.node("rename");
+        assert_eq!(app.post(Event::Press { node: rename }), Verdict::Accepted);
         assert_eq!(app.post(Event::Press { node }), Verdict::Accepted);
         app.present();
         assert_eq!(app.mask(), bit);
