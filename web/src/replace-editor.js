@@ -14,7 +14,10 @@ function replaceEditor(node,text,[start,end],first,last){
   if(document.activeElement!==node)return;
   // Native undo restores this range. Keep untouched text outside it.
   node.setSelectionRange(first,last);
-  const insert=text.slice(node.selectionStart,text.length-(node.value.length-node.selectionEnd));
+  const {value,selectionStart:from,selectionEnd:to}=node;
+  const insert=text.slice(from,text.length-(value.length-to));
+  // Chromium can duplicate the last lines on Undo after two fragment replacements.
+  const lastLines=from<to&&to===value.length&&value[from-1]==='\n';
   const multiline=insert!=='\n'&&insert.includes('\n');
   let inserted=false;
   function select(e){
@@ -25,7 +28,7 @@ function replaceEditor(node,text,[start,end],first,last){
   }
   window.addEventListener('input',select,true);
   try{
-    if(!multiline||!insertLines(insert))document.execCommand?.(insert?'insertText':'delete',false,insert);
+    if(!multiline||lastLines||!insertLines(insert))document.execCommand?.(insert?'insertText':'delete',false,insert);
   }finally{window.removeEventListener('input',select,true)}
   if(inserted&&!multiline)return;
   if(node.value!==text)node.value=text;
