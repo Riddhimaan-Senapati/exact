@@ -719,14 +719,11 @@ fi
 if [ "$has_haptics" = 1 ]; then
     rustflags="--cfg exact_android_haptics $rustflags"
 fi
-surface_features=""
 if [ "$has_surfaces" = 1 ]; then
-    if [ "$(provider_flag surface_keyboard)" = 1 ]; then
-        rustflags="--cfg exact_android_surface_ime $rustflags"
-        surface_features="--features exact-game-android/surface-ime"
-    fi
-    tap_positions=1
     rustflags="--cfg exact_android_surfaces $rustflags"
+    if [ -n "$surface_features" ]; then
+        rustflags="--cfg exact_android_surface_ime $rustflags"
+    fi
 fi
 if [ "$has_set_scheme" = 1 ]; then
     rustflags="--cfg exact_app_scheme $rustflags"
@@ -1391,22 +1388,10 @@ fi
 if [ "$has_tier2" = "1" ]; then
     set -- "$@" "$host_dir"/tier2/*.kt
 fi
-if [ -n "$drawn" ]; then
-    printf '%s\0' \
-        "$root/android/shell/java/dev/exact/shell/ExactWorldSurface.java" \
-        "$root/android/shell/java/dev/exact/shell/ExactWorldGlyphs.java" > "$stage/java-sources.list"
-fi
 if [ -n "$world_game" ]; then
     set -- "$@" "$host_dir/world/ExactWorldHost.kt"
 elif [ "$has_surfaces" = 1 ]; then
-    if [ -n "$surface_features" ]; then
-        set -- "$@" "$host_dir/world/SurfaceKeyboard.kt"
-        printf '%s\0' "$root/android/shell/java/dev/exact/shell/ExactSurfaceText.java" >> "$stage/java-sources.list"
-    else
-        set -- "$@" "$host_dir/world/SurfaceKeyboardStub.kt"
-    fi
-    set -- "$@" "$host_dir/world/ExactSurfaceHost.kt" "$host_dir/world/SurfaceNative.kt"
-    printf '%s\0' "$root/android/shell/java/dev/exact/shell/ExactAppSurface.java" >> "$stage/java-sources.list"
+    set -- "$@" "$host_dir/world/$surface_keyboard" "$host_dir/world/ExactSurfaceHost.kt" "$host_dir/world/SurfaceNative.kt"
 fi
 if [ -f "$nv_stage/src/ExactProtocol.kt" ]; then
     if [ "$has_native_views$has_local_calls" = "00" ]; then

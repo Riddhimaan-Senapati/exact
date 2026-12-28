@@ -60,10 +60,12 @@ abstract class SurfaceCanvas(context: android.content.Context) : SurfaceKeyboard
     override fun onFocusChanged(gained: Boolean, direction: Int, from: Rect?) {
         super.onFocusChanged(gained, direction, from)
         if (!gained) for (view in surfaces) view.input.releaseKeys()
+        if (SURFACE_KEYBOARD && !gained) finishSurfacePress()
     }
 
     internal fun cancelSurfaces() {
         for (view in surfaces) view.input.cancel()
+        if (SURFACE_KEYBOARD) finishSurfacePress()
     }
 
     internal fun recheckSurfaces() {
@@ -173,7 +175,7 @@ internal class CanvasSurface(
     fun draw(canvas: Canvas, width: Float, height: Float) {
         if (!canvas.isHardwareAccelerated || width <= 0f || height <= 0f) return
         // Scale the last buffer during keyboard motion. Resizing every frame can stall Vulkan.
-        val moving = SURFACE_KEYBOARD && page.scene.keyboardMotion.isMoving && texture.width > 0
+        val moving = page.scene.keyboardMotion.isMoving && texture.width > 0
         val w = if (moving) texture.width else width.roundToInt().coerceAtLeast(1)
         val h = if (moving) texture.height else height.roundToInt().coerceAtLeast(1)
         val limit = minOf(8192, canvas.maximumBitmapWidth, canvas.maximumBitmapHeight)
@@ -230,7 +232,10 @@ internal class ExactWorldHost {
         page = canvasView
         // Each surface hears where a touch starts, since a press on another one takes the keys from it.
         page.setOnTouchListener { _, event ->
-            mounted.count { it.view.input.touch(event) } > 0
+            val taken = mounted.count { it.view.input.touch(event) } > 0
+            if (SURFACE_KEYBOARD && (!taken || event.actionMasked == MotionEvent.ACTION_UP ||
+                    event.actionMasked == MotionEvent.ACTION_CANCEL)) page.finishSurfacePress()
+            taken
         }
         this.activity = activity as ExactActivity
         // The owner thread starts the page before the activity has its views.
@@ -529,9 +534,16 @@ internal class SurfaceInput(
         return true
     }
 
+    fun blur(id: Int) {
+        if (focused && (id == 0 || id == row.node)) {
+            focused = false
+            releaseKeys()
+        }
+    }
+
     /** Something else takes the keys now. */
-    fun releaseKeys() {
-        if (SURFACE_KEYBOARD) page.leaveEditor(surface)
+    fun releaseKeys(pressing: Boolean = false) {
+        if (SURFACE_KEYBOARD) page.leaveEditor(surface, pressing)
         val now = SystemClock.uptimeMillis()
         for (key in held) {
             surface.dispatchKeyEvent(KeyEvent.changeAction(KeyEvent.changeTimeRepeat(key, now, 0), KeyEvent.ACTION_UP))
@@ -588,7 +600,7 @@ internal class SurfaceInput(
             val hit = if (live()) hits(event).takeIf { it.topId == row.node } else null
             focused = hit != null && page.requestFocus()
             if (hit == null) {
-                releaseKeys()
+                releaseKeys(pressing = true)
                 return false
             }
             captured = true

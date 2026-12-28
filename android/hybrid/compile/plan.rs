@@ -83,13 +83,12 @@ pub(crate) fn surface_keyboard(plan: &Plan) -> bool {
     })
 }
 
-/// Whether the app has a field or a canvas that can raise the software keyboard.
+/// Fields and page key handlers can open the keyboard independently of the surface host.
 pub fn uses_ime(plan: &Plan) -> bool {
     use exact_core_plan::vocab::NodeType::TextInput;
     use exact_plan::EventKind::{Key, Keyup};
     plan.nodes.iter().any(|n| n.node_type == TextInput as u8)
         || exact_core_plan::canvas_keyboard(plan, &[Key, Keyup])
-        || surface_keyboard(plan)
 }
 
 pub fn reads_viewport_scheme(plan: &Plan) -> bool {
@@ -191,7 +190,9 @@ mod tests {
                 "component App:\n  state typing = false\n  view:\n    canvas surface=terminal() {mode} aria-label=\"Terminal\"\n"
             );
             let plan = contract::compile(&src).unwrap();
-            assert_eq!(uses_ime(&plan), expected, "{mode}");
+            assert_eq!(surface_keyboard(&plan), expected, "{mode}");
+            // The same plan can name a world. Its canvas alone must not select keyboard motion.
+            assert!(!uses_ime(&plan), "{mode}");
         }
     }
 

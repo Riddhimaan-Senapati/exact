@@ -132,9 +132,12 @@ makes room as it does for a field. While the keyboard moves, the page scales the
 to the canvas. Vulkan resizes once when the motion ends. The drawer owns the document and
 cursor. The input method owns only a draft. Each `Input::Edit` replaces the draft and its
 marked range, commits text once or deletes around the cursor.
-Losing focus or leaving the page cancels the draft and retires the connection.
-Only a build with such a canvas includes the editor. Up to 64 edits and 64 KiB can
-wait together per mount, with the last slot reserved for cancelling a draft.
+Selection, marked text and replacement use UTF-16 offsets. An offset between the halves of
+a surrogate pair moves to the start of the pair. Losing focus, even to another element of
+the same view, cancels the draft and retires the connection. A tap on a second text surface
+keeps the keyboard open. Only an app with a text surface links the editor. A world canvas
+alone selects neither the editor nor keyboard motion. Up to 64 edits and 64 KiB can wait
+together per mount, with the last slot reserved for cancelling a draft.
 
 **D15. The canvas's accessible name is its `aria-label`.** A picture has one value, the newest text of
 `cx.describe`. On iOS a canvas with elements inside it gives those instead, because an element hides

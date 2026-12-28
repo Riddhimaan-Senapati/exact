@@ -124,3 +124,79 @@ test -e "$classes/SurfaceCanvas.class"
         String::from_utf8_lossy(&result.stderr)
     );
 }
+
+#[test]
+fn only_a_text_surface_selects_both_halves_of_the_editor() {
+    let build = include_str!("../../build.sh");
+    let flags = &build[build
+        .find("if [ \"$has_surfaces\" = 1 ]; then\n    rustflags=")
+        .unwrap()..build.find("if [ \"$has_set_scheme\"").unwrap()];
+    let sources = &build[build
+        .find("if [ -n \"$world_game\" ]; then\n    set --")
+        .unwrap()
+        ..build
+            .rfind("if [ -f \"$nv_stage/src/ExactProtocol.kt\"")
+            .unwrap()];
+    let providers = include_str!("../../provider-flags.sh");
+    let probe = format!(
+        r#"set -eu
+root=/project host_dir=/host drawn=1 rustflags=""
+printf '%s\n' min_sdk=30 single_line_inputs=0 keyboard=0 image_data=0 child_order=0 material_backdrop=0 \
+    text_root=0 tap_positions=0 gestures=0 bound_shapes=0 bound_dashes=0 bound_outlines=0 vector_loops=0 \
+    field_length=0 viewport_scheme=0 shared_streams=0 "surface_keyboard=$1" > "$stage/providers.meta"
+set --
+{providers}
+{flags}
+{sources}
+printf '%s\0' "$has_keyboard" "$rustflags" "$surface_features" "$@"
+cat "$stage/java-sources.list"
+"#
+    );
+    for (world, text) in [(false, false), (false, true), (true, true)] {
+        let stage = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new("/bin/sh")
+            .args(["-c", &probe, "build", if text { "1" } else { "0" }])
+            .env("stage", stage.path())
+            .env("has_surfaces", if world { "" } else { "1" })
+            .env("world_game", if world { "game" } else { "" })
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let out = String::from_utf8(output.stdout).unwrap();
+        let mut parts = out.split_terminator('\0');
+        let editor = text && !world;
+        assert_eq!(parts.next(), Some(if editor { "1" } else { "0" }), "{out}");
+        assert_eq!(
+            parts
+                .next()
+                .unwrap()
+                .contains("--cfg exact_android_surface_ime"),
+            editor,
+            "{out}"
+        );
+        assert_eq!(
+            parts.next(),
+            Some(if editor {
+                "--features exact-game-android/surface-ime"
+            } else {
+                ""
+            }),
+            "{out}"
+        );
+        let files: Vec<_> = parts.collect();
+        for (file, expected) in [
+            ("/host/world/SurfaceKeyboard.kt", editor),
+            ("/host/world/SurfaceKeyboardStub.kt", !world && !text),
+            (
+                "/project/android/shell/java/dev/exact/shell/ExactSurfaceText.java",
+                editor,
+            ),
+            (
+                "/project/android/shell/java/dev/exact/shell/ExactAppSurface.java",
+                !world,
+            ),
+        ] {
+            assert_eq!(files.contains(&file), expected, "{file} in {files:?}");
+        }
+    }
+}

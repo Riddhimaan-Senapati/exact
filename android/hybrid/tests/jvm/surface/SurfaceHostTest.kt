@@ -499,6 +499,32 @@ class SurfaceHostTest {
         expect(null, connection.getSelectedText(0))
     }
 
+    fun selectionKeepsBothHalvesOfAnEmoji() {
+        val connection = editor()
+        check(connection.setComposingText("🙂a🙂", 1))
+        check(connection.setSelection(4, 1))
+        expect(listOf(3, 0, 0, 5), page.context.ime.selection)
+        expect("🙂a", connection.getSelectedText(0))
+        check(connection.deleteSurroundingText(0, 1))
+        expect("[0,3]🙂a", mounted().edits.last())
+    }
+
+    fun aMarkedRangeKeepsBothHalvesOfAnEmoji() {
+        val connection = editor()
+        check(connection.setComposingText("🙂a🙂", 1))
+        check(connection.setComposingRegion(1, 4))
+        expect("[0,3]🙂a🙂", mounted().edits.last())
+        check(connection.commitText("b", 1))
+        expect("b🙂", mounted().edits.last())
+    }
+
+    fun aReplacementKeepsBothHalvesOfAnEmoji() {
+        val connection = editor()
+        check(connection.setComposingText("🙂a🙂", 1))
+        check(connection.replaceText(4, 1, "b", 1, null))
+        expect("b🙂", mounted().edits.last())
+    }
+
     fun aBatchedDragIsNotATap() {
         shows(row(4, "terminal", ""))
         page.scene.nodes.getValue(4).flags = 1 shl 8
@@ -611,6 +637,29 @@ class SurfaceHostTest {
         check(!page.context.ime.open && !again.commitText("late", 1))
     }
 
+    fun aPressOnAnotherPaneKeepsTheKeyboardUntilTheGestureEnds() {
+        shows(row(4, "left", ""), row(5, "right", ""))
+        for (node in page.scene.nodes.values) node.flags = 1 shl 8
+        val ime = page.context.ime
+        fun down(id: Int) {
+            page.topId = id
+            check(touch(0, 8 to 40f))
+        }
+        down(4)
+        check(touch(1, 8 to 40f) && ime.open)
+        val first = checkNotNull(page.onCreateInputConnection(android.view.inputmethod.EditorInfo()))
+        down(5)
+        check(ime.open && !first.commitText("late", 1))
+        check(touch(1, 8 to 40f) && ime.open)
+        down(4)
+        check(ime.open)
+        check(touch(3, 8 to 40f) && !ime.open)
+        down(4)
+        check(touch(1, 8 to 40f) && ime.open)
+        down(5)
+        check(touch(1, 8 to 60f) && !ime.open)
+    }
+
     fun aHeldKeyIsReleasedOnce() {
         shows(row(4, "meter", ""))
         val events = mounted().events
@@ -696,12 +745,18 @@ class SurfaceHostTest {
 }
 
 fun main() {
-    SurfaceHostTest().deletionConsumesTheDraftBeforeTheDocument()
-    SurfaceHostTest().replacementUsesTheMarkThenTheSelection()
-    SurfaceHostTest().theKeyboardReadsTheSelectedDraft()
-    SurfaceHostTest().aBatchedDragIsNotATap()
-    SurfaceHostTest().onlyTheTappedEditorHearsTheKeyboard()
-    SurfaceHostTest().theEditorBelongsToOnePaneUntilFocusLeaves()
+    if (SURFACE_KEYBOARD) {
+        SurfaceHostTest().selectionKeepsBothHalvesOfAnEmoji()
+        SurfaceHostTest().aMarkedRangeKeepsBothHalvesOfAnEmoji()
+        SurfaceHostTest().aReplacementKeepsBothHalvesOfAnEmoji()
+        SurfaceHostTest().aPressOnAnotherPaneKeepsTheKeyboardUntilTheGestureEnds()
+        SurfaceHostTest().deletionConsumesTheDraftBeforeTheDocument()
+        SurfaceHostTest().replacementUsesTheMarkThenTheSelection()
+        SurfaceHostTest().theKeyboardReadsTheSelectedDraft()
+        SurfaceHostTest().aBatchedDragIsNotATap()
+        SurfaceHostTest().onlyTheTappedEditorHearsTheKeyboard()
+        SurfaceHostTest().theEditorBelongsToOnePaneUntilFocusLeaves()
+    }
     SurfaceHostTest().theCanvasKeepsContactsUntilThePageTakesThem()
     SurfaceHostTest().whatTakesTheTouchCancelsItOnce()
     SurfaceHostTest().aHeldKeyIsReleasedOnce()

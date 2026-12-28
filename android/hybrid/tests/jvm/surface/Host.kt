@@ -156,3 +156,4 @@ object Native {
 
 const val KEY_SURFACES = false
 fun ExactCanvasView.commandKeys(id: Int, blur: Boolean) {}
+fun ExactCanvasView.keysNode(left: Boolean) = 0

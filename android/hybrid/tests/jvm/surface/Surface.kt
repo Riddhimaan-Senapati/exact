@@ -89,9 +89,9 @@ class ExactAppSurface(activity: Activity, name: String, listener: Listener, priv
 }
 
 object ExactSurfaceText {
-    fun text(target: ExactAppSurface, text: String, from: Int, to: Int) =
+    @JvmStatic fun text(target: ExactAppSurface, text: String, from: Int, to: Int) =
         target.edits.add(if (from == -1 && to == -1) text else "[$from,$to]$text")
 
-    fun delete(target: ExactAppSurface, before: Int, after: Int, points: Boolean) =
+    @JvmStatic fun delete(target: ExactAppSurface, before: Int, after: Int, points: Boolean) =
         target.edits.add("delete $before $after $points")
 }

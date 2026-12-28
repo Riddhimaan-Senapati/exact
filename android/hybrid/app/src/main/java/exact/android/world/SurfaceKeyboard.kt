@@ -23,6 +23,7 @@ abstract class SurfaceKeyboard(context: Context) : KeyCanvas(context) {
     private var editor: ExactAppSurface? = null
     private var connection: Connection? = null
     private var reveal: FieldFocus? = null
+    private var pendingHide = false
     private var downX = 0f
     private var downY = 0f
 
@@ -40,7 +41,7 @@ abstract class SurfaceKeyboard(context: Context) : KeyCanvas(context) {
                 }
                 if (hypot(event.x - downX, event.y - downY) > page.touchSlop) downX = Float.NaN
                 if (event.actionMasked == MotionEvent.ACTION_UP && downX.isFinite() && isFocused) {
-                    if (KEY_SURFACES) page.commandKeys(0, true)
+                    if (KEY_SURFACES && page.keysNode(false) != 0) page.commandKeys(0, true)
                     syncEditor(surface, row, true)
                 }
             }
@@ -55,6 +56,7 @@ abstract class SurfaceKeyboard(context: Context) : KeyCanvas(context) {
             return leaveEditor(surface)
         val changed = editor !== surface
         if (changed) {
+            pendingHide = false
             editor = surface
             reveal = FieldFocus(row.node, row.generation)
         }
@@ -71,11 +73,25 @@ abstract class SurfaceKeyboard(context: Context) : KeyCanvas(context) {
         reveal?.let { page.revealField(it) }
     }
 
-    internal fun leaveEditor(surface: ExactAppSurface) {
+    internal fun blurSurface(id: Int) {
+        for (view in page.surfaces) view.input.blur(id)
+        finishSurfacePress()
+    }
+
+    internal fun leaveEditor(surface: ExactAppSurface, pressing: Boolean = false) {
         if (surface !== editor) return
         connection?.retire()
         editor = null
         reveal = null
+        // A press can move to another editor in the same view. Retire the old connection
+        // now, but wait for the tap or cancellation before telling Android to disconnect.
+        pendingHide = true
+        if (!pressing) finishSurfacePress()
+    }
+
+    internal fun finishSurfacePress() {
+        if (!pendingHide) return
+        pendingHide = false
         ime?.restartInput(this)
         post {
             if (editor == null && rootView.findFocus()?.onCheckIsTextEditor() != true)
@@ -142,10 +158,15 @@ abstract class SurfaceKeyboard(context: Context) : KeyCanvas(context) {
         override fun getTextAfterCursor(length: Int, flags: Int) =
             draft.substring(high, high + length.coerceIn(0, draft.length - high))
 
+        private fun splitsPair(at: Int) = at in 1 until draft.length &&
+            draft[at - 1].isHighSurrogate() && draft[at].isLowSurrogate()
+
+        private fun boundary(at: Int) = if (splitsPair(at)) at - 1 else at.coerceIn(0, draft.length)
+
         override fun setSelection(start: Int, end: Int): Boolean {
             if (!current || start !in 0..draft.length || end !in 0..draft.length) return false
-            anchor = start
-            cursor = end
+            anchor = boundary(start)
+            cursor = boundary(end)
             ime?.updateSelection(page, anchor, cursor, from, to)
             return true
         }
@@ -160,8 +181,8 @@ abstract class SurfaceKeyboard(context: Context) : KeyCanvas(context) {
         }
 
         override fun setComposingRegion(start: Int, end: Int): Boolean {
-            val low = minOf(start, end).coerceIn(0, draft.length)
-            val high = maxOf(start, end).coerceIn(0, draft.length)
+            val low = boundary(minOf(start, end))
+            val high = boundary(maxOf(start, end))
             if (low == high) return finishComposingText()
             return mark(draft, low, high) && setSelection(anchor, cursor)
         }
@@ -181,7 +202,7 @@ abstract class SurfaceKeyboard(context: Context) : KeyCanvas(context) {
 
         override fun replaceText(start: Int, end: Int, text: CharSequence, position: Int, attr: TextAttribute?): Boolean {
             if (start < 0 || end < 0) return false
-            return commitRange(minOf(start, end, draft.length), maxOf(start, end).coerceAtMost(draft.length), text)
+            return commitRange(boundary(minOf(start, end)), boundary(maxOf(start, end)), text)
         }
 
         private fun commitRange(start: Int, end: Int, text: CharSequence): Boolean {
@@ -204,8 +225,6 @@ abstract class SurfaceKeyboard(context: Context) : KeyCanvas(context) {
                 var start = if (points) draft.offsetByCodePoints(low, -left) else low - left
                 var end = if (points) draft.offsetByCodePoints(high, right) else high + right
                 // A UTF-16 deletion can stop between the two halves of a supplementary character.
-                fun splitsPair(at: Int) = at in 1 until draft.length &&
-                    draft[at - 1].isHighSurrogate() && draft[at].isLowSurrogate()
                 if (start < low && splitsPair(start)) start--
                 if (end > high && splitsPair(end)) end++
                 if (!erase(start, low, high, end)) return false
