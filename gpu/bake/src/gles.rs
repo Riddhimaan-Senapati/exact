@@ -53,9 +53,10 @@ fn translate(wgsl: &str, entry: &ShaderEntryReflection) -> Result<GlesShader, St
     let entries = &module.entry_points;
     let index = entries.iter().position(|e| e.name == entry.name);
     let index = index.ok_or("no such entry point")?;
-    let lowered = lower::lower(&module, &info, index, entry.stage)?;
-    let mut module = lowered.module;
-    compact(&mut module, KeepUnused::No);
+    let mut lowered = lower::lower(&module, &info, index)?;
+    compact(&mut lowered.module, KeepUnused::No);
+    let (binding_map, slots, facts) = lowered.units(entry.stage);
+    let module = lowered.module;
     let info = Validator::new(ValidationFlags::all(), Valid::all())
         .validate(&module)
         .map_err(|e| format!("the lowered shader is invalid: {}", e.emit_to_string(wgsl)))?;
@@ -63,7 +64,7 @@ fn translate(wgsl: &str, entry: &ShaderEntryReflection) -> Result<GlesShader, St
         version: glsl::Version::new_gles(310),
         writer_flags: glsl::WriterFlags::ADJUST_COORDINATE_SPACE
             | glsl::WriterFlags::FORCE_POINT_SIZE,
-        binding_map: lowered.units,
+        binding_map,
         ..Default::default()
     };
     let pipeline = glsl::PipelineOptions {
@@ -82,11 +83,7 @@ fn translate(wgsl: &str, entry: &ShaderEntryReflection) -> Result<GlesShader, St
     )
     .and_then(|mut writer| writer.write())
     .map_err(|e| format!("GLSL ES 3.10: {e}"))?;
-    Ok(GlesShader {
-        glsl,
-        slots: lowered.slots,
-        facts: lowered.facts,
-    })
+    Ok(GlesShader { glsl, slots, facts })
 }
 
 #[cfg(test)]

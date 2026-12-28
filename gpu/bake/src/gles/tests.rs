@@ -143,3 +143,30 @@ fn a_fragment_stage_binds_its_own_units() {
     assert!(shader.slots.contains(&Slot::Storage(16, (0, 0))));
     assert!(shader.slots.contains(&Slot::Uniform(12, (0, 1))));
 }
+
+/// Twelve uniform blocks are all that ES 3.1 promises, so one that only an unused pointer
+/// reads must not take a unit.
+#[test]
+fn a_resource_that_the_text_does_not_name_has_no_unit() {
+    let used: String = (0..12)
+        .map(|i| format!("@group(0) @binding({i}) var<uniform> u{i}: vec4f;\n"))
+        .collect();
+    let sum: Vec<_> = (0..12).map(|i| format!("u{i}")).collect();
+    let sum = sum.join(" + ");
+    let shader = baked(&format!(
+        "{used}
+        @group(1) @binding(0) var<uniform> at: vec4u;
+        @group(1) @binding(1) var<storage, read> rows: array<vec4f>;
+        @fragment fn fs() -> @location(0) vec4f {{
+            let row = &rows[at.x + arrayLength(&rows)];
+            return {sum};
+        }}"
+    ));
+    let wanted: Vec<_> = (0..12).map(|i| Slot::Uniform(12 + i, (0, i))).collect();
+    assert_eq!(slots(&shader), wanted);
+    for unit in 12..24 {
+        let binding = format!("binding = {unit})");
+        assert_eq!(shader.glsl.matches(&binding).count(), 1, "{}", shader.glsl);
+    }
+    assert!(shader.facts.is_empty());
+}

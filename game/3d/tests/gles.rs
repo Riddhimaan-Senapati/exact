@@ -1,5 +1,7 @@
 //! The engine's own shaders compiled for OpenGL ES, and the animated vertex stage run by a
-//! driver that has no storage buffer to offer it.
+//! driver that has no storage buffer to offer it. Only Unix has the `dlopen` that finds the
+//! driver.
+#![cfg_attr(not(unix), allow(unused))]
 use crate::animation_reference as reference;
 use crate::animation_scene;
 use exact_game_asset::animation::AnimatedModel;
@@ -13,6 +15,7 @@ use exact_gpu_device::{
 use exact_gpu_manifest::gles::{Fact, GlesShader, Place, Slot};
 use std::collections::BTreeMap;
 
+#[cfg(unix)]
 #[path = "gles/driver.rs"]
 mod driver;
 
@@ -195,6 +198,7 @@ fn the_scene_and_the_hud_compile_for_es_without_storage_buffers() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 #[ignore = "needs Mesa's EGL and OpenGL ES libraries"]
 fn a_driver_links_the_scene_and_the_hud() {
@@ -208,6 +212,7 @@ fn a_driver_links_the_scene_and_the_hud() {
 
 /// Runs the skinned draw's vertex stage and gives each vertex's world position. `change`
 /// edits the text that the driver compiles.
+#[cfg(unix)]
 fn posed(change: impl Fn(&mut GlesShader)) -> Vec<(u32, [f32; 3])> {
     let replay = Replay::of(&animated());
     let (draw, desc) = replay.skinned();
@@ -270,6 +275,7 @@ fn furthest(posed: &[(u32, [f32; 3])]) -> f32 {
     apart.fold(0.0, |most, apart| if apart <= most { most } else { apart })
 }
 
+#[cfg(unix)]
 #[test]
 #[ignore = "needs Mesa's EGL and OpenGL ES libraries"]
 fn a_driver_poses_known_bones_from_integer_textures() {
@@ -294,6 +300,7 @@ fn a_driver_poses_known_bones_from_integer_textures() {
 }
 
 /// A joint index that the driver normalizes, as an `RGBA8` texture would, names another bone.
+#[cfg(unix)]
 #[test]
 #[ignore = "needs Mesa's EGL and OpenGL ES libraries"]
 fn seeded_a_normalized_joint_index_changes_the_pose() {

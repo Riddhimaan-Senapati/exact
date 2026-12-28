@@ -19,18 +19,41 @@ type Copied = (Handle<Function>, Vec<Option<Global>>);
 
 pub(super) struct Lowered {
     pub module: Module,
-    pub units: back::glsl::BindingMap,
-    pub slots: Vec<Slot>,
-    pub facts: Vec<Fact>,
+    /// What each binding of `module` holds. The units are zero until `units` gives them out.
+    slots: Vec<(ResourceBinding, Slot)>,
+    facts: Vec<Fact>,
+}
+
+impl Lowered {
+    /// Gives a unit of `stage` to each resource that the compacted module still names.
+    pub fn units(&self, stage: Stages) -> (back::glsl::BindingMap, Vec<Slot>, Vec<Fact>) {
+        let named = self.module.global_variables.iter();
+        let named: Vec<_> = named.filter_map(|(_, var)| var.binding).collect();
+        let (mut texture, mut block) = first_units(stage);
+        let (mut units, mut slots, mut facts) = (back::glsl::BindingMap::new(), vec![], vec![]);
+        for &(binding, mut slot) in &self.slots {
+            if !named.contains(&binding) {
+                continue;
+            }
+            let (unit, next) = match &mut slot {
+                Slot::Uniform(unit, _) | Slot::Facts(unit) => (unit, &mut block),
+                Slot::Storage(unit, _) | Slot::Texture(unit, ..) => (unit, &mut texture),
+            };
+            *unit = *next;
+            *next += 1;
+            // `GlesShader::check` refuses a unit that ES 3.1 does not promise, so none wraps.
+            units.insert(binding, *unit as u8);
+            if let Slot::Facts(_) = slot {
+                facts.clone_from(&self.facts);
+            }
+            slots.push(slot);
+        }
+        (units, slots, facts)
+    }
 }
 
 /// Lowers the module's entry point `index`.
-pub(super) fn lower(
-    module: &Module,
-    info: &ModuleInfo,
-    index: usize,
-    stage: Stages,
-) -> Result<Lowered, String> {
+pub(super) fn lower(module: &Module, info: &ModuleInfo, index: usize) -> Result<Lowered, String> {
     let entry = &module.entry_points[index];
     let mut out = module.clone();
     out.functions = Arena::new();
@@ -42,11 +65,9 @@ pub(super) fn lower(
         entry: info.get_entry_point(index),
         out: Lowered {
             module: out,
-            units: Default::default(),
             slots: vec![],
             facts: vec![],
         },
-        next: first_units(stage),
         globals: HashMap::new(),
         copies: HashMap::new(),
         block: None,
@@ -73,8 +94,6 @@ struct Lowering<'a> {
     info: &'a ModuleInfo,
     entry: &'a FunctionInfo,
     out: Lowered,
-    /// The next texture unit and the next uniform block.
-    next: (u32, u32),
     globals: HashMap<(Global, Use), Global>,
     copies: HashMap<Copied, Handle<Function>>,
     /// The uniform block of facts.
@@ -140,7 +159,6 @@ impl Lowering<'_> {
         }
         let mut var = self.module.global_variables[global].clone();
         let at = self.at(global);
-        let texture = self.next.0;
         let slot = match (usage, var.space) {
             (Use::Image { sampler, float }, _) => {
                 if let (
@@ -162,7 +180,7 @@ impl Lowering<'_> {
                         class,
                     });
                 }
-                Some(Slot::Texture(texture, at, sampler.map(|s| self.at(s))))
+                Some(Slot::Texture(0, at, sampler.map(|s| self.at(s))))
             }
             (_, AddressSpace::Storage { .. }) => {
                 let class = ImageClass::Sampled {
@@ -176,9 +194,9 @@ impl Lowering<'_> {
                     arrayed: false,
                     class,
                 });
-                Some(Slot::Storage(texture, at))
+                Some(Slot::Storage(0, at))
             }
-            (_, AddressSpace::Uniform) => Some(Slot::Uniform(self.next.1, at)),
+            (_, AddressSpace::Uniform) => Some(Slot::Uniform(0, at)),
             // GLSL has no samplers of their own, so a sampler here is never written.
             _ => None,
         };
@@ -193,13 +211,7 @@ impl Lowering<'_> {
         let binding = ResourceBinding { group: 0, binding };
         var.binding = var.binding.map(|_| binding);
         if let Some(slot) = slot {
-            let (unit, next) = match slot {
-                Slot::Uniform(unit, _) | Slot::Facts(unit) => (unit, &mut self.next.1),
-                Slot::Storage(unit, _) | Slot::Texture(unit, ..) => (unit, &mut self.next.0),
-            };
-            *next += 1;
-            self.out.units.insert(binding, unit as u8);
-            self.out.slots.push(slot);
+            self.out.slots.push((binding, slot));
         }
         self.out
             .module
@@ -252,7 +264,7 @@ impl Lowering<'_> {
                 init: None,
                 memory_decorations: MemoryDecorations::empty(),
             };
-            self.declare(var, Some(Slot::Facts(self.next.1)))
+            self.declare(var, Some(Slot::Facts(0)))
         });
         self.block = Some(block);
         let facts = &mut self.out.facts;
