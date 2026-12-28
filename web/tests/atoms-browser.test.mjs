@@ -77,7 +77,7 @@ for(const markdown of [false,true])test('atom faces preserve the source selectio
     const selection=/handlers\.event\.select/;
     const refusals={
       ios:selection,macos:selection,
-      android:markdown?/draws the atoms of a plain `textarea`/:selection,
+      android:markdown?/lower-atom-field.*plain `textarea`/:selection,
       linux:/remove `atoms`/i,
     };
     for(const [host,refusal] of Object.entries(refusals)){
