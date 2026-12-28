@@ -1,3 +1,4 @@
+import { flags } from './lifecycle-cases.mjs';
 import { test } from 'bun:test';
 import assert from 'node:assert/strict';
 import { readFile, mkdtemp, readdir, rm } from 'node:fs/promises';
@@ -33,7 +34,7 @@ export async function hiddenStart(inFlight, seed = false, { choose = chromium, t
   const waiting = new Promise(resolve => { reached = resolve; });
   let host = hostSource.replace('PAGE_KEYS_SETUP', 'const keys = {};');
   if (seed) host = host.replace("if (document.hidden || workerOptions.hidden) await request('suspend', { value: document.hidden });", '');
-  host = 'const LOOKS = false, FRAME_RATE = false, SOUND = false, ASSETS = false, MARKS = false, BRIDGE = false, EMBED = false, GAMEPAD = false;\n' + host;
+  host = 'const ' + Object.entries(flags).map(([name, value]) => name + ' = ' + value).join(', ') + ';\n' + host;
   const owner = new Owner();
   const result = await owner.run(async () => {
     const server = await ownedServer(owner, () => Bun.serve({ port: 0, fetch: async request => {

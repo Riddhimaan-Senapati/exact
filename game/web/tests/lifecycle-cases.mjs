@@ -4,8 +4,23 @@ export const deferred = () => { let resolve, reject; const promise = new Promise
 export const turns = async () => { for (let i = 0; i < 96; i++) await Promise.resolve(); };
 export const settled = async promise => { let done = false, error; promise.then(() => { done = true; }, e => { done = true; error = e; }); await turns(); check(done, 'operation must settle without its retired dependency'); if (error) throw error; };
 export const compile = (source, env, name) => new Function('env', `with(env) { ${source.replace(/^import .*;$/gm, '').replaceAll('export ', '').replaceAll('import.meta.url', "'https://example.test/worker.mjs'")}\nreturn ${name}; }`)(env);
-const flags = { LOOKS: false, FRAME_RATE: false, SOUND: false, ASSETS: false, MARKS: false, BRIDGE: false, EMBED: false, GAMEPAD: false, OS_TEXT: false };
+export const flags = { MULTI_TOUCH: false, LOOKS: false, FRAME_RATE: false, SOUND: false, ASSETS: false, MARKS: false, BRIDGE: false, EMBED: false, GAMEPAD: false, OS_TEXT: false };
 const record = (type, data) => ({ type, ...data });
+
+export function target(extra = {}) {
+  const map = new Map();
+  return Object.assign({
+    addEventListener(type, fn, options) {
+      if (options?.signal?.aborted) return;
+      const set = map.get(type) ?? map.set(type, new Set()).get(type);
+      set.add(fn);
+      options?.signal?.addEventListener('abort', () => set.delete(fn), { once: true });
+    },
+    removeEventListener(type, fn) { map.get(type)?.delete(fn); },
+    dispatch(type, event = {}) { for (const fn of [...(map.get(type) ?? [])]) fn(event); },
+    count(...types) { let n = 0; for (const [type, set] of map) if (!types.length || types.includes(type)) n += set.size; return n; },
+  }, extra);
+}
 
 export async function pageHost(source, options = {}) {
   const messages = [], errors = [], sinks = [], callbacks = [], replies = [];

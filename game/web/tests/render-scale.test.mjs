@@ -8,30 +8,14 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'bun:test';
 import { pageSeams } from '../pages.mjs';
-import { compile, turns } from './lifecycle-cases.mjs';
+import { compile, flags, target, turns } from './lifecycle-cases.mjs';
 
 const hostSource = await readFile('game/web/host.mjs', 'utf8');
 const workerSource = await readFile('game/web/worker.mjs', 'utf8');
-const flags = { LOOKS: false, FRAME_RATE: false, SOUND: false, ASSETS: false, MARKS: false, BRIDGE: false, EMBED: false, GAMEPAD: false, OS_TEXT: false };
-
-function target() {
-  const map = new Map();
-  return {
-    addEventListener(type, fn, options) {
-      if (options?.signal?.aborted) return;
-      const set = map.get(type) ?? map.set(type, new Set()).get(type);
-      set.add(fn);
-      options?.signal?.addEventListener('abort', () => set.delete(fn), { once: true });
-    },
-    removeEventListener(type, fn) { map.get(type)?.delete(fn); },
-    dispatch(type, event = {}) { for (const fn of [...(map.get(type) ?? [])]) fn(event); },
-    count() { let n = 0; for (const set of map.values()) n += set.size; return n; },
-  };
-}
 
 function harness({ source = hostSource, dpr = 2, width = 1280, height = 832, refuseResize = () => '', embed = false, hold = () => false, timers = {} } = {}) {
-  const win = target(), doc = Object.assign(target(), { hidden: false, querySelector: () => null });
-  const canvas = Object.assign(target(), {
+  const win = target(), doc = target({ hidden: false, querySelector: () => null });
+  const canvas = target({
     focus() {}, setPointerCapture() {}, dataset: {},
     getBoundingClientRect: () => ({ left: 10, top: 20, width, height }),
     transferControlToOffscreen: () => ({}),

@@ -129,9 +129,6 @@ const nativeAdvance = advance;
   if (seed === 'table-failure') replace('return `${code}: the refusal table could not be read; fix: reload the page`;', 'return text;');
   if (seed === 'table-fault') { replace('  try {\n', '  {\n'); replace('  } catch {}\n', '  }\n'); }
   if (seed === 'receipt-twice') replace('(error.described ??= sentence(error.bytes)', '(sentence(error.bytes)');
-  if (seed === 'contact-capture') host = host.replace("listen(canvas, 'lostpointercapture', e => cancel(e.pointerId));", '');
-  if (seed === 'contact-blur') host = host.replace("listen(canvas, 'blur', release); listen(window, 'blur', release);", '');
-  if (seed === 'contact-suspend') host = host.replace('if (value) release();', '');
   if (seed === 'atomic-resize') replace("invoke('resize', 0, width, height, ratio);", "try { invoke('resize', 0, width, height, ratio); } catch { return; }");
   if (seed === 'resize') { const from = 'ratio: Math.min(devicePixelRatio, s.max) * s.factor }'; if (!host.includes(from)) throw Error(`seed source missing: ${seed}`); host = host.replace(from, 'ratio: 1 }'); }
   if (seed === 'loss') replace("invoke('rebuild', device.generation());", '/* missing rebuild */');
@@ -139,8 +136,11 @@ const nativeAdvance = advance;
   if (seed === 'save') replace("invoke('load'); if (away)", "/* ignored load */ if (away)");
   // When each tick ran, on the clock every page and worker shares.
   replace('const ran = n => {', 'const ran = n => { counts.ran.push([Number(wasm.next_tick(pointer)), performance.timeOrigin + performance.now()]); if (counts.ran.length > 3000) counts.ran.shift();');
-  // The page's sound glue stands behind the build's `SOUND`, here set: a seed removes the whole statement.
   const hostSwap = (from, to) => { if (!from.test(host)) throw Error(`seed source missing: ${seed}`); host = host.replace(from, to); };
+  if (seed === 'contact-capture') hostSwap(/listen\(canvas, 'lostpointercapture', e => cancel\(e\.pointerId, e\)\);/, '');
+  if (seed === 'contact-blur') hostSwap(/listen\(canvas, 'blur', release\); listen\(window, 'blur', release\);/, '');
+  if (seed === 'contact-suspend') hostSwap(/if \(value\) release\(\);/, '');
+  // The page's sound glue stands behind the build's `SOUND`, here set: a seed removes the whole statement.
   if (seed === 'sound-suspend') hostSwap(/\w+ && sound\?\.then\(s => s\?\.suspend\(value\)\); /, '');
   if (seed === 'sound-close') hostSwap(/SOUND && ending\.push\(gate\.heard\?\.close\(\)\);/, '');
   // Closing waits for sound's module; a module that arrives after closing starts sound; one that does not load is not said;

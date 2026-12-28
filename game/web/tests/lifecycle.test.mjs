@@ -8,27 +8,10 @@ import { test } from 'bun:test';
 import { pageSeams } from '../pages.mjs';
 import { page as kept } from '../store.mjs';
 import { session } from './away-harness.mjs';
-import { compile, deferred, gameWorker, turns } from './lifecycle-cases.mjs';
+import { compile, deferred, flags, gameWorker, target, turns } from './lifecycle-cases.mjs';
 import { webGpuDeviceDescriptor } from '../../../gpu/ring/ring.mjs';
 
 const sources = { host: await readFile('game/web/host.mjs', 'utf8'), sound: await readFile('game/web/sound.mjs', 'utf8') };
-const flags = { LOOKS: false, FRAME_RATE: false, SOUND: false, ASSETS: false, MARKS: false, BRIDGE: false, EMBED: false, GAMEPAD: false, OS_TEXT: false };
-
-function target(extra = {}) {
-  const map = new Map();
-  return Object.assign({
-    addEventListener(type, fn, options) {
-      if (options?.signal?.aborted) return;
-      const set = map.get(type) ?? map.set(type, new Set()).get(type);
-      set.add(fn);
-      options?.signal?.addEventListener('abort', () => set.delete(fn), { once: true });
-    },
-    removeEventListener(type, fn) { map.get(type)?.delete(fn); },
-    dispatch(type, event = {}) { for (const fn of [...(map.get(type) ?? [])]) fn(event); },
-    count(...types) { let n = 0; for (const [type, set] of map) if (!types.length || types.includes(type)) n += set.size; return n; },
-  }, extra);
-}
-
 /** A host compiled with its build's flags over doubles; `reply` answers each message the worker is posted. */
 function page(source, { hidden = false, transfer = () => ({}), reply = () => ({}), sound = false, audio = {}, storage } = {}) {
   const win = target(), doc = target({ hidden, querySelector: () => null }), workers = [], errors = [];
@@ -86,6 +69,16 @@ const soundReply = data => data.type === 'start' ? { sound: true } : data.type =
 const opens = h => h.workers[0].sent.filter(m => m.type === 'sound' && m.value.open).length;
 const gateListeners = h => h.win.count('pointerdown', 'pointerup', 'keydown');
 const cases = {};
+
+cases.capture = async source => {
+  const h = page(source), game = await h.open();
+  try {
+    const finger = { pointerId: 1, clientX: 20, clientY: 10 };
+    for (const type of ['pointerdown', 'lostpointercapture', 'pointerup']) h.canvas.dispatch(type, finger);
+    const sent = h.workers[0].sent.filter(m => m.type === 'input');
+    assert.deepEqual(sent.map(m => m.kind[0].phase.name), ['Down', 'Cancel']);
+  } finally { await game.close(); }
+};
 
 cases.union = async source => {
   const h = page(source), game = await h.open();
@@ -251,6 +244,7 @@ cases.keptVolume = async source => {
 };
 
 const titles = {
+  capture: 'a lost pointer capture cancels once even when an up follows',
   keptVolume: 'only committed master levels reach the mixer, in order and on reopening',
   volume: 'a held page sets only its own volume before output opens, while suspended and on reopening',
   union: 'host tracks explicit suspend() and document.hidden independently',
@@ -262,6 +256,7 @@ const titles = {
 for (const [name, title] of Object.entries(titles)) test(title, () => cases[name](sources));
 
 const seeds = [
+  ['missing capture loss', 'capture', 'host', "'lostpointercapture'", "'ignored'"],
   ['the page ignores the saved level', 'keptVolume', 'sound', 'settings?.volumes.master ?? 1000', '1000'],
   ['a replacement output forgets master volume', 'volume', 'sound', 'node.port.postMessage({ held, volume });', 'node.port.postMessage({ held, volume: 1000 });'],
   ['a suspended output drops a master change', 'volume', 'sound', 'node?.port.postMessage({ volume });', 'if (!suspended) node?.port.postMessage({ volume });'],
