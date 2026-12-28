@@ -236,13 +236,15 @@ component App:
 - On iOS, `animation="spinStep 900ms steps(9) infinite"` with `from rotate=0` and `to rotate=360` holds each angle for 100 ms. It starts at 0°, jumps to 40° at 100 ms and starts over at 900 ms. The default is `jump-end` (`end`). Use `jump-start` (`start`) for a jump at the beginning, `jump-both` for both ends or `jump-none` for neither. Native keyframes take 1 to 1,024 steps, with at least 2 for `jump-none`.
 - A node takes at most 8 animations, and a rule at most 32 keyframes. A computed value, such as a delay worked out from a row's index, is refused on every host.
 - Android plays `opacity`, `translate`, `scale`, `rotate` and `background-color` tracks. A `light-dark()` colour follows the scheme of its box, also while it plays. A box that a `gesture` or `transformDragFor` moves plays no `animation`, and `exact check android` warns at it, except with `--strict`. An animation on a covered page starts when the page shows. An endless one stops drawing while its page is covered or the app is hidden, and its clock goes on. A box that keyframes hold at zero opacity takes no press, and TalkBack skips it. Video and native views take no `opacity` from keyframes.
-- The web prints CSS `@keyframes` that the browser runs, so a page with only constant animations can ship no JavaScript. iOS animates `opacity`, `translate`, `scale`, `rotate` and `background-color` tracks. macOS plays `opacity`, `translate`, `scale` and planar `rotate` tracks. Scale keyframes on macOS use the layer center. A view with a static scale of zero stays hidden. On macOS, do not run a `scale` transition or a layout transition on a view while its `scale` keyframes play: both move the layer, and the view can leave its center. A `rotate` transition there hides the `translate`, `scale` and `rotate` keyframes that already play on the same view until the turn ends. Linux plays `opacity`, `translate`, `scale`, `rotate`, `transform` and `background-color` tracks, and refuses an `animation` or `-exact-exit-animation` whose `keyframes` have any other.
+- The web prints CSS `@keyframes` that the browser runs, so a page with only constant animations can ship no JavaScript. iOS animates `opacity`, `translate`, `scale`, `rotate` and `background-color` tracks.
+- macOS plays `opacity`, `translate`, `scale` and planar `rotate` tracks. Scale keyframes use the center of the layer, and a view with a static scale of zero stays hidden. A view can move off its center if it changes size while `scale` keyframes play. A `scale` or layout transition can also move it off if the keyframes or the view's own `scale` give a factor for each axis. Keyframes that already play on a view go on during its `rotate` transition, and the part of the turn that is left adds to the angle of `rotate` keyframes.
+- Linux plays `opacity`, `translate`, `scale`, `rotate` `transform` and `background-color` tracks, and refuses an `animation` or `-exact-exit-animation` whose `keyframes` have any other.
 
 Android check and build point to `animation` or `-exact-exit-animation` if the product cannot read every possible value. For a fixed delay, write `animation="wiggle 5000ms ease-in-out 1200ms infinite"`. To vary the delay, choose between complete strings as in the Save example.
 
 ### Animation clocks
 
-An animation runs on the document's clock. On the web, `animation-timeline="scroll()"` ties it to the scroll position instead. iOS and the web can follow [a named scroller or an element inside it](#follow-one-scroller-or-one-element). Both can follow [a drag](#follow-a-drag), as can Android. macOS and Linux refuse `animation-timeline`.
+An animation runs on the document's clock. On the web, `animation-timeline="scroll()"` ties it to the scroll position instead. iOS and the web can follow [a named scroller or an element inside it](#follow-one-scroller-or-one-element). Both can follow [a drag](#follow-a-drag), as can Android. macOS, Linux and Windows refuse `animation-timeline`.
 
 ```contract
 keyframes slide:
@@ -312,13 +314,13 @@ component App:
 ```
 
 - iOS accepts `scroll-timeline`, `timeline-scope`, `animation-timeline="--name"` and an `animation-range` in pixels or percentages, such as `0px 16px`. For `view()`, use `view(x)` or `view(inline)` to follow a horizontal scroller. The default is vertical (`view(y)` or `view(block)`). iOS ignores a range name such as `entry` and refuses `view-timeline`, `scroll()` and explicit lengths or percentages inside `view()`.
-- Android accepts `timeline-scope`, `animation-timeline="--name"` and `animation-range` to follow [a drag](#follow-a-drag), and refuses `scroll-timeline`, `scroll()` and `view()`. macOS and Linux refuse all of them.
+- Android accepts `timeline-scope`, `animation-timeline="--name"` and `animation-range` to follow [a drag](#follow-a-drag), and refuses `scroll-timeline`, `scroll()` and `view()`. macOS, Linux and Windows refuse all of them.
 - A name that nothing declares passes the check, and the animation never moves.
 - Keyframes on a timeline can change `opacity`, `translate`, `scale`, `rotate`, colours and `box-shadow`, but not a size (`lower-timeline-row`). That is why the bar slides into view rather than growing wider.
 - An `infinite` animation cannot follow a timeline (`lower-timeline-endless`).
 - The browser does not stop the motion for a person who asks for less. Turn it off as `Progress` does. With Reduce Motion on, iOS finishes the animation at once: the element keeps the last keyframe with `forwards` or `both`, and its own style otherwise.
 
-On the other hosts, store the offset from a [`scroll` event](interactions.md#scrolling) in state and style from it, or keep a header in view with `position="sticky"`. Both work on every host. The web needs a choice between fixed values there, such as `opacity=(stuck ? 1 : 0)`.
+On the other hosts, keep a header in view with `position="sticky"`, which works on every host. You can also store the offset from a [`scroll` event](interactions.md#scrolling) in state and style from it, except on Windows, which refuses the event. The web needs a choice between fixed values there, such as `opacity=(stuck ? 1 : 0)`.
 
 ### Follow a drag
 
@@ -354,7 +356,7 @@ component App:
 - Give a drag and a scroller different names. The check refuses a name that both use, anywhere in the app.
 - An element outside the card can use the name if a parent of both has `timeline-scope="--grade"`.
 - With Reduce Motion on, the animation still follows the finger, as the card does.
-- macOS and Linux refuse `-exact-drag-timeline`.
+- macOS, Linux and Windows refuse `-exact-drag-timeline`.
 
 ### Clocks that no host plays yet
 
@@ -941,12 +943,17 @@ A pattern is `Version` 1.0 with at least one event. Event types are `HapticTrans
 
 | Id | Hosts | When |
 | --- | --- | --- |
-| `lower-attr-value` | All | A `transition` names a layout property, has more than 8 entries or gives a spring a duration, or an `animation` uses a spring. |
+| `lower-attr-value` | All | A `transition` names a layout property, has more than 8 entries or gives a spring a duration, or an `animation` uses a spring. On Android, also the four cases that iOS reports under the `host.ios.drag-timeline` ids below. |
 | `lower-gesture-spec` | All | A `gesture` string, or one of the strings it chooses from, does not parse. |
 | `lower-gesture-handler` | All | A gesture handler has no matching clause, such as `swiperight` on `swipe(left)` or `pinch` without a `pinch(...)`, or `pan=` sits beside `detents(...)`. |
-| `web.static-required` | Web | An `animation-timeline` with a custom clock. A `dblclick`, `longpress`, `swipeleft`, `swiperight` or `detentrelease` handler without `gesture` on the same element. A `transformgeometry` handler without `transformDragFor` or with `gesture` on the handle. |
+| `web.static-required` | Web | An `animation-timeline` with a custom clock. The four cases that iOS reports under the `host.ios.drag-timeline` ids below. A `dblclick`, `longpress`, `swipeleft`, `swiperight` or `detentrelease` handler without `gesture` on the same element. A `transformgeometry` handler without `transformDragFor` or with `gesture` on the handle. |
 | `style.animation_timeline` | macOS, Linux | `animation-timeline` with any value. |
-| `value.style.animation_timeline` | iOS, Android | `scroll()` on either host, `view()` on Android or a length or percentage inside `view()` on iOS. |
+| `value.style.animation_timeline` | iOS, Android | `scroll()` on either host, `view()` on Android or a length or percentage inside `view()` on iOS, or a custom clock on either host. |
+| `style.drag_timeline` | macOS, Linux | `-exact-drag-timeline` with any value. |
+| `host.ios.drag-timeline` | iOS | The element's own `gesture` does not move it along the axis of its `-exact-drag-timeline`, or the element also has `scroll-timeline`, `transformDragFor` or `heightDragFor`. |
+| `host.ios.drag-timeline-name` | iOS | A drag and a scroller use the same timeline name. |
+| `host.ios.drag-timeline-range` | iOS | An animation that follows a drag has no `animation-range` of two lengths, such as `0px 64px`. |
+| `host.ios.drag-timeline-self` | iOS | An element's animation follows its own drag. Put the animation on an element inside it, or outside it with `timeline-scope`. |
 | `value.style.transition` | iOS, macOS | A transition property or easing the host does not animate. |
 | `command.motion` | All but the web and Android | `motion(transition="none")`. |
 | `command.motion.then` | All but the web | `motion("card", then=advance)`. |

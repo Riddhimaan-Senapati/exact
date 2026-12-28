@@ -46,8 +46,8 @@ a host that cannot link these providers.
 - Standalone iOS apps without collections or Canvas drawers in `data/`
   can call `scheduleLocal`, `cancelLocal`, `subscribePush` and `unsubscribePush`
   from [`@exact/notifications`](#exactnotifications).
-- The same iOS apps, standalone macOS apps without collections and web apps
-  can [show a number on the app's icon](#show-a-number-on-the-apps-icon).
+- The same iOS apps, standalone macOS apps without collections and installed
+  web apps can [show a number on the app's icon](#show-a-number-on-the-apps-icon).
 - Standalone iOS and Android apps without collections, and web apps, can scan
   codes with the camera through
   [`@exact/barcode-scanner`](#exactbarcode-scanner).
@@ -2132,14 +2132,17 @@ from the same package and call `cancelLocal(id="review")`. It uses the same
 grant and removes a reminder that waits or shows. On Android it also removes a
 reminder that an earlier run of the app posted, and on iOS and macOS one [with
 a time](#remind-at-a-set-time). A reminder without a time belongs there to the
-window that posted it. On Linux it withdraws only the current session's post. An unknown or already withdrawn id has no effect. The app can
-reuse the id to post again.
+window that posted it. On Linux it withdraws only the current session's post.
+An unknown or already withdrawn id has no effect. The app can reuse the id to
+post again.
 
 In `exact test`, put `prefer permission.notifications granted` or
 `prefer permission.notifications denied` before the step that calls
 `scheduleLocal`, `setAppBadge` or `clearAppBadge`. Put the preference above the
-first test to set a default for the file. A denial fails the call with
-`PermissionDenied`. You can also supply a reply with `answer call "scheduleLocal" with null` or
+first test to set a default for the file. The `denied` preference fails
+`scheduleLocal` and `setAppBadge` with `PermissionDenied`, while
+`clearAppBadge` succeeds. You can also supply a reply with
+`answer call "scheduleLocal" with null` or
 `fail call "scheduleLocal" as unavailable times 1`. Without a preference
 or a reply, the test fails when the app makes one of these calls.
 
