@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 
 /// Everything a bake captures from Grey Box, for any target.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub fn spec() -> exact_game_bake::BakeSpec {
     use exact_game_greybox::{host, hosted_with_bundle_for, Args};
     exact_game_bake::BakeSpec {
@@ -23,7 +23,7 @@ pub fn spec() -> exact_game_bake::BakeSpec {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn main() -> Result<(), String> {
     use exact_game_bake::{bake_spec, verify_bundle, write_bundle, write_meta, TargetKind};
     let spec = spec();
@@ -51,5 +51,5 @@ fn main() -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 fn main() {}

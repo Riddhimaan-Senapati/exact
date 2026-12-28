@@ -420,8 +420,8 @@ cargo run --locked --manifest-path game/Cargo.toml -p exact-game-greybox --examp
 [The example](examples/platform_loop.rs) supplies a clock, a recording device
 and two successive surface IDs. It prints the record a HUD would read,
 `{"beacons":{"beacons":1}}` after the player lights the beacon. The recorder
-validates the commands without opening a window. Windows still needs a
-presentation adapter and a Contract HUD.
+validates the commands without opening a window. Try the
+[Windows sample](window) to present the same world with a Contract HUD.
 
 Run platform callbacks and handle Pause and Resume in the outer loop.
 A command queued for the next game tick cannot resume a stopped clock.

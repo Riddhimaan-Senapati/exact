@@ -1,0 +1,12 @@
+routes nav:
+  start "/":
+    lit "/lit"
+component App:
+  state paused = false
+  action toggle:
+    paused = !paused
+  view:
+    row padding=8 gap=12 align-items="center" background-color="#14283e" height=56:
+      head title=(paused ? "Paused" : "Playing")
+      text (top(nav).name == "lit" ? "1 beacon lit" : "0 beacons lit") color="white" testId="score" width=144
+      button (paused ? "Resume" : "Pause") press=toggle width=104 height=40

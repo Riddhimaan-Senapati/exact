@@ -1,0 +1,14 @@
+[package]
+name = "beacon-window"
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[dependencies]
+exact-game-greybox = { path = "../exact/game/fixtures/greybox", default-features = false }
+exact-game-hosted = { path = "../exact/game/hosted" }
+exact-gpu-device = { path = "../exact/gpu/device" }
+exact-gpu-vulkan = { path = "../exact/gpu/vulkan" }
+exact-windows = { path = "../exact/host/windows" }
+serde_json = "1"
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11"] }

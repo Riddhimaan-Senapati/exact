@@ -1,6 +1,6 @@
 //! Grey Box baked by a platform package: the package brings a target profile, a compiler
 //! and a validator, and its device loads the bundle Exact writes (LLP 1225.000 D4).
-#![cfg(any(target_os = "macos", target_os = "linux"))]
+#![cfg(any(target_os = "macos", target_os = "linux", windows))]
 
 #[path = "../examples/bake_shaders.rs"]
 #[allow(dead_code)]

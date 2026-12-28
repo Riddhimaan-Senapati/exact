@@ -63,13 +63,11 @@ exact-game-native-sound = { path = "../../native/sound", optional = true }
 winit = "0.30.13"
 exact-game-native.workspace = true
 exact-game-native-sound = { path = "../../native/sound" }
+exact-game-bake.workspace = true
+exact-gpu-manifest.workspace = true
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
 exact-apple-world.workspace = true
-
-[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dev-dependencies]
-exact-game-bake.workspace = true
-exact-gpu-manifest.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 exact-game-id-pass.workspace = true
