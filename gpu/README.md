@@ -172,8 +172,9 @@ earlier enqueue already scheduled the requested set. For streaming, call
 orders the change ahead of subsequent work. `Unchanged` needs no new work.
 On `Busy`, poll and retry the same update before submitting dependent work. Poll for failures
 and use `has_pending_work()` to observe the queue draining. At capacity Metal
-returns `Busy`. Vulkan may wait for a free slot. Vulkan orders sparse binds
-on the GPU using timeline or binary semaphores. Rebuild residency after device loss.
+returns `AtlasEnqueue::Busy`. Vulkan waits for a free slot instead. Vulkan
+orders sparse binds on the GPU, with binary semaphores on devices without
+timeline semaphores. Rebuild residency after device loss.
 
 Vulkan requires sparse binding on the graphics queue, 2D sparse residency,
 strict nonresident reads and support for the depth image's format and usage.
