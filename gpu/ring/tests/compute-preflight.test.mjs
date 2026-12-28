@@ -358,7 +358,7 @@ test('EXACT_GPU_COMPUTE = false compiles to 0 B of compute machinery, matches wi
 
   // Feature-absent equality: 0 B delta vs physically deleting compute code.
   assert.equal(offCode, deletedCode, 'EXACT_GPU_COMPUTE = false must bundle byte-for-byte identical to deleted compute source');
-  for (const token of ['createComputePipelineAsync', 'beginComputePass', 'dispatchWorkgroups', 'dispatchWorkgroupsIndirect', 'CreateComputePipeline', 'CreateTextureViewMip', 'BeginComputePass', 'EndComputePass', 'ReadBuffer', 'STORAGE_BINDING', 'unfilterable-float', 'write-only', 'CopyBlocks', 'CopyBlockRegion', 'copyBufferToTexture', 'texture-formats-tier1']) {
+  for (const token of ['createComputePipelineAsync', 'beginComputePass', 'dispatchWorkgroups', 'dispatchWorkgroupsIndirect', 'CreateComputePipeline', 'CreateTextureViewMip', 'BeginComputePass', 'EndComputePass', 'ReadBuffer', 'STORAGE_BINDING', 'unfilterable-float', 'write-only', 'CopyBlocks', 'CopyBlockRegion', 'copyBufferToTexture', 'texture-formats-tier1', 'supportsStorageWrite']) {
     assert(!offCode.includes(token), `EXACT_GPU_COMPUTE = false retained compute symbol: ${token}`);
   }
   // Seeded check: EXACT_GPU_COMPUTE = true retains compute symbols.

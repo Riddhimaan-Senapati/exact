@@ -567,6 +567,9 @@ impl<M: Mode> GraphicsQueue<M> {
             .cx
             .reopen::<M>(self.timeline, self.capabilities())
             .map_err(failed)?;
+        if self.cx.extended_storage && !cx.extended_storage {
+            return Err("recovered Vulkan device lacks R8Unorm and Rg16Float storage writes; fix: retry recover_device or open a new device".into());
+        }
         let mut next = Self::from_context(cx, self.capabilities(), self.validation, self.timeline)
             .map_err(failed)?;
         next.belt.readback = self.belt.readback;

@@ -406,9 +406,8 @@ export class RingDevice {
   #live(){if(this.#closed)throw Error('session released; fix: open a new session');}
   generation(){this.#live();return this.#epoch;}
   capabilities(){this.#live();return this.#caps;}
-  supportsStorageWrite(name){
-    this.#live();
-    return storageWriteSupported(this.#raw,name);
+  static {
+    if(computeCommands)this.prototype.supportsStorageWrite=function(name){this.#live();return storageWriteSupported(this.#raw,name);};
   }
   adapter(){this.#live();const a=this.#raw.adapterInfo;return Object.fromEntries(['vendor','architecture','device','description','isFallbackAdapter'].map(k=>[k,a[k]]));}
   lost(){this.#live();return this.#loss;}
@@ -1037,7 +1036,7 @@ export class RingDevice {
       raw=await this.#request();
       this.#live();if(this.#recovery!==attempt)throw Error('recovery cancelled; fix: recover the live session');
       if((capabilitiesOf(raw)&this.#caps)!==this.#caps||
-         (extendedStorage(this.#raw)&&!extendedStorage(raw)))
+         (computeCommands&&extendedStorage(this.#raw)&&!extendedStorage(raw)))
         throw Error('recovered device lacks granted capabilities; fix: open a new session');
       for(const s of this.#surfaces.values())this.#configure(raw,s.canvas,s.canvas.width,s.canvas.height,s.alphaMode);
       this.#validator?.reset(this.#epoch+1,[...this.#surfaces.keys()]);

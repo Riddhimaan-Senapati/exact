@@ -293,18 +293,14 @@ impl<'a> Preflight<'a> {
                     "unknown Vulkan shader key; fix: register the baked shader before creating its module",
                 )?;
                 check_shader_capabilities(&shader.artifact, self.caps)?;
-                if !self.cx.extended_storage
-                    && shader.artifact.reflection.entries.iter().any(|e| {
-                        e.bindings.iter().any(|b| {
-                            matches!(
-                                b.kind,
-                                BindingKind::StorageTextureWriteRg16Float
-                                    | BindingKind::StorageTextureWriteR8Unorm
-                            )
-                        })
-                    })
+                for binding in shader
+                    .artifact
+                    .reflection
+                    .entries
+                    .iter()
+                    .flat_map(|e| &e.bindings)
                 {
-                    return Err("Vulkan shaderStorageImageExtendedFormats unavailable".into());
+                    self.writable(binding.kind.storage_format())?;
                 }
                 self.modules.insert(h.index, *key);
             }
@@ -325,6 +321,11 @@ impl<'a> Preflight<'a> {
             CreateSampler(h, d) | CreateAnisotropicSampler(h, d, _) => {
                 let linear = [d.min, d.mag, d.mipmap].contains(&Filter::Linear);
                 self.samplers.insert(h.index, (d.compare.is_some(), linear));
+            }
+            CreateBindGroupLayout(_, entries) => {
+                for entry in entries {
+                    self.writable(entry.kind.storage_format())?;
+                }
             }
             CreateBindGroup(_, layout, entries) => {
                 let layout = view.bindings(layout)?;
