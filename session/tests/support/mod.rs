@@ -37,7 +37,13 @@ pub struct Scratch(pub PathBuf);
 
 impl Scratch {
     pub fn new(name: &str) -> Scratch {
-        let dir = PathBuf::from(format!("/tmp/exs-{name}-{}", std::process::id()));
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let dir = PathBuf::from(format!(
+            "/tmp/exs-{name}-{}-{:x}-{}",
+            std::process::id(),
+            (std::ptr::from_ref(&NEXT) as usize) & 0xffff,
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         Scratch(dir)
@@ -619,7 +625,11 @@ fn prepared() -> &'static (PathBuf, Value) {
         } else {
             dir.parent().unwrap()
         };
-        let dir = profile.join(format!("session-cli-{}", std::process::id()));
+        let dir = profile.join(format!(
+            "session-cli-{}-{:x}",
+            std::process::id(),
+            (std::ptr::from_ref(&BUILT) as usize) & 0xffff_ffff
+        ));
         if dir.exists() {
             std::fs::remove_dir_all(&dir).unwrap();
         }
