@@ -169,6 +169,22 @@ test('the picture fades in over the stand-in', () => open(`${STAND_IN} ${LONG} o
   expect(at.asked.toSorted()).toEqual(['/photo', '/small']);
 }), 20000);
 
+test('another source ends the fade of the last one', () => open(`${STAND_IN} ${LONG} object-fit="fill"`, async at => {
+  await at.reply('/small', 'max-age=60');
+  await at.paints([RED, GREEN]);
+  await Bun.sleep(60);
+  await at.reply('/photo');
+  if (engine !== 'firefox') await at.half();
+  await at.press('other');
+  await until(() => at.asked.includes('/other'), 'request for the other picture');
+  await at.paints([RED, GREEN]);
+  await Bun.sleep(60);
+  await at.reply('/other');
+  if (engine === 'firefox') return at.paints([NAVY, BLUE]);
+  await at.half();
+  await at.paints([[128, 0, 64], [0, 64, 128]]);
+}), 20000);
+
 test('a picture without a stand-in fades in too', () => open(`${LONG} object-fit="fill"`, async at => {
   await at.paints([WHITE, WHITE]);
   await Bun.sleep(60);

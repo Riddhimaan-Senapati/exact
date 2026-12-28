@@ -71,13 +71,14 @@ function start(image){
 }
 function find(records){
   for(const {type,target,attributeName} of records??[]){
-    // A picture that is there has no more need of a stand-in.
-    if(type==='attributes'&&(attributeName==='src'||!shown.get(target)?.signal.aborted))shown.delete(target);
+    // An image that still waits takes what it has then. A picture that is there needs no stand-in.
+    const now=shown.get(target);
+    if(type==='attributes'&&now&&(attributeName==='src'||!now.signal.aborted))start(target);
   }
   for(const image of root.querySelectorAll('img[data-exact-image-placeholder],img[data-exact-image-fade]')){
     if(shown.has(image))continue;
     if(image.loading==='lazy'&&!image.complete){
-      shown.set(image,new AbortController());
+      shown.set(image,null);
       near.observe(image);
     }else start(image);
   }
