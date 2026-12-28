@@ -201,11 +201,8 @@ impl MetalDevice {
         else {
             return Err("unknown atlas texture".into());
         };
-        let current = t
-            .sparse
-            .as_mut()
-            .map(|r| &mut r.residency)
-            .ok_or("texture is not a sparse atlas")?;
+        let atlas = t.sparse.as_mut().ok_or("texture is not a sparse atlas")?;
+        let current = &mut atlas.residency;
         let Some(next) = current.plan(update)? else {
             return Ok(AtlasEnqueue::Unchanged);
         };
@@ -225,6 +222,9 @@ impl MetalDevice {
             }
             let remove = current.resident().difference(next.resident()).copied();
             let add = next.resident().difference(current.resident()).copied();
+            // Resource-state encoders do not track texture hazards. Reuse
+            // evicted pages only after unmapping, and clear only after mapping.
+            let mut has_mapping_change = false;
             for (mode, delta) in [
                 (MTLSparseTextureMappingMode::Unmap, remove),
                 (MTLSparseTextureMappingMode::Map, add.clone()),
@@ -235,11 +235,17 @@ impl MetalDevice {
                 let encoder = cmd
                     .resourceStateCommandEncoder()
                     .ok_or("atlas mapping unavailable")?;
+                if has_mapping_change {
+                    encoder.waitForFence(&atlas.fence);
+                }
                 ffi::map_tiles(&encoder, &t.raw, mode, delta);
+                encoder.updateFence(&atlas.fence);
                 encoder.endEncoding();
+                has_mapping_change = true;
             }
             if add.clone().next().is_some() {
                 let blit = cmd.blitCommandEncoder().ok_or("atlas clear unavailable")?;
+                blit.waitForFence(&atlas.fence);
                 for tile in add {
                     let rect = next.region(tile).unwrap();
                     let pitch = (rect.width as usize * 4).next_multiple_of(256);

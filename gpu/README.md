@@ -54,16 +54,22 @@ crates forbid unsafe code and declare no Cargo features.
   a texture with `VOLUME`. Array layers stay constant across mips. Volume depth
   halves down to one. Both use single-sample colour views for sampling or
   storage writes. Select a binding that matches the shape, even at depth one.
-- For extended 2D storage formats, check `WgpuDevice::supports_storage_write`,
-  `RingDevice.supportsStorageWrite('Rg16Float')` or the Vulkan adapter's
-  `supports_extended_storage_formats()` before selecting a shader. The
-  browser ring requests `texture-formats-tier1` where available. The Rust
-  wasm executor refuses both extended formats with its current wgpu version.
-  Choose a wider format and matching shader on devices without support.
+- Two storage formats, R8Unorm and Rg16Float, are optional for shader writes.
+  Before selecting a shader, check `WgpuDevice::supports_storage_write`,
+  `RingDevice.supportsStorageWrite('Rg16Float')` (in a build with compute
+  commands) or `supports_extended_storage_formats()` on Vulkan. Without support,
+  the executor refuses the storage texture and the bind group layout. Choose a
+  wider format and matching shader there. Recovery refuses a device that lost
+  a format. Metal has no query because [every GPU family](https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf)
+  can write both. In a browser the device needs `texture-formats-tier1`. A web
+  game with compute requests it. Another page passes the name to
+  `webGpuDeviceDescriptor`. The Rust wasm executor refuses both formats with its
+  current wgpu version.
 - Use `CopyBlocks` for the base level of a 2D texture or single-layer array.
   `CopyBlockRegion` takes a mip, layer, texel rectangle, aligned buffer offset
   and a 256-byte aligned row pitch. The source buffer must have `COPY_SRC`
-  and the compressed texture must have `COPY_DST`.
+  and the compressed texture must have `COPY_DST`. A browser build includes these
+  copies with the compute commands and refuses them without compute.
 - Passes declare sampled textures, including those referenced by bind groups.
   Attachments cannot also be sampled. Depth uses a zero clear and GreaterEqual
   comparison, with larger depths nearer the viewer. The only depth format is

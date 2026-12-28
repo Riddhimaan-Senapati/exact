@@ -39,6 +39,7 @@ impl CapturedInputs {
     ) -> Option<Self> {
         use exact_plan::EventKind::*;
         let shown = host_shown
+            || exact_core_plan::snap_changes(plan)
             || super::sharing::uses_share(plan)
             || crate::selection::alerts(plan)
             || crate::selection::hrefs(plan)
@@ -301,6 +302,7 @@ pub(super) fn add_event_sources(
     let native = observe
         || other_native
         || exact_core_plan::scroll_drags(plan)
+        || exact_core_plan::snap_changes(plan)
         || crate::selection::accessibility_focus(plan);
     sources.swift(native, "swift/NativeInput");
     native
@@ -611,9 +613,25 @@ pub fn emit_installers(
     swift: &mut String,
     prefix: &str,
     resident: bool,
+    receivers: [bool; 5],
+) {
+    emit_session_installers(header, swift, prefix, resident, receivers, None);
+}
+
+pub(super) fn emit_session_installers(
+    header: &mut String,
+    swift: &mut String,
+    prefix: &str,
+    resident: bool,
     [field, submit, keys, hover, gesture]: [bool; 5],
+    elapsed: Option<&str>,
 ) {
     let mut calls = Vec::new();
+    if let Some(owner) = elapsed {
+        let symbol = format!("exact_{owner}_install_elapsed_clock");
+        *header += &format!("bool {symbol}(void *);\n");
+        calls.push(format!("{symbol}(session)"));
+    }
     for hook in super::selected([
         (field, "field_policy"),
         (submit, "field_submit"),

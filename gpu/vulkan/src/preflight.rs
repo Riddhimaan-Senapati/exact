@@ -3,7 +3,9 @@
 mod limits;
 mod pipelines;
 
-pub(super) use limits::{Formats, Minimums, check_shader_capabilities, formats, minimums};
+pub(super) use limits::{
+    Formats, Minimums, check_shader_capabilities, check_shader_features, formats, minimums,
+};
 pub(in crate::preflight) use limits::{
     binding, footprint, layout_totals, vertex_alignment, vertex_width,
 };
@@ -293,18 +295,14 @@ impl<'a> Preflight<'a> {
                     "unknown Vulkan shader key; fix: register the baked shader before creating its module",
                 )?;
                 check_shader_capabilities(&shader.artifact, self.caps)?;
-                if !self.cx.extended_storage
-                    && shader.artifact.reflection.entries.iter().any(|e| {
-                        e.bindings.iter().any(|b| {
-                            matches!(
-                                b.kind,
-                                BindingKind::StorageTextureWriteRg16Float
-                                    | BindingKind::StorageTextureWriteR8Unorm
-                            )
-                        })
-                    })
+                for binding in shader
+                    .artifact
+                    .reflection
+                    .entries
+                    .iter()
+                    .flat_map(|e| &e.bindings)
                 {
-                    return Err("Vulkan shaderStorageImageExtendedFormats unavailable".into());
+                    self.writable(binding.kind.storage_format())?;
                 }
                 self.modules.insert(h.index, *key);
             }
@@ -325,6 +323,11 @@ impl<'a> Preflight<'a> {
             CreateSampler(h, d) | CreateAnisotropicSampler(h, d, _) => {
                 let linear = [d.min, d.mag, d.mipmap].contains(&Filter::Linear);
                 self.samplers.insert(h.index, (d.compare.is_some(), linear));
+            }
+            CreateBindGroupLayout(_, entries) => {
+                for entry in entries {
+                    self.writable(entry.kind.storage_format())?;
+                }
             }
             CreateBindGroup(_, layout, entries) => {
                 let layout = view.bindings(layout)?;
@@ -615,6 +618,30 @@ impl<'a> Preflight<'a> {
         self.pass.checked = None;
     }
 
+    /// A mesh pipeline draws only from an indirect buffer that holds its grid.
+    #[inline(always)]
+    fn mesh_draw(&self, c: &Command) -> Result<(), String> {
+        let Some(program) = self.cx.mesh_program() else {
+            return Ok(());
+        };
+        let index = self.pass.pipeline.expect("validated pipeline");
+        let mesh = if self.minimums.contains_key(&index) {
+            self.mesh_pipelines.contains(&index)
+        } else {
+            matches!(self.live(Kind::RenderPipeline, index), Some(Object::RenderPipeline(p)) if p.mesh)
+        };
+        if mesh {
+            let Command::DrawIndirect(h, offset) = c else {
+                return Err("mesh pipeline requires DrawIndirect".into());
+            };
+            let size = self.buffer_size(h.index).ok_or("missing mesh grid")?;
+            program
+                .grid(*offset, size)
+                .ok_or("mesh grid outside indirect buffer")?;
+        }
+        Ok(())
+    }
+
     #[inline(always)]
     fn draw(&mut self, c: &Command, view: &ValidationView<'_, '_>) -> Result<(), String> {
         use Command::*;
@@ -627,25 +654,7 @@ impl<'a> Preflight<'a> {
                 checked
             }
         };
-        if let Some(program) = self.cx.mesh_program() {
-            let index = self.pass.pipeline.expect("validated pipeline");
-            let mesh = if self.minimums.contains_key(&index) {
-                self.mesh_pipelines.contains(&index)
-            } else {
-                matches!(self.live(Kind::RenderPipeline,index),Some(Object::RenderPipeline(p)) if p.mesh)
-            };
-            if mesh {
-                let DrawIndirect(h, offset) = c else {
-                    return Err("mesh pipeline requires DrawIndirect".into());
-                };
-                program
-                    .grid(
-                        *offset,
-                        self.buffer_size(h.index).ok_or("missing mesh grid")?,
-                    )
-                    .ok_or("mesh grid outside indirect buffer")?;
-            }
-        }
+        self.mesh_draw(c)?;
         let (span, instances, indexed) = match c {
             Draw(s, i) => (s, i, false),
             DrawIndexed(s, _, i) => (s, i, true),

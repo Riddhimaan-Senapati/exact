@@ -360,6 +360,17 @@ impl<M: Mode> GraphicsQueue<M> {
         self.install(artifacts, None)
     }
 
+    fn specialize(
+        &mut self,
+        mut artifact: BakedVulkanShader,
+        constants: &exact_gpu_manifest::PipelineConstants,
+    ) -> Result<(), String> {
+        artifact.verify()?;
+        artifact.reflection.key = constants.key(artifact.reflection.key);
+        artifact.manifest_sha256 = artifact.digest();
+        self.install(vec![artifact], resources::Specialization::new(constants))
+    }
+
     fn install(
         &mut self,
         artifacts: Vec<BakedVulkanShader>,
@@ -387,6 +398,7 @@ impl<M: Mode> GraphicsQueue<M> {
                 return Err("Vulkan compute shader requires 64-bit buffer atomics. Select the 32-bit reduction.".into());
             }
             preflight::check_shader_capabilities(&artifact, self.capabilities())?;
+            preflight::check_shader_features(&artifact, &self.cx)?;
             let key = artifact.reflection.key;
             let previous = checked
                 .get(&key)
@@ -481,8 +493,15 @@ impl<M: Mode> GraphicsQueue<M> {
         Ok(())
     }
 
+    /// Memory for a picture of this size that the window system shows.
+    #[cfg(target_os = "android")]
+    pub fn layer_memory(&self, pixels: [u32; 2]) -> std::result::Result<LayerMemory, String> {
+        self.cx.layer_memory(pixels)
+    }
+
     /// Gives `memory` to the texture that a later frame creates as `texture`, which has its size,
-    /// one level and one sample, the format `Rgba8Unorm`, and no use but as an attachment.
+    /// one level and one sample, the format `Rgba8Unorm`, and no use but as an attachment. Each frame
+    /// that draws into it clears it first, once nothing of the window system reads it.
     #[cfg(target_os = "android")]
     pub fn draw_into(&mut self, texture: Handle<Texture>, memory: &LayerMemory) {
         self.layer_memory.insert(texture.index, memory.clone());
@@ -575,6 +594,9 @@ impl<M: Mode> GraphicsQueue<M> {
             .cx
             .reopen::<M>(self.timeline, self.capabilities())
             .map_err(failed)?;
+        if self.cx.extended_storage && !cx.extended_storage {
+            return Err("recovered Vulkan device lacks R8Unorm and Rg16Float storage writes; fix: retry recover_device or open a new device".into());
+        }
         let mut next = Self::from_context(cx, self.capabilities(), self.validation, self.timeline)
             .map_err(failed)?;
         next.belt.readback = self.belt.readback;
