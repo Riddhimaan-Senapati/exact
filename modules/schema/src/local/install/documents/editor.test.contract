@@ -1,0 +1,75 @@
+test "a save acknowledges just the submitted text":
+  answer call "keptDocuments" with [{"id":"gone","name":"old.md","mime":"","folder":false,"access":"none","size":null,"modifiedMs":null}]
+  answer call "openDocuments" with [{"id":"A","name":"note.md","mime":"","folder":false,"access":"readwrite","size":null,"modifiedMs":null}]
+  answer call "readText" with "old"
+  answer call "writeText" with true
+  clock +5
+  expect text "recent-0" == "Kept: old.md (none)"
+  tap "Open"
+  expect text "file" == "note.md (readwrite)"
+  expect state draft == "old"
+  type "draft" "one"
+  defer call "writeText"
+  tap "Save"
+  expect sent writeText.0.id == "A"
+  expect sent writeText.0.text == "one"
+  type "draft" "two"
+  release call "writeText" times 1
+  expect text "status" == "Unsaved"
+  expect state draft == "two"
+  expect tree missing "recent-0"
+  expect enabled "close"
+  tap "Save"
+  expect disabled "close"
+  release call "writeText" times 1
+  expect text "status" == "Saved"
+  type "draft" "three"
+  expect text "status" == "Unsaved"
+  answer call "writeText" with false
+  tap "Save"
+  expect sent writeText.0.expected == "two"
+  release call "writeText" times 1
+  expect text "status" == "File changed. Copy your draft before reopening."
+  expect enabled "close"
+  expect state draft == "three"
+  expect no failures
+
+test "close the draft before changing a folder":
+  answer call "keptDocuments" with []
+  answer call "openFolder" with [{"id":"N","name":"Notes","mime":"","folder":true,"access":"readwrite","size":null,"modifiedMs":null}]
+  answer call "listFolder" with {"documents":[{"id":"B","name":"Bus.md","mime":"","folder":false,"access":"readwrite","size":null,"modifiedMs":null},{"id":"C","name":"Trips","mime":"","folder":true,"access":"readwrite","size":null,"modifiedMs":null}],"loading":false}
+  answer call "keepDocument" with "full"
+  answer call "readText" with "Route 1"
+  answer call "removeDocument" with true
+  tap "Folder"
+  expect text "document-0" == "Bus.md"
+  tap "Keep folder"
+  expect text "kept" == "full"
+  tap "Remove Bus.md"
+  expect sent removeDocument times == 0
+  tap "Cancel"
+  expect tree has "remove-0"
+  expect tree missing "remove-1"
+  defer call "readText"
+  tap "document-0"
+  expect tree missing "document-0"
+  expect disabled "close"
+  expect tree missing "draft"
+  release call "readText" times 1
+  expect state draft == "Route 1"
+  tap "close"
+  answer call "openDocuments" with []
+  tap "Open"
+  expect tree missing "file"
+  tap "Remove Bus.md"
+  defer call "listFolder"
+  defer call "removeDocument"
+  tap "Delete Bus.md?"
+  expect sent removeDocument.0.id == "B"
+  expect tree missing "document-0"
+  release call "removeDocument" times 1
+  expect tree missing "document-0"
+  release call "listFolder" times 1
+  expect tree missing "file"
+  expect text "document-0" == "Bus.md"
+  expect no failures

@@ -61,6 +61,7 @@ private const val AUTHORITY = "dev.exact.notes.documents"
 /** Files in a folder, as local storage serves them: an ID is a path, so a rename changes it. */
 class Shelf : DocumentsProvider() {
     lateinit var root: File
+    var opening: (String) -> Unit = {}
     var loading = false
     /** What this provider answers instead of the columns that a query asks for. */
     var columns: Array<String>? = null
@@ -118,6 +119,7 @@ class Shelf : DocumentsProvider() {
 
     override fun isChildDocument(parent: String, child: String) = file(child).startsWith(file(parent))
     override fun openDocument(id: String, mode: String, signal: CancellationSignal?): ParcelFileDescriptor {
+        opening(mode)
         if (file(id).name != piped) return ParcelFileDescriptor.open(file(id), ParcelFileDescriptor.parseMode(mode))
         // Robolectric makes a plain file of createPipe(), whose reader never waits.
         val pipe = File(root.parentFile, "pipe${pipes++}")
@@ -242,6 +244,29 @@ class DocumentsTest {
         note.delete()
         assertEquals("none", call { describeDocument(it, chosen.id) }.access)
         refused { readBytes(it, chosen.id) }
+    }
+
+    @Test
+    fun `a text save checks the open file before changing it`() {
+        val note = file("note.md", "west")
+        val id = pick("note.md").id
+        val draft = call { readText(it, id) }
+        shelf.opening = { mode ->
+            if ('w' in mode) note.writeText("east")
+        }
+        val saved = call { writeText(it, id, "short", draft) }
+        assertEquals("east", note.readText())
+        assertFalse(saved)
+        shelf.opening = { mode -> if (mode == "rw") throw IOException("read or write only") }
+        refused { writeText(it, id, "short", "east") }
+        assertEquals("east", note.readText())
+        shelf.opening = {}
+        assertTrue(call { writeText(it, id, "é", "east") })
+        assertEquals("é", note.readText())
+        assertTrue(call { writeText(it, id, "", "é") })
+        assertEquals("", note.readText())
+        assertTrue(call { writeText(it, id, "new", "") })
+        assertEquals("new", note.readText())
     }
 
     @Test

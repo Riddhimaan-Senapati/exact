@@ -11,7 +11,8 @@ module:
   present createDocument(name: string, mime: string, startIn: string?) -> ChosenDocument[]
   async describeDocument(id: string) -> ChosenDocument
   async readText(id: string) -> string
-  async writeText(id: string, text: string) -> bool
+  // With expected, compare the opened file and return false without writing if its text has changed.
+  async writeText(id: string, text: string, expected: string?) -> bool
   async readBytes(id: string) -> bytes
   async writeBytes(id: string, data: bytes) -> bool
   // `path` is a file of the app, such as "app:/data/import.mp4".

@@ -21,6 +21,7 @@ import android.webkit.MimeTypeMap
 import exact.android.ExactModuleContext
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
@@ -80,10 +81,15 @@ suspend fun readText(context: ExactModuleContext, id: String): String =
     // A lossy decoding would damage the file at the next write.
     readBytes(context, id).decodeToString(throwOnInvalidSequence = true)
 
-suspend fun writeText(context: ExactModuleContext, id: String, text: String): Boolean =
-    writeBytes(context, id, text.encodeToByteArray())
+suspend fun writeText(context: ExactModuleContext, id: String, text: String, expected: String? = null): Boolean =
+    context.work(id) {
+        val bytes = text.encodeToByteArray()
+        write(id, expected) { it.write(bytes) }
+    }
 
-suspend fun readBytes(context: ExactModuleContext, id: String): ByteArray = context.read(id) { input, known ->
+suspend fun readBytes(context: ExactModuleContext, id: String): ByteArray = context.read(id, ::readDocument)
+
+private fun readDocument(input: InputStream, known: Long): ByteArray {
     // A pipe has no size.
     val size = known.coerceAtLeast(0)
     checkLength(size)
@@ -95,7 +101,7 @@ suspend fun readBytes(context: ExactModuleContext, id: String): ByteArray = cont
         checkLength(out.size() + count.toLong())
         out.write(part, 0, count)
     }
-    out.toByteArray()
+    return out.toByteArray()
 }
 
 private fun checkLength(length: Long) = check(length <= MAX_READ) { "The document is longer than 16 MiB" }
@@ -164,10 +170,19 @@ private suspend fun <T> ExactModuleContext.read(id: String, use: (InputStream, L
 }
 
 /** A write that has started goes on when the page that asked for it closes. */
-private fun Documents.write(id: String, fill: (OutputStream) -> Unit): Boolean {
-    val file = checkNotNull(resolver.openFileDescriptor(allowed(id), "wt"))
+private fun Documents.write(id: String, expected: String? = null, fill: (OutputStream) -> Unit): Boolean {
+    // The provider may take time to open a file. Compare through the same descriptor that will write it.
+    val file = checkNotNull(resolver.openFileDescriptor(allowed(id), if (expected == null) "wt" else "rw"))
     file.use {
-        fill(FileOutputStream(file.fileDescriptor))
+        val output = FileOutputStream(file.fileDescriptor)
+        if (expected != null) {
+            output.channel.position(0)
+            val bytes = readDocument(FileInputStream(file.fileDescriptor), file.statSize)
+            if (!bytes.contentEquals(expected.encodeToByteArray())) return false
+            output.channel.position(0)
+        }
+        fill(output)
+        if (expected != null) output.channel.truncate(output.channel.position())
         try {
             Os.fsync(file.fileDescriptor)
         } catch (error: ErrnoException) {

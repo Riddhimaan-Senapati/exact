@@ -915,42 +915,9 @@ fn installed_documents_edit_a_file_and_a_folder_on_android_alone() {
         assert!(!passed && named, "{host}: {said}");
     }
 
-    let document = |id: &str, folder: bool, access: &str| serde_json::json!({"id": id, "name": id, "mime": "", "folder": folder, "access": access, "size": null, "modifiedMs": null});
-    let note = document("note.md", false, "readwrite");
-    let gone = document("old.md", false, "none");
-    let notes = document("Notes", true, "readwrite");
     write(
         "app.test.contract",
-        &format!(
-            r#"test "a file is saved in place and a cancelled picker changes nothing":
-  answer call "keptDocuments" with [{gone}]
-  answer call "openDocuments" with [{note}]
-  answer call "readText" with "old"
-  clock +5
-  expect text "recent-0" == "Kept: old.md (none)"
-  tap "Open"
-  expect text "file" == "note.md (readwrite)"
-  expect state draft == "old"
-  answer call "writeText" with true
-  tap "Save"
-  expect text "status" == "Saved"
-  answer call "openDocuments" with []
-  tap "Open"
-  expect text "file" == "note.md (readwrite)"
-  expect no failures
-
-test "a folder is listed and kept":
-  answer call "keptDocuments" with []
-  answer call "openFolder" with [{notes}]
-  answer call "listFolder" with {{"documents": [{note}], "loading": false}}
-  answer call "keepDocument" with "full"
-  tap "Folder"
-  expect text "document-0" == "note.md"
-  tap "Keep folder"
-  expect text "kept" == "full"
-  expect no failures
-"#
-        ),
+        include_str!("../../../modules/schema/src/local/install/documents/editor.test.contract"),
     );
     let (passed, said) = run(&["test"]);
     assert!(passed, "{said}");

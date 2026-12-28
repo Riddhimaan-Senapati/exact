@@ -1697,6 +1697,14 @@ component App:
   `readBytes` and `writeBytes` for other files. A read fails above 16 MiB.
   `readText` fails for text in another encoding, since saving it again would
   damage the file. Calls for one document run in order.
+- **Check for edits before saving.** Keep the text that `readText` returned.
+  Pass it as `expected` to `writeText` along with the new text. The call
+  compares the bytes on the same open file that it writes. If they differ,
+  it returns `false` without writing. Keep the draft and offer to save a
+  copy. A provider that cannot open a seekable file for reading and writing
+  fails the call. Omit `expected` for an unconditional write, including
+  to a pipe. A save is still in place. Another writer can change the file
+  after the comparison, and an interrupted write can leave a partial file.
 - **Copy long files.** `importDocument(id=, path="app:/data/films/one.mp4")`
   copies a document of any length into the app's own files, and
   `exportDocument(id=, path=)` replaces a document with such a file. Neither
