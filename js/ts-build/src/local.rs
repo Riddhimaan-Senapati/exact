@@ -199,7 +199,7 @@ function base64(bytes:Uint8Array):string {
     if (encode) return encode.call(bytes);
     // Older browsers have btoa and atob but no byte array codecs.
     let data="";
-    for (let i=0;i<bytes.length;i++) data+=String.fromCharCode(bytes[i]);
+    for (const b of Uint8Array.prototype.values.call(bytes)) data+=String.fromCharCode(b);
     return btoa(data);
 }
 export function decodeBytes(text:string):Uint8Array {
@@ -312,6 +312,7 @@ fn a_module_sends_the_bytes_in_the_view() {
 import { strict as assert } from "node:assert"
 const bytes = new Uint8Array([9,255,0,161,128,9]).subarray(1,5)
 bytes[Symbol.iterator] = function*() { yield 9 }
+Object.defineProperty(bytes, "length", { value: 1 })
 for (const native of [true, false]) {
     if (!native) {
         delete Uint8Array.prototype.toBase64
