@@ -28,8 +28,6 @@ struct Slice {
     kotlin: &'static [&'static str],
 }
 
-// The photos call uses the Android host bindings. Its compilation and lifecycle
-// run in a_photo_pick_through_generated_calls with the staged provider.
 const SLICES: &[Slice] = &[
     Slice {
         dir: "background",
@@ -328,6 +326,25 @@ fn declared_sources(slice: &Slice) -> Vec<String> {
         .iter()
         .map(|p| p.as_str().unwrap().to_string())
         .collect()
+}
+
+/// The host compiles the photo call in a_photo_pick_through_generated_calls.
+/// The registry must see the same adapter and no second implementation.
+#[test]
+fn the_photo_slice_has_only_the_staged_adapter() {
+    let picker = Slice {
+        dir: "photos",
+        slice: "picker",
+        schema: exact_pkg_photos::schema,
+        kotlin: &[],
+    };
+    let sources = declared_sources(&picker);
+    assert_eq!(sources, ["android/PickMedia.kt"]);
+    let path = modules_root().join("packages/photos").join(&sources[0]);
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        exact_pkg_photos::ANDROID_SOURCE
+    );
 }
 
 /// The slice's generated interface and its sources, each passed through `edit`, written

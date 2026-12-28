@@ -2678,7 +2678,9 @@ A contextual palette can offer undo and redo. Leave `ignore` and
 
 On Android, `pickMedia` lets a person choose one existing image without
 camera or library access. The system photo picker opens on devices that
-have it. Older devices open a gallery. The single result has `kind`
+have it. Otherwise Android opens a gallery or returns `Unavailable` if
+there is none. Closing the chooser returns `Cancelled`. A new press
+can open it again. The single result has `kind`
 `"image"`. Its `id` is a temporary `content://` URI. To keep the photo,
 pass the URI to an Android module and copy the bytes with
 `ContentResolver.openInputStream` while the app has access.
