@@ -1,5 +1,8 @@
 #![cfg(unix)]
 
+use exact_engine_api::{CallFailure, CallFailureKind, Reply};
+use exact_plan::Value;
+use exact_web_bake::{Module, Work};
 use std::{
     fs,
     io::Write,
@@ -181,8 +184,17 @@ crate-type = ["cdylib"]
     }
 }
 
-#[test]
-fn caltrain_builds_schedule_and_widget_queries_in_one_portable_module() {
+const QUERIES: [&str; 7] = [
+    "defaultLocation",
+    "station",
+    "board",
+    "nearest",
+    "stations",
+    "search",
+    "nextTrains",
+];
+
+fn caltrain_queries() -> impl FnMut(&str, &[u8]) -> Reply + Send {
     let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/caltrain");
     let target = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     accepted(
@@ -190,16 +202,8 @@ fn caltrain_builds_schedule_and_widget_queries_in_one_portable_module() {
             .env("CARGO_TARGET_DIR", target.path())
             .arg("build")
             .arg(app)
-            .args([
-                "caltrain-logic",
-                "defaultLocation",
-                "station",
-                "board",
-                "nearest",
-                "stations",
-                "search",
-                "nextTrains",
-            ])
+            .arg("caltrain-logic")
+            .args(QUERIES)
             .output()
             .unwrap(),
     );
@@ -211,7 +215,129 @@ fn caltrain_builds_schedule_and_widget_queries_in_one_portable_module() {
         .collect();
     assert_eq!(modules.len(), 1);
     let bytes = fs::read(&modules[0]).unwrap();
-    exact_web_bake::Module::compile(&bytes, &exact_web_bake::Work::default()).unwrap();
+    let work = Work::default();
+    let module = Module::compile(&bytes, &work).unwrap();
+    move |source, args| {
+        if !QUERIES.contains(&source) {
+            return Reply::Called(Err(CallFailure::new(
+                CallFailureKind::UnknownSource,
+                "Not a Caltrain query",
+            )));
+        }
+        let bad_args = || {
+            Reply::Called(Err(CallFailure::new(
+                CallFailureKind::BadArguments,
+                "Expected a bounded argument list",
+            )))
+        };
+        if args.len() > 4096 {
+            return bad_args();
+        }
+        let Ok(Some(list @ Value::List(_))) = Value::from_bytes_bounded(args, (16, 4096)) else {
+            return bad_args();
+        };
+        let request = Value::record(vec![Value::str(source), list]).to_bytes();
+        let mut batch = module.batch(&work);
+        let result = batch
+            .evaluate(&request)
+            .and_then(|answer| batch.finish().map(|()| answer))
+            .map_err(|error| CallFailure::new(CallFailureKind::Unavailable, error.detail));
+        Reply::Called(result)
+    }
+}
+
+#[test]
+fn caltrain_builds_schedule_and_widget_queries_in_one_portable_module() {
+    let mut query = caltrain_queries();
+    for (source, args, kind) in [
+        ("unknown", vec![], CallFailureKind::UnknownSource),
+        (
+            "station",
+            Value::Number(1.).to_bytes(),
+            CallFailureKind::BadArguments,
+        ),
+        ("search", vec![0; 4097], CallFailureKind::BadArguments),
+        (
+            "nearest",
+            Value::list(vec![Value::Unit; 16]).to_bytes(),
+            CallFailureKind::BadArguments,
+        ),
+        (
+            "board",
+            Value::list(vec![]).to_bytes(),
+            CallFailureKind::Unavailable,
+        ),
+    ] {
+        assert!(matches!(query(source, &args), Reply::Called(Err(e)) if e.kind == kind));
+    }
+    let mut call = |source: &str, args| {
+        let Reply::Called(Ok(bytes)) = query(source, &Value::list(args).to_bytes()) else {
+            panic!("no answer for {source}")
+        };
+        Value::from_bytes(&bytes).unwrap()
+    };
+    let location = call("defaultLocation", vec![]);
+    assert_eq!(
+        location,
+        Value::record(vec![Value::Number(37.3947), Value::Number(-122.0763)])
+    );
+    let mv = Value::str("mv");
+    let station = call("station", vec![mv.clone(), location.clone()]);
+    assert_eq!(
+        station,
+        Value::record(vec![
+            mv.clone(),
+            Value::str("Mountain View"),
+            Value::Number(4.),
+            Value::Number(0.)
+        ])
+    );
+    assert_eq!(
+        call("nearest", vec![location.clone(), Value::Number(1.)]),
+        Value::list(vec![station.clone()])
+    );
+    assert_eq!(
+        call("search", vec![Value::str("VIEW"), location.clone()]),
+        Value::list(vec![station])
+    );
+    assert!(matches!(call("stations", vec![location]), Value::List(rows) if rows.len() == 9));
+
+    let first = 1_787_890_080_000.;
+    let north = Value::str("north");
+    let Value::List(board) = call(
+        "board",
+        vec![mv.clone(), north.clone(), Value::Number(first)],
+    ) else {
+        panic!("expected departures")
+    };
+    assert_eq!(
+        board[0],
+        Value::record(vec![
+            Value::str("mv-north-101"),
+            Value::Number(101.),
+            Value::str("Local"),
+            Value::str("San Francisco"),
+            Value::Number(first)
+        ])
+    );
+    assert_eq!(
+        call("board", vec![mv, north, Value::Number(first + 1.)]),
+        Value::list(board[1..].to_vec())
+    );
+    let Value::List(timeline) = call("nextTrains", vec![Value::Number(first)]) else {
+        panic!("expected timeline")
+    };
+    assert_eq!(timeline.len(), 20);
+    assert_eq!(
+        timeline[0],
+        Value::record(vec![
+            Value::Number(first),
+            Value::record(vec![
+                Value::str("Mountain View"),
+                Value::list(board[..2].to_vec())
+            ])
+        ])
+    );
 }
 
 #[test]
