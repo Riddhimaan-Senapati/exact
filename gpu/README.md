@@ -154,9 +154,9 @@ earlier enqueue already scheduled the requested set. For streaming, call
 `enqueue_atlas_tiles` before dependent uploads or draws. Successful return
 orders the change ahead of subsequent work on that device. Poll for failures
 and use `has_pending_work()` to observe the queue draining. At capacity Metal
-returns a queue-full error for retry after polling. Vulkan may wait for a free
-slot. Timeline devices order sparse binds on the GPU. Fence-only devices wait
-for the bind on the host. Rebuild residency after device loss.
+returns `AtlasEnqueue::Busy`: poll, then retry. Vulkan waits for a free slot
+instead. Vulkan orders sparse binds on the GPU, with binary semaphores on
+devices without timeline semaphores. Rebuild residency after device loss.
 
 Vulkan requires sparse binding on the graphics queue, 2D sparse residency,
 strict nonresident reads and support for the depth image's format and usage.

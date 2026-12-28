@@ -136,8 +136,17 @@ impl MetalDevice {
     }
 
     fn wait_atlas(&mut self, serial: u64) -> Result<(), String> {
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(10);
         let result = ffi::native("wait for atlas", || {
-            self.event.waitUntilSignaledValue_timeoutMS(serial, 10_000)
+            // A failed command buffer never signals its serial.
+            while !self.event.waitUntilSignaledValue_timeoutMS(serial, 20) {
+                if self.flight.iter().any(|f| f.failed().is_some())
+                    || std::time::Instant::now() >= limit
+                {
+                    return false;
+                }
+            }
+            true
         });
         if !matches!(result, Ok(true)) {
             self.lose_device();
