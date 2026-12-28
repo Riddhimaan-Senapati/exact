@@ -25,6 +25,14 @@ fn seeded_picture_alone_keeps_the_window_notifier() {
 }
 
 #[test]
+fn a_modules_pixels_keep_their_alpha_in_the_painter() {
+    let bytes = b"RGBA\x02\0\x01\0\xff\0\0\x80\0\xff\0\xff";
+    let shown = still(bytes, true, &Default::default(), None).unwrap();
+    assert_eq!(shown.picture.pixels, [0xff00_0080, 0x00ff_00ff]);
+    assert_eq!(shown.natural, (2., 1.));
+}
+
+#[test]
 fn seeded_the_apps_own_jpeg_starts_small_and_can_become_whole() {
     let photo = large::jpeg(4000, 3000);
     let own = |cover| still(&photo, true, &Default::default(), cover).unwrap();

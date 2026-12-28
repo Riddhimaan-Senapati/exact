@@ -815,6 +815,22 @@ fn raster_of<const OWN: bool>(bytes: &[u8]) -> Result<Raster, String> {
     }
     let input = std::io::Cursor::new(bytes);
     match image::guess_format(bytes).ok() {
+        None if OWN && bytes.starts_with(b"RGBA") => {
+            let (&[a, b, c, d], pixels) = bytes[4..]
+                .split_first_chunk()
+                .ok_or("expected the width and height after RGBA")?;
+            let width = u32::from(u16::from_le_bytes([a, b]));
+            let height = u32::from(u16::from_le_bytes([c, d]));
+            own_dimensions(width, height)?;
+            if pixels.len() != (width * height * 4) as usize {
+                return Err("expected four bytes per pixel in the RGBA file".into());
+            }
+            Ok(Raster {
+                width,
+                height,
+                rgba: pixels.to_vec(),
+            })
+        }
         Some(ImageFormat::Png) => png_of::<OWN>(bytes),
         Some(ImageFormat::Jpeg) => {
             let picture = jpeg_picture(bytes).ok_or("the JPEG is incomplete")?;

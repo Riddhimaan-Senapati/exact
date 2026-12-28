@@ -276,6 +276,8 @@ component App:
 
 The file can be a PNG, a JPEG or a still WebP of up to 32 MiB, 16 megapixels and 8192 pixels on a side, or a [HEIC or AVIF photo](#show-heic-and-avif-photos) within the limits of a packaged one. All pictures in a window share 16 megapixels, and one that gives way to another counts until the other is there. Save small copies for a grid, and pictures of up to 8 megapixels for a viewer. Finish writing the file before you answer, and give each new picture a new name, because the page does not notice a change under the same name. When a file is missing or too large, the `error` action runs and `exact dev linux` prints the reason.
 
+A module with its own decoder can [write uncompressed RGBA pixels](windows.md#use-a-rust-crate) instead of encoding a PNG.
+
 ## Show HEIC and AVIF photos
 
 An `image` can show a HEIC or AVIF still from the web, from the app's package or from a file that the person chose in a file input. GTK decodes it with what is installed on the computer.

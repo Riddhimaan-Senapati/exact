@@ -41,14 +41,14 @@ impl Service for Still {
         let name = args["name"].as_str().unwrap();
         let folder = context.data_dir()?;
         std::fs::create_dir_all(folder).unwrap();
-        let file = folder.join(format!("{name}.png"));
+        let file = folder.join(name);
         match name {
             "red" => std::fs::write(file, still([255, 0, 0])).unwrap(),
-            "blue" => std::fs::write(file, still([0, 0, 255])).unwrap(),
-            "link" => std::os::unix::fs::symlink(folder.join("red.png"), file).unwrap(),
+            "blue" => std::fs::write(file, b"RGBA\x01\0\x01\0\0\0\xff\xff").unwrap(),
+            "link" => std::os::unix::fs::symlink(folder.join("red"), file).unwrap(),
             _ => {}
         }
-        Ok(format!("app:/data/modules/still/{name}.png").into())
+        Ok(format!("app:/data/modules/still/{name}").into())
     }
 }
 
@@ -122,7 +122,7 @@ fn seeded_an_image_shows_the_file_that_a_module_saved() {
         if name != "red" {
             host.press(host.find(name).unwrap()).unwrap();
         }
-        let source = format!("app:/data/modules/still/{name}.png");
+        let source = format!("app:/data/modules/still/{name}");
         let rows = loop {
             host.settle().unwrap();
             host.frame().unwrap();

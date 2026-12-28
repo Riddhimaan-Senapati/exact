@@ -151,3 +151,20 @@ fn seeded_the_end_of_a_thumbnail_is_not_the_end_of_the_photo() {
         }
     }
 }
+
+#[test]
+fn only_app_files_can_supply_uncompressed_pixels() {
+    let _one = ONE.lock();
+    let bytes = b"RGBA\x02\0\x01\0\xff\0\0\x80\0\xff\0\xff";
+    let picture = own_still(bytes, (1, 1)).unwrap();
+    assert_eq!(picture.natural, (2, 1));
+    assert_eq!(picture.raster.rgba, &bytes[8..]);
+    assert!(still(bytes, (1, 1)).is_err());
+    for length in 0..bytes.len() {
+        assert!(own_still(&bytes[..length], (1, 1)).is_err());
+    }
+    let mut wide = b"RGBA\x01\x20\x01\0".to_vec();
+    wide.resize(8 + 8193 * 4, 0);
+    assert!(own_still(&wide, (1, 1)).is_err());
+    assert!(own_still(&[bytes.as_slice(), &[0]].concat(), (1, 1)).is_err());
+}
