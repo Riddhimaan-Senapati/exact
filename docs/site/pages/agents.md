@@ -90,7 +90,15 @@ A `tool` describes one of the root component's actions to an agent. A site built
 
 `exact check web` checks the declarations. For a standalone iOS app, set `"minimumOS": "17.0"` or later in `host.ios`, set `doors` to `["apple"]` and add `"apple": {"phrases": ["Add a note in ${applicationName}"]}` to the tool in `intents.tools`. The native build generates an App Intent for each tool and an App Shortcut for each one with phrases. Without an open window, the intent asks iOS to open the app. It runs the action once in the window and returns the number from `returns`.
 
-Use one window, one required string argument and a local action. Leave out entities, routes, modules, sources, recording controls, custom widget bundles, signed plan updates and the `destroys`, `available` and `fails` clauses. Run `exact check ios` before building.
+Use one window, one required string argument, a local action and a numeric `returns`. Leave out entities, routes, modules, sources, recording controls, custom widget bundles, signed plan updates and the `destroys` and `available` clauses. Run `exact check ios` before building.
+
+If the tool's `fails when` condition is true after the action, the intent reports an error instead of returning the number.
+
+These settings in the tool's `intents.tools` entry are optional:
+
+- `parameters.<name>.prompt` is the question Siri asks when the value is missing.
+- `"openOnFailure": true` under `apple` offers to open the app when the `fails when` condition is true after the action. The tool must declare `fails when`.
+- `systemImage` under `apple` names the SF Symbol of the App Shortcut. It needs at least one phrase in `phrases`.
 
 `exact check` refuses tools for macOS, Android, Linux and Windows (`table.tools`). In an app for those hosts, leave out the `tool` lines with their clauses and the `intents` entry in `app.json`.
 
