@@ -821,7 +821,8 @@ def distribution(app, meta):
         check(ent.get(KEYCHAIN, []) == signed_groups(meta, team),
               f"Rebuild with the approved {KEYCHAIN} entitlement.")
     if allowed is not None:
-        check(ent.get(HEALTH) is allowed.get(HEALTH), f"Rebuild with the approved {HEALTH} entitlement.")
+        for key in (HEALTH, HEALTH_BACKGROUND, PRIVATE_CLOUD):
+            check(ent.get(key) is allowed.get(key), f"Rebuild with the approved {key} entitlement.")
         for key in ("aps-environment", APPLE_SIGN_IN, *ICLOUD):
             check(ent.get(key) == allowed.get(key), f"Rebuild with the approved {key} entitlement.")
         check(all(k in allowed and value == allowed[k] for k, value in ent.items()),

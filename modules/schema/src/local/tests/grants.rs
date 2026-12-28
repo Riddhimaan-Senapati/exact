@@ -410,7 +410,10 @@ fn private_cloud_compute_needs_ios_and_approval() {
     let app = App::new();
     let grant = "device.private-cloud-compute";
     let mut doc = serde_json::json!({"packages": ["local/scanner"], "grants": [grant]});
-    provider_release(&app, grant, &doc).unwrap();
+    let other = serde_json::json!({"packages": ["local/scanner"], "grants": ["device.login-item"]});
+    let plain = provider_release(&app, "device.login-item", &other).unwrap();
+    let linked = provider_release(&app, grant, &doc).unwrap();
+    assert!(plain.check(&linked).is_err());
     for target in Target::ALL.into_iter().filter(|t| *t != Target::Ios) {
         let error = load(&app.0, "local/scanner", target).unwrap_err();
         assert!(
