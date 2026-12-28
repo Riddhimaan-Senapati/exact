@@ -105,6 +105,29 @@ intact. Show `error.message` and let the player choose another slot. Use a
 fresh canvas for the next attempt because the worker already took control
 of the first one.
 
+## Shake to play
+
+On a page with a key map, add `keys: { Shake: 'roll', Space: 'roll' }` in
+`page.mjs`. Give your canvas `tabindex="0"`. Ask from the player's tap on
+an Enable button so the browser can request motion permission.
+
+```js
+enable.onclick = async () => {
+  canvas.focus();
+  statusLine.textContent = await game.shake(true);
+};
+disable.onclick = () => game.shake(false);
+roll.onclick = () => game.triggerShake();
+```
+
+The result is `enabled` after the first usable sample, `denied` if the browser
+refuses access, or `unavailable` on an insecure page, with no motion API or
+after two seconds without usable data. A cancelled request returns `inactive`.
+Turning it off returns `disabled`. Keep the Roll button available in every case.
+
+Motion pauses while the game lacks focus or is suspended. Each shake presses
+and releases the action once. A key already holding it keeps it down.
+
 ## Share the keyboard with the page
 
 Pass the element around the canvas and its controls as `keyTarget` on a bridge

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { motion } from './shake.mjs';
 import { poll } from './gamepad.mjs';
 
 export const DEVICE_PAGE = game => `const keys = {}, target = options.keyTarget ?? canvas, device = (event, e) => request('device', { ${game.pointerLock ? 'event: {...event, world}' : 'event'}, at: Number.isFinite(e?.timeStamp) ? e.timeStamp : performance.now() }).catch(${game.gamepad ? 'error => !error.reported && report(error)' : 'failure'});
@@ -244,6 +245,20 @@ export function deviceSeams(sources, game) {
   assert(!game.touch || (game.devices && game.pointerLock), 'virtual controls require devices: true and export_devices!(bindings(), motion) or pointer');
   assert(!game.multiTouch || !game.pointerLock, 'multiTouch and captured look do not share a page; fix: remove multiTouch from page.mjs and map fingers with export_virtual_controls!(), or export devices without motion or pointer');
   const own = [];
+  if (game.keys?.Shake) own.push(
+    ['./host.mjs', 'const game = {', `const sensor = (${motion})(BRIDGE ? options.keyTarget ?? canvas : canvas, abort.signal, listen,
+    () => keys.Shake && !failed && !resting() && !editing(document.activeElement), event => {
+      const action = keys.Shake;
+      if (!action || failed || resting() || abort.signal.aborted || (BRIDGE && buttons.has(action)) || [...held].some(code => keys[code] === action)) return;
+      for (const name of ['Pressed', 'Released']) postInput({ name, 0: action }, event);
+    });
+  const game = {
+    shake: sensor.shake, triggerShake: sensor.triggerShake,`],
+    ['./host.mjs', 'suspended = !!value;', 'suspended = !!value; sensor.sync();'],
+  );
+  if (game.keys?.Shake && game.store) own.push(['./host.mjs', 'return game;', `const bind = game.rebind;
+  game.rebind = async keys => { await bind(keys); await sensor.shake(false); };
+  return game;`]);
   if (game.multiTouch) own.push(['./host.mjs', "request('load', { bytes })", `request('load', { bytes }).then(state => {
     ${game.devices ? 'slots.fill(null); owner = null; pressed = 0;' : 'contacts.clear(); slots.length = 0;'}
     return state;
