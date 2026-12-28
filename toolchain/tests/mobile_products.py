@@ -460,7 +460,7 @@ class Products(ActivityRepack, AppleSigning, ArchiveIcons, AndroidDebugMetadata,
             "gpu/src/paint.wgsl": "fn paint() {}",
             "gpu/vendor/Cargo.toml": "[workspace]",
             "gpu/vendor/decode/Cargo.toml": (
-                package + 'name = "decode"\n[dependencies]\npixel = { path = "../../../vendor/pixel" }\n'
+                "\ufeff" + package + 'name = "decode"\n[dependencies]\npixel = { path = "../../../vendor/pixel" }\n'
                 '[dev-dependencies]\nuncached = "1"'),
             "gpu/vendor/decode/src/lib.rs": "mod target; pub use target::pixel;",
             "gpu/vendor/decode/src/target/mod.rs": "pub use pixel::pixel;",
@@ -480,7 +480,7 @@ class Products(ActivityRepack, AppleSigning, ArchiveIcons, AndroidDebugMetadata,
         for name, data in {**sources, **dict.fromkeys(excluded, "private")}.items():
             path = self.app / name
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(data)
+            path.write_bytes(data.encode())
         build = expo.prepare(SimpleNamespace(service="build", input=self.app, out=None))
         self.assertEqual(build["source"], plain["source"])
         selected = expo.prepare(args)

@@ -253,7 +253,7 @@ def gpu_manifest(root, name, files):
     check(name in files, f"restore {name} or correct the GPU dependency path")
     data = source_bytes(root, name, files)
     try:
-        return parse_toml(data.decode())
+        return parse_toml(data.decode("utf-8-sig"))
     except FileNotFoundError as error:
         raise ValueError("put bun on PATH or use Python 3.11 or newer to read GPU manifests") from error
     except ValueError as error:
