@@ -1356,6 +1356,7 @@ fn origin_archives_select_their_readers_and_spacing_from_the_envelope() -> Resul
             pointer_samples: true,
             context_events: true,
             apple_backdrop: false,
+            interest: false,
             popover_side: false,
             popover_anchor: false,
             background_layers: false,

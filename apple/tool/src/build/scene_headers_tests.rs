@@ -9,12 +9,13 @@ use crate::build::{
 #[test]
 fn session_bridge_compiles_for_vectors_with_and_without_image_records() {
     let dir = tempfile::tempdir().unwrap();
-    for (images, area, backdrop, limits) in [
-        (false, "", false, false),
-        (true, r#"position-area="right""#, false, true),
-        (false, r#"position-anchor="--word""#, true, true),
-        (false, "", true, false),
+    for (images, area, backdrop, limits, hint) in [
+        (false, "", false, false, ""),
+        (true, r#"position-area="right""#, false, true, ""),
+        (false, r#"position-anchor="--word""#, true, true, ""),
+        (false, "", true, false, "      button \"More\" interestfor=\"tip\"\n      text \"Help\" id=\"tip\" popover=\"hint\"\n"),
     ] {
+        let interest = !hint.is_empty();
         let rows = if backdrop {
             "        ::backdrop:\n          backdrop-filter=\"blur(8px)\"\n"
         } else {
@@ -27,7 +28,7 @@ fn session_bridge_compiles_for_vectors_with_and_without_image_records() {
       button "Word" anchor-name="--word" popovertarget="definition"
       column id="definition" popover="auto" {area}:
         text "Definition"
-      dialog aria-label="Edit":
+{hint}      dialog aria-label="Edit":
 {rows}        text "exact-backdrop-color"
 "#
         ))
@@ -48,6 +49,7 @@ fn session_bridge_compiles_for_vectors_with_and_without_image_records() {
             ("exact_apple_backdrop", backdrop),
             ("exact_popover_side", side),
             ("exact_popover_anchor", named),
+            ("exact_interest", interest),
         ] {
             assert_eq!(
                 args.iter().any(|arg| arg.contains(flag)),
@@ -71,7 +73,7 @@ fn session_bridge_compiles_for_vectors_with_and_without_image_records() {
         let mut bridge = String::from("#include \"Carrier.h\"\n");
         own.select_scene_fields(&mut bridge);
         hooks.link_dialog_fields(&mut bridge, &mut sources);
-        for (file, selected) in [("PopoverSide.swift", side), ("PopoverAnchor.swift", named)] {
+        for (file, selected) in [("PopoverSide.swift", side), ("PopoverAnchor.swift", named), ("Interest.swift", interest)] {
             assert_eq!(
                 sources.iter().any(|p| p.ends_with(file)),
                 selected,
@@ -92,6 +94,8 @@ fn session_bridge_compiles_for_vectors_with_and_without_image_records() {
         bridge +=
             &format!("_Static_assert(sizeof(ExactSceneDialog) == {bytes}, \"Dialog layout\");\n");
         let chrome = if limits { 64 } else { 60 };
+        let invocation = if interest { 20 } else { 16 };
+        bridge += &format!("_Static_assert(sizeof(ExactSceneInvocation) == {invocation}, \"Invocation layout\");\n");
         bridge +=
             &format!("_Static_assert(sizeof(ExactSceneChrome) == {chrome}, \"Chrome layout\");\n");
         std::fs::write(&source, bridge).unwrap();

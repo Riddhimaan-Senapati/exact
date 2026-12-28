@@ -977,6 +977,7 @@ fn inspect_scene(plan: &Plan, canvas: bool, has_world: bool) -> SceneAdmission {
                         .as_deref()
                         == Some("bottom")
                 }
+                Role::Tooltip => popovers.hints.contains(&node_id),
                 Role::Spinbutton if hosts_spinbutton(plan, &node) => true,
                 Role::Combobox | Role::Slider | Role::Spinbutton => native_role == Some(role),
                 Role::Menu | Role::Menuitem | Role::Menuitemradio | Role::Menuitemcheckbox => {

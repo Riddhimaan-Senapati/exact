@@ -259,7 +259,7 @@ impl HintIds {
 pub(crate) fn interest(
     view: &[Node],
     ids: &mut HintIds,
-    android: bool,
+    text_only: bool,
 ) -> Result<Option<Span>, LowerError> {
     if !Node::walk(view)
         .any(|n| matches!(n, Node::Element { attrs, .. } if has(attrs, "interestfor")))
@@ -339,7 +339,7 @@ pub(crate) fn interest(
                     attr.span,
                 );
             };
-            if android {
+            if text_only {
                 for child in Node::walk(std::slice::from_ref(target)) {
                     if let Node::Element {
                         tag, attrs, span, ..
@@ -351,7 +351,7 @@ pub(crate) fn interest(
                                 .iter()
                                 .any(|key| has(attrs, key))
                         {
-                            return crate::err("lower-attr-value", "Android hints show text only. Put text in the popover that `interestfor` names.", *span);
+                            return crate::err("lower-attr-value", "Android and iOS hints show text only. Put text in the popover that `interestfor` names.", *span);
                         }
                     }
                 }

@@ -1125,7 +1125,7 @@ final class DialogHost: NSObject, UIPopoverPresentationControllerDelegate {
       return true
     }
     // Ordinary sheet buttons keep their captured press and its user activation.
-    guard let i = invocation else { return false }
+    guard let i = invocation, i.command != 0 else { return false }
     guard let captured = s.nativeTarget(id) else { return false }
     host.nativeInput(captured, .activate, value: value)
     switch i.command {

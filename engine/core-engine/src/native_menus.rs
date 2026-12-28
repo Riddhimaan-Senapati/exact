@@ -128,6 +128,22 @@ impl Dialogs {
             }
             let name = root.id.as_ref().ok_or(POPOVER_ERR)?;
             let props = &self.parts.get(&node).ok_or(POPOVER_ERR)?.0;
+            // Interest names a text hint, never a menu or a command destination.
+            #[cfg(exact_interest)]
+            if let Some(Value::Str(mode)) = props
+                .carried()
+                .as_ref()
+                .and_then(|c| c.get(PropId::Popover as u16))
+            {
+                if *mode == "hint"
+                    || (*mode == "manual"
+                        && props
+                            .string(StringProperty::RoleTokens)
+                            .is_some_and(|role| role == "tooltip"))
+                {
+                    continue;
+                }
+            }
             if !name.with_str(str::is_empty)
                 && props.string(StringProperty::RoleTokens).is_none_or(|role| {
                     role.with_str(exact_core_plan::native_tables::uikit_panel_role)

@@ -698,6 +698,36 @@ fn commands_require_the_right_target_kind_on_mount_and_afterwards() {
 
 #[test]
 #[cfg(exact_interest)]
+fn interestfor_does_not_take_the_press_of_a_keyed_button() {
+    let mut host = presented(
+        r#"component App:
+  state saves = 0
+  action save:
+    saves = saves + 1
+  view:
+    column:
+      for label in ["Draft", "Report"] key=label:
+        row:
+          button label interestfor="tip" aria-describedby="tip" press=save testId=label
+          text ("Save " + label) id="tip" role="tooltip" popover="hint" testId=("tip" + label)
+      text (`${saves}`) testId="count"
+"#,
+    );
+    for name in ["Draft", "Report"] {
+        let button = host.node(name);
+        let tip = host.node(&format!("tip{name}"));
+        let invocation = host.scene.row::<Invocation>(button).unwrap().0;
+        assert_eq!((invocation.interest, invocation.command), (tip, 0));
+        assert!(host.apply(&Op::Press(name)).contains("Accepted"));
+        let frame = host.apply(&Op::Present);
+        assert!(frame.starts_with("taken"), "{name}: {frame}");
+    }
+    let count = host.node("count");
+    assert_eq!(host.scene.row::<exact_scene::Text>(count).unwrap().1, "2");
+}
+
+#[test]
+#[cfg(exact_interest)]
 fn interestfor_keeps_the_component_and_branch_of_the_button() {
     let mut host = presented(include_str!("../tests/fixtures/interest-copies.contract"));
     for name in ["First", "Second", "Third", "Fourth"] {

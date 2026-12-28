@@ -48,6 +48,10 @@ impl swift_hooks::SwiftHooks {
         if self.apple_backdrop {
             *bridge += "#define EXACT_APPLE_BACKDROP 1\n";
         }
+        if self.interest {
+            *bridge += "#define EXACT_INTEREST 1\n";
+            sources.swift(true, "hover/Interest");
+        }
         if self.popover_side {
             *bridge += "#define EXACT_POPOVER_SIDE 1\n";
             sources.swift(self.alerts, "swift/PopoverSide");
@@ -373,6 +377,7 @@ impl swift_hooks::SwiftHooks {
 
     pub(super) fn reads_input_rows(&self) -> bool {
         self.press_detail
+            || self.interest
             || self.alerts
             || self.hrefs
             || self.file_drops
@@ -463,6 +468,7 @@ pub(super) fn select_opt_in_hosts(
         reader: own.config.reader.then(|| Reader::select(plan)).flatten(),
         playback: own.config.playback,
         apple_backdrop: own.config.apple_backdrop,
+        interest: own.config.interest,
         popover_side: own.config.popover_side,
         popover_anchor: own.config.popover_anchor,
         background_layers: own.config.background_layers,

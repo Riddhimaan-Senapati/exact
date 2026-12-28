@@ -1319,8 +1319,12 @@ fn panel_nodes(plan: &Plan) -> Option<BTreeSet<NodesId>> {
     Some(accepted)
 }
 
+#[path = "src/hints.rs"]
+mod hints;
+
 #[derive(Default)]
 pub struct Admission {
+    pub hints: BTreeSet<NodesId>,
     pub menus: BTreeSet<NodesId>,
     pub refused: Vec<NodesId>,
     pub invalid_command: bool,
@@ -1361,6 +1365,7 @@ pub fn inspect(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> Admiss
         inactive_site,
         &mut BTreeSet::new(),
     );
+    let hints = hints::targets(plan);
     let panels = panel_nodes(plan);
     let invalid_command = panels.is_none();
     let panels = panels.unwrap_or_default();
@@ -1393,7 +1398,7 @@ pub fn inspect(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> Admiss
             continue;
         }
         let root = uikit_refuses_popover_root(
-            prop(Popover).is_some(),
+            prop(Popover).is_some() && !hints.contains(&id),
             prop(AccessibilityRole)
                 .is_some_and(|b| all_closed_words(plan, &b, is_alertdialog_role)),
         );
@@ -1416,6 +1421,7 @@ pub fn inspect(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> Admiss
         }
     }
     Admission {
+        hints,
         menus,
         refused,
         invalid_command,

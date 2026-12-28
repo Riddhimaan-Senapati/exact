@@ -374,6 +374,8 @@ impl Selected {
         }
         self.config.apple_backdrop =
             super::scene_headers::holds_backdrops(plan, self.links_every_reader(resident));
+        self.config.interest =
+            resident || self.is_dynamic_core() || exact_core_plan::interest_hints(plan);
         self.config.popover_side =
             resident || self.is_dynamic_core() || selection::popover_side(plan);
         self.config.modal_panels =

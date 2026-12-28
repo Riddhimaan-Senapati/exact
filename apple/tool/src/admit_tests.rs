@@ -23,6 +23,27 @@ fn compile_ios_plan(source: &str) -> (tempfile::TempDir, exact_plan::Plan) {
 mod blur;
 
 #[test]
+fn interestfor_keeps_each_rows_hint_beside_its_control() {
+    let source = r#"component App:
+  view:
+    column:
+      for label in ["Draft", "Report"] key=label:
+        row:
+          button label interestfor="tip" aria-describedby="tip"
+          link "Help" href="https://example.org" interestfor="tip"
+          text ("Save " + label) id="tip" role="tooltip" popover="hint"
+"#;
+    for mode in ["hint", "manual"] {
+        let (app, plan) = compile_ios_plan(&source.replace("hint", mode));
+        admit_ios_plan(&plan, app.path(), false).unwrap();
+        check_ios_plan(&plan, app.path(), false, false).unwrap();
+    }
+    let other = "      text \"Outside\" id=\"tip\" role=\"tooltip\" popover=\"hint\"\n";
+    let (app, plan) = compile_ios_plan(&format!("{source}{other}"));
+    assert!(admit_ios_plan(&plan, app.path(), false).is_err());
+}
+
+#[test]
 fn uikit_optional_gesture_keeps_the_translation_presenter() {
     let (app, plan) = compile_ios_plan(
         r#"component App:

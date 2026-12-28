@@ -749,7 +749,7 @@ fn lower_body<'a>(
     let interest = menu_rows::interest(
         &full_ex.root.view,
         &mut l.hint_ids,
-        l.cx.shortcut_platform == Some("android"),
+        matches!(l.cx.shortcut_platform, Some("android" | "ios")),
     )?;
     let references = access_actions::check(&full_ex.root.view, &mut l.hint_ids)?;
     if let Some(sites) = &mut l.sites {

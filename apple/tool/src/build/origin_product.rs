@@ -233,6 +233,7 @@ pub(super) fn account_archive<'a>(
         pointer_samples: hooks.pointer_samples,
         context_events: hooks.context_events,
         apple_backdrop: hooks.apple_backdrop,
+        interest: hooks.interest,
         popover_side: hooks.popover_side,
         popover_anchor: hooks.popover_anchor,
         background_layers: hooks.background_layers,
@@ -308,6 +309,7 @@ pub(super) fn command(
             "-apple-backdrop",
             "exact_apple_backdrop",
         ),
+        (hooks.interest, "-interest", "exact_interest"),
         (hooks.popover_side, "-popover-side", "exact_popover_side"),
         (
             hooks.popover_anchor,

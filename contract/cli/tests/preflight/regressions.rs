@@ -1053,28 +1053,16 @@ fn interestfor_requires_host_tooltip_presentation() {
 "#,
     );
     let path = app.0.join("app.contract");
-    for target in ["web", "macos", "linux", "windows", "android"] {
+    for target in ["web", "macos", "linux", "windows", "android", "ios"] {
         contract::compile_path_ported_for_target(&path, target).unwrap();
     }
-    let target = "ios";
-    let errors = contract::compile_path_ported_for_target(&path, target)
-        .err()
-        .unwrap();
-    assert!(
-        errors.iter().any(
-            |e| ["interestfor", target, "aria-describedby", "showPopover"]
-                .iter()
-                .all(|word| e.message.contains(word))
-        ),
-        "{errors:?}"
-    );
 }
 
 #[test]
-fn android_interestfor_hints_show_text_only() {
+fn mobile_interestfor_hints_show_text_only() {
     let app = App::new();
     app.manifest(&json!({"app": {"id": "example.hint", "name": "Hint"}}));
-    let hint = |content: &str| {
+    let hint = |content: &str, target: &str| {
         let source = format!(
             r#"component App:
   view:
@@ -1085,22 +1073,30 @@ fn android_interestfor_hints_show_text_only() {
 "#
         );
         app.write("app.contract", &source);
-        contract::compile_path_ported_for_target(&app.0.join("app.contract"), "android")
+        contract::compile_path_ported_for_target(&app.0.join("app.contract"), target)
     };
-    hint("p:\n          text \"Save \"\n          strong \"all\"").unwrap();
-    for content in [
-        r#"button "More""#,
-        r#"text "More" contextPopover="choices"
+    for target in ["android", "ios"] {
+        hint(
+            "p:\n          text \"Save \"\n          strong \"all\"",
+            target,
+        )
+        .unwrap();
+        for content in [
+            r#"button "More""#,
+            r#"text "More" contextPopover="choices"
       column id="choices" popover="auto" role="menu":
         button "More" role="menuitem""#,
-    ] {
-        let errors = hint(content).err().expect("accepted an interactive hint");
-        assert!(
-            errors
-                .iter()
-                .any(|e| e.span.line == 6 && e.message.contains("text only")),
-            "{errors:?}"
-        );
+        ] {
+            let errors = hint(content, target)
+                .err()
+                .expect("accepted an interactive hint");
+            assert!(
+                errors
+                    .iter()
+                    .any(|e| e.span.line == 6 && e.message.contains("text only")),
+                "{errors:?}"
+            );
+        }
     }
 }
 
