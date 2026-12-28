@@ -137,6 +137,7 @@ checks for `host.mjs` and `worker.mjs` measure the templates before generation.
 | Game bindings, page input and export checks | 118 | 49 | 3 |
 | Held actions, rebinding errors, pointer buttons, key releases and key target | 13 | 24 | 1 |
 | A slot for each contact on a page with `multiTouch` | 11 | 28 | 1 |
+| Shake binding with motion permission, focus and burst detection on a keyboard page | | 98 | |
 | Removing device code entirely on pages without bindings | | 2 | 1 |
 | Pointer capture and release, relative travel, wheel steps and device resume | 76 | 68 | |
 | Scaled bindings, wheel exports, capture cleanup and notifications | 20 | 20 | 2 |
