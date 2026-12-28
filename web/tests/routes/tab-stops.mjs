@@ -1293,15 +1293,17 @@ export function tabStopTests({test,tab,afterAll}) {
       }
     }
     test(`tab lists shared menu buttons respect each toolbar/${mode}`,()=>serve('local-menus',mode,async p=>{
-      await focus(p,'inside');
-      await key(p,'ArrowDown');
-      await settle(p);
-      assert.equal(await active(p),'inside');
-      assert.equal(await p.evaluate(`${node('keys')}.textContent`),'1');
-      await focus(p,'outside');
-      await key(p,'ArrowUp');
-      await settle(p);
-      assert.equal(await active(p),'Last');
+      for (const [id, arrow, target, count] of [
+        ['inside', 'ArrowDown', 'inside', '1'],
+        ['outside', 'ArrowDown', 'First', '2'],
+        ['outside', 'ArrowUp', 'Last', '3'],
+      ]) {
+        await focus(p,id);
+        await key(p,arrow);
+        await settle(p);
+        assert.deepEqual([await active(p), await p.evaluate(`${node('keys')}.textContent`)], [target,count]);
+        if (target==='First') await p.evaluate("document.getElementById('shared').hidePopover()");
+      }
       await key(p,'ArrowDown','First');
     }),300000);
     test(`tab lists a menu leaves its arrows to a shared item that hears them/${mode}`,()=>serve('local-menus',mode,async p=>{
