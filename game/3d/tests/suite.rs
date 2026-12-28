@@ -84,6 +84,9 @@ mod effects_and_particles;
 mod example;
 #[path = "flip.rs"]
 mod flip;
+#[cfg(unix)]
+#[path = "gles.rs"]
+mod gles;
 #[path = "glossy.rs"]
 mod glossy;
 #[path = "glow.rs"]
