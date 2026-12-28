@@ -1,6 +1,6 @@
 // The page builder includes this function only for a game with a Shake binding.
 export function motion(target, signal, listen, active, triggerShake) {
-  let enabled = false, pending, timer, stream;
+  let enabled = false, pending, timer, stream, quiet = -Infinity;
   const focused = () => !signal.aborted && document.hasFocus() && target.contains(document.activeElement) && active();
   const valid = a => a && Number.isFinite(a.x) && Number.isFinite(a.y) && Number.isFinite(a.z);
   const finish = status => {
@@ -15,7 +15,7 @@ export function motion(target, signal, listen, active, triggerShake) {
     const owner = new AbortController();
     stream = owner;
     const since = performance.now();
-    let peak, quiet = -Infinity, gx = 0, gy = 0, gz = 0;
+    let peak, gx = 0, gy = 0, gz = 0;
     window.addEventListener('devicemotion', event => {
       const t = event.timeStamp;
       if (owner.signal.aborted || !Number.isFinite(t) || t < since) return;

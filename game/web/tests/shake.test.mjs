@@ -28,8 +28,11 @@ async function checkShake(mutate) {
     assert.deepEqual(p.sent, [], 'slow turns never wake the worker');
     const shake = t => [20, -20, 21, -21, 20, -20].forEach((x, i) => sample(win, t + i * 50, x));
     shake(20000);
+    win.dispatch('blur');
+    win.dispatch('focus');
+    shake(20300);
     assert.deepEqual(inputs(p), pulse, 'one shake yields one pulse');
-    shake(21200);
+    shake(21150);
     assert.deepEqual(inputs(p), [...pulse, ...pulse]);
     p.clear();
     canvas.dispatch('keydown', { code: 'Space' });
@@ -138,12 +141,13 @@ test('stale permission and samples cannot enter a later listener', async () => {
 test('a vertical shake rolls twice in two bursts with only gravity-inclusive readings', async () => {
   const p = await page();
   try {
+    let at = 100;
     for (const sign of [1, -1]) for (const force of [16, 19, 22]) {
       p.clear();
       const ready = p.game.shake(true);
-      for (let i = 0; i < 135; i++) {
+      for (let i = 0; i < 135; i++, at += 20) {
         const bump = i % 70 < 5 || i % 70 >= 35 ? 0 : (i % 10 < 5 ? force : -force);
-        sample(p.win, 100 + i * 20, 0, 0, sign * 9.81 + bump);
+        sample(p.win, at, 0, 0, sign * 9.81 + bump);
       }
       assert.equal(await ready, 'enabled');
       assert.deepEqual(inputs(p), [...pulse, ...pulse], 'gravity must not hide the return stroke');
