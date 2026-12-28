@@ -6,8 +6,10 @@ use super::*;
 #[test]
 fn a_changed_direction_publishes_the_scene_of_a_fixed_one() {
     use exact_engine_api::{Answered, Question};
-    use exact_scene::{flag, Kind};
+    use exact_scene::{flag, Authored, Kind, Role};
     let controls = [
+        r#"row role="tablist" width=300 height=40"#,
+        r#"row role="radiogroup" width=300 height=40"#,
         r#"button "Go" text-align="start" width=100"#,
         r#"button "Go" appearance="none" text-align="start" width=100"#,
         "button:\n          image \"symbol:forward-chevron\"\n          text \"Go\"",
@@ -60,7 +62,14 @@ fn a_changed_direction_publishes_the_scene_of_a_fixed_one() {
         let items = &scene.tables().items;
         // A host mirrors these by the flag on the control itself.
         for item in items.iter() {
-            if let Some(Kind::Range | Kind::Switch | Kind::Select) = Kind::of(item.node.kind) {
+            let role = scene
+                .row::<Authored>(item.node.node)
+                .and_then(|(r, _)| Role::of(r.role));
+            if matches!(
+                Kind::of(item.node.kind),
+                Some(Kind::Range | Kind::Switch | Kind::Select)
+            ) || matches!(role, Some(Role::Tablist | Role::Radiogroup))
+            {
                 let marked = item.node.flags & flag::LAYOUTRTL != 0;
                 assert_eq!(marked, first != turn, "{control}");
             }

@@ -623,23 +623,25 @@ impl<const SELECT: u32> Sites<SELECT> {
                 );
             }
         }
-        // An authored direction sets the inline start of text, progress and a button's caption, and
-        // the starting side of controls and the direction of radio navigation.
+        // Direction sets the start of text and controls, and the order of tabs and radios.
         let picker =
             helpers::PICKERS && matches!(kind, Kind::Date | Kind::Time | Kind::DateTimeLocal);
-        let directed = picker
-            || matches!(
-                kind,
-                Kind::Text
-                    | Kind::Field
-                    | Kind::Progress
-                    | Kind::Button
-                    | Kind::Switch
-                    | Kind::Radio
-                    | Kind::Range
-                    | Kind::Stepper
-                    | Kind::Select
-            );
+        let directed = match kind {
+            Kind::Box => matches!(
+                row.properties.role().and_then(exact_scene::Role::of),
+                Some(exact_scene::Role::Tablist | exact_scene::Role::Radiogroup)
+            ),
+            Kind::Text
+            | Kind::Field
+            | Kind::Progress
+            | Kind::Button
+            | Kind::Switch
+            | Kind::Radio
+            | Kind::Range
+            | Kind::Stepper
+            | Kind::Select => true,
+            _ => picker,
+        };
         // A symbol such as a chevron points along the line.
         #[cfg(any(exact_canvas_images, not(exact_core_no_std)))]
         let directed = directed || site.node_type == NodeType::Image as u8;

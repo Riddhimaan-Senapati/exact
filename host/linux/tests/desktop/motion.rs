@@ -962,34 +962,51 @@ fn seeded_exit_in_a_scroller_stays_on_top_and_adds_nothing_to_its_range() {
 #[gtk4::test]
 #[ignore = "requires a GTK display"]
 fn seeded_arrow_keys_pass_over_a_tab_on_its_way_out() {
-    let tab = |name: &str| format!("button \"{name}\" role=\"tab\" aria-selected=false press=next");
-    let source = EXIT
-        .replace(
-            r##"column transition="opacity 1s" width=200:"##,
-            &format!("row role=\"tablist\":\n          {}", tab("First")),
-        )
-        .replace(
-            "testId=\"card\",",
-            "testId=\"card\", role=\"tab\", aria-selected=false,",
-        )
-        .replace(
-            "text \"Card\"\n",
-            &format!("text \"Card\"\n          {}\n", tab("Last")),
-        );
-    let mut stage = Stage::open(&source, "card", 1, true);
-    let row = stage.widget().parent().unwrap();
-    stage.next();
-    let (first, last) = (row.first_child().unwrap(), row.last_child().unwrap());
-    assert!(last == stage.widget());
-    let last = last.prev_sibling().unwrap();
-    assert!(last.grab_focus());
-    for keys in last.observe_controllers().iter::<glib::Object>().flatten() {
-        if let Ok(keys) = keys.downcast::<gtk4::EventControllerKey>() {
-            let none = gdk::ModifierType::empty();
-            keys.emit_by_name::<bool>("key-pressed", &[&gdk::Key::Right, &0u32, &none]);
+    use gdk::Key;
+    let source = r#"keyframes leave:
+  to opacity=0
+
+component App:
+  state shown = true
+  action hide:
+    shown = false
+  view:
+    row role="tablist" direction=(shown ? "ltr" : "rtl") width=400 height=40:
+      button "First" role="tab" aria-selected=true press=hide
+      if shown:
+        button "Card" testId="card" role="tab" aria-selected=false press=hide -exact-exit-animation="leave 1s linear"
+      button "Middle" role="tab" aria-selected=false press=hide
+      button "Locked" role="tab" aria-selected=false press=hide disabled=true
+      button "Last" direction="ltr" role="tab" aria-selected=false press=hide
+"#;
+    let mut stage = Stage::open(source, "card", 1, true);
+    let card = stage.widget();
+    let row = card.parent().unwrap();
+    let first = row.first_child().unwrap();
+    let middle = card.next_sibling().unwrap();
+    let last = row.last_child().unwrap();
+    let check = |key: Key, expected: &Widget| {
+        assert!(last.grab_focus());
+        let clicks = Rc::new(Cell::new(0));
+        let count = clicks.clone();
+        let button = expected.downcast_ref::<Button>().unwrap();
+        let handler = button.connect_clicked(move |_| count.set(count.get() + 1));
+        for keys in last.observe_controllers().iter::<glib::Object>().flatten() {
+            if let Ok(keys) = keys.downcast::<gtk4::EventControllerKey>() {
+                let none = gdk::ModifierType::empty();
+                keys.emit_by_name::<bool>("key-pressed", &[&key, &0u32, &none]);
+            }
         }
-    }
-    assert!(first.is_focus());
+        button.disconnect(handler);
+        assert!(expected.is_focus(), "{key:?}");
+        assert_eq!(clicks.get(), 1, "{key:?}");
+    };
+    check(Key::Right, &first);
+    stage.next();
+    assert_eq!(row.last_child(), Some(card));
+    check(Key::Down, &first);
+    check(Key::Left, &first);
+    check(Key::Right, &middle);
 }
 
 #[gtk4::test]

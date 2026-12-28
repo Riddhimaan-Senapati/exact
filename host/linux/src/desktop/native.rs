@@ -352,43 +352,41 @@ fn gesture_data(c: &Control) -> Option<&String> {
 }
 
 fn selection_keys(button: &Button) {
+    use gdk::Key;
+    use glib::Propagation::{Proceed, Stop};
     let keys = gtk4::EventControllerKey::new();
     keys.connect_key_pressed(|keys, key, _, mods| {
-        let forward = match key {
-            gdk::Key::Left | gdk::Key::Up => false,
-            gdk::Key::Right | gdk::Key::Down => true,
-            _ => return glib::Propagation::Proceed,
-        };
         if mods.intersects(gtk4::accelerator_get_default_mod_mask()) {
-            return glib::Propagation::Proceed;
+            return Proceed;
         }
         let current = keys.widget().unwrap();
-        let parent = current.parent().unwrap();
-        let mut next = current.clone();
-        loop {
-            let sibling = if forward {
-                next.next_sibling().or_else(|| parent.first_child())
+        let Some(parent) = current.parent() else {
+            return Proceed;
+        };
+        let rtl = parent.direction() == gtk4::TextDirection::Rtl;
+        let forward = match key {
+            Key::Left => rtl,
+            Key::Right => !rtl,
+            Key::Up => false,
+            Key::Down => true,
+            _ => return Proceed,
+        };
+        let adjacent = |w: &Widget| {
+            if forward {
+                w.next_sibling().or_else(|| parent.first_child())
             } else {
-                next.prev_sibling().or_else(|| parent.last_child())
-            };
-            let Some(widget) = sibling else { break };
-            if widget == current {
-                break;
+                w.prev_sibling().or_else(|| parent.last_child())
             }
-            // A button on its way out takes no focus.
-            if widget.accessible_role() == current.accessible_role()
-                && widget.is_sensitive()
-                && widget.can_focus()
-            {
-                if let Some(button) = widget.downcast_ref::<Button>() {
-                    button.grab_focus();
-                    button.emit_clicked();
-                    return glib::Propagation::Stop;
-                }
-            }
-            next = widget;
-        }
-        glib::Propagation::Proceed
+        };
+        let mut peers = std::iter::successors(adjacent(&current), adjacent)
+            .take_while(|w| *w != current)
+            .filter(|w| w.accessible_role() == current.accessible_role())
+            .filter_map(|w| w.downcast::<Button>().ok());
+        let Some(next) = peers.find(|b| b.grab_focus()) else {
+            return Proceed;
+        };
+        next.emit_clicked();
+        Stop
     });
     button.add_controller(keys);
 }
@@ -915,17 +913,18 @@ impl Native {
                 gtk4::TextDirection::None
             });
         }
-        if matches!(
+        let direction = match c.rtl {
+            true => gtk4::TextDirection::Rtl,
+            false => gtk4::TextDirection::Ltr,
+        };
+        if matches!(c.role, Role::Tablist | Role::Radiogroup) {
+            w.set_direction(direction);
+        } else if matches!(
             c.kind,
             Kind::Range | Kind::Switch | Kind::Select | Kind::Progress
-        ) {
-            let direction = match c.rtl {
-                true => gtk4::TextDirection::Rtl,
-                false => gtk4::TextDirection::Ltr,
-            };
-            if w.direction() != direction {
-                turn(w, direction);
-            }
+        ) && w.direction() != direction
+        {
+            turn(w, direction);
         }
         if self.content.is_some() {
             properties.push_str("padding: 0; border: 0;");
