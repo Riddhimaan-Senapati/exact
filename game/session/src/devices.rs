@@ -13,7 +13,7 @@ pub use data::{At, DeviceEvent, Held, Pad};
 use exact_game_core::{InputEvent, InputKind as K, Lens, Lifetime, Player, Pointer, Ray, ViewId};
 use exact_game_core::{PointerPhase as Phase, Sim, Tick};
 pub use exact_game_input::{AxisConfig, Bindings, GamepadAxis, GamepadButton, PointerButton};
-use exact_game_input::{ConnectionId, Device, Hub, HubError, HubFault, RawEvent};
+use exact_game_input::{ConnectionId, Device, DeviceKind, Hub, HubError, HubFault, RawEvent};
 use std::any::Any;
 #[cfg(not(target_arch = "wasm32"))]
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -23,6 +23,7 @@ mod travel;
 pub(crate) use travel::DeviceTurn;
 use travel::{Sum, WheelTravel};
 
+const PHONE: ConnectionId = ConnectionId(0);
 const KEYS: ConnectionId = ConnectionId(1);
 const MOUSE: ConnectionId = ConnectionId(2);
 
@@ -680,6 +681,24 @@ impl<V: crate::ViewStorage> Session<V> {
             }
             let at = s.stamp();
             let (id, raw) = match event {
+                DeviceEvent::Shake => {
+                    if s.supplied || s.sim_mut().is_paused() || !s.rules()?.focused {
+                        return Ok(());
+                    }
+                    let rules = s.rules()?;
+                    if rules.hub.player_of(PHONE).is_none() {
+                        if !rules.hub.bindings().wants_shake(Player(0)) {
+                            return Ok(());
+                        }
+                        rules.connect(
+                            PHONE,
+                            Device::new(DeviceKind::Motion, "motion"),
+                            Player(0),
+                            at,
+                        );
+                    }
+                    (PHONE, RawEvent::Shake)
+                }
                 DeviceEvent::Key(code, down) => (KEYS, RawEvent::Key { code, down }),
                 DeviceEvent::Button(button, down) => {
                     (MOUSE, RawEvent::PointerButton { button, down })

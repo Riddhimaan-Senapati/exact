@@ -329,8 +329,8 @@ impl Hub {
         };
         self.last_tick = Some(at);
         let (kind, player) = (self.conns[idx].1.kind, self.conns[idx].2);
-        if let (K::Pointer, R::Pointer(_) | R::Motion(_) | R::Wheel(_) | R::WheelTravel(_)) =
-            (kind, &event)
+        if let (K::Pointer, R::Pointer(_) | R::Motion(_) | R::Wheel(_) | R::WheelTravel(_))
+        | (K::Motion, R::Shake) = (kind, &event)
         {
             let Some(player) = player else { return };
             self.state_mut(player).2 = Some(kind);
@@ -355,6 +355,7 @@ impl Hub {
                     )
                 }
                 R::Wheel(delta) => return self.wheel(player, delta, at, out),
+                R::Shake => return self.pulse(player, crate::control::SHAKE, at, out),
                 _ => unreachable!(),
             }
         }
@@ -674,17 +675,19 @@ impl Hub {
                 continue;
             }
             let direction = if v < 0 { negative } else { positive };
-            let Some((entry, target)) = self.pulse_binding(player, WHEEL_BASE + direction as u16)
-            else {
-                continue;
-            };
-            if target.value[0] == 0.0 {
-                for kind in [
-                    InputKind::Pressed(entry.1.clone()),
-                    InputKind::Released(entry.1.clone()),
-                ] {
-                    out.push(InputEvent { at, player, kind });
-                }
+            self.pulse(player, WHEEL_BASE + direction as u16, at, out);
+        }
+    }
+    fn pulse(&self, player: Player, channel: u16, at: Tick, out: &mut Vec<InputEvent>) {
+        let Some((entry, target)) = self.pulse_binding(player, channel) else {
+            return;
+        };
+        if target.value[0] == 0.0 {
+            for kind in [
+                InputKind::Pressed(entry.1.clone()),
+                InputKind::Released(entry.1.clone()),
+            ] {
+                out.push(InputEvent { at, player, kind });
             }
         }
     }

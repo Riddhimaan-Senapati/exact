@@ -23,6 +23,8 @@ pub enum DeviceEvent {
     Motion([f64; 2]),
     /// Wheel travel in lines, right and down positive (sixteen logical pixels per line).
     Wheel([f64; 2]),
+    /// A single shake recognized by the host for player zero.
+    Shake,
     /// Gamepad `index`'s event.
     Pad(u32, Pad),
     /// Focus gained or lost: a loss releases everything held.
@@ -102,6 +104,7 @@ impl Held {
                 (Held::PadAxis(index, *axis, *value), away)
             }
             RawEvent::Pointer(_)
+            | RawEvent::Shake
             | RawEvent::Motion(_)
             | RawEvent::Wheel(_)
             | RawEvent::WheelTravel(_) => return None,

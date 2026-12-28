@@ -399,6 +399,13 @@ impl Bindings {
         })
     }
 
+    /// A host may listen for shakes only while the player opts in and binds one.
+    pub fn wants_shake(&self, player: Player) -> bool {
+        self.entries
+            .iter()
+            .any(|e| e.0 == player && matches!(e.2, EntryKind::Action(crate::control::SHAKE)))
+    }
+
     /// Whether this player binds a controller button or axis.
     pub fn wants_gamepad(&self, player: Player) -> bool {
         self.entries

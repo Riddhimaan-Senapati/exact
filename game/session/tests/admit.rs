@@ -1039,3 +1039,43 @@ fn a_checkpoint_rewind_restores_the_press_anchor_for_subsequent_moves() {
         &[pointer(1, 0, Move, 100), pointer(1, 0, Move, 900)]
     );
 }
+
+#[test]
+fn a_shake_replays_as_one_press_without_releasing_a_held_action() {
+    let mut s = session(None);
+    let mut b = bindings();
+    b.bind_action(Player(0), "jump", "Shake").unwrap();
+    assert!(b.wants_shake(Player(0)) && !b.wants_shake(Player(1)));
+    s.devices(b).unwrap();
+    s.tape(history).unwrap();
+
+    s.device(DeviceEvent::Focus(false)).unwrap();
+    s.device(DeviceEvent::Shake).unwrap();
+    s.device(DeviceEvent::Focus(true)).unwrap();
+    s.advance(1).unwrap();
+    for down in [true, false] {
+        s.device(DeviceEvent::Key("KeyJ".into(), down)).unwrap();
+        s.advance(1).unwrap();
+        s.device(DeviceEvent::Shake).unwrap();
+        assert_eq!(s.nudged(), !down);
+    }
+    s.advance(1).unwrap();
+    s.rebind(bindings()).unwrap();
+    s.device(DeviceEvent::Shake).unwrap();
+    assert!(!s.nudged());
+    s.advance(1).unwrap();
+    let tape = untaped(&mut s).unwrap().capsule().unwrap();
+    let events = tape
+        .records()
+        .iter()
+        .flat_map(|r| &r.frames)
+        .flat_map(|f| f.events());
+    let press = InputKind::Pressed("jump".into());
+    let release = InputKind::Released("jump".into());
+    let seen: Vec<_> = events.map(|e| (e.at.0, &e.kind)).collect();
+    assert_eq!(
+        seen,
+        [(1, &press), (2, &release), (3, &press), (3, &release)]
+    );
+    assert_eq!(replayed(&tape).unwrap(), s.hash().unwrap());
+}
