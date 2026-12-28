@@ -182,45 +182,58 @@ fn native_local_reminders_trace_parity_two_session_isolation_and_tap_to_url() {
     let mut grants = SessionGrants::default();
     grants.allow_capability("notifications.deliver");
 
-    let mut door_l1 =
-        ModuleDoor::new(1, 1, Target::Ios, vec![schema()], grants.clone(), false).unwrap();
-    door_l1
-        .bind_package(
+    let bind = |session, target, binding| {
+        let mut door =
+            ModuleDoor::new(session, 1, target, vec![schema()], grants.clone(), false).unwrap();
+        door.bind_package(
             PACKAGE_ID,
             "default",
-            Binding::Double,
-            BTreeSet::from(["local".into()]),
+            binding,
+            BTreeSet::from(["local".into(), "dismiss".into()]),
             true,
             PermissionState::Granted,
         )
         .unwrap();
+        door
+    };
+    let host = |session| {
+        NativeNotificationsHost::new(
+            session,
+            1,
+            vec!["https".into(), "exact-notes".into()],
+            vec!["notes.example".into()],
+        )
+    };
+    let mut linux = host(3);
+    let mut door = bind(3, Target::Linux, Binding::Real);
+    let mut coords = HostCoordinatorRegistry::default();
+    let post = |id| BTreeMap::from([("id".into(), json!(id)), ("title".into(), json!("Read"))]);
+    let dismiss = || BTreeMap::from([("id".into(), json!("a"))]);
+    for (operation, args) in [
+        ("scheduleLocal", post("a")),
+        ("scheduleLocal", post("b")),
+        ("cancelLocal", dismiss()),
+        ("cancelLocal", dismiss()),
+    ] {
+        let reply = linux
+            .call_through_door(&mut door, &mut coords, operation, args, 1, CallOrigin::App)
+            .unwrap();
+        assert_eq!(reply, DoorCallOutcome::Settled(Json::Null, vec![]));
+    }
+    assert_eq!(linux.scheduled_ids(), ["b"]);
+    linux.deliver_tap("a", "default", true, None).unwrap();
+    assert!(linux.drain_actions().is_empty());
+    assert!(linux.routed_taps().is_empty());
+
+    let mut door_l1 = bind(1, Target::Ios, Binding::Double);
     let mut coords_l1 = HostCoordinatorRegistry::default();
     let mut host_l1 =
         L1SessionHost::new(PACKAGE_ID, "default", Binding::Double, NotificationsReducer);
-
-    let mut door_real = ModuleDoor::new(2, 1, Target::Ios, vec![schema()], grants, false).unwrap();
-    door_real
-        .bind_package(
-            PACKAGE_ID,
-            "default",
-            Binding::Real,
-            BTreeSet::from(["local".into()]),
-            true,
-            PermissionState::Granted,
-        )
-        .unwrap();
+    let mut door_real = bind(2, Target::Ios, Binding::Real);
     let mut coords_real = HostCoordinatorRegistry::default();
-    let mut host_real = NativeNotificationsHost::new(
-        2,
-        1,
-        vec!["https".into(), "exact-notes".into()],
-        vec!["notes.example".into()],
-    );
+    let mut host_real = host(2);
 
-    let args = BTreeMap::from([
-        ("id".into(), json!("note-remind-1")),
-        ("title".into(), json!("Review Beta Notes")),
-    ]);
+    let args = post("note-remind-1");
     host_l1
         .call(
             &mut door_l1,
@@ -288,31 +301,15 @@ fn native_local_reminders_trace_parity_two_session_isolation_and_tap_to_url() {
     );
 
     // Tap-to-URL scheduling, routing, and two-session isolation.
-    let mut sess_a = NativeNotificationsHost::new(
-        10,
-        1,
-        vec!["https".into(), "exact-notes".into()],
-        vec!["notes.example".into()],
-    );
-    let mut sess_b = NativeNotificationsHost::new(
-        20,
-        1,
-        vec!["https".into(), "exact-notes".into()],
-        vec!["notes.example".into()],
-    );
+    let mut sess_a = host(10);
+    let mut sess_b = host(20);
     assert_ne!(
         sess_a.scoped_identifier("r1"),
         sess_b.scoped_identifier("r1")
     );
-    assert_eq!(
-        validate_tap_url(
-            "https://notes.example/n/42",
-            &["https".into()],
-            &["notes.example".into()]
-        )
-        .unwrap(),
-        "https://notes.example/n/42"
-    );
+    let note = "https://notes.example/n/42";
+    let checked = validate_tap_url(note, &["https".into()], &["notes.example".into()]);
+    assert_eq!(checked.unwrap(), note);
 
     sess_a
         .schedule_reminder(LocalReminder {
@@ -324,7 +321,7 @@ fn native_local_reminders_trace_parity_two_session_isolation_and_tap_to_url() {
                 delay_ms: 60_000,
                 repeats: false,
             },
-            tap_url: Some("https://notes.example/n/42".into()),
+            tap_url: Some(note.into()),
             data: json!({"noteId": 42}),
         })
         .unwrap();
@@ -341,7 +338,7 @@ fn native_local_reminders_trace_parity_two_session_isolation_and_tap_to_url() {
         .unwrap();
 
     let routed = sess_a.deliver_tap("r1", "default", true, None).unwrap();
-    assert_eq!(routed.as_deref(), Some("https://notes.example/n/42"));
+    assert_eq!(routed.as_deref(), Some(note));
     assert_eq!(sess_a.drain_actions().len(), 1);
     assert!(sess_b.routed_taps().is_empty());
 
