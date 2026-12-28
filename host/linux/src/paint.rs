@@ -1176,6 +1176,7 @@ fn node<'scene, const HARDWARE: bool>(
                 out.visited += joined.as_ref().map_or(0, |p| p.visited);
             }
             composed = joined.is_some() || shapes && !item.children.is_empty();
+            #[cfg(feature = "frames")]
             if let Some(text) = flat.filter(|_| shapes) {
                 joined = inline::inked(view, id, text, palette, faded(label_ink(), alpha));
             }

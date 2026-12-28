@@ -10,7 +10,8 @@ pub struct Run {
     /// The lines of the run and of the texts around it, as in `text_decoration_line`.
     pub decoration: u8,
     /// The colours that the underline and the line through the run have of their own.
-    pub line_inks: [Option<u32>; 2],
+    #[cfg(feature = "frames")]
+    pub line_inks: Option<Box<[Option<u32>; 2]>>,
     pub ink: u32,
     pub backgrounds: Vec<u32>,
     #[cfg(feature = "text-links")]
@@ -104,6 +105,7 @@ pub(super) fn paragraph<'a>(
 }
 
 /// The text of `id` as one run, when one of its lines has a colour of its own.
+#[cfg(feature = "frames")]
 pub(super) fn inked(
     view: &View<'_>,
     id: u32,
@@ -112,10 +114,11 @@ pub(super) fn inked(
     ink: u32,
 ) -> Option<Paragraph> {
     (view.snapshot).row::<exact_scene::TextLineInk>(id)?;
-    let lines = (view.companion.node(id)).map_or(0, |m| m.text_decoration_line);
-    let mut paragraph = Paragraph::default();
-    let lines = palette.text_lines(view.snapshot, id, lines);
-    paragraph.append(id, text, WhiteSpace::PreWrap, ink, lines);
+    let mut paragraph = Paragraph {
+        decoration: (view.companion.node(id)).map_or(0, |m| m.text_decoration_line),
+        ..Default::default()
+    };
+    paragraph.append(view, id, text, WhiteSpace::PreWrap, ink, palette);
     Some(paragraph)
 }
 
@@ -181,8 +184,7 @@ impl Paragraph {
             }
             if let Some(raw) = text {
                 let ink = faded(ink.unwrap_or_else(|| palette.canvas_text()), alpha);
-                let lines = palette.text_lines(view.snapshot, id, self.decoration);
-                self.append(id, raw, space, ink, lines);
+                self.append(view, id, raw, space, ink, palette);
             }
             #[cfg(feature = "text-links")]
             self.owners.truncate(owners);
@@ -194,12 +196,20 @@ impl Paragraph {
 
     fn append(
         &mut self,
+        view: &View<'_>,
         node: u32,
         raw: &str,
         space: WhiteSpace,
         ink: u32,
-        (decoration, line_inks): (u8, [Option<u32>; 2]),
+        palette: Palette,
     ) {
+        #[cfg(feature = "frames")]
+        let (decoration, inks) = palette.text_lines(view.snapshot, node, self.decoration);
+        #[cfg(not(feature = "frames"))]
+        let decoration = {
+            let _ = (view, palette);
+            self.decoration
+        };
         for (i, part) in raw
             .split(|c| space == WhiteSpace::PreLine && c == '\n')
             .enumerate()
@@ -220,7 +230,8 @@ impl Paragraph {
                 self.runs.push(Run {
                     node,
                     decoration,
-                    line_inks,
+                    #[cfg(feature = "frames")]
+                    line_inks: inks.map(Box::new),
                     bytes: start..self.text.len(),
                     ink,
                     backgrounds: self.backgrounds.clone(),

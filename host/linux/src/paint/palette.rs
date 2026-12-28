@@ -233,24 +233,32 @@ impl Palette {
             })
     }
 
-    /// The lines of a text that show, and the colour in RGBA order of each that has its own.
-    pub fn text_lines(self, scene: &Snapshot, id: u32, mut lines: u8) -> (u8, [Option<u32>; 2]) {
-        let own = (scene.row::<exact_scene::TextLineInk>(id)).filter(|_| self.contrast().is_none());
+    /// The lines of a text that show, and the colours in RGBA order of those that have their own.
+    #[cfg(any(feature = "frames", feature = "desktop"))]
+    pub fn text_lines(
+        self,
+        scene: &Snapshot,
+        id: u32,
+        mut lines: u8,
+    ) -> (u8, Option<[Option<u32>; 2]>) {
+        // The table is empty in an app that colours no line.
+        let row = scene.row::<exact_scene::TextLineInk>(id);
+        let Some((own, _)) = row.filter(|_| self.contrast().is_none()) else {
+            return (lines, None);
+        };
+        let pairs = [
+            [own.underline_light, own.underline_dark],
+            [own.through_light, own.through_dark],
+        ];
         let mut inks = [None; 2];
-        if let Some((own, _)) = own {
-            let pairs = [
-                [own.underline_light, own.underline_dark],
-                [own.through_light, own.through_dark],
-            ];
-            for (i, pair) in pairs.into_iter().enumerate() {
-                if own.lines & (1 << i) != 0 {
-                    let ink = self.pick(pair);
-                    inks[i] = Some(ink);
-                    lines &= !(u8::from(ink & 255 == 0) << i);
-                }
+        for (i, pair) in pairs.into_iter().enumerate() {
+            if own.lines & (1 << i) != 0 {
+                let ink = self.pick(pair);
+                inks[i] = Some(ink);
+                lines &= !(u8::from(ink & 255 == 0) << i);
             }
         }
-        (lines, inks)
+        (lines, Some(inks))
     }
 
     pub fn box_paint(self, scene: &Snapshot, id: u32) -> Option<Paint> {
