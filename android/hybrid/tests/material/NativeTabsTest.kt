@@ -107,6 +107,36 @@ class NativeTabsTest {
         page.viewTreeObserver.dispatchOnPreDraw()
     }
 
+    @Test fun aMissingTabGivesKeyboardFocusToItsNextNeighbourWithoutSelectingIt() {
+        scene.tabBar = row.id
+        root.sync()
+        layout(0)
+        assertTrue(root.findViewById<View>(20).requestFocusFromTouch())
+        row.children = intArrayOf(10, 30)
+        root.sync()
+        layout(0)
+        assertEquals(30, root.findFocus()?.id)
+        assertEquals(10, (root.getChildAt(1) as BottomNavigationView).selectedItemId)
+        scene.nodes.getValue(30).flags = FLAG_DISABLED
+        root.sync()
+        assertEquals(10, root.findFocus()?.id)
+        assertTrue(posted.isEmpty() && sent.isEmpty())
+    }
+
+    @Test fun aReplacementWithTheSameIdDoesNotInheritFocus() {
+        scene.tabBar = row.id
+        root.sync()
+        layout(0)
+        assertTrue(root.findViewById<View>(20).requestFocusFromTouch())
+        scene.nodes.getValue(20).generation++
+        root.sync()
+        assertEquals(30, root.findFocus()?.id)
+        draft.requestFocus()
+        row.children = intArrayOf(10, 20)
+        root.sync()
+        assertTrue(draft.isFocused)
+    }
+
     @Test fun aTabReadsTheCurrentTextOfItsHint() {
         scene.tabBar = row.id
         val tab = scene.nodes.getValue(20)

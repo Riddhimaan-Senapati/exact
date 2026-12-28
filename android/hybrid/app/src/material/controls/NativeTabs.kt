@@ -119,12 +119,21 @@ internal class NativeTabs(
         val next = nodes.map { Item(it.id, it.generation) }
         val key = Item(row.id, row.generation)
         val config = parent.resources.configuration
-        if (owner !== row || key != rowKey || next != items || config.fontScale != fontScale ||
-            config.uiMode != night) {
-            val old = view
-            val focus = old?.findFocus()?.id
-            val spoken = items.find { old?.findViewById<View>(it.id)?.isAccessibilityFocused == true }
-            val same = if (key == rowKey) items.intersect(next.toSet()) else emptySet()
+        val rebuild = owner !== row || key != rowKey || next != items ||
+            config.fontScale != fontScale || config.uiMode != night
+        val old = view
+        val focus = if (key == rowKey && old?.hasFocus() == true && (rebuild || data != faces)) {
+            val id = old.findFocus()?.id
+            val at = items.indexOfFirst { it.id == id }
+            // Stay on the same tab, then try its successors and finally its predecessors in the old order.
+            if (at < 0) null else (items.drop(at) + items.take(at).asReversed()).find {
+                data.getOrNull(next.indexOf(it))?.enabled == true
+            }
+        } else null
+        val spoken = if (rebuild && key == rowKey) items.find {
+            it in next && old?.findViewById<View>(it.id)?.isAccessibilityFocused == true
+        } else null
+        if (rebuild) {
             clear()
             owner = row
             rowKey = key
@@ -136,15 +145,14 @@ internal class NativeTabs(
             parent.addView(bar)
             defaults = Palette(bar)
             input.attach(bar)
-            update(bar, data, row)
-            if (same.any { it.id == focus }) bar.findViewById<View>(focus!!)?.requestFocus()
-            if (spoken in same) bar.findViewById<View>(spoken!!.id)?.performAccessibilityAction(
-                AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null)
-        } else {
-            update(checkNotNull(view), data, row)
         }
+        val bar = checkNotNull(view)
+        update(bar, data, row)
+        if (focus != null) bar.findViewById<View>(focus.id)?.requestFocus()
+        if (spoken != null) bar.findViewById<View>(spoken.id)?.performAccessibilityAction(
+            AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null)
         if (INTEREST) nodes.forEachIndexed { i, node ->
-            val tab = checkNotNull(view).findViewById<View>(node.id)
+            val tab = bar.findViewById<View>(node.id)
             val hint = scene.spokenHint(node) ?: data[i].name
             if (tab.tooltipText != hint) tab.tooltipText = hint
         }
