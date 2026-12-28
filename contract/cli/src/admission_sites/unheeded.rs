@@ -13,8 +13,16 @@ pub fn unheeded_uses(plan: &Plan, target: &str) -> Vec<(AdmissionSite, String)> 
                 continue;
             };
             if node.node_type == NodeType::Text as u8
-                && exact_core_plan::node_bindings(plan, &node)
-                    .any(|b| b.is_style(StyleId::LayoutTransition))
+                && exact_core_plan::node_bindings(plan, &node).any(|b| {
+                    b.is_style(StyleId::LayoutTransition)
+                        && b.direct_text(plan).is_none_or(|text| {
+                            exact_motion::Transitions::parse(text).is_ok_and(|rows| {
+                                rows.matching(exact_motion::Property::Layout)
+                                    .and_then(|row| row.native())
+                                    .is_some_and(|t| t.duration + t.delay > 0.)
+                            })
+                        })
+                })
             {
                 continue;
             }

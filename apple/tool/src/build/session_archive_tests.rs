@@ -198,6 +198,7 @@ fn selected_archive_keeps_other_session_features_and_isolates_the_cache() {
             live_options: false,
             search_tokens: false,
             keyboard_context: false,
+            shared_labels: false,
             suggestions: false,
             inset_clip: false,
             text_size_limit: false,

@@ -19,9 +19,7 @@
     let parent: UIView
   #endif
 
-  static func holders(_ host: SessionView, _ scene: Snapshot, presented: Bool)
-    -> [String: LabelPosition]
-  {
+  static func names(_ scene: Snapshot) -> [(UInt32, String)] {
     var names: [(UInt32, String)] = []
     withUnsafeMutablePointer(to: &names) { pointer in
       exact_snapshot_visit_shared_labels(scene.raw, pointer) { context, id, bytes, count in
@@ -29,9 +27,15 @@
           (id, String(decoding: UnsafeBufferPointer(start: bytes, count: count), as: UTF8.self)))
       }
     }
+    return names
+  }
+
+  static func holders(_ host: SessionView, _ scene: Snapshot, presented: Bool)
+    -> [String: LabelPosition]
+  {
     var result: [String: LabelPosition] = [:]
     var seen = Set<String>()
-    for (id, name) in names {
+    for (id, name) in names(scene) {
       guard let node = scene.node(id), let view = host.views[id], let parent = view.superview,
         view.window === host.window, !view.isHidden, !scene.inert(id),
         let layer = view.layer as CALayer?, !layer.bounds.isEmpty
@@ -81,7 +85,7 @@
   func move(from old: LabelPosition, in scene: Snapshot) {
     guard old.id != id || old.generation != generation,
       let row: ExactSceneTransform = scene.row(id, .transform), row.transitions & 16 != 0,
-      row.layout_timing.duration > 0
+      !row.layout_timing.disabled, row.layout_timing.duration + row.layout_timing.delay > 0
     else { return }
     let start = parent.convert(old.point, from: nil)
     let end = parent.convert(point, from: nil)
@@ -101,6 +105,11 @@
   }
 }
 
+@MainActor func stopLabel(_ layer: CALayer) {
+  layer.removeAnimation(forKey: "exact.label")
+  layer.removeAnimation(forKey: "exact.label.front")
+}
+
 @MainActor func captureLabels(_ host: SessionView, _ scene: Snapshot, _ enabled: Bool)
   -> (() -> Void)?
 {
@@ -109,7 +118,12 @@
   #else
     let reduced = UIAccessibility.isReduceMotionEnabled
   #endif
-  guard enabled, !reduced, !skipsTransitions(host), let window = host.window else { return nil }
+  guard enabled, !reduced, !skipsTransitions(host), let window = host.window else {
+    for (id, _) in LabelPosition.names(scene) {
+      if let layer = host.views[id]?.layer { stopLabel(layer) }
+    }
+    return nil
+  }
   let before = LabelPosition.holders(host, scene, presented: true)
   guard !before.isEmpty else { return nil }
   return {
@@ -117,8 +131,7 @@
     let after = LabelPosition.holders(host, scene, presented: false)
     for (name, old) in before {
       if after[name]?.layer !== old.layer {
-        old.layer.removeAnimation(forKey: "exact.label")
-        old.layer.removeAnimation(forKey: "exact.label.front")
+        stopLabel(old.layer)
       }
       after[name]?.move(from: old, in: scene)
     }
