@@ -186,11 +186,11 @@ impl MetalDevice {
         handle: Handle<Texture>,
         update: AtlasUpdate<'_>,
     ) -> Result<(), String> {
-        if self.flight.len() >= IN_FLIGHT_LIMIT {
-            self.wait_atlas(self.flight[0].serial)?;
-        }
         if self.enqueue_atlas_tiles(handle, update)? == AtlasEnqueue::Busy {
-            return Err("atlas queue full; poll and retry".into());
+            self.wait_atlas(self.flight[0].serial)?;
+            if self.enqueue_atlas_tiles(handle, update)? == AtlasEnqueue::Busy {
+                return Err("atlas queue full; poll and retry".into());
+            }
         }
         // Even an unchanged working set can still be waiting for an earlier enqueue.
         let Some(flight) = self.flight.iter().rev().find(|f| f.atlas) else {
@@ -200,12 +200,41 @@ impl MetalDevice {
     }
 
     fn wait_atlas(&mut self, serial: u64) -> Result<(), String> {
-        let result = ffi::native("wait for atlas", || {
-            self.event.waitUntilSignaledValue_timeoutMS(serial, 10_000)
-        });
-        if !matches!(result, Ok(true)) {
-            self.lose_device();
-            return Err("Metal atlas update failed or timed out".into());
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            match ffi::native("wait for atlas", || {
+                self.event.waitUntilSignaledValue_timeoutMS(serial, 20)
+            }) {
+                Ok(true) => break,
+                Ok(false) => {}
+                Err(reason) => {
+                    self.lose_device();
+                    return Err(reason);
+                }
+            }
+            // A failed command buffer never signals its serial. Reaping reports it.
+            self.reap_atlas()?;
+            if std::time::Instant::now() >= limit {
+                let oldest = self
+                    .flight
+                    .front()
+                    .map_or(SubmissionId(0), |f| f.submission);
+                self.fault(
+                    oldest,
+                    "Metal completion timed out; fix: recover the device".into(),
+                );
+                self.lose_device();
+                return Err("Metal atlas update timed out".into());
+            }
+        }
+        // The event can precede the final timestamps, and a measured command
+        // buffer keeps its slot until it has them.
+        if self.measure_elapsed || self.completion.is_some() {
+            ffi::native("wait for atlas timestamps", || {
+                for f in self.flight.iter().take_while(|f| f.serial <= serial) {
+                    f.wait_for_timestamps();
+                }
+            })?;
         }
         self.reap_atlas()
     }
@@ -322,6 +351,7 @@ impl MetalDevice {
         }
         self.serial = serial;
         self.count.command_buffers_created(1);
+        self.count.command_buffers_committed(1);
         self.count.events_signaled(1);
         self.flight.push_back(InFlight {
             atlas: true,

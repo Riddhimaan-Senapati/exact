@@ -227,6 +227,93 @@ fn sparse_bind_survives_failed_upload_submission() {
     }
 }
 
+/// Run again with `EXACT_VULKAN_PROFILE=vulkan11`: without maintenance4 an
+/// image's size is known only after its creation.
+#[test]
+#[ignore = "requires a Vulkan adapter with sparse images"]
+fn sparse_atlases_share_the_address_space_until_they_complete() {
+    let strict = std::env::var("EXACT_VULKAN_REQUIRE_SPARSE").as_deref() == Ok("1");
+    let mut d = open();
+    let mut atlas = AtlasDesc::color(Size {
+        width: 1,
+        height: 1,
+    });
+    let Ok(tile) = d.atlas_tile_size(atlas.texture.format, atlas.texture.usage) else {
+        assert!(!strict, "required sparse color image unavailable");
+        eprintln!("sparse color images unavailable");
+        return;
+    };
+    let mut fill = |d: &mut VulkanDevice, index, tiles| {
+        atlas.texture.size = Size {
+            width: tile.width * tiles,
+            height: tile.height * tiles,
+        };
+        let atlas = atlas.clone();
+        d.create_texture_atlas_with_policy(
+            Handle::new(index, 1),
+            atlas,
+            1,
+            SparsePolicy::RequireSparse,
+        )
+    };
+    for index in 1..4 {
+        fill(&mut d, index, 4).unwrap();
+    }
+    // 16384 texels a side take 1 GiB of addresses. A device with a small
+    // address space runs out of it here.
+    let tiles = 16384 / tile.width.max(tile.height);
+    let full = (4..8)
+        .find(|&index| fill(&mut d, index, tiles).is_err())
+        .unwrap_or(8);
+    assert!(full > 4, "no large atlas fits");
+    eprintln!("{} large atlases fit", full - 4);
+    let destroy = (4..full).map(|i| Command::Destroy(Kind::Texture, Handle::new(i, 1)));
+    d.submit(SubmissionId(2), &frame(destroy.collect(), vec![]));
+    d.cx.wait(d.serial).unwrap();
+    // The destroyed atlases have completed, but nothing has polled the queue.
+    for index in 4..full {
+        fill(&mut d, index + 8, tiles).unwrap();
+    }
+    let messages = d.close_with_validation_messages().unwrap();
+    assert!(messages.is_empty(), "{}", messages.join("\n"));
+}
+
+#[test]
+#[ignore = "requires a Vulkan adapter with sparse buffers"]
+fn sparse_buffer_calls_release_what_has_completed() {
+    let mut d = open();
+    let desc = BufferDesc {
+        size: 1 << 20,
+        usage: BufferUsage::STORAGE | BufferUsage::COPY_DST,
+    };
+    if d.sparse_buffer_page_size(&desc).unwrap().is_none() {
+        assert!(
+            std::env::var("EXACT_VULKAN_REQUIRE_SPARSE").as_deref() != Ok("1"),
+            "required sparse storage buffers unavailable"
+        );
+        eprintln!("sparse storage buffers unavailable");
+        return;
+    }
+    let create = |d: &mut VulkanDevice, index| {
+        d.create_sparse_buffer(Handle::new(index, 1), desc.clone(), 1)
+            .unwrap()
+            .expect("sparse storage")
+    };
+    for (id, probe) in [(2, true), (3, false)] {
+        create(&mut d, id);
+        let destroy = Command::Destroy(Kind::Buffer, Handle::new(id, 1));
+        d.submit(SubmissionId(id.into()), &frame(vec![destroy], vec![]));
+        d.cx.wait(d.serial).unwrap();
+        assert!(!d.retired.is_empty());
+        if probe {
+            d.sparse_buffer_page_size(&desc).unwrap();
+        } else {
+            create(&mut d, id + 8);
+        }
+        assert!(d.retired.is_empty(), "probe = {probe}");
+    }
+}
+
 #[test]
 #[ignore = "requires a Vulkan adapter with sparse buffers"]
 fn sparse_buffer_bind_survives_failed_fill_submission() {
@@ -326,6 +413,99 @@ fn sparse_bridge_reuses_a_binary_without_waiting_on_the_host() {
     drop(prior);
     let (_, messages) = teardown(d);
     assert!(messages.is_empty(), "{}", messages.join("\n"));
+}
+
+#[test]
+fn recovery_refuses_a_device_without_granted_storage_formats() {
+    let mut d = open();
+    if !d.supports_extended_storage_formats() {
+        eprintln!("NOT RUN: extended storage formats unavailable");
+        return;
+    }
+    d.lose("adapter removed".into());
+    model::select(Some(model::Model::Minimum11));
+    let refused = d.recover_device();
+    model::select(None);
+    let reason = refused.unwrap_err();
+    assert!(reason.contains("R8Unorm and Rg16Float"), "{reason}");
+    assert_eq!(d.generation(), 1);
+    d.recover_device().unwrap();
+    assert!(d.supports_extended_storage_formats());
+    let (_, messages) = teardown(d);
+    assert!(messages.is_empty(), "{}", messages.join("\n"));
+}
+
+#[test]
+fn storage_textures_and_layouts_need_the_extended_formats() {
+    let check = |d: &VulkanDevice, format, kind| {
+        let texture = Command::CreateTexture(
+            Handle::new(0, 1),
+            TextureDesc {
+                size: Size {
+                    width: 4,
+                    height: 4,
+                },
+                format,
+                layers: 0,
+                samples: SampleCount::One,
+                usage: TextureUsage::STORAGE_BINDING,
+            },
+        );
+        let entry = BindingLayout {
+            binding: 0,
+            visibility: Stages::Compute,
+            kind,
+        };
+        let layout = Command::CreateBindGroupLayout(Handle::new(0, 1), vec![entry]);
+        [texture, layout].map(|c| d.check(&frame(vec![c], vec![])).map(drop))
+    };
+    let full = VulkanDevice::new(Capabilities::default()).unwrap();
+    model::select(Some(model::Model::Minimum11));
+    let narrow = VulkanDevice::new(Capabilities::default());
+    model::select(None);
+    let narrow = narrow.unwrap();
+    for (format, kind) in [
+        (Format::R8Unorm, BindingKind::StorageTextureWriteR8Unorm),
+        (Format::Rg16Float, BindingKind::StorageTextureWriteRg16Float),
+    ] {
+        if full.supports_extended_storage_formats() {
+            assert!(check(&full, format, kind).iter().all(Result::is_ok));
+        }
+        for refused in check(&narrow, format, kind) {
+            let reason = refused.unwrap_err().reason;
+            assert!(reason.contains("StorageImageExtendedFormats"), "{reason}");
+        }
+    }
+    let kind = BindingKind::StorageTextureWriteRgba8Unorm;
+    let [_, layout] = check(&narrow, Format::Rgba8Unorm, kind);
+    layout.unwrap();
+}
+
+#[test]
+fn an_atlas_whose_wait_fails_is_created_again_after_recovery() {
+    let size = Size {
+        width: 64,
+        height: 64,
+    };
+    for pending in [false, true] {
+        let mut d = open();
+        if pending {
+            d.cx.trace.borrow_mut().held = Some((d.serial, u32::MAX));
+        } else {
+            d.cx.trace.borrow_mut().faults = lost(Point::Wait);
+        }
+        let released = counts(&d).1;
+        d.create_depth_atlas(Handle::new(1, 1), size, 1)
+            .unwrap_err();
+        assert!(d.loss.is_some());
+        assert_eq!(counts(&d).1, released, "the queue may still use the atlas");
+        d.cx.trace.borrow_mut().held = None;
+        d.cx.trace.borrow_mut().faults.clear();
+        d.recover_device().unwrap();
+        d.create_depth_atlas(Handle::new(1, 2), size, 1).unwrap();
+        let (_, messages) = teardown(d);
+        assert!(messages.is_empty(), "{}", messages.join("\n"));
+    }
 }
 
 #[test]

@@ -1450,3 +1450,23 @@ fn dynamic_offsets_select_and_reset_each_dispatch_and_draw() {
     dynamic::verify(&reference);
     dynamic::verify(&metal);
 }
+
+#[path = "../../wgpu/tests/fixtures/heap.rs"]
+mod heap;
+
+#[test]
+fn a_heap_reaches_each_of_its_eight_views() {
+    let mut metal = MetalDevice::new(Capabilities::default()).unwrap();
+    if !metal.supports_texture_heap() {
+        eprintln!("NOT RUN: Tier 2 argument buffers unavailable");
+        return;
+    }
+    let rec = rewrite_frames(
+        &[heap::frame()],
+        exact_gpu_metal::target(),
+        MetalMathMode::DefaultFast,
+    )
+    .unwrap();
+    metal.register_shaders(rec.metal_variants).unwrap();
+    heap::verify(&replay_all(&mut metal, &rec.frames));
+}

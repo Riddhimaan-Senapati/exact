@@ -9,7 +9,7 @@ impl<M: Mode> GraphicsQueue<M> {
     /// Query the hardware page size in bytes without allocating backing memory.
     /// A temporary buffer with the requested usage is created and released.
     pub fn sparse_buffer_page_size(&mut self, desc: &BufferDesc) -> Result<Option<u64>, String> {
-        self.heed();
+        self.settle();
         self.surface_live()?;
         if !desc.usage.contains(BufferUsage::STORAGE) || !desc.is_valid() {
             return Err(
@@ -58,7 +58,7 @@ impl<M: Mode> GraphicsQueue<M> {
         init: AtlasInit,
         policy: SparsePolicy,
     ) -> Result<Option<u64>, String> {
-        self.heed();
+        self.settle();
         let word = init.word();
         let frame = Frame {
             commands: vec![Command::CreateBuffer(handle, desc.clone())],

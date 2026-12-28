@@ -458,6 +458,10 @@ const STANDARD: &[&str] = &[
     "the marks of a slider",
     "pictures downloaded by TypeScript",
     "dialog backdrops",
+    "fitted frames",
+    "links to the browser",
+    "search tabs",
+    "a client header to loopback",
 ];
 
 /// The engine compares the plan's own schema digest when it admits the plan.
@@ -702,6 +706,15 @@ impl Report<'_> {
             {
                 continue;
             }
+            if binding.is_prop(PropId::Target) {
+                if !exact_core_plan::opens_browser(self.plan, node, &["https://", "http://"]) {
+                    self.refuse(BLANK.into(), Some(site));
+                }
+                continue;
+            }
+            if binding.is_prop(PropId::Rel) && exact_core_plan::marks_search_tab(self.plan, node) {
+                continue;
+            }
             // The compiler marks an option with two texts by its rows.
             if binding.is_prop(PropId::Rows)
                 && exact_core_plan::option_lines(self.plan).any(|option| option == id)
@@ -715,10 +728,12 @@ impl Report<'_> {
                         self.refuse(why.into(), Some(site));
                     }
                 }
-                // Pages change at once. The shared painter reads the dialog's tint.
+                // Pages change at once. The shared painter reads the dialog's tint. A frame without
+                // a height always takes that of its document.
                 None if binding.is_prop(PropId::Dataset)
                     && (exact_core_plan::page_motion::only_blocks(self.plan, node)
-                        || exact_core_plan::backdrops::only_block(self.plan, node)) => {}
+                        || exact_core_plan::backdrops::only_block(self.plan, node)
+                        || exact_core_plan::presentation::only_fits_document(self.plan, node)) => {}
                 None => self.binding(kind, &binding, site),
             }
         }
@@ -981,6 +996,9 @@ const FIELD_POINTER: &str =
 const RUN_POINTER: &str =
     "Windows does not send `pointerdown`, `pointermove`, `pointerup` or `pointercancel` from a `text` inside another `text`. Put the handlers on the outer `text`, or put this `text` beside it in a `row`.";
 
+const BLANK: &str =
+    "Windows opens a link with `target=\"_blank\"` in the person's browser. Start its `href` with https://, or remove `target` or `window`.";
+
 const PLACE: &str =
     "Windows needs a literal `position-area` on a hint, such as `bottom` or `right`.";
 
@@ -1143,6 +1161,7 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
         {
             let known = COMMANDS.iter().any(|(command, _)| *command == name);
             let message = match known {
+                _ if matches!(name, "canOpenURL" | "openURL") => format!("Windows cannot report a result for `{name}`. Use `openURL(url)` with the web link."),
                 true => format!("Windows does not run `{name}` with these arguments yet."),
                 false if name == "showPicker" => "Windows does not admit `command.showPicker`. Remove the call from the Windows entry.".into(),
                 false if name == "motion" => "Remove `motion(transition=\"none\")` from the Windows entry. Windows plays no transition, so each change already shows at once.".into(),
@@ -1161,6 +1180,14 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
     }
     for resource in &plan.resources {
         let name = plan.str(resource.source);
+        if name == "exactViewport"
+            && plan
+                .field_index(resource.ty, "prefersReducedResourceUsage")
+                .is_some()
+        {
+            let repair = exact_core_plan::lists::RESOURCE_USAGE;
+            report.refuse(format!("{repair}."), None);
+        }
         if exact_core_plan::reads_orientation(plan, &resource) {
             let repair = exact_core_plan::lists::repair_for("resources.viewport-orientation");
             let message = "Windows does not supply the screen's orientation yet.";
@@ -1257,12 +1284,10 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
         if exact_linux_api::socket_message(&app.streams, plan, &request) {
             continue;
         }
+        let headers = exact_linux_api::request_headers(plan, &request);
         let sent = match (method, plan.str(request.body)) {
-            ("GET", "") => {
-                request.headers.is_empty()
-                    || exact_linux_api::sends_headers(&app.streams, plan, &request)
-            }
-            ("POST" | "PATCH", "" | "json") => request.headers.is_empty(),
+            ("GET", "") => headers || exact_linux_api::sends_headers(&app.streams, plan, &request),
+            ("POST" | "PATCH", "" | "json") => headers,
             _ => false,
         };
         if !sent
@@ -1274,7 +1299,7 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
                 continue;
             }
             report.refuse(
-                format!("Windows cannot send `{method} {url}` yet. It sends GET, and POST or PATCH with a JSON body, over HTTPS or numeric loopback HTTP."),
+                format!("Windows cannot send `{method} {url}` yet. It sends GET, and POST or PATCH with a JSON body, over HTTPS or numeric loopback HTTP. {}", exact_linux_api::HEADERS_REPAIR),
                 None,
             );
         }
