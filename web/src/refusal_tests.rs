@@ -21,30 +21,101 @@ fn declare(source: &str, field: &str) -> String {
 }
 
 #[test]
-fn matching_a_failure_alias_refuses_the_host_message_in_both_modes() {
-    let (_temp, mut request) = crate::regressions_tests::fixture(
-        r#"source read() -> string:
-  url "https://example.org/data"
-component App:
-  resource result = read() as shape string else empty()
-  derive err = failure(result)
+fn only_a_changing_row_or_symbol_selects_turns() {
+    for (view, turns) in [
+        (
+            "image (n > 0 ? \"symbol:more\" : \"symbol:add\") alt=\"\"",
+            true,
+        ),
+        ("for i in [1, 2] key=i:\n        text `${n}`", true),
+        (
+            "for i in [1, 2] key=i:\n        button `${i}` press=step",
+            true,
+        ),
+        // Nothing writes these states.
+        ("for i in [1, 2] key=i:\n        text fixed", false),
+        ("image fixed alt=\"\"", false),
+        // The symbol of another state does not reach these images.
+        (
+            "image (n > 0 ? \"/a.png\" : \"/b.png\") alt=\"\"\n      text shown",
+            false,
+        ),
+        (
+            "image (shown == \"symbol:add\" ? \"/a.png\" : \"/b.png\") alt=\"\"",
+            false,
+        ),
+        // The page leaves out this arm.
+        (
+            "column width=w:\n        if false:\n          for i in [1, 2] key=i:\n            text `${n}`",
+            false,
+        ),
+    ] {
+        let source = format!(
+            "component App:\n  state n = 0\n  state w = 100\n  state fixed = \"symbol:add\"\n  state shown = \"/a.png\"\n  action step:\n    n = n + 1\n    shown = fixed\n  view:\n    column:\n      button \"Step\" press=step\n      {view}\n"
+        );
+        let (_temp, mut request) = crate::regressions_tests::fixture(&source);
+        request.development = false;
+        let site = crate::prepare(&request).unwrap_or_else(|e| panic!("{view}: {e:?}"));
+        let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+        assert_eq!(html.contains("function turn("), turns, "{view}");
+    }
+}
+
+#[test]
+fn a_loop_shows_a_state_that_nothing_writes_without_a_script() {
+    let source = "component App:\n  state word = \"a\"\n  view:\n    column:\n      for i in [1, 2] key=i:\n        text word\n";
+    let (_temp, mut request) = crate::regressions_tests::fixture(source);
+    request.development = false;
+    let site = crate::prepare(&request).unwrap();
+    let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+    assert_eq!(html.matches(">a<").count(), 2, "{html}");
+    assert!(!html.contains("<script"), "{html}");
+}
+
+#[test]
+fn a_symbol_that_a_state_holds_or_a_call_computes_is_drawn() {
+    for (action, image) in [
+        ("step:\n    shown = \"symbol:add\"", "shown"),
+        (
+            "step:\n    if n > 0:\n      shown = \"symbol:add\"",
+            "shown",
+        ),
+        (
+            "step:\n    n = n + 1",
+            "(n > 0 ? \"symbol:more\" : \"symbol:add\").toLowerCase()",
+        ),
+    ] {
+        let source = format!("component App:\n  state n = 0\n  state shown = \"/a.svg\"\n  action {action}\n  view:\n    column:\n      button \"Step\" press=step\n      image {image} alt=\"\"\n");
+        for development in [false, true] {
+            let (_temp, mut request) = crate::regressions_tests::fixture(&source);
+            request.development = development;
+            let site = crate::prepare(&request).unwrap_or_else(|e| panic!("{image}: {e:?}"));
+            let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+            assert!(html.contains("\"symbol:add\":["), "{html}");
+        }
+    }
+}
+
+#[test]
+fn an_address_beside_a_component_with_a_symbol_carries_no_symbol_table() {
+    let source = r#"component App:
+  state shown = "/a.svg"
+  action step:
+    shown = "/b.svg"
   view:
     column:
-      match err:
-        some(f):
-          text f.message
-        none:
-          text "OK"
-"#,
-    );
-    for development in [false, true] {
-        request.development = development;
-        let message = "resource failure message is host-specific";
-        let error = crate::regressions_tests::refused(&request, message);
-        assert_eq!(error.message, message);
-        let range = error.range.unwrap();
-        assert_eq!((range.line, range.column), (10, 11));
-    }
+      Mark(name="symbol:add")
+      button "Step" press=step
+      image shown alt=""
+component Mark(name: string):
+  view:
+    image name alt=""
+"#;
+    let (_temp, mut request) = crate::regressions_tests::fixture(source);
+    request.development = false;
+    let site = crate::prepare(&request).unwrap();
+    let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+    assert!(!html.contains("$symbols"), "{html}");
 }
 
 #[test]
@@ -124,13 +195,15 @@ fn refusal_fields_in_published_sites() {
                 r#"a"quoted\field"#,
                 &"é".repeat(64),
                 &"🍐".repeat(32),
+                "/error/code",
+                "/errors/0/*}refusal-path*/</script>",
             ] {
                 let out = temp.path().join(sites.len().to_string());
                 let mut build = crate::tests::options(&app, &out);
                 build.development = development;
                 let declared = declare(source, field);
                 let site = if field == "</script>" {
-                    // The grammar rejects slashes. Exercise the publisher through a compiled plan.
+                    // A name with a slash is refused. Exercise the publisher through a compiled plan.
                     assert!(contract::compile(&declared).is_err());
                     fs::write(&entry, declare(source, "placeholder")).unwrap();
                     let mut census = crate::census::Census::default();

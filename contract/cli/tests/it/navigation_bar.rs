@@ -50,9 +50,11 @@ fn a_route_says_it_has_no_bar_and_the_word_reaches_the_host() {
     assert_eq!(bar("route-home").as_deref(), Some("auto"));
     assert_eq!(bar("route-viewer").as_deref(), Some("none"));
     // A literal on every route, and none at all (the default).
-    for route in ["navigationBar=\"none\"", "navigationBar=\"auto\"", ""] {
-        contract::compile(&stack("", route, "")).unwrap_or_else(|e| panic!("{route}: {e}"));
+    for word in ["none", "auto", "transparent", "clear", "opaque"] {
+        contract::compile(&stack("", &format!("navigationBar=\"{word}\""), ""))
+            .unwrap_or_else(|e| panic!("{word}: {e}"));
     }
+    contract::compile(&stack("", "", "")).unwrap();
 }
 
 #[test]
@@ -121,7 +123,7 @@ fn a_header_button_that_presses_nothing_is_named() {
     );
     assert!(says.contains("give it `role=\"status\"`"), "{says}");
     assert!(
-        says.contains("say `navigationBar=\"none\"` on the route's element and draw the row yourself (docs/recipes/chat-header.md"),
+        says.contains("say `navigationBar=\"none\"` on the route's element and draw the row yourself (`contract vocab chat-header`"),
         "{says}"
     );
     // A disabled one is UIKit's disabled bar item, shown dimmed: no warning.
@@ -158,6 +160,26 @@ fn a_symbol_beside_the_heading_in_its_row_is_the_titles() {
     assert!(unplaced(header("box display=\"flex\"", "symbol:add", "")).is_empty());
     assert_eq!(unplaced(header("column", "symbol:add", "")), [11]);
     assert_eq!(unplaced(header("row", "photo.png", "")), [11]);
+    let mark = header("row", "assets/mark.png", "").replace(".png\"", ".png\" alt=\"\"");
+    assert!(unplaced(mark.clone()).is_empty());
+    assert_eq!(unplaced(mark.replace("alt=\"\"", "alt=\"Profile\"")), [11]);
+    assert_eq!(unplaced(mark.replace("aria-level=2", "aria-level=1")), [11]);
+    for attr in ["row", "alt=\"\"", "aria-level=2"] {
+        assert!(unplaced(mark.replace(attr, &format!("{attr} display=\"none\""))).is_empty());
+    }
+    let pair = "  row\n    image \"assets/mark.png\" alt=\"\"\n    h2 \"Library\"";
+    let styled = |style: &str, header: &str| {
+        let src = format!("style Title\n  {style}\n{}", route(header));
+        let (result, warnings) = contract::compile_warned(&src);
+        result.unwrap();
+        warnings.iter().any(|w| w.id == "lower-header-unplaced")
+    };
+    assert!(styled(
+        "text-align=\"start\"",
+        &format!("{pair} class=Title")
+    ));
+    let hidden = pair.replace("row", "row class=Title");
+    assert!(!styled("display=\"none\"", &format!("{hidden}\n{pair}")));
     let beside = "\n              text \"draft\"";
     assert_eq!(
         unplaced(header("row", "symbol:add", beside)),
@@ -468,4 +490,262 @@ fn a_header_of_buttons_alone_is_the_bar_and_one_with_a_text_is_named() {
         "{}",
         warnings[0].message
     );
+}
+
+/// Two screens that share `Bar`, whose header requires the navigation bar.
+fn bars(screen: &str, header: &str) -> String {
+    format!(
+        "routes nav:\n  home \"/\" Home\n    viewer \"/viewer\" Viewer\n\ncomponent App:\n  view:\n    main:\n      outlet\n\ncomponent Home:\n  view:\n    column:\n      Bar(title=\"Home\")\n      text \"Body\"\n\ncomponent Viewer:\n  state on = false\n  action flip:\n    on = !on\n  view:\n    {screen}\n\ncomponent Bar(title: string):\n  state on = false\n  action flip:\n    on = !on\n  view:\n    {header}\n"
+    )
+}
+
+const OFF: &str = "style Off:\n  display=\"none\"\n\n";
+
+/// A shared header states once that it is the bar, and each screen that holds it is checked.
+#[test]
+fn a_header_can_require_the_navigation_bar() {
+    let screen = "column:\n      Bar(title=\"Viewer\")\n      text \"Body\"";
+    let header = "header requires=\"navigation-bar\":\n      text title role=\"heading\"\n      if on:\n        button \"Done\" press=flip";
+    let compile = |screen: &str, header: &str| contract::compile(&bars(screen, header));
+    let required = compile(screen, header).unwrap();
+    let free = compile(screen, &header.replace(" requires=\"navigation-bar\"", "")).unwrap();
+    assert_eq!(required.encode(), free.encode());
+    let only_items = "header requires=\"navigation-bar\":\n      button title press=flip";
+    compile(screen, only_items).unwrap();
+    let chosen = "column:\n      let off = \"Off\"\n      if on:\n        Bar(title=\"On\")\n      else:\n        Bar(title=off)\n      text \"Body\"";
+    compile(chosen, header).unwrap();
+
+    for (screen, at, why) in [
+        (
+            "column:\n      let title = \"Viewer\"\n      view height=8\n      Bar(title=title)",
+            "view height=8",
+            "`view` comes before it",
+        ),
+        (
+            "column:\n      column:\n        Bar(title=\"Viewer\")",
+            "column:\n        Bar",
+            "`column` is around it",
+        ),
+        (
+            "column:\n      if on:\n        text \"Loading\"\n      Bar(title=\"Viewer\")",
+            "if on:\n        text",
+            "a condition or a loop comes before it",
+        ),
+    ] {
+        let source = bars(screen, header);
+        let error = contract::compile(&source).unwrap_err();
+        assert_eq!(error.id, "lower-route-bar", "{screen}: {error}");
+        assert!(error.message.contains(why), "{screen}: {error}");
+        let line = source[..source.find(at).unwrap()].matches('\n').count() + 1;
+        assert_eq!(error.span.line as usize, line, "{screen}: {error}");
+    }
+    // A route that says `navigationBar` is one of an authored stack.
+    let first = "          header requires=\"navigation-bar\"\n            text \"Title\" role=\"heading\"\n          column\n";
+    for (bar, why) in [
+        ("navigationBar=\"transparent\"", ""),
+        ("navigationBar=\"none\"", "`navigationBar=\"none\"`"),
+        (
+            "navigationBar=(e.name == \"viewer\" ? \"none\" : \"auto\")",
+            "while the app runs",
+        ),
+    ] {
+        let source = stack("", bar, "").replace("          column \n", first);
+        match contract::compile(&source) {
+            Ok(_) => assert_eq!(why, "", "{bar}"),
+            Err(error) => assert!(
+                !why.is_empty() && error.message.contains(why),
+                "{bar}: {error}"
+            ),
+        }
+    }
+    let chrome = bars(screen, header)
+        .replace("main:", "main navigationKey=`${top(nav).id}`:")
+        .replace("Viewer:\n", "Viewer:\n  chrome:\n    bar = \"none\"\n");
+    let error = contract::compile(&chrome).unwrap_err();
+    assert!(error.message.contains("`navigationBar="), "{error}");
+    let wrapped = bars(screen, header).replace("      outlet", "      column:\n        outlet");
+    let error = contract::compile(&wrapped).unwrap_err();
+    assert!(error.message.contains("around the `outlet`"), "{error}");
+    let named = "header requires=\"navigation-bar\":\n      let shown = title\n      match shown:\n        \"\":\n          text \"None\" role=\"heading\"\n        _:\n          text shown role=\"heading\"";
+    compile(screen, named).unwrap();
+    for (body, why) in [
+        (
+            "text title role=\"heading\" class=Off",
+            "no `text role=\"heading\"`",
+        ),
+        ("button title disabled=on", "no `text role=\"heading\"`"),
+        ("text title", "no `text role=\"heading\"`"),
+        (
+            "text title role=\"heading\"\n      text \"B\" role=\"heading\"",
+            "2 headings",
+        ),
+        (
+            "if on:\n        text title role=\"heading\"",
+            "how many headings",
+        ),
+    ] {
+        let header = format!("header requires=\"navigation-bar\":\n      {body}");
+        let source = format!("{OFF}{}", bars(screen, &header));
+        let error = contract::compile(&source).unwrap_err();
+        assert_eq!(error.id, "lower-route-bar", "{body}: {error}");
+        assert!(error.message.contains(why), "{body}: {error}");
+    }
+    for (from, to, why) in [
+        ("navigation-bar", "value-row", "takes `\"navigation-bar\"`"),
+        (
+            "navigation-bar\"",
+            "navigation-bar\" appearance=\"none\"",
+            "`appearance`",
+        ),
+        (
+            "navigation-bar\"",
+            "navigation-bar\" class=Off",
+            "`appearance`",
+        ),
+        (
+            "navigation-bar\"",
+            "navigation-bar\" popover=\"auto\"",
+            "hidden",
+        ),
+    ] {
+        let source = format!("{OFF}{}", bars(screen, &header.replace(from, to)));
+        let error = contract::compile(&source).unwrap_err();
+        assert!(error.message.contains(why), "{to}: {error}");
+    }
+    let unrouted =
+        bars(screen, header).replace("      outlet", "      Bar(title=\"Home\")\n      outlet");
+    let error = contract::compile(&unrouted).unwrap_err();
+    assert!(error.message.contains("no route holds it"), "{error}");
+    // Without `routes` a release build links no bar, whatever the keys say.
+    for view in [
+        "header requires=\"navigation-bar\":\n      text \"A\" role=\"heading\"\n",
+        "main navigationKey=\"home\":\n      column navigationKey=\"home\":\n        header requires=\"navigation-bar\":\n          text \"A\" role=\"heading\"\n",
+    ] {
+        let error = contract::compile(&format!("component App:\n  view:\n    {view}")).unwrap_err();
+        assert!(error.message.contains("declares no `routes`"), "{error}");
+    }
+}
+
+const TOOLS: &str = "          row role=\"toolbar\" toolbarPlacement=\"bottom\" aria-label=\"Actions\"\n            button \"Delete\" press=go\n";
+const DIALOG: &str =
+    "          dialog aria-label=\"Delete draft?\"\n            text \"Confirm\"\n";
+
+fn toolbar_warnings(source: &str, host: &str) -> Vec<contract::CompileError> {
+    let report = contract::CompileSession::new().check_path_source_for_target(
+        std::path::Path::new("app.contract"),
+        source,
+        Some(host),
+    );
+    assert!(report.ok, "{source}\n{:?}", report.diagnostics);
+    report
+        .diagnostics
+        .into_iter()
+        .map(|d| d.error)
+        .filter(|w| w.id == "lower-toolbar-order")
+        .collect()
+}
+
+#[test]
+fn a_bottom_toolbar_needs_to_end_the_route() {
+    let page = route("  h1 \"Edit\"");
+    let footer = "          text \"Footer\"\n";
+    let unkeyed = page.replace("navigationKey=`${top(nav).id}`", "navigationBack=\"back\"");
+    let source = format!("{unkeyed}{TOOLS}{DIALOG}");
+    let warnings = toolbar_warnings(&source, "ios");
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(contract::warning_rank(&warnings[0]), 0);
+    assert_eq!(warnings[0].span.line, page.lines().count() as u32 + 1);
+    assert!(warnings[0].message.contains("Move the `dialog` above"));
+    for host in ["android", "macos", "web"] {
+        assert!(toolbar_warnings(&source, host).is_empty(), "{host}");
+    }
+    for tail in [footer.to_owned(), format!("{DIALOG}{footer}")] {
+        let warnings = toolbar_warnings(&format!("{page}{TOOLS}{tail}"), "ios");
+        assert_eq!(warnings.len(), 1);
+        assert!(!warnings[0].message.contains("dialog"));
+    }
+    assert!(toolbar_warnings(&format!("{page}{DIALOG}{TOOLS}"), "ios").is_empty());
+    let choice = format!("          if n > 0\n  {footer}");
+    assert!(toolbar_warnings(&format!("{page}{TOOLS}{choice}"), "ios").is_empty());
+    for (tail, remedy) in [
+        (DIALOG, "Move the dialogs above"),
+        (&choice, "Move the `dialog` above"),
+    ] {
+        let warnings = toolbar_warnings(&format!("{source}{tail}"), "ios");
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].message.contains(remedy), "{warnings:?}");
+    }
+}
+
+#[test]
+fn an_outlet_checks_only_the_screen_root() {
+    let screen = r#"column:
+      row role="toolbar" toolbarPlacement="bottom" aria-label="Actions":
+        button "Delete" press=flip
+      dialog aria-label="Delete draft?":
+        text "Confirm""#;
+    let app = |view| bars(view, "header:\n      h1 title");
+    let warnings = toolbar_warnings(&app(screen), "ios");
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].message.contains("Move the `dialog` above"));
+    let nested = format!("column:\n      {}", screen.replace('\n', "\n  "));
+    assert!(toolbar_warnings(&app(&nested), "ios").is_empty());
+}
+
+#[test]
+fn hiding_the_navigation_bar_keeps_the_bottom_toolbar() {
+    let page = route("  h1 \"Edit\"").replace("inset=0", "inset=0 navigationBar=\"none\"");
+    assert_eq!(
+        toolbar_warnings(&format!("{page}{TOOLS}{DIALOG}"), "ios").len(),
+        1
+    );
+}
+
+#[test]
+fn a_navigation_root_can_sit_inside_a_wrapper() {
+    let source = r#"routes nav:
+  home "/"
+component App:
+  view:
+    column:
+      main navigationBack="back":
+        for e in stack(nav) key=e.id:
+          column navigationKey=`${e.id}`:
+            row role="toolbar" toolbarPlacement="bottom" aria-label="Actions":
+              button "Delete" commandfor="ask" command="show-modal"
+            dialog id="ask" aria-label="Delete draft?":
+              button "Cancel" commandfor="ask" command="close"
+"#;
+    assert_eq!(toolbar_warnings(source, "ios").len(), 1);
+}
+
+#[test]
+fn a_hidden_or_authored_toolbar_needs_no_reordering() {
+    let page = route("  h1 \"Edit\"");
+    let tools = TOOLS.replace("row ", "row class=Off ");
+    for name in ["display", "appearance"] {
+        let source = format!("style Off\n  {name}=\"none\"\n{page}{tools}{DIALOG}");
+        assert!(toolbar_warnings(&source, "ios").is_empty(), "{name}");
+    }
+    let visible = tools.replace("class=Off", "class=Off display=\"flex\"");
+    assert_eq!(
+        toolbar_warnings(&format!("{OFF}{page}{visible}{DIALOG}"), "ios").len(),
+        1
+    );
+}
+
+#[test]
+fn let_and_style_blocks_keep_the_toolbar_and_dialog_as_siblings() {
+    let page = route("  h1 \"Edit\"");
+    let local = "          let label = \"Delete\"\n";
+    let tools = TOOLS.replace("\"Delete\"", "label");
+    let styled = "          with style(color=\"red\"):\n            dialog aria-label=\"Delete draft?\":\n              text \"Confirm\"\n";
+    for body in [
+        format!("{local}{tools}{DIALOG}"),
+        format!("{TOOLS}{styled}"),
+    ] {
+        let warnings = toolbar_warnings(&format!("{page}{body}"), "ios");
+        assert_eq!(warnings.len(), 1, "{body}");
+        assert!(warnings[0].message.contains("Move the `dialog` above"));
+    }
 }

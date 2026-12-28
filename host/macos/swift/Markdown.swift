@@ -7,17 +7,30 @@ private func macMarkdownURL(_ href: String) -> URL? {
 
 private struct MacMarkdownStyle: Sendable {
   let paragraphs: [[Int]]
+  let content: [Int]
   let spans: [(NSRange, Int, String)]
   let hidden: [[Int]]
+  let tasks: [MarkdownTask]
   let rules: [NSRange]
+  let code: [NSRange]
 
   init?(_ source: String, _ selection: NSRange?) {
-    guard let result = runMarkdown(source, selection),
+    guard let result = runMarkdown(source, selection.map { [$0] } ?? []),
       let paragraphs = result["p"] as? [[Int]], let spans = result["s"] as? [[Any]],
+      let content = result["content"] as? [Int], content.count == paragraphs.count,
       let hidden = result["h"] as? [[Int]], let replaced = result["r"] as? [[Any]]
     else { return nil }
     self.paragraphs = paragraphs
+    self.tasks = MarkdownTask.read(source, paragraphs, content, hidden, spans)
+    self.content = content
     self.hidden = hidden
+    let length = source.utf16.count
+    self.code = paragraphs.compactMap { p in
+      guard p.count == 6, p[2] == 7 else { return nil }
+      // The newline gives a final empty code line its TextKit fragment.
+      let end = p[1] < length ? p[1] + 1 : p[1]
+      return p[0] < end ? NSRange(p[0]..<end) : nil
+    }
     self.rules = replaced.compactMap { row in
       guard row.count == 4, row[2] as? Int == 3,
         let start = row[0] as? Int, let end = row[1] as? Int, start < end
@@ -47,9 +60,44 @@ func macEditsMarkdown(_ editor: NSTextView?) -> Bool {
   return area.isEditable && area.formatting != nil
 }
 
+/// Text of both directions can give one drag several ranges.
+@MainActor func macRanges(_ view: NSTextView) -> [NSRange] {
+  view.selectedRanges.map(\.rangeValue)
+}
+
+/// `line` holds a command, a newline and its argument. Nil leaves the focus where it is.
+@MainActor func macMarkdownFormat(_ field: NSView, _ line: String) -> (() -> Void)? {
+  let words = line.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+  guard let area = (field as? SceneTextAreaScroll)?.textArea, words.count == 2,
+    area.isEditable, !area.hasMarkedText(),
+    let editor = area.formatting as? MacMarkdownEditor, let storage = area.textStorage
+  else { return nil }
+  let (command, argument) = (String(words[0]), String(words[1]))
+  // A block moves only in the editor that already has the focus.
+  if argument.isEmpty, let move = editor.moveBlock(command) {
+    return area.window?.firstResponder === area ? move : nil
+  }
+  guard let edit = markdownEdit(storage, macRanges(area), command, argument),
+    fitsLength(area, edit.text, edit.span)
+  else { return nil }
+  return { _ = editor.edit(command, argument) }
+}
+
+@inline(__always) private func markAtoms<T>(_: T) {}
+
 @MainActor final class MacMarkdownEditor: NSObject, SceneAreaFormatting {
-  private weak var area: SceneTextAreaView?
+  // BlockMoves.swift takes this over for a plan that moves blocks.
+  @inline(__always) fileprivate func moveBlock<T>(_: T) -> (() -> Void)? { nil }
+  @inline(__always) private func offerMoves<T>(_ menu: T) {}
+  // BlockHandle.swift takes this over for a plan that shows handles.
+  @inline(__always) private func showHandle<T>(_: T) {}
+
+  private(set) weak var area: SceneTextAreaView?
   private var paragraphs = false
+  /// `-exact-block-handles` offers block moves to a person.
+  private(set) var moves = false {
+    didSet { if moves != oldValue { showHandle(self) } }
+  }
   private var pending = false
   private var generation = 0
   private var paragraph: NSRange?
@@ -57,7 +105,7 @@ func macEditsMarkdown(_ editor: NSTextView?) -> Bool {
 
   static func configure(
     _ area: SceneTextAreaView, _ font: NSFont, _ color: NSColor, enabled: Bool,
-    paragraphs: Bool = false
+    paragraphs: Bool = false, moves: Bool = false
   ) {
     // A binding can change the editor mode without moving the first responder.
     defer {
@@ -67,7 +115,7 @@ func macEditsMarkdown(_ editor: NSTextView?) -> Bool {
     }
     let current = area.formatting as? MacMarkdownEditor
     if enabled, let current {
-      current.paragraphs = paragraphs
+      (current.paragraphs, current.moves) = (paragraphs, moves)
       if area.authoredStyle?.font != font || area.authoredStyle?.color != color {
         area.authoredStyle = (font, color)
         // Appearance changes must repaint the same frame, even before the parser runs again.
@@ -81,21 +129,24 @@ func macEditsMarkdown(_ editor: NSTextView?) -> Bool {
       }
       return
     }
-    if current != nil {
+    if let current {
+      current.moves = false
       (area as? MacMarkdownArea)?.expandImages()
       area.delegate = nil
       area.formatting = nil
+      (area as? MacTaskArea)?.tasks = []
       let base: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
       if let storage = area.textStorage {
         storage.setAttributes(base, range: NSRange(location: 0, length: storage.length))
       }
       area.typingAttributes = base
+      area.needsDisplay = true
     }
     area.applyPlainStyle(font, color)
     if enabled {
       let editor = MacMarkdownEditor()
       editor.area = area
-      editor.paragraphs = paragraphs
+      (editor.paragraphs, editor.moves) = (paragraphs, moves)
       area.formatting = editor
       (area as? MacMarkdownArea)?.collapseImages()
       area.delegate = editor
@@ -115,13 +166,14 @@ func macEditsMarkdown(_ editor: NSTextView?) -> Bool {
 
   // Coalesce typing and selection notifications. Keep only one parser job in flight.
   func refresh() {
+    if let area { markAtoms(area) }
     generation &+= 1
     guard !pending else { return }
     pending = true
     Task { @MainActor [weak self] in
       guard let self else { return }
       defer { self.pending = false }
-      while let area = self.area, area.formatting === self, !area.hasMarkedText() {
+      while let area = self.area, area.formatting === self {
         let version = self.generation
         let source = area.string
         let selection = self.selection(area)
@@ -129,9 +181,13 @@ func macEditsMarkdown(_ editor: NSTextView?) -> Bool {
         let result = await Task.detached(priority: .userInitiated) {
           MacMarkdownStyle(source, selection)
         }.value
-        guard area.formatting === self, !area.hasMarkedText(), let style = result else { return }
+        guard area.formatting === self, let style = result else { return }
         if version != self.generation || !source.utf8.elementsEqual(area.string.utf8) { continue }
-        if self.presented?.1.rules != style.rules { area.needsDisplay = true }
+        (area as? MacTaskArea)?.tasks = style.tasks
+        guard !area.hasMarkedText() else { return }
+        if self.presented?.1.rules != style.rules || self.presented?.1.code != style.code {
+          area.needsDisplay = true
+        }
         self.presented = (source, style)
         self.paint(style)
         return
@@ -180,10 +236,14 @@ func macEditsMarkdown(_ editor: NSTextView?) -> Bool {
     let whole = NSRange(location: 0, length: storage.length)
     storage.removeAttribute(.link, range: whole)
     storage.removeAttribute(.strikethroughStyle, range: whole)
+    let paragraph = area.defaultParagraphStyle ?? NSParagraphStyle.default
+    storage.addAttribute(.paragraphStyle, value: paragraph, range: whole)
     storage.removeAttribute(.markdownRule, range: whole)
+    storage.removeAttribute(.markdownCode, range: whole)
     storage.addAttributes(base, range: whole)
-    for p in style.paragraphs where p.count == 6 && p[1] > p[0] {
-      let range = NSRange(location: p[0], length: p[1] - p[0])
+    for p in style.paragraphs where p.count == 6 {
+      let range = NSRange(p[0]..<p[1])
+      guard range.length > 0 else { continue }
       if p[5] > 0 { storage.addAttribute(.foregroundColor, value: secondary, range: range) }
       switch p[2] {
       case 1:
@@ -194,10 +254,13 @@ func macEditsMarkdown(_ editor: NSTextView?) -> Bool {
       case 4 where p[3] == 1:
         storage.addAttribute(
           .strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: range)
-      case 6, 7, 9:
+      case 6, 9:
         storage.addAttribute(.font, value: mono, range: range)
       default: break
       }
+    }
+    for range in style.code {
+      storage.addAttributes([.font: mono, .markdownCode: true], range: range)
     }
     for (range, bits, href) in style.spans where range.length > 0 {
       if bits & 7 != 0 {
@@ -221,11 +284,33 @@ func macEditsMarkdown(_ editor: NSTextView?) -> Bool {
       storage.addAttributes(
         Self.hiddenAttributes, range: NSRange(location: pair[0], length: pair[1] - pair[0]))
     }
+    if copy == nil {
+      for task in style.tasks {
+        // Keep the same room when the caret reveals other syntax in this line.
+        storage.addAttributes([.font: font, .foregroundColor: NSColor.clear], range: task.prefix)
+      }
+    }
+    // Measure the rendered marker, including spacing and any hidden syntax.
+    for (p, content) in zip(style.paragraphs, style.content)
+    where p.count == 6 && (2...4).contains(p[2]) && p[0] < content && content <= p[1] {
+      let marker = storage.attributedSubstring(from: NSRange(p[0]..<content))
+      let list = paragraph.mutableCopy() as! NSMutableParagraphStyle
+      if p[2] == 4 {
+        list.fitTask(marker)
+      } else {
+        list.headIndent = list.firstLineHeadIndent + marker.size().width
+      }
+      storage.addAttribute(.paragraphStyle, value: list, range: NSRange(p[0]..<p[1]))
+    }
     for range in style.rules {
       storage.addAttributes([.foregroundColor: NSColor.clear, .markdownRule: true], range: range)
     }
     storage.endEditing()
-    if copy == nil { area.typingAttributes = base }
+    if copy == nil {
+      var typing = base
+      keepMacTypingStyle(area, &typing)
+      area.typingAttributes = typing
+    }
   }
 
   func handle(_ event: NSEvent) -> Bool {
@@ -245,7 +330,10 @@ func macEditsMarkdown(_ editor: NSTextView?) -> Bool {
 
   func textView(_ view: NSTextView, menu: NSMenu, for event: NSEvent, at index: Int) -> NSMenu? {
     guard view.isEditable, !view.hasMarkedText() else { return menu }
+    let facts = runMarkdown(view.string, macRanges(view), "selection")
+    let blocked = (facts?["unavailable"] as? String)?.split(separator: " ") ?? []
     let formats = NSMenu(title: "Format")
+    formats.autoenablesItems = false
     for (title, command) in [
       ("Bold", "bold"), ("Italic", "italic"), ("Toggle Link", "link"), ("Strikethrough", "strike"),
       ("Inline Code", "code"),
@@ -257,9 +345,11 @@ func macEditsMarkdown(_ editor: NSTextView?) -> Bool {
         withTitle: title, action: #selector(formatText(_:)), keyEquivalent: "")
       item.target = self
       item.representedObject = command
+      item.isEnabled = !blocked.contains(Substring(command))
     }
     menu.addItem(.separator())
     menu.addItem(withTitle: formats.title, action: nil, keyEquivalent: "").submenu = formats
+    offerMoves(menu)
     return menu
   }
 
@@ -267,17 +357,152 @@ func macEditsMarkdown(_ editor: NSTextView?) -> Bool {
     if let name = item.representedObject as? String { _ = edit(name) }
   }
 
-  // Apply even a multi-line list renumbering as one native edit and one undo step.
-  private func edit(_ command: String) -> Bool {
+  /// The area whose text a command can change now.
+  var editable: SceneTextAreaView? {
     guard let area, area.isEditable, !area.hasMarkedText(), !area.writingValue,
-      area.window?.firstResponder === area, area.selectedRanges.count == 1,
-      let storage = area.textStorage,
-      let edit = markdownEdit(storage, area.selectedRange(), command)
+      area.window?.firstResponder === area
+    else { return nil }
+    return area
+  }
+
+  fileprivate func edit(_ command: String, _ argument: String? = nil) -> Bool {
+    guard let area = editable, let storage = area.textStorage,
+      let edit = markdownEdit(storage, macRanges(area), command, argument)
     else { return false }
+    let line = command == "newline" || command == "paragraph"
+    return apply(edit, to: area, as: line ? "insertLineBreak" : "insertReplacementText")
+  }
+
+  // Apply even a multi-line list renumbering as one native edit and one undo step.
+  func apply(
+    _ edit: MarkdownEdit, to area: SceneTextAreaView, as kind: String = "insertReplacementText"
+  ) -> Bool {
+    guard fitsLength(area, edit.text, edit.span) else { return false }
+    func select(_ area: SceneTextAreaView, _ ranges: [NSRange]) {
+      area.setSelectedRanges(
+        ranges.map { NSValue(range: $0) }, affinity: .downstream, stillSelecting: false)
+    }
     area.breakUndoCoalescing()
-    area.insertText(edit.text, replacementRange: edit.span)
-    area.setSelectedRange(edit.selection)
+    // The command selects inside its replacement. Publish after that selection settles.
+    area.writingValue = true
+    undoMarkdown(area.undoManager, area, macRanges(area), edit.selections, select) {
+      area.insertText(edit.text, replacementRange: edit.span)
+    }
+    select(area, edit.selections)
+    area.writingValue = false
+    area.publishEdit(kind, data: edit.text.string)
     area.breakUndoCoalescing()
     return true
+  }
+}
+
+private final class MacTaskBox: NSButton {
+  var task: MarkdownTask?
+
+  override init(frame: NSRect) {
+    super.init(frame: frame)
+    setButtonType(.switch)
+    setAccessibilityRole(.checkBox)
+    title = ""
+    refusesFirstResponder = true
+    target = self
+    action = #selector(tick)
+  }
+
+  required init?(coder: NSCoder) { nil }
+
+  @objc private func tick() {
+    guard let task, let area = superview as? MacTaskArea else { return }
+    // A refused edit leaves the control in the state of its source.
+    state = task.checked ? .on : .off
+    _ = area.tick(task)
+  }
+
+  override func accessibilityPerformPress() -> Bool {
+    guard isEnabled, let task, let area = superview as? MacTaskArea else { return false }
+    return area.tick(task)
+  }
+}
+
+class MacTaskArea: MacMarkdownArea, MarkdownTaskEditor {
+  var tasks: [MarkdownTask] = [] { didSet { if oldValue != tasks { needsLayout = true } } }
+
+  override var isEditable: Bool { didSet { if oldValue != isEditable { needsLayout = true } } }
+
+  private var boxes: [MacTaskBox] { subviews.compactMap { $0 as? MacTaskBox } }
+
+  override func layout() {
+    super.layout()
+    guard let layout = textLayoutManager, let container = textContainer else { return }
+    var held = boxes[...]
+    for task in tasks {
+      guard let frame = task.frame(layout, textContainerOrigin, container.size.width) else {
+        continue
+      }
+      let box = held.popFirst() ?? MacTaskBox(frame: frame)
+      if box.frame != frame { box.frame = frame }
+      if box.task != task {
+        box.task = task
+        box.setAccessibilityLabel(task.label)
+        box.state = task.checked ? .on : .off
+        box.setAccessibilityValue(NSNumber(value: task.checked))
+      }
+      box.isEnabled = isEditable
+      if box.superview == nil { addSubview(box) }
+    }
+    for box in held { box.removeFromSuperview() }
+  }
+
+  override func accessibilityChildren() -> [Any]? {
+    let children = super.accessibilityChildren() ?? []
+    return children + boxes.filter { box in !children.contains { $0 as AnyObject === box } }
+  }
+
+  override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+    super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+    formatting?.refresh()
+  }
+
+  fileprivate func tick(_ task: MarkdownTask) -> Bool {
+    guard isEditable, !writingValue, formatting != nil, let storage = textStorage,
+      let host, host.mounts(self), let scene = host.snapshot, let node = scene.node(nodeId),
+      host.acceptsMacEditor(node, scene), let edit = task.toggle(storage),
+      fitsLength(self, edit.text, edit.span)
+    else { return false }
+    let marked = markedRange()
+    guard !hasMarkedText() || NSIntersectionRange(marked, edit.span).length == 0 else {
+      return false
+    }
+    breakUndoCoalescing()
+    writingValue = true
+    replaceMark(edit.span, with: edit.text.string)
+    writingValue = false
+    breakUndoCoalescing()
+    if hasMarkedText() {
+      formatting?.refresh()
+      if !changeOnly, host.deliverMarked(self, node.generation, editSource) {
+        lastAuthoredValue = editSource
+        pendingValue = nil
+      }
+    } else {
+      publishEdit("insertReplacementText", data: edit.text.string)
+      if changeOnly && window?.firstResponder !== self { _ = commitDraft(to: host, id: nodeId) }
+    }
+    return true
+  }
+
+  func replaceMark(_ range: NSRange, with value: String) {
+    guard let storage = textStorage else { return }
+    let marked = markedRange()
+    let selected = selectedRange()
+    let candidate = hasMarkedText() ? storage.attributedSubstring(from: marked) : nil
+    changeMark(storage, undoManager, range, value)
+    // AppKit clears the marked range even for a replacement in another paragraph.
+    if let candidate, !hasMarkedText() {
+      let inside = NSRange(location: selected.location - marked.location, length: selected.length)
+      editorUndo.disableUndoRegistration()
+      super.setMarkedText(candidate, selectedRange: inside, replacementRange: marked)
+      editorUndo.enableUndoRegistration()
+    }
   }
 }

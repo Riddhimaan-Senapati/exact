@@ -197,11 +197,16 @@ pub struct Renderer {
     pub(crate) target_format_fixed: bool,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) pass_names: Option<Vec<std::borrow::Cow<'static, str>>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) profile: Option<Box<crate::profiling::Profile>>,
     pub(crate) counters: RenderCounters,
     pub(crate) last_sync: u64,
     /// Reused by synchronization and frame sorts after their largest call.
     pub(crate) sort: exact_game_core::data::SortScratch,
     breaks: Vec<u32>,
+    /// The storage of the last frame a host gave back ([`Renderer::reuse`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) spare: Option<Box<crate::frame::Spare>>,
     /// Advances at each sync that changed what every view shows, and at a rebuild.
     pub(crate) epoch: u64,
     pub(crate) state: PoseMap,
@@ -288,10 +293,14 @@ impl Renderer {
             target_format_fixed: false,
             #[cfg(not(target_arch = "wasm32"))]
             pass_names: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            profile: None,
             counters: RenderCounters::default(),
             last_sync: 0,
             sort: exact_game_core::data::SortScratch::new(),
             breaks: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            spare: None,
             epoch: 0,
             state: PoseMap::default(),
             moved_entities: Vec::new(),

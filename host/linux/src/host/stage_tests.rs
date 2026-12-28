@@ -32,16 +32,16 @@ fn seeded_image_result_must_match_the_mounted_source() {
     let mut stale = row.clone();
     stale.source = "assets/old.png".into();
     host.engine
-        .terminal_image_result(&stale, generation, true)
+        .terminal_image_result(&stale, generation, Ok((40., 20.)))
         .unwrap();
     host.engine
-        .terminal_image_result(&row, generation.wrapping_add(1), false)
+        .terminal_image_result(&row, generation.wrapping_add(1), Err("error"))
         .unwrap();
     host.settle().unwrap();
     host.frame().unwrap();
     assert_eq!(host.text("status").as_deref(), Some("waiting"));
     host.engine
-        .terminal_image_result(&row, generation, false)
+        .terminal_image_result(&row, generation, Err("error"))
         .unwrap();
     host.settle().unwrap();
     host.frame().unwrap();
@@ -215,4 +215,284 @@ fn seeded_measured_seek_retires_when_the_reader_moves() {
     host.frame().unwrap();
     assert_eq!(host.focus(), Some(host.find("item-18").unwrap()));
     assert!(host.aimed.is_empty());
+}
+
+#[test]
+fn undimmed_sheet_keeps_the_blocking_route_below_it() {
+    let source = r#"routes nav:
+  home "/" Home:
+    edit "/edit" modal Edit:
+      find "/edit/find" modal detents="100 large" undimmed="100" Find
+component App:
+  view:
+    column width="100%" height="100%":
+      main flex=1:
+        outlet
+      button "Side" testId="side" height=40
+component Home:
+  view:
+    button "Home" testId="home"
+component Edit:
+  view:
+    button "Edit" testId="edit"
+component Find:
+  view:
+    column testId="find-page":
+      button "Find" testId="find"
+"#;
+    let plan = contract::compile(source).unwrap();
+    let mut host = Host::boot(plan, "/edit/find", (), (), (300, 200)).unwrap();
+    host.frame().unwrap();
+    let (root, visit) = {
+        let entries = host.snapshot().entries();
+        let (top, _) = entries.last().unwrap();
+        (top.node, top.visit)
+    };
+    let owner = exact_engine_api::ContentOwnerId {
+        node: root,
+        generation: host.engine.node_generation(root).unwrap(),
+    };
+    host.engine.set_sheet_interaction(visit, owner, true);
+    host.settle().unwrap();
+    host.frame().unwrap();
+    assert!(host.snapshot().entries().last().unwrap().0.presenter_live());
+    let inert = ["home", "side", "edit", "find"].map(|id| host.inert(host.find(id).unwrap()));
+    assert_eq!(inert, [true, true, false, false]);
+}
+
+#[test]
+fn modal_route_blocks_the_page_below_before_its_node_mounts() {
+    let source = r#"routes nav:
+  home "/" Page:
+    edit "/edit" modal Page
+component App:
+  state signedIn = true
+  state ready = false
+  action show:
+    ready = true
+  view:
+    column width="100%" height="100%":
+      if signedIn:
+        for entry in stack(nav) key=entry.id:
+          if entry.name == "home" || ready:
+            column navigationKey=`${entry.id}`:
+              button "Load" press=show testId=entry.name height=40
+      button "Side" testId="side" height=40
+component Page:
+  view:
+    text "Page"
+"#;
+    let boot = |source: &str| {
+        let plan = contract::compile(source).unwrap();
+        let mut host = Host::boot(plan, "/edit", (), (), (300, 200)).unwrap();
+        host.frame().unwrap();
+        host
+    };
+    let inert = |host: &Host, id| host.inert(host.find(id).unwrap());
+    let mut host = boot(source);
+    let entries = host.snapshot().entries();
+    assert_eq!(entries.last().unwrap().0.node, 0);
+    assert!(inert(&host, "home") && inert(&host, "side"));
+
+    let home = host.find("home").unwrap();
+    host.engine.post(Event::Press { node: home });
+    host.settle().unwrap();
+    host.frame().unwrap();
+    assert!(!inert(&host, "edit") && inert(&host, "side"));
+
+    // A gate that shows no page keeps its own controls.
+    let host = boot(&source.replace("signedIn = true", "signedIn = false"));
+    assert!(!inert(&host, "side"));
+}
+
+#[test]
+fn a_box_around_a_modal_route_stays_enabled_in_a_dialog_over_an_inert_page() {
+    let source = r#"routes nav:
+  home "/":
+    edit "/edit" modal
+component App:
+  state locked = false
+  action open:
+    showModal("card")
+  action edit:
+    locked = true
+    nav = push(nav, "/edit")
+  view:
+    column inert=locked testId="page":
+      button "Open" press=open testId="open"
+      dialog id="card" width=200:
+        column testId="box":
+          for entry in stack(nav) key=entry.id:
+            column navigationKey=`${entry.id}`:
+              button "Edit" press=edit testId=entry.name
+"#;
+    let plan = contract::compile(source).unwrap();
+    let mut host = Host::boot(plan, "/", (), (), (300, 200)).unwrap();
+    host.frame().unwrap();
+    for button in ["open", "home"] {
+        host.press(host.find(button).unwrap()).unwrap();
+        host.frame().unwrap();
+    }
+    let holds = |id| {
+        let node = host.find(id).unwrap();
+        host.navigation
+            .holds_modal(&host.snapshot, &host.companion, node)
+    };
+    assert!(holds("box"));
+    assert!(!holds("page"), "the page is inert");
+    assert!(!host.inert(host.find("edit").unwrap()));
+}
+
+fn actions_host(plan: exact_plan::Plan) -> Host {
+    let links = exact_linux_api::desktop_links();
+    let mut host = Host::boot_product(plan, "/", (), (), (300, 300), links).unwrap();
+    host.frame().unwrap();
+    host
+}
+
+#[test]
+fn actions_move_a_scroller_and_read_where_it_is() {
+    let source = include_str!("../../tests/desktop/scroll.contract");
+    let plan = contract::compile(source).unwrap();
+    let mut host = actions_host(plan);
+    let press = |host: &mut Host, name: &str| {
+        let controls = &host.presented().unwrap().controls;
+        let named = |node: &u32| host.snapshot().content_name(*node).as_deref() == Some(name);
+        let node = controls.iter().map(|c| c.node).find(named).unwrap();
+        host.press(node).unwrap();
+        host.frame().unwrap();
+    };
+    let shows = |host: &Host, text: &str| {
+        let id = if text.starts_with("Saw") {
+            "seen"
+        } else {
+            "heard"
+        };
+        assert_eq!(host.text(id).as_deref(), Some(text));
+    };
+    press(&mut host, "Look outer");
+    shows(&host, "Saw 0,0 200x550 200x100");
+    press(&mut host, "Grow");
+    press(&mut host, "Look outer");
+    shows(&host, "Saw 0,0 200x1050 200x100");
+    press(&mut host, "Page");
+    shows(&host, "Heard 0,120 200x1050 200x100");
+    press(&mut host, "Look outer");
+    shows(&host, "Saw 0,120 200x1050 200x100");
+    press(&mut host, "Down");
+    shows(&host, "Heard 0,320 200x1050 200x100");
+    press(&mut host, "Page end");
+    shows(&host, "Heard 0,950 200x1050 200x100");
+    press(&mut host, "Up");
+    shows(&host, "Heard 0,0 200x1050 200x100");
+    press(&mut host, "Look inner");
+    shows(&host, "Saw 0,0 200x400 200x50");
+}
+
+/// A screen under the open one stays mounted with the same ids.
+#[test]
+fn scroll_by_moves_the_page_in_front() {
+    let plan = contract::compile(
+        r#"
+routes nav
+  home "/"
+    bare "/bare"
+    item "/i/:id"
+  notfound
+component App
+  state document = true
+  action deeper
+    nav = push(nav, path("item", "1"))
+  action bare
+    nav = push(nav, path("bare"))
+  action down
+    scrollBy(0, 40)
+  action named
+    scrollBy("feed", 0, 5)
+  action unnamed(id: string)
+    scrollBy(id, 0, 5)
+  view
+    main navigationKey=`${top(nav).id}` width="100%" height="100%"
+      for e in stack(nav) key=e.id
+        column navigationKey=`${e.id}` position="absolute" inset=0
+          button "Deeper" press=deeper testId=`deeper-${e.id}`
+          scroll document=(e.name != "bare") id="feed" testId=`feed-${e.id}` height=100
+            column height=500
+"#,
+    )
+    .unwrap();
+    let mut host = actions_host(plan);
+    let mut act = |name: &str| {
+        let empty = [Value::from("")];
+        let args = if name == "unnamed" { &empty[..] } else { &[] };
+        host.engine.act_by_name(name, args).unwrap();
+        host.settle().unwrap();
+        host.frame().unwrap();
+        let nodes = host.companion.nodes.iter();
+        let mut feeds: Vec<_> = nodes
+            .filter(|(_, m)| m.id.as_deref() == Some("feed"))
+            .map(|(&node, m)| (m.test_id.clone().unwrap(), host.offset(node)))
+            .collect();
+        feeds.sort_by(|a, b| a.0.cmp(&b.0));
+        feeds.into_iter().map(|(_, at)| at).collect::<Vec<_>>()
+    };
+    assert_eq!(act("down"), [40.]);
+    // An empty id names nothing.
+    assert_eq!(act("unnamed"), [40.]);
+    assert_eq!(act("deeper"), [40., 0.]);
+    assert_eq!(act("down"), [40., 40.]);
+    assert_eq!(act("named"), [40., 45.]);
+    // This page has a scroller, but not one that is its own scroll.
+    assert_eq!(act("bare"), [40., 45., 0.]);
+    assert_eq!(act("down"), [40., 45., 0.]);
+}
+
+/// A page behind a dialog still moves, as in a browser.
+#[test]
+fn scroll_by_leaves_an_inert_or_covered_scroller() {
+    let source = r#"
+routes nav
+  home "/"
+    item "/item"
+    edit "/edit" modal
+component App
+  state locked = false
+  action lock
+    locked = true
+  action dialog
+    showModal("card")
+  action deeper
+    nav = push(nav, "/item")
+  action sheet
+    nav = push(nav, "/edit")
+  action page
+    scrollBy(0, 40)
+  action named
+    scrollBy("feed", 0, 5)
+  view
+    column width="100%" height="100%"
+      for e in stack(nav) key=e.id
+        column navigationKey=`${e.id}` position="absolute" inset=0
+          if e.name == "home"
+            column inert=locked
+              scroll document id="feed" height=100
+                column height=500
+      dialog id="card" width=200
+        text "Card"
+"#;
+    let moves = |before: &str| {
+        let mut host = actions_host(contract::compile(source).unwrap());
+        ["page", "named"].map(|name| {
+            for action in [before, name] {
+                host.engine.act_by_name(action, &[]).unwrap();
+                host.settle().unwrap();
+                host.frame().unwrap();
+            }
+            host.offset(host.find("feed").unwrap())
+        })
+    };
+    assert_eq!(moves("dialog"), [40., 45.]);
+    for behind in ["lock", "deeper", "sheet"] {
+        assert_eq!(moves(behind), [0., 0.], "{behind}");
+    }
 }

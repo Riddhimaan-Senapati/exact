@@ -53,12 +53,29 @@ pub fn builder_java() -> Result<[(&'static str, std::ffi::OsString); 2]> {
     Ok([("JAVA_HOME", home.into()), ("PATH", path)])
 }
 
-pub fn check_plain_app(app: &Path) -> Result<()> {
+pub(crate) const NO_SURFACES: &str =
+    "Android builds on Windows do not draw app surfaces yet. Build this app on macOS or Linux.";
+
+/// What no Android build on Windows supports.
+pub(crate) fn check_contract_app(app: &Path) -> Result<()> {
     if app.join("app.ts").try_exists().map_err(|e| e.to_string())? {
         return Err("Windows Android builds do not support TypeScript.".into());
     }
     if crate::parse_app_worlds(app)?.is_some() {
         return Err("Windows Android builds do not support embedded worlds.".into());
+    }
+    let config = crate::hybrid_verify::app_config(app)?;
+    if !crate::surfaces::declared(&config)?.is_empty() {
+        return Err(NO_SURFACES.into());
+    }
+    Ok(())
+}
+
+/// An app that a prepared Android host can serve.
+pub fn check_plain_app(app: &Path) -> Result<()> {
+    check_contract_app(app)?;
+    if (crate::hybrid_verify::app_config(app)?.get("event_streams")).is_some() {
+        return Err("An Android host pack has no reader for event_streams. Build the app with an Exact checkout and without --host-pack.".into());
     }
     Ok(())
 }
@@ -128,16 +145,15 @@ fn hybrid_sdk(needs_rust: bool) -> Result<(sdk::Sdk, Option<std::path::PathBuf>)
 }
 
 fn workspace() -> Result<std::path::PathBuf> {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .map_err(|error| format!("resolve Android tool workspace: {error}"))
+    let root = contract::root::checkout();
+    let fix = format!("restore {} or build this program again", root.display());
+    root.canonicalize().map_err(|e| format!("{fix}: {e}"))
 }
 
 /// Validate the same public client for Android admission and the APK.
 pub fn account_provider(app: &Path) -> Result<contract::AuthManifest> {
     let auth = contract::Manifest::read(app)?
-        .auth()?
+        .auth_on("android")?
         .ok_or("Android sign-in requires auth in app.json")?;
     let user_info = auth
         .user_info_endpoint

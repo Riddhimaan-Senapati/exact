@@ -96,3 +96,72 @@ module:
     let error = swift(&args).unwrap_err().to_string();
     assert!(error.contains("has no member 'spelling'"), "{error}");
 }
+
+#[test]
+fn a_provider_error_reads_as_places_in_the_app() {
+    let cwd = std::env::current_dir().unwrap();
+    let app = cwd.join("out/inputs");
+    let lock = app.join("modules/Package.resolved");
+    let far = app
+        .join("modules/dial/ios/Dial.swift")
+        .display()
+        .to_string();
+    let output = format!(
+        r#"compile Swift package LocalDial: xcrun swiftc -module-name LocalDial {far} refused (exit status: 1):
+
+{far}:3:9: warning: variable 'x' was never used
+{far}:7:14: error: cannot find 'nope' in scope
+ 5 |
+ 7 | print("a: error: b", nope)
+   |                      `- error: cannot find 'nope' in scope
+out/inputs/modules/dial/ios/Dial.swift:9:1: error: missing return
+/sdk/UIKit.swiftinterface:4:2: note: 'tint' declared here
+{far}:7:14: error: cannot find 'nope' in scope
+error: fatalError
+"#
+    );
+    assert_eq!(
+        swift_errors(output, &lock),
+        "modules/dial/ios/Dial.swift:7:14: error: cannot find 'nope' in scope\n\
+         modules/dial/ios/Dial.swift:9:1: error: missing return\n\
+         /sdk/UIKit.swiftinterface:4:2: note: 'tint' declared here"
+    );
+    let crash = "compile Swift package LocalDial: xcrun swiftc refused (signal: 11):\n";
+    assert_eq!(swift_errors(crash.into(), &lock), crash);
+}
+
+#[test]
+fn a_method_that_the_module_lacks_is_an_error_in_its_class() {
+    let app = tempfile::tempdir().unwrap();
+    let source = app.path().join("modules/meter/apple/Meter.swift");
+    fs::create_dir_all(source.parent().unwrap()).unwrap();
+    fs::write(
+        &source,
+        "import ExactAppModules\n\n@MainActor final class MeterModule: ExactModule {}\n",
+    )
+    .unwrap();
+    let provider = Provider {
+        package: "local/meter".into(),
+        bindings: names::meter_bindings("module:\n  read level(channel: string) -> number\n"),
+        module: "LocalMeter".into(),
+        directory: app.path().into(),
+        sources: vec![source.clone()],
+        library: None,
+    };
+    let call = provider
+        .bindings
+        .lines()
+        .position(|l| l.contains("let call:"));
+    let missing = "value of type 'MeterModule' has no member 'level(context:args:)'";
+    let at = |line| format!("/out/LocalMeterBindings.swift:{line}:88: error: {missing}");
+    let moved = calls::at_class(at(call.unwrap() + 1), &provider);
+    let place = format!(
+        "{}:3:1: error: {missing}. Declare `func level(context: CallContext, args: ",
+        source.display()
+    );
+    assert!(moved.starts_with(&place), "{moved}");
+    assert!(moved.ends_with(") async throws -> Double`"), "{moved}");
+    // An error in the author's own file keeps its place.
+    let own = format!("{}:4:1: error: missing return", source.display());
+    assert_eq!(calls::at_class(own.clone(), &provider), own);
+}

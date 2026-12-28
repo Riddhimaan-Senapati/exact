@@ -1,6 +1,7 @@
 //! HTML table layout as one CSS Grid (LLP 1153 D7.3), mirroring `kernel/src/style/table.rs`
 //! and `kernel/src/layout/table.rs` inside `CoreLayoutDriver`.
-use crate::{convert::POSITION, slot_key, CoreLayoutDriver};
+use crate::convert::{contains_fixed, POSITION};
+use crate::{slot_key, CoreLayoutDriver};
 use alloc::{
     boxed::Box,
     collections::{BTreeMap, BTreeSet},
@@ -218,20 +219,18 @@ impl CoreLayoutDriver {
         None
     }
 
-    /// Whether `table` is in a flex container, a grid or a cell, with no box out of flow
-    /// between them.
+    /// Whether a containing block of `table`, or one further up, is a flex container, a grid
+    /// or a cell.
     fn is_nested(&self, table: SlotId) -> bool {
-        let parent = |slot| {
-            let meta = self.nodes.find(&slot_key(slot))?;
-            self.nodes.find(&slot_key(meta.parent?))
-        };
-        core::iter::successors(parent(table), |meta| {
-            let out_of_flow = matches!(
-                POSITION[usize::from(meta.style.position)],
-                Position::Absolute | Position::Fixed
-            );
-            self.nodes
-                .find(&slot_key(meta.parent.filter(|_| !out_of_flow)?))
+        let meta = |slot| self.nodes.find(&slot_key(slot));
+        core::iter::successors(meta(table), |child| {
+            let position = POSITION[usize::from(child.style.position)];
+            let mut above = core::iter::successors(meta(child.parent?), |up| meta(up.parent?));
+            above.find(|up| match position {
+                Position::Absolute if up.style.position != 0 => true,
+                Position::Absolute | Position::Fixed => contains_fixed(up.kind, &up.style),
+                _ => true,
+            })
         })
         .any(|meta| {
             meta.kind == LayoutKind::TableCell
@@ -239,12 +238,10 @@ impl CoreLayoutDriver {
         })
     }
 
-    /// A box's display or position has changed, and with it what is nested in it.
+    /// A box's display or what it contains has changed, and with it what is nested in it.
     pub(crate) fn mark_nested_tables(&mut self) {
-        let Some(tables) = self.tables.as_deref() else {
-            return;
-        };
-        let formed = tables.formed.iter();
+        let tables = self.tables.as_deref();
+        let formed = tables.into_iter().flat_map(|tables| &tables.formed);
         let changed: Vec<_> = formed
             .filter(|(&table, formed)| formed.nested != self.is_nested(table))
             .map(|(&table, _)| table)
@@ -312,7 +309,7 @@ impl CoreLayoutDriver {
         let at = before.and_then(|b| list.iter().position(|&c| c == b));
         list.insert(at.unwrap_or(list.len()), id);
         self.mark_table_stale_for(parent);
-        true
+        self.table_context(parent).is_some() || self.table_of(parent).is_some()
     }
 
     pub(crate) fn table_on_style(&mut self, id: SlotId, kind: LayoutKind) {
@@ -693,7 +690,14 @@ impl CoreLayoutDriver {
             if self.tables.as_deref().is_none_or(|t| t.stale.is_empty()) {
                 return Ok(());
             }
+            if !cfg!(exact_grid_solver) {
+                return Err(CoreFault::InvalidPlan);
+            }
             let stale = core::mem::take(&mut self.tables_mut().stale);
+            // A table before the parts in it, whose rows' boxes it may still hold.
+            let mut stale = Vec::from_iter(stale);
+            let above = |&slot: &SlotId| self.nodes.find(&slot_key(slot))?.parent;
+            stale.sort_by_cached_key(|&slot| core::iter::successors(Some(slot), above).count());
             for table in stale {
                 self.make_table(table)?;
             }
@@ -903,4 +907,27 @@ impl CoreLayoutDriver {
 
 fn tracks_dom_children(kind: LayoutKind) -> bool {
     matches!(Part::of(kind), Some(Part::Table | Part::Group | Part::Row))
+}
+
+#[cfg(not(exact_grid_solver))]
+#[test]
+fn fixed_reader_table_guard() {
+    use exact_core::{layout_seam::Constraints, CoreSession, CoreVerdict, RefusalCause};
+    let mut core = CoreSession::new(1);
+    core.set_layout_factory(Some(crate::driver_block_without_inline));
+    let result = core.turn(|t| {
+        t.layout_node(
+            "",
+            None,
+            LayoutKind::Table,
+            Constraints::new(6400, 6400),
+            Default::default(),
+        )
+    });
+    assert_eq!(
+        result,
+        Err(CoreVerdict::Refused(RefusalCause::Fault(
+            CoreFault::InvalidPlan
+        )))
+    );
 }

@@ -1,3 +1,5 @@
+import SwiftUI
+
 class LabelScaleWindow: NSWindow {
   var testScale: CGFloat = 2
   override var backingScaleFactor: CGFloat { testScale }
@@ -59,6 +61,20 @@ extension ExactMacAppDelegate {
   @MainActor private func checkLabelMeasurements() {
     #if TEST_WORKER_ENGINE
       let worker = WorkerCoreTextMeasurer()
+      for weight: UInt32 in [425, 500, 501, 502, 600, 650] {
+        for slant: UInt32 in [0, 1] {
+          var style = ExactSceneResolvedStyle()
+          style.size = 13
+          style.weight = weight
+          style.slant = slant
+          let expected = resolveMacFont(size: 13, weight: weight, slant: slant, numeric: 0)
+          func advance(_ face: CTFont) -> Double {
+            let text = NSAttributedString(string: "Messages", attributes: [.font: face])
+            return CTLineGetTypographicBounds(CTLineCreateWithAttributedString(text), nil, nil, nil)
+          }
+          precondition(abs(advance(worker.resolveFont(style)) - advance(expected)) < 0.01)
+        }
+      }
     #endif
     let offer: CGFloat = 93.5
     let font = NSFont.systemFont(ofSize: 13)
@@ -327,6 +343,24 @@ extension ExactMacAppDelegate {
       guard let snapshot = host.snapshot, let bar = find("bar"), let title = find("title-0"),
         macCoreOffMain == expectsWorker
       else { fatalError("missing labels or worker") }
+      do {
+        guard let goal = host.views[find("goal")!] as? SceneTextView, let label = goal.label else {
+          fatalError("missing goal")
+        }
+        goal.updateLayer()
+        let value = heavy ? "100" : "99"
+        let face = resolveMacFont(size: 22, weight: heavy ? 700 : 400, slant: 0, numeric: 1)
+        let line = CTLineCreateWithAttributedString(
+          NSAttributedString(string: value, attributes: [.font: face]))
+        let width = ceil(CTLineGetTypographicBounds(line, nil, nil, nil) * scale) / scale
+        let baseline = goal.textLines(label, goal.readerText(label)).1.first!.y
+        guard let ink = macNumber(goal)?.digits, !ink.isAccessibilityElement(),
+          goal.isAccessibilityElement(), goal.accessibilityLabel() == "Goal \(value)",
+          goal.accessibilityValue() as? String == "Goal \(value)",
+          goal.frame.width == width, ink.rootView.text == value,
+          ink.rootView.font == Font(face), abs(ink.firstBaselineOffsetFromTop - baseline) < 1
+        else { fatalError("numeric text disagrees with the measured goal at \(value)") }
+      }
       for name in ["heading", "default-heading"] {
         let font = (host.views[find(name)!] as! SceneTextView).label!.font
         let bold = name == "heading" && heavy

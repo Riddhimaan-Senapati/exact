@@ -57,6 +57,38 @@ impl Expr {
         }
     }
 
+    /// The value of the other arm where the outcome of `test` decides it.
+    fn settled(test: &Rc<Self>, no: &Rc<Self>) -> Option<bool> {
+        if Rc::ptr_eq(test, no) {
+            return Some(false);
+        }
+        matches!(&**test, Self::Op(Opcode::Not, args) if Rc::ptr_eq(&args[0], no)).then_some(true)
+    }
+
+    /// Take the expressions that [`js`](Self::js) prints from `left`, or `None` once it is empty.
+    fn take(&self, left: &mut usize) -> Option<()> {
+        *left = left.checked_sub(1)?;
+        match self {
+            Self::Op(_, args)
+            | Self::Function(_, args)
+            | Self::ArithmeticFn(_, args)
+            | Self::All(args)
+            | Self::Fits(args)
+            | Self::CheckedConcat(args)
+            | Self::List(args) => args.iter().try_for_each(|arg| arg.take(left)),
+            Self::Choose(test, yes, no) => {
+                test.take(left)?;
+                yes.take(left)?;
+                match Self::settled(test, no) {
+                    Some(_) => Some(()),
+                    None => no.take(left),
+                }
+            }
+            Self::Option(Some(value)) => value.take(left),
+            _ => Some(()),
+        }
+    }
+
     pub fn slots(&self, into: &mut BTreeSet<u32>) {
         self.visit(&mut |expr| {
             if let Self::Slot(id) = expr {
@@ -67,6 +99,7 @@ impl Expr {
 
     pub fn helpers(&self, into: &mut Helpers) {
         self.visit(&mut |expr| match expr {
+            Self::Op(Opcode::CountScalars, _) => *into = into.with(expr::Helper::CountScalars),
             Self::Fits(_) => *into = into.with(expr::Helper::StringExtent),
             Self::CheckedConcat(_) => *into = into.with(expr::Helper::CheckedConcat),
             Self::Function(f, args) => {
@@ -84,6 +117,7 @@ impl Expr {
             Self::Op(Opcode::Add | Opcode::Sub | Opcode::Mul | Opcode::Div | Opcode::Rem, _) => {
                 true
             }
+            Self::Function(f, _) if crate::derive::may_be_nonfinite(*f) => true,
             Self::Op(_, args) | Self::Function(_, args) => args.iter().any(|arg| arg.arithmetic()),
             Self::Choose(_, yes, no) => yes.arithmetic() || no.arithmetic(),
             Self::Option(Some(value))
@@ -117,7 +151,8 @@ impl Expr {
                 args.iter().any(|v| bounded(v, limit))
                     && args.iter().all(|v| v.finite_by_construction())
             }
-            Self::Function(Stdlib::Length | Stdlib::IndexOf, _) => true,
+            Self::Op(Opcode::CountScalars, _)
+            | Self::Function(Stdlib::Length | Stdlib::IndexOf, _) => true,
             _ => false,
         }
     }
@@ -269,13 +304,9 @@ impl Expr {
             Self::Choose(test, yes, no) => {
                 // Contract's short-circuit operators keep the first operand
                 // in the other arm. Its outcome is already known there.
-                let other = if Rc::ptr_eq(test, no) {
-                    "false".into()
-                } else if matches!(&**test, Self::Op(Opcode::Not, args) if Rc::ptr_eq(&args[0], no))
-                {
-                    "true".into()
-                } else {
-                    js(no)
+                let other = match Self::settled(test, no) {
+                    Some(value) => value.to_string(),
+                    None => js(no),
                 };
                 expr::conditional(&js(test), &js(yes), &other)
             }
@@ -312,6 +343,17 @@ pub(crate) enum Stage {
 }
 
 impl Stage {
+    fn take(&self, left: &mut usize) -> Option<()> {
+        match self {
+            Self::Value(_, value) => value.take(left),
+            Self::Write(_) => Some(()),
+            Self::Branch(test, yes, no) => {
+                test.take(left)?;
+                yes.iter().chain(no).try_for_each(|stage| stage.take(left))
+            }
+        }
+    }
+
     pub(crate) fn dependencies(&self, slots: &mut BTreeSet<u32>) {
         match self {
             Self::Value(_, value) => value.slots(slots),
@@ -367,6 +409,26 @@ pub(crate) struct Body {
     pub temporaries: bool,
 }
 
+/// The most expressions to print for a body that reads derives or locals. Each read shares one
+/// tree and prints a copy, so a chain that reads the one before it twice doubles at each link.
+/// The script with turns holds each derive once.
+const PRINTED: usize = 1 << 12;
+pub(crate) const REPEATS: &str = "a long chain of derives needs the script with turns";
+
+impl Body {
+    fn repeats(&self) -> bool {
+        let mut left = PRINTED;
+        let left = &mut left;
+        let mut values = std::iter::once(&self.value)
+            .chain(self.writes.iter().map(|(_, value)| value))
+            .chain(self.checks.iter().map(Rc::as_ref));
+        let taken = values
+            .try_for_each(|value| value.take(left))
+            .and_then(|()| self.staging.iter().try_for_each(|stage| stage.take(left)));
+        taken.is_none()
+    }
+}
+
 #[derive(Default)]
 struct Lowering {
     used: BTreeMap<usize, usize>,
@@ -410,13 +472,25 @@ fn scalar_slot(plan: &Plan, id: u32) -> bool {
 
 fn callable(f: Stdlib) -> bool {
     use Stdlib::*;
-    let scalar = matches!(
-        f,
-        IsEmpty | StartsWith | EndsWith |
-        ToString | Trim | EscapeHtml | Length | IndexOf | Slice | Includes
-        // The runner rounds and compares as JavaScript's Math does.
-        | Floor | Ceil | Round | Max | Min
-    );
+    let scalar = expr::scalar_math(f)
+        || matches!(
+            f,
+            IsEmpty
+                | StartsWith
+                | EndsWith
+                | UtcOffsetAt
+                | TimestampAt
+                | ToString
+                | Trim
+                | EscapeHtml
+                | Length
+                | IndexOf
+                | Slice
+                | FirstGraphemes
+                | CanonicalLocale
+                | IsIdeographic
+                | Includes
+        );
     (scalar || f.localized()) && matches!(expr::function(f), Disposition::Lowered(_))
 }
 
@@ -426,7 +500,14 @@ fn live_call(f: Stdlib) -> bool {
     use Stdlib::*;
     matches!(
         f,
-        ToLowerCase | ToUpperCase | ReplaceAll | EncodeURIComponent | ToFixed
+        ToLowerCase
+            | ToUpperCase
+            | Normalize
+            | FoldAccents
+            | ReplaceAll
+            | EncodeURIComponent
+            | ToFixed
+            | FormatDecimal
     )
 }
 
@@ -474,6 +555,9 @@ fn known_refusal(plan: &Plan, i: &Instruction, live: bool) -> Option<String> {
         | Opcode::DropLocal
         | Opcode::Jump
         | Opcode::JumpIfFalse
+        | Opcode::JumpIfNone
+        | Opcode::Unwrap
+        | Opcode::Pop
         | Opcode::Return => None,
         op if expr::primitive_arity(op).is_some() => None,
         op => Some(format!("{op:?} lowering")),
@@ -578,6 +662,32 @@ fn operands(stack: &mut Args, count: usize) -> Checked<Args> {
     Ok(stack.split_off(start))
 }
 
+fn fixed_args(plan: &Plan, args: &Args) -> Option<Vec<Value>> {
+    args.iter()
+        .map(|arg| match arg.as_ref() {
+            Expr::Slot(id) if crate::bindings::fixed_slot(plan, *id) => {
+                crate::bindings::evaluate(plan, plan.slots[*id as usize].init)
+            }
+            Expr::Op(op, inputs) => expr::fold_values(plan, &fixed_args(plan, inputs)?, |asm| {
+                asm.simple(*op);
+            }),
+            _ => arg.known_value(),
+        })
+        .collect()
+}
+
+/// A zone lookup whose arguments cannot change.
+fn fixed_lookup(plan: &Plan, f: Stdlib, args: &Args) -> Option<Expr> {
+    let values = fixed_args(plan, args)?;
+    let Value::Option(value) = expr::fold_function(plan, f, &values)? else {
+        return None;
+    };
+    Some(Expr::Option(match value {
+        Some(n) => Some(Rc::new(Expr::Number(n.as_number()?))),
+        None => None,
+    }))
+}
+
 fn call(plan: &Plan, f: Stdlib, args: Args, checked: bool) -> Expr {
     // Keep the existing standalone spelling for scalar string conversion.
     if f != Stdlib::ToString {
@@ -615,7 +725,12 @@ fn lower_at(
     let ops = crate::plan::decode(plan, code).map_err(|e| format!("{e:?}"))?;
     let routed = plan.router.is_some();
     let checked = args.is_some() && !routed;
+    let mut skip_to = 0;
+    let mut skip_none = Vec::new();
     for (index, i) in ops.iter().enumerate() {
+        if i.pc < skip_to {
+            continue;
+        }
         while joins.last().is_some_and(|(end, ..)| *end == i.pc) {
             let (_, test, yes, prefix) = joins.pop().unwrap();
             frame.merge(&test, yes, prefix, i.pc, &mut ctx.used)?;
@@ -682,6 +797,27 @@ fn lower_at(
                 frame.locals.pop().ok_or("unbound local")?;
                 continue;
             }
+            // A fixed option selects one arm at publication, even in a changing label.
+            Opcode::JumpIfNone => {
+                match frame.stack.last().map(Rc::as_ref) {
+                    Some(Expr::Option(Some(_))) => skip_none.push(id as usize),
+                    Some(Expr::Option(None)) => skip_to = id as usize,
+                    _ => return Err("changing option needs the script with turns".into()),
+                }
+                continue;
+            }
+            Opcode::Unwrap => {
+                let subject = pop(&mut frame.stack)?;
+                let Expr::Option(Some(value)) = subject.as_ref() else {
+                    return Err("expected a fixed option payload".into());
+                };
+                frame.stack.push(value.clone());
+                continue;
+            }
+            Opcode::Pop => {
+                pop(&mut frame.stack)?;
+                continue;
+            }
             Opcode::JumpIfFalse => {
                 let test = pop(&mut frame.stack)?;
                 choices.push(Choice {
@@ -692,6 +828,14 @@ fn lower_at(
                 continue;
             }
             Opcode::Jump => {
+                if skip_none
+                    .last()
+                    .is_some_and(|pc| ops.get(index + 1).is_some_and(|i| i.pc == *pc))
+                {
+                    skip_none.pop();
+                    skip_to = id as usize;
+                    continue;
+                }
                 let choice = choices.pop().ok_or("Jump lowering (no conditional)")?;
                 if ops.get(index + 1).map(|next| next.pc) != Some(choice.other)
                     || id as usize <= choice.other
@@ -715,8 +859,12 @@ fn lower_at(
             Opcode::Call => {
                 let f = Stdlib::from_wire(id as u8).ok_or("unknown standard function")?;
                 let args = operands(&mut frame.stack, f.arity())?;
-                expr::check_format(f, |i| args[i].text())?;
-                call(plan, f, args, checked)
+                if matches!(f, Stdlib::UtcOffsetAt | Stdlib::TimestampAt) {
+                    fixed_lookup(plan, f, &args)
+                        .ok_or("changing offset needs the script with turns")?
+                } else {
+                    call(plan, f, args, checked)
+                }
             }
             Opcode::List => Expr::List(operands(&mut frame.stack, id as usize)?),
             Opcode::StoreSlot => {
@@ -730,6 +878,13 @@ fn lower_at(
                 continue;
             }
             Opcode::Return if index + 1 == ops.len() => break,
+            Opcode::CountScalars => {
+                let arg = pop(&mut frame.stack)?;
+                match arg.text() {
+                    Some(text) => Expr::Number(exact_core_eval::strings::scalar_length(text)),
+                    None => Expr::Op(i.op, vec![arg]),
+                }
+            }
             op => {
                 let arity = expr::primitive_arity(op).ok_or_else(|| format!("{op:?} lowering"))?;
                 let args = operands(&mut frame.stack, arity)?;
@@ -759,18 +914,22 @@ fn lower_at(
         }
         frame.stack.push(Rc::new(value));
     }
+    reject_if(!skip_none.is_empty(), "unclosed fixed option")?;
     let value = match (&frame.stack[..], &choices[..], &joins[..]) {
         ([v], [], []) => (**v).clone(),
         ([], [], []) if !writes.is_empty() => Expr::Unit,
         _ => return Err("one expression result required".into()),
     };
-    Ok(Body {
+    let body = Body {
         value,
         writes,
         checks: frame.checks,
         staging: frame.staging,
         temporaries: !ctx.used.is_empty(),
-    })
+    };
+    let shares = |i: &Instruction| matches!(i.op, Opcode::LoadDerive | Opcode::LoadLocal);
+    reject_if(ops.iter().any(shares) && body.repeats(), REPEATS)?;
+    Ok(body)
 }
 
 #[cfg(test)]

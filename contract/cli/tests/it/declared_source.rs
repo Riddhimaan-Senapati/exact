@@ -236,8 +236,31 @@ fn a_declaration_outside_the_root_file_is_refused() {
     )
     .unwrap();
     let error = contract::compile_path(&dir.join("app.contract")).unwrap_err();
-    std::fs::remove_dir_all(&dir).unwrap();
     assert_eq!(error.id, "contract-source-root", "{}", error.message);
+    std::fs::write(
+        dir.join("app.contract"),
+        "use Card, s from \"./card.contract\"\ncomponent App\n  resource n = s()\n  view\n    Card()\n",
+    )
+    .unwrap();
+    let error = contract::compile_path(&dir.join("app.contract")).unwrap_err();
+    assert_eq!(error.id, "contract-source-root", "{}", error.message);
+    assert!(error.message.contains("Move it to `app.contract`"));
+
+    // The remedy: the source in the root, called from a component without `use`.
+    let source = "source s() -> S:\n  url \"https://a.test/\"\n";
+    std::fs::write(dir.join("types.contract"), "type S = { n: number }\n").unwrap();
+    std::fs::write(
+        dir.join("app.contract"),
+        format!("use Card from \"./card.contract\"\nuse S from \"./types.contract\"\n{source}component App\n  view\n    Card()\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("card.contract"),
+        "component Card:\n  resource got = s()\n  view:\n    text `${got.n}`\n",
+    )
+    .unwrap();
+    contract::compile_path(&dir.join("app.contract")).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -246,7 +269,16 @@ fn a_declaration_formats_unchanged() {
         let source = APP.replace("  pointer", &format!("{line}  pointer"));
         assert_eq!(contract_syntax::fmt::format(&source).unwrap(), source);
     }
-    for name in ["échec", &"é".repeat(64), "two words"] {
+    let longest = format!("/{}", "a".repeat(127));
+    for name in [
+        "échec",
+        &"é".repeat(64),
+        "two words",
+        "/error/code",
+        "/errors/0/code",
+        "/a.b/c~1d/~01",
+        &longest,
+    ] {
         let app = APP.replace("  pointer", &format!("  refusal \"{name}\"\n  pointer"));
         let plan = contract::compile(&app).unwrap();
         let weather = plan.fetch_named("weather").unwrap();
@@ -368,6 +400,48 @@ component App:
 }
 
 #[test]
+fn only_a_declared_stream_reads_its_answer_as_an_option() {
+    let app = std::env::temp_dir().join(format!("exact-option-stream-{}", std::process::id()));
+    std::fs::create_dir_all(&app).unwrap();
+    let entry = app.join("app.contract");
+    let source = r#"source room(id: string) -> string:
+  url "https://requests.example/{id}"
+component App:
+  state id = "a"
+  resource event = room(id) as shape string?
+  action record():
+    id = "b"
+  view:
+    text (match event { case some(e) => e, case none => "none" })
+"#;
+    std::fs::write(&entry, source).unwrap();
+    let compile = |streams: &str| {
+        let manifest = format!(
+            r#"{{"name":"Rooms","app":{{"id":"dev.exact.rooms","name":"Rooms"}}{streams}}}"#
+        );
+        std::fs::write(app.join("app.json"), manifest).unwrap();
+        contract::compile_path_mapped_with_omissions(&entry, false).map(|_| ())
+    };
+    let errors = format!("{:?}", compile("").unwrap_err());
+    assert!(errors.contains("type-source-declared"), "{errors}");
+    let streams = r#","event_streams":{"event":{"on_event":"record"}}"#;
+    compile(streams).unwrap();
+    // An ordinary resource and a placeholder read one answer in the shape of the source.
+    let listed = "source list(id: string) -> string?:\n  url \"https://requests.example/list/{id}\"\ncomponent App:";
+    let source = source.replace("component App:", listed);
+    for ordinary in [
+        "resource once = room(\"a\") as shape string?",
+        "resource other = list(id) as shape string? else room(\"a\")",
+    ] {
+        let with = source.replace("  view:\n", &format!("  {ordinary}\n  view:\n"));
+        std::fs::write(&entry, with).unwrap();
+        let errors = format!("{:?}", compile(streams).unwrap_err());
+        assert!(errors.contains("type-source-declared"), "{errors}");
+    }
+    std::fs::remove_dir_all(&app).unwrap();
+}
+
+#[test]
 fn refusal_must_name_one_http_member_at_its_declaration() {
     let source = "source read() -> string:\n  url \"https://posts.example\"";
     let api = "api demo:\n  url \"https://posts.example\"";
@@ -375,7 +449,11 @@ fn refusal_must_name_one_http_member_at_its_declaration() {
     for declaration in [
         "refusal \"\"",
         "refusal \"reason\"",
-        "refusal \"/error\"",
+        "refusal \"/reason\"",
+        "refusal \"/error/~2\"",
+        "refusal \"/error~\"",
+        "refusal \"/a\u{7f}\"",
+        &format!("refusal \"/{}\"", "a".repeat(128)),
         "refusal \"data.error\"",
         "refusal \"a/b\"",
         "refusal \"   \"",
@@ -405,4 +483,144 @@ fn refusal_must_name_one_http_member_at_its_declaration() {
     let remote = source.replace("-> string", "as remote X3RS");
     assert!(refused(&format!("{api}\n  refusal none{app}")).contains("refusal"));
     assert!(refused(&format!("{remote}\n  refusal \"error\"{app}")).contains("refusal"));
+}
+
+/// LLP 1162.002: an `api` sets a limit for its sources, and each can replace or clear it.
+#[test]
+fn a_timeout_is_whole_milliseconds_that_a_source_can_override() {
+    let source = APP.replace("  pointer", "  timeout 20000\n  pointer");
+    assert_eq!(contract_syntax::fmt::format(&source).unwrap(), source);
+    let limit = |source: &str, name: &str| {
+        let plan = contract::compile(source).unwrap();
+        plan.request_timeout(plan.fetch_named(name).unwrap().source)
+    };
+    assert_eq!(limit(APP, "weather"), None, "no source has a limit unasked");
+    assert_eq!(limit(&source, "weather"), Some(20_000));
+    let api = |line: &str| {
+        format!(
+            "api demo:\n  url \"https://posts.example\"\n  timeout 20000\n  source read() -> string:\n    get \"/item\"{line}\ncomponent App:\n  resource item = demo.read()\n  view:\n    text item\n"
+        )
+    };
+    assert_eq!(limit(&api(""), "demo__read"), Some(20_000));
+    assert_eq!(limit(&api("\n    timeout 100"), "demo__read"), Some(100));
+    assert_eq!(limit(&api("\n    timeout none"), "demo__read"), None);
+    // A browser fires a longer timer at once (HTML, "timers").
+    let longest = "\n    timeout 99999999999";
+    assert_eq!(limit(&api(longest), "demo__read"), Some(i32::MAX as u32));
+    for line in ["99", "0", "1.5", "\"20s\"", "20 s", "soon", ""] {
+        let why = refused(&api(&format!("\n    timeout {line}")));
+        assert!(
+            why.contains("whole number of milliseconds"),
+            "{line}: {why}"
+        );
+    }
+    let why = refused(&api("").replacen("timeout 20000", "timeout none", 1));
+    assert!(
+        why.contains("Remove `timeout none` from the `api`"),
+        "{why}"
+    );
+    let twice = "timeout 20000\n  timeout 100";
+    let why = refused(&api("").replacen("timeout 20000", twice, 1));
+    assert!(why.contains("Keep only one `timeout` default"), "{why}");
+}
+
+/// A stream has no last byte, so it takes no limit, not even its `api`'s.
+#[test]
+fn an_event_stream_refuses_a_timeout() {
+    let app = std::env::temp_dir().join(format!("exact-timeout-stream-{}", std::process::id()));
+    std::fs::create_dir_all(&app).unwrap();
+    let entry = app.join("app.contract");
+    let source = r#"api posts:
+  url "https://requests.example"
+  timeout 20000
+  source changes() -> string:
+    get "/changes"
+component App:
+  state latest = ""
+  resource event = posts.changes()
+  action record():
+    latest = event
+  view:
+    text latest
+"#;
+    let manifest = r#"{"name":"Stream","app":{"id":"dev.exact.stream","name":"Stream"},"event_streams":{"event":{"on_event":"record"}}}"#;
+    std::fs::write(app.join("app.json"), manifest).unwrap();
+    std::fs::write(&entry, source).unwrap();
+    let compile = || contract::compile_path_mapped_with_omissions(&entry, false).map(|_| ());
+    let errors = format!("{:?}", compile().unwrap_err());
+    assert!(errors.contains("`timeout none`"), "{errors}");
+    assert!(errors.contains("idle_ms"), "{errors}");
+    let cleared = source.replace("\"/changes\"\n", "\"/changes\"\n    timeout none\n");
+    std::fs::write(&entry, cleared).unwrap();
+    compile().unwrap();
+    std::fs::remove_dir_all(&app).unwrap();
+}
+
+const PICTURE: &str = r#"source thumb(id: string, token: string) -> Image
+  url "https://photos.example.test/{id}"
+  header "Authorization" "Bearer {token}"
+
+component App
+  resource picture = thumb("a", "t")
+  view
+    image picture.src alt="Photo" width=60 height=60
+"#;
+
+/// LLP 1162.003.
+#[test]
+fn a_source_that_answers_an_image_reads_a_picture() {
+    let plan = contract::compile(PICTURE).unwrap();
+    let row = plan.fetch_named("thumb").unwrap();
+    assert!(plan.answers_picture(row));
+    let headers: Vec<_> = plan.fetch_parts(row.headers).collect();
+    assert_eq!(
+        headers,
+        [("Authorization", "Bearer {token}"), ("Accept", "image/*")]
+    );
+    // An app's own type of that name is JSON.
+    let own = format!("type Image = {{ src: string }}\n{PICTURE}");
+    assert!(!contract::compile(&own).unwrap().has_pictures());
+
+    let resource = "resource picture = thumb(\"a\", \"t\")";
+    for (from, to, expected) in [
+        ("-> Image", "-> Image[]", "one picture"),
+        ("-> Image", "-> Image?", "one picture"),
+        ("-> Image", "-> Image\n  pointer \"/a\"", "Remove `pointer`"),
+        ("-> Image", "-> Image\n  live", "Remove `live`"),
+        (
+            resource,
+            "resource picture = thumb(\"a\", \"t\") keep",
+            "Remove `keep`",
+        ),
+        (
+            resource,
+            "resource picture = thumb(\"a\", \"t\")\n  mutation sent as shape Image\n  action go\n    send sent = thumb(\"a\", \"t\")",
+            "only a resource can hold",
+        ),
+    ] {
+        let app = PICTURE.replace(from, to);
+        let app = app.replace("image picture.src alt=\"Photo\" width=60 height=60", "text \"\"");
+        let why = refused(&app);
+        assert!(why.contains(expected), "{to}: {why}");
+    }
+}
+
+#[test]
+fn a_host_that_cannot_show_the_picture_of_a_source_refuses_it() {
+    let path = std::path::Path::new("app.contract");
+    let (plan, map) = contract::compile_path_source_mapped(path, PICTURE).unwrap();
+    for host in ["web", "ios", "macos"] {
+        contract::check_plan_target(&plan, host, Some(&map), path).unwrap();
+    }
+    for host in ["android", "linux", "windows"] {
+        for map in [Some(&map), None] {
+            let errors = contract::check_plan_target(&plan, host, map, path).unwrap_err();
+            let refusal = format!("{errors:?}");
+            assert!(refusal.contains("source-image-target"), "{refusal}");
+            assert!(
+                refusal.contains(&format!("`{host}` cannot show")),
+                "{refusal}"
+            );
+        }
+    }
 }

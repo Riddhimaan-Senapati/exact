@@ -6,6 +6,21 @@ import UIKit
   fileprivate var columns: [ObjectIdentifier: SidebarColumn] = [:]
 }
 
+// A window item wraps one complete section. A spacer has no children.
+@MainActor private func groupedSections(_ scene: Snapshot, _ scroll: UInt32) -> [UInt32] {
+  scene.children(scroll).map { child in
+    scene.role(child) == .listitem ? scene.children(child).first ?? child : child
+  }
+}
+
+@available(iOS 26.0, *)
+@MainActor func sidebarSelectionState(_ row: UIView) -> UICellConfigurationState {
+  let traits = row.traitCollection.modifyingTraits { $0.listEnvironment = .sidebar }
+  var state = UICellConfigurationState(traitCollection: traits)
+  state.isSelected = true
+  return state
+}
+
 @MainActor private final class SidebarColumn {
   weak var primary: UINavigationController?
   weak var detail: UINavigationController?
@@ -19,6 +34,7 @@ import UIKit
   var cards = Set<UInt32>()
   private var disclosures: [UInt32: UIView] = [:]
   private var highlight: UIView?
+  private var count = SidebarCount()
   private var addedTrait = false
 
   func mount(_ next: UIView?) {
@@ -44,10 +60,7 @@ import UIKit
     guard #available(iOS 26.0, *), let row else { return }
     addedTrait = !row.accessibilityTraits.contains(.selected)
     row.accessibilityTraits.insert(.selected)
-    let traits = row.traitCollection.modifyingTraits { $0.listEnvironment = .sidebar }
-    var state = UICellConfigurationState(traitCollection: traits)
-    state.isSelected = true
-    let config = UIBackgroundConfiguration.listCell().updated(for: state)
+    let config = UIBackgroundConfiguration.listCell().updated(for: sidebarSelectionState(row))
     let plate = UIView(frame: row.bounds)
     plate.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     plate.isUserInteractionEnabled = false
@@ -76,7 +89,7 @@ import UIKit
       stringBytes { exact_snapshot_side_text(scene.raw, SceneTable.entry.rawValue, visit, $0) }
     }
     if scroll != 0 {
-      for section in scene.children(scroll) {
+      for section in groupedSections(scene, scroll) {
         for card in scene.children(section) {
           for id in scene.children(card) {
             guard let site: ExactSceneSite = scene.row(id, .site), site.grouped_edges & 1 != 0
@@ -84,6 +97,7 @@ import UIKit
               continue
             }
             cards.insert(card)
+            let id = SidebarCount.link(scene, id)
             guard let href: ExactSceneHref = scene.row(id, .href), href.external == 0 else {
               continue
             }
@@ -98,7 +112,7 @@ import UIKit
             let children = scene.children(id)
             if children.count > 1, let tail = children.last,
               let child = scene.node(tail), groupedSymbol(scene, child),
-              host.currentImageSource(scene, tail) == "chevron.forward",
+              plainSymbol(host.currentImageSource(scene, tail)) == "chevron.forward",
               let arrow = host.views[tail], !arrow.isHidden || disclosures[tail] === arrow
             {
               arrows[tail] = arrow
@@ -110,7 +124,9 @@ import UIKit
     for (id, view) in disclosures where arrows[id] !== view { view.isHidden = false }
     for view in arrows.values where !view.isHidden { view.isHidden = true }
     disclosures = arrows
-    select(matches.count == 1 ? host.views[matches[0]] : nil)
+    let selected = matches.count == 1 ? matches.first : nil
+    count.select(host, scene, selected)
+    select(selected.flatMap { host.views[$0] })
     mount(cards.isEmpty ? nil : next)
     if !cards.isEmpty, let chrome, let next {
       fills = cards
@@ -161,7 +177,7 @@ import UIKit
   guard force || lists.inspectorScroll != scroll else { return }
   var cards = Set<UInt32>()
   if scroll != 0, let scene = host.snapshot {
-    for section in scene.children(scroll) {
+    for section in groupedSections(scene, scroll) {
       for card in scene.children(section) {
         if scene.children(card).contains(where: { row in
           guard let site: ExactSceneSite = scene.row(row, .site) else { return false }
@@ -188,6 +204,7 @@ import UIKit
 }
 
 @MainActor func resetInspectorCard(_ host: SessionView, _ id: UInt32, _ view: UIView) {
+  SidebarCount.reset(view)
   if let plate = host.groupedLines.sidebars.inspectorCards[id], plate.superview === view {
     plate.removeFromSuperview()
   }

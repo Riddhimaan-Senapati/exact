@@ -19,6 +19,7 @@ mod carrier;
 #[cfg(test)]
 mod control_session_tests;
 mod design;
+mod drag;
 mod edit;
 mod pool;
 mod releases;
@@ -45,7 +46,8 @@ pub struct Ios {
     kept_publications: Vec<KeptPublication>,
     restored_capabilities: BTreeMap<Ticket, (CapabilityInfo, CapabilityInfo)>,
     compiler_inputs: edit::CompilerInputs,
-    source: Option<String>,
+    /// The text of each captured Contract file that an edit changed.
+    sources: edit::Texts,
     design: Option<String>,
     pid: i32,
     stream: Option<BufReader<UnixStream>>,
@@ -279,7 +281,7 @@ impl Ios {
             kept_publications: vec![],
             restored_capabilities: BTreeMap::new(),
             compiler_inputs,
-            source: None,
+            sources: vec![],
             design: None,
             pid: 0,
             stream: None,
@@ -662,6 +664,11 @@ impl Host for Ios {
                         "Close the live iOS host and reopen without --live.",
                     ))
                 }
+                _ if record.needs_live_host() && !self.live => Err(Box::new(Diagnostic::new(
+                    ids::SESSION_REFUSED,
+                    "Use `exact open ios / --live` before recording or dragging.",
+                ))),
+                Record::FinishDrag => Err(refused("Only the iOS driver can finish a drag.")),
                 Record::Build => self.why_build(),
                 Record::Relaunch => self.relaunch().map_err(refused),
                 Record::ReplayDrafts => {

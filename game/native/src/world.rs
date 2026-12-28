@@ -210,6 +210,11 @@ pub enum Shown {
 
 /// Where the world presents: a window, an offscreen target, or a test's double.
 pub trait Display {
+    /// Picture format to select before registering a live world's producers.
+    fn target_format(&self) -> exact_gpu_device::Format {
+        exact_gpu_device::Format::Rgba8Unorm
+    }
+
     fn show(&mut self, frame: Frame, read: bool) -> Result<Shown, String>;
     /// The submitting session can identify a producer if compilation fails.
     fn show_for(
@@ -219,6 +224,10 @@ pub trait Display {
         _session: Option<&Session>,
     ) -> Result<Shown, String> {
         self.show(frame, read)
+    }
+    /// The last frame shown, for its storage: the next frame is written in it.
+    fn spent(&mut self) -> Option<Frame> {
+        None
     }
     /// Whether a frame may be shown: not while a lost surface is made again.
     /// Refuses when it cannot be.
@@ -261,6 +270,10 @@ pub trait Display {
     /// on each call without waiting for outstanding queries.
     fn pass_times(&mut self) -> Option<held::PassTimes<'_>> {
         None
+    }
+    /// Time spent polling a full timestamp pool before a held draw.
+    fn wait_for_gpu_slot(&mut self) -> Result<Duration, String> {
+        Ok(Duration::ZERO)
     }
     /// The adapter and the surface, for a report.
     fn describe(&self) -> String;
@@ -842,6 +855,9 @@ impl World {
             kept.extend(encoded);
         }
         let shown = self.display.show_for(frame, read, Some(&self.session))?;
+        if let Some(frame) = self.display.spent() {
+            self.session.reuse(frame);
+        }
         self.observe(&shown, true)?;
         if let (Shown::Lost(generation), false) = (&shown, self.is(Seed::RebuildSkipped)) {
             self.session.rebuild(*generation)?;

@@ -1,9 +1,31 @@
 import AppKit
+import CoreSpotlight
 import CoreText
 import Foundation
 
+private let menuGlyphs = DispatchSemaphore(value: 0)
+
+func CTFontDrawGlyphs(
+  _ font: CTFont, _ glyph: UnsafePointer<CGGlyph>, _ origin: UnsafePointer<CGPoint>,
+  _ count: Int, _ context: CGContext
+) {
+  precondition(!Thread.isMainThread && count == 1 && glyph.pointee != 0)
+  CoreText.CTFontDrawGlyphs(font, glyph, origin, count, context)
+  let weights = Thread.current.threadDictionary
+  let weight = (CTFontCopyTraits(font) as NSDictionary)[kCTFontWeightTrait] as! NSNumber
+  var drawn = weights["drawn"] as? Set<NSNumber> ?? []
+  drawn.insert(weight)
+  weights["drawn"] = drawn
+  if drawn.count == 3 { menuGlyphs.signal() }
+}
+
 // Exercises the launch order in `App.swift`.
 let macAccessory = false
+let macAutomatic = false
+extension ExactMacAppDelegate {
+  func watchMacActivation() { fatalError() }
+  func updateMacActivation() { fatalError() }
+}
 let macosHasHiddenTitle = false
 let macosHasWindowBackground = false
 let macosUsesOrigin = false
@@ -12,10 +34,15 @@ let macOpensStore = false
 let readsWindowContent = false
 let readsScreen = false
 let readsNativeChain = false
+let readsFullscreen = false
 let readsScreenReader = false
+let readsColorScheme = true
+extension WindowSource { func followDisplay() {} }
 let readsAuxiliary = false
 let macosHasScroll = false
 let macosHasTypography = false
+let macosHasMiddleEllipsis = false
+let macosHasInlinePills = false
 
 private enum FirstSave: ExactQuitDelay {
   static func launch() -> () -> Void { {} }
@@ -60,16 +87,31 @@ struct ExactSceneMeasureRun {
   var style = ExactSceneTextStyle()
   var text_offset: UInt32 = 0, text_count: UInt32 = 0
 }
+typealias ExactSceneResolvedStyle = ExactSceneTextStyle
 struct ExactSceneMeasureParagraph {
   var strut = ExactSceneTextStyle()
-  var whitespace: UInt32 = 0, clamp: UInt32 = 0, box_trim: UInt32 = 0, wrap: UInt32 = 0
+  var whitespace: UInt32 = 0, clamp: UInt32 = 0, box_trim: UInt32 = 0, wrap: UInt32 = 0,
+    field: UInt32 = 0
 }
+struct MacSmoothing: Hashable { func apply(to _: CGContext?) {} }
+struct TextLanguage: Hashable {}
 struct MacInlineRuns: Hashable {
   static let enabled = false
   var joined: String? { nil }
+  var hasPills: Bool { false }
   func attributed(_ style: NSParagraphStyle, _ fallback: Any, _ dark: Bool) -> NSAttributedString? {
     nil
   }
+}
+extension SceneTextView {
+  func drawPills(
+    _: MacLabel, _: NSAttributedString, _: [CTLine], _: [CGPoint], shortened: Bool, height: CGFloat,
+    dark: Bool, in: CGContext
+  ) {}
+}
+struct MacInlineToolTips {
+  func textChanged(_ view: SceneTextView) {}
+  func sync(_ view: SceneTextView) {}
 }
 struct MacInlineHits {
   func link(in view: SceneTextView, at point: NSPoint) -> SceneLinkTextView? { nil }
@@ -86,6 +128,7 @@ struct ExactScenePaint {}
   static func reader(_ view: SceneTextView) -> NSTextView? { nil }
   static func display(_ reader: NSTextView, _ text: NSAttributedString) {}
 }
+func appContextTextHit(_ text: SceneTextView, _ point: NSPoint) -> Bool { false }
 protocol MacBorderSurface: NSView {}
 extension MacBorderSurface {
   func applySurfacePaint(_ paint: ExactScenePaint?, dark: Bool, clampRadius: Bool = false) {}
@@ -94,7 +137,9 @@ protocol MacAccessibilityLeaf: NSView {}
 class SceneIdentifiedView: NSView {
   var axIdentifier = ""
   var acceptsWheel = false
+  func padHit(_ point: NSPoint) -> NSView? { nil }
 }
+typealias MacLinkControl = SceneControlView
 class SceneControlView: NSView {
   init(nodeId: UInt32, frame: NSRect = .zero) { super.init(frame: frame) }
   @available(*, unavailable)
@@ -107,7 +152,7 @@ class MacTextBox: SceneBitmapView {
   static func trim(
     _ m: inout ExactSceneMetrics, _ f: CTFrame, _ h: CGFloat, _ lh: CGFloat?, _ c: Int
   ) {}
-  func sizeTrimInk(_ lines: [CTLine], _ limit: Int) {}
+  func sizeTrimInk(_ lines: [CTLine], _ limit: Int, pills: Bool) {}
 }
 func macTextDecoration(_ decoration: UInt32) -> [NSAttributedString.Key: Any] { [:] }
 func macPaintMatches(_ a: ExactScenePaint, _ b: ExactScenePaint) -> Bool { true }
@@ -136,12 +181,14 @@ func macBitmapContext(_ width: Int, _ height: Int, _ scale: CGFloat, _ space: CG
 @MainActor func openingViewportCover(_ raw: UnsafeMutableRawPointer) -> Bool { false }
 @MainActor func exact_session_viewport_cover(_ raw: UnsafeMutableRawPointer) -> Bool { false }
 @MainActor func refreshNavigationInsets(_ view: SessionView) {}
+@MainActor func installMacDocuments() {}
 @MainActor func installMacDocumentCommands() {}
 @MainActor func addMacServices(to menu: NSMenu) {}
 @MainActor func identifyMacMenu(_ item: NSMenuItem, _ name: String) {}
 typealias AppMenuBar = NSMenu
 func macMenuTitle(_ name: String) -> String { name }
 func macAppMenuTitle(_ verb: String) -> String { verb }
+@MainActor func addMacListDelete(to menu: NSMenu) {}
 @MainActor func addMacPlainPaste(to menu: NSMenu) {
   let paste = menu.addItem(
     withTitle: "Paste and Match Style", action: #selector(NSTextView.pasteAsPlainText(_:)),
@@ -168,11 +215,13 @@ func loadBundledPlan(_ data: NSData) -> NSData? { data }
   _ raw: UnsafeMutableRawPointer, _ width: Float, _ height: Float, _ font: Float,
   _ insets: ExactSafeAreaInsets, _ hasContent: Bool, _ content: ExactSafeAreaInsets,
   _ hasScreen: Bool, _ screen: ExactSafeAreaInsets, _ frames: UnsafePointer<ExactWindowFrames>?,
-  _ hasScheme: Bool, _ dark: Bool, _ hasReader: Bool, _ reader: Bool
+  _ hasScheme: Bool, _ dark: Bool, _ hasReader: Bool, _ reader: Bool,
+  _ fullscreen: Bool, _ display: UInt32
 ) -> Int32 { 1 }
 
 final class ExactWindow: NSWindow {
   weak var sessionView: SessionView?
+  let restored: NSRect? = nil
 
   override func layoutIfNeeded() {
     lifecycleEvents.append("layout")
@@ -184,6 +233,11 @@ final class ExactWindow: NSWindow {
     super.displayIfNeeded()
   }
 
+  override var isMiniaturized: Bool {
+    lifecycleEvents.first == "minimize" && !lifecycleEvents.contains("restore")
+  }
+  override func deminiaturize(_ sender: Any?) { lifecycleEvents.append("restore") }
+
   override func makeKeyAndOrderFront(_ sender: Any?) {
     lifecycleEvents.append("show")
     // Stay offscreen in tests; do not activate or flash on screen.
@@ -191,6 +245,7 @@ final class ExactWindow: NSWindow {
 }
 
 final class SessionView: NSView {
+  let firstFrameTime: Double? = nil
   let viewport = AppViewport()
   let pageZoom = MacPageZoom()
   func updateWindowTextScale() {}
@@ -202,6 +257,9 @@ final class SessionView: NSView {
     planData: Data, startURL: String, frame: NSRect, appHandle: UnsafeMutableRawPointer?,
     sessionId: UInt64, isPrimary: Bool, rooted: Bool
   ) {
+    if CommandLine.arguments.contains("--spotlight") { precondition(startURL == "/article/7") }
+    // A rooted window starts with one tab.
+    precondition(isPrimary && !rooted, "the first window has only the tab it opened at")
     super.init(frame: frame)
   }
 
@@ -217,6 +275,16 @@ final class SessionView: NSView {
   func teardownForTermination() {}
 }
 
+@MainActor func appSpotlightRoute(_ id: String) -> String {
+  lifecycleEvents.append(id)
+  return id == "a:7/notes?x=%20#café" ? "/article/7" : "/"
+}
+
+@MainActor func openMacProtocol(_ app: ExactMacAppDelegate, _ route: String) {
+  precondition(app.started)
+  lifecycleEvents.append(route)
+}
+
 extension ExactMacAppDelegate {
   @MainActor func runLaunchChecks() {
     let args = ProcessInfo.processInfo.arguments
@@ -229,12 +297,26 @@ extension ExactMacAppDelegate {
       precondition(parts.quitDelay == 0)
       exit(0)
     }
-    let waits = args.contains("--waits")
+    precondition(menuGlyphs.wait(timeout: .now() + 30) == .success, "missing menu glyph")
+    let spotlight = args.contains("--spotlight")
+    let waits = args.contains("--waits") || spotlight
+    let saved = "a:7/notes?x=%20#café"
+    func send(_ id: Any, type: String = CSSearchableItemActionType) -> Bool {
+      let activity = NSUserActivity(activityType: type)
+      activity.userInfo = [CSSearchableItemActivityIdentifier: id]
+      let delegate: NSApplicationDelegate = self
+      return delegate.application!(NSApp, continue: activity) { _ in fatalError() }
+    }
 
     applicationWillFinishLaunching(
       Notification(name: NSApplication.willFinishLaunchingNotification))
     if waits {
-      precondition(!started, "an app that opens links or documents started before they arrive")
+      precondition(!started, "the session started before its opening event arrived")
+      if spotlight {
+        precondition(!send(saved, type: "other") && !send(17))
+        precondition(send(saved) && started)
+        precondition(lifecycleEvents.filter { $0 == saved }.count == 1)
+      }
       applicationDidFinishLaunching(
         Notification(name: NSApplication.didFinishLaunchingNotification))
     }
@@ -249,6 +331,14 @@ extension ExactMacAppDelegate {
       firstStart != nil && firstLayout != nil && firstDraw != nil && firstShow != nil
         && firstStart! < firstLayout! && firstLayout! < firstDraw! && firstDraw! < firstShow!,
       "wrong launch order: \(lifecycleEvents)")
+    if spotlight {
+      lifecycleEvents = ["minimize"]
+      precondition(send("deleted") && send(saved))
+      precondition(
+        lifecycleEvents == [
+          "minimize", "deleted", "/", "restore", "show", saved, "/article/7", "show",
+        ], "\(lifecycleEvents)")
+    }
     exit(0)
   }
 }

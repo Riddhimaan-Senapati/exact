@@ -14,6 +14,14 @@ pub struct Contrast {
     pub highlight_text: u32,
 }
 
+impl Contrast {
+    /// Text keeps the role of a link. Any other text has the one text colour.
+    fn text_role(self, role: exact_scene::ColourRole) -> Option<u32> {
+        use exact_scene::ColourRole::{Link, LinkText};
+        matches!(role, Link | LinkText).then_some(self.link)
+    }
+}
+
 /// A part of a control that the painter colours itself.
 #[derive(Clone, Copy)]
 pub enum Tone {
@@ -29,11 +37,15 @@ pub enum Tone {
 pub struct Palette {
     pub(crate) dark: bool,
     pub(crate) styled: bool,
+    /// The app has a window of the desktop, not the basic panel.
+    pub(crate) window: bool,
     pub(crate) accent: Option<[u32; 2]>,
     pub(crate) caret: Option<[u32; 2]>,
     pub(crate) system_accent: Option<u32>,
     #[cfg(feature = "contrast")]
     pub(crate) contrast: Option<Contrast>,
+    #[cfg(feature = "clear-ground")]
+    pub(crate) clear: bool,
 }
 
 /// A control with the host's look shows the focus in reverse, not with a ring.
@@ -42,6 +54,15 @@ pub(super) const REVERSED: bool = !cfg!(feature = "contrast");
 impl Palette {
     pub fn canvas(self) -> u32 {
         self.role(exact_scene::ColourRole::Canvas).unwrap()
+    }
+
+    /// What a frame shows where the page paints nothing.
+    pub(super) fn ground(self) -> u32 {
+        #[cfg(feature = "clear-ground")]
+        if self.clear {
+            return 0;
+        }
+        self.canvas()
     }
 
     pub(crate) fn canvas_text(self) -> u32 {
@@ -54,7 +75,7 @@ impl Palette {
         companion: &TerminalCompanion,
         node: Option<u32>,
     ) -> Self {
-        if companion.scopes.is_empty() {
+        if companion.scopes.is_none() {
             return self;
         }
         let path: Vec<_> = std::iter::successors(node, |&id| scene.parent(id)).collect();
@@ -65,7 +86,7 @@ impl Palette {
 
     pub fn enter(mut self, companion: &TerminalCompanion, node: u32) -> Self {
         use exact_core_plan::paint::ScopeColor;
-        let Some(scope) = companion.scopes.get(&node) else {
+        let Some(scope) = companion.colour_scope(node) else {
             return self;
         };
         if let Some(dark) = scope.dark {
@@ -92,6 +113,28 @@ impl Palette {
         return self.contrast;
         #[cfg(not(feature = "contrast"))]
         None
+    }
+
+    /// High contrast draws what is in a disabled box in the colour of a disabled control.
+    #[cfg(feature = "contrast")]
+    pub(super) fn quiet(mut self) -> Self {
+        if let Some(c) = &mut self.contrast {
+            (c.text, c.link) = (c.disabled, c.disabled);
+        }
+        self
+    }
+
+    /// How opaque `node` is over a `parent` of that alpha. High contrast has a colour for what is
+    /// disabled, so nothing fades for it.
+    pub(super) fn opacity(
+        self,
+        parent: u32,
+        node: &exact_scene::Node,
+        meta: Option<&TerminalNodeMeta>,
+    ) -> u32 {
+        let (own, styled) = meta.map_or((1.0, false), |m| (m.opacity, m.disabled_styled));
+        let styled = styled || self.contrast().is_some();
+        (parent as f32 * node.drawn_opacity(own, styled).clamp(0.0, 1.0)).round() as u32
     }
 
     /// The colour of a control's part. `pair` holds the light and the dark one.
@@ -141,6 +184,21 @@ impl Palette {
         pair[usize::from(self.dark)]
     }
 
+    /// The colour that fills a picture's shape. High contrast shows a tint in the colour
+    /// that it gives to text, and leaves a transparent one transparent.
+    pub(crate) fn tint(self, pair: Option<[u32; 2]>, role: Option<u8>) -> Option<u32> {
+        let role = role.and_then(|id| exact_scene::ColourRole::of(id.into()));
+        let light_or_dark = |pair| self.pick(pair);
+        let accent = self.accent.map(light_or_dark);
+        let own = pair
+            .map(light_or_dark)
+            .or_else(|| TerminalCompanion::neutral_role(role?, self.dark, accent))?;
+        Some(match self.contrast() {
+            Some(c) if own & 255 != 0 => role.and_then(|r| c.text_role(r)).unwrap_or(c.text),
+            _ => own,
+        })
+    }
+
     // Scene role indices are one-based. A literal color has no role.
     pub fn role(self, role: exact_scene::ColourRole) -> Option<u32> {
         if let Some(c) = self.contrast() {
@@ -163,9 +221,7 @@ impl Palette {
 
     pub fn text_ink(self, scene: &Snapshot, id: u32) -> Option<u32> {
         if let Some(c) = self.contrast() {
-            use exact_scene::ColourRole::{Link, LinkText};
-            let (row, _) = scene.row::<exact_scene::ColourRoles>(id)?;
-            return matches!(row.text, Link | LinkText).then_some(c.link);
+            return c.text_role(scene.row::<exact_scene::ColourRoles>(id)?.0.text);
         }
         scene
             .row::<exact_scene::ColourRoles>(id)
@@ -175,6 +231,34 @@ impl Palette {
                     .row::<TextColour>(id)
                     .map(|(r, _)| self.pick([r.light, r.dark]))
             })
+    }
+
+    /// The lines of a text that show, and the colours in RGBA order of those that have their own.
+    #[cfg(any(feature = "frames", feature = "desktop"))]
+    pub fn text_lines(
+        self,
+        scene: &Snapshot,
+        id: u32,
+        mut lines: u8,
+    ) -> (u8, Option<[Option<u32>; 2]>) {
+        // The table is empty in an app that colours no line.
+        let row = scene.row::<exact_scene::TextLineInk>(id);
+        let Some((own, _)) = row.filter(|_| self.contrast().is_none()) else {
+            return (lines, None);
+        };
+        let pairs = [
+            [own.underline_light, own.underline_dark],
+            [own.through_light, own.through_dark],
+        ];
+        let mut inks = [None; 2];
+        for (i, pair) in pairs.into_iter().enumerate() {
+            if own.lines & (1 << i) != 0 {
+                let ink = self.pick(pair);
+                inks[i] = Some(ink);
+                lines &= !(u8::from(ink & 255 == 0) << i);
+            }
+        }
+        (lines, Some(inks))
     }
 
     pub fn box_paint(self, scene: &Snapshot, id: u32) -> Option<Paint> {

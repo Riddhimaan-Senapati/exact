@@ -72,6 +72,34 @@ struct Trace {
     marked: Option<String>,
     automatic: bool,
 }
+/// A rewrite keeps a selection beside the text around it. Only the part between the common start and
+/// end of the two texts changes. A selection that overlaps that part becomes a caret at its own end,
+/// or after the replacement if it ended inside.
+fn kept_selection(old: &str, new: &str, selection: &Json) -> Json {
+    let (old, new) = (
+        old.encode_utf16().collect::<Vec<_>>(),
+        new.encode_utf16().collect::<Vec<_>>(),
+    );
+    let start = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let tail = old[start..]
+        .iter()
+        .rev()
+        .zip(new[start..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let (from, to) = (old.len() - tail, new.len() - tail);
+    let [first, last] = [0, 1].map(|end| selection[end].as_u64().unwrap() as usize);
+    if last <= start {
+        return selection.clone();
+    }
+    let past = to + last.saturating_sub(from);
+    if first >= from {
+        json!([to + first - from, past, selection[2]])
+    } else {
+        json!([past, past, "forward"])
+    }
+}
+
 impl Trace {
     fn frame(&mut self, verdict: &str, delivery: Option<Json>) {
         if self.automatic && !self.hidden {
@@ -183,9 +211,8 @@ impl Trace {
             .unwrap()
             .to_owned();
         if value != self.input {
-            let end = value.encode_utf16().count();
+            self.selection = kept_selection(&self.input, &value, &self.selection);
             self.input = value;
-            self.selection = json!([end, end, "none"]);
         }
         self.steps
             .push(json!({"action":"press","id":match name {"assign0"=>"assign",_=>name}}));

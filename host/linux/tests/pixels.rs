@@ -63,6 +63,81 @@ fn painted(source: &str, size: (u32, u32)) -> Frame {
 }
 
 #[test]
+fn seeded_a_disabled_box_fades_unless_its_author_drew_that_state() {
+    let plan = contract::compile(
+        r##"component App:
+  state off = true
+  action turn:
+    off = !off
+  view:
+    column align-items="start" background-color="#ffffff":
+      button aria-label="Box" press=turn background-color="#0000ff" width=40 height=20 testId="turn"
+      button aria-label="Box" press=turn disabled=off background-color="#0000ff" width=40 height=20 testId="plain"
+      button aria-label="Box" press=turn disabled=off background-color=(off ? "#00ff00" : "#0000ff") width=40 height=20 testId="styled"
+      button aria-label="Box" press=turn disabled=off opacity=1 background-color="#0000ff" width=40 height=20 testId="full"
+      fieldset disabled=off:
+        button aria-label="Box" press=turn background-color="#0000ff" width=40 height=20 testId="grouped"
+"##,
+    )
+    .unwrap();
+    let mut host: Host = Host::boot(plan, "/", (), (), (100, 120)).unwrap();
+    let mut shown = || {
+        let frame = host.frame().unwrap().clone();
+        let rows = [10, 30, 50, 70, 90].map(|y| frame.pixel(20, y).unwrap() & 0xffffff);
+        host.press(host.find("turn").unwrap()).unwrap();
+        rows
+    };
+    // 45% of the box over the white ground.
+    let (faded, blue) = (0x8c8cff, 0x0000ff);
+    assert_eq!(shown(), [blue, faded, 0x00ff00, blue, faded]);
+    assert_eq!(shown(), [blue; 5]);
+    assert_eq!(shown(), [blue, faded, 0x00ff00, blue, faded]);
+}
+
+#[test]
+fn a_plain_button_draws_the_same_caption_in_both_directions() {
+    let drawn = |button: &str, direction: &str| {
+        let source = format!(
+            r#"component App:
+  state saved = false
+  action save:
+    saved = true
+  view:
+    column direction="{direction}":
+      {button}
+"#
+        );
+        let frame = painted(&source, (120, 40));
+        let row = |y| (0..120).map(move |x| (x, y));
+        let pixels = (0..40).flat_map(row).map(|(x, y)| frame.pixel(x, y));
+        pixels.collect::<Vec<_>>()
+    };
+    let plain = r#"button "Save" press=save width=120"#;
+    assert_eq!(drawn(plain, "rtl"), drawn(plain, "ltr"));
+    let start = r#"button "Save" press=save width=120 text-align="start" appearance="none""#;
+    assert_ne!(drawn(start, "rtl"), drawn(start, "ltr"));
+}
+
+#[test]
+fn a_right_to_left_progress_bar_fills_from_the_right() {
+    let bar = |direction: &str| {
+        let page = format!(
+            r#"component App:
+  view:
+    column direction="{direction}":
+      progress value=0.25 aria-label="Load" width=100 height=20
+"#
+        );
+        let frame = painted(&page, (100, 20));
+        (0..100).map(|x| frame.pixel(x, 10)).collect::<Vec<_>>()
+    };
+    let (mut left, right) = (bar("ltr"), bar("rtl"));
+    assert_ne!(left[10], left[90], "a quarter is filled");
+    left.reverse();
+    assert_eq!(left, right);
+}
+
+#[test]
 fn seeded_emergency_wrap_matches_line_breaks_and_the_following_row() {
     let width = exact_linux::font::width("wwwww");
     let render = |text, space, policy| {
@@ -88,6 +163,23 @@ fn seeded_emergency_wrap_matches_line_breaks_and_the_following_row() {
             assert!(render(word, space, policy) == wrapped, "{policy}, {space}");
         }
     }
+}
+
+#[test]
+fn a_line_shrinks_to_its_box_and_no_further_than_its_limit() {
+    let text = "Wednesday";
+    let width = exact_linux::font::width(text);
+    let render = |styles: &str| {
+        let source = format!(
+            "component App:\n  view:\n    column:\n      text \"{text}\" width={width} height=40 line-height=\"40px\" white-space=\"nowrap\" overflow=\"hidden\" {styles}\n"
+        );
+        painted(&source, (160, 48))
+    };
+    // The line is as wide as its box at 16 px.
+    let fits = render("font-size=16");
+    assert!(render("font-size=32") != fits);
+    assert!(render("font-size=32 text-fit=\"shrink 50%\"") == fits);
+    assert!(render("font-size=32 text-fit=\"shrink 100%\"") == render("font-size=32"));
 }
 
 #[test]
@@ -278,6 +370,74 @@ fn disagreements(source: &str, page: &str) -> Vec<(u32, u32)> {
         }
     }
     out
+}
+
+#[test]
+fn the_switch_thumb_follows_the_checked_state() {
+    let source = r#"component App:
+  view:
+    column:
+      input type="checkbox" switch checked=false aria-label="Sound" width=40 height=20
+      input type="checkbox" switch checked=true aria-label="Alerts" width=40 height=20
+"#;
+    let host: Host = Host::boot(contract::compile(source).unwrap(), "/", (), (), (40, 40)).unwrap();
+    let frame = host.stage().frame;
+    let middle = |y| [frame.pixel(10, y), frame.pixel(30, y)];
+    let ink = Some(0xff000000);
+    let ground = Some(0xffffffff);
+    assert_eq!(middle(10), [ink, ground]);
+    assert_eq!(middle(30), [ground, ink]);
+
+    let mut batch = Vec::new();
+    let mut staged = host.stage_static_layers::<true>(Vec::new(), &mut batch);
+    assert!(
+        staged.frame.pixels.is_empty(),
+        "opaque switches stay in the batch"
+    );
+    for fill in batch {
+        fill.rasterize(&mut staged.frame);
+    }
+    assert_eq!(staged.frame, frame);
+
+    let mirrored = source.replace("    column:", "    column direction=\"rtl\":");
+    let host = Host::boot(contract::compile(&mirrored).unwrap(), "/", (), (), (40, 40)).unwrap();
+    let frame = host.stage().frame;
+    assert_eq!(frame.pixel(30, 10), ink);
+    assert_eq!(frame.pixel(10, 30), ink);
+}
+
+#[test]
+fn the_switch_thumb_shares_the_scaled_clip_and_disabled_ink() {
+    use exact_linux::frame::Grid;
+    use exact_linux::paint::Native;
+
+    struct Double;
+    impl Native for Double {
+        fn grid(&self) -> Grid {
+            Grid::new((1, 1), (2, 2))
+        }
+    }
+
+    let source = r#"component App:
+  view:
+    column width=30 height=20 overflow="hidden":
+      input type="checkbox" switch checked=true disabled=true aria-label="Sound" width=40 height=20 opacity=0.5
+"#;
+    let host: Host = Host::boot(contract::compile(source).unwrap(), "/", (), (), (40, 20)).unwrap();
+    let mut batch = Vec::new();
+    let frame = host
+        .stage_native_layers::<true>(Vec::new(), &mut Double, Some(&mut batch), |_| {
+            Default::default()
+        })
+        .frame;
+    assert!(batch.is_empty());
+    let border = frame.pixel(0, 20);
+    assert_eq!(border, Some(0xffbfbfbf));
+    assert_eq!(frame.pixel(59, 20), border);
+    assert_eq!(frame.pixel(60, 20), Some(0xffffffff));
+
+    let native = host.stage_with(|_, kind, _| kind == exact_scene::Kind::Switch);
+    assert_eq!(native.frame.pixel(29, 10), Some(0xffffffff));
 }
 
 #[test]
@@ -546,6 +706,8 @@ fn seeded_compact_fill_matches_full_pixels_on_read_and_partial_paint() {
         width: 19,
         height: 11,
         pixels: vec![opaque(0x884422ff)],
+        #[cfg(feature = "drawn-tiles")]
+        drawn: Default::default(),
     };
     let mut full = Frame::new(19, 11, 0x884422ff);
     let bounds = full.bounds();

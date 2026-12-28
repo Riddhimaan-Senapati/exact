@@ -68,12 +68,20 @@ What to know:
   If a saved value changes an enabled task's key, the task restarts in
   each window that takes the value. To limit a task to the Mac's first
   window, use `task sync when page.name == "main"`.
-- **One store.** Store writes reach readers in the other windows. On a Mac,
+- **One store.** Store writes reach readers in the other windows. In a native app,
   saving a root `persist` state wakes the other windows. Each reads the latest
   saved value before its next action. If two windows append to the draft in
   turn, both edits survive. Concurrent replacements keep the last save.
-  Web tabs share settings unless scoped to the window. UIKit scenes and
-  Android activities read the saved value only when they open.
+  Web tabs share these settings too.
+- **Window state.** Ordinary root state keeps a selection separate in each open
+  window, even when both names are empty. Write
+  `state selection = "" restore` and `state collapsed = false restore` to
+  keep the values with their window. On the web they survive a reload and
+  Back in the same tab. On Android they return when the system recreates the
+  activity, unless the app uses Exact's sign-in. On Linux, macOS, iOS and
+  iPadOS they last while the window is open, and a relaunch does not bring
+  them back. Windows refuses `restore`. A fresh window starts with the declared
+  values. See [the size limits](../../../../docs/site/pages/data.md#keep-a-value-with-its-window).
 - **Closing.** Closing a window ends its session. `main` holds the app: under
   `keepRunning` or with a status item placed, closing it hides it, and a Dock
   click shows it again.

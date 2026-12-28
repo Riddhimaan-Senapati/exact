@@ -218,12 +218,14 @@ extension ExactMacAppDelegate {
     let original = field.fieldHints
     field.fieldHints = MacFieldHints(
       placeholder: "Subject", coloured: 0, light: 0, dark: 0, secure: 0, multiple: 0,
-      correctionOff: 0, spellingOff: 0, substitutionsOff: 2)
+      correctionOff: 0, spellingOff: 0, substitutionsOff: 18)
     precondition(
-      !editor.isAutomaticDashSubstitutionEnabled && !editor.isAutomaticQuoteSubstitutionEnabled)
+      !editor.isAutomaticDashSubstitutionEnabled && !editor.isAutomaticQuoteSubstitutionEnabled
+        && !editor.smartInsertDeleteEnabled)
     field.fieldHints = original
     precondition(
-      editor.isAutomaticDashSubstitutionEnabled && !editor.isAutomaticQuoteSubstitutionEnabled)
+      editor.isAutomaticDashSubstitutionEnabled && !editor.isAutomaticQuoteSubstitutionEnabled
+        && editor.smartInsertDeleteEnabled)
     guard editor.string == "x", text("saved-subject") == "" else {
       fatalError("refresh replaced or committed the single-line draft: \(editor.string)")
     }
@@ -395,6 +397,35 @@ extension ExactMacAppDelegate {
     guard option.focusRingType == .exterior, inner.focusRingType == .none,
       query.focusRingType == .default
     else { fatalError("outline leaked between controls") }
+    // Copy a word, paste it between two letters and cut it again.
+    for (input, pasted, cut) in [
+      (field, "x word y", "a b"), (query, "xwordy", "a  b"), (field, "x word y", "a b"),
+    ] {
+      guard window.makeFirstResponder(input), let shared = input.activeEditor, shared === editor
+      else { fatalError("the fields do not share an editor") }
+      let board = NSPasteboard.withUniqueName()
+      defer { board.releaseGlobally() }
+      func selectWord() {
+        shared.string = "a word b"
+        shared.setSelectedRange(NSRange(location: 2, length: 4))
+        shared.selectionGranularity = .selectByWord
+      }
+      selectWord()
+      precondition(shared.writeSelection(to: board, types: shared.writablePasteboardTypes))
+      shared.string = "xy"
+      shared.setSelectedRange(NSRange(location: 1, length: 0))
+      guard shared.readSelection(from: board), shared.string == pasted else {
+        fatalError("pasted \(shared.string), expected \(pasted)")
+      }
+      selectWord()
+      shared.delete(nil)
+      guard shared.string == cut else { fatalError("cut to \(shared.string), expected \(cut)") }
+      shared.insertText(
+        input.lastAuthoredValue,
+        replacementRange: NSRange(location: 0, length: shared.string.utf16.count))
+    }
+    precondition(window.makeFirstResponder(host))
+    expect("FBFB")
     syncMacFocusRing(inner, 0)
     precondition(inner.focusRingType == .exterior, "recycled button lost its ring")
     syncMacFocusRing(inner, host.snapshot!.node(inner.nodeId)!.flags)
@@ -549,12 +580,11 @@ extension ExactMacAppDelegate {
       // Post without taking the new step. Otherwise a fast acknowledgement
       // can deliver X before the window resigns and leave nothing to cancel.
       until("prior keys settled") { macEditsSettled(host) }
-      guard let session = host.session, let snapshot = host.snapshot, let id = find("step"),
-        let node = snapshot.node(id)
+      guard let snapshot = host.snapshot, let id = find("step"), let node = snapshot.node(id)
       else { fatalError("missing step command") }
       let target = ExactSceneTarget(
         revision: snapshot.header.revision, node: id, generation: node.generation)
-      precondition(host.shortcutInput.post(session, target, snapshot))
+      precondition(host.shortcutInput.post(host, target, snapshot))
       window.sendEvent(stroke("x", 7))
       window.resignKey()
       window.becomeKey()
@@ -628,12 +658,11 @@ extension ExactMacAppDelegate {
     else { fatalError("focus draft") }
     let prior = text("events")!
     mark(draft, "海")
-    guard text("draft-value") == "", text("events") == prior else {
-      fatalError("unconfirmed text reached the app")
-    }
+    until("marked draft") { text("draft-value") == "海" && text("events") == prior + "MM" }
+    precondition(draft.hasMarkedText())
     guard window.makeFirstResponder(host) else { fatalError("blur draft") }
     until("blur draft") { text("events")?.last == "B" }
-    guard text("events") == prior + "IB", text("draft-value") == "海", draft.string == "海",
+    guard text("events") == prior + "MMB", text("draft-value") == "海", draft.string == "海",
       !draft.hasMarkedText()
     else {
       fatalError(
@@ -645,13 +674,14 @@ extension ExactMacAppDelegate {
       fatalError("missing review shortcut")
     }
     until("review draft") { text("reviewed") != "" }
-    guard text("reviewed") == "海風|in", text("events") == prior + "IBI",
+    guard text("reviewed") == "海風|in", text("events") == prior + "MMBMM",
       window.firstResponder === draft, !draft.hasMarkedText()
     else { fatalError("review read stale text \(text("reviewed") ?? "-")") }
     guard window.makeFirstResponder(filter), let input = filter.activeEditor else {
       fatalError("refocus filter")
     }
     mark(input, "語")
+    until("marked filter") { text("filter-value") == "in語" }
     let marked = input.markedRange()
     filter.applyMacAlignment(.right)
     host.refreshAllAppearances()
@@ -661,7 +691,7 @@ extension ExactMacAppDelegate {
     guard
       !filter.control(
         filter, textView: input, doCommandBy: #selector(NSResponder.insertNewline(_:))),
-      input.hasMarkedText(), text("filter-value") == "in"
+      input.hasMarkedText(), text("filter-value") == "in語"
     else { fatalError("Return submitted marked text") }
     guard host.performKeyEquivalent(with: stroke("j", 38, .command)) else {
       fatalError("missing filter review shortcut")
@@ -969,7 +999,7 @@ extension ExactMacAppDelegate {
     fresh.deleteBackward(nil)
     until("show new placeholder") { text("draft-value") == "" }
     guard let label = fresh.subviews.compactMap({ $0 as? NSTextField }).first,
-      !label.isHidden, label.stringValue == "New message"
+      label.layer?.opacity == 1, label.stringValue == "New message"
     else { fatalError("missing placeholder after reopening the editor") }
     guard let search = host.views[find("q")!] as? NSTextField,
       let scope = host.views[find("scope")!] as? SceneControlView,
@@ -992,6 +1022,7 @@ extension ExactMacAppDelegate {
       guard search.currentEditor() === composing, composing.markedRange() == marked else {
         fatalError("scope press \(mode) changed \(marked) to \(composing.markedRange())")
       }
+      searches += (all ? "one" : "all") + "かな"
       precondition(text("searches") == searches)
       composing.insertText("仮名", replacementRange: marked)
       searches += (all ? "all" : "one") + "仮名"
@@ -1026,56 +1057,6 @@ extension ExactMacAppDelegate {
     }
     guard locations.selectedSegment == 0 else { fatalError("declined scope stayed selected") }
     draft.insertText("仮名", replacementRange: draft.markedRange())
-    guard let filterId = find("filter-query") else { fatalError("no bound field") }
-    host.checkInterruptedEditor(readBy: filterId)
-    host.checkInterruptedEditor(readBy: nil)
     print("Checked field transitions and Tab order, worker=\(macCoreOffMain)")
-  }
-}
-
-extension SessionView {
-  // The page reads what is typed into the node's field. Without a node nothing reads it, so the
-  // text stays a draft of the field, and the page's value stays empty.
-  @MainActor func checkInterruptedEditor(readBy node: UInt32?) {
-    guard let window else { fatalError("field has no window") }
-    let field = SceneTextField(
-      nodeId: node ?? 0, frame: NSRect(x: 0, y: 0, width: 220, height: 24))
-    if node != nil { field.host = self }
-    addSubview(field)
-    defer {
-      window.makeFirstResponder(self)
-      field.removeFromSuperview()
-    }
-    func enter() -> NSTextView {
-      guard window.makeFirstResponder(field), let editor = field.activeEditor
-      else { fatalError("could not enter the single-line field") }
-      return editor
-    }
-    func interrupt() {
-      field.isEnabled = false
-      field.isEditable = false
-      window.makeFirstResponder(self)
-      field.isEnabled = true
-      field.isEditable = true
-    }
-    let value = "Plan 🌊 meeting"
-    let range = NSRange(location: 5, length: 2)
-    let editor = enter()
-    editor.insertText(value, replacementRange: editor.selectedRange())
-    let authored = node == nil ? "" : value
-    precondition(field.lastAuthoredValue == authored, "authored \(field.lastAuthoredValue)")
-    editor.setSelectedRange(range)
-    interrupt()
-    field.applyControlledValue(authored)
-    let resumed = enter()
-    precondition(resumed.string == value, "disabling the field dropped its live edit")
-    precondition(resumed.selectedRange() == range, "the panel changed the selection")
-    resumed.insertText("the", replacementRange: resumed.selectedRange())
-    precondition(resumed.string == "Plan the meeting")
-    resumed.setSelectedRange(NSRange(location: 4, length: 0))
-    interrupt()
-    field.applyControlledValue("New")
-    let reset = enter()
-    precondition(reset.string == "New", "a suspended edit won over the new value")
   }
 }

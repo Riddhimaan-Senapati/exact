@@ -76,7 +76,23 @@ final class MacImageSessionDelegate: NSObject, URLSessionDataDelegate, @unchecke
   }
 }
 
+private func fittedSize(_ natural: CGSize, in box: CGSize, fit: UInt32) -> CGSize {
+  let (x, y) = (box.width / natural.width, box.height / natural.height)
+  let factor: CGFloat
+  switch fit {
+  case 2: factor = min(x, y)
+  case 3: factor = max(x, y)
+  case 4: factor = 1
+  case 5: factor = min(1, x, y)
+  default: return box
+  }
+  return CGSize(width: natural.width * factor, height: natural.height * factor)
+}
+
 final class MacLoadedImage {
+  var original = MacImageOriginal()
+  /// For an `app:/` picture whose file nothing wrote to during the read.
+  var file: AppImageFile?
   let cgImage: CGImage
   let natural: CGSize
   let decodedOnMain = Thread.isMainThread
@@ -91,19 +107,29 @@ final class MacLoadedImage {
 }
 
 final class MacImageLoader {
+  var pictures = SourcePictures()
   private struct CacheKey: Hashable {
+    enum Kind { case remote, bundled, dataURL }
+
     let source: String
-    let bundled: Bool
+    let kind: Kind
     let pixels: CGSize
     let fit: UInt32
 
     init(_ source: String, _ pixels: CGSize, _ fit: UInt32, bundled: Bool = false) {
-      (self.source, self.bundled, self.fit) = (source, bundled, fit)
+      if bundled, source.utf8.count > 1024, imageDataHeader(source) != nil {
+        kind = .dataURL
+        self.source = Data(MacImageLoader.digest(source)).base64EncodedString()
+      } else {
+        kind = bundled ? .bundled : .remote
+        self.source = source
+      }
+      self.fit = fit
       self.pixels = CGSize(width: ceil(pixels.width), height: ceil(pixels.height))
     }
 
     static func == (a: Self, b: Self) -> Bool {
-      a.bundled == b.bundled && a.fit == b.fit && a.pixels == b.pixels
+      a.kind == b.kind && a.fit == b.fit && a.pixels == b.pixels
         && a.source.utf8.elementsEqual(b.source.utf8)
     }
   }
@@ -160,7 +186,8 @@ final class MacImageLoader {
   private lazy var delegate = MacImageSessionDelegate()
   private var session: URLSession?
   private let diskLimitBytes: Int64 = 128 * 1024 * 1024
-  private var diskWriteCount = 0
+  private var diskSpaceLeft: Int64 = 0
+  private var bytesUntilScan: Int64 = 0
   // Share decoded pixels across policies, but never let a local read join a transfer.
   private struct Request: Hashable {
     let url: URL
@@ -182,7 +209,7 @@ final class MacImageLoader {
 
   private var decoded: [CacheKey: Entry] = [:]
   private var oldest, newest: Entry?
-  private var decodedBytes = 0
+  private(set) var decodedBytes = 0
   private let decodedLimit: Int
   private let pressure: DispatchSourceMemoryPressure
   var originOverride = ""
@@ -257,6 +284,7 @@ final class MacImageLoader {
     unlink(entry)
     decoded.removeValue(forKey: entry.key)
     decodedBytes -= entry.image.bytes
+    if entry.key.kind == .bundled { pictures.onRelease(entry.key.source, entry.key, nil) }
   }
 
   private func remember(_ img: MacLoadedImage, _ key: CacheKey) {
@@ -268,13 +296,22 @@ final class MacImageLoader {
     decoded[key] = entry
     append(entry)
     decodedBytes += bytes
+    if key.kind == .bundled {
+      pictures.onRelease(key.source, key) { [weak self] in
+        if let entry = self?.decoded[key] { self?.evict(entry) }
+      }
+    }
   }
 
   private static let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)
 
+  private static func digest(_ source: String) -> SHA256.Digest {
+    var raw = source
+    return raw.withUTF8 { SHA256.hash(data: UnsafeRawBufferPointer($0)) }
+  }
+
   private func diskFile(for url: URL) -> URL {
-    var raw = url.absoluteString
-    let digest = raw.withUTF8 { SHA256.hash(data: UnsafeRawBufferPointer($0)) }
+    let digest = Self.digest(url.absoluteString)
     let file = String(unsafeUninitializedCapacity: 69) { dst in
       let hex = Self.hexDigits
       var i = 0
@@ -386,6 +423,30 @@ final class MacImageLoader {
     return raw[end...]
   }
 
+  private func persist(_ encoded: Data, to file: URL) {
+    diskQueue.async {
+      let size = Int64(encoded.count)
+      var growth = size
+      // Only look up a replacement's old size if it could save a scan.
+      if size < self.bytesUntilScan && size > self.diskSpaceLeft {
+        let old = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize
+        growth = max(0, size - Int64(old ?? 0))
+      }
+      do {
+        try FileManager.default.createDirectory(
+          at: self.cacheDir, withIntermediateDirectories: true)
+        try encoded.write(to: file, options: .atomic)
+      } catch {
+        return
+      }
+      self.diskSpaceLeft -= growth
+      self.bytesUntilScan -= size
+      if self.diskSpaceLeft < 0 || self.bytesUntilScan <= 0 {
+        self.evictDiskCacheIfNeeded()
+      }
+    }
+  }
+
   private func evictDiskCacheIfNeeded() {
     guard
       let urls = try? FileManager.default.contentsOfDirectory(
@@ -402,6 +463,9 @@ final class MacImageLoader {
         total = ov ? Int64.max : next
       }
     }
+    // Other windows write here too. Count even same-size replacements toward the next scan.
+    bytesUntilScan = 16 << 20
+    defer { diskSpaceLeft = diskLimitBytes - total }
     guard total > diskLimitBytes else { return }
     let target = (diskLimitBytes / 5) * 4
     items.sort { $0.2 != $1.2 ? $0.2 < $1.2 : $0.0.lastPathComponent < $1.0.lastPathComponent }
@@ -435,15 +499,18 @@ final class MacImageLoader {
       raw, expectedURL: url.absoluteString, nowWallMs: Int64(Date().timeIntervalSince1970 * 1000))
   }
 
-  // A vector has no source pixel limit. Give the shared fit calculation a
-  // bounded canvas with the same aspect ratio. At its natural size a drawing
-  // takes two pixels a point, enough for a Retina display.
-  static func vectorEdge(_ natural: CGSize, pixels: CGSize, fit: UInt32) -> CGFloat {
-    let longest = max(natural.width, natural.height)
-    let limit = fit == 4 || fit == 5 ? min(longest * 2, 4096) : 4096
-    let canvas = CGSize(
-      width: natural.width / longest * limit, height: natural.height / longest * limit)
-    return ImagePixels.longestEdge(canvas, pixels: pixels, fit: fit)
+  // At its natural size a drawing takes two pixels a point, enough for a Retina display.
+  // A bitmap of 40 MiB at most stays in the decoded cache.
+  static func vectorSize(_ natural: CGSize, pixels: CGSize, fit: UInt32) -> CGSize {
+    let fits = natural.width <= pixels.width && natural.height <= pixels.height
+    let size =
+      fit == 4 || (fit == 5 && fits)
+      ? CGSize(width: natural.width * 2, height: natural.height * 2)
+      : fittedSize(natural, in: pixels, fit: fit)
+    let area = size.width * size.height
+    let scale = min(1, 4096 / max(size.width, size.height), (10 * 1024 * 1024 / area).squareRoot())
+    return CGSize(
+      width: max(1, ceil(size.width * scale)), height: max(1, ceil(size.height * scale)))
   }
 
   private static func decodeRemote(_ data: Data, pixels: CGSize, fit: UInt32) throws
@@ -460,14 +527,9 @@ final class MacImageLoader {
         throw CocoaError(.fileReadCorruptFile)
       }
       let natural = image.size
-      let longest = max(natural.width, natural.height)
-      guard natural.width > 0, natural.height > 0, longest.isFinite else {
-        throw CocoaError(.fileReadCorruptFile)
-      }
-      let edge = vectorEdge(natural, pixels: pixels, fit: fit)
-      let size = CGSize(
-        width: max(1, ceil(natural.width / longest * edge)),
-        height: max(1, ceil(natural.height / longest * edge)))
+      guard natural.width > 0, natural.height > 0, max(natural.width, natural.height).isFinite
+      else { throw CocoaError(.fileReadCorruptFile) }
+      let size = vectorSize(natural, pixels: pixels, fit: fit)
       guard let space = CGColorSpace(name: CGColorSpace.sRGB),
         let bitmap = macDrawBitmap(
           size, 1, space,
@@ -591,17 +653,7 @@ final class MacImageLoader {
         }
         if let meta, let file {
           let encoded = Self.encodeExic(meta: meta, body: data)
-          let tmp = file.appendingPathExtension("tmp.\(UUID().uuidString)")
-          self.diskQueue.async {
-            try? FileManager.default.createDirectory(
-              at: self.cacheDir, withIntermediateDirectories: true)
-            try? encoded.write(to: tmp, options: [])
-            _ = try? FileManager.default.replaceItemAt(file, withItemAt: tmp)
-            self.diskWriteCount += 1
-            if self.diskWriteCount == 1 || self.diskWriteCount % 32 == 0 {
-              self.evictDiskCacheIfNeeded()
-            }
-          }
+          self.persist(encoded, to: file)
         }
       }
       DispatchQueue.main.async {
@@ -641,9 +693,17 @@ final class MacImageLoader {
     done: @escaping (Result<MacLoadedImage, Error>) -> Void
   ) {
     let appFile = relPath.utf8.starts(with: "app:/".utf8)
+    let pictures = self.pictures
+    guard !pictures.expired(relPath) else { return done(.failure(URLError(.resourceUnavailable))) }
+    let kept = CacheKey(relPath, pixels, fit, bundled: true)
+    // The app can write to its own file or replace it. The pixels of one count only while the
+    // file they were read from is still there, unchanged.
+    if let cached = cachedImage(kept) {
+      if cached.file?.isCurrent != false { return done(.success(cached)) }
+      if let old = decoded[kept] { evict(old) }
+    }
     // A file can change while another request for the same path is in flight.
-    let key = CacheKey(appFile ? "app:/\(UUID())" : relPath, pixels, fit, bundled: true)
-    if !appFile, let cached = cachedImage(key) { return done(.success(cached)) }
+    let key = appFile ? CacheKey("app:/\(UUID())", pixels, fit, bundled: true) : kept
     assetWaiters[key, default: []].append(done)
     guard assetWaiters[key]?.count == 1 else { return }
     let queue = appFile ? diskQueue : decodeQueue
@@ -651,20 +711,41 @@ final class MacImageLoader {
       guard let self else { return }
       let result = Result {
         let source: CGImageSource?
-        if appFile {
-          source = try self.appFiles.source(relPath)
+        var (original, file) = (MacImageOriginal(), nil as AppImageFile?)
+        if let data = pictures.read(relPath) {
+          source = ImagePixels.source(data)
+        } else if appFile {
+          let (bytes, read) = try self.appFiles.imageBytes(relPath, limit: ImagePixels.encodedLimit)
+          file = read
+          original.keep(self.appFiles, relPath, read)
+          source = ImagePixels.source(bytes)
         } else {
           guard let dir = Bundle.main.resourceURL else { throw CocoaError(.fileNoSuchFile) }
+          let svg = relPath.suffix(4).lowercased() == ".svg"
+          for (kind, scale) in [("3x.png", 3.0), ("png", 1.0)] where svg {
+            let drawn = dir.appendingPathComponent("ExactImages/\(relPath).\(kind)")
+            guard let data = try? Data(contentsOf: drawn, options: .mappedIfSafe) else { continue }
+            let image = try Self.decodeCGImage(ImagePixels.source(data), pixels: pixels, fit: fit)
+            let (width, height) = (image.natural.width / scale, image.natural.height / scale)
+            return MacLoadedImage(
+              cgImage: image.cgImage, natural: CGSize(width: width, height: height))
+          }
           source =
             try imageDataURL(relPath, limit: ImagePixels.encodedLimit)
             ?? ImagePixels.source(
               Data(contentsOf: dir.appendingPathComponent(relPath), options: .mappedIfSafe))
         }
-        return try Self.decodeCGImage(source, pixels: pixels, fit: fit)
+        let loaded = try Self.decodeCGImage(source, pixels: pixels, fit: fit)
+        (loaded.original, loaded.file) = (original, file)
+        return loaded
       }
       DispatchQueue.main.async {
         let waiters = self.assetWaiters.removeValue(forKey: key) ?? []
-        if !appFile, case .success(let img) = result { self.remember(img, key) }
+        let result = pictures.expired(relPath) ? .failure(URLError(.resourceUnavailable)) : result
+        // No later view could use the pixels of a file that has changed since its read.
+        if case .success(let img) = result, !appFile || img.file?.isCurrent == true {
+          self.remember(img, kept)
+        }
         for waiter in waiters { waiter(result) }
       }
     }
@@ -688,7 +769,13 @@ final class SceneImageView: SceneIdentifiedView, MacBorderSurface {
   private var source = "", axLabel = ""
   private var kind: UInt32 = 0, fit: UInt32 = 0, imageGeneration: UInt32 = 0
   private var natural = CGSize.zero
-  private var vector = false
+  var photoSource: String { source }
+  var photoSize: CGSize {
+    guard natural.width > 0, natural.height > 0 else { return bounds.size }
+    return fittedSize(natural, in: bounds.size, fit: fit)
+  }
+  /// The fit that the displayed bitmap of an SVG was drawn for.
+  private var vectorFit: UInt32?
   private(set) var currentImage: CGImage? {
     didSet { if currentImage !== oldValue { renderedTint = nil } }
   }
@@ -697,17 +784,19 @@ final class SceneImageView: SceneIdentifiedView, MacBorderSurface {
   private var requestedWeight = NSFont.Weight.regular
   private struct SymbolDrawing: Equatable {
     let size: CGSize
-    let fit: UInt32
+    let fit, value: UInt32
     let pointSize, scale: CGFloat
     let weight: NSFont.Weight
     let appearance: NSAppearance
     let tint: NSColor?
     let paint: NSImage.SymbolConfiguration?
+    let direction: NSUserInterfaceLayoutDirection
   }
   private var symbolDrawing: SymbolDrawing?
   private var lastSymbolBounds: CGSize { symbolDrawing?.size ?? .zero }
   var axHidden = false
   private let imageLayer = CALayer()
+  var hasPicture: Bool { currentImage != nil || imageLayer.isHidden }
   var edgeBindings: [NSLayoutConstraint] = []
   private var backdrop: NSView?
   var imageEdges: UInt32 = 0 { didSet { if oldValue != imageEdges { remountEdges() } } }
@@ -734,7 +823,7 @@ final class SceneImageView: SceneIdentifiedView, MacBorderSurface {
     if Thread.isMainThread { cancel() } else { DispatchQueue.main.async(execute: cancel) }
   }
   // Non-interactive images pass clicks through to enclosing buttons (`apps/shop`, `apps/apple-images`).
-  override func hitTest(_ point: NSPoint) -> NSView? { nil }
+  override func hitTest(_ point: NSPoint) -> NSView? { padHit(point) }
   private func remountEdges() {
     // Offset anchors can outlive the old backdrop during a navigation transition.
     NSLayoutConstraint.deactivate(edgeBindings)
@@ -772,14 +861,24 @@ final class SceneImageView: SceneIdentifiedView, MacBorderSurface {
     layer?.addSublayer(imageLayer)
   }
 
+  private var original = MacImageOriginal()
+
+  func originalImageData() -> Data? {
+    guard kind == 1, currentImage != nil, rasterTarget != nil else { return nil }
+    return original.read(source)
+  }
+
   private func clearImage() {
+    original = MacImageOriginal()
     incarnation &+= 1
     if let (url, ticket) = interest { loader?.cancel(url, ticket, kind: kind) }
     (interest, rasterTarget, symbolDrawing, currentImage) = (nil, nil, nil, nil)
-    (loadingRaster, needsMeasurement, natural, imageLayer.contents) = (false, false, .zero, nil)
+    (loadingRaster, needsMeasurement, vectorFit) = (false, false, nil)
+    (natural, imageLayer.contents) = (.zero, nil)
   }
 
   func resetForRecycle(newId: UInt32, bundledSource: @autoclosure () -> String? = nil) {
+    clearReplacingSymbol()
     (imageEdges, nodeId) = (0, newId)
     // A finished bundled raster is immutable, unlike a file the app wrote. The new row still
     // owns a fresh size report, even if both nodes had the same generation.
@@ -807,7 +906,7 @@ final class SceneImageView: SceneIdentifiedView, MacBorderSurface {
   func configure(
     source: String, kind: UInt32, fit: UInt32, tint: NSColor?, drawing: NSAppearance? = nil,
     generation: UInt32 = 0, label: String, symbolPointSize: CGFloat? = nil,
-    symbolWeight: NSFont.Weight = .regular,
+    symbolWeight: NSFont.Weight = .regular, symbolValue: UInt32 = 0, replace: Bool = false,
     hintSize: CGSize = .zero, scale: CGFloat, loader: MacImageLoader,
     onNatural: ((CGSize?) -> Void)?
   ) {
@@ -834,6 +933,7 @@ final class SceneImageView: SceneIdentifiedView, MacBorderSurface {
       clearImage()
       (self.loader, self.source, self.kind) = (loader, source, kind)
     }
+    if !replace || kind != 2 || source.isEmpty { clearReplacingSymbol() }
     if source.isEmpty {
       if changed { onNatural?(nil) }
       return
@@ -843,7 +943,8 @@ final class SceneImageView: SceneIdentifiedView, MacBorderSurface {
       (requestedPointSize, requestedWeight) = (
         symbolPointSize ?? NSFont.systemFontSize, symbolWeight
       )
-      return renderSymbol(source, tint: tint, hintSize: hintSize)
+      return renderSymbol(
+        source, tint: tint, hintSize: hintSize, value: symbolValue, replace: replace)
     }
     if !changed { displayImage(natural) }
     // The scene configures a recycled view before placing its new frame.
@@ -857,7 +958,10 @@ final class SceneImageView: SceneIdentifiedView, MacBorderSurface {
     let pixels = CGSize(
       width: ceil(max(64, size.width > 0 ? size.width : 256) * displayScale),
       height: ceil(max(64, size.height > 0 ? size.height : 256) * displayScale))
-    let target = RasterTarget(pixels: pixels, fit: fit)
+    // The uniform renderer resamples the whole picture, whatever its fit is.
+    let target =
+      macosIsUniform
+      ? RasterTarget(pixels: ImagePixels.whole, fit: 4) : RasterTarget(pixels: pixels, fit: fit)
     guard target != rasterTarget else { return }
     rasterTarget = target
     loadRaster()
@@ -866,12 +970,17 @@ final class SceneImageView: SceneIdentifiedView, MacBorderSurface {
   private func loadRaster() {
     guard !loadingRaster, let target = rasterTarget, let loader else { return }
     if let currentImage {
-      let edge =
-        vector
-        ? MacImageLoader.vectorEdge(natural, pixels: target.pixels, fit: target.fit)
-        : ImagePixels.longestEdge(natural, pixels: target.pixels, fit: target.fit)
-      let current = max(currentImage.width, currentImage.height)
-      guard !inLiveResize, CGFloat(current) < edge else { return }
+      let (width, height) = (CGFloat(currentImage.width), CGFloat(currentImage.height))
+      let small: Bool
+      if let vectorFit {
+        let size = MacImageLoader.vectorSize(natural, pixels: target.pixels, fit: target.fit)
+        // A filled bitmap has the shape of its box, which is wrong for any other fit.
+        small = width < size.width || height < size.height || (vectorFit < 2 && target.fit > 1)
+      } else {
+        let edge = ImagePixels.longestEdge(natural, pixels: target.pixels, fit: target.fit)
+        small = max(width, height) < edge
+      }
+      guard !inLiveResize, small else { return }
     }
     let expected = incarnation
     loadingRaster = true
@@ -880,7 +989,8 @@ final class SceneImageView: SceneIdentifiedView, MacBorderSurface {
       (self.interest, self.loadingRaster) = (nil, false)
       switch result {
       case .success(let loaded):
-        self.vector = loaded.vector
+        self.vectorFit = loaded.vector ? target.fit : nil
+        self.original = loaded.original
         self.currentImage = loaded.cgImage
         self.displayImage(loaded.natural)
         // Collapse intervening resizes into at most one follow-up request.
@@ -914,24 +1024,38 @@ final class SceneImageView: SceneIdentifiedView, MacBorderSurface {
     (displayScale, needsLayout) = (scale, true)
   }
 
-  private func renderSymbol(_ name: String, tint: NSColor?, hintSize: CGSize) {
+  private func clearReplacingSymbol() {
+    if imageLayer.isHidden {
+      imageLayer.isHidden = false
+      _ = macReplacingSymbol(self, nil, nil, nil, 0, 0, nil)
+    }
+  }
+
+  private func renderSymbol(
+    _ name: String, tint: NSColor?, hintSize: CGSize, value: UInt32, replace: Bool
+  ) {
     let pointSize = requestedPointSize
     let drawing = symbolAppearance ?? effectiveAppearance
     // The scene hint can differ from the placed frame by a fraction of a pixel.
     let placed = superview != nil && bounds.width > 1 && bounds.height > 1
     let size = placed || hintSize.width <= 1 || hintSize.height <= 1 ? bounds.size : hintSize
     let next = SymbolDrawing(
-      size: size, fit: fit, pointSize: pointSize, scale: displayScale, weight: requestedWeight,
-      appearance: drawing, tint: tint, paint: symbolPaintConfiguration)
-    if symbolDrawing == next && currentImage != nil && natural != .zero {
+      size: size, fit: fit, value: value, pointSize: pointSize, scale: displayScale,
+      weight: requestedWeight,
+      appearance: drawing, tint: tint, paint: symbolPaintConfiguration,
+      direction: userInterfaceLayoutDirection)
+    if symbolDrawing == next && hasPicture && replace == imageLayer.isHidden
+      && !(replace && needsMeasurement) && natural != .zero
+    {
       return displayImage(natural)
     }
     drawing.performAsCurrentDrawingAppearance {
       // Opaque template ink preserves the entire mask. Recolor it without
       // keeping another bitmap or asking AppKit to draw the symbol again.
-      if let previous = symbolDrawing, previous.paint == nil, next.paint == nil,
+      if !replace, let previous = symbolDrawing, previous.paint == nil, next.paint == nil,
         previous.size == size, previous.fit == fit, previous.pointSize == pointSize,
         previous.weight == requestedWeight, previous.scale == displayScale,
+        previous.direction == next.direction, previous.value == next.value,
         previous.tint?.cgColor.alpha == 1, let tint, let image = currentImage, natural != .zero
       {
         let result = tintedRasterImage(image, tint: tint.cgColor)
@@ -940,21 +1064,26 @@ final class SceneImageView: SceneIdentifiedView, MacBorderSurface {
           return displayImage(natural)
         }
       }
-      drawSymbol(name, next)
+      drawSymbol(name, next, replace: replace)
     }
   }
 
-  private func drawSymbol(_ name: String, _ drawing: SymbolDrawing) {
+  private func drawSymbol(_ name: String, _ drawing: SymbolDrawing, replace: Bool) {
     let symbolName = name.hasPrefix("sf/") ? String(name.dropFirst(3)) : name
     // Feeding the placed frame into AppKit's measurement can make the next frame grow.
     var cfg = NSImage.SymbolConfiguration(pointSize: drawing.pointSize, weight: drawing.weight)
     if let paint = drawing.paint { cfg = cfg.applying(paint) }
     let icon = macTemplateIcon(name, drawing.pointSize)
-    guard
-      let img = icon
-        ?? NSImage(systemSymbolName: symbolName, accessibilityDescription: axLabel)?
-        .withSymbolConfiguration(cfg)
-    else {
+    var resolved = symbolName
+    let img =
+      icon
+      ?? symbolNamed(symbolName) { candidate in
+        resolved = candidate
+        return macSymbol(candidate, drawing.value, axLabel)?
+          .withSymbolConfiguration(cfg)
+      }
+    guard let img else {
+      clearReplacingSymbol()
       if currentImage == nil { onNatural?(nil) }
       return
     }
@@ -966,32 +1095,42 @@ final class SceneImageView: SceneIdentifiedView, MacBorderSurface {
       drawing.tint
       ?? (drawing.appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         ? Self.darkSymbolInk : Self.lightSymbolInk)
-    if let cg = symbolBitmap(
-      img, size: targetSize, tint: icon != nil || drawing.paint == nil ? effectiveTint : nil)
+    let tint = icon != nil || drawing.paint == nil ? effectiveTint : nil
+    if replace, icon == nil,
+      macReplacingSymbol(
+        self, nil, img, resolved, nodeId, imageGeneration, tint, value: drawing.value)
     {
-      (symbolDrawing, currentImage) = (drawing, cg)
-      displayImage(img.size)
+      imageLayer.isHidden = true
+      currentImage = nil
     } else {
-      // Keep the previous pixels visible but retry even if placement is unchanged.
-      symbolDrawing = nil
+      clearReplacingSymbol()
+      guard let cg = symbolBitmap(img, size: targetSize, tint: tint) else {
+        // Keep the previous pixels visible but retry even if placement is unchanged.
+        symbolDrawing = nil
+        return
+      }
+      currentImage = cg
     }
+    let previous = symbolDrawing
+    symbolDrawing = drawing
+    if previous?.pointSize == drawing.pointSize, previous?.weight == drawing.weight,
+      previous?.value != drawing.value, natural != .zero
+    {
+      return displayImage(natural)
+    }
+    // Symbols of one font share its line height, so labels below a row of them line up.
+    let font = NSFont.systemFont(ofSize: drawing.pointSize, weight: drawing.weight)
+    let line = icon == nil ? (font.ascender - font.descender).rounded() : 0
+    displayImage(CGSize(width: img.size.width, height: max(img.size.height, line)))
   }
 
   // The symbol bitmap already fills the layer. Fit the glyph inside it before
   // rasterizing, so a crop only allocates pixels for the visible box.
-  private func symbolRect(_ natural: CGSize, in box: CGRect) -> CGRect {
+  func symbolRect(_ natural: CGSize, in box: CGRect) -> CGRect {
     guard natural.width > 0, natural.height > 0 else { return box }
-    let (x, y) = (box.width / natural.width, box.height / natural.height)
-    let factor: CGFloat
-    switch fit {
-    case 2: factor = min(x, y)
-    case 3: factor = max(x, y)
-    case 4: factor = 1
-    case 5: factor = min(1, x, y)
-    default: return box
-    }
-    let (w, h) = (natural.width * factor, natural.height * factor)
-    return CGRect(x: box.midX - w / 2, y: box.midY - h / 2, width: w, height: h)
+    let size = fittedSize(natural, in: box.size, fit: [2, 3, 4, 5].contains(fit) ? fit : 2)
+    return CGRect(
+      origin: CGPoint(x: box.midX - size.width / 2, y: box.midY - size.height / 2), size: size)
   }
 
   // AppKit can choose a single-resolution bitmap when drawing without a context.
@@ -999,7 +1138,10 @@ final class SceneImageView: SceneIdentifiedView, MacBorderSurface {
     guard let space = Self.srgbSpace else { return nil }
     return macDrawBitmap(size, displayScale, space) { context in
       let rect = NSRect(origin: .zero, size: size)
-      image.draw(in: symbolRect(image.size, in: rect))
+      image.draw(
+        in: symbolRect(image.size, in: rect), from: .zero, operation: .sourceOver, fraction: 1,
+        respectFlipped: false,
+        hints: [.userInterfaceLayoutDirection: userInterfaceLayoutDirection.rawValue])
       if let tint {
         context.setBlendMode(.sourceIn)
         context.setFillColor(tint.cgColor)
@@ -1016,13 +1158,16 @@ final class SceneImageView: SceneIdentifiedView, MacBorderSurface {
     if kind == 2 && !source.isEmpty && bounds.width > 1 && bounds.height > 1
       && (bounds.size != lastSymbolBounds || displayScale != symbolDrawing?.scale)
     {
-      return renderSymbol(source, tint: tintColor, hintSize: bounds.size)
+      return renderSymbol(
+        source, tint: tintColor, hintSize: bounds.size, value: symbolDrawing?.value ?? 0,
+        replace: imageLayer.isHidden)
     }
     if rasterTarget != nil && bounds.width > 0 && bounds.height > 0 { sizeRaster(bounds.size) }
     applyImageLayer()
   }
 
   func applyBoxChrome(_ paint: ExactScenePaint?, dark: Bool) {
+    if macosIsUniform { return }
     applySurfacePaint(paint, dark: dark, curve: .circular)
     updateClip()
   }
@@ -1050,7 +1195,16 @@ final class SceneImageView: SceneIdentifiedView, MacBorderSurface {
     }
   }
 
+  /// Gives the uniform renderer the decoded picture, once this view is on a page.
+  func givePicture() {
+    guard kind != 2, let currentImage else { return }
+    let above = sequence(first: self as NSView, next: \.superview)
+    guard let host = above.first(where: { $0 is SessionView }) as? SessionView else { return }
+    giveMacUniform(host, source, currentImage)
+  }
+
   private func applyImageLayer() {
+    if macosIsUniform { return givePicture() }
     if imageLayer.frame != bounds { imageLayer.frame = bounds }
     // The layer already holds the tinted pixels. Layout only changes how they fit.
     if let cg = currentImage, kind != 2, let tint = tintColor?.cgColor {
@@ -1068,7 +1222,7 @@ final class SceneImageView: SceneIdentifiedView, MacBorderSurface {
       || (fit == 5 && natural.width <= bounds.width && natural.height <= bounds.height)
     // At natural size each raster pixel occupies one point, including on Retina.
     var nextScale = usesCenter && kind != 2 ? 1.0 : displayScale
-    if usesCenter, vector, let cg = currentImage {
+    if usesCenter, kind != 2, let cg = currentImage, natural.width > 0, natural.height > 0 {
       nextScale = CGFloat(max(cg.width, cg.height)) / max(natural.width, natural.height)
     }
     if layerScale != nextScale {
@@ -1095,3 +1249,15 @@ final class SceneImageView: SceneIdentifiedView, MacBorderSurface {
 
 @MainActor @inline(__always)
 func mountImageEdges<T: NSView>(_: T, _: UInt32) -> (NSView, NSView)? { nil }
+
+private func variableSymbol<T>(_: String, _: T, _: String?) -> NSImage? { nil }
+
+func macSymbol(_ name: String, _ value: UInt32, _ label: String?) -> NSImage? {
+  variableSymbol(name, value, label)
+    ?? NSImage(systemSymbolName: name, accessibilityDescription: label)
+}
+
+@MainActor @inline(__always) func macReplacingSymbol<T: NSView>(
+  _: T, _: NSButtonCell?, _: NSImage?, _: String?, _: UInt32, _: UInt32, _: NSColor?,
+  value: UInt32 = 0
+) -> Bool { false }

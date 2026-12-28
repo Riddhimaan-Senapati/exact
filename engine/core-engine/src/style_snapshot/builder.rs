@@ -1,6 +1,7 @@
 use super::index::{eval_literal, PlanIndex};
 use super::*;
-use exact_core::keyed::schedule::Site;
+use exact_core::keyed::schedule::{PackedSite, Site};
+use exact_core_plan::{OwnedState, RowKeys};
 use exact_kernel_style::{safe_area::Policy, PropId, PropValue};
 
 pub(super) type SharedToken = Rc<(Vec<String>, String)>;
@@ -17,6 +18,8 @@ pub(super) struct Builder<'a> {
     pub(super) plan: &'a Plan,
     pub(super) index: &'a PlanIndex,
     pub(super) eval: &'a EvalState,
+    /// The state of the mounted instances, when the snapshot is that of a session.
+    owned: Option<OwnedState<'a>>,
     pub(super) ops: Vec<Op>,
     pub(super) next_id: ViewId,
     pub(super) row_ordinals: bool,
@@ -38,6 +41,8 @@ pub(super) struct Builder<'a> {
     frames_cached: Option<SharedFrames>,
     empty_frames: SharedFrames,
     slot_links: Vec<DevSlotLink>,
+    /// The nearest `color` above the node being built, when it reads a token.
+    ink: Option<SharedToken>,
 }
 
 type DevSlotLink = (
@@ -47,11 +52,12 @@ type DevSlotLink = (
     Option<ComponentUsesId>,
 );
 
-fn eval_prop(plan: &Plan, id: u16, val: &Value) -> Result<(PropId, PropValue), String> {
-    let (prop, val) = bridge::prop_value(id, val).map_err(|r| {
-        let name = PropId::from_wire(id).map_or("prop", |p| p.name());
-        format!("({name}) invalid: {r:?}")
-    })?;
+fn eval_prop(
+    plan: &Plan,
+    id: u16,
+    val: &Value,
+) -> Result<(PropId, PropValue), bridge::BridgeError> {
+    let (prop, val) = bridge::prop_value(id, val)?;
     let val = bridge::icon_source(plan, prop, val);
     Ok((
         prop,
@@ -84,12 +90,18 @@ fn apply_style_binding(
 }
 
 impl<'a> Builder<'a> {
-    pub(super) fn new(plan: &'a Plan, index: &'a PlanIndex, eval: &'a EvalState) -> Self {
+    pub(super) fn new(
+        plan: &'a Plan,
+        index: &'a PlanIndex,
+        eval: &'a EvalState,
+        owned: Option<OwnedState<'a>>,
+    ) -> Self {
         let est = plan.nodes.len().max(16);
         Self {
             plan,
             index,
             eval,
+            owned,
             ops: Vec::with_capacity(est * 3),
             next_id: 1,
             row_ordinals: false,
@@ -109,12 +121,30 @@ impl<'a> Builder<'a> {
             frames_cached: None,
             empty_frames: Rc::from([]),
             slot_links: Vec::new(),
+            ink: None,
         }
     }
 
     fn push_frame(&mut self, kind: FrameKind) {
         self.frames.push(Rc::new(DevFrame::new(kind)));
         self.frames_cached = None;
+    }
+
+    /// The place of the instance that the walk stands in.
+    fn place(&self) -> usize {
+        self.owned.as_ref().map_or(0, OwnedState::place)
+    }
+
+    fn step(&mut self, place: usize, parent: Option<NodesId>, items: &[PackedSite], at: usize) {
+        if let Some(owned) = &mut self.owned {
+            owned.child(place, parent, items.iter().map(|item| item.unpack()), at);
+        }
+    }
+
+    fn enter(&mut self, tag: &str, id: u32) {
+        if let Some(owned) = &mut self.owned {
+            owned.enter(&format!("{tag}{id}"));
+        }
     }
 
     fn pop_frame(&mut self) {
@@ -134,11 +164,13 @@ impl<'a> Builder<'a> {
 
     pub(super) fn build_roots(&mut self) {
         let _theme_tables = bridge::hold_theme_tables(self.plan);
-        let prev_tuple = bridge::set_tuple(0);
-        let _theme_scope = (!self.plan.theme.is_empty())
-            .then(|| exact_kernel_style::style::theme::bind(&bridge::theme_table_at(self.plan, 0)));
+        let tuple = self.eval.mode;
+        let prev_tuple = bridge::set_tuple(tuple);
+        let _theme_scope = (!self.plan.theme.is_empty()).then(|| {
+            exact_kernel_style::style::theme::bind(&bridge::theme_table_at(self.plan, tuple))
+        });
         let mut roots = Vec::new();
-        self.collect_children_into(None, None, 0, None, &mut roots);
+        self.collect_children_into(None, None, tuple, None, &mut roots);
         self.ops
             .extend(roots.into_iter().map(|id| Op::AttachRoot { id }));
         bridge::set_tuple(prev_tuple);
@@ -154,7 +186,9 @@ impl<'a> Builder<'a> {
     ) {
         let items = self.index.children(parent, arm);
         out.reserve(items.len());
-        for &item in items {
+        let place = self.place();
+        for (at, &item) in items.iter().enumerate() {
+            self.step(place, parent, items, at);
             let scope = self
                 .eval
                 .failure_reads
@@ -181,6 +215,7 @@ impl<'a> Builder<'a> {
                         carrier_region,
                         props: props.into_boxed_slice(),
                     });
+                    self.enter("u", id);
                     self.init_arm_slots(def.arm);
                     self.slot_links
                         .push((u.def, slot_arm, caller_frames, use_id));
@@ -204,6 +239,7 @@ impl<'a> Builder<'a> {
                     let saved_cached = self.frames_cached.take();
                     let tail = self.slot_links.split_off(pos);
                     std::mem::swap(&mut self.frames, &mut saved_frames);
+                    self.enter("s", id);
                     self.collect_children_into(None, Some(slot_arm), tuple, caller_use, out);
                     std::mem::swap(&mut self.frames, &mut saved_frames);
                     self.frames_cached = saved_cached;
@@ -221,9 +257,9 @@ impl<'a> Builder<'a> {
             return;
         };
         for &sid in owned_slots.iter() {
-            if let Ok(v) = self
-                .eval
-                .eval_in(self.plan, self.plan.slot(sid).init, &self.frames)
+            let held = self.owned.as_ref().and_then(|owned| owned.slot(sid));
+            let init = self.plan.slot(sid).init;
+            if let Some(v) = held.or_else(|| self.eval.eval_in(self.plan, init, &self.frames).ok())
             {
                 self.frames
                     .last_mut()
@@ -242,6 +278,7 @@ impl<'a> Builder<'a> {
         item: &Value,
         index: usize,
         counts: &mut Option<HashMap<String, usize>>,
+        (place, keys): (usize, &mut RowKeys),
     ) {
         self.push_frame(FrameKind::Row {
             region: region_id.0,
@@ -279,6 +316,9 @@ impl<'a> Builder<'a> {
         }) = self.frames.last_mut().and_then(Rc::get_mut)
         {
             (*key, *key_value) = next;
+            if let Some(owned) = &mut self.owned {
+                owned.row(place, key_value, keys);
+            }
             if let Some(counts) = counts {
                 let count = counts.entry(key.clone()).or_default();
                 *ordinal = *count;
@@ -318,6 +358,7 @@ impl<'a> Builder<'a> {
                         },
                         None => FrameKind::When { region, arm: idx },
                     });
+                    self.enter("", idx as u32);
                     self.init_arm_slots(arm);
                     self.collect_children_into(None, Some(arm), tuple, use_id, out);
                     self.pop_frame();
@@ -332,8 +373,10 @@ impl<'a> Builder<'a> {
                     out.reserve(items.len());
                 }
                 let mut counts = self.row_ordinals.then(HashMap::new);
+                let (place, mut keys) = (self.place(), RowKeys::default());
                 for (index, item) in items.iter().enumerate() {
-                    self.push_row_frame(region_id, r.key, item, index, &mut counts);
+                    let at = (place, &mut keys);
+                    self.push_row_frame(region_id, r.key, item, index, &mut counts, at);
                     self.init_arm_slots(arm);
                     self.collect_children_into(None, Some(arm), tuple, use_id, out);
                     self.pop_frame();
@@ -357,6 +400,7 @@ impl<'a> Builder<'a> {
             match b.kind {
                 BindingKind::Prop => match (!dyn_p).then(|| eval_prop(plan, b.id, &val)) {
                     Some(Ok(pair)) => static_props.push(pair),
+                    Some(Err(bridge::BridgeError::Unset(_))) => {}
                     _ => {
                         dyn_p = true;
                         dynamic_bindings.push(b_id);
@@ -427,6 +471,7 @@ impl<'a> Builder<'a> {
             }
             *mode_flag = if found { 2 } else { 1 };
         }
+        let pinned = *mode_flag == 2;
 
         let switched = tuple != parent_tuple;
         let prev_tuple = switched.then(|| bridge::set_tuple(tuple));
@@ -463,7 +508,12 @@ impl<'a> Builder<'a> {
             match b.kind {
                 BindingKind::Prop => match eval_prop(self.plan, b.id, &val) {
                     Ok((prop, value)) => self.ops.push(Op::SetProp { id, prop, value }),
-                    Err(msg) => self.journal.push(format!("binding {} {msg}", b_id.0)),
+                    Err(bridge::BridgeError::Unset(_)) => {}
+                    Err(error) => {
+                        let name = PropId::from_wire(b.id).map_or("prop", |p| p.name());
+                        self.journal
+                            .push(format!("binding {} ({name}) invalid: {error:?}", b_id.0));
+                    }
                 },
                 BindingKind::Style => {
                     let Some(style_id) = StyleId::from_bit(u32::from(b.id)) else {
@@ -521,16 +571,23 @@ impl<'a> Builder<'a> {
             }
         }
 
-        if switched
-            && style_patch
-                .as_ref()
-                .is_none_or(|p| !p.written.has(StyleId::TextColor))
-        {
-            let patch = style_patch.get_or_insert_with(|| Box::new(StyleProps::default()));
-            patch.mask.set(StyleId::TextColor);
-            patch.written.clear(StyleId::TextColor);
-            has_style = true;
-        }
+        let sets = |row| style_patch.as_ref().is_some_and(|p| p.mask.has(row));
+        let ink = if sets(StyleId::TextColor) {
+            self.tokens.get(&(id, StyleId::TextColor)).cloned()
+        } else {
+            // A token can have another value in this mode or scheme, and the
+            // colour a child inherits is the one its parent computed.
+            if let Some(ink) = &self.ink {
+                if pinned || sets(StyleId::ColorScheme) {
+                    let patch = style_patch.get_or_insert_with(Default::default);
+                    let text = Value::str(&ink.1);
+                    has_style |=
+                        bridge::set_plan_style(patch, StyleId::TextColor as u16, &text, self.plan)
+                            .is_ok();
+                }
+            }
+            self.ink.clone()
+        };
         if has_style {
             let mut patch = style_patch.expect("style patch initialized");
             if patch.mask.has(StyleId::Animation) {
@@ -551,11 +608,13 @@ impl<'a> Builder<'a> {
         self.sites.push((node_id, frames));
 
         let mut children = Vec::new();
+        let around = std::mem::replace(&mut self.ink, ink);
         if node_type == NodeType::List {
             self.emit_list_children(node_id, id, row.arm, tuple, use_id, &mut children);
         } else {
             self.collect_children_into(Some(node_id), row.arm, tuple, use_id, &mut children);
         }
+        self.ink = around;
         if !children.is_empty() {
             self.ops.push(Op::SetChildren { id, children });
         }
@@ -590,8 +649,14 @@ impl<'a> Builder<'a> {
                 rows.reserve(cap);
                 children.reserve(cap);
                 let mut counts = self.row_ordinals.then(HashMap::new);
+                let sites = self.index.children(Some(node_id), None);
+                let rows_at = |site: &PackedSite| site.unpack() == Site::Branch(region_id.0);
+                let position = sites.iter().position(rows_at).unwrap_or_default();
+                self.step(self.place(), Some(node_id), sites, position);
+                let (place, mut keys) = (self.place(), RowKeys::default());
                 for (index, item) in items.iter().take(cap).enumerate() {
-                    self.push_row_frame(region_id, r.key, item, index, &mut counts);
+                    let at = (place, &mut keys);
+                    self.push_row_frame(region_id, r.key, item, index, &mut counts, at);
                     self.init_arm_slots(row_arm);
                     let before = children.len();
                     self.collect_children_into(None, Some(row_arm), tuple, use_id, children);

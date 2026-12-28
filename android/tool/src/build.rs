@@ -54,7 +54,7 @@ pub(crate) struct Inputs<'a> {
 fn product_workspace(product: Product) -> Result<PathBuf> {
     // A standalone reference build uses the source location only to protect it from writes.
     if cfg!(windows) && matches!(product, Product::Reference) {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let root = contract::root::checkout();
         return resolve(&root, "resolve the reference build location");
     }
     crate::workspace()
@@ -313,7 +313,8 @@ pub(crate) fn link_hello(
     plan: &Path,
     delivery: bool,
 ) -> Result<(PathBuf, String)> {
-    let mut command = staged_hello_command(|| cargo(workspace, sdk), workspace, &sdk.clang, plan)?;
+    let cargo = || cargo(workspace, sdk);
+    let mut command = staged_hello_command(cargo, workspace, &sdk.clang, plan, delivery)?;
     if delivery {
         command
             .env("CC_aarch64_linux_android", &sdk.clang)
@@ -349,28 +350,32 @@ pub(crate) fn only<T>(items: Vec<T>, error: &str) -> Result<T> {
     }
 }
 
+/// The command that links the staged `plan`. An app with `delivery` can receive another plan,
+/// so it keeps the general session even when its own plan is one fixed text.
 pub(crate) fn staged_hello_command(
     cargo: impl Fn() -> Command,
     workspace: &Path,
     clang: &Path,
     plan: &Path,
+    delivery: bool,
 ) -> Result<Command> {
     let bytes = io(fs::read(plan), "read the compiled Hello plan")?;
     let cache = link_cache(cargo())?;
     let cached = link_input(&cache, "hello-plan", &bytes, 0o444)?;
     let plan = exact_plan::Plan::decode(&bytes)
         .map_err(|e| format!("decode the staged Android plan: {e}"))?;
-    let mut command = hello_link_command(cargo, workspace, &cache, clang, &cached)?;
+    // Delivery can replace the plan. Its generated text driver still admits only
+    // one literal label, but the decoder must check every table in an update.
+    let selection: &[&str] = match (crate::plan::is_fixed_text(&plan), delivery) {
+        (false, _) => &[],
+        (true, false) => &FIXED_TEXT,
+        (true, true) => &TEXT_ADMISSION,
+    };
+    let mut command = hello_link_command(cargo, workspace, &cache, clang, &cached, selection)?;
     // Hello uses paged code and generates its registry inside the Cargo build.
-    let mut code =
-        exact_plan::code_links::archive(true, !plan.declared_defaults().is_empty()).to_owned();
-    if !plan.functions.is_empty() {
-        code.push_str(exact_plan::code_links::FUNCTION_SUFFIX);
-    }
-    if plan.has_live_sources() {
-        code.push_str(exact_plan::code_links::LIVE_SUFFIX);
-    }
-    command.env("EXACT_ORIGIN_CODE", code);
+    let mut code = exact_core_link::archive_code(&plan);
+    code.paged = true;
+    command.env("EXACT_ORIGIN_CODE", code.to_string());
     Ok(command)
 }
 
@@ -468,12 +473,17 @@ pub(crate) fn export_hello(
         .map_err(|error| error.to_string())
 }
 
+/// A replacement plan must fit the same text driver.
+pub(crate) const TEXT_ADMISSION: [&str; 1] = ["--cfg=exact_text_root_admission"];
+pub(crate) const FIXED_TEXT: [&str; 2] = ["--cfg=exact_core_product", "--cfg=exact_text_root"];
+
 pub(crate) fn hello_link_command(
     cargo: impl Fn() -> Command,
     workspace: &Path,
     cache: &Path,
     clang: &Path,
     plan: &Path,
+    selection: &[&str],
 ) -> Result<Command> {
     #[derive(serde::Deserialize)]
     struct Release {
@@ -525,6 +535,7 @@ pub(crate) fn hello_link_command(
             "-Clink-arg=-Wl,--gc-sections,--icf=all,--pack-dyn-relocs=android+relr,-z,max-page-size={PAGE}"
         ),
     ]);
+    flags.extend(selection.iter().copied().map(String::from));
     let mut command = cargo();
     command
         .env("RUSTC_WRAPPER", wrapper)

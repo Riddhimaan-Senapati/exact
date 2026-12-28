@@ -18,8 +18,18 @@ function editorFacts(node,command='',arg=''/*atoms{*/,tokens/*}else{*//*}atoms*/
     /*}else{*//*}atoms*/liveReader.edit(node.selectionStart,node.selectionEnd,source.length,split);
   if(result)return JSON.parse(new TextDecoder().decode(new Uint8Array(liveReader.memory.buffer,result,liveReader.size())));
 }
+/*format{*/// Unbound fields also need composition tracking.
+for(const type of ['compositionstart','compositionend','input','focusout']){
+  r.addEventListener(type,e=>{
+    const n=e.target;
+    if(!n.hasAttribute('data-exact-editor'))return;
+    if(type==='input'&&!e.isTrusted||type==='focusout'&&document.hidden)return;
+    n._formatComposing=type==='compositionstart'||e.isComposing===true;
+  },true);
+}
+/*}else{*//*}format*/const canFormat=n=>n?.hasAttribute('data-exact-editor')&&!n.readOnly&&!n.disabled&&!n.composing&&!n._eventComposing&&!n._formatComposing;
 function formatEditor(node,name,arg){
-  if(!node.hasAttribute('data-exact-editor')||node.readOnly||node.disabled||node.composing||node._eventComposing)return;
+  if(!canFormat(node))return;
   const edit=editorFacts(node,name,arg);
   if(!edit?.replacements?.length)return;
   const source=node.value,parts=[];
@@ -32,41 +42,6 @@ function formatEditor(node,name,arg){
   replaceEditor(node,parts.join(''),edit.selection,edit.replacements[0][0],at);
   return true;
 }
-// insertText can issue an input for every line and break. Insert one text
-// fragment where supported. HTML can lose a final newline or a null.
-function insertLines(text){
-  if(text.endsWith('\n')||text.includes('\0'))return;
-  const span=document.createElement('span');
-  span.textContent=text;
-  try{return document.execCommand?.('insertHTML',false,span.innerHTML)}
-  catch{return false}
-}
-function replaceEditor(node,text,[start,end],first,last){
-  if(node._styled)return node._styled.replace(text,start,end);
-  if(node.maxLength>=0&&text.length>node.maxLength)return;
-  node.focus({preventScroll:true});
-  if(document.activeElement!==node)return;
-  // Native undo restores this range. Keep untouched text outside it.
-  node.setSelectionRange(first,last);
-  const insert=text.slice(node.selectionStart,text.length-(node.value.length-node.selectionEnd));
-  const multiline=insert!=='\n'&&insert.includes('\n');
-  let inserted=false;
-  function select(e){
-    if(e.target!==node)return;
-    inserted=true;
-    if(multiline)e.stopPropagation();
-    else node.setSelectionRange(start,end);
-  }
-  window.addEventListener('input',select,true);
-  try{
-    if(!multiline||!insertLines(insert))document.execCommand?.('insertText',false,insert);
-  }finally{window.removeEventListener('input',select,true)}
-  if(inserted&&!multiline)return;
-  if(node.value!==text)node.value=text;
-  node.setSelectionRange(start,end);
-  node.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertReplacementText',data:insert}));
-}
-
 // Run after the field's own key handler so an app can cancel any shortcut.
 function editorKey(e){
   if(e.key==null||e.defaultPrevented||e.isComposing||e.keyCode===229||e.altKey)return;

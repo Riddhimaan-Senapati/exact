@@ -22,6 +22,7 @@ component App
                 column width="25cqi" height="25cqb" testId="relative"
                 column width="10cqmin" height="10cqmax" testId="extremes"
                 column width="25vw" height="25vh" testId="screen"
+                text "Caption" font-size="max(5cqb, 4cqmax)" testId="caption"
                 button testId="stretch" press=stretch "Pull"
 "#;
 
@@ -45,6 +46,11 @@ fn photo_uses_the_allocated_pane_across_a_scroll_boundary() {
         .0
         .modal_group;
     let check = |engine: &mut CoreEngine, scene: &Snapshot, w: f32, h: f32, pull: f32| {
+        let caption = node_id(engine, "caption");
+        assert_eq!(
+            scene.row::<exact_scene::Font>(caption).unwrap().0.size,
+            (h / 20.).max(w / 25.)
+        );
         for (id, width, height) in [
             ("library", 400., 450.),
             ("hero", 200. - w / 10., h / 2. - 31. + pull),
@@ -134,6 +140,8 @@ fn fitted_height_looks_past_the_sheet_but_width_is_fixed() {
         sync_snapshot(&mut engine, &mut scene);
         let (_, _, w, h) = node_frame(&mut engine, &scene, "relative");
         assert_eq!((w, h), (100., 225.));
+        let caption = node_id(&mut engine, "caption");
+        assert_eq!(scene.row::<exact_scene::Font>(caption).unwrap().0.size, 45.);
     }
 }
 
@@ -157,6 +165,57 @@ fn the_projected_split_supplies_the_inline_axis_before_a_host_report() {
             assert_eq!(node_frame(&mut engine, &scene, id).2, width, "{id}");
         }
     }
+}
+
+#[test]
+fn flashcard_font_tracks_the_detail_pane_in_one_window() {
+    let plan = compile(
+        r#"
+routes nav:
+  home "/" split width=600 minWidth=900 minPane=200 maxPane=700:
+    card "/card"
+component App:
+  view:
+    main navigationKey=`${top(nav).id}` width="100%" height="100%":
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}` position="absolute" inset=0 testId=e.name:
+          if e.name == "card":
+            text "東京駅" font-size="clamp(28px, 15cqw, 96px)" testId="word"
+            column font-size="calc(10cqw + 1vw)":
+              text "Station" testId="translation"
+"#,
+    );
+    let mut engine = CoreEngine::new(&plan, 1, host(sample_at(1000., 800.).viewport())).unwrap();
+    engine.open("/card").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let card = mounted(&mut engine, &scene, "card");
+    let word = node_id(&mut engine, "word");
+    let translation = node_id(&mut engine, "translation");
+    let check = |engine: &mut CoreEngine, scene: &mut Snapshot, size, inherited| {
+        sync_snapshot(engine, scene);
+        assert_eq!(scene.row::<exact_scene::Font>(word).unwrap().0.size, size);
+        assert_eq!(scene.item(word).unwrap().node.height, size);
+        assert_eq!(
+            scene.row::<exact_scene::Font>(translation).unwrap().0.size,
+            inherited
+        );
+    };
+    check(&mut engine, &mut scene, 60., 50.);
+    for (left, size, inherited) in [(400, 90., 70.), (200, 96., 90.), (600, 60., 50.)] {
+        assert_eq!(engine.set_split_width(1, left), Verdict::Accepted);
+        check(&mut engine, &mut scene, size, inherited);
+    }
+    let narrow = OwnerSample {
+        width: 160.,
+        height: 600.,
+        cover: 0,
+        safe_area: Default::default(),
+    };
+    assert_eq!(engine.update_owner(card, Some(narrow)), Verdict::Accepted);
+    check(&mut engine, &mut scene, 28., 26.);
+    assert_eq!(engine.update_owner(card, None), Verdict::Accepted);
+    check(&mut engine, &mut scene, 60., 50.);
 }
 
 const SPLIT: &str = r#"
@@ -854,5 +913,157 @@ fn duo_filter_bar_reserves_only_its_height_for_the_selected_list() {
             Some(edge)
         );
         assert!(scene.row::<Hatch>(list.node).is_none());
+    }
+}
+
+#[test]
+fn split_width_follows_the_route_in_one_window() {
+    use exact_engine_api::Event;
+    let plan = compile(
+        r#"
+routes nav:
+  tab library "/" split width=440 minPane=390 maxPane=610:
+    article "/article"
+    second "/second"
+  tab other "/other"
+component App:
+  action next:
+    nav = push(nav, "/second")
+  action switchTab:
+    nav = select(nav, "other")
+  view:
+    main navigationKey=`${top(nav).id}` navigationBack="back" width="100%" height="100%":
+      for e in stack(nav) key=e.id:
+        if e.name == "library":
+          column navigationKey=`${e.id}` position="absolute" inset=0 testId="list":
+            button testId="next" press=next "Next"
+            button testId="switch" press=switchTab "Switch"
+        else:
+          column navigationKey=`${e.id}` position="absolute" inset=0 testId="article":
+            text "Reading"
+"#,
+    );
+    let viewport = |w| sample_at(w, 800.).viewport();
+    let mut engine = CoreEngine::new(&plan, 1, host(viewport(1200.))).unwrap();
+    engine.open("/article").unwrap();
+    let mut scene = Snapshot::default();
+    let mut check = |engine: &mut CoreEngine, list, detail| {
+        sync_snapshot(engine, &mut scene);
+        assert_eq!(engine.column_rects()[0].width_px, list);
+        assert_eq!(node_frame(engine, &scene, "list").2, list as f32);
+        assert_eq!(node_frame(engine, &scene, "article").2, detail as f32);
+    };
+    check(&mut engine, 440, 760);
+    assert_eq!(engine.set_split_width(2, 500), Verdict::AppRefused);
+    for (report, list) in [(200, 390), (500, 500), (900, 610), (500, 500)] {
+        let pass = engine.viewport_layout_pass();
+        assert_eq!(engine.set_split_width(1, report), Verdict::Accepted);
+        check(&mut engine, list, 1200 - list);
+        assert_eq!(engine.viewport_layout_pass(), pass + 1);
+    }
+    assert_eq!(engine.set_split_width(1, 500), Verdict::Idle);
+    assert!(engine.take_revision().unwrap().is_none());
+    let node = node_id(&mut engine, "next");
+    engine.post(Event::Press { node });
+    assert_eq!(engine.run(), Verdict::Accepted);
+    assert_eq!(engine.url(), "/second");
+    check(&mut engine, 500, 700);
+    engine.post(Event::Back);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    assert_eq!(engine.url(), "/article");
+    check(&mut engine, 500, 700);
+    engine.resize(viewport(700.));
+    check(&mut engine, 460, 240);
+    engine.resize(viewport(500.));
+    check(&mut engine, 500, 500);
+    assert_eq!(engine.set_split_width(1, 410), Verdict::StaleGeneration);
+    engine.resize(viewport(1200.));
+    check(&mut engine, 500, 700);
+    let node = node_id(&mut engine, "switch");
+    // The width was measured before the queued press closes the split.
+    engine.post(Event::Press { node });
+    assert_eq!(engine.set_split_width(1, 410), Verdict::StaleGeneration);
+    assert_eq!(engine.url(), "/other");
+    assert_eq!(engine.set_split_width(2, 410), Verdict::AppRefused);
+    engine.reset("/article");
+    check(&mut engine, 500, 700);
+    assert_eq!(engine.set_split_width(1, 410), Verdict::Accepted);
+    check(&mut engine, 410, 790);
+}
+
+#[test]
+fn dragging_the_outer_split_can_shrink_the_inner_split_to_its_minimum() {
+    let plan = compile(
+        r#"
+routes nav:
+  folders "/" split width=240 minPane=200 maxPane=600:
+    folder "/folder" split width=300 minPane=220 maxPane=420:
+      note "/note"
+component App:
+  view:
+    main navigationKey=`${top(nav).id}` navigationBack="back" width=1000 height=800:
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}` position="absolute" inset=0:
+          text e.name
+"#,
+    );
+    let mut engine = CoreEngine::new(&plan, 1, host(sample_at(1200., 800.).viewport())).unwrap();
+    engine.open("/note").unwrap();
+    let widths = |e: &CoreEngine| {
+        e.column_rects()
+            .into_iter()
+            .map(|c| c.width_px)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(widths(&engine), [240, 300, 460]);
+    assert_eq!(engine.set_split_width(1, 600), Verdict::Accepted);
+    assert_eq!(widths(&engine), [540, 220, 240]);
+    assert_eq!(engine.set_split_width(1, 240), Verdict::Accepted);
+    assert_eq!(widths(&engine), [240, 300, 460]);
+    assert_eq!(engine.set_split_width(2, 420), Verdict::Accepted);
+    assert_eq!(widths(&engine), [240, 420, 340]);
+}
+
+#[cfg(all(exact_native, exact_host_appkit))]
+#[test]
+fn vertical_overscroll_follows_the_scrollport_even_without_travel() {
+    let plan = compile(
+        r#"component App:
+  state edge = "contain"
+  action change:
+    edge = edge == "contain" ? "none" : "auto"
+  view:
+    column:
+      button "Change" press=change testId="change"
+      scroll testId="outer" height=200 order=-1 overscroll-behavior-y=edge:
+        list testId="nested" height=80 overscroll-behavior-y="contain":
+          text "One"
+      scroll testId="other" height=100:
+        text "Two"
+"#,
+    );
+    let mut engine = CoreEngine::new(&plan, 1, host(sample_at(400., 800.).viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let node = node_id(&mut engine, "change");
+    let ids = ["outer", "nested", "other"].map(|name| node_id(&mut engine, name));
+    for expected in [1, 2, 0] {
+        let values = ids.map(|id| {
+            scene
+                .row::<exact_scene::ScrollExtent>(id)
+                .map_or(0, |(row, _)| row.overscroll_y)
+        });
+        assert_eq!(values, [expected, 1, 0]);
+        assert!(
+            node_frame(&mut engine, &scene, "outer").1
+                < node_frame(&mut engine, &scene, "change").1
+        );
+        if expected == 0 {
+            break;
+        }
+        engine.post(exact_engine_api::Event::Press { node });
+        assert_eq!(engine.run(), Verdict::Accepted);
+        sync_snapshot(&mut engine, &mut scene);
     }
 }

@@ -308,3 +308,138 @@ fn row_lanes_are_as_wide_as_their_items_in_their_rows() {
         ],
     );
 }
+
+/// An item that the lanes place counts in all of them, and its height widens the box with a
+/// ratio in it to 261px. The two lanes with an automatic minimum grow to that and leave
+/// nothing to the first.
+#[test]
+fn a_ratio_that_an_item_stretches_widens_the_lanes() {
+    let zero = GridTrackSize::Length(px(0.));
+    let mut lanes = style(Display::GridLanes);
+    lanes.grid.columns = vec![
+        GridTrackSize::MinMax(Box::new((zero, GridTrackSize::Fr(1.)))),
+        GridTrackSize::Fr(2.),
+        GridTrackSize::Fr(1.),
+    ];
+    let mut item = style(Display::Flex);
+    item.size[1] = px(87.);
+    let mut ratio = style(Display::Block);
+    ratio.aspect_ratio = Some(AspectRatio::new(3., 1.));
+    assert_boxes(
+        node(lanes, vec![node(item, vec![node(ratio, vec![])])]),
+        &[[0., 0., 320., 87.], [0., 0., 0., 87.], [0., 0., 261., 87.]],
+    );
+}
+
+/// The first lane is at the start edge, which is the right one in right-to-left text.
+#[test]
+fn right_to_left_grid_lanes_start_at_the_right_edge() {
+    fn right_to_left(mut root: Node) -> Node {
+        root.0.writing.direction = Direction::Rtl;
+        root.2 = root.2.into_iter().map(right_to_left).collect();
+        root
+    }
+    let item = |width, height| {
+        let mut s = style(Display::Block);
+        s.size = [width, px(height)];
+        s
+    };
+    let mut spanning = item(LengthValue::Auto, 10.);
+    spanning.grid_item.placement[0] = [GridLine::Span(2), GridLine::Auto];
+    spanning.position = Position::Relative;
+    spanning.inset[3] = px(5.);
+    let mut container = columns(Display::GridLanes, &[50., 50.]);
+    container.grid_container.flow_tolerance = GridFlowTolerance::Length(px(0.));
+    let root = || {
+        let items = [
+            item(LengthValue::Auto, 20.),
+            item(LengthValue::Auto, 30.),
+            item(px(20.), 10.),
+            spanning.clone(),
+        ];
+        let items = items.map(|s| node(s, vec![])).into();
+        node(
+            style(Display::Block),
+            vec![right_to_left(node(container.clone(), items))],
+        )
+    };
+    assert_boxes(
+        root(),
+        &[
+            [0., 0., 320., 40.],
+            [0., 0., 320., 40.],
+            [270., 0., 50., 20.],
+            [220., 0., 50., 30.],
+            [300., 20., 20., 10.],
+            [225., 30., 100., 10.],
+        ],
+    );
+    let mut narrower = root().2.remove(0).0;
+    narrower.size[0] = px(200.);
+    assert_edit(root(), &[0], narrower);
+    let mut taller = root().2.remove(0).2.remove(0).0;
+    taller.size[1] = px(45.);
+    assert_edit(root(), &[0, 0], taller);
+}
+
+/// Content past the left edge can be scrolled to, as the inline end is there.
+#[test]
+fn right_to_left_grid_lanes_scroll_to_the_left() {
+    let mut container = columns(Display::GridLanes, &[70., 70.]);
+    container.grid_container.flow_tolerance = GridFlowTolerance::Length(px(0.));
+    container.writing.direction = Direction::Rtl;
+    container.size = [px(100.), px(40.)];
+    container.padding = [px(5.); 4];
+    container.overflow = [Overflow::Hidden; 2];
+    let mut first = style(Display::Block);
+    first.writing = container.writing;
+    first.size[1] = px(20.);
+    let mut second = first.clone();
+    second.size[1] = px(60.);
+    second.margin = [px(3.); 4];
+    let items = vec![node(first, vec![]), node(second, vec![])];
+    let root = node(style(Display::Block), vec![node(container, items)]);
+    for budget in [u32::MAX, 1] {
+        let tree = solve(&root, budget);
+        let scroll = tree.fragments.iter().find_map(|f| f.scroll.as_deref());
+        let expected = LayoutRect {
+            x: units(-40),
+            y: units(0),
+            width: units(150),
+            height: units(76),
+        };
+        assert_eq!(scroll.unwrap().overflow, expected);
+    }
+}
+
+/// A row that stands in a column gives its height to the lanes in it. An item ends or is
+/// centered in these 16px (CSS Grid 3 §6.4), not in the 10px that the ratio gives the lanes.
+#[test]
+fn lanes_higher_than_their_ratio_align_in_the_height_of_a_row() {
+    for (align, y) in [(AlignSelf::Center, 8.), (AlignSelf::End, 16.)] {
+        for min in [LengthValue::Auto, px(0.), px(30.)] {
+            let mut lanes = columns(Display::GridLanes, &[15., 15.]);
+            lanes.size[0] = px(if min == px(30.) { 0. } else { 30. });
+            lanes.min_size[0] = min;
+            lanes.aspect_ratio = Some(AspectRatio::new(3., 1.));
+            let mut high = style(Display::Block);
+            high.size[1] = px(16.);
+            let mut last = style(Display::Block);
+            last.grid_item.align_self = GridAlignment::Standard(align);
+            let lanes = node(lanes, vec![node(high, vec![]), node(last, vec![])]);
+            let row = node(style(Display::Flex), vec![lanes]);
+            let mut column = style(Display::Flex);
+            column.flex_direction = FlexDirection::Column;
+            assert_boxes(
+                node(column, vec![row]),
+                &[
+                    [0., 0., 320., 16.],
+                    [0., 0., 320., 16.],
+                    [0., 0., 30., 16.],
+                    [0., 0., 15., 16.],
+                    [15., y, 15., 0.],
+                ],
+            );
+        }
+    }
+}

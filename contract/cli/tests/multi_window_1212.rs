@@ -455,6 +455,56 @@ component ErrPage
 "#,
         ),
         (
+            "route-guard-next-type",
+            r#"
+routes nav
+  home "/" Home
+    secret "/secret" Secret
+      when ok else redirect list
+  list "/list" ?next: uint = 0 List
+component App
+  state ok = false
+  view
+    outlet
+component Home
+  view
+    text "Home"
+component Secret
+  view
+    text "Secret"
+component List
+  props
+    next: number
+  view
+    text `Page ${next}`
+"#,
+        ),
+        (
+            "route-guard-next-type",
+            r#"
+routes nav
+  home "/" Home
+    secret "/secret" Secret
+      when ok else redirect list
+  list "/list" ?next: string = "" & next: uint = 0 List
+component App
+  state ok = false
+  view
+    outlet
+component Home
+  view
+    text "Home"
+component Secret
+  view
+    text "Secret"
+component List
+  props
+    next: string
+  view
+    text `Page ${next}`
+"#,
+        ),
+        (
             "route-guard-cycle",
             r#"
 routes nav
@@ -829,6 +879,54 @@ component Note
 }
 
 #[test]
+fn only_the_mac_arm_requests_window_placement() {
+    let source = r#"type Page = { platform: string }
+routes nav:
+  home "/"
+  article "/article"
+
+component App:
+  resource page = exactPage() as shape Page
+  view:
+    main navigationKey=`${top(nav).id}`:
+      if page.platform == "macos":
+        link "Tab" href="/article" window="tab"
+        link "Window" href="/article" window="separate"
+      else:
+        ArticleLinks(tabs=false)
+
+component ArticleLinks:
+  props:
+    tabs: bool
+  view:
+    column:
+      if tabs:
+        link "Tab" href="/article" window="tab"
+        link "Window" href="/article" window="separate"
+      else:
+        link "Open" href="/article" window="new"
+"#;
+    let path = std::path::Path::new("app.contract");
+    for target in ["web", "ios", "macos"] {
+        let mut session = contract::CompileSession::new();
+        session.set_contract_overlay(path, source);
+        let report = session.check_path_source_for_target(path, source, Some(target));
+        assert!(report.ok, "{:?}", report.diagnostics);
+        session
+            .check_target(path, Some(target), &mut Default::default())
+            .unwrap();
+        let checked = session.compile_path_ported_for_target(path, target);
+        let contract::PortCompiled::Ordinary(plan, map) = checked.unwrap() else {
+            panic!("expected an ordinary app")
+        };
+        contract::check_plan_target(&plan, target, Some(&map), path).unwrap();
+        for value in ["_exact_tab", "_exact_separate"] {
+            assert_eq!(plan.strings.iter().any(|s| s == value), target == "macos");
+        }
+    }
+}
+
+#[test]
 fn link_href_validation_link_window_lowering_and_open_window_activation_warning_1212_002() {
     // Valid: routes, static redirect, external URL template, fragment template, and `link window=`.
     let ok_src = r#"
@@ -854,6 +952,10 @@ component Home
         text "Reuse Note"
       link href="/notes/7" window="auto"
         text "Auto Note"
+      link href="/notes/7" window="tab"
+        text "Tab"
+      link href="/notes/7" window="separate"
+        text "Separate"
       link href="/notes/7" window="new"
         text "New Note"
       link href="/old"
@@ -892,6 +994,26 @@ component NotFound
         .collect();
     assert!(targets.contains(&"_exact_reuse"), "got {targets:?}");
     assert!(targets.contains(&"_exact_auto"), "got {targets:?}");
+    let path = std::path::Path::new("app.contract");
+    let (mapped, map) = contract::compile_path_source_mapped(path, ok_src).unwrap();
+    for sources in [Some(&map), None] {
+        contract::check_plan_target(&mapped, "macos", sources, path).unwrap();
+        for target in ["windows", "linux", "ios", "tvos", "android", "web"] {
+            let errors = contract::check_plan_target(&mapped, target, sources, path).unwrap_err();
+            for value in ["tab", "separate"] {
+                let written = format!(r#"window="{value}""#);
+                let error = errors
+                    .iter()
+                    .find(|e| e.message.contains(&written))
+                    .unwrap_or_else(|| panic!("{errors:?}"));
+                assert!(error.message.contains(r#"window="new""#));
+                if sources.is_some() {
+                    let line = ok_src.lines().position(|l| l.contains(&written)).unwrap() + 1;
+                    assert_eq!(error.span.line as usize, line);
+                }
+            }
+        }
+    }
     assert!(targets.contains(&"_exact_new"), "got {targets:?}");
     assert!(targets.contains(&"_blank"), "got {targets:?}");
 
@@ -981,6 +1103,7 @@ component App
     after(500, doPop)
   action doPop
     openWindow(path("other"))
+    openWindow(path("home"))
   view
     outlet
 
@@ -994,13 +1117,14 @@ component Other
 "#;
     let parsed = contract_syntax::parse(timer_src).expect("parse timer app");
     let checked = contract_types::check(&parsed, |_| false).expect("typecheck timer app");
-    let warnings = contract_lower::warnings(&checked);
-    assert!(
-        warnings
-            .iter()
-            .any(|w| w.id == "warn-open-window-activation"),
-        "expected warn-open-window-activation, got: {warnings:?}"
-    );
+    let warnings = contract_lower::warnings(&checked, None);
+    let blocked: Vec<_> = (warnings.iter())
+        .filter(|w| w.id == "warn-open-window-activation")
+        .collect();
+    let [blocked] = blocked.as_slice() else {
+        panic!("one warning for each action: {warnings:?}")
+    };
+    assert!(blocked.message.contains("in 2 calls"), "{blocked:?}");
 }
 
 const SPLIT_READER: &str = r#"
@@ -1062,6 +1186,49 @@ preview "Nested" (width=667):
     }
 }
 
+/// Only the Apple hosts hide a pane. The others name what the app wrote and where.
+#[test]
+fn a_pane_choice_is_refused_by_name_where_no_host_hides_it() {
+    let path = std::path::Path::new("app.contract");
+    // These apps do not also ask `splitCollapsed`, which Android refuses.
+    let base = SPLIT_READER.replace("splitCollapsed(nav, \"item\")", "true");
+    let home = "splitCollapsed(nav, \"home\")";
+    let act = |call: &str| {
+        base.replace(home, "true").replace(
+            "component Leaf:\n",
+            &format!("component Leaf:\n  action pick:\n    {call}(\"home\")\n"),
+        )
+    };
+    let read = base.replace(home, "paneHidden(nav, \"home\")");
+    for (name, source) in [
+        ("showPane", act("showPane")),
+        ("hidePane", act("hidePane")),
+        ("paneHidden", read),
+    ] {
+        let (plan, map) = contract::compile_path_source_mapped(path, &source).unwrap();
+        for target in ["ios", "macos"] {
+            contract::check_plan_target(&plan, target, Some(&map), path).unwrap();
+        }
+        let line = 1 + source.lines().position(|l| l.contains(name)).unwrap();
+        for target in ["android", "linux", "windows", "web"] {
+            for (sources, called) in [(Some(&map), format!("`{name}`")), (None, name.into())] {
+                let errors = contract::check_plan_target(&plan, target, sources, path);
+                let errors = errors.unwrap_err();
+                let error = errors
+                    .iter()
+                    .find(|e| e.message.contains("cannot hide a split's pane"))
+                    .unwrap_or_else(|| panic!("{target}: {errors:?}"));
+                assert_eq!(error.id, "route-split-target");
+                assert!(error.message.contains(&called), "{}", error.message);
+                assert!(error.message.contains(&format!("`{target}`")));
+                let reads = error.message.contains("`splitCollapsed` tells");
+                assert_eq!(reads, target != "android", "{}", error.message);
+                assert!(sources.is_none() || error.span.line as usize == line);
+            }
+        }
+    }
+}
+
 #[test]
 fn split_reader_records_are_private_to_the_plan() {
     let source = SPLIT_READER.replace(
@@ -1072,4 +1239,76 @@ fn split_reader_records_are_private_to_the_plan() {
     let bindings = contract::rust(&plan, &Default::default()).unwrap();
     assert!(bindings.contains("pub struct Size"));
     assert!(!bindings.contains("splitCollapsed"));
+}
+
+#[test]
+fn only_opposite_guards_break_a_redirect_cycle() {
+    let refusal = |diary: &str, login: &str, signed_in: &str| {
+        let app = format!(
+            r#"routes nav:
+  diary "/"
+    when {diary} else redirect login
+  login "/login"
+    when {login} else redirect diary
+component App:
+  state token = ""
+  derive signedIn = {signed_in}
+  view:
+    text top(nav).name
+"#
+        );
+        contract::compile(&app).err().map(|e| e.id.to_string())
+    };
+    let token = "token != \"\"";
+    let cycle = Some("route-guard-cycle".to_string());
+    for (diary, login) in [
+        ("signedIn", "!signedIn"),
+        ("!signedIn", "signedIn"),
+        ("token != \"\"", "token == \"\""),
+    ] {
+        assert_eq!(refusal(diary, login, token), None, "{diary} and {login}");
+        // The redirect changes what the guards read.
+        let reads_router = "top(nav).name == \"diary\"";
+        if !diary.contains("token") {
+            assert_eq!(refusal(diary, login, reads_router), cycle, "{diary}");
+        }
+    }
+    for (diary, login) in [
+        ("signedIn", "signedIn"),
+        ("signedIn", "token == \"b\""),
+        ("signedIn && token != \"b\"", "!signedIn"),
+    ] {
+        assert_eq!(refusal(diary, login, token), cycle, "{diary} and {login}");
+    }
+}
+
+/// `/a` and `/b` are opposites. The way back to `/a` over `/c` is not blocked by them.
+#[test]
+fn a_cycle_beside_opposite_guards_is_refused() {
+    let app = |last: &str| {
+        format!(
+            r#"routes nav:
+  home "/"
+  a "/a"
+    when x else redirect b
+  b "/b"
+    when !x else redirect a
+    c "/b/c"
+      when y else redirect {last}
+  d "/d"
+    when z else redirect c
+component App:
+  state x = false
+  state y = false
+  state z = false
+  view:
+    text top(nav).name
+"#
+        )
+    };
+    assert!(contract::compile(&app("home")).is_ok());
+    assert_eq!(
+        contract::compile(&app("d")).unwrap_err().id,
+        "route-guard-cycle"
+    );
 }

@@ -23,6 +23,18 @@ const APP: &str = r#"component App:
 "#;
 
 #[test]
+fn android_raster_headers_match_contract() {
+    use contract_types::url::RASTER_DATA_IMAGE_PREFIXES;
+    let store = include_str!("../app/src/main/java/exact/android/images/ImageData.kt");
+    let headers = RASTER_DATA_IMAGE_PREFIXES
+        .iter()
+        .map(|prefix| format!("    {prefix:?},\n"))
+        .collect::<String>();
+    let table = format!("private val imageDataHeaders = listOf(\n{headers})");
+    assert!(store.contains(&table), "Use the Contract headers:\n{table}");
+}
+
+#[test]
 fn only_image_handlers_select_android_image_events() {
     let hello = contract::compile_path(
         &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/hello/app.contract"),
@@ -149,6 +161,54 @@ fn android_image_results_reach_only_the_displayed_source() {
         ("IMAGE_LOAD", NativeEvent::Load),
     ] {
         assert!(kotlin.contains(&format!("const val {name} = {}\n", event as u32)));
+    }
+}
+
+#[cfg(all(exact_android_canvas, exact_native, exact_canvas_images))]
+#[test]
+fn a_load_hands_the_size_that_the_canvas_read_in_the_file() {
+    use exact_scene::NativeEvent;
+
+    let source = r#"component App:
+  state told = "none"
+  action loaded(e: ImageLoadEvent):
+    told = `${e.naturalWidth}x${e.naturalHeight}`
+  action counted:
+    told = "counted"
+  view:
+    column:
+      Photo(source="assets/photo.jpg", done=loaded)
+      image "symbol:star" font-size=20 width=9 height=9 load=loaded testId="star"
+      image "assets/plain.png" width=9 height=9 load=counted testId="plain"
+      text told testId="told"
+component Photo(source: string, done: action(ImageLoadEvent)):
+  view:
+    image source width=100 height=100 load=done testId="photo"
+"#;
+    let mut session = boot(&contract::compile(source).unwrap().encode());
+    let mut scene = wire::Mirror::default();
+    scene.apply(&session.take_and_acknowledge_delta().unwrap());
+    for (image, value, told) in [
+        // The canvas always names the size of a file.
+        ("photo", "", None),
+        ("photo", "wide", None),
+        ("photo", "3024,4032", Some("3024x4032")),
+        ("photo", "640,480", Some("640x480")),
+        // As a browser rounds the size of an SVG.
+        ("photo", "12.5,7.4", Some("13x7")),
+        ("star", "", Some("20x20")),
+        ("plain", "3024,4032", Some("counted")),
+    ] {
+        let id = scene.by_test_id(image).unwrap();
+        let (revision, generation) = (scene.revision, scene.nodes[&id].generation);
+        let load = NativeEvent::Load as u32;
+        let accepted = session.native_event(revision, id, generation, load, value.into(), revision);
+        assert_eq!(accepted, told.is_some(), "{image} {value}");
+        while let Some(delta) = session.take_and_acknowledge_delta() {
+            scene.apply(&delta);
+        }
+        let shown = &scene.nodes[&scene.by_test_id("told").unwrap()].text;
+        assert_eq!(shown, told.unwrap_or("none"), "{image} {value}");
     }
 }
 

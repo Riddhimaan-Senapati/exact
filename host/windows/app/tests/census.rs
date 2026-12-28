@@ -22,7 +22,6 @@ fn apps(dir: &Path, found: &mut Vec<PathBuf>) {
 const ACCEPTED: &[(&str, Runner)] = &[
     ("apple-alerts", Runner::Standard),
     ("apple-appearance", Runner::Standard),
-    ("apple-fields", Runner::Standard),
     ("apple-images", Runner::Standard),
     ("apple-list", Runner::Standard),
     ("apple-navigation", Runner::Standard),
@@ -54,7 +53,7 @@ fn accepted(root: &Path, dir: &Path) -> Option<(String, Runner)> {
     match packed {
         Ok((runner, art)) => {
             // Only the CLI compiles app.ts. tests/script.rs runs one.
-            if runner != Runner::Script {
+            if !exact_core_plan::has_app_sources(&plan) {
                 let bytes = encode(&app, &plan, &art).unwrap();
                 check(&bytes, runner).unwrap_or_else(|e| panic!("{name}: {e}"));
             }

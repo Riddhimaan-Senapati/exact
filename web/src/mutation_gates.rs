@@ -12,23 +12,18 @@ pub(crate) fn guarded(plan: &Plan, root: Option<exact_plan::Code>) -> bool {
 
 fn arithmetic(plan: &Plan) -> bool {
     let mut codes = if plan.facts.route_arms.is_some() {
-        let mut roots = crate::regions::codes(plan);
-        if !plan.mutation_failures.is_empty() {
-            roots.extend(plan.mutation_actions().map(|id| plan.action(id).body));
-        }
-        roots
+        crate::regions::codes(plan)
     } else {
         let mut roots: Vec<_> = plan.view_bindings().map(|b| b.expr).collect();
         roots.extend(plan.regions.iter().flat_map(|r| [r.subject, r.key]));
         for h in plan.view_handlers() {
             roots.extend(crate::active::handler_codes(plan, &h));
         }
-        crate::active::extend_async_inputs(plan, &mut roots);
         roots
     };
-    for d in plan.derives.iter().filter(|d| d.owner.is_none()) {
-        codes.push(d.body);
-    }
+    crate::active::extend_async_inputs(plan, &mut codes);
+    let derives = plan.derives.iter().filter(|d| d.owner.is_none());
+    codes.extend(derives.map(|d| d.body));
     crate::derive::summarize(plan, codes).arithmetic
 }
 
@@ -132,14 +127,16 @@ pub(crate) fn guard_gates(plan: &Plan, mut runtime: String, keyed: bool) -> Chec
     Ok(runtime)
 }
 
-/// A resource row's `gate` property, called as its method. A component-owned
-/// resource's second gate entry says whether its instance is mounted (LLP
-/// 1191 S4b): while it is false the row shows `stand_in` again, as the
-/// runner's does, so an instance mounted again shows none of the old one's
-/// answer. Closing the gate already lets the request go. A row with one
-/// entry, or none, keeps its arrow and its bytes.
+/// A resource row's `gate` property, called as its method. While a second gate
+/// entry is false the row shows `stand_in` again, as the runner's does: the gate
+/// itself for an app's own source (LLP 1161.002 D2), else whether the owning
+/// component is mounted (LLP 1191 S4b). Closing the gate already lets the request
+/// go. A row with one entry, or none, keeps its arrow and its bytes.
 pub(crate) fn resource_gate(gates: &[String], stand_in: &str) -> String {
     match gates {
+        [gate, shown] if gate == shown => {
+            format!("function(){{return({gate})||(this.value={stand_in},false)}}")
+        }
         [gate, mounted] => {
             format!("function(){{if(!({mounted}))this.value={stand_in};return {gate}}}")
         }
@@ -148,15 +145,20 @@ pub(crate) fn resource_gate(gates: &[String], stand_in: &str) -> String {
 }
 
 /// [`resource_gate`] for a family row of the keyed runtime, called as the
-/// family's method with an entry's item. A mounted entry's family is never a
-/// list (a lifted resource is refused one), so its one member is the row
-/// that holds the answer, and the member shows `initial()` again while the
-/// instance is unmounted. A row with one entry, or none, keeps its arrow.
-pub(crate) fn keyed_gate(gates: &[String]) -> String {
+/// family's method with an entry's item, and with the entry's row in a family over a
+/// `list`. Any other family has one member, the row that holds the answer. The row shows
+/// `initial()` again while the second entry is false. A row with one entry, or none,
+/// keeps its arrow.
+pub(crate) fn keyed_gate(gates: &[String], list: bool) -> String {
+    let (row, value) = if list {
+        (",$r", "$r.value")
+    } else {
+        ("", "for(const i of this.members)resources[i].value")
+    };
     match gates {
-        [gate, mounted] => format!(
-            "function(p0){{if(!({mounted}))for(const i of this.members)resources[i].value=this.initial();return {gate}}}"
-        ),
+        [gate, mounted] => {
+            format!("function(p0{row}){{if(!({mounted})){value}=this.initial();return {gate}}}")
+        }
         _ => format!("p0=>{}", gates.first().map_or("true", String::as_str)),
     }
 }
@@ -225,7 +227,7 @@ component App:
             let commits = [false, true].map(|journal| {
                 plan.facts.cache_journal.set(journal);
                 let turn = crate::mutation::route_turn(
-                    &plan, crate::mutation::full_transaction(), false, false,
+                    &plan, crate::mutation::full_transaction(), [false; 2], false,
                 ).unwrap();
                 let (_, tail) = turn.split_once("commitView();").unwrap();
                 let (accept, _) = tail.split_once("/*mode.accept*/").unwrap();
@@ -340,12 +342,7 @@ if(!head||feed.active!==head||!moduleRow.pending)throw Error('transient module g
                 crate::derive::equality()
             ));
         }
-        let output = crate::tests::bun::run(&script);
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        crate::tests::run_js(&script);
     }
 
     #[test]
@@ -362,11 +359,15 @@ if(!head||feed.active!==head||!moduleRow.pending)throw Error('transient module g
     #[test]
     fn only_a_keyed_row_with_a_mount_entry_puts_its_members_back() {
         use super::keyed_gate;
-        assert_eq!(keyed_gate(&[]), "p0=>true");
-        assert_eq!(keyed_gate(&["s0".into()]), "p0=>s0");
+        assert_eq!(keyed_gate(&[], true), "p0=>true");
+        assert_eq!(keyed_gate(&["s0".into()], true), "p0=>s0");
         assert_eq!(
-            keyed_gate(&["s0&&s1".into(), "s0".into()]),
+            keyed_gate(&["s0&&s1".into(), "s0".into()], false),
             "function(p0){if(!(s0))for(const i of this.members)resources[i].value=this.initial();return s0&&s1}"
+        );
+        assert_eq!(
+            keyed_gate(&["p0[0]".into(), "p0[0]".into()], true),
+            "function(p0,$r){if(!(p0[0]))$r.value=this.initial();return p0[0]}"
         );
     }
 }

@@ -16,9 +16,18 @@ From the game's directory, build and check both releases:
 ```
 
 `./game ship` runs the game's tests, compares its native and WebAssembly runs,
-builds the page and prints the directory to publish, `web/dist` unless
-`page.mjs` sets `dist`. Upload that directory to a static host. Two things
-depend on the host:
+then builds the stable release and the pinned nightly release in that order.
+To build just one, run `./game ship --toolchain nightly` or
+`./game ship --toolchain stable`. Either choice keeps the tests, replay proof,
+byte budget and any requested browser check for that release. It leaves the
+other release's byte record alone.
+
+If stable exceeds its byte budget, try the pinned nightly toolchain. It uses
+a smaller standard library. Each build replaces the files in the output
+directory. Publish only the directory printed after a successful command,
+`web/dist` unless `page.mjs` sets `dist`.
+
+Upload that directory to a static host. Two things depend on the host:
 
 - **HTTPS.** Browsers offer WebGPU only to secure pages. `http://localhost`
   also counts as secure.
@@ -57,6 +66,7 @@ goes to the console. These options belong to the page:
 | --- | --- |
 | `maxPixelRatio` | Limits the device pixel ratio the game draws at |
 | `renderScale` | Multiplies that ratio. More than 0, up to 4 |
+| `resume` | Opens a saved world for play when `page.mjs` declares `resume: true` |
 | `onError(reason)` | Receives a failure after the game has started |
 | `onPublish(name, value)`, `onMessage(name, value)` | Receive the game's publications and messages on a [bridge page](#describe-the-hud-to-the-page) |
 | `keyTarget` | The element whose keys the game hears, on a bridge or device page |
@@ -74,6 +84,26 @@ resolution without a restart. `await game.save()` and `await game.load(bytes)`
 read and replace the world (on a page with `away` in `page.mjs`, `save()`
 returns `{ bytes, wall }` and `load()` requires that pair), and `await
 game.close()` ends the session. The game also stops while the page is hidden.
+
+If your app manages save slots, add `resume: true` to the page description
+in `page.mjs` and rebuild. A build without that declaration ignores the
+`resume` option and starts its usual world. Choose either `resume` or `store`
+so only one source selects the starting world. Pass the value from `game.save()` when
+opening the selected slot. A byte array or `Uint8Array` works. For a page
+with `away`, pass the whole `{ bytes, wall }` pair.
+
+```js
+const game = await open(canvas, { resume: selectedSave });
+```
+
+The first frame shows the saved world. The session releases saved controls
+before accepting new input or running a tick. Omit `resume` to start fresh.
+For replay, `game.load(bytes)` keeps its usual input behavior.
+
+If the save is refused, `open` rejects before drawing and leaves your bytes
+intact. Show `error.message` and let the player choose another slot. Use a
+fresh canvas for the next attempt because the worker already took control
+of the first one.
 
 ## Share the keyboard with the page
 
@@ -146,7 +176,8 @@ to the canvas.
 Losing focus, suspending the game or loading another world forgets every
 finger. A new touch starts a new contact.
 
-For two contacts on iOS, see [two-finger input](TWO-FINGER.md).
+To give the game itself every finger, each as a contact it can follow, see
+[multi-touch input](TWO-FINGER.md#every-finger-on-ios-android-and-the-web).
 
 ## Include extra files
 
@@ -159,11 +190,57 @@ html: 'web/index.html',
 files: ['web/theme.css', 'web/app.mjs', 'web/extra.js'],
 ```
 
-Paths start beside `page.mjs`. The build copies each file to the same relative
-path in the output directory and counts its bytes toward the page's size
-limit. Here `index.html` links to `./web/theme.css` and loads `./web/app.mjs`,
-which imports `./extra.js`. To check the list, serve only the output directory
-and open the page.
+Paths start beside `page.mjs`, and a leading `./` is optional. The build copies
+each file to the same relative path in the output directory and counts its
+bytes toward the page's size limit. A path may pass through a linked directory
+if the file itself stays in the game's directory. Here `index.html` links to
+`./web/theme.css` and loads `./web/app.mjs`, which imports `./extra.js`. To
+check the list, serve only the output directory and open the page.
+
+## Load pixels before registering a producer
+
+A custom producer may need the original pixels to build a hit mask or texture
+for the first frame. Set `presentation` in `page.mjs` to a worker module.
+List the files it fetches in `files`. The build includes the module itself.
+
+```js
+presentation: 'web/load.mjs',
+files: ['web/sheet.rgba'],
+```
+
+The worker calls the module's default export as it starts compiling Wasm and
+requesting the adapter. In `web/load.mjs`, resolve paths against the page
+directory and pass the worker's abort signal to each fetch.
+
+```js
+export default async function load(base, signal) {
+  const response = await fetch(new URL('web/sheet.rgba', base), { signal });
+  if (!response.ok) throw Error(`sheet.rgba returned HTTP ${response.status}`);
+  return new Uint8Array(await response.arrayBuffer());
+}
+```
+
+Keep the module self-contained. Return one nonempty `Uint8Array` in the format
+your producer expects. Pair it with a function in the game's crate.
+
+```rust
+fn prepare(r: &mut exact_game_web::Adding<'_>, rgba: Vec<u8>) -> Result<(), &'static str> {
+    if rgba.len() != 3 * 3 * 4 {
+        return Err("supply a 3 by 3 RGBA sheet");
+    }
+    r.add(Masked::from_rgba(rgba));
+    Ok(())
+}
+exact_game_web::export!(TheGame, presentation = prepare);
+```
+
+[The complete example](../web/fixture/tests/presentation.rs) builds a bit
+mask from alpha and gives the pixels to a sprite atlas. The function owns
+the bytes once per session, after device capabilities are known and before
+`WebGame::producers`. Validate the bytes before adding producers. A rejected
+load or an `Err` stops startup before the ordinary producers or world run.
+A reload starts a new loader. Saves and world hashes exclude these bytes.
+Keep anything a tick needs in simulation content.
 
 ## Check the release in Chromium
 
@@ -176,7 +253,10 @@ in a browser requires parentheses when `&&` and `||` mix, as in
 ./game ship --webgpu software   # Use SwiftShader, for example on CPU-only CI
 ```
 
-Both need full Chromium. The check uses the browser that the engine's
+To check only the pinned nightly page on a hardware adapter, run
+`./game ship --toolchain nightly --webgpu hardware`.
+
+Both adapter checks need full Chromium. The check uses the browser that the engine's
 Playwright version pins, or the executable that `CHROME` names. A missing
 browser or adapter fails the check. Plain `./game ship` starts no browser and
 reports that WebGPU was unchecked.

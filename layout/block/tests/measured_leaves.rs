@@ -791,3 +791,109 @@ fn a_replaced_grid_item_recomputes_its_contribution_after_a_row_edit() {
     assert_eq!(layout(1, true), fresh);
     assert_eq!(layout(u32::MAX, true), fresh);
 }
+
+/// An image gives the box around it its natural width up to its maximum. The way through the
+/// height, which is rounded to 1/64 px, would make 15.63 px of these 30. Chromium and Firefox agree.
+#[test]
+fn a_flat_image_contributes_its_whole_maximum_width() {
+    let row = FlexDirection::Row;
+    for (display, flex_direction) in [
+        (Display::Block, row),
+        (Display::Flex, row),
+        (Display::Flex, FlexDirection::Column),
+        (Display::Grid, row),
+    ] {
+        for keyword in [SizeKeyword::MinContent, SizeKeyword::MaxContent] {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(None, block());
+            let fitted = BoxStyle {
+                display,
+                flex_direction,
+                size: [LengthValue::Keyword(keyword), LengthValue::Auto],
+                ..block()
+            };
+            let around = tree.insert(Some(root), fitted);
+            let image = BoxStyle {
+                max_size: [LengthValue::Px(30.), LengthValue::Auto],
+                leaf_sizing: LeafSizing::Replaced {
+                    ratio_from_host: true,
+                },
+                ..block()
+            };
+            let image = tree.insert(Some(around), image);
+            let mut metrics = LeafMetrics::fixed([px(1000), px(1)]);
+            metrics.ratio = Some(1000.);
+            tree.set_measured_leaf(image, tree.epoch(image), Some(Rc::new(metrics)))
+                .unwrap();
+            let (job, id) = layout(tree, root, 240);
+            let (_, size) = child_of(&job, id, around);
+            assert_eq!(
+                size.width,
+                px(30),
+                "{display:?} {flex_direction:?} {keyword:?}"
+            );
+        }
+    }
+}
+
+/// An image of three pixels to a point beside text in a line. The sizes are Chromium's; the natural
+/// size of its host can be a layout unit less. Firefox has the same in its own layout units.
+#[test]
+fn an_image_of_three_pixels_to_a_point_follows_the_ratio_of_its_pixels_in_a_line() {
+    let auto = LengthValue::Auto;
+    let point = LengthValue::Px(20.);
+    let half = LengthValue::Percent(0.5);
+    // The size and the greatest width, and what they make of 100 by 70 and of 70 by 100 pixels.
+    for (size, most, expected) in [
+        ([point, auto], auto, [[20., 14.], [20., 28.5625]]),
+        ([auto, point], auto, [[28.5625, 20.], [14., 20.]]),
+        ([half, auto], auto, [[150., 105.], [150., 214.28125]]),
+        ([auto, auto], point, [[20., 14.], [19.984375, 28.5625]]),
+        (
+            [auto, auto],
+            auto,
+            [[33.3125, 23.328125], [23.3125, 33.3125]],
+        ),
+        (
+            [auto, half],
+            auto,
+            [[33.3125, 23.328125], [23.3125, 33.3125]],
+        ),
+    ] {
+        for (pixels, expected) in [[100, 70], [70, 100]].into_iter().zip(expected) {
+            for budget in [1, u32::MAX] {
+                let mut tree = SimpleTree::default();
+                let root = tree.insert(None, block());
+                let words = tree.insert(Some(root), BoxStyle::default());
+                tree.set_text(words, "ab ".into());
+                let image = BoxStyle {
+                    display: Display::Inline,
+                    size,
+                    max_size: [most, auto],
+                    leaf_sizing: LeafSizing::Replaced {
+                        ratio_from_host: true,
+                    },
+                    ..Default::default()
+                };
+                let image = tree.insert(Some(root), image);
+                let mut metrics =
+                    LeafMetrics::fixed(pixels.map(|n| LayoutUnit::from_raw(n * 64 / 3)));
+                metrics.ratio = Some(f64::from(pixels[0]) / f64::from(pixels[1]));
+                tree.set_measured_leaf(image, tree.epoch(image), Some(Rc::new(metrics)))
+                    .unwrap();
+                let mut job = LayoutReleases::default().into_job(1, 1, tree, leaf_registry());
+                job.start(root, space(300), Solver::Block).unwrap();
+                let id = finish(&mut job, budget).root;
+                let size = child_of(&job, id, image).1;
+                let natural = i32::from(expected[0] == 33.3125 || expected[1] == 33.3125);
+                for (size, expected) in [size.width, size.height].into_iter().zip(expected) {
+                    let past = size.raw() - (expected * 64.) as i32;
+                    assert!(
+                        (0..=natural).contains(&past),
+                        "{pixels:?} {size:?} {expected}"
+                    );
+                }
+            }
+        }
+    }
+}

@@ -49,11 +49,18 @@ pub unsafe fn wheel_lines(remainder: &Cell<i32>, w: WPARAM, page: i32) -> Result
 /// The window owns focus traversal, presentation and the ordered edit queue.
 pub trait FieldHost {
     fn closing(&self) -> bool;
+    /// Whether the Paste command has text to insert.
+    fn can_paste(&self) -> bool {
+        clipboard::has_text()
+    }
     /// Maximum document bytes after insertion. Refuse while the host
     /// cannot accept an edit or the field is no longer mounted.
     #[cfg(feature = "field-drop")]
     fn text_drop_limit(&self, _field: &Control) -> Option<usize> {
         None
+    }
+    fn composition_start(&self, _field: Field) -> Result<()> {
+        Ok(())
     }
     fn edit(&self, edit: Edit) -> Result<()>;
     fn submit(&self, field: Field, displayed: u64, revision: u64) -> Result<()>;
@@ -184,7 +191,7 @@ pub struct Control {
     private: Option<Private>,
     access: Option<access::Access>,
     store: RefCell<ComObject<Store>>,
-    multiline: bool,
+    pub multiline: bool,
     submit: bool,
     spellcheck: bool,
     pending: Cell<Option<Pending>>,
@@ -329,6 +336,23 @@ impl Control {
         Ok(())
     }
 
+    #[cfg(feature = "forms")]
+    pub(crate) unsafe fn select_range(&self, offsets: [u32; 2], backward: bool) -> Result<()> {
+        if !self.writable() {
+            return Ok(());
+        }
+        let store = self.store();
+        if let Some(private) = &self.private {
+            let Ok(range) = private.password.borrow_mut().select_command(offsets) else {
+                return Ok(());
+            };
+            store.select_directed(range, backward)?;
+        } else {
+            store.select_command(offsets, backward)?;
+        }
+        self.paint()
+    }
+
     #[cfg(feature = "range-text")]
     pub(crate) unsafe fn replace_range(
         &self,
@@ -359,10 +383,16 @@ impl Control {
 
     fn flush(&self, window: &dyn FieldHost) -> Result<()> {
         let store = self.store();
-        let edits = store.take_edits();
-        let changed = !edits.is_empty();
-        for edit in edits {
-            self.post(window, edit)?;
+        use exact_windows_editor::tsf::Update;
+        let mut changed = false;
+        for update in store.take_updates() {
+            match update {
+                Update::Start => window.composition_start(self.id)?,
+                Update::Edit(edit) => {
+                    self.post(window, edit)?;
+                    changed = true;
+                }
+            }
         }
         if let Some(access) = &self.access {
             access.composition(&store);

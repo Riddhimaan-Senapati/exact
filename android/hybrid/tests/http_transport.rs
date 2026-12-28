@@ -8,6 +8,8 @@
 //!    inline completion, cancel-before-handle-install, and completion-during-cancel leave zero
 //!    leaked entries.
 
+use exact_android::{FixedMeasure, Session};
+use exact_engine_api::{SafeAreaInsets, Viewport};
 use std::path::PathBuf;
 
 fn hybrid_root() -> PathBuf {
@@ -20,9 +22,7 @@ fn activity_wires_launch_workers_and_platform_exit_before_content_attachment() {
     // SplashExitTest drives frame commits, handoff and teardown.
     let activity = include_str!("../app/src/main/java/exact/android/ExactActivity.kt");
     let (before_create, create) = activity.split_once("override fun onCreate(").unwrap();
-    let (setup, _) = create
-        .split_once("setContentView(if (NATIVE_CONTROLS)")
-        .unwrap();
+    let (setup, _) = create.split_once("setContentView(").unwrap();
     let (early, _) = setup.split_once("themeState.initFrom(").unwrap();
     let (_, loading) = early
         .split_once("preloadCache.startExlsPreload(")
@@ -45,8 +45,10 @@ fn activity_wires_launch_workers_and_platform_exit_before_content_attachment() {
     assert!(frame.contains(
         "dialogHost.topWindow()?.decorView?.viewTreeObserver?.registerFrameCommitCallback(frame)"
     ));
-    assert!(before_create.contains("window.setBackgroundDrawable(null)"));
+    assert!(before_create
+        .contains("window.setBackgroundDrawable(null)\n            canvasView.becomeGround()"));
     assert!(!create.contains("window.setBackgroundDrawable(null)"));
+    assert!(activity.contains("window.keepBarIcons { super.onWindowAttributesChanged(params) }"));
 }
 
 #[test]
@@ -54,6 +56,9 @@ fn android_http_settlement_redaction_and_handle_registration_contracts_hold() {
     let root = hybrid_root();
     let activity =
         std::fs::read_to_string(root.join("app/src/main/java/exact/android/ExactActivity.kt"))
+            .unwrap();
+    let replies =
+        std::fs::read_to_string(root.join("app/src/main/java/exact/android/OwnerReplies.kt"))
             .unwrap();
     let transport =
         std::fs::read_to_string(root.join("app/src/main/java/exact/android/HttpTransport.kt"))
@@ -68,6 +73,10 @@ fn android_http_settlement_redaction_and_handle_registration_contracts_hold() {
         "ExactActivity.kt must stay under 1500 lines"
     );
     assert!(
+        replies.lines().count() < 1500,
+        "OwnerReplies.kt must stay under 1500 lines"
+    );
+    assert!(
         transport.lines().count() < 1500,
         "HttpTransport.kt must stay under 1500 lines"
     );
@@ -78,28 +87,29 @@ fn android_http_settlement_redaction_and_handle_registration_contracts_hold() {
 
     // 1. Owner retires each outstanding HTTP request once through OwnerHttpCoordinator across
     //    both abort and reply delivery, and settledness reads tracker.isSettled(...).
+    let owner = [activity, replies].join("\n");
     for needle in [
         "httpCoordinator = OwnerHttpCoordinator(",
         "httpCoordinator.abortOnOwner(abuf.long)",
         "httpCoordinator.tracker.isSettled(hasNewRequests = reqs != null)",
         "httpCoordinator.dispatch(",
-        "preloadCache.take(method, url, headers, body)",
+        "preloadCache.take(r.method, r.url, r.headers, r.body)",
         "preload = preloaded",
     ] {
         assert!(
-            activity.contains(needle),
-            "ExactActivity.kt missing HTTP settlement wiring `{needle}`"
+            owner.contains(needle),
+            "Android owner missing HTTP settlement wiring `{needle}`"
         );
     }
     assert!(
-        !activity.contains("pendingHttp.incrementAndGet()"),
-        "ExactActivity.kt must not track pending HTTP with raw Asymmetric AtomicInteger"
+        !owner.contains("pendingHttp.incrementAndGet()"),
+        "Android owner must not track pending HTTP with raw Asymmetric AtomicInteger"
     );
 
     // 2. Routine HTTP failure logs never include request URLs or raw exception messages.
     assert!(
-        !activity.contains("http fail id=$id url=$url"),
-        "ExactActivity.kt must not log full HTTP request URLs on failure"
+        !owner.contains("http fail id=$id url=$url"),
+        "Android owner must not log full HTTP request URLs on failure"
     );
     assert!(
         !platform.contains("error.message ?: \"http engine error\""),
@@ -128,14 +138,14 @@ fn android_http_settlement_redaction_and_handle_registration_contracts_hold() {
         "PlatformHttpEngineBackend.kt must classify HttpException into bounded category"
     );
 
-    // 3. HttpTransport publishes the per-request ActiveEntry before calling backend().execute
+    // 3. HttpTransport publishes the per-request ActiveEntry before calling the backend
     //    and coordinates handle installation/cancellation/completion on that entry.
     let put_pos = transport
         .find("active.put(id, slot)")
         .expect("HttpTransport.kt must publish ActiveEntry before execute");
     let exec_pos = transport
-        .find("backend().execute(method, url, headers, body, maxBytes, priority)")
-        .expect("HttpTransport.kt must call backend().execute");
+        .find("backend().executeWithin(limitMs, method, url, headers, body, maxBytes, priority, withdrawn)")
+        .expect("HttpTransport.kt must call its backend with the source's limit");
     assert!(
         put_pos < exec_pos,
         "HttpTransport.execute must publish the per-request entry before starting the backend"
@@ -156,4 +166,47 @@ fn android_http_settlement_redaction_and_handle_registration_contracts_hold() {
         "expected JVM regression suite at {}",
         jvm_test.display()
     );
+}
+
+#[test]
+fn a_request_carries_the_limit_of_its_source() {
+    let plan = contract::compile(
+        r#"type Word = { word: string }
+
+source patient() -> Word:
+  url "https://words.example/patient"
+  timeout 60000
+
+source plain() -> Word:
+  url "https://words.example/plain"
+
+component App:
+  resource first = patient() as shape Word else empty()
+  resource second = plain() as shape Word else empty()
+  view:
+    text `${first.word} ${second.word}`
+"#,
+    )
+    .unwrap()
+    .encode();
+    let viewport = Viewport {
+        width: 390.0,
+        height: 844.0,
+        font: 16.0,
+    };
+    let insets = SafeAreaInsets::default();
+    let mut session = Session::boot(&plan, 1, viewport, insets, FixedMeasure).unwrap();
+    let sent = session.take_http_requests();
+    let limits: Vec<_> = sent.iter().map(|r| (r.url.as_str(), r.limit)).collect();
+    assert_eq!(
+        limits,
+        [
+            ("https://words.example/patient", 60_000),
+            ("https://words.example/plain", 0),
+        ]
+    );
+    let rows = exact_loader::exls::encode_for_plan(&plan).unwrap();
+    let rows = exact_loader::exls::decode(&rows, Some(&plan), false).unwrap();
+    let limits: Vec<_> = rows.pre_url_rows.iter().map(|r| r.limit).collect();
+    assert_eq!(limits, [60_000, 0]);
 }

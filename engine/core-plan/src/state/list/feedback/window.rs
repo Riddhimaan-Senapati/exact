@@ -32,7 +32,7 @@ impl List {
             } else {
                 // A tall row can keep several viewports of small steps quiet.
                 // Keep the mounted overlap with the next ordinary refill.
-                let mut rows = self.mounted_row_indices();
+                let mut rows = self.window_rows();
                 let Some(first) = rows.next() else {
                     return window(lead);
                 };
@@ -50,7 +50,7 @@ impl List {
                 // cannot turn retention into an extra mount.
                 let candidate = window(held)?;
                 let mounted = self
-                    .mounted_row_indices()
+                    .window_rows()
                     .filter(|i| cfg!(exact_host_appkit) || candidate.overscan.contains(i));
                 if candidate.segments.iter().cloned().flatten().eq(mounted) {
                     return Ok(candidate);
@@ -96,7 +96,7 @@ impl List {
                 // Keep the adjacent ones within the ordinary three viewports.
                 let full = window(shifted([height; 2]))?;
                 let rows = full.segments.iter().cloned().flatten();
-                let old = self.mounted_row_indices();
+                let old = self.window_rows();
                 let spare = slots - needed;
                 let extra = if head == 0. {
                     let edge = wider.overscan.end;
@@ -165,7 +165,7 @@ impl List {
     // spacer, so its neighbors still count even when their indices skip.
     fn jump_slots(&self) -> usize {
         let mut bands = self
-            .mounted
+            .window_mounts()
             .split(|m| matches!(m.child, Child::Space(..)))
             .filter(|rows| !rows.is_empty());
         match (bands.next(), bands.next()) {
@@ -176,14 +176,60 @@ impl List {
 
     // A gap between indices cannot extend the loaded scroll buffer.
     pub(in crate::state::list) fn contiguous_rows(&self) -> Option<(usize, usize)> {
-        let mut rows = self.mounted_row_indices();
+        let mut rows = self.window_rows();
         let first = rows.next()?;
         let last = rows.next_back().unwrap_or(first);
         rows.eq(first + 1..last).then_some((first, last))
     }
 
-    pub(super) fn mounted_row_indices(&self) -> impl DoubleEndedIterator<Item = usize> + '_ {
-        self.mounted.iter().filter_map(|m| match m.child {
+    /// Whether mounted rows, and no spacer, fill the port at this scroll offset. The margin
+    /// covers a host that aligns the row inside its own insets.
+    pub(super) fn fills_port_at(&self, index: &SizeIndex, offset: f64) -> bool {
+        let Some((height, ..)) = self.port else {
+            return true;
+        };
+        let lead = [height * 0.25; 2];
+        let Ok(mut band) = index.window_band(offset - index.leading(), height, lead) else {
+            return false;
+        };
+        let at = offset - index.leading();
+        let shows = |[top, bottom]: [f64; 2]| top < at + height + lead[1] && at - lead[0] < bottom;
+        if self.unbuilt(index).any(shows) {
+            return false;
+        }
+        let mut rows = self.window_rows().peekable();
+        band.all(|row| {
+            while rows.next_if(|&i| i < row).is_some() {}
+            rows.next_if_eq(&row).is_some() || index.height(row) == Some(0.)
+        })
+    }
+
+    fn window_mounts(&self) -> &[Mounted] {
+        #[cfg(exact_list_pins)]
+        if let Some(pins) = self.options.policy.as_ref().and_then(|r| r.pins.as_ref()) {
+            let ordinary =
+                |m: &Mounted| matches!(m.child, Child::Row(i) if pins.ordinary.contains(&i));
+            let Some(first) = self.mounted.iter().position(ordinary) else {
+                return &[];
+            };
+            let last = self.mounted.iter().rposition(ordinary).unwrap();
+            return &self.mounted[first..=last];
+        }
+        &self.mounted
+    }
+
+    pub(super) fn window_rows(&self) -> impl DoubleEndedIterator<Item = usize> + '_ {
+        Self::indices(self.window_mounts())
+    }
+
+    pub(in crate::state::list) fn mounted_row_indices(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = usize> + '_ {
+        Self::indices(&self.mounted)
+    }
+
+    fn indices(mounts: &[Mounted]) -> impl DoubleEndedIterator<Item = usize> + '_ {
+        mounts.iter().filter_map(|m| match m.child {
             Child::Row(i) => Some(i),
             Child::Space(..) => None,
         })
@@ -362,12 +408,12 @@ impl List {
         &mut self,
         height: f64,
         before: (f64, f64),
-        bands: [Range<usize>; 2],
+        bands: [Range<usize>; 4],
         handles_start: bool,
         handles_end: bool,
     ) -> Result<WindowFeedback, CoreFault> {
         let index = self.index.borrow();
-        let measured = index.bands_measured(bands);
+        let measured = index.bands_measured(bands) && self.sections_measured();
         // Preparation can rearm a consumed edge even when it cannot fire one.
         let mut edge = None;
         if handles_start || handles_end || !self.start_armed || !self.edge_armed {

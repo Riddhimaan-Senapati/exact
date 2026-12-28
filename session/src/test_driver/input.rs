@@ -20,6 +20,7 @@ fn target(step: &Step) -> Option<&str> {
         | Step::Tap { target, .. }
         | Step::TapRefusal { target, .. }
         | Step::Clipboard { target, .. }
+        | Step::Emit { target, .. }
         | Step::Key { target, .. }
         | Step::Type { target, .. }
         | Step::TypeRefusal { target, .. } => Some(target),
@@ -38,11 +39,11 @@ pub(super) fn run(
     if requests
         && (target(step).is_some() || matches!(step, Step::Back { .. } | Step::Burst { .. }))
     {
-        take_requests(client)?;
+        take_requests(client, faults)?;
     }
     let mut send = |input: &Step, wait| {
         let case = case.as_mut().map(|(root, result)| (*root, &mut **result));
-        drive(client, input, case, wait).map_err(|err| {
+        drive(client, input, case, faults, wait).map_err(|err| {
             match target(input).filter(|_| err.contains("found no ")) {
                 Some(t) => format!("{err}{}", hint(t)),
                 None => err,
@@ -105,16 +106,23 @@ pub(super) fn post(client: &Client, step: &Step, event: Event, wait: bool) -> Re
                 "picking several files on {target:?} requires multiple=true"
             ))
         }
+        (Step::Emit { .. }, Answer::Verdict(verdict)) => Err(emit::refusal(client, verdict)?),
         // Only a refused commit ties a recorded cause to this input.
-        (_, Answer::Verdict(Verdict::CommitRefused)) => {
-            match recorded(client, Range::Last)?.as_slice() {
-                [Recorded {
-                    commit: Commit::Refused { cause },
-                    ..
-                }] => Err(format!("{} ({cause})", refused())),
-                _ => Err(refused()),
-            }
-        }
+        (_, Answer::Verdict(Verdict::CommitRefused)) => Err(match refusal_cause(client)? {
+            Some(cause) => format!("{} ({cause})", refused()),
+            None => refused(),
+        }),
         _ => Err(refused()),
     }
+}
+
+/// Why the last turn's commit was refused.
+pub(super) fn refusal_cause(client: &Client) -> Result<Option<String>, String> {
+    Ok(match recorded(client, Range::Last)?.pop() {
+        Some(Recorded {
+            commit: Commit::Refused { cause },
+            ..
+        }) => Some(cause.to_string()),
+        _ => None,
+    })
 }

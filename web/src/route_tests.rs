@@ -87,6 +87,113 @@ component App:
     assert!(html.contains("[data-exact-material=glass]"));
 }
 
+/// Two labels run one action, whose body then stands in a function of its own.
+#[test]
+fn seeded_label_presses_share_an_action_on_a_page_with_a_route_condition() {
+    let source = r#"routes nav:
+  tab home "/"
+  tab other "/other"
+component App:
+  state n = 0
+  state on = false
+  state log = ""
+  action add:
+    n = n + 1
+    log = log + "add,"
+  action flip(value: bool):
+    on = value
+  view:
+    column:
+      if top(nav).name == "home":
+        text "Home"
+      label role="button" press=add:
+        text "One"
+        input type="checkbox" checked=on change=flip
+      label role="button" press=add:
+        text "Two"
+        input type="checkbox" checked=on change=flip
+      text log
+"#;
+    let (_temp, mut request) = regressions_tests::fixture(source);
+    request.development = false;
+    let site = prepare(&request).unwrap_or_else(|error| panic!("{error:?}"));
+    let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+    // The click that the browser sends on is dropped before it opens a turn.
+    let guard = "e=>{e.stopPropagation();{const l=e.target.closest('label')";
+    assert_eq!(html.matches(guard).count(), 2, "{html}");
+}
+
+/// The document of a live reader or an editor carries a policy, also when it has no inline
+/// script. A shell keeps early presses at any size, because it is painted before its file arrives.
+#[test]
+fn seeded_client_shell_with_live_markdown_names_its_script_under_its_policy() {
+    let lines: String = (0usize..600)
+        .map(|n| {
+            let text = crate::chunk_api::digest(&n.to_le_bytes());
+            format!("      text \"{text}\"\n")
+        })
+        .collect();
+    let reader = r#"
+type Reply = { text: string }
+source answer() -> Reply:
+  url "https://feed.example/answer"
+component App:
+  state n = 0
+  state asked = false
+  resource reply = answer() when asked as shape Reply else empty()
+  action ask:
+    asked = true
+  action add:
+    n = n + 1
+  view:
+    column:
+      button `Add ${n}` press=add
+      button "Ask" press=ask
+      text reply.text markup="markdown"
+"#;
+    let editor = r#"
+component App:
+  state n = 0
+  state draft = ""
+  action add:
+    n = n + 1
+  action edit(v: string):
+    draft = v
+  view:
+    column:
+      button `Add ${n}` press=add
+      textarea value=draft input=edit markup="markdown" aria-label="Draft"
+"#;
+    for (app, lines) in [(reader, lines.as_str()), (editor, "")] {
+        let source = format!("routes nav:\n  home \"/\"\n    item \"/items/:id\"\n{app}{lines}");
+        let (_temp, mut request) = regressions_tests::fixture(&source);
+        request.development = false;
+        std::fs::write(
+            request.app.join("app.json"),
+            r#"{"app":{"id":"dev.exact.test","name":"Test"},"web_live_markdown":true,"web_routes":{"client_shell":true}}"#,
+        )
+        .unwrap();
+        let site = prepare(&request).unwrap();
+        let session = |(name, _): &(&String, _)| name.starts_with("assets/session.");
+        let (path, script) = site.files.iter().find(session).unwrap();
+        let integrity = crate::chunk_api::inline_digest(script);
+        let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+        assert!(html.contains(&format!(
+            r#"<script src="/{path}" integrity="sha256-{integrity}"></script>"#
+        )));
+        assert!(html.contains("const q=r._log=[];"));
+        let script = std::str::from_utf8(script).unwrap();
+        assert!(script.contains("function drain("));
+        let policies = site.reader_policies.unwrap().0;
+        let policy = policies["index.html"].as_str().expect("a policy");
+        assert!(policy.starts_with("script-src 'self' "), "{policy}");
+        let inline = html.matches("<script").count() - 1;
+        assert_eq!(policy.matches("'sha256-").count(), inline);
+        assert_eq!(inline, 1);
+        assert!(!policy.contains(&integrity));
+    }
+}
+
 #[test]
 fn request_routes_preserve_the_full_session_from_entry() {
     let scalar = include_str!("../tests/routes/history-commits-scalar.contract");
@@ -553,6 +660,21 @@ fn seeded_materials_publish_their_table_rows() {
     assert_eq!(publish("(fixed ? \"none\" : \"glass\")"), glass);
 }
 
+#[test]
+fn progressive_blur_radius_needs_the_material_on_its_box() {
+    for other in ["", r#" backgroundMaterial="glass""#] {
+        let source = format!("component App:\n  view:\n    row{other} progressiveBlurRadius=24\n");
+        let (_temp, request) = regressions_tests::fixture(&source);
+        let findings = crate::check_source(&request.app.join("app.contract"), &source);
+        let diagnostic = findings
+            .iter()
+            .find(|d| d.message.contains("progressive-blur"))
+            .expect("missing material");
+        let at = diagnostic.range.as_ref().unwrap();
+        assert_eq!(&source[at.start..at.end], "progressiveBlurRadius");
+    }
+}
+
 /// The blur of a `progressive-blur` box fades out in a layer under the box's content, at the
 /// authored radius or the table's.
 #[test]
@@ -591,6 +713,10 @@ fn seeded_progressive_blur_fades_in_its_own_layer() {
             r#"[data-exact-blur="{shown}"]{{--exact-blur:{shown}px}}"#
         )));
     }
+    assert!(publish(
+        r#"row backgroundMaterial=(on ? "progressive-blur" : "none") progressiveBlurRadius=24"#
+    )
+    .is_ok());
     // Neither a radius without end nor an element without a layer can be published.
     assert!(publish(&format!("row {blur} progressiveBlurRadius=many")).is_err());
     for (element, name) in [
@@ -604,4 +730,110 @@ fn seeded_progressive_blur_fades_in_its_own_layer() {
         assert!(refused.contains(&expected), "{refused}");
     }
     publish(&format!("column overflow=\"hidden\" {blur}")).unwrap();
+}
+
+/// A static page holds the state rules of its own controls. Controls whose rules are the same
+/// share them, and the declarations of one state share a block.
+#[test]
+fn static_documents_carry_only_their_rendered_control_paint() {
+    let source = include_str!("../tests/routes/static-control-paint.contract");
+    let (_temp, mut request) = regressions_tests::fixture(source);
+    request.development = false;
+    let site = prepare(&request).unwrap();
+    let page = |path: &str| std::str::from_utf8(&site.files[path]).unwrap();
+    assert!(!page("index.html").contains(":hover{"));
+    let links = page("links/index.html");
+    let rules: Vec<_> = links
+        .split(":hover{")
+        .skip(1)
+        .map(|rest| rest.split_once('}').unwrap().0)
+        .collect();
+    assert_eq!(rules.len(), 2, "{links}");
+    let card = rules.iter().find(|css| css.contains("#eeeeee")).unwrap();
+    for side in ["top", "right", "bottom", "left"] {
+        assert!(card.contains(&format!("border-{side}-color:")), "{card}");
+    }
+    assert!(rules.iter().any(|css| css.contains("#ddeeff")), "{links}");
+}
+
+/// A script can show a control that the document does not hold yet, in another arm or on the route
+/// that a link opens. Its rules have to be on the page already.
+#[test]
+fn scripted_documents_carry_the_paint_of_controls_shown_later() {
+    let source = include_str!("../tests/routes/static-control-paint.contract")
+        .replace(" activate=never", "")
+        .replace(
+            "  view:\n    column:\n",
+            "  state open = false\n  action show:\n    open = true\n  view:\n    column:\n      button \"Show\" press=show\n      if open:\n        link href=\"/links\" class=Card:\n          text \"All links\"\n",
+        );
+    let (_temp, mut request) = regressions_tests::fixture(&source);
+    request.development = false;
+    let site = prepare(&request).unwrap();
+    let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+    assert_eq!(html.matches(":hover{").count(), 2, "{html}");
+    let owners = html.split_once(":is([data-exact-control=").unwrap().1;
+    let owners = owners.split_once(')').unwrap().0;
+    assert_eq!(owners.matches(",[data-exact-control=").count(), 2, "{html}");
+}
+
+#[test]
+fn seeded_read_only_window_link_needs_no_command_queue() {
+    let compiled = contract::compile(
+        r#"routes nav:
+  home "/" render=build
+component App:
+  view:
+    link "Home" href="/" window="new"
+"#,
+    )
+    .unwrap();
+    let plan = plan::Plan::new(&compiled);
+    // Keep an openWindow command in the selection even though this script has no handlers.
+    plan.facts.commands.get_or_init(|| {
+        let mut selection = crate::commands::Selection::default();
+        selection.open_window = true;
+        selection
+    });
+    let mut page = projection::Page::default();
+    routes::script(&plan, &mut page, &mut census::Census::default()).unwrap();
+    assert!(page.activation.contains("function routeOpenWindow("));
+    assert!(!page.activation.contains("browserCommands"));
+}
+
+/// A release rewrites each caller of `label`. Its threads find the calls as one thread does.
+#[test]
+fn threads_share_a_function_whose_callers_a_release_rewrites() {
+    let routes: String = (1..16)
+        .map(|n| format!("  r{n} \"/r{n}\" render=build\n"))
+        .collect();
+    let source = format!(
+        r#"fn label(name: string, n: number) -> string =
+  n > 10 ? `${{name}} has more than ten items in the list` : `${{name}} has ${{n.toFixed(2)}} items in the list`
+routes nav:
+  home "/" render=build
+{routes}component App:
+  state n = 0
+  derive size = "tiny"
+  action more:
+    n = n + 1
+  view:
+    main:
+      button "More" press=more
+      text label("north", n) + size
+      text label("south", n + 1) + size
+      text label("east", n * 2) + size
+"#
+    );
+    let (_temp, mut request) = super::regressions_tests::fixture(&source);
+    request.development = false;
+    let page = |threads| {
+        let mut census = census::Census::default();
+        let work = std::rc::Rc::get_mut(&mut census.publication_work).unwrap();
+        work.available_threads = Some(threads);
+        let mut site = prepare_recorded(&request, &mut census).unwrap();
+        String::from_utf8(site.files.remove("index.html").unwrap().to_vec()).unwrap()
+    };
+    let one = page(1);
+    assert_eq!(one.matches("more than ten").count(), 1, "{one}");
+    assert_eq!(page(4), one);
 }

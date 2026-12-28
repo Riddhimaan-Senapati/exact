@@ -20,6 +20,7 @@ final class AppRouteSheets {
   func changedChrome() { chromeChanged = true }
 
   var transitioning: Bool { applying || ending != nil || pending != nil }
+  func hearsKeys(_ window: NSWindow) -> Bool { window === front && !transitioning }
 
   // AppKit can finish presentation before the page receives its first local allocation.
   @MainActor var probePending: Bool {
@@ -33,71 +34,71 @@ final class AppRouteSheets {
 
   // Return the first group outside the document, if any.
   func prepare(_ groups: [[ExactSceneEntry]]) -> UInt32? {
+    pending = []
     var stacks: [[ExactSceneEntry]] = []
     for pages in groups {
-      guard let root = pages.first, pages.allSatisfy({ $0.node != 0 }),
-        let presentation = ScenePresentation(rawValue: root.presentation)
-      else {
-        pending = []
-        return nil
-      }
-      if presentation == .sheet || presentation == .modaloncompact || presentation == .inspector {
+      guard let root = pages.first, pages.allSatisfy({ $0.node != 0 }) else { return nil }
+      switch ScenePresentation(rawValue: root.presentation) {
+      case .sheet, .modaloncompact, .inspector:
         stacks.append(pages)
-      } else if presentation == .fullscreen {
-        if !stacks.isEmpty { stacks[stacks.count - 1].append(contentsOf: pages) }
-      } else {
-        pending = []
-        return nil
+      case .fullscreen:
+        if let index = stacks.indices.last { stacks[index].append(contentsOf: pages) }
+      default: return nil
       }
     }
     pending = stacks
     return stacks.first?.first?.modal_group
   }
 
-  // AppKit can synchronously move focus while beginning or ending a sheet.
-  // Only reconcile acknowledged entries. Leave a reentrant take in the engine.
-  @MainActor func settle(_ host: SessionView) {
-    let reconcile = pending != nil || retryAfterDrain
+  // AppKit can move focus while beginning or ending a sheet. Defer a
+  // reentrant take until focus is back and the current commands have run.
+  @discardableResult
+  @MainActor func settle(_ host: SessionView, beforeCommit: Bool = false) -> Bool {
+    let changed = pending != nil || retryAfterDrain
     guard !applying, ending == nil, !host.retired,
-      reconcile || chromeChanged || inspector.resized(host),
+      changed || chromeChanged || inspector.resized(host),
       let snapshot = host.snapshot, let document = host.window
-    else { return }
-    if reconcile && waitingForDialog(host) { return }
+    else { return false }
+    if changed && waitingForDialog(host) { return false }
+    let previous = host.routeOwners
     retryAfterDrain = false
     applying = true
-    defer {
-      applying = false
-      // A dialog can defer settlement until after the last scene.
-      host.routeRoots.restoreFocus(host)
-      if takeAgain {
-        takeAgain = false
-        DispatchQueue.main.async { [weak host] in host?.take() }
-      }
+    reconcile(host, snapshot, document, changed: changed)
+    applying = false
+    host.routeRoots.restoreFocus(host)
+    guard takeAgain else { return false }
+    takeAgain = false
+    if beforeCommit, !macCoreOffMain, !transitioning, windows.isEmpty,
+      host.routeOwners.needsFirstFit(since: previous, views: host.views)
+    {
+      return true
     }
-    if inspector.reconcile(host, snapshot, changed: reconcile) {
+    DispatchQueue.main.async { [weak host] in host?.take() }
+    return false
+  }
+
+  @MainActor private func reconcile(
+    _ host: SessionView, _ snapshot: Snapshot, _ document: NSWindow, changed: Bool
+  ) {
+    if inspector.reconcile(host, snapshot, changed: changed) {
       pending = nil
       if !macCoreOffMain { takeAgain = true }
       return
     }
     if retryAfterDrain { return }
-    // A released column still has its old width in this snapshot.
-    if pending?.isEmpty == false {
-      if takeAgain { return }
-      if macCoreOffMain, let session = host.session,
-        host.routeOwners.clearing || !macOwnersReleased(session)
-      {
-        retryAfterDrain = true
-        return
-      }
-    }
     if let stacks = pending {
-      var kept = 0
-      while kept < windows.count, kept < stacks.count,
-        let root = stacks[kept].first, windows[kept].visit == root.visit
-      {
-        kept += 1
+      // A released column still has its old width in this snapshot.
+      if !stacks.isEmpty {
+        if takeAgain { return }
+        if macCoreOffMain, let session = host.session,
+          host.routeOwners.clearing || !macOwnersReleased(session)
+        {
+          retryAfterDrain = true
+          return
+        }
       }
-      if windows.count > kept, let sheet = windows.last {
+      let keep = windows.elementsEqual(stacks.prefix(windows.count)) { $0.visit == $1.first?.visit }
+      if !keep, let sheet = windows.last {
         ending = sheet
         sheet.end(live: true)
         return
@@ -124,7 +125,7 @@ final class AppRouteSheets {
             contentRect: CGRect(origin: .zero, size: size),
             styleMask: style, backing: .buffered, defer: true)
           let previous = host.pointerRoot
-          host.shortcutInput.cancel()
+          host.cancelQueuedKeys()
           windows.append(sheet)
           sheet.sizing = height
           sheet.widthRequest = width
@@ -142,15 +143,64 @@ final class AppRouteSheets {
     }
   }
 
+  // AppKit keeps the closing sheet in the input path until its completion runs.
+  @MainActor func holdFocus(_ host: SessionView, _ id: UInt32, selectAll: Bool) -> Bool {
+    guard let ending, let presenter = ending.presenter, host.views[id]?.window === presenter,
+      let node = host.snapshot?.node(id)
+    else { return false }
+    if selectAll {
+      // selectText supersedes earlier ranges in the same dismissal.
+      for apply in ending.selections { apply(host, nil) }
+      ending.selections.removeAll()
+    }
+    ending.request = (id, node.generation, selectAll)
+    ending.responder = presenter.firstResponder
+    return true
+  }
+
+  @MainActor func holdSelection(
+    _ host: SessionView, _ id: UInt32, _ apply: @escaping (SessionView, Bool) -> Void
+  ) -> Bool {
+    // The matching focus command can follow the range.
+    guard let ending, let presenter = ending.presenter, host.views[id]?.window === presenter
+    else { return false }
+    ending.selections.append { host, focused in apply(host, focused == id) }
+    return true
+  }
+
   @MainActor func ended(_ sheet: MacRouteSheet, _ host: SessionView) {
     guard ending === sheet, windows.last === sheet, !host.retired else { return }
     let previous = host.pointerRoot
     windows.removeLast()
     host.movePointerTracking(from: previous)
     ending = nil
+    var focused: UInt32?
+    defer { for apply in sheet.selections { apply(host, focused) } }
+    let presenter = sheet.presenter
+    let current = presenter?.firstResponder
+    let moved =
+      sheet.request != nil
+      ? current !== sheet.responder
+      : current !== sheet.previous && current !== presenter && current !== host
     settle(host)
-    if !transitioning, let presenter = sheet.presenter, macInputWindow(host) === presenter,
-      let previous = sheet.previous, previous.window === presenter,
+    guard !transitioning, let presenter, macInputWindow(host) === presenter, !moved else { return }
+    if let request = sheet.request,
+      host.snapshot?.node(request.id)?.generation == request.generation,
+      host.views[request.id]?.window === presenter
+    {
+      let accepted: Bool
+      if request.selectAll {
+        selectMacFieldText(host, request.id)
+        accepted = host.activeFocusedMacNodeId() == request.id
+      } else {
+        accepted = host.focusMacNodeById(request.id, notifyEngine: true)
+      }
+      if accepted {
+        focused = request.id
+        return
+      }
+    }
+    if let previous = sheet.previous, previous.window === presenter,
       !previous.isHiddenOrHasHiddenAncestor, presenter.firstResponder !== previous
     {
       presenter.makeFirstResponder(previous)
@@ -161,6 +211,7 @@ final class AppRouteSheets {
     pending = nil
     inspector.retire()
     let closing = ending
+    closing?.selections.removeAll()
     ending = nil
     while let sheet = windows.popLast() {
       if sheet !== closing { sheet.end(live: false) }
@@ -181,6 +232,9 @@ final class MacRouteSheet: NSWindow {
   fileprivate var measuring = false
   private(set) weak var presenter: NSWindow?
   fileprivate(set) weak var previous: NSView?
+  fileprivate weak var responder: NSResponder?
+  fileprivate var request: (id: UInt32, generation: UInt32, selectAll: Bool)?
+  fileprivate var selections: [(SessionView, UInt32?) -> Void] = []
   var route: UInt32? { pages.last?.node }
   private(set) var pushed = false
 
@@ -266,7 +320,7 @@ final class MacRouteSheet: NSWindow {
   }
 
   func end(live: Bool) {
-    host?.shortcutInput.cancel()
+    host?.cancelQueuedKeys()
     if let host, host.pointerRoot === pane { host.pointerInput.cancel() }
     sizing = MacRouteHeight()
     widthRequest = MacFormWidth()
@@ -291,7 +345,7 @@ final class MacRouteSheet: NSWindow {
   }
 
   override func resignKey() {
-    if let host, host.routeSheets.front === self { host.shortcutInput.cancel() }
+    if let host, host.routeSheets.front === self { host.cancelQueuedKeys() }
     super.resignKey()
     guard let host = inputHost else { return }
     host.pointerInput.end(host)
@@ -299,9 +353,9 @@ final class MacRouteSheet: NSWindow {
   }
 
   override func sendEvent(_ event: NSEvent) {
-    if let host = inputHost, let session = host.session {
-      if host.shortcutInput.hold(event, session) { return }
-      if host.pointerInput.route(host, event, from: self) { return }
+    if let host = inputHost, host.session != nil {
+      if host.shortcutInput.hold(event, host) { return }
+      if host.routePointer(event, from: self) { return }
       if routeAppEditorKey(host, self, event) { return }
       if handleContentTab(event, host, from: pane) { return }
     }
@@ -310,7 +364,8 @@ final class MacRouteSheet: NSWindow {
 
   // The document's SessionView is outside the sheet's responder chain.
   override func keyDown(with event: NSEvent) {
-    guard let host = inputHost, event.window == nil || event.window === self else { return }
+    guard let host, macHearsKeys(host, self), event.window == nil || event.window === self
+    else { return }
     if event.keyCode == 53 && appOpenDialogsCount(host) == 0 {
       if !host.interest.dismiss(host) { cancelOperation(nil) }
       return
@@ -362,6 +417,7 @@ final class MacRouteSheet: NSWindow {
       }
       if key == "[", appMenuAllowsBack(host) { return host.performNavigationBack() }
     }
+    if let host = inputHost, holdMacEdit(host, self, event) { return true }
     return super.performKeyEquivalent(with: event)
   }
 }

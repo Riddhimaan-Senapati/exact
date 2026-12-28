@@ -6,6 +6,8 @@ import {join} from 'node:path';
 import {suiteBrowser} from '../../tools/browser/launch.mjs';
 import {frozenDocument, webPublisher} from './support/browser.mjs';
 import {registerCompositionEnd} from './support/composition-end.mjs';
+import {registerCompositionStart} from './support/composition-start.mjs';
+import {registerWritingSuggestions} from './support/writing-suggestions.mjs';
 import {contextMenu, staysOpen, staysOpenInShadow} from './support/context-menu.mjs';
 
 const exact = webPublisher(process.env.EXACT_BIN);
@@ -141,7 +143,7 @@ function publishFragment(name, mode, source, host) {
 }
 // The page's script waits for `__holdActivation()`, so a test can edit fields before it runs.
 function holdActivation(html) {
-  const i = html.indexOf('<script>');
+  const i = html.lastIndexOf('<script>');
   expect(i).toBeGreaterThan(-1);
   return html.slice(0, i) + `<script>const __s=document.currentScript;window.__holdActivation=()=>{Object.defineProperty(document,'currentScript',{configurable:true,get:()=>__s});try{${html.slice(i + 8, html.lastIndexOf('</script>'))}}finally{delete document.currentScript;}};</script>` + html.slice(html.lastIndexOf('</script>') + 9);
 }
@@ -545,6 +547,8 @@ ${rows}`;
   });
   // `facts` is declared below, so the tests read it when they run.
   registerCompositionEnd({browserEngines, compose, drive, engineBrowser, field, fixture, mode, publications, publish, removable: () => facts.removable.source, text});
+  registerCompositionStart({compose, drive, engineBrowser, field, mode, publish, text});
+  registerWritingSuggestions({drive, engineBrowser, mode, publish, publishFragment});
   test(`4 ${mode} distinct input after compositionend without beforeinput is never dropped`, async () => {
     for (const sibling of ['select', 'reader', 'none']) {
       await drive(chromium, publish(`compose-next-${sibling}`, mode, fixture('controlled', sibling)), async page => {
@@ -949,10 +953,10 @@ const facts = {
       ["compositionstart',()=>{if(n._retired||!r.contains(n))return;", "compositionstart',()=>{"],
       ["if(n._retired||!r.contains(n)){n.composing=false;return;}", ''],
       ['if(!n._hold||n._retired||!r.contains(n))return;', 'if(!n._hold)return;'],
-      ["if(n._retired)return 'Dropped';if(!n.isConnected||!r.contains(n))return 'Dropped';", ''],
+      ["if(n._retired||!n.isConnected||!r.contains(n))return 'Dropped';", ''],
       ['finally{n._reading=previous;if(r.contains(n))controlRepair(n);}', 'finally{n._reading=previous;controlRepair(n);}'],
       ['controlDrop(node);', ''],
-      ["function controlDrop(n){for(const c of n._control?[n]:n.firstElementChild?n.querySelectorAll('input,select'):[])if(c._control){c._retired=true;c.composing=false;c._hold=false;c._owed=false;}}", ''],
+      ["function controlDrop(n){for(const c of n._control?[n]:n.firstElementChild?n.querySelectorAll('input,select'):[])if(c._control){c._retired=true;c.composing=false;c._hold=false;}}", ''],
     ],
   },
   disabled: {
@@ -977,8 +981,8 @@ const facts = {
     refusal: 'an unread field shows its model',
     source: textPage('  state other = "A"\n  action act\n    other = "D"\n', `      ${textField}\n      input value=other readonly=false testId="other" aria-label="Other"\n`),
     parts: [
-      ['if(n._input||n._change){const p=controlRead(n);if(p.value!==(n.model)){const item=[n,p];if(n===active)last=item;else pending.push(item);}continue;}controlRepair(n);',
-        'const p=controlRead(n);if(p.value!==(n.model)){const item=[n,p];if(n===active)last=item;else pending.push(item);}'],
+      ['if(n._input||n._change){const p=controlRead(n);if(p.value!==n.model){if(n===active)last=[n,p];else pending.push([n,p]);}continue;}controlRepair(n);',
+        'const p=controlRead(n);if(p.value!==n.model){if(n===active)last=[n,p];else pending.push([n,p]);}'],
     ],
   },
   many: {
@@ -986,7 +990,7 @@ const facts = {
     source: orderSource(false),
     parts: [
       ['const active=document.activeElement,pending=[];let last;', 'const pending=[];'],
-      ['{const item=[n,p];if(n===active)last=item;else pending.push(item);}', 'pending.push([n,p]);'],
+      ['{if(n===active)last=[n,p];else pending.push([n,p]);}', 'pending.push([n,p]);'],
       ['if(last)pending.push(last);for(const [n,p] of pending)', 'for(const [n,p] of pending)'],
     ],
   },

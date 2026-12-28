@@ -6,6 +6,7 @@ use super::TxnState;
 use crate::no_std_prelude::*;
 use crate::*;
 use core::fmt::Write;
+use exact_sort::SmallSort;
 
 impl LayoutJob {
     /// Every member of the job, each named here so that a member added later is
@@ -34,6 +35,7 @@ impl LayoutJob {
             arena,
             caches,
             leaf_memos: _, // Non-owning epoch-keyed host-leaf memo hints.
+            memos_from: _, // As conservative: says which hints to trust.
             accepted_roots,
             patched_live,
             placed: _, // Read again from the accepted layout.
@@ -41,6 +43,8 @@ impl LayoutJob {
             txn,
             bookmarks: _, // Non-owning solver cache hints, stamped by the accepted fragment.
             pass_serial: _,
+            #[cfg(debug_assertions)]
+                handed_over_until: _,
             last_root_run_serial: _,
             current,
             spare_work: _,      // Non-owning reusable scratch frame pool.
@@ -55,12 +59,28 @@ impl LayoutJob {
             inline_cache: _, // Non-owning epoch/version-keyed plain-text PreparedCore LRU cache.
             caches_peak: _, // Non-owning high-water mark for post-burst cache eviction.
             deferred,
-            any_standing: _,           // As conservative: only ever set.
+            any_standing: _, // As conservative: only ever set.
+            stands_anew: _,  // Only what is kept longer rests on it.
+            #[cfg(debug_assertions)]
+                forgotten: _,
+            #[cfg(debug_assertions)]
+                edited: _,
+            any_general: _,     // Likewise.
+            any_handed_over: _, // Likewise.
+            declined_under: _,  // As `declined`.
+            unchanging: _,      // A hint, for one generation of the tree.
+            declined: _,        // Says which solver tries first, not what it answers.
+            refused: _,
+            #[cfg(debug_assertions)]
+                widths_asked_alone: _,
             any_patched_descendant: _, // Conservative hint: false implies no box has `Held::Below`.
         } = state;
         let mut out = format!("session {session} generation {generation}\n");
         tree.state_text(&mut out);
         let _ = writeln!(out, "calculations {:?}", tree.calc.expressions);
+        if let Some(owners) = &tree.calc.owners {
+            owners.state_text(&mut out);
+        }
         let fragment = |out: &mut String, id: FragmentId| {
             let _ = writeln!(out, "  {id:?} = {:?}", arena.get(id));
         };
@@ -68,7 +88,7 @@ impl LayoutJob {
             .nodes()
             .filter_map(|(key, cache)| Some((key, cache.observed.as_ref()?)))
             .collect();
-        observed.sort_by_key(|(key, _)| *key);
+        observed.small_sort_by_key(|(key, _)| *key);
         for (key, o) in &observed {
             let _ = writeln!(
                 out,
@@ -91,20 +111,25 @@ impl LayoutJob {
             }
         }
         let mut roots: Vec<_> = accepted_roots.nodes().collect();
-        roots.sort_by_key(|(key, _)| *key);
+        roots.small_sort_by_key(|(key, _)| *key);
         for (key, (space, solver, id)) in &roots {
             let _ = writeln!(out, "root {key:?} {space:?} {solver:?}");
             fragment(&mut out, *id);
         }
         let mut patched: Vec<_> = patched_live.nodes().collect();
-        patched.sort_by_key(|(key, _)| *key);
+        patched.small_sort_by_key(|(key, _)| *key);
         for (key, (id, chain)) in &patched {
             let _ = writeln!(out, "held {key:?} {id:?} below {chain:?}");
         }
         let mut above: Vec<_> = patched_above.nodes().collect();
-        above.sort_by_key(|(key, _)| *key);
+        above.small_sort_by_key(|(key, _)| *key);
         let _ = writeln!(out, "held below {above:?}\naccepted {accepted:?}");
-        let waiting = || (deferred.waiting.iter()).flat_map(|r| r.records().map(move |o| (r, o)));
+        let waiting = || {
+            let records = deferred
+                .held()
+                .flat_map(|r| r.records().map(move |o| (r, o)));
+            records.filter(|(_, o)| !o.is_written())
+        };
         for (resize, o) in waiting() {
             let _ = writeln!(
                 out,
@@ -147,7 +172,7 @@ impl LayoutJob {
         let asked = observed.iter().flat_map(|(_, o)| {
             let questions = o.questions.iter().filter_map(|entry| match entry {
                 ObservedEntry::Box(_, _, _, fragment) => Some(*fragment),
-                ObservedEntry::Intrinsic(..) => None,
+                ObservedEntry::Intrinsic(..) | ObservedEntry::Allows(..) => None,
             });
             questions.chain(o.accepted()).collect::<Vec<_>>()
         });
@@ -157,7 +182,7 @@ impl LayoutJob {
             .chain(asked)
             .chain(tables)
             .chain(waiting().filter(|(_, o)| o.held).map(|(_, o)| o.fragment))
-            .chain(deferred.waiting.iter().map(|r| r.layout))
+            .chain(deferred.held().map(|r| r.layout))
             .chain(*accepted)
             .chain(held)
         {
@@ -171,7 +196,7 @@ impl LayoutJob {
             }
         }
         let mut missing: Vec<_> = owned.into_iter().collect();
-        missing.sort();
+        missing.small_sort();
         let _ = writeln!(
             out,
             "references without their owners {unowned:?}; owners of no fragment {missing:?}; releases queued {queued}",
@@ -202,15 +227,23 @@ fn txn_text(txn: &TxnState, out: &mut String) {
         removed_on_commit,
         calculations: _,
         initial_slots: _,
+        first_made: _,
+        #[cfg(debug_assertions)]
+            undone: _,
         recycled,
         retired,
         retiring: _, // Walked or dropped before the turn ends.
         removing: _, // Complete before any other call.
         isolated: _, // Discarded before revalidation returns.
         scratch_heap,
+        scratch_answers: _, // Empty between replays.
         scratch_queued,
-        walked: _, // Read by the next step of the revalidation that sets it.
+        walked: _,  // Read by the next step of the revalidation that sets it.
+        as_wide: _, // Set before the revalidation reads it.
+        spent_alone: _,
         moved,
+        framed: _,      // Read by the turn's own edits and passes.
+        handed_over: _, // Likewise.
         pending_obs: _,
         run_before: _,
     } = txn;

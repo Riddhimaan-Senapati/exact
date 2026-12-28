@@ -89,6 +89,7 @@ pub const COMPILER_RECORDS: &[&str] = &[
     "AtomFace",
     "DOMRect",
     "Picked",
+    "ToggleEvent",
 ];
 
 /// Whether this shape has a constructor and supports record updates.
@@ -260,7 +261,7 @@ pub(crate) fn infer_fields(
         return err(
             "type-legacy-record-copy",
             format!(
-                "`{shape}(base, …)` was retired in Contract Slate (LLP 1249): write `base with {{ field: value, … }}` (or `base` directly when updating no fields)"
+                "`{shape}(base, …)` was retired in Contract Slate: write `base with {{ field: value, … }}` (or `base` directly when updating no fields)"
             ),
             span,
         );
@@ -270,7 +271,10 @@ pub(crate) fn infer_fields(
         let mut missing = Vec::new();
         let mut optional = matches!(mode, Fields::Record);
         for ((name, ty), present) in shapes.map[shape].iter().zip(given) {
-            if !present && !matches!(mode, Fields::Add(key) if key == name) {
+            if !present
+                && !matches!(mode, Fields::Add(key) if key == name)
+                && !crate::defaults_to_empty(shape, name)
+            {
                 missing.push(name.as_str());
                 optional &= matches!(ty, Ty::Option(_));
             }
@@ -380,6 +384,7 @@ fn check_named_fields(
             );
         }
         given[pos] = true;
+        crate::selection::name_path(shapes, shape, name);
         let t = infer(value, scope, shapes)?;
         if !checks::accepts_expr(want, value, &t, scope, shapes) {
             let mut message = format!("field `{name}` of `{shape}` is `{want}`, given `{t}`");

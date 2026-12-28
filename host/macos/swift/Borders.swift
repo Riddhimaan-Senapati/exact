@@ -39,8 +39,11 @@ func macPaintMatches(_ row: ExactScenePaint?, _ p: ExactScenePaint?) -> Bool {
 }
 
 @MainActor struct MacBoxBorder: Equatable {
-  private let widths, x, y: SIMD4<Float>
+  let widths, x, y: SIMD4<Float>
   let colors: SIMD4<UInt32>
+  init(x: SIMD4<Float>, y: SIMD4<Float>) {
+    (self.x, self.y, widths, colors) = (x, y, .zero, .zero)
+  }
   init(p: ExactScenePaint, dark: Bool) {
     widths = pointwiseMax(SIMD4(p.top, p.right, p.bottom, p.left), .zero)
     x = pointwiseMax(SIMD4(p.top_left_x, p.top_right_x, p.bottom_right_x, p.bottom_left_x), .zero)
@@ -55,8 +58,7 @@ func macPaintMatches(_ row: ExactScenePaint?, _ p: ExactScenePaint?) -> Bool {
   private var bottom: CGFloat { CGFloat(widths[2]) }
   private var left: CGFloat { CGFloat(widths[3]) }
   var sameRadius: Bool { x.min() == x.max() && y == x }
-  var maxXRadius: CGFloat { CGFloat(x.max()) }
-  var maxRadius: CGFloat { max(maxXRadius, CGFloat(y.max())) }
+  var maxRadius: CGFloat { CGFloat(max(x.max(), y.max())) }
   var anyRadius: Bool { maxRadius > 0 }
   var uniform: Bool {
     widths.min() == widths.max() && sameRadius && (top == 0 || colors.min() == colors.max())
@@ -75,9 +77,17 @@ func macPaintMatches(_ row: ExactScenePaint?, _ p: ExactScenePaint?) -> Bool {
   ) {
     if target.backgroundColor !== bg && target.backgroundColor != bg { target.backgroundColor = bg }
     if target.cornerRadius != radius { target.cornerRadius = radius }
-    if radius > 0 && target.cornerCurve != curve { target.cornerCurve = curve }
     if target.borderWidth != width { target.borderWidth = width }
     if target.borderColor !== border && target.borderColor != border { target.borderColor = border }
+    fitCurve(target, curve)
+  }
+
+  // A continuous corner reaches 1.53 radii along each edge. Drawn into an image where two do not
+  // fit, its border leaves a straight line outside the curve.
+  static func fitCurve(_ target: CALayer, _ curve: CALayerCornerCurve = .continuous) {
+    let reach = target.cornerRadius * (target.borderWidth > 0 ? 3.06 : 2)
+    let curve = reach < min(target.bounds.width, target.bounds.height) ? curve : .circular
+    if reach > 0 && target.cornerCurve != curve { target.cornerCurve = curve }
   }
 
   @discardableResult
@@ -87,21 +97,23 @@ func macPaintMatches(_ row: ExactScenePaint?, _ p: ExactScenePaint?) -> Bool {
   }
 
   func path(in rect: CGRect, inner: Bool = false) -> CGPath {
+    let (x, y, w, h) = (rect.minX, rect.minY, rect.width, rect.height)
+    // Fit the outer corners once. A wide opposite border can cut off the
+    // end of an inner arc, but must not move its centre.
+    let width = inner ? w + left + right : w
+    let height = inner ? h + top + bottom : h
+    let f = min(
+      1, width / max(0.001, CGFloat(max(self.x[0] + self.x[1], self.x[3] + self.x[2]))),
+      height / max(0.001, CGFloat(max(self.y[0] + self.y[3], self.y[1] + self.y[2]))))
     func corner(_ index: Int, _ dx: CGFloat, _ dy: CGFloat) -> (CGFloat, CGFloat) {
-      let rx = CGFloat(self.x[index])
-      let ry = CGFloat(self.y[index])
+      let rx = CGFloat(self.x[index]) * f
+      let ry = CGFloat(self.y[index]) * f
       return inner ? (max(0, rx - dx), max(0, ry - dy)) : (rx, ry)
     }
-    let c0 = corner(0, left, top)
-    let c1 = corner(1, right, top)
-    let c2 = corner(2, right, bottom)
-    let c3 = corner(3, left, bottom)
-    let (x, y, w, h) = (rect.minX, rect.minY, rect.width, rect.height)
-    let f = min(
-      1, w / max(0.001, max(c0.0 + c1.0, c3.0 + c2.0)),
-      h / max(0.001, max(c0.1 + c3.1, c1.1 + c2.1)))
-    let (r0x, r0y, r1x, r1y) = (c0.0 * f, c0.1 * f, c1.0 * f, c1.1 * f)
-    let (r2x, r2y, r3x, r3y) = (c2.0 * f, c2.1 * f, c3.0 * f, c3.1 * f)
+    let (r0x, r0y) = corner(0, left, top)
+    let (r1x, r1y) = corner(1, right, top)
+    let (r2x, r2y) = corner(2, right, bottom)
+    let (r3x, r3y) = corner(3, left, bottom)
     let (m, x1, y1): (CGFloat, CGFloat, CGFloat) = (1.0 - 0.552284749831, x + w, y + h)
     let p = CGMutablePath()
     func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x, y: y) }
@@ -116,6 +128,9 @@ func macPaintMatches(_ row: ExactScenePaint?, _ p: ExactScenePaint?) -> Bool {
     p.addLine(to: pt(x, y + r0y))
     p.addCurve(to: pt(x + r0x, y), control1: pt(x, y + r0y * m), control2: pt(x + r0x * m, y))
     p.closeSubpath()
+    if inner, max(r0x + r1x, r3x + r2x) > w || max(r0y + r3y, r1y + r2y) > h {
+      return p.intersection(CGPath(rect: rect, transform: nil))
+    }
     return p
   }
 

@@ -53,13 +53,12 @@ fn release_refusals() {
     );
     let deps = Path::new(&deps);
     for entry in &entries {
-        ledger.push_str(&release(
-            &tools,
-            deps,
-            &entry.name,
-            &entry.source,
-            Some(entry),
-        ));
+        let rows = release(&tools, deps, &entry.name, &entry.source, Some(entry));
+        if entry.name == "viem" {
+            let utils = entry.source.replace("from \"viem\"", "from \"viem/utils\"");
+            assert_eq!(release(&tools, deps, "viem/utils", &utils, None), rows);
+        }
+        ledger.push_str(&rows);
     }
     for &(name, source) in CONTROLS {
         ledger.push_str(&release(&tools, deps, name, source, None));
@@ -113,7 +112,15 @@ fn release(tools: &Tools, deps: &Path, name: &str, source: &str, entry: Option<&
             if let (Some(_), Some(dir)) = (entry, env::var_os("SDK_RELEASE_BUNDLES")) {
                 fs::write(Path::new(&dir).join(format!("{digest}.mjs")), &raw)?;
             }
-            let sites = census(name, &raw, &map, &inputs);
+            let sites = census(name, &raw, &map, &inputs, Bundle::new(&raw));
+            let confined = census(
+                name,
+                &raw,
+                &map,
+                &inputs,
+                Bundle::confined_stateless(&raw).unwrap(),
+            );
+            assert!(confined.is_empty(), "{name}: {confined}");
             rows.set(format!("# {name} sha256 {digest}\n{sites}"))
                 .unwrap();
         }
@@ -123,9 +130,23 @@ fn release(tools: &Tools, deps: &Path, name: &str, source: &str, entry: Option<&
     if let Some(case) = entry {
         assert!(err.message.contains(&case.first), "{name}: {err}");
     }
-    if name == "viem" {
+    if matches!(name, "zod" | "viem" | "viem/utils") {
+        let (esm, _, bytes) = crate::stateless_product(&req, &Default::default())
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(esm.is_none() && bytes.starts_with(b"XSC1"));
+        if let Some(dir) = env::var_os("SDK_RELEASE_BUNDLES") {
+            fs::write(
+                Path::new(&dir).join(format!("{}.ibc", name.replace('/', "-"))),
+                bytes,
+            )
+            .unwrap();
+        }
+    }
+    if matches!(name, "viem" | "viem/utils") {
         assert_eq!(err.code, "contract-ts-bundle", "{err}");
-        node_errors(&err.message)
+        let rows = node_errors(&err.message);
+        print!("{}", rows.replace("viem\t", &format!("{name}\t")));
+        rows
     } else {
         assert_eq!(err.code, "contract-ts-admission", "{name}: {err}");
         rows.into_inner().unwrap()
@@ -185,11 +206,10 @@ fn node_errors(message: &str) -> String {
     rows.concat()
 }
 
-fn census(name: &str, raw: &str, map: &str, inputs: &[&str]) -> String {
+fn census(name: &str, raw: &str, map: &str, inputs: &[&str], bundle: Bundle<'_>) -> String {
     let lines: Vec<_> = raw.split_inclusive('\n').collect();
     let (origins, locs) = decode_line_origins(map, &lines, inputs).unwrap();
     let mut groups = BTreeMap::new();
-    let bundle = Bundle::new(raw);
     let mut offset = 0;
     let mut base = 0;
     for group in origins.chunk_by(|a, b| a == b) {
@@ -254,7 +274,7 @@ fn fallback(symbol: &str, path: &str) -> &'static str {
 fn seeded_census_keeps_later_segments_and_repeated_sites() {
     let raw = "all[name];\nfunction f(x, k) { return x[k] + x[k] + x.constructor + window; }\n";
     let map = r#"{"version":3,"sources":["node_modules/dep.js"],"mappings":";AAAA"}"#;
-    let rows = census("seed", raw, map, &["node_modules/dep.js"]);
+    let rows = census("seed", raw, map, &["node_modules/dep.js"], Bundle::new(raw));
     assert_eq!(
         rows,
         "seed\t.constructor\tno\t1\tdep.js\t1@2:42\n\
@@ -263,5 +283,5 @@ fn seeded_census_keeps_later_segments_and_repeated_sites() {
     );
     let raw = "function pick(k) { return a[k] }\npick(1);\n";
     let map = r#"{"version":3,"sources":["node_modules/dep.js"],"mappings":"AAAA;"}"#;
-    assert!(census("seed", raw, map, &["node_modules/dep.js"]).is_empty());
+    assert!(census("seed", raw, map, &["node_modules/dep.js"], Bundle::new(raw)).is_empty());
 }

@@ -11,7 +11,9 @@ impl Hooks {
         if self.input_text() && !startup && !gestures {
             return Ok(self.text_history());
         }
-        let unread = pick(self.unread, "const controlObserve=e=>{const n=e.target;if(n._control===1&&!n._reader)controlRepair(n)};r.addEventListener('input',controlObserve,true);");
+        // A select without a value has nothing to repair.
+        let free = pick(self.select_default, "&&!(n.localName==='select'&&n.model===undefined)");
+        let unread = optional(self.unread, || format!("const controlObserve=e=>{{const n=e.target;if(n._control===1&&!n._reader{free})controlRepair(n)}};r.addEventListener('input',controlObserve,true);"));
         let restore = self.input || self.change;
         let select = pick(self.select, if self.ordinary {
             "n.localName==='select'?n.options[n._choices?.get(n.model)??0]?.value:"
@@ -30,13 +32,16 @@ impl Hooks {
         };
         let replay = !self.ordinary && self.activates_early();
         let held = pick(replay, "&&(!n._hold||p.value!==n._hold.value)");
+        // A field that is being typed into has delivered every edit its keys made.
+        let keys = pick(self.typed_keys, "&&!n._keys");
         let consumed = pick(replay && self.routed, CONSUMED_RESTORATION);
         let declined = pick(gestures && self.presses, "if(n._declined){if(n._declined[0]===p.value&&n._declined[1]===n.model)continue;delete n._declined;}");
         let offered = pick(gestures && self.change, "if(n._offer&&(p.checked??p.value)===(n._offer.checked??n._offer.value))continue;");
         let all_read = self.all_read();
         let [order, queue, last] = self.return_order();
         let shown = if self.checked { "(p.checked??p.value)" } else { "p.value" };
-        let read = format!("{bound}{observation}{declined}{consumed}{offered}if({shown}!==({select}{range}n.model){held}){queue}");
+        let model = if self.select || self.range { &format!("({select}{range}n.model)") } else { "n.model" };
+        let read = format!("{bound}{observation}{declined}{consumed}{offered}if({shown}!=={model}{held}{keys}){queue}");
         let read = if !restore {
             String::new()
         } else if all_read {
@@ -59,9 +64,14 @@ impl Hooks {
                 "if(n._change)controlRun(n,{type:'change',stopPropagation(){}},n._change,p);",
             ) };
             let observed = pick(gestures && self.text && self.input, "if(n._control===2)n._observed=e?.type==='input'&&e.target===n?e:p.value;");
-            format!("{last}for(const [n,p] of pending){{{observed}{input}{change}}}")
+            // The browser restores a choice without an event for the select to remember it by.
+            let picked = pick(self.select_default, "if(n.localName==='select')n._picked=p.value;");
+            format!("{last}for(const [n,p] of pending){{{observed}{picked}{input}{change}}}")
         });
         let targets = if self.textarea { self.textarea_targets() } else { "input,select" };
+        // The recorder delivers what a person did before the start.
+        let untouched = pick(self.picks, ".filter(([n])=>!r._picks?.held.has(n))");
+        let held_values = format!("if(adoption){{controlRestored=new Map(Array.from(r.querySelectorAll('{targets}'),n=>[n,controlRead(n)]){untouched});return;}}const snapshots=controlRestored;controlRestored=undefined;");
         let open = if early && self.ordinary {
             "let controlRestored;function controlSnapshot(e){".into()
         } else if early {
@@ -88,15 +98,16 @@ impl Hooks {
         let read = argument.to_owned() + click_read + &read;
         let restored = self.selected.then(|| compact_parts(include_str!("../control-snapshot.js"), &[
             ("snapshot-open", &open),
+            // A start that refuses its address leaves `hidden` unset, and this listener stays.
             ("snapshot-guard", if gestures {
-                "if(hidden||e?.persisted||e?.type==='pageshow'&&performance.getEntriesByType('navigation')[0]?.type!=='back_forward')return;"
+                "if(e?.persisted||e?.type==='pageshow'&&performance.getEntriesByType('navigation')[0]?.type!=='back_forward'||hidden)return;"
             } else if early {
-                "if(hidden||e?.persisted||performance.getEntriesByType('navigation')[0]?.type!=='back_forward')return;"
+                "if(e?.persisted||performance.getEntriesByType('navigation')[0]?.type!=='back_forward'||hidden)return;"
             } else {
-                "if(hidden||e.persisted||performance.getEntriesByType('navigation')[0]?.type!=='back_forward')return;"
+                "if(e.persisted||performance.getEntriesByType('navigation')[0]?.type!=='back_forward'||hidden)return;"
             }),
             ("snapshot-start", &format!("{}{}", pick(early, if self.ordinary {
-                "if(adoption){controlRestored=new Map();return;}const snapshots=controlRestored;controlRestored=undefined;"
+                &held_values
             } else {
                 "if(adoption){captureControls();return;}const snapshots=controlRestored;"
             }),

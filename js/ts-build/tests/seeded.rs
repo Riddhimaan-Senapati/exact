@@ -765,15 +765,18 @@ export function probe() { return "ready"; }"#;
         grants: Default::default(),
         mode: BuildMode::Release,
     };
+    // The grants are named first, even where no tool can start.
     let error = build_with_output(&tools, &request, &|_| {
-        panic!("ran a tool before checking grants")
+        Err(std::io::ErrorKind::NotFound.into())
     })
     .unwrap_err();
     assert_eq!(error.code(), "contract-ts-grants");
     assert!(error.message.contains("sqlite.open"));
     let standalone = exact_js_ibex_compile::compile_app_entry(source).unwrap_err();
     assert!(
-        standalone.to_string().contains(&error.message),
+        standalone
+            .to_string()
+            .contains(error.message.lines().next().unwrap()),
         "{standalone}"
     );
 }
@@ -1072,13 +1075,13 @@ fn seeded_closed_helper_inputs_across_origins() {
 }
 
 #[test]
-fn seeded_method_key_spans_cross_origins_but_browser_bindings_do_not() {
+fn seeded_method_keys_and_browser_bindings_cross_origins() {
     let inputs = ["node_modules/pkg/index.mjs", "app.ts"];
     let map = simple_sourcemap(&inputs, &[Some(1), Some(0), Some(1), Some(0)]);
     let admit = |s: &str| admit_bundle_with_origins(s, &map, &inputs, Default::default());
-    let source = "const window = 1;\nconst x = {\nget process() { return 1 }, with() {}\n};";
+    let source = "const window = 1;\nconst x = {\nget process() { return window }, with() {}\n};";
     assert_eq!(admit(source).unwrap().0, source);
-    let err = admit(&source.replace("return 1", "return window")).unwrap_err();
+    let err = admit(&source.replace("const window = 1;", "{ const window = 1; }")).unwrap_err();
     assert!(err.message.contains("`window` in app"), "{err}");
 }
 

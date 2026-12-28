@@ -1,7 +1,7 @@
-class GuideList {
+class GuidePage {
   constructor({element, props}) {
     this.frame = element.ownerDocument.createElement('iframe');
-    this.frame.title = 'Embedded safe area';
+    this.frame.title = 'reference' in props ? 'Embedded safe area' : 'Hosted page';
     this.frame.setAttribute('sandbox', 'allow-scripts');
     this.frame.style.cssText = 'width:100%;height:100%;border:0;display:block';
     this.setProps(props);
@@ -41,8 +41,21 @@ class GuideSearch {
   destroy() { this.input.remove(); }
 }
 
+class GuideQuery extends GuideSearch {
+  constructor({element, props, events}) {
+    super({element, props});
+    this.input.oninput = () => events.emit('typed', this.input.value);
+  }
+  setProps(props) {
+    super.setProps(props);
+    if (this.input.value !== props.text) this.input.value = props.text;
+  }
+}
+
 export const roster = {
-  'guide-list': {view: GuideList},
+  'guide-page': {view: GuidePage},
+  'guide-list': {view: GuidePage},
   'guide-segments': {view: GuideSegments},
   'guide-search': {view: GuideSearch},
+  'guide-query': {view: GuideQuery},
 };

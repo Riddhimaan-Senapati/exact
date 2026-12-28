@@ -1,25 +1,40 @@
 //! Package images and network origins. Picked images stay in the live session.
 use super::*;
-use exact_core_plan::direct;
+use exact_core_plan::{direct, icons};
 use exact_plan::{Opcode, TypeKind};
 use image::{ImageDecoder, ImageFormat};
 use std::collections::{BTreeMap, BTreeSet};
+
+#[cfg(feature = "photos")]
+mod copied;
+#[cfg(feature = "photos")]
+pub use copied::copied_png;
 
 const MIB: usize = 1024 * 1024;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Images {
-    #[cfg(feature = "transfers")]
+    #[cfg(feature = "photos")]
     #[serde(skip)]
     pub photos: photos::Photos,
+    /// The app's folder, once a presenter with the app's own modules opens the package.
+    #[cfg(feature = "providers")]
+    #[serde(skip)]
+    pub folder: Option<std::path::PathBuf>,
     /// Installed from the binary section before checking the plan.
     #[serde(skip)]
     pub files: BTreeMap<String, Vec<u8>>,
     #[serde(skip)]
     first: Option<Box<FirstFrame>>,
     urls: BTreeSet<String>,
+    /// The HTML files of the app's `iframe` elements, by the number of the declaration.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub documents: BTreeMap<u32, String>,
     origins: BTreeSet<String>,
+    /// The upright size of each file that the packager reduced.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub natural: BTreeMap<String, (u32, u32)>,
 }
 
 type FirstFrame = BTreeMap<String, std::sync::OnceLock<Checked>>;
@@ -68,11 +83,11 @@ fn row_images(
     let load = expr.next()?.ok()?;
     let field = expr.next()?.ok()?;
     let ops = (load.op, field.op, expr.next()?.ok()?.op);
-    if ops != (LoadItem, Field, Return) || load.args[0] != 0 || expr.next().is_some() {
+    if ops != (LoadItem, Field, Return) || expr.next().is_some() {
         return None;
     }
-    let region = p.region(p.arm(node.arm?).region);
-    let subject = (region.kind == exact_plan::RegionKind::Each).then(|| p.code(region.subject))?;
+    let region = exact_core_plan::guard_source::<true>(p, node.arm, load.args[0], LoadItem)?;
+    let subject = p.code(region.subject);
     // Picked.path can name an import without authorizing any network or package source.
     #[cfg(feature = "commands")]
     if let Some(slot) = direct(subject, Opcode::LoadSlot) {
@@ -143,6 +158,38 @@ pub fn sources(
     (closed && !values.is_empty())
         .then_some(values)
         .or_else(|| row_images(plan, node, source))
+}
+
+/// Package symbols under the keys the engine publishes. An open binding
+/// can name any retained icon, but still needs its own network permission.
+pub fn packaged_sources(plan: &Plan, domain: Option<BTreeSet<String>>) -> BTreeSet<String> {
+    match domain {
+        Some(names) if plan.icons.is_empty() => names,
+        Some(names) => names
+            .into_iter()
+            .map(|name| icons::resolve_source(plan, &name).unwrap_or(name))
+            .collect(),
+        None => plan
+            .icons
+            .iter()
+            .filter_map(|row| icons::icon_of(plan, row))
+            .map(|icon| format!("symbol:{}", icon.form()))
+            .collect(),
+    }
+}
+
+/// Whether `source` names a file that a module of the app saves (LLP 1231.000 D29).
+pub fn own_file(source: &str) -> bool {
+    source.starts_with("app:/data/")
+}
+
+/// Whether the app has a module of its own, which can save a picture.
+fn saves_files(_plan: &Plan) -> bool {
+    #[cfg(feature = "providers")]
+    return (_plan.modules.iter())
+        .any(|m| exact_module_schema::local::app_owned(_plan.str(m.package)));
+    #[cfg(not(feature = "providers"))]
+    false
 }
 
 fn charge(remaining: &mut usize, name: &str, len: usize) -> Result<(), String> {
@@ -231,6 +278,12 @@ impl Images {
         Ok(body)
     }
 
+    /// Let an app with a module of its own show what the module saves in `folder`.
+    #[cfg(feature = "providers")]
+    pub fn open_saved(&mut self, plan: &Plan, folder: Option<std::path::PathBuf>) {
+        self.folder = folder.filter(|_| saves_files(plan));
+    }
+
     pub fn remote(&self) -> bool {
         !self.urls.is_empty() || !self.origins.is_empty()
     }
@@ -240,22 +293,38 @@ impl Images {
             && (self.urls.contains(url) || origin(url).is_some_and(|o| self.origins.contains(o)))
     }
 
+    /// Whether the package holds a photo that the computer's own decoder has to read.
+    pub fn photos(&self) -> bool {
+        self.files.keys().any(|name| heif::named(name))
+    }
+
     pub fn empty(&self) -> bool {
-        self.files.is_empty() && !self.remote()
+        self.files.is_empty() && self.documents.is_empty() && !self.remote()
     }
 
     fn required(plan: &Plan, mut first: Option<&mut FirstFrame>) -> Result<Self, String> {
         let mut images = Self::default();
-        for node in plan.nodes.iter() {
+        let saves = saves_files(plan);
+        let inline = exact_core_plan::run_images(plan);
+        for (index, node) in plan.nodes.iter().enumerate() {
             for item in node.bindings.iter().map(|id| plan.binding(id)) {
-                if item.kind != BindingKind::Prop || item.id != PropId::ImageSource as u16 {
+                let stand_in = item.id == PropId::ImagePlaceholder as u16;
+                if item.kind != BindingKind::Prop
+                    || !(stand_in || item.id == PropId::ImageSource as u16)
+                {
                     continue;
                 }
                 if let Some(id) = direct(plan.code(item.expr), Opcode::Str) {
                     let path = plan.str(exact_plan::StrId(id));
-                    images.require(path, true)?;
+                    let resolved = icons::resolve_source(plan, path);
+                    let path = resolved.as_deref().unwrap_or(path);
+                    if saves && own_file(path) || stand_in && path.is_empty() {
+                        continue;
+                    }
+                    // Inline images have no icon widget. Both presenters draw their vector path.
+                    images.require(path, true, inline.contains(&index))?;
                     if let Some(slots) = first.as_deref_mut() {
-                        if node.arm.is_none() && images.files.contains_key(path) {
+                        if !stand_in && node.arm.is_none() && images.files.contains_key(path) {
                             slots.entry(path.into()).or_default();
                         }
                     }
@@ -269,30 +338,34 @@ impl Images {
                     for url in urls.filter(|url| read_url(url)) {
                         images.origins.insert(origin(url).unwrap().to_owned());
                     }
-                    if images.origins.is_empty() {
+                    // A module can answer the address of a picture that it saved.
+                    if images.origins.is_empty() && !(saves && domain.is_none()) {
                         let reason = "Linux needs a declared data origin for dynamic image URLs";
                         return Err(reason.into());
                     }
                 }
-                for value in domain.into_iter().flatten() {
-                    images.require(&value, false)?;
+                for value in packaged_sources(plan, domain) {
+                    if !(saves && own_file(&value) || stand_in && value.is_empty()) {
+                        images.require(&value, false, false)?;
+                    }
                 }
             }
         }
         Ok(images)
     }
 
-    fn require(&mut self, value: &str, direct: bool) -> Result<(), String> {
+    fn require(&mut self, value: &str, direct: bool, inline: bool) -> Result<(), String> {
         let allowed =
             !direct && read_url(value) && origin(value).is_some_and(|o| self.origins.contains(o));
-        if symbol(value).is_some() || allowed {
+        if !inline && symbol(value).is_some() || allowed {
             return Ok(());
         }
         let local = if let Some(name) = value.strip_prefix("symbol:") {
             exact_schema::symbol_path(name).is_some()
         } else {
-            let image =
-                value.ends_with(".png") || value.ends_with(".svg") || photo_format(value).is_some();
+            let image = matches!(&*extension(value), "png" | "svg")
+                || heif::named(value)
+                || photo_format(value).is_some();
             image
                 && value.starts_with("assets/")
                 && value.split('/').all(|s| !matches!(s, "" | ".." | "."))
@@ -302,6 +375,11 @@ impl Images {
         } else if direct && read_url(value) {
             self.urls.insert(value.to_owned());
         } else {
+            if value.starts_with("symbol:") {
+                return Err(format!(
+                    "unsupported Linux Image source {value:?}. Use a portable symbol or text."
+                ));
+            }
             return Err(format!("unsupported Linux Image source {value:?}"));
         }
         Ok(())
@@ -343,7 +421,7 @@ impl Images {
 
     pub(super) fn collect(root: &Path, plan: &Plan) -> Result<Self, String> {
         let mut images = Self::baked(plan)?;
-        #[cfg(feature = "transfers")]
+        #[cfg(feature = "photos")]
         {
             images.photos = photos::Photos::collect(root, plan)?;
         }
@@ -352,26 +430,40 @@ impl Images {
             let mut remaining = 16 * MIB;
             let mut source_budget = 16 * MIB;
             for (source, bytes) in &mut images.files {
+                let jpeg = photo_format(source) == Some(ImageFormat::Jpeg);
                 if source.starts_with("symbol:") {
                     continue;
                 }
                 let file = base.join(source.as_str());
                 let path = file.canonicalize().map_err(|e| format!("{source}: {e}"))?;
                 let meta = path.metadata().map_err(|e| e.to_string())?;
-                if path != file || !meta.is_file() || meta.len() > source_budget.min(8 * MIB) as u64
-                {
+                // A JPEG counts against the budget as the PNG that it becomes.
+                let most = if jpeg {
+                    STILL_BYTES
+                } else {
+                    source_budget.min(8 * MIB)
+                };
+                if path != file || !meta.is_file() || meta.len() > most as u64 {
                     return Err(format!(
                         "expected a project image within the image budget at {source}"
                     ));
                 }
                 *bytes = fs::read(path).map_err(|e| e.to_string())?;
-                source_budget = source_budget
-                    .checked_sub(bytes.len())
-                    .ok_or("image sources exceed 16 MiB")?;
-                if source.ends_with(".svg") {
+                if !jpeg {
+                    source_budget = source_budget
+                        .checked_sub(bytes.len())
+                        .ok_or("image sources exceed 16 MiB")?;
+                }
+                if svg(source) {
                     *bytes = artwork::compile(bytes).map_err(|e| format!("{source}: {e}"))?;
+                } else if heif::named(source) {
+                    heif::heif_size(bytes).map_err(|e| format!("{source}: {e}"))?;
                 } else if let Some(format) = photo_format(source) {
-                    *bytes = bake_photo(bytes, format).map_err(|e| format!("{source}: {e}"))?;
+                    let baked = bake_photo(bytes, format).map_err(|e| format!("{source}: {e}"))?;
+                    *bytes = baked.0;
+                    images
+                        .natural
+                        .extend(baked.1.map(|size| (source.clone(), size)));
                 }
                 charge(&mut remaining, source, bytes.len())?;
             }
@@ -384,6 +476,12 @@ impl Images {
         let same_keys = self.files.keys().eq(required.files.keys());
         if !same_keys || self.urls != required.urls || self.origins != required.origins {
             return Err("image catalogue does not match the Linux plan".into());
+        }
+        let size = |(name, &(w, h)): (&String, &(u32, u32))| {
+            w > 0 && h > 0 && w.max(h) <= 65535 && self.files.contains_key(name)
+        };
+        if !self.natural.iter().all(size) {
+            return Err("the package has a wrong picture size".into());
         }
         // A lone hidden PNG can finish validation with the open reader.
         self.first.take_if(|slots| slots.is_empty());
@@ -402,7 +500,7 @@ impl Images {
                 }
                 continue;
             }
-            if name.ends_with(".svg") {
+            if svg(name) {
                 illustration(data).map_err(|e| format!("{name}: {e}"))?;
                 continue;
             }
@@ -410,6 +508,10 @@ impl Images {
             let key = (data.len(), data);
             let count = if let Some(&count) = counts.get(&key) {
                 count
+            } else if heif::named(name) {
+                let size = heif::heif_size(data).map_err(|e| format!("{name}: {e}"))?;
+                let (w, h) = heif::scaled(size, heif::PACKAGED_EDGE);
+                (w * h) as usize
             } else {
                 let reader = png_reader(data).map_err(|e| format!("{name}: {e}"))?;
                 let count = (reader.info().width * reader.info().height) as usize;
@@ -473,62 +575,6 @@ pub struct Raster {
 }
 
 impl Raster {
-    /// Try a reduced local JPEG only above the ordinary raster limit.
-    /// Return the oriented pixels and the original oriented dimensions.
-    #[cfg(feature = "local-photos")]
-    pub fn reduced_jpeg(bytes: &[u8], edge: u16) -> Option<(Self, u32, u32)> {
-        use image::{metadata::Orientation, DynamicImage, GrayImage, RgbImage};
-        use jpeg_decoder::{CodingProcess, Decoder, PixelFormat};
-
-        if !(1..=1024).contains(&edge)
-            || bytes.len() > 8 * MIB
-            || !bytes.starts_with(&[0xff, 0xd8])
-            || !bytes.ends_with(&[0xff, 0xd9])
-        {
-            return None;
-        }
-        let mut decoder = Decoder::new(bytes);
-        decoder.read_info().ok()?;
-        let info = decoder.info()?;
-        let (mut width, mut height) = (u32::from(info.width), u32::from(info.height));
-        // Progressive decoding can retain coefficients for the entire source.
-        if info.coding_process != CodingProcess::DctSequential
-            || !matches!(info.pixel_format, PixelFormat::L8 | PixelFormat::RGB24)
-            || width.max(height) > 8192
-            || valid_dimensions(width, height)
-            || width * height > 16 * MIB as u32
-        {
-            return None;
-        }
-        // The first supported scale that covers either axis covers the long edge.
-        let (w, h) = decoder.scale(edge, edge).ok()?;
-        let (w, h) = (u32::from(w), u32::from(h));
-        if !valid_dimensions(w, h) {
-            return None;
-        }
-        decoder.set_max_decoding_buffer_size(12 * MIB);
-        let data = decoder.decode().ok()?;
-        let orientation = decoder.exif_data().and_then(Orientation::from_exif_chunk);
-        drop(decoder);
-        let mut pixels = match info.pixel_format {
-            PixelFormat::L8 => DynamicImage::ImageLuma8(GrayImage::from_raw(w, h, data)?),
-            PixelFormat::RGB24 => DynamicImage::ImageRgb8(RgbImage::from_raw(w, h, data)?),
-            _ => return None,
-        };
-        if let Some(orientation) = orientation {
-            pixels.apply_orientation(orientation);
-            if orientation.to_exif() >= 5 {
-                std::mem::swap(&mut width, &mut height);
-            }
-        }
-        let raster = Self {
-            width: pixels.width(),
-            height: pixels.height(),
-            rgba: pixels.into_rgba8().into_raw(),
-        };
-        Some((raster, width, height))
-    }
-
     /// Accept only contiguous, opaque rows at an eligible reduction.
     pub fn rgb_rows(bytes: &[u8], w: u32, h: u32) -> Option<PngReader<'_>> {
         let reader = png_reader(bytes).ok()?;
@@ -560,8 +606,19 @@ impl Checked {
     }
 }
 
+/// The extension of a file name in lower case. A camera writes `IMG_0001.JPG`.
+pub(super) fn extension(source: &str) -> String {
+    let (_, end) = source.rsplit_once('.').unwrap_or_default();
+    end.to_ascii_lowercase()
+}
+
+/// Whether a packaged file is a drawing.
+pub fn svg(source: &str) -> bool {
+    extension(source) == "svg"
+}
+
 fn photo_format(source: &str) -> Option<ImageFormat> {
-    match source.rsplit_once('.')?.1 {
+    match &*extension(source) {
         "jpg" | "jpeg" => Some(ImageFormat::Jpeg),
         "webp" => Some(ImageFormat::WebP),
         _ => None,
@@ -570,11 +627,19 @@ fn photo_format(source: &str) -> Option<ImageFormat> {
 
 // Only the CLI and the network worker need the photographic codecs.
 // Local presenters keep the existing installed PNG representation.
-fn bake_photo(bytes: &[u8], format: ImageFormat) -> Result<Vec<u8>, String> {
+// A JPEG above their limit keeps the size of its file beside the PNG.
+type Baked = (Vec<u8>, Option<(u32, u32)>);
+
+fn bake_photo(bytes: &[u8], format: ImageFormat) -> Result<Baked, String> {
     if image::guess_format(bytes).ok() != Some(format) {
         return Err("image format does not match extension".into());
     }
-    let photo = raster(bytes)?;
+    let Still {
+        raster: photo,
+        natural,
+        ..
+    } = still_of::<false>(bytes, (u32::MAX, u32::MAX), 4 * MIB as u32)?;
+    let reduced = (natural != (photo.width, photo.height)).then_some(natural);
     let mut data = vec![];
     let mut encoder = png::Encoder::new(&mut data, photo.width, photo.height);
     encoder.set_color(png::ColorType::Rgba);
@@ -583,19 +648,190 @@ fn bake_photo(bytes: &[u8], format: ImageFormat) -> Result<Vec<u8>, String> {
         .write_image_data(&photo.rgba)
         .map_err(|e| e.to_string())?;
     writer.finish().map_err(|e| e.to_string())?;
-    Ok(data)
+    Ok((data, reduced))
+}
+
+/// A decoded picture and what it can still give.
+pub struct Still {
+    pub raster: Raster,
+    /// The upright size of the file, which a reduced picture keeps for the layout.
+    pub natural: (u32, u32),
+    /// Whether a larger box would get more pixels.
+    pub more: bool,
+    /// Whether the file is above the limits of `raster`, so its box decides the size.
+    pub large: bool,
+}
+
+impl Still {
+    fn whole(raster: Raster) -> Self {
+        Self {
+            natural: (raster.width, raster.height),
+            raster,
+            more: false,
+            large: false,
+        }
+    }
+}
+
+/// Whether `still` reduces this file. That takes long enough to do it off the main thread.
+pub fn large_jpeg(bytes: &[u8]) -> bool {
+    let input = std::io::Cursor::new(bytes);
+    bytes.starts_with(&[0xff, 0xd8])
+        && (bytes.len() > 8 * MIB
+            || image::codecs::jpeg::JpegDecoder::new(input).is_ok_and(|jpeg| {
+                let (w, h) = jpeg.dimensions();
+                !valid_dimensions(w, h)
+            }))
+}
+
+/// The most bytes of a file that `still` or `own_still` takes.
+pub const STILL_BYTES: usize = 32 * MIB;
+
+/// Decode a picture for a box of `cover` device pixels. A JPEG above the limits of `raster`
+/// is reduced while it decodes, by the most that still covers the box.
+pub fn still(bytes: &[u8], cover: (u32, u32)) -> Result<Still, String> {
+    still_of::<false>(bytes, cover, 8 * MIB as u32)
+}
+
+/// The same for a picture that the app's own code wrote, which `own_raster` can show whole.
+pub fn own_still(bytes: &[u8], cover: (u32, u32)) -> Result<Still, String> {
+    still_of::<true>(bytes, cover, 8 * MIB as u32)
+}
+
+fn still_of<const OWN: bool>(
+    bytes: &[u8],
+    _cover: (u32, u32),
+    _most: u32,
+) -> Result<Still, String> {
+    if bytes.len() > STILL_BYTES {
+        return Err("the file is larger than 32 MiB".into());
+    }
+    #[cfg(feature = "local-photos")]
+    if let Some(still) = reduced::<OWN>(bytes, _cover, _most)? {
+        return Ok(still);
+    }
+    raster_of::<OWN>(bytes).map(Still::whole)
+}
+
+/// `None` leaves the picture to `raster_of`: it is no JPEG, it is within the ordinary
+/// limits, or its header is damaged.
+#[cfg(feature = "local-photos")]
+fn reduced<const OWN: bool>(
+    bytes: &[u8],
+    cover: (u32, u32),
+    most: u32,
+) -> Result<Option<Still>, String> {
+    use image::{metadata::Orientation, DynamicImage, GrayImage, RgbImage};
+    use jpeg_decoder::{CodingProcess, Decoder, PixelFormat};
+
+    if !bytes.starts_with(&[0xff, 0xd8]) {
+        return Ok(None);
+    }
+    let mut decoder = Decoder::new(bytes);
+    if decoder.read_info().is_err() {
+        return Ok(None);
+    }
+    let Some(info) = decoder.info() else {
+        return Ok(None);
+    };
+    let (w, h) = (u32::from(info.width), u32::from(info.height));
+    if w == 0 || h == 0 || (valid_dimensions(w, h) && bytes.len() <= 8 * MIB) {
+        return Ok(None);
+    }
+    // Progressive decoding keeps the coefficients of the whole picture.
+    if info.coding_process != CodingProcess::DctSequential
+        || !matches!(info.pixel_format, PixelFormat::L8 | PixelFormat::RGB24)
+    {
+        if OWN && own_dimensions(w, h).is_ok() {
+            return Ok(None);
+        }
+        if valid_dimensions(w, h) {
+            return Err("a progressive or CMYK JPEG can have at most 8 MiB".into());
+        }
+        let limit = if OWN { 16 } else { 4 };
+        return Err(format!(
+            "it has {w} by {h} pixels. The limit is 8192 on a side and {limit} megapixels for a \
+             progressive or CMYK JPEG, and 64 megapixels for a baseline JPEG in color or gray"
+        ));
+    }
+    if u64::from(w) * u64::from(h) > 64 * MIB as u64 {
+        return Err(format!(
+            "it has {w} by {h} pixels. The limit for a JPEG is 64 megapixels"
+        ));
+    }
+    let picture = jpeg_picture(bytes).ok_or("the JPEG is incomplete")?;
+    let turn = decoder.exif_data().and_then(Orientation::from_exif_chunk);
+    let turned = turn.is_some_and(|turn| turn.to_exif() >= 5);
+    let upright = |(w, h)| if turned { (h, w) } else { (w, h) };
+    let cover = upright(cover);
+    let size = |eighths: u32| ((w * eighths).div_ceil(8), (h * eighths).div_ceil(8));
+    let whole = OWN && own_dimensions(w, h).is_ok();
+    let fits = |&eighths: &u32| {
+        let (w, h) = size(eighths);
+        (w.max(h) <= 8192 && w * h <= most) || (whole && eighths == 8)
+    };
+    let steps = || [1, 2, 4, 8].into_iter().filter(fits);
+    let covers = |&eighths: &u32| size(eighths).0 >= cover.0 && size(eighths).1 >= cover.1;
+    let step = steps()
+        .find(covers)
+        .or_else(|| steps().last())
+        .ok_or("the JPEG is too narrow to reduce")?;
+    if step == 8 && whole {
+        return raster_of::<OWN>(picture).map(|raster| Some(Still::whole(raster)));
+    }
+    let (rw, rh) = size(step);
+    let damaged = |e: jpeg_decoder::Error| e.to_string();
+    let scaled = decoder.scale(rw as u16, rh as u16).map_err(damaged)?;
+    debug_assert_eq!(scaled, (rw as u16, rh as u16));
+    decoder.set_max_decoding_buffer_size((rw * rh * 3) as usize);
+    let data = decoder.decode().map_err(damaged)?;
+    drop(decoder);
+    let pixels = match info.pixel_format {
+        PixelFormat::L8 => GrayImage::from_raw(rw, rh, data).map(DynamicImage::ImageLuma8),
+        _ => RgbImage::from_raw(rw, rh, data).map(DynamicImage::ImageRgb8),
+    };
+    let mut pixels = pixels.ok_or("the JPEG gave too few pixels")?;
+    if let Some(turn) = turn {
+        pixels.apply_orientation(turn);
+    }
+    Ok(Some(Still {
+        raster: Raster {
+            width: pixels.width(),
+            height: pixels.height(),
+            rgba: pixels.into_rgba8().into_raw(),
+        },
+        natural: upright((w, h)),
+        more: steps().any(|larger| larger > step),
+        large: true,
+    }))
 }
 
 /// Decode static response bytes independently of URL suffix and metadata.
 pub fn raster(bytes: &[u8]) -> Result<Raster, String> {
-    if bytes.len() > 8 * MIB {
+    raster_of::<false>(bytes)
+}
+
+/// Decode a picture that the app's own code wrote. It can be a whole display. The caller
+/// limits the bytes.
+pub fn own_raster(bytes: &[u8]) -> Result<Raster, String> {
+    raster_of::<true>(bytes)
+}
+
+/// A constant for each kind of picture keeps the larger limits out of a program that
+/// shows no picture of its own.
+fn raster_of<const OWN: bool>(bytes: &[u8]) -> Result<Raster, String> {
+    if !OWN && bytes.len() > 8 * MIB {
         return Err("image exceeds 8 MiB".into());
     }
     let input = std::io::Cursor::new(bytes);
     match image::guess_format(bytes).ok() {
-        Some(ImageFormat::Png) => png(bytes),
-        Some(ImageFormat::Jpeg) if bytes.ends_with(&[0xff, 0xd9]) => {
-            photograph(image::codecs::jpeg::JpegDecoder::new(input).map_err(|e| e.to_string())?)
+        Some(ImageFormat::Png) => png_of::<OWN>(bytes),
+        Some(ImageFormat::Jpeg) => {
+            let picture = jpeg_picture(bytes).ok_or("the JPEG is incomplete")?;
+            let input = std::io::Cursor::new(picture);
+            photograph::<OWN>(
+                image::codecs::jpeg::JpegDecoder::new(input).map_err(|e| e.to_string())?,
+            )
         }
         Some(ImageFormat::WebP)
             if bytes.len() >= 12
@@ -606,15 +842,38 @@ pub fn raster(bytes: &[u8]) -> Result<Raster, String> {
             if webp.has_animation() {
                 return Err("expected a static WebP".into());
             }
-            photograph(webp)
+            photograph::<OWN>(webp)
         }
         _ => Err("expected a complete PNG, JPEG or WebP".into()),
     }
 }
 
-fn photograph(mut decoder: impl ImageDecoder) -> Result<Raster, String> {
+/// The JPEG up to its end marker (ITU-T T.81, annex B). A camera can append a video, a second
+/// picture or its own records. A segment before the end, such as Exif, can hold a thumbnail
+/// with an end marker of its own.
+fn jpeg_picture(bytes: &[u8]) -> Option<&[u8]> {
+    let mut at = 2;
+    loop {
+        // Skips the coded data of a scan, where 0 follows each 255 that is no marker.
+        at += bytes.get(at..)?.iter().position(|&b| b == 0xff)? + 1;
+        match *bytes.get(at)? {
+            0xd9 => return bytes.get(..=at),
+            // A stuffed or fill byte, or a marker without a segment.
+            0xff => {}
+            0 | 0x01 | 0xd0..=0xd8 => at += 1,
+            _ => {
+                let length = bytes.get(at + 1..at + 3)?;
+                at += 1 + usize::from(u16::from_be_bytes([length[0], length[1]]));
+            }
+        }
+    }
+}
+
+fn photograph<const OWN: bool>(mut decoder: impl ImageDecoder) -> Result<Raster, String> {
     let (w, h) = decoder.dimensions();
-    if !valid_dimensions(w, h) {
+    if OWN {
+        own_dimensions(w, h)?;
+    } else if !valid_dimensions(w, h) {
         return Err("expected an image within 8192 pixels per side and 4 megapixels".into());
     }
     let orientation = decoder.orientation().map_err(|e| e.to_string())?;
@@ -631,10 +890,25 @@ fn valid_dimensions(width: u32, height: u32) -> bool {
     (1..=8192).contains(&width) && (1..=8192).contains(&height) && width * height <= 4 * MIB as u32
 }
 
+/// The limits of a picture that the app reads for itself.
+pub fn own_dimensions(w: u32, h: u32) -> Result<(), String> {
+    let side = 1..=8192;
+    if side.contains(&w) && side.contains(&h) && w * h <= 16 * MIB as u32 {
+        return Ok(());
+    }
+    Err(format!(
+        "it has {w} by {h} pixels. The limit is 8192 on a side and 16 megapixels in all."
+    ))
+}
+
 type PngReader<'a> = png::Reader<std::io::Cursor<&'a [u8]>>;
 
 fn png_reader(bytes: &[u8]) -> Result<PngReader<'_>, String> {
-    if bytes.len() > 8 * MIB {
+    png_reader_of::<false>(bytes)
+}
+
+fn png_reader_of<const OWN: bool>(bytes: &[u8]) -> Result<PngReader<'_>, String> {
+    if !OWN && bytes.len() > 8 * MIB {
         return Err("PNG exceeds 8 MiB".into());
     }
     let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
@@ -642,7 +916,13 @@ fn png_reader(bytes: &[u8]) -> Result<PngReader<'_>, String> {
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let reader = decoder.read_info().map_err(|e| e.to_string())?;
     let info = reader.info();
-    if info.animation_control.is_some() || !valid_dimensions(info.width, info.height) {
+    let animated = info.animation_control.is_some();
+    if OWN {
+        own_dimensions(info.width, info.height)?;
+        if animated {
+            return Err("expected a static PNG".into());
+        }
+    } else if animated || !valid_dimensions(info.width, info.height) {
         return Err("expected a static PNG within 8192 pixels per side and 4 megapixels".into());
     }
     Ok(reader)
@@ -684,8 +964,13 @@ fn expand<const N: usize>(
 }
 
 pub fn png(bytes: &[u8]) -> Result<Raster, String> {
+    png_of::<false>(bytes)
+}
+
+fn png_of<const OWN: bool>(bytes: &[u8]) -> Result<Raster, String> {
+    let reader = png_reader_of::<OWN>(bytes)?;
     let (width, height, rgba) =
-        png_pixels(bytes, |[r, g, b]| [r, g, b, 255], std::convert::identity)?;
+        read_png(reader, |[r, g, b]| [r, g, b, 255], std::convert::identity)?;
     Ok(Raster {
         width,
         height,
@@ -700,8 +985,15 @@ pub fn png_pixels(
     opaque: impl Fn([u8; 3]) -> [u8; 4],
     alpha: impl FnOnce(Vec<u8>) -> Vec<u8>,
 ) -> Result<(u32, u32, Vec<u8>), String> {
+    read_png(png_reader(bytes)?, opaque, alpha)
+}
+
+fn read_png(
+    mut reader: PngReader<'_>,
+    opaque: impl Fn([u8; 3]) -> [u8; 4],
+    alpha: impl FnOnce(Vec<u8>) -> Vec<u8>,
+) -> Result<(u32, u32, Vec<u8>), String> {
     use png::ColorType::*;
-    let mut reader = png_reader(bytes)?;
     let pixels = match reader.output_color_type().0 {
         Rgba => alpha(frame(&mut reader)?),
         Rgb => expand(&mut reader, opaque)?,
@@ -711,4 +1003,50 @@ pub fn png_pixels(
     };
     reader.finish().map_err(|e| e.to_string())?;
     Ok((reader.info().width, reader.info().height, pixels))
+}
+
+#[test]
+fn record_icons_use_the_runtime_key_without_granting_an_origin() {
+    let root = tempfile::tempdir().unwrap();
+    let entry = root.path().join("app.contract");
+    fs::write(
+        root.path().join("app.forma"),
+        "forma editor\nicons\n  icon.gestures = icon(sf \"hand.tap\", role \"pencil\")\n",
+    )
+    .unwrap();
+    let fixed = r#"type Entry = { icon: string }
+component App:
+  derive entries = [Entry(icon="symbol:icon.gestures")]
+  view:
+    column:
+      for entry in entries key=entry.icon:
+        image entry.icon
+"#;
+    let mutable = fixed.replace("derive entries", "state entries: Entry[]");
+    let compile = |source: &str| {
+        fs::write(&entry, source).unwrap();
+        contract::compile_path(&entry).unwrap()
+    };
+    let dynamic = compile(&mutable);
+    assert!(describe(root.path(), &dynamic, false)
+        .err()
+        .unwrap()
+        .contains("declared data origin"));
+    let with_count = mutable.replace(
+        "  view:",
+        "  resource count = fetch() as shape number\n  view:",
+    );
+    let origin =
+        format!("source fetch() -> number:\n  url \"https://example.org/count\"\n{with_count}");
+    for source in [origin.as_str(), fixed] {
+        let plan = compile(source);
+        let app = describe(root.path(), &plan, false).unwrap();
+        let (mut loaded, plan) = decode(&encode(&app, &plan).unwrap()).unwrap();
+        let key = exact_core_plan::icons::resolve_source(&plan, "symbol:icon.gestures").unwrap();
+        assert_eq!(
+            loaded.images.files.remove(&key),
+            Some(artwork::glyph("pencil").unwrap())
+        );
+        assert!(decode(&encode(&loaded, &plan).unwrap()).is_err());
+    }
 }

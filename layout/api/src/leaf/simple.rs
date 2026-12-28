@@ -1,0 +1,89 @@
+//! The leaves that the fast path measures.
+use super::*;
+
+/// Whether [`measure_simple_leaf`] can measure the leaf. An image is one only with both of its
+/// sizes given: its natural size and ratio then decide nothing.
+pub fn is_simple_leaf(style: &BoxStyle, source: &dyn MeasureLeaf) -> bool {
+    match style.leaf_sizing {
+        LeafSizing::Block { .. } => false,
+        LeafSizing::Replaced { .. } => style.has_given_sizes() && !source.text_can_overflow(),
+        _ => source.natural_block_is_final(),
+    }
+}
+
+/// Whether the leaf is an image whose width its style gives, in lengths or percentages of the known
+/// width around it, and whose height its style or that width gives. The caller leaves out ratios. A
+/// percentage of a height is left out too: the height around the image can follow from its own.
+#[cold]
+pub fn is_image_of_given_width(style: &BoxStyle, source: &dyn MeasureLeaf) -> bool {
+    let px = |v: LengthValue| v.is_nonneg_finite_px();
+    let given = |v: LengthValue| px(v) || v.is_percentage();
+    let limits = |a: usize| [style.min_size[a], style.max_size[a]].into_iter();
+    style.leaf_sizing.is_replaced()
+        && given(style.size[0])
+        && (style.size[1].is_auto() || px(style.size[1]))
+        && limits(0).all(|v| v.is_auto() || given(v))
+        && limits(1).all(|v| v.is_auto() || px(v))
+        && !source.text_can_overflow()
+}
+
+/// Whether the natural size and the ratio of an absolute image decide nothing, whatever its limits
+/// are. Percentages resolve against its containing block, whose size is known, and
+/// [`BoxStyle::is_simple_absolute_but_for_alignment`] leaves out other keywords and ratios.
+pub fn is_absolute_image_of_given_size(style: &BoxStyle, source: &dyn MeasureLeaf) -> bool {
+    style.leaf_sizing.is_replaced()
+        && !style.size.iter().any(|v| v.is_auto_or_intrinsic())
+        && !source.text_can_overflow()
+}
+
+/// Measure a horizontal leaf that [`is_simple_leaf`] accepts, or an image of given width. A leaf
+/// with a ratio in its style needs a width of its own, and no limits to an automatic height.
+/// The returned size includes the edges. The baseline is relative to the content.
+pub fn measure_simple_leaf(
+    tree: &dyn LayoutTree,
+    node: NodeKey,
+    src: &dyn MeasureLeaf,
+    space: &ConstraintSpace,
+    edges: [U; 2],
+    memos: &mut Pages<LeafMemo>,
+) -> Option<([U; 2], Option<U>, HeightProof)> {
+    let style = tree.style(node);
+    if style.has_intrinsic_bounds(1) && !space.ignore_own_bounds[1] {
+        return None;
+    }
+    let LeafConstraints { min, max, known } =
+        LeafConstraints::new(style, space, edges, tree.calc_table(), false, None).ok()?;
+    let mut measure = |sizes| measure_leaf_cached(tree, node, src, space.env, sizes, memos);
+    // Only the first question leaves a size of an image open.
+    let (_, natural_width, mut natural_height, mut baseline) = match measure(known) {
+        Some(answer) => answer,
+        None => measure_open_image(style, src, known)?,
+    };
+    let width = natural_width.min(max[0]).max(min[0]);
+    if width != natural_width {
+        (_, _, natural_height, baseline) = measure([Some(width), known[1]])?;
+    }
+    let mut height = known[1].unwrap_or_else(|| natural_height.min(max[1]).max(min[1]));
+    if known[1].is_none() && style.uses_ratio() {
+        if let Some(ratio) = AspectRatio::preferred(style.aspect_ratio).ok()? {
+            let border = style.transfer_border_size(ratio, edges, 1, width + edges[0]);
+            let content = space.ratio_block_grows_to_content(style);
+            let least = if content { natural_height } else { ZERO };
+            height = (border - edges[1]).max(least);
+        }
+    }
+    if known[1].is_none() && height != natural_height {
+        baseline = measure([Some(width), Some(height)])?.3;
+    }
+    let proof = if known[1].is_some() && space.fixed[1].is_none_or(|(_, d)| d.0) {
+        HeightProof::Definite
+    } else {
+        HeightProof::Measured
+    };
+    let baseline = if is_unread(tree, node, style) {
+        Some(Baselines::UNREAD)
+    } else {
+        baseline
+    };
+    Some(([width + edges[0], height + edges[1]], baseline, proof))
+}

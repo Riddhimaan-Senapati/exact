@@ -2,10 +2,8 @@ import UIKit
 
 typealias SceneAckHandler = (CFRunLoopObserver?, CFRunLoopActivity) -> Void
 
-@MainActor func sceneContentDidLayoutHook(
-  _ view: SessionView, _ content: UIView, layout: Bool = false
-) {
-  if let c = content as? SceneContent { view.scheduleOwnerReport(c, layout: layout) }
+@MainActor func sceneContentDidLayoutHook(_ view: SessionView, _ content: UIView) {
+  if let c = content as? SceneContent { view.scheduleOwnerReport(c, layout: true) }
 }
 
 enum ProbeTable { case viewmargins }
@@ -59,9 +57,6 @@ final class ProbeSnapshot {
 
 // The fold probe uses page views without presenting a navigation controller.
 struct ProbeSheets {
-  var resizingSheet = false
-  weak var heldSheetLayout: UIView?
-  var boundsUpdatePending = false
   var order: [UInt32] = []
   func group(of nav: UINavigationController) -> UInt32? { nil }
   let dismissalOwners: [UInt32: (UInt64, UInt32, UInt32)] = [:]
@@ -73,9 +68,12 @@ struct ProbeSheets {
 }
 
 extension SessionView {
+  func placement(_ id: UInt32) -> (UIView, CGRect)? { (self, bounds) }
   func resize(_ frame: CGRect) -> Bool {
     guard self.frame != frame else { return false }
     self.frame = frame
+    scheduleViewportUpdate()
+    publishLayout()
     return true
   }
 
@@ -151,8 +149,6 @@ extension FoldHostProbeMain {
     check(probe_second_calls() == initial + 1, "missing initial sidebar measurement")
     sidebar.removeFromSuperview()
     host.controllers[43] = nil
-    let change = BackTransition(from: screen, to: screen, interactive: false)
-    change.transitionDuration = 0
     let size = CGSize(width: 678, height: 466)
     let before = probe_owner_calls()
     let other = probe_second_calls()
@@ -180,29 +176,16 @@ extension FoldHostProbeMain {
         check(host.acknowledgement == nil, "the window revision blocked the column measurements")
       }
     }
-    var completed = false
-    DispatchQueue.main.async {
-      screen.viewWillTransition(to: size, with: change)
-      _ = change.animate(alongsideTransition: nil) { _ in
-        check(host.viewport == size, "window waited past the resize transition")
-        check(
-          probe_owner_calls() == before + 1 && probe_owner().width == 458,
-          "detail used its old column at transition completion")
-        check(probe_second_calls() == other + 1, "sidebar waited past transition completion")
-        check(host.takes == taken + 2, "the column measurements need one shared publication")
-        completed = true
-      }
-      window.frame.size = size
-      screen.view.frame = window.bounds
-      host.frame = window.bounds
-      host.scheduleOwnerReport(page)
-      host.scheduleViewportUpdate()
-      window.layoutIfNeeded()
-      change.animations.forEach { $0(change) }
-      change.completions.forEach { $0(change) }
-    }
+    window.frame.size = size
+    screen.view.frame = window.bounds
+    window.layoutIfNeeded()
+    check(host.viewport == size, "window waited past its layout")
+    check(
+      probe_owner_calls() == before + 1 && probe_owner().width == 458,
+      "detail used its old column")
+    check(probe_second_calls() == other + 1, "sidebar waited past the window's layout")
+    check(host.takes == taken + 2, "the column measurements need one shared publication")
     drainOwnerReports()
-    check(completed, "the resize coordinator missed completion")
     check(
       probe_owner_calls() == before + 1 && probe_second_calls() == other + 1,
       "the queued callback repeated a consumed measurement")
@@ -756,6 +739,44 @@ extension FoldHostProbeMain {
         "ordinary regions and guide changed when sampled together")
       probe_view_fields(3)
     }
+    probe_view_fields(256)
+    let bounds = host.window?.bounds
+    func verifyClasses(_ view: UIView) {
+      let children = view.subviews
+      _ = sampleViewGeometry(host)
+      check(view.subviews == children, "size class reader added a child")
+      let initial = view.traitCollection
+      func verify(_ message: String) {
+        let traits = view.traitCollection
+        check(
+          probe_placement() >> 8 & 15 == traits.horizontalSizeClass.rawValue
+            && probe_placement() >> 12 == traits.verticalSizeClass.rawValue
+            && host.window?.bounds == bounds, message)
+      }
+      verify("wrong initial size classes")
+      guard #available(iOS 17, *) else { return }
+      let takes = host.takes
+      view.traitOverrides.horizontalSizeClass =
+        initial.horizontalSizeClass == .regular ? .compact : .regular
+      view.updateTraitsIfNeeded()
+      verify("stale horizontal size class")
+      view.traitOverrides.verticalSizeClass =
+        initial.verticalSizeClass == .regular ? .compact : .regular
+      view.updateTraitsIfNeeded()
+      verify("stale vertical size class")
+      view.traitOverrides.remove(UITraitHorizontalSizeClass.self)
+      view.traitOverrides.remove(UITraitVerticalSizeClass.self)
+      view.updateTraitsIfNeeded()
+      verify("retained size class override")
+      check(host.takes == takes + 3, "size class changes missed publication")
+    }
+    verifyClasses(card)
+    host.views.removeValue(forKey: 93)
+    card.removeFromSuperview()
+    verifyClasses(host)
+    host.addSubview(card)
+    host.views[93] = card
+    probe_view_fields(3)
     card.frame.size.height = 6
     card.layoutIfNeeded()
     check(sampleViewGeometry(host) && probe_guide().bottom == 0, "empty readable guide lost")
@@ -799,14 +820,17 @@ extension FoldHostProbeMain {
       let change = BackTransition(from: detail, to: root, interactive: false)
       host.controllers[43] = detail
       page.removeFromSuperview()
+      host.bounds.size.width = width
+      host.scheduleViewportUpdate()
+      host.publishPendingViewport()
       let calls = probe_owner_calls()
       let takes = host.takes
-      host.bounds.size.width = width
       // willShow posts Back. UIKit lays out the destination before the scene removes Detail.
       host.postedPops[ObjectIdentifier(nav)] = ObjectIdentifier(change)
       page.frame = host.bounds
       host.addSubview(page)
-      page.safeAreaInsetsDidChange()
+      // The stack's own safe area can change first.
+      host.scheduleOwnerReport(page)
       check(probe_owner_calls() == calls, "Back sampled before layout")
       page.setNeedsLayout()
       page.layoutIfNeeded()
@@ -824,27 +848,22 @@ extension FoldHostProbeMain {
     }
   }
 
-  // The first layout enqueues a report. Its take can enqueue a second one.
+  // UIKit can lay out a page before the window's insets arrive.
   static func displayOwner(_ host: SessionView, _ page: SceneContent) {
-    host.rotatingFrom = nil
-    let prior = probe_owner_calls()
     for replacing in [false, true] {
+      let prior = probe_owner_calls()
       host.viewport = CGSize(width: 466, height: 678)
-      host.viewportUpdatePending = true
       host.scheduleOwnerReport(page)
-      let before = probe_owner_calls()
-      DispatchQueue.main.async {
-        check(probe_owner_calls() == before, "page ran ahead of a pending display resize")
-        host.viewport = host.bounds.size
-        host.viewportUpdatePending = false
-        if replacing {
-          host.controllers[42] = nil
-        } else {
-          host.scheduleOwnerReport(page)
-        }
+      host.scheduleViewportUpdate()
+      host.nextTake = {
+        check(probe_owner_calls() == prior, "page ran ahead of a pending display resize")
+        check(probe_last_sample().width == Float(host.bounds.width), "lost the display resize")
+        if replacing { host.controllers[42] = nil }
       }
       drainOwnerReports()
-      check(probe_owner_calls() == prior + 1, "display resize repeated or lost the mounted page")
+      check(
+        probe_owner_calls() == prior + (replacing ? 0 : 1),
+        "display resize repeated or lost the mounted page")
     }
   }
 
@@ -931,6 +950,7 @@ extension FoldHostProbeMain {
     defer { FoldHost.detach(from: host) }
     func resize() {
       host.viewport = old
+      host.placedViewport = old
       host.scheduleViewportUpdate()
       drainOwnerReports()
     }
@@ -941,19 +961,18 @@ extension FoldHostProbeMain {
     host.nextTake = { [weak host] in host?.acknowledgement = pending }
     resize()
     check(host.acknowledgement === pending, "resize did not take the new scene")
-    check(host.restoredPlacements == [old], "pending scene replayed an old placement")
-    host.acknowledgement = nil
-    host.rotatingFrom = old
+    check(host.restoredPlacements == [old, old], "new scene skipped settling a fixed outlet")
+    // A scene held from before the resize has not fitted the new window yet.
     resize()
-    check(host.restoredPlacements == [old], "rotation lost its window placement")
-    host.rotatingFrom = nil
+    check(host.restoredPlacements == [old, old], "pending scene replayed an old placement")
+    host.acknowledgement = nil
     host.viewportInsets.top += 1
     host.scheduleViewportUpdate()
     drainOwnerReports()
-    check(host.restoredPlacements == [old], "safe edge change replayed a placement")
+    check(host.restoredPlacements == [old, old], "safe edge change replayed a placement")
     probe_set_sample_result(0)
     resize()
-    check(host.restoredPlacements == [old, old], "unchanged resize skipped its placement")
+    check(host.restoredPlacements == [old, old, old], "unchanged resize skipped its placement")
     probe_set_sample_result(1)
   }
 
@@ -1160,6 +1179,7 @@ extension FoldHostProbeMain {
 extension FoldHostProbeMain {
   static func verifyScrollGuides(in parent: UIView) {
     let host = SessionView(frame: parent.bounds)
+    verifyStatusBar(host)
     let scroll = GeometryScroll(frame: CGRect(x: 4, y: 12, width: 240, height: 120))
     scroll.tag = 94
     host.views[94] = scroll
@@ -1288,6 +1308,8 @@ extension FoldHostProbeMain {
     parent.addSubview(scroll)
     settle()
     check(probe_scroll().frame.height == 120, "reattachment lost scroll measurement")
+
+    verifyPhases(host, parent, scroll.frame)
 
     final class MovingDocument: GeometryScroll {
       let guide = FakeFoldSafeAreaGuide()

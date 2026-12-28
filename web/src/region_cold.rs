@@ -126,6 +126,7 @@ impl ColdScript {
         map: &Map,
         shared_url: Option<&str>,
         press: Option<&str>,
+        map_in_head: bool,
     ) {
         let press = press.map_or_else(String::new, |path| {
             format!("const {PRESS}={};", resource::quote(path))
@@ -143,7 +144,8 @@ impl ColdScript {
                     .chain(press.bytes())
                     .chain(VERIFY.bytes())
                     .chain(load.bytes())
-                    .chain("const regionScript=document.querySelector('body > script[data-exact-region-boot]');regionScript.previousElementSibling.remove();".bytes())
+                    .chain("const regionScript=document.querySelector('body > script[data-exact-region-boot]');".bytes())
+                    .chain(pick(!map_in_head, "regionScript.previousElementSibling.remove();").bytes())
                     .chain(self.code.bytes())
                     .chain(close.bytes()),
             );
@@ -234,7 +236,8 @@ pub(super) fn attach_stack(
     Ok(())
 }
 
-fn ancestors(plan: &Plan, index: usize) -> Vec<usize> {
+/// The pages below a page that opens on its own, nearest first.
+pub(crate) fn ancestors(plan: &Plan, index: usize) -> Vec<usize> {
     let row = &plan.routes[index];
     let parent = stack_parent(plan);
     let first = if row.notfound {
@@ -272,7 +275,8 @@ pub(super) fn capture(plan: &Plan) -> Result<String, String> {
         script.push_str(&format!("const regionRoots={rows};"));
     }
     let kinds = scroll_kinds(plan);
-    if !kinds.is_empty() {
+    let places = crate::route_scroll::places(plan);
+    if places {
         let selector = resource::quote(&scroll_selector(plan, &kinds, true));
         script.push_str(&format!("const regionScrollers={selector};"));
     }
@@ -291,7 +295,7 @@ pub(super) fn capture(plan: &Plan) -> Result<String, String> {
         include_str!("region-capture.js"),
         &[("capture-nodes", &nodes)],
     )?;
-    let capture = select_template(&capture, "scroll", !kinds.is_empty());
+    let capture = select_template(&capture, "scroll", places);
     let capture = select_template(&capture, "private", private.is_some());
     let capture = crate::events::replace_once(
         &capture,
@@ -364,7 +368,18 @@ impl Prelude {
         codec
             + OPEN_URL
             + &entry
-            + "const routeTop=()=>[0,d.row.name,d.url,'',coldParams,''];let nav;"
+            + &format!(
+                "const routeTop=()=>[0,d.row.name,d.url,'',coldParams,{}];let nav;",
+                fragment(plan)
+            )
+    }
+}
+
+/// The fragment in the projection of the open page, if the app reads it.
+pub(crate) fn fragment(plan: &Plan) -> &'static str {
+    match plan.facts.route_options.stack_hash {
+        true => "location.hash.slice(1)",
+        false => "''",
     }
 }
 
@@ -432,7 +447,7 @@ pub(super) fn dynamic(
                     .clone()
             };
             prelude.push_str(OPEN_URL);
-            prelude.push_str("const routeTop=()=>[0,d.row.name,d.url,'',paramNames.map(n=>d.params[n]||''),''];let nav;");
+            prelude.push_str(&format!("const routeTop=()=>[0,d.row.name,d.url,'',paramNames.map(n=>d.params[n]||''),{}];let nav;", fragment(plan)));
             prelude
         }
     } else {
@@ -442,6 +457,7 @@ pub(super) fn dynamic(
         )?
     };
     prelude.push_str(&crate::admission::clock::cold_origin(plan, timers));
+    let follows = reads_url && super::reads_entry_fragment(&cold_plan, lowered.clone());
     let reached = active::walk(&cold_plan, lowered)
         .into_iter()
         .filter(|i| matches!(i.op, Opcode::LoadSlot | Opcode::StoreSlot))
@@ -484,9 +500,16 @@ pub(super) fn dynamic(
             format!("Object.defineProperty(regionState.slots,{target},{{get:()=>s{i}}});")
         })
         .collect::<String>();
+    let texts = crate::texts::loads(&cold_plan) && !cold_plan.texts.is_empty();
+    bridge.push_if(texts, "regionState.texts=$texts;");
+    // `routeTop` reads the fragment from the address. Kept rows and derives compare `nav`.
+    bridge.push_if(
+        follows,
+        "addEventListener('hashchange',()=>turn(()=>{nav=location.hash;}));",
+    );
     let mut retire = "hidden=true;".to_owned();
     if !timers.is_empty() {
-        bridge.push_str(&crate::admission::clock::handoff(timers));
+        bridge.push_str(&crate::admission::clock::handoff(plan, timers));
         retire.push_str(crate::admission::clock::retire(
             timers.iter().any(|&i| plan.timers[i].frame),
         ));

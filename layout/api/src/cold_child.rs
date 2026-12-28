@@ -15,6 +15,21 @@ pub struct ChildSummary {
     pub proof: HeightProof,
 }
 
+impl ChildSummary {
+    #[inline(always)]
+    pub fn new(f: &Fragment, style: &BoxStyle) -> Self {
+        Self {
+            size: f.size,
+            overflow: f.overflow_for_parent(style),
+            baselines: f.baselines,
+            self_collapsing: f.self_collapsing,
+            end_margin_strut: f.end_margin_strut,
+            bfc_block_offset: f.bfc_block_offset,
+            proof: f.proof,
+        }
+    }
+}
+
 /// The border box of a box `size` large, in its own coordinates.
 #[inline]
 pub fn border_box(size: LayoutSize) -> LayoutRect {
@@ -36,7 +51,38 @@ pub fn rect_fits_in_box(ov: LayoutRect, off: LayoutPoint, size: LayoutSize) -> b
             <= i64::from(size.height.raw())
 }
 
-fn has_tracks(s: &BoxStyle) -> [bool; 2] {
+impl ColdContext<'_> {
+    /// Tells `changed` the index of each child that no longer stands as `parent`, an earlier
+    /// layout, placed it. `None` if `changed` gives up, or a place there is another box's.
+    #[inline]
+    pub fn each_changed_child(
+        &self,
+        ctx: &StepContext<'_>,
+        parent: FragmentId,
+        kids: &[NodeKey],
+        mut changed: impl FnMut(usize) -> Option<()>,
+    ) -> Option<()> {
+        let tree = ctx.tree;
+        ctx.arena
+            .with_children(parent, kids, |i, id, child, laid_out| {
+                let node = kids[i];
+                if child.node != node || child.provisional.is_some() {
+                    return None;
+                }
+                // `stands`, with the cheaper questions first.
+                if child.key.1 != tree.epoch(node)
+                    || tree.style_epoch(node) > laid_out
+                    || self.outdated(node, id)
+                {
+                    changed(i)?;
+                }
+                Some(())
+            })
+    }
+}
+
+/// Whether `s` is a grid with given columns, and with given rows.
+pub fn has_tracks(s: &BoxStyle) -> [bool; 2] {
     let grid = matches!(s.display, Display::Grid | Display::GridLanes);
     let repeats = &s.grid_container.auto_repeat;
     [
@@ -65,17 +111,8 @@ impl FragmentArena {
     #[inline(always)]
     pub fn read_child(&self, id: FragmentId, style: &BoxStyle) -> Option<ChildSummary> {
         let (child, contained) = self.with(id, |f| {
-            let child = ChildSummary {
-                size: f.size,
-                overflow: f.overflow_for_parent(style),
-                baselines: f.baselines,
-                self_collapsing: f.self_collapsing,
-                end_margin_strut: f.end_margin_strut,
-                bfc_block_offset: f.bfc_block_offset,
-                proof: f.proof,
-            };
             let contained = f.out_of_flow.is_empty() && f.exclusions_out.is_none();
-            (child, contained)
+            (ChildSummary::new(f, style), contained)
         });
         if !contained {
             self.release(id);
@@ -131,35 +168,34 @@ impl FragmentArena {
         proof: HeightProof,
     ) -> FragmentId {
         let style = info.style;
-        if !style.is_scroll_container() {
-            return self.insert_leaf_in_space(
-                space,
-                info.deps,
-                info.hints,
-                info.epoch,
-                node,
-                size,
-                padding,
-                style.border,
-                baselines,
-                bfc_block_offset,
-                proof,
-            );
-        }
-        let fragment = Fragment {
+        let scroll = if style.is_scroll_container() {
+            scrollport_alone(style, size)
+        } else {
+            None
+        };
+        self.insert_leaf_in_space(
+            space,
+            info.deps,
+            info.hints,
+            info.epoch,
             node,
             size,
-            overflow: border_box(size),
-            scroll: ScrollContent::default().finish(style, size, [false; 2]),
+            scroll,
             padding,
-            border: style.border,
+            style.border,
             baselines,
             bfc_block_offset,
             proof,
-            ..Default::default()
-        };
-        self.insert_in_space(space, info.deps, info.hints, info.epoch, fragment)
+        )
     }
+}
+
+/// The scroll geometry of a box whose scrollport is its whole content. Out of line, so the
+/// layout of the many boxes that do not scroll reads less code.
+#[cold]
+#[inline(never)]
+fn scrollport_alone(style: &BoxStyle, size: LayoutSize) -> Option<alloc::rc::Rc<ScrollGeometry>> {
+    ScrollContent::default().finish(style, size, [false; 2])
 }
 
 impl ColdObs {
@@ -181,8 +217,10 @@ impl ColdObs {
             fragment,
             ineligible: false,
             measure_unconstrained_block: false,
+            content_kept: false,
             intrinsic_sizes: None,
             max_content_only: false,
+            allows: false,
             held: false,
         }
     }
@@ -191,13 +229,15 @@ impl ColdObs {
 impl ColdContext<'_> {
     /// The serial of `node`'s run, 0 when nothing is recorded, and whether it is the run
     /// that made `prev`. That run's observations stand for each child reused in its slot.
+    /// `children` counts the boxes the run lays out. As many can be others only where a
+    /// positioned box left: `prev_serial` knows. Any other box shown again has its parent run.
     #[inline(always)]
     pub fn start_run(
         &mut self,
         ctx: &StepContext<'_>,
         node: (NodeKey, &NodeInfo<'_>),
         space: &ConstraintSpace,
-        children: usize,
+        children: &dyn Fn() -> usize,
     ) -> (u64, bool) {
         if !self.recording_obs() {
             return (0, false);
@@ -217,12 +257,12 @@ impl ColdContext<'_> {
         ctx: &StepContext<'_>,
         (node, info): (NodeKey, &NodeInfo<'_>),
         space: &ConstraintSpace,
-        children: usize,
+        children: &dyn Fn() -> usize,
     ) -> Option<u64> {
         let prev = self.prev?;
         let same = ctx.arena.with_space(prev, |f, kept| {
             f.node == node
-                && f.children.len() == children
+                && (f.key.1 == info.epoch || f.children.len() == children())
                 && f.out_of_flow.is_empty()
                 && f.provisional == ctx.provisional
                 && kept.answers(space, info)
@@ -327,11 +367,46 @@ impl ColdContext<'_> {
         budget: &mut Budget,
     ) -> Option<(FragmentId, u64, bool)> {
         let earlier = match self.reuse_child(ctx, slot, child, &space) {
-            Ok((id, in_slot)) => return Some((id, 0, in_slot)),
+            Ok((id, in_slot)) => {
+                self.answers_taken += u32::from(!in_slot || self.prev_holds_taken);
+                return Some((id, 0, in_slot));
+            }
             Err(earlier) => earlier,
         };
-        let (id, run) = self.ask_child(ctx, child, space, prev.or(earlier), 0, budget)?;
+        let solved = self.ask_child(ctx, child, space, prev.or(earlier), 0, budget);
+        let (id, run) = self.or_general(child, &space, solved, 0, budget)?;
         Some((id, run, false))
+    }
+
+    /// Lays out in another space a child that this run laid out as `first`. The child reuses
+    /// what it can of `first`. A box above that is laid out again asks for `first` again: it
+    /// is kept, or each level of boxes would double the work. `taken`: `first` may hold an
+    /// answer that this run's solvers did not work out.
+    #[inline(never)]
+    pub fn layout_child_again(
+        &mut self,
+        ctx: &StepContext<'_>,
+        child: (NodeKey, &NodeInfo<'_>),
+        space: ConstraintSpace,
+        slot: Option<(FragmentId, usize)>,
+        (first, taken): (FragmentId, bool),
+        budget: &mut Budget,
+    ) -> Option<(FragmentId, u64, bool)> {
+        if self.recording_obs() || self.answers_generally() {
+            self.keep_layout(child.0, child.1.style.display.child_solver(), first);
+        }
+        // The layout in `slot` can be an earlier turn's.
+        if let Ok((id, in_slot)) = self.reuse_child(ctx, slot, child, &space) {
+            self.answers_taken += u32::from(!in_slot || self.prev_holds_taken);
+            return Some((id, 0, in_slot));
+        }
+        let outer = (self.prev_holds_taken, self.prev_of_this_run);
+        self.prev_holds_taken = taken;
+        self.prev_of_this_run = true;
+        let solved = self.ask_child(ctx, child, space, Some(first), 0, budget);
+        let answer = self.or_general(child, &space, solved, 0, budget);
+        (self.prev_holds_taken, self.prev_of_this_run) = outer;
+        answer.map(|(id, run)| (id, run, false))
     }
 }
 

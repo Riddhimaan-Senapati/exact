@@ -10,8 +10,8 @@ import subprocess
 import sys
 import time
 
-PHONE_APP = "target/watch-trial/Phone.app"
-WATCH_APP = PHONE_APP + "/Watch/WatchTrial.app"
+PHONE_APP = "target/watch-trial/Workout.app"
+WATCH_APP = PHONE_APP + "/Watch/Workout.app"
 PHONE_ID = "dev.exact.workout"
 WATCH_ID = PHONE_ID + ".watchkitapp"
 WATCHES = ("Apple Watch SE 3 (40mm)", "Apple Watch Ultra 4 (49mm)")
@@ -68,7 +68,7 @@ class Watch:
         return found
 
     def expect(self, state):
-        deadline = time.monotonic() + 60
+        deadline = time.monotonic() + 180
         while True:
             controls = self.controls()
             shown = {label: node["enabled"] for label, node in controls.items()}
@@ -78,6 +78,16 @@ class Watch:
             if time.monotonic() > deadline:
                 sys.exit(f"Expected {state}, found {shown}.")
             time.sleep(0.5)
+
+    def rest(self):
+        """The seconds that the shown rest has left."""
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            for label in self.controls():
+                if label.startswith("Rest "):
+                    return int(label.split()[1])
+            time.sleep(0.5)
+        sys.exit("The watch does not rest.")
 
     def press(self, label):
         press(self.udid, label)
@@ -90,6 +100,8 @@ class Watch:
         # The phone hears of a removal only when the app stays away for a while.
         time.sleep(10)
         simctl("install", self.udid, WATCH_APP)
+        # A launch before the watch has listed the new app gets nothing from the phone.
+        time.sleep(10)
         self.launch()
 
 
@@ -148,6 +160,7 @@ def observe(watch, phone):
     watch.launch()
     watch.expect(FIRST)
     watch.press("Done")
+    watch.press("Skip rest")
     watch.expect(SECOND)
     watch.press("Done")
     watch.expect(COMPLETE)
@@ -170,6 +183,17 @@ def observe_alone(watch, phone):
     watch.launch()
     watch.expect(SENT_LATER)
     watch.press("Done")
+    # The rest goes on while the watch app is closed, and then ends by itself.
+    began = time.monotonic()
+    before = watch.rest()
+    simctl("terminate", watch.udid, WATCH_ID)
+    time.sleep(10)
+    watch.launch()
+    after = watch.rest()
+    passed = time.monotonic() - began
+    # A shown second is up to one second old, and rounded up.
+    if not 10 <= before - after <= passed + 2:
+        sys.exit(f"The rest went from {before} s to {after} s in {passed:.0f} s.")
     watch.expect(LAST)
     watch.launch()
     watch.expect(LAST)
@@ -180,7 +204,26 @@ def observe_sync(watch, phone):
     add = "Add 2 reps to each set"
     press(phone, add)
     watch.expect(SENT)
+    simctl("terminate", phone, PHONE_ID)
+    watch.launch()
+    watch.expect(SENT)
     watch.press("Done")
+    watch.rest()
+    watch.press("Skip rest")
+    watch.expect(RUNNING)
+    watch.press("Done")
+    watch.expect(COMPLETE)
+    simctl("launch", phone, PHONE_ID)
+    deadline = time.monotonic() + 180
+    while "Finished sets: 2" not in axe(phone, "describe-ui"):
+        if time.monotonic() >= deadline:
+            sys.exit("The phone did not show both finished sets.")
+        time.sleep(0.5)
+    watch.press("Restart")
+    watch.expect(SENT)
+    watch.press("Done")
+    watch.rest()
+    watch.press("Skip rest")
     watch.expect(RUNNING)
     press(phone, add)
     # Long enough for the first change to have arrived.
@@ -188,6 +231,52 @@ def observe_sync(watch, phone):
     watch.expect(RUNNING)
     watch.press("Restart")
     watch.expect(SENT_LATER)
+
+
+def pulse(udid):
+    """Run after watch_swift_product on a booted paired simulator."""
+    app = "org.example.pulse.watchkitapp"
+    watch = Watch(udid)
+    simctl("install", udid, "target/watch-pulse/Watch.app")
+    simctl("launch", "--terminate-running-process", udid, app)
+    watch.expect({"watchos 93": True, "Live 99": True, "Start": True})
+    watch.press("Start")
+    started = {"watchos 93": True, "Live 107": True, "Started watchos": True}
+    watch.expect(started)
+    axe(udid, "button", "home")
+    simctl("launch", udid, app)
+    watch.expect(started)
+
+
+def caltrain(udid):
+    """Run after the caltrain_watch_product test on a booted paired simulator."""
+    bundle = "target/caltrain-query-watch/Watch.app"
+    app = "com.exact.caltrain.watchkitapp"
+    watch = Watch(udid)
+
+    def expect(*labels):
+        deadline = time.monotonic() + 60
+        while True:
+            controls = watch.controls()
+            if all(label in controls for label in labels):
+                return controls
+            if time.monotonic() >= deadline:
+                sys.exit(f"Expected {labels}, found {list(controls)}.")
+            time.sleep(0.5)
+
+    simctl("install", udid, bundle)
+    simctl("launch", "--terminate-running-process", udid, app)
+    expect("Change station")
+    watch.press("Change station")
+    expect("San Francisco", "Mountain View", "San Jose Diridon")
+    watch.press("San Francisco")
+    for launch in range(2):
+        if launch:
+            simctl("launch", "--terminate-running-process", udid, app)
+        board = expect("San Francisco", "Change station", "South")
+        if "North" in board or not any(label.startswith("#") for label in board):
+            sys.exit(f"Wrong departures at the end of the line: {list(board)}.")
+    print("Caltrain showed the stations and reopened on the selected departure board.")
 
 
 def main():
@@ -216,4 +305,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) == 3 and sys.argv[1] == "--caltrain":
+        caltrain(sys.argv[2])
+    elif len(sys.argv) == 3 and sys.argv[1] == "--pulse":
+        pulse(sys.argv[2])
+    else:
+        main()

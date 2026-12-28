@@ -69,11 +69,17 @@ impl Layout {
         );
         if let QuestionKind::Layout(space) = &mut question.kind {
             space.stretch_fit[1 - item.axis] = fit;
-            space.ignore_own_size[1] |= b == 0
+            let refitted = b == 0
                 && item.axis == 1
                 && parent.flex_wrap != FlexWrap::Nowrap
-                && wraps_as_column(style)
                 && item.stretched(&self.c, line_cross) != item.natural;
+            space.ignore_own_size[1] |= refitted && wraps_as_column(style);
+            // As in Chromium, the rows of a grid that its maximum height cut keep their sizes
+            // only while the grid keeps its width.
+            space.ignore_own_bounds[1] |= refitted
+                && stretch.is_some()
+                && style.display == Display::Grid
+                && !style.max_size[1].is_auto();
             if item.quirks_bound {
                 // A preferred percentage keeps its original basis.
                 space.percent_basis[1] = Some(line_cross);
@@ -92,13 +98,12 @@ impl Layout {
         let mut sides = [StaticAlignment::Near; 2];
         sides[physical(a, c.writing)] = Packing::justify(parent.justify_content, c.flex_reverse[a])
             .static_alignment(c.flex_reverse[a], c.reverse[a]);
-        let alignment = match ctx.tree.style(node).alignment_in(parent) {
-            AlignItems::Baseline => AlignItems::Start,
-            AlignItems::LastBaseline => AlignItems::End,
-            other => other,
-        };
-        sides[physical(b, c.writing)] = cross_packing(alignment, c.flex_reverse[b])
-            .static_alignment(c.flex_reverse[b], c.reverse[b]);
+        sides[physical(b, c.writing)] = static_cross(
+            ctx.tree.style(node),
+            parent,
+            c.flex_reverse[b],
+            c.reverse[b],
+        );
         let entry = OutOfFlow {
             node,
             static_position: LayoutPoint {
@@ -287,7 +292,8 @@ impl Layout {
                 }
                 Phase::InlineSize => {
                     self.phase = Phase::InlineSizeAnswer;
-                    let mut input = intrinsic_input(ctx.tree, ctx.node, &self.space);
+                    let mut input =
+                        intrinsic_input(ctx.tree, ctx.node, &self.space, self.c.height_known);
                     input.ignore_inline_bounds |= self.space.stretch_fit[0].is_some();
                     // Carry the fitted height into the probe so it cannot subtract margins again.
                     if self.space.stretch_fit[1].is_some()
@@ -416,8 +422,14 @@ impl Layout {
                         self.phase = Phase::Resolve;
                     } else {
                         let item = &self.items[self.i];
+                        let style = ctx.tree.style(item.node);
+                        // A height given to the row later is the image's, and by its ratio another
+                        // least width (CSS Flexbox 1 §4.5).
+                        self.proved &= a != 0
+                            || !item.stretch
+                            || !style.leaf_sizing.is_replaced()
+                            || !style.automatic_content_minimum(0);
                         if item.minimum.is_none() && self.targets[self.i].css.shrink > 0. {
-                            let style = ctx.tree.style(item.node);
                             let env = self.space.env;
                             if let Some((offer, question, _)) =
                                 item.refit_question(style, &self.c, ctx, env).or_else(|| {

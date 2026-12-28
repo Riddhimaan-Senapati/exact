@@ -47,9 +47,39 @@ macro_rules! id_types {
 pub(crate) use id_types;
 
 id_types! {
-    SpaceId: u32, FragmentId: u32, LinesId: u32,
-    ExclusionSpaceId: u32, BreakTokenId: u32, BreakRules: u32,
-    Epoch: u64, EnvRevision: u64, EstimateRevision: u64, Definite: bool,
+    SpaceName: u32, FragmentId: u32, LinesId: u32,
+    BreakRules: u32,
+    Epoch: u64, EnvRevision: u64, Definite: bool,
+}
+macro_rules! small_ids {
+    ($($name:ident),+ $(,)?) => {
+        $(
+            /// An `Option` of one is as small as it is.
+            #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+            pub struct $name(core::num::NonZeroU32);
+            impl $name {
+                #[inline(always)]
+                pub fn new(id: u32) -> Self {
+                    Self(core::num::NonZeroU32::new(id + 1).expect("ids exhausted"))
+                }
+                #[inline(always)]
+                pub fn get(self) -> u32 {
+                    self.0.get() - 1
+                }
+            }
+        )+
+    };
+}
+small_ids! { ExclusionSpaceId, BreakTokenId }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct EstimateRevision(core::num::NonZeroU64);
+impl EstimateRevision {
+    pub fn new(serial: u64) -> Self {
+        Self(core::num::NonZeroU64::new(serial + 1).expect("serials exhausted"))
+    }
+    pub fn get(self) -> u64 {
+        self.0.get() - 1
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -126,6 +156,29 @@ pub struct Baselines {
     pub last: Option<LayoutUnit>,
 }
 impl Baselines {
+    /// Stands for the baseline of a text whose host was not asked for it. It is so far from every
+    /// box that it stays recognizable in the coordinates of the boxes around the text.
+    pub const UNREAD: LayoutUnit = LayoutUnit::from_raw(i32::MIN / 2);
+
+    /// Whether `baseline` is that of a text whose host was not asked.
+    pub fn is_unread(baseline: LayoutUnit) -> bool {
+        baseline.raw().unsigned_abs() > i32::MAX as u32 / 4
+    }
+
+    /// Inside a box `block` high.
+    pub(crate) fn clamped(self, block: LayoutUnit) -> Self {
+        let clamp = |baseline: LayoutUnit| {
+            if Self::is_unread(baseline) {
+                return baseline;
+            }
+            baseline.clamp(LayoutUnit::ZERO, block)
+        };
+        Self {
+            first: self.first.map(clamp),
+            last: self.last.map(clamp),
+        }
+    }
+
     /// A missing last baseline falls back to the first line.
     pub fn for_alignment(self, last: bool) -> Option<LayoutUnit> {
         if last {
@@ -448,9 +501,7 @@ impl OutOfFlow {
             cb.padding_box.y = cb.padding_box.y + offset.y;
         } else {
             let style = tree.style(fragment.node);
-            if style.position != crate::Position::Static
-                && tree.style(self.node).position != crate::Position::Fixed
-            {
+            if style.contains_positioned(tree.style(self.node).position) {
                 let border = style.padding_edge_inset();
                 self.containing_block = Some(PositioningContainer {
                     padding_box: LayoutRect {
@@ -475,6 +526,7 @@ pub struct SubtreeDeps {
     pub calc: [u32; 2],
     pub available_block: u32,
     pub viewport: u32,
+    /// Boxes that float or clear floats.
     pub clearance: u32,
     pub nan_lengths: u32,
 }
@@ -528,6 +580,14 @@ impl SubtreeHints {
     /// `NodeInfo::is_plain_item`.
     pub(crate) const NODE_PLAIN_ITEM: u8 = 1 << 5;
 
+    /// A flex container. The height offered to it is no size of its own and reaches no box below:
+    /// its items are offered its own height, or none. It reads the offer only as `MinContent`,
+    /// or as the height to measure against (`ConstraintSpace::block_measurement_target`).
+    pub(crate) const NODE_NO_OWN_BLOCK_OFFER: u8 = 1 << 6;
+
+    /// `BoxStyle::is_wrapper` holds. Read by `NodeInfo::is_wrapper`.
+    pub(crate) const NODE_WRAPPER: u8 = 1 << 7;
+
     /// Conservative default-deny summary for trees or synthetic nodes that do not track hints.
     pub const UNPROVEN: Self = Self {
         unproven_natural_height: 1,
@@ -549,6 +609,11 @@ impl SubtreeHints {
     #[inline(always)]
     pub const fn node_fixed_px_inline(&self) -> bool {
         (self.node_flags & Self::NODE_FIXED_PX_INLINE) != 0
+    }
+
+    #[inline(always)]
+    pub(crate) const fn node_no_own_block_offer(&self) -> bool {
+        (self.node_flags & Self::NODE_NO_OWN_BLOCK_OFFER) != 0
     }
 
     #[inline(always)]

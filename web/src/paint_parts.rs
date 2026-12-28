@@ -22,7 +22,7 @@ pub(crate) fn surface_paint(
     for part in parts {
         let (leaf, _) =
             crate::mode::leaf(plan, &color, &exact_plan::Value::str(part), &tuples, census)?;
-        census.paired_paint |= leaf.paired;
+        census.sides |= leaf.sides;
         let css = leaf
             .text
             .strip_prefix("color:")
@@ -64,8 +64,15 @@ pub(crate) fn part_rule(plan: &Plan, name: &str, value: &str) -> Result<(), Stri
     if !contract_lower::dataset::part_value(property, value) {
         return Err(format!("invalid {part}"));
     }
-    if property == contract_lower::dataset::FRAME_SIZING {
-        // The preview head includes the rules for frames first mounted on another route.
+    if matches!(
+        property,
+        contract_lower::dataset::FRAME_SIZING
+            | contract_lower::dataset::BLOCK_HANDLES
+            | contract_lower::dataset::PAN_START
+            | "animation"
+    ) {
+        // The preview head includes the rules for frames first mounted on another route, and the
+        // script of a page change reads the animations of a route.
         return Ok(());
     }
     let mut rules = plan.facts.part_rules.borrow_mut();
@@ -91,7 +98,15 @@ pub(crate) fn part_rule(plan: &Plan, name: &str, value: &str) -> Result<(), Stri
             "input[{name}=\"{value}\"]{{--{}:{scalar}}}",
             &name[5..]
         ));
-        rules.insert(include_str!("slider.css").trim().to_owned());
+        let css = plan.facts.slider_css.get_or_init(|| {
+            let css = include_str!("slider.css").trim();
+            if crate::expr::dataset::has_custom_properties(plan) {
+                css.to_owned()
+            } else {
+                css.replace("--exact-range-", "--")
+            }
+        });
+        rules.insert(css.clone());
     } else if part.starts_with("::color-swatch ") {
         let input = format!("input[type=color][{name}=\"{value}\"]");
         let size = value.strip_suffix("px").unwrap_or(value);
@@ -187,8 +202,9 @@ fn material(plan: Option<&Plan>, name: Option<&str>, tag: &str) -> Result<bool, 
         }
         // One element cannot fade its blur without fading its content, so the blur has a layer under
         // every child. It ends at the centre of the last row of pixels.
-        material = format!(":where({marked}){{position:relative;isolation:isolate;--exact-blur:{}px}}{marked}{{backdrop-filter:none!important}}{marked}::after{{content:\"\";position:absolute;inset:0;z-index:-2147483648;border-radius:inherit;pointer-events:none;backdrop-filter:blur(var(--exact-blur));mask-image:linear-gradient(#000,#0000 calc(100% - .5px))}}", row.blur);
-        opaque.push_str(&format!("{marked}::after{{display:none}}"));
+        let layer = format!("{marked}::after");
+        material = format!(":where({marked}){{position:relative;isolation:isolate;--exact-blur:{}px}}{marked}{{backdrop-filter:none!important}}{layer}{{content:\"\";position:absolute;inset:0;z-index:-2147483648;border-radius:inherit;pointer-events:none;backdrop-filter:blur(var(--exact-blur));mask-image:linear-gradient(#000,#0000 calc(100% - .5px))}}", row.blur);
+        opaque.push_str(&format!("{layer}{{display:none}}"));
         if tag == "dialog" {
             // The browser places a dialog, and a class can still place it another way.
             material.push_str(&format!("dialog:where({marked}){{position:revert}}"));

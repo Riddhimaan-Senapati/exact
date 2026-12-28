@@ -37,6 +37,20 @@ fn seeded_button_fill_keeps_theme_motion_off_authored_colors() {
 }
 
 #[test]
+fn a_corner_can_have_another_radius_down_than_across() {
+    let mut css = String::new();
+    let paint = exact_scene::Paint {
+        top_left_x: 8.,
+        top_left_y: 20.,
+        bottom_right_x: 16.,
+        bottom_right_y: 12.,
+        ..Default::default()
+    };
+    push_radii(&mut css, &paint);
+    assert_eq!(css, "border-radius: 8px 0px 16px 0px / 20px 0px 12px 0px;");
+}
+
+#[test]
 fn seeded_insets_skip_empty_edges_and_keep_paint_order() {
     let mut css = String::from("border-radius: 4px;");
     let mut paint = exact_scene::Paint {
@@ -313,6 +327,26 @@ fn seeded_dialog_widgets_wait_for_a_modal_frame() {
 
 #[gtk4::test]
 #[ignore = "requires a GTK display"]
+fn seeded_a_backdrop_lies_between_the_page_and_the_dialog() {
+    let root = gtk4::Overlay::new();
+    let page = ScrolledWindow::new();
+    root.set_child(Some(&page));
+    let dialog = DialogSlot::new(&root);
+    let card = dialog.display(&page, true).unwrap().card.clone();
+    let mut veil = veil::Veil::default();
+    veil.set(&root, &page, Some(0x0000_0066));
+    let layer = page.next_sibling().unwrap();
+    assert_eq!(layer.next_sibling(), Some(card.clone().upcast()));
+    assert_eq!(layer.accessible_role(), Ar::Presentation);
+    assert!(!layer.can_target());
+    veil.set(&root, &page, Some(0x0000_0099));
+    assert_eq!(page.next_sibling(), Some(layer));
+    veil.set(&root, &page, None);
+    assert_eq!(page.next_sibling(), Some(card.upcast()));
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
 fn seeded_pressable_class_supplies_its_own_css_name() {
     let button = glib::Object::new::<Pressable>();
     assert_eq!(button.css_name().as_str(), "exact-pressable");
@@ -408,4 +442,27 @@ impl Native {
         let button = self.widget.downcast_ref::<Pressable>().unwrap();
         button.imp().caption.borrow().as_ref().unwrap().1.clone()
     }
+}
+
+#[test]
+fn seeded_tap_counts_one_and_restarts_the_clicks() {
+    let mut tapped = aim::Tapped::default();
+    // GTK's own count and whether the press is a touch.
+    let presses = [
+        (1, false),
+        (2, false),
+        (3, true),
+        (4, true),
+        (5, false),
+        (6, false),
+        (1, false),
+        (2, false),
+        (1, true),
+        (1, false),
+        (2, false),
+    ];
+    assert_eq!(
+        presses.map(|(n, touch)| tapped.count(n, touch)),
+        [1, 2, 1, 1, 1, 2, 1, 2, 1, 1, 2]
+    );
 }

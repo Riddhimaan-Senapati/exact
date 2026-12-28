@@ -31,6 +31,11 @@ impl LayoutJob {
         other: NodeKey,
     ) -> Result<usize, String> {
         finished!(fresh, "compare_observations", "turn");
+        // An edit of a box first writes what waits about it and the boxes around it.
+        let mut around = core::iter::successors(Some(node), |&at| self.tree.parent(at));
+        if around.any(|at| self.state.deferred.waits(at)) {
+            return Ok(0);
+        }
         let Some(obs) = self.state.caches.observation(&node) else {
             return Ok(0);
         };
@@ -43,16 +48,18 @@ impl LayoutJob {
         for answer in obs.questions.iter() {
             let solver = answer.solver();
             let question = match answer {
-                ObservedEntry::Box(CacheKind::Layout, _, space, _) => {
-                    QuestionKind::Layout(self.arena().space(*space))
+                ObservedEntry::Box(CacheKind::Layout, ..) => {
+                    QuestionKind::Layout(answer.space(self.arena()).unwrap())
                 }
-                ObservedEntry::Box(_, _, space, _) => {
-                    QuestionKind::Measure(self.arena().space(*space))
+                ObservedEntry::Box(..) => {
+                    QuestionKind::Measure(answer.space(self.arena()).unwrap())
                 }
-                ObservedEntry::Intrinsic(_, a) => QuestionKind::Intrinsic(IntrinsicInput {
-                    epoch: fresh.tree().epoch(other),
-                    ..a.input()
-                }),
+                ObservedEntry::Intrinsic(_, a) | ObservedEntry::Allows(_, a) => {
+                    QuestionKind::Intrinsic(IntrinsicInput {
+                        epoch: fresh.tree().epoch(other),
+                        ..a.input()
+                    })
+                }
             };
             let actual = {
                 let slices = LayoutCheckpoints::default();
@@ -83,7 +90,8 @@ impl LayoutJob {
                     fresh.arena().release(id);
                     equal
                 }
-                (FrameAnswer::Intrinsic(sizes), ObservedEntry::Intrinsic(_, a)) => sizes == a.sizes,
+                (FrameAnswer::Intrinsic(sizes), ObservedEntry::Intrinsic(_, a)) => a.agrees(sizes),
+                (FrameAnswer::Intrinsic(sizes), ObservedEntry::Allows(_, a)) => a.allows(sizes),
                 _ => false,
             };
             if !equal {

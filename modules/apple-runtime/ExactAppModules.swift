@@ -4,9 +4,49 @@ import QuartzCore
 #if os(macOS)
   import AppKit
   public typealias ExactNativeView = NSView
+
+  @MainActor public protocol ExactRouteHost: AnyObject {
+    func mountRoute(_ path: String?, in container: NSView, for context: ExactModuleContext) throws
+    func unmountRoutes(for context: ExactModuleContext)
+  }
+
+  /// Read the encoded bytes of a displayed app file or data URL on an export gesture.
+  /// Returns nil for a replaced file, a bundled asset, a symbol or a remote image.
+  @MainActor
+  public protocol ExactImageSource: AnyObject {
+    func originalImageData() -> Data?
+  }
+
+  /// A module can highlight selectable text without changing the user's selection or Copy.
+  @MainActor
+  public protocol ExactTextMark: AnyObject {
+    /// Count UTF-16 offsets in the visible text, which the view reports as its accessibility value.
+    /// An empty range removes the mark, also the one that a search without a match returns.
+    /// A range outside the text leaves the mark unchanged.
+    func markText(_ range: NSRange)
+  }
+
+  /// Offer a context menu or selection popup to a loaded module in this window.
+  /// Return false to leave tracking to AppKit. On acceptance, finish once
+  /// with an original leaf item or nil on dismissal. Leave the menu intact.
+  @MainActor
+  public protocol ExactMenuPresenter: AnyObject {
+    func presentMenu(
+      _ menu: NSMenu, in view: NSView, at point: NSPoint, selected: NSMenuItem?,
+      style: (NSMenuItem) -> (destructive: Bool, checkable: Bool),
+      finish: @escaping (NSMenuItem?) -> Void
+    ) -> Bool
+  }
 #else
   import UIKit
   public typealias ExactNativeView = UIView
+
+  /// Claim a touch at its start to keep ancestor layout pans out of recognition.
+  /// UIKit keeps the decision when the contact crosses the view's edge.
+  @MainActor
+  public protocol ExactTouchOwner: AnyObject {
+    func claims(_ touch: UITouch) -> Bool
+  }
 
   /// Loaded modules can decorate any projected route in the session. A full projection,
   /// subtitle refresh or Dynamic Type refresh of a styled title can repeat the callback.
@@ -65,6 +105,14 @@ public final class ExactModuleContext {
   weak var services: AnyObject?
   #if os(macOS)
     public weak var displayView: NSView?
+
+    /// Mount one rooted route in an empty provider view. Passing nil releases it.
+    public func setRoute(_ path: String?, in container: ExactNativeView) throws {
+      guard active, let host = displayView as? ExactRouteHost else {
+        throw CocoaError(.featureUnsupported)
+      }
+      try host.mountRoute(path, in: container, for: self)
+    }
   #endif
   private final class DisplayTarget: NSObject {
     weak var owner: ExactModuleContext?
@@ -82,6 +130,8 @@ public final class ExactModuleContext {
   private var closed = false
   public var isLive: (@Sendable () -> Bool)?
   private var active: Bool { !closed && (isLive?() ?? true) }
+  /// The iOS host's side of `runBackgroundTask`, for a module that ran at launch.
+  public var backgroundTask: (@MainActor (String) async -> Bool)?
 
   public init() {}
 
@@ -121,8 +171,18 @@ public final class ExactModuleContext {
     return ticket
   }
 
+  /// Run the `app.ts` handler of a `background_tasks` entry with `"kind": "module"`, also while no
+  /// window is open. Return whether the handler finished in time. It is false in a module that
+  /// did not run at launch.
+  public func runBackgroundTask(_ id: String) async -> Bool {
+    await backgroundTask?(id) ?? false
+  }
+
   public func close() {
     closed = true
+    #if os(macOS)
+      (displayView as? ExactRouteHost)?.unmountRoutes(for: self)
+    #endif
     isLive = nil
     frameCallbacks.removeAll()
     displayLink?.invalidate()
@@ -211,14 +271,72 @@ public final class ExactReply {
 @MainActor
 public final class ExactNativeEvents {
   private let emit: (ExactNativeAction, String) -> Void
-  private let onIntrinsicSize: (CGSize) -> Void
+  private let onIntrinsicSize: (CGSize, CGFloat?) -> Void
+  private var clock: (context: ExactModuleContext, shown: () -> Bool)?
+  private var nextFrame: UInt64 = 1
+  private var frameBodies: [UInt64: (ExactFrameTick) -> Void] = [:]
+  private var running: ExactTicket?
 
   public init(
     emit: @escaping (ExactNativeAction, String) -> Void,
-    onIntrinsicSize: @escaping (CGSize) -> Void
+    onIntrinsicSize: @escaping (_ size: CGSize, _ firstBaseline: CGFloat?) -> Void
   ) {
     self.emit = emit
     self.onIntrinsicSize = onIntrinsicSize
+  }
+
+  /// Receives the size of each report and leaves out its first baseline.
+  public convenience init(
+    emit: @escaping (ExactNativeAction, String) -> Void,
+    onIntrinsicSize: @escaping (CGSize) -> Void
+  ) {
+    self.init(emit: emit, onIntrinsicSize: { size, _ in onIntrinsicSize(size) })
+  }
+
+  /// Call `body` on each display frame while the host shows the page or pane that holds this view.
+  /// A Back swipe resumes calls as the page appears. An overlay that leaves the page behind a
+  /// backdrop lets it keep drawing. Keep the ticket while drawing. Releasing or stopping it ends
+  /// the calls, as does destroying the view.
+  public func frames(_ body: @escaping (ExactFrameTick) -> Void) -> ExactTicket {
+    guard clock != nil else { return ExactTicket {} }
+    let id = nextFrame
+    nextFrame &+= 1
+    let ticket = ExactTicket { [weak self] in
+      Task { @MainActor [weak self] in
+        self?.frameBodies[id] = nil
+        self?.updateFrames()
+      }
+    }
+    frameBodies[id] = { [weak ticket] tick in
+      if ticket?.active == true { body(tick) }
+    }
+    updateFrames()
+    return ticket
+  }
+
+  /// The host's side of `frames(_:)`. `shown` tells whether the view's page or pane is on screen,
+  /// and the host calls `updateFrames()` when its answer can have changed.
+  public func startFrames(on context: ExactModuleContext, while shown: @escaping () -> Bool) {
+    clock = (context, shown)
+  }
+
+  public func updateFrames() {
+    guard !frameBodies.isEmpty, let clock, clock.shown() else {
+      running = nil
+      return
+    }
+    guard running == nil else { return }
+    running = clock.context.frames { [weak self] tick in
+      guard let self else { return }
+      for id in frameBodies.keys { frameBodies[id]?(tick) }
+    }
+  }
+
+  /// End every subscription when the host retires the view.
+  public func endFrames() {
+    clock = nil
+    frameBodies.removeAll()
+    running = nil
   }
 
   public func press() { emit(.activate, "") }
@@ -239,7 +357,15 @@ public final class ExactNativeEvents {
     try event(name, [JSONSerialization.jsonObject(with: payload, options: [.fragmentsAllowed])])
   }
 
-  public func intrinsicSize(_ size: CGSize) { onIntrinsicSize(size) }
+  /// The natural size of the view in points. It clears a first baseline that an earlier call gave.
+  public func intrinsicSize(_ size: CGSize) { onIntrinsicSize(size, nil) }
+
+  /// The natural size of the view and the distance in points from its top to the baseline of its
+  /// first line of text. A row with `align-items="baseline"` puts that baseline on the one of its
+  /// other text. The host ignores a report whose baseline is outside the size.
+  public func intrinsicSize(_ size: CGSize, firstBaseline: CGFloat?) {
+    onIntrinsicSize(size, firstBaseline)
+  }
 }
 
 /// Base class for an app-owned native view instance.
@@ -255,7 +381,15 @@ open class ExactNativeInstance {
     fatalError("ExactNativeInstance subclasses must override var view")
   }
 
-  #if !os(macOS)
+  #if os(macOS)
+    /// The mounted view or its descendant to visit on Tab. Return nil to skip this instance.
+    /// The host reads this again on traversal, so a module can replace its document in place.
+    open var keyView: NSView? { nil }
+  #else
+    /// The scroll view that drives the navigation bar when this widget fills a page.
+    /// Return the root or a descendant, such as a web view’s scroll view.
+    open var contentScrollView: UIScrollView? { view as? UIScrollView }
+
     /// UIKit can resize the container with its parent between scene layouts.
     /// The native view itself always fills the container.
     open var containerAutoresizingMask: UIView.AutoresizingMask { [] }
@@ -274,6 +408,12 @@ open class ExactNativeInstance {
   }
 
   open func setProps(_ props: [String: String]) throws {}
+  /// Generated views override this for commands that declare a result.
+  open func commandReply(_ name: String, args: [String: Any]) throws -> Data {
+    try command(name, args: args)
+    return Data("null".utf8)
+  }
+
   open func command(_ name: String, args: [String: Any]) throws {
     throw NSError(
       domain: "ExactNativeInstance", code: 1,

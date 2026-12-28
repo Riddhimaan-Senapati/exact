@@ -60,7 +60,12 @@ pub(crate) fn elide_value_binding(
         return Ok(false);
     }
     if let Some(enclosing) = scope.enclosing_kept.as_deref() {
-        let norm = crate::bindings::inputs(plan, vec![code], scope)?;
+        // A row can compare the entire viewport while this binding reads only its width.
+        let norm = if crate::resource::sources::platforms(plan) {
+            crate::derive::inputs(plan, code, scope)?
+        } else {
+            crate::bindings::inputs(plan, vec![code], scope)?
+        };
         let key = crate::shapes::inputs(plan, scope, norm);
         if key == enclosing {
             return Ok(true);
@@ -144,16 +149,10 @@ fn scalar_leaf(plan: &Plan, code: Code) -> Option<()> {
                 let arity = if op == Opcode::Call {
                     let function = Stdlib::from_wire(id as u8)?;
                     match function {
+                        f if crate::expr::scalar_math(f) => f.arity(),
                         Stdlib::ToString
-                        | Stdlib::Floor
-                        | Stdlib::Ceil
-                        | Stdlib::Round
-                        | Stdlib::Sin
-                        | Stdlib::Cos
                         | Stdlib::Length
                         | Stdlib::IsEmpty
-                        | Stdlib::Max
-                        | Stdlib::Min
                         | Stdlib::ToFixed
                         | Stdlib::FormatDecimal => function.arity(),
                         _ => return None,
@@ -183,7 +182,8 @@ fn scalar_leaf(plan: &Plan, code: Code) -> Option<()> {
 }
 
 /// A list of scalar text has no per-item state to retire. The containing
-/// row owns its one cached expansion. Other lists still need scoped keys.
+/// row owns its one cached expansion. Platform observations also need to
+/// skip unchanged subtrees outside the list.
 pub(crate) fn passive_lists(plan: &Plan) -> bool {
     use exact_core_regions::template::delivered;
     use exact_kernel_style::NodeType;
@@ -198,8 +198,8 @@ pub(crate) fn passive_lists(plan: &Plan) -> bool {
     *plan.facts.passive_lists.get_or_init(|| {
         if !plan.component_uses.is_empty()
             || !plan.resource_pages.is_empty()
-            || plan.slots.iter().any(|s| s.owner.is_some())
-            || crate::bindings::graph_controls(plan)
+            || crate::resource::sources::platforms(plan)
+            || crate::bindings::row_controls_or_local_state(plan)
             || crate::mode::retained(plan)
         {
             return false;
@@ -295,6 +295,22 @@ pub(crate) fn enter_row(
         return Ok((None, Some(inner)));
     }
     let rp = crate::bindings::row_plan(plan, id, scope, development)?;
+    // The entry of a native button with no changing inputs can hold its literal caption, so
+    // the caption keeps its DOM key without an entry of its own. A row with a key needs no
+    // such case: `dominated` leaves out a caption whose inputs equal the button's.
+    if !development && rp.key.is_none() && rp.fast.is_empty() && rp.deps.is_empty() {
+        let site = exact_plan::NodesId(id as u32);
+        let node = plan.node(site);
+        if node.node_type == exact_kernel_style::NodeType::Control as u8
+            && crate::resource::range_rows::sole_text(plan, site, &node)
+                .and_then(|text| crate::plan::literal_string(plan, plan.binding(text).expr))
+                .is_some()
+        {
+            let mut inner = scope.clone();
+            inner.direct_rows = true;
+            return Ok((Some(rp), Some(inner)));
+        }
+    }
     let node_scope = rp.key.as_ref().map(|key| {
         let mut s = scope.clone();
         s.enclosing_kept = Some(key.clone());
@@ -324,7 +340,9 @@ pub(crate) fn row_with(
     let deps = crate::shapes::inputs(plan, scope, deps);
     Ok(if scope.flat {
         let version = census.view_functions.read(plan, scope, &deps);
-        let compute = census.view_functions.callback(plan, scope, &row);
+        let compute = census
+            .view_functions
+            .callback(plan, scope, &census.css_sheet, &row);
         let env = crate::shapes::capture(plan, scope);
         format!("leaf({id},k,{version},{compute},[{slots}]{env})")
     } else {

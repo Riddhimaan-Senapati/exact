@@ -12,10 +12,13 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Task and sequence expressions that cannot observe a moving clock.
 pub(super) fn check(expanded: &Expanded, fns: &[FnDecl]) -> Vec<AnalyzeError> {
     let c = &expanded.root;
-    let mut errors = reactive_cycles(c, fns);
+    let mut errors = reactive_cycles(c, &expanded.framed_tasks, fns);
     for t in c.tasks.iter().chain(&expanded.framed_tasks) {
-        let delay = (t.kind == TaskKind::After && (t.gate.is_some() || t.key.is_some()))
-            .then_some(&t.timer.0);
+        let word = match t.kind {
+            TaskKind::Every => "every",
+            _ => "after",
+        };
+        let delay = matches!(t.kind, TaskKind::After | TaskKind::Every).then_some(&t.timer.0);
         for (what, e) in [
             ("gate", t.gate.as_ref()),
             ("key", t.key.as_ref()),
@@ -27,8 +30,13 @@ pub(super) fn check(expanded: &Expanded, fns: &[FnDecl]) -> Vec<AnalyzeError> {
             };
             let name = &t.name;
             let (id, message) = if what == "delay" {
+                let example = if word == "every" {
+                    "intervalMs"
+                } else {
+                    "backoffMs"
+                };
                 ("analyze-task-delay-clock", format!(
-                    "`task {name}`'s computed `after` delay reads `performanceNow()`{through}. Use a duration from state such as `after(backoffMs, …)`. The timer measures from the commit that arms it."
+                    "`task {name}`'s computed `{word}` delay reads `performanceNow()`{through}. Use a duration from state such as `{word}({example}, …)`. The timer measures from the commit that arms it."
                 ))
             } else {
                 ("analyze-task-gate-clock", format!(
@@ -141,15 +149,16 @@ fn clock<'a>(
 
 /// A name as written: a lifted child's `name#N` without its suffix.
 fn shown(name: &str) -> String {
-    name.split('#').next().unwrap_or(name).to_string()
+    contract_syntax::inline::calls::shown(name).to_string()
 }
 
 /// Both change tasks and page requests depend on the free inputs of every
 /// derive and resource they read. A write back into that set retriggers them.
-fn reactive_cycles(c: &Component, fns: &[FnDecl]) -> Vec<AnalyzeError> {
+fn reactive_cycles(c: &Component, framed: &[Task], fns: &[FnDecl]) -> Vec<AnalyzeError> {
     let tasks: Vec<_> = c
         .tasks
         .iter()
+        .chain(framed)
         .filter(|t| t.kind == TaskKind::Change)
         .collect();
     // Setting one of these cancels its pending send, which asks for its resources again.
@@ -308,7 +317,7 @@ fn reactive_cycles(c: &Component, fns: &[FnDecl]) -> Vec<AnalyzeError> {
     // A task that waits for a resource and cancels a send that refreshes it would run once
     // more when the resource answers. A task that asks for the resource itself is a poll, and
     // one that writes another input of its trigger decides by that whether it runs again.
-    for t in &c.tasks {
+    for t in c.tasks.iter().chain(framed) {
         let once = matches!(t.kind, TaskKind::Change | TaskKind::After);
         let action = c.actions.iter().find(|a| a.name == t.timer.1);
         let Some(action) = action.filter(|_| once) else {
@@ -425,7 +434,7 @@ fn settled<'a>(
 }
 
 /// The statements of a body and of every block and call in it, without the blocks themselves.
-fn statements(body: &[Stmt]) -> Vec<&Stmt> {
+pub fn statements(body: &[Stmt]) -> Vec<&Stmt> {
     let mut out = Vec::new();
     for s in body {
         match s {

@@ -1,7 +1,7 @@
 //! Relocatable, app-independent Swift and core objects for local module development.
 use super::*;
 use exact_apple_stamp::host_manifest::{sha256_hex, HostPackManifest};
-use std::cell::RefCell;
+use std::{cell::RefCell, collections::BTreeSet, ffi::OsStr};
 
 const FILES: &[&str] = &[
     "ExactHost.o",
@@ -43,20 +43,20 @@ impl Index {
     }
 }
 
-pub(super) fn pack(out: &Path, manifest: &HostPackManifest, simulator: bool) -> Result<()> {
+pub(super) fn pack(out: &Path, host: &HostPackManifest, sim: bool, quick: bool) -> Result<()> {
     let dir = out.join("apple/modules");
     // Exercise both directions of the registration ABI. The sample's providers,
     // registration, resources and plan are never part of the published kit.
     build_at(
-        Options::release(simulator),
+        Options::release(sim),
         ("module-host", &root().join("apps/frame/app.contract")),
-        false,
+        true,
         false,
         None,
-        BuildAction::ModuleHost(&dir),
+        BuildAction::ModuleHost(&dir, quick),
         None,
     )?;
-    let index = Index::read(&dir, manifest)?;
+    let index = Index::read(&dir, host)?;
     fs::write(dir.join("index.json"), serde_json::to_vec_pretty(&index)?)?;
     Ok(())
 }
@@ -64,12 +64,24 @@ pub(super) fn pack(out: &Path, manifest: &HostPackManifest, simulator: bool) -> 
 pub(super) fn export(out: &Path, session: &Path, dir: &Path) -> Result<()> {
     fs::create_dir_all(dir)?;
     for name in FILES {
-        let source = if *name == "libExactSession.a" {
-            session.to_owned()
+        let destination = dir.join(name);
+        if *name == "libExactSession.a" {
+            // Keep the SDK inventory readable by earlier toolchains.
+            run(
+                "xcrun",
+                &strings(&[
+                    "libtool",
+                    "-static",
+                    "-o",
+                    &destination.display().to_string(),
+                    &session.display().to_string(),
+                    &out.join("libExactTransport.a").display().to_string(),
+                ]),
+            )?;
         } else {
-            out.join(name)
-        };
-        fs::copy(&source, dir.join(name)).map_err(|e| format!("{}: {e}", source.display()))?;
+            let source = out.join(name);
+            fs::copy(&source, destination).map_err(|e| format!("{}: {e}", source.display()))?;
+        }
     }
     Ok(())
 }
@@ -98,43 +110,144 @@ fn checked_dir(root: &Path, host: &HostPackManifest) -> Result<(PathBuf, Index)>
     Ok((dir, expected))
 }
 
+/// Whether every file of a pack is the one that its index and manifest name.
+pub(super) fn verify(root: &Path) -> Result<()> {
+    let path = root.join(exact_apple_stamp::host_manifest::HOST_MANIFEST_REL_PATH);
+    let manifest: HostPackManifest = serde_json::from_slice(&fs::read(path)?)?;
+    checked_dir(root, &manifest)?;
+    for host in &manifest.hosts {
+        let executable = root.join(&host.bundle_dir).join(&host.executable_name);
+        reject_if!(sha256_hex(&fs::read(executable)?) != host.executable_sha256 =>
+            "the executable of the module SDK's host has changed");
+    }
+    Ok(())
+}
+
 type Inputs = Vec<(String, String)>;
 
-/// A single pre-signing executable, private to one interactive launcher.
+fn changed_input<'a>(old: &'a Inputs, new: &'a Inputs) -> Option<&'a str> {
+    let common = new.iter().zip(old).take_while(|(a, b)| a == b).count();
+    let longer = if old.len() > new.len() { old } else { new };
+    longer.get(common).map(|(name, _)| name.as_str())
+}
+
+/// Capture simulator frameworks and Swift runtime libraries before signing. The signer seals them again
+/// on each restore. Providers copy their own resource bundles on every build.
+fn package_resources(app: &Path, own: &BTreeSet<&OsStr>) -> Result<BTreeMap<PathBuf, Vec<u8>>> {
+    let mut files = BTreeMap::new();
+    let mut pending = vec![app.to_owned()];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(&dir)? {
+            let path = entry?.path();
+            let own = path.file_name().is_some_and(|name| own.contains(name));
+            if dir == app
+                && path.file_name() != Some(OsStr::new("Frameworks"))
+                && !path.ends_with("Metadata.appintents")
+                && (own || path.extension().is_none_or(|e| e != "bundle"))
+            {
+                continue;
+            }
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                let name = path.strip_prefix(app).map_err(|e| e.to_string())?;
+                files.insert(name.to_owned(), fs::read(&path)?);
+            }
+        }
+    }
+    Ok(files)
+}
+
+/// The digest of a provider also covers its resources, which the link does not read.
+/// `simulator_inputs` has every other file of it.
+fn receipt_key(receipt: &[u8]) -> Result<String> {
+    let mut receipt: serde_json::Value = serde_json::from_slice(receipt)?;
+    receipt["implementations"].take();
+    Ok(sha256_hex(receipt.to_string().as_bytes()))
+}
+
+/// What one link wrote to the app before signing.
+struct Linked {
+    inputs: Inputs,
+    executable: Vec<u8>,
+    resources: BTreeMap<PathBuf, Vec<u8>>,
+}
+
+/// A single link, private to one interactive launcher.
 /// The launcher fixes the compiler options and environment for the run.
 #[derive(Default)]
 pub struct SimulatorLink {
-    previous: RefCell<Option<(Inputs, Vec<u8>)>>,
+    previous: RefCell<Option<Linked>>,
 }
 
 impl SimulatorLink {
     pub fn link(&self, input: LinkInput<'_>) -> std::result::Result<(), StampError> {
-        resident::check_unlinked(input.plan, false)
-            .and_then(|()| link_app(input, Some(self)))
-            .map_err(|e| StampError::new("stamp.module-link", e.to_string()))
+        link_app(input, Some(self)).map_err(|e| StampError::new("stamp.module-link", e.to_string()))
     }
 
-    fn restore(&self, inputs: &Inputs, executable: &Path) -> Result<bool> {
+    fn restore(&self, inputs: &Inputs, bundle: &Path, name: &str) -> Result<bool> {
         let previous = self.previous.borrow();
-        let Some((old, bytes)) = previous.as_ref() else {
+        let Some(old) = previous.as_ref() else {
             eprintln!("exact dev (iOS): linking Swift modules without a cached executable");
             return Ok(false);
         };
-        let common = inputs.iter().zip(old).take_while(|(a, b)| a == b).count();
-        let longer = if old.len() > inputs.len() {
-            old
-        } else {
-            inputs
-        };
-        if let Some((name, _)) = longer.get(common) {
+        if let Some(name) = changed_input(&old.inputs, inputs) {
             eprintln!("exact dev (iOS): relinking because {name} changed");
             return Ok(false);
         }
-        exact_apple_stamp::fs_confined::write_file_mode(executable, bytes, true)
-            .map_err(|e| e.to_string())?;
+        let write = |path: &Path, bytes: &[u8], executable| {
+            exact_apple_stamp::fs_confined::write_file_mode(&bundle.join(path), bytes, executable)
+                .map_err(|e| e.to_string())
+        };
+        write(Path::new(name), &old.executable, true)?;
+        for (path, bytes) in &old.resources {
+            let executable = (path.parent() == Some(Path::new("Frameworks"))
+                && path.extension() == Some(OsStr::new("dylib")))
+                || path.starts_with("Frameworks")
+                    && path.parent().is_some_and(|dir| {
+                        dir.extension() == Some(OsStr::new("framework"))
+                            && dir.file_stem() == path.file_name()
+                    });
+            write(path, bytes, executable)?;
+        }
         eprintln!("exact dev (iOS): reusing the linked simulator executable");
         Ok(true)
     }
+}
+
+/// Compiles the app's TypeScript and Swift with the checkout's sources alone, so that
+/// a mistake is reported before `pack_dev_sim` spends minutes on the module SDK.
+pub fn check_sources(app: &Path) -> Result<()> {
+    let (plan, map) = origin::compile(
+        &app.join("app.contract"),
+        origin::Target::Resident,
+        |errors| contract::format_compile_errors(&errors).into(),
+    )?;
+    actor::check(&plan, &map)?;
+    let mut packages = native_views::local::ios(&plan, app)?;
+    return_if!(!packages.can_reuse_host() => Ok(()));
+    packages.enable_installed_abi();
+    let manifest = contract::Manifest::read(app)?;
+    let (triple, _) = swift_link::deployment_target(true, Some(&manifest))?;
+    let (_, sdk_name, _) = catalogue::names(true);
+    let out = tempfile::tempdir()?;
+    let ctx = native_views::local::Build {
+        out: out.path(),
+        cache: &app
+            .join(".exact/ios-cache")
+            .join(SdkTarget::Simulator.as_str()),
+        resources: out.path(),
+        sdk: &run_in(
+            app,
+            "xcrun",
+            &strings(&["--sdk", sdk_name, "--show-sdk-path"]),
+        )?,
+        sdk_name,
+        triple: &triple,
+        has_exact_modules: false,
+    };
+    packages.attach_development(&ctx, &mut Vec::new())?;
+    Ok(())
 }
 
 pub fn link(input: LinkInput<'_>) -> std::result::Result<(), StampError> {
@@ -146,6 +259,7 @@ fn link_app(input: LinkInput<'_>, reuse: Option<&SimulatorLink>) -> Result<()> {
         request,
         host,
         plan,
+        map,
         manifest,
         bundle,
         plist,
@@ -160,16 +274,22 @@ fn link_app(input: LinkInput<'_>, reuse: Option<&SimulatorLink>) -> Result<()> {
             .collect::<Vec<_>>()
             .join("\n")
     })?;
-    reject_if!(crate::selection::needs_tier2_text(plan) =>
-        "the installed module host cannot present Tier-2 text");
+    if let Some(code) = app_bytecode::resolve(app, plan, map, true, false)? {
+        fs::write(bundle.join("app.ibc"), code)?;
+    }
     let mut packages = native_views::local::ios(plan, app)?;
+    packages.warn_short_purposes();
+    #[cfg(target_os = "macos")]
+    if reuse.is_none() {
+        packages.prepare_editor(app, exact_module_schema::Target::Ios)?;
+    }
     if packages.receipt.is_none() {
         use exact_module_schema::{local, Target};
         let record = local::inspect(app, plan, Target::Ios)?;
         packages.receipt = Some(serde_json::to_vec_pretty(&record)?);
     }
-    let (triple, minimum) = swift_link::deployment_target(simulator, Some(manifest))?;
-    plist.minimum_os = minimum;
+    // The stamp holds the app to the oldest iOS that the code in the host pack runs on.
+    let triple = swift_link::triple(simulator, &plist.minimum_os);
     packages.apply_plist(plist);
     let work = bundle
         .parent()
@@ -195,7 +315,11 @@ fn link_app(input: LinkInput<'_>, reuse: Option<&SimulatorLink>) -> Result<()> {
     let reuse = reuse.filter(|_| simulator);
     let mut pending = None;
     if let Some(cache) = reuse {
-        if let Some(mut inputs) = packages.simulator_inputs(app, &work)? {
+        let inputs = packages.simulator_inputs(app, &work)?;
+        if let Err(why) = &inputs {
+            eprintln!("exact dev (iOS): linking Swift modules for each save because {why}");
+        }
+        if let Ok(mut inputs) = inputs {
             let query = |args: &[&str]| {
                 let mut command = strings(&["--sdk", sdk_name]);
                 command.extend(strings(args));
@@ -208,7 +332,7 @@ fn link_app(input: LinkInput<'_>, reuse: Option<&SimulatorLink>) -> Result<()> {
                 ("simulator entitlements".into(), entitlements.plist(true)),
                 (
                     "module receipt".into(),
-                    sha256_hex(packages.receipt.as_ref().unwrap()),
+                    receipt_key(packages.receipt.as_ref().unwrap())?,
                 ),
                 (
                     "module SDK".into(),
@@ -224,39 +348,26 @@ fn link_app(input: LinkInput<'_>, reuse: Option<&SimulatorLink>) -> Result<()> {
                 ),
                 ("linker".into(), sha256_hex(&fs::read(linker)?)),
             ]);
-            if cache.restore(&inputs, &executable)? {
+            if cache.restore(&inputs, bundle, &plist.executable_name)? {
+                packages.copy_bundles(bundle)?;
                 packages.write_receipt(&ctx)?;
                 fs::remove_dir_all(&work)?;
                 return Ok(());
             }
             pending = Some(inputs);
-        } else {
-            eprintln!("exact dev (iOS): relinking Swift modules with external inputs");
         }
     }
     let mut args = strings(&[
         "--sdk", sdk_name, "swiftc", "-sdk", &sdk, "-target", &triple,
     ]);
-    let provider_args = packages.attach_installed(&ctx, &dir).map_err(|error| {
-        let snapshot = work.join("inputs");
-        let original = app.display().to_string();
-        let error = error.replace(&snapshot.display().to_string(), &original);
-        // The compiler command uses ./path and Swift drops ./ from file locations.
-        if let Ok(relative) = snapshot.strip_prefix(std::env::current_dir().unwrap_or_default()) {
-            return error
-                .replace(&format!("./{}", relative.display()), &original)
-                .replace(&relative.display().to_string(), &original);
-        }
-        error
-    })?;
-    args.extend(provider_args);
+    args.extend(packages.attach_installed(&ctx, &dir)?);
     for name in FILES
         .iter()
         .filter(|file| file.ends_with(".a") || file.ends_with(".o"))
     {
         args.push(dir.join(name).display().to_string());
     }
-    args.extend(frameworks(false, false));
+    args.extend(frameworks(false, true));
     args.push("-liconv".into());
     args.extend(swift_args(
         "-Xlinker",
@@ -271,15 +382,20 @@ fn link_app(input: LinkInput<'_>, reuse: Option<&SimulatorLink>) -> Result<()> {
     }
     let sections = swift_link::entitle_simulator(&mut args, bundle, simulator, entitlements)?;
     args.extend(["-o".into(), executable.display().to_string()]);
-    run_in(app, "xcrun", &args)?;
+    native_views::link_with_runtime(&mut args, &executable, |args| run_in(app, "xcrun", args))?;
     sections.remove()?;
+    widgets::shortcuts(&packages, &ctx, &plist.minimum_os, &executable)?;
     if !simulator && !exact_apple_stamp::icons::has_alternates(&manifest.json) {
         compile_icon(manifest, app, sdk_name, bundle, plist, false)?;
     }
     fs::remove_dir_all(&work)?;
     if let Some(cache) = reuse {
         cache.previous.replace(match pending {
-            Some(inputs) => Some((inputs, fs::read(executable)?)),
+            Some(inputs) => Some(Linked {
+                inputs,
+                executable: fs::read(executable)?,
+                resources: package_resources(bundle, &packages.bundle_names())?,
+            }),
             None => None,
         });
     }
@@ -293,8 +409,23 @@ pub fn stamp_icons(
     plist: &mut exact_apple_stamp::plist::PlistOptions,
 ) -> std::result::Result<(), StampError> {
     let (_, sdk, _) = catalogue::names(request.sdk == SdkTarget::Simulator);
-    compile_icon(manifest, request.app_dir, sdk, bundle, plist, false)
+    compile_host_icons(manifest, request.app_dir, sdk, bundle, plist)
         .map_err(|e| StampError::new("stamp.icons", e.to_string()))
+}
+
+/// Compile named icons and the launch colour. A prebuilt host shows a lone icon from its PNG.
+pub(super) fn compile_host_icons(
+    manifest: &contract::Manifest,
+    app: &Path,
+    sdk: &str,
+    bundle: &Path,
+    plist: &mut exact_apple_stamp::plist::PlistOptions,
+) -> Result<()> {
+    let mut manifest = manifest.clone();
+    if !exact_apple_stamp::icons::has_alternates(&manifest.json) {
+        manifest.json["icons"].take();
+    }
+    compile_icon(&manifest, app, sdk, bundle, plist, false)
 }
 
 pub(super) fn compile_icon(
@@ -305,18 +436,16 @@ pub(super) fn compile_icon(
     plist: &mut exact_apple_stamp::plist::PlistOptions,
     archive: bool,
 ) -> Result<()> {
-    if archive && !exact_apple_stamp::icons::has_alternates(&manifest.json) {
-        return Ok(());
-    }
+    let launch = exact_apple_stamp::icons::launch_colour(&manifest.json);
     let sets = exact_apple_stamp::icons::catalog(app, &manifest.json, archive)?;
-    if sets.is_empty() {
+    if sets.is_empty() && launch.is_none() {
         return Ok(());
     }
     let staging = tempfile::tempdir_in(bundle.parent().ok_or("missing staging directory")?)?;
     let catalog = if archive {
         PathBuf::from(
             std::env::var_os("EXACT_DEVICE_ICON_CATALOG")
-                .ok_or("Build alternate_icons with the iOS archive worker.")?,
+                .ok_or("Build this app's icons and launch colour with the iOS archive worker.")?,
         )
     } else {
         staging.path().join("Assets.xcassets")
@@ -327,8 +456,19 @@ pub(super) fn compile_icon(
         "info":{"author":"xcode","version":1}
     });
     let mut args = icon_args(sdk, &plist.minimum_os, &plist.device_family);
+    if let Some(colours) = &launch {
+        let name = exact_apple_stamp::icons::LAUNCH_COLOUR;
+        let set = catalog.join(format!("{name}.colorset"));
+        fs::create_dir(&set)?;
+        fs::write(set.join("Contents.json"), colours.to_string())?;
+        plist.launch_colour = true;
+    }
+    let mut app_icon = false;
     for (name, png) in sets {
-        if name != "AppIcon" {
+        if name == "AppIcon" {
+            args.extend(strings(&["--app-icon", name]));
+            app_icon = true;
+        } else {
             args.extend(strings(&["--alternate-app-icon", name]));
             plist.alternate_icons.push(name.into());
         }
@@ -351,18 +491,18 @@ pub(super) fn compile_icon(
     ]));
     run_in(app, "xcrun", &args)?;
     reject_if!(!compiled.join("Assets.car").is_file() =>
-        "asset compiler did not produce an app icon catalogue");
+        "asset compiler did not produce an app icon or launch colour catalogue");
     for file in fs::read_dir(compiled)? {
         let file = file?;
         let dest = bundle.join(file.file_name());
         reject_if!(dest.exists() => "app icon would replace {}", dest.display());
         fs::rename(file.path(), dest)?;
     }
-    plist.asset_icon = Some("AppIcon".into());
+    plist.asset_icon = app_icon.then(|| "AppIcon".into());
     Ok(())
 }
 
-fn icon_args(sdk_name: &str, minimum_os: &str, families: &[u8]) -> Vec<String> {
+pub(super) fn icon_args(sdk_name: &str, minimum_os: &str, families: &[u8]) -> Vec<String> {
     let mut args = strings(&[
         "actool",
         "--compress-pngs",
@@ -370,8 +510,6 @@ fn icon_args(sdk_name: &str, minimum_os: &str, families: &[u8]) -> Vec<String> {
         sdk_name,
         "--minimum-deployment-target",
         minimum_os,
-        "--app-icon",
-        "AppIcon",
     ]);
     for family in families {
         args.extend(strings(&[
@@ -380,33 +518,6 @@ fn icon_args(sdk_name: &str, minimum_os: &str, families: &[u8]) -> Vec<String> {
         ]));
     }
     args
-}
-
-/// Keep the .app and the AppDrop payload from the same staged publication.
-pub fn archive(bundle: &Path, output: &Path) -> std::result::Result<(), StampError> {
-    let folder = bundle
-        .parent()
-        .ok_or_else(|| StampError::new("stamp.archive", "missing staging directory"))?;
-    let payload = folder.join("Payload");
-    let staged = payload.join(bundle.file_name().unwrap());
-    let io = |e: std::io::Error| StampError::new("stamp.archive", e.to_string());
-    fs::create_dir(&payload).map_err(io)?;
-    fs::rename(bundle, &staged).map_err(io)?;
-    run_in(
-        folder,
-        "/usr/bin/ditto",
-        &strings(&[
-            "-c",
-            "-k",
-            "--norsrc",
-            "--keepParent",
-            "Payload",
-            &output.display().to_string(),
-        ]),
-    )
-    .map_err(|e| StampError::new("stamp.archive", e.to_string()))?;
-    fs::rename(&staged, bundle).map_err(io)?;
-    fs::remove_dir(payload).map_err(io)
 }
 
 #[cfg(test)]

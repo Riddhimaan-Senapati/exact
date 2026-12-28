@@ -55,8 +55,10 @@ pub fn report(app: &App) -> serde_json::Value {
 }
 
 pub struct Local {
+    pub dev: bool,
     pub images: super::Images,
     pub name: String,
+    pub hint_delays: super::hints::Delays,
     pub plan: Plan,
     pub placements: Vec<Placement>,
     pub installed: Option<delivery::Identity>,
@@ -169,7 +171,7 @@ fn admit_drawing(
 ) -> Result<(), String> {
     let services = live::check_services(
         owner,
-        providers,
+        live::Drawers::Linked(providers),
         bundled_page,
         true,
         installed,
@@ -192,18 +194,19 @@ fn admit_drawing(
             .iter()
             .any(|r| owner.str(r.source) == "exactDelivery")
             || exact_core_plan::any_command(owner, |name, args| {
-                !matches!(
-                    (name, args),
-                    ("reload" | "deliveryActivate" | "deliveryCheck", 0) | ("setScheme", 1)
-                )
+                !super::recolours(name, args)
+                    && !matches!(
+                        (name, args),
+                        ("reload" | "deliveryActivate" | "deliveryCheck", 0)
+                    )
             })
         {
-            return Err("Read exactDelivery() and use only reload(), setScheme(mode), deliveryCheck() and deliveryActivate() for a live drawing.".into());
+            return Err("Read exactDelivery() and use only reload(), setScheme(scheme), setMode(axis, value), deliveryCheck() and deliveryActivate() for a live drawing.".into());
         }
     } else if exact_core_plan::any_command(owner, |name, args| {
-        !matches!((name, args), ("reload", 0) | ("setScheme", 1))
+        !super::recolours(name, args) && (name, args) != ("reload", 0)
     }) {
-        return Err("the GTK drawing session supports only reload() and setScheme(mode)".into());
+        return Err("In a Linux app with a drawing, use only reload(), setScheme(scheme) and setMode(axis, value).".into());
     }
     Ok(())
 }
@@ -699,11 +702,13 @@ pub(super) fn local(mut app: App, plan: Plan) -> Result<Local, String> {
         _ => return Err("missing activity placement".into()),
     };
     Ok(Local {
+        dev: app.dev,
         images: app.images,
         #[cfg(feature = "page-activities")]
         page,
         installed,
         name: app.name,
+        hint_delays: app.hint_delays,
         plan,
         placements,
     })
@@ -720,7 +725,13 @@ pub fn fact(kind: &str, id: &str, state: &str) -> serde_json::Value {
 }
 
 pub fn facts(items: Vec<serde_json::Value>) -> String {
-    json!({"activities": items, "frequentPushesEnabled": false}).to_string()
+    json!({
+        "activities": items,
+        "frequentPushesEnabled": false,
+        "pushToStartActivities": [],
+        "pushToStartToken": null
+    })
+    .to_string()
 }
 
 fn fields(plan: &Plan, ty: TypesId) -> Result<Vec<(&str, TypeKind)>, String> {
@@ -763,7 +774,7 @@ impl Placement {
             || plan.snapshot_entry != kind
             || plan.app_id != owner.app_id
             || !owner.snapshot_entry.is_empty()
-            || !super::viewport_only(&plan)
+            || !super::viewport_only(&plan, false)
             || plan.resources.iter().any(|r| !viewport(&plan, r))
             || !plan.mutations.is_empty()
             || !plan.modules.is_empty()
@@ -824,17 +835,19 @@ fn admit(
     _installed: Option<&delivery::Identity>,
     push: Option<&str>,
 ) -> Result<(), String> {
+    super::presenter::refuse_close(p)?;
     #[cfg(feature = "activity-queries")]
-    let services = queries.then(|| live::services(p, &[], false, true, _installed));
+    let services =
+        queries.then(|| live::services(p, live::Drawers::Linked(&[]), false, true, _installed));
     #[cfg(not(feature = "activity-queries"))]
     let services = queries.then(|| Err("missing Linux query presenter".into()));
     validate(entries, p, push, services)?;
     if !p.modules.is_empty()
         || !p.fetches.is_empty()
         || !p.surfaces.is_empty()
-        || exact_core_plan::any_command(p, |_, _| true)
+        || exact_core_plan::any_command(p, |name, args| !super::recolours(name, args))
     {
-        return Err("Linux local activities cannot be combined with other services".into());
+        return Err("A Linux app with live activities has no modules, requests, canvases or commands besides setScheme(scheme) and setMode(axis, value). Remove the others from its Linux entry.".into());
     }
     Ok(())
 }

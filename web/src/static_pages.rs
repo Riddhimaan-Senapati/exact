@@ -65,12 +65,14 @@ pub(crate) fn is_scalar_session(plan: &Plan) -> bool {
 /// arms/Markdown stay out of interactive sibling bundles (`LLP 1235` D3/D4).
 /// When an action writes the router slot (e.g. `nav = push(nav, url)`), keep all route arms
 /// in the interactive bundle so client-side navigation to static routes never renders blank.
+/// Also returns the routes whose views the selection leaves out.
 pub(crate) fn live_route_arms(
     plan: &Plan,
     runner: &exact_core_engine::DevStyleSnapshot,
     live_page: bool,
     development: bool,
-) -> Option<std::collections::BTreeMap<u32, usize>> {
+    documents: &[(String, String)],
+) -> Option<crate::regions::LiveViews> {
     let writes_router = plan
         .router
         .is_some_and(|slot| crate::active::writable(plan).contains(&slot.0));
@@ -85,9 +87,16 @@ pub(crate) fn live_route_arms(
     {
         return None;
     }
+    if !plan.route_guards.is_empty() {
+        // A guard moves the router too, but only to a page without a parameter.
+        return plan
+            .view_nodes()
+            .any(|(id, _)| crate::markup::content(plan, id).is_err())
+            .then(|| crate::regions::beside_documents(plan, runner, documents));
+    }
     // `regions::selection` evaluates strictly route-name guards (`name_guards`),
     // so per-article data conditions never vary across concrete documents of one route.
-    Some(crate::regions::selection(plan, runner))
+    Some(crate::regions::own_view(plan, runner, documents))
 }
 
 /// Resolve Markdown content for a node during static/live projection (`LLP 1235` D4):
@@ -97,6 +106,7 @@ pub(crate) fn project_node_markup(
     plan: &Plan,
     site: usize,
     settled_text: &str,
+    settled_faces: Option<&str>,
     live: bool,
     row_markup: Option<&crate::markup::row::Bake>,
 ) -> Result<Option<crate::markup::Content>, Box<Diagnostic>> {
@@ -104,7 +114,7 @@ pub(crate) fn project_node_markup(
         return Ok(None);
     }
     if !live || plan.facts.development {
-        crate::markup::settled_content(plan, site, settled_text)
+        crate::markup::settled_content(plan, site, settled_text, settled_faces)
             .map_err(|e| crate::projection::unsupported(e).into())
     } else {
         if let Some(deferred) = row_markup.and_then(|bake| bake.deferred_refusal(site)) {
@@ -114,32 +124,30 @@ pub(crate) fn project_node_markup(
     }
 }
 
-/// Resolve constant Markdown content for a live view node, recording any deferred
-/// non-constant row-Markdown refusal onto `census` instead of aborting static sites.
+/// Resolve constant Markdown content for a live view node. A refusal is recorded on `census`
+/// at the node, which gives it the source range of the element.
 pub(crate) fn live_node_markup(
     plan: &Plan,
     id: usize,
     census: &mut crate::census::Census,
-) -> Result<Option<crate::markup::Content>, String> {
+) -> Option<crate::markup::Content> {
     if plan.facts.replies.sites.contains(&id) {
-        return Ok(None);
+        // The reader in the browser can draw any marker.
+        census.layout_defaults.markdown.inside = true;
+        return None;
     }
     match crate::markup::content(plan, id) {
-        Ok(m) => Ok(m),
+        Ok(content) => content,
         Err(why) => {
-            if let Some(deferred) = census
+            let deferred = census
                 .row_markup
                 .as_ref()
                 .and_then(|bake| bake.deferred_refusal(id))
-            {
-                if census.development {
-                    return Ok(None);
-                }
-                census.refuse(format!("node:{id}"), deferred.message.clone());
-                Ok(None)
-            } else {
-                Err(why)
+                .map(|deferred| deferred.message.clone());
+            if deferred.is_none() || !census.development {
+                census.refuse(format!("node:{id}"), deferred.unwrap_or(why));
             }
+            None
         }
     }
 }
@@ -317,3 +325,7 @@ fn matches_declared_redirect(plan: &Plan, canonical_url: &str) -> bool {
 pub(crate) fn refuse_external_pages(pattern: &str, message: &str, fix: &str) -> Box<Diagnostic> {
     unsupported(format!("Route {pattern} {message}"), fix)
 }
+
+#[cfg(test)]
+#[path = "../tests/static_data_pages.rs"]
+mod tests;

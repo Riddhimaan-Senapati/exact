@@ -7,9 +7,11 @@ mod host;
 mod ledger;
 mod record;
 mod windows;
+pub use channel::{
+    channel, channel_on, channel_with_wake, Handle, Notices, Posted, Unsent, UnsentKind,
+};
 #[cfg(exact_game_two_contacts)]
-pub use channel::ContactEdge;
-pub use channel::{channel, channel_with_wake, Handle, Notices, Posted, Unsent, UnsentKind};
+pub use channel::{ContactEdge, CONTACTS};
 pub use exact_gpu_device::{FrameExecutor, NoticeWake, TargetKind, Wait};
 pub use forecast::Forecast;
 pub use host::*;
@@ -66,6 +68,8 @@ pub struct Mount<E, D: Device, H: FrameHost<D>> {
     window: Option<H::Window>,
     surface: SurfaceId,
     window_id: Option<WindowId>,
+    /// Whether a frame has drawn to the attached window.
+    drawn: bool,
     asking: bool,
     viewed: bool,
     closed: Option<lifecycle::ClosedWindow>,
@@ -81,6 +85,8 @@ pub struct Mount<E, D: Device, H: FrameHost<D>> {
     occupancy: Occupancy,
     back: usize,
     serial: Submissions,
+    /// The last frame submitted, whose storage the next is written in.
+    frame: Frame,
     ledger: Ledger,
     /// Polls that built a receipt index, counted in development builds.
     #[cfg(debug_assertions)]
@@ -155,6 +161,7 @@ impl<E, D: Device, H: FrameHost<D>> Mount<E, D, H> {
             closed: None,
             format,
             pixels: [0, 0],
+            drawn: false,
             shown: true,
             hidden: false,
             active: true,
@@ -165,6 +172,7 @@ impl<E, D: Device, H: FrameHost<D>> Mount<E, D, H> {
             occupancy,
             back: 0,
             serial: Submissions::default(),
+            frame: Frame::default(),
             ledger: Ledger::default(),
             #[cfg(debug_assertions)]
             indexed: 0,
@@ -278,6 +286,8 @@ impl<E, D: Device, H: FrameHost<D>> Mount<E, D, H> {
         let schedule = if self.hidden || !self.active || self.window.is_none() || self.ledger.full()
         {
             Next::Rest
+        } else if self.notices.draw_requested() {
+            Next::Frame
         } else {
             self.next
         };
@@ -326,7 +336,10 @@ impl<E, D: Device, H: FrameHost<D>> Mount<E, D, H> {
             )
             .map_err(Refusal)?;
         let began = self.host.monotonic();
-        if matches!(result, Wait::Rest) && asking {
+        // A silent display rests a window that has its picture. A new window is still owed one,
+        // and nothing else would wake the mount to draw it.
+        if matches!(result, Wait::Rest) && asking && self.drawn {
+            self.notices.take_draw();
             self.next = Next::Rest;
             self.updates(false)?;
         }
@@ -374,11 +387,12 @@ impl<E, D: Device, H: FrameHost<D>> Mount<E, D, H> {
     ) -> Result<Turn, Failed> {
         let d = self.device.as_mut().unwrap();
         let fits = self.host.fits(d, self.pixels);
-        let mut frame = Frame {
-            commands: Vec::new(),
-            bytes: Vec::new(),
-        };
+        // The world takes the storage of the frame before.
+        let mut frame = std::mem::take(&mut self.frame);
+        frame.commands.clear();
+        frame.bytes.clear();
         let world = self.world.as_mut().unwrap();
+        self.notices.take_draw();
         let answer = world.frame(update.clock, &mut frame)?;
         let present = answer.picture.filter(|_| fits).map(|texture| {
             let index = frame.commands.len() as u32;
@@ -390,6 +404,7 @@ impl<E, D: Device, H: FrameHost<D>> Mount<E, D, H> {
             });
             index
         });
+        self.drawn |= present.is_some();
         let restored = self.occupancy.entries - self.ledger.accepted.len();
         let consumed = self
             .occupancy
@@ -407,6 +422,7 @@ impl<E, D: Device, H: FrameHost<D>> Mount<E, D, H> {
         }
         let id = (!frame.commands.is_empty() || answer.picture.is_some())
             .then(|| self.serial.submit(d, &frame));
+        self.frame = frame;
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(id) = id {
             self.ledger.submitted(id, self.surface);

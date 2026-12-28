@@ -5,13 +5,21 @@
 use exact_core::{
     layout_seam::{
         Constraints, Grid, GridMeasure, LayoutDelta, LayoutDriver, LayoutFlush, LayoutKind,
-        LayoutRefusalKey, MeasureFont, Measurement, Rect, TextSource,
+        MeasureFont, Measurement, Rect, TextSource, BASELINE_NOT_KNOWN,
     },
     style_ir::*,
     CoreFault, CoreSession, CoreVerdict, RefusalCause, SlotId,
 };
 use exact_core_layout::{driver_all_without_inline, with_typography};
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+
+#[path = "reviewed/grid_templates.rs"]
+mod grid_templates;
+#[path = "reviewed/vertical_text.rs"]
+mod vertical_text;
 
 fn site(rules: &[(StylePropId, StyleValue)]) -> StyleSite {
     let rules: Vec<_> = rules
@@ -311,6 +319,20 @@ impl GridMeasure for Host {
     }
 }
 
+/// [`Host`], and how often it was asked.
+struct Counted(Rc<Cell<u32>>);
+impl GridMeasure for Counted {
+    fn measure(
+        &self,
+        text: &str,
+        font: MeasureFont<'_>,
+        width: i32,
+    ) -> Result<Measurement, CoreFault> {
+        self.0.set(self.0.get() + 1);
+        Host.measure(text, font, width)
+    }
+}
+
 /// A driver double that keeps every frame the driver emits.
 struct Recorder {
     inner: Box<dyn LayoutDriver>,
@@ -371,6 +393,9 @@ impl LayoutDriver for Recorder {
     fn set_kind(&mut self, id: SlotId, kind: LayoutKind) -> Result<(), CoreFault> {
         self.inner.set_kind(id, kind)
     }
+    fn text_baseline(&self, id: SlotId) -> Option<i32> {
+        self.inner.text_baseline(id)
+    }
     fn constrain_root(&mut self, id: SlotId, space: Constraints) -> Result<(), CoreFault> {
         self.inner.constrain_root(id, space)
     }
@@ -391,43 +416,64 @@ impl LayoutDriver for Recorder {
     }
 }
 
-/// A text box 5 high holds both baselines at 5. The first line still moves from 12 to
-/// 8 when the text changes, and the driver publishes the box again with it.
+/// A text box 5 high whose text changes keeps its size, and nobody reads its baseline. The driver
+/// publishes that it does not know it. Asked for it, the driver has the first line of the text at
+/// that time, 12 and then 8, from one question for each text.
 #[test]
-fn a_first_line_that_moves_inside_a_held_baseline_is_published() {
+fn a_first_line_that_moves_inside_a_box_of_given_height_is_known_when_asked() {
     let frames = Rc::new(RefCell::new(Vec::new()));
-    let mut s = CoreSession::with_text_measurer(1, Box::new(Grid(Host)));
+    let asked = Rc::new(Cell::new(0));
+    let mut s = CoreSession::with_text_measurer(1, Box::new(Grid(Counted(asked.clone()))));
     s.set_layout_driver(Some(Box::new(Recorder {
         inner: driver_all_without_inline(),
         frames: frames.clone(),
     })));
     let space = Constraints::new(200 * 64, 200 * 64);
     let short = site(&[(StylePropId::HEIGHT, px(5))]);
-    let id = s
+    let (root, id) = s
         .turn(|t| {
             let root =
                 t.layout_node("", None, LayoutKind::Container, space, StyleSite::default())?;
-            t.layout_node("a", Some(root), LayoutKind::Text, NONE, short)
+            let text = t.layout_node("a", Some(root), LayoutKind::Text, NONE, short)?;
+            Ok((root, text))
         })
         .unwrap();
     let last = |frames: &Rc<RefCell<Vec<LayoutDelta>>>| {
         let frames = frames.borrow();
         frames.iter().rfind(|d| d.id == id).copied()
     };
+    let line = |s: &CoreSession| s.layout_driver().unwrap().text_baseline(id);
+    let not_known = (BASELINE_NOT_KNOWN, BASELINE_NOT_KNOWN);
     let first = last(&frames).expect("the text box is published");
-    assert_eq!((first.baseline, first.first_line), (5 * 64, 12 * 64));
-    frames.borrow_mut().clear();
+    assert_eq!((first.baseline, first.first_line), not_known);
+    for (text, at) in [("a", 12), ("b", 8), ("a", 12)] {
+        s.turn(|t| t.set_text(id, text)).unwrap();
+        assert_eq!(last(&frames).unwrap(), first, "{text}");
+        let before = asked.get();
+        assert_eq!([line(&s), line(&s)], [Some(at * 64); 2], "{text}");
+        assert!(asked.get() <= before + 1, "{text}");
+    }
+
+    // A row that aligns its items by their baselines has the first line published.
+    s.turn(|t| {
+        let flex = StyleOperand::Value(StyleValue::Display(Display::Flex));
+        t.set_style_value(root, StylePropId::DISPLAY, Some(flex))?;
+        let baseline = StyleOperand::Value(StyleValue::Align(Align::Baseline));
+        t.set_style_value(root, StylePropId::ALIGN, Some(baseline))
+    })
+    .unwrap();
+    let read = last(&frames).unwrap();
+    assert_eq!((read.baseline, read.first_line), (5 * 64, 12 * 64));
     s.turn(|t| t.set_text(id, "b")).unwrap();
-    let second = last(&frames).expect("the text box is published again");
-    assert_eq!((second.baseline, second.first_line), (5 * 64, 8 * 64));
-    assert_eq!(second.rect, first.rect);
+    assert_eq!(last(&frames).unwrap().first_line, 8 * 64);
+    assert_eq!(line(&s), Some(8 * 64));
 }
 
-/// With typography on, the session publishes that first line: the kept session's
-/// output is the fresh one's.
+/// With typography on, the kept session publishes of that text what a fresh one does, and both
+/// answer the same first line when asked.
 #[cfg(exact_typography)]
 #[test]
-fn the_session_publishes_a_moved_first_line() {
+fn a_kept_session_and_a_fresh_one_agree_on_a_moved_first_line() {
     let build = |text: &str| {
         let mut s = CoreSession::with_text_measurer(1, Box::new(Grid(Host)));
         s.set_layout_factory(Some(driver_all_without_inline));
@@ -451,6 +497,8 @@ fn the_session_publishes_a_moved_first_line() {
         format!("{layout:?}")
     };
     assert_eq!(output(&kept, id), output(&fresh, fresh_id));
+    let line = |s: &CoreSession, id| s.layout_driver().unwrap().text_baseline(id);
+    assert_eq!([line(&kept, id), line(&fresh, fresh_id)], [Some(8 * 64); 2]);
 }
 
 fn refused(verdict: Result<SlotId, CoreVerdict>) -> Option<&'static str> {
@@ -691,59 +739,6 @@ fn text_outside_its_box_extends_the_scroller() {
             assert_eq!(extent(&s), [width, 16], "{label} in {display:?}");
         }
     }
-}
-
-/// A bare grid of 4,097 children needs 4,097 implicit rows: the grid solver's limit
-/// of 4,096 tracks reaches the session as that refusal.
-#[test]
-fn a_grid_past_its_track_limit_is_refused_by_name() {
-    let mut s = session();
-    let verdict = s.turn(|t| {
-        let space = Constraints::new(800 * 64, 600 * 64);
-        let grid = site(&[(StylePropId::DISPLAY, StyleValue::Display(Display::Grid))]);
-        let grid = t.layout_node("", None, LayoutKind::Container, space, grid)?;
-        for _ in 0..4097 {
-            let cell = site(&[(StylePropId::HEIGHT, px(1))]);
-            t.layout_node("", Some(grid), LayoutKind::Container, NONE, cell)?;
-        }
-        t.into_view(|q| q.layout(grid).map(|_| grid))
-    });
-    assert_eq!(refused(verdict), Some("layout.grid-track-limit"));
-    // Admission counts against the limit the solver holds.
-    assert_eq!(
-        exact_core::layout_seam::GRID_TRACK_LIMIT,
-        exact_layout_grid::MAX_GRID_TRACKS
-    );
-}
-
-/// A grid that declares a column template on a driver with no template resolver is
-/// refused as malformed, not laid out with no declared columns.
-#[test]
-fn a_grid_template_without_a_resolver_is_refused() {
-    let grid = |columns: Option<u32>| {
-        let mut s = session();
-        s.turn(|t| {
-            let space = Constraints::new(800 * 64, 600 * 64);
-            let mut rules = vec![(StylePropId::DISPLAY, StyleValue::Display(Display::Grid))];
-            rules
-                .extend(columns.map(|id| (StylePropId::GRID_COLUMNS, StyleValue::GridColumns(id))));
-            let grid = t.layout_node("", None, LayoutKind::Container, space, site(&rules))?;
-            let cell = site(&[(StylePropId::HEIGHT, px(1))]);
-            t.layout_node("", Some(grid), LayoutKind::Container, NONE, cell)?;
-            t.into_view(|q| q.layout(grid).map(|_| grid))
-        })
-    };
-    assert!(grid(None).is_ok());
-    assert!(
-        matches!(
-            grid(Some(1)),
-            Err(CoreVerdict::Refused(RefusalCause::Fault(
-                CoreFault::MalformedStyle
-            )))
-        ),
-        "{:?}",
-        grid(Some(1)).map(|_| ())
-    );
 }
 
 /// A field's sample is measured at the width it is offered: with the monospace grid and
@@ -1287,9 +1282,23 @@ fn sticky_position_preserves_sticky_style_insets_and_constraints_without_relativ
     assert_eq!(abs_rect, in_px(7, 5, 20, 10));
 }
 
-#[test]
-fn tier2_reveals_an_auto_sized_button_with_a_fixed_width_label() {
+fn tier2_session(plan: exact_plan::Plan) -> exact_core_plan::Session<true, { u32::MAX }> {
     use exact_core_plan::{Admitted, StyleColumn};
+    assert!(exact_core_link::plan_needs_tier2_text(&plan));
+    let mut links = exact_core_link::dynamic(StyleColumn::Web);
+    links.layout = Some(|| {
+        let shaper = Rc::new(RefCell::new(exact_layout::DeterministicShaper::default()));
+        exact_core_layout::attach_shaper(exact_core_layout::driver_flex_buttons_tier2(), shaper)
+            .unwrap()
+    });
+    Admitted::<true, { u32::MAX }>::new(plan, links)
+        .unwrap()
+        .boot(1, Constraints::new(390 * 64, 844 * 64), "/", 0.0)
+        .unwrap()
+}
+
+#[test]
+fn tier2_reveals_a_button_with_sized_labels() {
     use exact_plan::EventKind;
 
     let plan = contract::compile(
@@ -1306,28 +1315,53 @@ fn tier2_reveals_an_auto_sized_button_with_a_fixed_width_label() {
           row:
             text "Item" flex=1
             text "A" width=18 testId="tag"
+        button width="100%" padding=12 box-sizing="border-box":
+          column width="100%" align-items="flex-start":
+            text "Item"
+            text "A long note" width="50%" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="note"
+        button width="100%" appearance="none":
+          row gap=8 align-items="center" width="100%":
+            column flex=1 min-width=0 align-items="flex-start":
+              text "Name"
+              text "from a branch with a long name" width="100%" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="from"
+            view width=22 height=10
+        row align-items="baseline":
+          view testId="shifted-item":
+            button appearance="none" display="flex" position="relative" top=4 overflow="hidden" testId="shifted":
+              text "Shifted"
+          text "A" padding-top=10 testId="shifted-beside"
+        row align-items="baseline":
+          view testId="still-item":
+            button appearance="none" display="flex" testId="still":
+              text "Still"
+          text "A" padding-top=10 testId="still-beside"
 "#,
     )
     .unwrap();
-    assert!(exact_core_link::plan_needs_tier2_text(&plan));
-    let mut links = exact_core_link::dynamic(StyleColumn::Web);
-    links.layout = Some(|| {
-        let shaper = Rc::new(RefCell::new(exact_layout::DeterministicShaper::default()));
-        exact_core_layout::attach_shaper(exact_core_layout::driver_flex_buttons_tier2(), shaper)
-            .unwrap()
-    });
-    let mut session = Admitted::<true, { u32::MAX }>::new(plan, links)
-        .unwrap()
-        .boot(1, Constraints::new(390 * 64, 844 * 64), "/", 0.0)
-        .unwrap();
+    let mut session = tier2_session(plan);
     assert!(session.target("card").is_none());
     let reveal = session.target("reveal").unwrap();
     session.dispatch(reveal, EventKind::Press, None).unwrap();
     let card = rect(session.core(), session.target("card").unwrap());
     let tag = session.target("tag").unwrap();
     assert!(card.width > 0 && card.height > 0);
-    assert_eq!(rect(session.core(), tag).width, 18 * 64);
-    assert!(session.core().glyph_lines(tag).is_some());
+    let note = session.target("note").unwrap();
+    let from = session.target("from").unwrap();
+    let labels = [(tag, 18), (note, (390 - 2 * 12) / 2), (from, 390 - 8 - 22)];
+    for (label, width) in labels {
+        assert_eq!(rect(session.core(), label).width, width * 64);
+        assert!(session.core().glyph_lines(label).is_some());
+    }
+    // The button stands below the padding of the text beside it. A shift moves it from there
+    // and leaves the row's baseline.
+    let y = |id| rect(session.core(), session.target(id).unwrap()).y;
+    let below = |button, item, beside| y(item) + y(button) - y(beside);
+    let still = below("still", "still-item", "still-beside");
+    assert_eq!(still, 10 * 64);
+    assert_eq!(
+        below("shifted", "shifted-item", "shifted-beside"),
+        still + 4 * 64
+    );
 }
 
 #[test]
@@ -1384,19 +1418,16 @@ fn tile_caption_uses_its_own_positioned_button_in_a_row() {
     assert_eq!((label.x, label.y), (4 * 64, 6 * 64));
     assert!(label.width > 0 && label.height > 0);
     assert!(s.glyph_lines(caption).is_some());
-    // A static button cannot supply the caption's containing block.
+    // The viewport places the caption of a static button.
     let unpositioned = site(&[(StylePropId::WIDTH, px(90)), (StylePropId::HEIGHT, px(96))]);
-    assert!(matches!(
-        s.turn(|t| t.set_layout_style(button, unpositioned)),
-        Err(CoreVerdict::Refused(RefusalCause::Fault(
-            CoreFault::LayoutRefused(LayoutRefusalKey::Fragmentation)
-        )))
-    ));
-    assert_eq!(rect(&s, caption), label);
+    s.turn(|t| t.set_layout_style(button, unpositioned))
+        .unwrap();
+    let label = rect(&s, caption);
+    assert_eq!((label.x, label.y), ((4 - 90) * 64, 6 * 64));
 }
 
 #[test]
-fn tile_caption_recomputes_its_percentage_from_the_fixed_button() {
+fn tile_caption_recomputes_its_percentage_from_the_button() {
     let mut s = CoreSession::new(1);
     let shaper = Rc::new(RefCell::new(exact_layout::DeterministicShaper::default()));
     s.set_layout_driver(Some(exact_core_layout::driver_all_with_inline(shaper)));
@@ -1424,13 +1455,10 @@ fn tile_caption_recomputes_its_percentage_from_the_fixed_button() {
     s.turn(|t| t.set_layout_style(button, tile(px(100))))
         .unwrap();
     assert_eq!(rect(&s, caption).width, 50 * 64);
-    assert!(matches!(
-        s.turn(|t| t.set_layout_style(button, tile(StyleValue::Auto))),
-        Err(CoreVerdict::Refused(RefusalCause::Fault(
-            CoreFault::LayoutRefused(LayoutRefusalKey::Fragmentation)
-        )))
-    ));
-    assert_eq!(rect(&s, caption).width, 50 * 64);
+    // An automatic button fits the text, and the caption takes its share of that width.
+    s.turn(|t| t.set_layout_style(button, tile(StyleValue::Auto)))
+        .unwrap();
+    assert_eq!(rect(&s, caption).width * 2, rect(&s, button).width);
 }
 
 /// An absolute box too large for the space between its insets can reach past the bottom of

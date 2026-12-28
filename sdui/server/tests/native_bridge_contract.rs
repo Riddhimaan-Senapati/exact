@@ -93,6 +93,13 @@ fn check_android_jail_source(kt: &str) -> Result<(), String> {
         "object-src 'none'",
         "base-uri 'none'",
         "form-action 'none'",
+        "sandbox allow-scripts allow-forms",
+        "require-trusted-types-for 'script'",
+        "WebViewFeature.DOCUMENT_START_SCRIPT",
+        "WebViewCompat.addDocumentStartJavaScript",
+        "delete window.RTCPeerConnection",
+        "delete window.webkitRTCPeerConnection",
+        "trustedTypes.createPolicy(\"default\"",
         "WebViewCompat.addWebMessageListener",
         "exactArtifactBridge",
         "isMainFrame",
@@ -125,8 +132,8 @@ fn c_header_rust_ffi_and_swift_bridge_are_in_1_to_1_symbol_parity() {
 
     assert_eq!(
         header_syms.len(),
-        29,
-        "expected 29 exact_sdui_* C-ABI entry points"
+        30,
+        "expected 30 exact_sdui_* C-ABI entry points"
     );
     check_symbol_parity(&header_syms, &ffi_syms).expect("exact_sdui.h <-> ffi.rs");
     check_symbol_parity(&header_syms, &swift_syms).expect("exact_sdui.h <-> SduiBridge.swift");
@@ -157,8 +164,8 @@ fn kotlin_bridge_and_rust_jni_are_in_1_to_1_symbol_parity() {
 
     assert_eq!(
         kotlin_natives.len(),
-        29,
-        "expected 29 ExactSduiBridge JNI methods"
+        30,
+        "expected 30 ExactSduiBridge JNI methods"
     );
     check_symbol_parity(&kotlin_natives, &jni_exports).expect("ExactSduiBridge.kt <-> jni.rs");
     check_symbol_parity(&kotlin_natives, &java_natives)
@@ -190,6 +197,8 @@ fn apple_and_android_tier_2b_artifact_jails_enforce_llp_1020() {
         "object-src 'none'",
         "base-uri 'none'",
         "form-action 'none'",
+        "sandbox allow-scripts allow-forms",
+        "delete window.RTCPeerConnection",
         "WKContentWorld.world(",
         "WKScriptMessageHandler",
         "exactArtifactBridge",
@@ -197,7 +206,7 @@ fn apple_and_android_tier_2b_artifact_jails_enforce_llp_1020() {
         "4096",
         "removeScriptMessageHandler",
         "webViewWebContentProcessDidTerminate",
-        "baseURL: nil",
+        "exact:document",
     ] {
         // Match either explicit WKWebsiteDataStore or `.nonPersistent()` syntax.
         if required == "WKWebsiteDataStore" {
@@ -792,7 +801,8 @@ fn native_ui_reconciliation_fixtures_and_optional_device_suites_pass() {
 
     // Opt-in live iOS Simulator UIKit suite (executed on macOS hosts with EXACT_RUN_IOS_UI_TESTS=1).
     if std::env::var("EXACT_RUN_IOS_UI_TESTS").as_deref() == Ok("1") {
-        let udid = std::env::var("EXACT_IOS_SIM_UDID").unwrap_or_else(|_| "booted".into());
+        let udid = std::env::var("EXACT_IOS_SIM_UDID")
+            .expect("set EXACT_IOS_SIM_UDID to a simulator that no other session uses");
         let out_dir = tmp.path().join("ios-ui-tests");
         let bundle = out_dir.join("SduiUiTests.app");
         let bundle_fx = bundle.join("fixtures");

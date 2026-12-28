@@ -20,11 +20,13 @@
 mod account;
 mod actions;
 mod activities;
+mod text_ranges;
 pub use activities::option_type as activity_option_type;
 mod bounds;
 mod calls;
+pub use calls::{resolve_stdlib, BUILTIN_FLAT, BUILTIN_MAP, BUILTIN_SOME};
 mod checks;
-pub use checks::{can_unify, style_value};
+pub use checks::{can_unify, offset_param, style_value, surface_color};
 mod closed;
 pub use closed::page_roots;
 mod collections;
@@ -72,21 +74,24 @@ pub mod routes;
 mod selection;
 mod shadows;
 mod sink;
+pub use sink::TypeError;
 pub(crate) use sink::{err, err_dependent, err_for_type, Sink};
-pub use sink::{TypeError, MAX_REFUSALS};
 mod slots;
 mod static_data;
 mod surface_arguments;
 use surface_arguments::SurfaceArguments;
 mod tagged_enums;
 mod tasks;
-pub use bounds::MAX_TYPE_DEPTH;
+pub use bounds::{free_type_name, MAX_TYPE_DEPTH};
+pub use exact_plan::{SHARE_SEND, TEXT_RANGE};
 pub use holes::HoleInfo;
 pub use payload::{
     handler_accepts, handler_arity, handler_arity_message, handler_parameters, handler_payload,
     handler_signature, is_handler, HANDLERS,
 };
-pub use selection::event_record;
+pub use selection::{
+    defaults_to_empty, event_hands, event_record, optional_field, OPTIONAL_EVENT_FIELDS,
+};
 pub use url::normalize_http_origin;
 /// The strings call and the tables it is checked against (LLP 1060).
 pub mod strings;
@@ -94,6 +99,7 @@ pub mod strings;
 pub mod url;
 mod uses;
 mod vnext;
+pub use vnext::{visit_commands, visit_scoped};
 
 use checks::check_shape_cycles;
 use contract_syntax::{
@@ -189,10 +195,15 @@ pub struct Shapes {
     pub routes: Option<exact_route::Table>,
     /// Declared router slot name (`routes <slot>`), when declared.
     pub route_slot: Option<String>,
+    route_returns: BTreeMap<Span, Ty>,
     /// Split rows in plan order, independent of the position of their parent route.
     pub route_splits: BTreeMap<String, usize>,
     /// Components bound directly to declarative routes (`LLP 1212` D2).
     pub route_components: std::collections::BTreeSet<String>,
+    /// Components that `empty=` names. They read the router and do not assign it.
+    pub route_empties: std::collections::BTreeSet<String>,
+    /// All route occurrences of a screen, when the table includes fragments.
+    pub route_mounts: BTreeMap<String, Vec<usize>>,
     /// Declared typed path parameters `(route_name, param_name) -> kind` (`LLP 1209` D2).
     pub route_param_kinds: BTreeMap<(String, String), contract_syntax::RouteParamKindAst>,
     /// Declared typed query parameters `(route_name, query_name) -> kind` (`LLP 1212` D2).
@@ -201,6 +212,10 @@ pub struct Shapes {
     pub route_tabs: std::collections::BTreeSet<String>,
     /// Root resource slot and record type behind the reserved media name.
     media_viewport: Option<Box<(u32, String)>>,
+    /// The names besides `map`'s and `tagged_enums`' that a new type could not take.
+    taken: std::collections::BTreeSet<String>,
+    /// Each loaded file's own names for others' types ([`File::call_scopes`]).
+    call_scopes: BTreeMap<u32, Vec<(String, String)>>,
     /// Shape name → fields in order.
     pub map: BTreeMap<String, Vec<(String, Ty)>>,
     /// Lazily populated field-name → position index per wide shape (`records::ShapeFieldIndexes`).
@@ -217,8 +232,11 @@ pub struct Shapes {
     /// Validated build-time `data` bindings: name → (resolved type, canonical `Value::to_bytes()`) (`LLP 1234`).
     /// Stored as `Arc<[u8]>` so `Shapes` / `Checked` remain `Send + Sync` across thread boundaries.
     pub static_data: BTreeMap<String, (Ty, Arc<[u8]>)>,
-    /// Calls in prop defaults keep their file scope wherever expansion copies them.
-    default_calls: std::collections::BTreeSet<Span>,
+    /// Calls that name no component's action wherever expansion copies them: those in prop
+    /// defaults, and those another component writes to a standard function the root shadows.
+    unbound_calls: std::collections::BTreeSet<Span>,
+    /// Input reads by the span of the type annotation or substituted string.
+    defaulted_inputs: BTreeMap<Span, Ty>,
     /// Which attribute names set style rows (lowering's table): their
     /// branches may mix a number and a string, one CSS value space.
     pub style_attr: Option<fn(&str) -> bool>,
@@ -255,9 +273,16 @@ pub struct Shapes {
     pub(crate) expanded_comparison: Option<Arc<AtomicBool>>,
     /// Expression spans where a number-carried `Id<T, number>` widens to string.
     pub(crate) id_prints: Arc<std::sync::Mutex<std::collections::BTreeSet<Span>>>,
-    /// Set by a read of `PointerEvent.characterRange` (`selection::drop_unread_character`).
-    pub(crate) reads_character: Arc<AtomicBool>,
+    /// Set by a read of each of `selection::OPTIONAL_EVENT_FIELDS` (`selection::drop_unread_fields`).
+    pub(crate) reads_optional: Arc<[AtomicBool; selection::OPTIONAL_EVENT_FIELDS.len()]>,
+    /// Set where the app names `Picked.relativePath` or takes a folder
+    /// (`selection::drop_unread_fields`).
+    pub(crate) keeps_paths: Arc<AtomicBool>,
+    /// Set by reads of the built-in `ExactTime`'s optional fields; `None` when the app
+    /// declares the record itself.
+    pub(crate) reads_clock: Option<Arc<selection::ClockReads>>,
     track_list_maxima: bool,
+    shadows_array: bool,
     collections: Option<Box<collections::Collections>>,
     /// Declarations refused without stopping the check: each field of an origin
     /// collection's row the origin cannot hold. A full check reports them with its own;
@@ -266,6 +291,23 @@ pub struct Shapes {
 }
 
 impl Shapes {
+    /// Whether a view of this component reads the router by its declared name.
+    pub fn reads_router(&self, component: &str) -> bool {
+        self.route_components.contains(component) || self.route_empties.contains(component)
+    }
+
+    /// Whether a style operand can share an inference result across source locations.
+    /// Calls, field reads and conversions can also record facts at that location.
+    pub fn site_independent(&self, expr: &Expr) -> bool {
+        expr.walk().all(|part| match part {
+            Expr::Number(..) | Expr::Bool(..) | Expr::Unary(..) | Expr::Ternary(..) => true,
+            Expr::Str(_, span) => !self.defaulted_inputs.contains_key(span),
+            Expr::Ident(..) => self.collections.is_none(),
+            Expr::Binary(op, ..) => !matches!(op, BinOp::Eq | BinOp::Ne),
+            _ => false,
+        })
+    }
+
     /// Whether an authored declaration enables tracking list maxima.
     pub fn tracks_list_maxima(&self) -> bool {
         self.track_list_maxima
@@ -281,9 +323,11 @@ impl Shapes {
 
     /// A field's position and borrowed type in a shape.
     pub fn field(&self, shape: &str, name: &str) -> Option<(usize, &Ty)> {
-        if selection::is_character(shape, name) {
-            self.reads_character.store(true, Ordering::Relaxed);
+        if let Some(field) = selection::optional_field(shape, name) {
+            self.reads_optional[field].store(true, Ordering::Relaxed);
         }
+        selection::read_clock(self, shape, name);
+        selection::name_path(self, shape, name);
         records::field(self, shape, name)
     }
 }
@@ -321,6 +365,7 @@ pub enum Ref {
 pub struct Scope {
     // Branches own their stacks, and shared frames remain immutable.
     frames: Vec<Arc<Frame>>,
+    probing: bool,
     // Inside an action's body, where geometry reads are allowed (LLP 1051.000 D2).
     action: bool,
     // The component whose declarations are the bottom frame; empty for a
@@ -331,9 +376,29 @@ pub struct Scope {
     write_ids: Vec<(Span, u32)>,
     action_captures: Option<Arc<[usize]>>,
     paginated: Arc<[u32]>,
+    send_keys: Arc<BTreeMap<usize, Ty>>,
 }
 
 impl Scope {
+    /// A caller that discards error messages can skip spelling searches throughout inference.
+    pub fn for_probe(mut self) -> Self {
+        self.probing = true;
+        self
+    }
+
+    /// Infer for a decision that can use the refusal's kind and location alone.
+    pub fn probe(&self, expr: &Expr, shapes: &Shapes) -> Result<Ty, (&'static str, Span)> {
+        let probe;
+        let scope =
+            if self.probing || matches!(expr, Expr::Number(..) | Expr::Str(..) | Expr::Bool(..)) {
+                self
+            } else {
+                probe = self.clone().for_probe();
+                &probe
+            };
+        infer(expr, scope, shapes).map_err(|e| (e.id, e.span))
+    }
+
     /// The component this scope belongs to, for a refusal that names it.
     pub fn component(&self) -> &str {
         &self.component
@@ -455,6 +520,8 @@ pub struct ComponentTypes {
     pub resources: Vec<Ty>,
     /// Mutation reply types, `T` (the name reads as `option<T>`).
     pub mutations: Vec<Ty>,
+    /// Scalar send keys by mutation index.
+    pub send_keys: Arc<BTreeMap<usize, Ty>>,
     /// Action parameter types, per action.
     pub actions: Vec<Vec<Ty>>,
     /// The data seam's signatures (LLP 1027 D2): for each source name a
@@ -593,7 +660,7 @@ impl Types {
                 ));
             }
         }
-        if self.shapes.route_components.contains(&c.name) {
+        if self.shapes.reads_router(&c.name) {
             if let Some(slot) = &self.shapes.route_slot {
                 if !names.iter().any(|(n, _, _)| n == slot) {
                     names.push((
@@ -615,11 +682,39 @@ impl Types {
             component: Arc::from(c.name.as_str()),
             action_captures: calls::captures(c),
             paginated: pages::indices(c),
+            send_keys: ct.send_keys.clone(),
             ..Scope::default()
         };
         scope.push(names);
         scope
     }
+}
+
+/// `exactGeometry("words", threshold=0.5)`: the share of a row that has to show before
+/// `scroll.visibleKeys` holds its key. Hosts read it from the plan before the first frame, so it
+/// is a literal.
+fn geometry_threshold(arg: &Expr, index: usize) -> Result<Ty, TypeError> {
+    let literal = match arg {
+        Expr::NamedArg(name, value, _) if index == 1 && name == "threshold" => match **value {
+            Expr::Number(share, _) => Some(share),
+            _ => None,
+        },
+        _ => {
+            return err(
+                "type-geometry-argument",
+                "after the element's id, `exactGeometry` takes one more argument, by its name: `threshold=0.5`, the share of a row that has to show before `scroll.visibleKeys` holds its key",
+                arg.span(),
+            )
+        }
+    };
+    if literal.is_some_and(|share| (0.0..=1.0).contains(&share)) {
+        return Ok(Ty::Number);
+    }
+    err(
+        "type-geometry-threshold",
+        "`threshold` is a number from 0 to 1 written in place, such as `threshold=0.5` for half of a row. Without it, any part of a row counts",
+        arg.span(),
+    )
 }
 
 /// A source's argument. The seam's signature (LLP 1027 D2) is built from
@@ -642,6 +737,18 @@ pub(crate) fn source_argument(
             Expr::List(items, _) => items.iter().all(untyped_literal),
             Expr::Some(inner, _) => untyped_literal(inner),
             _ => false,
+        }
+    }
+    if source == "exactGeometry" && index > 0 {
+        return geometry_threshold(arg, index);
+    }
+    if let Expr::NamedArg(_, _, span) = arg {
+        if !shapes.declared_sources.contains_key(source) {
+            return err(
+                "type-named-argument",
+                format!("`{source}` is not a name of this file, and only a module's operation takes named arguments here. If a module of the app declares `{source}`, add it to the names of that module's `use` line, as in `use {source} from \"local/name\"`. A function of the app's own code takes its arguments in order, without names"),
+                *span,
+            );
         }
     }
     let t = infer(arg, scope, shapes)?;
@@ -672,6 +779,11 @@ pub fn ascribe(
     span: Span,
     scope: &Scope,
 ) -> Result<Ty, TypeError> {
+    // Defaults, providers and arguments are checked at their own sites.
+    // Rechecking a read here would report a bad provider as a bad prop too.
+    if let Some(input) = shapes.defaulted_inputs.get(&declared.span()) {
+        return Ok(input.clone());
+    }
     let declared = shapes.resolve(declared)?;
     match fits(&declared, t, expr, scope, shapes) {
         Some(t) => Ok(t),
@@ -684,13 +796,7 @@ pub fn ascribe(
 }
 
 /// `t`, `expr`'s inferred type, as `declared` when it fits.
-pub(crate) fn fits(
-    declared: &Ty,
-    t: &Ty,
-    expr: &Expr,
-    scope: &Scope,
-    shapes: &Shapes,
-) -> Option<Ty> {
+pub fn fits(declared: &Ty, t: &Ty, expr: &Expr, scope: &Scope, shapes: &Shapes) -> Option<Ty> {
     checks::accepts_expr(declared, expr, t, scope, shapes).then(|| {
         if declared.contains_enum() || declared.contains_list_maximum() {
             declared.clone()
@@ -712,6 +818,8 @@ pub fn check_declarations(
         view_events: file.view_events.clone(),
         track_list_maxima: list_maximum::declared_in(file),
         media_viewport: vnext::media_viewport(file),
+        taken: bounds::taken(file),
+        call_scopes: file.call_scopes.clone(),
         ..Shapes::default()
     };
     for c in &file.components {
@@ -730,8 +838,10 @@ pub fn check_declarations(
         .collect();
     routes::declare(file, &mut shapes)?;
     selection::declare(file, &mut shapes);
-    geometry::declare(&mut shapes);
+    geometry::declare(file, &mut shapes);
+    geometry::declare_grapheme(file, &mut shapes);
     decorations::declare(&mut shapes);
+    text_ranges::declare(file, &mut shapes);
     failure::declare(&mut shapes);
     for s in &file.shapes {
         if shapes.map.contains_key(&s.name) {
@@ -767,6 +877,9 @@ pub fn check_declarations(
     // declarations shadow cleanly, and excluded from `shapes.declared` so apps cannot construct
     // fake host records.
     selection::declare_host_shapes(file, &mut shapes);
+    if let Some(routes) = &file.routes {
+        routes::results::declare(file, routes, &mut shapes)?;
+    }
     shapes.measure_shapes();
     for s in &file.shapes {
         shapes.bounded(&Ty::Record(s.name.clone()), s.span)?;
@@ -827,6 +940,13 @@ pub fn check_declarations(
         let ret = shapes.resolve_value_with(&f.ret, || format!("the result of `fn {}`", f.name))?;
         shapes.fns.insert(f.name.clone(), (params, ret));
     }
+    shapes.shadows_array = shapes.data("Array").is_some()
+        || shapes.fns.contains_key("Array")
+        || shapes.tagged_enums.contains_key("Array")
+        || shapes.declared.contains("Array")
+        || file
+            .vnext()
+            .is_some_and(|v| v.enum_vocabs.contains_key("Array"));
     for f in &file.fns {
         let (params, ret) = &shapes.fns[&f.name];
         let mut scope = Scope::default();
@@ -858,8 +978,7 @@ pub fn check(file: &File, style_attr: fn(&str) -> bool) -> Result<Checked<'_>, T
         .map_err(|mut all| all.swap_remove(0))
 }
 
-/// Check a file and report every independent refusal (at most
-/// [`MAX_REFUSALS`]), call sites first; `mapped` retains source provenance.
+/// Check a file and report every independent refusal, call sites first; `mapped` retains source provenance.
 /// `style_attr` says which attribute names set style rows; `strings` are the
 /// app's tables, which `t(...)` is checked against.
 pub fn check_all(
@@ -1012,7 +1131,7 @@ fn check_with_sites(
         }
     }
     sink.surfaces = capture_sites.then(BTreeMap::new);
-    for e in tasks::starts_from_request(&expanded) {
+    for e in tasks::starts_from_request(&called.components, &expanded) {
         sink.push(e);
     }
     // A comparison in the expanded root is judged where it was written.
@@ -1031,7 +1150,8 @@ fn check_with_sites(
     contract_syntax::hygiene(&mut expanded, file);
     let holes = sink.holes;
     if sink.errors.is_empty() {
-        selection::drop_unread_character(&mut types.shapes);
+        selection::drop_unread_fields(&mut types.shapes);
+        selection::drop_unread_clock(&mut types.shapes);
         (
             Ok(Checked {
                 file,

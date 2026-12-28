@@ -3,7 +3,10 @@ package exact.android
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.icu.text.BreakIterator
+import android.os.Build
 import android.text.Layout
+import android.text.Spannable
+import android.text.SpannableString
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextUtils
@@ -35,7 +38,7 @@ object Native {
         insetRight: Float,
         insetBottom: Float,
         insetLeft: Float,
-        dark: Boolean,
+        preferences: WindowPreferences,
         measurer: TextMeasurer,
     ): Long
     @JvmStatic external fun takeKept(handle: Long): ByteArray?
@@ -89,15 +92,17 @@ object Native {
     @JvmStatic external fun invalidateTier2Env(handle: Long): Long
     @JvmStatic external fun setSurfaceRecord(handle: Long, name: String, json: String): Boolean
     @JvmStatic external fun takeSurfaceMessage(handle: Long): Array<String>?
-    @JvmStatic external fun nextDeadline(handle: Long, out2: DoubleArray): Long
+    @JvmStatic external fun nextDeadline(handle: Long, out3: DoubleArray): Long
+    @JvmStatic external fun presentFrames(handle: Long, intervalMs: Double)
     @JvmStatic external fun wakeDeadline(handle: Long, token: Long, loaderNowMs: Long): Int
-    @JvmStatic external fun setClockPaused(handle: Long, paused: Boolean)
     @JvmStatic external fun lastError(handle: Long): String
     @JvmStatic external fun destroy(handle: Long)
 
     @JvmStatic external fun gestureCreate(scaledTouchSlopDp: Double): Long
     @JvmStatic external fun gestureDestroy(handle: Long)
     @JvmStatic external fun gestureRegisterDsl(handle: Long, nodeId: Long, dsl: String, heightHandle: Boolean): Int
+    @JvmStatic external fun gestureRetune(handle: Long, nodeId: Long, from: String, to: String): Boolean
+    @JvmStatic external fun gestureMeasure(handle: Long, nodeId: Long, width: Double)
     @JvmStatic external fun gestureSetBoxStyle(
         handle: Long, nodeId: Long, propCode: Int, x: Double, y: Double, z: Double, w: Double,
         width: Double, height: Double, curve: Int, duration: Double,
@@ -118,12 +123,17 @@ object Native {
     ): Int
     @JvmStatic external fun gestureAdvance(handle: Long, nowS: Double, still: Boolean): Int
     @JvmStatic external fun gestureNextDeadline(handle: Long): Double
-    @JvmStatic external fun gestureDetachNode(handle: Long, nodeId: Long)
-    @JvmStatic external fun gestureSampleTransform(handle: Long, nodeId: Long, nowS: Double, out8: DoubleArray): Boolean
+    @JvmStatic external fun gestureUnregister(handle: Long, nodeId: Long, replacing: Boolean)
+    @JvmStatic external fun gestureSampleTransform(handle: Long, nodeId: Long, nowS: Double, out9: DoubleArray): Boolean
     @JvmStatic external fun gestureHandoffBounds(handle: Long, nodeId: Long, out2: DoubleArray): Boolean
     @JvmStatic external fun gestureTakeHaptics(handle: Long): IntArray?
     @JvmStatic external fun gestureTakeCommits(handle: Long): Array<String>?
-    @JvmStatic external fun gestureObserveStyle(handle: Long, nodeId: Long, propCode: Int, x: Double, y: Double, nowS: Double): Boolean
+    @JvmStatic external fun gestureSetStill(handle: Long, still: Boolean)
+    @JvmStatic external fun gestureSetClocks(handle: Long, nodeId: Long, rows: DoubleArray?, nowS: Double): Boolean
+    @JvmStatic external fun gestureObserveStyle(
+        handle: Long, nodeId: Long, propCode: Int, x: Double, y: Double, z: Double, w: Double,
+        width: Double, height: Double, nowS: Double,
+    ): Boolean
     @JvmStatic external fun gestureSyncReorder(handle: Long, data: ByteArray, nowS: Double): Boolean
     @JvmStatic external fun gestureReorderStepPointer(
         handle: Long,
@@ -163,14 +173,14 @@ object Native {
         insetRight: Float,
         insetBottom: Float,
         insetLeft: Float,
-        dark: Boolean,
+        preferences: WindowPreferences,
         measurer: TextMeasurer,
         waker: AuthFenceWaker,
     ): Long
     @JvmStatic external fun open(handle: Long, url: String, nowMs: Long): Boolean
     @JvmStatic external fun exportNav(handle: Long): ByteArray?
     @JvmStatic external fun restoreNav(handle: Long, bytes: ByteArray): Boolean
-    @JvmStatic external fun syncAuthFence(handle: Long): Boolean
+    @JvmStatic external fun syncAuthFence(handle: Long, loaderNowMs: Long): Boolean
     @JvmStatic external fun takeWindowIntents(handle: Long): Array<String>?
     @JvmStatic external fun setFoldGeometry(
         handle: Long,
@@ -208,15 +218,22 @@ internal inline fun plainLineWidth(
     return ceil(advance(buffer, text.length))
 }
 
-internal fun typefaceKey(fontFamily: Int, weight: Int, italic: Boolean): Long {
-    return ((fontFamily.toLong() and 0xFFFFL) shl 16) or
+/**
+ * The size for a font's `opsz` axis. Only a font of the app gets one, so a generic family keeps one typeface for
+ * every size. In whole pixels, a size that a page animates makes few typefaces.
+ */
+internal fun opticalSize(fontFamily: Int, size: Float): Int = if (fontFamily >= 8) size.roundToInt() else 0
+
+internal fun typefaceKey(fontFamily: Int, weight: Int, italic: Boolean, opticalSize: Int = 0): Long {
+    return (opticalSize.toLong() shl 32) or
+        ((fontFamily.toLong() and 0xFFFFL) shl 16) or
         ((weight.toLong() and 0x7FFFL) shl 1) or
         (if (italic) 1L else 0L)
 }
 
 internal inline fun SceneNode.syncFieldTypeface(previous: Long, apply: (Int, Int, Boolean) -> Unit): Long {
     val weight = if (fontWeight > 0) fontWeight else 400
-    val key = typefaceKey(fontFamily, weight, italic)
+    val key = typefaceKey(fontFamily, weight, italic, opticalSize(fontFamily, fieldFontSize))
     if (previous != key) apply(fontFamily, weight, italic)
     return key
 }
@@ -226,10 +243,10 @@ internal inline fun SceneNode.syncFieldTypeface(previous: Long, apply: (Int, Int
  * Caches Typeface and TextPaint instances per session so repeated measurements avoid allocation.
  */
 open class TextMeasurer(
-    protected val density: Float,
-    private val fonts: ExactFontRegistry? = null,
+    @JvmField internal val density: Float,
+    @JvmField internal val fonts: ExactFontRegistry? = null,
     @JvmField val tier2Shaper: Any? = null,
-) {
+) : LanguageMeasurer() {
     // Separate caches per thread: owner thread calls measure()/paintFor(); UI thread calls drawPaintFor().
     private val typefaces = HashMap<Long, Typeface>(16)
     private class MeasuredPaint(val key: Long, val spacing: Float, val paint: LabelPaint) {
@@ -243,11 +260,14 @@ open class TextMeasurer(
     private val drawTypefaces = HashMap<Long, Typeface>(16)
     private val drawPaints = HashMap<Long, LabelPaint>(64)
 
-    private fun typefaceFor(cache: HashMap<Long, Typeface>, fontFamily: Int, weight: Int, italic: Boolean): Typeface {
+    private fun typefaceFor(
+        cache: HashMap<Long, Typeface>, fontFamily: Int, weight: Int, italic: Boolean, size: Float,
+    ): Typeface {
         val clamped = weight.coerceIn(100, 900)
-        val key = typefaceKey(fontFamily, clamped, italic)
+        val optical = opticalSize(fontFamily, size)
+        val key = typefaceKey(fontFamily, clamped, italic, optical)
         return cache.getOrPut(key) {
-            fonts?.resolveTypeface(fontFamily, clamped, italic)
+            fonts?.resolveTypeface(fontFamily, clamped, italic, optical)
                 ?: Typeface.create(Typeface.SANS_SERIF, clamped, italic)
         }
     }
@@ -268,8 +288,9 @@ open class TextMeasurer(
         LabelPaint(TextPaint.ANTI_ALIAS_FLAG).also {
             it.textSize = size * density
             it.typeface = face
-            if (tabularNums) it.fontFeatureSettings = "tnum"
+            it.fontFeatureSettings = letterFeatures(tabularNums, spacing != 0f)
             if (spacing != 0f) it.letterSpacing = spacing
+            if (TEXT_LANGUAGE) speak(it)
         }
 
     fun paintFor(
@@ -295,7 +316,7 @@ open class TextMeasurer(
         val key = paintKey(size, weight, fontFamily, italic, tabularNums, spacing)
         lastPaint?.let { if (it.key == key && it.spacing == spacing) return it }
         val entry = paints[key]?.takeIf { it.spacing == spacing } ?: run {
-            val face = typefaceFor(typefaces, fontFamily, weight, italic)
+            val face = typefaceFor(typefaces, fontFamily, weight, italic, size)
             val paint = newPaint(size, face, tabularNums, spacing)
             MeasuredPaint(key, spacing, paint).also { paints[key] = it }
         }
@@ -304,6 +325,10 @@ open class TextMeasurer(
     }
 
     fun drawPaintFor(node: SceneNode, argb: Int): LabelPaint {
+        if (TEXT_LANGUAGE) {
+            val measurer = inLanguage(node.language)
+            if (measurer !== this) return measurer.drawPaintFor(node, argb)
+        }
         val size = if (node.fontSize > 0f) node.fontSize else 14f
         val weight = if (node.fontWeight > 0) node.fontWeight else 400
         val spacing = node.letterSpacing / size
@@ -312,13 +337,15 @@ open class TextMeasurer(
         if (TEXT_DECORATION) baseKey = baseKey xor ((node.textFlags and 12).toLong() shl 12)
         val fullKey = baseKey xor (argb.toLong() * 0x9E3779B97F4A7C15UL.toLong())
         drawPaints[fullKey]?.let { if (it.color == argb && it.letterSpacing == spacing) return it }
-        val face = typefaceFor(drawTypefaces, node.fontFamily, weight, node.italic)
+        val face = typefaceFor(drawTypefaces, node.fontFamily, weight, node.italic, size)
         val created = newPaint(size, face, node.tabularNums, spacing)
         if (TEXT_DECORATION) {
             created.isUnderlineText = node.textFlags and 4 != 0
             created.isStrikeThruText = node.textFlags and 8 != 0
         }
         created.color = argb
+        // A colour that a person slides through its range leaves a paint at every step. A layout keeps its own.
+        if (MAX_DIAL_PAINTS > 0 && drawPaints.size == MAX_DIAL_PAINTS) drawPaints.clear()
         drawPaints[fullKey] = created
         return created
     }
@@ -339,13 +366,18 @@ open class TextMeasurer(
     ) {
         val entry = measuredPaint(fontSize, fontWeight, fontFamily, italic, tabularNums, spacingDp)
         val paint = entry.paint
-        val pitch = if (FONT_LINES && lineHeight == 0f) paint.normalLine(density) else lineHeight
+        val line = lineOf(lineHeight)
+        val grows = line == 0f && paint.growsFor(text, fontFamily)
+        val pitch = if (FONT_LINES && line == 0f && !grows) paint.normalLine(density) else line
         val width = offerPx(maxWidth, text, paint)
         if (text.indexOf('\n') < 0) {
-            val natural = plainLineWidth(text, shortLine, paint::measureText) { chars, n ->
-                paint.getRunAdvance(chars, 0, n, 0, n, false, n)
+            // From API 35 a line has no letter spacing at its two ends. Only measureText leaves it out, as drawing does.
+            val natural = if (spacingDp != 0f) paint.measureText(text) else {
+                plainLineWidth(text, shortLine, paint::measureText) { chars, n ->
+                    paint.getRunAdvance(chars, 0, n, 0, n, false, n)
+                }
             }
-            if (natural <= width) {
+            if (natural <= width && !grows) {
                 val fm = entry.metrics
                 singleLineMetrics(natural, fm.ascent, fm.descent, pitch, density, out)
                 if (TEXT_BOX && maxLines < 0) {
@@ -355,7 +387,7 @@ open class TextMeasurer(
                 return
             }
         }
-        measureLines(text, paint, width, pitch, maxLines, out, hang = isMinContent(maxWidth))
+        measureLines(text, paint, width, pitch, maxLines, out, hang = isMinContent(maxWidth), room = lineRoom(lineHeight))
     }
 
     protected fun offerPx(maxWidth: Float, text: CharSequence, paint: TextPaint): Int = when {
@@ -366,10 +398,10 @@ open class TextMeasurer(
 
     /** The narrowest line in which StaticLayout breaks no word. In a narrower one it breaks between any two letters. */
     private fun longestWordPx(text: CharSequence, paint: TextPaint): Int {
-        lineBreaks.setText(text)
+        if (!TEXT_LANGUAGE) lineBreaks.setText(text)
         var widest = 0f
         var start = 0
-        var end = lineBreaks.next()
+        var end = if (TEXT_LANGUAGE) breakAfter(text, paint, 0) else lineBreaks.next()
         while (end != BreakIterator.DONE) {
             // After other text StaticLayout moves a whole URL to the next line, and keeps its scheme with its host.
             if (end == text.length || text[end - 1] !in HYPHENS && !text.startsWith("//", end - 2)) {
@@ -377,51 +409,66 @@ open class TextMeasurer(
                 widest = maxOf(widest, Layout.getDesiredWidth(text, start, ink, paint))
                 start = end
             }
-            end = lineBreaks.next()
+            end = if (TEXT_LANGUAGE) breakAfter(text, paint, end) else lineBreaks.next()
         }
         return ceil(widest).toInt()
     }
 
-    /** The paint whose normal line every line of the text takes, or null for each run's own metrics. */
-    internal open fun linePaint(text: CharSequence, paint: LabelPaint): LabelPaint? = paint
-
     internal fun layout(
         text: CharSequence, paint: TextPaint, widthPx: Int, lineHeight: Float, maxLines: Int,
-        align: Layout.Alignment = Layout.Alignment.ALIGN_NORMAL, ellipsize: Boolean = maxLines > 1,
-        linePaint: TextPaint = paint,
+        align: Layout.Alignment = Layout.Alignment.ALIGN_NORMAL, ellipsize: Boolean = maxLines > 0,
+        cut: TextUtils.TruncateAt = TextUtils.TruncateAt.END, room: Float = 0f, wraps: Boolean = true,
     ): StaticLayout {
-        val builder = StaticLayout.Builder.obtain(text, 0, text.length, paint, widthPx.coerceAtLeast(1))
+        val natural = lineHeight == 0f
+        val lines = if (FONT_LINES && natural && text is String && paint.hasLineGap) SpannableString(text) else text
+        if ((FONT_LINES || INLINE_PARAGRAPHS) && natural && lines is Spannable) {
+            // An ellipsis puts all of the text that is left in the last line. Only the words that wrap into it
+            // make its height. A line that cannot wrap counts all of its text.
+            val cuts = wraps && ellipsize && maxLines > 0 && widthPx < Int.MAX_VALUE
+            fun whole(height: Float) = layout(text, paint, widthPx, height, maxLines, align, ellipsize = false)
+            val placed = placeLines(lines, paint, density) {
+                if (!cuts) return@placeLines text.length
+                val shown = whole(-1f)
+                shown.getLineEnd(minOf(maxLines, shown.lineCount) - 1)
+            }
+            if (!placed && cuts && lines.mixesHeights(paint)) lines.keepLastLine(whole(0f), maxLines - 1)
+        }
+        val builder = StaticLayout.Builder.obtain(lines, 0, lines.length, paint, widthPx.coerceAtLeast(1))
             .setAlignment(align)
             .setIncludePad(false)
+            .setUseLineSpacingFromFallbacks(natural)
         if (maxLines > 0) {
             builder.setMaxLines(maxLines)
-            if (ellipsize) builder.setEllipsize(TextUtils.TruncateAt.END)
+            if (ellipsize) builder.setEllipsize(cut)
         }
+        var spacing = if (LINE_ROOM) roomPx(room, density) else 0
         if (lineHeight.isFinite() && lineHeight > 0f) {
             val pitch = (lineHeight * density).roundToInt()
-            val natural = linePaint.layoutAdvancePx(pitch)
-            if (natural > 0) builder.setLineSpacing((pitch - natural).toFloat(), 1f)
+            val advance = paint.layoutAdvancePx(pitch)
+            if (advance > 0) spacing += pitch - advance
         }
+        if (spacing != 0) builder.setLineSpacing(spacing.toFloat(), 1f)
         return builder.build()
     }
 
     protected fun measureLines(
         content: CharSequence, paint: TextPaint, widthPx: Int, lineHeight: Float, maxLines: Int, out: FloatArray,
-        linePaint: TextPaint = paint, hang: Boolean = false,
+        hang: Boolean = false, room: Float = 0f,
     ) {
         val fm = paint.fontMetrics
         // JNI uses the sign bit of the line limit to request an alphabetic end edge.
         val limit = if (TEXT_BOX) maxLines and Int.MAX_VALUE else maxLines
-        val layout = layout(content, paint, widthPx, lineHeight, limit, linePaint = linePaint)
+        val layout = layout(content, paint, widthPx, lineHeight, limit, room = room)
         var widest = 0f
         for (i in 0 until layout.lineCount) {
             widest = maxOf(widest, if (hang) layout.getLineMax(i) else layout.getLineWidth(i))
         }
+        val rooms = if (LINE_ROOM) (layout.lineCount - 1).coerceAtLeast(0) else 0
         val firstBaseline = if (layout.lineCount > 0) layout.getLineBaseline(0) else 0
         multilineMetrics(
             widest,
-            layout.height,
-            layout.spacingAdd,
+            layout.height - rooms * roomPx(room, density),
+            layout.spacingAdd - roomPx(room, density),
             layout.lineCount,
             firstBaseline,
             fm.ascent,
@@ -431,11 +478,17 @@ open class TextMeasurer(
             density,
             out,
         )
+        if (FONT_LINES && lineHeight == 0f) layout.placedLines()?.let {
+            out[1] = it.bottom.toFloat()
+            out[2] = it.baseline.toFloat()
+        }
         if (TEXT_BOX && maxLines < 0 && layout.lineCount > 0) {
             // A paragraph of several runs draws without the shift.
             val shift = if (content is android.text.Spanned) 0f else lineLeadingShiftPx(fm.ascent, fm.descent, lineHeight * density)
             out[1] = (layout.getLineBaseline(layout.lineCount - 1) + shift) / density
             out[2] = clampBaseline((firstBaseline + shift) / density, out[1])
+        } else if (LINE_ROOM) {
+            out[1] += rooms * room
         }
     }
 }
@@ -445,6 +498,30 @@ internal fun isMinContent(maxWidth: Float) = maxWidth.toRawBits() == Int.MIN_VAL
 
 /** StaticLayout takes the break after one of these for hyphenation, which is off. */
 private const val HYPHENS = "-\u00AD\u058A\u05BE\u1400\u2010\u2013\u2027\u2E17\u2E40"
+
+/** The whole pixels of [room]. Rounding up would push the last line out of a box with the exact room. */
+internal fun roomPx(room: Float, density: Float): Int = (room * density).toInt()
+
+/**
+ * Whether a line of [text] is higher than the font of this paint, because another font has some of its glyphs.
+ * Before Android 13 only a layout knows. The system sans face covers Latin-1 and common punctuation,
+ * and a font with its own line gap keeps its own height on those releases.
+ */
+internal fun LabelPaint.growsFor(text: String, family: Int): Boolean {
+    if (text.all { it <= '~' }) return false
+    if (Build.VERSION.SDK_INT >= 33) return tallGlyphs(text, 0, text.length) != null
+    if (FONT_LINES && hasLineGap) return false
+    return family != 0 || text.any { it > '\u00ff' && it !in '\u2010'..'\u201f' }
+}
+
+/** The ascent and descent that glyphs of other fonts need in a range of [text], if one is taller than the font's own. */
+internal fun Paint.tallGlyphs(text: CharSequence, start: Int, end: Int): Paint.FontMetricsInt? {
+    if (Build.VERSION.SDK_INT < 33 || (start until end).all { text[it] <= '~' }) return null
+    val own = fontMetricsInt
+    val all = Paint.FontMetricsInt()
+    getFontMetricsInt(text, start, end - start, start, end - start, false, all)
+    return all.takeIf { it.ascent < own.ascent || it.descent > own.descent }
+}
 
 internal fun TextPaint.layoutAdvancePx(pitch: Int): Int {
     val metrics = Paint.FontMetricsInt()

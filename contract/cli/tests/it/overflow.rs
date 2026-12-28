@@ -67,6 +67,62 @@ component Panel(policy: enum<"auto", "hidden">):
     }
 }
 
+#[test]
+fn a_box_whose_tag_only_adds_a_role_scrolls() {
+    for tag in [
+        "main",
+        "header",
+        "nav",
+        "section",
+        "footer",
+        "article",
+        "aside",
+        "blockquote",
+        "fieldset",
+        "ul",
+        "ol",
+        "li",
+    ] {
+        for (host, axis) in [("ios", "y"), ("macos", "y"), ("android", "y"), ("ios", "x")] {
+            let plan = native(
+                &format!("component App:\n  view:\n    {tag} height=40 overflow-{axis}=\"auto\":\n      view height=80 flex-shrink=0\n"),
+                host,
+            );
+            let kind = plan.node(NodesId(0)).node_type;
+            assert_eq!(kind, NodeType::ScrollView as u8, "{tag} {host} {axis}");
+        }
+    }
+    assert_root_view(r#"dialog height=40 overflow-y="auto""#, "ios");
+    assert_root_view(
+        "details height=40 overflow-y=\"auto\":\n      summary \"More\"",
+        "ios",
+    );
+}
+
+/// A native scroller stands in the flow of its parent, so a popover with a ratio is not made one.
+#[test]
+fn a_popover_with_a_ratio_takes_no_room_and_shows_its_last_child() {
+    for host in ["ios", "macos", "android"] {
+        let plan = native(
+            "component App:
+  view:
+    column:
+      column id=\"panel\" popover=\"manual\" width=240 aspect-ratio=\"2\" testId=\"panel\":
+        view height=200 flex-shrink=0
+      view height=10 testId=\"after\"
+",
+            host,
+        );
+        let (snapshot, scene) = crate::exact_runner::first_scene(plan, 390., 844.);
+        let node = |name| {
+            let id = snapshot.find_by_test_id(name).unwrap();
+            scene.item(id).unwrap().node
+        };
+        assert_eq!(node("panel").height, 200., "{host}");
+        assert_eq!(node("after").y, 0., "{host}");
+    }
+}
+
 fn assert_root_view(body: &str, host: &str) {
     let plan = native(&format!("component App:\n  view:\n    {body}\n"), host);
     let root = plan.node(NodesId(0));

@@ -23,6 +23,7 @@ pub(super) fn place_simple_abs_children(
     content: &mut ScrollContent,
     scroll_port: Option<LayoutRect>,
     ctx: &StepContext<'_>,
+    depth: u8,
     cold: &mut ColdContext<'_>,
     budget: &mut Budget,
 ) -> Option<()> {
@@ -69,21 +70,31 @@ pub(super) fn place_simple_abs_children(
         abs_idx += 1;
         let (cid, child_run, in_slot, child) = if !cinfo.children.is_empty() {
             let is_grid = matches!(cs.display, Display::Grid | Display::GridLanes);
-            // An automatic width with an automatic inset shrinks to fit the content.
-            if abs.shrinks || cinfo.has_leaf || (is_grid && !non_scrolling_overflow(cs)) {
+            if cinfo.has_leaf || (is_grid && !non_scrolling_overflow(cs)) {
                 return None;
             }
+            // An automatic width with an automatic inset shrinks to fit the content.
+            if abs.shrinks {
+                cold.shrink_absolute(ctx, (ch, &cinfo), abs, depth, budget)?;
+            }
             let prev_slot = prev.map(|pf| (pf, slot));
-            let (cid, child_run, in_slot) =
-                cold.layout_child(ctx, (ch, &cinfo), abs.space, prev_slot, None, budget)?;
+            let asked = (ch, &cinfo);
+            let (cid, child_run, in_slot) = match cold
+                .reuse_child(ctx, prev_slot, asked, &abs.space)
+            {
+                Ok((cid, in_slot)) => (cid, 0, in_slot),
+                Err(earlier) => {
+                    let solved = cold.ask_child(ctx, asked, abs.space, earlier, depth, budget);
+                    let (cid, run) = cold.or_general(asked, &abs.space, solved, depth, budget)?;
+                    (cid, run, false)
+                }
+            };
             (cid, child_run, in_slot, ctx.arena.read_child(cid, cs)?)
         } else {
             if abs.shrinks && sized_by_tracks(cs)[0]
                 || tree.text_style(ch).properties.is_some()
                 || cinfo.has_leaf
-                    && (!allow_leaf
-                        || cs.leaf_sizing.is_replaced()
-                        || matches!(cs.leaf_sizing, LeafSizing::Block { .. }))
+                    && (!allow_leaf || matches!(cs.leaf_sizing, LeafSizing::Block { .. }))
             {
                 return None;
             }

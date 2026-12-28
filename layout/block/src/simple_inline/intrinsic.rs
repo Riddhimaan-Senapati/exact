@@ -1,21 +1,23 @@
 //! Synchronous cold `QuestionKind::Intrinsic` fast path for plain horizontal blocks.
 use super::super::geometry::*;
-use super::MAX_BLOCK_INLINE_DEPTH;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
 use exact_layout::*;
 
+/// Like the other solvers' answers, one not over `enough` may hold more than the exact
+/// min-content width.
 #[inline(never)]
 pub(super) fn try_answer_cold_block_intrinsic(
     node: NodeKey,
     inp: &IntrinsicInput,
+    enough: LayoutUnit,
     ctx: &StepContext<'_>,
     cold: &mut ColdContext<'_>,
     budget: &mut Budget,
     depth: u8,
 ) -> Option<MinMaxSizes> {
-    if depth >= MAX_BLOCK_INLINE_DEPTH {
+    if depth >= cold.depth() {
         return None;
     }
     if budget.remaining < (u32::from(depth) + 1) * 8 {
@@ -34,15 +36,16 @@ pub(super) fn try_answer_cold_block_intrinsic(
     let tree = ctx.tree;
     let info = tree.node_info(node);
     let s = info.style;
+    let bounded = s.has_intrinsic_bounds(0) && !inp.ignore_inline_bounds;
     if s.display != Display::Block
         || s.writing != Writing::default()
         || s.block.is_some()
-        || s.aspect_ratio.is_some()
-        || s.uses_intrinsic_keyword(0)
+        || s.uses_ratio()
+        || bounded && inp.max_content_only && s.enough_for_bounds() != LayoutUnit::MAX
+        || s.size[0].is_intrinsic_keyword() && !s.fits_content()
         || info.has_text
         || info.has_leaf
         || info.deps.nan_lengths != 0
-        || info.deps.viewport != 0
         || tree.text_style(node).properties.is_some()
     {
         return None;
@@ -79,6 +82,11 @@ pub(super) fn try_answer_cold_block_intrinsic(
         env: sp.env,
         ..Default::default()
     };
+    let enough = if bounded {
+        s.enough_for_bounds()
+    } else {
+        enough
+    };
     let allow_leaf = cold.has_builtin_leaf();
     let mut intrinsics = MinMaxSizes::default();
     let mut visited = 0u32;
@@ -99,20 +107,23 @@ pub(super) fn try_answer_cold_block_intrinsic(
             || cs.writing != Writing::default()
             || cs.part == Some(BoxPart::RenderedLegend)
             || cs.display == Display::Table
-            || cs.uses_intrinsic_keyword(0)
-            || cs.leaf_sizing.is_replaced()
+            || cs.has_intrinsic_bounds(0) && cinfo.children.is_empty()
+            || cs.size[0].is_intrinsic_keyword()
+                && (cinfo.children.is_empty() || !cs.fits_content())
+            || cs.leaf_sizing.is_replaced() && !cs.has_given_sizes()
             || cinfo.has_text
             || cinfo.deps.nan_lengths != 0
-            || cinfo.deps.viewport != 0
         {
             return None;
         }
         let m = sides(cs.margin, metrics.inner(0), calc).ok()?;
+        let margins = m.left + m.right;
+        let enough = enough - metrics.edges[0] - margins;
         let cm = Metrics::new(cs, &child_max_sp, calc).ok()?;
         let contribution = if cinfo.children.is_empty() {
             if cinfo.has_leaf {
                 if !allow_leaf
-                    || cs.aspect_ratio.is_some()
+                    || cs.uses_ratio()
                     || matches!(cs.leaf_sizing, LeafSizing::Block { .. })
                     || tree.text_style(ch).properties.is_some()
                 {
@@ -122,35 +133,31 @@ pub(super) fn try_answer_cold_block_intrinsic(
                     MinMaxSizes::fixed(w)
                 } else {
                     let src = tree.leaf_source(ch).flatten()?;
-                    if inp.max_content_only && src.natural_block_is_final() {
-                        let (_, max_w, _, _) =
-                            measure_leaf_natural(tree, ch, src.as_ref(), sp.env, cold.leaf_memos)
-                                .ok()??;
-                        cm.inline_contribution(MinMaxSizes {
-                            min_content: Z,
-                            max_content: max_w,
-                        })
+                    let (src, memos) = (src.as_ref(), &mut *cold.leaf_memos);
+                    let (min_w, max_w) = if enough >= Z && src.natural_block_is_final() {
+                        let widest = cm.inline_contribution(MinMaxSizes::fixed(LayoutUnit::MAX));
+                        let enough = if widest.min_content <= enough {
+                            LayoutUnit::MAX
+                        } else {
+                            enough - cm.edges[0]
+                        };
+                        measure_leaf_over(tree, ch, src, sp.env, enough, memos)?
                     } else {
-                        let (min_w, max_w, _, _) = measure_leaf_cached(
-                            tree,
-                            ch,
-                            src.as_ref(),
-                            sp.env,
-                            [None, None],
-                            cold.leaf_memos,
-                        )?;
-                        cm.inline_contribution(MinMaxSizes {
-                            min_content: min_w,
-                            max_content: max_w,
-                        })
-                    }
+                        let measured =
+                            measure_leaf_cached(tree, ch, src, sp.env, [None, None], memos)?;
+                        (measured.0, measured.1)
+                    };
+                    cm.inline_contribution(MinMaxSizes {
+                        min_content: if inp.max_content_only { Z } else { min_w },
+                        max_content: max_w,
+                    })
                 }
             } else {
                 if !matches!(
                     cs.display,
                     Display::Block | Display::Flex | Display::Grid | Display::GridLanes
                 ) || sized_by_tracks(cs)[0]
-                    || cs.aspect_ratio.is_some()
+                    || cs.uses_ratio()
                     || cs.block.is_some()
                     || tree.text_style(ch).properties.is_some()
                 {
@@ -162,36 +169,65 @@ pub(super) fn try_answer_cold_block_intrinsic(
             if cinfo.has_leaf {
                 return None;
             }
+            let bounded = cs.has_intrinsic_bounds(0);
+            // At `max-content` its minimum is that width too.
+            let widest = if bounded {
+                cs.enough_for_bounds() == LayoutUnit::MAX
+            } else {
+                cs.size[0] == LengthValue::Keyword(SizeKeyword::MaxContent)
+            };
+            let enough = match widest {
+                true => LayoutUnit::MAX,
+                false if bounded => LayoutUnit::MIN,
+                false => enough,
+            };
+            let widest = widest || inp.max_content_only && !bounded;
             let child_inp = IntrinsicInput {
                 percent_basis: child_ask_sp
                     .normalize_for(cinfo.deps, cinfo.hints)
                     .percent_basis,
-                max_content_only: inp.max_content_only,
-                ..child_ask_sp.intrinsic_input(cinfo.epoch)
+                max_content_only: widest,
+                ..child_ask_sp.intrinsic_input(cinfo.epoch, inp.height_known.inside(s, calc))
             };
-            let v = match cs.display {
-                Display::Block => {
-                    try_answer_cold_block_intrinsic(ch, &child_inp, ctx, cold, budget, depth + 1)?
-                }
-                Display::Flex | Display::Grid | Display::GridLanes => {
-                    let solver = cs.display.child_solver();
-                    if !cold.has_builtin(solver) {
-                        return None;
-                    }
-                    let qk = QuestionKind::Intrinsic(child_inp);
-                    match cold.try_answer(solver, &qk, &ctx.cold_child(ch), None, depth, budget)? {
-                        Ok(FrameAnswer::Intrinsic(v)) => v,
-                        _ => return None,
-                    }
-                }
-                _ => return None,
+            let mut find = |cold: &mut ColdContext<'_>| match cs.display {
+                Display::Block => try_answer_cold_block_intrinsic(
+                    ch,
+                    &child_inp,
+                    enough,
+                    ctx,
+                    cold,
+                    budget,
+                    depth + 1,
+                ),
+                Display::Flex | Display::Grid | Display::GridLanes => cold.try_widths(
+                    cs.display,
+                    child_inp,
+                    enough,
+                    &ctx.cold_child(ch),
+                    depth,
+                    budget,
+                ),
+                _ => None,
             };
-            cm.inline_contribution(MinMaxSizes {
+            let v = if child_inp.percent_basis == [None; 2] && cold.edits() {
+                cold.kept_widths(ch, enough, widest, find)?
+            } else {
+                match find(cold)? {
+                    sizes if widest => MinMaxSizes::fixed(sizes.max_content),
+                    sizes => sizes,
+                }
+            };
+            let content = MinMaxSizes {
                 min_content: v.min_content - cm.edges[0],
                 max_content: v.max_content - cm.edges[0],
-            })
+            };
+            if bounded {
+                cm.inline_contribution_for(cs, &child_max_sp, calc, content)
+                    .ok()?
+            } else {
+                cm.inline_contribution(content)
+            }
         };
-        let margins = m.left + m.right;
         intrinsics.min_content = intrinsics
             .min_content
             .max(contribution.min_content + margins);

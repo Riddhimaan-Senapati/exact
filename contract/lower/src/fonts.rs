@@ -199,11 +199,16 @@ impl Lowerer<'_> {
                     let tenths = |p: f32| (p * 10.0).round().clamp(1.0, u16::MAX as f32) as u16;
                     [tenths(low), tenths(high)]
                 });
+                // A host sets whole pixels, and a font engine keeps them within the file's range.
+                let optical = axes.opsz.map_or([0, 0], |[low, high]| {
+                    [low.floor() as u16, high.ceil() as u16]
+                });
                 faces.push(exact_plan::builder::Face {
                     source: face.source.as_str(),
                     weight,
                     stretch,
                     italic: face.italic,
+                    optical,
                 });
                 variable.push(axes.wght.is_some());
             }
@@ -254,7 +259,14 @@ impl Lowerer<'_> {
             self.replace_arms(&mut value)?;
             return self.expr_code(&value, scope, locals);
         }
-        let (code, ty) = self.typed_code(&value, scope, locals)?;
+        let (code, mut ty) = self.typed_code(&value, scope, locals)?;
+        // The arm of an absent family has no type of its own.
+        if matches!(
+            value,
+            Expr::Match { .. } | Expr::Let { .. } | Expr::Ternary(..)
+        ) {
+            ty = contract_types::style_value(&value, scope, &self.types.shapes).unwrap_or(ty);
+        }
         if !ty.is_string() && !matches!(&ty, Ty::Option(inner) if inner.is_string()) {
             return err("lower-attr-type", "`font-family` needs a string", a.span);
         }

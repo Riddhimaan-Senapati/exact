@@ -4,12 +4,16 @@ use records::origin::EditLink;
 
 /// Whether launch needs a wall time or a device locale.
 pub fn reads_wall_clock(opened: &CollectionPlan) -> bool {
-    exact_origin_state::time::reads_wall_clock(opened.plan())
+    plan_reads_wall_clock(opened.plan())
 }
 
-/// Whether the origin's executable code units read the elapsed clock.
-pub fn reads_elapsed_clock(opened: &CollectionPlan) -> bool {
-    use exact_plan::units::Units;
+/// A presentation can read the date without an app resource.
+pub fn plan_reads_wall_clock(plan: &Plan) -> bool {
+    exact_origin_state::time::reads_wall_clock(plan) || exact_core_plan::shows_time(plan)
+}
+
+/// Whether any executable unit, including a collection write argument, reads elapsed time.
+pub fn reads_elapsed_clock(opened: &impl exact_plan::units::Units) -> bool {
     use exact_plan::Stdlib;
     let plan = opened.plan();
     let mut clock = false;

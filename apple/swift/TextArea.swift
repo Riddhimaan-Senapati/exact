@@ -1,5 +1,9 @@
 import UIKit
 
+@inline(__always) private func syncKeyboardAccessory(_: some UITextView, reset: Bool) -> Bool {
+  false
+}
+
 @inline(__always) private func syncTextAreaDismissal(_: some UITextView, reset: Bool) {}
 
 @inline(__always) private func layoutTextMaterial<T: UIView>(_: T) {}
@@ -79,6 +83,7 @@ class SceneTextArea: UITextView, TextInputView {
   func textInputResetRecycled() {
     editingActive = false
     sceneTraits = []
+    _ = syncKeyboardAccessory(self, reset: true)
     syncTextAreaDismissal(self, reset: true)
     isEditable = true
     isUserInteractionEnabled = true
@@ -130,7 +135,8 @@ class SceneTextArea: UITextView, TextInputView {
       cap, inputView, kb, ret, content
     )
     (autocorrectionType, spellCheckingType, isSecureTextEntry) = (corr, spell, secure)
-    return changed
+    let accessoryChanged = syncKeyboardAccessory(self, reset: false)
+    return changed || (accessoryChanged && isFirstResponder)
   }
 
   func textInputApplyEnabled(_ enabled: Bool, editable: Bool, readonly: Bool) {
@@ -143,6 +149,11 @@ class SceneTextArea: UITextView, TextInputView {
 }
 
 @inline(__always) private func textAreaEdited<T>(_: T) {}
+@inline(__always) private func placeSelection<T>(_: T) -> Bool { false }
+@inline(__always) private func replaceVerticalBreaks<T>(_: T, _: NSRange, _: String) -> Bool {
+  false
+}
+@inline(__always) private func editWhole<T>(_: T, _: NSRange, _: String) -> Bool { false }
 
 extension SessionView: UITextViewDelegate {
   func installTextArea(_ area: SceneTextArea) { area.delegate = self }
@@ -150,11 +161,14 @@ extension SessionView: UITextViewDelegate {
     _ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String
   ) -> Bool {
     guard let area = textView as? SceneTextArea else { return false }
-    return textInputPermitsEdit(area, replacing: (range, text))
+    return !replaceVerticalBreaks(area, range, text) && !editWhole(area, range, text)
+      && textInputPermitsEdit(area, replacing: (range, text))
   }
+  @inline(__always) private func beginKeyboardActions<T>(_ input: T) {}
   func textViewDidBeginEditing(_ textView: UITextView) {
     guard let area = textView as? SceneTextArea else { return }
     area.setEditingActive(true)
+    beginKeyboardActions(area as UIView)
     textInputDidBegin(area)
   }
   func textViewDidChange(_ textView: UITextView) {
@@ -165,13 +179,14 @@ extension SessionView: UITextViewDelegate {
     if listensToFieldEdits() { textInputDidEdit(area) }
   }
   func textViewDidChangeSelection(_ textView: UITextView) {
-    guard let area = textView as? SceneTextArea else { return }
+    guard let area = textView as? SceneTextArea, !placeSelection(area) else { return }
     textInputDidChangeSelection(area)
     textAreaSelections.observe(area)
   }
   func textViewDidEndEditing(_ textView: UITextView) {
     guard let area = textView as? SceneTextArea else { return }
     area.setEditingActive(false)
+    endEditorActions(area as UIView)
     textInputDidEnd(area)
   }
 }

@@ -45,8 +45,9 @@ inductive CNode where
   | children (id : Nat)
   deriving Repr, Inhabited
 
-/-- A component. Children may hold device-fact resources; only the root
-holds other resources, mutations and tasks. -/
+/-- A component. The root's resources, mutations and tasks have a meaning, and so do
+a child's device-fact resources. A program whose child has mutations or tasks is
+outside the semantics (`CProgram.childWork`). -/
 structure CComponent where
   name : String
   props : List PropDecl := []
@@ -99,6 +100,10 @@ structure CProgram where
   format : Option String := .none
   deriving Repr, Inhabited
 
+/-- Whether a component under the root declares mutations or tasks. -/
+def CProgram.childWork (p : CProgram) : Bool :=
+  p.components.any fun c => !c.mutations.isEmpty || !c.tasks.isEmpty
+
 /-- Root resources followed by every child's device facts in declaration
 order, including unused components (`inline.rs` `expand`). The emitter's
 synthetic placeholder rows come after all authored resources. -/
@@ -125,8 +130,8 @@ def CProgram.component? (p : CProgram) (name : String) : Option CComponent :=
 /-- The commands the host performs (`contract_syntax::HOST_COMMANDS`): a
 statement naming one is never a call. -/
 def hostCommands : List String :=
-  ["blur", "copyText", "deliveryActivate", "deliveryCheck", "focus", "format", "haptic", "openURL",
-   "reload", "selectText", "setSelectionRange", "setScheme", "showPicker", "share", "saveFile",
+  ["blur", "canOpenURL", "copyText", "deliveryActivate", "deliveryCheck", "focus", "format", "haptic", "openURL",
+   "reload", "selectText", "setSelectionRange", "setScheme", "showPicker", "share", "showFile", "saveFile",
    "showOpenFilePicker", "showDirectoryPicker", "showSaveFilePicker", "requestPermission", "scrollIntoView", "postMessage", "preventDefault", "stopPropagation",
    "close", "playSound", "playSounds", "stopSounds", "setSounds", "requestMIDIAccess", "sendMIDI"]
 

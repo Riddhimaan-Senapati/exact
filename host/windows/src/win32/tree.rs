@@ -3,7 +3,7 @@
 //! Every call here arrives on the window's thread. An action goes through the
 //! window's queue, as a press does.
 use super::{Message, Port, Sender, Targets};
-use crate::tree::{Action, Element, Id, Kind, Tree, Watch};
+use crate::tree::{Action, Element, Id, Kind, Movement, Scroll, Tree, Watch};
 use exact_scene::state;
 use std::{cell::RefCell, ptr::null_mut, sync::Arc};
 use windows::Win32::{
@@ -69,6 +69,7 @@ pub(super) fn handle(port: &Port, message: u32, w: usize, l: isize) -> Option<is
                         targets: port.targets.clone(),
                         tx: RefCell::new(Some(port.tx.clone())),
                         previous: Default::default(),
+                        exposed: RefCell::default(),
                         editor: RefCell::default(),
                     });
                     let simple = root.to_interface::<IRawElementProviderSimple>();
@@ -127,6 +128,8 @@ struct Root {
     /// None once the window has gone.
     tx: RefCell<Option<Sender<Message>>>,
     previous: RefCell<Arc<Tree>>,
+    /// Openings that have appeared in the accessible tree, including those now covered.
+    exposed: RefCell<std::collections::HashSet<Id>>,
     editor: RefCell<Option<Editor>>,
 }
 
@@ -139,12 +142,15 @@ struct Root {
     IExpandCollapseProvider,
     IValueProvider,
     IRangeValueProvider,
+    IScrollProvider,
     IScrollItemProvider,
+    IWindowProvider,
     Agile = false
 )]
 struct Node {
     root: ComObject<Root>,
     id: Id,
+    closing: bool,
 }
 
 /// The window over the focused field.
@@ -207,7 +213,11 @@ impl Root_Impl {
     fn node(&self, element: Option<&Element>) -> Result<ComObject<Node>> {
         let id = element.ok_or_else(Error::empty)?.id;
         let root = self.to_object();
-        Ok(ComObject::new(Node { root, id }))
+        Ok(ComObject::new(Node {
+            root,
+            id,
+            closing: false,
+        }))
     }
 
     fn fragment(&self, element: Option<&Element>) -> Result<IRawElementProviderFragment> {
@@ -281,14 +291,17 @@ impl IRawElementProviderFragmentRoot_Impl for Root_Impl {
     }
 }
 
-/// A client that finds the editor's window gets the field in the tree.
+/// A client that finds the editor's window gets the field in the tree. The window of an `iframe`
+/// needs this too: without it, that window is also the page's sibling, and the tree has no end.
 impl IRawElementProviderHwndOverride_Impl for Root_Impl {
     fn GetOverrideProviderForHwnd(&self, hwnd: HWND) -> Result<IRawElementProviderSimple> {
         let tree = self.tree()?;
         let editor = self.editor.borrow().clone().filter(|e| e.window == hwnd);
         let node = editor.map(|e| e.node);
-        let field = tree.items.iter().find(|e| Some(e.id.node) == node);
-        Ok(self.node(field)?.to_interface())
+        #[cfg(feature = "web")]
+        let node = node.or_else(|| super::frames::node(self.hwnd, hwnd));
+        let element = tree.items.iter().find(|e| Some(e.id.node) == node);
+        Ok(self.node(element)?.to_interface())
     }
 }
 
@@ -325,6 +338,14 @@ impl Node {
         (editor.node == self.id.node).then_some(editor)
     }
 
+    fn range(&self, part: usize) -> Result<f64> {
+        match self.read(|e, _| (e.kind, e.range))? {
+            (_, None) => Err(retired()),
+            (Kind::Progress, _) if part >= 3 => Ok(f64::NAN),
+            (_, Some(values)) => Ok(values[part]),
+        }
+    }
+
     fn state(&self, bits: u32) -> Result<bool> {
         self.read(|e, _| e.state & bits != 0)
     }
@@ -341,12 +362,18 @@ impl Node_Impl {
 
 impl IRawElementProviderSimple_Impl for Node_Impl {
     fn ProviderOptions(&self) -> Result<ProviderOptions> {
-        Ok(options())
+        // The place of an `iframe` is that of its element, and not that of its window. Without
+        // this, UI Automation goes from one to the other without end and keeps this thread busy.
+        let page = self.read(|e, _| e.kind == Kind::Page);
+        Ok(match page {
+            Ok(true) => options() | ProviderOptions_OverrideProvider,
+            _ => options(),
+        })
     }
 
     #[allow(non_upper_case_globals)]
     fn GetPatternProvider(&self, id: UIA_PATTERN_ID) -> Result<IUnknown> {
-        let (kind, bits) = self.read(|e, _| (e.kind, e.state))?;
+        let (kind, bits, ranged) = self.read(|e, _| (e.kind, e.state, e.range.is_some()))?;
         let folds = bits & (state::EXPANDED | state::COLLAPSED) != 0;
         match (id, kind) {
             // The editor knows the caret, the selection and the composition.
@@ -355,20 +382,23 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
                 unsafe { text.ok_or_else(Error::empty)?.GetPatternProvider(id) }
             }
             (UIA_InvokePatternId, Kind::Button | Kind::Link) => self.pattern::<IInvokeProvider>(),
+            (UIA_WindowPatternId, Kind::Dialog) if self.id.opening != 0 => {
+                self.pattern::<IWindowProvider>()
+            }
             (UIA_TogglePatternId, Kind::Toggle) => self.pattern::<IToggleProvider>(),
             (UIA_SelectionItemPatternId, Kind::Tab | Kind::Radio) => {
                 self.pattern::<ISelectionItemProvider>()
             }
-            (UIA_ExpandCollapsePatternId, Kind::Choice) => {
-                self.pattern::<IExpandCollapseProvider>()
-            }
-            (UIA_ExpandCollapsePatternId, kind) if folds && kind.presses() => {
+            (UIA_ExpandCollapsePatternId, _) if kind == Kind::Choice || folds && kind.presses() => {
                 self.pattern::<IExpandCollapseProvider>()
             }
             (UIA_ValuePatternId, Kind::Field { secure: false } | Kind::Choice) => {
                 self.pattern::<IValueProvider>()
             }
-            (UIA_RangeValuePatternId, Kind::Slider) => self.pattern::<IRangeValueProvider>(),
+            (UIA_RangeValuePatternId, _) if ranged => self.pattern::<IRangeValueProvider>(),
+            (UIA_ScrollPatternId, _) if self.read(|e, _| e.scroll.is_some())? => {
+                self.pattern::<IScrollProvider>()
+            }
             (UIA_ScrollItemPatternId, _) => self.pattern::<IScrollItemProvider>(),
             _ => Err(Error::empty()),
         }
@@ -378,9 +408,22 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
     fn GetPropertyValue(&self, id: UIA_PROPERTY_ID) -> Result<VARIANT> {
         self.read(|e, tree| match id {
             UIA_ControlTypePropertyId => control(e.kind).0.into(),
+            #[cfg(feature = "web")]
+            UIA_NamePropertyId if e.kind == Kind::Page => {
+                let says = super::frames::says(self.root.hwnd, self.id.node);
+                let parts = [e.name.as_str(), &says];
+                let parts = parts.into_iter().filter(|part| !part.is_empty());
+                BSTR::from(parts.collect::<Vec<_>>().join(": ")).into()
+            }
             UIA_NamePropertyId => BSTR::from(e.name.as_str()).into(),
-            UIA_IsControlElementPropertyId => true.into(),
-            UIA_IsContentElementPropertyId => true.into(),
+            UIA_FullDescriptionPropertyId if !e.description.is_empty() => {
+                BSTR::from(e.description.as_str()).into()
+            }
+            UIA_AcceleratorKeyPropertyId => match &e.keys {
+                Some(keys) => BSTR::from(keys.as_str()).into(),
+                None => VARIANT::default(),
+            },
+            UIA_IsControlElementPropertyId | UIA_IsContentElementPropertyId => true.into(),
             UIA_IsEnabledPropertyId => e.enabled.into(),
             UIA_IsKeyboardFocusablePropertyId => e.focusable.into(),
             UIA_HasKeyboardFocusPropertyId => (e.focused && self.root.active()).into(),
@@ -411,6 +454,12 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
     }
 
     fn HostRawElementProvider(&self) -> Result<IRawElementProviderSimple> {
+        // The document is what the frame's own window has.
+        #[cfg(feature = "web")]
+        if self.read(|e, _| e.kind == Kind::Page)? {
+            let window = super::frames::window(self.root.hwnd, self.id.node)?;
+            return unsafe { UiaHostProviderFromHwnd(window) };
+        }
         // Naming the editor's window here makes Windows look for the field
         // inside itself. The root maps that window to this element instead.
         Err(Error::empty())
@@ -433,7 +482,7 @@ fn control(kind: Kind) -> UIA_CONTROLTYPE_ID {
         Kind::List => UIA_ListControlTypeId,
         Kind::Row => UIA_ListItemControlTypeId,
         Kind::Dialog => UIA_WindowControlTypeId,
-        Kind::Scroller => UIA_PaneControlTypeId,
+        Kind::Scroller | Kind::Page => UIA_PaneControlTypeId,
         Kind::Group => UIA_GroupControlTypeId,
     }
 }
@@ -449,6 +498,10 @@ fn live(e: &Element) -> LiveSetting {
 impl IRawElementProviderFragment_Impl for Node_Impl {
     fn Navigate(&self, direction: NavigateDirection) -> Result<IRawElementProviderFragment> {
         let tree = self.root.tree()?;
+        // UI Automation walks to the root to match a subtree listener after removal.
+        if self.closing && direction == NavigateDirection_Parent {
+            return Ok(self.root.to_interface());
+        }
         let at = tree.place(self.id).ok_or_else(retired)?;
         let element = &tree.items[at as usize];
         if direction == NavigateDirection_Parent && element.parent.is_none() {
@@ -476,13 +529,31 @@ impl IRawElementProviderFragment_Impl for Node_Impl {
         };
         let id = tree.items[next.ok_or_else(Error::empty)? as usize].id;
         let root = self.root.clone();
-        Ok(ComObject::new(Node { root, id }).to_interface())
+        Ok(ComObject::new(Node {
+            root,
+            id,
+            closing: false,
+        })
+        .to_interface())
     }
 
     fn GetRuntimeId(&self) -> Result<*mut SAFEARRAY> {
         let id = self.id;
         let (low, high) = (id.session as u32, (id.session >> 32) as u32);
-        let parts = [UiaAppendRuntimeId, id.node, id.generation, low, high];
+        let parts = [
+            UiaAppendRuntimeId,
+            id.node,
+            id.generation,
+            low,
+            high,
+            id.opening as u32,
+            (id.opening >> 32) as u32,
+        ];
+        let parts = if id.opening == 0 {
+            &parts[..5]
+        } else {
+            &parts[..]
+        };
         unsafe {
             let ids = SafeArrayCreateVector(VT_I4, 0, parts.len() as u32);
             if ids.is_null() {
@@ -522,6 +593,65 @@ impl IRawElementProviderFragment_Impl for Node_Impl {
 
     fn FragmentRoot(&self) -> Result<IRawElementProviderFragmentRoot> {
         Ok(self.root.to_interface())
+    }
+}
+
+impl Node {
+    fn dialog(&self) -> Result<()> {
+        self.read(|e, _| e.kind == Kind::Dialog && e.id.opening != 0)?
+            .then_some(())
+            .ok_or_else(retired)
+    }
+}
+
+impl IWindowProvider_Impl for Node_Impl {
+    fn Close(&self) -> Result<()> {
+        self.dialog()?;
+        self.act(Action::CloseDialog)
+    }
+
+    fn SetVisualState(&self, state: WindowVisualState) -> Result<()> {
+        self.dialog()?;
+        if state != WindowVisualState_Normal {
+            return Err(code(UIA_E_INVALIDOPERATION));
+        }
+        Ok(())
+    }
+
+    fn WaitForInputIdle(&self, _: i32) -> Result<BOOL> {
+        // A painted dialog has no separate message loop. Publication makes it ready.
+        self.dialog()?;
+        Ok(true.into())
+    }
+
+    fn CanMaximize(&self) -> Result<BOOL> {
+        self.dialog()?;
+        Ok(false.into())
+    }
+
+    fn CanMinimize(&self) -> Result<BOOL> {
+        self.dialog()?;
+        Ok(false.into())
+    }
+
+    fn IsModal(&self) -> Result<BOOL> {
+        self.dialog()?;
+        Ok(true.into())
+    }
+
+    fn IsTopmost(&self) -> Result<BOOL> {
+        self.dialog()?;
+        Ok(false.into())
+    }
+
+    fn WindowVisualState(&self) -> Result<WindowVisualState> {
+        self.dialog()?;
+        Ok(WindowVisualState_Normal)
+    }
+
+    fn WindowInteractionState(&self) -> Result<WindowInteractionState> {
+        self.dialog()?;
+        Ok(WindowInteractionState_ReadyForUserInteraction)
     }
 }
 
@@ -622,7 +752,7 @@ impl IValueProvider_Impl for Node_Impl {
             true => String::new(),
             false => unsafe { text.to_string() }.map_err(|_| E_INVALIDARG)?,
         };
-        if text.contains(['\r', '\n']) {
+        if text.contains(['\r', '\n']) && !self.read(|e, _| e.multiline)? {
             return Err(E_INVALIDARG.into());
         }
         self.act(Action::Write(text))
@@ -637,43 +767,108 @@ impl IValueProvider_Impl for Node_Impl {
     }
 }
 
-impl Node_Impl {
-    fn slider(&self, part: usize) -> Result<f64> {
-        let range = self.read(|e, _| e.range)?;
-        range.map(|all| all[part]).ok_or_else(retired)
-    }
-}
-
 impl IRangeValueProvider_Impl for Node_Impl {
     fn SetValue(&self, value: f64) -> Result<()> {
-        if !(self.slider(1)?..=self.slider(2)?).contains(&value) {
-            return Err(E_INVALIDARG.into());
+        match self.read(|e, _| (e.kind, e.range))? {
+            (Kind::Slider, Some([_, min, max, ..])) if (min..=max).contains(&value) => {
+                self.act(Action::Slide(value))
+            }
+            (Kind::Slider, Some(_)) => Err(E_INVALIDARG.into()),
+            _ => Err(code(UIA_E_INVALIDOPERATION)),
         }
-        self.act(Action::Slide(value))
     }
 
     fn Value(&self) -> Result<f64> {
-        self.slider(0)
+        self.range(0)
     }
 
     fn IsReadOnly(&self) -> Result<BOOL> {
-        self.read(|e, _| (!e.enabled).into())
+        self.read(|e, _| (!e.enabled || e.kind != Kind::Slider).into())
     }
 
     fn Maximum(&self) -> Result<f64> {
-        self.slider(2)
+        self.range(2)
     }
 
     fn Minimum(&self) -> Result<f64> {
-        self.slider(1)
+        self.range(1)
     }
 
     fn LargeChange(&self) -> Result<f64> {
-        self.slider(4)
+        self.range(4)
     }
 
     fn SmallChange(&self) -> Result<f64> {
-        self.slider(3)
+        self.range(3)
+    }
+}
+
+impl Node {
+    fn pane(&self) -> Result<[Scroll; 2]> {
+        self.read(|e, _| e.scroll)?.ok_or_else(retired)
+    }
+
+    fn scroll(&self, moves: [Option<Movement>; 2]) -> Result<()> {
+        for (axis, motion) in self.pane()?.into_iter().zip(moves) {
+            if motion.is_some() && axis.position.is_none() {
+                return Err(code(UIA_E_INVALIDOPERATION));
+            }
+        }
+        self.act(Action::Scroll(moves))
+    }
+}
+
+impl Scroll {
+    fn percent(self) -> f64 {
+        self.position.unwrap_or(UIA_ScrollPatternNoScroll)
+    }
+}
+
+#[allow(non_upper_case_globals)]
+impl IScrollProvider_Impl for Node_Impl {
+    fn Scroll(&self, x: ScrollAmount, y: ScrollAmount) -> Result<()> {
+        let step = |amount| match amount {
+            ScrollAmount_NoAmount => Ok(None),
+            ScrollAmount_SmallIncrement => Ok(Some(Movement::Line(1.))),
+            ScrollAmount_SmallDecrement => Ok(Some(Movement::Line(-1.))),
+            ScrollAmount_LargeIncrement => Ok(Some(Movement::Page(1.))),
+            ScrollAmount_LargeDecrement => Ok(Some(Movement::Page(-1.))),
+            _ => Err(Error::from(E_INVALIDARG)),
+        };
+        self.scroll([step(x)?, step(y)?])
+    }
+
+    fn SetScrollPercent(&self, x: f64, y: f64) -> Result<()> {
+        let set = |p| match p {
+            UIA_ScrollPatternNoScroll => Ok(None),
+            0.0..=100.0 => Ok(Some(Movement::Percent(p))),
+            _ => Err(Error::from(E_INVALIDARG)),
+        };
+        self.scroll([set(x)?, set(y)?])
+    }
+
+    fn HorizontalScrollPercent(&self) -> Result<f64> {
+        Ok(self.pane()?[0].percent())
+    }
+
+    fn VerticalScrollPercent(&self) -> Result<f64> {
+        Ok(self.pane()?[1].percent())
+    }
+
+    fn HorizontalViewSize(&self) -> Result<f64> {
+        Ok(self.pane()?[0].view)
+    }
+
+    fn VerticalViewSize(&self) -> Result<f64> {
+        Ok(self.pane()?[1].view)
+    }
+
+    fn HorizontallyScrollable(&self) -> Result<BOOL> {
+        Ok(self.pane()?[0].position.is_some().into())
+    }
+
+    fn VerticallyScrollable(&self) -> Result<BOOL> {
+        Ok(self.pane()?[1].position.is_some().into())
     }
 }
 
@@ -687,8 +882,32 @@ impl IScrollItemProvider_Impl for Node_Impl {
 fn raise(root: &ComObject<Root>, active: bool, listening: bool) {
     let tree = root.watch.tree();
     let previous = root.previous.replace(tree.clone());
+    let mut exposed = root.exposed.borrow_mut();
+    let closed: Vec<_> = previous
+        .dialogs
+        .iter()
+        .copied()
+        .filter(|id| !tree.dialogs.contains(id) && exposed.remove(id))
+        .collect();
+    let opened = tree
+        .dialogs
+        .last()
+        .copied()
+        .filter(|&id| tree.at(id).is_some() && exposed.insert(id));
+    drop(exposed);
     if !listening {
         return;
+    }
+    for id in closed {
+        let node = ComObject::new(Node {
+            root: root.clone(),
+            id,
+            closing: true,
+        });
+        let element = node.to_interface::<IRawElementProviderSimple>();
+        unsafe {
+            let _ = UiaRaiseAutomationEvent(&element, UIA_Window_WindowClosedEventId);
+        }
     }
     let ids = |tree: &Tree| tree.items.iter().map(|e| e.id).collect::<Vec<_>>();
     if ids(&tree) != ids(&previous) {
@@ -707,6 +926,7 @@ fn raise(root: &ComObject<Root>, active: bool, listening: bool) {
         let node = ComObject::new(Node {
             root: root.clone(),
             id,
+            closing: false,
         });
         let element = node.to_interface::<IRawElementProviderSimple>();
         let event = |id| unsafe {
@@ -715,6 +935,9 @@ fn raise(root: &ComObject<Root>, active: bool, listening: bool) {
         let turned = |property, from: VARIANT, to: VARIANT| unsafe {
             let _ = UiaRaiseAutomationPropertyChangedEvent(&element, property, &from, &to);
         };
+        if opened == Some(id) {
+            event(UIA_Window_WindowOpenedEventId);
+        }
         // Windows reports the focus of the editor's own window.
         if e.focused && node.editor().is_none() && root.active() {
             if active || !last.is_some_and(|p| p.focused) {
@@ -729,8 +952,40 @@ fn raise(root: &ComObject<Root>, active: bool, listening: bool) {
             continue;
         };
         let words = |s: &str| VARIANT::from(BSTR::from(s));
+        if let (Some(before), Some(after)) = (p.scroll, e.scroll) {
+            let properties = [
+                (
+                    UIA_ScrollHorizontalScrollPercentPropertyId,
+                    UIA_ScrollHorizontalViewSizePropertyId,
+                    UIA_ScrollHorizontallyScrollablePropertyId,
+                ),
+                (
+                    UIA_ScrollVerticalScrollPercentPropertyId,
+                    UIA_ScrollVerticalViewSizePropertyId,
+                    UIA_ScrollVerticallyScrollablePropertyId,
+                ),
+            ];
+            for ((old, new), (position, view, enabled)) in
+                before.into_iter().zip(after).zip(properties)
+            {
+                if old.position != new.position {
+                    turned(position, old.percent().into(), new.percent().into());
+                }
+                if old.view != new.view {
+                    turned(view, old.view.into(), new.view.into());
+                }
+                let (was, now) = (old.position.is_some(), new.position.is_some());
+                if was != now {
+                    turned(enabled, was.into(), now.into());
+                }
+            }
+        }
         if p.name != e.name {
             turned(UIA_NamePropertyId, words(&p.name), words(&e.name));
+        }
+        if p.description != e.description {
+            let (from, to) = (words(&p.description), words(&e.description));
+            turned(UIA_FullDescriptionPropertyId, from, to);
         }
         if let (Some(from), Some(to)) = (&p.value, &e.value) {
             // The editor reports what a person types in it.

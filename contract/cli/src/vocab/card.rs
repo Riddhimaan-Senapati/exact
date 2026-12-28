@@ -190,7 +190,7 @@ pub fn card() -> String {
         out += &format!("{l}\n");
     }
     out += &format!("{intrinsics}\n\n");
-    out += "tags: attributes; on events. Every tag also takes CSS styles and colour roles (`contract vocab <style>`)\n";
+    out += "tags: attributes; on events. Every tag also takes CSS styles and colour roles (`vocab <style>`)\n";
     for t in tag_lines() {
         // A tag with a positional value (`text "…"`, `image "…"`) is written with it.
         let names: Vec<String> = t
@@ -216,7 +216,7 @@ pub fn card() -> String {
         out += &format!("{s}\n");
     }
     out += &format!("\n{}\n\n", operations());
-    out += "how (snippets compile)\n";
+    out += "how\n";
     for h in hows() {
         out += &format!("{}: {}\n", h.title, h.rule);
         for line in h.code.lines() {
@@ -225,7 +225,7 @@ pub fn card() -> String {
     }
     out += &format!("\nrules\n{}\n", section("rules"));
     out += &format!(
-        "idioms with code (vocab <name>): {}\n",
+        "idioms (vocab): {}\n",
         super::concepts::concepts()
             .iter()
             .map(|c| c.name)
@@ -237,7 +237,7 @@ pub fn card() -> String {
     let (filled, outlines): (Vec<&str>, Vec<&str>) =
         roles.iter().partition(|role| role.ends_with("-fill"));
     out += &format!(
-        "symbol roles: {}; with a <role>-fill: {}\n",
+        "symbol roles: {}; with <role>-fill: {}\n",
         outlines.join(" "),
         filled
             .iter()
@@ -428,10 +428,15 @@ mod tests {
                         "the card names `exact {verb}`, which cli/tables/operations.toml does not: {ops}"
                     );
                 };
-                if item.split_whitespace().nth(1) == Some("[web]") {
+                let single = match item.split_whitespace().nth(1) {
+                    Some("[web]") => Some("web"),
+                    Some("[ios]") => Some("ios"),
+                    _ => None,
+                };
+                if let Some(host) = single {
                     assert!(
-                        takes_host && hosts == &["web"],
-                        "the card lists `exact {verb} [web]`, but the table declares {hosts:?}"
+                        takes_host && hosts == &[host],
+                        "the card lists `exact {verb} [{host}]`, but the table declares {hosts:?}"
                     );
                 } else if takes_host {
                     assert!(

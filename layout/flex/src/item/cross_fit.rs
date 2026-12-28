@@ -100,7 +100,7 @@ impl Item {
                 && (self.needs_inline_fit
                     || self.fits_column_at_height()
                     || style.size[0].is_intrinsic_keyword()
-                    || style.size[0] == LengthValue::Auto
+                    || style.size[0].is_auto()
                     // The widest item sizes its line before that line stretches it.
                     && (!self.stretch
                         || !self.single_line
@@ -131,6 +131,10 @@ impl Item {
             *kind = QuestionKind::Measure(*space);
             return Some(offer);
         }
+        // An image is as wide as its flexed height makes it, whether or not that is definite.
+        if let Some((_, definite)) = &mut space.fixed[1] {
+            definite.0 |= style.leaf_sizing.is_replaced();
+        }
         // The intrinsic input drops indefinite assignments. Prevent the
         // preferred height they replaced from resolving percentages again.
         space.ignore_own_size[1] |= space.fixed[1].is_some_and(|(_, definite)| !definite.0);
@@ -139,7 +143,7 @@ impl Item {
         space.ignore_own_bounds[0] |= self.stretch_bound;
         *kind = QuestionKind::Intrinsic(IntrinsicInput {
             fits_nested_table: style.part == Some(BoxPart::NestedTable),
-            ..intrinsic_input(tree, self.node, space)
+            ..intrinsic_input(tree, self.node, space, c.height_known)
         });
         Some(offer)
     }

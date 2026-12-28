@@ -10,7 +10,7 @@ use std::{
     ffi::{c_char, c_void, CStr},
     ptr, slice,
 };
-type Request = Work<Exchange>;
+type Request = exact_apple_session::CarrierRequest<Work<Exchange>>;
 /// The session's Loader is constructed with this ceiling. Admission precedes each Swift append.
 #[no_mangle]
 pub extern "C" fn exact_carrier_body_ceiling() -> usize {
@@ -22,12 +22,13 @@ pub extern "C" fn exact_carrier_body_ceiling() -> usize {
 macro_rules! session_transport {
     ($prefix:literal, $session:ty, $vis:vis $poll:ident, $deliver:ident, $open_kept:ident, $take_kept:ident) => {
         /// # Safety
-        /// Session is exclusive; start takes ownership of each request and abort borrows its ticket.
+        /// Session is exclusive; start takes ownership of each request, with the milliseconds its
+        /// source allows or 0, and abort borrows its ticket.
         #[export_name = concat!($prefix, "carrier_poll")]
         $vis unsafe extern "C" fn $poll(
             raw: *mut c_void,
             context: *mut c_void,
-            start: extern "C" fn(*mut c_void, *mut c_void),
+            start: extern "C" fn(*mut c_void, *mut c_void, u32),
             abort: extern "C" fn(*mut c_void, u64),
         ) {
             let s = &mut *raw.cast::<$session>();
@@ -39,7 +40,10 @@ macro_rules! session_transport {
                 abort(context, ticket);
             }
             for request in e.take_work() {
-                start(context, Box::into_raw(Box::new(request)).cast());
+                let limit = exact_apple_session::request_limit(e, &request.capability);
+                let picture = e.loader.asker(&request.capability).and_then(|c| c.picture.clone());
+                let request = exact_apple_session::CarrierRequest(picture, request);
+                start(context, Box::into_raw(Box::new(request)).cast(), limit);
             }
         }
         /// # Safety
@@ -57,7 +61,7 @@ macro_rules! session_transport {
             let value = match s.engine() {
                 Ok(e) => format!(
                     "{:?}",
-                    e.deliver(&(*request.cast::<Work<Exchange>>()).capability, reply)
+                    e.deliver(&(*request.cast::<exact_apple_session::CarrierRequest<Work<Exchange>>>()).1.capability, reply)
                 ),
                 Err(e) => e,
             };
@@ -141,7 +145,7 @@ pub unsafe extern "C" fn exact_carrier_release(raw: *mut c_void) {
 /// Request remains live throughout the call.
 #[no_mangle]
 pub unsafe extern "C" fn exact_carrier_ticket(raw: *const c_void) -> u64 {
-    (*raw.cast::<Request>()).capability.info().ticket
+    (&*raw.cast::<Request>()).capability.info().ticket
 }
 macro_rules! request_bytes {
     ($request:ty, $name:ident, $field:ident) => {
@@ -149,7 +153,7 @@ macro_rules! request_bytes {
         /// Request is live; len is writable. Bytes are borrowed from the request.
         #[no_mangle]
         pub unsafe extern "C" fn $name(raw: *const c_void, len: *mut usize) -> *const u8 {
-            let value = &(*raw.cast::<$request>()).$field;
+            let value = &(&*raw.cast::<$request>()).$field;
             *len = value.len();
             value.as_ptr()
         }
@@ -162,7 +166,7 @@ request_bytes!(Request, exact_carrier_request_body, body);
 /// Request is live.
 #[no_mangle]
 pub unsafe extern "C" fn exact_carrier_header_count(raw: *const c_void) -> usize {
-    (*raw.cast::<Request>()).headers.len()
+    (&*raw.cast::<Request>()).headers.len()
 }
 macro_rules! request_header {
     ($request:ty, $name:ident, $index:tt) => {
@@ -174,7 +178,7 @@ macro_rules! request_header {
             index: usize,
             len: *mut usize,
         ) -> *const u8 {
-            let value = &(&(*raw.cast::<$request>()).headers)[index].$index;
+            let value = &(&*raw.cast::<$request>()).headers[index].$index;
             *len = value.len();
             value.as_ptr()
         }
@@ -226,7 +230,8 @@ pub unsafe extern "C" fn exact_carrier_failure(message: *const c_char, kind: u32
         0 => FailureKind::Network,
         1 => FailureKind::Refused,
         2 => FailureKind::Timeout,
-        _ => panic!("unknown carrier failure; use network, refused or timeout"),
+        3 => FailureKind::Decode,
+        _ => panic!("unknown carrier failure; use network, refused, timeout or decode"),
     };
     Box::into_raw(Box::new(Reply::Failed {
         kind,
@@ -257,6 +262,7 @@ pub unsafe extern "C" fn exact_carrier_launch_requests(
     context: *mut c_void,
     emit: extern "C" fn(
         *mut c_void,
+        u32,
         *const u8,
         usize,
         *const u8,
@@ -275,9 +281,11 @@ pub unsafe extern "C" fn exact_carrier_launch_requests(
         return;
     };
     let stripped = exact_apple_session::strip_app_scheme(location);
-    for req in exact_loader::launch::requests_with::<{ exact_apple_session::ROUTES_LINKED }>(
-        bytes, &stripped,
-    ) {
+    for (req, limit) in exact_loader::launch::requests_for_product::<
+        { exact_apple_session::ROUTES_LINKED },
+        { exact_apple_session::LAUNCH_TABLES },
+    >(bytes, &stripped)
+    {
         if req.method != "GET" && req.method != "POST" {
             continue;
         }
@@ -290,6 +298,7 @@ pub unsafe extern "C" fn exact_carrier_launch_requests(
         }
         emit(
             context,
+            limit,
             req.method.as_ptr(),
             req.method.len(),
             req.url.as_ptr(),

@@ -55,7 +55,9 @@ final class ExactTextDocument: NSDocument {
       let main = NSApp.mainMenu
     else { return }
     func section(_ name: String, at index: Int) -> NSMenu {
-      let item = macMenuSection(name, title: macMenuTitle(name))
+      let title = macMenuTitle(name)
+      if let menu = main.items.first(where: { $0.title == title })?.submenu { return menu }
+      let item = macMenuSection(name, title: title)
       main.insertItem(item, at: index)
       return item.submenu!
     }
@@ -86,7 +88,9 @@ extension SessionView: NSMenuItemValidation {
     case #selector(toggleWorkspaceTable(_:)):
       item.state = workspace.showingTable ? .on : .off
       return true
-    case #selector(copySelectionToDocument(_:)), #selector(focusWorkspaceEditor(_:)):
+    case #selector(copySelectionToDocument(_:)):
+      return workspace.hasEditor && macDraftReady(self)
+    case #selector(focusWorkspaceEditor(_:)):
       return workspace.hasEditor
     default:
       return true
@@ -105,20 +109,28 @@ extension SessionView: NSMenuItemValidation {
     workspace?.toggleTable()
   }
 
+  func documentSelection() -> (title: String?, body: String)? {
+    // A change handler can start a checkpoint. Retrying automatically could copy another note.
+    guard let workspace, appOpenDialogsCount(self) == 0, workspace.hasEditor,
+      macDraftReady(self), commitActiveFieldDraft(), macDraftReady(self),
+      let body = workspace.text(workspace.options.documentField)
+    else { return nil }
+    return (workspace.text(workspace.options.documentTitle), body)
+  }
+
   @objc func copySelectionToDocument(_ sender: Any?) {
-    guard let workspace, let body = workspace.text(workspace.options.documentField)
-    else { return NSSound.beep() }
+    guard let selection = documentSelection() else { return NSSound.beep() }
     do {
       let controller = NSDocumentController.shared
       let document = try controller.makeUntitledDocument(ofType: "public.plain-text")
-      try document.read(from: Data(body.utf8), ofType: "public.plain-text")
-      if let title = workspace.text(workspace.options.documentTitle), !title.isEmpty {
+      try document.read(from: Data(selection.body.utf8), ofType: "public.plain-text")
+      if let title = selection.title, !title.isEmpty {
         document.displayName = title
       }
       controller.addDocument(document)
       document.makeWindowControllers()
       document.updateChangeCount(.changeDone)
-      document.showWindows()
+      showMacDocument(document)
     } catch {
       NSApp.presentError(error)
     }
@@ -131,10 +143,18 @@ extension MacWorkspace: NSWindowDelegate {
     if host?.isPrimaryWindow == true
       && !ProcessInfo.processInfo.arguments.contains("--exact-background")
     {
-      let frameName = "Exact Main Workspace"
-      _ = window.setFrameUsingName(frameName)
-      window.setFrameAutosaveName(frameName)
+      if let saved = window.restoreFrame(Self.frameName) { window.setFrame(saved, display: false) }
+      for change in [NSWindow.didMoveNotification, NSWindow.didResizeNotification] {
+        NotificationCenter.default.addObserver(
+          self, selector: #selector(saveFrame), name: change, object: window)
+      }
     }
+  }
+
+  private static let frameName = "Exact Main Workspace"
+
+  @objc private func saveFrame(_ change: Notification) {
+    (change.object as? ExactWindow)?.saveFrame(Self.frameName)
   }
 
   func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -148,7 +168,9 @@ extension MacWorkspace: NSWindowDelegate {
   static func review(windows: [ExactWindow], completion: @escaping @MainActor (Bool) -> Void)
     -> NSApplication.TerminateReply
   {
-    let workspaces = windows.compactMap(\.sessionView?.workspace)
+    // A window with a document has its own review.
+    let workspaces = windows.filter { $0.windowController == nil }
+      .compactMap(\.sessionView?.workspace)
     guard !workspaces.contains(where: \.waitingForReview) else { return .terminateCancel }
     return review(workspaces, deadline: .now() + 2, completion: completion)
   }

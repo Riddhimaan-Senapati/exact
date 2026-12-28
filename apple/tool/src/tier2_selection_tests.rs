@@ -72,10 +72,22 @@ fn tier1_apps_stay_on_tier1_and_balance_promotes_with_node_and_property() {
         assert!(!needs_tier2_text(&plan), "{app}");
     }
 
-    // Static `text-wrap="auto"` stays on Tier 1.
-    let auto_plan =
-        contract::compile("component App\n  view\n    text \"Auto\" text-wrap=\"auto\"\n").unwrap();
-    assert!(tier2_text_promotions(&auto_plan).is_empty());
+    for value in ["pretty", "auto"] {
+        for attribute in ["text-wrap", "text-wrap-style"] {
+            let plan = contract::compile(&format!(
+                r#"component App
+  view
+    text "Paragraph" {attribute}="{value}"
+"#
+            ))
+            .unwrap();
+            assert!(
+                tier2_text_promotions(&plan).is_empty(),
+                "{attribute}={value}"
+            );
+            assert!(style_refusals(&plan).is_empty(), "{attribute}={value}");
+        }
+    }
 
     // `text-wrap="balance"` promotes to Tier 2 and names the exact node and property.
     let balance_plan = contract::compile(
@@ -223,6 +235,7 @@ fn apps_shop_auto_promotes_to_tier2_without_stress_lab_while_hello_and_notes_sta
     let glyphs = [
         "apple/swift/GlyphTextView.swift",
         "apple/selection/GlyphLayout.swift",
+        "apple/selection/GlyphInks.swift",
     ];
     for file in glyphs {
         assert!(
@@ -360,6 +373,10 @@ fn written_wraps_use_the_same_native_wrap_as_a_standard_row() {
         (r#"text "Long word" overflow-wrap="anywhere""#, true),
         (
             "text overflow-wrap=\"anywhere\":\n      text \"Long \"\n      text \"word\" font-weight=700",
+            true,
+        ),
+        (
+            "button:\n      text \"Long word\" overflow-wrap=\"anywhere\"",
             true,
         ),
         // The label measures and wraps the whole paragraph by its owner's value.
@@ -530,6 +547,10 @@ fn paragraph_styles_follow_the_call_that_supplied_each_fill() {
     for (style, key) in [
         (r#"hyphens="auto""#, "hyphens"),
         (r#"text-box-trim="trim-start""#, "text_box_trim"),
+        (
+            r#"-exact-content-transition="numeric""#,
+            "content_transition",
+        ),
     ] {
         let mut plan = contract::compile(&format!(
             r#"component App:
@@ -1082,6 +1103,19 @@ fn selectable_paragraph_selects_native_text_alone_and_in_mixed_apps() {
 }
 
 #[test]
+fn element_details_select_the_tables_that_hold_them() {
+    let source = "component App:\n  view:\n    column:\n      text \"Cat\" aria-details=\"history\"\n      dl id=\"history\":\n        dt:\n          text \"Seen\"\n        dd:\n          text \"Twice\"\n";
+    for (source, selected) in [
+        (source.to_owned(), true),
+        (source.replace(" aria-details=\"history\"", ""), false),
+    ] {
+        let plan = contract::compile(&source).unwrap();
+        assert_eq!(crate::selection::native_hints(&plan), selected, "{source}");
+        assert_eq!(crate::selection::accessibility(&plan), selected);
+    }
+}
+
+#[test]
 fn uikit_text_box_trim_selects_typography_only_for_native_paragraphs() {
     let plan = contract::compile(
         r#"component App:
@@ -1205,5 +1239,18 @@ fn an_origin_check_refuses_the_text_its_build_cannot_link() {
             refusals.iter().any(|r| r.nodes == [exact_plan::NodesId(0)]),
             "{refusals:?}"
         );
+    }
+}
+
+#[test]
+fn article_reader_styles() {
+    for body in [
+        "text \"Trim\" text-box-trim=\"trim-both\"",
+        "text:\n        text \"Run\" font-weight=700\n      text \"Glyph\" overflow-wrap=\"anywhere\"",
+    ] {
+        let plan = contract::compile(&format!("component App:\n  view:\n    article user-select=\"text\":\n      {body}\n")).unwrap();
+        assert!(style_refusals(&plan).is_empty(), "{body}");
+        assert!(exact_apple_stamp::classify::uikit_style_refusals(&plan).is_empty());
+        assert!(!exact_core_plan::selectable_text::<{u32::MAX}>(&plan,exact_plan::NodesId(1),exact_core_plan::AdmissionHost::UIKit));
     }
 }

@@ -23,18 +23,18 @@ pub(crate) struct ActivationInput {
     route_arms: Option<BTreeMap<u32, usize>>,
     cold: crate::control::ColdControls,
     request_head_html: String,
-    authored_tab_keys: BTreeSet<u32>,
+    tab_keys: crate::tab_keys::Selection,
     fragment_mode: Option<String>,
     unreachable_destructive: BTreeSet<u32>,
     viewport_bake_keys: Vec<(u32, bool)>,
     tx_constant_derives_hash: [u8; 32],
     mounted_shadows: BTreeSet<usize>,
     inline_ground: Option<u32>,
-    flags: [bool; 22],
+    flags: [bool; 23],
     /// What the page and earlier pages selected. The output holds the same flags after the
     /// script, so a page takes it only when it starts from the same ones.
     script_flags: ScriptFlags<bool>,
-    selections: [bool; 11],
+    selections: [bool; 13],
 }
 
 /// Complete output written by `resource::script` onto `Page` and `Census`.
@@ -61,8 +61,9 @@ struct ActivationOutput {
     emitted_handlers: usize,
     local_insets: u32,
     row_tables: BTreeSet<u32>,
+    covered: BTreeSet<usize>,
     list_windows: crate::list_window::Selection,
-    selections: [bool; 11],
+    selections: [bool; 13],
     // Plan fact flags toggled during script generation
     expr_helpers: crate::expr::Helpers,
     flags: ScriptFlags<bool>,
@@ -72,7 +73,7 @@ struct ActivationOutput {
 }
 
 // These selections accumulate across scripts. Use the same order to capture and replay.
-fn selections<'a>(page: &'a mut Page, census: &'a mut Census) -> [&'a mut bool; 11] {
+fn selections<'a>(page: &'a mut Page, census: &'a mut Census) -> [&'a mut bool; 13] {
     [
         &mut page.viewport_activation,
         &mut page.has_inline_script,
@@ -80,7 +81,9 @@ fn selections<'a>(page: &'a mut Page, census: &'a mut Census) -> [&'a mut bool; 
         &mut page.deferred_href,
         &mut page.rebind_controls,
         &mut census.root_height,
-        &mut census.paired_paint,
+        &mut census.sides.pair,
+        &mut census.sides.system,
+        &mut census.sides.fixed,
         &mut census.input,
         &mut census.events_multiple,
         &mut census.mode_children,
@@ -209,7 +212,7 @@ impl ActivationCache {
             route_arms: plan.facts.route_arms.clone(),
             cold: page.cold,
             request_head_html: page.request_head.html.clone(),
-            authored_tab_keys: plan.facts.authored_tab_keys.clone(),
+            tab_keys: plan.facts.tab_keys.clone(),
             fragment_mode: census.fragment_mode.clone(),
             unreachable_destructive: census.unreachable_destructive.iter().map(|n| n.0).collect(),
             viewport_bake_keys: plan
@@ -226,6 +229,7 @@ impl ActivationCache {
             flags: [
                 census.pattern_cover,
                 plan.facts.variable_address,
+                plan.facts.late_popovers,
                 census.defer_cover,
                 census.defer_route_links,
                 census.test_hooks,
@@ -297,6 +301,7 @@ impl ActivationCache {
                     .saturating_sub(prev_emitted_handlers),
                 local_insets: census.local_insets,
                 row_tables: census.row_tables.clone(),
+                covered: census.covered.clone(),
                 list_windows: census.list_windows,
                 expr_helpers: plan.facts.expr_helpers.get(),
                 flags: script_flags(&plan.facts).map(Cell::get),
@@ -359,6 +364,7 @@ fn apply_output(plan: &Plan, page: &mut Page, census: &mut Census, out: &Activat
     census.emitted_handlers += out.emitted_handlers;
     census.local_insets |= out.local_insets;
     census.row_tables.extend(out.row_tables.iter().copied());
+    census.covered.extend(out.covered.iter().copied());
     census.list_windows.merge_from(&out.list_windows);
 
     let facts = &plan.facts;

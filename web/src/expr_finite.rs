@@ -6,6 +6,7 @@
 
 use super::{capture_thunk, entry, known, lower_checked, Checked, Entry, Scope};
 use crate::plan::Plan;
+use exact_kernel_style::style::calc::ContainerUnit;
 use exact_plan::bytecode::{instructions, Instruction};
 use exact_plan::{Code, Opcode, Stdlib, TypeKind, TypesId, Value};
 use std::cell::{Cell, OnceCell, RefCell};
@@ -94,6 +95,7 @@ impl Entry {
             O::Number
             | O::LoadIndex
             | O::CallFn
+            | O::CountScalars
             | O::Add
             | O::Sub
             | O::Mul
@@ -246,9 +248,12 @@ impl Template {
             let before = &self.shape[..at];
             let start = before.strip_suffix(['+', '-']).unwrap_or(before);
             let after = &self.shape[at + 1..];
+            let unit = after.split([' ', ')', ',', '*', '/']).next().unwrap();
             (start.is_empty() || start.ends_with(['(', ',', ' ', ']', '*', '/']))
                 && (after.starts_with("px")
-                    || math && after.starts_with(['%', ' ', ')', ',', '*', '/']))
+                    || math
+                        && (after.starts_with(['%', ' ', ')', ',', '*', '/'])
+                            || ContainerUnit::parse(unit).is_some()))
         })
     }
 
@@ -280,13 +285,19 @@ fn numeric_css(
     id: exact_kernel_style::StyleId,
     value: &Entry,
     length: bool,
+    gutter: bool,
     map: &mut impl FnMut(&Value) -> Checked<String>,
 ) -> Checked<String> {
     use exact_kernel_style::StyleId::*;
     let prop = crate::projection::styles::css_name(id);
     let checked =
         |js: &str, signed| checked_in(plan, value, js, prop, if signed { "" } else { "||v<0" });
-    let mut css = format!("'{prop}:'");
+    let (mut css, end) = if gutter {
+        let (start, end) = crate::projection::styles::gutter_parts(prop);
+        (format!("'{start}'"), end)
+    } else {
+        (format!("'{prop}:'"), ";".into())
+    };
     let length_template = value
         .template
         .as_deref()
@@ -298,14 +309,15 @@ fn numeric_css(
         map(&Value::str("1%"))?;
         let divisor = checked(slot, false);
         let percent = checked(&format!("{n}/({divisor})"), false);
-        return Ok(format!("({css}+{percent}+'%;')"));
+        return Ok(format!("({css}+{percent}+'%{end}')"));
     }
     let math = length_template.is_some_and(|t| {
         ["min(", "max(", "clamp(", "calc("]
             .iter()
             .any(|prefix| t.shape.starts_with(prefix))
     });
-    let signed = matches!(id, Translate | TransformOrigin);
+    let factors = id == Scale && value.template.is_some();
+    let signed = factors || matches!(id, Translate | TransformOrigin);
     let grid = matches!(id, GridTemplateColumns | GridTemplateRows);
     if math || signed || grid || id == AspectRatio && value.template.is_some() {
         let error = || format!("{prop} needs numeric slots in a fixed template");
@@ -331,6 +343,10 @@ fn numeric_css(
         let accepted = match id {
             Translate | TransformOrigin => {
                 (1..=2).contains(&parts.len()) && parts.iter().all(|s| px(s))
+            }
+            Scale => {
+                let factor = |part: &&str| valid(part.strip_suffix('%').unwrap_or(part));
+                (1..=2).contains(&parts.len()) && parts.iter().all(factor)
             }
             AspectRatio => match shape.split_once('/') {
                 Some((width, height)) => valid(width.trim_ascii()) && valid(height.trim_ascii()),
@@ -379,12 +395,11 @@ fn numeric_css(
             css.push_str(&format!("+{}+{number}", crate::resource::quote(prefix)));
         }
         let tail = crate::resource::quote(parts.next().unwrap());
-        Ok(format!("({css}+{tail}+';')"))
+        Ok(format!("({css}+{tail}+'{end}')"))
     } else {
-        let signed = matches!(
-            id,
-            Left | Right | Top | Bottom | Scale | Order | Rotate | X | Y | Cx | Cy
-        ) || crate::bindings::styles::margin(id);
+        use crate::bindings::styles::{inset, margin};
+        let signed =
+            inset(id) || margin(id) || matches!(id, Scale | Order | Rotate | X | Y | Cx | Cy);
         let (number, unit) = match (id, length_template) {
             (_, Some(template)) => {
                 let unit = match template.shape.strip_prefix('#') {
@@ -393,6 +408,7 @@ fn numeric_css(
                     // alternative on the document root selects its viewport basis.
                     Some(unit)
                         if ["%", "em", "rem"].contains(&unit)
+                            || id == FontSize && ContainerUnit::parse(unit).is_some()
                             || exact_kernel_style::ViewportUnit::ALL
                                 .iter()
                                 .any(|u| u.name() == unit) =>
@@ -414,7 +430,7 @@ fn numeric_css(
             (Rotate, _) => (value.js.as_str(), "deg"),
             _ => (value.js.as_str(), "px"),
         };
-        Ok(format!("({css}+{}+'{unit};')", checked(number, signed)))
+        Ok(format!("({css}+{}+'{unit}{end}')", checked(number, signed)))
     }
 }
 
@@ -563,10 +579,14 @@ pub(super) fn finite_lower(
             ))
         } else if let Some(id) = cx.scope.numeric_style.filter(|_| numeric) {
             *cx.traps = true;
-            numeric_css(cx.plan, id, value, dimension, map)
+            numeric_css(cx.plan, id, value, dimension, cx.scope.block_gutter, map)
         } else if let Some(Swatch { id, reset, arm }) = &cx.scope.swatch {
             *cx.traps = true;
             let name = crate::projection::styles::css_name(*id);
+            let row = match id {
+                exact_kernel_style::StyleId::PlaceholderColor => "::placeholder color",
+                _ => name,
+            };
             // The page checks #RRGGBB. Every other colour the app writes is checked here.
             let mut names = crate::assets::literals(cx.plan, cx.code, *arm);
             let digits = |v: &str| v.bytes().skip(1).all(|b| b.is_ascii_hexdigit());
@@ -578,14 +598,14 @@ pub(super) fn finite_lower(
             for text in names {
                 let css = map(&Value::str(&text)).map_err(|e| {
                     format!(
-                        "{name} can receive {text:?}; write a colour such as \"transparent\" ({e})"
+                        "{row} can receive {text:?}; write a colour such as \"transparent\" ({e})"
                     )
                 })?;
                 let key = crate::resource::quote(&text);
                 arms.push_str(&format!("if(v==={key})return {css};"));
             }
             Ok(format!(
-                "((v)=>{{{arms}if(typeof v!=='string'||!/^#[0-9a-fA-F]{{6}}$/.test(v))throw Error('Expected #RRGGBB for {name}, got '+v);return '{name}:'+v+';{reset}'}})({})",
+                "((v)=>{{{arms}if(typeof v!=='string'||!/^#[0-9a-fA-F]{{6}}$/.test(v))throw Error('Expected #RRGGBB for {row}, got '+v);return '{name}:'+v+';{reset}'}})({})",
                 value.js
             ))
         } else {
