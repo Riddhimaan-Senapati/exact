@@ -1177,33 +1177,8 @@ impl Session {
                         _ => {}
                     }
                 }
-                #[cfg(all(exact_native, any(feature = "box-shadows", not(target_os = "android"))))]
-                if let Some((_, wire)) = self.snapshot.row::<exact_scene::BoxShadow>(id) {
-                    let layers =
-                        exact_scene::shadow::decode_base64_wire(wire).expect("scene shadow");
-                    for layer in layers.iter().filter(|layer| !layer.drop) {
-                        let rgba = shade(layer.light_rgba, layer.dark_rgba);
-                        buf.push(0x80 | u8::from(layer.inset));
-                        push_floats(
-                            &mut buf,
-                            [layer.offset_x, layer.offset_y, layer.blur, layer.spread],
-                        );
-                        push_u32(&mut buf, rgba_to_argb(rgba));
-                    }
-                }
-                #[cfg(all(
-                    exact_native,
-                    any(feature = "border-patterns", not(target_os = "android"))
-                ))]
-                if let Some((border, _)) = self.snapshot.row::<exact_scene::BorderPattern>(id) {
-                    buf.push(0x21);
-                    push_u32(&mut buf, border.styles);
-                }
-                #[cfg(all(exact_native, any(feature = "image-blur", not(target_os = "android"))))]
-                if let Some((blur, _)) = self.snapshot.row::<exact_scene::ForegroundBlur>(id) {
-                    buf.push(0x22);
-                    push_floats(&mut buf, [blur.radius]);
-                }
+                #[cfg(exact_native)]
+                self.encode_box_paint(&mut buf, id, shade);
                 sparse::push_stand_in(&mut buf, &self.snapshot, id);
                 #[cfg(all(exact_native, any(feature = "hit-slop", not(target_os = "android"))))]
                 if let Some((s, _)) = self.snapshot.row::<exact_scene::Slop>(id) {
@@ -1228,7 +1203,21 @@ impl Session {
                     push_ids(&mut buf, &buttons);
                 }
                 #[cfg(exact_access_sets)]
-                sparse::push_access_set(&mut buf, &self.snapshot, id);
+                if let Some((set, role)) = self.snapshot.row::<exact_scene::AccessSet>(id) {
+                    buf.push(0x28);
+                    for value in [
+                        set.position,
+                        set.size,
+                        set.rows,
+                        set.columns,
+                        set.row,
+                        set.column,
+                        set.multiselectable,
+                    ] {
+                        push_u32(&mut buf, value);
+                    }
+                    push_str(&mut buf, role);
+                }
                 #[cfg(exact_interest)]
                 if let Some((inv, _)) = self.snapshot.row::<exact_scene::Invocation>(id) {
                     if inv.interest != 0 {
