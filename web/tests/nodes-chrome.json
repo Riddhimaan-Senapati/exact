@@ -738,6 +738,14 @@
    "reason": "Remove `-exact-accepts-first-click` outside macOS."
   },
   {
+   "property": "screencapture",
+   "reason": "only Android keeps a window out of screenshots with `screencapture`; put the element under `if page.platform == \"android\":`, and here show the private value only after a press"
+  },
+  {
+   "property": "screenbrightness",
+   "reason": "only Android sets the brightness of its window with `screenbrightness`; put the element under `if page.platform == \"android\":`, and here show the code large, dark on white"
+  },
+  {
    "property": "keyboardContext",
    "reason": "Only iOS remembers keyboards by role. Omit `-exact-keyboard-context` on this host."
   }

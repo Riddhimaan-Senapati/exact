@@ -273,7 +273,8 @@ extension ExactMacAppDelegate {
       (36, "\r", "Enter\nEnter"), (76, "\u{3}", "Enter\nNumpadEnter"),
     ] {
       let event = stroke(typed, UInt16(code), [])
-      let payload = macKeyboardPayload(host.macKeyFocus, find("query-field")!, event, composing: false)
+      let payload = macKeyboardPayload(
+        host.macKeyFocus, find("query-field")!, event, composing: false)
       precondition(payload == expected + "\nfalse\nfalse", payload)
     }
     // A fast user can already be composing when the window reaches its first idle editor pass.
