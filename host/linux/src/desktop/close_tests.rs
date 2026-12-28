@@ -14,6 +14,21 @@ const PAGE: &str = r#"component App:
         text "Really?"
 "#;
 
+const COLLECTION: &str = r#"type Note = { id: string, title: string }
+collection notes: Note key id origin:
+  order (id)
+component Notebook:
+  action leave:
+    close()
+  view:
+    column:
+      button "Leave" press=leave
+      list virtualized=true height=100 estimated-item-height=48:
+        for note in notes:
+          row height=48:
+            text note.title
+"#;
+
 #[test]
 fn seeded_an_action_closes_its_window() {
     let root = tempfile::tempdir().unwrap();
@@ -106,6 +121,8 @@ fn seeded_before_unload_can_keep_the_window_until_an_action_closes_it() {
 #[test]
 fn seeded_before_unload_needs_one_listener_on_a_permanent_root() {
     let root = tempfile::tempdir().unwrap();
+    let id = r#"{"app": {"id": "dev.exact.close", "name": "Close"}}"#;
+    std::fs::write(root.path().join("app.json"), id).unwrap();
     let admit = |source: &str| {
         let plan = contract::compile(source).unwrap();
         api::describe(root.path(), &plan, false).map(drop)
@@ -118,45 +135,48 @@ fn seeded_before_unload_needs_one_listener_on_a_permanent_root() {
         let refusal = admit(&source).unwrap_err();
         assert!(refusal.contains("one beforeunload listener"), "{refusal}");
     }
-    let collection = GUARD.replace(
-        "component App:",
-        "type Note = { id: string }\ncollection notes: Note key id origin:\n  order (id)\ncomponent App:",
+    let path = root.path().join("app.contract");
+    let guarded = COLLECTION.replace("    column:", "    column beforeunload=leave:");
+    std::fs::write(&path, guarded).unwrap();
+    let envelope = contract::compile_path_collection_mapped(&path)
+        .unwrap()
+        .envelope;
+    let refusal = api::origin::describe(root.path(), envelope, false)
+        .err()
+        .unwrap();
+    assert!(
+        refusal.contains("collection event Beforeunload"),
+        "{refusal}"
     );
-    let refusal = admit(&collection).unwrap_err();
-    assert!(refusal.contains("a collection"), "{refusal}");
     #[cfg(feature = "script")]
     {
         let code = "export function count(text) { return text.length; }";
         let code = exact_js_ibex_compile::compile_module("app.ts", code).unwrap();
-        let plan = contract::compile(GUARD).unwrap();
+        let source = GUARD.replace(
+            "component App:",
+            "component App:\n  resource size = count(\"aaa\") as shape number",
+        );
+        let mut plan = contract::compile(&source).unwrap();
+        plan.app_id = "dev.exact.close".into();
         api::script::describe(root.path(), &plan, false, code.bytes).unwrap();
     }
 }
 
 #[test]
 fn seeded_an_action_closes_the_window_of_a_collection() {
-    let source = r#"type Note = { id: string, title: string }
-collection notes: Note key id origin:
-  order (id)
-component Notebook:
-  action leave:
-    close()
-  view:
-    column:
-      button "Leave" press=leave
-      list virtualized=true height=100 estimated-item-height=48:
-        for note in notes:
-          row height=48:
-            text note.title
-"#;
     let root = tempfile::tempdir().unwrap();
-    device(root.path(), source, LaunchUrl::default(), |input, pages| {
-        let frame = wait_for(input, pages, |f| target(f, "Leave").is_some());
-        input.send(Action::Presented(frame.receipt.id)).unwrap();
-        let press = Action::Press(target(&frame, "Leave").unwrap());
-        input.send(press).unwrap();
-        wait_for(input, pages, |f| f.closes);
-    });
+    device(
+        root.path(),
+        COLLECTION,
+        LaunchUrl::default(),
+        |input, pages| {
+            let frame = wait_for(input, pages, |f| target(f, "Leave").is_some());
+            input.send(Action::Presented(frame.receipt.id)).unwrap();
+            let press = Action::Press(target(&frame, "Leave").unwrap());
+            input.send(press).unwrap();
+            wait_for(input, pages, |f| f.closes);
+        },
+    );
 }
 
 #[cfg(feature = "commands")]
