@@ -1,6 +1,7 @@
 use super::*;
 pub(crate) struct SparseAtlas {
     pub residency: AtlasResidency,
+    pub fence: Obj<dyn MTLFence>,
     // Metal needs the heap for subsequent tile mappings, even after texture creation.
     _heap: Obj<dyn MTLHeap>,
 }
@@ -43,13 +44,18 @@ pub(crate) fn sparse_atlas(
     heap.setType(MTLHeapType::Sparse);
     heap.setStorageMode(MTLStorageMode::Private);
     heap.setHazardTrackingMode(MTLHazardTrackingMode::Tracked);
-    heap.setSize(device.sparseTileSizeInBytes().checked_mul(budget)?);
+    // Filling a sparse heap to its last page can silently drop the first
+    // mapping under load. Keep one page free without raising the resident limit.
+    let pages = budget.checked_add(1)?;
+    heap.setSize(device.sparseTileSizeInBytes().checked_mul(pages)?);
     let storage = device.newHeapWithDescriptor(&heap)?;
     let texture = storage.newTextureWithDescriptor(&spec)?;
+    let fence = device.newFence()?;
     (texture.isSparse() && texture.firstMipmapInTail() > 0).then_some((
         texture,
         SparseAtlas {
             residency: state,
+            fence,
             _heap: storage,
         },
     ))
