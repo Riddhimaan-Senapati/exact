@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 /// Changes to a layout's publication that the probe must refuse.
 /// Each seed targets its own case when an earlier check would fail first.
-const SEEDS: [(&str, &str, &str, &str, &str, Option<&str>); 19] = [
+const SEEDS: [(&str, &str, &str, &str, &str, Option<&str>); 21] = [
     (
         "field_revision",
         "Viewport.swift",
@@ -139,6 +139,22 @@ const SEEDS: [(&str, &str, &str, &str, &str, Option<&str>); 19] = [
         "(last.0, last.1) != (view.bounds.size, view.safeAreaInsets)",
         "the changed margins waited for the next turn",
         Some("rotating"),
+    ),
+    (
+        "early_returning_page",
+        "ContentOwners.swift",
+        "layout && !awaitsBar(content, report)",
+        "layout",
+        "the returning page did not report its own insets once",
+        Some("back"),
+    ),
+    (
+        "early_page_in_back",
+        "ContentOwners.swift",
+        "if host.awaitsBar(content, report) { continue }",
+        "",
+        "a keyboard change during Back published the insets of another bar",
+        Some("back"),
     ),
     (
         "late_arranged_pane",

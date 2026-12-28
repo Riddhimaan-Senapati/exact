@@ -156,6 +156,19 @@ struct ListPlaceProbe {
       other.addSubview(column)
       bar.frame = CGRect(x: 333, y: 0, width: 69, height: tabs.view.bounds.height)
       bar.layoutIfNeeded()
+      // UIKit's first layout has the column, and no tab in it that a touch reaches.
+      other.isUserInteractionEnabled = false
+      for gap: CGFloat in [70, 0] {
+        if gap > 0 { barParent.addSubview(other) }
+        session.frames[20] = CGRect(x: 0, y: root.bounds.height - gap, width: 402, height: 0)
+        session.layoutTabBarHost()
+        tabs.view.layoutIfNeeded()
+        check(
+          column.frame.height == root.bounds.height - gap,
+          "the first layout leaves an empty column under the list")
+      }
+      other.removeFromSuperview()
+      other.isUserInteractionEnabled = true
       // Queue the buttons just before the retry. Read the result just after it, before a
       // later UIKit layout can place the column on its own.
       DispatchQueue.main.async {

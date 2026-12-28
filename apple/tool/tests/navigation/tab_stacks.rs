@@ -810,15 +810,15 @@ fn later_and_higher_siblings_cover_the_pages_of_tabs() {
             "the column ignores the list bottom",
         ),
         (
+            "empty-column",
+            "return hosts.count == 1 ? hosts[0] : nil",
+            "return nil",
+            "the first layout leaves an empty column under the list",
+        ),
+        (
             "column-restore",
             "column.frame = parent.bounds",
             "_ = parent.bounds",
-            "the column ignores the list bottom",
-        ),
-        (
-            "column-last-only",
-            "for tab in tabs.reversed()",
-            "for tab in tabs.suffix(1)",
             "the column ignores the list bottom",
         ),
         (
