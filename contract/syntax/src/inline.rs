@@ -635,7 +635,7 @@ fn expand_once<'a>(
         path: vec![source.name.clone()],
         site_depth: 0,
         provides: Vec::new(),
-        fill: None,
+        slot: (!app_root && source.slot).then(Slot::default),
         arms: Vec::new(),
         gates: Vec::new(),
         slot_keys: Vec::new(),
@@ -796,7 +796,7 @@ struct Ctx<'a> {
     provides: Vec<Provided>,
     /// What fills `children` here: `Some` inside a slot view that can render
     /// the supplied nodes, `None` elsewhere.
-    fill: Option<Rc<Fill>>,
+    slot: Option<Slot>,
     /// Keys of rows in slot receivers, in the receivers' substituted scopes.
     slot_keys: Vec<Expr>,
     /// The region arms enclosing the current site, outermost first.
@@ -859,7 +859,7 @@ struct Ctx<'a> {
     unshared: &'a BTreeSet<crate::Span>,
     /// Components with a body here for [`Expansion::Checked`].
     shown: BTreeSet<&'a str>,
-    /// Whether the next call is expanded for a copy of its body ([`Fill::unknown`]).
+    /// Whether the next call is expanded for a copy of its body.
     copied: bool,
     /// See [`Expanded::bodies`].
     bodies: BTreeSet<u32>,
@@ -891,12 +891,17 @@ struct RouteVisit {
     depth: usize,
 }
 
+#[derive(Clone, Default)]
+struct Slot {
+    local_ids: bool,
+    /// A shared body leaves the yield in place for its caller.
+    /// Only an inlined call carries the nodes and scope to substitute here.
+    inlined: Option<Rc<Fill>>,
+}
+
 /// A slot fill expands at each yield in its caller's scope. Each copy
 /// inherits the arm around that yield, including its state lifetime.
 struct Fill {
-    /// Whether `children` stays as written, in the copy of a body that a kept call holds.
-    unknown: bool,
-    local_ids: bool,
     nodes: Vec<Node>,
     named: BTreeMap<String, Vec<Node>>,
     subst: BTreeMap<String, Expr>,
@@ -905,7 +910,7 @@ struct Fill {
     /// The caller's providers remain below the callee's on the stack.
     provider_depth: usize,
     exposes: Vec<Provided>,
-    outer: Option<Rc<Fill>>,
+    outer: Option<Slot>,
     instance: u32,
     /// The use site's component path: a use in the fill is that site's.
     path: Vec<String>,
@@ -1028,8 +1033,8 @@ fn inline_nodes(
                 out.extend(use_node::inline_use(n, subst, ctx)?);
                 Ok(())
             }
-            Node::Children { span } => vnext::inline_fill(None, *span, ctx, &mut out),
-            Node::Slot { name, span } => vnext::inline_fill(name.as_deref(), *span, ctx, &mut out),
+            Node::Children { .. } => vnext::inline_fill(None, n, ctx, &mut out),
+            Node::Slot { name, .. } => vnext::inline_fill(name.as_deref(), n, ctx, &mut out),
             Node::Empty(_) => Ok(()),
             Node::Hole(span) => {
                 out.push(Node::Hole(*span));
