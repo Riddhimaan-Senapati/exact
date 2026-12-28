@@ -7,7 +7,7 @@ use crate::{build::select_for_plan, MacosAppConfig};
 use exact_apple_tool::admit::format_refusal_guidance;
 use exact_apple_tool::build::{account_origin, clipboard::clipboard_writer, native_views::local};
 use exact_apple_tool::{reject_if, selection};
-use exact_core_plan::{hosts_spinbutton, AdmissionSite};
+use exact_core_plan::{hosts_spinbutton, AdmissionSite, BindingKey};
 use exact_diag::Range;
 use exact_plan::Plan;
 use std::collections::{BTreeMap, BTreeSet};
@@ -158,6 +158,7 @@ pub(super) fn plan_refusals(
     use exact_schema::{NodeType, PropId};
 
     let mut refusals = std::collections::BTreeMap::new();
+    let leaf = exact_core_plan::leaf_test(plan);
     for (i, node) in plan.nodes.iter().enumerate() {
         let id = exact_plan::NodesId(i as u32);
         if let Some(step) = unkept_step(plan, &node).filter(|_| !inactive_site(plan, id)) {
@@ -179,6 +180,23 @@ pub(super) fn plan_refusals(
                 r.sites.insert(AdmissionSite::Node(id));
             }
         };
+        if node.bindings.iter().any(|b| {
+            plan.binding(b)
+                .is_style(exact_schema::StyleId::ContentTransition)
+        }) && (node.node_type != NodeType::Text as u8
+            || !leaf(id)
+            || exact_core_plan::selectable_text::<{ u32::MAX }>(
+                plan,
+                id,
+                exact_core_plan::AdmissionHost::AppKit,
+            ))
+        {
+            refuse(
+                "style.content_transition".into(),
+                "AppKit rolls digits on a single text element.".into(),
+                "Omit `-exact-content-transition` or use it on a text without children or selection.",
+            );
+        }
         if is_origin
             && exact_core_plan::literal_text(plan, &node, PropId::NativeViewModuleName).is_some_and(
                 |tag| {

@@ -57,7 +57,7 @@ test "the total grows":
   The jump to `100` needs room for another digit. If every digit matters, check
   the widest value at the largest text size and give it enough space.
 
-On iOS, let the changed digits roll in the direction of the change. Use
+On iOS and macOS, let the changed digits roll in the direction of the change. Use
 `-exact-content-transition="numeric-countdown"` to roll down on every update.
 The label grows to fit the new value, and VoiceOver reads one name. Reduce
 Motion shows the new number immediately.

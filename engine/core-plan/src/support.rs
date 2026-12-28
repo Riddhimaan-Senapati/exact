@@ -267,10 +267,12 @@ pub(crate) fn lookup_for(
         }
         "command.showPopover" | "command.hidePopover" if !apple => None,
         "style.symbol_effect" | "style.symbol_value" if !apple => None,
-        "style.content_transition" if !uikit => None,
         "style.resize" if !apple => None,
         "style.overscroll_behavior_y" if !appkit => None,
-        "style.font_variant_caps" | "style.symbol_variant" | "style.allows_tightening"
+        "style.content_transition"
+        | "style.font_variant_caps"
+        | "style.symbol_variant"
+        | "style.allows_tightening"
             if !apple =>
         {
             None

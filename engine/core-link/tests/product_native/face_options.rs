@@ -129,9 +129,17 @@ fn numeric_transition_selects_only_the_apple_text_reader() {
         .unwrap()
     };
     let plan = page(r#"-exact-content-transition="numeric-countdown""#);
-    let emit = |plan| exact_core_link::emit_uikit(plan, false, false, true, false).unwrap();
-    assert!(emit(&plan).contains("// numerals\n"));
-    assert!(!emit(&page("")).contains("// numerals\n"));
+    for (plan, expected) in [(&plan, true), (&page(""), false)] {
+        for product in [
+            exact_core_link::emit_uikit(plan, false, false, true, false),
+            exact_core_link::emit_appkit(plan, false, false, true, false),
+        ] {
+            assert_eq!(
+                product.unwrap().contains(exact_plan::code_links::NUMERALS),
+                expected
+            );
+        }
+    }
     for refusal in [
         exact_core_link::emit_android(&plan)
             .unwrap_err()

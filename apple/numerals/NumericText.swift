@@ -11,6 +11,8 @@ struct NumericText: View {
   let previous: String?
   var reduceMotion: Bool
 
+  var baseline: CGFloat? = nil
+
   var rolls: Bool { !reduceMotion && previous != nil && previous != text }
   var transition: ContentTransition {
     if !countdown, let number = Double(text), number.isFinite {
@@ -27,6 +29,9 @@ struct NumericText: View {
       .lineLimit(1)
       .contentTransition(transition)
       .animation(rolls ? .default : nil, value: text)
+      .alignmentGuide(.top) { line in
+        baseline.map { line[.firstTextBaseline] - $0 } ?? line[.top]
+      }
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
       .accessibilityHidden(true)
   }

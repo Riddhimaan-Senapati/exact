@@ -361,7 +361,6 @@ extension SessionView {
     let cached = label as? PlainTypographyLabel
     typo?.contentInsets = textInsets(id)
     let row = textStyle(id)
-    defer { presentNumber(label, (row?.numeric ?? 0) >> 6) }
     applyTightening(label, row?.numeric ?? 0)
     let authored = row.flatMap { $0.line_height_set == 0 ? nil : CGFloat($0.line_height) }
     let gap = lineRoom(authored)
@@ -376,6 +375,7 @@ extension SessionView {
     let (spacing, dir, dec) = (
       CGFloat(row?.spacing ?? 0), writingDirection(id), row?.decoration ?? 0
     )
+    defer { presentNumber(label, (row?.numeric ?? 0) >> 6) }
     let hyphenate = row?.hyphens == SceneKernelHyphens.auto.rawValue
     let prewrap = white == SceneKernelWhiteSpace.prewrap.rawValue
     let trimmed = (row?.trim ?? 0) != 0
