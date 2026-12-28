@@ -142,24 +142,17 @@ impl BlockMove {
 
 /// The first line of `block` as the reader draws it, cut to 80 characters.
 fn label(source: &str, block: &B) -> String {
-    let text = &source[block.clone()];
-    let styled = crate::style(text, None);
-    let offsets = Offsets::new(text);
-    let hidden: Vec<B> = (styled.hidden.iter())
-        .chain(styled.replaced.iter().map(|r| &r.range))
-        .map(|&r| offsets.range8(r))
-        .collect();
-    let shown = |at: usize| !hidden.iter().any(|r| r.contains(&at));
-    let mut at = 0;
-    for line in text.split_inclusive('\n') {
-        let kept = line.char_indices().filter(|(i, _)| shown(at + i));
-        let words = kept.map(|(_, c)| c).collect::<String>();
-        if !words.trim().is_empty() {
-            return words.trim().chars().take(80).collect();
-        }
-        at += line.len();
-    }
-    String::new()
+    let mut pieces = crate::pieces(&source[block.clone()]);
+    pieces.retain(|piece| piece.role != crate::Role::Marker);
+    crate::spoken(&pieces)
+        .trim()
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .chars()
+        .take(80)
+        .collect()
 }
 
 // The scanner emits one group per fence, one record per list item and

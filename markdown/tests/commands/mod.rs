@@ -923,6 +923,12 @@ fn a_block_move_says_which_block_it_passed_or_why_nothing_moves() {
         ),
         (review, at("Weekly"), BlockMove::ToGap(4), "Moved below End"),
         (
+            "go\n\n1. **R&amp;D**\n2. Notes",
+            Range::caret(0),
+            BlockMove::Down,
+            "Moved below R&D",
+        ),
+        (
             review,
             at("Weekly"),
             BlockMove::Up,
