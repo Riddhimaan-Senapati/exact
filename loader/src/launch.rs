@@ -44,7 +44,7 @@ pub fn requests_for_product<const ROUTED: bool, const TABLES: u128>(
     };
     let set: LaunchSet<String> = LaunchSet::derive(&plan);
     let path = match url.find("://") {
-        Some(i) if !exact_location::is_web_url(url) => {
+        Some(i) if !url.starts_with('/') && !exact_location::is_web_url(url) => {
             url[i + 3..].find('/').map_or("/", |j| &url[i + 3 + j..])
         }
         // `top` reads a web address as the engine does.
@@ -461,6 +461,7 @@ component App:
             ("/item/7?utm_source=a&from=mail", 0),
             ("https://shop.example/item/7?from=mail&from=ad", 0),
             ("https://shop.example?next=/item/7?from=mail", 0),
+            ("/?next=https://shop.example/item/7?from=mail", 0),
         ] {
             let requests = requests(&encoded, url);
             assert_eq!(requests.len(), asked, "{url}");
