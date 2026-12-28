@@ -28,7 +28,8 @@ if icon and Path(icon, 'drawable-xhdpi').exists():
                        for name in ['hardware.touchscreen', 'software.leanback'])
     launcher = '<category android:name="android.intent.category.LAUNCHER" />'
     xml = xml.replace('<application', features + '<application android:banner="@drawable/exact_tv_banner"', 1)
-    xml = xml.replace(launcher, launcher + launcher.replace('LAUNCHER', 'LEANBACK_LAUNCHER'), 1)
+    # Each alternate icon has a launcher entry.
+    xml = xml.replace(launcher, launcher + launcher.replace('LAUNCHER', 'LEANBACK_LAUNCHER'))
 if icon and Path(icon, 'mipmap-anydpi-v26').exists():
     xml = xml.replace('<application', '<application android:icon="@mipmap/exact_app_icon"', 1)
 Path(output).write_text(xml.replace('"EXACT_APP_NAME"', quoteattr(label)))
@@ -146,7 +147,7 @@ fi
     if [ -d META-INF/services ]; then
         zip -q -0 -u unsigned.apk META-INF/services/*
     fi
-    zip -q -0 -u unsigned.apk lib/arm64-v8a/*.so
+    zip -q -0 -u unsigned.apk lib/*/*.so
 )
 
 host_tool exact-android-tool check-hybrid-entries "$stage/unsigned.apk"
@@ -175,6 +176,7 @@ set -- \
     verify-hybrid "$stage/signed.apk" \
     --app-dir "$app_dir" \
     --unstripped-android "$stage/unstripped/libexact_android.so"
+set -- "$@" --abis "$abis"
 if [ -n "$pkg_override" ]; then
     set -- "$@" --package "$pkg_override"
 fi
@@ -208,10 +210,11 @@ if [ -n "$export_kit" ]; then
     git -C "$root" rev-parse HEAD > "$export_kit/commit"
 fi
 mv "$stage/signed.apk" "$out_apk"
+record_published_icons
 if [ -f "$stage/classes-key" ] && ! host_product classes save; then
     echo "Published $out_apk without updating the Android host classes." >&2
 fi
 if [ -f "$stage/dex-key" ] && ! host_dex save; then
     echo "Published $out_apk without updating the host DEX cache." >&2
 fi
-ls -lh "$out_apk" "$stage/lib/arm64-v8a/"*.so "$stage/dex/classes.dex"
+ls -lh "$out_apk" "$stage/lib/"*/*.so "$stage/dex/classes.dex"

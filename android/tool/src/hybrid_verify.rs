@@ -5,12 +5,13 @@
 //! `naga::`/`4naga`/`libnaga` symbols on embedded world libraries). Stage 2 validates the staged
 //! signed APK before atomic publication: ZIP32 layout (at most 16 core entries plus verified
 //! SDK resources and allowlisted app assets, `4..=8192` total), stored uncompressed
-//! 16 KiB `PT_LOAD`-aligned ELF64 AArch64 libraries, platform-only `NEEDED` libs for the host's own,
+//! Arm libraries with ABI-specific `PT_LOAD` alignment, platform-only `NEEDED` libs for the host's own,
 //! approved digests for those of Android archives, zero WGSL payload
 //! `extractNativeLibs=false`, release-not-debuggable, no default cleartext traffic, cryptographic
 //! `apksigner verify`, and `ExactWorldSurface` DEX P9 zero-world isolation.
 
 pub(crate) mod assets;
+pub(crate) mod canonical;
 mod collection;
 pub(crate) mod delivery;
 mod identity;
@@ -47,7 +48,8 @@ use std::io::{Cursor, Read, Seek};
 use std::path::{Path, PathBuf};
 use symbols::{check_dynamic_colour_symbols, exports, parse_nm_symbol_line};
 pub(crate) use symbols::{no_naga_symbols, no_wgsl_payload};
-pub use version::{hybrid_settings, stage_icon};
+pub(crate) use version::adaptive_icon;
+pub use version::{draws_canonically, hybrid_settings, record_icons, stage_icon};
 
 pub(crate) const HYBRID_LIB: &str = "lib/arm64-v8a/libexact_android.so";
 const SURFACE_LIB: &str = "lib/arm64-v8a/libexact_surface.so";
@@ -122,6 +124,7 @@ const BUILT_IN_WORLDS: [&str; 5] = [
 #[derive(Clone, Debug, Default)]
 pub struct HybridVerifyOptions {
     pub apk: PathBuf,
+    pub abis: Option<String>,
     pub host_dev: bool,
     /// The host also has features that the plan does not use.
     pub all_features: bool,
@@ -589,6 +592,11 @@ pub fn parse_verify_hybrid_args(
                 .ok_or_else(|| format!("missing {kind} after {flag}"))
         };
         match flag {
+            "--abis" => {
+                let value = text("ABI list")?;
+                validate_abis(&value)?;
+                opts.abis = Some(value);
+            }
             "--app-dir" => opts.app_dir = Some(path(args.next())?),
             "--unstripped-android" => opts.unstripped_android = Some(path(args.next())?),
             "--unstripped-surface" => opts.unstripped_surface = Some(path(args.next())?),
@@ -685,12 +693,21 @@ pub fn verify_hybrid_apk(options: &HybridVerifyOptions) -> Result<HybridSizes> {
     verify_hybrid_with(&bytes, options, &expected, &tools)
 }
 
-/// Core Stage 1 + Stage 2 verifier decoupled from filesystem/SDK for hostless W1 tests.
-pub(crate) fn verify_hybrid_with(
+#[path = "abis.rs"]
+pub(crate) mod abis;
+pub(crate) use abis::verify_hybrid_with;
+pub use abis::{android_abis, validate_abis};
+
+const DESCRIPTOR: &str =
+    "hybrid APK ZIP data descriptors are unsupported; rebuild with the SDK pipeline";
+
+fn verify_folder(
     bytes: &[u8],
     options: &HybridVerifyOptions,
     expected: &HybridExpectation,
     tools: &dyn HybridTools,
+    arm32: bool,
+    inspection: &std::cell::OnceCell<Result<(String, String)>>,
 ) -> Result<HybridSizes> {
     // Stage 1: pre-strip symbol audit on private unstripped .so copies.
     let mut unstripped_has_views = None;
@@ -752,15 +769,18 @@ pub(crate) fn verify_hybrid_with(
     let mut library_assets = BTreeMap::new();
     let mut shader_entry = None;
     let mut asset_entry = None;
-    let descriptor =
-        "hybrid APK ZIP data descriptors are unsupported; rebuild with the SDK pipeline";
-    for item in dir.entries(bytes, Some((block, descriptor)), INVALID_ZIP) {
-        let item = item?;
-        reject_if!(entries.insert(item.name, item.data).is_some() =>
-            "duplicate hybrid APK entry {}", item.name);
+    // Keep real paths in the signed content index. The host checks use one set of keys per ABI.
+    for item in dir.entries(bytes, Some((block, DESCRIPTOR)), INVALID_ZIP) {
+        let mut item = item?;
         if options.expect_delivery {
             contents.insert(item.name, delivery::content(&item)?);
         }
+        let Some(name) = abis::entry_name(item.name, arm32)? else {
+            continue;
+        };
+        item.name = name;
+        reject_if!(entries.insert(item.name, item.data).is_some() =>
+            "duplicate hybrid APK entry {}", item.name);
         let len = item.data.len() as u64;
         match item.name {
             "AndroidManifest.xml" => sizes.resources += len,
@@ -872,17 +892,17 @@ pub(crate) fn verify_hybrid_with(
                 sizes.plan += len;
                 continue;
             }
-            name if [delivery::LIB, sounds::LIB, widgets::LIB].contains(&name)
+            name if [canonical::LIB, delivery::LIB, sounds::LIB, widgets::LIB].contains(&name)
                 || library::is_library(name) =>
             {
                 item.require_stored("zip -0")?;
-                elf(item.data)?;
+                verify::arm_elf(item.data, arm32)?;
                 sizes.android_library += len;
                 continue;
             }
             HYBRID_LIB | SURFACE_LIB => {
                 item.require_stored("zip -0")?;
-                let _headers = elf(item.data)?;
+                let _headers = verify::arm_elf(item.data, arm32)?;
                 #[cfg(any(windows, test))]
                 if options.precompiled_host && item.name == HYBRID_LIB {
                     crate::windows_host::check_native_api(item.data, _headers, expected.min_sdk)?;
@@ -1333,13 +1353,20 @@ pub(crate) fn verify_hybrid_with(
     }
 
     // Cryptographic signature, alignment, badging, extractNativeLibs, and cleartext policy.
-    let (badge, tree) = tools.inspect()?;
+    let (badge, tree) = inspection.get_or_init(|| tools.inspect()).clone()?;
+    let icons = match (&expected.manifest, &options.app_dir) {
+        (Some(manifest), Some(app)) => Some(manifest.launcher_icons(app)?),
+        _ => None,
+    };
+    let aliased = native_views::app_icon::check(&tree, icons.as_ref(), &entries, &dex_classes)?;
+    let activity = aliased.is_none().then_some(HYBRID_ACTIVITY);
+    let tree = aliased.unwrap_or(tree);
     launchable(
         &badge,
         &expected.package,
         expected.min_sdk,
         TARGET_SDK,
-        HYBRID_ACTIVITY,
+        activity,
     )?;
     if let Some(manifest) = &expected.manifest {
         options.apk_version(manifest)?.verify(&tree)?;
@@ -1382,6 +1409,7 @@ pub(crate) fn verify_hybrid_with(
         tree: &tree,
     };
     delivery::check(&apk, tools)?;
+    canonical::check(expected.manifest.as_ref(), &entries, tools)?;
     if !options.all_features || exact_core_plan::sounds_required(&decoded_plan) {
         sounds::check(&decoded_plan, &entries, tools)?;
     }

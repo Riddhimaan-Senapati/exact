@@ -102,6 +102,30 @@ cmp "$stage/lib/arm64-v8a/libexact_sound.so" "$stage/unstripped/libexact_sound.s
     assert!(status.success());
 }
 
+#[cfg(unix)]
+#[test]
+fn a_build_shows_the_icon_names_that_it_records_with_its_steps() {
+    let probe = r#"set -eu
+exec 3>&1 > /dev/null
+root=$PWD app_dir=app nv_stage=$(mktemp -d)
+trap 'rm -rf "$nv_stage"' EXIT
+host_tool() { echo "$2 $4"; }
+for play_input in "" play; do
+    . "$1"
+    test "$icon_res" = "$nv_stage/icon"
+    for development in 0 1; do record_published_icons; done
+done
+"#;
+    let out = std::process::Command::new("/bin/sh")
+        .args(["-c", probe, "sh"])
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/icons.sh"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    // The log of the builder is silent. Only an APK for other people adds names.
+    assert_eq!(out.stdout, b"record-icons apk\nrecord-icons apk\n");
+}
+
 #[test]
 fn apk_contract_build_selects_android_package_admission() {
     let script = include_str!("../build.sh").replace("\\\n", " ");
@@ -235,7 +259,10 @@ host_tool() {{ :; }}
 fn a_build_that_compiles_the_host_again_says_why() {
     let script = include_str!("../build.sh");
     let from = script.find("# Cargo compiles the host again").unwrap();
-    let to = from + script[from..].find("\nif [ \"$installed\" = 1 ]").unwrap();
+    let to = from
+        + script[from..]
+            .find("\nif [ \"$abis\" != arm64-v8a ]")
+            .unwrap();
     let block = &script[from..to];
     let done = script.lines().find(|l| l.contains(": > \"$compiled\""));
     let done = done.unwrap();
@@ -299,8 +326,8 @@ fn hybrid_link_keeps_the_version_script_path_in_one_argument() {
     let cfgs = script.find("world_cfgs=").unwrap();
     let cfgs = &script[cfgs..cfgs + script[cfgs..].find('\n').unwrap()];
     let builds = script
-        .split("\n    (\n")
-        .filter_map(|block| block.split_once("\n    )"))
+        .split("\n        (\n")
+        .filter_map(|block| block.split_once("\n        )"))
         .filter(|(block, _)| block.contains("run_locked_cdylib_build "))
         .map(|(block, _)| block.replace("cargo build ", "python3 probe.py "))
         .collect::<Vec<_>>();
@@ -330,6 +357,7 @@ android_lock="$storage/android.lock"
 world_lock="$storage/world.lock"
 pkg=test
 clang=clang
+rust_target=aarch64-linux-android
 ar_bin=ar
 links=""
 cat >probe.py <<'PY'
@@ -419,7 +447,7 @@ fn app_modules_compile_each_route_once_and_name_only_jars_that_exist() {
         &part[..part.find(to).expect(to) + to.len()]
     };
     let host = part(
-        "if [ -f \"$nv_stage/src/ExactProtocol.kt\" ]; then\n    if",
+        "if [ \"$has_native_views$has_local_calls\" = 00 ]; then\n    for",
         "\nfi\n",
     );
     let modules = part(
@@ -435,7 +463,7 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 nv_stage="$stage/nv"
 mkdir -p "$nv_stage/src"
-touch "$nv_stage/src/ExactProtocol.kt" "$nv_stage/src/release.kt"
+touch "$nv_stage/src/ExactProtocol.kt" "$nv_stage/src/LauncherIcons.kt" "$nv_stage/src/release.kt"
 compile_kotlin() {{ printf '%s\n' "$@" >> "$stage/compiled"; }}
 for choices in 0000 0001 0010 0011 0100 0101 0110 0111 1000 1001 1010 1011 1100 1101 1110 1111; do
     used=${{choices%?}}
@@ -453,6 +481,7 @@ for choices in 0000 0001 0010 0011 0100 0101 0110 0111 1000 1001 1010 1011 1100 
 {modules}
     if [ "$(grep -cxF "$nv_stage/src/SharedPngs.kt" "$stage/compiled")" != "$has_share_pictures" ] ||
         [ "$(grep -cxF "$nv_stage/src/ExactProtocol.kt" "$stage/compiled")" != 1 ] ||
+        [ "$(grep -cxF "$nv_stage/src/LauncherIcons.kt" "$stage/compiled")" != 1 ] ||
         grep -q exact-native-api.jar "$stage/compiled"; then
         echo "views, calls, tabs, pictures $choices:" >&2
         cat "$stage/compiled" >&2
@@ -499,6 +528,7 @@ fn hybrid_build_script_handles_relative_out_paths_and_isolates_rustflags() {
 root={tmp:?}
 storage="$root/target/android"
 export_kit=""
+record_published_icons() {{ :; }}
 ln -s . alias
 out_apk=alias/rel/sub/app.apk
 {prepare}
@@ -507,6 +537,7 @@ printf x > "$stage/classes/A.class"
 (cd "$stage/classes" && zip -q -r "$stage/app-classes.jar" .)
 test -f "$stage/app-classes.jar"
 host_dex() {{ touch "$stage/attempted"; return 1; }}
+mkdir -p "$stage/lib/arm64-v8a"
 touch "$stage/dex-key" "$stage/dex/classes.dex" "$stage/lib/arm64-v8a/libexact_android.so"
 printf verified > "$stage/signed.apk"
 {publish}
@@ -699,6 +730,8 @@ refused() {{
 }}
 refused require_build_tools "sdkmanager 'build-tools;37.0.0'"
 refused require_ndk "sdkmanager 'ndk;27.1.12297006'"
+clang=/missing/armv7a-linux-androideabi29-clang
+refused require_ndk "armv7a-linux-androideabi29-clang"
 api_level=36 refused require_ndk "host.android.minSdkVersion"
 mkdir tools
 for tool in aapt2 clang kotlinc; do printf '#!/bin/sh\n' > "tools/$tool"; chmod +x "tools/$tool"; done
@@ -872,6 +905,7 @@ app_dir=$stage
 dev_host=0
 use_core=1
 has_delivery=0
+has_canonical=0
 has_ibc=0
 has_collection=0
 rust_queries=0
@@ -880,6 +914,7 @@ has_route_sheets=0
 has_native_views=0
 has_local_calls=0
 has_quiet_push=0
+has_canonical=0
 has_clipboard_html=0
 has_clipboard_png=0
 has_color_scheme=0
@@ -1424,52 +1459,5 @@ test "$4 $5" = "--pg-conf $nv_stage/src/layouts.pro"
         .success());
 }
 
-#[cfg(unix)]
-#[test]
-fn only_a_development_host_has_features_that_the_plan_does_not_use() {
-    let build = include_str!("../build.sh");
-    let (_, take) = build.split_once("app_ibc=$has_ibc").unwrap();
-    let (take, _) = take
-        .split_once(". \"$root/android/hybrid/sounds.sh\"")
-        .unwrap();
-    let probe = format!(
-        r#"set -eu
-all_features=$1 profile=$2 tier=$3 root=$4 installed=0 drawn= export_kit=
-stage=$(mktemp -d)
-trap 'rm -rf "$stage"' EXIT
-app_dir='app with spaces'
-plan_answers() {{
-    for arg do
-        case "$arg" in
-            --tier2-text) echo "$tier" ;;
-            --*) printf '0 ' ;;
-        esac
-    done
-}}
-. "$root/android/hybrid/plan-features.sh"
-app_ibc=$has_ibc{take}
-set | sed -n 's/^\(has_[a-z_0-9]*\)=.*1.*/\1/p'"#
-    );
-    let taken = |all: &str, profile: &str, tier2: &str| {
-        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
-        let output = std::process::Command::new("/bin/sh")
-            .args(["-c", &probe, "sh", all, profile, tier2, root])
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success() && output.stderr.is_empty(),
-            "{output:?}"
-        );
-        String::from_utf8(output.stdout).unwrap()
-    };
-    let every = taken("1", "host-dev", "0");
-    let has = |feature: &str| every.lines().any(|line| line == feature);
-    for feature in ["has_haptics", "has_ibc", "has_keyboard", "has_transforms"] {
-        assert!(has(feature), "{feature} is missing: {every}");
-    }
-    // These change the manifest, which the plan alone decides.
-    assert!(!has("has_share") && !has("has_background_playback"));
-    assert_eq!(taken("0", "host-dev", "0"), "");
-    assert_eq!(taken("1", "release", "0"), "");
-    assert_eq!(taken("1", "host-dev", "1"), "has_tier2\n");
-}
+#[path = "build_script/abis.rs"]
+mod abis;

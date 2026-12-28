@@ -8,6 +8,8 @@ import android.content.res.Configuration
 import android.os.Bundle
 import android.text.format.DateFormat
 import android.view.ContextThemeWrapper
+import exact.android.power.WINDOW_REQUESTS
+import exact.android.power.secureNewWindow
 import java.nio.ByteBuffer
 import java.time.DateTimeException
 import java.time.LocalDate
@@ -144,10 +146,11 @@ internal class PickerRequest(val value: Picker, val live: () -> Boolean) {
 internal fun SceneState.beginPicker(id: Int, gen: Int): PickerRequest? {
     val value = pickers[id] ?: return null
     val sceneGeneration = generation
-    val language = nodes[id]?.language
+    val language = if (TEXT_LANGUAGE) nodes[id]?.language else null
     val request = PickerRequest(value) {
         val node = nodes[id]
-        generation == sceneGeneration && node != null && node.generation == gen && node.language == language &&
+        generation == sceneGeneration && node != null && node.generation == gen &&
+            (!TEXT_LANGUAGE || node.language == language) &&
             !node.isDisabled && !node.isFieldReadonly && node.isPressable && !node.isPointerNone &&
             !isHiddenByCoverOrInert(id) && pickers[id] == value
     }
@@ -172,6 +175,7 @@ internal fun SceneState.present(request: PickerRequest, make: () -> Dialog, stat
     }
     // Restoring the state of an open dialog shows it.
     if (state == null) dialog.show() else dialog.onRestoreInstanceState(state)
+    if (WINDOW_REQUESTS) dialog.context.secureNewWindow()
     // The calendar header starts in the process locale. Its view joins the dialog on show.
     if (TEXT_LANGUAGE) {
         val configuration = dialog.context.resources.configuration

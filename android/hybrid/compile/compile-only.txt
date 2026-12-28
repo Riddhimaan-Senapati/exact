@@ -9,6 +9,7 @@ BoundDashesStubKt.class
 BoundShapesStubKt.class
 BoxShadowStubKt.class
 ButtonValueStubKt.class
+CanonicalStubKt.class
 CanvasCaptureStubKt.class
 CanvasEffectsKt.class
 CaretStubKt.class
@@ -150,3 +151,4 @@ images/LoadSizesStubKt.class
 orientation/OrientationActivityStubKt.class
 orientation/ScreenActivityStubKt.class
 power/WakeActivityStubKt.class
+power/WindowRequestsStubKt.class

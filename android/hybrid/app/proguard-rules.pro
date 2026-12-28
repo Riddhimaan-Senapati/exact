@@ -34,6 +34,7 @@
 }
 -keep class exact.android.PlaybackService { public <init>(); }
 -keep class exact.android.ExactDocumentActivity { public <init>(); }
+-keep class exact.modules.exact_app_icon.LauncherActivity { public <init>(); }
 -keep class exact.android.QuietPush {
     private static native <methods>;
 }
@@ -59,6 +60,9 @@
 -keep class exact.android.power.WakeNative {
     public static native <methods>;
 }
+-keep class exact.android.power.WindowNative {
+    public static native <methods>;
+}
 -keep class exact.android.WallClockNative {
     public static native <methods>;
 }
@@ -79,6 +83,12 @@
 }
 -keep class exact.android.SocketStream
 -keep class exact.android.LiveUpdateNative {
+    public static native <methods>;
+}
+-keep class exact.android.CanonicalNative {
+    public static native <methods>;
+}
+-keep class exact.android.CanonicalScenes {
     public static native <methods>;
 }
 -keep class exact.android.PageNative {
