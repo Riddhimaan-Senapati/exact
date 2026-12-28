@@ -54,6 +54,12 @@ pub trait Gate {
         false
     }
 
+    /// Whether the rows of `site` may stand as their last render left them. A panel gate
+    /// renders again each site that its selection reads.
+    fn may_stand(&self, _: Site) -> bool {
+        true
+    }
+
     /// How the node declared `id` stands at `path`.
     fn holds(
         &mut self,
@@ -108,8 +114,9 @@ struct Walk<'a, G> {
     row_region: Option<u32>,
     /// The key length of the node whose children the walk appends, while a keyed region
     /// among them, or in the conditions among them, can be kept. A node keeps one region,
-    /// so the children before its rows change only when the node renders again. The root
-    /// holds a region where the hook keeps the root's lists.
+    /// so the children before its rows change only when the node renders again, unless the
+    /// hook keeps each ([`Sole::keeps_each`]). The root holds a region where the hook keeps
+    /// the root's lists.
     holder: Option<usize>,
     /// How many rows a list of the root has at least when the hook keeps it. The root keeps
     /// each such list ([`Sole::roots`]).
@@ -387,7 +394,7 @@ impl<G: Gate> Walk<'_, G> {
         slots: ScopePath<'_>,
     ) -> Result<(), Trap> {
         let p = self.p;
-        if reads_later(&p.node(NodesId(id))) {
+        if reads_later(p, &p.node(NodesId(id))) {
             self.live.bind(path.clone(), id, context);
         }
         run.charge(p, path.len(), 0)?;
@@ -434,13 +441,14 @@ impl<G: Gate> Walk<'_, G> {
         let (forest, p) = (self.forest, self.p);
         let needs_parent = slots.call.is_some() || self.inside_panel;
         let (holder, least) = (self.holder, self.least);
-        self.holder = least.and(holder);
+        let each = run.hook.as_deref().is_some_and(Sole::keeps_each);
+        self.holder = holder.filter(|_| each || least.is_some());
         let refreshes = least.is_some() && self.refreshes(region, run);
         let keep = run.hook.as_deref_mut().filter(|keep| {
             holder.is_some()
                 && !refreshes
                 && keep.keeps(p, region, needs_parent)
-                && (sole || self.gate.beside() && keep.beside(region))
+                && (sole || (each || self.gate.beside()) && keep.beside(region))
         });
         let asked = least.filter(|_| keep.is_some());
         let subject = asked.and_then(|least| forest.short(region, least, p, scope));
@@ -455,9 +463,12 @@ impl<G: Gate> Walk<'_, G> {
         let node = String::from(&path[..holder]);
         let place = (node, path, rows.len() as u32, run.budget.0);
         let site = slots.site(region, place, context, self.depth);
-        let (mut kept, bytes) = self.gate.nested(keep, site, |keep, site| {
-            keep.render(forest, site, p, scope, self.writes, self.live)
-        })?;
+        let mut render =
+            |keep: &mut dyn Sole, site| keep.render(forest, site, p, scope, self.writes, self.live);
+        let (mut kept, bytes) = match sole {
+            true => self.gate.nested(keep, site, &mut render),
+            false => render(keep, site),
+        }?;
         run.budget
             .charge_pc(bytes, 0)
             .map_err(|e| e.at(ReadSite::Region(region)))?;
@@ -512,9 +523,10 @@ impl<G: Gate> Walk<'_, G> {
             let condition = list.is_none() && matches!(site, Site::Branch(_));
             // One of the root's lists is a site among its siblings: it can stand as they do.
             let among = split && list.is_some() && self.least.is_some();
+            let stands = self.gate.may_stand(site);
             let mut subject = None;
             if among {
-                if run.reuse(scope, position, &path, rows.len(), false) {
+                if run.reuse(scope, position, &path, rows.len(), false, stands) {
                     continue;
                 }
                 self.enter(scope, position);
@@ -533,7 +545,7 @@ impl<G: Gate> Walk<'_, G> {
                 }
             }
             if split && !among {
-                if run.reuse(scope, position, &path, rows.len(), false) {
+                if run.reuse(scope, position, &path, rows.len(), false, stands) {
                     continue;
                 }
                 self.enter(scope, position);
@@ -600,8 +612,14 @@ impl<G: Gate> Walk<'_, G> {
                                     }) || guard
                                         .as_mut()
                                         .is_some_and(|g| g.still_empty(p, frame, index));
-                                    if run.reuse(frame.outer, index, &prefix, rows.len(), unchanged)
-                                    {
+                                    if run.reuse(
+                                        frame.outer,
+                                        index,
+                                        &prefix,
+                                        rows.len(),
+                                        unchanged,
+                                        stands,
+                                    ) {
                                         return Ok(());
                                     }
                                     self.first_branch = None;

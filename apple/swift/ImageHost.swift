@@ -139,7 +139,9 @@ extension SessionView {
   func styledButtonSymbolParts(
     _ source: String, _ style: ExactSceneImageStyle?
   ) -> (image: UIImage, tint: UIColor?, painted: Bool)? {
-    guard let symbol = symbolImage(source) else { return nil }
+    guard let symbol = variableButtonSymbol(source, style) ?? symbolImage(source) else {
+      return nil
+    }
     let tint = imageTint(style)
     if let paint = symbolPaint(style, tint),
       let configured = symbol.applyingSymbolConfiguration(paint)
@@ -235,10 +237,12 @@ extension SessionView {
     #if VECTORS
       view.templateCatalogue = vectorCatalogue
     #endif
+    let replace = imageReplacement(view, style, source)
+    defer { replace?() }
     view.configure(
       source: source, kind: row?.kind ?? 0, fit: style?.fit ?? 0, tint: tint,
       label: snapshot.name(id), loader: imageLoader, initialSize: initialSize, lazy: lazy,
-      symbolFont: row?.kind == 2 ? symbolFont(id, snapshot) : nil
+      symbolFont: row?.kind == 2 ? symbolFont(id, snapshot) : nil, symbolValue: symbolValue(style)
     ) { [weak self, weak view] size in
       guard let self = self, let view = view, self.views[id] === view else { return }
       // Clearing a source can reset intrinsic size. A nonempty source
@@ -252,6 +256,11 @@ extension SessionView {
         let (session, revision) = (applied.header.session, applied.header.revision)
       #else
         let session = snapshot.header.session
+      #endif
+      #if CANONICAL
+        if let given = view.canonicalPicture {
+          CanonicalPages.of(self)?.give(given.source, given.image)
+        }
       #endif
       self.queueImageSize(session, revision, id, n.generation, source, size)
       if let size, size.width > 0, size.height > 0 {
@@ -326,6 +335,12 @@ extension SessionView {
 @MainActor private func refreshChromeImage(_: some UIView, _: UInt32, _: UInt32) {}
 @MainActor private func resetImageLoadHook(_: some UIView, _: UInt32) {}
 
+@MainActor @inline(__always) private func imageReplacement<T: UIView>(
+  _: T, _: ExactSceneImageStyle?, _: String
+) -> (() -> Void)? { nil }
+
+private func symbolValue<T>(_ style: T?) -> UInt32 { 0 }
+private func variableButtonSymbol<T>(_ name: String, _ style: T?) -> UIImage? { nil }
 private func symbolPaint<T>(_ style: T?, _ tint: UIColor?) -> UIImage
   .SymbolConfiguration?
 { nil }

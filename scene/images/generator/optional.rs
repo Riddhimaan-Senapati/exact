@@ -72,9 +72,20 @@ pub(super) fn keeps(row: &Value) -> bool {
     if row["name"] == "SliderLimits" {
         return named("slider_limits");
     }
-    ["text_language", "scroll_clip", "hover_look", "scroll_zoom"]
-        .iter()
-        .any(|f| row["feature"] == *f && named(f))
+    if row["name"] == "Suggestion" {
+        return named("suggestions");
+    }
+    [
+        "text_language",
+        "scroll_clip",
+        "hover_look",
+        "scroll_zoom",
+        "text_size_limit",
+        "text_line_ink",
+        "box_edges",
+    ]
+    .iter()
+    .any(|f| row["feature"] == *f && named(f))
 }
 
 #[cfg(test)]
@@ -82,6 +93,8 @@ pub(crate) fn selected_android(mut source: Value, runtime: &Runtime) -> Value {
     select_geometry(&mut source, cfg!(exact_geometry_observers));
     let mut selected = runtime.catalogue(&source);
     omit(&mut selected, &["tables"], "audio");
+    #[cfg(not(exact_box_edges))]
+    omit(&mut selected, &["tables"], "box_edges");
     omit(&mut selected, &["tables", "records"], "field_decorations");
     #[cfg(not(exact_access_sets))]
     omit(&mut selected, &["tables"], "access_sets");
@@ -97,5 +110,9 @@ pub(crate) fn selected_android(mut source: Value, runtime: &Runtime) -> Value {
     omit(&mut selected, &["tables"], "hover_look");
     #[cfg(all(target_os = "android", not(exact_scroll_zoom)))]
     omit(&mut selected, &["tables"], "scroll_zoom");
+    #[cfg(all(target_os = "android", not(exact_text_size_limit)))]
+    omit(&mut selected, &["tables"], "text_size_limit");
+    #[cfg(all(target_os = "android", not(exact_text_line_ink)))]
+    omit(&mut selected, &["tables"], "text_line_ink");
     runtime.reader_table(selected)
 }

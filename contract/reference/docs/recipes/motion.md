@@ -53,7 +53,7 @@ component App:
 - On the web, use `transition="filter 200ms ease"` to animate a change from
   `blur(2px)` to `blur(6px)`. For a list, keep the functions in the same order
   at both ends. Native hosts do not animate filters.
-- On the web, `transform` animates a list of 2D functions, such as a shear:
+- On the web and Linux, `transform` animates a list of 2D functions, such as a shear:
   `transform="skewX(-3deg) scaleY(1.06)"` in `keyframes`, or
   `transition="transform 300ms ease"`. Each stop names the same functions in the
   same order, or `none`. Other hosts refuse it; use `translate`, `rotate` and `scale`.
@@ -71,8 +71,10 @@ component App:
   so each name occurs only once per screen. On iOS the photo moves with the page during a push,
   a pop or a Back swipe. Android also moves it between two arms of an `if` on one screen.
   For a label that moves without scaling on Android, put `-exact-layout-transition` on both arms.
+  On two `image` arms it also fades the picture in where its thumbnail is scrolled away or cut.
   On macOS and within one iOS screen the element changes place at once and `exact check` warns.
-  The web, Linux and Windows refuse the attribute.
+  On the web it moves while pages slide, with `"web_routes": {"client_shell": true, "transition":
+  "slide"}` in `app.json`, and is refused otherwise. Linux and Windows refuse the attribute.
 - **Expand/collapse:** keep content mounted in a clipped wrapper; toggle `height` between `"0px"` and `"auto"`. An `if` row appears at full size; siblings slide over it.
 - **JS target:** bound exit/layout values must be binding literals.
 - **Stagger:** use delays. 

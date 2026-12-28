@@ -4,7 +4,8 @@ use super::*;
 pub use exact_surface_build::{canvas_refusals, has_drawer, hears_surfaces};
 use exact_surface_build::{cargo, path_dependency};
 pub(super) use exact_surface_build::{
-    crate_name, dependency, drawer, engine, package, package_name, patches, shader_file, Rows,
+    crate_name, dependency, drawer, engine, package, package_name, patches, refresh_lock,
+    shader_file, Rows, APP_LOCK,
 };
 use exact_surface_build::{Calls, Target};
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,7 +15,7 @@ use std::process::{Command, Stdio};
 mod linux;
 mod web;
 pub use linux::library as linux_library;
-pub use web::{crates, module as web_module, Module as WebModule};
+pub use web::{module as web_module, repairs, Module as WebModule};
 
 /// A Swift function that tells an app's own surface from a game's, by its name.
 pub fn drawn_selector(rows: &Rows) -> String {

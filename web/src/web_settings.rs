@@ -46,6 +46,8 @@ pub struct TestSettings {
     pub plan: Box<exact_plan::Plan>,
     /// The `auth.web` of the published manifest.
     pub(crate) auth: Option<contract::WebAuth>,
+    /// The resources that `event_streams` of the published manifest names.
+    pub streams: Vec<String>,
     pub(crate) app_id: String,
     pub(crate) settings: Option<Settings>,
 }
@@ -142,10 +144,14 @@ pub(crate) fn runtime(
     // A legacy value has no confirmed owner.
     let script = select_template(include_str!("web-settings.js"), "account", account);
     let script = select_template(&script, "record", records);
+    let forgets = crate::commands::selected(plan).forgets;
+    let script = select_template(&script, "forget", forgets);
     let script = select_template(&script, "legacy", has_imports && !account);
     let script = select_template(&script, "window", windows > 0);
     let script = select_template(&script, "origin", windows < rows.len());
     let script = select_template(&script, "settings", plain < rows.len());
+    // It holds the others, so it comes last.
+    let script = select_template(&script, "forgets", forgets);
     let script = crate::events::compact_script(&script);
     Ok(format!(
         "const {prefix}PERSIST_SLOTS=[{}];\n{script}",
@@ -154,6 +160,16 @@ pub(crate) fn runtime(
 }
 
 impl Settings {
+    /// The slots that only one tab knows.
+    pub(crate) fn window_slots(&self, plan: &Plan) -> std::collections::BTreeSet<u32> {
+        let slots = plan.slots.iter().enumerate();
+        let window = slots.filter(|(_, slot)| {
+            let choice = self.slots.get(plan.str(slot.name));
+            slot.owner.is_none() && choice.is_some_and(|c| matches!(c.scope, Scope::Window))
+        });
+        window.map(|(id, _)| id as u32).collect()
+    }
+
     fn named(&self, name: &str) -> Option<(String, &Slot)> {
         let slot = self.slots.get(name)?;
         let key = format!("exact:settings:{}:{}:{name}", self.namespace, self.version);

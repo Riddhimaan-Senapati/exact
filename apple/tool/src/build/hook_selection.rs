@@ -53,6 +53,9 @@ impl SwiftHooks {
         self.page_grounds = navigation && (reloadable || selection::page_fills(plan));
         self.route_splits = window_hooks::route_split_specs(plan);
         self.route_detents = window_hooks::route_detent_specs(plan);
+        if sheets && !reloadable {
+            self.page_detents = exact_core_plan::native_tables::page_stops(plan).collect();
+        }
         self.sheet_options = window_hooks::sheet_options(plan);
         self.route_grabber = self.live_routes()
             || sheets
@@ -81,6 +84,31 @@ impl SwiftHooks {
             || self.app_modules
             || self.worlds
             || self.resident
+    }
+
+    pub(in super::super) fn select_plan_chrome(
+        &mut self,
+        out: &mut String,
+        sources: &mut Vec<PathBuf>,
+        plan: &exact_plan::Plan,
+        config: &mut CoreArchivePlan,
+        chrome: bool,
+        reloadable: bool,
+    ) {
+        self.select_chrome_extras(chrome, plan, reloadable, sources);
+        config.header_default = self.header_default;
+        config.bar_axis = self.bar_axis;
+        let menus = config.uikit.bar_menus && self.alerts;
+        let contexts = self.hrefs
+            && (reloadable || selection::native_property(plan, &[PropId::ContextPopover]))
+            || self.native_tab_bar && selection::tab_menus(plan)
+            || self.context_events && selection::tab_menu_actions(plan);
+        self.select_menus(out, sources, chrome, menus, contexts);
+        let rows = menus && contexts && (reloadable || selection::row_menus(plan));
+        sources.swift(rows, "swift/RowPreview");
+        swift_sources! { out;
+            rows && !self.appearance => ["extension SessionView { func independentPaint(_ id: UInt32) -> CALayer? { nil } }\n"];
+        }
     }
 
     pub(in super::super) fn select_menus(
@@ -206,11 +234,15 @@ impl SwiftHooks {
         self.field_keys = shared || selection::window_keys(plan);
         self.key_releases = shared || selection::listens(plan, exact_plan::EventKind::Keyup);
         self.hover = shared || selection::listens(plan, exact_plan::EventKind::Hover);
+        self.pointer_events = shared || exact_core_plan::pointer_events(plan);
+        self.pointer_samples = shared || plan.names_samples();
         self.context_events = shared || selection::context_events(plan);
         self.group_opacity = appearance
+            || own.config.box_edges
             || selection::group_opacity(plan)
             || (self.alpha_shadow && selection::emits_paint(plan));
         self.spring_links = shared || selection::spring_links(plan);
+        self.drag_files = shared || selection::drag_files(plan);
         self.drag_links = shared || selection::drag_links(plan);
         self.local_drops = shared || selection::local_drops(plan);
         self.image_accessibility_acceptance =

@@ -128,6 +128,27 @@ pub(in super::super) fn form_control_row(
         Kind::Select if crate::native::search_control(properties.carried().as_deref()) => {
             Some(FormControl::new(node, 1 << 8, 0., 0., 0., 0.))
         }
+        #[cfg(any(not(exact_core_product), exact_select_wheel))]
+        Kind::Select if properties.flag(PropId::SelectWheel as u16) == Some(true) => {
+            Some(FormControl::new(node, 1 << 10, 0., 0., 0., 0.))
+        }
+        #[cfg(any(not(exact_core_product), exact_select_push))]
+        Kind::Select
+            if properties
+                .carried()
+                .is_some_and(|c| c.get(PropId::NavigationPresentation as u16).is_some()) =>
+        {
+            Some(FormControl::new(node, 1 << 9, 0., 0., 0., 0.))
+        }
+        #[cfg(any(not(exact_core_product), exact_color_input))]
+        Kind::Color if crate::input::controls::color_alpha(properties) => Some(FormControl::new(
+            node,
+            FormControl::COLOR_ALPHA,
+            0.,
+            0.,
+            0.,
+            0.,
+        )),
         Kind::Checkbox | Kind::Switch => {
             let crate::forms::FormState::Toggle { checked, mixed } =
                 crate::forms::FormState::read(kind, properties)?
@@ -149,7 +170,22 @@ pub(in super::super) fn form_control_row(
         Kind::Date | Kind::Time | Kind::DateTimeLocal => {
             use crate::input::controls::{bounds_row, limit};
             let set = properties.carried()?;
-            bounds_row(node, kind, |id| limit(kind, set.as_ref(), id))
+            let bounds = bounds_row(node, kind, |id| limit(kind, set.as_ref(), id));
+            #[cfg(any(not(exact_core_product), exact_multiple_dates))]
+            if kind == Kind::Date && properties.flag(PropId::Multiple as u16) == Some(true) {
+                let mut row = bounds.unwrap_or_else(|| FormControl::new(node, 0, 0., 0., 0., 0.));
+                row.flags |= 1 << 6;
+                return Some(row);
+            }
+            #[cfg(exact_suggestions)]
+            if kind == Kind::Date
+                && matches!(set.get(PropId::ListOnly as u16), Some(Value::Bool(true)))
+            {
+                let mut row = bounds.unwrap_or_else(|| FormControl::new(node, 0, 0., 0., 0., 0.));
+                row.flags |= 1 << 5;
+                return Some(row);
+            }
+            bounds
         }
         Kind::Range | Kind::Stepper => {
             let crate::forms::FormState::Range {

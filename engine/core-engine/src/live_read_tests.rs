@@ -786,7 +786,7 @@ fn focus_does_not_wake_a_hidden_page() {
 
 #[test]
 fn a_page_that_opens_hidden_waits_to_be_seen() {
-    let plan = contract::compile(ROOM).unwrap();
+    let plan = contract::compile(PAIR).unwrap();
     let viewport = Viewport {
         width: 390.,
         height: 844.,
@@ -799,11 +799,17 @@ fn a_page_that_opens_hidden_waits_to_be_seen() {
     app.engine.set_window_visibility(false, true).unwrap();
     app.engine.open("/").unwrap();
     app.draw();
-    let first = app.engine.take_work().remove(0);
-    app.answer(&first, "one");
+    assert!(app.engine.take_work().is_empty());
+    app.press("near");
+    let work = app.engine.take_work();
+    assert_eq!(work.len(), 1);
+    assert!(work[0].url.ends_with("/near"));
     assert!(app.wait(60_000.).is_empty());
     app.engine.set_window_visibility(true, false).unwrap();
-    assert_eq!(app.wait(0.).len(), 1);
+    let back = app.wait(0.);
+    assert_eq!(back.len(), 1);
+    app.answer(&back[0], "one");
+    app.asks_after(1000.);
 }
 
 #[test]
@@ -1111,4 +1117,65 @@ fn a_lost_connection_does_not_end_the_holds() {
     let ask = app.asks_after(2000.);
     app.tagged(&ask, "one", "\"1\"");
     assert_eq!(hold(&app.asks_after(1000.)), HELD);
+}
+
+fn kept_room() -> String {
+    ROOM.replacen("  live\n", "  live\n  readonly\n", 1)
+        .replace("state room = \"a\"", "state room = \"a\" persist")
+        .replace("state token = \"t1\"", "state token = \"t1\" persist")
+        .replace("state here = true", "state here = true persist")
+        .replace("empty(title=\"loading\")", "empty(title=\"loading\") keep")
+}
+
+#[test]
+fn a_held_answer_says_whether_the_stored_one_may_stay() {
+    for (cache, tag, body, image) in [
+        ("no-cache", "\"1\"", r#"{"kind":"Unchanged"}"#, None),
+        // The rows are on screen already, and may not be stored any more.
+        ("no-store", "\"2\"", r#"{"title":"one"}"#, Some(vec![])),
+    ] {
+        let (mut app, held) = App::holding(&kept_room());
+        assert!(!app.engine.take_kept().unwrap().is_empty());
+        let reply = Reply::Response {
+            status: 200,
+            headers: vec![
+                ("ETag".into(), tag.into()),
+                ("Cache-Control".into(), cache.into()),
+            ],
+            body: body.into(),
+        };
+        app.deliver(&held, reply);
+        assert_eq!(app.engine.take_kept(), image, "{cache}");
+    }
+}
+
+/// The answer to a held ask can also say with its status that the rows are the same.
+#[test]
+fn a_held_status_without_a_body_can_delete_the_stored_answer() {
+    for status in [304, 412] {
+        for (cache, image) in [("no-cache", None), ("no-store", Some(vec![]))] {
+            let (mut app, held) = App::holding(&kept_room());
+            app.engine.take_kept().unwrap();
+            let reply = Reply::Response {
+                status,
+                headers: vec![("Cache-Control".into(), cache.into())],
+                body: vec![],
+            };
+            app.deliver(&held, reply);
+            assert_eq!(app.engine.take_kept(), image, "{status} {cache}");
+        }
+    }
+}
+
+/// A server can refuse a held ask, and the plain one that follows may never reach it.
+#[test]
+fn a_refused_hold_deletes_the_stored_answer() {
+    let source = kept_room();
+    for status in [401, 403] {
+        let (mut app, held) = App::holding(&source);
+        assert_eq!(hold(&held), HELD);
+        assert!(!app.engine.take_kept().unwrap().is_empty());
+        app.refuse(&held, status);
+        assert_eq!(app.engine.take_kept(), Some(vec![]), "{status}");
+    }
 }

@@ -23,7 +23,12 @@ pub(crate) struct Census {
     /// A build to publish, not one of `exact dev`, installs the worker that the app declares.
     pub(crate) offline: bool,
     pub(crate) test_hooks: bool,
-    pub(crate) test_plan: Option<(Box<exact_plan::Plan>, Option<contract::WebAuth>)>,
+    /// The plan of a page under test, its web sign-in and the names of its `event_streams`.
+    pub(crate) test_plan: Option<(
+        Box<exact_plan::Plan>,
+        Option<contract::WebAuth>,
+        Vec<String>,
+    )>,
     pub(crate) drawings: crate::drawing::Drawings,
     pub(crate) worlds: crate::world::Worlds,
     pub(crate) surfaces: crate::world::Compiler,
@@ -73,8 +78,8 @@ pub(crate) struct Census {
     pub(crate) cold_documents: BTreeMap<String, crate::control::ColdControls>,
     /// The documents being projected all keep a log, and whether it has the edits of a choice.
     pub(crate) shared_log: Option<bool>,
-    /// The documents being projected exceed a connection's first flight (`control::large_presses`).
-    pub(crate) large: bool,
+    /// The documents being projected keep early presses and choices (`control::large_presses`).
+    pub(crate) keeps_early: bool,
     /// The documents being projected keep their scripts, although others share modules.
     pub(crate) own_scripts: bool,
     pub(crate) route_targets: crate::regions::RouteTargets,
@@ -94,6 +99,8 @@ pub(crate) struct Census {
     pub defer_cover: bool,
     /// A request takes its scripts from the published page (`request_document.rs`).
     pub(crate) markup_only: bool,
+    /// The view shows the answers of a request, not the first values that a build starts from.
+    pub(crate) answered: bool,
     pub pattern_cover: bool,
     pub development: bool,
     pub(crate) session_selection: bool,
@@ -154,6 +161,8 @@ pub(crate) struct Census {
     pub asset_work: (usize, usize),
     /// Some documents of this publication are static and others live, so an item may be markup in one and script in another.
     pub mixed: bool,
+    /// The routes with a document whose script runs turns (`Page::turns`).
+    pub(crate) scripted: BTreeSet<usize>,
     expected: BTreeSet<String>,
     pub emitted_handlers: usize,
     pub emitted: BTreeMap<String, BTreeSet<&'static str>>,
@@ -176,6 +185,7 @@ pub(crate) struct WorkerCensusDelta {
     boots: BTreeMap<String, crate::tx_lazy::Boot>,
     css_sheet: crate::css_sheet::Sheet,
     mixed: bool,
+    scripted: BTreeSet<usize>,
     emitted_live: bool,
     local_turn: bool,
     input: bool,
@@ -290,7 +300,7 @@ impl Census {
             app_id,
             mounted_refs,
             settings,
-            large,
+            keeps_early,
             web_auth,
             webpage_origin,
             scheme_cookie,
@@ -318,6 +328,7 @@ impl Census {
             boots: self.boots,
             css_sheet: self.css_sheet,
             mixed: self.mixed,
+            scripted: self.scripted,
             emitted_live: self.emitted_live,
             local_turn: self.local_turn,
             input: self.input,
@@ -345,6 +356,7 @@ impl Census {
         self.boots.extend(other.boots);
         self.css_sheet.merge(other.css_sheet, offset);
         self.mixed |= other.mixed;
+        self.scripted.extend(other.scripted);
         self.emitted_live |= other.emitted_live;
         self.local_turn |= other.local_turn;
         self.input |= other.input;
@@ -463,6 +475,7 @@ impl Census {
     ) -> String {
         let mut scope = scope.clone();
         scope.shares_fns = true;
+        scope.action = action;
         let (value, errors) = crate::expr::collect_with_sites(plan, code, &scope);
         #[cfg(test)]
         let errors = if self.first_expression_refusal {
@@ -471,7 +484,8 @@ impl Census {
             errors
         };
         for error in errors {
-            let source = action.map(|id| (id, error.command_pc));
+            let place = |id| error.command_pc.map(|pc| plan.authored_place(id, pc));
+            let source = action.map(|id| (id, place(id)));
             self.refuse_at(site.into(), error.message, source);
         }
         value
@@ -484,6 +498,7 @@ impl Census {
         app: &std::path::Path,
     ) -> Vec<exact_diag::Diagnostic> {
         let mut binding_nodes = None;
+        let mut refused_resources = None;
         self.refusals
             .iter()
             .map(|((site, _, action), d)| {
@@ -558,14 +573,24 @@ impl Census {
                     .range
                     .or_else(|| node.and_then(|n| crate::provenance::range(map, n, app).ok()))
                     .or_else(|| {
-                        use crate::resource::sources::{arguments, resource};
+                        if matches!(kind, "plan" | "region") {
+                            let missing = crate::bindings::missing::range(plan, map, app, &d.message);
+                            if missing.is_some() {
+                                return missing;
+                            }
+                        }
                         let name = match (kind, *action) {
                             ("plan", _) => {
-                                let refused = |row: &&exact_plan::ResourcesRow| {
-                                    let why = resource(plan, row).and(arguments(plan, row)).err();
-                                    why.is_some_and(|why| why == d.message)
-                                };
-                                plan.resources.iter().find(refused)?.name
+                                let names = refused_resources.get_or_insert_with(|| {
+                                    let mut names = BTreeMap::new();
+                                    for row in plan.resources.iter() {
+                                        if let Some(why) = crate::resource::sources::refusal(plan, row) {
+                                            names.entry(why).or_insert(row.name);
+                                        }
+                                    }
+                                    names
+                                });
+                                *names.get(&d.message)?
                             }
                             ("mutation" | "use_action", Some((id, _))) => plan.action(id).name,
                             ("slot", _) => plan.slots[id?].name,
@@ -759,10 +784,38 @@ impl Census {
         let mut failures = self.failures();
         if !failures.is_empty() && !plan.routes.is_empty() {
             let views = crate::regions::route_views(plan, documents);
+            // Each page of an app without a routed session starts from the first values, so a
+            // write on another page changes nothing here. A script with turns still has to hold the
+            // binding.
+            let apart = !crate::routes::stateful(plan);
+            let written: Vec<_> = (views.iter())
+                .map(|view| {
+                    std::cell::LazyCell::new(move || {
+                        let nodes = view.view_nodes().filter(|(_, node)| {
+                            shows(node) && crate::regions::emitted_node(view, node)
+                        });
+                        active::written_on(view, nodes.flat_map(|(_, node)| node.handlers.iter()))
+                    })
+                })
+                .collect();
             for node in plan.nodes.iter() {
-                if !(views.iter()).any(|view| crate::regions::included(view, node.parent, node.arm))
-                {
+                let pages: Vec<_> = (views.iter().zip(&written).enumerate())
+                    .filter(|(_, (view, _))| crate::regions::included(view, node.parent, node.arm))
+                    .collect();
+                if pages.is_empty() {
                     self.unshown(&node);
+                } else if apart && !pages.iter().any(|(route, _)| self.scripted.contains(route)) {
+                    for id in node.bindings.iter() {
+                        let key = format!("binding {}", id.0);
+                        let expr = plan.binding(id).expr;
+                        if !self.emitted.contains_key(&key)
+                            && !self.drops(&key)
+                            && !(pages.iter())
+                                .any(|(_, (view, written))| active::reads_any(view, expr, written))
+                        {
+                            self.record(key, "build");
+                        }
+                    }
                 }
             }
             failures = self.failures();
@@ -771,21 +824,25 @@ impl Census {
             return Ok(());
         }
         let items = format!("Unaccounted plan items: {}", failures.join(", "));
-        let unseen = plan.nodes.iter().enumerate().find(|(_, node)| {
-            !plan.routes.is_empty()
-                && node.arm.is_some()
-                && sites(node).any(|key| !self.emitted.contains_key(&key))
-        });
-        let Some((site, _)) = unseen else {
-            let fix = "Emit or settle every named item, or refuse its unsupported feature before publication";
-            return Err(refusal(STATIC, items, fix).into());
+        let mut lost = (plan.nodes.iter().enumerate())
+            .filter(|(_, node)| sites(node).any(|key| !self.emitted.contains_key(&key)));
+        let range = |site| crate::provenance::range(map, site, app).ok();
+        let first = lost.next();
+        let unseen = (first.iter().cloned().chain(lost))
+            .find(|(_, node)| !plan.routes.is_empty() && node.arm.is_some());
+        let mut refused = match &unseen {
+            Some(_) => refusal(
+                STATIC,
+                format!("{items}. The build cannot tell whether a route shows this view"),
+                "Remove the view, or compare `top(nav).name` with the name of a route in its condition",
+            ),
+            None => refusal(
+                STATIC,
+                items,
+                "Emit or settle every named item, or refuse its unsupported feature before publication",
+            ),
         };
-        let mut refused = refusal(
-            STATIC,
-            format!("{items}. The build cannot tell whether a route shows this view"),
-            "Remove the view, or compare `top(nav).name` with the name of a route in its condition",
-        );
-        refused.range = crate::provenance::range(map, site, app).ok();
+        refused.range = unseen.or(first).and_then(|(site, _)| range(site));
         Err(refused.into())
     }
 

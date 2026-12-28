@@ -8,6 +8,12 @@ crate::types::id_types! {
     FeatureSetId: u32, Script: u32, Lang: u32, BidiLevel: u8,
 }
 
+impl FeatureSetId {
+    /// Text with letter spacing. Its shaper turns off the optional ligatures that a font applies by
+    /// default, `liga` and `clig` (CSS Text 3 §7.2), and keeps the required ones.
+    pub const SPACED: Self = Self(1);
+}
+
 /// A face in the catalogue and its CSS pixel size. The face index alone is
 /// serialized in glyph records; size participates in every measurement key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -366,6 +372,12 @@ pub trait Shaper {
         core::task::Poll::Ready(None)
     }
     fn metrics(&mut self, font: FontId) -> FontMetrics;
+    /// The face that `style` asks for at its weight and size, before any fallback. Its metrics are
+    /// the strut's (CSS 2 §10.8.1). A shaper that resolves weights in `fallback` implements this
+    /// method, and one that wraps another forwards it.
+    fn primary(&mut self, style: &FontStyle) -> FontId {
+        style.font
+    }
     fn fallback(
         &mut self,
         text: &str,

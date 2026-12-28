@@ -2,10 +2,7 @@
 use super::*;
 use exact_macos::build::{self, BuildError};
 
-pub(in crate::ops) fn macos_build_refusal(
-    cwd: &Path,
-    failure: exact_macos::build::PresentationFailure,
-) -> Outcome {
+fn macos_build_refusal(cwd: &Path, failure: exact_macos::build::PresentationFailure) -> Outcome {
     let ctx = admit::AdmissionContext {
         plan: &failure.plan,
         map: &failure.map,
@@ -19,7 +16,9 @@ pub(in crate::ops) fn macos_build_refusal(
                 &ctx,
                 &gaps.missing,
                 &gaps.sites,
-                |key, _, _| exact_macos::format_refusal_guidance(key).1,
+                |key, _, sites| {
+                    exact_macos::refusal_guidance(&failure.plan, key, sites.into_iter().flatten())
+                },
                 &mut out.findings,
             );
         } else {
@@ -37,12 +36,31 @@ pub(in crate::ops) fn macos_build_refusal(
     out
 }
 
-fn build_refusal(request: &Request, release: bool, error: BuildError) -> Outcome {
+pub(in crate::ops) fn build_refusal(
+    request: &Request,
+    release: bool,
+    error: BuildError,
+) -> Outcome {
     let refuse = |id, error: BuildError, fix| {
         Outcome::refused(vec![Diagnostic::new(id, error.to_string()).fix(fix)])
     };
     match error {
-        e @ BuildError::ExternalSigning => {
+        e @ BuildError::GroupIdentity(_) => {
+            let fix = Fix::command(
+                "Sign with the App Group team's identity",
+                Applicability::PossiblyWrong,
+                [
+                    "exact",
+                    "build",
+                    "macos",
+                    "--release",
+                    "--sign-identity",
+                    "<identity>",
+                ],
+            );
+            refuse(ids::BUILD_SIGNING_UNAVAILABLE, e, fix)
+        }
+        e @ (BuildError::ExternalSigning | BuildError::GroupProfile(_)) => {
             let args = ["exact", "build", "macos", "--unsigned"]
                 .into_iter()
                 .chain(release.then_some("--release"));
@@ -86,6 +104,38 @@ fn build_refusal(request: &Request, release: bool, error: BuildError) -> Outcome
     }
 }
 
+fn sign_identity(request: &Request) -> Option<&str> {
+    let named = request.string("sign-identity").map(str::trim);
+    named.filter(|identity| !identity.is_empty())
+}
+
+/// What the options of a macOS build have wrong by themselves.
+pub(super) fn refused_options(request: &Request, profile: DistributionProfile) -> Option<Outcome> {
+    let sign_identity = sign_identity(request);
+    let notary_profile = request.string("notary-profile").map(str::trim);
+    let packaged = request.flag("dmg") || sign_identity.is_some() || notary_profile.is_some();
+    let reason = if packaged && !request.flag("release") {
+        "packaging and signing require --release on macOS"
+    } else if request.flag("allow-unpinned-host-pack")
+        || (request.string("host-pack").is_some() && request.flag("export-host-pack"))
+    {
+        "choose either --export-host-pack or a matching --host-pack for macOS"
+    } else if (sign_identity.is_some() && request.flag("unsigned"))
+        || (request.string("sign-identity").is_some() && matches!(sign_identity, None | Some("-")))
+    {
+        "specify a signing identity without --unsigned, or omit --sign-identity for ad hoc signing"
+    } else if notary_profile.is_some()
+        && (notary_profile == Some("") || sign_identity.is_none() || profile.as_str() != "direct")
+    {
+        "notarization requires --profile direct, --sign-identity and a named Keychain profile"
+    } else {
+        return None;
+    };
+    Some(Outcome::refused(vec![Diagnostic::new(ids::CLI_ARGUMENT_MALFORMED, reason)
+        .lost("No macOS release was published.")
+        .expected("exact build macos --release [--dmg] [--sign-identity <identity> [--notary-profile <profile>]]")]))
+}
+
 pub(super) fn build_macos(
     request: &Request,
     profile: DistributionProfile,
@@ -94,10 +144,7 @@ pub(super) fn build_macos(
     manifest: Option<&contract::Manifest>,
 ) -> Outcome {
     let plan_only = request.flag("plan");
-    let sign_identity = request
-        .string("sign-identity")
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    let sign_identity = sign_identity(request);
     let options = exact_macos::MacosBuildOptions {
         profile: Some(profile),
         release,
@@ -111,29 +158,6 @@ pub(super) fn build_macos(
     let notary_profile = request.string("notary-profile").map(str::trim);
     let host_pack = request.string("host-pack").map(|dir| request.cwd.join(dir));
     let export_host_pack = request.flag("export-host-pack");
-    let malformed = |reason: &str| {
-        Outcome::refused(vec![Diagnostic::new(ids::CLI_ARGUMENT_MALFORMED, reason)
-            .lost("No macOS release was published.")
-            .expected("exact build macos --release [--dmg] [--sign-identity <identity> [--notary-profile <profile>]]")])
-    };
-    if (dmg || sign_identity.is_some() || notary_profile.is_some()) && !release {
-        return malformed("packaging and signing require --release on macOS");
-    }
-    if request.flag("allow-unpinned-host-pack") || (host_pack.is_some() && export_host_pack) {
-        return malformed("choose either --export-host-pack or a matching --host-pack for macOS");
-    }
-    if (sign_identity.is_some() && options.unsigned)
-        || (request.string("sign-identity").is_some() && matches!(sign_identity, None | Some("-")))
-    {
-        return malformed("specify a signing identity without --unsigned, or omit --sign-identity for ad hoc signing");
-    }
-    if notary_profile.is_some()
-        && (notary_profile == Some("") || sign_identity.is_none() || profile.as_str() != "direct")
-    {
-        return malformed(
-            "notarization requires --profile direct, --sign-identity and a named Keychain profile",
-        );
-    }
     if plan_only || !cfg!(target_os = "macos") {
         if let Some(refusal) = super::super::check::browser_refusal(request, manifest) {
             return refusal;
@@ -169,6 +193,7 @@ pub(super) fn build_macos(
         "privacy_manifest": null,
         "symbol_archive": null,
         "dsym_archive": null,
+        "compiler_work": null,
         "dmg": null,
         "dmg_bytes": null,
         "hardened_runtime": sign_identity.is_some(),

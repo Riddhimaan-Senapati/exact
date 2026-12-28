@@ -18,7 +18,7 @@ Verbs:
   cache            Inspect and prune native development products.
   governs          Print the LLPs, properties, decisions and checks that govern a path.
   open             Open a URL. Start a session if needed.
-  press            Press the node with a test id, as one turn.
+  press            Press by test id.
   type             Set a field's text, as one turn.
   back             Go Back, as the platform's Back does.
   show             Read screen or node text.
@@ -66,7 +66,7 @@ Verbs:
   symbolicate      Resolve a release fault record offline against a sidecar symbol archive.
   migrate          Inspect an Exact 2 project or migrate one Contract file.
   feedback         Capture, audit, stage, and submit Authoring Diaries v2 feedback.
-  module           Manage app-owned modules.
+  module           Manage modules.
 
 Hosts: web, ios, macos, android, linux, windows, watchos, tvos. Each verb's help names the hosts it runs on.
 
@@ -1191,19 +1191,18 @@ Its result, when it passes:
 ```text
 exact dev: Preview the app with live reload and platform shortcuts.
 
-Usage: exact dev [host] [--port <integer>] [--sim <string>] [--pick] [--no-interactive] [--once] [--lan]
+Usage: exact dev [host] [--port <integer>] [--preview <string>] [--sim <string>] [--pick] [--no-interactive] [--once] [--lan]
 
-Reloads the app in this directory on edits. The web preview uses loopback
-HTTP by default. In a terminal, press w for web, i for iOS Simulator,
-Shift+I to pick a simulator, m for macOS, r to rebuild, l for logs or q
-to quit. The macOS host starts its web server only when you press w. Linux and
-Windows restart the native window on valid edits and keep development
-data separate.
+Reload on save. Keys open web (w), iOS (i), the Simulator picker (Shift+I)
+or macOS (m). Press r to rebuild, l for logs or q to quit. Web uses loopback.
+On Mac, w starts the server. Linux and Windows restart on valid edits with
+separate development data.
 
 Hosts: web, ios, macos, linux, windows; optional (with none, serves the app interactively).
 Target: none.
 Arguments:
-  --port <integer>  optional. HTTP port. Use 0 for an ephemeral port or omit the flag to scan 8765..=8864.
+  --port <integer>  optional. HTTP port (0 for ephemeral, default scans 8765–8864).
+  --preview <string>  optional. Open a named Contract preview using the Mac window’s settings.
   --sim <string>  optional. iOS Simulator UDID, exact name, or unambiguous iOS substring.
 Flags:
   --pick            Choose an iOS Simulator before launch.
@@ -1299,22 +1298,31 @@ Its result, when it passes:
 ### `module`
 
 ```text
-exact module: Manage app-owned modules.
+exact module: Manage modules.
 
 Usage: exact module <action> <name> [--receipt <string>] [--app <string>]
 
-`new NAME` creates modules/NAME and updates app.json.
-`install NAME` adds Apple camera, contacts, reminders, scanner or speech,
-Apple/Android storage, Android documents, web camera, maps or reading-text,
-Windows global-shortcuts or screen-capture, Linux process, Mac/Windows
-desktop-window or window-capture, Android/web microphone, audio or midi
-there and on standalone iOS, or speech-synthesis also on macOS.
-`inspect ios` lists members and grants.
+`new NAME` adds modules/NAME and updates app.json.
+`install NAME` providers
+Apple camera, contacts, reminders, scanner, speech, window-resize
+iOS scenes
+Android documents
+Web camera, maps, reading-text
+Windows global-shortcuts, screen-capture
+Linux process
+Mac desktop-accessibility
+Mac/Windows desktop-window, window-capture
+Apple/Android storage
+Android/web microphone
+iOS/Android/web audio, midi
+Apple/web gamepad
+Apple/Android/web speech-synthesis
+`inspect HOST` lists members and grants.
 
 Hosts: none; it takes no host.
 Target: <action>, required. Use new, install or inspect.
 Arguments:
-  <name>  required. Module name, or ios, android, macos or web for inspect.
+  <name>  required. Name or host (ios, android, macos, web).
   --receipt <string>  optional. New file for inspect's push candidate.
   --app <string>  optional. The app directory.
 Global flags: --json, --strict, --help.
@@ -1755,7 +1763,7 @@ Its result, when it passes:
 ```text
 exact open: Open a URL. Start a session if needed.
 
-Usage: exact open [host] <url> [--handle] [--live]
+Usage: exact open [host] <url> [--target <string>] [--handle] [--live]
 
 Web opens the development publication. The engine starts on demand.
 Later opens keep the clock.
@@ -1763,6 +1771,8 @@ Live checkpoints read "live". Switch clocks with exact close ios.
 
 Hosts: web, ios; or none, for the session's engine.
 Target: <url>, required. App URL, e.g. /notes/2.
+Arguments:
+  --target <string>  optional. Without a host, run as ios, macos, tvos, android, web, linux or windows.
 Flags:
   --handle  Read the handle with exact wait.
   --live    Use device time on iOS Simulator. Disables clock, edits and replay.
@@ -1862,15 +1872,16 @@ Its result, when it passes:
 ### `press`
 
 ```text
-exact press: Press the node with a test id, as one turn.
+exact press: Press by test id.
 
-Usage: exact press [host] <test-id>
+Usage: exact press [host] <test-id> [--action <string>]
 
-Presses the first node carrying the test id, and reports what its turn
-released and cancelled.
+Reports released and cancelled work. A named action keeps focus.
 
 Hosts: web, ios; or none, for the session's engine.
-Target: <test-id>, required. The node's test id.
+Target: <test-id>, required. The first matching node.
+Arguments:
+  --action <string>  optional. The name a screen reader speaks.
 Global flags: --json, --strict, --help.
 Side effects: none.
 Progress: none. Cancellation: instant.
@@ -2588,6 +2599,10 @@ Its result, when it passes:
             "zero-defects",
             "failed"
           ]
+        },
+        "platform": {
+          "description": "The platform that --target names.",
+          "type": "string"
         },
         "properties": {
           "items": {
@@ -4355,10 +4370,10 @@ exact why: Explain a request, state, node, style or build target from its record
 
 Usage: exact why [host] <subject> [<property>]
 
-Read the causal record or a node’s style origin chain. `<host>/publication` reads a session build's key, source ranges and step reuse. `macos/publication` explains the last dev host build. `./output` or an absolute path reads a standalone receipt. Reads leave publications and checkpoints unchanged.
+Read a causal record or a node’s style origin chain. `<host>/publication` reads a session build's key, ranges and step reuse. `macos/publication` explains the last dev host build. `<host>/platform` lists undecided platform conditions. `./output` or an absolute path reads a receipt. Reads change no publication or checkpoint.
 
 Hosts: web, ios; or none, for the session's engine.
-Target: <subject>, required. A ticket, state path, test id, `node <n>`, `<host>/publication` or `./output`.
+Target: <subject>, required. A ticket, state path, test id, `node <n>`, `<host>/publication`, `<host>/platform` or `./output`.
 Arguments:
   <property>  optional. A style property to explain on this node.
 Global flags: --json, --strict, --help.
@@ -4389,7 +4404,7 @@ Its result, when it passes:
       "type": "string"
     },
     "why": {
-      "description": "`request`, `state`, `node`, `absent`, `style` or `build`, with its causal record.",
+      "description": "`request`, `state`, `node`, `absent`, `style`, `build` or `platform`, with its causal record.",
       "properties": {
         "absent": {
           "properties": {
@@ -5001,7 +5016,7 @@ Its result, when it passes:
 ```text
 exact verify: Check hostless app facts and print a receipt.
 
-Usage: exact verify [folder] [--depth <integer>] [--states <integer>] [--merge <string>] [--handle]
+Usage: exact verify [folder] [--depth <integer>] [--states <integer>] [--merge <string>] [--target <string>] [--handle]
 
 Stops this app's previous walk and waits for a verdict.
 Checks errors, controls, reachability, URLs and reply order.
@@ -5015,6 +5030,7 @@ Arguments:
   --depth <integer>  optional. Max inputs after open (default 6).
   --states <integer>  optional. Max states (default 400).
   --merge <string>  optional. key (default), exact-state or path.
+  --target <string>  optional. Run as ios, macos, tvos, android, web, linux or windows.
 Flags:
   --handle  Return a handle now. Get the verdict with exact wait.
 Global flags: --json, --strict, --help.
@@ -5201,6 +5217,10 @@ Its result, when it passes:
             "failed"
           ]
         },
+        "platform": {
+          "description": "The platform that --target names.",
+          "type": "string"
+        },
         "properties": {
           "items": {
             "$ref": "#/$defs/property"
@@ -5340,6 +5360,12 @@ Its result, when it passes:
       ]
     },
     "cohort_path": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "compiler_work": {
       "type": [
         "string",
         "null"

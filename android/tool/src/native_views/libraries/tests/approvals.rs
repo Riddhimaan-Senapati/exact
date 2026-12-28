@@ -126,7 +126,7 @@ fn seeded_a_refusal_prints_one_service_for_the_parts_of_its_libraries() {
     assert!(fewer.contains("CommonRegistrar") && !fewer.contains("MessagesRegistrar"));
     assert!(!fewer.contains("sdk.MESSAGE"), "{fewer}");
     let jobs = approved(&approval, &inputs[2..]).unwrap();
-    assert!(!jobs.contains("directBootAware"), "{jobs}");
+    assert!(!jobs.contains("Registrar"), "{jobs}");
 
     for (value, changed) in [
         ("sdk.CommonRegistrar", "sdk.OtherRegistrar"),
@@ -269,12 +269,12 @@ fn seeded_an_attribute_without_effect_needs_no_approval_and_the_others_do() {
 }
 
 #[test]
-fn seeded_only_a_service_of_a_module_changes_the_release_class() {
+fn seeded_only_a_component_of_a_module_changes_the_release_class() {
     use crate::native_views::libraries::release_source;
     use exact_module_schema::BundleContribution::AndroidComponent;
-    let selected = |name: &str| {
+    let selected = |element: &str, name: &str| {
         let component = exact_module_schema::android::Component {
-            element: "service".into(),
+            element: element.into(),
             name: name.into(),
             attributes: Default::default(),
             metadata: Default::default(),
@@ -284,10 +284,17 @@ fn seeded_only_a_service_of_a_module_changes_the_release_class() {
         release_source("Marker", &[AndroidComponent(component)])
     };
     let plain = "package exact.android.app\n\ninternal class Marker\n";
-    assert_eq!(selected("sdk.Messages"), plain);
+    assert_eq!(selected("service", "sdk.Messages"), plain);
+    assert_eq!(selected("provider", "sdk.Files"), plain);
     // Quoted, since a slug can be a word of Kotlin.
-    assert!(selected("exact.local.when.Track$Service")
-        .contains("(`exact`.`local`.`when`.`Track`.`Service`())"));
+    assert!(selected("service", "exact.local.when.Track$Service")
+        .contains("listOf<android.app.Service>(`exact`.`local`.`when`.`Track`.`Service`())"));
+    // The compiler refuses a provider that a package names and does not have.
+    assert!(
+        selected("provider", "exact.modules.clip.Pictures").contains(
+            "listOf<android.content.ContentProvider>(`exact`.`modules`.`clip`.`Pictures`())"
+        )
+    );
 }
 
 #[test]
@@ -473,11 +480,21 @@ fn seeded_the_app_approves_why_a_service_has_a_special_use() {
 
     let other = service("location|specialUse", &subtype("Another use"));
     let silent = service("location|specialUse", "");
-    // The text enters the app only with a library that declares it.
-    let parts = [("jobs", silent.as_str()), ("sdk", &library)];
-    assert!(approved(&library, &parts).unwrap().contains(&library));
-    assert!(approved(&library, &parts[..1]).unwrap().contains(&silent));
+    // The app can add the type and the text to a service that its library declares without them.
+    let plain = r#"<service android:name="sdk.Track" android:exported="false"/>"#;
+    for libraries in [
+        &[("jobs", plain)][..],
+        &[("jobs", silent.as_str())],
+        &[("jobs", plain), ("sdk", &library), ("copy", &library)],
+    ] {
+        let merged = approved(&library, libraries).unwrap();
+        assert_eq!(merged.matches(&library).count(), 1, "{merged}");
+        assert_eq!(merged.matches("sdk.Track").count(), 1, "{merged}");
+    }
+    // A type that the library declares cannot get another one beside it.
+    let location = service("location", "");
     for (app, second) in [
+        (&library, &location),
         (&other, &library),
         (&silent, &library),
         // Two libraries that disagree cannot share one approval.
@@ -528,5 +545,112 @@ fn seeded_the_app_approves_why_a_service_has_a_special_use() {
         let tag = &child[1..child.find(' ').unwrap()];
         let problem = format!("Its child {tag} sdk.other is not supported.");
         assert!(error.contains(&problem), "{error}");
+    }
+}
+
+#[test]
+fn seeded_a_library_can_write_the_merge_that_is_the_default() {
+    let window = |rest: &str| format!(r#"<uses-library android:name="sdk.window" {rest}/>"#);
+    let optional = window(r#"android:required="false""#);
+    let merged = |app: &str, second: &str| {
+        let first = window(r#"android:required="false" tools:node="merge" tools:ignore="All""#);
+        approved(app, &[("one", &first), ("two", second)])
+    };
+    let xml = merged(&optional, &optional).unwrap();
+    assert_eq!(xml.matches("sdk.window").count(), 1, "{xml}");
+    assert!(xml.contains(r#"android:name="sdk.window" android:required="false""#));
+    assert!(!xml.contains("tools:"), "{xml}");
+    // The app cannot require what its libraries leave optional.
+    let error = merged(&window(""), &optional).unwrap_err();
+    assert!(error.contains("Approve application/uses-library sdk.window from one, two"));
+    for directive in [
+        r#"node="remove""#,
+        r#"node="replace""#,
+        r#"replace="android:required""#,
+        r#"later="1""#,
+    ] {
+        let second = window(&format!(r#"android:required="false" tools:{directive}"#));
+        let error = merged(&optional, &second).unwrap_err();
+        let entry = format!("two: unsupported Android contribution application/uses-library sdk.window. Its tools:{directive} is not supported.");
+        assert!(error.contains(&entry), "{error}");
+    }
+    let mode = r#"<meta-data android:name="sdk.mode" android:value="1" tools:node="merge"/>"#;
+    approved(mode, &[("sdk", mode)]).unwrap();
+
+    // The same directives on the parts of a component change nothing either.
+    let viewer = |note: &str| {
+        format!(
+            r#"<service android:name="sdk.Track" android:exported="false" android:foregroundServiceType="specialUse"><property {note} android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Tracks"/></service>
+            <activity android:name="sdk.View" android:exported="true"><intent-filter {note}><action {note} android:name="android.intent.action.VIEW"/><category {note} android:name="android.intent.category.DEFAULT"/><data {note} android:scheme="sdk" android:host="open"/></intent-filter></activity>"#
+        )
+    };
+    let noted = viewer(r#"tools:node="merge" tools:ignore="All" tools:targetApi="34""#);
+    let xml = approved(&viewer(""), &[("sdk", &noted)]).unwrap();
+    assert!(xml.contains(r#"android:scheme="sdk" android:host="open""#));
+    assert!(!xml.contains("tools:"), "{xml}");
+    let replaced = viewer(r#"tools:node="replace""#);
+    let error = approved(&viewer(""), &[("sdk", &replaced)]).unwrap_err();
+    for child in ["property android.app.PROPERTY", "intent-filter"] {
+        assert!(error.contains(child), "{error}");
+    }
+}
+
+#[test]
+fn bluetooth_scan_requires_the_apps_assertion_and_permission() {
+    use std::fs;
+    let (tmp, plan) = resource_app();
+    let root = tmp.path().join("app");
+    let config = root.join("app.json");
+    let mut settings: serde_json::Value =
+        serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
+    let scan = "android.permission.BLUETOOTH_SCAN";
+    let plain = format!(
+        r#"<manifest xmlns:android="http://schemas.android.com/apk/res/android"><uses-permission android:name="{scan}"/></manifest>"#
+    );
+    let assertion = r#"android:usesPermissionFlags="neverForLocation""#;
+    let flagged = plain.replace("/>", &format!(" {assertion}/>"));
+    let module = root.join("modules/one/android/AndroidManifest.xml");
+    let app = root.join("android/AndroidManifest.xml");
+    fs::create_dir(root.join("android")).unwrap();
+    fs::write(&module, &plain).unwrap();
+    fs::write(&app, &flagged).unwrap();
+    let check = || crate::check_manifests(&plan, &root, 29);
+    let error = check().unwrap_err();
+    assert!(error.contains("app.json android.permissions"), "{error}");
+
+    settings["android"]["permissions"] = serde_json::json!([scan]);
+    fs::write(config, settings.to_string()).unwrap();
+    for (label, request) in [("bare", &plain), ("matching", &flagged)] {
+        fs::write(&module, request).unwrap();
+        check().unwrap();
+        let out = tmp.path().join(label);
+        stage_android_native_views(&plan, &root, &out).unwrap();
+        let xml = fs::read_to_string(out.join("AndroidManifest.xml")).unwrap();
+        assert_eq!(xml.matches(scan).count(), 1, "{xml}");
+        assert_eq!(xml.matches(assertion).count(), 1, "{xml}");
+    }
+    fs::remove_file(&app).unwrap();
+    let error = check().unwrap_err();
+    assert!(error.contains("android/AndroidManifest.xml"), "{error}");
+    fs::write(&module, &plain).unwrap();
+    let out = tmp.path().join("ordinary");
+    stage_android_native_views(&plan, &root, &out).unwrap();
+    let xml = fs::read_to_string(out.join("AndroidManifest.xml")).unwrap();
+    assert!(
+        xml.contains(scan) && !xml.contains("usesPermissionFlags"),
+        "{xml}"
+    );
+
+    for invalid in [
+        flagged.replace(scan, "android.permission.BLUETOOTH_CONNECT"),
+        flagged.replace("neverForLocation", "neverForLocation|other"),
+        flagged.replace("/>", r#" android:maxSdkVersion="31"/>"#),
+    ] {
+        fs::write(&app, invalid).unwrap();
+        let error = check().unwrap_err();
+        assert!(
+            error.contains("unsupported Android contribution"),
+            "{error}"
+        );
     }
 }

@@ -158,6 +158,67 @@ export function registerGlides({ cli, engine }) {
 
   for (const [port, mode] of [['element', 'release'], ['padded', 'release'], ['document', 'development']])
     test(`${port} ${mode} a smooth reveal rests on its row across unmeasured rows`, () => lands(port, mode));
+  for (const port of ['element', 'document'])
+    test(`${port} a late first scroll frame still reaches the measured row`, () =>
+      visit(port, 'release', open => open(async page => {
+        await page.getByTestId('rows').evaluate(list => {
+          const port = list.scrollHeight > list.clientHeight + 1 ? list : document.scrollingElement;
+          const scroll = port.scrollTo.bind(port);
+          // A newer request supersedes the one still waiting for its first frame.
+          let pending;
+          port.scrollTo = options => {
+            if (pending || options.behavior !== 'smooth') {
+              cancelAnimationFrame(pending);
+              port.scrollTo = scroll;
+              return scroll(options);
+            }
+            let frames = 12;
+            const start = () => {
+              if (--frames) pending = requestAnimationFrame(start);
+              else {
+                port.scrollTo = scroll;
+                scroll(options);
+              }
+            };
+            pending = requestAnimationFrame(start);
+          };
+        });
+        await press(page, 'down-start');
+        await rest(page);
+        expect(await miss(page, 50, 'start')).toBeWithin(-1, 2);
+      })));
+
+  for (const fraction of [0, 0.5])
+    test(`a shorter rail clamps the reveal within ${fraction}px of its end`, () =>
+      visit('element', 'release', open => open(async page => {
+        await page.getByTestId('rows').evaluate((port, fraction) => {
+          const scroll = port.scrollTo.bind(port);
+          const {get} = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop');
+          Object.defineProperty(port, 'scrollTop', {get() {
+            const y = get.call(this);
+            return y === this.scrollHeight - this.clientHeight ? y - fraction : y;
+          }});
+          // Reach the estimate before the new rows measure. Lose the correction
+          // as the rail shrinks, then let the browser honor the retry.
+          port.scrollTo = options => {
+            if (options.behavior !== 'smooth') return scroll(options);
+            let pending;
+            port.scrollTo = correction => {
+              if (correction.behavior !== 'smooth') return scroll(correction);
+              if (pending === correction.top) {
+                port.scrollTo = scroll;
+                scroll(correction);
+              }
+              pending = correction.top;
+            };
+            scroll({...options, behavior:'instant'});
+          };
+        }, fraction);
+        await press(page, 'last-157-end');
+        await rest(page);
+        expect(await miss(page, 157, 'end')).toBeWithin(-1, 2);
+      }), { rows: { heights: [40, 40, 40], estimate: 120 } }));
+
   test('a smooth reveal rests on its row with reduced motion', () =>
     lands('element', 'release', { reducedMotion: 'reduce' }));
 
@@ -268,6 +329,36 @@ export function registerGlides({ cli, engine }) {
   test('seed keeps a smooth reveal on its way to the first estimate', async () => {
     const change = html => once(once(html, 'ahead<=-1', 'false'), 'Math.min(left,ahead)', 'left');
     expect(await rejectionMessage(shorter(change))).toMatch('the scroll flies past the end');
+  });
+
+  const landings = blocks.map(block => [block, block === 'nearest' ? 'end' : block]);
+  // A row's own button takes the focus once the row rests.
+  const landing = port => `component App
+${landings.map(([block]) => `  action ${block}\n    ${reveal(157, block, 'instant')}\n`).join('')}  action enter
+    ${reveal(157, 'end', 'instant')}
+    focus("field-157")
+  view
+    column
+      row position="fixed" top=0 left=0 z-index=1
+${[...blocks, 'enter'].map(id => `        button "${id}" press=${id} testId="${id}"\n`).join('')}      list id="rows" testId="rows" listStyle="none" virtualized=true estimated-item-height=120 ${ports[port]}
+        for n in range(200) key=n
+          row height=(n < 0 ? 41 : 40) flex-shrink=0 testId=\`row-\${n}\`
+            button \`\${n}\` id=\`field-\${n}\` height=20
+`;
+  const settles = (port, change) => visit(port, 'release', async open => {
+    for (const [id, edge] of [...landings, ['enter', 'end']]) await open(async page => {
+      await press(page, id);
+      expect(await miss(page, 157, edge), `${id} in the same turn`).toBeWithin(-1, 2);
+      await rest(page);
+      expect(await miss(page, 157, edge), `${id} after layout`).toBeWithin(-1, 2);
+      if (id === 'enter') expect(await page.evaluate(() => document.activeElement.id)).toBe('field-157');
+    });
+  }, { change, app: landing(port) });
+  for (const port of Object.keys(ports))
+    test(`${port} an instant reveal rests on its row when rows are shorter than the estimate`, () => settles(port));
+  test('seed measures only the first rows that an instant reveal mounts', async () => {
+    expect(await rejectionMessage(settles('element', html => once(html, 'passes=50', 'passes=1'))))
+      .toMatch(/in the same turn|after layout/);
   });
 
   test('a smooth reveal leaves the end that a list keeps, and a list keeps the end it reveals', () =>

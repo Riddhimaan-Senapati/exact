@@ -1,16 +1,13 @@
 //! ActivityKit's side of `exactActivities()` and of the sends that start, update and end a
 //! Live Activity (LLP 1126.001 WP9).
 use crate::Session;
-use exact_core_engine::ActivitySend;
 use exact_engine_api::{CallFailure, CallFailureKind, Engine as _, Reply};
-use exact_js_value::{to_json, Shape};
-use exact_plan::{Plan, Value};
-use serde_json::{json, Value as Json};
+use exact_js_value::activity_row;
+use exact_plan::Value;
+use serde_json::json;
 use std::ffi::c_void;
 
-/// `json` holds the fields of `exactActivities()`. Answers 1 when the session has something to
-/// take, 0 when nothing it reads changed or it is not open yet, and -1 with the session's error
-/// when it refuses.
+/// `json` holds the fields of `exactActivities()`. Answers as [`crate::take_facts`] does.
 ///
 /// # Safety
 /// The caller exclusively owns this live session for the turn. `json` is readable for `len`.
@@ -22,40 +19,10 @@ pub unsafe extern "C" fn exact_session_activities(
 ) -> i32 {
     let session = &mut *raw.cast::<Session>();
     let json = crate::read(json, len);
-    let result = json.and_then(|json| {
-        let engine = &mut session.engine()?.engine;
-        let changed = engine.try_update_host_facts(|facts| {
-            facts.activities_linked = true;
-            facts.activities_json = Some(json.into());
-            Ok(())
-        });
-        Ok(changed.map_err(|_| "the activity facts were refused")? && engine.is_open())
-    });
-    let changed = result == Ok(true);
-    if session.record(result.map(drop)) && (!changed || session.run()) {
-        changed.into()
-    } else {
-        -1
-    }
-}
-
-/// The ticket, operation, state type and arguments. A failed conversion keeps the ticket
-/// in order so the host can answer the refusal after any earlier sends.
-fn row<C>(plan: &Plan, send: &ActivitySend<C>) -> Vec<Json> {
-    let ticket = Json::from(send.ticket.to_string());
-    let Some((_, ty)) = send.args.get(1) else {
-        return vec![ticket, "encoding".into()];
-    };
-    let ty = plan.type_(*ty);
-    let mut row = vec![ticket, send.name.into(), plan.str(ty.name).into()];
-    for (value, ty) in &send.args {
-        let shape = Shape::from_plan(plan, *ty).ok();
-        let Some(json) = shape.and_then(|shape| to_json(value, &shape).ok()) else {
-            return vec![row.remove(0), "encoding".into()];
-        };
-        row.push(json);
-    }
-    row
+    crate::take_facts(session, json, |facts, json| {
+        facts.activities_linked = true;
+        facts.activities_json = Some(json.into());
+    })
 }
 
 /// Put the sends that wait in `text`, as a JSON array that lives until the session's next output.
@@ -78,7 +45,10 @@ pub unsafe extern "C" fn exact_session_activity_sends(
         return false;
     }
     let plan = loaded.engine.plan();
-    let rows: Vec<_> = sends.iter().map(|send| row(plan, send)).collect();
+    let rows: Vec<_> = sends
+        .iter()
+        .map(|send| activity_row(plan, send.ticket, send.name, &send.args))
+        .collect();
     let waiting = sends.into_iter();
     let waiting = waiting.map(|send| (send.ticket, send.capability));
     session.activity_sends.extend(waiting);

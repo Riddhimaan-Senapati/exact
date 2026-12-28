@@ -24,6 +24,7 @@ pub(crate) enum NavPlace {
     InRoute {
         scroll: Option<std::rc::Rc<str>>,
         bar_child: bool,
+        in_toolbar: bool,
         cover_sides: bool,
     },
 }
@@ -210,16 +211,17 @@ impl NavPlace {
                     .map_or(span, |a| a.span),
             );
         }
-        // Only a route is presented. gradebook wrote `navigationPresentation="modal"` on the
-        // root of a form component its stack drew with no `navigationKey`: every host drew
-        // the form in place, and on iOS its header sat under the status bar, where Save and
-        // Cancel got no touches.
+        // Only a route is presented, or the list of a `select` (`controls::pushed_select`). A
+        // form drawn in place with no `navigationKey` would put its header under the status
+        // bar, where its buttons get no touches.
         if let Some(a) = attrs
             .iter()
             .rev()
             .find(|a| a.name == "navigationPresentation")
             .filter(|a| {
-                !has("navigationKey") && !matches!(&a.value, Expr::Str(s, _) if s.is_empty())
+                tag != "select"
+                    && !has("navigationKey")
+                    && !matches!(&a.value, Expr::Str(s, _) if s.is_empty())
             })
         {
             return err(
@@ -353,6 +355,7 @@ impl NavPlace {
                 _ => {
                     return Ok(NavPlace::InRoute {
                         scroll: check_scroll(tag, attrs, children)?,
+                        in_toolbar: false,
                         bar_child: attrs.iter().rev().find(|a| a.name == "navigationBar")
                             .is_none_or(|a| shorthands::literals(&a.value)
                                 .is_some_and(|modes| modes.iter().all(|(mode, _)| *mode != "none"))),
@@ -390,9 +393,17 @@ impl NavPlace {
             NavPlace::InRoute {
                 scroll,
                 cover_sides,
-                ..
+                bar_child,
+                in_toolbar,
             } => NavPlace::InRoute {
                 bar_child: false,
+                in_toolbar: *in_toolbar
+                    || (*bar_child
+                        && tag == "header"
+                        && !attrs
+                            .iter()
+                            .rfind(|a| a.name == "appearance")
+                            .is_some_and(|a| matches!(&a.value, Expr::Str(s, _) if s == "none"))),
                 scroll: scroll.clone(),
                 cover_sides: *cover_sides || attrs.iter().any(covers_sides),
             },

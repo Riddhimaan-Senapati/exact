@@ -75,7 +75,8 @@ pub fn hears_surfaces(plan: &exact_plan::Plan) -> bool {
     })
 }
 
-/// Refuses each canvas that no row draws, and `error=` on one that no surface draws.
+/// Refuses each canvas that no row draws, `error=` on one that no surface draws, and arguments to
+/// a game.
 pub fn canvas_refusals(plan: &exact_plan::Plan, rows: &Rows) -> Vec<String> {
     let mut refusals = BTreeSet::new();
     let fails: BTreeSet<_> =
@@ -88,8 +89,13 @@ pub fn canvas_refusals(plan: &exact_plan::Plan, rows: &Rows) -> Vec<String> {
         .filter(|(_, n)| n.node_type == CANVAS)
         .filter_map(|(node, n)| Some((node, n.surface?)))
     {
-        let name = plan.str(plan.surface(id).name);
-        match rows.get(name).map(|row| drawer(row)) {
+        let surface = plan.surface(id);
+        let name = plan.str(surface.name);
+        let row = rows.get(name).map(|row| drawer(row));
+        if row == Some(None) && surface.args.len != 0 {
+            refusals.insert(contract::surfaces::game_arguments(name));
+        }
+        match row {
             None if any => refusals.insert(contract::surfaces::undrawn(name)),
             None | Some(None) if fails.contains(&node) => refusals.insert(format!(
                 "surface {name:?} raises no error. Remove error= from its canvas."
@@ -142,9 +148,24 @@ pub enum Target {
     Web,
 }
 
+/// The lock that [`refresh_lock`] last copied, as its owner wrote it.
+pub const APP_LOCK: &str = "app.lock";
+
+/// Gives the crate that a build writes in `dir` the versions of `lock`. Cargo adds the crate's own
+/// packages to its `Cargo.lock`, which stays as it is until `lock` changes.
+pub fn refresh_lock(lock: &Path, dir: &Path) -> std::io::Result<()> {
+    let (own, copied) = (dir.join("Cargo.lock"), dir.join(APP_LOCK));
+    let current = fs::read(lock)?;
+    if own.is_file() && fs::read(&copied).is_ok_and(|last| last == current) {
+        return Ok(());
+    }
+    fs::write(own, &current)?;
+    fs::write(copied, current)
+}
+
 /// Compiles the pipelines that each surface declares into `crate_dir`, which holds the table, and
 /// answers their bundles. The program that does it links the surface's crate, so the crate must
-/// build here. `built` keeps what Cargo builds for it.
+/// build here. `lock` is the app's, or its [`APP_LOCK`]. `built` keeps what Cargo builds for it.
 pub fn bake(
     root: &Path,
     (rows, calls): (&Rows, &Calls),
@@ -229,14 +250,13 @@ pub fn bake(
         source.push_str("    ])\n}\n");
         let program = crate_dir.join(format!("bake-{krate}"));
         let written = toml::to_string(&manifest).map_err(|e| e.to_string())?;
-        let write = |lock: Option<&Path>| {
+        let write = || {
             fs::create_dir_all(&program)?;
             fs::write(program.join("Cargo.toml"), written)?;
             fs::write(program.join("main.rs"), source)?;
-            lock.map_or(Ok(0), |lock| fs::copy(lock, program.join("Cargo.lock")))
+            lock.map_or(Ok(()), |lock| refresh_lock(lock, &program))
         };
-        write(lock.filter(|_| !program.join("Cargo.lock").exists()))
-            .map_err(|e| format!("cannot write {}: {e}", program.display()))?;
+        write().map_err(|e| format!("cannot write {}: {e}", program.display()))?;
         let output = cargo(root)?
             .args(["run", "--quiet", "--manifest-path"])
             .arg(program.join("Cargo.toml"))

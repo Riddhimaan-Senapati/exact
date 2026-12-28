@@ -1,6 +1,6 @@
 # Open more than one window
 
-An app with routes can open a route in a second window. On a Mac, each message or document can have its own window, and `Command`+`,` can open Settings. On an iPhone, the same code opens the route in place.
+An app with routes can open a route in a second window. On a Mac, each message or document can have its own window, and `Command`+`,` can open Settings. When iOS reports that the app lacks support for multiple scenes, the same code opens the route in place.
 
 ```contract
 routes nav:
@@ -71,23 +71,28 @@ Linux and Windows refuse `target` and `window` on a link, so use `openWindow` in
 | --- | --- | --- |
 | Web | Opens a browser tab or window. Call it directly from a press, or the browser may block it. | Refused by `exact check web` |
 | macOS | Opens a window | Closes the window, as its close button does |
-| iPad | Opens a second scene in [an app built with the standalone `core` host](platforms/ios.md#build-the-app), and otherwise opens the route in place | Closes the scene |
-| iPhone | Opens the route in place | Does nothing |
+| iPad and iPhone | Requests a scene when UIKit reports multi-scene support in [the standalone app](platforms/ios.md#build-the-app). Otherwise opens in place. | Closes a scene when another is open |
 | Android | Opens a second task | Ends the task |
 | Linux | Opens a window | Closes the window |
 | Windows | Does not run in the preview | Closes the app's only window |
 
-- On an iPad, a link goes to the root's `navigate` action first, so `window="new"` opens in place. Call `openWindow` from a button to get a second scene.
+- On iOS, a link goes to the root's `navigate` action first, so `window="new"` opens in place. Call `openWindow` from a button to get a second scene.
 - On an iPad and on macOS, the windows of an app with an account collection [share its rows and its sign-in](#share-an-account-between-windows).
 - `close()` closes the window whose action calls it, also from a dialog or a modal page, and in the action that takes an answer. On macOS, a document with unsaved edits stays open while a dialog covers it. `close(id)` closes a dialog and leaves the window open.
 - On an iPad and on Android, the app's only window stays open. On macOS, Linux and Windows, the app ends with its last window. On Linux, `exact check` refuses `close()` in a game and in an app with live activities.
 - On macOS, `keepRunning` or a status item keeps the app running, and `close()` then hides its first window as `hideWindow()` does.
 
+On [iPhone Duo](https://developer.apple.com/videos/play/tech-talks/111464/), the inner display allows new windows and the outer display does not. UIKit can report multi-scene support on both displays. If it declines an `openWindow` request, the app gets no failure notice. To keep the current route when a request fails, run `exact module install scenes` in a standalone iOS app. Mark the destination `window=new` so the build enables multiple scenes.
+
+Use the [two-card example](../../@main/modules/schema/src/local/install/scenes/cards.contract) to offer a choice. Import `SceneState`, `sceneState` and `requestScene` from `"local/scenes"`. In the root component, declare `resource scenes = sceneState() as shape SceneState else empty()`. Show Compare only when `scenes.supportsMultipleWindows` is true.
+
+Call `send request = requestScene(url=path("card"))` with `mutation request as shape bool`. True means the app submitted the request. UIKit can still decline it. If a scene is unavailable or UIKit declines, `scenes.failedURL` holds the requested path. Offer an Open here button that calls `nav = go(nav, path("card"))`. The next submitted request clears the failure and only the latest request can report one.
+
 ## Share state between windows
 
 Each window has its own `nav`, state and tasks. A [saved collection](data.md#read-records) works in one window only, except in a [Mac or iPad app with accounts](#share-an-account-between-windows).
 
-Changing a root `persist` setting updates the app's other windows. Web tabs do the same unless you scope the setting to a window.
+Changing a root `persist` setting updates the app's other windows. On the web, the app's other open tabs take the change too, unless you [scope the setting to a window](../../@main/web/DATA.md#offline-data-on-the-web).
 
 On the Mac, `exactPage().name` is the window's name: `main` for the first window, the link's `target` for a named one, and empty for the rest. It is empty on iOS. On the web it is the tab's [`window.name`](https://developer.mozilla.org/en-US/docs/Web/API/Window/name), which is empty in a tab that the reader opened.
 
@@ -98,7 +103,7 @@ The windows of a Mac or iPad app with an [account collection](sign-in.md#keep-re
 - Two windows can show the same record. Change it with [`set`](data.md#change-records), which changes only the fields that you name. `put` replaces the whole record, so it can undo what another window saved.
 - When a person signs out in one window, every window drops the account's records and returns to `/`. The same happens when another account signs in, or when the server ends the login. Text that a window has not saved is lost, and so is a write that has not finished.
 - Text that a person is dragging to another app at that moment stays with the drag.
-- A root `persist` setting that one window changes reaches the others, which keep their place and their unsaved text. It [starts from its declared value](data.md#save-a-small-value) at each launch and each sign-in.
+- A root `persist` setting that one window changes reaches the others, which keep their place and their unsaved text. While an account is signed in, the setting [is saved for that account](data.md#save-a-small-value), so it returns after a relaunch and when that account signs in again. While nobody is signed in, it starts from its declared value at each launch and each sign-out.
 - When its last window closes, the app waits for its writes to finish, for up to three seconds.
 - On an iPad, `openWindow(location, reuse=true)` brings back the window that shows that location.
 - On an iPad, a window that iPadOS closed in the background, or restores after a restart, opens at `/`.
@@ -161,7 +166,7 @@ component App:
 - `me` names the window. It needs `time.seed` because two windows can ask at the same instant. The seed is a random number that is new in each window.
 - `confirm` clears `unsent` only if the text is still the one that was sent.
 
-A change reaches the other windows at once. Linux refuses `exactTime()` in an app that sends requests.
+A change reaches the other windows at once. On Linux, this app needs [presenters with the `wall-clock` feature](platforms/linux.md#install-the-tools). Linux refuses `exactTime()` in an app with `app.ts` or native modules and no collection.
 
 A request that was slow or lost can still arrive late, for example when the keeper closes while it sends. If that matters, send a number that grows with each edit and let the server ignore a lower one. [Send text as a person types](data.md#send-text-as-a-person-types) covers several texts, failures and closed screens. To combine the two, add `keeps` to the conditions of its tasks.
 
@@ -192,7 +197,7 @@ component App:
 - **Web:** call `requestFullscreen()` directly from a press or a key. A browser refuses it a few seconds after the last press, so do not wait for a timer or a reply. While one [element](migrate.md#keep-custom-video-controls-in-full-screen-on-the-web) has the screen, `fullscreen` is `true` as well. It stays `false` when the person puts the browser itself in full screen. Safari on iPhone refuses the request for a page.
 - **macOS:** the window moves to its own Space. A hidden or minimized window and Settings stay as they are.
 - **Windows:** the window covers its display without its frame and its menu bar. The app does not hear the Escape that leaves full screen. A window that closes in full screen opens at its earlier size and place. A hidden or minimized window stays as it is, and so does one that [covers every display](platforms/windows.md#cover-every-display).
-- **Linux:** the window covers its display without its title bar and its menu bar, whose shortcuts still work. The app does not hear the Escape that leaves full screen. `fullscreen` is also `true` when the person or the desktop made the window full screen, and Escape then goes to the app. An app with a collection or an account can use both commands but cannot read `exactViewport()`. A game, an app with live activities and an app with live signed updates have neither command.
+- **Linux:** the window covers its display without its title bar and its menu bar, whose shortcuts still work. The app does not hear the Escape that leaves full screen. `fullscreen` is also `true` when the person or the desktop made the window full screen, and Escape then goes to the app. An app with a collection or an account can use both commands and read `exactViewport()`. An app with `app.ts` or native modules and no collection can use both commands, but cannot read `exactViewport()`. Give each command its own button there. A game, an app with live activities and an app with live signed updates have neither command.
 - **iOS and Android:** `exact check` refuses both commands. The app already fills the screen.
 
 ## Move a small window by its empty space
@@ -221,6 +226,26 @@ component Player:
 - `app-region` is a CSS property. On the web it works in an installed app that [covers its title bar](../../@main/contract/reference/APP-JSON.md) and does nothing in a tab. There the browser also takes a drag over selectable text, so put `app-region="no-drag"` on a box around it. iOS ignores it. `exact check` refuses it for Android, Linux and Windows.
 
 ## Window size and relaunch
+
+Use `resize` to reflow a page as its size changes. To wait until the reader lets go of the window edge before regenerating thumbnails, run `exact module install window-resize` in the app directory. It works in standalone macOS and iPadOS apps. Set `host.ios.minimumOS` to `"26.0"` or later in `app.json`.
+
+Read `windowResize()` in the root component. The stream starts with the state of this window. `active` stays true through a pause. `completed` counts the releases since this read began, even if the last size arrived earlier. A keyboard, a rotation or a switch between displays alone leaves both fields unchanged.
+
+```contract
+use WindowResize, windowResize from "local/window-resize"
+
+component Reader:
+  resource drag = windowResize() as shape WindowResize else empty()
+  state thumbnails = 0
+  task redraw when drag.completed > 0 key=drag.completed:
+    change(regenerate)
+  action regenerate:
+    thumbnails = thumbnails + 1
+  view:
+    column:
+      text (drag.active ? "Resizing" : "Ready") testId="status"
+      text `Thumbnail updates: ${thumbnails}`
+```
 
 Set the first Mac window's size with [`host.macos.window`](platforms/macos.md#window-and-system-version) in `app.json`. Its default content size is 900 by 640 points and its default minimum is 320 by 240. A new window normally starts at the size of the window that opened it.
 

@@ -18,6 +18,7 @@
 -keep class exact.android.MaterialBackdrop
 -keep class exact.android.BoundShapes
 -keep class exact.android.BoundDashes
+-keep class exact.android.VectorLoops
 -keep class exact.android.GestureController$StyleSlot
 -keep class exact.android.ProgressKt
 -keep class exact.android.TogglesKt
@@ -33,6 +34,10 @@
 }
 -keep class exact.android.PlaybackService { public <init>(); }
 -keep class exact.android.ExactDocumentActivity { public <init>(); }
+-keep class exact.modules.exact_app_icon.LauncherActivity { public <init>(); }
+-keep class exact.android.QuietPush {
+    private static native <methods>;
+}
 -keep class exact.android.HapticNative {
     public static native <methods>;
 }
@@ -61,13 +66,32 @@
 -keep class exact.android.CornerNative {
     public static native <methods>;
 }
+-keep class exact.android.ScreenTurnNative {
+    public static native <methods>;
+}
 -keep class exact.android.MotionNative {
+    public static native <methods>;
+}
+-keep class exact.android.CollectionNative {
     public static native <methods>;
 }
 -keep class exact.android.StreamNative {
     public static native <methods>;
 }
+-keep class exact.android.SocketStream
+-keep class exact.android.LiveUpdateNative {
+    public static native <methods>;
+}
+-keep class exact.android.CanonicalNative {
+    public static native <methods>;
+}
+-keep class exact.android.CanonicalScenes {
+    public static native <methods>;
+}
 -keep class exact.android.PageNative {
+    public static native <methods>;
+}
+-keep class exact.android.FrameCountNative {
     public static native <methods>;
 }
 -keep class exact.android.PlayerNative {
@@ -76,14 +100,17 @@
 -keep class exact.android.SchemeNative {
     public static native <methods>;
 }
--keep class exact.modules.exact_clipboard.ExactClipboardSanitizer {
-    public static native byte[] sanitizeHtml(byte[]);
-    public static native byte[] plainText(byte[]);
+# Keep the names that JNI finds, of the methods that the app calls.
+-keepclasseswithmembernames class exact.modules.exact_clipboard.ExactClipboardSanitizer {
+    native <methods>;
 }
 -keep class exact.android.ClipboardNative {
     public static native <methods>;
 }
 -keep class exact.android.CompositionNative {
+    public static native <methods>;
+}
+-keep class exact.android.RustSources {
     public static native <methods>;
 }
 -keep class exact.android.Native {
@@ -146,9 +173,14 @@
 -keep class dev.exact.shell.ExactWorldGlyphs {
     *;
 }
+-keep class dev.exact.shell.ExactSurfaceText {
+    private static native <methods>;
+}
+-keep class exact.android.SurfaceKeyboard
 -keep class dev.exact.shell.ExactAppSurface {
     private static native <methods>;
     private void onNativeMessage();
+    private byte[] onNativeGlyph(java.lang.String, int, boolean, float, java.lang.String);
 }
 -keep class exact.android.SurfaceNative {
     public static native <methods>;
@@ -167,6 +199,10 @@
     private native <methods>;
 }
 -keep class exact.android.app.GeneratedLocalCalls {
+    public <init>();
+}
+-keep class exact.android.LaunchingApplication
+-keep class exact.android.app.GeneratedLaunch {
     public <init>();
 }
 -keep class exact.android.app.ExactModuleRelease_*

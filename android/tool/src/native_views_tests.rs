@@ -4,12 +4,14 @@ use crate::hybrid_verify::{
     parse_verify_hybrid_args, verify_hybrid_with, HybridExpectation, HybridVerifyOptions,
 };
 use crate::hybrid_verify_tests::{build_zip, minimal_dex, MockTools};
-use crate::native_views::stage_android_native_views;
+use crate::link_fixture::{link_process, links, passed};
+use crate::native_views::{sdk_tests::linked_manifest, stage_android_native_views};
 use crate::native_views_library_tests::build_for_java;
 use crate::tests::elf;
 use crate::PAGE;
 use std::ffi::OsString;
 
+mod car_tests;
 mod provider_dex_tests;
 
 fn compile_app(
@@ -720,6 +722,47 @@ fn stage_package(app: &std::path::Path, out: &std::path::Path) {
 }
 
 #[test]
+fn only_a_hinge_reader_stages_the_sensor() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for (app, reads) in [
+        ("apps/hello", false),
+        ("modules/packages/sensors/tests/page", true),
+    ] {
+        let out = dir.path().join(if reads { "page" } else { "hello" });
+        stage_package(&root.join(app), &out);
+        assert_eq!(out.join("Hinge.kt").is_file(), reads);
+    }
+}
+
+#[test]
+fn manifest_check_refuses_a_stale_hinge_schema() {
+    let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules/packages/sensors/tests/page");
+    let mut plan = android_plan(&app);
+    crate::check_manifests(&plan, &app, 29).unwrap();
+    let row = &mut plan.modules[0];
+    row.request = row.declared;
+    let error = crate::check_manifests(&plan, &app, 29).unwrap_err();
+    assert!(error.contains("Recompile local/@exact/sensors"), "{error}");
+}
+
+#[test]
+fn offline_refuses_local_network_discovery() {
+    let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules/packages/local-network/tests/speakers");
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("speakers");
+    let refusal =
+        crate::native_views::stage_or_check(&android_plan(&app), &app, Some(&out), None, true)
+            .unwrap_err();
+    assert!(
+        refusal.contains("@exact/local-network") && refusal.contains("--offline"),
+        "{refusal}"
+    );
+}
+
+#[test]
 fn recording_level_uses_the_packaged_recorder_and_no_camera() {
     let dir = tempfile::tempdir().unwrap();
     let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -746,7 +789,12 @@ component App:
     )
     .unwrap();
     let plain = dir.path().join("plain");
-    stage_package(&voice, &plain);
+    crate::native_views::stage_or_check(&android_plan(&voice), &voice, Some(&plain), None, true)
+        .unwrap();
+    let manifest = std::fs::read_to_string(plain.join("AndroidManifest.xml")).unwrap();
+    assert!(manifest.contains("android.permission.RECORD_AUDIO"));
+    assert!(!manifest.contains("android.permission.INTERNET"));
+    assert!(!manifest.contains("android.permission.ACCESS_NETWORK_STATE"));
     assert!(plain.join("RecordingProvider.kt").is_file());
     assert!(!plain.join("RecordingLevel.kt").exists());
 }
@@ -754,10 +802,14 @@ component App:
 #[path = "../../hybrid/tests/jvm/tools.rs"]
 mod tools;
 
+#[path = "native_views/app_icon_tests.rs"]
+mod app_icon;
 #[path = "native_views/maps_tests.rs"]
 mod maps;
 #[path = "native_views/media_tests.rs"]
 mod media;
+#[path = "native_views/passkeys_tests.rs"]
+mod passkeys;
 #[path = "native_views/provider_tests.rs"]
 mod providers;
 #[path = "native_views/scanner_tests.rs"]
@@ -850,6 +902,13 @@ fn network_changes_through_generated_calls() {
 
 #[test]
 #[ignore = "requires the Android SDK, Kotlin and Java 17 or newer"]
+fn exit_reasons_through_generated_calls() {
+    let main = "exact.android.exits.ExitTestKt";
+    run_with_doubles("device", "exits", main, &["exits-android"]);
+}
+
+#[test]
+#[ignore = "requires the Android SDK, Kotlin and Java 17 or newer"]
 fn location_through_generated_calls() {
     run_generated_calls("location", "nearby", "exact.android.LocationTestKt");
 }
@@ -862,6 +921,12 @@ fn nearby_services_through_generated_calls() {
         "speakers",
         "exact.android.LocalNetworkTestKt",
     );
+}
+
+#[test]
+#[ignore = "requires the Android SDK, Kotlin and Java 17 or newer"]
+fn hinge_changes_through_generated_calls() {
+    run_generated_calls("sensors", "page", "exact.android.HingeTestKt");
 }
 
 /// Writes the types that the host's calls take from the activity.
@@ -878,11 +943,11 @@ internal interface OwnerGate { fun post(block: Runnable): Boolean }
     host
 }
 
-/// `build.sh` compiles an app's modules against the host classes it lists, not against the host.
+/// `host-products.sh` lists the host classes that an app's modules compile against.
 #[test]
 #[ignore = "requires the Android SDK, Kotlin and Java 17 or newer"]
 fn generated_calls_compile_against_the_listed_host_classes() {
-    let script = include_str!("../../hybrid/build.sh");
+    let script = include_str!("../../hybrid/host-products.sh");
     let start = script.find("mkdir -p \"$nv_stage/api/").unwrap();
     let end = script[start..].find("(cd \"$nv_stage/api\"").unwrap();
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -896,7 +961,13 @@ fn generated_calls_compile_against_the_listed_host_classes() {
         .env("stage", dir.path())
         .env("nv_stage", dir.path());
     let (kotlinc, stdlib) = tools::kotlin(&jdk);
-    let calls = ["location/tests/nearby", "media/tests/clip"].map(|app| {
+    let calls = [
+        "location/tests/nearby",
+        "media/tests/clip",
+        "media/tests/still",
+        "sensors/tests/page",
+    ]
+    .map(|app| {
         let staged = dir.path().join(app.replace('/', "-"));
         stage_package(&root.join("../../modules/packages").join(app), &staged);
         let mut calls = kotlinc();
@@ -996,42 +1067,227 @@ fn clipboard_through_generated_calls() {
 
 #[test]
 #[ignore = "requires the Android SDK, Kotlin and Java 17 or newer"]
+fn clipboard_pictures_through_generated_calls() {
+    if ran_with_kotlin("native_views_tests::clipboard_pictures_through_generated_calls") {
+        return;
+    }
+    let apps = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules/packages/clipboard/tests");
+    let dir = tempfile::tempdir().unwrap();
+    // Only an app that copies pictures has the provider, and the record that ties the APK to it.
+    for (app, copies) in [("sensitive", false), ("picture", true)] {
+        let staged = dir.path().join(app);
+        stage_package(&apps.join(app), &staged);
+        let manifest = std::fs::read_to_string(staged.join("AndroidManifest.xml")).unwrap();
+        assert_eq!(manifest.contains("ClipboardPictures"), copies, "{manifest}");
+        for file in ["WritePng.kt", "ExactModules.json", "component-digest"] {
+            assert_eq!(staged.join(file).is_file(), copies, "{app}: {file}");
+        }
+    }
+    let doubles = ["android-png", "android-write/Framework.kt"];
+    run_with_doubles(
+        "clipboard",
+        "picture",
+        "exact.android.WritePngTestKt",
+        &doubles,
+    );
+}
+
+#[test]
+#[ignore = "requires the Android SDK, Kotlin and Java 17 or newer"]
 fn reminders_through_generated_calls() {
     run_generated_calls("notifications", "ring", "exact.android.ReminderTestKt");
 }
 
 #[test]
-#[ignore = "requires the Android SDK, Kotlin and Java 17 or newer"]
+#[ignore = "requires Gradle, Android SDK, Kotlin and Java 17 or newer"]
 fn passkeys_through_generated_calls() {
+    if ran_with_kotlin("native_views_tests::passkeys_through_generated_calls") {
+        return;
+    }
     run_generated_calls("passkeys", "account", "exact.android.PasskeysTestKt");
 }
 
-/// build.sh gives the tool these when it links libraries. The tests of one process share them.
-fn set_link_inputs() {
-    let jdk = tools::Jdk::resolve(&["java"]);
-    std::env::set_var("KOTLIN_STDLIB", tools::kotlin(&jdk).1);
-    std::env::set_var("EXACT_ANDROID_JAR", tools::android_jar(36, true));
-    std::env::set_var("EXACT_AAPT2", crate::hybrid_sdk(false).unwrap().0.aapt2);
-    std::env::set_var("EXACT_ANDROID_PACKAGE", "dev.exact.alarm");
+#[test]
+#[ignore = "requires Gradle, Android SDK, Kotlin and Java 17 or newer"]
+fn passkeys_signal_through_generated_calls() {
+    if ran_with_kotlin("native_views_tests::passkeys_signal_through_generated_calls") {
+        return;
+    }
+    run_generated_calls("passkeys", "details", "exact.android.DetailsTestKt");
+}
+
+/// `ran_apart` for a test whose app also links libraries against the host's Kotlin.
+fn ran_with_kotlin(test: &str) -> bool {
+    let apart = !links();
+    if apart {
+        let jdk = tools::Jdk::resolve(&["java"]);
+        let mut process = link_process(test, "dev.exact.alarm");
+        process.env("KOTLIN_STDLIB", tools::kotlin(&jdk).1);
+        assert!(passed(&mut process), "{test}");
+    }
+    apart
+}
+
+#[test]
+#[ignore = "requires the Android SDK and aapt2"]
+fn apps_that_link_at_once_keep_their_own_packages() {
+    let settings = || {
+        let all = std::env::vars_os();
+        all.filter(|(name, _)| name.to_string_lossy().starts_with("EXACT_"))
+            .collect::<Vec<_>>()
+    };
+    let before = settings();
+    let test = "native_views::sdk_tests::seeded_aapt2_component_preview_uses_the_final_package_and_approved_rtl";
+    let packages = ["org.example.first", "org.example.second", "unqualified"];
+    let start = std::sync::Barrier::new(packages.len());
+    let ended = std::thread::scope(|scope| {
+        packages
+            .map(|package| {
+                let mut process = link_process(test, package);
+                let start = &start;
+                scope.spawn(move || {
+                    start.wait();
+                    passed(&mut process)
+                })
+            })
+            .map(|run| run.join().unwrap())
+    });
+    // A package needs a dot, so the last one fails.
+    assert_eq!(ended, [true, true, false]);
+    assert_eq!(settings(), before);
 }
 
 #[test]
 #[ignore = "requires the Android SDK, Gradle, Kotlin and Java 17 or newer"]
 fn push_through_generated_calls() {
-    set_link_inputs();
-    let doubles = &["android", "firebase"];
-    run_with_doubles(
-        "notifications",
-        "alarm",
-        "exact.android.PushTestKt",
-        doubles,
+    if ran_with_kotlin("native_views_tests::push_through_generated_calls") {
+        return;
+    }
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules/packages/notifications/tests");
+    let sample = fixtures.join("alarm");
+    let mut config = crate::hybrid_verify::app_config(&sample).unwrap();
+    let doubles = [fixtures.join("android"), fixtures.join("firebase")];
+    for quiet in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let staged = dir.path().join("alarm");
+        let app = dir.path().join("app");
+        std::fs::create_dir(&app).unwrap();
+        for name in ["app.contract", "google-services.json"] {
+            std::fs::copy(sample.join(name), app.join(name)).unwrap();
+        }
+        if quiet {
+            config["quiet_push_when_shown"] = true.into();
+        }
+        std::fs::write(app.join("app.json"), config.to_string()).unwrap();
+        stage_package(&app, &staged);
+        assert_eq!(staged.join("quiet-push").exists(), quiet);
+        run_staged(&staged, "exact.android.PushTestKt", &doubles);
+    }
+}
+
+#[test]
+#[ignore = "requires the Android SDK, Gradle, Kotlin and Java 17 or newer"]
+fn timed_reminders_through_generated_calls() {
+    if ran_with_kotlin("native_views_tests::timed_reminders_through_generated_calls") {
+        return;
+    }
+    let main = "exact.android.TimedReminderTestKt";
+    run_with_doubles("notifications", "timed", main, &["android", "alarms"]);
+
+    let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules/packages/notifications/tests/timed");
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("staged");
+    stage_package(&app, &out);
+    let manifest = std::fs::read_to_string(out.join("AndroidManifest.xml")).unwrap();
+    assert!(manifest.contains("android.permission.RECEIVE_BOOT_COMPLETED"));
+    let (_, receiver) = manifest
+        .split_once("exact.modules.exact_notifications.ReminderReceiver")
+        .expect(&manifest);
+    let (receiver, _) = receiver.split_once("</receiver>").unwrap();
+    for action in ["BOOT_COMPLETED", "TIMEZONE_CHANGED", "TIME_SET"] {
+        let row = format!("\"android.intent.action.{action}\"");
+        assert!(receiver.contains(&row), "{row} is not in {receiver}");
+    }
+
+    // Only an app that asks for exact alarms gets the permission.
+    let exact = "android.permission.USE_EXACT_ALARM";
+    assert!(!manifest.contains(exact), "{manifest}");
+    let asks = dir.path().join("asks");
+    std::fs::create_dir(&asks).unwrap();
+    std::fs::copy(app.join("app.contract"), asks.join("app.contract")).unwrap();
+    let mut json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(app.join("app.json")).unwrap()).unwrap();
+    json["permissions"][exact] = "Rings when your timer ends.".into();
+    json.as_object_mut().unwrap().remove("host");
+    std::fs::write(asks.join("app.json"), json.to_string()).unwrap();
+    let out = dir.path().join("asks-staged");
+    stage_package(&asks, &out);
+    let manifest = std::fs::read_to_string(out.join("AndroidManifest.xml")).unwrap();
+    assert!(manifest.contains(exact), "{manifest}");
+}
+
+#[test]
+#[ignore = "requires the Android SDK, Gradle and Java 17 or newer"]
+fn firebase_shows_the_notification_icon_of_the_app() {
+    if ran_with_kotlin("native_views_tests::firebase_shows_the_notification_icon_of_the_app") {
+        return;
+    }
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules/packages/notifications/tests/alarm");
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("app");
+    std::fs::create_dir_all(app.join("assets")).unwrap();
+    for file in ["app.contract", "google-services.json"] {
+        std::fs::copy(fixture.join(file), app.join(file)).unwrap();
+    }
+    let settings = std::fs::read_to_string(fixture.join("app.json")).unwrap();
+    let stage = |name: &str, icon: &str| {
+        let row = format!(r#""host": {{"android": {{{icon}"#);
+        let json = settings.replace(r#""host": {"android": {"#, &row);
+        std::fs::write(app.join("app.json"), json).unwrap();
+        let out = dir.path().join(name);
+        stage_android_native_views(&android_plan(&fixture), &app, &out).map(|_| out)
+    };
+    let error = stage("missing", r#""notificationIcon": "assets/bell.xml","#).unwrap_err();
+    assert!(error.contains("the notification icon \"assets/bell.xml\" cannot be read"));
+
+    std::fs::write(
+        app.join("assets/bell.xml"),
+        r##"<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp"
+  android:viewportWidth="24" android:viewportHeight="24"><path android:fillColor="#fff" android:pathData="M4 4h16v16z"/></vector>"##,
+    )
+    .unwrap();
+    let name = "com.google.firebase.messaging.default_notification_icon";
+    let plain = linked_manifest(&stage("plain", "").unwrap(), "dev.exact.alarm");
+    assert!(!plain.contains(name), "{plain}");
+    let out = stage("icon", r#""notificationIcon": "assets/bell.xml","#).unwrap();
+    let tree = linked_manifest(&out, "dev.exact.alarm");
+    let aapt = std::env::var("EXACT_AAPT2").unwrap();
+    let mut dump = std::process::Command::new(aapt);
+    let dump = dump.args(["dump", "resources"]).arg(out.join("app.apk"));
+    let resources = String::from_utf8(dump.output().unwrap().stdout).unwrap();
+    let mut ids = resources.lines().filter_map(|line| {
+        let row = line.trim().strip_prefix("resource ")?;
+        row.strip_suffix(" drawable/exact_notification_icon")
+    });
+    let id = ids.next().expect(&resources);
+    let (_, row) = tree.split_once(name).expect(&tree);
+    let value = row.lines().nth(1).unwrap();
+    assert!(
+        value.contains(&format!("resource(0x01010025)=@{id}")),
+        "{value}"
     );
 }
 
 #[test]
 #[ignore = "requires the Android SDK, Gradle and Java 17 or newer"]
 fn only_an_iframe_with_a_tab_setting_links_webkit() {
-    set_link_inputs();
+    if ran_with_kotlin("native_views_tests::only_an_iframe_with_a_tab_setting_links_webkit") {
+        return;
+    }
     for (setting, linked) in [
         (r#"sandbox="allow-scripts""#, false),
         (r#"partition="persist:work""#, true),
@@ -1159,4 +1415,36 @@ fn compile_generated_calls(
         .arg(host.join("localcalls/ExactLocalCalls.kt"))
         .args(doubles);
     compile
+}
+
+#[test]
+#[ignore = "requires Android SDK and Kotlin"]
+fn fit_caption_keeps_whole_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../contract/reference/docs/patterns/dashboard/chart");
+    let staged = dir.path().join("chart");
+    stage_package(&app, &staged);
+    std::fs::write(
+        staged.join("Choices.kt"),
+        r#"
+package exact.local.fit_caption
+
+fun main() {
+    val choices = listOf(listOf("24", "Week"), listOf("24"))
+    fun choose(width: Int) = caption(choices, width) { it.length * 10f }
+    check(choose(40) == "24\nWeek")
+    check(choose(39) == "24")
+    check(choose(8) == "24")
+    check(ink(true) == android.graphics.Color.WHITE)
+    check(ink(false) == android.graphics.Color.BLACK)
+}
+"#,
+    )
+    .unwrap();
+    run_staged(
+        &staged,
+        "exact.local.fit_caption.ChoicesKt",
+        &[activity_types(dir.path())],
+    );
 }

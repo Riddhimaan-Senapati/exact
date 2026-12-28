@@ -10,7 +10,7 @@ use contract_syntax::Span;
 use exact_core_plan::clipboard_identity::{PACKAGE_ID as CLIPBOARD, WRITE_TEXT};
 use exact_kernel_style::PropId;
 use exact_module_schema::local;
-use exact_plan::{BindingKind, Opcode, Plan, StrId};
+use exact_plan::{Opcode, Plan, StrId};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -24,14 +24,22 @@ pub(crate) use web_provider::source_web_providers;
 /// Targets accepted by the Contract build command.
 pub const MODULE_TARGETS: &[&str] = &["ios", "macos", "tvos", "android", "web", "linux", "windows"];
 
-fn reached(plan: &Plan) -> impl Iterator<Item = (&str, &str, &str, &str)> {
+struct ModuleName<'a> {
+    source: &'a str,
+    declared: &'a str,
+}
+
+fn reached(plan: &Plan) -> impl Iterator<Item = (&str, ModuleName<'_>, &str, &str)> {
     let calls = plan.modules.iter().filter_map(|row| {
         // Legacy declarations can set substitutes, but cannot set this request mode.
         let schema = plan.str(row.request).strip_prefix("schema:")?;
         let (slice, digest) = schema.split_once(':')?;
-        let name = plan.sources[row.source.0 as usize].name;
+        let name = ModuleName {
+            source: plan.str(plan.source(row.source).name),
+            declared: plan.str(row.declared),
+        };
         let package = local::provider_interface(plan.str(row.package));
-        Some((package, plan.str(name), slice, digest))
+        Some((package, name, slice, digest))
     });
     calls.chain(plan.views.iter().filter_map(|view| {
         let provider = plan.str(view.package);
@@ -46,9 +54,17 @@ fn reached(plan: &Plan) -> impl Iterator<Item = (&str, &str, &str, &str)> {
                 (view.slice, view.digest(extension))
             }
         };
+        let tag = if provider == local::MEDIA_PROVIDER {
+            local::media::VIEW
+        } else {
+            plan.str(view.tag)
+        };
         Some((
             local::provider_interface(provider),
-            plan.str(view.tag),
+            ModuleName {
+                source: tag,
+                declared: tag,
+            },
             slice,
             digest.unwrap_or_default(),
         ))
@@ -116,7 +132,7 @@ fn module_use(sources: &Sources, name: &str) -> Option<Location> {
 
 pub(crate) fn module_uses<'p>(plan: &'p Plan, map: &SourceMap) -> BTreeMap<&'p str, Location> {
     reached(plan)
-        .filter_map(|(_, name, _, _)| Some((name, module_use(map.parts().1, name)?)))
+        .filter_map(|(_, name, _, _)| Some((name.source, module_use(map.parts().1, name.source)?)))
         .collect()
 }
 
@@ -208,7 +224,7 @@ pub fn check_plan_target(
             return Err(vec![error]);
         }
     }
-    if map.is_none() && exact_core_plan::text_language(plan) {
+    if map.is_none() && exact_core_plan::declares_text_language(plan) {
         if let Some(error) = text_language_refusal(target, Span::default()) {
             return Err(vec![error]);
         }
@@ -254,18 +270,45 @@ pub(crate) fn check_target(
     })
 }
 
-fn picks_map_type(plan: &Plan) -> bool {
-    let reads = |code, word: &str| {
-        exact_plan::bytecode::instructions(plan.code(code))
-            .flatten()
-            .any(|i| i.op == Opcode::Str && plan.str(StrId(i.args[0] as u32)) == word)
-    };
+fn uses_view_prop(plan: &Plan, tag: &str, prop: &str) -> bool {
+    use exact_core_plan::BindingKey;
+    use exact_plan::bytecode::stack::{Detail, StackTypes};
     plan.nodes.iter().any(|node| {
-        let has = |prop: PropId, word| {
-            let mut props = node.bindings.iter().map(|id| plan.binding(id));
-            props.any(|b| b.kind == BindingKind::Prop && b.id == prop as u16 && reads(b.expr, word))
+        let binding = |id| {
+            node.bindings
+                .iter()
+                .map(|id| plan.binding(id))
+                .find(|b| b.is_prop(id))
+                .map(|b| b.expr)
         };
-        has(PropId::NativeViewModuleName, "exact-map") && has(PropId::NativeViewProps, "mapType")
+        let name = binding(PropId::NativeViewModuleName)
+            .and_then(|code| exact_core_plan::native_tables::literal_string(plan, code));
+        if name != Some(tag) {
+            return false;
+        }
+        let Some(code) = binding(PropId::NativeViewProps) else {
+            return false;
+        };
+        // A value expression can mention a property by name. Check the keys
+        // passed to NativeProps, falling back to literals for opaque code.
+        let mut found = None;
+        StackTypes::<0>::default().trace(
+            plan,
+            &plan.code_at(code),
+            |step| exact_core_link::loaded_input(plan, node.arm, step),
+            |step, stack| {
+                if step.op == Opcode::NativeProps {
+                    found = Some(stack.iter().step_by(2).any(
+                        |(_, key)| matches!(key, Detail::Literal(id) if plan.str(*id) == prop),
+                    ));
+                }
+            },
+        );
+        found.unwrap_or_else(|| {
+            exact_plan::bytecode::instructions(plan.code(code))
+                .flatten()
+                .any(|i| i.op == Opcode::Str && plan.str(StrId(i.args[0] as u32)) == prop)
+        })
     })
 }
 
@@ -290,19 +333,8 @@ fn check_target_with(
             return Err(vec![error]);
         }
     }
-    if matches!(target, "android" | "web") && picks_map_type(plan) {
+    if matches!(target, "android" | "web") && uses_view_prop(plan, "exact-map", "mapType") {
         let message = "`mapType` picks a MapKit look and needs iOS or macOS. On Android and the web, the style file of `styleUrl` sets the look.";
-        return Err(vec![name_error(
-            "contract-view-prop",
-            message.into(),
-            Span::default(),
-        )]);
-    }
-    if let Some(error) = map_user_refusal(plan, target, sources) {
-        return Err(vec![error]);
-    }
-    if local::maps::Level::of(plan).has_points() && matches!(target, "ios" | "macos") {
-        let message = "`map-points` needs Android or the web. On iOS and macOS, draw the places that `onregionchange` shows, up to about 200, with `map-marker`.";
         return Err(vec![name_error(
             "contract-view-prop",
             message.into(),
@@ -329,6 +361,23 @@ fn check_target_with(
         error.file = Some(file.into());
         error
     };
+    let preview = plan
+        .views
+        .iter()
+        .any(|v| plan.str(v.package) == local::MEDIA_PROVIDER);
+    if !preview
+        && matches!(target, "ios" | "android")
+        && plan.modules.iter().any(|m| {
+            local::provider_interface(plan.str(m.package)) == local::media::PACKAGE_ID
+                && plan.str(m.declared) == local::media::PHOTO
+        })
+    {
+        errors.push(at_use(
+            local::media::PHOTO,
+            "contract-module-target-unsupported",
+            "Place a Viewfinder from @exact/media to call takePhoto on the active camera.".into(),
+        ));
+    }
     // Each reached slice is checked: a package can be admitted on a target while one of
     // its slices is refused there. A package-wide finding is reported once.
     for (pkg, name, slice, digest) in
@@ -352,11 +401,16 @@ fn check_target_with(
                 }
                 let message = if (pkg, slice) == (local::webview::PACKAGE_ID, local::webview::BROWSER) {
                     browser_refusal(target)
+                } else if pkg == local::NOTIFICATIONS && package_reason.is_none() && matches!(slice, "badge" | "push") {
+                    format!("Remove `{}` from `{pkg}` on `{target}`. {why}", name.declared)
                 } else if package_reason.is_some() {
-                    let names = reached(plan)
-                        .filter(|(p, _, _, d)| (*p, *d) == (pkg, digest))
-                        .map(|(_, name, _, _)| name);
-                    let usage = package_usage(pkg, names);
+                    let names = || {
+                        reached(plan)
+                            .filter(|(p, _, _, d)| (*p, *d) == (pkg, digest))
+                            .map(|(_, name, _, _)| name.declared)
+                    };
+                    let usage = package_usage(pkg, names());
+                    let why = refusal_for_calls(pkg, names(), why);
                     format!("{usage} is not supported on `{target}`: {why}")
                 } else {
                     format!("`{pkg}` slice `{slice}` is not supported on `{target}`: {why}")
@@ -366,7 +420,7 @@ fn check_target_with(
             None if !reported.insert((pkg, digest)) => continue,
             None => ("contract-use-standard-unavailable", format!("cannot verify `{pkg}`'s compiled declaration; restore it or rebuild from source")),
         };
-        errors.push(at_use(name, id, message));
+        errors.push(at_use(name.source, id, message));
     }
     // Some of these share a slice with `writeText`, which these targets have.
     for row in &plan.modules {
@@ -523,38 +577,41 @@ fn uses_clipboard_writer(plan: &Plan, package: &str) -> bool {
     if package != CLIPBOARD {
         return false;
     }
-    let Some(command) = exact_core_plan::builtin_clipboard_command(plan) else {
-        return false;
-    };
+    let image = exact_core_plan::COPY_IMAGE;
+    let commands = [
+        exact_core_plan::builtin_clipboard_command(plan),
+        plan.module_named(image).is_none().then_some(image),
+    ];
     plan.actions.iter().any(|action| {
         let code = plan.read_code(plan.code(action.body)).0;
         exact_plan::bytecode::instructions(code)
             .flatten()
             .any(|op| {
                 op.op == Opcode::Command
-                    && plan
-                        .strings
-                        .get(op.args[0] as usize)
-                        .is_some_and(|name| name == command)
+                    && plan.strings.get(op.args[0] as usize).is_some_and(|name| {
+                        commands.iter().flatten().any(|command| name == *command)
+                    })
             })
     })
 }
 
 #[test]
 fn a_saved_copy_action_without_a_handler_needs_no_native_writer() {
-    let mut plan = crate::compile(
-        r#"component App:
+    for command in [r#"copyText("tea")"#, r##"copyImage("#tea")"##] {
+        let mut plan = crate::compile(&format!(
+            r#"component App:
   action copy:
-    copyText("tea")
+    {command}
   view:
-    button "Copy" press=copy
-"#,
-    )
-    .unwrap();
-    assert!(exact_core_plan::clipboard_writer_required(&plan));
-    plan.handlers.clear();
-    assert!(!exact_core_plan::clipboard_writer_required(&plan));
-    assert!(uses_clipboard_writer(&plan, CLIPBOARD));
+    button "Copy" id="tea" press=copy
+"#
+        ))
+        .unwrap();
+        assert!(exact_core_plan::clipboard_writer_required(&plan));
+        plan.handlers.clear();
+        assert!(!exact_core_plan::clipboard_writer_required(&plan));
+        assert!(uses_clipboard_writer(&plan, CLIPBOARD));
+    }
 }
 
 fn encode_admission(
@@ -587,12 +644,11 @@ fn encode_admission(
                 .collect();
             row.operations.retain(|name| {
                 operations.contains(name.as_str())
-                    || (row.name.starts_with("local/")
-                        && plan.views.iter().any(|view| {
-                            plan.str(view.package) == row.name
-                                && plan.str(view.tag)
-                                    == exact_module_schema::local::view_tag(&row.name, name)
-                        }))
+                    || plan.views.iter().any(|view| {
+                        let provider = plan.str(view.package);
+                        local::provider_interface(provider) == row.name
+                            && plan.str(view.tag) == local::view_tag(provider, name)
+                    })
                     || (name == WRITE_TEXT && uses_clipboard_writer(plan, &row.name))
             });
         }
@@ -1153,7 +1209,7 @@ fn saved_requirements(
         error.file = Some(input.into());
         errors.push(error);
     }
-    for package in extensions {
+    for package in extensions.into_iter().map(local::provider_interface) {
         if record.packages.iter().all(|row| row.name != package) {
             let mut error = name_error(
                 "contract-use-declaration",

@@ -402,7 +402,10 @@ pub(crate) fn input_attributes(
     if tag == "iframe" {
         emit("referrerpolicy", "no-referrer");
     } else if tag == "exact-preview" && plan.node(id).node_type == NodeType::WebView as u8 {
-        emit("data-exact-preview", "");
+        emit(
+            "data-exact-preview",
+            crate::preview::marker(plan, &plan.node(id)),
+        );
     }
     crate::height_drag::attributes(plan, id, |name, target| emit(name, &target.to_string()));
     if let Some(name) = crate::press_haptic::marker(plan, id, tag) {
@@ -579,10 +582,11 @@ impl LiveRows {
 pub(crate) fn specialize(
     plan: &crate::plan::Plan,
     page: &mut super::Page,
+    lazy_lists: bool,
     dom: &mut String,
 ) -> Result<(), String> {
     runtime(plan, dom)?;
-    plan.facts.motion.wire_exits(plan, dom)?;
+    plan.facts.motion.wire_exits(plan, lazy_lists, dom)?;
     page.boot.rows = plan.facts.live_rows.take();
     page.row_helpers = page.boot.rows.helpers(plan, LiveRows::default(), false);
     Ok(())
@@ -674,6 +678,7 @@ pub(crate) fn runtime(plan: &crate::plan::Plan, dom: &mut String) -> Result<(), 
                     || crate::press_keys::auto_index(plan, site)
                     || super::props::literal(plan, site, PropId::Type).as_deref() == Some("select"))
         }
+        Some(PropId::SemanticTag) => crate::grouped::part(plan, site).optional_header.is_some(),
         Some(PropId::NavigationPresentation) => crate::routes::split::has_route_modal(plan),
         Some(id) if id.widget_aria().is_some() => !widget_literal(plan, b.expr),
         Some(id) if super::props::is_presence(plan, site, id) => {

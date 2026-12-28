@@ -33,6 +33,9 @@ impl Shaper for LateShaper {
         }
         m
     }
+    fn primary(&mut self, style: &FontStyle) -> FontId {
+        self.with_shaper(|s| s.borrow_mut().primary(style))
+    }
     fn fallback(
         &mut self,
         text: &str,
@@ -222,6 +225,14 @@ fn letter_spacing(px: f32) -> LayoutUnit {
     finite.and_then(px_unit).unwrap_or(LayoutUnit::ZERO)
 }
 
+fn features(letter_spacing: LayoutUnit) -> FeatureSetId {
+    if letter_spacing == LayoutUnit::ZERO {
+        FeatureSetId(0)
+    } else {
+        FeatureSetId::SPACED
+    }
+}
+
 fn overflow_wrap(code: u8) -> OverflowWrap {
     match code {
         1 => OverflowWrap::BreakWord,
@@ -259,18 +270,19 @@ pub(crate) fn text_style(kind: LayoutKind, style: &ComputedStyle, lang: Lang) ->
     } else {
         TextWrap::Wrap
     };
+    let letter_spacing = letter_spacing(f32::from_bits(typo.spacing));
     TextStyle {
         font: FontStyle {
             font: face_font_id(style.text.face, size),
             size,
             weight,
-            features: FeatureSetId(0),
+            features: features(letter_spacing),
         },
         white_space,
         text_wrap,
         overflow_wrap: overflow_wrap(typo.overflow_wrap),
         text_align,
-        letter_spacing: letter_spacing(f32::from_bits(typo.spacing)),
+        letter_spacing,
         line_height,
         lang,
         ..TextStyle::default()
@@ -290,16 +302,17 @@ fn run_text_style(base: &TextStyle, run: &OwnedTextRun, lang: Lang) -> TextStyle
         .leading
         .filter(|h| h.is_finite() && *h > 0.0)
         .and_then(px_unit);
+    let letter_spacing = letter_spacing(run.letter_spacing);
     TextStyle {
         font: FontStyle {
             font,
             size,
             weight: run.weight,
-            features: base.font.features,
+            features: features(letter_spacing),
         },
         white_space: white_space(run.whitespace),
         overflow_wrap: overflow_wrap(run.overflow_wrap),
-        letter_spacing: letter_spacing(run.letter_spacing),
+        letter_spacing,
         line_height,
         lang,
         ..base.clone()
@@ -498,6 +511,11 @@ pub(crate) fn encode_glyph_lines(
         lines,
     };
     exact_scene::exgl::encode_base64(&exact_scene::exgl::encode_v3(&doc))
+}
+
+/// A full last line need not be the end of the paragraph.
+pub(super) fn clamped(lines: &[LineRecord], limit: usize, end: impl FnOnce() -> usize) -> bool {
+    limit > 0 && lines.len() == limit && lines.last().is_some_and(|line| line.source.end < end())
 }
 
 impl CoreLayoutDriver {
@@ -866,11 +884,7 @@ impl CoreLayoutDriver {
         let env_rev = inline.env_revision;
         let shaper_rc = &inline.shaper;
         Some(self.job.with_lines(lines_id, |records| {
-            let clamped_truncated = clamp_limit > 0
-                && records.len() == clamp_limit
-                && records
-                    .last()
-                    .is_some_and(|line| line.source.end < source_text.len());
+            let clamped_truncated = clamped(records, clamp_limit, || source_text.len());
             let single_line_overflow = single_line_ellipsis
                 && width > 0.
                 && records.len() == 1
@@ -878,8 +892,11 @@ impl CoreLayoutDriver {
             let ellipsis = (clamped_truncated || single_line_overflow).then(|| {
                 let lang = self.language(meta.style.typography().language);
                 let style = text_style(meta.kind, &meta.style, lang);
-                let input = exact_text::shaping::block_ellipsis(&style, env_rev);
-                let run = shaper_rc.borrow_mut().shape(&input.request());
+                let mut input = exact_text::shaping::block_ellipsis(&style, env_rev);
+                let mut shaper = shaper_rc.borrow_mut();
+                // The style can name a family and a weight that only the shaper knows the face of.
+                input.font = shaper.primary(&style.font);
+                let run = shaper.shape(&input.request());
                 run.glyphs.first().map(|g| ClampedEllipsis {
                     face: run.font.0,
                     gid: u16::try_from(g.id).unwrap_or(0),

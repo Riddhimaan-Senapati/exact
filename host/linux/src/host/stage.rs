@@ -3,6 +3,10 @@ use super::*;
 
 pub(super) enum Aim {
     Element(Aimed, String),
+    #[cfg(feature = "native-fields")]
+    Range(String, [u32; 2], bool),
+    #[cfg(feature = "native-fields")]
+    Selected(u32, u32, [u32; 2], bool),
     #[cfg(feature = "range-text")]
     Replace(String, Box<crate::TextReplacement>),
     #[cfg(feature = "list-seek")]
@@ -73,6 +77,8 @@ impl<
     /// would discard it.
     pub(super) fn obey(&mut self) {
         self.drain_input();
+        #[cfg(feature = "app-surfaces")]
+        self.engine.collect_surface_messages();
         for (name, arguments) in self.engine.drain_terminal_commands() {
             self.command(&name, &arguments);
         }
@@ -265,6 +271,20 @@ impl<
     }
 
     pub(super) fn command(&mut self, name: &str, arguments: &[Value]) {
+        #[cfg(feature = "native-fields")]
+        if self.native_aim.is_none() && name == "setSelectionRange" {
+            use exact_core_engine::EditorCommand;
+            if let Some((
+                id,
+                EditorCommand::Range {
+                    offsets, backward, ..
+                },
+            )) = EditorCommand::read(name, arguments)
+            {
+                self.aimed.push(Aim::Range(id, offsets, backward));
+            }
+            return;
+        }
         #[cfg(feature = "range-text")]
         if self.native_aim.is_none() && name == "setRangeText" {
             use exact_core_engine::EditorCommand;
@@ -274,9 +294,30 @@ impl<
             return;
         }
         #[cfg(feature = "commands")]
-        if let Some((id, edit)) = exact_core_engine::EditorCommand::read(name, arguments) {
-            self.aimed.push(Aim::Element(Aimed::Edit(edit), id));
-            return;
+        {
+            use exact_core_engine::EditorCommand;
+            if let Some((id, edit)) = EditorCommand::read(name, arguments) {
+                self.aimed.push(Aim::Element(Aimed::Edit(edit), id));
+                return;
+            }
+            // The ticket follows its command, which has no target if its arguments name no range.
+            if name == "setSelectionRange" {
+                self.aimed.push(Aim::Element(
+                    Aimed::Edit(EditorCommand::NO_RANGE),
+                    String::new(),
+                ));
+                return;
+            }
+            if name.starts_with(exact_plan::SELECTION_THEN) {
+                if let (
+                    Some(Aim::Element(Aimed::Edit(EditorCommand::Range { ticket, .. }), _)),
+                    Some(Value::Number(n)),
+                ) = (self.aimed.last_mut(), arguments.first())
+                {
+                    *ticket = *n as u32;
+                }
+                return;
+            }
         }
         let word = |at: usize| arguments.get(at).and_then(Value::as_str);
         match (name, word(0)) {
@@ -336,7 +377,7 @@ impl<
                 let whole = arguments.get(1) == Some(&Value::Bool(true));
                 self.asks.push((id.into(), asks::Ask::Reload { whole }));
             }
-            #[cfg(feature = "pages")]
+            #[cfg(any(feature = "pages", feature = "reader"))]
             ("navigate", Some(id)) => {
                 let address = arguments.get(1).and_then(Value::as_str).unwrap_or_default();
                 match exact_core_link::reader::page_address(address) {
@@ -347,14 +388,14 @@ impl<
                     }
                 }
             }
-            #[cfg(feature = "pages")]
+            #[cfg(any(feature = "pages", feature = "reader"))]
             ("traverseHistory", Some(id)) => {
                 if let Some(Value::Number(delta)) = arguments.get(1) {
                     self.asks
                         .push((id.into(), asks::Ask::Traverse(*delta as i32)));
                 }
             }
-            #[cfg(feature = "pages")]
+            #[cfg(any(feature = "pages", feature = "reader"))]
             ("stopLoading", Some(id)) => self.asks.push((id.into(), asks::Ask::Stop)),
             ("blur", _) => {
                 self.blur = self.editor.as_ref().map(|e| e.field);
@@ -375,6 +416,14 @@ impl<
             #[cfg(feature = "list-seek")]
             ("scrollIntoView", Some(_)) if arguments.len() == 7 && self.native_aim.is_none() => {
                 self.aimed.push(Aim::Row(arguments.to_vec(), None));
+            }
+            // `apply_aims` reads an empty name as the page's own scroller, so an empty id stops here.
+            ("scrollBy", id) if id != Some("") => {
+                let distances = &arguments[arguments.len().min(usize::from(id.is_some()))..];
+                if let Some(delta) = exact_core_engine::scroll_delta(distances) {
+                    let id = id.unwrap_or_default().to_string();
+                    self.aimed.push(Aim::Element(Aimed::ScrollBy(delta), id));
+                }
             }
             ("scrollIntoView", Some(target)) => {
                 self.aimed
@@ -397,10 +446,46 @@ impl<
         self.replacement.take()
     }
 
+    /// A focus handler can replace the named field before the window gets its frame.
+    #[cfg(feature = "native-fields")]
+    pub fn take_field_range(&mut self) -> Option<([u32; 2], bool)> {
+        let live = self
+            .focused_field()
+            .and_then(|n| Some((n, self.snapshot.item(n)?.node.generation)));
+        let mut range = None;
+        self.aimed.retain(|aim| {
+            let &Aim::Selected(node, generation, offsets, backward) = aim else {
+                return true;
+            };
+            if live == Some((node, generation)) {
+                range = Some((offsets, backward));
+            }
+            false
+        });
+        range
+    }
+
     pub(super) fn apply_aims(&mut self) {
         for aim in std::mem::take(&mut self.aimed) {
             let (name, target) = match aim {
                 Aim::Element(name, target) => (name, target),
+                #[cfg(feature = "native-fields")]
+                Aim::Range(id, offsets, backward) => {
+                    if let Some(node) = self
+                        .focused_field()
+                        .filter(|&n| editor_node(&self.companion, &id) == Some(n))
+                    {
+                        let generation = self.snapshot.item(node).unwrap().node.generation;
+                        self.aimed
+                            .push(Aim::Selected(node, generation, offsets, backward));
+                    }
+                    continue;
+                }
+                #[cfg(feature = "native-fields")]
+                Aim::Selected(..) => {
+                    self.aimed.push(aim);
+                    continue;
+                }
                 #[cfg(feature = "range-text")]
                 Aim::Replace(id, edit) => {
                     self.replacement = editor_node(&self.companion, &id)
@@ -419,9 +504,14 @@ impl<
             let node = match name {
                 #[cfg(feature = "commands")]
                 Aimed::Edit(_) => editor_node(&self.companion, &target),
+                Aimed::ScrollBy(_) => self.scroller_in_front(&target),
                 _ => self.find(&target),
             };
             let Some(node) = node else {
+                #[cfg(feature = "commands")]
+                if let Aimed::Edit(edit) = &name {
+                    self.decline(edit);
+                }
                 #[cfg(feature = "list-seek")]
                 if let (Aimed::Focus, Some(Aim::Row(args, Some(check)))) =
                     (name, self.aimed.last_mut())
@@ -449,8 +539,43 @@ impl<
                     self.reveal(node);
                 }
                 Aimed::Reveal => self.reveal(node),
+                Aimed::ScrollBy(delta) => {
+                    let [_x, y] = delta.map(f32::from_bits);
+                    #[cfg(feature = "pointing")]
+                    self.pan_to(node, self.offset_across(node) + _x);
+                    self.scroll_node(node, y);
+                }
                 #[cfg(feature = "commands")]
-                Aimed::Edit(_) => (),
+                Aimed::Edit(edit) => self.decline(&edit),
+            }
+        }
+    }
+
+    /// What a `scrollBy` moves. A screen under the open one stays mounted, and its elements can
+    /// have the same ids. An inert scroller stays, but a dialog does not make the page inert.
+    fn scroller_in_front(&self, id: &str) -> Option<u32> {
+        if id.is_empty() {
+            let pages = self.engine.document_scrollers();
+            let page = pages.into_iter().rfind(|&node| !self.inert(node));
+            if page.is_none() {
+                eprintln!("{}", exact_core_engine::NO_DOCUMENT_SCROLLER);
+            }
+            return page;
+        }
+        self.companion.nodes.iter().find_map(|(&node, m)| {
+            let named = m.id.as_deref() == Some(id) || m.test_id.as_deref() == Some(id);
+            (named && self.port(node).is_some() && !self.inert(node)).then_some(node)
+        })
+    }
+
+    /// Tell the action of a `setSelectionRange`, or the log for a `format`, that no field took it.
+    #[cfg(feature = "commands")]
+    fn decline(&mut self, edit: &exact_core_engine::EditorCommand) {
+        super::unformatted(edit, super::NO_MARKDOWN);
+        if let &exact_core_engine::EditorCommand::Range { ticket, .. } = edit {
+            if ticket != 0 {
+                self.engine.terminal_selected(ticket, "unavailable");
+                self.posted = true;
             }
         }
     }
@@ -838,11 +963,14 @@ impl<
             typed: &self.typed,
             #[cfg(feature = "slider")]
             slider: self.slider_position(),
+            #[cfg(feature = "slider")]
+            suggestions: Some(&self.engine),
             pictures: &self.given,
             #[cfg(feature = "artwork")]
             artwork: self.artwork.as_deref(),
             #[cfg(feature = "dialogs")]
-            actions: self.dialogs.actions,
+            actions: self.dialogs.as_ref().and_then(|d| d.actions),
+            plan: self.engine.plan(),
             #[cfg(feature = "places")]
             places: self.places,
             size: self.size,

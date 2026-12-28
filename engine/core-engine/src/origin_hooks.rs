@@ -122,15 +122,28 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 
     /// Only actions that read geometry need the current root-relative frames.
     pub(super) fn sync_geometry_frames(&mut self) {
+        self.sync_input_frames(None);
+    }
+
+    pub(super) fn sync_input_frames(&mut self, origin: Option<SlotId>) {
+        let Some(session) = &self.session else { return };
+        if !session.layout_reads().any {
+            return;
+        }
+        let scope = origin
+            .map(|slot| host_commands::row_scope(session.core(), slot))
+            .unwrap_or_default();
+        let targets = (!scope.is_empty()).then(|| self.targets_in_scope(&scope));
         if let Some(session) = &mut self.session {
-            Self::refresh_frames(session, &mut self.view, &self.inspect);
+            Self::refresh_frames(session, &mut self.view, &self.inspect, targets.as_ref());
         }
     }
 
-    pub(super) fn refresh_frames(
+    fn refresh_frames(
         session: &mut Session<DATA, SELECT>,
         view: &mut PublicationState<SELECT>,
         _inspect: &InspectionState,
+        targets: Option<&BTreeMap<String, host_commands::CommandTarget>>,
     ) {
         use exact_core::scene_delta::StringProperty;
         let epoch = session.core().scene_base().head;
@@ -142,7 +155,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         #[cfg(exact_engine_development)]
         let walked;
         let tables = match &view.last {
-            Some(_) if view.frame_epoch == Some(epoch) => return,
+            Some(_) if targets.is_none() && view.frame_epoch == Some(epoch) => return,
             Some(last) => &last.tables,
             #[cfg(exact_engine_development)]
             None if _inspect.dev.is_some() => {
@@ -158,11 +171,22 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let mut geometry = exact_core_plan::Geometry::default();
         (geometry.frames, geometry.transformed) = tables.action_frames(|node| {
             let row = reader.get(reader.resolve(node.node)?)?;
-            let name = row.properties.owned(StringProperty::Id).ok().flatten();
+            let name = row
+                .properties
+                .owned(StringProperty::Id)
+                .ok()
+                .flatten()
+                .filter(|id| {
+                    targets.is_none_or(|map| map.get(id).is_some_and(|t| t.slot == row.id))
+                });
             if let Some(name) = name.as_ref().filter(|_| reads.langs) {
                 geometry.langs.push((name.clone(), lang(&reader, row.id)));
             }
-            let travel = if node.flags & exact_scene::flag::SCROLLS != 0 {
+            let scrolls = node.flags & exact_scene::flag::SCROLLS != 0;
+            // A test's drag also scrolls a box by its `overflow`.
+            #[cfg(exact_engine_development)]
+            let scrolls = scrolls || view.numbers.moved(row.id);
+            let travel = if scrolls {
                 Self::travel(session, &view.numbers, row.id)
             } else {
                 [0.; 2]
@@ -195,7 +219,12 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             geometry.ranges = view.measured.as_ref().and_then(|m| m.ranges.clone());
         }
         session.set_action_geometry(geometry);
-        view.frame_epoch = view.last.as_ref().map(|_| epoch);
+        // A later action in the same revision can run in a different row.
+        view.frame_epoch = view
+            .last
+            .as_ref()
+            .filter(|_| targets.is_none())
+            .map(|_| epoch);
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -207,7 +236,51 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     ) -> Value {
         let [x, y] = release.client.map(f64::from);
         let offset = Self::release_offset(view, session, node, release);
-        exact_core_plan::mouse_record(release.modifiers, x, y, release.detail.into(), offset)
+        let record =
+            exact_core_plan::mouse_record(release.modifiers, x, y, release.detail.into(), offset);
+        Self::press_facts(view, session, node, release.modifiers, Some(offset), record)
+    }
+
+    /// Adds the fields that this app reads to the record of a press with a pointer. `at` is
+    /// its place in the padding box.
+    pub(super) fn press_facts(
+        view: &PublicationState<SELECT>,
+        session: &Session<DATA, SELECT>,
+        node: u32,
+        flags: u8,
+        at: Option<[f64; 2]>,
+        record: Value,
+    ) -> Value {
+        if !exact_core_plan::EVENT_FACTS {
+            return record;
+        }
+        let [left, top] = view.scene.snapshot().padding_edge(node);
+        let point = at.map(|[x, y]| [x + left, y + top]);
+        match Self::event_target(view, session, node, point) {
+            Some(inner) => {
+                exact_core_plan::with_facts(record, session.press_facts(inner, Some(flags)))
+            }
+            None => record,
+        }
+    }
+
+    pub(super) fn event_target(
+        view: &PublicationState<SELECT>,
+        session: &Session<DATA, SELECT>,
+        node: u32,
+        border: Option<[f64; 2]>,
+    ) -> Option<SlotId> {
+        let scene = view.scene.snapshot();
+        let reader = session.reader();
+        let slot = |node| view.numbers.resolve(&reader, node);
+        let travel =
+            |port| slot(port).map_or([0.; 2], |slot| Self::travel(session, &view.numbers, slot));
+        let hears = |child| {
+            let style = slot(child).and_then(|slot| reader.extended(slot));
+            style.and_then(|style| style.interactive) != Some(false)
+        };
+        let inner = border.map_or(node, |point| scene.innermost(node, point, travel, hears));
+        slot(inner).or_else(|| slot(node))
     }
 
     /// The place of a pointer in the padding box of an element.
@@ -255,10 +328,11 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let [top, right, bottom, left] = insets.map(f64::from);
         let covered = [left + right, top + bottom];
         let size = [port.width, port.height].map(f64::from);
-        let maximum = [
-            port.horizontal_maximum,
-            window.map_or(port.maximum, |(_, maximum)| maximum),
-        ];
+        let mut maximum = [port.horizontal_maximum, port.maximum];
+        let along = usize::from(!session.lists_across(id));
+        if let Some((_, rows)) = window {
+            maximum[along] = rows;
+        }
         let mut offset = travel;
         // Such a scroller starts at its right end, and a browser counts down from there.
         let left =
@@ -272,7 +346,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             client[axis] = (size[axis] - covered[axis]).max(0.);
             content[axis] = if maximum[axis] > 0. || covered[axis] == 0. {
                 size[axis] + maximum[axis]
-            } else if let Some(rows) = session.window_extent(id).filter(|_| axis == 1) {
+            } else if let Some(rows) = session.window_extent(id).filter(|_| axis == along) {
                 rows
             } else {
                 let padding = port.padding[[1, 2][axis]];
@@ -292,25 +366,32 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         Some([x, y, w, h, cw, ch])
     }
 
-    /// Content that overflows on one side only cannot move along the other.
-    fn scrolls_across(
-        style: &exact_core::style_ir::ComputedStyle,
-        port: &exact_core::layout_seam::ScrollPort,
-    ) -> bool {
-        match (port.horizontal_maximum > 0., port.maximum > 0.) {
-            (across, down) if across != down => across,
-            _ => style.horizontal_scroll(),
-        }
-    }
-
     /// How far a scroller's content has travelled across and down.
     pub(crate) fn travel(
         session: &Session<DATA, SELECT>,
         numbers: &exact_core::scene_names::NodeNumbers,
         id: exact_core::SlotId,
     ) -> [f64; 2] {
-        if let Some((top, _)) = session.observed_window_position(id) {
-            return [0., top];
+        #[allow(unused_mut)]
+        let mut travelled = Self::travel_along(session, numbers, id);
+        #[cfg(not(exact_core_product))]
+        if let Some(style) = session.core().computed_style(id) {
+            travelled[usize::from(style.horizontal_scroll())] += numbers.crossed(id);
+        }
+        travelled
+    }
+
+    fn travel_along(
+        session: &Session<DATA, SELECT>,
+        numbers: &exact_core::scene_names::NodeNumbers,
+        id: exact_core::SlotId,
+    ) -> [f64; 2] {
+        if let Some((at, _)) = session.observed_window_position(id) {
+            return if session.lists_across(id) {
+                [at, 0.]
+            } else {
+                [0., at]
+            };
         }
         let offset = numbers.scroll_offset(id);
         let core = session.core();
@@ -319,7 +400,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         };
         if !Self::scrolls_across(&style, &port) {
             [0., offset]
-        } else if style.horizontal_scroll() && style.scrolls_left() {
+        } else if style.scrolls_left() {
             // The children lie to the right of the left edge that a host scrolls from.
             [port.horizontal_maximum - offset, 0.]
         } else {
@@ -376,6 +457,27 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     /// Read a scalar resource's settled value by its declared Contract name.
     pub fn resource_by_name(&self, name: &str) -> Option<&Value> {
         self.session.as_ref()?.resource_by_name(name)
+    }
+
+    /// The type and the value of the `derive`, `state` or `resource` of the root component that
+    /// `names` starts with. The rest of `names`, separated by NUL, are the resources that it reads:
+    /// none while one of them has no answer (LLP 1126.000 D8).
+    pub fn answered_value(&self, names: &str) -> Option<(exact_plan::TypesId, &Value)> {
+        let mut names = names.split('\0');
+        let name = names.next()?;
+        if !names.all(|name| self.resource_is_current(name)) {
+            return None;
+        }
+        let plan = &*self.plan;
+        let derives = plan.derives.iter().filter(|row| row.owner.is_none());
+        let slots = plan.slots.iter().filter(|row| row.owner.is_none());
+        let types = derives.map(|row| (row.name, row.ty));
+        let types = types.chain(slots.map(|row| (row.name, row.ty)));
+        let mut types = types.chain(plan.resources.iter().map(|row| (row.name, row.ty)));
+        let (_, ty) = types.find(|(row, _)| plan.str(*row) == name)?;
+        let value = self.derive_by_name(name);
+        let value = value.or_else(|| self.slot_by_name(name));
+        Some((ty, value.or_else(|| self.resource_by_name(name))?))
     }
 
     /// Whether the resource `name` shows an answer for its present arguments.
@@ -893,13 +995,6 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 .collect();
         }
         self.queue.drain(..).map(|item| item.event).collect()
-    }
-
-    /// Restore drained events back onto the input queue.
-    pub fn restore_posted_events(&mut self, events: Vec<Event>) {
-        for event in events {
-            let _ = self.enqueue(event, false, false);
-        }
     }
 }
 

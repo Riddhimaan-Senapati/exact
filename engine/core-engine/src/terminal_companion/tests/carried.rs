@@ -29,6 +29,26 @@ fn open_display(plan: exact_plan::Plan, links: Links, width: f32, height: f32) -
 }
 
 #[test]
+fn desktop_text_wrap_balances_only_headings_that_request_it() {
+    for (style, balance) in [("pretty", false), ("auto", false), ("balance", true)] {
+        let source = format!(
+            r#"component App:
+  view:
+    text "Heading" text-wrap="{style}"
+"#
+        );
+        let mut engine = open_display(contract::compile(&source).unwrap(), desktop(), 360., 200.);
+        let (_, display) = engine.take_revision_with_display(None).unwrap().unwrap();
+        let paragraph = display
+            .nodes
+            .values()
+            .find_map(|node| node.paragraph.as_ref())
+            .unwrap();
+        assert_eq!(paragraph.balance, balance, "{style}");
+    }
+}
+
+#[test]
 fn only_an_app_that_declares_motion_has_its_nodes_read_for_it() {
     for (style, reads) in [
         ("opacity=0.5", false),
@@ -43,6 +63,23 @@ fn only_an_app_that_declares_motion_has_its_nodes_read_for_it() {
         let moving = display.nodes.values().filter(|m| m.motion.is_some());
         let found = (engine.view.moves, moving.count());
         assert_eq!(found, (reads, usize::from(reads)), "{style}");
+    }
+}
+
+#[test]
+fn a_transform_on_a_shape_alone_reads_no_node_for_motion() {
+    let shape = "svg width=20 height=20 viewBox=\"0 0 20 20\":\n      rect width=8 height=8 transform=\"skewX(5)\"";
+    let boxed = "column transform=\"skewX(5deg)\":\n      text \"Card\"";
+    for (view, reads) in [(shape, false), (boxed, true)] {
+        let source = format!("component App:\n  view:\n    {view}\n");
+        let plan = contract::compile(&source).unwrap();
+        let links = Links {
+            native: Some(&NativeTables::GTK),
+            ..exact_core_link::dynamic_window(StyleColumn::Neutral, true)
+        };
+        let engine = open_display(plan, links, 360., 200.);
+        assert!(engine.admitted.used().contains_key("style.transform"));
+        assert_eq!(engine.view.moves, reads, "{view}");
     }
 }
 
@@ -303,6 +340,7 @@ fn seeded_a_hidden_audio_element_delivers_pause_and_replacement() {
   state source = "first"
   state level = 2
   state rate = 1
+  state confirmed = 0
   state muted = false
   state result = "waiting"
   action key(name: string):
@@ -320,6 +358,8 @@ fn seeded_a_hidden_audio_element_delivers_pause_and_replacement() {
       paused = !paused
     if name == "n":
       source = "next"
+  action heard(speed: number):
+    confirmed = speed
   action finish:
     result = "ended"
     paused = true
@@ -328,7 +368,7 @@ fn seeded_a_hidden_audio_element_delivers_pause_and_replacement() {
     paused = true
   view:
     column keydown=key:
-      audio source paused=paused playbackRate=rate volume=level muted=muted ended=finish error=failed testId="track"
+      audio source paused=paused playbackRate=rate ratechange=heard volume=level muted=muted ended=finish error=failed testId="track"
       text "Player"
 "#,
     )
@@ -386,6 +426,10 @@ fn seeded_a_hidden_audio_element_delivers_pause_and_replacement() {
     for (key, rate) in [("s", 0.25), ("f", 4.), ("r", 1.5)] {
         assert!(engine.dispatch_terminal_key(None, None, key).unwrap());
         assert_eq!(update(&mut engine, 1., rate), playing);
+        engine
+            .audio_event(&playing, AudioEvent::RateChanged(rate))
+            .unwrap();
+        assert_eq!(engine.slot_by_name("confirmed"), Some(&Value::Number(rate)));
     }
     for (key, level) in [("v", 0.25), ("m", 0.), ("m", 0.25)] {
         assert!(engine.dispatch_terminal_key(None, None, key).unwrap());
@@ -426,6 +470,7 @@ fn a_field_s_text_is_cut_to_its_maxlength_between_characters() {
     assert_eq!(fit(2, ["long", ""], "a"), "", "a longer text has no room");
 }
 
+#[cfg(not(exact_no_scene_colours))]
 #[test]
 fn a_press_scales_the_owner_by_a_factor_and_sets_the_childs_scale() {
     let plan = contract::compile(

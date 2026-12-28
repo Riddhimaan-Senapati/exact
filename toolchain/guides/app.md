@@ -310,10 +310,10 @@ from its APK, which is a ZIP archive:
   names the features the candidate's plan selected, its bundled images,
   fonts and videos with their digests, and the digests of the files in
   the next step.
-- Copy `assets/delivery-assets.json` as the manifest's `assets`. It names
-  `app.plan`, and `app.ibc` and `vectors.bin` if the app has them. Publish
-  all of them: the installed app takes none of these files from its APK
-  once an update runs.
+- Copy `assets/delivery-assets.json` as the manifest's `assets`. Publish
+  `app.plan` and every other file it lists. These can include `app.ibc`,
+  `vectors.bin` and `app.collection`. An APK with a collection requires
+  the declaration from the same build as the update's plan.
 - Set `schema` to the versions of the app's saved data that the update
   reads and writes. For the `schema_version` 1 in `delivery.json` it is
   `{"min_read": 1, "max_read": 1, "writes": 1}`.
@@ -488,6 +488,9 @@ or run the engine off the main thread.
 On iOS, a Check Now button can call `deliveryCheck()` with the same
 configuration. Read `checkStatus`, `staged` and the running `seq`
 through `exactDelivery()`.
+
+On Android and Linux, `refusedReason` and `refusedSeq` tell the app
+[why the device refused an update](../../modules/BUILTINS.md#read-the-apps-release).
 
 Linux also supplies the version and build number. In live mode, a Linux
 app can offer an update when `staged` is true and switch to it with

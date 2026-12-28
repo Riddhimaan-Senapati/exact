@@ -10,6 +10,22 @@ pub(super) fn dsym_path(executable: &Path) -> PathBuf {
 /// A development build of any app keeps the empty `syncListSelection`.
 pub(super) const SELECTION_GESTURE: &str = "SelectionPan";
 
+pub(super) fn check_image_roots(
+    hooks: &swift_hooks::SwiftHooks,
+    index: &selection::SymbolIndex<'_>,
+) -> Result<()> {
+    if hooks.images || hooks.vectors {
+        return Ok(());
+    }
+    let mut image_roots = index.image_roots();
+    if hooks.source_pictures {
+        image_roots.retain(|root| *root != "ImagePixels");
+    }
+    reject_if!(!image_roots.is_empty() =>
+        "an app without images reaches {image_roots:?}; select the image catalogue and Swift sources by use");
+    Ok(())
+}
+
 pub(super) fn link_and_finalize(
     ctx: &SwiftLinkInputs<'_>,
     package_build: &native_views::local::Build<'_>,
@@ -90,7 +106,7 @@ pub(super) fn link_and_finalize(
     }
     // The deferred registry entry is private to standalone app construction.
     let exports_restricted =
-        !development && !has_app_swift(&ctx.own.packages, false) && ctx.app_worlds.is_empty();
+        !development && restrict_ios_exports(&ctx.own.packages, !ctx.app_worlds.is_empty());
     if !reference && ctx.resident.is_none() && !exports_restricted {
         args.extend(swift_args(
             "-Xlinker",
@@ -118,14 +134,14 @@ pub(super) fn link_and_finalize(
         ctx.origin.is_some_and(|origin| origin.account.is_some()) || ctx.own.config.app_secrets,
     );
     let sections = entitle_simulator(&mut args, ctx.bundle, simulator, &entitlements)?;
-    world::link_if_selected(
-        &root(),
-        ctx.app_dir,
-        (ctx.app_worlds, ctx.given),
-        simulator,
-        ctx.out,
-        &mut args,
-    )?;
+    if let Some(archive) = &ctx.world_archive {
+        world::link(archive, &mut args);
+    }
+    if let Some(object) = &ctx.canonical {
+        args.push(object.display().to_string());
+        let frameworks = ["Metal", "MetalPerformanceShaders", "Accelerate"];
+        args.extend(swift_args("-framework", frameworks));
+    }
     sdui::link_if_selected(&root(), ctx.hooks.sdui, simulator, ctx.out, &mut args)?;
     args.push("-liconv".into());
     // LLP 1177.013: re-read on a new OS/device; withdraw below 15 ms paired saving,
@@ -184,9 +200,7 @@ pub(super) fn link_and_finalize(
     fs::write(ctx.out.join("symbols.txt"), &symbols)?;
     let binary = fs::read(ctx.executable)?;
     let index = selection::SymbolIndex::parse(&symbols)?;
-    let image_roots = index.image_roots();
-    reject_if!(!ctx.hooks.images && !ctx.hooks.vectors && !image_roots.is_empty() =>
-        "an app without images reaches {image_roots:?}; select the image catalogue and Swift sources by use");
+    check_image_roots(&ctx.hooks, &index)?;
     let hooks = &ctx.hooks;
     macro_rules! check_hosts {
         ($($selected:expr, $feature:literal, $source:literal => [$($root:expr),+];)+) => {
@@ -201,28 +215,37 @@ pub(super) fn link_and_finalize(
     }
     // Use only Exact's own symbols here. App modules may use any system class or function.
     check_hosts! {
-        ctx.own.config.geometry_observers, "resize or intersect", "GeometryObservers.swift" => ["GeometryObservers"];
+        ctx.own.tools.is_some(), "intents.tools", "Tool.swift" => ["ExactTool_", "exact_session_tool"];
+        ctx.own.placed_widgets.is_some(), "placedWidgets", "Placed.swift" => ["PlacedWidgets"];
+        ctx.own.config.geometry_observers, "resize, intersect or truncationchange", "GeometryObservers.swift" => ["GeometryObservers"];
         ctx.manifest.json.get("controls").is_some(), "controls", "RecordingIntent.swift" => ["RecordAudio", "RecordingAttributes"];
-        ctx.manifest.json.get("share_target").is_some(), "share_target", "Inbox.swift and Receive.swift" => ["ShareInbox", "receiveSharedText"];
+        ctx.manifest.json.get("share_target").is_some(), "share_target", "the sources in apple/share" => ["ShareInbox", "receiveSharedText", "AccountShare"];
         hooks.shortcuts && hooks.pad_buttons, "a controller button in `aria-keyshortcuts`", "PadKeys.swift" => ["PadKeys"];
+        ctx.own.packages.push_notifications(), "`subscribePush`", "PushPresentation.swift" => ["PushLocation", "quietPush"];
+        ctx.own.packages.reminder_paths, "`tapUrl` or `subscribePush`", "ReminderTap.swift" => ["ReminderTap"];
         hooks.icon_rows, "a row in the menu of the app's icon", "IconMenu.swift" => ["IconMenu"];
         ctx.manifest.frame_health_core(), "frame_health", "FrameHealth.swift" => ["FrameHealthTap"];
         hooks.select_control, "<select>", "Select.swift" => ["SceneSelect"];
+        hooks.select_wheel, "a wheel select", "WheelSelect.swift" => ["WheelSelect"];
+        hooks.select_push, "a `select` with a pushed list", "NavigationPicker.swift" => ["NavigationPicker"];
         hooks.slider, "a range control", "Slider.swift" => ["SceneSlider"];
         hooks.stepper, "a stepper", "Stepper.swift" => ["SceneStepper"];
         hooks.color_well, "color inputs", "ColorWell.swift" => ["SceneColorWell"];
-        hooks.field_decorations, "field decorations", "DecoratedTextArea.swift" => ["DecoratedTextArea", "ExactSceneFieldSpan", "ExactSceneFieldDecorations"];
+        hooks.field_decorations, "field decorations", "DecoratedTextArea.swift, DecoratedField.swift and FieldSpans.swift" => ["DecoratedTextArea", "fieldSpans", "applyDecorations", "FieldPaintCompletion", "ExactSceneFieldSpan", "ExactSceneFieldDecorations"];
         !ctx.own.config.event_streams.is_empty(), "event_streams", "EventStreams.swift" => ["EventStreams"];
         super::super::streams::sockets(&ctx.own.config.event_streams), "a WebSocket source", "SocketStream.swift" => ["SocketStream"];
         ctx.own.config.inline_atoms, "atom faces", "AtomText.swift and AtomCopy.swift" => ["AtomPill"];
         hooks.switch_control, "a switch", "Switch.swift and SwitchSurround.swift" => ["SceneSwitch", "SwitchSurround", "SwitchHolder"];
+        hooks.file_drops, "file drop targets", "FileDrop.swift" => ["FileDrop"];
         hooks.file_picker, "file inputs", "FilePicker.swift" => ["SceneFilePicker"];
         hooks.paste, "`paste` handlers", "PasteReport.swift" => ["FieldPastes", "PasteOrder"];
         hooks.date_picker.day, "date inputs", "DatePicker.swift" => ["SceneDatePicker"];
+        hooks.date_picker.multiple, "multiple dates", "MultipleDates.swift" => ["SceneMultipleDates"];
+        hooks.date_suggestions, "date suggestions", "DateSuggestions.swift" => ["DateSuggestions"];
         hooks.date_picker.wall_time(), "time inputs", "TimePicker.swift" => ["SceneTimePicker"];
         hooks.date_picker.date_time, "date and time inputs", "DateTimePicker.swift" => ["SceneDateTimePicker"];
         hooks.video, "video", "VideoView.swift" => ["SceneVideoView"];
-        hooks.images || hooks.video || ctx.own.config.playback.audio || ctx.own.packages.picked_files || hooks.app_upload || hooks.app_download, "images, video, audio, app files in requests or temporary file grants", "ExactAppFiles.swift" => ["ExactAppFiles"];
+        hooks.images || hooks.video || ctx.own.config.playback.audio || ctx.own.packages.picked_files || hooks.app_upload || hooks.app_download || hooks.drag_files, "images, video, audio, app files in requests or temporary file grants", "ExactAppFiles.swift" => ["ExactAppFiles"];
         hooks.app_upload, "an uploaded app file", "HttpUpload.swift" => ["HttpUpload"];
         hooks.app_download, "a reply saved to an app file", "HttpDownload.swift" => ["exact_http_download_install"];
         hooks.reader.is_some(), "an iframe", "ExactWebView.swift and ReaderHost.swift" => ["ExactWebViewReader", "syncReaderFace"];
@@ -281,6 +304,12 @@ pub(super) fn link_and_finalize(
     opts.minimum_os = ctx.minimum_os.to_owned();
     ctx.own.apply_plist(&mut opts);
     widgets::package(ctx, &mut opts, &entitlements)?;
+    widgets::shortcuts(
+        &ctx.own.packages,
+        package_build,
+        ctx.minimum_os,
+        ctx.executable,
+    )?;
     // The store archive compiles its own --icon before copying the linked files.
     let archive_icon =
         !simulator && std::env::var("EXACT_DEVICE_ICON_OWNER").as_deref() == Ok("xcode");
@@ -381,6 +410,9 @@ pub(in crate::build) fn entitle_simulator(
             || !entitlements.associated_domains.is_empty()
             || entitlements.aps_environment.is_some()
             || !entitlements.application_groups.is_empty()
+            || entitlements
+                .devices
+                .contains_key("com.apple.developer.healthkit")
             || entitlements.mail_client)
     {
         account_origin::entitle(args, bundle, entitlements)?;

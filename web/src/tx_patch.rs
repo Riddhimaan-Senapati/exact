@@ -35,13 +35,25 @@ pub(crate) struct First {
     pub guards: bool,
     /// The condition under which a routed page does not trust the markup.
     reopen: Option<String>,
+    /// How a split page finds the router that its markup shows.
+    shown: Option<String>,
+}
+
+/// Declare the router that the markup of a split page shows: the one that its path opens, without
+/// `_context`. A page whose router arrives with the first link has declared it (`cold_nav_core`).
+fn shown_router(plan: &Plan, deferred: bool) -> String {
+    if deferred {
+        return String::new();
+    }
+    let empty = crate::tx_opt::empty_router(plan);
+    format!("const shownRouter=current().router||routeTop()[2].includes('_context=')?(url=>routeMove('open',{empty},'',{{...routeURL(url,true),ctx:null,url:url.split('?')[0],fragment:''}}))(routeTop()[2]):nav;")
 }
 
 impl First {
     /// The history entry of a page can record a router with another address or another stack than
     /// the markup shows, and a server can have rendered the markup. Nor does the markup know a reply
     /// that the browser kept, a parameter, a query, a fragment, or a path that was not found. A split
-    /// document selects its rows before this point.
+    /// document compares its router instead.
     pub fn new(
         plan: &Plan,
         boot: &mut crate::tx_lazy::Boot,
@@ -59,11 +71,30 @@ impl First {
             let arrived = pick(answers, "arrived||");
             format!("{arrived}historyEntry().getState()?.router{stored}||(t=>t[5]||t[4].join('')||t[2].includes('?')||t[1]==={lost})(routeTop())")
         });
+        let shown = (routed && plan.facts.tx_split && crate::active::reached(plan).shows_stack())
+            .then(|| shown_router(plan, boot.nav.is_some()));
         Self {
             kept,
             guards,
             reopen,
+            shown,
         }
+    }
+
+    /// For a page that adopts its elements before its first turn, print the condition as `keptBoot`
+    /// and answer the adoption. The turn then writes what a kept reply or the router changes.
+    pub fn apart(&self, js: &mut String) -> Option<&'static str> {
+        let (kept, _) = crate::tx_opt::cold_values(self.guards);
+        let Some(shown) = &self.shown else {
+            js.push_if(self.kept, &format!("const keptBoot={kept};"));
+            return self.kept.then_some(
+                "if(keptBoot){coldPatch=true;try{patch(r,view());}finally{coldPatch=false;}",
+            );
+        };
+        js.push_str(shown);
+        let kept = pick(self.kept, "||keptHasAny()");
+        js.push_str(&format!("const keptBoot=nav!==shownRouter{kept};"));
+        Some("if(keptBoot){const live=nav;nav=shownRouter;coldPatch=true;try{patch(r,view());}finally{coldPatch=false;nav=live;}")
     }
 
     pub fn reopens(&self) -> bool {
@@ -136,7 +167,10 @@ pub(crate) fn wire_cold_patch(
     // `document.createElement(row.tag)` SVG rewrite targets exclusively the main row creator.
     let head_append = pick(has_head, "if(coldHeads){const anchors=coldHeads.map(([i])=>coldKids[i]||null);for(let i=0;i<coldHeads.length;i++){const row=coldHeads[i][1],node=document.createElement('template');node._k=row.key;node.dataset.k=row.key;for(const name in row.attrs)node.setAttribute(name,row.attrs[name]);node._row=row;parent.insertBefore(node,anchors[i]);}}");
     // As in `CLAIM_ROWS`. Most parents hold one row, which needs no set.
-    let remove_body = remove.trim_start_matches('{').trim_end_matches('}');
+    let remove_body = remove
+        .strip_prefix('{')
+        .and_then(|body| body.strip_suffix('}'))
+        .unwrap_or(remove);
     let dead_before_place = format!(
         "if(old.size){{if(rows.length===1){{const rk=rows[0].key;for(const [k,node]of old)if(k!==rk){{old.delete(k);{remove_body}}}}}else{{const keep=new Set();for(const row of rows)keep.add(row.key);for(const [k,node]of old)if(!keep.has(k)){{old.delete(k);{remove_body}}}}}}}cursor=parent.firstElementChild;"
     );

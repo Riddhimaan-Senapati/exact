@@ -77,6 +77,7 @@
   if macFieldHasValue(flags), macFieldSettled(host, node) {
     field.applyControlledValue(scene.text(spec.nodeId))
   }
+  paintMacLine(field, owner: host)
   return item
 }
 
@@ -147,10 +148,12 @@ final class MacHeaderSearch: NSSearchField, NSSearchFieldDelegate, MacSingleLine
   // Revoking a target also revokes its focus visit. A late delegate call from a detached
   // field must never end the replacement editor's visit.
   func retireFocus(detaching: Bool = false) {
+    stopChoices()
     composition.stop()
     clearVisit()
     // Revise ownership before aborting. AppKit can synchronously call the delegate
     // while this item is still in the toolbar and the node remains valid inline.
+    paintMacLine(self, owner: owner, clear: true)
     if detaching { owner = nil }
     if currentEditor() != nil { _ = abortEditing() }
   }
@@ -181,6 +184,7 @@ final class MacHeaderSearch: NSSearchField, NSSearchFieldDelegate, MacSingleLine
   func controlTextDidChange(_ obj: Notification) { lineChanged() }
   func controlTextDidEndEditing(_ obj: Notification) {
     if host == nil {
+      stopChoices()
       if (window?.toolbar?.items.last as? NSSearchToolbarItem)?.searchField === self {
         clearVisit()
       }

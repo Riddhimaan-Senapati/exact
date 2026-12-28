@@ -1,7 +1,7 @@
 //! W1 integration and seeded refusal tests for `exact-text-android` (`AndroidShaper`).
 use exact_layout::{
     BidiLevel, Direction, FeatureSetId, FontId, FontMetrics, FontStyle, Lang, LayoutUnit, Rounding,
-    Script, ShapeRequest, Shaper, TextStyle,
+    Script, ShapeRequest, Shaper, TextStyle, WhiteSpace,
 };
 use exact_text::{
     items::Items,
@@ -17,6 +17,8 @@ struct ReferenceAndroidBridge {
     metric_calls: usize,
     /// Seeded fault: corrupt UTF-16 indices to verify W1 refusal.
     corrupt_surrogate_index: bool,
+    /// The height of the bold face beside the regular one.
+    bold: f32,
 }
 
 impl ReferenceAndroidBridge {
@@ -25,6 +27,7 @@ impl ReferenceAndroidBridge {
             shape_calls: 0,
             metric_calls: 0,
             corrupt_surrogate_index: false,
+            bold: 1.05,
         }
     }
 }
@@ -96,7 +99,7 @@ impl AndroidShaperBridge for ReferenceAndroidBridge {
     fn font_metrics(&mut self, face_key: &str, size: f32, weight: u16) -> FontMetrics {
         self.metric_calls += 1;
         let scale = if weight >= 600 || face_key == SYSTEM_BOLD_FACE {
-            1.05
+            self.bold
         } else {
             1.0
         };
@@ -554,4 +557,150 @@ fn decode_packed_run_rejects_unbounded_counts_and_truncated_buffers_without_allo
     assert_eq!(run.glyphs.len(), 1);
     assert_eq!(run.glyphs[0].face_key, "f");
     assert_eq!(run.glyphs[0].id, 7);
+}
+
+/// An empty line has only the strut, and a line with words has its glyphs too. Both stand on the
+/// metrics of the weight that the text asks for, whether the bold face is taller or shorter.
+#[test]
+fn an_empty_line_is_as_tall_as_a_line_of_the_same_weight() {
+    let style = |weight, line_height: Option<i32>| TextStyle {
+        font: FontStyle {
+            font: FontId(0).at_size(20.0),
+            size: 20.0,
+            weight,
+            features: FeatureSetId(0),
+        },
+        white_space: WhiteSpace::PreWrap,
+        line_height: line_height.map(|px| LayoutUnit::from_raw(px * 64)),
+        ..Default::default()
+    };
+    let lines = |bold: f32, items: &Items, styles: &[TextStyle]| {
+        let bridge = ReferenceAndroidBridge {
+            bold,
+            ..ReferenceAndroidBridge::new()
+        };
+        let settings = Settings {
+            width: LayoutUnit::from_raw(200 * 64),
+            direction: Direction::Ltr,
+            ..Default::default()
+        };
+        let mut shaper = AndroidShaper::new(bridge);
+        let prepared = Prepared::new(items, styles, settings, &mut shaper).unwrap();
+        let lines = prepared.layout(&mut shaper, None);
+        lines
+            .iter()
+            .map(|line| (line.height.to_f64(), line.baseline.to_f64()))
+            .collect::<Vec<_>>()
+    };
+    let near = |(height, baseline): (f64, f64), ascent: f64, descent: f64, gap: f64| {
+        (height - ascent - descent - gap).abs() <= 1.0
+            && (baseline - ascent - gap / 2.0).abs() <= 1.0
+    };
+    for bold in [1.5, 0.6] {
+        for (weight, scale) in [(400, 1.0), (700, f64::from(bold))] {
+            let found = lines(
+                bold,
+                &Items::plain("words that fill more than one line\n\nend"),
+                &[style(weight, None)],
+            );
+            assert!(found.len() > 3, "{found:?}");
+            for line in found {
+                let (ascent, descent) = (17.0 * scale, 5.0 * scale);
+                assert!(
+                    near(line, ascent, descent, 1.6),
+                    "{weight} at {bold}: {line:?}"
+                );
+            }
+        }
+        // A run with a line height of its own centres its own face in it.
+        let mut items = Items::default();
+        items.push_text("a", 0, 0);
+        items.push_text("b", 1, 1);
+        let run = lines(bold, &items, &[style(400, Some(10)), style(700, Some(60))]);
+        let (ascent, descent) = (17.0 * f64::from(bold), 5.0 * f64::from(bold));
+        let gap = 60.0 - ascent - descent;
+        assert!(near(run[0], ascent, descent, gap), "{bold}: {run:?}");
+    }
+}
+
+#[test]
+fn letter_spacing_drops_optional_ligatures_and_keeps_lam_alef() {
+    /// A font with an optional ffi ligature and the required lam-alef.
+    struct LigatureBridge;
+    impl AndroidShaperBridge for LigatureBridge {
+        fn shape_run(&mut self, req: &HostShapeRequest<'_>) -> HostShapedRun {
+            let units: Vec<u16> = req.context.encode_utf16().collect();
+            let end = req.target_utf16_start + req.target_utf16_len;
+            let (ffi, lam_alef) = ([0x66, 0x66, 0x69], [0x644, 0x627]);
+            let mut glyphs = Vec::new();
+            let mut at = req.target_utf16_start;
+            while at < end {
+                glyphs.push(HostGlyph {
+                    id: units[at].into(),
+                    face_key: req.face_key.into(),
+                    advance: 8.,
+                    x_offset: 0.,
+                    y_offset: 0.,
+                    utf16_index: at as u32,
+                });
+                at += match &units[at..end] {
+                    rest if !req.spaced && rest.starts_with(&ffi) => 3,
+                    rest if rest.starts_with(&lam_alef) => 2,
+                    _ => 1,
+                };
+            }
+            if req.rtl {
+                glyphs.reverse();
+            }
+            HostShapedRun {
+                total_advance: glyphs.len() as f32 * 8.,
+                glyphs,
+            }
+        }
+        fn font_metrics(&mut self, _: &str, size: f32, _: u16) -> FontMetrics {
+            FontMetrics {
+                ascent: size,
+                descent: 0.,
+                line_gap: 0.,
+                x_height: size * 0.5,
+                alphabetic_baseline: 0.,
+                ideographic_baseline: 0.,
+                hanging_baseline: size,
+            }
+        }
+        fn word_boundaries(&mut self, _: &str, _: &str) -> Option<Vec<usize>> {
+            None
+        }
+        fn provider_version(&self) -> String {
+            "ligature-test".into()
+        }
+    }
+
+    // One shaper serves both, so a run kept from one must not answer for the other.
+    let mut shaper = AndroidShaper::new(LigatureBridge);
+    let mut glyphs = |text: &str, level, features| {
+        let request = ShapeRequest {
+            paragraph: text,
+            shared: None,
+            context: 0..text.len(),
+            target: 0..text.len(),
+            font: FontId(0).at_size(16.),
+            features,
+            level: BidiLevel(level),
+            script: Script(0),
+            lang: Lang(0),
+        };
+        let style = FontStyle {
+            features,
+            ..Default::default()
+        };
+        shaper.fallback(text, &style, Lang(0));
+        let first = shaper.shape(&request).glyphs.len();
+        assert_eq!(shaper.shape(&request).glyphs.len(), first, "{text}");
+        first
+    };
+    for (features, office) in [(FeatureSetId(0), 4), (FeatureSetId::SPACED, 6)] {
+        assert_eq!(glyphs("office", 0, features), office);
+        assert_eq!(glyphs("سلام", 1, features), 3);
+    }
 }

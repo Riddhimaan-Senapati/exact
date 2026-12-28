@@ -143,6 +143,8 @@ pub fn runtime_module() -> PathBuf {
                     "ExactAppModules",
                     "ExactSDK",
                     "ExactTemporaryFiles",
+                    "ExactPickedFiles",
+                    "../../apple/image-pipeline/ExactAppFiles",
                     "ExactCapturePermission",
                 ],
             );
@@ -300,17 +302,42 @@ pub fn run_probe(
             // The typecheck above compiles the unmodified adapter.
             mutated(source, &[
                 ("try await context.request(.camera, for: call)", "try await context.cameraPermission(call)"),
-                ("try await context.request(.microphone, for: call)", "call.requestId != 3"),
-                ("try configure(session, orientation: orientation)", "movie = try MovieWriter(url: url)"),
+                ("try await context.request(.microphone, for: call)", "try await microphonePermission(call)"),
                 ("movie = take", "movie = take\n    take.scenario = call.requestId"),
                 ("private var now: CMTime { capture?.synchronizationClock?.time ?? .invalid }",
                  "var scenario: UInt64 = 0\n  private var now: CMTime { scenario == 4 ? .invalid : CMClockGetTime(CMClockGetHostTimeClock()) }"),
-                ("deadline: .now() +", "deadline: scenario == 5 ? .now() : .now() +"),
+                ("max(1000, Int(limit))", "scenario == 5 ? 0 : max(1000, Int(limit))"),
             ]) + "\n" + include_str!("VideoCapture.swift")
         } else {
             source
         }
     });
+    if probe.name == "clipboard" {
+        // UIKit exposes no getter for localOnly. Record the options at setItems instead.
+        let swift = modules_root().join("packages/clipboard/swift");
+        let source = std::fs::read_to_string(swift.join("Write.swift")).unwrap();
+        let writer = out.join("Write.swift");
+        std::fs::write(
+            &writer,
+            mutated(
+                source,
+                &[
+                    ("UIApplication.shared.applicationState == .active", "false"),
+                    ("UIPasteboard.general.setItems", "self.setItems"),
+                ],
+            ),
+        )
+        .unwrap();
+        let schema = exact_pkg_clipboard::schema();
+        let link = crate::generate_swift6(&schema, "link", "ExactModules").unwrap();
+        let calls = out.join("Link.swift");
+        std::fs::write(&calls, link.content).unwrap();
+        files.extend([writer, calls]);
+        files.extend(
+            ["Address", "WriteText", "WriteHtml", "WriteUrl"]
+                .map(|name| swift.join(format!("{name}.swift"))),
+        );
+    }
     files.push(probes_dir().join("Checks.swift"));
     files.extend(probe.support.iter().map(|s| probes_dir().join(s)));
     files.push(probes_dir().join(probe.swift));
@@ -328,7 +355,10 @@ pub fn run_probe(
         path_str(&runtime),
     ]);
     args.push("-lExactModules".into());
-    if probe.name == "media-video" {
+    if matches!(
+        probe.name,
+        "media-video" | "notifications" | "photos" | "photo-provider"
+    ) {
         args.push("-lExactAppModules".into());
     }
     args.extend(include_args(probe.dir));

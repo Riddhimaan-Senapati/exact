@@ -892,9 +892,14 @@ internal class CanvasAccessibility(
         if (node.label.isNotEmpty()) {
             info.contentDescription = if (TEXT_LANGUAGE) node.spoken(node.label) else node.label
         }
+        if (APP_SURFACES) view.describeSurface(node, info)
         if (DESCRIPTIONS) node.describe(info)
+        if (INTEREST) scene.describeHint(info, node)
         if (ACCESS_SETS) scene.describeAccessSet(info, node)
-        if (INLINE_ATOMS && !node.isDisabled && !node.isPointerNone) node.describeAtoms(info)
+        if (INLINE_ATOMS) {
+            if (node.kind == KIND_TEXT && node.label.isEmpty()) scene.spokenPills(node)?.let { info.contentDescription = it }
+            if (!node.isDisabled && !node.isPointerNone) scene.describeAtoms(info, node)
+        }
         if (TEXT_SELECTION && scene.selectable(node)) scene.describeSelection(info, node)
         if (info.isClickable) {
             info.addAction(AccessibilityAction.ACTION_CLICK)
@@ -992,6 +997,12 @@ internal class CanvasAccessibility(
         return parent.requestSendAccessibilityEvent(view, event)
     }
 
+    /** Press [node], which can be out of sight when it has the keyboard's focus. */
+    internal fun press(node: SceneNode) {
+        onPress(scene.revision, node.id, node.generation)
+        sendVirtual(node.id, AccessibilityEvent.TYPE_VIEW_CLICKED)
+    }
+
     override fun performAction(virtualViewId: Int, action: Int, arguments: Bundle?): Boolean {
         when (action) {
             AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS -> {
@@ -1057,13 +1068,11 @@ internal class CanvasAccessibility(
             if (DATE_PICKERS && node.kind == KIND_BUTTON && node.isFieldReadonly) return false
             if (KEY_SURFACES && view.focusKeys(node.id) && !node.isPressable) return true
             if (!node.isPressable) return false
-            onPress(scene.revision, node.id, node.generation)
-            sendVirtual(node.id, AccessibilityEvent.TYPE_VIEW_CLICKED)
+            press(node)
             return true
         }
-        val atom = if (INLINE_ATOMS) node.atomNamed(action) else null
-        if (INLINE_ATOMS && atom != null) {
-            view.pressAtom(node.id, atom, 0)
+        if (INLINE_ATOMS) scene.atomNamed(node, action)?.let { (text, atom) ->
+            view.pressAtom(text.id, atom, 0)
             return true
         }
         if (!node.isReorderHandle || node.reorderHandleDisabled) return false
@@ -1213,14 +1222,15 @@ internal class CanvasAccessibility(
          * because TalkBack reads a named row of a scroller in place of its contents.
          */
         fun exposes(scene: SceneState, node: SceneNode): Boolean =
-            isExposableNode(node) || isNamedGroup(node) && !speaksInside(scene, node, 0) ||
+            APP_SURFACES && scene.isSurface(node) ||
+                isExposableNode(node) || isNamedGroup(node) && !speaksInside(scene, node, 0) ||
                 ACCESS_SETS && scene.isInPlainList(node)
 
         private fun speaksInside(scene: SceneState, node: SceneNode, depth: Int): Boolean =
             depth < MAX_SCENE_DEPTH && node.children.any { id ->
                 val child = scene.nodes[id]
                 child != null && !child.isAxHidden && (
-                    isExposableNode(child) || child.isEditable || child.kind == KIND_NATIVE_VIEW ||
+                    APP_SURFACES && scene.isSurface(child) || isExposableNode(child) || child.isEditable || child.kind == KIND_NATIVE_VIEW ||
                         child.kind == KIND_FRAME || child.kind == KIND_VIDEO ||
                         isNamedGroup(child) || speaksInside(scene, child, depth + 1)
                     )

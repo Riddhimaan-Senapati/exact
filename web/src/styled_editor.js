@@ -1,4 +1,4 @@
-// The reader supplies the styles. Preserve source whitespace between runs,
+/*read{*/// The reader supplies the styles. Preserve source whitespace between runs,
 // with only the source engine's hidden and replaced ranges elided.
 function editorRuns(field){
   const source=field.value,plain=()=>[[0,source.length,source,'']];
@@ -21,6 +21,8 @@ function editorRuns(field){
     const [all,quote]=source.slice(a,b).match(/^((?:\s*>)*(?<=>) ?|)\s*/);
     return [a+quote.length,a+all.length];
   });
+  const lines=editorLines(source,syntax.p,content,value.length,indents);
+  indents.sort((a,b)=>a[0]-b[0]);
   // Each line break is a run of its own.
   function literal(to){
     while(last<to){
@@ -39,19 +41,26 @@ function editorRuns(field){
     last=b;
   }
   literal(source.length);
-  if(!runs.length)return plain();
-  field._lines=editorLines(source,syntax.p,content);
+  if(!runs.length&&!indents.length)return plain();
+  field._lines=lines;
   field._pairs=pairs;field._indents=indents;return runs;
 }
 const lineKinds=['body','h','bullet','ordered','task','rule','fence','code','footnote','table','embed','image','video'];
 const isItem=([,,kind])=>kind>1&&kind<5;
 // Cover the source with whole lines, one entry for each paragraph and for each blank line between
-// two. The entry of an item also has its level and the offset where its text starts.
-function editorLines(source,paragraphs,content){
+// two. The entry of an item also has its level and the offset where its text starts. The bars of a
+// quoted line without text stand for its markers, which `hidden` gets with the start of the last one.
+function editorLines(source,paragraphs,content,limit,hidden){
   const lines=[];
   let at=0;
   function blank(to){
-    while(at<to)lines.push([at=source.indexOf('\n',at)+1||source.length+1]);
+    while(at<to){
+      const from=at;
+      at=source.indexOf('\n',at)+1||source.length+1;
+      const [marks]=from<limit&&source.slice(from,at).match(/^ {0,3}>(?: {0,4}>)*[ \t]*(?=\r?\n?$)/)||[];
+      if(marks)hidden.push([from,from+marks.length,from+marks.replace(/ *>[ \t]*$/,'').length]);
+      lines.push(marks?[at,'body',marks.split('>').length-1]:[at]);
+    }
   }
   for(const [i,p] of paragraphs.entries()){
     const [a,b,kind,level,depth,quote]=p;
@@ -62,11 +71,11 @@ function editorLines(source,paragraphs,content){
   blank(source.length+1);
   return lines;
 }
-// One source value and a pair of UTF-16 offsets outlive each DOM projection.
+/*}else{*//*}read*/// One source value and a pair of UTF-16 offsets outlive each DOM projection.
 function styledEditor(){
   const n=document.createElement('div');
   n.setAttribute('contenteditable','plaintext-only');
-  if(n.contentEditable!=='plaintext-only'||!globalThis.WebAssembly)return document.createElement('textarea');
+  if(n.contentEditable!=='plaintext-only'/*read{*/||!globalThis.WebAssembly/*}else{*//*}read*/)return document.createElement('textarea');
   n.setAttribute('role','textbox');n.setAttribute('aria-multiline','true');
   let value='',runs=[],start=0,end=0,back=false,last,focused,identity,composing,before,typing,queued=false;
   // The lines that `n` shows, or null when its children are something else, and the elements of
@@ -88,7 +97,10 @@ function styledEditor(){
   function range(a,b){
     const r=document.createRange();
     function point(offset){
-      for(const [i,j,text,,node] of runs){
+/*fonts{*/      // Many ranges can stand in a long text.
+      let first=0;
+      for(let to=runs.length;first<to;){const at=first+to>>1;if(runs[at][1]<offset)first=at+1;else to=at}
+/*}else{*//*}fonts*/      for(const [i,j,text,,node] of runs/*fonts{*/.slice(first)/*}else{*//*}fonts*/){
         if(n._lines&&offset===j&&text.endsWith('\n'))continue;
         if(offset<=j&&node.hidden)return [node.parentNode,0];
         // The gap after a marker belongs before the caret.
@@ -152,18 +164,18 @@ function styledEditor(){
     }
     return pos;
   }
+  function offsetAt(node,k,right){
+    if(node===n&&(k===0||k===n.childNodes.length))return k?value.length:0;
+    return sourceAt(shownBefore(node,k),node.nodeType===3?k===0:right);
+  }
   function read(){
     if(document.activeElement!==n||composing)return;
     const s=document.getSelection(),points=s&&[s.anchorNode,s.anchorOffset,s.focusNode,s.focusOffset];
     if(!s?.rangeCount||!n.contains(s.anchorNode)||!n.contains(s.focusNode)||last?.every((v,i)=>v===points[i]))return;
     last=points;
     const r=s.getRangeAt(0);
-    function offset(node,k,right){
-      if(node===n&&(k===0||k===n.childNodes.length))return k?value.length:0;
-      return sourceAt(shownBefore(node,k),node.nodeType===3?k===0:right);
-    }
-    start=offset(r.startContainer,r.startOffset,true);
-    end=r.collapsed?start:offset(r.endContainer,r.endOffset,false);
+    start=offsetAt(r.startContainer,r.startOffset,true);
+    end=r.collapsed?start:offsetAt(r.endContainer,r.endOffset,false);
     back=!r.collapsed&&(s.anchorNode!==r.startContainer||s.anchorOffset!==r.startOffset);
     notify();
   }
@@ -175,7 +187,7 @@ function styledEditor(){
     }
   }
 /*}else{*//*}atoms*/  function draw(){
-    runs=/*atoms{*/n._atoms?tokenRuns(n):/*}else{*//*}atoms*/editorRuns(n);/*atoms{*/
+    runs=/*fonts{*/n.hasAttribute('data-exact-fonts')?decoratedRuns(n):/*}else{*//*}fonts*//*atoms{*/n._atoms?tokenRuns(n):/*}else{*//*}atoms*//*read{*/editorRuns(n);/*}else{*/[];/*}read*//*atoms{*/
     if(n._atoms)normalizeTokens();/*}else{*//*}atoms*/
     noteEdits(edits.takeRecords());
     if(n._lines)drawLines();
@@ -256,15 +268,28 @@ function styledEditor(){
     return block;
   }
   function input(type,data=null){
-    n.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:type,data/*task{*/,isComposing:!!composing/*}else{*//*}task*/}));
+    n.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:type,data/*task{*/,isComposing:!!composing/*}else{*//*}task*/}));/*fonts{*/
+    reveal();/*}else{*//*}fonts*/
   }
-  // A saved draft may already exceed the limit. Let each edit shorten it.
+/*fonts{*/  // A browser scrolls the field to the caret only for an edit of its own.
+  function reveal(){
+    if(!n._lines||document.activeElement!==n)return;
+    const at=back?start:end,caret=range(at,at),{startContainer:node}=caret,box=n.getBoundingClientRect();
+    // A line without text gives its caret no rectangle.
+    const rect=caret.getClientRects()[0]??(node.closest?node:node.parentNode).getBoundingClientRect();
+    for(const [from,to,edge,size,scroll] of [['top','bottom','clientTop','clientHeight','scrollTop'],['left','right','clientLeft','clientWidth','scrollLeft']]){
+      const first=box[from]+n[edge],last=first+n[size];
+      if(rect[from]<first)n[scroll]-=first-rect[from];
+      else if(rect[to]>last&&rect[to]-rect[from]<n[size])n[scroll]+=rect[to]-last;
+    }
+  }
+/*}else{*//*}fonts*/  // A saved draft may already exceed the limit. Let each edit shorten it.
   function overLimit(text){
     const max=n.maxLength;
     return max>=0&&text.length>max&&text.length>=value.length;
   }
   function write(text,a,b,type,data,prior=snapshot()/*task{*/,box/*}else{*//*}task*/){
-    if(closed()||overLimit(text))return false;
+    if(closed()||/*fonts{*/type&&/*}else{*//*}fonts*/overLimit(text))return false;
     const now=performance.now(),simple=type==='insertText'&&data?.length===1&&prior[1]===prior[2];
     if(!simple||!typing||typing.pos!==prior[1]||now-typing.at>1000){
       undo.push(prior);
@@ -279,18 +304,42 @@ function styledEditor(){
   // Expand deletions of complete labels to include their hidden syntax.
   // For partial labels crossing a boundary keep the surviving opener or closer.
   function replace(a,b,data){
+    const {text,caret}=cut(a,b,data);
+    return [text,caret,caret];
+  }
+  // `from` and `to` are the ends of the expanded range, and `part` is its text without the
+  // delimiters that survive.
+  function cut(a,b,data){
+    const kept=[];
     let close='',open='';
     for(const [i,j,k,l] of n._pairs??[]){
       if(a<=j&&b>=k&&(!data||a<j||b>k)){
         a=Math.min(a,i);b=Math.max(b,l);
-      }else if(j<a&&a<=k&&l<=b)close+=value.slice(k,l);
-      else if(a<=i&&j<=b&&b<k)open=value.slice(i,j)+open;
+      }else if(j<a&&a<=k&&l<=b){
+        close+=value.slice(k,l);kept.push([k,l]);
+      }else if(a<=i&&j<=b&&b<k){
+        open=value.slice(i,j)+open;kept.push([i,j]);
+      }
     }
-    const caret=a+close.length+data.length;
-    return [value.slice(0,a)+close+data+open+value.slice(b),caret,caret];
+    let part='',at=a;
+    for(const [i,j] of kept.sort((x,y)=>x[0]-y[0])){part+=value.slice(at,i);at=j}
+    part+=value.slice(at,b);
+    return {text:value.slice(0,a)+close+data+open+value.slice(b),caret:a+close.length+data.length,from:a,to:b,part};
   }
   function splice(a,b,data,type,prior){
     return write(...replace(a,b,data),type,data,prior);
+  }
+  // Put `text` at an offset, or move the selection of `prior` there with its hidden syntax. A move
+  // is one edit, so a refused one leaves the text where it was.
+  function dropAt(at,text,prior){
+    let rest=value;
+    if(prior){
+      const [,a,b]=prior,moved=cut(a,b,'');
+      if(at>=moved.from&&at<=moved.to)return;
+      ({text:rest,part:text}=moved);
+      if(at>moved.to)at-=value.length-rest.length;
+    }
+    if(write(rest.slice(0,at)+text+rest.slice(at),at,at+text.length,'insertFromDrop',text,prior))input('insertFromDrop',text);
   }
   // Replace a range of the visible text. All of it stands for the whole source.
   function edit(a,b,size,data,type,prior){
@@ -370,7 +419,13 @@ function styledEditor(){
       n.ariaReadOnly=String(n.readOnly);n.ariaDisabled=String(n.disabled);
     },
     refresh(){if(!composing){read();draw()}},
-/*press{*/    get composing(){return !!composing},
+/*fonts{*/    // Draw the letters that the decorations give the text now. True while a composition owns them.
+    follow(){
+      if(composing)return true;
+      const next=decoratedRuns(n);
+      if(next.length!==runs.length||next.some(([,j,,css],k)=>j!==runs[k][1]||css!==runs[k][3])){read();draw()}
+    },
+/*}else{*//*}fonts*//*press{*/    get composing(){return !!composing},
 /*}else{*//*}press*//*upgrade{*/    rewrite(text,a,b){
       typing=before=null;
       value=text;start=a;end=b;
@@ -401,7 +456,13 @@ function styledEditor(){
     disabled:{get:()=>n.hasAttribute('disabled')}
   });
   n.createValueRange=range;
-  n.setSelectionRange=(a,b,dir)=>{
+/*fonts{*/  // The limit is for the person, as in a `textarea`.
+  n.setRangeText=(text,...rest)=>{
+    const next=document.createElement('textarea');
+    read();next.value=value;next.setSelectionRange(start,end);next.setRangeText(text,...rest);
+    write(next.value,next.selectionStart,next.selectionEnd);
+  };
+/*}else{*//*}fonts*/  n.setSelectionRange=(a,b,dir)=>{
     end=Math.max(0,Math.min(b,value.length));start=Math.max(0,Math.min(a,end));back=dir==='backward';
 /*atoms{*/    if(n._atoms)normalizeTokens();
 /*}else{*//*}atoms*/    restore();notify();
@@ -419,15 +480,15 @@ function styledEditor(){
     if(k==='a'){e.preventDefault();n.select()}
     if(k==='z'||k==='y'){e.preventDefault();/*beforeinput{*/propose(k==='z'&&!e.shiftKey?'historyUndo':'historyRedo')/*}else{*/history(k==='z'&&!e.shiftKey)/*}beforeinput*/}
   });
-/*atoms{*/  for(const type of ['copy','cut'])n.addEventListener(type,e=>{
-    if(!n._atoms||e.defaultPrevented||!e.clipboardData||composing)return;
+/*copy{*/  for(const type of ['copy','cut'])n.addEventListener(type,e=>{
+    if(!n._atoms/*fonts{*/&&!n.hasAttribute('data-exact-fonts')/*}else{*//*}fonts*/||e.defaultPrevented||!e.clipboardData||composing)return;
     read();
     if(start===end)return;
     e.preventDefault();
     e.clipboardData.setData('text/plain',value.slice(start,end));
     if(type==='cut'&&/*beforeinput{*/propose('deleteByCut')&&/*}else{*//*}beforeinput*/splice(start,end,'','deleteByCut'))input('deleteByCut');
   });
-/*}else{*//*}atoms*//*task{*/  let pressed,touch;
+/*}else{*//*}copy*//*task{*/  let pressed,touch;
   // In a focused field iOS moves the caret for a tap whatever becomes of its mousedown.
   n.addEventListener('touchstart',e=>{
     touch=document.activeElement===n&&e.cancelable&&!e.defaultPrevented&&!e.touches[1]&&boxAt(e.touches[0])&&e.touches[0];
@@ -456,10 +517,33 @@ function styledEditor(){
     if(e.defaultPrevented||composing||!e.clipboardData)return;
     e.preventDefault();insert(e.clipboardData.getData('text/plain').replace(/\r\n?/g,'\n'),'insertFromPaste');
   });
+  // The browser deletes dragged text before it inserts it. In a drop on this field the deletion
+  // waits for the insertion, because it would replace the elements at the drop.
+  let drop=null;
+  n.addEventListener('dragstart',()=>{drop=null});
+  n.addEventListener('drop',()=>{drop={}});
   n.addEventListener('beforeinput',e=>{
     if(e.defaultPrevented||composing||e.isComposing)return;
     read();before=snapshot();
-    if(!e.cancelable)return;/*atoms{*/
+    if(!e.cancelable)return;
+    if(e.inputType==='deleteByDrag'&&drop){
+      e.preventDefault();
+      if(start<end)drop.prior=before;
+      return;
+    }
+    if(e.inputType==='insertFromDrop'){
+      const prior=drop?.prior,[to]=e.getTargetRanges();
+      const text=e.dataTransfer?.getData('text/plain').replace(/\r\n?/g,'\n');
+      drop=null;
+      if(!prior&&!text)return;
+      e.preventDefault();
+      n.focus({preventScroll:true});
+      dropAt(to?offsetAt(to.startContainer,to.startOffset,true):start,text,prior);
+      return;
+    }/*fonts{*/
+    if(n.hasAttribute('data-exact-fonts')&&(e.inputType==='insertParagraph'||e.inputType==='insertLineBreak')){
+      e.preventDefault();insert('\n',e.inputType);return;
+    }/*}else{*//*}fonts*//*atoms{*/
     if(n._atoms){
       if(n._atoms.plain&&(e.inputType==='insertParagraph'||e.inputType==='insertLineBreak')){
         e.preventDefault();insert('\n',e.inputType);return;
@@ -478,21 +562,28 @@ function styledEditor(){
     if(n._lines&&e.inputType.startsWith('delete')){
       // Each line is an element, and browsers join elements in ways of their own.
       const shown=runs.map(p=>p[2]).join('');
-      const back=e.inputType.endsWith('Backward'),near=e.getTargetRanges()[0];
+      const back=e.inputType.endsWith('Backward'),ahead=e.inputType.endsWith('Forward'),near=e.getTargetRanges()[0];
       let a=visibleAt(start),b=visibleAt(end),done;
       if(a===b){
         // The indentation of an item goes before its line joins another, one character at a time
-        // unless a word or the line is deleted.
+        // unless a word or the line is deleted. A quoted line without text loses one marker.
         const indent=back&&n._indents.find(([i,j])=>i<start&&start<=j);
-        if(indent)done=splice(e.inputType==='deleteContentBackward'?start-1:indent[0],start,'',e.inputType);
-        else if(shown[back?a-1:b]==='\n')back?a--:b++;
-        else if(near&&!near.collapsed){
+        if(indent)done=splice(e.inputType==='deleteContentBackward'?indent[2]??start-1:indent[0],start,'',e.inputType);
+        else if((back||ahead)&&shown[back?a-1:b]==='\n'){
+          back?a--:b++;
+          // A quoted line without text leaves with its markers.
+          const from=sourceAt(a,true),to=sourceAt(b,false);
+          const mark=n._indents.find(([i,j,last])=>last!==undefined&&(j===from||i===to));
+          if(mark)done=splice(Math.min(from,mark[0]),Math.max(to,mark[1]),'',e.inputType);
+        }else if(near&&!near.collapsed){
           // Firefox also removes the line break after a space that ends its line.
-          const from=back?shownBefore(near.startContainer,near.startOffset):a;
+          const from=ahead?a:shownBefore(near.startContainer,near.startOffset);
           let to=back?b:shownBefore(near.endContainer,near.endOffset);
           if(!back&&shown[to-1]==='\n')to--;
-          if(shown[to]==='\n')[a,b]=[from,to];
+          if(!back&&!ahead||shown[to]==='\n')[a,b]=[from,to];
         }
+        // Without a direction there is nothing beside the caret to delete.
+        if(!back&&!ahead&&a>=b)return e.preventDefault();
       }
       // A browser that did not clear the field itself can refuse the next key.
       if(done!==undefined||a<b&&b-a<shown.length){

@@ -116,6 +116,7 @@ final class AccountScene: AccountOriginStartup, AccountWindow {
   fileprivate var asked: String?
   private var joined = false
 
+  override var pageID: UInt64 { id }
   var page: SessionView? { mounted }
 
   /// The windows share the running release.
@@ -136,13 +137,15 @@ final class AccountScene: AccountOriginStartup, AccountWindow {
     if scenes.host == nil { scenes.begin(origin(area, scenes.adapt)) }
   }
 
-  func replace(at url: String, with raw: UnsafeMutableRawPointer?) {
+  func replace(
+    at url: String, with raw: UnsafeMutableRawPointer?, pictures: ((AnyObject) -> Void)?
+  ) {
     if let raw {
       // The origin has the size of the window that began it.
       let size = view.safeAreaLayoutGuide.layoutFrame.size
       _ = exact_session_resize(raw, Float(size.width), Float(size.height), bodyFont)
     }
-    mount(raw, at: url)
+    mount(raw, at: url, pictures: pictures)
   }
 
   func leave(opened: Bool) { mount(nil) }

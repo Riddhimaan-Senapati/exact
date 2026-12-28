@@ -20,6 +20,9 @@ fn toggle_event(props: &Properties, checked: bool) -> Value {
     control_event(&own_value(props), checked)
 }
 
+#[cfg(not(exact_core_product))]
+pub(super) const RANGE_TAKES: &str = "a range takes a finite number";
+
 /// Whether the control already shows this value, so choosing it again reports nothing.
 /// A control without an authored value keeps none here and always reports.
 #[cfg(not(exact_core_product))]
@@ -38,6 +41,13 @@ fn shows(kind: Kind, props: &Properties, payload: &Value) -> bool {
             let shown = text.with_str(|s| crate::carried::shown_range_value(min, max, step, s));
             Value::Number(shown) == *payload
         }),
+        Kind::Date | Kind::Time | Kind::DateTimeLocal => {
+            let units = |text: &str| time_units(kind, text);
+            // A picker shows a value it cannot read as empty.
+            props
+                .string(StringProperty::Value)
+                .is_some_and(|text| text.with_str(units) == payload.as_str().and_then(units))
+        }
         _ => false,
     }
 }
@@ -50,6 +60,7 @@ fn shows(kind: Kind, props: &Properties, payload: &Value) -> bool {
 pub(crate) fn control_args(
     node_kind: Option<Kind>,
     value: &str,
+    plan: &exact_plan::Plan,
     properties: impl FnOnce() -> Option<Properties>,
 ) -> Result<(Value, Value), Verdict> {
     Ok(match node_kind {
@@ -70,8 +81,23 @@ pub(crate) fn control_args(
         ))]
         Some(Kind::File) => {
             // The open picker holds the count. The input can turn single before the files arrive.
-            let files = picked_files(value, true).ok_or(Verdict::CommitRefused)?;
+            let files = picked_files(value, true, exact_core_plan::relative_paths(plan))
+                .ok_or(Verdict::CommitRefused)?;
             (files, control_event(&Value::str(""), false))
+        }
+        #[cfg(any(not(exact_core_product), exact_multiple_dates))]
+        Some(Kind::Date) => {
+            let props = properties();
+            let days = props.as_ref().is_some_and(multiple_dates);
+            let payload = if days {
+                if !valid_settled_text(Kind::Date, value, props.as_ref()) {
+                    return Err(Verdict::Dropped);
+                }
+                day_list(value)
+            } else {
+                Value::str(value)
+            };
+            (payload, control_event(&Value::str(value), false))
         }
         Some(Kind::Range | Kind::Stepper) => {
             let parsed = value
@@ -105,32 +131,62 @@ pub(crate) fn control_args(
     })
 }
 
+/// The only import failure a handler receives. Keep provider URLs and system errors private.
+#[cfg(any(
+    not(exact_core_product),
+    exact_file_error,
+    all(exact_host_appkit, exact_mac_file_drops),
+    all(feature = "form-controls", not(exact_core_no_std))
+))]
+pub(crate) const COPY_FAILED: &str = "copy-failed";
+
+/// A desktop host turned a folder away for its number of files.
+#[cfg(all(feature = "form-controls", not(exact_core_no_std)))]
+pub const TOO_MANY_FILES: &str = "too-many-files";
+
+/// The failure that a host reports in place of files, whose list has a NUL.
+#[cfg(all(feature = "form-controls", not(exact_core_no_std)))]
+pub(crate) fn import_failure(wire: &str) -> Option<&'static str> {
+    match wire {
+        "" => Some(COPY_FAILED),
+        TOO_MANY_FILES => Some(TOO_MANY_FILES),
+        _ => None,
+    }
+}
+
 // Import URLs stay on the device. Each selected file contributes four UTF-8
 // fields. A filename can include newlines but never a NUL. Picked fields
-// follow contract/types/src/selection.rs, including absent media metrics.
+// follow contract/types/src/selection.rs, including absent media metrics. The name of a file from
+// a chosen folder is its path from that folder, and `relative` says whether the record keeps it.
 #[cfg(any(
     not(exact_core_product),
     exact_file_input,
     feature = "form-controls",
-    all(exact_native, exact_mac_file_drops)
+    all(exact_native, any(exact_paste, exact_mac_file_drops))
 ))]
-pub(crate) fn picked_files(wire: &str, multiple: bool) -> Option<Value> {
+pub(crate) fn picked_files(wire: &str, multiple: bool, relative: bool) -> Option<Value> {
+    // A folder with nothing that the input takes.
+    if relative && wire == "\0" {
+        return Some(Value::list(Vec::new()));
+    }
     let mut fields = wire.split('\0');
     let mut files = Vec::new();
     while let Some(path) = fields.next() {
-        let name = fields.next()?;
+        let whole = fields.next()?;
+        let folder = whole.contains('/');
+        let name = whole.rsplit('/').next()?;
         let mime = fields.next()?;
         let size = fields.next()?.parse::<u64>().ok()?;
         if !picked_path(path)
             || name.is_empty()
-            || name.contains('/')
+            || folder && (!relative || !plain_segments(whole))
             || mime.is_empty()
             || size > (1 << 53) - 1
             || (!multiple && !files.is_empty())
         {
             return None;
         }
-        files.push(Value::record(vec![
+        let mut record = vec![
             Value::str(path),
             Value::str(name),
             Value::str(mime),
@@ -138,7 +194,11 @@ pub(crate) fn picked_files(wire: &str, multiple: bool) -> Option<Value> {
             Value::Option(None),
             Value::Option(None),
             Value::Option(None),
-        ]));
+        ];
+        if relative {
+            record.push(Value::str(if folder { whole } else { "" }));
+        }
+        files.push(Value::record(record));
     }
     Some(Value::list(files))
 }
@@ -151,21 +211,34 @@ pub(crate) fn picked_files(wire: &str, multiple: bool) -> Option<Value> {
 ))]
 fn picked_path(path: &str) -> bool {
     path.strip_prefix("app:/tmp/picked/")
-        .is_some_and(|tail| !tail.split('/').any(|part| matches!(part, "" | "." | "..")))
+        .is_some_and(plain_segments)
 }
 
-/// A host sends the copied files, one path a line, then a NUL and the pasted text.
+#[cfg(any(
+    not(exact_core_product),
+    exact_file_input,
+    feature = "form-controls",
+    all(exact_native, any(exact_paste, exact_mac_file_drops))
+))]
+fn plain_segments(path: &str) -> bool {
+    !path.split('/').any(|part| matches!(part, "" | "." | ".."))
+}
+
+/// Picked fields are nonempty. An empty path ends the list before HTML and text,
+/// either of which may contain NULs.
 #[cfg(any(test, all(exact_native, exact_paste)))]
-pub(super) fn clipboard_event(wire: &str) -> Option<exact_plan::Value> {
-    use exact_plan::Value;
-    let (paths, text) = wire.split_once('\0')?;
-    let paths: Vec<_> = paths.lines().collect();
-    paths.iter().all(|path| picked_path(path)).then(|| {
-        Value::record(vec![
-            Value::str(text),
-            Value::list(paths.into_iter().map(Value::str).collect()),
-        ])
-    })
+fn paste_parts(wire: &str, relative: bool) -> Option<(Value, &str)> {
+    if let Some(text) = wire.strip_prefix('\0') {
+        return Some((Value::list(vec![]), text));
+    }
+    let (files, text) = wire.split_once("\0\0")?;
+    Some((picked_files(files, true, relative)?, text))
+}
+
+#[cfg(any(test, all(exact_native, exact_paste, not(exact_paste_html))))]
+pub(super) fn clipboard_event(wire: &str, relative: bool) -> Option<Value> {
+    let (files, text) = paste_parts(wire, relative)?;
+    Some(Value::record(vec![Value::str(text), files]))
 }
 
 /// The host sends `bytes` of HTML before the text. A plan whose handlers do not read it has no
@@ -175,25 +248,18 @@ pub(super) fn clipboard_html_event(
     wire: &str,
     bytes: u64,
     field: bool,
-) -> Option<exact_plan::Value> {
-    use exact_plan::Value;
-    let at = wire.find('\0')? + 1;
-    let end = at.checked_add(usize::try_from(bytes).ok()?)?;
-    let html = wire.get(at..end)?;
-    let event = clipboard_event(&[&wire[..at], &wire[end..]].concat())?;
-    let Value::Record(fields) = &event else {
-        return None;
-    };
-    if !field {
-        return Some(event);
+    relative: bool,
+) -> Option<Value> {
+    let (files, body) = paste_parts(wire, relative)?;
+    let (html, text) = body.split_at_checked(usize::try_from(bytes).ok()?)?;
+    let mut fields = vec![Value::str(text), files];
+    if field {
+        fields.push(match html {
+            "" => Value::NONE,
+            html => Value::some(Value::str(html)),
+        });
     }
-    let html = match html {
-        "" => Value::NONE,
-        html => Value::some(Value::str(html)),
-    };
-    Some(Value::record(
-        fields.iter().cloned().chain([html]).collect(),
-    ))
+    Some(Value::record(fields))
 }
 
 /// Whether a whole typed value is one choice of this control, as if a person had made it.
@@ -203,23 +269,58 @@ pub(super) fn settles_text(kind: Kind) -> bool {
         || (exact_core_plan::COLOR_WELLS && kind == Kind::Color)
 }
 
-/// `#rrggbb`, the value of a colour input.
 #[cfg(any(not(exact_core_product), exact_date_input, exact_color_input))]
-fn simple_color(text: &str) -> bool {
-    text.strip_prefix('#').is_some_and(|hex| {
-        hex.len() == 6 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+pub(crate) fn color_alpha(properties: &Properties) -> bool {
+    properties.carried().is_some_and(|set| {
+        crate::carried::column_text(set.as_ref(), PropId::Alpha)
+            .is_some_and(|v| v.with_str(|text| text == "true"))
     })
+}
+
+/// Native colour events carry lowercase sRGB bytes, including opacity only by request.
+#[cfg(any(
+    not(exact_core_product),
+    exact_date_input,
+    exact_color_input,
+    all(feature = "form-controls", not(exact_core_no_std))
+))]
+pub(crate) fn simple_color(text: &str, alpha: bool) -> bool {
+    text.strip_prefix('#').is_some_and(|hex| {
+        hex.len() == (if alpha { 8 } else { 6 })
+            && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+#[cfg(any(not(exact_core_product), exact_multiple_dates))]
+fn multiple_dates(props: &Properties) -> bool {
+    props.flag(PropId::Multiple as u16) == Some(true)
+}
+
+#[cfg(any(not(exact_core_product), exact_multiple_dates))]
+fn day_list(text: &str) -> Value {
+    Value::list(text.split_terminator(',').map(Value::str).collect())
 }
 
 #[cfg(any(not(exact_core_product), exact_date_input, exact_color_input))]
 fn valid_settled_text(kind: Kind, text: &str, properties: Option<&Properties>) -> bool {
     if exact_core_plan::COLOR_WELLS && kind == Kind::Color {
-        return simple_color(text);
+        return simple_color(text, properties.is_some_and(color_alpha));
     }
     #[cfg(any(not(exact_core_product), exact_date_input))]
     return {
         let carried = properties.and_then(|p| p.carried());
-        accepts_time(kind, text, |id| limit(kind, carried.as_deref()?, id))
+        let accepts =
+            |day: &str| accepts_time(kind, day, |id| limit(kind, carried.as_deref()?, id));
+        #[cfg(any(not(exact_core_product), exact_multiple_dates))]
+        if kind == Kind::Date && properties.is_some_and(multiple_dates) && !text.is_empty() {
+            let mut previous = "";
+            return text.split(',').all(|day| {
+                let valid = day > previous && accepts(day);
+                previous = day;
+                valid
+            });
+        }
+        accepts(text)
     };
     #[cfg(not(any(not(exact_core_product), exact_date_input)))]
     {
@@ -228,8 +329,7 @@ fn valid_settled_text(kind: Kind, text: &str, properties: Option<&Properties>) -
     }
 }
 
-/// A `min` or `max` in its kind's unit, or the minutes between the times a native picker offers.
-/// Linux offers every minute.
+/// A picker limit in days for dates or minutes for times.
 #[cfg(any(not(exact_core_product), exact_date_input))]
 pub(crate) fn limit(
     kind: Kind,
@@ -238,20 +338,38 @@ pub(crate) fn limit(
 ) -> Option<i64> {
     let text = crate::carried::column_text(set, id)?;
     text.with_str(|text| match id {
-        PropId::Step if cfg!(exact_native) && kind != Kind::Date => {
-            // The whole minutes among steps of 90 seconds are 3 minutes apart.
-            let seconds = text.parse::<u32>().ok()?;
-            // A time has no step above one day.
-            if kind == Kind::Time && seconds > 86_400 {
-                return None;
-            }
-            let shared = (1..=60).rev().find(|n| seconds % n == 0 && 60 % n == 0)?;
-            // The scene row holds the step as a float, which is exact up to 2^24.
-            (seconds > shared).then(|| i64::from(seconds / shared).min(1 << 24))
+        PropId::Step => {
+            let supported = if cfg!(exact_native) {
+                kind != Kind::Date
+            } else {
+                cfg!(feature = "form-controls") && matches!(kind, Kind::Date | Kind::Time)
+            };
+            supported.then(|| step_units(kind, text)).flatten()
         }
-        PropId::Step => None,
         _ => time_units(kind, text),
     })
+}
+
+/// The days between the dates that a `step` allows, or the minutes between the times. `None`
+/// allows each one.
+#[cfg(any(
+    not(exact_core_product),
+    exact_date_input,
+    all(feature = "form-controls", not(exact_core_no_std))
+))]
+pub(crate) fn step_units(kind: Kind, text: &str) -> Option<i64> {
+    let step = text.parse::<u32>().ok()?;
+    if kind == Kind::Date {
+        return (step > 1).then_some(step.into());
+    }
+    // A time has no step above one day.
+    if kind == Kind::Time && step > 86_400 {
+        return None;
+    }
+    // The whole minutes among steps of 90 seconds are 3 minutes apart.
+    let shared = (1..=60).rev().find(|n| step % n == 0 && 60 % n == 0)?;
+    // A scene row holds the step as a float, which is exact up to 2^24.
+    (step > shared).then(|| i64::from(step / shared).min(1 << 24))
 }
 
 /// Minutes in a day.
@@ -463,6 +581,16 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let Some(id) = reader.resolve(node) else {
             return Verdict::Dropped;
         };
+        #[cfg(feature = "intersections")]
+        if let exact_engine_api::FieldAction::Intersect { inside, ratio } = *action {
+            let kind = exact_plan::EventKind::Intersect;
+            if session.handler(id, kind).is_none() {
+                return Verdict::Dropped;
+            }
+            let entry = crate::intersections::entry(inside, ratio);
+            drop(reader);
+            return self.deliver_action_args(id, kind, &[entry], writes);
+        }
         if self.slot_inert(&reader, id) || self.view.slot_disabled(&reader, id) {
             return Verdict::Dropped;
         }
@@ -471,7 +599,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         match action {
             Focus(_) | Change(_) | Blur(_) | Submit => {}
             #[cfg(feature = "form-controls")]
-            Hover(entered) => {
+            Hover(bounds) => {
                 let kind = exact_plan::EventKind::Hover;
                 if session.handler(id, kind).is_none()
                     || session
@@ -481,7 +609,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 {
                     return Verdict::Dropped;
                 }
-                return self.deliver_action(id, kind, Some(Value::Bool(*entered)), writes);
+                return self.deliver_action_args(id, kind, &mouse_hover(*bounds), writes);
             }
             #[cfg(feature = "context-input")]
             ContextMenu => {
@@ -682,6 +810,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let (Some((Kind::File, _)), Some(mount)) = (site, self.focusable_mount(id)) else {
             return Dropped;
         };
+        if self.aria_disabled(&session.reader(), id) {
+            return Dropped;
+        }
         let props = session.reader().get(id).expect("visible mount").properties;
         if props.flag(PropId::Editable as u16) == Some(false) {
             return Dropped;
@@ -689,8 +820,17 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let Some(wire) = wire else {
             return self.cancel_file_pick(id, writes);
         };
+        if wire.is_empty() {
+            if session.handler(id, EventKind::Error).is_none() {
+                return Accepted;
+            }
+            let reason = [Value::str(COPY_FAILED)];
+            return self.deliver_action_args(id, EventKind::Error, &reason, writes);
+        }
         let multiple = props.flag(PropId::Multiple as u16) == Some(true);
-        let Some(files) = picked_files(wire, multiple) else {
+        let multiple = multiple || props.flag(PropId::Webkitdirectory as u16) == Some(true);
+        let relative = exact_core_plan::relative_paths(&self.plan);
+        let Some(files) = picked_files(wire, multiple, relative) else {
             return AppRefused;
         };
         let events = self.control_events(id, true);
@@ -745,6 +885,17 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         if props.as_ref().is_some_and(read_only) {
             return Verdict::Dropped;
         }
+        let alpha = exact_core_plan::COLOR_WELLS
+            && kind == Kind::Color
+            && props.as_ref().is_some_and(color_alpha);
+        let opaque;
+        let text = if alpha && text.len() == 7 {
+            // `#rrggbb` is opaque.
+            opaque = alloc::format!("{text}ff");
+            &opaque
+        } else {
+            text
+        };
         if !valid_settled_text(kind, text, props.as_ref()) {
             // Earlier work can narrow the bounds after AppKit checks the displayed picker.
             // Drop the stale edit before calling a handler. A handler refusal stays fatal.
@@ -758,6 +909,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     Kind::Date => {
                         "a date takes `YYYY-MM-DD` within its `min` and `max`, or nothing"
                     }
+                    Kind::Color if alpha => {
+                        "a colour with alpha takes `#rrggbbaa` or `#rrggbb` in lower case"
+                    }
                     Kind::Color => "a colour takes `#rrggbb` in lower case",
                     _ => "a time takes `HH:MM` within its `min` and `max`, or nothing",
                 });
@@ -769,10 +923,28 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             return Verdict::CommitRefused;
         }
         let value = Value::str(text);
+        let events = self.control_events(id, true);
+        #[cfg(not(exact_core_product))]
+        if self.hostless_input()
+            && events != (false, false)
+            && props.as_ref().is_some_and(|p| shows(kind, p, &value))
+        {
+            #[cfg(exact_engine_development)]
+            if let Some(detail) = detail {
+                detail.skip_action();
+            }
+            return Verdict::Accepted;
+        }
         let record = control_event(&value, false);
+        #[cfg(any(not(exact_core_product), exact_multiple_dates))]
+        let value = if kind == Kind::Date && props.as_ref().is_some_and(multiple_dates) {
+            day_list(text)
+        } else {
+            value
+        };
         self.deliver_input_then_change(
             id,
-            self.control_events(id, true),
+            events,
             |_, props| {
                 !read_only(props)
                     && (!cfg!(feature = "form-controls")
@@ -816,11 +988,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 }
                 let report = match wire.as_deref() {
                     None => Some((EventKind::Cancel, None)),
-                    Some("") => {
-                        let reason = Value::str(crate::forms::COPY_FAILED);
-                        Some((EventKind::Error, Some(reason)))
-                    }
-                    Some(_) => None,
+                    Some(wire) => import_failure(wire)
+                        .map(|reason| (EventKind::Error, Some(Value::str(reason)))),
                 };
                 if let Some((kind, reason)) = report {
                     if self.session.as_ref().unwrap().handler(id, kind).is_none() {
@@ -1006,7 +1175,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             return Some(Verdict::Dropped);
         };
         let props = session.reader().get(id)?.properties;
-        let parse = |text| control_args(Some(kind), text, || Some(props.clone()));
+        let parse = |text| control_args(Some(kind), text, &self.plan, || Some(props.clone()));
         let mut option = None;
         let (args, takes) = match kind {
             Kind::Checkbox | Kind::Switch => (
@@ -1047,7 +1216,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     "a `select` takes the value of an enabled `option`",
                 )
             }
-            Kind::Range | Kind::Stepper => match parse(text?) { Err(Verdict::Dropped) => return Some(Verdict::Dropped), args => (args.ok(), "a range takes a finite number"), },
+            Kind::Range | Kind::Stepper => match parse(text?) { Err(Verdict::Dropped) => return Some(Verdict::Dropped), args => (args.ok(), RANGE_TAKES), },
             _ => return None,
         };
         let Some((payload, record)) = args else {
@@ -1090,50 +1259,54 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 #[test]
 fn file_picker_rejects_incomplete_or_unexpected_selections() {
     let file = "app:/tmp/picked/key/0\0fruit.png\0image/png\x0012";
-    assert!(picked_files(file, false).is_some());
+    assert!(picked_files(file, false, false).is_some());
     for wire in [
         "",
         "tmp\0a\0b",
         "app:/tmp/picked/../0\0n\0m\x000",
         "file:///tmp/a\0n\0m\x000",
     ] {
-        assert!(picked_files(wire, true).is_none());
+        assert!(picked_files(wire, true, true).is_none());
     }
-    assert!(picked_files(&format!("{file}\0{file}"), false).is_none());
+    assert!(picked_files(&format!("{file}\0{file}"), false, false).is_none());
 }
 
 #[test]
 fn a_paste_carries_its_text_and_only_the_files_the_host_copied() {
     use exact_plan::Value;
-    let event = |text: &str, files: &[&str]| {
+    let a = "app:/tmp/picked/key/0/a b.txt\0a b.txt\0text/plain\x001";
+    let b = "app:/tmp/picked/key/1/c.png\0c.png\0image/png\x002";
+    let files = format!("{a}\0{b}");
+    assert_eq!(
+        clipboard_event(&format!("{files}\0\0one\0two"), false),
         Some(Value::record(vec![
-            Value::str(text),
-            Value::list(files.iter().copied().map(Value::str).collect()),
+            Value::str("one\0two"),
+            picked_files(&files, true, false).unwrap()
         ]))
-    };
-    let (a, b) = (
-        "app:/tmp/picked/key/0/a b.txt",
-        "app:/tmp/picked/key/1/c.png",
     );
-    assert_eq!(clipboard_event("\0one\ntwo"), event("one\ntwo", &[]));
-    assert_eq!(clipboard_event(&format!("{a}\n{b}\0")), event("", &[a, b]));
     for refused in [
         "text",
         "app:/tmp/other\0",
+        "app:/tmp/picked/key/0/a.txt\0\0text",
+        "app:/tmp/picked/../bad\0bad\0text/plain\x001\0\0",
         "app:/tmp/picked/../a\0",
         "/etc/passwd\0",
     ] {
-        assert_eq!(clipboard_event(refused), None, "{refused}");
-        assert_eq!(clipboard_html_event(refused, 0, true), None, "{refused}");
+        assert_eq!(clipboard_event(refused, false), None, "{refused}");
+        assert_eq!(
+            clipboard_html_event(refused, 0, true, false),
+            None,
+            "{refused}"
+        );
     }
     let html = |wire: &str, bytes, field| {
-        clipboard_html_event(wire, bytes, field).map(|event| match event {
+        clipboard_html_event(wire, bytes, field, false).map(|event| match event {
             Value::Record(fields) => fields.to_vec(),
             other => panic!("{other:?}"),
         })
     };
-    let wire = format!("{a}\0<b>日本</b>日本");
-    let (text, files) = (Value::str("日本"), Value::list(vec![Value::str(a)]));
+    let wire = format!("{a}\0\0<b>日本</b>日本");
+    let (text, files) = (Value::str("日本"), picked_files(a, true, false).unwrap());
     let fragment = Value::some(Value::str("<b>日本</b>"));
     assert_eq!(
         html(&wire, 13, true),

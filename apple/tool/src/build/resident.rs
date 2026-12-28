@@ -92,6 +92,8 @@ impl Resident {
         map: &contract::SourceMap,
     ) -> Result<InteractiveHost> {
         check_manifest(manifest)?;
+        reject_if!(exact_core_plan::has_app_sources(plan) && queries::package(app, manifest).is_some() =>
+            Failure::check("Live queries from rust.module.package need the app’s Rust crate. Run from an Exact checkout on a Mac."));
         let host = match check_swift(app, manifest, plan, map) {
             Ok(()) => {
                 let (draws, admission) = Self::admission(app, manifest, plan, map, true)?;
@@ -199,7 +201,7 @@ pub(super) fn check_canvas(plan: &exact_plan::Plan) -> Result<()> {
     let build = crate::admit::STANDALONE_BUILD;
     reject_if!(exact_core_plan::has_app_sources(plan) =>
     Failure::environment(format!(
-        "The prebuilt host of `exact dev ios` cannot run `app.ts` {app}. A standalone app runs it. {build}"
+        "The prebuilt host of `exact dev ios` cannot run `app.ts` or a Rust crate {app}. A standalone app runs either. {build}"
     )));
     return_if!(plan.fetches.is_empty() => Ok(()));
     let name = plan.str(plan.source(plan.fetches[0].source).name);
@@ -207,14 +209,19 @@ pub(super) fn check_canvas(plan: &exact_plan::Plan) -> Result<()> {
         "`exact dev ios` cannot send requests for HTTP source `{name}` {app}. Remove the canvas or the source."
     )))
 }
-/// Refuse a page that the host's engine would not start. The window could only show the names of
-/// the missing constructs. The link options stated here have their own checks and messages.
-fn check_engine(app: &Path, plan: &exact_plan::Plan, map: &contract::SourceMap) -> Result<()> {
-    let mut links = exact_core_link::dynamic_window(exact_core_plan::StyleColumn::Web, true)
+fn resident_links() -> exact_core_plan::Links {
+    let mut links = exact_core_link::apple_window(false, true)
         .with_clipboard_writer(true)
         .with_wakelock(true)
         .with_orientationlock(true);
     links.native = Some(&exact_core_plan::native_tables::NativeTables::COMMAND_OBSERVER);
+    links
+}
+
+/// Refuse a page that the host's engine would not start. The window could only show the names of
+/// the missing constructs. The link options stated here have their own checks and messages.
+fn check_engine(app: &Path, plan: &exact_plan::Plan, map: &contract::SourceMap) -> Result<()> {
+    let links = resident_links();
     let mut sites = BTreeMap::<_, BTreeSet<_>>::new();
     let host = exact_core_plan::AdmissionHost::UIKit;
     let admission = links.admit_on(host, plan, |site, key| {
@@ -329,8 +336,12 @@ fn read_manifest(app: &Path) -> Result<contract::Manifest> {
     Ok(manifest)
 }
 
+/// Why a resident session refuses an app that draws with its own Rust.
+pub(super) const DRAWS_IN_RUST: &str = "The resident iOS host cannot mount the `worlds` or `surfaces` of app.json. Remove them, or build a standalone app from the root of an Exact checkout with `cargo run --locked -p exact-apple-tool -- build simulator --app PATH/app.contract core`.";
+
 /// What a host that is linked before it has seen the app cannot take from its manifest.
 fn check_manifest(manifest: &contract::Manifest) -> Result<()> {
+    reject_if!(manifest.draws_in_rust() => Failure::check(DRAWS_IN_RUST));
     reject_if!(manifest.json.pointer("/host/ios/widgetBundle").is_some() =>
         Failure::check("The resident host cannot embed host.ios.widgetBundle. Run `exact build ios --sdk simulator` for a standalone app."));
     reject_if!(manifest.json.get("controls").is_some() =>
@@ -546,11 +557,18 @@ fn inspect(
     for (_, message) in checks.into_iter().flatten() {
         admission.push(message.into(), message.into());
     }
-    if swift_hooks::needs_gesture_bridge(plan) {
-        let message = "Gesture programs, drag handles and reorder lists require a per-app iOS gesture bridge. Build a standalone app with `exact-apple-tool build simulator core --app <path/to/app.contract>`.";
+    if exact_apple_stamp::gesture::needs_gesture_or_drag(plan)
+        || (!canvas.drawers.is_empty() && exact_apple_stamp::gesture::needs_reorder(plan))
+    {
+        let feature = if canvas.drawers.is_empty() {
+            "Gesture programs and drag handles"
+        } else {
+            "Gesture programs, drag handles and reorder lists"
+        };
+        let message = format!("{feature} require a per-app iOS gesture bridge. Build a standalone app with `exact-apple-tool build simulator core --app <path/to/app.contract>`.");
         admission.push(
-            Failure::finding(message, &["exact", "open", "ios", "/"]),
-            message.into(),
+            Failure::finding(&message, &["exact", "open", "ios", "/"]),
+            message,
         );
     }
     for (site, message) in crate::admit::development_styles(plan, !canvas.drawers.is_empty()) {

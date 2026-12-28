@@ -15,13 +15,16 @@ pub(super) fn check(jdk: &tools::Jdk, full_classes: &Path, stub_classes: &Path) 
             "ShortcutOwner.class",
             "SliderOwner.class",
             "SelectionOwner.class",
+            "SelectionReports.class",
             "ScrollDrags.class",
             "SwipeRows.class",
             "SnapChanges.class",
+            "PinchesKt.class",
             "PointerHold.class",
             "PointerCanvas.class",
             "PointerHit.class",
             "FocusPairs.class",
+            "EventFactsKt.class",
         ] {
             assert_eq!(host.join(class).exists(), selected, "{class}");
         }
@@ -81,20 +84,38 @@ pub(super) fn check(jdk: &tools::Jdk, full_classes: &Path, stub_classes: &Path) 
             "WheelStep.class",
             "OpenUrlNative.class",
             "PageNative.class",
+            "FrameCountNative.class",
+            "FrameCountActivity.class",
+            "FrameCounter.class",
             "PlayerNative.class",
             "SchemeNative.class",
             "MotionNative.class",
             "CornerNative.class",
             "CornerInsets.class",
+            "ScreenTurnNative.class",
+            "TurnWatch.class",
+            "TurnInsets.class",
             "MotionActivity.class",
             "WindowScheme.class",
             "ExactDocumentActivity.class",
             "PictureActivity.class",
+            "ShareActivity.class",
+            "SharePicturesKt.class",
             "CaptureActivity.class",
             "CanvasCaptures.class",
             "PictureInsets.class",
+            "LaunchingApplication.class",
         ] {
             assert_eq!(host.join(name).exists(), selected, "{name} in {classes:?}");
+        }
+        let activity = fs::read(host.join("ExactActivity.class")).unwrap();
+        for name in ["Collection.kt", "CollectionStub.kt"] {
+            let expected = selected && name == "Collection.kt";
+            assert_eq!(
+                activity.windows(name.len()).any(|w| w == name.as_bytes()),
+                expected,
+                "{name}"
+            );
         }
         let fields = fs::read(host.join("ExactFieldHost.class")).unwrap();
         let sync = b"syncCaret";
@@ -141,11 +162,18 @@ pub(super) fn check(jdk: &tools::Jdk, full_classes: &Path, stub_classes: &Path) 
             .find(|s| s.contains("long createWithKept"))
             .unwrap();
         assert!(standalone.ends_with("TextMeasurer);"), "{standalone}");
+        let preferences = if selected { "int" } else { "boolean" };
+        assert!(
+            standalone.contains(&format!("{preferences}, exact.android.TextMeasurer")),
+            "{standalone}"
+        );
         assert!(!activity.contains("HapticsStubKt."));
         assert_eq!(activity.contains("OpenUrlKt.drainActions:"), selected);
         assert!(!activity.contains("OpenUrlStubKt."));
-        let capture = "extends exact.android.CaptureActivity";
-        assert_eq!(activity.contains(capture), selected);
+        assert_eq!(
+            activity.contains("extends exact.android.ShareActivity"),
+            selected
+        );
         assert!(!activity.contains("VideoPictureStubKt."));
         assert_eq!(activity.contains("Method bindAudio"), selected);
         assert!(!activity.contains("ExactAudioHostStubKt."));
@@ -167,9 +195,11 @@ pub(super) fn check(jdk: &tools::Jdk, full_classes: &Path, stub_classes: &Path) 
                     .arg(host.join("OpenUrlKt.class"))
                     .arg(host.join("PlaybackLevelActivity.class"))
                     .arg(host.join("PictureActivity.class"))
+                    .arg(host.join("ShareActivity.class"))
                     .arg(host.join("CaptureActivity.class")),
                 "javap action and motion bridges",
             );
+            assert!(bases.contains("ShareActivity extends exact.android.CaptureActivity"));
             assert!(bases.contains("CaptureActivity extends exact.android.PictureActivity"));
             assert!(bases.contains("CanvasCaptures.close:"));
             assert!(bases.contains("PictureActivity extends exact.android.PlaybackLevelActivity"));
@@ -183,7 +213,7 @@ pub(super) fn check(jdk: &tools::Jdk, full_classes: &Path, stub_classes: &Path) 
                 assert!(body.contains(on_screen), "{callback}");
             }
             assert!(bases.contains("HapticActivity extends exact.android.SoundActivity"));
-            assert!(bases.contains("MotionActivity extends exact.android.PageActivity"));
+            assert!(bases.contains("MotionActivity extends exact.android.FrameCountActivity"));
             assert!(bases.contains("HapticNative.take:"));
             assert!(bases.contains("OpenUrlNative.take:"));
         }
@@ -204,6 +234,8 @@ pub(super) fn check(jdk: &tools::Jdk, full_classes: &Path, stub_classes: &Path) 
         assert!(!activity.contains("OrientationActivityStubKt."));
         assert_eq!(activity.contains("Method bindPage"), selected);
         assert!(!activity.contains("ExactPageStubKt."));
+        assert_eq!(activity.contains("Method countFrames"), selected);
+        assert!(!activity.contains("FrameCountsStubKt."));
         assert!(!activity.contains("MotionPreferenceStubKt."));
         assert!(!activity.contains("WindowSchemeStubKt."));
         assert_eq!(activity.contains(".setDark:(JZJ)Z"), selected);
@@ -237,5 +269,69 @@ pub(super) fn check(jdk: &tools::Jdk, full_classes: &Path, stub_classes: &Path) 
             let present = app.windows(name.len()).any(|part| part == name.as_bytes());
             assert_eq!(present, selected, "{name} in {classes:?}");
         }
+        let app = run_checked(
+            jdk.command("javap")
+                .args(["-p", "-c"])
+                .arg(host.join("ExactApplication.class")),
+            "javap ExactApplication",
+        );
+        let base = if selected {
+            "exact.android.LaunchingApplication"
+        } else {
+            "android.app.Application"
+        };
+        assert!(app.contains(&format!(" extends {base} ")), "{app}");
+        assert_eq!(app.contains("LaunchingApplication"), selected, "{app}");
     }
+}
+
+pub(super) fn panel(
+    jdk: &tools::Jdk,
+    java: &Path,
+    stub_kt: &[std::path::PathBuf],
+    gestures: &Path,
+    android_jar: &Path,
+) {
+    let (kotlinc, stdlib) = tools::kotlin(jdk);
+    let stub_cp = std::env::join_paths([android_jar, &stdlib]).unwrap();
+    let panel_classes = gestures.with_file_name("panel-classes");
+    let mut panel_kt = stub_kt.to_vec();
+    panel_kt.retain(|p| !p.ends_with("LayoutMotionStub.kt") && !p.ends_with("GrowingFieldStub.kt"));
+    panel_kt
+        .retain(|p| !p.ends_with("RustSourcesStub.kt") && !p.ends_with("ExactPickerHostStub.kt"));
+    panel_kt.push(java.join("pickers/ExactPickerHost.kt"));
+    panel_kt.push(java.join("sources/RustSources.kt"));
+    panel_kt.push(java.join("layout/LayoutMotion.kt"));
+    panel_kt.push(java.join("fields/GrowingField.kt"));
+    run_checked(
+        kotlinc()
+            .args(["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-cp"])
+            .arg(stub_cp)
+            .args(&panel_kt)
+            .arg("-d")
+            .arg(&panel_classes),
+        "kotlinc layout motion without gestures",
+    );
+    let linked = run_checked(
+        jdk.command("javap")
+            .args(["-p", "-c"])
+            .arg(panel_classes.join("exact/android/ExactPickerHostKt.class"))
+            .arg(panel_classes.join("exact/android/ExactActivity.class"))
+            .arg(panel_classes.join("exact/android/ExactIbexBoot.class")),
+        "javap of date pickers, linked source launch and wake",
+    );
+    // Release builds discard the language stub before R8 sees the picker.
+    assert!(
+        !linked.contains("TextLanguageStubKt"),
+        "date picker needs the language stub"
+    );
+    assert!(linked.contains("RustSources.wake:(JJ)Z"));
+    assert!(linked.contains("RustSources.createStandalone:"));
+    run_checked(
+        jdk.command("java")
+            .arg("-cp")
+            .arg(std::env::join_paths([gestures, &panel_classes, android_jar, &stdlib]).unwrap())
+            .arg("exact.android.CanvasHandoffTest$PanelField"),
+        "java editor in a moving panel without gestures",
+    );
 }

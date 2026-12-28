@@ -17,8 +17,8 @@ fn a_text_seed_links_the_gesture_readers_each_host_can_use_later() {
     for (action, resident, pan, bridge) in [
         (BuildAction::LinkOwn(Own::DynamicCore), None, true, true),
         (BuildAction::Compile, Some(&pack), true, true),
-        (BuildAction::Compile, Some(&core), true, false),
-        (BuildAction::Compile, Some(&calls), true, false),
+        (BuildAction::Compile, Some(&core), true, true),
+        (BuildAction::Compile, Some(&calls), true, true),
         (BuildAction::Compile, Some(&canvas), false, false),
         (BuildAction::Compile, Some(&canvas_calls), false, false),
         (
@@ -381,6 +381,13 @@ fn every_page_continues_its_colour_and_only_a_bar_follows_it() {
         );
         assert_eq!(output.contains("if entry.modal_group == 0"), pages);
         assert_eq!(
+            output.contains("{ paintFitSheet(view, id) }"),
+            pages,
+            "a page asks again when its bars take their place"
+        );
+        // An empty split pane takes the colour of its component.
+        assert_eq!(output.contains("    id = page\n"), pages);
+        assert_eq!(
             output.contains("root.presentation != ScenePresentation.inspector.rawValue\n  else"),
             sheets
         );
@@ -525,6 +532,12 @@ fn only_a_press_that_reads_the_record_links_the_touch_sample() {
         ("e: MouseEvent", "1", false),
         ("e: MouseEvent", "e.clientX", true),
         ("e: MouseEvent", "e.offsetY", true),
+        ("e: MouseEvent", r#"e.pointerType == "touch" ? 1 : 0"#, true),
+        (
+            "e: MouseEvent",
+            r#"e.getModifierState("CapsLock") ? 1 : 0"#,
+            true,
+        ),
     ] {
         let plan = contract::compile(&format!(
             "component App:\n  state y = 0\n  action pick({params}):\n    y = {value}\n  view:\n    button \"Chart\" press=pick\n"
@@ -533,12 +546,20 @@ fn only_a_press_that_reads_the_record_links_the_touch_sample() {
             button: true,
             ..Default::default()
         };
-        hooks.press_detail = plan.reads_mouse_record();
+        hooks.select_event_fields(&plan, false);
         let mut links = String::new();
         hooks.emit(&mut links);
         assert_eq!(links.contains("touch.location(in: control)"), reads);
         assert_eq!(links.contains("event.allTouches"), reads);
         assert_eq!(links.contains("override func accessibilityActivate"), reads);
+        assert_eq!(
+            links.contains("let sendsPressPointer = true"),
+            value.contains("pointerType")
+        );
+        assert_eq!(
+            links.contains("let sendsPressCaps = true"),
+            value.contains("CapsLock")
+        );
         if !reads {
             assert_eq!(&links, plain.get_or_insert_with(|| links.clone()));
         }
@@ -613,15 +634,59 @@ fn only_alpha_shadows_link_filter_layers() {
 }
 
 #[test]
-fn only_an_app_with_a_percent_knee_measures_its_boxes() {
+fn gestures_select_measurement_and_feedback_independently() {
     use crate::build::{
         core_product::{Own, Selected},
         BuildAction,
     };
-    for (gesture, measures) in [
-        (r#""swipe(left, knee=25%, commit=200)""#, true),
-        (r#""swipe(left, knee=64)" swipeleft=act"#, false),
-        (r#""tap(taps=2)" dblclick=act"#, false),
+    for (gesture, measures, plays, changes) in [
+        (r#""swipe(left, knee=25%, commit=200)""#, true, true, false),
+        (
+            r#""swipe(left, knee=64)" swipeleft=act"#,
+            false,
+            true,
+            false,
+        ),
+        (r#""swipe(left, haptic=none)""#, false, false, false),
+        (r#""swipe(left, haptic=both)""#, false, true, false),
+        (
+            r#""tap(taps=2)" data-help="haptic=both""#,
+            false,
+            false,
+            false,
+        ),
+        (
+            r#"(n == 1 ? "swipe(left)" : "swipe(right)") data-help="haptic=both""#,
+            false,
+            true,
+            false,
+        ),
+        (
+            r#"(n == 1 ? "swipe(left, haptic=both)" : "swipe(left, haptic=none)")"#,
+            false,
+            true,
+            true,
+        ),
+        (
+            r#"(n == 1 ? "swipe(left, haptic=both)" : "swipe(right, haptic=both)")"#,
+            false,
+            true,
+            false,
+        ),
+        (
+            r#"`swipe(left, haptic=${n == 1 ? "both" : "none"})`"#,
+            false,
+            true,
+            true,
+        ),
+        (
+            r#"(n == 1 ? "swipe(left, haptic=both), swipe(right, haptic=both)" : "swipe(left, haptic=both), swipe(right, haptic=none)")"#,
+            false,
+            true,
+            true,
+        ),
+        (r#""tap(taps=2)" dblclick=act"#, false, false, false),
+        (r#""long-press""#, false, true, false),
     ] {
         let plan = contract::compile(&format!(
             "component App:\n  state n = 0\n  action act:\n    n = 1\n  view:\n    box gesture={gesture}\n"
@@ -633,9 +698,47 @@ fn only_an_app_with_a_percent_knee_measures_its_boxes() {
         hooks.emit(&mut links);
         assert!(links.contains("func measureKnee("));
         assert_eq!(
+            links.contains("HapticFeedback.forSession"),
+            plays,
+            "{gesture}"
+        );
+        assert_eq!(
+            links.contains("let changesSwipeCues = true"),
+            changes,
+            "{gesture}"
+        );
+        assert_eq!(
             links.contains("exact_gesture_measure("),
             measures,
             "{gesture}"
         );
+    }
+}
+
+#[test]
+fn only_a_shared_background_links_descendant_tracking() {
+    use crate::build::{core_product::Selected, swift_link::select_opt_in_hosts, BuildAction};
+    for (state, reloadable, expected) in [
+        ("active", false, false),
+        ("has(:active)", false, true),
+        ("active", true, true),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  view:\n    row:\n      :{state}:\n        background-color=\"red\"\n      button \"Go\"\n"
+        )).unwrap();
+        let mut sources = Vec::new();
+        select_opt_in_hosts(
+            &plan,
+            &crate::root().join("apps/hello"),
+            false,
+            false,
+            reloadable,
+            &mut sources,
+            &Selected::of(&BuildAction::Link),
+        )
+        .unwrap();
+        let links = |file: &str| sources.iter().any(|path| path.ends_with(file));
+        assert!(links("MotionHost.swift"));
+        assert_eq!(links("SharedPress.swift"), expected);
     }
 }

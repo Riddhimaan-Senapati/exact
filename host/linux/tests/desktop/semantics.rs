@@ -169,7 +169,7 @@ fn seeded_text_takes_the_size_the_engine_measured() {
     let mut native = mount(home);
     let label = native.widget.clone().downcast::<gtk4::Label>().unwrap();
     for (w, h) in [(wide, tall), (wide / 2, tall + 20), (wide + 30, tall / 2)] {
-        (home.rect.w, home.rect.h) = (w, h);
+        (home.rect.w, home.rect.h, home.span) = (w, h, w as f32);
         native.apply(home, 0, &mut Default::default());
         assert_eq!(label.measure(Horizontal, -1).1, w);
         assert_eq!(label.measure(Vertical, w).1, h);
@@ -249,6 +249,7 @@ fn seeded_scroll_content_follows_the_document_allocation() {
             hide_bars: true,
             leftward: false,
             joins_press: false,
+            across: false,
             quiet: None,
             rows: None,
             program: None,
@@ -279,6 +280,7 @@ fn seeded_keyboard_focus_clears_pinned_controls_without_pulling_pointer_focus() 
         hide_bars: true,
         leftward: false,
         joins_press: true,
+        across: false,
         quiet: None,
         program: None,
         rows: None,
@@ -427,6 +429,8 @@ fn seeded_worker_waits_to_open_services_and_propagates_refusal() {
     assert_eq!(calls.try_recv(), Err(mpsc::TryRecvError::Empty));
     let font = text::Font {
         row: 22.,
+        edges: 0.,
+        slider: 0.,
         round: true,
         theme: Some(pango::FontDescription::from_string("Sans 11")),
     };
@@ -448,6 +452,8 @@ fn seeded_opening_size_stops_at_the_first_non_resize() {
             start(
                 text::Font {
                     row: 22.,
+                    edges: 0.,
+                    slider: 0.,
                     round: true,
                     theme: Some(pango::FontDescription::from_string("Sans 11")),
                 },
@@ -1126,11 +1132,13 @@ pub(super) fn button_window(input: Sender<Action>) -> WindowState {
         #[cfg(feature = "world-trial")]
         game_output: None,
         fixed,
+        pins: Default::default(),
         layers: layers::Display::new(&root, &window, input.clone(), Default::default()),
         editors: Rc::default(),
         body: gtk4::ScrolledWindow::new(),
         card: Rc::new(native::DialogSlot::new(&root)),
         card_background: Default::default(),
+        veil: Default::default(),
         mounts: Default::default(),
         return_to: None,
         back: None,
@@ -1139,6 +1147,7 @@ pub(super) fn button_window(input: Sender<Action>) -> WindowState {
         widgets: HashMap::new(),
         spare: None,
         parked: Default::default(),
+        details: Default::default(),
         sources: Default::default(),
         #[cfg(feature = "providers")]
         views: Default::default(),
@@ -1271,6 +1280,10 @@ fn seeded_bare_caption_shares_only_matching_runs_in_one_window() {
         text("Café", color="#006400", font-size=16)
       button(appearance="none", display="flex", press=pick, width=240, height=40):
         text("Cafés", color="#006400", font-size=16)
+      button(appearance="none", display="flex", press=pick, width=240, height=40):
+        text("Sale", text-decoration="underline #00ff00")
+      button(appearance="none", display="flex", press=pick, width=240, height=40):
+        text("Sale", text-decoration="underline #ff0000")
 "##,
     )
     .unwrap();
@@ -1291,20 +1304,28 @@ fn seeded_bare_caption_shares_only_matching_runs_in_one_window() {
         button.apply(c, 0, sources);
         let attrs = button.caption_attributes();
         assert_eq!(attrs, text::attrs(c));
-        attrs
+        (attrs, button)
     };
     let rows: Vec<_> = controls
         .iter()
         .filter(|c| c.kind == Kind::Pressable)
         .collect();
-    let attrs: Vec<_> = rows.iter().map(|c| bind(c, &mut sources)).collect();
-    assert_eq!(attrs.len(), 4);
+    let mut attrs: Vec<_> = rows.iter().map(|c| bind(c, &mut sources).0).collect();
+    assert_eq!(attrs.len(), 6);
+    // Only the colour of its line changes.
+    let [green, red] = [rows[4], rows[5]];
+    assert!(green.title == red.title && green.runs == red.runs);
+    let (_, mut button) = bind(green, &mut sources);
+    button.apply(red, 0, &mut sources);
+    assert_eq!(button.caption_attributes(), attrs[5]);
+    assert_ne!(attrs[4], attrs[5]);
+    attrs.truncate(4);
     assert_eq!(attrs[0].as_ptr(), attrs[1].as_ptr(), "rebuilt the same run");
     assert_ne!(attrs[1], attrs[2]);
     assert_ne!(attrs[2], attrs[3]);
     assert_ne!(
         attrs[3].as_ptr(),
-        bind(rows[3], &mut Default::default()).as_ptr()
+        bind(rows[3], &mut Default::default()).0.as_ptr()
     );
     for (attrs, row) in attrs.iter().zip(rows) {
         assert_eq!(*attrs, text::attrs(row));
@@ -1349,6 +1370,8 @@ fn seeded_close_keeps_presses_queued_behind_a_pending_paint() {
     ];
     let font = text::Font {
         row: 22.,
+        edges: 0.,
+        slider: 0.,
         round: true,
         theme: None,
     };

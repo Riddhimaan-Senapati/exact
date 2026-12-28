@@ -284,7 +284,7 @@ component App:
 "#,
         false,
     );
-    let (markup, _) = html.split_once("<script").unwrap();
+    let (markup, _) = html.rsplit_once("<script").unwrap();
     assert_eq!(markup.matches("<select ").count(), 2);
     for tag in markup.split("<select ").skip(1) {
         let (attrs, _) = tag.split_once('>').unwrap();
@@ -756,6 +756,10 @@ fn select_groups_publish_as_optgroup_elements() {
         (
             "select-group-default",
             include_str!("fixtures/select-group-default.contract"),
+        ),
+        (
+            "select-unbound",
+            include_str!("fixtures/select-unbound.contract"),
         ),
         (
             "select-group-heading",
@@ -1347,7 +1351,7 @@ fn a_multiple_select_takes_its_choices_from_its_options() {
 fn an_input_publishes_its_suggestions_as_a_datalist() {
     let source = include_str!("fixtures/suggestions.contract");
     let html = publish("suggestions", source, true);
-    for list in ["goals", "fruits"] {
+    for list in ["goals", "fruits", "days", "starts", "times", "inks"] {
         assert!(html.contains(&format!(" list=\"{list}\"")), "{html}");
         let mut tags = (html.split("<datalist").skip(1)).map(|n| n.split_once('>').unwrap().0);
         let tag = tags.find(|tag| tag.contains(&format!(" id=\"{list}\"")));
@@ -1362,4 +1366,6 @@ fn an_input_publishes_its_suggestions_as_a_datalist() {
     let fixed = fixed.replace("bind=goal", "value=15");
     let html = publish("suggestions-static", &fixed, false);
     assert!(!html.contains("<script") && html.contains("<datalist"));
+    let values = include_str!("fixtures/suggestion-values.contract");
+    publish("suggestion-values", values, false);
 }

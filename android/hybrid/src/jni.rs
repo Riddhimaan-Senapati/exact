@@ -63,6 +63,8 @@ macro_rules! launch_jni {
     };
 }
 
+#[cfg(exact_activities)]
+mod activities;
 #[cfg(exact_app_http)]
 mod app_http;
 #[cfg(all(target_os = "android", feature = "clipboard-writer"))]
@@ -71,14 +73,20 @@ mod clipboard;
 mod dynamic_colours;
 #[cfg(exact_exit_motion)]
 mod exit;
+#[cfg(exact_frame_counts)]
+mod frame_counts;
 #[cfg(not(exact_no_gestures))]
 mod gestures;
+#[cfg(exact_app_secrets)]
+mod kept_secrets;
 #[cfg(exact_layout_motion)]
 mod layout;
 #[cfg(exact_orientationlock)]
 mod orientation;
 #[cfg(exact_page)]
 mod page;
+#[cfg(exact_page_keyframes)]
+mod page_keyframes;
 #[cfg(exact_video_picture)]
 mod picture;
 #[cfg(all(exact_native, exact_android_placement))]
@@ -86,6 +94,8 @@ mod placement;
 #[cfg(all(exact_native, exact_audio_reports))]
 mod player;
 mod raw;
+#[cfg(all(exact_android_delivery, exact_update_refusals))]
+mod refusal;
 #[cfg(exact_event_streams)]
 mod streams;
 #[cfg(test)]
@@ -96,6 +106,8 @@ mod surfaces;
 mod wake;
 #[cfg(exact_wall_clock)]
 mod wall_clock;
+#[cfg(exact_widget_values)]
+mod widget_values;
 use raw::{find_class, new_byte_array, read_byte_array, throw_refusal};
 #[cfg(all(feature = "tier2-text", exact_tier2_text))]
 pub(crate) mod tier2;
@@ -109,11 +121,15 @@ pub mod source_jni {
     pub use super::window::Java_exact_android_Native_createInApp;
     pub use super::{
         JBoolean, JByteArray, JClass, JDouble, JFloat, JLong, JNIEnv, JObject, JString,
-        JWindowFont, Java_exact_android_RustSources_createStandalone,
+        JWindowFont, JWindowPreferences, Java_exact_android_RustSources_createStandalone,
     };
 }
 
 pub type JBoolean = u8;
+#[cfg(exact_screen_turn)]
+pub type JWindowPreferences = JInt;
+#[cfg(not(exact_screen_turn))]
+pub type JWindowPreferences = JBoolean;
 type JByte = i8;
 type JInt = i32;
 pub type JLong = i64;
@@ -256,6 +272,10 @@ unsafe fn try_read_jstring(env: JNIEnv, s: JString) -> Option<String> {
 }
 
 unsafe fn try_read_jstring_utf16(env: JNIEnv, s: JString) -> Option<String> {
+    crate::fields::decode_utf16_strict(&try_read_utf16(env, s)?)
+}
+
+unsafe fn try_read_utf16(env: JNIEnv, s: JString) -> Option<Vec<u16>> {
     if s.is_null() {
         return None;
     }
@@ -266,7 +286,7 @@ unsafe fn try_read_jstring_utf16(env: JNIEnv, s: JString) -> Option<String> {
         return None;
     }
     if len == 0 {
-        return Some(String::new());
+        return Some(Vec::new());
     }
     let mut units = vec![0u16; len as usize];
     let region_fn: extern "C" fn(JNIEnv, JString, JSize, JSize, *mut u16) =
@@ -275,7 +295,7 @@ unsafe fn try_read_jstring_utf16(env: JNIEnv, s: JString) -> Option<String> {
     if raw::exception_pending(env) {
         return None;
     }
-    crate::fields::decode_utf16_strict(&units)
+    Some(units)
 }
 
 unsafe fn read_jstring(env: JNIEnv, s: JString) -> String {
@@ -650,7 +670,7 @@ macro_rules! create_jni {
             inset_right: JFloat,
             inset_bottom: JFloat,
             inset_left: JFloat,
-            dark: JBoolean,
+            preferences: JWindowPreferences,
             measurer: JObject,
             $($wake: JObject,)?
         ) with sources {
@@ -666,7 +686,7 @@ macro_rules! create_jni {
                     height,
                     font,
                     insets: safe_area(inset_top, inset_right, inset_bottom, inset_left),
-                    dark,
+                    preferences,
                     measurer,
                     #[cfg(exact_rust_sources)]
                     sources,
@@ -710,7 +730,7 @@ struct WindowArgs {
     height: JFloat,
     font: JWindowFont,
     insets: SafeAreaInsets,
-    dark: JBoolean,
+    preferences: JWindowPreferences,
     measurer: JObject,
     #[cfg(exact_rust_sources)]
     sources: crate::SourceRegistration,
@@ -735,7 +755,12 @@ impl WindowArgs {
         #[cfg(not(exact_material_type))]
         let font = self.font;
         let inputs = crate::BootInputs {
-            dark: self.dark != 0,
+            #[cfg(not(exact_screen_turn))]
+            dark: self.preferences != 0,
+            #[cfg(exact_screen_turn)]
+            dark: self.preferences & 1 != 0,
+            #[cfg(exact_screen_turn)]
+            screen_turn: self.preferences as u32 >> 1,
             #[cfg(exact_wall_clock)]
             wall_clock: self.wall_clock,
             kept: (!kept.is_empty()).then_some(kept),
@@ -1090,6 +1115,21 @@ session_jni!(Java_exact_android_KeyNative_send(
     u8::from(session.key(revision as u64, node as u32, generation as u32, key, now_ms.max(0) as u64))
 });
 
+/// The atoms of a plain field's text, which its editor asks for after each edit.
+#[cfg(all(exact_native, exact_inline_atoms))]
+#[no_mangle]
+pub unsafe extern "C" fn Java_exact_android_AtomNative_tokens(
+    env: JNIEnv,
+    _class: JClass,
+    source: JString,
+    kinds: JString,
+    faces: JString,
+) -> JString {
+    let source = try_read_utf16(env, source).unwrap_or_default();
+    let [kinds, faces] = [kinds, faces].map(|text| read_jstring(env, text));
+    new_jstring(env, &crate::fields::atoms(&source, &kinds, &faces))
+}
+
 session_jni!(Java_exact_android_Native_nativeEvent(
     env, session: &mut Session,
     revision: JLong,
@@ -1201,6 +1241,14 @@ session_jni!(Java_exact_android_CornerNative_set(
     session.set_display_corner(radius, now_ms.max(0) as u64);
 });
 
+#[cfg(exact_screen_turn)]
+session_jni!(Java_exact_android_ScreenTurnNative_set(
+    _env, session: &mut Session,
+    turn: JInt,
+) -> (), fallback(()) {
+    session.set_screen_turn(turn as u32);
+});
+
 #[cfg(exact_reduced_motion)]
 session_jni!(Java_exact_android_MotionNative_set(
     _env, session: &mut Session,
@@ -1306,14 +1354,6 @@ session_jni!(Java_exact_android_Native_wakeDeadline(
         crate::WakeOutcome::Ran => 1,
         crate::WakeOutcome::Refused => 2,
     }
-});
-
-#[cfg(any(not(exact_core_product), exact_clock))]
-session_jni!(Java_exact_android_Native_setClockPaused(
-    _env, session: &mut Session,
-    paused: JBoolean,
-) -> (), fallback(()) {
-    session.set_clock_paused(paused != 0);
 });
 
 #[cfg(all(exact_native, exact_dialogs))]

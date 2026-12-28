@@ -21,6 +21,7 @@ use std::{fs, io};
 pub(crate) struct CompileCx<'a> {
     pub(crate) contract_overlays: BTreeMap<PathBuf, Arc<str>>,
     pub(crate) design_overlay: Option<(PathBuf, Arc<str>)>,
+    pub(crate) preview: Option<String>,
     /// The app whose design an entry that is not `app.contract` takes.
     pub(crate) design_app: Option<PathBuf>,
     pub(crate) policy: Option<ActivePolicy>,
@@ -36,6 +37,9 @@ pub(crate) struct CompileCx<'a> {
     pub(crate) selected: Option<Box<File>>,
     /// The selection of the language check that this admission follows.
     pub(crate) checked: Option<CheckedSelection>,
+    /// See the same fields of [`crate::CompileSession`].
+    pub(crate) refuse_whole: bool,
+    pub(crate) took_whole: bool,
     /// The warnings of that admission's program for its target.
     pub(crate) target_warnings: Vec<CompileError>,
     pub(crate) verification_entry: Option<PathBuf>,

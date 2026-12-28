@@ -1,5 +1,5 @@
 //! Embedded game world surfaces (`"worlds"`, `exactSurface`, `postMessage`) on `web/` (LLP 1241 D2).
-//! Emits zero bytes on pages whose manifest declares no `"worlds"` surfaces.
+//! Standalone app providers share the record decoder and need no canvas runtime.
 use crate::control_emission::{optional, pick};
 use crate::diagnostic::input_error;
 use crate::diagnostic::reject_if;
@@ -33,6 +33,7 @@ pub(crate) const CANVAS_STYLE: &str =
 #[derive(Clone, Default)]
 pub(crate) struct Worlds {
     names: BTreeSet<String>,
+    host_records: bool,
     input_outcomes: BTreeSet<String>,
     bundles: BTreeMap<String, bundle::Delivery>,
     options: BTreeMap<usize, String>,
@@ -76,7 +77,6 @@ impl Worlds {
         manifest: &Value,
         plan: &mut Plan,
         map: &contract::SourceMap,
-        census: &mut crate::census::Census,
         app: &Path,
         inputs: &mut BTreeMap<String, Vec<u8>>,
         assets: &mut BTreeMap<String, Vec<u8>>,
@@ -85,7 +85,23 @@ impl Worlds {
         plan.facts.worlds = Self::read(manifest.get("worlds"), plan).map_err(input_error(
             "Declare app.json \"worlds\" as an object mapping surface names to world crate names",
         ))?;
-        if let Some(rows) = manifest.get("web_worlds").and_then(Value::as_object) {
+        let delivered = manifest.get("web_worlds").and_then(Value::as_object);
+        // A game of `web_worlds` starts with its canvas's arguments.
+        let passed = plan.nodes.iter().enumerate().find_map(|(site, node)| {
+            let name = plan.facts.worlds.surface_name(plan, &node)?;
+            let own = delivered.is_none_or(|rows| !rows.contains_key(name));
+            (own && plan.surface(node.surface?).args.len != 0).then_some((site, name))
+        });
+        if let Some((site, name)) = passed {
+            let mut error = crate::diagnostic::refusal(
+                crate::diagnostic::INPUT,
+                contract::surfaces::game_arguments(name),
+                "Remove the arguments from the canvas",
+            );
+            error.range = crate::provenance::range(map, site, app).ok();
+            return Err(error.into());
+        }
+        if let Some(rows) = delivered {
             for (name, row) in rows {
                 let selection = bundle::select(plan, name, row, app, inputs, assets, static_only)
                     .map_err(|why| {
@@ -129,8 +145,11 @@ impl Worlds {
             }
         }
         shader::init(plan, map, app, inputs, assets, static_only)?;
-        census.worlds = plan.facts.worlds.clone();
         Ok(())
+    }
+
+    pub(crate) fn reads_records(&self) -> bool {
+        self.host_records || self.enabled()
     }
 
     pub(crate) fn enabled(&self) -> bool {
@@ -201,6 +220,20 @@ fn canvas_style(plan: &Plan, name: &str, site: usize) -> String {
     }
 }
 
+/// Link a host only after the publisher has found its provider. In a canvas
+/// app, an unmatched name still means a missing world.
+pub(crate) fn link_host_records(plan: &mut Plan, live_document: bool) {
+    plan.facts.worlds.host_records = live_document
+        && plan.facts.modules.app_sources
+        && plan.surfaces.is_empty()
+        && !plan.facts.worlds.enabled()
+        && !crate::admission::auth::declared(plan)
+        && plan
+            .resources
+            .iter()
+            .any(|r| plan.str(r.source) == exact_plan_analysis::surface_record::SOURCE);
+}
+
 /// Emit a combined runtime check for skipping quiet cold-action opening when worlds, modules, motion, or app.ts ESM are active.
 pub(crate) fn active_surface_runtime(plan: &Plan) -> bool {
     plan.facts.worlds.enabled()
@@ -210,14 +243,16 @@ pub(crate) fn active_surface_runtime(plan: &Plan) -> bool {
         || plan.facts.app_module.enabled()
 }
 pub(crate) fn resource(plan: &Plan, row: &ResourcesRow) -> bool {
-    if !plan.facts.worlds.enabled() {
+    if !plan.facts.worlds.reads_records() {
         return false;
     }
     let Some(name) = exact_plan_analysis::surface_record::surface_name(plan, row) else {
         return false;
     };
     match plan.str(row.source) {
-        exact_plan_analysis::surface_record::SOURCE => plan.facts.worlds.contains(name),
+        exact_plan_analysis::surface_record::SOURCE => {
+            plan.facts.worlds.contains(name) || (plan.facts.worlds.host_records && !name.is_empty())
+        }
         exact_plan_analysis::canvas_performance::SOURCE => {
             plan.facts.worlds.bundles.contains_key(name)
         }
@@ -361,13 +396,13 @@ fn surface_decode(
     })
 }
 
-/// Emit a game record or canvas measurement reader for a mounted surface.
+/// Emit a typed record for a host, game, or canvas measurement.
 pub(crate) fn resource_row(plan: &Plan, row: &ResourcesRow) -> Result<String, String> {
     let name = exact_plan_analysis::surface_record::surface_name(plan, row)
         .ok_or("exactSurface takes one string-literal surface name")?;
-    if !plan.facts.worlds.contains(name) {
+    if !resource(plan, row) {
         return Err(format!(
-            "exactSurface({name:?}) is not declared in app.json \"worlds\""
+            "exactSurface({name:?}) needs a linked host or a matching world"
         ));
     }
     if plan.type_(row.ty).kind != TypeKind::Record {
@@ -388,7 +423,7 @@ pub(crate) fn resource_row(plan: &Plan, row: &ResourcesRow) -> Result<String, St
 
 /// Runtime JS bridge exposing `globalThis.exact.{views,surfaceRecord,gpu,pendingSurfaces,pendingPosts}`.
 pub(crate) fn runtime(plan: &Plan, development: bool) -> String {
-    if !plan.facts.worlds.enabled() {
+    if !plan.facts.worlds.reads_records() {
         return String::new();
     }
     let bundles = &plan.facts.worlds.bundles;
@@ -429,7 +464,12 @@ pub(crate) fn runtime(plan: &Plan, development: bool) -> String {
     let cursor = plan
         .view_nodes()
         .any(|(_, node)| plan.facts.worlds.admits(plan, &node) && press_cursor(plan, &node));
-    js.push_str(&select_template(&world, "cursor", cursor));
+    let world = select_template(&world, "cursor", cursor);
+    js.push_str(&select_template(
+        &world,
+        "canvas",
+        plan.facts.worlds.enabled(),
+    ));
     js.lines().map(str::trim).collect()
 }
 

@@ -97,6 +97,141 @@ fn a_class_chooses_between_two_styles_by_state() {
     assert_eq!(again.opacity, 0.5);
     assert_eq!(again.padding_top, Dimension::Points(0.0));
 }
+
+#[test]
+fn a_shared_style_follows_each_buttons_destructive_flag() {
+    let mut r = boot(
+        r#"style Tool:
+  appearance="none"
+  :disabled:
+    opacity=0.25
+  :destructive:
+    opacity=0.5
+  :checked:
+    opacity=0.75
+
+component App:
+  state remove = false
+  action toggle:
+    remove = !remove
+  view:
+    column:
+      button "Edit" class=Tool press=toggle testId="edit"
+      button "Apply" class=Tool press=toggle destructive=remove testId="apply"
+      button "Selected" class=Tool press=toggle destructive=remove aria-pressed=true testId="selected"
+      button "Delete" class=Tool press=toggle destructive=true disabled=true testId="off"
+"#,
+    );
+    let edit = r.kernel().find_by_test_id("edit")[0];
+    for opacity in [1.0, 0.5, 1.0] {
+        assert_eq!(style_of(&r, "edit").opacity, 1.0);
+        assert_eq!(style_of(&r, "apply").opacity, opacity);
+        assert_eq!(style_of(&r, "selected").opacity, 0.75);
+        assert_eq!(style_of(&r, "off").opacity, 0.25);
+        let id = r.kernel().node_by_key(edit).unwrap().id;
+        r.dispatch(id, crate::exact_runner::Event::Press).unwrap();
+    }
+}
+
+#[test]
+fn destructive_style_color_yields_to_checked_then_disabled() {
+    let source = r##"style Tool:
+  appearance="none" padding=8
+  :disabled:
+    color="#0000ff"
+  :checked:
+    color="#00ff00"
+  :destructive:
+    color="#ff0000"
+
+component App:
+  state step = 0
+  action advance:
+    step = step + 1
+  view:
+    button "Tool" testId="tool" class=Tool press=advance destructive=(step > 0)
+      aria-pressed=(step >= 2) disabled=(step == 3)
+"##;
+    let mut r = boot(source);
+    let key = r.kernel().find_by_test_id("tool")[0];
+    for color in ["#ff0000", "#00ff00", "#0000ff"] {
+        let id = r.kernel().node_by_key(key).unwrap().id;
+        r.dispatch(id, crate::exact_runner::Event::Press).unwrap();
+        assert_eq!(
+            style_of(&r, "tool").text_color,
+            Color::parse_hex(color).unwrap().into()
+        );
+    }
+}
+
+#[test]
+fn destructive_style_costs_no_choice_for_a_literal() {
+    let style = "style Tool:\n  appearance=\"none\" padding=8\n";
+    let state = "  :destructive:\n    color=\"-exact-system-red\"\n";
+    let view = "\ncomponent App:\n  view:\n    button \"Delete\" class=Tool";
+    for (role, ink) in [
+        ("", ""),
+        (" destructive=false", ""),
+        (" destructive=true", " color=\"-exact-system-red\""),
+    ] {
+        let direct = format!("{style}{view}{role}{ink}\n");
+        let folded = format!("{style}{state}{view}{role}\n");
+        let expected = contract::compile(&direct).unwrap().encode();
+        assert_eq!(
+            contract::compile(&folded).unwrap().encode(),
+            expected,
+            "{role}"
+        );
+        for source in [direct, folded] {
+            let (mapped, map) =
+                contract::compile_path_source_mapped(Path::new("app.contract"), &source).unwrap();
+            assert_eq!(mapped.encode(), expected, "{role}");
+            assert_eq!(map.selection_keys().count(), 0, "{role}");
+        }
+    }
+}
+
+#[test]
+fn destructive_style_requires_a_button() {
+    let invalid = r#"style Tool:
+  :destructive:
+    color="red"
+
+component App:
+  view:
+    text "Delete" class=Tool
+"#;
+    let error = contract::compile(invalid).unwrap_err();
+    assert_eq!(error.id, "lower-state-target");
+    assert!(error.message.contains("remove `:destructive`"));
+}
+
+#[test]
+fn literal_destructive_style_normalizes_an_unset_arm() {
+    let source = r#"component App:
+  state off = false
+  view:
+    button "Delete" destructive=true appearance="none":
+      :destructive:
+        color=(off ? none : "red")
+"#;
+    let button = source.split_once(":\n      :destructive:").unwrap().0;
+    let direct = format!("{button} color=(!off ? \"red\" : none)\n");
+    let expected = contract::compile(&direct).unwrap().encode();
+    assert_eq!(contract::compile(source).unwrap().encode(), expected);
+    let path = std::path::Path::new("app.contract");
+    let (mapped, _) = contract::compile_path_source_mapped(path, source).unwrap();
+    assert_eq!(mapped.encode(), expected);
+    let partial = source.replace(
+        "off ? none : \"red\"",
+        "match some(off) { case some(x) => \"red\", case none => none }",
+    );
+    assert_eq!(
+        contract::compile(&partial).unwrap_err().id,
+        "lower-state-row"
+    );
+}
+
 #[test]
 fn a_style_is_refused_with_the_css_name_for_an_old_spelling() {
     let src =
@@ -285,12 +420,39 @@ fn nowrap_and_tabular_nums_reach_the_kernel_and_other_numeric_keywords_are_refus
         "{error}"
     );
 }
+/// A size that is no text size category is refused at its word, also where a state chooses it.
 #[test]
-fn text_wrap_balance_shorthand_and_longhand_reach_the_kernel() {
-    let source = "component App:\n  view:\n    column text-wrap=\"balance\":\n      text \"Settle every thread in this section and keep the newest one open\" testId=\"balanced\"\n      text \"Plain\" text-wrap-style=\"auto\" testId=\"auto\"\n";
+fn a_text_size_limit_takes_the_text_size_categories() {
+    let source = |value: &str| {
+        format!(
+            "component App:\n  state held = true\n  view:\n    row -exact-max-text-size={value}:\n      text \"12:04\"\n"
+        )
+    };
+    for value in ["\"xxx-large\"", "(held ? \"accessibility-1\" : \"none\")"] {
+        contract::compile(&source(value)).unwrap();
+    }
+    for (value, word) in [
+        ("\"huge\"", "huge"),
+        ("(held ? \"huge\" : \"none\")", "huge"),
+        ("\"XXX-Large\"", "XXX-Large"),
+    ] {
+        let error = contract::compile(&source(value)).unwrap_err();
+        assert!(error.message.contains(word), "{error}");
+        assert!(error.message.contains("\"xxx-large\""), "{error}");
+        assert_eq!(error.span.line, 4, "{error}");
+    }
+}
+
+#[test]
+fn text_wrap_shorthand_and_longhand_reach_the_kernel() {
+    let source = "component App:\n  view:\n    column text-wrap=\"balance\":\n      text \"Settle every thread in this section and keep the newest one open\" testId=\"balanced\"\n      text \"Plain\" text-wrap-style=\"auto\" testId=\"auto\"\n      text \"Pretty\" text-wrap=\"pretty\" testId=\"pretty\"\n";
     let r = boot(source);
     let row = exact_kernel_style::StyleId::TextWrapStyle;
-    for (id, expected) in [("balanced", "balance"), ("auto", "auto")] {
+    for (id, expected) in [
+        ("balanced", "balance"),
+        ("auto", "auto"),
+        ("pretty", "pretty"),
+    ] {
         let node = r
             .kernel()
             .node_by_key(r.kernel().find_by_test_id(id)[0])
@@ -373,6 +535,60 @@ fn aspect_ratio_takes_the_css_grammar() {
     assert!(refused("aspect-ratio=\"16:9\"")
         .message
         .contains("auto 4 / 3"));
+}
+
+#[test]
+fn an_intrinsic_flex_basis_is_refused_in_any_case() {
+    for word in ["max-content", "Max-Content", "FIT-CONTENT", "Content"] {
+        for attrs in [
+            format!("flex-basis=\"{word}\""),
+            format!("flex=\"1 1 {word}\""),
+        ] {
+            let e = refused(&attrs);
+            assert_eq!(e.id, "lower-flex-basis", "{attrs}: {e}");
+        }
+    }
+}
+
+/// An atom's lengths and line keywords have the case rules of a box's `border` and `outline`.
+#[test]
+fn an_atoms_borders_and_lengths_read_any_case() {
+    use exact_kernel_style::PropId;
+    let source = |rows: &str| {
+        format!("atom mention prefix=\"@\"\n  {rows}\ncomponent App\n  view\n    text \"@a\" testId=\"a\" markup=\"markdown\" atoms=\"mention\"\n")
+    };
+    let tables = |rows: &str| {
+        let r = boot(&source(rows));
+        let k = r.kernel();
+        let node = k.node_by_key(k.find_by_test_id("a")[0]).unwrap();
+        [PropId::Atoms, PropId::AtomStyles].map(|id| format!("{:?}", node.props.get(id)))
+    };
+    for (upper, lower) in [
+        ("border=\"1PX SOLID red\"", "border=\"1px solid red\""),
+        ("border=\"Thin Solid red\"", "border=\"thin solid red\""),
+        ("border=\"NONE\"", "border=\"none\""),
+        ("outline=\"2PX Solid red\"", "outline=\"2px solid red\""),
+        ("outline=\"None\"", "outline=\"none\""),
+        (
+            "padding-inline=\"0.5EM\" border-radius=\"4Px\"",
+            "padding-inline=\"0.5em\" border-radius=\"4px\"",
+        ),
+    ] {
+        assert_eq!(tables(upper), tables(lower), "{upper}");
+    }
+    assert_ne!(
+        tables("border=\"1px solid red\""),
+        tables("border=\"none\"")
+    );
+    for rows in [
+        "border=\"1QX SOLID red\"",
+        "outline=\"1qx solid red\"",
+        "border=\"-2PX SOLID red\"",
+        "border=\"-2px solid red\"",
+    ] {
+        let e = contract::compile(&source(rows)).unwrap_err();
+        assert_eq!(e.id, "lower-atom-style", "{rows}: {e}");
+    }
 }
 
 /// LLP 1053 G3: `flex-grow` is the longhand (`flex-basis` stays `auto`);

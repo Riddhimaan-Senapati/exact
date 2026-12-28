@@ -116,11 +116,6 @@ func stringBytes(_ read: (UnsafeMutablePointer<Int>) -> UnsafePointer<UInt8>?) -
   return String(decoding: UnsafeBufferPointer(start: ptr, count: count), as: UTF8.self)
 }
 
-private final class StubStore {
-  var sources: [UInt32: [UInt8]] = [:]
-  var sizeBatches: [[(UInt32, Float, Float, String)]] = []
-}
-
 func exact_images_snapshot_source(
   _ raw: UnsafeRawPointer?, _ id: UInt32, _ count: UnsafeMutablePointer<Int>?
 ) -> UnsafePointer<UInt8>? {
@@ -165,6 +160,10 @@ func exact_images_sizes(
 }
 
 func listSymbolConfiguration(_ snapshot: Snapshot, _ id: UInt32) -> UIImage.SymbolConfiguration? { nil }
+
+@MainActor func sceneHit(_ view: UIView, _ point: CGPoint, _ event: UIEvent?) -> UIView? {
+  view.hitTest(point, with: event)
+}
 
 final class Snapshot {
   var raw: UnsafeMutableRawPointer { Unmanaged.passUnretained(self).toOpaque() }
@@ -1010,6 +1009,33 @@ struct ImageLoadMain {
       window.isHidden = false
       defer { window.isHidden = true }
       let box = CGRect(x: 10, y: 40, width: 320, height: 160)
+      let chart = UIView(frame: box)
+      applyBoxEdges(chart, 10)
+      host.addSubview(chart)
+      let mirror = chart.subviews.first as! UIBackgroundExtensionView
+      let content = boxEdgeContent(chart)
+      let bar = UIButton(frame: CGRect(x: 0, y: 0, width: 90, height: 20))
+      bar.isAccessibilityElement = true
+      content.addSubview(bar)
+      for inset: CGFloat in [40, 15, 0] {
+        bar.accessibilityLabel = "\(Int(inset)) days"
+        bar.frame.size.width = 90 + inset
+        owner.additionalSafeAreaInsets = UIEdgeInsets(top: 0, left: inset, bottom: 0, right: 0)
+        applyBoxEdges(chart, 10)
+        window.layoutIfNeeded()
+        let safe = host.safeAreaInsets
+        check(chart.frame == box && chart.convert(content.bounds, from: content) == chart.bounds, "chart moved")
+        check(mirror.frame == CGRect(x: -safe.left, y: 0, width: box.width + safe.left + safe.right,
+          height: box.height), "chart bands \(mirror.frame)")
+        check(mirror.contentView === content.superview && content.subviews == [bar], "chart duplicated")
+        check(chart.hitTest(CGPoint(x: 89 + inset, y: 10), with: nil) === bar, "lost bar")
+        check(mirror.hitTest(CGPoint(x: safe.left - 1, y: 10), with: nil) == nil, "mirror took a hit")
+        check(!mirror.isAccessibilityElement && !content.isAccessibilityElement &&
+          !mirror.accessibilityElementsHidden && bar.isAccessibilityElement, "extra accessibility target")
+      }
+      applyBoxEdges(chart, 0)
+      check(mirror.superview == nil && bar.superview === chart, "chart kept the old mirror")
+      chart.removeFromSuperview()
       let hero = SceneImageView(frame: box)
       host.addSubview(hero)
       host.views[12] = hero
@@ -1104,6 +1130,7 @@ struct ImageLoadMain {
     }
     checkImageJump()
     checkRecycledSymbol()
+    checkVariableSymbol()
     checkAbandonedDownloads()
     print("IMAGE_LOAD_RUNTIME_PASSED")
     exit(0)
@@ -1196,6 +1223,8 @@ func scrollBundledImage(_ raw: UnsafeRawPointer, _ key: UnsafeRawPointer) {
         String::from_utf8_lossy(&nm_all.stdout)
     );
     for forbidden in [
+        "variableSymbol",
+        "variableButtonSymbol",
         "updateAssetPriority",
         "loadCachedRemote",
         "ImageLoadHost",
@@ -1238,9 +1267,11 @@ func scrollBundledImage(_ raw: UnsafeRawPointer, _ key: UnsafeRawPointer) {
         fs::write(
             &harness_path,
             format!(
-                "{}\n{}\n{}\nfinal class SceneButton: UIButton {{ var symbolImage: UIImage?; var symbolKey: AnyHashable?; var symbolTint: UIColor?; var symbolPainted = false; var symbolConfig: UIImage.SymbolConfiguration? }}\n{}",
+                "{}\n{}\n{}\n{}\n{}\nfinal class SceneButton: UIButton {{ var symbolImage: UIImage?; var symbolKey: AnyHashable?; var symbolTint: UIColor?; var symbolPainted = false; var symbolConfig: UIImage.SymbolConfiguration? }}\n{}",
                 exact_scene_images::SYMBOL_INK_SWIFT,
                 include_str!("../../image-pipeline/SymbolPaint.swift"),
+                include_str!("../../image-pipeline/SymbolValue.swift"),
+                include_str!("images/VariableSymbol.swift"),
                 include_str!("../../image-pipeline/ButtonSymbol.swift"),
                 IMAGE_LOAD_HARNESS_SWIFT
             ),
@@ -1265,9 +1296,18 @@ func scrollBundledImage(_ raw: UnsafeRawPointer, _ key: UnsafeRawPointer) {
                 disk_cache.to_str().unwrap(),
                 app_files.to_str().unwrap(),
                 image_pixels.to_str().unwrap(),
+                root.join("apple/clipboard/MountedPicture.swift")
+                    .to_str()
+                    .unwrap(),
                 root.join("apple/swift/Share.swift").to_str().unwrap(),
                 root.join("apple/excerpt/Plain.swift").to_str().unwrap(),
                 root.join("apple/swift/ShareRequest.swift")
+                    .to_str()
+                    .unwrap(),
+                root.join("apple/image-pipeline/EdgeBands.swift")
+                    .to_str()
+                    .unwrap(),
+                root.join("apple/image-pipeline/BoxEdges.swift")
                     .to_str()
                     .unwrap(),
                 root.join("apple/image-pipeline/ImageEdges.swift")
@@ -1414,5 +1454,46 @@ func scrollBundledImage(_ raw: UnsafeRawPointer, _ key: UnsafeRawPointer) {
         String::from_utf8_lossy(&res_stale.stderr).contains("stale source load must be dropped"),
         "unexpected stale-fence stderr: {}",
         String::from_utf8_lossy(&res_stale.stderr)
+    );
+}
+
+#[test]
+#[ignore = "decodes a source picture on an iOS simulator"]
+fn picture_callbacks_follow_only_cached_sizes() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.swift");
+    let bin = dir.path().join("pictures");
+    let readers = exact_apple_tool::build::images::image_readers(false, false, true);
+    let store = include_str!("../../image-pipeline/SourcePictures.swift");
+    let checks = include_str!("images/PictureCache.swift");
+    fs::write(&main, format!("{readers}\n{store}\n{checks}")).unwrap();
+    let status = Command::new("xcrun")
+        .args([
+            "--sdk",
+            "iphonesimulator",
+            "swiftc",
+            "-target",
+            &sim_target(),
+        ])
+        .arg(main)
+        .current_dir(repo_root().join("apple"))
+        .args([
+            "swift/ImageLoader.swift",
+            "image-pipeline/ExactAppFiles.swift",
+            "image-pipeline/ImageDecodeScheduler.swift",
+            "image-pipeline/ImageDiskCache.swift",
+            "image-pipeline/ImagePixels.swift",
+        ])
+        .arg("-o")
+        .arg(&bin)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let sim = Simulator::named("picture-cache").unwrap();
+    let result = sim.run_probe(&bin).expect("run the picture cache probe");
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
     );
 }

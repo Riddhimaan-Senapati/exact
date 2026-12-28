@@ -68,7 +68,7 @@ fn has_manifest_refusal(diagnostics: &[PreflightDiagnostic]) -> bool {
     diagnostics.iter().any(|issue| {
         !issue.pointer.is_empty()
             || issue.code.starts_with("manifest-")
-            || issue.source_span().is_some()
+            || issue.call_span().is_some()
     })
 }
 
@@ -347,7 +347,6 @@ impl Loader<'_, '_> {
         capture_watch: bool,
         check_watch: bool,
     ) -> Vec<PreflightDiagnostic> {
-        self.cx.page_target = target.map(str::to_owned);
         let (manifest, path, mut diagnostics, bytes) = document;
         let inspected = diagnostics.len();
         let mut issues = Issues::new(&path, &mut diagnostics);
@@ -376,7 +375,7 @@ impl Loader<'_, '_> {
                 format!("Remove controls for {host}. Recording controls require a standalone iOS development build."),
             );
         }
-        if let Some(host) = target.filter(|host| *host != "ios") {
+        if let Some(host) = target.filter(|host| !matches!(*host, "ios" | "android")) {
             if manifest.json["alternate_icons"]
                 .as_array()
                 .is_some_and(|sets| !sets.is_empty())
@@ -384,7 +383,7 @@ impl Loader<'_, '_> {
                 issues.add(
                     "contract-module-target-unsupported",
                     "/alternate_icons",
-                    format!("Remove alternate_icons for {host} or build for iOS."),
+                    format!("Remove alternate_icons for {host} or build for iOS or Android."),
                 );
             }
         }
@@ -400,16 +399,6 @@ impl Loader<'_, '_> {
                 );
             }
         }
-        let surfaces = manifest.json["surfaces"].as_object();
-        if surfaces.is_some_and(|rows| !rows.is_empty())
-            && crate::preflight::selected_targets(&manifest.json, target).contains(&"windows")
-        {
-            issues.add(
-                "contract-module-target-unsupported",
-                "/surfaces",
-                "Windows does not draw app surfaces yet. Build this app for iOS, macOS, Android, Linux or the web, or leave the canvas out.",
-            );
-        }
         if let (Some("ios"), Some(parts)) = (target, manifest.json["launch"].as_array()) {
             for (index, part) in parts.iter().enumerate() {
                 let Some(name) = part.as_str() else { continue };
@@ -419,7 +408,7 @@ impl Loader<'_, '_> {
                     name,
                     format!(
                         "iOS cannot run the `{name}` launch module or read `moduleConfig.{name}`. \
-                         Remove `{name}` from `launch` in app.json for iOS."
+                         Move `{name}` from `launch` to `host.macos.launch` in app.json, which iOS does not read."
                     ),
                 );
             }
@@ -460,14 +449,29 @@ impl Loader<'_, '_> {
             names.extend(wrist.map(|watch| watch.component.clone()));
             (primary || wrist.is_none(), names)
         };
+        let entry_target = |path: &Path| {
+            if watch_key.as_deref() == Some(path) {
+                Some("watchos")
+            } else {
+                target
+            }
+        };
+        self.cx.page_target = entry_target(key).map(str::to_owned);
         let calls = src.map_or_else(EntryCalls::default, |src| {
-            self.load_for_admission(key, src, roots(key), data_module, &manifest, target)
+            self.load_for_admission(
+                key,
+                src,
+                roots(key),
+                data_module,
+                &manifest,
+                entry_target(key),
+            )
         });
         let mut other_results = Vec::new();
         let mut provider_lookups = self.cx.observed_paths.as_ref().map(|_| Vec::new());
         let mut roster_complete = self.complete();
         let mut by_platform = self.chooses_by_platform();
-        self.sources.platform = target.filter(|_| by_platform).map(str::to_owned);
+        self.sources.platform = entry_target(key).filter(|_| by_platform).map(str::to_owned);
         let mut used_elsewhere = self.packages_elsewhere(&calls);
         let mut leaves_out_calls = calls.leaves_out();
         let mut other_entries = Vec::new();
@@ -487,6 +491,10 @@ impl Loader<'_, '_> {
                     key: other_key,
                     text: src,
                 }) => {
+                    let previous = std::mem::replace(
+                        &mut self.cx.page_target,
+                        entry_target(&other_key).map(str::to_owned),
+                    );
                     let mut decl_files = std::mem::take(&mut self.declaration_files);
                     let (
                         pkgs,
@@ -499,6 +507,7 @@ impl Loader<'_, '_> {
                         platform_files,
                         elsewhere,
                     ) = {
+                        let preview = self.cx.preview.take();
                         let mut loader =
                             Loader::new(self.cx, app_root, &entry, entry.clone(), &src, &other_key);
                         std::mem::swap(&mut loader.declaration_files, &mut decl_files);
@@ -512,7 +521,7 @@ impl Loader<'_, '_> {
                             roots(&other_key),
                             Some(&app_root.join("app.ts")),
                             &manifest,
-                            target,
+                            entry_target(&other_key),
                         );
                         let complete = loader.complete();
                         let platform_files = loader.chooses_by_platform();
@@ -576,6 +585,7 @@ impl Loader<'_, '_> {
                         } else {
                             None
                         };
+                        loader.cx.preview = preview;
                         loader.declaration_files.boundary = boundary;
                         std::mem::swap(&mut loader.declaration_files, &mut decl_files);
                         (
@@ -590,6 +600,7 @@ impl Loader<'_, '_> {
                             elsewhere,
                         )
                     };
+                    self.cx.page_target = previous;
                     self.declaration_files = decl_files;
                     roster_complete &= complete;
                     by_platform |= platform_files;
@@ -654,16 +665,6 @@ impl Loader<'_, '_> {
         if let Some(host) = target.filter(|host| *host != "web") {
             if self.units.iter().any(|u| !u.file.collections().is_empty()) {
                 self.refuse_calls_beside_collection(&own, host, &mut issues);
-            } else if let ("ios" | "macos", Some(feature)) =
-                (host, manifest.rust_drawing_keys().next())
-            {
-                use exact_module_schema::local::browser;
-                let mut own = own.iter().map(|(_, package)| package);
-                if let Some(reader) = own.find(|p| {
-                    p.name == browser::PACKAGE_ID && p.operations.contains_key(browser::OPEN)
-                }) {
-                    needs_standalone(&mut issues, browser::OPEN, reader.name, host, feature);
-                }
             }
         }
         // Each loaded interface's web provider is selected once: admission
@@ -801,6 +802,10 @@ impl Loader<'_, '_> {
             .and_then(|dir| dir.strip_prefix(self.app_root).ok())
             .unwrap_or_else(|| Path::new(""))
             .to_path_buf();
+        let mut manifest = manifest;
+        if self.cx.preview.is_some() {
+            crate::previews::isolate(&mut manifest);
+        }
         self.sources.manifest = Some(manifest);
         self.sources.manifest_bytes = bytes;
         diagnostics
@@ -845,8 +850,12 @@ impl Loader<'_, '_> {
         }
         let mut imports = self.admission_scopes();
         let selected = target.and_then(|target| {
-            // The builds of a widget, a live activity and a watch app keep both arms.
-            let whole = self.reached(imports.as_ref(), false, &names).1;
+            // Widgets and live activities keep both arms. The watch has its own target.
+            let whole = if target == "watchos" {
+                BTreeSet::new()
+            } else {
+                self.reached(imports.as_ref(), false, &names).1
+            };
             self.selected_components(target, &whole, &manifest.started_actions())
         });
         // The whole program needs the declarations of every arm.
@@ -970,7 +979,7 @@ impl Loader<'_, '_> {
         calls
     }
 
-    // Match admission's reachable, unshadowed copyText calls before allocating plan names.
+    // Match admission's reachable, unshadowed copyText and copyImage calls before allocating plan names.
     pub(super) fn load_implicit_clipboard(&mut self) -> Result<(), Vec<CompileError>> {
         let imports = (self.units.len() > 1)
             .then(|| self.import_scopes())
@@ -999,12 +1008,12 @@ impl Loader<'_, '_> {
         .map_err(|(id, message)| vec![super::name_error(id, message, span)])?;
         if !matches!(resolved.origin, Origin::Pinned(_)) {
             return Err(vec![super::name_error("contract-use-declaration",
-                "`copyText` requires the SDK clipboard writer. Import the installed package's write operation to use it.".into(), span)]);
+                "`copyText` and `copyImage` require the SDK clipboard writer. Import the installed package's write operation to use it.".into(), span)]);
         }
         self.load_resolved(
             resolved,
             crate::module_targets::PackageStep::data(name, String::new()),
-            "the clipboard writer used by `copyText`",
+            "the clipboard writer used by `copyText` and `copyImage`",
             span,
         )
     }
@@ -1127,17 +1136,23 @@ impl Loader<'_, '_> {
                     .map(move |m| scoped(imports, unit, super::Kind::Call, &m.name).to_owned())
             })
             .collect();
+        let writers = ["copyText", exact_core_plan::COPY_IMAGE];
         let clipboard_aliases: BTreeSet<_> = (0..self.units.len())
-            .filter(|&unit| clipboard && self.names_module(unit, "copyText"))
+            .filter(|_| clipboard)
+            .flat_map(|unit| writers.map(|name| (unit, name)))
+            .filter(|&(unit, name)| self.names_module(unit, name))
             .collect();
         for &(unit, index) in reached {
             let loaded = &mut self.units[unit];
             let component = &mut loaded.file.components[index];
             let mut names = |unit: usize, component: &mut contract_syntax::Component| {
-                let shadowed = clipboard_aliases.contains(&unit)
-                    || component.actions.iter().any(|a| a.name == "copyText");
+                let shadowed = writers.map(|writer| {
+                    clipboard_aliases.contains(&(unit, writer))
+                        || component.actions.iter().any(|a| a.name == writer)
+                });
                 contract_syntax::scope::component_source_sites(component, |name| {
-                    writes_clipboard |= clipboard && name == "copyText" && !shadowed;
+                    let writer = writers.iter().position(|&writer| writer == name);
+                    writes_clipboard |= clipboard && writer.is_some_and(|i| !shadowed[i]);
                 })
                 .into_iter()
                 .map(move |site| source(unit, site))

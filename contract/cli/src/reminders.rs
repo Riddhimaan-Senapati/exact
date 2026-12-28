@@ -9,7 +9,7 @@ const DEFAULT: &str = "default";
 
 pub(super) fn check_manifest(file: &File, manifest: &Manifest) -> Result<(), Vec<CompileError>> {
     let mut errors = Vec::new();
-    calls(file, &mut |name, args| {
+    calls(file, &mut |name, args, _| {
         let reminds = file
             .modules
             .iter()
@@ -77,7 +77,7 @@ fn is_time(text: &str) -> bool {
 }
 
 /// The value that the call passes for an option.
-fn written<'a>(options: &'a [Expr], option: &str) -> Option<&'a Expr> {
+pub(super) fn written<'a>(options: &'a [Expr], option: &str) -> Option<&'a Expr> {
     options.iter().find_map(|arg| match arg {
         Expr::NamedArg(name, value, _) if name == option => match &**value {
             Expr::Some(value, _) => Some(&**value),
@@ -87,7 +87,7 @@ fn written<'a>(options: &'a [Expr], option: &str) -> Option<&'a Expr> {
     })
 }
 
-fn literal(value: &Expr) -> Option<(&str, Span)> {
+pub(super) fn literal(value: &Expr) -> Option<(&str, Span)> {
     match value {
         Expr::Str(text, span) => Some((text, *span)),
         Expr::Template(parts, span) => match parts.as_slice() {

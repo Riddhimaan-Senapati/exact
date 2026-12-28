@@ -373,6 +373,37 @@ fn slider_neutral_value_follows_its_bounds_and_clears_without_moving_the_thumb()
 }
 
 #[test]
+fn a_select_says_that_its_options_open_as_a_page_or_show_on_a_wheel() {
+    use exact_scene::FormControl;
+    let path = std::path::Path::new("app.contract");
+    let mut session = contract::CompileSession::new();
+    session.set_contract_overlay(
+        path,
+        r#"component App:
+  state voice = "Alto"
+  view:
+    column:
+      select bind=voice navigationPresentation="push" aria-label="Voice" testId="page":
+        option "Alto" value="Alto"
+      select bind=voice appearance="-exact-wheel" aria-label="Voice" testId="wheel":
+        option "Alto" value="Alto"
+      select bind=voice aria-label="Voice" testId="menu":
+        option "Alto" value="Alto"
+"#,
+    );
+    let checked = session.check_target(path, Some("ios"), &mut Default::default());
+    let Ok(contract::PortCompiled::Ordinary(plan, _)) = checked else {
+        panic!("the app compiles for iOS")
+    };
+    let (_, scene, ids) = mount(plan, &["page", "menu", "wheel"]);
+    let flags = |id| scene.row::<FormControl>(id).map(|row| row.0.flags);
+    assert_eq!(flags(ids[0]), Some(1 << 9));
+    assert_eq!(flags(ids[1]), None);
+    assert_eq!(flags(ids[2]), Some(1 << 10));
+    assert_eq!(scene.window_frame(ids[2]).unwrap().3, 216.);
+}
+
+#[test]
 fn slider_value_text_follows_the_page_and_clears_without_moving_the_thumb() {
     use exact_scene::{FormControl, Text};
     let plan = contract::compile(
@@ -452,6 +483,55 @@ fn a_refused_focus_change_retries_only_the_listeners_still_waiting() {
             assert_eq!(engine.run(), Verdict::Accepted);
             apply_next(&mut engine, &mut scene);
         }
+    }
+}
+
+#[cfg(exact_access_focus)]
+#[test]
+fn a_refused_frame_moves_no_accessibility_focus() {
+    use exact_engine_api::ShownInputs;
+    let plan = contract::compile(
+        r#"component App:
+  state n = 0
+  state log = ""
+  action next:
+    n = n + 1
+  action visit(within: bool):
+    log = `${log}${within ? "+" : "-"}`
+  view:
+    column:
+      column accessibilityfocuschange=visit:
+        button "Next" press=next testId="inside"
+      text log testId="log"
+      text `${n}`
+"#,
+    )
+    .unwrap();
+    let (mut engine, mut scene, ids) = mount(plan, &["inside", "log"]);
+    let identity = engine.shown_identity();
+    assert_eq!(engine.post(Event::Press { node: ids[0] }), Verdict::Queued);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    let refused = engine.take_revision().unwrap().unwrap().header;
+    let receipt = Acknowledgement::new(refused.session, refused.revision, refused.generation);
+    assert_eq!(engine.refuse(receipt), Verdict::Accepted);
+    apply_next(&mut engine, &mut scene);
+    let generation = scene.item(ids[0]).unwrap().node.generation;
+    for (revision, verdict, heard) in [
+        (refused.revision, Verdict::Dropped, ""),
+        (scene.header.revision, Verdict::Accepted, "+"),
+    ] {
+        let event = Event::Native {
+            target: Target::new(revision, ids[0], generation),
+            kind: NativeEvent::AccessibilityFocus,
+            request: 0,
+            value: "".into(),
+        };
+        assert_eq!(
+            engine.post_shown(identity, revision, generation, event),
+            Verdict::Queued
+        );
+        assert_eq!(engine.run(), verdict);
+        assert_eq!(engine.slot_by_name("log").unwrap().as_str(), Some(heard));
     }
 }
 

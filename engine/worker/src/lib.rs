@@ -81,7 +81,7 @@ pub enum WindowEvent {
     /// physical pixel (LLP 1172.002.001).
     #[cfg(exact_host_appkit)]
     PlaceLists(f64),
-    PresentedDialogs(Vec<Node>),
+    PresentedDialogs(Vec<Node>, Vec<(Node, u32)>),
 }
 enum Call<C> {
     Post(Event, Option<Arrival>),
@@ -949,7 +949,10 @@ where
         self.enqueue(Call::Window(event), admission)
     }
     pub fn set_presented_dialogs(&self, open: Vec<Node>) -> Enqueued {
-        let event = WindowEvent::PresentedDialogs(open);
+        self.present_dialogs(open, Vec::new())
+    }
+    pub fn present_dialogs(&self, open: Vec<Node>, panels: Vec<(Node, u32)>) -> Enqueued {
+        let event = WindowEvent::PresentedDialogs(open, panels);
         self.window(event, Admission::ReserveSettlement)
     }
     #[cfg(exact_host_appkit)]
@@ -1136,6 +1139,8 @@ fn publish<'a, E: Engine>(
     s.active = None;
     s.activity = Activity::Idle;
     let retry = !s.full(true) && mem::take(&mut s.waiting_to_deliver);
+    #[cfg(test)]
+    let retry = retry && s.seed != tests::Seed::LostRetry;
     let available = retry
         || !matches!(revision, Ok(None))
         || !work.is_empty()

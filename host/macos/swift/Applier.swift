@@ -276,6 +276,8 @@ extension SessionView {
     captureAppListRows(self, revision)
     let covered = macosHasRouter ? snapshot.entries.map(\.node).filter(snapshot.inert) : []
     accessibilityRoots += try snapshot.apply(revision)
+    applyMacCanonical(self, revision, snapshot)
+    defer { showMacCanonical(self) }
     // A view that changed under another page took its inert state.
     inertRoots += covered.filter { snapshot.node($0) != nil && !snapshot.inert($0) }
     // A delta can leave rows from any earlier revision in the snapshot.
@@ -450,7 +452,9 @@ extension SessionView {
       guard let node = snapshot.node(id) else { continue }
       let projected = node.kind == SceneKind.field.rawValue && isAppToolbarChromeNode(snapshot, id)
       let tier: SceneTier =
-        projected ? .nothing : routeRoots.contains(id) ? .view : snapshot.tier(node)
+        projected || macDrawsTextAlone(self, snapshot, node)
+        ? .nothing
+        : routeRoots.contains(id) || boxEdges(snapshot, id) != 0 ? .view : snapshot.tier(node)
       // A layout-only box needs a view while hidden to contain its mounted descendants.
       if tier == .nothing,
         !(node.kind == SceneKind.box.rawValue && snapshot.firstChild(id) != nil
@@ -476,6 +480,7 @@ extension SessionView {
         (view as? SceneTextView)?.backgroundTransition.active == false
           || (type(of: view) == SceneBoxView.self
             && (view as? SceneBoxView)?.backgroundTransition.active == false),
+        !macPanChanged(view, snapshot, id),
         !view.isHidden, !macScaleCollapsed(snapshot, id)
       {
         continue
@@ -756,6 +761,37 @@ extension SessionView {
       at = snapshot.parent(pid)
     }
     return self
+  }
+
+  /// Puts views at texts that had none, outside a revision.
+  func mountTexts(_ ids: [UInt32]) {
+    guard !ids.isEmpty, let snapshot, let whole = exact_snapshot_whole(snapshot.raw) else { return }
+    let revision = Revision(whole)
+    var (pool, parents, focusChanged) = (MacRetirePool(), [ObjectIdentifier: NSView](), false)
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    defer { CATransaction.commit() }
+    textMounts.nodes = textMounts.nodes.filter { snapshot.node($0) != nil }.union(ids)
+    for id in ids {
+      guard let node = snapshot.node(id) else { continue }
+      let (view, fresh) = ensureView(
+        for: id, node: node, snapshot: snapshot, pool: &pool, dirtyParentViews: &parents,
+        focusChanged: &focusChanged)
+      do {
+        _ = try configureView(
+          view, id: id, node: node, snapshot: snapshot, fonts: &updateFonts, fresh: fresh)
+      } catch { presentRefusal(String(describing: error)) }
+      let place = placement(id, in: snapshot)
+      let frame = place.grid.snapRect(place.frame, origin: place.origin, in: place.parent)
+      _ = placeMacView(view, frame, id, snapshot)
+      place.parent.addSubview(view)
+      parents[ObjectIdentifier(place.parent)] = place.parent
+    }
+    _ = reorderSubviews(in: snapshot, revision: revision, onlyParents: parents)
+    MacSwipe.applyAccessibility(self, snapshot, snapshot.all)
+    accessActions.applied(self, revision)
+    accessDetails.applied(self, revision)
+    spokenText.applied(self, revision)
   }
 
   func applyMacAutofocus(
@@ -1061,6 +1097,7 @@ extension SessionView {
       if macosHasMaterial && linkText == nil {
         applyAppMaterialOnBox(box, id, snapshot, self, closed: closedDialog)
       }
+      applyBoxEdges(box, boxEdges(snapshot, id))
       box.applyClip(snapshot.row(id, .cliprect))
     }
 
@@ -1171,14 +1208,19 @@ extension SessionView {
             macosHasMaterial && control.subviews.first.map(isAppBackdropSubview) == true
           let bezel = faceSpec?.bezel
           let drawBezel = paint == nil && !hasBackdrop && bezel != .borderless
+          let nativeDisabled = disabled && macButtonDrawsDisabled(snapshot, id)
           if drawBezel && bezel == .accent { dimBox = false }
           let stack = MacButtonStack(self, snapshot, id, faceSpec)
           let face = control.applyNativeButton(
             title: stack?.title ?? caption.title, font: font, ink: snapshot.row(owner, .textcolour),
             drawBezel: drawBezel, bezels: buttonBezels, spec: faceSpec,
-            isRtl: (node.flags & SceneFlag.layoutRtl) != 0, disabled: dim)
+            isRtl: (node.flags & SceneFlag.layoutRtl) != 0, disabled: dim || nativeDisabled)
           stack?.show(face, snapshot, &fonts)
           if stack == nil { showLanguage(face, snapshot, owner) }
+          shrinkMacTitle(face, snapshot, id)
+          macButtonEnable(face, nativeDisabled, &dimBox)
+          macButtonShape(face, snapshot, id)
+          macButtonRole(face, snapshot, id)
           tintMacButton(face, snapshot, id)
           configureMacButtonSymbol(face, caption.symbol, leading: caption.leading, snapshot, self)
         } else {
@@ -1188,6 +1230,16 @@ extension SessionView {
       if dimBox { view.alphaValue = 0.45 }
     }
     return z
+  }
+
+  func refreshDialogGates(_ root: UInt32, _ snapshot: Snapshot) {
+    var fonts = MacUpdateFonts()
+    do {
+      for id in snapshot.subtree([root]) {
+        guard let view = views[id], let node = snapshot.node(id) else { continue }
+        try configureView(view, id: id, node: node, snapshot: snapshot, fonts: &fonts)
+      }
+    } catch { presentRefusal(String(describing: error)) }
   }
 
   func refreshAllAppearances() {
@@ -1248,8 +1300,13 @@ private let axRoles: [SceneRole: MacAXRole] = [
   .complementary: axGroup("AXLandmarkComplementary"), .search: axGroup("AXLandmarkSearch"),
   .article: axGroup("AXDocumentArticle"), .note: axGroup("AXDocumentNote"),
   .tooltip: axGroup("AXUserInterfaceTooltip"), .application: axGroup("AXWebApplication"),
-  .code: axGroup("AXCodeStyleGroup"),
+  .code: axGroup("AXCodeStyleGroup"), .log: axGroup("AXApplicationLog"),
 ]
+
+/// The texts that have a view although the renderer draws them.
+struct MacTextMounts {
+  var all = false, nodes = Set<UInt32>()
+}
 
 // A whole revision resets the system faces. The window resolves custom faces separately.
 struct MacUpdateFonts {
@@ -1287,3 +1344,11 @@ struct MacUpdateFonts {
 
 // An app with a heading links the concrete overload.
 @inline(__always) private func headMacText<T>(_: T, _: Snapshot, _: UInt32) {}
+
+private func boxEdges<T>(_: T, _: UInt32) -> UInt32 { 0 }
+private func applyBoxEdges(_: some NSView, _: UInt32) {}
+
+@inline(__always) private func macButtonDrawsDisabled<T>(_: T, _: UInt32) -> Bool { false }
+@inline(__always) private func macButtonShape<T>(_: T, _: Snapshot, _: UInt32) {}
+@inline(__always) private func macButtonRole<T>(_: T, _: Snapshot, _: UInt32) {}
+@inline(__always) private func macButtonEnable<T>(_: T, _: Bool, _: inout Bool) {}

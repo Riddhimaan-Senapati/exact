@@ -125,6 +125,16 @@ fn the_page_scroller_of_the_web_is_an_ordinary_scroller() {
 }
 
 #[test]
+fn a_container_sets_the_text_wrap_of_its_paragraphs() {
+    for style in ["auto", "balance", "pretty"] {
+        let page = view(&format!(
+            "column text-wrap=\"{style}\":\n        text \"A short heading\""
+        ));
+        assert_eq!(refused(&page), "", "{style}");
+    }
+}
+
+#[test]
 fn a_list_of_each_style_is_accepted() {
     for style in ["plain", "grouped", "inset-grouped"] {
         let list = view(&format!(
@@ -134,12 +144,94 @@ fn a_list_of_each_style_is_accepted() {
     }
 }
 
+#[test]
+fn only_a_slider_takes_suggestions() {
+    let input = |attributes: &str| {
+        view(&format!(
+            "input {attributes} list=\"goals\" aria-label=\"Goal\"\n      datalist id=\"goals\":\n        option \"20\""
+        ))
+    };
+    assert_eq!(refused(&input("type=\"range\"")), "");
+    let field = "Windows does not support the property List yet.";
+    assert_eq!(refused(&input("")), field);
+}
+
 /// Each construct used to be accepted without being performed.
 /// A page that names the element it grows out of opens as usual here.
 #[test]
 fn a_page_with_a_source_is_an_ordinary_page() {
     let page = view(r#"column navigationKey="1" navigationSource="photo""#);
     assert_eq!(refused(&page), "");
+}
+
+/// Pages change at once here, so a route may say how it moves elsewhere. The rest of a dataset is
+/// refused.
+#[test]
+fn a_route_may_say_how_it_enters_and_leaves() {
+    let page = |class: &str, more: &str| {
+        plan(&format!(
+            r#"routes nav:
+  home "/":
+    more "/more"
+keyframes appear:
+  from opacity=0
+style Fades:
+  ::view-transition-new:
+    animation="appear 180ms both"
+  ::view-transition-old:
+    animation="none"
+component App:
+  view:
+    column navigationKey=`${{top(nav).id}}` navigationBack="back":
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${{e.id}}` class={class}{more}:
+          text e.name
+"#
+        ))
+    };
+    let chosen = r#"(e.name == "more" ? Fades : none)"#;
+    for class in ["Fades", chosen] {
+        assert_eq!(refused(&page(class, "")), "");
+        let more = refused(&page(class, r#" data-kind="page""#));
+        assert!(more.contains("Dataset"), "{more}");
+    }
+}
+
+#[test]
+fn a_dialog_backdrop_does_not_admit_other_data() {
+    use exact_core_plan::BindingKey;
+    use exact_schema::PropId;
+
+    let dialog = |more: &str| {
+        plan(&format!(
+            r##"component App:
+  view:
+    dialog aria-label="Edit"{more}:
+      ::backdrop:
+        background-color="#00000066"
+        backdrop-filter="blur(4px)"
+      text "Edit"
+"##
+        ))
+    };
+    assert_eq!(refused(&dialog("")), "");
+    assert!(refused(&dialog(r#" data-kind="edit""#)).contains("Dataset"));
+
+    // A saved plan may supply a second dataset after a literal backdrop.
+    let mixed = dialog(r#" id="edit" data-kind="edit""#);
+    let mut builder = exact_plan::builder::PlanBuilder::from_plan(mixed);
+    let veil = builder.constant(&exact_plan::Value::str(r#"{"exact-backdrop-color":"red"}"#));
+    let mut saved = builder.finish().unwrap();
+    let first = saved
+        .bindings
+        .to_mut()
+        .iter_mut()
+        .find(|b| b.is_prop(PropId::Id))
+        .unwrap();
+    first.id = PropId::Dataset as u16;
+    first.expr = veil;
+    let saved = Plan::decode(&saved.encode()).unwrap();
+    assert!(refused(&saved).contains("Dataset"));
 }
 
 /// An app for a Mac too asks for its sidebar only there. Windows draws the row.
@@ -176,7 +268,15 @@ fn seeded_what_the_window_does_not_perform_is_refused() {
             "`border-style-top` only as a literal `solid`, `none`",
         ),
         ("text \"a\" box-shadow=\"0 1px 2px #000\"", "`box-shadow`"),
+        (
+            r#"image "symbol:play-fill" -exact-symbol-effect="replace""#,
+            "Remove `-exact-symbol-effect`",
+        ),
         ("text \"Photo\" rotate=5", "Remove `rotate`"),
+        (
+            "row -exact-max-text-size=\"xxx-large\"",
+            "Omit `-exact-max-text-size`",
+        ),
         ("text \"a\" text-fit=\"shrink 90%\"", "Put `text-fit`"),
         (
             "button \"a\" white-space=\"nowrap\" text-fit=\"shrink 90%\"",
@@ -184,6 +284,10 @@ fn seeded_what_the_window_does_not_perform_is_refused() {
         ),
         ("text \"a\" font-family=\"Inter, serif\"", "generic font"),
         ("column overflow-y=\"auto\"", "`scroll` or a list"),
+        (
+            "input aria-label=\"Word\" -exact-smart-insert-delete=false",
+            "Omit `-exact-smart-insert-delete`",
+        ),
         ("input type=\"date\" aria-label=\"Day\"", "`date`"),
         ("column transition=\"opacity 1s\"", "`transition"),
     ] {
@@ -297,6 +401,21 @@ fn seeded_hover_press_and_links_work_inside_a_paragraph() {
 }
 
 #[test]
+fn decimal_binding_names_the_missing_blur_and_a_working_draft() {
+    let source = r#"component App:
+  state speed = 1.25
+  view:
+    input bind=speed inputmode="decimal" aria-label="Speed"
+"#;
+    let why = refused(&plan(source));
+    for word in ["`blur`", "`bind`", "decimal", "string", "`parseNumber`"] {
+        assert!(why.contains(word), "{why}");
+    }
+    let draft = plan(&source.replace("1.25", r#""1.25""#));
+    admit(&draft, &App::default()).unwrap();
+}
+
+#[test]
 fn a_drag_of_a_list_is_refused_with_what_windows_has() {
     for event in ["scrolldragstart", "scrolldragend"] {
         let why = refused(&plan(&format!(
@@ -318,6 +437,39 @@ fn a_snap_change_is_refused_with_what_windows_has() {
         why.contains("`scrollsnapchange`") && why.contains("button"),
         "{why}"
     );
+}
+
+#[test]
+fn a_pinch_is_refused_with_what_windows_has() {
+    for event in ["pinch", "pinchrelease"] {
+        let why = refused(&plan(&format!(
+            "component App:\n  state size = 1\n  action zoom(scale: number, x: number, y: number):\n    size = scale\n  view:\n    column gesture=\"pinch\" {event}=zoom:\n      text `${{size}}`\n",
+        )));
+        assert!(
+            why.contains(&format!("`{event}`")) && why.contains("buttons"),
+            "{why}"
+        );
+    }
+}
+
+#[test]
+fn local_size_classes_are_refused_with_window_breakpoints() {
+    let why = refused(&plan(
+        r#"type Box = { horizontalSizeClass: string?, verticalSizeClass: string? }
+component App
+  resource box = exactGeometry("review") as shape Box
+  view
+    column id="review"
+      text (box.horizontalSizeClass ?? "compact")
+"#,
+    ));
+    for name in [
+        "horizontalSizeClass",
+        "verticalSizeClass",
+        "exactViewport()",
+    ] {
+        assert!(why.contains(name), "{why}");
+    }
 }
 
 #[test]
@@ -773,21 +925,13 @@ fn seeded_only_json_writes_to_a_safe_address_are_accepted() {
 }
 
 #[test]
-fn changing_options_name_the_select_once_and_offer_fixed_options() {
+fn a_select_accepts_conditional_and_repeated_options() {
     let menu = |options| view(&format!("select aria-label=\"Plan\":\n        {options}"));
     assert_eq!(refused(&menu("option \"Team\"")), "");
     let changing = menu(
         "if true:\n          option \"Team\"\n        for id in [\"pro\"] key=id:\n          option id",
     );
-    let refusals = admit(&changing, &App::default()).unwrap_err();
-    assert_eq!(refusals.len(), 1, "{refusals:?}");
-    assert!(refusals[0].message.contains("select.options"));
-    assert!(refusals[0].message.contains("Use fixed options"));
-    let parent = changing.regions[0].parent.unwrap();
-    assert_eq!(
-        refusals[0].sites,
-        [exact_core_plan::AdmissionSite::Node(parent)]
-    );
+    assert_eq!(refused(&changing), "");
 }
 
 #[test]
@@ -885,12 +1029,29 @@ fn seeded_an_app_id_cannot_leave_its_folder() {
 }
 
 #[test]
-fn an_app_surface_is_refused_by_the_build() {
+#[cfg(feature = "surfaces")]
+fn a_canvas_needs_its_own_drawer() {
     let dir = tempfile::tempdir().unwrap();
     let app = r#"{"app": {"id": "a.b"}, "surfaces": {"meter": "meter_view::Meter"}}"#;
     std::fs::write(dir.path().join("app.json"), app).unwrap();
-    let why = describe(dir.path(), false).unwrap_err();
-    assert_eq!(why, "Windows does not draw app surfaces yet. Build this app for iOS, macOS, Android, Linux or the web, or leave the canvas out.");
+    let app = describe(dir.path(), false).unwrap();
+    let canvas = view(r#"canvas surface=meter() width=320 height=200 aria-label="Surface""#);
+    assert_eq!(admit(&canvas, &app).unwrap(), Runner::Standard);
+    assert!(refused(&canvas).contains("meter"));
+    let canvas = plan(
+        r#"component App:
+  state failure = ""
+  action failed(why: string):
+    failure = why
+  view:
+    column:
+      canvas surface=meter(level=1) error=failed width=32 height=20 aria-label="Meter"
+      text failure
+"#,
+    );
+    let bytes = encode(&app, &canvas, &Art::default()).unwrap();
+    let (read, _, _) = decode(&bytes, Runner::Standard).unwrap();
+    assert_eq!(read.surfaces, ["meter"]);
 }
 
 #[test]
@@ -1145,5 +1306,68 @@ fn only_an_app_with_a_stream_needs_the_streams_program() {
     assert!(
         refusals.contains("Sample rows cannot answer a stream"),
         "{refusals}"
+    );
+}
+
+#[test]
+fn field_range_in_an_action() {
+    for tag in ["textarea", "input"] {
+        let source = format!(
+            r#"component App:
+  state draft = "😀猫B"
+  action choose:
+    focus("draft")
+    setSelectionRange("draft", 2, 3)
+  view:
+    column:
+      {tag} id="draft" bind=draft aria-label="Draft"
+      button "Select word" press=choose
+"#
+        );
+        assert_eq!(
+            admit(&plan(&source), &App::default()).unwrap(),
+            Runner::Standard
+        );
+        let answer = source.replace("2, 3)", "2, 3, then=selected)\n  action selected(outcome: string, start: number, end: number):\n    draft = outcome");
+        let refusal = refused(&plan(&answer));
+        assert!(
+            refusal.contains("setSelectionRange") && refusal.contains("then="),
+            "{refusal}"
+        );
+    }
+}
+
+#[test]
+fn a_password_cannot_start_a_composition() {
+    let field = plan(
+        r#"component App:
+  state count = 0
+  action begin(value: string):
+    count = count + 1
+  view:
+    input type="password" compositionstart=begin aria-label="Secret"
+"#,
+    );
+    let message = refused(&field);
+    assert!(
+        message.contains("compositionstart") && message.contains("password"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_range_needs_a_field() {
+    let page = plan(
+        r#"component App:
+  action choose:
+    setSelectionRange("draft", 2, 3)
+  view:
+    button "Select word" press=choose
+"#,
+    );
+    let message = refused(&page);
+    assert!(
+        message.contains("setSelectionRange") && message.contains("input"),
+        "{message}"
     );
 }

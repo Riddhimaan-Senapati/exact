@@ -3,6 +3,8 @@ use exact_core_engine::HostInputs;
 use exact_core_plan::vocab::{NodeType, PropId};
 use exact_core_plan::{native_tables, StyleColumn};
 use exact_engine_api::{StyledPlatform, Viewport};
+#[cfg(any(exact_collection, not(any(target_os = "android", exact_core_product))))]
+use exact_plan::input::IntoPlan;
 use exact_plan::input::{PlanInput, PlanRef};
 #[cfg(not(exact_core_product))]
 use exact_plan::Plan;
@@ -71,6 +73,11 @@ pub fn check_colour_boot_admission(
 #[no_mangle]
 pub static EXACT_MARKDOWN: u8 = 1;
 
+/// The core engine below a collection, for code that is generic over the engine.
+pub(crate) fn core(engine: &mut CoreEngine) -> &mut CoreEngine {
+    engine
+}
+
 pub(crate) fn decode(bytes: &[u8]) -> Result<PlanInput, String> {
     decode_with_markdown(bytes, !cfg!(exact_no_markdown))
 }
@@ -106,6 +113,8 @@ fn binds_unlinked_shapes(plan: &Plan) -> bool {
     !cfg!(exact_bound_shapes) && exact_vector::lower::binds_shapes(plan)
         || !cfg!(exact_bound_dashes)
             && exact_vector::has_live_dashes(plan, exact_vector::Catalogue::Android)
+        || !cfg!(exact_vector_loops)
+            && exact_vector::has_loops(plan, exact_vector::Catalogue::Android)
 }
 
 #[cfg(not(any(exact_vectors, exact_core_product)))]
@@ -147,12 +156,14 @@ fn check_presenters(plan: &Plan) -> Result<(), String> {
         "Android video and audio handlers require --cfg exact_native --cfg exact_audio_reports"
     } else if !cfg!(exact_video_alpha) && native_tables::stacked_video(plan) {
         "alpha on a video requires --cfg exact_video_alpha"
+    } else if !cfg!(exact_video_part) && native_tables::video_parts(plan).next().is_some() {
+        "startTime and endTime require --cfg exact_video_part"
     } else if !cfg!(all(exact_canvas_images, exact_video_poster))
         && native_tables::video_poster(plan)
     {
         "poster requires --cfg exact_canvas_images --cfg exact_video_poster"
     } else if !cfg!(exact_media_seek) && exact_core_plan::uses_media_seek(plan) {
-        "fastSeek requires --cfg exact_media_seek"
+        "fastSeek and currentTime on an audio require --cfg exact_media_seek"
     } else if !cfg!(exact_video_picture) && native_tables::drives_picture(plan) {
         "picture in picture requires --cfg exact_video_picture"
     } else if !cfg!(exact_motion_transaction) && exact_core_plan::uses_motion_transaction(plan) {
@@ -184,6 +195,11 @@ fn check_presenters(plan: &Plan) -> Result<(), String> {
     {
         "user-select on a container requires --cfg exact_android_groups"
     } else if cfg!(target_os = "android")
+        && !cfg!(exact_selection_events)
+        && exact_core_plan::selection_events(plan)
+    {
+        "selectionchange requires --cfg exact_selection_events"
+    } else if cfg!(target_os = "android")
         && !cfg!(exact_context_events)
         && link::plan_uses_context_menus(plan)
     {
@@ -214,6 +230,11 @@ fn check_presenters(plan: &Plan) -> Result<(), String> {
     {
         "aria-description requires --cfg exact_native --cfg exact_advisory"
     } else if cfg!(target_os = "android")
+        && !(native && cfg!(exact_interest))
+        && exact_core_plan::interest_hints(plan)
+    {
+        "interestfor requires --cfg exact_native --cfg exact_interest"
+    } else if cfg!(target_os = "android")
         && !(native && cfg!(exact_android_shortcuts))
         && exact_core_plan::key_shortcuts(plan)
     {
@@ -228,7 +249,7 @@ fn check_presenters(plan: &Plan) -> Result<(), String> {
     ) {
         error
     } else if !(native && cfg!(exact_key_routes)) && exact_core_plan::routes_keys(plan) {
-        "a canvas or box with tabindex and keydown requires --cfg exact_native --cfg exact_key_routes"
+        "keydown, keyup or keycapture for a field, canvas or box requires --cfg exact_native --cfg exact_key_routes"
     } else if !cfg!(exact_dialogs)
         && (link::plan_uses_dialogs(plan) || link::plan_uses_route_sheets(plan))
     {
@@ -236,7 +257,7 @@ fn check_presenters(plan: &Plan) -> Result<(), String> {
     } else if !cfg!(exact_vectors) && link::plan_uses_vectors(plan) {
         "inline SVG requires --cfg exact_vectors on Android"
     } else if binds_unlinked_shapes(plan) {
-        "a bound SVG shape requires --cfg exact_bound_shapes on Android, and exact_bound_dashes for its dashes"
+        "a bound SVG shape requires --cfg exact_bound_shapes on Android, exact_bound_dashes for its dashes and exact_vector_loops for a loop"
     } else if !(native && cfg!(exact_layout_motion)) && presentation::uses_layout_motion(plan) {
         "Android layout transitions require the layout motion presenter"
     } else if cfg!(all(target_os = "android", not(exact_exit_motion)))
@@ -247,6 +268,8 @@ fn check_presenters(plan: &Plan) -> Result<(), String> {
         "Android transforms require --cfg exact_native --cfg exact_transforms"
     } else if !(native && cfg!(exact_gradients)) && link::plan_uses_gradient(plan) {
         "Android linear backgrounds require --cfg exact_native --cfg exact_gradients"
+    } else if !cfg!(exact_background_layers) && link::plan_uses_background_layers(plan) {
+        "Android radial and layered backgrounds require --cfg exact_background_layers"
     } else if !(native && cfg!(exact_field_decorations)) && exact_core_plan::field_decorations(plan)
     {
         "Android decorations require --cfg exact_native --cfg exact_field_decorations"
@@ -267,8 +290,13 @@ fn check_presenters(plan: &Plan) -> Result<(), String> {
         && link::plan_uses_focus_pairs(plan)
     {
         "An action that takes a FocusEvent requires --cfg exact_native --cfg exact_focus_pairs"
+    } else if cfg!(target_os = "android")
+        && !(native && cfg!(exact_event_facts))
+        && plan.reads_event_facts()
+    {
+        "This action reads a field of its event that requires --cfg exact_native --cfg exact_event_facts"
     } else if !(native && cfg!(exact_geometry_observers)) && link::plan_uses_resize(plan) {
-        "Android resize requires --cfg exact_native --cfg exact_geometry_observers"
+        "Android resize and truncationchange require --cfg exact_native --cfg exact_geometry_observers"
     } else if !(native && cfg!(exact_field_sizing)) && link::plan_uses_growing_textarea(plan) {
         "Android field-sizing=\"content\" requires --cfg exact_native --cfg exact_field_sizing"
     } else if cfg!(target_os = "android")
@@ -375,12 +403,47 @@ pub(crate) fn boot_in_app(
     platform: Box<dyn StyledPlatform>,
     viewport: Viewport,
     wake: impl Fn() + Send + Sync + 'static,
-) -> Result<CoreEngine, String> {
+) -> Result<crate::ActiveEngine, String> {
+    #[cfg(any(exact_collection, not(any(target_os = "android", exact_core_product))))]
+    if let Some(kept) = app.collection.get() {
+        let wake = std::sync::Arc::new(wake);
+        let answered = wake.clone();
+        return crate::collection::start(
+            app,
+            kept,
+            session_id,
+            platform,
+            viewport,
+            move || answered(),
+            move |app, platform, plan| {
+                let mut engine = from_plan(&plan.into_input(), session_id, platform, viewport)?;
+                attach(&mut engine, app, is_primary, rooted, move || wake());
+                Ok(engine)
+            },
+        );
+    }
     let mut engine = from_plan(&app.app.plan_input(), session_id, platform, viewport)?;
+    attach(&mut engine, app, is_primary, rooted, wake);
+    #[cfg(any(exact_collection, not(any(target_os = "android", exact_core_product))))]
+    let engine = crate::ActiveEngine::Core(engine);
+    Ok(engine)
+}
+
+fn attach(
+    engine: &mut CoreEngine,
+    app: &crate::window::AndroidApp,
+    is_primary: bool,
+    rooted: bool,
+    wake: impl Fn() + Send + Sync + 'static,
+) {
     engine.set_rooted(rooted);
     #[cfg(any(test, exact_android_delivery))]
     if app.release_sequence != 0 {
         engine.update_host_facts(|facts| facts.delivery.seq = app.release_sequence);
+    }
+    #[cfg(any(test, all(exact_android_delivery, exact_update_refusals)))]
+    if !app.refused().0.is_empty() {
+        engine.update_host_facts(|facts| facts.delivery.refused = app.refused().clone());
     }
     // Attaching shares the installed store with the app's other windows (LLP 1172.009 E7).
     #[cfg(any(test, exact_root_settings))]
@@ -388,7 +451,6 @@ pub(crate) fn boot_in_app(
         engine.set_root_settings(settings.clone());
     }
     engine.attach_app(app.app.clone(), is_primary, wake);
-    Ok(engine)
 }
 
 #[cfg(feature = "ibex-carrier")]
@@ -405,6 +467,8 @@ pub(crate) fn open_ibc_carrier(
             let carrier = carrier.and_then(|carrier| {
                 carrier.with_http_transport(std::sync::Arc::new(crate::app_http::NoRequests))
             });
+            #[cfg(exact_app_secrets)]
+            let carrier = carrier.and_then(crate::kept_secrets::keep);
             carrier
                 .map(|carrier| Some(carrier.with_local_arrays()))
                 .map_err(|e| format!("open_ibex_carrier: {e}"))

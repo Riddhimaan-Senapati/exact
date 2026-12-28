@@ -502,6 +502,7 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         // HTML's `cancel` when its picker is dismissed.
         "accept" => Prop(Accept),
         "multiple" => Prop(Multiple),
+        "webkitdirectory" => Prop(Webkitdirectory),
         // @ref LLP 1069.001 D1 — a range's and a date's bounds, HTML's.
         "min" => Prop(Min),
         "max" => Prop(Max),
@@ -510,6 +511,7 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         "-exact-enabled-min" => Prop(EnabledMin),
         "-exact-enabled-max" => Prop(EnabledMax),
         "list" => Prop(List),
+        "-exact-list-only" => Prop(ListOnly),
         "rows" => Prop(Rows),
         "maxlength" => Prop(Maxlength),
         "cancel" => Handler("cancel"),
@@ -521,6 +523,7 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         "blur" => Handler("blur"),
         "focusin" => Handler("focusin"),
         "accessibilityfocuschange" => Handler("accessibilityfocuschange"),
+        "truncationchange" => Handler("truncationchange"),
         "focusout" => Handler("focusout"),
         "keydown" => Handler("key"),
         "keycapture" => Handler("keycapture"),
@@ -572,6 +575,8 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         "pan" => Handler("pan"),
         "pancancel" => Handler("pancancel"),
         "panrelease" => Handler("panrelease"),
+        "pinch" => Handler("pinch"),
+        "pinchrelease" => Handler("pinchrelease"),
         "navigate" => Handler("navigate"),
         // @ref LLP 1115.000 D5.5 — the history swipe the host tracks.
         "historyswipe" => Handler("historyswipe"),
@@ -711,11 +716,13 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         "aria-actions" => Prop(AccessibilityActions),
         "aria-details" => Prop(AccessibilityDetails),
         "speak-as" => Prop(AccessibilitySpeakAs),
+        "-exact-accepts-first-click" => Prop(AcceptsFirstClick),
         "app-region" => Prop(AppRegion),
         "-exact-menu" => Prop(MenuPlacement),
         "-exact-menu-remove" => Prop(MenuRemove),
         "-exact-menu-keys" => Prop(MenuKeys),
         "-exact-return-presses" => Prop(ReturnPresses),
+        "-exact-bar-axis" => Prop(BarAxis),
         "-exact-button-role" => Prop(ButtonRole),
         "-exact-severity" => Prop(Severity),
         "aria-keyshortcuts" => Prop(AccessibilityKeyShortcuts),
@@ -730,6 +737,7 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         // HTML's attribute is `inputmode`; the kernel's prop keeps the DOM
         // property's spelling, as the schema does for every prop.
         "inputmode" => Prop(InputMode),
+        "-exact-keyboard-accessory" => Prop(KeyboardAccessory),
         "enterkeyhint" => Prop(EnterKeyHint),
         "autocomplete" => Prop(Autocomplete),
         "alt" => Prop(AccessibilityLabel),
@@ -741,12 +749,14 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         "-exact-text-axis" => Prop(TextAxis),
         "-exact-smart-dashes" => Prop(SmartDashes),
         "-exact-text-replacement" => Prop(TextReplacement),
+        "-exact-smart-insert-delete" => Prop(SmartInsertDelete),
         // The viewport meta's `viewport-fit=cover`, read from the first root
         // (LLP 1008 §9): the layout viewport becomes the whole screen and
         // `env(safe-area-inset-*)` lengths carry the insets.
         "viewport-fit" => Prop(ViewportFit),
         "tab-bar-minimize" => Prop(TabBarMinimize),
         // The status bar's text over this node's screen, from state (LLP 1105).
+        "-exact-defer-system-gestures" => Prop(DeferredGestureEdges),
         "status-bar-style" => Prop(StatusBarStyle),
         "status-bar-animation" => Prop(StatusBarAnimation),
         // The status bar and the home indicator give way to this node's screen.
@@ -1039,6 +1049,7 @@ pub fn renamed(old: &str) -> Option<&'static str> {
         "accessibilityInputLabels" | "accessibilityUserInputLabels" => "-exact-input-labels",
         "accessibilityActivationPoint" => "-exact-accessibility-activation-point",
         "accessibilityValue" => "-exact-accessibility-value",
+        "listOnly" => "-exact-list-only",
         "neutralValue" => "-exact-neutral-value",
         "enabledMin" => "-exact-enabled-min",
         "enabledMax" => "-exact-enabled-max",
@@ -1101,6 +1112,7 @@ pub fn renamed(old: &str) -> Option<&'static str> {
         }
         "-exact-press-color" | "press-color" => ":active color",
         "content-transition" => "-exact-content-transition",
+        "max-text-size" | "maximumContentSizeCategory" => "-exact-max-text-size",
         "scroll-edge-effect" => "-exact-scroll-edge-effect",
         "hover-effect" => "-exact-hover-effect",
         "smart-invert" => "-exact-smart-invert",
@@ -1420,15 +1432,17 @@ impl crate::Lowerer<'_> {
         children: &[contract_syntax::Node],
     ) -> Option<contract_syntax::Expr> {
         use contract_syntax::{BinOp, Expr, Node, TemplatePart};
-        // Texts, their emphasis and images alone, an `if` or a `for` of
-        // them included.
-        fn words(node: &Node) -> bool {
+        // Texts, their emphasis and images alone, an `if`, a `for` or a
+        // shared component of them included.
+        fn words(node: &Node, shared: &crate::components::Compiled<'_>) -> bool {
+            let all = |nodes: &[Node]| nodes.iter().all(|n| words(n, shared));
             match node {
                 Node::Element { tag, .. } => {
                     paragraph(tag) || matches!(tag.as_str(), "strong" | "em" | "image")
                 }
-                Node::Use { .. } | Node::Children { .. } => false,
-                node => node.children().all(words),
+                Node::Use { name, .. } => shared.view(name).is_some_and(all),
+                Node::Children { .. } => false,
+                node => node.children().all(|n| words(n, shared)),
             }
         }
         let has = |name: &str| attrs.iter().any(|a| a.name == name);
@@ -1438,7 +1452,7 @@ impl crate::Lowerer<'_> {
             && self.profile != crate::Profile::Terminal
             && !has("role")
             && !children.is_empty()
-            && children.iter().all(words);
+            && children.iter().all(|n| words(n, &self.components));
         if !(run || block) {
             return None;
         }

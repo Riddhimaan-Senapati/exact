@@ -458,6 +458,22 @@ fn a_right_to_left_slider_rises_to_the_left() {
     }
 }
 
+#[test]
+fn a_slider_marks_its_suggestions_below_the_rail() {
+    let below = |list: &str| {
+        let display = open(&format!(
+            "component App:\n  view:\n    column padding=10:\n      input type=\"range\" value=50{list} aria-label=\"Level\" testId=\"level\" width=224 height=40\n      datalist id=\"levels\":\n        option \"10\"\n        option \"90\"\n"
+        ));
+        let [x, y, w, h] = bounds(&display, "level");
+        // The track starts 12 pixels inside the control.
+        let at = |part: i32| x + 12 + (w - 24) * part / 100;
+        [10, 30, 90].map(|part| pixel(&display, at(part), y + h / 2 + 6))
+    };
+    let [first, between, last] = below(r#" list="levels""#);
+    assert!(first == last && first != between, "{first:x} {between:x}");
+    assert_eq!(below(""), [between; 3]);
+}
+
 /// DirectWrite places the title on Windows.
 #[cfg(not(windows))]
 #[test]
@@ -566,4 +582,65 @@ fn sole_enabled_radio_takes_an_arrow_only_to_select_itself() {
     assert_eq!(display.host.presented().unwrap().scrollers[0].offset, 0.);
     key(&mut display, "ArrowDown");
     assert!(display.host.presented().unwrap().scrollers[0].offset > 0.);
+}
+
+#[test]
+fn a_reopened_select_tracks_the_bound_value_and_only_accepts_live_choices() {
+    let mut display = open(
+        r#"component App:
+  state deck = "b"
+  state decks = ["a", "b"]
+  action reorder:
+    decks = ["b", "c"]
+  action replace:
+    decks = ["d", "e"]
+  view:
+    column:
+      select bind=deck aria-label="Deck" testId="deck":
+        for d in decks key=d:
+          option d value=d
+      button "Reorder" press=reorder testId="reorder"
+      button "Replace" press=replace testId="replace"
+      text deck
+"#,
+    );
+    let watch = read(&mut display);
+    let tree = watch.tree();
+    let id = tree
+        .items
+        .iter()
+        .find(|e| e.kind == Kind::Choice)
+        .unwrap()
+        .id;
+    let reopen = |display: &mut Display<Standard>| {
+        click(display, "deck");
+        assert_eq!(display.host.take_opened(), Some(id.node));
+        display.host.choices(id.node).unwrap()
+    };
+    let first = reopen(&mut display);
+    assert_eq!(first.selected, Some(1));
+    click(&mut display, "reorder");
+    let next = reopen(&mut display);
+    assert_eq!(next.selected, Some(0));
+    assert_eq!(next.options[1].title, "c");
+    click(&mut display, "replace");
+    let last = reopen(&mut display);
+    assert_eq!(last.selected, None);
+    assert_eq!(last.options[0].title, "d");
+    let choose = |display: &mut Display<Standard>, action: Action| {
+        let message = display.targets().act(id, action);
+        display.deliver(message, |frame, _| Ok(frame)).unwrap();
+        show(display);
+        said(&watch)
+    };
+    assert_eq!(
+        choose(&mut display, Action::Choose(next.options[1].clone())),
+        "b"
+    );
+    key(&mut display, "ArrowDown");
+    assert_eq!(said(&watch), "d");
+    assert_eq!(
+        choose(&mut display, Action::Choose(last.options[1].clone())),
+        "e"
+    );
 }

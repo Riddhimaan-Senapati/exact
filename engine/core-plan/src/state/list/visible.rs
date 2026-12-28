@@ -29,6 +29,18 @@ fn cut(clip: &mut Edges, [x, y]: [f64; 2], [left, top, right, bottom]: Edges) {
     ];
 }
 
+impl List {
+    /// The keys of the mounted rows that the list still has.
+    pub(in crate::state) fn mounted_keys(&self) -> impl Iterator<Item = &Value> {
+        self.mounted
+            .iter()
+            .filter_map(|mounted| match mounted.child {
+                Child::Row(row) => Some(&self.get_row(row)?.key),
+                Child::Space(..) => None,
+            })
+    }
+}
+
 impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     /// Whether the rows of a list wait to be measured. Its reading stays until they are.
     pub(in crate::state) fn rows_unsettled(&self, id: SlotId) -> bool {
@@ -105,7 +117,13 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         }
         let (offset, _) = self.window_position(id)?;
         let offset = crate::vocab::float::floor(offset / UNIT + 0.5) * UNIT;
-        let [left, top, right, bottom] = self.list_clip(id, document, travel)?;
+        let mut clip = self.list_clip(id, document, travel)?;
+        // The window counts along `y`, so a horizontal list has its sides turned.
+        let across = list.options.across();
+        if across {
+            clip = [clip[1], clip[0], clip[3], clip[2]];
+        }
+        let [left, top, right, bottom] = clip;
         let (mut keys, mut lo, mut hi) = (Vec::new(), f64::NEG_INFINITY, f64::INFINITY);
         for mounted in list.mounted.iter() {
             let (Child::Row(row), Some(slot)) = (mounted.child, mounted.slot) else {
@@ -117,6 +135,11 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             }
             let [x, y, width, height] =
                 [bounds.x, bounds.y, bounds.width, bounds.height].map(|n| f64::from(n) * UNIT);
+            let [x, y, width, height] = if across {
+                [y, x, height, width]
+            } else {
+                [x, y, width, height]
+            };
             let across = (right.min(x + width) - left.max(x)).max(0.) / width;
             let down = |at: f64| (bottom.min(y - at + height) - top.max(y - at)).max(0.) / height;
             let share = across * down(offset);

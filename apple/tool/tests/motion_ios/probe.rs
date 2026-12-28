@@ -1192,6 +1192,7 @@ func runProbe() {{
   {axis_scale_checks}
   checkContrastBackground(session, snap, r4ElapsedOpBgWire)
   checkNamedChild(session, snap)
+  checkSharedBackground(session, snap)
 
 {timeline_checks}
   // Clean detach releases host and removes all active ghosts.
@@ -1264,6 +1265,10 @@ MainActor.assumeIsolated {{ runProbe() }}
                 .to_str()
                 .unwrap(),
             repo_root()
+                .join("apple/motion/ViewTimeline.swift")
+                .to_str()
+                .unwrap(),
+            repo_root()
                 .join("apple/motion/DragTimeline.swift")
                 .to_str()
                 .unwrap(),
@@ -1271,6 +1276,7 @@ MainActor.assumeIsolated {{ runProbe() }}
             shadow_exit.to_str().unwrap(),
             shadows.to_str().unwrap(),
             motion_keyframes.to_str().unwrap(),
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../motion/SharedPress.swift"),
             repo_root()
                 .join("apple/motion/GroupedMotion.swift")
                 .to_str()

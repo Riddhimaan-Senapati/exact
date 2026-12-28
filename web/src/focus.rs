@@ -1,6 +1,6 @@
 //! Focus uses the same site and row identities as the DOM projection.
 use crate::control::Inert;
-use crate::control_emission::choose;
+use crate::control_emission::{choose, optional};
 use crate::events::Template;
 use crate::{expr, plan::Plan, projection::props};
 use exact_kernel_style::PropId;
@@ -92,6 +92,10 @@ pub(crate) fn validate(
         return Ok(());
     }
     let origin = from.map_or_else(Vec::new, |site| row_sites(plan, site));
+    // The acting row breaks ties between mounted copies after the action commits.
+    if command == "focus" && !origin.is_empty() {
+        return Ok(());
+    }
     let mut nearest = 0;
     let mut same_row_mounted = 0usize;
     let mut mounted = 0usize;
@@ -130,7 +134,8 @@ pub(crate) fn row(plan: &Plan, site: usize) -> String {
         return String::new();
     }
     let node = plan.node(exact_plan::NodesId(site as u32));
-    if !plan.repeated(node.arm) {
+    let copied = plan.facts.mounted_refs && plan.facts.dialog_row_ids.borrow().contains_key(&site);
+    if !plan.repeated(node.arm) && !copied {
         return String::new();
     }
     let alias = props::idref::repeated_id(plan, site)
@@ -190,7 +195,7 @@ pub(crate) fn targets(covers: bool) -> &'static str {
     choose(
         covers,
         "commandTargets(group,key)",
-        "focusRowTargets(group.rows,key)||group.nodes",
+        "focusRowTargets(group.rows,key,group.nodes)||group.nodes",
     )
 }
 
@@ -200,9 +205,11 @@ pub(crate) fn language(covers: bool) -> String {
 }
 
 pub(crate) fn runtime(
+    plan: &Plan,
     development: bool,
     select_text: bool,
     reveal: bool,
+    reveal_end: bool,
     geometry: bool,
     metrics: bool,
     target_action: bool,
@@ -218,8 +225,18 @@ pub(crate) fn runtime(
         "return warnFocus(id,nodes.size?'ambiguous':'inert');",
         "return warnFocus(id,'ambiguous');",
     );
+    // An inert scroller in view can still move, and then its events report where it is.
+    let check_inert = optional(metrics, || match &pages {
+        Some(pages) => format!("(!includeInert||parent.matches('{}'))&&", pages.covered),
+        None => "!includeInert&&".into(),
+    });
     let (args, check_aria, action) =
         match (geometry || metrics, select_text || reveal || target_action) {
+            (true, _) if metrics => (
+                ",apply,includeAriaHidden,includeInert",
+                "!includeAriaHidden&&",
+                APPLY,
+            ),
             (true, _) => (",apply,includeAriaHidden", "!includeAriaHidden&&", APPLY),
             (_, true) => (",apply", "", APPLY),
             _ => ("", "", ""),
@@ -228,6 +245,16 @@ pub(crate) fn runtime(
     let missing = "const outside=r.ownerDocument.getElementById(id);return warnFocus(id,outside&&!r.contains(outside)?'outside the mount':'missing');";
     let mut target =
         crate::routes::select_template(include_str!("focus-target.js"), "covered", covers);
+    let keyed = plan.regions.iter().any(|row| row.kind == RegionKind::Each);
+    target = crate::routes::select_template(&target, "keyed", keyed);
+    if keyed {
+        let blocked = if covers || crate::plan::has_prop(plan.bindings.iter(), PropId::Inert) {
+            inert.blocks("node")
+        } else {
+            "false".into()
+        };
+        target = target.replace("ROW_BLOCKED", &blocked);
+    }
     target = crate::routes::select_template(&target, "focus-claim", claims);
     if let Some(pages) = pages {
         target = target
@@ -247,6 +274,7 @@ pub(crate) fn runtime(
             ("targets", targets),
             ("target-arg", args),
             ("check-aria", check_aria),
+            ("check-inert", &check_inert),
             ("target-action", action),
             ("focus-missing", refusal(missing)),
             ("focus-ambiguous", refusal(ambiguous)),
@@ -258,7 +286,13 @@ pub(crate) fn runtime(
         ],
     )?;
     script.push_if(geometry, include_str!("geometry.js"));
-    script.push_if(reveal, "function revealById([id,block,inline,behavior],key){focusById(id,key,node=>node.scrollIntoView({block:block??undefined,inline:inline??undefined,behavior:behavior??undefined}));}\n");
+    let reveals = "function revealById([id,block,inline,behavior],key){focusById(id,key,node=>node.scrollIntoView({block:block??undefined,inline:inline??undefined,behavior:behavior??undefined}));}\n";
+    script.push_if(reveal && !reveal_end, reveals);
+    if reveal && reveal_end {
+        let begins =
+            "node=>beginReveal(()=>revealAims(node,block??'start',inline??'nearest'))||node.";
+        script.push_str(&reveals.replace("node=>node.", begins));
+    }
     if select_text {
         let claim = choose(claims, "r._claim=true;", "");
         script.push_str(&format!(

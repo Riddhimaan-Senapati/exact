@@ -3,6 +3,7 @@ use crate::control_emission::{choose, optional, select};
 use crate::events::{reach::EdgeMargin, Template};
 use crate::plan::{descendants, first_prop, first_style, literal_string, scalar_literal, Plan};
 use exact_core_engine::{DevStyleSnapshot, SsrCollection};
+use exact_core_plan::lists;
 use exact_kernel_style::{Dimension, NodeType, PropId, RowValue, StyleId, StyleProps, StyleValue};
 use exact_plan::{
     BindingKind, BindingsRow, EventKind, NodesId, NodesRow, Opcode, RegionKind, Value,
@@ -29,6 +30,8 @@ pub(crate) struct Window {
     project_sections: bool,
     pub port: Option<f64>,
     pub document: bool,
+    /// The rows follow each other from left to right.
+    pub across: bool,
     pub measured: bool,
     padded: bool,
     pub pins: bool,
@@ -43,6 +46,8 @@ pub(crate) struct Window {
     patch_items: bool,
     /// A command can scroll smoothly to a row across rows of unknown height.
     glides: bool,
+    /// A command can build an item before the strip scrolls to it.
+    goals: bool,
     fragment_children: bool,
     pub edge_margin: bool,
     margin: Option<EdgeMargin>,
@@ -51,6 +56,8 @@ pub(crate) struct Window {
     pub recycle: bool,
     pub item_only_key: bool,
     images: bool,
+    /// The page around the list can be covered while the window scrolls another one.
+    covered: bool,
     pub row_root: usize,
 }
 
@@ -101,6 +108,7 @@ impl Window {
         let mixed = |fact: fn(&Window) -> bool| windows(plan).values().any(|w| !fact(w));
         for (selected, property) in [
             (self.padded, ",windowPadded:true"),
+            (self.across, ",windowAcross:true"),
             (
                 self.document && mixed(|w| w.document),
                 ",windowDocument:true",
@@ -244,12 +252,14 @@ fn admit(plan: &Plan, id: NodesId, node: &NodesRow) -> Option<Window> {
         allows(n, PositionType, &["static", "relative"])
             && !any_style(n, &[Top, Right, Bottom, Left, Transform])
     };
+    let across = node.node_type == NodeType::List as u8 && lists::runs_across(plan, id);
     (node.node_type == NodeType::List as u8
         && matches!(prop(node, PropId::Virtualized), Some(Value::Bool(true)))
-        && allows(node, Display, &["block"])
+        && (across || allows(node, Display, &["block"]))
         && plan.nodes_at(Some(id), node.arm).next().is_none()
         && in_flow(node)
-        && !any_style(node, &[RowGap, ScrollSnapType]))
+        && (across || !has_style(node, RowGap))
+        && !has_style(node, ScrollSnapType))
     .then_some(())?;
     let mut regions = plan.regions_at(Some(id), node.arm);
     let (_, region) = regions.next()?;
@@ -289,24 +299,37 @@ fn admit(plan: &Plan, id: NodesId, node: &NodesRow) -> Option<Window> {
     let spills = kind != Some(Image)
         && has_style(&row, MaxHeight)
         && !one_of(&row, OverflowY, &["hidden", "clip", "auto", "scroll"]);
+    let fits = if across {
+        fits_across(plan, node, &row)
+            && ![MarginLeft, MarginRight, MarginInlineStart, MarginInlineEnd]
+                .into_iter()
+                .any(overlaps)
+    } else {
+        !spills
+            && pixels(MinHeight)
+            && pixels(MaxHeight)
+            && (variable || pixels(Height))
+            && ![MarginTop, MarginBottom].into_iter().any(overlaps)
+    };
     (plan.regions_at(None, Some(arm)).next().is_none()
         && (passive || matches!(tag.as_str(), "a" | "button"))
         && in_flow(&row)
-        && !spills
-        && pixels(MinHeight)
-        && pixels(MaxHeight)
-        && (variable || pixels(Height))
-        && ![MarginTop, MarginBottom].into_iter().any(overlaps)
+        && fits
         && allows(&row, Display, &["block", "flex", "grid"]))
     .then_some(())?;
     // The platform button bezel can impose its own minimum height.
     let plain = passive || one_of(&row, Appearance, &["none"]);
     let edges = [PaddingTop, PaddingBottom, BorderWidthTop, BorderWidthBottom];
-    let fixed = style(&row, Height)
-        .and_then(fixed_pixels)
-        .filter(|_| plain && !any_style(&row, &edges) && !any_style(&row, &other));
-    allows(node, OverflowY, &["auto", "scroll"]).then_some(())?;
-    let port = style(node, Height).and_then(fixed_pixels);
+    let (size, overflow, padding, estimated) = if across {
+        (Width, OverflowX, PaddingLeft, PropId::EstimatedItemWidth)
+    } else {
+        (Height, OverflowY, PaddingTop, PropId::EstimatedItemHeight)
+    };
+    let declared = style(&row, size).and_then(fixed_pixels);
+    let fixed = declared
+        .filter(|_| !across && plain && !any_style(&row, &edges) && !any_style(&row, &other));
+    allows(node, overflow, &["auto", "scroll"]).then_some(())?;
+    let port = style(node, size).and_then(fixed_pixels);
     let content = ["none", "auto", "min-content", "max-content", "fit-content"];
     // The page measures a height it cannot know here.
     let bounded = !allows(node, Height, &content) || !allows(node, MaxHeight, &content);
@@ -314,7 +337,8 @@ fn admit(plan: &Plan, id: NodesId, node: &NodesRow) -> Option<Window> {
         && matches!(style(node, MinHeight), Some(Value::Number(0.0)));
     let document = !bounded && !flex_port;
     // Document ports already account for padding via the rail bounding rect.
-    let padded = !document && has_style(node, PaddingTop);
+    let padded =
+        !document && (has_style(node, padding) || across && has_style(node, PaddingInlineStart));
     if document {
         (one_of(node, Display, &["block"])
             && one_of(node, MaxHeight, &["none"])
@@ -324,6 +348,10 @@ fn admit(plan: &Plan, id: NodesId, node: &NodesRow) -> Option<Window> {
             // A constrained ancestor can shrink the auto-overflow list into its own port.
             let owner = plan.node(site);
             let kind = NodeType::from_wire(owner.node_type);
+            // The window scrolls this box. Its own admission checks the boxes around it.
+            if crate::page_scroll::scrolls(plan, site) {
+                break;
+            }
             (!matches!(kind, Some(NodeType::ScrollView | NodeType::List))
                 && in_flow(&owner)
                 && !any_style(&owner, &[OverflowY, OverflowX])
@@ -334,10 +362,10 @@ fn admit(plan: &Plan, id: NodesId, node: &NodesRow) -> Option<Window> {
         }
     }
     let keep = first_prop(plan, node, PropId::KeepMounted).map(|b| b.expr);
-    let (pitch, estimate) = match fixed {
+    let (pitch, estimate) = match fixed.or(declared.filter(|_| across)) {
         Some(n) => (n, None),
         None => {
-            let estimate = first_prop(plan, node, PropId::EstimatedItemHeight).map(|b| b.expr);
+            let estimate = first_prop(plan, node, estimated).map(|b| b.expr);
             match estimate.and_then(|expr| scalar_literal(plan, expr)) {
                 Some(value) => (positive(value)?, None),
                 None => (32.0, estimate),
@@ -416,14 +444,20 @@ fn admit(plan: &Plan, id: NodesId, node: &NodesRow) -> Option<Window> {
     // Section margins collapse in ordinary flow. An absolute slot already
     // includes the preceding section's full bottom margin in its measured height.
     let (section_spacing, section_gap) = if sectioned {
-        // Contract proves each margin is a fixed length across rows and modes.
+        // Contract checks the section margins. Its footer can still depend on layout or mode.
         let top = fixed_margin(plan, &crate::mode::style(plan, &row, MarginTop)?)?;
         if let Some((bare, bottom)) = chosen_bottom {
             // The stylesheet collapses the chosen margin with the next section's top.
             (Some((0., top)), Some(SectionGap { top, bare, bottom }))
         } else {
-            let bottom = crate::mode::style(plan, &row, MarginBottom)?;
-            let inset = top.min(fixed_margin(plan, &bottom)?);
+            // The browser collapses a permanent footer's margin through its section
+            // inside the slot. Only the part of the next top beyond both margins remains.
+            let bottom = fixed_margin(plan, &crate::mode::style(plan, &row, MarginBottom)?)?;
+            let footer = plan
+                .nodes_at(Some(NodesId(root as u32)), Some(arm))
+                .find_map(|(site, node)| footer_margin(plan, NodesId(site as u32), &node))
+                .unwrap_or(0.);
+            let inset = top.min(bottom.max(footer));
             (Some((top - inset, inset)), None)
         }
     } else {
@@ -445,10 +479,12 @@ fn admit(plan: &Plan, id: NodesId, node: &NodesRow) -> Option<Window> {
             && prop(node, PropId::AccessibilityRole).is_none(),
         port,
         document,
+        across,
         measured: fixed.is_none(),
         glides: fixed.is_none()
             && (crate::commands::selected(plan).smooth_seek
                 || crate::commands::selected(plan).seek && scrolls_smoothly(plan)),
+        goals: across && crate::commands::selected(plan).seek,
         padded,
         keep,
         estimate,
@@ -467,8 +503,41 @@ fn admit(plan: &Plan, id: NodesId, node: &NodesRow) -> Option<Window> {
         recycle,
         item_only_key,
         images: lazy && (image(&row, 0) || descendants(plan, parent, row.arm, 0, &image)),
+        covered: document && crate::page_scroll::selected(plan) && crate::routes::layered(plan),
         row_root: root,
     })
+}
+
+/// Whether a slot that fits one item draws it as the row that holds them all would.
+fn fits_across(plan: &Plan, list: &NodesRow, item: &NodesRow) -> bool {
+    use StyleId::*;
+    let all = |node: &NodesRow, ids: &[StyleId], test: &dyn Fn(&BindingsRow) -> bool| {
+        crate::plan::bindings(plan, node)
+            .filter(|b| b.kind == BindingKind::Style && ids.iter().any(|&id| b.id == id as u16))
+            .all(|b| test(&b))
+    };
+    // Items share a baseline, and a slot knows only its own.
+    let side = |b: &BindingsRow| {
+        literal_string(plan, b.expr).is_some_and(|side| !side.contains("baseline"))
+    };
+    let points = |b: &BindingsRow| !lists::names_share(plan, b);
+    // An automatic margin takes the space that the items leave.
+    let held = |b: &BindingsRow| !lists::spells(plan, b, "auto");
+    let margins = [MarginLeft, MarginRight, MarginInlineStart, MarginInlineEnd];
+    let sizes = [
+        Width,
+        MinWidth,
+        MaxWidth,
+        PaddingLeft,
+        PaddingRight,
+        PaddingInlineStart,
+        PaddingInlineEnd,
+    ];
+    all(list, &[AlignItems], &side)
+        && all(item, &[AlignSelf], &side)
+        && all(item, &sizes, &points)
+        && all(item, &margins, &|b| points(b) && held(b))
+        && all(item, &[FlexGrow, FlexBasis], &|_| false)
 }
 
 fn margin_length(plan: &Plan, binding: &BindingsRow, value: &Value) -> Option<f64> {
@@ -481,6 +550,29 @@ fn margin_length(plan: &Plan, binding: &BindingsRow, value: &Value) -> Option<f6
 
 fn fixed_margin(plan: &Plan, binding: &BindingsRow) -> Option<f64> {
     margin_length(plan, binding, &scalar_literal(plan, binding.expr)?)
+}
+
+/// The rail uses one inset for every row and every mode the footer can take.
+fn footer_margin(plan: &Plan, site: NodesId, node: &NodesRow) -> Option<f64> {
+    let binding = exact_core_plan::lists::section_footer_margin(plan, node)?;
+    let value = scalar_literal(plan, binding.expr)?;
+    if let Value::Number(_) = value {
+        return positive(value);
+    }
+    let mut margin = None;
+    for tuple in crate::mode::control_tuples(plan, site) {
+        let (style, _) = crate::mode::read(plan, &binding, &value, tuple).ok()?;
+        let Dimension::Points(px) = style.margin_bottom else {
+            return None;
+        };
+        if px <= 0.
+            || style.relative.get(StyleId::MarginBottom).is_some()
+            || *margin.get_or_insert(px) != px
+        {
+            return None;
+        }
+    }
+    margin.map(f64::from)
 }
 
 /// The margins around a section whose footer chooses the one below it.
@@ -539,6 +631,43 @@ fn can_pin(plan: &Plan, node: &NodesRow) -> bool {
 
 pub(crate) fn visit_list(plan: &Plan, id: NodesId) -> bool {
     crate::resource::outlet_key(plan).is_some() && crate::resource::navigation_shell(plan, id)
+}
+
+/// Every vertical word of the window's script, for the axis of the list at hand.
+const ACROSS: &[(&str, &str)] = &[
+    ("({port})=>port.scrollHeight", "(state,port=state.port)=>port.scrollHeight"),
+    ("port.scrollTop", "port[state.at]"),
+    ("port.scrollHeight", "port[state.extent]"),
+    ("port.clientHeight", "port[state.page]"),
+    ("scrollTo({top:", "scrollTo({[state.edge]:"),
+    ("rail.style.height", "rail.style[state.size]"),
+    ("state={rail,", "state={...row.windowAcross?{across:true,at:'scrollLeft',page:'clientWidth',extent:'scrollWidth',size:'width',edge:'left',far:'right'}:{at:'scrollTop',page:'clientHeight',extent:'scrollHeight',size:'height',edge:'top',far:'bottom'},gap:0,rail,"),
+    ("overflow-anchor:none;flex:none'", "overflow-anchor:none;flex:none'+(row.windowAcross?';align-self:stretch;align-items:inherit':'')"),
+    ("windowSlotStyle(", "windowSlotStyle(state,"),
+    ("'position:absolute;inset-inline:0;top:'", "(state.across?'position:absolute;display:flex;align-items:inherit;inset-block:0;width:max-content;left:':'position:absolute;inset-inline:0;top:')"),
+    ("getComputedStyle(node).paddingTop", "getComputedStyle(node)[state.across?'paddingLeft':'paddingTop']"),
+    // The width of a vertical list decides the heights of its rows, and the height of a strip the
+    // widths of its items.
+    ("contentRect:{width:next,height}} of entries){", "contentRect:box} of entries){const next=box[state.across?'height':'width'],height=box[state.size];"),
+    // A section that sheds its footer is in a vertical list, and has no slot there.
+    ("pending.set(key,height-shed", "pending.set(key,-shed+height"),
+    ("pending.set(key,height", "pending.set(key,!height&&state.across&&!slot.firstElementChild.getClientRects().length?null:height"),
+    ("state.offsetAt=i=>i*pitch", "state.offsetAt=i=>i*pitch-(i&&i>=rows.length?state.gap:0)"),
+    ("useVisit();state.reuse", "useVisit();if(heights.gap)pitch=state.pitch+=state.gap=heights.gap;state.reuse"),
+    ("if(state.nextPitch&&pitch!==state.nextPitch){pitch=state.pitch=state.nextPitch;", "const gap=state.across?parseFloat(getComputedStyle(node).columnGap)||0:0,wide=state.nextPitch+gap;let spaced=false;if(gap!==state.gap||pitch!==wide){spaced=!invalid&&pitch===state.nextPitch+state.gap;state.gap=gap;pitch=state.pitch=wide;"),
+    // Home and End scroll no strip.
+    ("if(port===node&&'onscrollend'", "if(!state.across&&port===node&&'onscrollend'"),
+    ("!/^(ArrowUp|ArrowDown|PageUp|PageDown|Home|End| )$/.test", "!(state.across?/^Arrow(Left|Right)$/:/^(ArrowUp|ArrowDown|PageUp|PageDown|Home|End| )$/).test"),
+    ("node.getBoundingClientRect().top+node.clientTop", "node.getBoundingClientRect()[state.edge]+(state.across?node.clientLeft:node.clientTop)"),
+    ("!rect?.height||rect.top>=bottom||rect.bottom<=top", "!rect?.[state.size]||rect[state.edge]>=bottom||rect[state.far]<=top"),
+    ("within=top-rect.top", "within=top-rect[state.edge]"),
+];
+
+/// The script for a page with a strip, which can hold vertical lists too.
+pub(crate) fn turned(source: String, across: bool) -> String {
+    let turn = |source: String, (from, to): &(&str, &str)| source.replace(from, to);
+    let table = if across { ACROSS } else { &[] };
+    table.iter().fold(source, turn)
 }
 
 fn windows<'a>(plan: &'a Plan) -> &'a BTreeMap<usize, Window> {
@@ -685,12 +814,22 @@ pub(crate) fn glides(plan: &Plan) -> bool {
     windows(plan).values().any(|w| w.glides)
 }
 
+pub(crate) fn across(plan: &Plan) -> bool {
+    windows(plan).values().any(|w| w.across)
+}
+
 pub(crate) fn padded(plan: &Plan) -> bool {
     windows(plan).values().any(|w| w.padded)
 }
 
 pub(crate) fn holds_end(plan: &Plan) -> bool {
     windows(plan).values().any(|w| w.hold != 0)
+}
+
+/// The lists that the window scrolls.
+pub(crate) fn document_lists<'a>(plan: &'a Plan) -> impl Iterator<Item = NodesRow> + 'a {
+    let lists = windows(plan).iter().filter(|(_, window)| window.document);
+    lists.map(|(&site, _)| plan.node(NodesId(site as u32)))
 }
 
 pub(crate) fn enabled(plan: &Plan) -> bool {
@@ -835,9 +974,10 @@ window_flags! {
     measured_document => window.measured && window.document,
     measured_element => window.measured && !window.document,
     padded => window.padded,
+    pub across => window.across,
     pins => window.pins,
     keep => window.keep.is_some(),
-    resize_pitch => window.estimate.is_some(),
+    resize_pitch => window.estimate.is_some() || window.across,
     unpinned => !window.pins,
     pub measured_reach => (window.start || window.end) && window.measured,
     pub measured_end => window.end && window.measured,
@@ -850,8 +990,10 @@ window_flags! {
     literal_items => !window.patch_items,
     row_content => window.row_content(),
     glides => window.glides,
+    goals => window.goals,
     fragment_children => window.fragment_children,
     images => window.images,
+    covered => window.covered,
     no_images => !window.images,
     pub edge_margin => window.edge_margin,
     no_edge_margin => !window.edge_margin,
@@ -1015,7 +1157,7 @@ pub(crate) fn runtime(
     after_scroll: bool,
     adoption: Adoption,
     retained: bool,
-    intersection: bool,
+    (intersection, held): (bool, bool),
     (scoped, qualified_keys, scoped_ids): (bool, bool, bool),
 ) -> Result<String, String> {
     let kept = keep_heights && selection.estimated;
@@ -1023,7 +1165,7 @@ pub(crate) fn runtime(
     let staged = publication.is_some_and(|a| a.window);
     let either_port = selection.document && selection.element;
     let either_extent = selection.proven && selection.estimated;
-    let pinned = selection.pins || selection.edge_margin;
+    let pinned = selection.pins || selection.edge_margin || selection.goals;
     let images = selection.images && selection.lazy;
     let mut source = String::from(include_str!("list-window.js"));
     // A slot that the first script made or adopted has a key. Its published item can be stale.
@@ -1066,9 +1208,11 @@ pub(crate) fn runtime(
     let source = select(
         &source,
         &[
+            ("lazy-items", selection.lazy),
             ("widgets", selection.widgets),
             ("section-gaps", selection.section_gaps),
             ("sections", selection.sections),
+            ("held-rows", held),
             ("section-roles", selection.project_sections),
             ("work", development),
             ("glides", selection.glides),
@@ -1098,6 +1242,7 @@ pub(crate) fn runtime(
             ("row-content", selection.row_content),
             ("pages", selection.page_items_indexed.is_some()),
             ("discovers", !development && selection.lazy),
+            ("covered", selection.covered),
             ("document-port", selection.document),
             ("either-port", either_port),
             ("document-kept-port", selection.measured_document),
@@ -1142,11 +1287,15 @@ pub(crate) fn runtime(
             ("margin", selection.edge_margin),
             ("pins", selection.pins),
             ("pinned", pinned),
-            ("enters", selection.edge_margin || selection.keep),
+            (
+                "enters",
+                selection.edge_margin || selection.keep || selection.goals,
+            ),
             (
                 "leads",
-                selection.keep || selection.start && selection.edge_margin,
+                selection.keep || selection.goals || selection.start && selection.edge_margin,
             ),
+            ("goals", selection.goals),
             ("start", selection.start),
             // A retained key must move inside the last index unless the list grows.
             // Remember the transition here; two accepted turns can precede one band.
@@ -1158,6 +1307,9 @@ pub(crate) fn runtime(
             // Until the reader moves or edits the list, measurements respect a pixel-only restore.
             ("recorded", record_scroll),
             ("window-kept", kept),
+            ("across", selection.across),
+            ("sized", selection.sections || selection.across),
+            ("reuses", kept || selection.across),
             // A measured end distinguishes retreat from forward travel. The rail's
             // gesture owner only reads whether scrolling is active.
             // Back can restore a position without a scroll event. Until the first event,
@@ -1167,6 +1319,7 @@ pub(crate) fn runtime(
             ("scroll-events", selection.estimated || selection.scroll),
         ],
     );
+    let source = turned(source, selection.across);
     if development {
         return Ok(source);
     }

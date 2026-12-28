@@ -18,6 +18,7 @@ use std::collections::BTreeSet;
 
 mod borders;
 mod byte_bound;
+mod calls;
 mod clock;
 mod container;
 mod contrast;
@@ -27,8 +28,11 @@ pub(crate) mod first_page;
 mod fixed_beside;
 mod geometry;
 mod header_bar;
+mod idle_button;
 mod launch;
 pub(crate) mod line_height;
+mod live_page;
+mod lowest_param;
 mod miswiring;
 pub(crate) mod names;
 mod navigation_back;
@@ -39,11 +43,13 @@ mod required_header;
 pub(crate) mod roles;
 mod root_replace;
 mod routeless_header;
+mod row_motion;
 mod rows;
 mod saved_size;
 mod screens;
 mod scroll_bound;
 mod shared_then;
+mod shared_twice;
 mod signed_out_answer;
 mod sounds;
 mod stale_answer;
@@ -57,7 +63,8 @@ mod transform_drag;
 mod unheard_failure;
 pub(crate) mod visits;
 mod width;
-pub(crate) use width::{horizontal_flex, rows};
+use required_header::Spot;
+pub(crate) use width::horizontal_flex;
 
 /// At most this many warnings from one compile, and then a line that counts the rest. A blank
 /// SF Symbol's uses, `forma-unreachable` and colours that stay one scheme follow, each site
@@ -107,6 +114,7 @@ pub(crate) fn with_text_styles(
 ) -> Vec<LowerError> {
     let root = &checked.expanded.root;
     let controlled = roles::controlled(&root.view);
+    let outlet = contract_syntax::inline::routes::declared_router(checked.file).is_some();
     let ios = crate::icons::concerns_ios(cx);
     if ios {
         routeless_header::check(checked, &mut out);
@@ -114,12 +122,23 @@ pub(crate) fn with_text_styles(
     // Track the navigation root (the outermost `navigationKey`) and its `navigationBack`.
     crate::menu_rows::notes(&root.view, &mut out);
     crate::symbols::tints(&root.view, checked.file, lowered, &mut out);
-    let mut stack: Vec<(&Node, bool, Option<&str>)> =
-        root.view.iter().rev().map(|n| (n, false, None)).collect();
+    let mut stack: Vec<_> = root
+        .view
+        .iter()
+        .enumerate()
+        .rev()
+        .map(|(index, node)| {
+            let spot = if index == 0 { Spot::Root } else { Spot::Deeper };
+            (node, false, None, spot)
+        })
+        .collect();
     let (mut seen, mut platform) = (BTreeSet::new(), Vec::new());
     let mut symbols = crate::symbols::Seen::new();
     let mut transform_drag = false;
-    while let Some((node, in_root, back)) = stack.pop() {
+    let calls = calls::Calls::new(checked.file, &checked.expanded);
+    let mut nested = roles::NestedButtons::new(&calls);
+    while let Some((node, in_root, back, spot)) = stack.pop() {
+        out.extend(nested.check(node));
         match node {
             Node::Element {
                 tag,
@@ -140,12 +159,15 @@ pub(crate) fn with_text_styles(
                 }
                 let variant = image.and_then(|source| crate::symbols::variant(source, attrs));
                 out.extend(variant.filter(|_| fresh));
-                out.extend(roles::button(tag, children).filter(|_| fresh));
                 out.extend(roles::dialog_role(tag, attrs, span).filter(|_| fresh));
                 out.extend(roles::level_without_heading(tag, attrs).filter(|_| fresh));
                 out.extend(roles::keys(attrs, children, span, &controlled).filter(|_| fresh));
                 if fresh {
                     line_height::multiplier(attrs, &mut out);
+                }
+                // Inlined props can change clipping. distinct_errors merges repeated warnings.
+                if crate::tags::paragraph(tag) {
+                    out.extend(visible_ellipsis(attrs, &checked.file.styles));
                 }
                 transform_drag |= has(attrs, "transformDragFor");
                 let keyed = has(attrs, "navigationKey");
@@ -159,7 +181,13 @@ pub(crate) fn with_text_styles(
                     miswiring::navigation_keys(attrs, children, declared, fresh, &mut out);
                 }
                 miswiring::navigation_split(tag, attrs, keyed, keyed && !in_root, fresh, &mut out);
-                let route = in_root && keyed && !has(attrs, "navigationBack");
+                let has_back = has(attrs, "navigationBack");
+                let screen = keyed && !has_back;
+                let route = in_root && screen;
+                // Hiding the navigation bar leaves the bottom toolbar available (LLP 1123).
+                if ios && (spot == Spot::Screen || spot == Spot::Child && screen) {
+                    header_bar::toolbar_order(children, &checked.file.styles, &mut out);
+                }
                 // A route that says it has no bar (LLP 1115.000 D5.2) draws its header as written.
                 let no_bar = literal(attrs, "navigationBar") == Some("none");
                 if ios && route && !no_bar {
@@ -184,17 +212,30 @@ pub(crate) fn with_text_styles(
                     back
                 };
                 let next_in_root = in_root || keyed;
-                stack.extend(children.iter().rev().map(|n| (n, next_in_root, next_back)));
+                // An outlet supplies the root key. A manual stack can put only navigationBack on main.
+                let root = has_back || spot == Spot::Root && (keyed || outlet);
+                let next = spot.element(root, attrs);
+                stack.extend(
+                    children
+                        .iter()
+                        .rev()
+                        .map(|n| (n, next_in_root, next_back, next)),
+                );
             }
             other => {
+                let next = spot
+                    .block(other, spot == Spot::Root)
+                    .unwrap_or(Spot::Deeper);
                 for list in other.child_lists().rev() {
-                    stack.extend(list.iter().rev().map(|n| (n, in_root, back)));
+                    stack.extend(list.iter().rev().map(|n| (n, in_root, back, next)));
                 }
             }
         }
     }
     crate::symbols::in_data(cx, checked.file, &mut platform, &mut symbols, &mut out);
     (checked.file.styles.iter()).for_each(|s| line_height::multiplier(&s.attrs, &mut out));
+    crate::labelled_by::repeated(&checked.expanded, &mut out);
+    idle_button::check(&root.view, &mut BTreeSet::new(), &mut out);
     out.extend(screens::screen_by_state(checked));
     // A `replace` the router refuses on a root route's screen, a `select` after a push.
     out.extend(root_replace::router(checked));
@@ -228,17 +269,23 @@ pub(crate) fn with_text_styles(
     // @ref LLP 1240.002 D4 — gating a `keep` resource on `!pending(r)` / `r is Ok` hides commit 0.
     launch::keep_gated_by_pending(root, &mut out);
     stale_answer::check(checked, &mut out);
+    if cx.named_host != Some("web") {
+        live_page::check(checked, &mut out);
+    }
     signed_out_answer::check(checked, &mut out);
     first_page::check(checked, &mut out);
     saved_size::check(checked, &mut out);
+    row_motion::check(&root.view, &checked.file.styles, &mut out);
     unheard_failure::check(checked, &mut out);
     byte_bound::check(checked, &mut out);
     shared_then::check(checked, &mut out);
+    shared_twice::check(&root.view, &checked.file.styles, &mut out);
+    lowest_param::check(checked, &mut out);
     let styles = width::StyleIndex::new(&checked.file.styles);
-    width::width_padding(&root.view, &styles, &mut out);
+    width::width_padding(&root.view, &styles, &calls, &mut out);
     scroll_bound::scroll_grows(&root.view, &checked.file.styles, &mut out);
     container::flex_on_block(&root.view, &checked.file.styles, &mut out);
-    width::text_px_width(&root.view, &styles, lowered, &mut out);
+    width::text_px_width(&root.view, &styles, &calls, lowered, &mut out);
     svg::use_foreign_object(&root.view, &mut out);
     borders::check(&root.view, &checked.file.styles, &mut out);
     if cx.ios_target {
@@ -269,7 +316,6 @@ pub(crate) fn with_text_styles(
     out.extend(platform);
     crate::control_roles::unreachable(cx, &root.view, &checked.file.styles, &mut out);
     crate::style_hosts::undrawn(cx, &root.view, &checked.file.styles, &mut out);
-    crate::style_hosts::wrapped_text_fit(cx, &root.view, &checked.file.styles, &mut out);
     one_scheme(
         root,
         &checked.file.styles,
@@ -295,6 +341,52 @@ struct Tokens {
 
 fn has(attrs: &[Attr], name: &str) -> bool {
     attrs.iter().any(|a| a.name == name)
+}
+
+fn visible_ellipsis(attrs: &[Attr], styles: &[StyleDecl]) -> Option<LowerError> {
+    let own = attrs.iter().rfind(|a| a.name == "text-overflow");
+    let class = attrs.iter().find(|a| a.name == "class");
+    let site = own.or(class)?;
+    let folded = class.map(|a| contract_syntax::class::fold_expr(&a.value));
+    for branch in crate::control_roles::Rows::classes(folded.iter(), styles) {
+        let rows = branch.into_iter().chain(attrs);
+        let last = |name: &str| rows.clone().rfind(|a| a.name == name);
+        let may_be = |name, words: &[&str]| {
+            last(name).is_some_and(|a| {
+                style_leaves(a)
+                    .into_iter()
+                    .any(|v| matches!(v, Expr::Str(s, _) if words.contains(&s.trim())))
+            })
+        };
+        if !may_be("text-overflow", &["ellipsis"]) || !may_be("white-space", &["nowrap", "pre"]) {
+            continue;
+        }
+        // A positive clamp supplies overflow:hidden unless an explicit row overrides it.
+        let clamped = last("line-clamp").is_some_and(|a| {
+            style_leaves(a).into_iter().all(|v| match v {
+                Expr::Str(s, _) => s.trim().parse::<u32>().is_ok_and(|n| n > 0),
+                _ => v.numeric_literal().is_some_and(|n| n > 0.),
+            })
+        });
+        if crate::overflow::Overflow::may_show_x(rows, clamped) {
+            return Some(LowerError {
+                id: "lower-visible-ellipsis",
+                message: r#"With visible overflow, the web lets the line run past the box even when a native label shows an ellipsis. For `text-overflow="ellipsis"`, add overflow="hidden" to this element."#.into(),
+                span: site.span,
+            });
+        }
+    }
+    None
+}
+
+fn style_leaves(a: &Attr) -> Vec<&Expr> {
+    let mut leaves = Vec::new();
+    crate::theme::leaves(
+        crate::values::style_input(&a.value),
+        &mut Vec::new(),
+        &mut leaves,
+    );
+    leaves
 }
 
 fn styled_attrs(tag: &str, attrs: &[Attr], styles: &[StyleDecl]) -> Option<Vec<Attr>> {
@@ -500,7 +592,8 @@ impl Paints {
             | StyleId::BorderColorRight
             | StyleId::BorderColorBottom
             | StyleId::BorderColorLeft
-            | StyleId::ColumnRuleColor => Some(Paints::Line),
+            | StyleId::ColumnRuleColor
+            | StyleId::TextDecorationColor => Some(Paints::Line),
             StyleId::AccentColor | StyleId::TintColor => Some(Paints::Accent),
             _ => None,
         })

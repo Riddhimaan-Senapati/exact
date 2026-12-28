@@ -18,6 +18,7 @@ pub(super) struct Configuration {
     pub(super) images: bool,
     pub(super) clock: bool,
     pub(super) localized: bool,
+    pub(super) wall_clock: bool,
     pub(super) page: bool,
     pub(super) activities: bool,
     pub(super) system_spacing: bool,
@@ -30,10 +31,15 @@ pub(super) struct Configuration {
     pub(super) access_options: bool,
     pub(super) access_focus: bool,
     pub(super) press_detail: bool,
+    pub(super) layout_pan: bool,
+    pub(super) apple_backdrop: bool,
+    pub(super) modal_panels: bool,
     pub(super) popover_side: bool,
     pub(super) popover_anchor: bool,
     pub(super) background_layers: bool,
     pub(super) text_language: bool,
+    pub(super) box_edges: bool,
+    pub(super) text_size_limit: bool,
     pub(super) field_events: bool,
     pub(super) secure_field: bool,
     pub(super) field_change: bool,
@@ -46,6 +52,8 @@ pub(super) struct Configuration {
     pub(super) status_announcements: bool,
     pub(super) authored_inert: bool,
     pub(super) prompt_fields: bool,
+    /// The app's data crate answers its resources too.
+    pub(super) live_queries: bool,
 }
 
 impl Configuration {
@@ -110,10 +118,15 @@ impl Configuration {
         Self {
             images: crate::selection::native(plan, "Image"),
             press_detail,
+            layout_pan: resident || exact_core_plan::presentation::conditional_pan(plan),
+            apple_backdrop: scene_headers::holds_backdrops(plan, resident),
+            modal_panels: resident || crate::selection::modal_panels(plan),
             popover_side: resident || crate::selection::popover_side(plan),
             popover_anchor: resident || crate::selection::popover_anchor(plan),
             background_layers: resident || crate::selection::background_layers(plan),
             text_language: resident || exact_core_plan::text_language(plan),
+            box_edges: resident || crate::selection::box_edges(plan),
+            text_size_limit: resident || exact_core_plan::text_size_limit(plan),
             field_events,
             secure_field: crate::selection::secure_field_text(plan),
             field_change,
@@ -128,6 +141,7 @@ impl Configuration {
             prompt_fields: crate::selection::prompt_fields(plan),
             clock: crate::selection::clock(plan),
             localized: exact_origin_state::time::reads_region(plan),
+            wall_clock: crate::selection::reads_wall_clock(plan),
             page: resident || exact_core_plan::host_facts::reads_window_visibility(plan),
             activities: !resident && exact_core_plan::uses_activities(plan),
             system_spacing: exact_core_plan::needs_system_spacing(plan),
@@ -136,13 +150,14 @@ impl Configuration {
             app_upload: false,
             app_download: false,
             app_secrets: false,
+            live_queries: false,
             button_hints: crate::selection::control_hints(plan),
             access_options: exact_core_plan::access_options(plan),
             access_focus,
         }
     }
 
-    fn for_host(plan: &exact_plan::Plan, host: Host) -> Self {
+    pub(super) fn for_host(plan: &exact_plan::Plan, host: Host) -> Self {
         let mut config = Self::for_plan(plan, matches!(host, Host::Resident(_)));
         config.activities &= matches!(
             host,
@@ -151,10 +166,12 @@ impl Configuration {
                 ..
             }
         );
+        // The resident session sets its clock itself.
+        config.wall_clock &= matches!(host, Host::Standalone { .. });
         config
     }
 
-    fn rust_flags(mut self, host: Host, development: bool) -> String {
+    pub(super) fn rust_flags(mut self, host: Host, development: bool) -> String {
         if let Host::Standalone {
             app_http,
             app_upload,
@@ -203,18 +220,19 @@ pub(super) fn prepare(
     app: &Path,
     out: &Path,
     options: Options,
-    drawers: Vec<String>,
+    selected: crate::selection::CanvasSelection,
     host: Host,
-    has_undrawn: bool,
     plan: &exact_plan::Plan,
+    queries: Option<&queries::Selection>,
 ) -> Result<CanvasProduct> {
     let Options {
         simulator,
         development,
         ..
     } = options;
-    let configuration = Configuration::for_host(plan, host);
-    let shim = Shim::write(app, out, host, has_undrawn)?;
+    let mut configuration = Configuration::for_host(plan, host);
+    configuration.live_queries = queries.is_some();
+    let shim = Shim::write(app, out, host, selected.has_undrawn, queries)?;
     let target = catalogue::target(simulator);
     let flags = configuration.rust_flags(host, development);
     // The hourly guard owns one compiler directory per row. Outside the tier,
@@ -246,10 +264,6 @@ pub(super) fn prepare(
     )?;
     push_own_std(&mut args, target, development);
     push_quick(&mut args, development && simulator);
-    // The Canvas product unwinds, so that a panic of the app's drawer does not end the app.
-    for arg in args.iter_mut().filter(|arg| **arg == catalogue::OWN_STD[1]) {
-        arg.push_str("panic-unwind");
-    }
     let cargo = shim.cargo(&target_dir, &mut args)?;
     let output = catalogue::run_recipe_command(&shim.data, cargo, "cargo", &args)?;
     let archive = out.join("libexact_canvas_product.a");
@@ -259,23 +273,31 @@ pub(super) fn prepare(
         archive,
         rust_flags: flags,
         rust_features: shim.features.join(" "),
-        drawers,
+        drawers: selected.drawers,
         configuration,
         fixture: contract::Manifest::read(app)?.id == "org.exact.resident-canvas",
     })
 }
 
-/// The generated package that links an app's data crate into the Canvas product.
-struct Shim {
-    manifest: PathBuf,
-    features: &'static [&'static str],
-    data: PathBuf,
-    inputs: Inputs,
+/// A generated package that links an app's data crate into an Apple product.
+pub(super) struct Shim {
+    pub(super) manifest: PathBuf,
+    pub(super) features: &'static [&'static str],
+    pub(super) data: PathBuf,
+    pub(super) inputs: Inputs,
 }
 
 impl Shim {
-    fn write(app: &Path, out: &Path, host: Host, has_undrawn: bool) -> Result<Self> {
-        let (data, package, source) = exact_engine_carrier::drawing_module(app)?;
+    /// The one crate that registers what `data/` exports: its drawer and, with `queries`, its
+    /// data source. Each runs on its own worker of the session.
+    fn write(
+        app: &Path,
+        out: &Path,
+        host: Host,
+        has_undrawn: bool,
+        queries: Option<&queries::Selection>,
+    ) -> Result<Self> {
+        let (data, package, source) = queries::drawing_module(app, queries)?;
         let shim = out.join("canvas-link");
         fs::create_dir_all(&shim)?;
         let session_features: &[_] = match host {
@@ -320,8 +342,9 @@ pub unsafe extern "C" fn exact_host_canvas_session(
         measure, links, scale, (wake, signal, release), {has_undrawn},
     )
 }}
-"#,
-                exact_engine_carrier::construct(&source)
+{}"#,
+                exact_engine_carrier::construct(&source),
+                queries.map(queries::open).unwrap_or_default()
             ),
         )?;
         Ok(Self {
@@ -333,12 +356,15 @@ pub unsafe extern "C" fn exact_host_canvas_session(
     }
 
     /// Cargo for `args` where the app's configuration applies, with the lock written.
-    fn cargo(&self, target_dir: &Path, args: &mut Vec<String>) -> Result<Command> {
+    pub(super) fn cargo(&self, target_dir: &Path, args: &mut Vec<String>) -> Result<Command> {
         let shim = self
             .manifest
             .parent()
-            .ok_or("canvas manifest needs a folder")?;
+            .ok_or("generated manifest needs a folder")?;
         self.inputs.lock(shim, target_dir)?;
+        for arg in args.iter_mut().filter(|arg| **arg == catalogue::OWN_STD[1]) {
+            arg.push_str("panic-unwind");
+        }
         args.extend(self.inputs.options());
         let flags = self.join_flags(shim, args)?;
         let mut rustc = tool_command("rustc");
@@ -386,7 +412,12 @@ pub unsafe extern "C" fn exact_host_canvas_session(
                 flags.extend(build.rustflags);
                 kept.pop();
             } else if arg == recipe {
-                kept.push(profiles.to_str().ok_or("canvas path is not UTF-8")?.into());
+                kept.push(
+                    profiles
+                        .to_str()
+                        .ok_or("generated path is not UTF-8")?
+                        .into(),
+                );
             } else {
                 kept.push(arg);
             }
@@ -397,7 +428,7 @@ pub unsafe extern "C" fn exact_host_canvas_session(
 }
 
 /// Cargo also runs in the app's folder, so name the file by its whole path.
-fn release_config() -> String {
+pub(super) fn release_config() -> String {
     root().join(catalogue::RELEASE_CONFIG).display().to_string()
 }
 
@@ -441,7 +472,7 @@ impl Options {
         target: &str,
     ) -> Result<std::process::Command> {
         let kind = ResidentKind::for_plan(&plan.encode(), true)?;
-        let shim = Shim::write(app, out, Host::Resident(kind), false)?;
+        let shim = Shim::write(app, out, Host::Resident(kind), false, None)?;
         let flags =
             Configuration::for_plan(plan, true).rust_flags(Host::Resident(kind), self.development);
         let mut args = cargo_args(&["build"], target, target_dir, &shim.manifest, &flags)?;
@@ -457,15 +488,29 @@ pub fn typecheck_caltrain_canvas_inputs(compiler: &Path) -> Result<()> {
 }
 
 fn typecheck_caltrain(app: &Path, compiler: &Path) -> Result<()> {
-    let (plan, map) = contract::compile_path_mapped(&app.join("app.contract"))
-        .map_err(|error| Failure::Internal(format!("Caltrain fixture: {error}")))?;
+    let compiled = contract::compile_path_ported_for_target(&app.join("app.contract"), "ios")
+        .map_err(|errors| {
+            let errors: Vec<_> = errors.iter().map(ToString::to_string).collect();
+            Failure::Internal(format!("Caltrain fixture: {}", errors.join("\n")))
+        })?;
+    let contract::PortCompiled::Ordinary(plan, map) = compiled else {
+        return Err(Failure::Internal(
+            "Caltrain fixture: expected one ordinary plan".into(),
+        ));
+    };
     let (canvas, _) = resident::admit(&plan, &map, app, app, Some(compiler), false)?;
     let kind = ResidentKind::for_plan(&plan.encode(), !canvas.drawers.is_empty())?;
     let configuration = Configuration::for_plan(&plan, true);
     reject_if!(!kind.draws() || !configuration.clock =>
         "Caltrain type-check requires its Canvas field and deadline selection".into());
     let compiler = &std::path::absolute(compiler)?;
-    let shim = Shim::write(app, compiler, Host::Resident(kind), canvas.has_undrawn)?;
+    let shim = Shim::write(
+        app,
+        compiler,
+        Host::Resident(kind),
+        canvas.has_undrawn,
+        None,
+    )?;
     let clockless = Configuration {
         clock: false,
         ..configuration

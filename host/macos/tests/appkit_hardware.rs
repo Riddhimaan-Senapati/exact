@@ -33,6 +33,15 @@ fn run_with_probe_and_script(
     probe_path: &Path,
     script: Option<&str>,
 ) -> serde_json::Value {
+    run_with_probe_and_options(exec, probe_path, script, &[])
+}
+
+fn run_with_probe_and_options(
+    exec: &Path,
+    probe_path: &Path,
+    script: Option<&str>,
+    more: &[&str],
+) -> serde_json::Value {
     let _ = fs::remove_file(probe_path);
     let mut cmd = Command::new(exec);
     cmd.args([
@@ -41,6 +50,7 @@ fn run_with_probe_and_script(
         probe_path.to_str().unwrap(),
         "--exact-exit-after-probe",
     ]);
+    cmd.args(more);
     if let Some(s) = script {
         cmd.args(["--exact-script", s]);
     }
@@ -516,6 +526,18 @@ fn build_window_fixture(
     if name == "TextExport" {
         links = export::isolated_panel(&links, &root);
     }
+    if name == "ListSheetReturn" {
+        // Let the host mount the authored editors. Supply only the plain paste action.
+        let source = fs::read_to_string(&links).unwrap();
+        let area = "typealias MacAreaView = SceneTextAreaView";
+        assert!(source.contains(area));
+        links = root.join("Links.swift");
+        fs::write(
+            &links,
+            source.replace(area, "typealias MacAreaView = SheetEditor"),
+        )
+        .unwrap();
+    }
     if name == "ListProtocol" && selected.worker_engine {
         // Hold admission at the worker boundary until the test delivers the capacity wake.
         let source = fs::read_to_string(&links).unwrap();
@@ -610,7 +632,19 @@ private let macSendSplitWidth = ";
         (selected.video_picture, "MacVideoPicture"),
         (selected.video_reports, "MacVideoReports"),
     ] {
-        if enabled {
+        if name == "ListScrollDrag" && file == "Scroll" {
+            let source = fs::read_to_string(host.join("Scroll.swift")).unwrap();
+            let scroll = root.join("Scroll.swift");
+            fs::write(
+                &scroll,
+                source.replace(
+                    "SceneScrollView: NSScrollView",
+                    "SceneScrollView: ReplayScrollView",
+                ),
+            )
+            .unwrap();
+            compile.arg(scroll);
+        } else if enabled {
             compile.arg(host.join(format!("{file}.swift")));
         }
     }
@@ -667,8 +701,9 @@ private let macSendSplitWidth = ";
         "ListFileDrop" | "Paste" | "PasteDirect" => Some("-lLocalReader"),
         "Activation" => Some("-lLocalAsker"),
         "Streams" => Some("-lLocalDeck"),
+        "Pads" => Some("-lLocalGamepad"),
         "Definitions" => Some("-lExactDictionary"),
-        "Pasteboard" | "Article" => Some("-lExactClipboard"),
+        "Pasteboard" | "Article" | "Copied" => Some("-lExactClipboard"),
         _ => None,
     } {
         compile
@@ -697,6 +732,10 @@ private let macSendSplitWidth = ";
     }
     if selected.archive_plan.clipboard_writer {
         mail::clipboard::link_named_board(&mut compile, &ws, &work, &root);
+    } else if selected.archive_plan.clipboard_html {
+        compile
+            .arg("-I")
+            .arg(ws.join("modules/packages/clipboard/swift/include"));
     }
     if selected.webview {
         compile.arg(ws.join("modules/packages/webview/swift/ExactWebView.swift"));
@@ -707,6 +746,17 @@ private let macSendSplitWidth = ";
     }
     if selected.vector_dashes {
         compile.arg(ws.join("apple/vectors/swift/VectorDashes.swift"));
+    }
+    if selected.canonical {
+        compile.args([host.join("Canonical.swift"), host.join("DrawnTexts.swift")]);
+        compile.args([
+            ws.join("apple/canonical/Pages.swift"),
+            work.join("canonical.o"),
+        ]);
+        compile.arg("-I").arg(ws.join("canonical/apple/include"));
+        for framework in ["Metal", "MetalPerformanceShaders", "Accelerate"] {
+            compile.args(["-framework", framework]);
+        }
     }
     let core = if selected.tier2 {
         "rust-core-tier2"

@@ -5,7 +5,7 @@ use exact_core_plan::{native_tables::NativeTables, StyleColumn};
 use exact_engine_api::{ScrollMeasurement, ScrollMotion};
 use exact_scene::Snapshot;
 
-fn open(source: &str) -> Host {
+pub(crate) fn open(source: &str) -> Host {
     let viewport = Viewport {
         width: 320.,
         height: 640.,
@@ -59,7 +59,11 @@ fn scroll(host: &mut Host, offset: f64) {
 
 /// The report of a host's scroll view, whose range its bars extend.
 fn scroll_within(host: &mut Host, offset: f64, maximum: f64) {
-    let node = host.node("s");
+    report_clip(host, "s", offset, maximum);
+}
+
+fn report_clip(host: &mut Host, list: &str, offset: f64, maximum: f64) {
+    let node = host.node(list);
     let value = format!("{offset}/{maximum}").into_bytes();
     let header = host.scene.header;
     let record = exact_scene::Observation {
@@ -128,6 +132,22 @@ fn scroll_metrics_count_like_a_browser() {
     let mut host = metrics("s", &row("scroll", "overflow=\"auto\""));
     scroll_within(&mut host, 20., 120.);
     assert_eq!(read(&mut host), "20,0 320x50 200x50");
+    // Android sends the offset alone.
+    scroll(&mut host, 50.);
+    assert_eq!(read(&mut host), "50,0 320x50 200x50");
+    let mut host = metrics("s", &row("scroll", "overflow=\"auto\" direction=\"rtl\""));
+    assert_eq!(read(&mut host), "0,0 320x50 200x50");
+    scroll(&mut host, 100.);
+    assert_eq!(read(&mut host), "-20,0 320x50 200x50");
+    scroll(&mut host, 0.);
+    assert_eq!(read(&mut host), "-120,0 320x50 200x50");
+    let mut host = metrics(
+        "s",
+        &row("scroll", "overflow=\"auto\" flex-direction=\"row\"")
+            .replace("width=320 height=50", "width=100 height=320"),
+    );
+    scroll(&mut host, 30.);
+    assert_eq!(read(&mut host), "0,30 200x320 200x50");
     let rtl = "overflow-x=\"auto\" overflow-y=\"hidden\" direction=\"rtl\"";
     let mut host = metrics("s", &row("scroll", rtl));
     assert_eq!(read(&mut host), "0,0 320x50 200x50");
@@ -146,6 +166,43 @@ fn scroll_metrics_count_like_a_browser() {
     assert_eq!(read(&mut host), "none");
     let mut host = metrics("absent", tall);
     assert_eq!(read(&mut host), "none");
+}
+
+/// A `scroll` or `scrollend` action does not change what a scroller answers, and it hears the
+/// same numbers. AppKit sends the axis that `ScrollExtent::report_axis` names instead.
+#[cfg(not(exact_host_appkit))]
+#[test]
+fn an_observed_scroller_reports_the_way_its_content_overflows() {
+    let open = |style: &str| {
+        open(&format!(
+            r#"component App:
+  state seen = ""
+  state heard = ""
+  action moved(x: number, y: number, e: ScrollEvent):
+    heard = `${{x}},${{y}} ${{e.scrollWidth}}x${{e.scrollHeight}} ${{e.clientWidth}}x${{e.clientHeight}}`
+  action look:
+    seen = (match scrollMetrics("s") {{ case some(m) => `${{m.scrollLeft}},${{m.scrollTop}} ${{m.scrollWidth}}x${{m.scrollHeight}} ${{m.clientWidth}}x${{m.clientHeight}}`, case none => "none" }})
+  view:
+    column width=200:
+      button "Look" testId="look" press=look
+      scroll id="s" testId="s" height=50 overflow="auto" {style}:
+        column width=320 height=50 flex-shrink=0
+"#
+        ))
+    };
+    for (direction, start, moved) in [("ltr", 0., "50,0"), ("rtl", 120., "-70,0")] {
+        let mut host = open(&format!("direction=\"{direction}\" scroll=moved"));
+        let node = host.node("s");
+        assert!(host.engine.reports_scroll_x(node));
+        assert_eq!(read(&mut host), "0,0 320x50 200x50");
+        scroll_within(&mut host, 50., 120.);
+        let moved = format!("{moved} 320x50 200x50");
+        let heard = host.engine.slot_by_name("heard").and_then(Value::as_str);
+        assert_eq!(heard, Some(&*moved));
+        assert_eq!(read(&mut host), moved);
+        scroll_within(&mut host, start, 120.);
+        assert_eq!(read(&mut host), "0,0 320x50 200x50");
+    }
 }
 
 #[test]
@@ -288,4 +345,81 @@ fn a_range_is_read_from_the_field_that_shows_the_id() {
     for wrong in ["back", "below", "box"] {
         assert_eq!(press(&mut host, wrong), (none(), vec![]), "{wrong}");
     }
+}
+
+#[cfg(all(exact_native, exact_host_appkit))]
+#[test]
+fn a_late_clip_report_keeps_the_requested_row_mounted_until_publication() {
+    let mut host = open(
+        r#"component App
+  state last = 0
+  action moved(x: number, y: number)
+    last = y
+  action center
+    scrollIntoView("inbox", 33, block="center")
+  view
+    column
+      button "Center" testId="center" press=center
+      list id="inbox" testId="s" listStyle="none" virtualized=true width=320 height=200 estimated-item-height=40 scroll=moved
+        for i in range(100) key=i
+          view height=40 testId=`row-${i}`
+            text `Row ${i}`
+"#,
+    );
+    scroll_within(&mut host, 2468., 3800.);
+    host.apply(&Op::Present);
+    assert_eq!(host.apply(&Op::Press("center")), "(Queued, Accepted)");
+    // The worker drains both inputs before it can publish the new window.
+    scroll_within(&mut host, 2428., 3800.);
+    assert_eq!(
+        host.engine.slot_by_name("last"),
+        Some(&Value::Number(2428.))
+    );
+    host.apply(&Op::Take);
+    let ack = host.last.take().unwrap();
+    let commands = host.engine.take_frame_reveals(ack);
+    let [HostCommand::Reveal(node, RevealPosition::Align { block: 1, .. })] = commands.as_slice()
+    else {
+        panic!("missing center command: {commands:?}");
+    };
+    let row = host.node("row-33");
+    assert_eq!(host.scene.parent(row), Some(*node));
+    assert_eq!(host.engine.acknowledge(ack), Verdict::Accepted);
+    scroll_within(&mut host, 1240., 3800.);
+    assert_eq!(
+        host.engine.slot_by_name("last"),
+        Some(&Value::Number(1240.))
+    );
+    scroll_within(&mut host, 3600., 3800.);
+    host.apply(&Op::Present);
+    host.node("row-90");
+}
+
+#[cfg(all(exact_native, exact_host_appkit))]
+#[test]
+fn a_reveal_holds_prefetch_only_for_its_own_list() {
+    let mut host = open(
+        r#"component App
+  action jump
+    scrollIntoView("inbox", 33)
+  view
+    column
+      button "Jump" testId="jump" press=jump
+      list id="inbox" testId="inbox" listStyle="none" virtualized=true width=320 height=200 estimated-item-height=40
+        for i in range(100) key=i
+          view height=40 testId=`inbox-${i}`
+            text `Row ${i}`
+      list testId="archive" listStyle="none" virtualized=true width=320 height=200 estimated-item-height=40
+        for i in range(100) key=i
+          view height=40 testId=`archive-${i}`
+            text `Row ${i}`
+"#,
+    );
+    assert_eq!(host.apply(&Op::Press("jump")), "(Queued, Accepted)");
+    for list in ["inbox", "archive"] {
+        report_clip(&mut host, list, 3600., 3800.);
+    }
+    host.apply(&Op::Present);
+    host.node("inbox-33");
+    host.node("archive-90");
 }

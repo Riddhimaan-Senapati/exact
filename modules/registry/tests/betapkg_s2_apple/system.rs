@@ -6,9 +6,9 @@ pub const PROBES: &[Probe] = &[
         dir: "media",
         slices: &["video"],
         swift: "media-video.swift",
-        support: &[],
+        support: &["VideoDevices.swift"],
         rust_core: None,
-        checks: 46,
+        checks: 84,
     },
     Probe {
         name: "media-limit",
@@ -44,7 +44,7 @@ pub const PROBES: &[Probe] = &[
         swift: "notifications.swift",
         support: &[],
         rust_core: None,
-        checks: 33,
+        checks: 50,
     },
     Probe {
         name: "background",
@@ -67,6 +67,62 @@ pub const PROBES: &[Probe] = &[
 ];
 
 pub const SEEDS: &[Seed] = &[
+    Seed {
+        tag: "media-video-format",
+        probe: "media-video",
+        dir: "media",
+        file: "VideoProvider.swift",
+        edits: &[("camera.activeFormat = format", "_ = format")],
+        message: "lost camera format at commit",
+    },
+    Seed {
+        tag: "media-video-rotation",
+        probe: "media-video",
+        dir: "media",
+        file: "VideoProvider.swift",
+        edits: &[(" - connection.videoRotationAngle", "")],
+        message: "wrong turn for rotated buffers",
+    },
+    Seed {
+        tag: "media-video-microphone",
+        probe: "media-video",
+        dir: "media",
+        file: "VideoProvider.swift",
+        edits: &[("audio.setSampleBufferDelegate(self, queue: queue)", "")],
+        message: "missing microphone",
+    },
+    Seed {
+        tag: "media-video-shutter",
+        probe: "media-video",
+        dir: "media",
+        file: "VideoProvider.swift",
+        edits: &[("still = delegate", "still = nil")],
+        message: "shutter lost its pictures",
+    },
+    Seed {
+        tag: "media-video-restore",
+        probe: "media-video",
+        dir: "media",
+        file: "VideoProvider.swift",
+        edits: &[("session.removeInput(microphone)", "_ = microphone")],
+        message: "preview was not restored",
+    },
+    Seed {
+        tag: "media-video-preview-stop",
+        probe: "media-video",
+        dir: "media",
+        file: "VideoProvider.swift",
+        edits: &[("AVCaptureSession.didStopRunningNotification,", "")],
+        message: "stopped preview held the microphone",
+    },
+    Seed {
+        tag: "media-video-short",
+        probe: "media-video",
+        dir: "media",
+        file: "VideoProvider.swift",
+        edits: &[("video: true, at: now, start: time", "video: true, at: now")],
+        message: "lost a short take to a late microphone",
+    },
     Seed {
         tag: "media-video-first-frame",
         probe: "media-video",
@@ -120,7 +176,7 @@ pub const SEEDS: &[Seed] = &[
         probe: "media-video",
         dir: "media",
         file: "VideoProvider.swift",
-        edits: &[("[weak self] in self?.discard()", "[weak self] in _ = self")],
+        edits: &[("if self?.deadline == nil { self?.end() }", "_ = self")],
         message: "timeout held the microphone",
     },
     Seed {
@@ -200,7 +256,7 @@ pub const SEEDS: &[Seed] = &[
         probe: "media-video",
         dir: "media",
         file: "VideoProvider.swift",
-        edits: &[("movie?.cancel()", "_ = movie")],
+        edits: &[("opening?.cancel()\n    movie?.cancel()", "opening?.cancel()")],
         message: "destroy held the microphone",
     },
     Seed {
@@ -208,7 +264,7 @@ pub const SEEDS: &[Seed] = &[
         probe: "media-video",
         dir: "media",
         file: "VideoProvider.swift",
-        edits: &[("grantDenied(capability: \"media.camera\")", "grantDenied(capability: \"media.microphone\")")],
+        edits: &[("permissionDenied(detail: \"Allow camera access to record.\")", "grantDenied(capability: \"media.camera\")")],
         message: "wrong permission refusal",
     },
     Seed {
@@ -421,7 +477,10 @@ pub const SEEDS: &[Seed] = &[
         probe: "notifications",
         dir: "notifications",
         file: "ExactNotifications.swift",
-        edits: &[("if owned, reminder.time == nil {", "if owned {")],
+        edits: &[(
+            "if reminder.time == nil { scheduledIdentifiers.insert(ids.added) }",
+            "scheduledIdentifiers.insert(ids.added)",
+        )],
         message: "a reminder with a time left with its session",
     },
     // A window cancels only what it scheduled itself.
@@ -431,8 +490,8 @@ pub const SEEDS: &[Seed] = &[
         dir: "notifications",
         file: "ExactNotifications.swift",
         edits: &[(
-            "targetCenter?.withdraw([own, exactAppReminder(id)])",
-            "targetCenter?.withdraw([own])",
+            "center.withdraw([own, app])",
+            "center.withdraw([own])",
         )],
         message: "another window could not cancel the reminder",
     },
@@ -443,10 +502,42 @@ pub const SEEDS: &[Seed] = &[
         dir: "notifications",
         file: "ExactNotifications.swift",
         edits: &[(
-            "claimed.map { newest[reminder.id]?.call != $0 } ?? false",
-            "false",
+            "guard !destroyed, router.pending[id]?.contains(call) == true else {",
+            "guard !destroyed else {",
         )],
         message: "a reminder came back after the question",
+    },
+    // Windows without tap handlers each keep their own claims.
+    Seed {
+        tag: "notifications-window-claims",
+        probe: "notifications",
+        dir: "notifications",
+        file: "ExactNotifications.swift",
+        edits: &[(
+            "(center.delegate as? ExactNotificationsCenterRouter)",
+            "(proxy == nil ? nil : center.delegate as? ExactNotificationsCenterRouter)",
+        )],
+        message: "the center kept",
+    },
+    // A replacement displaces the first call before it has permission to post.
+    Seed {
+        tag: "notifications-refused-replacement",
+        probe: "notifications",
+        dir: "notifications",
+        file: "ExactNotifications.swift",
+        edits: &[(
+            "router.pending[ids.added, default: []].append(router.nextCall)",
+            "router.pending[ids.added] = [router.nextCall]",
+        )],
+        message: "a refused replacement displaced the first reminder",
+    },
+    Seed {
+        tag: "notifications-overlapping-adds",
+        probe: "notifications",
+        dir: "notifications",
+        file: "ExactNotifications.swift",
+        edits: &[("        guard router.posting[id] == nil else { return false }\n", "")],
+        message: "the replacement did not wait for the first add",
     },
     Seed {
         tag: "notifications-host-allowlist",

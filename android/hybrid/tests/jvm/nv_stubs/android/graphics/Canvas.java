@@ -14,6 +14,8 @@ public class Canvas {
         public final boolean isClear;
         public final boolean isStroke;
         public float[] radii;
+        /** The corners of the path that clips. */
+        public List<Float> corners = List.of();
 
         public DrawOp(String op, float l, float t, float r, float b, int color, int alpha, boolean isClear, boolean isStroke) {
             this.op = op;
@@ -38,11 +40,22 @@ public class Canvas {
 
     /** The picture that a software canvas fills, or null for the hardware canvas of a view. */
     private final Bitmap picture;
-    private float left, top;
+    private float left, top, clipLeft, clipTop, clipRight, clipBottom;
     private final List<float[]> corners = new ArrayList<>();
 
+    public enum EdgeType { AA }
+    public boolean quickReject(float l, float t, float r, float b, EdgeType edge) {
+        return left + r <= clipLeft || top + b <= clipTop || left + l >= clipRight || top + t >= clipBottom;
+    }
+
     public Canvas() { this(null); }
-    public Canvas(Bitmap bitmap) { picture = bitmap; }
+    public Canvas(Bitmap bitmap) {
+        picture = bitmap;
+        if (bitmap != null) {
+            clipRight = bitmap.getWidth();
+            clipBottom = bitmap.getHeight();
+        }
+    }
 
     public boolean isHardwareAccelerated() { return picture == null; }
     public final List<DrawOp> ops = new ArrayList<>();
@@ -58,23 +71,25 @@ public class Canvas {
     public final java.util.LinkedHashMap<RenderNode, Integer> drawn = new java.util.LinkedHashMap<>();
     public void drawRenderNode(RenderNode node) { drawn.put(node, ops.size()); }
 
+    private int saveClip() {
+        corners.add(new float[]{left, top, clipLeft, clipTop, clipRight, clipBottom});
+        return saveCount++;
+    }
+
     public int save() {
-        int id = saveCount++;
-        corners.add(new float[]{left, top});
+        int id = saveClip();
         ops.add(new DrawOp("save", 0, 0, 0, 0, 0, 255, false, false));
         return id;
     }
 
     public int saveLayer(float l, float t, float r, float b, Paint paint) {
-        int id = saveCount++;
-        corners.add(new float[]{left, top});
+        int id = saveClip();
         ops.add(new DrawOp("saveLayer", l, t, r, b, 0, 255, false, false));
         return id;
     }
 
     public int saveLayerAlpha(float l, float t, float r, float b, int alpha) {
-        int id = saveCount++;
-        corners.add(new float[]{left, top});
+        int id = saveClip();
         ops.add(new DrawOp("saveLayerAlpha", l, t, r, b, 0, alpha, false, false));
         return id;
     }
@@ -85,6 +100,10 @@ public class Canvas {
             float[] corner = corners.remove(corners.size() - 1);
             left = corner[0];
             top = corner[1];
+            clipLeft = corner[2];
+            clipTop = corner[3];
+            clipRight = corner[4];
+            clipBottom = corner[5];
         }
         ops.add(new DrawOp("restore", 0, 0, 0, 0, 0, count, false, false));
     }
@@ -92,6 +111,10 @@ public class Canvas {
     public void restore() { restoreToCount(saveCount - 1); }
 
     public boolean clipRect(float l, float t, float r, float b) {
+        clipLeft = Math.max(clipLeft, left + l);
+        clipTop = Math.max(clipTop, top + t);
+        clipRight = Math.min(clipRight, left + r);
+        clipBottom = Math.min(clipBottom, top + b);
         ops.add(new DrawOp("clipRect", l, t, r, b, 0, 255, false, false));
         return true;
     }
@@ -102,6 +125,7 @@ public class Canvas {
         RectF rr = path != null ? path.lastRoundRect : null;
         ops.add(new DrawOp("clipPath", rr != null ? rr.left : 0, rr != null ? rr.top : 0,
             rr != null ? rr.right : 0, rr != null ? rr.bottom : 0, 0, 255, false, false));
+        if (path != null) ops.get(ops.size() - 1).corners = List.copyOf(path.corners);
         return true;
     }
 
@@ -114,6 +138,7 @@ public class Canvas {
         RectF rr = path != null ? path.lastRoundRect : null;
         ops.add(new DrawOp("clipOutPath", rr != null ? rr.left : 0, rr != null ? rr.top : 0,
             rr != null ? rr.right : 0, rr != null ? rr.bottom : 0, 0, 255, false, false));
+        if (path != null) ops.get(ops.size() - 1).corners = List.copyOf(path.corners);
         return true;
     }
 

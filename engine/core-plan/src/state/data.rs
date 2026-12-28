@@ -576,22 +576,45 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     }
     /// After the server refused resource `index` to this person, no earlier answer comes back.
     pub fn drop_kept(&mut self, index: usize) {
-        if let Some(state) = self.state.as_mut() {
-            if let Some(seed) = &mut state.kept_seed {
-                seed.remove_resource(&self.plan, index);
-            }
-            if let Some(data) = &mut state.data {
-                data.forget_answer(index);
-            }
+        if let Some(data) = self.data_mut() {
+            data.forget_answer(index);
         }
     }
-    /// Another window called `reset`.
-    pub fn end_kept(&mut self) {
+    /// A gate that opens later in this launch does not show the launch's answer of resource
+    /// `index` again.
+    pub fn drop_seed(&mut self, index: usize) {
+        let state = self.state.as_mut();
+        if let Some(seed) = state.and_then(|state| state.kept_seed.as_deref_mut()) {
+            seed.remove_resource(&self.plan, index);
+        }
+    }
+    /// Another window called `reset`, so an answer here can be the last person's. Every resource
+    /// goes back to its first value and asks again. The app that signs out may still tell its server
+    /// so. An answer that is asked for now is therefore not kept, and a guard asks for its own later.
+    pub fn end_kept(&mut self) -> Result<Vec<SlotsId>, ActionError> {
         if let Some(state) = self.state.as_mut() {
             state.end_kept();
             state.settled.clean = None;
             state.settled.end_answers(&self.plan);
         }
+        let guards = self.state.as_ref().map_or(&[][..], |s| &s.route_guards[..]);
+        let mut rows: Vec<_> = (0..self.plan.resources.len()).collect();
+        rows.retain(|&i| {
+            !exact_plan::host_owned_source(self.plan.str(self.plan.resources[i].source))
+                && !guards.iter().any(|g| g.resources.contains(&i))
+        });
+        if !DATA || rows.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut close = super::turns::refresh_rows(&rows);
+        close.demands.values_mut().for_each(|d| *d = Demand::Close);
+        let mut changed = self.settle_intents(close)?;
+        changed.extend(self.settle_intents(super::turns::refresh_rows(&rows))?);
+        let next = self.data().map_or(0, |data| data.next_ticket());
+        if let Some(state) = self.state.as_mut() {
+            state.kept_from = next;
+        }
+        Ok(changed)
     }
     /// Whether the answer to `cap` may be kept: no `reset` came after its request.
     pub fn keeps(&self, cap: Capability) -> bool {
@@ -612,6 +635,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     }
 
     pub fn take_http(&mut self) -> Vec<IssuedHttp> {
+        #[cfg(exact_live_reads)]
+        self.pause_feeds();
         self.data_mut().map_or_else(Vec::new, |d| d.take_http())
     }
 

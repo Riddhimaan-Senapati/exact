@@ -2,6 +2,7 @@ use super::*;
 
 const APP: &str = r#"use { AddressEntry, findContacts } from "local/contacts"
 use listFiles from "local/storage"
+use gamepadShortcuts from "local/gamepad"
 use addReminder from "local/reminders"
 use { requestCamera, camera-preview } from "local/camera"
 use { startListening, stopListening } from "local/speech"
@@ -16,6 +17,8 @@ component App:
   mutation words as shape string
   mutation reading as shape SpeechUtteranceInfo
   resource word = speechSynthesisState() as shape SpeechSynthesisState
+  resource shortcuts = gamepadShortcuts() as shape string[] else empty()
+  state phase = "starting"
   state message = ""
   action search:
     send names = listFiles(cache=false)
@@ -24,6 +27,12 @@ component App:
     send reminder = addReminder(title="Read", timeZone="America/Los_Angeles", year=2028, month=2, day=29, hour=16, minute=30)
   action enable:
     send allowed = requestCamera()
+  action update(value: string):
+    phase = value
+  action shoot:
+    camera-preview.shutter(target="finder")
+  action again:
+    camera-preview.retake(target="finder")
   action listen:
     send listening = startListening(locale="en-US")
   action finish:
@@ -44,7 +53,10 @@ component App:
       button "Read" press=read
       button "Stop" press=stop
       text word.utterance
-      camera-preview(width="100%", height=160, unavailable=unavailable)
+      text shortcuts.length.toString()
+      camera-preview(id="finder", front=true, phase=update, width="100%", height=160, unavailable=unavailable)
+      button "Shoot" press=shoot disabled=(phase != "live")
+      button "Retake" press=again disabled=(phase != "review")
       text message
 "#;
 
@@ -53,6 +65,7 @@ fn installed(check: impl Fn(&str, &Packages)) {
     let app = dir.path();
     for name in [
         "contacts",
+        "gamepad",
         "reminders",
         "camera",
         "speech",
@@ -68,7 +81,7 @@ fn installed(check: impl Fn(&str, &Packages)) {
     }
     let manifest = serde_json::json!({
         "app":{"name":"Device","id":"dev.exact.device"},
-        "packages":["local/contacts", "local/reminders", "local/camera", "local/speech","local/speech-synthesis","local/storage"],
+        "packages":["local/contacts","local/gamepad", "local/reminders", "local/camera", "local/speech","local/speech-synthesis","local/storage"],
         "grants":["contacts.read","reminders.write","media.camera","speech.recognize","media.microphone","storage.files"],
         "apple":{"permissions":{
             "NSContactsUsageDescription":"Find a delivery contact.",
@@ -93,7 +106,7 @@ fn installed(check: impl Fn(&str, &Packages)) {
             macos(&plan, app)
         }
         .unwrap();
-        assert_eq!(selected.providers.len(), 6);
+        assert_eq!(selected.providers.len(), 7);
         assert_eq!(selected.purposes.len(), 5);
         assert!(selected.calls && selected.views);
         check(host, &selected);
@@ -153,6 +166,168 @@ fn installed(check: impl Fn(&str, &Packages)) {
     let selected = macos(&plan, app).unwrap();
     assert!(selected.providers[0].sources.contains(&encoder));
     check("macos", &selected);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn camera_scene_routing() {
+    let app = fs::read_to_string(root().join("apple/swift/App.swift")).unwrap();
+    let native =
+        fs::read_to_string(root().join("apple/native-views/NativeViewHost.swift")).unwrap();
+    let start = app.find("  func application(").unwrap();
+    let method = app[start..].split_once("\n}").unwrap().0;
+    let hooks = app
+        .lines()
+        .chain(native.lines())
+        .filter(|line| line.contains("func ownsScene("))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let source = format!(
+        r#"
+class UIApplication {{}}
+class UIScene {{ class ConnectionOptions {{}} }}
+enum Role {{ case windowApplication, accessory }}
+class UISceneConfiguration {{
+  var delegateClass: AnyClass?
+  init(name: String, sessionRole: Role) {{}}
+}}
+class UISceneSession {{
+  var role = Role.windowApplication
+  let configuration = UISceneConfiguration(name: "System", sessionRole: .accessory)
+}}
+class SceneDelegate {{}}
+func appSceneDelegate(_ type: AnyClass) -> AnyClass {{ type }}
+{hooks}
+class AppDelegate {{
+{method}
+}}
+let session = UISceneSession()
+func connect() -> UISceneConfiguration {{
+  AppDelegate().application(UIApplication(), configurationForConnecting: session, options: .init())
+}}
+precondition(connect().delegateClass === SceneDelegate.self)
+session.role = .accessory
+precondition(connect() === session.configuration)
+precondition(session.configuration.delegateClass == nil)
+"#
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("main.swift");
+    fs::write(&file, source).unwrap();
+    assert!(std::process::Command::new("swift")
+        .arg(file)
+        .status()
+        .unwrap()
+        .success());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires Xcode 27.1 or later and runs the camera view on an owned simulator"]
+fn camera_prompt_guide() -> crate::Result<()> {
+    use crate::simulator::Simulator;
+    let guide = fs::read_to_string(root().join("modules/AUTHORING.md")).unwrap();
+    let section = guide
+        .split_once("### Show a sentence on the outer display of iPhone Duo")
+        .unwrap()
+        .1
+        .split_once("\n## ")
+        .unwrap()
+        .0;
+    let mut swift = section
+        .split("```swift\n")
+        .skip(1)
+        .map(|block| block.split_once("```").unwrap().0);
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    let camera = app.join("modules/camera");
+    for (file, content) in local::install::files("camera").unwrap() {
+        let path = camera.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+    let manifest = serde_json::json!({
+        "app":{"name":"Prompt","id":"dev.exact.prompt"},
+        "packages":["local/camera"],
+        "grants":["media.camera"],
+        "apple":{"permissions":{"NSCameraUsageDescription":"Show the rear camera during practice."}}
+    });
+    fs::write(app.join("app.json"), manifest.to_string()).unwrap();
+    fs::write(
+        app.join("app.contract"),
+        section
+            .split_once("```contract\n")
+            .unwrap()
+            .1
+            .split_once("```")
+            .unwrap()
+            .0,
+    )
+    .unwrap();
+    let literal = |prefix: &str| section.split('`').find(|s| s.starts_with(prefix)).unwrap();
+    let schema = camera.join("module.contract");
+    let mut contract = fs::read_to_string(&schema).unwrap();
+    contract.push_str(&format!("\n    {}\n", literal("prop sentence")));
+    fs::write(schema, contract).unwrap();
+    let provider = camera.join("apple/Provider.swift");
+    let mut source = fs::read_to_string(&provider).unwrap();
+    source.push_str(swift.next().unwrap());
+    for marker in [
+        "private final class Surface: ExactNativeView {\n",
+        "override func update(_ props: Props) {\n",
+    ] {
+        let at = source
+            .find(marker)
+            .unwrap_or_else(|| panic!("missing camera prompt insertion point: {marker}"));
+        source.insert_str(at + marker.len(), swift.next().unwrap());
+    }
+    assert!(swift.next().is_none());
+    source.push_str(
+        r#"
+#if os(iOS)
+@_cdecl("pressNext") @MainActor public func pressNext() {
+  let feed = Feed(events: ExactNativeEvents(emit: { _, _ in }, onIntrinsicSize: { _ in }))
+  for sentence in ["Read this aloud.", "Try the next sentence."] {
+    try! feed.setProps(["front": "false", "sentence": sentence])
+  }
+  print((feed.view as! Surface).model.sentence)
+}
+#endif
+"#,
+    );
+    fs::write(&provider, &source).unwrap();
+    compile("macos", &packages_for(app, "macos"));
+
+    // The lens stays the same, so an assignment after its guard misses the second sentence.
+    let guard = "    guard preview.select(props.front) else { return }\n";
+    let (before, after) = source.split_once(guard).unwrap();
+    let (start, assignment) = before.split_at(before.rfind("    #if os(iOS)\n").unwrap());
+    let late = format!("{start}{guard}{assignment}{after}");
+    let mut device = Simulator::named("camera-prompt")?;
+    for (source, sentence) in [
+        (source.as_str(), "Try the next sentence.\n"),
+        (&late, "Read this aloud.\n"),
+    ] {
+        fs::write(&provider, source).unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let mut args = build("ios", &packages_for(app, "ios"), out.path());
+        let main = out.path().join("main.swift");
+        fs::write(
+            &main,
+            "@_silgen_name(\"pressNext\") func pressNext()\npressNext()\n",
+        )
+        .unwrap();
+        let program = out.path().join("prompt");
+        args.extend([&main, Path::new("-o"), &program].map(|arg| arg.display().to_string()));
+        crate::run_swift(&args, out.path())?;
+        let result = device.run_probe(&program)?;
+        assert_eq!(
+            String::from_utf8_lossy(&result.stdout),
+            sentence,
+            "{result:?}"
+        );
+    }
+    device.delete()
 }
 
 fn dictionary_app() -> (tempfile::TempDir, Packages) {
@@ -219,6 +394,53 @@ fn builds_device_providers_for_both_apple_hosts() {
     installed(compile);
 }
 
+/// The provider reaches the coordinator that the app links, which an installed host lacks.
+#[test]
+fn an_app_with_background_calls_is_linked_whole() {
+    let app = root().join("modules/packages/background/tests/feeds");
+    let contract::PortCompiled::Ordinary(plan, _) =
+        contract::compile_path_ported_for_target(&app.join("app.contract"), "ios").unwrap()
+    else {
+        panic!()
+    };
+    let packages = ios(&plan, &app).unwrap();
+    assert!(packages.has_module("ExactBackground"));
+    assert!(!packages.can_reuse_host());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn apple_sign_in_links_only_apple_when_called() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    let entry = app.join("app.contract");
+    let example = root().join("modules/packages/sign-in/tests/apple");
+    fs::copy(example.join("app.contract"), &entry).unwrap();
+    let unused = contract::compile("component App:\n  view:\n    text \"Hello\"\n").unwrap();
+    for host in ["ios", "macos"] {
+        fs::copy(example.join("app.json"), app.join("app.json")).unwrap();
+        let select = if host == "ios" { ios } else { macos };
+        let plain = select(&unused, app).unwrap();
+        assert!(!plain.apple_sign_in && !plain.has_module("ExactSignIn"));
+        let pkg = packages_for(app, host);
+        assert!(pkg.apple_sign_in);
+        let provider = &pkg.providers[0];
+        assert_eq!(provider.module, "ExactSignIn");
+        assert!(provider
+            .sources
+            .iter()
+            .any(|s| s.ends_with("ExactSignIn.swift")));
+        assert!(!provider.bindings.contains("signInWithGoogle"));
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "compiles the Swift sign-in provider"]
+fn builds_the_apple_sign_in_provider_for_both_apple_hosts() {
+    compile_example("sign-in/tests/apple");
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore = "hourly: compiles the Swift passkey provider"]
@@ -236,36 +458,55 @@ fn builds_the_search_for_nearby_services_for_both_apple_hosts() {
 #[cfg(target_os = "macos")]
 fn compile_example(app: &str) {
     let app = root().join("modules/packages").join(app);
-    for (host, resolve) in [("ios", ios as fn(&_, &_) -> _), ("macos", macos)] {
-        let entry = app.join("app.contract");
-        let contract::PortCompiled::Ordinary(plan, _) =
-            contract::compile_path_ported_for_target(&entry, host).unwrap()
-        else {
-            panic!()
-        };
-        compile(host, &resolve(&plan, &app).unwrap());
+    compile_app(&app);
+}
+
+#[cfg(target_os = "macos")]
+fn compile_app(app: &Path) {
+    for host in ["ios", "macos"] {
+        compile(host, &packages_for(app, host));
     }
 }
 
 #[cfg(target_os = "macos")]
+fn packages_for(app: &Path, host: &str) -> Packages {
+    let entry = app.join("app.contract");
+    let contract::PortCompiled::Ordinary(plan, _) =
+        contract::compile_path_ported_for_target(&entry, host).unwrap()
+    else {
+        panic!()
+    };
+    let resolve = if host == "ios" { ios } else { macos };
+    resolve(&plan, app).unwrap()
+}
+
+#[cfg(target_os = "macos")]
 fn compile(host: &str, pkg: &Packages) {
+    build(host, pkg, tempfile::tempdir().unwrap().path());
+}
+
+/// Compiles the providers into `out` and returns the `swiftc` arguments that link them.
+#[cfg(target_os = "macos")]
+fn build(host: &str, pkg: &Packages, out: &Path) -> Vec<String> {
     let (sdk_name, triple) = if host == "ios" {
         ("iphonesimulator", "arm64-apple-ios16.0-simulator")
     } else {
         ("macosx", "arm64-apple-macos14.0")
     };
     let sdk = crate::run("xcrun", &strings(&["--sdk", sdk_name, "--show-sdk-path"])).unwrap();
-    let out = tempfile::tempdir().unwrap();
+    let sdk = sdk.trim();
     let ctx = Build {
-        out: out.path(),
-        cache: out.path(),
-        resources: out.path(),
-        sdk: sdk.trim(),
+        out,
+        cache: out,
+        resources: out,
+        sdk,
         sdk_name,
         triple,
         has_exact_modules: false,
     };
-    pkg.attach(&ctx, &mut Vec::new()).unwrap();
+    let mut args = strings(&["swiftc", "-sdk", sdk, "-target", triple]);
+    args.extend(pkg.attach(&ctx, &mut Vec::new()).unwrap());
+    args
 }
 
 #[cfg(target_os = "macos")]
@@ -500,8 +741,24 @@ fn speech_stop_waits_for_the_last_words() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn gamepad_shortcuts_follow_the_connected_profiles() {
+    let provider = provider_source("gamepad").replace("GCController.controllers()", "[initial]");
+    run_provider(include_str!("../../../tests/GamepadTest.swift"), &provider);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn midi_notes_keep_the_time_of_their_virtual_source() {
     run_installed("midi", include_str!("../../../tests/MidiTest.swift"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn seeded_focused_text_checks_the_caret_before_and_after_the_read() {
+    run_installed(
+        "desktop-accessibility",
+        include_str!("../../../tests/FocusedTextTest.swift"),
+    );
 }
 
 #[cfg(target_os = "macos")]
@@ -825,4 +1082,218 @@ fn live_video_plays_generated_frames() {
         .unwrap()
         .success());
     assert!(Command::new(program).status().unwrap().success());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires both Apple SDKs"]
+fn fit_caption_keeps_whole_lines() {
+    let app = root().join("contract/reference/docs/patterns/dashboard/chart");
+    compile_app(&app);
+    let provider = app.join("modules/fit-caption");
+    let source = fs::read_to_string(provider.join("apple/Caption.swift")).unwrap();
+    let (_, fit) = source.split_once("extension CaptionLabel").unwrap();
+    run_provider(
+        r#"
+extension CaptionLabel {
+  var shown: [String] { lines }
+}
+
+@main struct Test {
+  @MainActor static func main() {
+    let label = CaptionLabel()
+    label.choices = [["24", "Week"], ["24"]]
+    var reports: [CGSize] = []
+    label.report = { reports.append($0) }
+    let wide = ("Week" as NSString).size(withAttributes: [.font: label.bodyFont]).width
+    for width in [wide, wide - 1, 8] {
+      label.setFrameSize(CGSize(width: width, height: 60))
+      label.fit()
+      precondition(label.shown == label.choices[width == wide ? 0 : 1])
+      precondition(reports.last == CGSize(width: width, height: 2 * label.lineHeight))
+    }
+    label.reported = .zero
+    NSWorkspace.shared.notificationCenter.post(
+      name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+    precondition(reports.count == 4)
+    label.report = nil
+    label.setFrameSize(CGSize(width: 80, height: 60))
+    label.fit()
+    precondition(reports.count == 4)
+  }
+}
+"#,
+        &format!(
+            "{}\nextension CaptionLabel{fit}",
+            fs::read_to_string(provider.join("macos/FitCaption.swift")).unwrap()
+        ),
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "compiles the installed camera state with a stand-in lens"]
+fn camera_review_keeps_the_shot_until_retake() {
+    run_provider(
+        include_str!("../../../tests/CameraPreview.swift"),
+        &fs::read_to_string(root().join("modules/schema/src/local/install/camera/Preview.swift"))
+            .unwrap(),
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn gallery_saves_only_a_readable_image_after_authorization() {
+    run_installed("gallery", include_str!("../../../tests/GalleryTest.swift"));
+}
+
+#[test]
+fn gallery_requires_add_access_on_both_mobile_hosts() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    for (name, content) in local::install::files("gallery").unwrap() {
+        let path = app.join("modules/gallery").join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+    let entry = app.join("app.contract");
+    fs::write(
+        &entry,
+        r#"use saveImage from "local/gallery"
+component App:
+  mutation result as shape string
+  action keep:
+    send result = saveImage(path="app:/data/edit.png")
+  view:
+    button "Save" press=keep
+"#,
+    )
+    .unwrap();
+    for approved in [false, true] {
+        let manifest = serde_json::json!({
+            "app":{"name":"Gallery","id":"dev.exact.gallery"},
+            "packages":["local/gallery"],
+            "grants":if approved {vec!["device.photos-add"]} else {vec![]},
+            "apple":{"permissions":{"NSPhotoLibraryAddUsageDescription":"Save an edited copy."}}
+        });
+        fs::write(app.join("app.json"), manifest.to_string()).unwrap();
+        for host in ["ios", "android"] {
+            let result = contract::compile_path_ported_for_target(&entry, host);
+            if approved {
+                result.unwrap();
+            } else {
+                let error = result.err().unwrap();
+                assert!(
+                    error.iter().any(|e| e.id == "manifest-grant-missing"
+                        && e.message == "Add `device.photos-add` to grants in app.json."),
+                    "{error:?}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn scene_refusal_belongs_to_the_latest_request() {
+    let provider = provider_source("scenes").replace("import UIKit", "");
+    run_provider(include_str!("../../../tests/ScenesTest.swift"), &provider);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn window_resize_reports_only_the_calling_windows_drag_edges() {
+    let fixture = include_str!("../../../tests/WindowResizeTest.swift");
+    let provider = provider_source("window-resize");
+    // A KVO scene double sends geometry changes between and outside the two edges.
+    let ios = provider
+        .replace("#if os(macOS)", "#if false")
+        .replace("import UIKit", "");
+    for source in [&provider, &ios] {
+        run_provider(fixture, source);
+    }
+    let seeds = [
+        (&provider, "object: window", "object: nil"),
+        (&provider, "NSWindow.didEndLiveResizeNotification,", ""),
+        (&provider, "update(window.inLiveResize)", ""),
+        (&ios, "[.initial, .new]", "[.new]"),
+        (
+            &ios,
+            "scene.effectiveGeometry.isInteractivelyResizing",
+            "false",
+        ),
+        (&ios, "guard now != active else { return }", ""),
+        (&ios, "if self.readers.isEmpty { self.disconnect() }", ""),
+    ];
+    std::thread::scope(|scope| {
+        for (source, from, to) in seeds {
+            assert_eq!(source.matches(from).count(), 1, "{from}");
+            let source = source.replace(from, to);
+            scope.spawn(move || {
+                let (_dir, mut program) = build_provider(fixture, &source);
+                let result = program.output().unwrap();
+                assert!(!result.status.success(), "{from} went unnoticed");
+            });
+        }
+    });
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn window_scene_belongs_to_the_live_page_also_when_a_screen_covers_it() {
+    let root = root();
+    let dir = tempfile::tempdir().unwrap();
+    let output = |command: &mut std::process::Command| {
+        let result = command.output().unwrap();
+        assert!(result.status.success(), "{result:?}");
+        String::from_utf8(result.stdout).unwrap()
+    };
+    let sdk =
+        output(std::process::Command::new("xcrun").args(["--sdk", "macosx", "--show-sdk-path"]));
+    let support = format!("{}/System/iOSSupport", sdk.trim());
+    let arch = if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "x86_64"
+    };
+    let swift = || {
+        let mut command = std::process::Command::new("xcrun");
+        command
+            .current_dir(dir.path())
+            .args(["--sdk", "macosx", "swiftc", "-target"])
+            .arg(format!("{arch}-apple-ios17.0-macabi"))
+            .args(["-Fsystem", &format!("{support}/System/Library/Frameworks")])
+            .args(["-L", &format!("{support}/usr/lib")])
+            .args(["-swift-version", "6", "-parse-as-library", "-I", "."]);
+        command
+    };
+    let runtime = root.join("modules/apple-runtime");
+    output(
+        swift()
+            .args(["-emit-module", "-emit-object", "-module-name"])
+            .args(["ExactModules", "-o", "ExactModules.o"])
+            .arg(runtime.join("ExactModules.swift")),
+    );
+    let source = fs::read_to_string(runtime.join("ExactSDK.swift")).unwrap();
+    let covered = r"next: \.presentedViewController";
+    assert_eq!(source.matches(covered).count(), 1);
+    let own_only = source.replace(covered, "next: { _ in nil }");
+    for (name, source, passes) in [("sdk", &source, true), ("own", &own_only, false)] {
+        fs::write(dir.path().join("ExactSDK.swift"), source).unwrap();
+        output(
+            swift()
+                .args(["ExactModules.o", "ExactSDK.swift", "-o", name])
+                .args(
+                    ["ExactAppModules", "ExactTemporaryFiles", "ExactPickedFiles"]
+                        .map(|file| runtime.join(format!("{file}.swift"))),
+                )
+                .arg(root.join("apple/image-pipeline/ExactAppFiles.swift"))
+                .arg(root.join("apple/scene/PickedFiles.swift"))
+                .arg(root.join("apple/tool/tests/WindowSceneTest.swift")),
+        );
+        let result = std::process::Command::new(dir.path().join(name))
+            .output()
+            .unwrap();
+        assert_eq!(result.status.success(), passes, "{name}: {result:?}");
+    }
 }

@@ -790,6 +790,8 @@ fn only_an_app_with_controls_links_the_first_click() {
         ("text \"Hello\"", false),
         ("column cursor=\"pointer\" width=10 height=10", false),
         ("button \"Go\"", true),
+        (r#"button "Good" -exact-accepts-first-click=false"#, true),
+        (r#"button "Good" -exact-accepts-first-click=true"#, true),
         ("text \"Go\" href=\"\"", false),
         ("text \"Go\" href=\"https://example.test/\"", true),
         ("text \"Go\" role=\"button\" press=go", true),
@@ -799,8 +801,12 @@ fn only_an_app_with_controls_links_the_first_click() {
             "component App:\n  state n = 0\n  action go:\n    n = 1\n  view:\n    {view}\n"
         );
         let plan = contract::compile(&source).unwrap();
-        let (_, links) = emit_links(&select_for_plan(&plan, &config, true));
+        let selected = select_for_plan(&plan, &config, true);
+        let (_, links) = emit_links(&selected);
         assert_eq!(links.contains("acceptsFirstMouse"), linked, "{view}");
+        let policy = view.contains("-exact-accepts-first-click");
+        assert_eq!(selected.archive_plan.mac_first_click, policy, "{view}");
+        assert_eq!(links.contains("hints.flags & 16"), policy, "{view}");
     }
 }
 
@@ -1073,6 +1079,10 @@ fn only_an_app_that_follows_the_regional_settings_samples_them() {
         "component App:\n  resource clock = exactTime()\n  view:\n    text `${clock.firstDayOfWeek}`\n",
     )
     .unwrap();
+    let hours = contract::compile(
+        "component App:\n  resource clock = exactTime()\n  view:\n    text clock.formatLocale\n",
+    )
+    .unwrap();
     let config = MacosAppConfig::defaults_for("locale");
     for release in [false, true] {
         for (plan, expected) in [
@@ -1081,6 +1091,7 @@ fn only_an_app_that_follows_the_regional_settings_samples_them() {
             (&localized, true),
             (&formatted, true),
             (&weekly, true),
+            (&hours, true),
         ] {
             let (selected, args) =
                 exact_macos::build::preview_recipe_args(plan, &config, release).unwrap();
@@ -1136,5 +1147,86 @@ fn a_selection_action_links_without_the_menu_host() {
         let (_, swift) = emit_links(&selected);
         assert_eq!(swift.contains("class MacSelectionOffer"), action, "{menu}");
         assert_eq!(swift.contains("MacMenuHost()"), host, "{menu}");
+    }
+}
+
+#[test]
+fn marked_input_links_only_the_observed_draft() {
+    let config = MacosAppConfig::defaults_for("Draft");
+    let app = tempfile::tempdir().unwrap();
+    for (handler, extra, observes, record) in [
+        ("change=save", "", false, false),
+        (
+            "change=save",
+            r#"input type="color" input=edit aria-label="Tint""#,
+            false,
+            false,
+        ),
+        ("bind=draft", "", true, false),
+        ("input=edit", "", true, true),
+        (
+            "bind=draft",
+            r#"input type="range" min=1 max=5 value=2 input=slide aria-label="Level""#,
+            true,
+            false,
+        ),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  state draft = ""
+  action save(value: string):
+    draft = value
+  action edit(value: string, e: InputEvent):
+    draft = e.value
+  action slide(value: number, e: InputEvent):
+    draft = e.value
+  view:
+    column:
+      input aria-label="Draft" {handler}
+      {extra}
+"#
+        ))
+        .unwrap();
+        admit_plan(&plan, app.path(), false).unwrap();
+        let selected = select_for_plan(&plan, &config, true);
+        let (_, links) = emit_links(&selected);
+        assert_eq!(selected.marked_input, observes);
+        assert_eq!(links.contains("class MacComposition:"), observes);
+        assert_eq!(links.contains("struct MacComposition {"), !observes);
+        assert_eq!(links.contains("func postComposition("), record);
+        assert_eq!(
+            links.contains(include_str!("../swift/CompositionEventsStub.swift")),
+            observes && !record
+        );
+        assert_eq!(selected.archive_plan.composition, record);
+    }
+}
+
+#[test]
+fn macos_field_decorations_select_the_scene_rows_and_reader_together() {
+    let config = MacosAppConfig::defaults_for("Mentions");
+    for decorated in [false, true] {
+        let paint = if decorated {
+            " decorations=TextDecorations(value=note, spans=[])"
+        } else {
+            ""
+        };
+        let source = format!(
+            "decoration mention color=\"red\"\ncomponent App:\n  state note = \"\"\n  action edit(value: string):\n    note = value\n  view:\n    input aria-label=\"Note\" value=note input=edit{paint}\n"
+        );
+        let plan = contract::compile(&source).unwrap();
+        for release in [false, true] {
+            let selected = select_for_plan(&plan, &config, release);
+            assert_eq!(selected.archive_plan.field_decorations, decorated);
+            let (_, links) = emit_links(&selected);
+            assert!(!decorated || links.contains("func sideText("));
+            for name in [
+                "ExactSceneFieldSpan",
+                "paintMacLine(line)",
+                "paintMacField(area, area)",
+            ] {
+                assert_eq!(links.contains(name), decorated, "{name}");
+            }
+        }
     }
 }

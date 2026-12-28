@@ -240,6 +240,23 @@ fn authored_nodes(
     use crate::projection::props;
     use exact_kernel_style::{NodeType, PropId};
     for (site, node) in plan.view_nodes() {
+        if exact_core_plan::native_tables::is_audio(plan, &node) {
+            for (id, name) in [
+                (PropId::StartTime, "startTime"),
+                (PropId::EndTime, "endTime"),
+            ] {
+                if let Some(binding) = first_prop(plan, &node, id) {
+                    let mut diagnostic = refusal(
+                        STATIC,
+                        format!("Audio `{name}` requires a standalone iOS app."),
+                        format!("Remove `{name}` from the audio"),
+                    );
+                    diagnostic.range =
+                        provenance::binding(map, site, &binding, app).map(|(_, range)| range);
+                    census.record_refusal(format!("node:{site}:{name}"), diagnostic);
+                }
+            }
+        }
         if node.node_type == NodeType::TextInput as u8 {
             if let Err(why) = props::password_type(plan, site) {
                 let mut diagnostic = refusal(
@@ -264,6 +281,11 @@ fn authored_nodes(
                 "A virtualized row moves with its window. Put the fixed box outside the `list`.",
                 "Move the box beside the virtualized list",
             );
+            diagnostic.range = provenance::range(map, site, app).ok();
+            census.record_refusal(format!("node:{site}"), diagnostic);
+        }
+        if let Some([why, fix]) = crate::swipes::refusal(plan, &node) {
+            let mut diagnostic = refusal(STATIC, why, fix);
             diagnostic.range = provenance::range(map, site, app).ok();
             census.record_refusal(format!("node:{site}"), diagnostic);
         }
@@ -304,6 +326,14 @@ fn authored_nodes(
                         "Set the material or remove progressiveBlurRadius",
                     ),
                 );
+            }
+            if crate::grouped::is_prop(&binding, PropId::SharedElement) {
+                if let Some([why, fix]) =
+                    crate::routes::slide::shared_refusal(plan, exact_plan::NodesId(site as u32))
+                {
+                    census
+                        .record_refusal(format!("binding:{}", index.0), refusal(STATIC, why, fix));
+                }
             }
             if !props::hatch(&binding) {
                 continue;
@@ -393,6 +423,7 @@ pub(crate) fn admit(
         .into());
     }
     let mut delivery = None;
+    let mut unsupplied_record = None;
     if live {
         for row in &plan.resources {
             let source = plan.str(row.source);
@@ -407,10 +438,18 @@ pub(crate) fn admit(
                 delivery.get_or_insert(name);
                 continue;
             }
+            if source == exact_plan_analysis::surface_record::SOURCE {
+                unsupplied_record.get_or_insert(name);
+                continue;
+            }
+            let repair = exact_core_plan::lists::repair_for(&format!("resource.{source}"));
             let mut diagnostic = refusal(
                 STATIC,
                 format!("`{name}` reads `{source}`, which the web does not provide"),
-                format!("Remove the resource `{name}`"),
+                match repair {
+                    Some(repair) => format!("Remove the resource `{name}`. {repair}"),
+                    None => format!("Remove the resource `{name}`"),
+                },
             );
             diagnostic.range = provenance::declared(map, name, app).ok().flatten();
             census.record_refusal("plan:resource", diagnostic);
@@ -449,12 +488,17 @@ pub(crate) fn admit(
             census.record_refusal("plan:requirement", d);
         }
     }
-    if let Some(name) = delivery {
-        let mut diagnostic = refusal(
-            STATIC,
-            format!("The web target cannot publish this `exactDelivery()` shape or lifetime for resource `{name}`"),
-            format!("Remove `{name}` or use a fixed record with version, buildNumber or production"),
-        );
+    let host_record = delivery.map(|name| (
+        name,
+        format!("The web target cannot publish this `exactDelivery()` shape or lifetime for resource `{name}`"),
+        format!("Remove `{name}` or use a fixed record with version, buildNumber or production"),
+    )).or_else(|| unsupplied_record.map(|name| (
+        name,
+        format!("Nothing in this app supplies the `exactSurface` record for resource `{name}`"),
+        "For a game, declare the canvas surface in app.json \"worlds\". For a page with no canvas, declared worlds or account sign-in, add modules/web/index.mjs with \"modules\": [\"app-sources\"] and publish a live standalone document".into(),
+    )));
+    if let Some((name, message, fix)) = host_record {
+        let mut diagnostic = refusal(STATIC, message, fix);
         match provenance::declared(map, name, app) {
             Ok(range) => diagnostic.range = range,
             Err(error) => diagnostic.message.push_str(&format!(". {error}")),

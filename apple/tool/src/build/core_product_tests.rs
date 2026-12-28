@@ -308,7 +308,14 @@ fn dynamic_recipe_is_isolated_from_per_app_core_products() {
         ("rust-typography", "inputs"),
         &host,
     );
-    for cfg in [SELECTS, DYNAMIC, IOS_DEVELOPMENT, "exact_typography"] {
+    for cfg in [
+        SELECTS,
+        DYNAMIC,
+        IOS_DEVELOPMENT,
+        "exact_typography",
+        "exact_pointer_samples",
+        "exact_layout_pan",
+    ] {
         assert!(dev.iter().any(|a| a.contains(cfg)), "{cfg} in {dev:?}");
     }
     assert!(!dev.iter().any(|a| a.contains(NO_STD)), "{dev:?}");
@@ -337,12 +344,18 @@ fn dynamic_recipe_is_isolated_from_per_app_core_products() {
         "exact_vector_clips",
         "exact_vector_gradients",
         "exact_file_input",
+        "exact_mac_file_drops",
         "exact_file_cancel",
+        "exact_file_error",
         "exact_slider_neutral",
+        "exact_select_push",
         "exact_slider_thumbless",
+        "exact_select_wheel",
         "exact_slider_limits",
+        "exact_suggestions",
         "exact_arrangement",
         "exact_date_input",
+        "exact_multiple_dates",
         "exact_color_input",
         "exact_wall_clock",
         "exact_page",
@@ -424,9 +437,17 @@ fn a_macos_host_that_is_compiled_again_says_which_features_changed() {
     for (last, now) in [(&plain, &focus), (&focus, &plain)] {
         let why = host_again(Some(last), now).unwrap();
         assert!(why.contains("other features (mac focus)."), "{why}");
+        assert!(!why.contains("--release"), "{why}");
     }
     let why = host_again(Some(&plain), &(plain.clone() + " of a scroller")).unwrap();
-    assert!(why.contains("the app's expressions changed."), "{why}");
+    assert!(
+        why.contains("one of them, or a value in one, changed."),
+        "{why}"
+    );
+    assert!(
+        why.ends_with("without --release compiles nothing after such an edit"),
+        "{why}"
+    );
 }
 
 #[test]
@@ -856,7 +877,8 @@ fn markdown_menu_survives_core_registration() {
         let mut selected = Selected::of(&BuildAction::LinkOwn(product));
         let (mut header, _) = register(&mut selected, &plan, false, true, false, ("catalogue", ""));
         swift_hooks::link_markdown(
-            crate::selection::markdown_menu(&plan),
+            crate::selection::markdown_editor(&plan),
+            exact_core_plan::field_atoms(&plan),
             false,
             &mut Vec::new(),
             &mut header,
@@ -972,6 +994,7 @@ fn bar_menu_reader_only_enters_selected_products() {
     for enabled in [false, true] {
         own.config.uikit.bar_menus = enabled;
         own.config.header_default = enabled;
+        own.config.bar_axis = enabled;
         own.config.uikit.leading_titles = !enabled;
         own.config.title_segments = enabled;
         own.config.uikit.shared_elements = enabled;
@@ -979,6 +1002,7 @@ fn bar_menu_reader_only_enters_selected_products() {
         let args = core_archive_recipe("out", &plan, Some("links.rs")).unwrap();
         let selected = |flag: &str| args.iter().any(|arg| arg.contains(flag));
         assert_eq!(selected("exact_header_default"), enabled);
+        assert_eq!(selected("exact_bar_axis"), enabled);
         assert_eq!(selected("exact_bar_menus"), enabled);
         assert_eq!(selected("exact_leading_titles"), !enabled);
         assert_eq!(selected("exact_title_segments"), enabled);
@@ -987,10 +1011,66 @@ fn bar_menu_reader_only_enters_selected_products() {
 }
 
 #[test]
+fn only_a_field_with_a_list_links_suggestions() {
+    let fixture = include_str!("../../tests/navigation/search_title.contract");
+    let dir = tempfile::tempdir().unwrap();
+    let date = include_str!("../../tests/date_suggestions.contract");
+    for (source, fields, dates) in [
+        (fixture.to_owned(), true, false),
+        (fixture.replace(" list=\"cities\"", ""), false, false),
+        (date.to_owned(), false, true),
+        (
+            date.replace(r#" list="days" -exact-list-only=limited"#, ""),
+            false,
+            false,
+        ),
+    ] {
+        let enabled = fields || dates;
+        let app = contract::compile(&source).unwrap();
+        crate::admit::admit_ios_plan(&app, dir.path(), false).unwrap();
+        let session = crate::build::session_archive::SessionArchive::for_plan(&app, false, None);
+        assert_eq!(session.is_some_and(|s| s.suggestions), enabled);
+        let mut own = Selected::of(&BuildAction::LinkOwn(Own::Core));
+        let mut sources = Vec::new();
+        let hooks = swift_link::select_opt_in_hosts(
+            &app,
+            dir.path(),
+            false,
+            false,
+            false,
+            &mut sources,
+            &own,
+        )
+        .unwrap();
+        own.config.suggestions = hooks.suggestions;
+        let plan = own.ios_plan(false, ("rust-native", "aarch64-apple-ios", "session"), true);
+        let args = core_archive_recipe("out", &plan, Some("links.rs")).unwrap();
+        assert_eq!(
+            args.iter().any(|a| a.contains("exact_suggestions")),
+            enabled
+        );
+        for (file, linked) in [
+            ("Suggestions.swift", enabled),
+            ("FieldSuggestions.swift", fields),
+            ("DateSuggestions.swift", dates),
+        ] {
+            assert_eq!(sources.iter().any(|p| p.ends_with(file)), linked, "{file}");
+        }
+    }
+}
+
+#[test]
 fn date_picker_selects_the_scene_reader_only_in_products_that_present_dates() {
     let dir = tempfile::tempdir().unwrap();
     for (element, day, time, date_time) in [
         ("input type=\"date\" aria-label=\"Due\"", true, false, false),
+        ("input type=\"date\" multiple=true aria-label=\"Days\"", false, false, false),
+        (
+            "column:\n      input type=\"date\" aria-label=\"Day\"\n      input type=\"date\" multiple=true aria-label=\"Days\"",
+            true,
+            false,
+            false,
+        ),
         ("input type=\"time\" aria-label=\"Start\"", false, true, false),
         ("input type=\"datetime-local\" aria-label=\"At\"", false, false, true),
         (
@@ -1007,7 +1087,9 @@ fn date_picker_selects_the_scene_reader_only_in_products_that_present_dates() {
             false,
         ),
     ] {
-        let expected = day || time || date_time;
+        let button = day || time || date_time;
+        let multiple = element.contains("multiple=true");
+        let expected = button || multiple;
         let app = contract::compile(&format!("component App:\n  view:\n    {element}\n")).unwrap();
         let mut sources = Vec::new();
         let mut own = Selected::of(&BuildAction::LinkOwn(Own::Core));
@@ -1023,6 +1105,8 @@ fn date_picker_selects_the_scene_reader_only_in_products_that_present_dates() {
         .unwrap();
         for (file, linked) in [
             ("DatePicker.swift", day),
+            ("MultipleDates.swift", multiple),
+            ("PickerButton.swift", button),
             ("TimePicker.swift", time || date_time),
             ("DateTimePicker.swift", date_time),
             ("PickerValue.swift", expected),
@@ -1033,12 +1117,13 @@ fn date_picker_selects_the_scene_reader_only_in_products_that_present_dates() {
                 "{element} {file}"
             );
         }
-        own.config.date_picker = hosts.date_picker.any();
+        own.config.select_controls(&hosts);
         let plan = own.ios_plan(false, ("rust-native", "aarch64-apple-ios", "session"), true);
         // A macOS module pack has no links file.
         for links in [Some("links.rs"), None] {
             let args = core_archive_recipe("out", &plan, links).unwrap().join(" ");
             assert_eq!(args.contains("exact_date_input"), expected, "{element} {links:?}");
+            assert_eq!(args.contains("exact_multiple_dates"), multiple);
         }
     }
 }
@@ -1083,7 +1168,7 @@ fn a_color_well_links_only_with_a_color_input() {
 }
 
 #[test]
-fn standalone_wall_clock_selects_preferences_only_with_catalogs() {
+fn standalone_wall_clock_selects_the_regional_settings_with_catalogs_or_a_read_of_them() {
     let hello = contract::compile_path(&root().join("apps/hello/app.contract")).unwrap();
     let viewport = contract::compile(
         r#"type Size = { width: number }
@@ -1111,34 +1196,54 @@ component App:
 "#,
     )
     .unwrap();
+    let hours = contract::compile(
+        "component App:\n  resource clock = exactTime()\n  view:\n    text clock.formatLocale\n",
+    )
+    .unwrap();
+    let time = contract::compile("component App:\n  view:\n    time datetime=0\n").unwrap();
+    let interval =
+        contract::compile("component App:\n  view:\n    progress start=0 end=1\n").unwrap();
     let catalog =
         contract::compile_path(&root().join("semantics/corpus/localized/texts.contract")).unwrap();
-    for (app, selected) in [
-        (&hello, false),
-        (&viewport, false),
-        (&wall, true),
-        (&place, true),
-        (&catalog, true),
+    for (app, selected, regional) in [
+        (&hello, false, false),
+        (&viewport, false, false),
+        (&wall, true, false),
+        (&time, true, false),
+        (&interval, true, false),
+        (&place, true, false),
+        (&hours, true, true),
+        (&catalog, true, true),
     ] {
         let ordinary = SessionArchive::for_plan(app, false, None);
         assert_eq!(ordinary.is_some(), selected);
         assert_eq!(ordinary.is_some_and(|archive| archive.wall_clock), selected);
         let own = registered_product(app, Own::Core, false, false);
         let shared = Selected::of(&BuildAction::Link);
-        for (product, archive, worker, entry) in [
-            (&own, None, false, "exact_session_"),
-            (&own, None, true, "exact_worker_"),
-            (&shared, ordinary, false, "exact_session_"),
+        let host = canvas::Host::Standalone {
+            declares_activities: false,
+            ibex_carrier: false,
+            app_http: false,
+            app_upload: false,
+            app_download: false,
+            app_secrets: false,
+        };
+        let drawing = canvas::Configuration::for_host(app, host);
+        for (product, archives, worker, entry) in [
+            (&own, (None, None), false, "exact_session_"),
+            (&own, (None, None), true, "exact_worker_"),
+            (&shared, (ordinary, None), false, "exact_session_"),
+            (&shared, (None, Some(drawing)), false, "exact_session_"),
         ] {
             let (mut header, mut registry) = (String::new(), String::new());
-            product.emit_wall_clock(archive, worker, &mut header, &mut registry);
+            product.emit_wall_clock(archives, worker, &mut header, &mut registry);
             let symbol = format!("{entry}refresh_wall_clock");
             assert_eq!(header.contains(&symbol), selected);
             assert_eq!(registry.contains(&symbol), selected);
             assert_eq!(registry.contains("observeWallClock"), selected);
             assert_eq!(
                 registry.contains("currentLocaleDidChangeNotification"),
-                app.locale.is_some()
+                regional
             );
         }
         for piece in ["session", "inputs"] {
@@ -1150,7 +1255,7 @@ component App:
             );
             assert_eq!(
                 args.iter().any(|arg| arg.contains("exact_localized")),
-                app.locale.is_some()
+                regional
             );
             assert_eq!(plan.uses_no_std(), piece == "session");
         }
@@ -1179,6 +1284,10 @@ fn ios_products_link_control_measurements_and_markdown_runs_independently() {
         (list, "exact_grouped_rows"),
         (markdown, "exact_apple_markdown"),
         (card, "exact_swipe_toggles"),
+        (
+            contract::compile("component App:\n  state held = true\n  action release:\n    held = false\n  view:\n    scroll height=80 scrolldragend=release\n").unwrap(),
+            "exact_scroll_drags",
+        ),
     ];
     let plain = native_archive_args(&hello, true);
     for (app, expected) in &cases {
@@ -1350,4 +1459,21 @@ fn a_language_links_its_reader_and_the_spoken_ranges() {
             .unwrap();
         assert_eq!(own.is_core(), linked, "{source}");
     }
+}
+
+#[test]
+fn canvas_queries_use_the_drawers_archive() {
+    let app = root().join("apps/caltrain");
+    let manifest = contract::Manifest::read(&app).unwrap();
+    let plan = contract::compile_path_ported_for_target(&app.join("app.contract"), "ios");
+    let contract::PortCompiled::Ordinary(plan, _) = plan.unwrap() else {
+        panic!("expected an ordinary plan");
+    };
+    let mut product = Selected::of(&BuildAction::Link);
+    product.config.queries = queries::ios(&app, &manifest, &plan, false).unwrap();
+    assert!(product.config.queries.is_some());
+    product
+        .configure_plan_providers(&plan, &manifest.json, (true, false, false))
+        .unwrap();
+    assert_eq!(product.own, None);
 }

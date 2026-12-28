@@ -322,7 +322,7 @@ fn caption_window(output: &str, routes: &str, root: &str) {
   view:
     {root}
           button press=toggle testId="badge" aria-label=(open ? "Close" : "Badges") width=64 height=46:
-            image (open ? "symbol:close" : "symbol:sf/hexagon.fill") font-size=19 font-weight=500
+            image (open ? "symbol:close" : "symbol:sf/hexagon.fill") font-size=19 font-weight=500 -exact-tint-color="light-dark(#102030, #d0e0f0)" -exact-symbol-effect="replace"
           button press=toggle testId="trail" width=180 height=48:
             image (open ? "symbol:sf/exact.unavailable" : "symbol:sf/map.fill") font-size=22 font-weight=700 -exact-tint-color="light-dark(#ff0055, #00ff55)"
             text "Trail" font-size=14 font-weight=400
@@ -345,7 +345,12 @@ fn caption_window(output: &str, routes: &str, root: &str) {
               image "symbol:sf/map.fill" font-size=18
               text "Trail" font-size=14
           row:
-            image "symbol:select-fill" testId="standalone" width=40 height=40 -exact-symbol-rendering="palette" -exact-symbol-palette="white light-dark(red, blue)"
+            image (open ? "symbol:pause-fill" : "symbol:play-fill") testId="player" alt="" width=40 height=40 -exact-symbol-rendering="palette" -exact-symbol-palette="light-dark(red, blue)" -exact-symbol-effect="replace"
+            image (open ? "symbol:pause-fill" : "symbol:play-fill") testId="edged" alt="" width=40 height=40 -exact-safe-area-extend="top" -exact-symbol-effect="replace"
+            button press=toggle testId="titled" aria-label=(open ? "Pause" : "Play"):
+              image (open ? "symbol:pause-fill" : "symbol:play-fill") font-size=18 -exact-symbol-effect="replace"
+              text (open ? "Pause" : "") font-size=14
+            image "symbol:select-fill" alt="Picture" testId="standalone" width=40 height=40 -exact-symbol-rendering="palette" -exact-symbol-palette="white light-dark(red, blue)"
             button press=toggle testId="unavailable":
               image (open ? "symbol:sf/exact.unavailable" : "symbol:sf/map.fill") font-size=18
               text "Trail" font-size=14
@@ -445,6 +450,56 @@ fn appkit_symbol_captions_on_worker() {
         include_str!("ListButtonWindow.swift"),
         false,
     );
+}
+
+#[test]
+#[ignore = "drives live scroll notifications in an AppKit window"]
+fn only_the_tracking_scroll_view_starts_a_drag() {
+    let app = tempfile::tempdir().unwrap();
+    fs::write(
+        app.path().join("app.contract"),
+        r#"component App:
+  state trace = ""
+  action grab(which: string):
+    trace = trace + which
+  action moved(x: number, y: number):
+    trace = trace + "M"
+  action more:
+    scrollIntoView("last", behavior="instant")
+  view:
+    column width=300:
+      text `Events${trace}` testId="report"
+      button "More" testId="more" press=more
+      scroll height=160 testId="page" scrolldragstart=grab("P") scroll=moved:
+        list virtualized=true height=100 flex-shrink=0 testId="notes" scrolldragstart=grab("N") scroll=moved:
+          for n in range(20) key=n:
+            text `Row ${n}` height=50
+        view height=300 flex-shrink=0
+        text "End" id="last"
+"#,
+    )
+    .unwrap();
+    for worker in [false, true] {
+        fs::write(
+            app.path().join("app.json"),
+            serde_json::json!({
+                "app":{"name":"Drags","id":"org.example.drags"},
+                "host":{"macos":{"workerEngine":worker}}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        exercise_window(
+            app.path(),
+            &workspace_root().join(format!("target/macos-scroll-drag-{worker}")),
+            "Drags",
+            &format!(
+                "private let expectsWorker = {worker}\n{}",
+                include_str!("ScrollDrag.swift")
+            ),
+            false,
+        );
+    }
 }
 
 #[test]
@@ -551,6 +606,7 @@ fn desktop_aria_roles_present_their_appkit_roles_and_subroles() {
         "tooltip",
         "application",
         "code",
+        "log",
     ];
     // A painted box keeps its own AppKit view, so each role has one to read.
     let node = |indent: usize, kind: &str, role: &str, tail: &str| {
@@ -610,6 +666,7 @@ fn desktop_aria_roles_present_their_appkit_roles_and_subroles() {
       ("meter", .levelIndicator, "AXMeter"), ("article", .group, "AXDocumentArticle"),
       ("note", .group, "AXDocumentNote"), ("tooltip", .group, "AXUserInterfaceTooltip"),
       ("application", .group, "AXWebApplication"), ("code", .group, "AXCodeStyleGroup"),
+      ("log", .group, "AXApplicationLog"),
       ("tree", .outline, nil), ("treeitem", .row, "AXOutlineRow"), ("table", .table, nil),
       ("row", .row, nil), ("columnheader", .cell, nil), ("cell", .cell, nil),
     ]
@@ -655,25 +712,23 @@ fn retired_scene_leaves_reuse_only_clean_views() {
 #[test]
 #[ignore = "sends clicks through a full-size AppKit window"]
 fn painted_controls_in_the_title_bar_receive_clicks() {
+    activation_window(true);
+}
+
+#[test]
+#[ignore = "sends activation clicks through AppKit without pointer input"]
+fn activation_without_pointer_input() {
+    activation_window(false);
+}
+
+fn activation_window(pointer: bool) {
     let app = tempfile::tempdir().unwrap();
     fs::write(
         app.path().join("app.json"),
         r#"{"app":{"name":"Title","id":"org.example.title"},"host":{"macos":{"workerEngine":false}}}"#,
     )
     .unwrap();
-    fs::write(
-        app.path().join("app.contract"),
-        r#"routes nav:
-  home "/"
-component App:
-  state log = "-"
-  action record(key: string):
-    log = log + key
-  view:
-    main navigationKey=`${top(nav).id}` viewport-fit="cover" width="100%" height="100%":
-      for e in stack(nav) key=e.id:
-        column navigationKey=`${e.id}` navigationBar="none" position="absolute" inset=0:
-          row height=28 padding-left=120:
+    let title = r#"          row height=28 padding-left=120:
             box display="flex" role="button" testId="box" press=record("B") width=100 height=24 background-color="-exact-fill" align-items="center" justify-content="center":
               text "Box" testId="caption"
               column width=12 height=12 cursor="pointer" testId="swatch"
@@ -686,14 +741,53 @@ component App:
             box display="flex" role="button" press=record("V") aria-label="Preview" width=60 height=24:
               scroll testId="preview" width=60 height=24:
                 text "Words"
+"#;
+    fs::write(
+        app.path().join("app.contract"),
+        r#"routes nav:
+  home "/"
+component App:
+  state log = "-"
+  state count = 0
+  action grade:
+    count = count + 1
+  action record(key: string):
+    log = log + key
+  view:
+    main navigationKey=`${top(nav).id}` viewport-fit="cover" width="100%" height="100%":
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}` navigationBar="none" position="absolute" inset=0:
+$title          text `Grades: ${count}` testId="grades"
+          button "Good" press=grade testId="good" -exact-accepts-first-click=false $listener
+          button "Play" press=record("L") testId="play"
           button "Below" press=record("L") testId="below" margin-top=50
           text(log, testId="log")
-"#,
+"#
+        .replace(
+            "$title",
+            if pointer {
+                title
+            } else {
+                "          box height=28\n"
+            },
+        )
+        .replace(
+            "$listener",
+            if pointer {
+                r#"pointerdown=record("")"#
+            } else {
+                ""
+            },
+        ),
     )
     .unwrap();
     exercise_window(
         app.path(),
-        &workspace_root().join("target/macos-title"),
+        &workspace_root().join(if pointer {
+            "target/macos-title"
+        } else {
+            "target/macos-activation"
+        }),
         "Title",
         include_str!("TitleWindow.swift"),
         true,
@@ -742,6 +836,29 @@ fn a_narrow_button_keeps_one_line_unless_it_asks_for_more() {
         &workspace_root().join("target/macos-wrapped-title"),
         "WrappedTitle",
         include_str!("WrappedTitle.swift"),
+        false,
+    );
+}
+
+#[test]
+#[ignore = "reads the pixels of narrow buttons in an AppKit window"]
+fn a_title_shrinks_to_its_limit_and_grows_back() {
+    let app = tempfile::tempdir().unwrap();
+    fs::write(
+        app.path().join("app.json"),
+        r#"{"app":{"name":"TitleFit","id":"org.example.title-fit"},"host":{"macos":{"workerEngine":false}}}"#,
+    )
+    .unwrap();
+    fs::write(
+        app.path().join("app.contract"),
+        include_str!("../../../../apple/tool/tests/accessibility/title-fit.contract"),
+    )
+    .unwrap();
+    exercise_window(
+        app.path(),
+        &workspace_root().join("target/macos-title-fit"),
+        "TitleFit",
+        include_str!("TitleFit.swift"),
         false,
     );
 }
@@ -833,12 +950,12 @@ fn a_row_reads_its_title_before_the_label_drawn_above_it() {
         r#"{"app":{"name":"TitleFirst","id":"org.example.title-first"},"host":{"macos":{"workerEngine":false}}}"#,
     )
     .unwrap();
-    // An unnamed sheet exposes no group, so its window sorts these texts.
+    // A sheet whose name is empty exposes no group, so its window sorts these texts.
     let rest = r#"      column aria-hidden=true height=0 overflow="hidden":
         for i in range(3000) key=i:
           text "Row"
       button "Details" commandfor="details" command="show-modal"
-      dialog id="details":
+      dialog id="details" aria-label=("".trim()):
         column width=300 height=200:
           text "Tide tables for June"
           text "Harbour News, page 4" order=-1

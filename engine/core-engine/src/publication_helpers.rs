@@ -94,7 +94,8 @@ impl<const SELECT: u32> Sites<SELECT> {
             .is_some_and(|declaration| self.list_selection(declaration).is_some())
     }
 
-    /// Say how far above the box `id` the control is whose press its row shows.
+    /// A pressed look owned by its own box follows the controls inside it.
+    /// A named child's look gives the distance up to its control.
     #[cfg(exact_native)]
     pub(super) fn place_press(
         &self,
@@ -112,7 +113,12 @@ impl<const SELECT: u32> Sites<SELECT> {
         };
         let row = sides.press_feedback.get_mut(&node.into());
         if let Some(((press, _), up)) = row.zip(boxes.position(owns)) {
-            press.flags |= (up as u32) << exact_scene::motion::press_flag::UP_SHIFT;
+            use exact_scene::motion::press_flag;
+            press.flags |= if up == 0 {
+                press_flag::FOLLOWS_CONTROLS
+            } else {
+                (up as u32) << press_flag::UP_SHIFT
+            };
         }
     }
 
@@ -363,7 +369,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                 continue;
             };
             let (kind, site) = self.site(core, row.id)?;
-            let next = Self::stacking_inputs(core, row, kind, site);
+            let next = self.stacking_inputs(core, row, kind, site);
             if next == *held {
                 continue;
             }
@@ -429,7 +435,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         for &id in &change.created {
             let row = reader.get(id)?;
             let (kind, site) = self.site(core, id)?;
-            let inputs = Self::stacking_inputs(core, &row, kind, site);
+            let inputs = self.stacking_inputs(core, &row, kind, site);
             if inputs.has_effect() {
                 return None;
             }
@@ -543,9 +549,8 @@ impl<const SELECT: u32> Sites<SELECT> {
 
     /// Whether the snap rows of the nodes that did not change stand beside the changed
     /// `items`, `rows` and `removals`. A changed port decides the rows of the areas inside
-    /// it. A moved wrapper places its areas, and scroll spacing can change outside the node
-    /// delta: either compares each held row with the current one. No other area can gain a
-    /// row, because a node's declaration decides whether it scrolls.
+    /// it. A moved wrapper places its areas, so it compares each held row with the current one.
+    /// No other area can gain a row, because a node's declaration decides whether it scrolls.
     pub(super) fn keeps_snap(
         &self,
         core: &exact_core_plan::paint::Reader<'_>,
@@ -571,8 +576,29 @@ impl<const SELECT: u32> Sites<SELECT> {
                 && !next.children.is_empty()
                 && (old.node.x, old.node.y) != (new.x, new.y)
         };
-        if held.snapports.is_empty() || !self.snap_spacing && !items.iter().any(moved) {
+        if held.snapports.is_empty() {
             return true;
+        }
+        // A window's rule reads its mounted targets even when no wrapper moved.
+        if !items.iter().any(moved) {
+            let window = |owner| {
+                numbers
+                    .id(owner)
+                    .and_then(|id| core.list_total_count(id))
+                    .is_some()
+            };
+            return !rows.snapareas.values().any(|(area, _)| window(area.owner))
+                && !removals.iter().any(|r| {
+                    r.table == exact_scene::Table::SnapArea as u32
+                        && held
+                            .snapareas
+                            .get(&r.key)
+                            .is_some_and(|(area, _)| window(area.owner))
+                })
+                && !rows
+                    .scroll_extents
+                    .keys()
+                    .any(|key| held.snapports.contains_key(key) && window(*key as u32));
         }
         let reader = core.reader();
         let mut now = exact_scene::Sides::default();
@@ -689,8 +715,11 @@ pub(super) fn fixed_label(host: &HostRow, sides: &mut exact_scene::Sides, text: 
 
 /// The policy of a mounted row. An edge with a computed border is the author's only while the
 /// border has a value: with `none` the separator is back.
-#[cfg(all(exact_native, any(exact_host_appkit, target_os = "ios")))]
-pub(super) fn grouped_edges(
+#[cfg(any(
+    feature = "row-lines",
+    all(exact_native, any(exact_host_appkit, target_os = "ios"))
+))]
+pub(crate) fn grouped_edges(
     policy: u32,
     style: Option<&exact_core::style_ir::ComputedStyle>,
 ) -> u32 {

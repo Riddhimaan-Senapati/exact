@@ -104,6 +104,8 @@ pub(crate) const VIDEO_POLICY: bool = HOST_TOOL || cfg!(exact_video_policy);
 pub(crate) const POPOVER_SIDE: bool = HOST_TOOL || cfg!(exact_popover_side);
 pub(crate) const WAKE_ROWS: bool = HOST_TOOL || cfg!(exact_wakelock);
 pub(crate) const ORIENTATION_ROWS: bool = HOST_TOOL || cfg!(exact_orientationlock);
+pub(crate) const KEYBOARD_ACCESSORY: bool =
+    cfg!(any(not(exact_core_product), exact_keyboard_accessory));
 /// Whether a field can turn off inline predictions and Writing Tools.
 pub(crate) const WRITING_SUGGESTIONS: bool =
     cfg!(any(not(exact_core_product), exact_writing_suggestions));
@@ -145,6 +147,7 @@ pub(crate) fn held_kind(prop: u16) -> Option<K> {
             || (ORIENTATION_ROWS && prop == crate::vocab::PropId::Orientationlock as u16)
             || (cfg!(any(not(exact_core_product), exact_mac_type_select))
                 && prop == crate::vocab::PropId::TypeSelect as u16)
+            || (KEYBOARD_ACCESSORY && prop == crate::vocab::PropId::KeyboardAccessory as u16)
             || (WRITING_SUGGESTIONS && prop == crate::vocab::PropId::WritingSuggestions as u16)
             || (WHEEL_ROWS && prop == crate::vocab::PropId::NavigationHistory as u16))
             .then_some(K::Str)
@@ -165,7 +168,12 @@ pub(crate) fn named(field: Field) -> Option<&'static str> {
 
 /// Android shares growing textareas with the Apple hosts.
 /// Only the Apple hosts read property transitions.
-pub(crate) fn lookup_for(key: &str, uikit: bool, host: crate::AdmissionHost) -> Option<Lower> {
+pub(crate) fn lookup_for(
+    key: &str,
+    uikit: bool,
+    host: crate::AdmissionHost,
+    windows_fields: bool,
+) -> Option<Lower> {
     let appkit = host == crate::AdmissionHost::AppKit;
     let apple = uikit || appkit;
     let canvas = host == crate::AdmissionHost::AndroidCanvas;
@@ -175,10 +183,15 @@ pub(crate) fn lookup_for(key: &str, uikit: bool, host: crate::AdmissionHost) -> 
         "prop.typeSelect" if appkit => {
             Some(Column(crate::vocab::PropId::TypeSelect as u16, K::Str))
         }
-        "prop.writingSuggestions" if WRITING_SUGGESTIONS && apple => Some(Column(
-            crate::vocab::PropId::WritingSuggestions as u16,
-            K::Str,
-        )),
+        "prop.keyboardAccessory" if KEYBOARD_ACCESSORY && host == crate::AdmissionHost::UIKit => {
+            Some(Column(
+                crate::vocab::PropId::KeyboardAccessory as u16,
+                K::Str,
+            ))
+        }
+        "prop.writingSuggestions" if WRITING_SUGGESTIONS && (apple || windows_fields) => Some(
+            Column(crate::vocab::PropId::WritingSuggestions as u16, K::Str),
+        ),
         #[cfg(any(not(exact_core_product), exact_native))]
         "prop.audiovisualBackgroundPlaybackPolicy"
             if VIDEO_POLICY && (host == crate::AdmissionHost::UIKit || canvas) =>
@@ -193,7 +206,7 @@ pub(crate) fn lookup_for(key: &str, uikit: bool, host: crate::AdmissionHost) -> 
             crate::vocab::PropId::NavigationHistory as u16,
             K::Str,
         )),
-        "prop.decorations" if FIELD_PAINT && (canvas || host == crate::AdmissionHost::UIKit) => {
+        "prop.decorations" if FIELD_PAINT && apple_canvas => {
             Some(Column(crate::vocab::PropId::Decorations as u16, K::Str))
         }
         #[cfg(any(not(exact_core_product), exact_inline_atoms))]
@@ -205,11 +218,15 @@ pub(crate) fn lookup_for(key: &str, uikit: bool, host: crate::AdmissionHost) -> 
         "style.font_smoothing" if appkit => {
             Some(Paint(crate::vocab::StyleId::FontSmoothing as u16))
         }
+        #[cfg(not(exact_core_product))]
+        "style.transform" if host != crate::AdmissionHost::Gtk => Some(Metadata),
         "style.transition" if !apple => Some(Metadata),
         // The system places UIKit menus, so an app without a panel links no side.
         "style.position_area" if !apple || !POPOVER_SIDE => Some(Metadata),
         #[cfg(any(not(exact_core_product), exact_geometry_observers))]
-        "handlers.event.resize" if !(appkit || canvas || host == crate::AdmissionHost::UIKit) => {
+        "handlers.event.resize" | "handlers.event.truncationchange"
+            if !(appkit || canvas || host == crate::AdmissionHost::UIKit) =>
+        {
             None
         }
         #[cfg(any(not(exact_core_product), exact_geometry_observers))]
@@ -222,12 +239,18 @@ pub(crate) fn lookup_for(key: &str, uikit: bool, host: crate::AdmissionHost) -> 
             None
         }
         "command.showPopover" | "command.hidePopover" if !apple => None,
-        "style.resize" | "style.overscroll_behavior_y" if !appkit => None,
+        "style.symbol_effect" | "style.symbol_value" if !apple => None,
+        "style.resize" if !apple => None,
+        "style.overscroll_behavior_y" if !appkit => None,
         "style.font_variant_caps" | "style.symbol_variant" | "style.allows_tightening"
             if !apple =>
         {
             None
         }
+        // The text of a Mac app does not follow a size of the reader, so no limit is reached there.
+        "style.max_text_size" if appkit => Some(Metadata),
+        "style.max_text_size" if !uikit => None,
+        "style.text_decoration_color" if apple => None,
         #[cfg(any(not(exact_core_product), exact_vector_clips, exact_vector_gradients))]
         "node.SvgDefs" if host != crate::AdmissionHost::UIKit => None,
         #[cfg(any(not(exact_core_product), exact_vector_clips))]
@@ -250,17 +273,17 @@ pub(crate) fn lookup_for(key: &str, uikit: bool, host: crate::AdmissionHost) -> 
         "style.scroll_behavior" if !uikit => None,
         #[cfg(any(not(exact_core_product), exact_native))]
         "style.scroll_timeline_name" | "style.scroll_timeline_axis" if !uikit => None,
-        // The Android canvas follows a drag but no scroller.
+        // The Android canvas and the GTK window follow a drag but no scroller.
         #[cfg(any(not(exact_core_product), exact_native))]
         "style.animation_timeline"
         | "style.animation_range"
         | "style.timeline_scope"
         | "style.drag_timeline"
-            if !uikit && !canvas =>
+            if !uikit && !canvas && host != crate::AdmissionHost::Gtk =>
         {
             None
         }
-        "style.scroll_snap_stop" if !uikit && !canvas => None,
+        "style.scroll_snap_stop" if !apple_canvas => None,
         "style.press_haptic" if !apple => Some(Metadata),
         _ => lookup(key),
     }
@@ -305,6 +328,8 @@ pub(crate) fn style_name(id: u16) -> Option<&'static str> {
         .split_once('\0')
         .map(|(name, _)| name)
 }
+
+pub(crate) const SIZE_CLASSES: &str = "resource.exactGeometry.sizeClasses";
 
 /// The rows that show in a list, which a host answers from its own scroll reports.
 pub(crate) const VISIBLE_KEYS: &str = "resource.exactGeometry.visibleKeys";

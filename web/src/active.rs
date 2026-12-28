@@ -7,7 +7,7 @@ mod reach;
 use crate::control_emission::choose;
 use crate::diagnostic::reject_if;
 use crate::events::Template;
-use crate::lowering::{live, lower, Expr, Stage};
+use crate::lowering::{live, lower, Expr, Stage, REPEATS};
 use crate::plan::Plan;
 use crate::projection::props::{disposition, Disposition, Printer};
 use exact_kernel_style::{NodeType, PropId, PropList};
@@ -368,14 +368,18 @@ impl Active {
             return Err("an event handler needs state assignments".into());
         }
         checks.extend(body.checks);
-        let guards = self.derive_guards.get_or_insert_with(|| {
-            let guards: Vec<_> = plan
+        if self.derive_guards.is_none() {
+            let guards = plan
                 .derives
                 .iter()
                 .enumerate()
                 .filter(|(id, _)| crate::derive::may_need_root_guard(plan, *id))
                 .filter_map(|(id, d)| {
-                    let body = live(plan, d.body, Some(&[])).ok()?;
+                    let body = match live(plan, d.body, Some(&[])) {
+                        Ok(body) => body,
+                        // The script with turns checks this derive.
+                        Err(why) => return (why == REPEATS).then_some(Err(why)),
+                    };
                     let numeric = numeric(plan, d.ty) && body.value.arithmetic();
                     if !numeric && !body.temporaries {
                         return None;
@@ -385,22 +389,23 @@ impl Active {
                     for stage in &body.staging {
                         stage.dependencies(&mut reads);
                     }
-                    Some(DeriveGuard {
+                    Some(Ok(DeriveGuard {
                         id,
                         value: body.value,
                         staging: body.staging,
                         reads,
                         numeric,
-                    })
+                    }))
                 })
-                .collect();
+                .collect::<Result<Vec<_>, String>>()?;
             for (id, guard) in guards.iter().enumerate() {
                 for slot in &guard.reads {
                     self.guards_by_slot.entry(*slot).or_default().push(id);
                 }
             }
-            guards
-        });
+            self.derive_guards = Some(guards);
+        }
+        let guards = self.derive_guards.as_deref().unwrap_or_default();
         let derives: BTreeSet<_> = body
             .writes
             .iter()
@@ -495,6 +500,7 @@ impl Active {
                 hooks.general_events = false;
             }
             hooks.presses = cold.ordered();
+            hooks.picks = cold.picks.is_some();
             hooks.cold_ime = cold.reader;
             if hooks.input_text() && self.controls.len() == 1 {
                 hooks.text_node = self.controls.keys().next().copied();
@@ -539,6 +545,7 @@ impl Active {
                 cold.sent() + crate::preview::attached(plan),
                 crate::press_keys::selected(plan),
                 !plan.disabled_fieldsets().is_empty(),
+                cold.inert,
             ));
         }
         let mut attribute_writer = "";
@@ -568,7 +575,8 @@ impl Active {
                     events::stop(handler.event)
                 ));
             } else {
-                js.push_str(&format!("n{node}.onclick=e=>{{e.stopPropagation();"));
+                let label = crate::press_keys::label(plan, &plan.node(exact_plan::NodesId(*node)));
+                js.push_str(&format!("n{node}.onclick=e=>{{e.stopPropagation();{label}"));
             }
             let derives = || handler.derives.iter().map(|id| &guards[*id]);
             let proposed = writes.iter().map(|(id, _)| *id).collect();
@@ -851,6 +859,8 @@ impl Active {
             ));
         } else if cold.actions() {
             js.push_str("drain();");
+        } else if cold.picks.is_some() {
+            js.push_str("deliverPicks();");
         }
         js.push_str("})();</script>");
         Ok(crate::expr::SCRIPT_START.to_string()
@@ -916,6 +926,17 @@ fn visit_bodies(
     }
     plan.facts.bodies.set(bodies);
 }
+
+/// Whether the evaluation of `root` can run `code`.
+pub(crate) fn walks_through(plan: &Plan, root: Code, code: Code) -> bool {
+    let mut found = false;
+    visit_bodies(plan, vec![root], |_, inputs, pending| {
+        found |= inputs.contains(&code);
+        pending.extend_from_slice(inputs);
+    });
+    found
+}
+
 pub(crate) fn access(plan: &Plan, code: Code, wanted: Opcode) -> BTreeSet<u32> {
     let key = (code.offset, code.len);
     let cache = &plan.facts.slot_reads;
@@ -1076,9 +1097,31 @@ pub(crate) fn writable<'a>(plan: &'a Plan) -> &'a BTreeSet<u32> {
 
 /// The slots that these handlers, or an action without a handler, can write.
 pub(crate) fn written_by(plan: &Plan, handlers: impl Iterator<Item = HandlersId>) -> BTreeSet<u32> {
+    let passed = plan.component_use_actions.iter().map(|a| a.target);
+    written_through(plan, handlers, passed)
+}
+
+/// The slots that the page whose view is `plan` can write. An action that a component call passes
+/// counts where that call shows.
+pub(crate) fn written_on(plan: &Plan, handlers: impl Iterator<Item = HandlersId>) -> BTreeSet<u32> {
+    let frames = plan.component_use_frames.iter().filter(|frame| {
+        let call = plan.component_use(frame.use_id);
+        crate::regions::included(plan, call.parent, call.arm)
+    });
+    let passed = frames
+        .flat_map(|frame| frame.action_args.iter())
+        .map(|id| plan.component_use_actions[id.0 as usize].target);
+    written_through(plan, handlers, passed)
+}
+
+fn written_through(
+    plan: &Plan,
+    handlers: impl Iterator<Item = HandlersId>,
+    passed: impl Iterator<Item = exact_plan::ActionsId>,
+) -> BTreeSet<u32> {
     let actions = handlers
         .map(|id| plan.handler(id).action)
-        .chain(plan.component_use_actions.iter().map(|a| a.target))
+        .chain(passed)
         .chain(plan.facts.replies.actions())
         .chain(plan.timers.iter().map(|t| t.action))
         .chain(plan.eventless_actions());

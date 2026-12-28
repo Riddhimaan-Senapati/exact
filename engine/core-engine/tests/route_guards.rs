@@ -947,7 +947,7 @@ fn a_guard_asks_again_after_a_reset_in_another_window() {
     press(first, "out");
     second.sync_auth_fence();
     let asked = second.take_work();
-    assert_eq!(targets(&asked), ["session"]);
+    assert_eq!(targets(&asked), ["other", "session"]);
     press(second, "private");
     assert_eq!(
         find(second, "ask"),
@@ -986,5 +986,34 @@ fn windows_that_ask_again_after_a_sign_out_do_not_reset_each_other() {
     for mut window in windows {
         assert_eq!(window.url(), "/");
         assert!(window.take_work().is_empty());
+    }
+}
+
+/// The sign-in page sends a signed-in person on, and the other page sends everyone else to it.
+#[test]
+fn two_pages_with_opposite_guards_redirect_to_each_other_without_a_cycle() {
+    const APP: &str = r#"
+routes nav:
+  diary "/"
+    when signedIn else redirect login
+  login "/login"
+    when !signedIn else redirect diary
+component App:
+  state token = "TOKEN"
+  derive signedIn = token != ""
+  action toggle():
+    token = token == "" ? "a" : ""
+  view:
+    column navigationKey=`${top(nav).id}`:
+      button "Toggle" press=toggle testId="toggle"
+"#;
+    for (token, first, then) in [("", "/login", "/"), ("a", "/", "/login")] {
+        for url in ["/", "/login"] {
+            let mut engine = opened(&APP.replace("TOKEN", token), url);
+            for wanted in [first, then, first] {
+                assert_eq!(engine.url(), wanted, "{token:?} at {url}");
+                press(&mut engine, "toggle");
+            }
+        }
     }
 }

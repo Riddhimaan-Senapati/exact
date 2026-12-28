@@ -62,6 +62,8 @@ pub(crate) struct Sources {
     pub(crate) allow_web_options: bool,
     /// Compiled for a session that has neither a host nor a target.
     pub(crate) hostless: bool,
+    /// The target of a session that runs as a platform without its host.
+    pub(crate) tested: Option<String>,
     /// Watch plans share GUI lowering but have their own root and tools.
     pub(crate) watch_entry: bool,
     paths: Vec<PathBuf>,
@@ -392,33 +394,19 @@ impl Loader<'_, '_> {
                 file.library_packages = library.packages;
                 file.design = design;
                 file.package_designs = package_designs;
-                // A test without a target answers `exactPage().platform` as the web.
-                let tested = self.cx.authored_test.then_some("web");
                 let manifest = self.sources.manifest.as_ref();
-                let started = manifest.map_or_else(Vec::new, |m| m.started_actions());
-                let mut selected = self
-                    .cx
-                    .page_target
-                    .as_deref()
-                    .or(tested)
-                    .and_then(|target| {
-                        contract_syntax::select_platform(
-                            &file,
-                            target,
-                            &exact_plan::page::PLATFORMS,
-                            &started,
-                        )
-                    });
+                let preview = if let Some(name) = &self.cx.preview {
+                    let app = manifest.expect("preview admission holds the manifest");
+                    let strings =
+                        crate::strings::load_tables(self.app_root, app, self.cx.policy.as_mut())?;
+                    Some((name, strings))
+                } else {
+                    None
+                };
                 let dial_words = crate::dials::named(&self.sources.texts);
-                // The children of a map become lists, in which an arm can no longer be left out.
-                if let Some(map) = self.sources.map_view() {
-                    let lists = |file: &mut File| crate::package_views::map_children(map, file);
-                    lists(&mut file).map_err(|e| resolve(&self.sources, vec![e]))?;
-                    selected = selected.and_then(|mut file| lists(&mut file).ok().map(|()| file));
-                }
-                let manifest = manifest.map(|m| &m.json);
+                let json = manifest.map(|m| &m.json);
                 let target = self.cx.page_target.as_deref();
-                let provider = !self.cx.authored_test && target == Some("android");
+                let clipboard_target = target.filter(|_| !self.cx.authored_test);
                 let finish =
                     |file: &mut File, normalized: Result<(), contract_syntax::SyntaxError>| {
                         normalized.map_err(|e| vec![e.into()])?;
@@ -428,10 +416,44 @@ impl Loader<'_, '_> {
                         }
                         crate::dials::expand(file, &scopes, dial_words)?;
                         crate::share::name_sends(file, |span| self.shown(span.source_id as usize))?;
-                        crate::modules::desugar(file, &scopes, provider)?;
-                        crate::modules::service_types(file, manifest)?;
-                        crate::modules::programs(file, manifest, target)
+                        crate::placed::name_kinds(file)?;
+                        crate::modules::desugar(file, &scopes, clipboard_target)?;
+                        crate::modules::service_types(file, json)?;
+                        crate::modules::programs(file, json, target)
                     };
+                if let Some((name, strings)) = preview {
+                    file = crate::previews::select(&file, name, strings, |base| {
+                        let normalized = contract_syntax::normalize_merged(base);
+                        finish(base, normalized)
+                    })
+                    .map_err(|errors| resolve(&self.sources, errors))?;
+                }
+                // A session without a host or a target answers `exactPage().platform` as the web.
+                let hostless = self.cx.hostless.then_some("web");
+                let started = manifest.map_or_else(Vec::new, |m| m.started_actions());
+                let mut selected = self
+                    .cx
+                    .page_target
+                    .as_deref()
+                    .or(hostless)
+                    .and_then(|target| {
+                        contract_syntax::select_platform(
+                            &file,
+                            target,
+                            &exact_plan::page::PLATFORMS,
+                            &started,
+                        )
+                    });
+                // The children of a map become lists, in which an arm can no longer be left out.
+                if let Some(map) = self.sources.map_view() {
+                    let lists = |file: &mut File| crate::package_views::map_children(map, file);
+                    lists(&mut file).map_err(|e| resolve(&self.sources, vec![e]))?;
+                    selected = selected.and_then(|mut file| lists(&mut file).ok().map(|()| file));
+                }
+                if let Some(host) = target {
+                    crate::modules::passkey_names(selected.as_ref().unwrap_or(&file), host)
+                        .map_err(|errors| resolve(&self.sources, errors))?;
+                }
                 let normalized = contract_syntax::normalize_merged(&mut file);
                 finish(&mut file, normalized).map_err(|all| resolve(&self.sources, all))?;
                 let selected = selected.and_then(|mut file| {
@@ -769,6 +791,7 @@ impl<'a, 'b> Loader<'a, 'b> {
             .as_deref()
             .map_or_else(Default::default, |cache| cache.file_load());
         let hostless = cx.hostless && cx.page_target.is_none();
+        let tested = cx.page_target.clone().filter(|_| cx.authored_test);
         Loader {
             cx,
             file_load,
@@ -778,6 +801,7 @@ impl<'a, 'b> Loader<'a, 'b> {
             sources: Sources {
                 allow_web_options: false,
                 hostless,
+                tested,
                 watch_entry: false,
                 paths: vec![first],
                 origins: vec![Origin::App],
@@ -1260,8 +1284,7 @@ impl Loader<'_, '_> {
                 .collect());
         }
         if let Some(s) = (self.units.iter().skip(1)).find_map(|u| u.file.sources.first()) {
-            let why = format!("`source {}` is declared outside the app's root file: a declared source is `app.contract`'s, as its resources are", s.name);
-            return Err(vec![name_error("contract-source-root", why, s.span)]);
+            return Err(vec![helpers::source_outside_root(&s.name, s.span)]);
         }
         let mut shared = HashSet::new();
         // Leave records for optional map layers out of plans that never name them.

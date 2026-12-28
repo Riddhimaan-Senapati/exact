@@ -1,6 +1,8 @@
 //! Link app-owned Android providers from the resolved plan (LLP 1172.008.003 D2–D3).
 //! Kotlin checks the generated references against isolated provider sources.
 mod account;
+pub(crate) mod activities;
+pub(crate) mod car;
 use crate::Result;
 use exact_module_schema::codegen::{declared_ids, id_type, kotlin_id};
 use exact_module_schema::{local, BundleContribution, ModuleSchema, Target, TypeRef};
@@ -13,6 +15,7 @@ use exact_pkg_local_network as local_network;
 use exact_pkg_location as location;
 use exact_pkg_notifications as notifications;
 use exact_pkg_passkeys as passkeys;
+use exact_pkg_photos as photos;
 use library::Library;
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
@@ -321,6 +324,7 @@ fn permitted(plan: &exact_plan::Plan, id: &str, root: &Path) -> Result<(ModuleSc
 /// must grant its capabilities and explain the requests.
 fn granted(plan: &exact_plan::Plan, id: &str, root: &Path) -> Result<(ModuleSchema, Vec<String>)> {
     let mut schema = match local::provider_interface(id) {
+        app_icon::ID => local::app_icon_provider(plan, id),
         clipboard::PACKAGE_ID => {
             local::clipboard_provider(plan, id, clipboard::schema(), Target::Android)
         }
@@ -333,6 +337,7 @@ fn granted(plan: &exact_plan::Plan, id: &str, root: &Path) -> Result<(ModuleSche
         location::PACKAGE_ID => local::location_provider(plan, id, location::schema()),
         notifications::PACKAGE_ID => local::reminder_provider(plan, id, notifications::schema()),
         passkeys::PACKAGE_ID => local::passkeys_provider(plan, id, passkeys::schema()),
+        photos::PACKAGE_ID => local::photos_provider(plan, id, photos::schema()),
         scanner::ID => local::scanner::linked(plan),
         _ => {
             exact_core_plan::native_tables::reads_audio_level(plan, local::reads_level)?;
@@ -345,7 +350,9 @@ fn granted(plan: &exact_plan::Plan, id: &str, root: &Path) -> Result<(ModuleSche
     for entry in contributions {
         if let BundleContribution::AndroidPermission { name } = entry {
             // The location provider asks only for the first of its two.
-            if permissions.is_empty() || films(&schema) && !permissions.contains(name) {
+            if permissions.is_empty()
+                || schema.package_id == local::media::PACKAGE_ID && !permissions.contains(name)
+            {
                 permissions.push(name.clone());
             }
         }
@@ -374,9 +381,46 @@ fn granted(plan: &exact_plan::Plan, id: &str, root: &Path) -> Result<(ModuleSche
     Ok((schema, permissions))
 }
 
-/// Whether the app records video.
-fn films(schema: &ModuleSchema) -> bool {
-    schema.package_id == local::media::PACKAGE_ID && schema.slice(local::media::VIDEO).is_some()
+fn passkey_sources(schema: &ModuleSchema) -> Result<BTreeMap<&str, &'static str>> {
+    let mut sources = BTreeMap::new();
+    for slice in &schema.slices {
+        let paths = slice
+            .adapter_sources(Target::Android)
+            .ok_or("Missing Android passkey sources")?;
+        for path in paths {
+            let name = path
+                .strip_prefix("android/")
+                .ok_or("Expected an Android source")?;
+            let source = match name {
+                "Details.kt" => passkeys::ANDROID_DETAILS,
+                "Request.kt" => passkeys::ANDROID_REQUEST,
+                "Passkeys.kt" => passkeys::ANDROID_SOURCE,
+                "Immediate.kt" => passkeys::ANDROID_IMMEDIATE,
+                "Standard.kt" => passkeys::ANDROID_STANDARD,
+                "Capabilities.kt" => passkeys::ANDROID_CAPABILITIES,
+                "Support.kt" => passkeys::ANDROID_SUPPORT,
+                _ => return Err(format!("Unknown passkey source {path}")),
+            };
+            sources.insert(name, source);
+        }
+    }
+    Ok(sources)
+}
+
+/// What the release record of an APK with this plan holds, for `exact module inspect`.
+pub fn inspect(app: &Path, plan: &exact_plan::Plan) -> Result<local::Release> {
+    match push::release(app, plan)? {
+        Some(release) => Ok(release),
+        None => local::inspect(app, plan, Target::Android),
+    }
+}
+
+/// Whether the app starts this module with its process (LLP 1172.008.003 D2).
+fn launches(app: &Path, schema: &ModuleSchema, library: Option<&Library>) -> Result<bool> {
+    let launches = local::launches(app, schema)?;
+    reject_if!(launches && library.is_some() =>
+        "{} requires {}, which needs a provider written in Kotlin", schema.package_id, local::LAUNCH);
+    Ok(launches)
 }
 
 /// Inspect selected modules without running Gradle or publishing provider files.
@@ -386,17 +430,19 @@ pub fn check_manifests(plan: &exact_plan::Plan, app: &Path, min_sdk: u32) -> Res
     let packages = local::native_packages(plan)?;
     let routes = local::protocol_routes(&root)?;
     contract::native::check_protocol_routes(plan, &routes)?;
+    let config = crate::hybrid_verify::app_config(app)?;
+    let car = car::declared(app, &config)?;
     if push::used(plan) {
-        let config = crate::hybrid_verify::app_config(app)?;
         push::settings(&root, &crate::hybrid_verify::hybrid_package(&config)?)?;
     }
     let mut libraries = if packages.values().any(|id| local::app_owned(id)) {
-        libraries::Libraries::for_app(&root, &routes)?
+        libraries::Libraries::for_app(&root, &routes, car.is_some())?
     } else {
         Default::default()
     };
     for id in packages.into_values().filter(|id| id.starts_with("local/")) {
         if let local::media::PACKAGE_ID
+        | app_icon::ID
         | clipboard::PACKAGE_ID
         | contacts::PACKAGE_ID
         | device::PACKAGE_ID
@@ -405,15 +451,20 @@ pub fn check_manifests(plan: &exact_plan::Plan, app: &Path, min_sdk: u32) -> Res
         | location::PACKAGE_ID
         | notifications::PACKAGE_ID
         | passkeys::PACKAGE_ID
+        | photos::PACKAGE_ID
         | scanner::ID = local::provider_interface(id)
         {
             granted(plan, id, &root)?;
             continue;
         }
+        if local::provider_interface(id) == local::sensors::PACKAGE_ID {
+            local::sensors::linked(plan, id)?;
+            continue;
+        }
         if id == local::MAPS_PROVIDER {
             let config = crate::hybrid_verify::app_config(app)?;
             maps::style(&config, &root)?;
-            maps::points(plan, &config)?;
+            maps::points(plan, &config, &root)?;
             continue;
         }
         if !local::app_owned(id) {
@@ -422,12 +473,15 @@ pub fn check_manifests(plan: &exact_plan::Plan, app: &Path, min_sdk: u32) -> Res
         let module = root.join("modules").join(local::slug(id)?);
         let mut schema = local::load(&root, id, Target::Android)?;
         local::check_operation_modes(plan, &schema)?;
-        Library::select(&root, &schema)?;
+        let library = Library::select(&root, &schema)?;
+        launches(&root, &schema, library.as_ref())?;
         if let Err(error) = libraries.inspect(&root, &module, None, &mut schema, min_sdk) {
             libraries.refusals.push(error);
         }
     }
-    let config = crate::hybrid_verify::app_config(app)?;
+    if let Some(car) = car {
+        car::check(&car, &mut libraries);
+    }
     libraries.check(&crate::hybrid_verify::hybrid_package(&config)?)
 }
 
@@ -448,7 +502,7 @@ pub fn stage_hybrid(
     out: &Path,
     module: Option<&[u8]>,
 ) -> Result<(usize, u32)> {
-    stage_or_check(plan, app, Some(out), module)
+    stage_or_check(plan, app, Some(out), module, false)
 }
 
 /// Without an output directory, check whether the resource linker can build the
@@ -458,8 +512,10 @@ pub(crate) fn stage_or_check(
     app: &Path,
     out: Option<&Path>,
     module: Option<&[u8]>,
+    offline: bool,
 ) -> Result<(usize, u32)> {
     let config = crate::hybrid_verify::app_config(app)?;
+    let icons = app_icon::read(app, &config)?;
     let world = crate::world_table::parse_worlds_value(&config)?;
     let surfaces = crate::world_table::surfaces::admit(&config, plan)?;
     let draws = world.is_some() || !surfaces.is_empty();
@@ -485,20 +541,34 @@ pub(crate) fn stage_or_check(
     let tabs = webkit::used(plan);
     // An app that calls nothing in its `app.ts` ships without the bytecode.
     let module = module.filter(|_| exact_core_plan::has_app_sources(plan));
+    if offline {
+        network::check_offline(plan, module)?;
+    }
     let plain_http = network::sends(module)?;
     let picture = exact_core_plan::native_tables::drives_picture(plan);
     let rtl = out.is_some() && crate::hybrid_verify::rtl_locale(plan);
-    let needs_activity = orientation.is_some()
+    let car = car::declared(app, &config)?;
+    let activities = activities::used(plan, &config);
+    let needs_activity = offline
+        || !icons.is_empty()
+        || activities
+        || orientation.is_some()
         || open_url.is_some()
         || captures.is_some()
         || folds
         || plain_http
         || picture
-        || rtl;
+        || rtl
+        || car.is_some()
+        || (out.is_some() && plan.locales.len() > 1);
     if !has_account && !has_views && !has_local && routes.is_empty() && !needs_activity && !tabs {
         return Ok((0, min_sdk));
     }
-    let out = out.ok_or("Android resource linking does not support generated host providers.")?;
+    let out = out.ok_or(if icons.is_empty() {
+        "Android resource linking does not support generated host providers."
+    } else {
+        "Build an app with alternate_icons for Android on macOS or Linux, or remove alternate_icons."
+    })?;
     let root = app.canonicalize().map_err(|e| e.to_string())?;
     let parent = out
         .parent()
@@ -517,15 +587,19 @@ pub(crate) fn stage_or_check(
         String::new()
     };
     let mut custom_tabs = false;
+    let mut photo_picker = false;
+    let mut chooses_icon = false;
     let mut scanned = false;
+    let mut media_linked = false;
     let pushes = push::used(plan);
     let mut prompts = String::new();
     let mut permissions = BTreeSet::new();
     let mut held = String::new();
     let mut closes = Vec::new();
     let mut camera = false;
+    let mut starts = String::new();
     let mut libraries = if packages.values().any(|id| local::app_owned(id)) {
-        libraries::Libraries::for_app(&root, &routes)?
+        libraries::Libraries::for_app(&root, &routes, car.is_some())?
     } else {
         Default::default()
     };
@@ -534,7 +608,15 @@ pub(crate) fn stage_or_check(
             continue;
         }
         if local::provider_interface(id) == local::media::PACKAGE_ID {
+            if media_linked {
+                continue;
+            }
+            media_linked = true;
             let (schema, asked) = granted(plan, id, &root)?;
+            if let Some(view) = schema.views.first() {
+                let tag = local::view_tag(id, &view.name);
+                views.push_str(&format!("            \"{tag}\" to exact.modules.exact_media.photo.viewfinder(context),\n"));
+            }
             let staged = media::stage(id, &schema, &asked, dir)?;
             calls.push_str(&staged.calls);
             presentations.push_str(&staged.presentations);
@@ -546,23 +628,51 @@ pub(crate) fn stage_or_check(
             continue;
         }
         if local::provider_interface(id) == device::PACKAGE_ID {
-            let (schema, permission) = permitted(plan, id, &root)?;
-            // The permission is granted at install, so no call asks for it.
-            permissions.insert(permission);
-            let interface = exact_module_schema::codegen::generate_kotlin(&schema, device::CORE)?;
-            write(dir, "DeviceSlice.kt", &interface.content)?;
-            write(dir, "ModuleRuntime.kt", RUNTIME)?;
-            for (name, source) in device::ANDROID_SOURCES {
-                write(dir, name, source)?;
+            // The calls of `exits` need no permission.
+            let (schema, permission) = granted(plan, id, &root)?;
+            let mut receivers = Vec::new();
+            if schema.slice(device::EXITS).is_some() {
+                let mut exits = slice_of(&schema, device::EXITS);
+                let types =
+                    exact_module_schema::codegen::reachable_types(&schema, &[device::EXITS]);
+                exits.shapes = types.shapes.into_iter().cloned().collect();
+                exits.enums.clear();
+                let package = "exact.modules.exact_device";
+                receivers.push(package);
+                let bindings = bindings(&exits, package, None)?.ok_or("Missing exit operation")?;
+                write(dir, "ExitReasons.kt", device::ANDROID_EXIT_SOURCE)?;
+                write(dir, "ExitBindings.kt", &bindings)?;
+                sources += 2;
             }
-            held.push_str("    private val device = exact.modules.exact_device.DeviceProvider()\n");
-            closes.push("device.close()");
-            let provider = Some(("exact.modules.exact_device", "DeviceProvider"));
-            let bindings = bindings(&schema, "exact.android.app", provider)?
-                .ok_or("Missing device operations")?;
-            write(dir, "DeviceBindings.kt", &bindings)?;
-            sources += 5;
-            calls.push_str(&format!("        \"{id}\" -> device.{INVOKE}\n"));
+            if schema.slice(device::CORE).is_some() {
+                // The permission is granted at install, so no call asks for it.
+                permissions.extend(permission);
+                let core = slice_of(&schema, device::CORE);
+                let interface = exact_module_schema::codegen::generate_kotlin(&core, device::CORE)?;
+                write(dir, "DeviceSlice.kt", &interface.content)?;
+                write(dir, "ModuleRuntime.kt", RUNTIME)?;
+                for (name, source) in device::ANDROID_SOURCES {
+                    write(dir, name, source)?;
+                }
+                held.push_str(
+                    "    private val device = exact.modules.exact_device.DeviceProvider()\n",
+                );
+                closes.push("device.close()");
+                let provider = Some(("exact.modules.exact_device", "DeviceProvider"));
+                let bindings = bindings(&core, "exact.android.app", provider)?
+                    .ok_or("Missing device operations")?;
+                write(dir, "DeviceBindings.kt", &bindings)?;
+                sources += 5;
+                receivers.push("device");
+            }
+            let call = match receivers[..] {
+                [exits, core] => format!(
+                    "if (operation == \"{}\") {exits}.{INVOKE} else {core}.{INVOKE}",
+                    device::EXIT_REASONS
+                ),
+                _ => format!("{}.{INVOKE}", receivers.concat()),
+            };
+            calls.push_str(&format!("        \"{id}\" -> {call}\n"));
             continue;
         }
         if local::provider_interface(id) == notifications::PACKAGE_ID {
@@ -579,8 +689,34 @@ pub(crate) fn stage_or_check(
             };
             let mut channels = channels::stage(&root, dir, settings)?;
             if pushes {
-                push::sources(dir, &channels)?;
+                push::sources(
+                    dir,
+                    &channels,
+                    !schema.streams.is_empty(),
+                    config["quiet_push_when_shown"] == true,
+                )?;
                 channels = format!("{}.pushChannels", notifications::KOTLIN_PACKAGE);
+            }
+            if push::waits(plan) {
+                write(
+                    dir,
+                    "ReminderAlarms.kt",
+                    notifications::ANDROID_ALARMS_SOURCE,
+                )?;
+                channels = format!(
+                    "{}, {}.ReminderAlarms()",
+                    Some(channels.as_str())
+                        .filter(|c| !c.is_empty())
+                        .unwrap_or("emptyList()"),
+                    notifications::KOTLIN_PACKAGE
+                );
+                // Without one of them, Android can deliver an alarm an hour late.
+                for name in ["USE_EXACT_ALARM", "SCHEDULE_EXACT_ALARM"] {
+                    let name = format!("android.permission.{name}");
+                    if config["permissions"][&name].is_string() {
+                        permissions.insert(name);
+                    }
+                }
             }
             held.push_str(&format!("    private val reminders = exact.modules.exact_notifications.ReminderProvider({channels})\n"));
             closes.push("reminders.close()");
@@ -590,8 +726,10 @@ pub(crate) fn stage_or_check(
                 ("PushProvider", "push", true),
             ] {
                 let mut part = schema.clone();
-                part.slices.retain(|s| (s.name == "push") == push);
-                part.operations.retain(|op| (op.slice == "push") == push);
+                let serves = |slice: &str| matches!(slice, "push" | "events") == push;
+                part.slices.retain(|s| serves(&s.name));
+                part.operations.retain(|op| serves(&op.slice));
+                part.streams.retain(|stream| serves(&stream.slice));
                 let provider = Some((notifications::KOTLIN_PACKAGE, class));
                 if let Some(bindings) = bindings(&part, "exact.android.app", provider)? {
                     let file = class.replace("Provider", "Bindings.kt");
@@ -612,7 +750,7 @@ pub(crate) fn stage_or_check(
                 permissions.insert(permission);
             }
             let receiver = match targets[..] {
-                [_, _] => "(if (operation.endsWith(\"Push\")) push::invokeExact else reminders::invokeExact)".into(),
+                [_, _] => "(if (operation.contains(\"Push\", true)) push::invokeExact else reminders::invokeExact)".into(),
                 [one] => format!("{one}.invokeExact"),
                 _ => bail!("Missing reminder operations"),
             };
@@ -632,12 +770,41 @@ pub(crate) fn stage_or_check(
                 write(dir, name, source)?;
                 sources += 1;
             }
+            if schema
+                .operations
+                .iter()
+                .any(|op| op.name == clipboard::WRITE_PNG)
+            {
+                libraries.declare(clipboard::android_pictures());
+            }
             (schema, clipboard::KOTLIN_PACKAGE.into(), Vec::new())
+        } else if local::provider_interface(id) == app_icon::ID {
+            let (schema, _) = granted(plan, id, &root)?;
+            write(dir, "AppIcon.kt", local::app_icon::ANDROID_SOURCE)?;
+            sources += 1;
+            chooses_icon = true;
+            (schema, local::app_icon::KOTLIN_PACKAGE.into(), Vec::new())
+        } else if local::provider_interface(id) == local::sensors::PACKAGE_ID {
+            let schema = local::sensors::linked(plan, id)?;
+            write(
+                dir,
+                "Hinge.kt",
+                include_str!("../../../modules/packages/sensors/android/Hinge.kt"),
+            )?;
+            sources += 1;
+            (schema, "exact.modules.exact_sensors".into(), Vec::new())
         } else if local::provider_interface(id) == contacts::PACKAGE_ID {
             let (schema, _) = granted(plan, id, &root)?;
             write(dir, "Contacts.kt", contacts::ANDROID_SOURCE)?;
             sources += 1;
             (schema, contacts::KOTLIN_PACKAGE.into(), Vec::new())
+        } else if local::provider_interface(id) == photos::PACKAGE_ID {
+            let (schema, _) = granted(plan, id, &root)?;
+            photo_picker = true;
+            write(dir, "Picker.kt", photos::ANDROID_PICKER)?;
+            write(dir, "PhotoSelection.kt", photos::ANDROID_SELECTION)?;
+            sources += 2;
+            (schema, photos::KOTLIN_PACKAGE.into(), Vec::new())
         } else if local::provider_interface(id) == local_auth::PACKAGE_ID {
             let (schema, permission) = permitted(plan, id, &root)?;
             // The permission is granted at install, so no call asks for it.
@@ -646,6 +813,7 @@ pub(crate) fn stage_or_check(
             sources += 1;
             (schema, local_auth::KOTLIN_PACKAGE.into(), Vec::new())
         } else if local::provider_interface(id) == local_network::PACKAGE_ID {
+            reject_if!(offline => "Remove @exact/local-network or omit --offline.");
             let (schema, permission) = permitted(plan, id, &root)?;
             // The permission is granted at install, so no call asks for it.
             permissions.insert(permission);
@@ -659,9 +827,16 @@ pub(crate) fn stage_or_check(
             prompts.push_str(&prompt(id, location::POSITION, &permission));
             (schema, location::KOTLIN_PACKAGE.into(), vec![permission])
         } else if local::provider_interface(id) == passkeys::PACKAGE_ID {
-            write(dir, "Passkeys.kt", passkeys::ANDROID_SOURCE)?;
-            sources += 1;
-            let (schema, _) = granted(plan, id, &root)?;
+            let (mut schema, _) = granted(plan, id, &root)?;
+            let slices: Vec<_> = schema.slices.iter().map(|s| s.name.as_str()).collect();
+            let types = exact_module_schema::codegen::reachable_types(&schema, &slices);
+            let shapes = types.shapes.into_iter().cloned().collect();
+            schema.enums = types.enums.into_iter().cloned().collect();
+            schema.shapes = shapes;
+            for (name, source) in passkey_sources(&schema)? {
+                write(dir, name, source)?;
+                sources += 1;
+            }
             (schema, passkeys::KOTLIN_PACKAGE.into(), Vec::new())
         } else if id == local::SCANNER_PROVIDER {
             // The view and the calls are two extensions of the package.
@@ -693,6 +868,9 @@ pub(crate) fn stage_or_check(
             let module = root.join("modules").join(slug);
             let pkg = local::kotlin_package(slug);
             library = Library::select(&root, &schema)?;
+            if launches(&root, &schema, library.as_ref())? {
+                starts.push_str(&format!("        {pkg}.launch(app)\n"));
+            }
             let paths = schema.slices[0]
                 .adapter_sources(Target::Android)
                 .ok_or_else(|| format!("missing Android source for {id}"))?;
@@ -758,7 +936,21 @@ pub(crate) fn stage_or_check(
     }
     if pushes {
         // After the app's modules, so that none of them uses what only this package approves.
-        push::link(&mut libraries, dir, min_sdk)?;
+        push::link(&mut libraries, plan, dir, min_sdk)?;
+    }
+    if let Some((project, manifest)) = push::credential_manager(plan) {
+        libraries
+            .link_package(passkeys::PACKAGE_ID, project, manifest, None, dir, min_sdk)
+            .map_err(|e| {
+                format!("These passkey calls on Android link Credential Manager with Gradle. {e}")
+            })?;
+    }
+    if push::waits(plan) {
+        push::link_alarms(&mut libraries, dir, min_sdk)?;
+    }
+    if sharing::used(plan) {
+        libraries.declare(sharing::provider());
+        write(dir, "SharedPngs.kt", sharing::PROVIDER)?;
     }
     if tabs {
         webkit::link(&mut libraries, dir, min_sdk)?;
@@ -768,6 +960,14 @@ pub(crate) fn stage_or_check(
     }
     if maps::used(plan) {
         maps::link(&mut libraries, dir, min_sdk)?;
+    }
+    if let Some(car) = &car {
+        car::stage(car, dir, &mut libraries)?;
+        permissions.extend(car::permission(&car.category));
+    }
+    if activities {
+        activities::stage(&root, dir)?;
+        permissions.extend(activities::PERMISSIONS.map(String::from));
     }
     let playback =
         exact_core_link::android_background_playback(plan, config["audio_session"].as_str())?;
@@ -793,8 +993,15 @@ pub(crate) fn stage_or_check(
         }
         write(dir, "calls.kt", &format!("{API}class GeneratedLocalCalls : ExactOperationEntry{header}\n{account}{prompts}    override fun presentation(packageId: String, operation: String): Set<String>? = when (\"$packageId/$operation\") {{\n{presentations}        else -> null\n    }}\n    override suspend fun invoke(context: ExactModuleContext, packageId: String, operation: String, arguments: ByteArray, command: ExactCommand): ByteArray = when (packageId) {{\n{calls}        else -> error(\"Unknown local package\")\n    }}\n}}\n"))?;
     }
+    if !starts.is_empty() {
+        // A module without `launch(app)` does not compile here.
+        write(dir, "launch.kt", format!("package exact.android.app\n\nimport android.app.Application\nimport java.util.function.Consumer\n\nclass GeneratedLaunch : Consumer<Application> {{\n    override fun accept(app: Application) {{\n{starts}    }}\n}}\n"))?;
+    }
     if has_local && views.is_empty() && calls.is_empty() {
         return Err("no supported Android call or view for the selected local package".into());
+    }
+    if let Some(car) = &car {
+        contributions.push(car::metadata(car, &dir.join(channels::RESOURCES))?);
     }
     let declares_extensions = contributions.iter().any(|item| {
         matches!(item, BundleContribution::AndroidComponent(c) if c.element == "uses-library"
@@ -822,14 +1029,23 @@ pub(crate) fn stage_or_check(
             }
         }
     }
-    let base = crate::hybrid_verify::hybrid_manifest(min_sdk);
+    let mut base = crate::hybrid_verify::hybrid_manifest(min_sdk);
+    if offline {
+        network::omit_permissions(&mut base, &contributions)?;
+    }
     let mut manifest =
         exact_module_schema::android::assemble_android_manifest(&base, &contributions)?;
     if let Some(package) = &package {
         manifest = manifest.replace("${applicationId}", package);
     }
-    if custom_tabs {
-        let query = format!("{}\n    <application", browser::SERVICE_QUERY);
+    for intents in [
+        custom_tabs.then_some(browser::SERVICE_QUERY),
+        photo_picker.then_some(photos::PICKER_QUERIES),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let query = format!("{intents}\n    <application");
         manifest =
             manifest
                 .replacen("<application", &query, 1)
@@ -877,6 +1093,13 @@ pub(crate) fn stage_or_check(
     if plain_http {
         manifest = network::stage(&dir.join(channels::RESOURCES), &manifest)?;
     }
+    if pushes {
+        manifest = channels::name_icon(&root, &manifest)?;
+    }
+    crate::activity::stage_languages(plan, &dir.join(channels::RESOURCES), &mut manifest)?;
+    if chooses_icon || !icons.is_empty() {
+        app_icon::stage(dir, &dir.join(channels::RESOURCES), &icons)?;
+    }
     channels::pack(dir)?;
     write(dir, "AndroidManifest.xml", &manifest)?;
     if let Some(release) = push::record(&root, plan)? {
@@ -907,11 +1130,14 @@ pub(crate) fn stage_or_check(
         write(dir, "release.kt", &class)?;
         write(dir, "ExactModules.json", release)?;
     }
+    // After the preview, so that the release covers only what a library adds.
     if rtl {
-        // After the preview, so that the release covers only what a library adds.
-        let manifest = crate::hybrid_verify::with_rtl(&manifest);
-        write(dir, "AndroidManifest.xml", &manifest)?;
+        manifest = crate::hybrid_verify::with_rtl(&manifest);
     }
+    if !icons.is_empty() {
+        manifest = app_icon::aliases(&manifest, &icons)?;
+    }
+    write(dir, "AndroidManifest.xml", &manifest)?;
     fs::rename(dir, out).map_err(|e| format!("cannot publish Android sources: {e}"))?;
     Ok((sources, min_sdk))
 }
@@ -1028,7 +1254,8 @@ pub(crate) fn check_release_class(
     Ok(())
 }
 
-mod channels;
+pub(crate) mod app_icon;
+pub(crate) mod channels;
 mod gradle;
 mod libraries;
 pub(crate) mod library;
@@ -1039,7 +1266,8 @@ pub(crate) mod protocol;
 pub(crate) mod push;
 pub(crate) mod resources;
 mod scanner;
+pub(crate) mod sharing;
 mod webkit;
 
 #[cfg(test)]
-mod sdk_tests;
+pub(crate) mod sdk_tests;

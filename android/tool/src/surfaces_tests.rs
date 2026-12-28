@@ -1,11 +1,13 @@
 //! An app's own surfaces on Android (LLP 1009): what `app.json` may say, the crate of their
 //! library, and what the package holds.
 use crate::hybrid_verify::{jni, resolve_expectations, HybridExpectation, HybridVerifyOptions};
+use crate::verify::Entry;
 use crate::world_table::surfaces;
 use crate::{check_manifests, stage_hybrid, workspace};
 use serde_json::json;
 use std::collections::HashSet;
 use std::fs;
+use std::io::Write;
 use std::path::Path;
 
 const METER: &str = "meter_view::Meter";
@@ -86,6 +88,52 @@ fn the_library_holds_the_types_of_app_json_and_no_game() {
     assert!(!out.exists());
 }
 
+/// Cargo stops at a crate without source, after the bake has written its program.
+#[test]
+fn the_library_and_the_bake_take_a_changed_app_lock_and_keep_an_unchanged_one() {
+    let root = workspace().unwrap();
+    let surfaces = app(json!({"surfaces": {"meter": METER}}));
+    let dir = surfaces.path();
+    fs::write(dir.join("Cargo.toml"), "[package]\nname = 'meter-view'\n").unwrap();
+    let plan = dir.join("app.plan");
+    let saved = json!({"digest": "", "role": "app", "importer": "", "packages": {}});
+    fs::write(contract::package_admission_path(&plan), saved.to_string()).unwrap();
+    let game = app(json!({"worlds": {"world": "exact-game-plant-life"}}));
+
+    let table = dir.join("table");
+    let world = game.path().join("table");
+    let locks = [&table, &table.join("bake-meter_view"), &world].map(|at| at.join("Cargo.lock"));
+    let build = |version: &str| {
+        let lock =
+            format!("version = 4\n\n[[package]]\nname = \"pinned\"\nversion = \"{version}\"\n");
+        for app in [dir, game.path()] {
+            fs::write(app.join("Cargo.lock"), &lock).unwrap();
+        }
+        assert!(surfaces::generate(&root, dir, &table).unwrap());
+        let why = surfaces::bake(&root, dir, &plan, &table, &dir.join("built")).unwrap_err();
+        assert!(why.contains("meter_view must also build"), "{why}");
+        crate::generate_world_table(&root, game.path(), &world)
+            .unwrap()
+            .unwrap();
+        lock
+    };
+    let first = build("1.0.0");
+    // Cargo adds the packages of the written crate.
+    let resolved = format!("{first}\n[[package]]\nname = \"added\"\nversion = \"0.1.0\"\n");
+    for lock in &locks {
+        assert_eq!(fs::read_to_string(lock).unwrap(), first);
+        fs::write(lock, &resolved).unwrap();
+    }
+    build("1.0.0");
+    for lock in &locks {
+        assert_eq!(fs::read_to_string(lock).unwrap(), resolved, "{lock:?}");
+    }
+    let second = build("2.0.0");
+    for lock in &locks {
+        assert_eq!(fs::read_to_string(lock).unwrap(), second, "{lock:?}");
+    }
+}
+
 #[test]
 fn a_canvas_needs_its_type_in_app_json_and_only_a_surface_raises_errors() {
     let compile = |canvas: &str| {
@@ -97,10 +145,12 @@ fn a_canvas_needs_its_type_in_app_json_and_only_a_surface_raises_errors() {
     let undrawn =
         "surface \"log\" has no drawer. Name its Rust type under \"surfaces\" in app.json.";
     let silent = "surface \"world\" raises no error. Remove error= from its canvas.";
+    let game = "surface \"world\" is a game, which takes no arguments. Write surface=world(), and send each value with postMessage(text, \"world\").";
     let world = json!({"worlds": {"world": "exact-game-plant-life"}});
     for (rest, canvas, why) in [
         (json!({"surfaces": {"meter": METER}}), "log()", undrawn),
-        (world, "world() error=failed", silent),
+        (world.clone(), "world() error=failed", silent),
+        (world, "world(seed=7)", game),
         (json!({}), "world() error=failed", silent),
     ] {
         let (dir, plan) = (app(rest), compile(canvas));
@@ -120,6 +170,99 @@ fn a_canvas_needs_its_type_in_app_json_and_only_a_surface_raises_errors() {
     check_manifests(&compile("meter(level=1) error=failed"), &sample, 33).unwrap();
 }
 
+/// Checks a package whose `assets/event-streams` holds `rows`, compressed as `aapt2` leaves it.
+fn check_streams(rows: Option<&str>, classes: &[&str], calls: &[&str]) -> Result<(), String> {
+    check_streams_of(None, rows, classes, calls)
+}
+
+/// The same for an app whose `app.json` gives the rows `declared`.
+fn check_streams_of(
+    declared: Option<&str>,
+    rows: Option<&str>,
+    classes: &[&str],
+    calls: &[&str],
+) -> Result<(), String> {
+    let mut deflated = flate2::write::DeflateEncoder::new(vec![], flate2::Compression::best());
+    let mut crc = flate2::Crc::new();
+    deflated
+        .write_all(rows.unwrap_or_default().as_bytes())
+        .unwrap();
+    crc.update(rows.unwrap_or_default().as_bytes());
+    let deflated = deflated.finish().unwrap();
+    let entry = rows.map(|rows| Entry {
+        name: "assets/event-streams",
+        method: 8,
+        crc: crc.sum(),
+        uncompressed_len: rows.len(),
+        data: &deflated,
+    });
+    let dex = (classes.iter().map(|name| format!("exact.android.{name}"))).collect();
+    let symbols: String = (calls.iter())
+        .map(|name| format!("0000000000001000 T Java_exact_android_StreamNative_{name}\n"))
+        .collect();
+    jni::streams(entry.as_ref(), declared, &dex, &symbols)
+}
+
+const STREAM_CALLS: [&str; 3] = ["declare", "take", "input"];
+
+#[test]
+fn a_package_holds_the_reader_and_the_rows_of_streams_or_neither() {
+    let rows = Some("event record - - 60000 0 1");
+    let reader = &["StreamNative"];
+    check_streams(rows, reader, &STREAM_CALLS).unwrap();
+    check_streams(None, &[], &[]).unwrap();
+    let why =
+        |rows, classes: &[&str], calls: &[&str]| check_streams(rows, classes, calls).unwrap_err();
+    assert!(why(rows, &[], &STREAM_CALLS).starts_with("add DEX"));
+    assert!(why(None, reader, &[]).starts_with("remove DEX"));
+    assert!(why(None, &[], &["take"]).contains("remove JNI export"));
+    for absent in STREAM_CALLS {
+        let kept: Vec<_> = STREAM_CALLS.into_iter().filter(|n| *n != absent).collect();
+        assert!(why(rows, reader, &kept).starts_with("add JNI export"));
+    }
+}
+
+#[test]
+fn a_package_holds_the_rows_that_its_app_json_declares() {
+    let rows = "event record - - 60000 0 1";
+    let reader = &["StreamNative"];
+    let empty = check_streams(Some(""), reader, &STREAM_CALLS).unwrap_err();
+    assert!(empty.contains("assets/event-streams is empty"), "{empty}");
+    let check = |declared, packed: Option<&str>| match packed {
+        Some(_) => check_streams_of(Some(declared), packed, reader, &STREAM_CALLS),
+        None => check_streams_of(Some(declared), None, &[], &[]),
+    };
+    check(rows, Some(rows)).unwrap();
+    check("", None).unwrap();
+    for (declared, packed) in [
+        (rows, None),
+        ("", Some(rows)),
+        ("event record - - 9000 0 1", Some(rows)),
+    ] {
+        let why = check(declared, packed).unwrap_err();
+        assert!(why.contains("disagrees with app.json"), "{why}");
+    }
+}
+
+#[test]
+fn a_package_holds_the_websocket_client_only_for_a_socket_row() {
+    let lines = "line record - - 60000 0 1";
+    let sockets = format!("{lines}\nchat record - - 60000 1 socket\nevent record - - 60000 0 0");
+    let check = |rows, classes: &[&str]| check_streams(Some(rows), classes, &STREAM_CALLS);
+    check(lines, &["StreamNative"]).unwrap();
+    check(&sockets, &["StreamNative", "SocketStream"]).unwrap();
+    let extra = check(lines, &["StreamNative", "SocketStream"]).unwrap_err();
+    assert!(
+        extra.starts_with("remove DEX class exact.android.SocketStream"),
+        "{extra}"
+    );
+    let missing = check(&sockets, &["StreamNative"]).unwrap_err();
+    assert!(
+        missing.starts_with("add DEX class exact.android.SocketStream"),
+        "{missing}"
+    );
+}
+
 #[test]
 fn a_package_holds_the_view_and_the_calls_of_surfaces_or_none_of_them() {
     let classes = [
@@ -127,12 +270,16 @@ fn a_package_holds_the_view_and_the_calls_of_surfaces_or_none_of_them() {
         "exact.android.SurfaceNative",
     ];
     let calls = ["takeShown", "report"].map(|n| format!("Java_exact_android_SurfaceNative_{n}"));
+    let plan = contract::compile(
+        "component App:\n  view:\n    canvas surface=meter() aria-label=\"Meter\"\n",
+    )
+    .unwrap();
     let check = |required: bool, classes: &[&str], calls: &[String]| {
         let dex: HashSet<_> = classes.iter().map(|name| name.to_string()).collect();
         let symbols = calls
             .iter()
             .map(|name| format!("0000000000001000 T {name}\n"));
-        jni::surfaces(required, &dex, &symbols.collect::<String>())
+        jni::surfaces(required, &plan, &dex, &symbols.collect::<String>())
     };
     check(true, &classes, &calls).unwrap();
     check(false, &[], &[]).unwrap();
@@ -152,6 +299,34 @@ fn a_package_holds_the_view_and_the_calls_of_surfaces_or_none_of_them() {
         );
         let why = check(false, &[], &calls[kept..=kept]).unwrap_err();
         assert!(why.contains(&calls[kept]), "{why}");
+    }
+}
+
+#[test]
+fn only_an_app_surface_that_takes_text_has_both_editor_classes() {
+    let plan = contract::compile("component App:\n  view:\n    canvas surface=meter() inputmode=\"text\" aria-label=\"Meter\"\n").unwrap();
+    let symbols = "0000000000001000 T Java_exact_android_SurfaceNative_takeShown\n0000000000001000 T Java_exact_android_SurfaceNative_report\n";
+    let mut dex = [
+        "dev.exact.shell.ExactAppSurface",
+        "exact.android.SurfaceNative",
+        "dev.exact.shell.ExactSurfaceText",
+        "exact.android.SurfaceKeyboard",
+    ]
+    .map(String::from)
+    .into_iter()
+    .collect::<HashSet<_>>();
+    jni::surfaces(true, &plan, &dex, symbols).unwrap();
+    jni::surfaces(false, &plan, &HashSet::new(), "").unwrap();
+    for class in [
+        "dev.exact.shell.ExactSurfaceText",
+        "exact.android.SurfaceKeyboard",
+    ] {
+        dex.remove(class);
+        let why = jni::surfaces(true, &plan, &dex, symbols).unwrap_err();
+        assert!(why.contains(class) && why.starts_with("add"), "{why}");
+        dex.insert(class.to_owned());
+        let why = jni::surfaces(false, &plan, &HashSet::from([class.to_owned()]), "").unwrap_err();
+        assert!(why.contains(class) && why.starts_with("remove"), "{why}");
     }
 }
 
@@ -212,5 +387,21 @@ fn a_surface_library_needs_the_base_view_in_the_dex() {
     assert!(
         why.contains("DEX is missing dev.exact.shell.ExactWorldSurface"),
         "{why}"
+    );
+}
+
+#[test]
+fn a_surface_needs_the_main_page() {
+    let plan = contract::compile(
+        "component App:\n  view:\n    dialog id=\"sheet\" aria-label=\"Level\":\n      column:\n        canvas surface=meter(level=1) width=9 height=9\n",
+    )
+    .unwrap();
+    let sample = workspace().unwrap().join("apps/surface-meter");
+    let why = "Android cannot draw surface \"meter\" in a dialog or sheet. Move its canvas to the main page.";
+    assert_eq!(check_manifests(&plan, &sample, 33).unwrap_err(), why);
+    let out = tempfile::tempdir().unwrap();
+    assert_eq!(
+        stage_hybrid(&plan, &sample, out.path(), None).unwrap_err(),
+        why
     );
 }

@@ -6,7 +6,7 @@ use crate::paint::{PaintField as F, PaintRows, PaintValue as V, ShadowColour};
 use crate::{baked::Operands, Declaration, Links, StyleLink};
 use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
 pub use exact_color::{
-    dial::{Formula, Hue},
+    dial::{Colour, Formula, Hue, Mix, MixSide},
     HueMethod, Interpolation, MixSpace, Space, Wide,
 };
 use exact_core::{
@@ -39,7 +39,7 @@ impl Eq for Dialed {}
 
 /// A formula and the dial it follows, by its row in the plan.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Dial(pub u8, pub Formula);
+pub struct Dial(pub u8, pub Colour);
 
 /// One appearance of a gradient's layer. Its samples depend on the colours at both sides of
 /// each, so a step bakes the whole ramp again.
@@ -141,6 +141,8 @@ pub(crate) fn has_colour(field: F) -> bool {
         | F::ForegroundBlur => true,
         F::ObjectFit
         | F::SymbolRendering
+        | F::SymbolEffect
+        | F::SymbolValue
         | F::ZIndex
         | F::Opacity
         | F::PressHaptic
@@ -151,6 +153,7 @@ pub(crate) fn has_colour(field: F) -> bool {
         | F::Scale
         | F::Rotate
         | F::Transition
+        | F::TransformList
         | F::TransformOrigin
         | F::ColorScheme
         | F::FontSmoothing
@@ -219,6 +222,8 @@ pub fn colours(declaration: &mut Declaration, visit: &mut dyn FnMut(&mut u32)) {
         Declaration::KeyframeAnims(_) => {}
         #[cfg(any(not(exact_core_product), exact_vectors))]
         Declaration::Dashes(_) => {}
+        #[cfg(not(exact_core_product))]
+        Declaration::TransformList(_) => {}
         #[cfg(not(exact_core_no_std))]
         Declaration::Transition(_) => {}
         Declaration::Paint(_)

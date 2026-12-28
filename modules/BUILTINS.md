@@ -17,19 +17,21 @@ nothing.
 |---|---|---|---|---|---|---|
 | `exactTime`, `exactViewport`, `exactPage` | Yes | Yes | Yes | Yes | Yes | Yes |
 | `exactDelivery` | Build fields | Yes | Build fields | Build fields | Yes | No |
+| [`exactFrames`](#count-late-screen-updates) | No | No | Yes (0 before Android 12) | No | No | No |
 | `openURL` | Yes | Yes | Standalone only | Yes | No | Yes |
 | `share` | Yes | Yes | Standalone only | Yes | No | No |
-| `copyText` | Yes | Yes | Yes | Yes | Yes | Yes |
+| `copyText` | Yes | Not with a canvas drawn in Rust | Yes | Not with a `collection` | [Not with every window](#copy-text) | Yes |
+| [`copyImage`](#copy-a-picture) | No | Not with a `collection` or a canvas drawn in Rust | No | Not with a `collection` | No | No |
 | `openWindow` | Yes | Yes | Yes | Yes | Yes | No |
 | `saveFile` | With an app module | No | No | Text only | No | Text only |
 | `setScheme` | Yes | Yes | Yes | Yes | Yes | Yes |
 | [`setLocale`](../contract/reference/docs/contract-grammar.md#formatting-by-locale) | Live standalone pages | Yes | Yes | Yes | Yes | Yes |
 | `haptic` | Yes | Yes | Yes | Yes | Accepted | No |
 | `wakelock` attribute | No | Yes | Yes | Yes | No | No |
-| `orientationlock` attribute | No | Yes | Yes | No | No | No |
+| `orientationlock` attribute | [In full screen](#lock-the-orientation-of-a-web-page) | Yes | Yes | No | No | No |
 | `video` element | Yes | Yes | Yes | Yes | No | No |
 | `audio` element | Yes | Standalone only | Yes | No | No | No |
-| Live activities | No | [Built from source](#show-a-live-activity) | Accepted | Accepted | Yes | Accepted, but `exactActivities` is refused |
+| Live activities | No | [Built from source](#show-a-live-activity) | Accepted | [As a notification](#show-a-live-activity-on-android) | Yes | Accepted, but `exactActivities` is refused |
 | Account sign-in | Yes | Yes | Yes | Yes (unverified) | Yes | No |
 
 ## Read the time, the screen and the page
@@ -100,10 +102,19 @@ Every host accepts all nine fields of `exactTime()`.
 | `firstDayOfWeek` | `number` | First day of the week, from 1 for Monday to 7 for Sunday |
 | `seed` | `number` | Random whole number below 2^32, new at each launch |
 
+On iOS, macOS and Android, `formatLocale` includes `hc-h23` or `hc-h12`
+when the person chose 24- or 12-hour time and the locale has the other, as in
+`en-US-u-hc-h23`. Linux, Windows, the web and a macOS app with an account
+collection do not tell this choice.
+
 On iOS, macOS and Windows, `firstDayOfWeek` follows the region and the
 person's own choice in system settings. Android, Linux and the web follow
 `formatLocale`, which includes that choice on Android 14 and later. A
 browser that does not report week data gives 7.
+
+An iOS app with an account collection reads the local clock, time zone and
+calendar settings each time it mounts a view, including after a change of
+account. Changes to those settings take effect on the next mount.
 
 ### Viewport fields
 
@@ -111,8 +122,8 @@ browser that does not report week data gives 7.
 |---|---|---|---|
 | `width`, `height` | `number` | All | |
 | `safeAreaTop`, `safeAreaRight`, `safeAreaBottom`, `safeAreaLeft` | `number` | Web, iOS, Android, macOS | 0 |
-| `keyboardHeight` | `number` | Web, iOS, Android | 0 |
-| `prefersColorScheme` | `string` | Web, iOS, macOS | `"light"` |
+| [`keyboardHeight`](../docs/site/pages/styles.md#safe-areas-and-layout-regions) | `number` | Web, iOS, Android | 0 |
+| `prefersColorScheme` | `string` | Web, iOS, macOS, Linux | `"light"` |
 | `prefersReducedMotion` | `bool` | Web, iOS, macOS, Android, Linux | `false` |
 | `prefersReducedTransparency` | `bool` | Web, iOS, macOS | `false` |
 | `prefersContrast` | `string` | Web, iOS, macOS | `"no-preference"` |
@@ -121,9 +132,9 @@ browser that does not report week data gives 7.
 | `screenReader` | `string` | iOS and macOS (`"on"` or `"off"`) | `"unknown"` |
 | `accessibilityTextSize` | `bool` | iOS | `false` |
 | `arrangementAvailable` | `bool` | iOS 27.1 or later | `false` |
-| `devicePosture` | `string` | Web, iOS, Android | `"continuous"` |
-| `horizontalViewportSegments`, `verticalViewportSegments` | `number` | Web, iOS, Android | 1 |
-| `segments` | list of `x`, `y`, `width` and `height` | Web, iOS, Android | Empty |
+| `devicePosture` | `string` | Web, iOS 27.1 or later, Android | `"continuous"` |
+| `horizontalViewportSegments`, `verticalViewportSegments` | `number` | Web, iOS 27.1 or later, Android | 1 |
+| `segments` | list of `x`, `y`, `width` and `height` | Web, iOS 27.1 or later, Android | Empty |
 | `devicePixelRatio` | `number?` | Web | `none` |
 | `displayMode` | `string` | Web, macOS, Linux and Windows (`"fullscreen"` or `"browser"`) | `"standalone"` on iOS, `"browser"` on Android |
 | `fullscreen` | `bool` | Web, macOS, Linux, Windows | `false` |
@@ -132,10 +143,22 @@ browser that does not report week data gives 7.
 | `anyPointer` | `string[]` | Web | `["coarse"]` on iOS and Android, `["fine"]` elsewhere |
 | `anyHover` | `string` | Web | `"none"` on iOS and Android, `"hover"` elsewhere |
 | `visualViewport` | `width`, `height`, `offsetLeft`, `offsetTop` and `scale`, each a `number` | Web | The size of the window, offsets of 0 and a scale of 1 |
+| `orientationType` | `string` | Web, Android | None. `exact check` refuses it |
+| `orientationAngle` | `number` | Web, Android | None. `exact check` refuses it |
 | `update` | `string` | None | `"fast"`. The web refuses it |
 | `colorGamut` | `string` | None | `"srgb"`. The web refuses it |
 | `dynamicRange` | `string` | None | `"standard"`. The web refuses it |
 | `gpuTier` | `string` | None | `"unknown"`. The web refuses it |
+
+On iOS, build with the iOS 27.1 SDK or later to read fold posture and
+viewport segments. With an older SDK, even on a newer device, the app
+reports `"continuous"`, one segment on each axis and an empty `segments` list.
+
+To know that the on-screen keyboard is up, test `keyboardHeight > 0`. On iOS
+and Android it is the height of the whole keyboard, also where the page
+already ends above the keys and `height` is smaller for it. On the web it is
+the part of the page that the keyboard covers. It stays 0 in a browser that
+makes the page shorter instead.
 
 `pointer` and `hover` describe the main input. `anyPointer` lists `"coarse"`,
 then `"fine"`, for each kind of pointer that is present, and `anyHover` is
@@ -162,6 +185,36 @@ component App:
       text `${view.visualViewport.width} at ${view.visualViewport.scale}`
 ```
 
+`orientationType` and `orientationAngle` say how the screen is turned, as the web's
+[`ScreenOrientation`](https://developer.mozilla.org/en-US/docs/Web/API/ScreenOrientation)
+does. They tell the two landscapes apart, which `width` and `height` cannot.
+In browsers without `screen.orientation`, the display's dimensions give
+`"landscape-primary"` or `"portrait-primary"` and the angle is 0.
+Android uses the rotation and natural shape of the display. On a phone
+whose natural position is portrait, the four positions are
+
+| Position | `orientationType` | `orientationAngle` |
+|---|---|---|
+| Upright | `"portrait-primary"` | 0 |
+| Its top to the left | `"landscape-primary"` | 90 |
+| Upside down | `"portrait-secondary"` | 180 |
+| Its top to the right | `"landscape-secondary"` | 270 |
+
+The angle counts from the natural position of the display. A tablet that is
+naturally landscape gives `"landscape-primary"` and 0 there. When a turn
+changes the size of the window, both fields change together with `width` and
+`height`. They follow the screen and not the device, so they stay the same
+while the person has locked the rotation.
+
+```contract
+type Screen = { orientationType: string, orientationAngle: number }
+
+component App:
+  resource screen = exactViewport() as shape Screen
+  view:
+    text screen.orientationType
+```
+
 ### Page fields
 
 | Field | Type | Measured on | Value elsewhere |
@@ -171,7 +224,7 @@ component App:
 | `hasFocus` | `bool` | Web, iOS, Android, macOS, Linux, Windows | `true` |
 | `canShare` | `bool` | Web | `true` on iOS, on macOS and in an Android app that calls `share`. `false` elsewhere |
 | `canShareFiles` | `bool` | Web | `false` |
-| `canSharePictures` | `bool` | None | `true` on iOS and macOS, `false` elsewhere |
+| `canSharePictures` | `bool` | None | `true` on iOS, on macOS and in an Android app that links picture sharing. `false` elsewhere |
 | [`pictureInPictureEnabled`](../web/INTERACTIONS.md#float-a-video) | `bool` | Web | `true` in an iOS, macOS or Android app that can float a video, `false` elsewhere |
 | `onLine` | `bool` | Web | `true` |
 | `navigationType` | `string` | Web | `""` |
@@ -185,15 +238,28 @@ instead of reading it. Standalone iOS, macOS and Android apps without
 collections can also follow the network with `networkChanges()` from
 [`@exact/device`](PACKAGES.md#exactdevice) and [ask the server again after a
 reconnect](PACKAGES.md#send-again-after-a-reconnect). On iOS, the app must
-also omit Canvas drawers, `surfaces` and `worlds`.
+also omit Canvas drawers in `data/`. For iOS and macOS, build an app with
+`surfaces` or `worlds` [from an Exact
+checkout](../docs/site/pages/platforms/ios.md#link-the-whole-app-from-a-checkout).
 
 On iOS, `visibilityState` is `"hidden"` while the window's
 [scene](https://developer.apple.com/documentation/uikit/uiscene/activationstate-swift.enum)
 is in the background: the person went to the Home Screen or another app, or
 locked the screen. `hasFocus` is `true` while the scene is active. A call or
 Control Center over the app makes it `false` and leaves the page `"visible"`.
-In an iOS app that declares an origin collection, both keep the value in the
-last column.
+To hide private content in the app switcher, cover it while `hasFocus` is
+`false`. iOS sends that change before the app enters the background, and [takes
+the switcher's picture](https://developer.apple.com/documentation/uikit/preparing-your-ui-to-run-in-the-background)
+after it.
+An app with an account collection reads the scene state each time it mounts
+a view and follows that scene while the view is open.
+
+On Android, `visibilityState` is `"hidden"` after
+[`onStop`](https://developer.android.com/guide/components/activities/activity-lifecycle#onstop):
+the person went to the Home Screen or another app, or turned the screen off.
+`hasFocus` is also `false` while the notification shade covers the app. A
+`change` on either field runs at once, before Android can end the process, and
+a state with `persist` that its action sets is saved.
 
 On macOS, `visibilityState` is `"hidden"` and `hasFocus` is `false` in these
 cases:
@@ -204,9 +270,12 @@ cases:
 - The main window is closed, or hidden with `hideWindow()`, and the app keeps
   running.
 
-A window that only loses focus stays `"visible"`. In a Mac app that declares
-an origin collection, `visibilityState` stays `"visible"` and `hasFocus`
-stays `true`.
+A window that only loses focus to another window or app stays `"visible"`, with
+`hasFocus` `false`. `hasFocus` stays `true` while an alert, a sheet or a save
+panel of the window is open, so an app that covers private content while
+`hasFocus` is `false` keeps its own alerts. In a Mac app that declares an
+origin collection, `visibilityState` stays `"visible"` and `hasFocus` stays
+`true`.
 
 On Windows, `visibilityState` is `"hidden"` and `hasFocus` is `false` while the
 window is minimized, or while the app [keeps running without
@@ -256,6 +325,59 @@ component App:
   view:
     text latest
 ```
+
+## Count late screen updates
+
+An Android app can count how many updates its window drew and how many
+finished late. This works in distribution builds.
+
+```contract
+type Frames = { updates: number, late: number }
+
+component App:
+  state updates = 0
+  state late = 0
+  resource frames = exactFrames() as shape Frames
+  action start:
+    updates = frames.updates
+    late = frames.late
+  action read:
+    refresh frames
+  view:
+    column:
+      text `Late: ${frames.late - late} of ${frames.updates - updates}`
+      button "Start here" press=start
+      button "Read" press=read
+```
+
+- `updates` counts what the window drew since the app opened it, and `late`
+  counts those that finished after Android's deadline. Several changes can
+  appear in one update. To measure part of a visit, tap **Read** and then
+  **Start here** at the start. Tap **Read** again at the end.
+- The app gets new counts when an action runs `refresh frames`, when the person
+  leaves the app and when they come back. Counting never updates the screen by
+  itself. Showing a new count does, and that update counts too.
+- Exact sends the counts nowhere. To collect them, send them with a
+  [mutation](../docs/site/pages/contract.md#send-a-mutation) of your own. A
+  task that runs when [`visibilityState`](#page-fields) changes to `"hidden"`
+  reads the new counts. They hold no content, screen names or times.
+
+An update is late when its
+[total duration](https://developer.android.com/reference/android/view/FrameMetrics#TOTAL_DURATION)
+exceeds its
+[deadline](https://developer.android.com/reference/android/view/FrameMetrics#DEADLINE).
+Each platform sets its own deadline, so do not compare these counts with the
+[report of an iOS app](../contract/reference/APP-JSON.md#count-late-ui-updates-on-ios).
+
+- Both counts stay 0 before Android 12 (API 31), which has no deadline to read.
+- App actions run on a separate thread. A slow action can delay its result
+  without making a screen update late.
+- When the phone is too busy to report every update, Android gives the number
+  that it left out. They count in `updates`, never in `late`.
+- A sheet, a popover or a picker with a window of its own is not counted.
+
+Declare the resource in the app's root component. `exact check` refuses it for
+the other hosts. An app without it has no counter.
 
 ## Read the app's release
 
@@ -346,6 +468,49 @@ component App:
         button "Update" press=update
 ```
 
+On Android and Linux, read `refusedReason` and `refusedSeq` to say why
+the device did not take an update.
+
+```contract
+type Release = { seq: number, refusedReason: string, refusedSeq: number }
+component UpdateStatus:
+  resource release = exactDelivery() as shape Release
+  view:
+    column:
+      text `Update ${release.seq}`
+      if release.refusedReason == "network":
+        text "Connect to the internet to update."
+      if release.refusedReason == "storage":
+        text "Free some space to update."
+      if release.refusedReason == "incompatible":
+        text "Install the latest version of the app."
+```
+
+`refusedReason` is one of these values:
+
+| Value | Meaning |
+|---|---|
+| `""` | No update was refused since one was last selected |
+| `"network"` | The update service did not answer, or a file was missing there |
+| `"signature"` | The app cannot trust the metadata: it is damaged, expired or signed with another key |
+| `"sequence"` | The update is not newer than what the device already has |
+| `"incompatible"` | The update needs a part that the installed app lacks |
+| `"content"` | A file does not match its signed digest |
+| `"storage"` | The device could not keep a file |
+| `"boot"` | The update started, failed and was rolled back |
+
+`refusedSeq` is the refused update's sequence, or 0 if the app had not
+yet verified one. Both fields survive a restart. They clear when a later
+update is selected. A check that finds nothing new, or no metadata file
+(HTTP 404), leaves them unchanged. The path or address of a failure is
+only in the development log.
+
+On Android, an open window shows a refusal as soon as the check ends. On
+Linux, it does so with live updates. With `"nextLaunch"`, the app reads
+the refusal the next time it starts. An app without installed updates
+reads `""` and 0. An installed Android app that does not read these
+fields refuses an update that does, because it does not contain them.
+
 See [stage a signed mobile update](../toolchain/guides/app.md) for how a
 release reaches the app.
 
@@ -360,6 +525,8 @@ release reaches the app.
 | `checkStatus` | `string` | Progress of `deliveryCheck()` on iOS, `"idle"` on Linux. Built Android and macOS apps refuse it at launch even though `exact check` accepts it | Web, and iOS without `delivery.json` |
 | `staged` | `bool` | Whether another release is ready, on iOS and Linux. `false` on Android and macOS | Web |
 | `seq` | `number` | Sequence of the running update on iOS, Android and Linux. 0 for the embedded app and on macOS | Web |
+| `refusedReason` | `string` | Why the device last refused an update, on Android and Linux | Web, iOS, macOS |
+| `refusedSeq` | `number` | Sequence of the refused update, on Android and Linux. 0 if unknown | Web, iOS, macOS |
 | `stream` | `string` | `"<channel>/<target>"` with Linux live updates. `"embedded"` otherwise | Web |
 | `embeddedSeq` | `number` | Always 0 | Web |
 | `sunset` | `string` | Always `""` | Web |
@@ -385,10 +552,10 @@ collection, uses a `canvas` element or has a nonempty `worlds` object in
 opens the app's settings.
 
 `share(title=, text=, html=, url=, files=)` opens the system share sheet. Use
-`text=` for a message or `url=` for a link. On iOS and macOS, you can
-also share a picture of a visible element. Give it `id="card"` and pass
-`files=["#card"]`. The web and Android cannot share a picture. To share a
-text there from the same action, test the page's `canSharePictures` field:
+`text=` for a message or `url=` for a link. On iOS, macOS and Android,
+you can also share a picture of a visible element. Give it `id="card"` and
+pass `files=["#card"]`. To share text on the web from the same action,
+test the page's `canSharePictures` field.
 
 ```contract
 type Page = { canSharePictures: bool }
@@ -405,7 +572,12 @@ component App:
       button "Share" press=send
 ```
 
-The web and Android accept a picture only in a branch that cannot run there:
+Android links picture sharing when a `share` call with `files=` can run
+on Android, including inside `if page.canSharePictures`. An app that shares
+only text or links has `canShare` set to true and `canSharePictures` set
+to false.
+
+The web accepts a picture only in a branch that cannot run there, such as
 `if page.canSharePictures`, or a comparison of `page.platform` with a literal
 name.
 
@@ -423,15 +595,38 @@ On Android, the message and the link go to the other app as one text,
 with a space between them. Write a whole URL, such as
 `https://example.com`. Android refuses a `file` URL.
 
+Android draws each element and its children as one PNG. The receiving app
+has read access to those pictures for up to an hour. The PNG uses
+software drawing, so it omits hardware backdrop blur. An image still
+loading in the drawn area cancels the share, even if another child later
+paints over it. A share can hold up to 16 pictures and
+8,388,608 pixels in all. The sheet stays closed if an element is missing or
+out of view, or if a text field, video, frame or native view that the canvas
+cannot draw is visible in the picture. The app sends none of the
+accompanying text either.
+
 On iOS, macOS and Android, `exactPage().canShareFiles` is false even with an
 `fs.read` grant. The host check rejects a literal `app:/` path in `files=`
 outside `if page.canShareFiles`. If a computed value produces a path at run
-time, iOS and macOS refuse the whole request, including any text or pictures.
+time, all three refuse the whole request, including any text or pictures.
 
 A browser can lack a share sheet. Show the button where the `canShare` field
 of `exactPage()` is true, and a `copyText` button elsewhere. When a host
 refuses a share, nothing opens and its log says why. Closing the sheet is
 not an error.
+
+On the web, a mutation can take the outcome of a share. Declare
+`mutation outcome as shape string`, then write
+`send outcome = share(url=link)` in the action.
+[Read how a share ended](../web/DATA.md#read-how-a-share-ended) lists the
+answers.
+
+`exact check` refuses this `send` for iOS, macOS, Android, Linux and Windows,
+even inside `if page.platform == "web"`. In an app that also runs there, put
+the `send` in a `.web.contract` file and choose it with
+[`by platform`](../docs/site/pages/contract.md#use-another-file-on-one-platform).
+On iOS, macOS and Android, call `share` without `send`. On Linux and Windows,
+use `copyText`.
 
 This example runs on the web, iOS, Android and macOS.
 
@@ -451,7 +646,26 @@ component App:
 
 `copyText(text)` writes plain text to the clipboard after the action
 completes. Add the `clipboard.write` grant to `app.json`. The app does not
-need to list `@exact/clipboard`.
+need to list `@exact/clipboard`. See the
+[clipboard limits by host](PACKAGES.md#clipboard-limits-by-host).
+
+On web pages with account sign-in, use `copyText` from a Contract action.
+You can also import `writeText` or `writeHtml` from the
+[clipboard package](PACKAGES.md#exactclipboard) in Contract or in a default
+`app.ts` source. To show whether the browser allowed the copy in Contract,
+send `writeHtml` to a string mutation and check `failed` on that mutation.
+Clipboard reads are unavailable on account pages.
+
+iOS refuses `copyText` with
+`surfaces`, `worlds` or a `canvas` drawer, and macOS refuses it with a
+`collection`. On Linux, an app that uses `copyText` can have
+plain views, text fields, HTTP requests, context menus, a status item,
+`local/*` modules and `app.ts`. With `app.ts` it can have no HTTP requests or
+remote images. It can also have a device-local `collection`, but then no HTTP
+requests, remote images or `local/*` modules. `exact check linux` refuses
+`copyText` beside an account collection, Rust queries, reminders, motion,
+`openWindow`, `exactPage()`, live activities, signed updates and games.
+Without a collection it also refuses controls such as `select` or a checkbox.
 
 On the web, `copyText` in a
 [`copy` action](../docs/site/pages/contract-grammar.md#clipboard) sets the
@@ -472,6 +686,31 @@ component App:
   view:
     button "Copy code" press=copy
 ```
+
+## Copy a picture
+
+On iOS and macOS, `copyImage("#chart")` copies the same picture as
+`share(files=["#chart"])` without opening the share sheet. Add
+`"grants": ["clipboard.write"]` to `app.json`. No package import is needed.
+iOS and macOS apps with a `collection` refuse it, as do iOS apps with
+`surfaces`, `worlds` or a `canvas` drawer.
+
+```contract
+component App:
+  action copy:
+    copyImage("#chart")
+  view:
+    column:
+      scroll height=100:
+        column id="chart" height=240 flex-shrink=0:
+          text "12 reviewed"
+      button "Copy Chart" -exact-menu="edit" press=copy
+```
+
+Give the ID to the content inside the scroller. The PNG includes the whole
+mounted element, even the part below the scroll area. The menu command stays
+outside the picture. If the element is hidden, missing or no longer mounted,
+the previous clipboard item stays in place.
 
 ## Read the HTML of a paste
 
@@ -614,8 +853,8 @@ element and a `data/Cargo.toml` file.
 
 ## Lock the screen orientation
 
-In a standalone iOS app or an Android app, set `orientationlock` on an
-element to request an orientation while the element is displayed on a
+In a standalone iOS app, an Android app or a web page in full screen, set
+`orientationlock` on an element to request an orientation while the element is displayed on a
 visible route. The system can decline to rotate.
 
 ```contract
@@ -655,6 +894,37 @@ there, Exact ignores it.
 `exact check ios` also refuses `orientationlock` in the same apps where
 it refuses [`wakelock`](#keep-the-screen-on).
 
+### Lock the orientation of a web page
+
+A browser locks the screen only for a page in full screen, and mostly on
+Android. Enter [full screen](../docs/site/pages/windows.md#show-the-window-full-screen)
+from a press:
+
+```contract
+type Window = { fullscreen: bool }
+
+component App:
+  resource view = exactViewport() as shape Window
+  action toggle:
+    if view.fullscreen:
+      exitFullscreen()
+    else:
+      requestFullscreen()
+  view:
+    column orientationlock="landscape":
+      button (view.fullscreen ? "Leave full screen" : "Full screen") press=toggle
+```
+
+The page asks for the orientation when it enters full screen, follows each
+change of the request there, and releases the lock when it leaves. `"current"`
+keeps the orientation the screen has when full screen begins. While
+[one element](../docs/site/pages/migrate.md#keep-custom-video-controls-in-full-screen-on-the-web)
+has the screen, only the requests on it, inside it and on a sheet above it
+count. Outside full screen the attribute does nothing, and `orientation` in
+`app.json` does not limit the request. Computers and Safari do not lock the screen, and other
+browsers can decline. The console then says why and the page stays as it is, so
+lay it out for both orientations.
+
 ## Play video and audio
 
 Add `controls=true` to a `video` element to show playback controls on the
@@ -683,7 +953,7 @@ and Android keep it between 0.25 and 4. `currentTime` is a position in
 seconds. The player jumps there each time the value changes.
 
 On the web, in a standalone iOS or Mac app and on Android, a `video`
-reports `play`, `pause`, `ended`, `error`, `timeupdate` and
+reports `play`, `playing`, `pause`, `ended`, `error`, `timeupdate` and
 `durationchange`. They also fire when the viewer uses the playback
 controls:
 
@@ -703,13 +973,69 @@ component App:
       text `${seconds} s`
 ```
 
+`playing` fires each time the picture begins to run: after a start, a wait
+for data and a move. Its action can take the position in seconds.
+
+The system's controls on iOS and macOS have a speed menu, as some browsers
+do. `ratechange` gives the action the speed that the viewer chose, also
+while the video is paused. Bind it to `playbackRate`, and the next video
+starts at that speed too:
+
+```contract
+component App:
+  state lesson = 1
+  state speed = 1
+  action changed(rate: number):
+    speed = rate
+  action next:
+    lesson = lesson + 1
+  view:
+    column:
+      video src=`https://example.com/lesson-${lesson}.mp4` controls=true playbackRate=speed ratechange=changed
+      text `${speed}×`
+      button "Next" press=next
+```
+
+`ratechange` also fires when the app itself sets another speed. It works on
+the web and in a standalone iOS or Mac app. Android's playback controls have
+no speed menu, so `exact check android` refuses it.
+
+Between your own changes, the player keeps what the viewer chose. A new
+`loop` leaves a video paused or muted, and at its speed and volume.
+
 The web also accepts `poster`, `preload`, `crossorigin`, `controlslist`,
 `disableremoteplayback`, `disablepictureinpicture`, `preservesPitch` and
 `playbackVisibilityThreshold` on `video`. Of these, iOS, macOS and Android
 accept `disablepictureinpicture`, and Android also accepts `poster`.
 
-`startTime` and `endTime` play one part of a file on the web and in a
-standalone iOS or Mac app. Android, Linux and Windows refuse both settings.
+On Android, the `poster` picture shows until the video first plays or moves
+to another time and its player has drawn a frame. A new `src` shows it again
+until then.
+
+iOS and macOS refuse `poster`. In a standalone iOS or Mac app, lay an
+`image` over the video and hide it when `play` arrives. The image also covers
+the playback controls, so add a button that starts the video:
+
+```contract
+component App:
+  state paused = true
+  state waits = true
+  action start:
+    paused = false
+  action ran:
+    waits = false
+  view:
+    column:
+      box width=320 height=180 position="relative":
+        video src="https://example.com/movie.mp4" controls=true paused=paused width=320 height=180 play=ran
+        if waits:
+          image "https://example.com/cover.jpg" alt="" position="absolute" top=0 left=0 width=320 height=180 pointer-events="none"
+      if waits:
+        button "Play" press=start
+```
+
+`startTime` and `endTime` play one part of a video on the web and in a
+standalone iOS, Mac or Android app. Linux and Windows refuse both settings.
 A character can keep all its moves in one file and go from one to the next.
 
 ```contract
@@ -743,11 +1069,15 @@ show the whole file.
 Use finite times with `0 <= startTime < endTime`. The web reports
 `invalid-value` for a negative start or an end at or before the start.
 iOS and macOS keep the last valid selection (initially the whole file)
-without sending an error. They treat a nonfinite time as an omitted bound.
+without sending an error. Android plays the whole file for an invalid
+range, including a start at or beyond the end of the file. A development
+build logs a warning once per video. The native hosts treat a nonfinite
+time as an omitted bound.
 
 - While the video plays, a new part starts when the current one ends. A
   part that starts where the last one ended goes on without a cut.
-  Before any other part, the last frame can stay for a frame or two.
+  Before any other part, the last frame can stay for a frame or two. On
+  Android it stays until the player has found the new place, also in a loop.
 - To start the new part at once, also call `fastSeek` with a time in it.
 - `loop=true` repeats the part until you set a new one.
 - `ended` fires each time a part ends and does not repeat. If no other
@@ -759,9 +1089,77 @@ other apps on the web, iOS and macOS.
 
 The `audio` element plays sound on the web, in standalone iOS apps and on
 Android. On iOS, bind `src`, `paused`, `autoplay`, `loop`, `muted`,
-`volume`, `playbackRate` and `currentTime`, and handle `play`, `pause`,
-`ended`, `error`, `timeupdate` and `durationchange`. On iOS and Android,
-either omit `controls` or set it to the literal `false`.
+`volume`, `playbackRate` and `currentTime`, and handle `play`, `playing`,
+`pause`, `ended`, `error`, `timeupdate` and `durationchange`. On iOS and
+Android, either omit `controls` or set it to the literal `false`.
+
+`playing` fires each time the sound begins to run: after a start, a wait
+for data and a move. Its action can take the position in seconds. `play`
+can fire earlier, while the sound still loads.
+
+In a standalone iOS app, give `audio` a `startTime` and an exclusive
+`endTime` in seconds. The player stops there and sends `ended`, even at
+half speed or during background playback. Changing the times replaces
+the current sentence immediately. Use `fastSeek` to replay the same
+sentence while it plays.
+
+```contract
+component App:
+  state paused = true
+  state from = 12.4
+  state until = 13.05
+  action replay:
+    paused = false
+    fastSeek("lesson", from)
+  action nextLine:
+    from = 14
+    until = 14.6
+    paused = false
+  action halted:
+    paused = true
+  view:
+    column:
+      audio "assets/chapter.wav" id="lesson" startTime=from endTime=until playbackRate=0.5 paused=paused pause=halted ended=halted
+      button "Replay" press=replay
+      button "Next line" press=nextLine
+```
+
+Seeks stay inside the range. Omit both times for normal playback and
+set `currentTime` to the position where the lesson should resume.
+
+- `loop=true` repeats the range without sending `ended`.
+- The compiler refuses a literal negative `startTime`, a literal
+  `endTime` of 0 or less, and a literal `endTime` at or before a literal
+  `startTime`. When the app computes such a time, the sound stops and
+  `error` fires.
+- The web, Android, macOS, Linux and Windows refuse both times on
+  `audio`. To play the whole file on the web and Android, put the range
+  in a branch for iOS:
+
+```contract
+type Page = { platform: string }
+
+component App:
+  state paused = true
+  resource page = exactPage() as shape Page
+  action play:
+    paused = false
+  action halted:
+    paused = true
+  view:
+    column:
+      if page.platform == "ios":
+        audio "assets/chapter.wav" id="lesson" startTime=12.4 endTime=13.05 paused=paused pause=halted ended=halted
+      else:
+        audio "assets/chapter.wav" id="lesson" paused=paused pause=halted ended=halted
+      button "Play" press=play
+```
+
+On iOS and the web, use `waiting=waitForData playing=resume` to show
+a spinner while the sound buffers. A slow start sends `play`, then
+`waiting`, then `playing` when the sound starts. A later stall sends
+`waiting` once and `playing` when the sound resumes. Clear the spinner
+on `pause`, `ended` and `error` too.
 
 iOS pauses the player when headphones come off, during a call and when
 another app takes over the sound. `pause` then fires, as it does after
@@ -821,15 +1219,19 @@ changes and when a new `src` is ready. Keep it apart from the state that
 player.
 
 On Android, bind `src`, `paused`, `autoplay`, `loop`, `muted`, `volume`,
-`playbackRate` and `metadata`, and handle the same events. `exact check`
-refuses `currentTime` there. Call `fastSeek` instead, also before the
-sound has loaded. Playback pauses while another page covers the element,
-and `pause` does not fire. A modal sheet leaves it playing, and an `audio`
-in a `dialog` plays only while the dialog is open.
+`playbackRate`, `currentTime` and `metadata`. Omit `waiting`. `fastSeek` also
+works before the sound has loaded. Playback pauses while another page
+covers the element, and `pause` does not fire. A modal sheet leaves it
+playing, and an `audio` in a `dialog` plays only while the dialog is open.
 A bundled file must be `.mp3`, `.m4a`, `.aac`, `.wav`, `.flac` or `.ogg`.
 
 On the web, iOS and Android, a level bar or a mouth can
 [follow how loud the sound is](PACKAGES.md#show-the-level-of-a-playing-sound).
+
+To record a voice note, use [`@exact/media`](PACKAGES.md#exactmedia).
+On iOS, macOS and the web, `stopAudioRecording()` returns the finished
+note's temporary path in `result.path`. A local provider with
+`fs.read app:/tmp` can read it again until the session ends.
 
 ### Keep listening in the background
 
@@ -868,6 +1270,14 @@ Now Playing and the system Play and Pause buttons. This works with or
 without video controls. On iOS, setting `paused=true` on that audio or
 video keeps system Play available.
 
+On iOS, give a seekable `audio` with a known duration a nonnegative
+`currentTime` to offer the Lock Screen skip buttons and scrubber.
+Use `currentTime=0` to start at the beginning or `currentTime=start` as
+in the chapter above. The player requests 15-second skips and uses the
+interval or position the system sends. A move updates Now Playing and
+fires `timeupdate` even while paused. Play resumes at the chapter’s
+`playbackRate`. Omit `currentTime` to keep just the playback buttons.
+
 Set `metadata` for what the system's controls show. Without a title, they
 show the app name, or the page title on the web. `artwork` is one picture:
 an `https` address or a PNG, JPEG or WebP file of the app, such as
@@ -903,7 +1313,8 @@ component that draws it and the shape of its state. Start, update and end
 an activity with `startActivity`, `updateActivity` and `endActivity`, and
 read the running activities with `exactActivities()`. An iPhone with iOS 17
 or later shows the activity on the Lock Screen and in the Dynamic Island.
-Linux shows each local (non-push) activity in a desktop window. The [Caltrain
+Linux shows each local (non-push) activity in a desktop window, and
+[Android](#show-a-live-activity-on-android) as a notification. The [Caltrain
 example](../apps/caltrain/app.contract) uses all four.
 
 ```json
@@ -1008,6 +1419,75 @@ component FastActivity:
 Build the iPhone app from source with `exact build ios --sdk simulator`, or
 with `--sdk device --unsigned` and sign it yourself. `exact dev` shows no
 activity. An iOS app that declares an origin collection cannot start one yet.
+
+### Show a live activity on Android
+
+Android shows each local activity as an ongoing notification. Android 16 can
+also show it as a
+[Live Update](https://developer.android.com/develop/ui/views/notifications/live-update),
+with a short text in the status bar. The component draws nothing there.
+Instead, `android` names the field of the state that fills each part:
+
+```json
+"host": {
+  "android": {
+    "notificationChannels": [{ "id": "deliveries", "name": "Deliveries" }]
+  }
+},
+"live_activities": [
+  {
+    "kind": "delivery",
+    "component": "Delivery",
+    "state": "DeliveryState",
+    "preview": { "place": "Kitchen", "status": "On its way", "done": 0.2, "short": "8 min", "eta": 1766490000000 },
+    "android": {
+      "channel": "deliveries",
+      "title": "place",
+      "text": "status",
+      "progress": "done",
+      "chip": "short",
+      "when": "eta"
+    }
+  }
+]
+```
+
+| Key | Field of the state | Where it shows |
+|---|---|---|
+| `title` | A string | The first line. Without it, the `title` of the entry, or the app's name |
+| `text` | A string | The second line |
+| `progress` | A number from 0 to 1 | A progress bar |
+| `chip` | A string | The status bar, on Android 16 and later |
+| `when` | A time in Unix milliseconds | The time beside the app's name |
+
+- `exact check android` refuses a name that is no field of the state, or a field
+  of another type. A field can be optional; its part is left out while it is
+  `none`.
+- `channel` is the `id` of one of the
+  [notification channels](../contract/reference/APP-JSON.md) of the app, with an
+  `importance` above `min`. Without it, the activity uses a quiet channel of its
+  own. An update with an alert plays the sound of the channel.
+- A locked phone shows only the app's name and the `title` of the entry. Write
+  `"visibility": "public"` to show all the parts.
+- A tap opens the first `link` in the `lockScreen` view of the component. Write
+  its `href` there as a path, such as `/orders`, or as `path("order", id)` with
+  string fields of the state. The link cannot be inside an `if`, a `match` or a
+  `for`. Without a link, a tap opens the app where it was.
+- The first `startActivity` asks for the permission to post notifications on
+  Android 13 and later. `failure(sent)` has the code `denied` when notifications
+  are off for the app or the channel, `size` when the state exceeds 4 KB,
+  `encoding` when it cannot be written as JSON or has another type, and
+  `unknown` for an unrecognized kind or id.
+- When the person swipes the notification away, the activity ends:
+  `exactActivities()` no longer lists it, and a later `updateActivity` fails
+  with `unknown`.
+- `endActivity` with `"default"` shows the final state for four hours, and with a
+  Unix time in milliseconds until then. The person can swipe it away before.
+  `"immediate"` removes the notification at once.
+- When the person signs out, end the activities of the account with
+  `"immediate"`. A notification stays after the app closes.
+- An Android app that shows live activities cannot have a collection or take
+  signed updates (`delivery.json`) yet.
 
 ### Start an activity by push on iOS
 

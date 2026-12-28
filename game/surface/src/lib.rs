@@ -17,12 +17,14 @@ pub trait HostEvent {
     fn input(&self) -> Option<surface::Input<'_>>;
 }
 
-/// A game's device events measure the window, and a surface hears points of its canvas. Android
-/// gives a surface none of them yet.
+/// Android passes physical keys here. Contacts in canvas points arrive through the surface link.
 #[cfg(feature = "device")]
 impl HostEvent for exact_game_session::DeviceEvent {
     fn input(&self) -> Option<surface::Input<'_>> {
-        None
+        match self {
+            Self::Key(code, down) => Some(surface::Input::Key(surface::Key { code, down: *down })),
+            _ => None,
+        }
     }
 }
 
@@ -103,6 +105,10 @@ impl<S: Surface> Hosted<S> {
         self.take_args();
         for step in self.link.take_steps() {
             self.runner.input(step);
+        }
+        #[cfg(feature = "edits")]
+        for edit in self.link.take_edits() {
+            self.runner.input(surface::Input::Edit(&edit));
         }
     }
     fn take_args(&mut self) {

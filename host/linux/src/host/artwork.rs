@@ -18,6 +18,8 @@ pub enum Subject<'a> {
 /// One part of a drawing. Its colours are `0xRRGGBBAA`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Part<'a> {
+    pub node: u32,
+    pub parent: Option<u32>,
     pub site: u32,
     pub current: u32,
     pub fill: u32,
@@ -76,8 +78,8 @@ pub struct Artwork {
     rows: Vec<VectorNodeRow>,
     turn: u64,
     pub(crate) symbols: HashMap<u32, Symbol>,
-    /// The colour rows of each `svg` and its parts. The first is the `svg` itself.
-    pub(crate) vectors: HashMap<u32, Vec<VectorNodeRow>>,
+    /// The colour rows of each `svg` and its parts, with their parents, in document order.
+    pub(crate) vectors: HashMap<u32, Vec<(VectorNodeRow, Option<u32>)>>,
     /// What the engine has been told of each image and generation.
     told: HashMap<(u32, u32), (String, Option<Size>)>,
 }
@@ -123,11 +125,12 @@ impl Artwork {
                     .is_some_and(|i| Kind::of(i.node.kind) == Some(Kind::Svg))
             });
             if let Some(root) = root {
-                self.vectors.entry(root).or_default().push(row.clone());
+                let part = (row.clone(), scene.parent(row.node));
+                self.vectors.entry(root).or_default().push(part);
             }
         }
         for (&root, rows) in &mut self.vectors {
-            rows.sort_by_key(|row| row.node != root);
+            rows.sort_by_key(|(row, _)| row.node != root);
         }
         self.rows = rows;
         let live = |&(node, generation): &(u32, u32), _: &mut _| {
@@ -220,10 +223,7 @@ impl<
             let Some(outcome) = outcome else {
                 continue;
             };
-            let (size, reason) = match outcome {
-                Ok(size) => (Some(size), None),
-                Err(reason) => (None, Some(reason)),
-            };
+            let size = outcome.as_ref().ok().copied();
             let told = artwork.told.get(&(row.node, generation));
             let same = told.is_some_and(|(source, _)| *source == row.source);
             if same && told.is_some_and(|(_, told)| *told == size) {
@@ -240,7 +240,7 @@ impl<
                     height,
                 });
             }
-            results.push((row.clone(), generation, size, reason, same));
+            results.push((row.clone(), generation, outcome, same));
         }
         if results.is_empty() {
             return Ok(false);
@@ -251,9 +251,13 @@ impl<
             Verdict::Dropped => return Ok(false),
             verdict => return Err(format!("could not measure images: {verdict:?}")),
         }
-        for (row, generation, size, reason, same) in results {
+        for (row, generation, outcome, same) in results {
+            let size = outcome.as_ref().ok().copied();
             if !same {
-                let result = reason.as_deref().map_or(Ok(()), Err);
+                let result = outcome
+                    .as_ref()
+                    .map(|size| *size)
+                    .map_err(|reason| &**reason);
                 self.engine
                     .terminal_image_result(&row, generation, result)?;
             }

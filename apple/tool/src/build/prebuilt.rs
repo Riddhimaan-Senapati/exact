@@ -164,8 +164,10 @@ impl Recipe {
             ResidentKind::Core if self.live => {
                 Some("exact-apple-session/gestures,exact-apple-session/ibex-carrier,exact-apple-images/clipboard-writer")
             }
-            ResidentKind::Calls | ResidentKind::CanvasCalls => Some("app-calls"),
-            _ => None,
+            ResidentKind::Core => Some("exact-apple-session/gestures"),
+            ResidentKind::Calls => Some("app-calls,exact-apple-session/gestures"),
+            ResidentKind::CanvasCalls => Some("app-calls"),
+            ResidentKind::Canvas => None,
         }
     }
 
@@ -200,24 +202,38 @@ impl Recipe {
             (shared || app.button_hints, "exact_advisory"),
             (shared || app.access_options, "exact_access_options"),
             (shared || app.access_focus, "exact_access_focus"),
+            (shared || development || app.layout_pan, "exact_layout_pan"),
             (shared || app.press_detail, "exact_press_detail"),
+            (shared || app.apple_backdrop, "exact_apple_backdrop"),
+            (shared || app.modal_panels, "exact_popovers"),
             (shared || app.popover_side, "exact_popover_side"),
             (shared || app.popover_anchor, "exact_popover_anchor"),
             (shared || app.background_layers, "exact_background_layers"),
             (shared || app.text_language, "exact_text_language"),
+            (shared || app.box_edges, "exact_box_edges"),
+            (shared || app.text_size_limit, "exact_text_size_limit"),
             (true, "exact_scene_admission"),
             (canvas, "exact_canvas_draw"),
             (canvas, "exact_apple_canvas"),
+            (!canvas, "exact_mac_file_drops"),
             (!canvas, "exact_tab_images"),
             (!canvas, "exact_vectors"),
             (!canvas, "exact_vector_images"),
             (!canvas, "exact_select_control"),
+            (!canvas, "exact_show_picker"),
             (!canvas, "exact_live_options"),
+            (!canvas, "exact_suggestions"),
+            (!canvas, "exact_slider_limits"),
             (!canvas, "exact_switch_control"),
             (!canvas, "exact_grouped_rows"),
             (!canvas, "exact_key_routes"),
+            (!canvas, "exact_pointer_events"),
+            (!canvas, "exact_pointer_samples"),
             (!canvas, "exact_context_events"),
-            (!canvas || app.localized, "exact_wall_clock"),
+            (
+                !canvas || app.localized || app.wall_clock,
+                "exact_wall_clock",
+            ),
             (shared || app.page, "exact_page"),
             (app.activities, "exact_activities"),
             (!canvas || app.localized, "exact_localized"),
@@ -229,6 +245,7 @@ impl Recipe {
             (app.app_upload || self.live, "exact_app_upload"),
             (app.app_download || self.live, "exact_app_download"),
             (app.app_secrets, "exact_app_secrets"),
+            (app.live_queries, "exact_live_queries"),
             (self.live, "exact_root_settings"),
             (self.live, "exact_sounds"),
             (app.images, "exact_canvas_images"),
@@ -630,7 +647,7 @@ pub(super) fn stamp_with<'a>(
     let haptics = haptics::Patterns::for_plan(app, &manifest.json, &plan)?;
     let (surfaces, vector_data) = resident::admit(&plan, &map, app, data_app, None, interactive)?;
     let output = output()?;
-    let drawers = surfaces.drawers;
+    let drawers = surfaces.drawers.clone();
     let bytes = plan.encode();
     let kind = ResidentKind::for_plan(&bytes, !drawers.is_empty())?;
     let mut plan_step = step(
@@ -661,10 +678,10 @@ pub(super) fn stamp_with<'a>(
             data_app,
             &host,
             options,
-            drawers.clone(),
+            surfaces,
             super::canvas::Host::Resident(kind),
-            surfaces.has_undrawn,
             &plan,
+            None,
         )?;
         let archive_step = step(
             ARCHIVE,
@@ -743,6 +760,7 @@ pub(super) fn stamp_with<'a>(
     let plist = exact_apple_stamp::plist::render_info_plist(&opts);
     fs::write(bundle.join("Info.plist"), &plist)?;
     fs::write(bundle.join("hello.plan"), &bytes)?;
+    super::stage_drag_reads(&bundle, &plan, &map).map_err(Failure::check)?;
     publication::stage_font_stacks(&bundle, &plan)?;
     if kind.draws() {
         fs::write(
@@ -768,6 +786,7 @@ pub(super) fn stamp_with<'a>(
     )?;
     if app.join("assets").is_dir() {
         resident::copy(&app.join("assets"), &bundle.join("assets"))?;
+        manifest.omit_assets(app, "ios", &bundle, &plan)?;
         exact_apple_stamp::stamp::bake_svg_images(&bundle, &map)
             .map_err(|e| Failure::check(e.to_string()))?;
     }

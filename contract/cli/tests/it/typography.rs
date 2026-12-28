@@ -108,6 +108,9 @@ fn multicol_rows_lower_with_their_keywords() {
         "        text \"a\" break-before=\"column\" break-inside=\"avoid\" testId=\"para\"\n",
         "      view column-count=\"auto\" column-width=200 column-rule=\"thin solid red\" testId=\"rule\"\n",
         "      view columns=\"2\" column-rule-width=\"thick\" break-after=\"avoid-column\" testId=\"two\"\n",
+        "      view columns=\"100.5PX\" testId=\"wide\"\n",
+        "      view column-count=\"\t2 \" testId=\"padded\"\n",
+        "      view columns=\"0.0\" testId=\"zero\"\n",
     ));
     let k = r.kernel();
     let node = |t: &str| k.node_by_key(k.find_by_test_id(t)[0]).unwrap();
@@ -142,6 +145,11 @@ fn multicol_rows_lower_with_their_keywords() {
     );
     assert_eq!(two.column_rule_width, 5.0);
     assert_eq!(two.break_after, BreakBetween::AvoidColumn);
+    let wide = node("wide").style.rare.column_width.clone();
+    assert_eq!(wide, Dimension::Points(100.5));
+    assert_eq!(node("padded").style.column_count, 2);
+    let zero = node("zero").style.rare.column_width.clone();
+    assert_eq!(zero, Dimension::Points(0.0));
 }
 
 #[test]
@@ -208,6 +216,27 @@ fn fragmentation_outside_columns_is_refused_by_what_it_would_need() {
             "columns=\"2 3\"",
             "lower-css-shorthand",
             "one positive column count",
+        ),
+        (
+            "columns=\"100.5\"",
+            "lower-css-shorthand",
+            "not a column width",
+        ),
+        (
+            "columns=\"2 100.5\"",
+            "lower-css-shorthand",
+            "not a column width",
+        ),
+        // A non-breaking space is no CSS white space.
+        (
+            "column-count=\"\u{a0}2\u{a0}\"",
+            "lower-attr-value",
+            "positive integer or `auto`",
+        ),
+        (
+            "column-rule-width=\"\u{a0}2px\"",
+            "lower-attr-value",
+            "a length in px",
         ),
         ("widows=0", "lower-attr-value", "positive integer"),
     ] {
@@ -360,6 +389,7 @@ fn text_box_trims_a_paragraph_to_its_edges() {
         "    text \"a\" columns=\"auto\" text-box=\"trim-both cap alphabetic\"\n",
         "    text \"a\" columns=\"AUTO AUTO\" text-box=\"trim-both cap alphabetic\"\n",
         "    text \"a\" column-count=\"AUTO\" text-box=\"trim-both cap alphabetic\"\n",
+        "    text \"a\" column-width=\" AUTO \" text-box=\"trim-both cap alphabetic\"\n",
         "    text \"a\" column-count=2 text-box=\"trim-both cap alphabetic\" text-box-trim=\"none\"\n",
         "    text \"a\" columns=\"2\" column-count=\"auto\" text-box=\"trim-both cap alphabetic\"\n",
         "    text \"a\" column-count=2 text-box-trim=(yes ? \"none\" : \"none\")\n",
@@ -390,23 +420,13 @@ fn text_box_trims_a_paragraph_to_its_edges() {
     }
 }
 
-/// A trimmed paragraph split across an ancestor's columns is cut at its outer
-/// ends only, as `box-decoration-break: slice` has it (Inline Layout 3 §4.2):
-/// four 12 pt lines in 24 pt columns, the first column losing the first
-/// CSS `text-wrap-style` (LLP 1001 §6): `auto | balance`; Chrome's other
-/// breakers and the old `normal` are refused with what is implemented.
 #[test]
 fn unsupported_text_wrap_styles_name_the_css_values_we_support() {
-    for (attr, value) in [
-        ("text-wrap-style", "normal"),
-        ("text-wrap-style", "pretty"),
-        ("text-wrap", "stable"),
-    ] {
+    for (attr, value) in [("text-wrap-style", "normal"), ("text-wrap", "stable")] {
         let source = format!("component App\n  view\n    text \"Hello\" {attr}=\"{value}\"\n");
         let error = contract::compile(&source).unwrap_err();
         assert!(
-            error.message.contains("\"auto\", \"balance\"")
-                || error.message.contains("implements `auto` and `balance`"),
+            error.message.contains("\"auto\", \"balance\", \"pretty\""),
             "{error}"
         );
     }

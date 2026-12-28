@@ -797,9 +797,9 @@ fn a_selection_action_follows_the_editor_it_names() {
         &shown,
         "ios",
         8,
-        "set `disabled`, or put the button and its field together inside `if`",
+        r#"write a condition, as in `display=(ready ? "flex" : "none")`"#,
     );
-    // Both remedies compile. An `if` around the button alone parts it from its field.
+    // The remedies compile. An `if` around the button alone parts it from its field.
     let (field, quote) = ("      textarea", "      button \"Quote\"");
     let alone = only.replacen(quote, &format!("      if word != \"\":\n  {quote}"), 1);
     refused(&alone, "ios", 12, "directly before it");
@@ -807,12 +807,33 @@ fn a_selection_action_follows_the_editor_it_names() {
         .replacen(field, &format!("      if word != \"\":\n  {field}"), 1)
         .replacen(quote, &format!("  {quote}"), 1);
     let dimmed = only.replacen("press=edit", r#"disabled=(word == "") press=edit"#, 1);
-    for remedy in [together, dimmed] {
+    let display =
+        |value: &str| only.replacen("press=edit", &format!("display={value} press=edit"), 1);
+    let hidden = [
+        r#"(word == "" ? "none" : "flex")"#,
+        r#"(word == "" ? "none" : none)"#,
+        r#""none""#,
+    ]
+    .map(display);
+    for remedy in [together, dimmed].into_iter().chain(hidden) {
         std::fs::write(&path, remedy).unwrap();
         for host in ["ios", "macos"] {
             contract::compile_path_ported_for_target(&path, host).unwrap();
         }
     }
+    // The condition is checked as any other `display`, and only the compiler computes a placement.
+    let refused_ids = |source: &str| {
+        std::fs::write(&path, source).unwrap();
+        let errors = contract::compile_path_ported_for_target(&path, "ios")
+            .err()
+            .unwrap();
+        errors.iter().map(|e| e.id.to_string()).collect::<Vec<_>>()
+    };
+    let word = display(r#"(word == "" ? "gone" : "flex")"#);
+    assert_eq!(refused_ids(&word), ["lower-attr-value"]);
+    let computed = r#"(word == "" ? "selection" : "selection only")"#;
+    let computed = only.replacen(r#""selection only""#, computed, 1);
+    assert_eq!(refused_ids(&computed), ["lower-menu-placement"]);
     let input = r#"input id="word" bind=word"#;
     let single = view.replacen(
         input,
@@ -865,6 +886,80 @@ fn a_selection_action_follows_the_editor_it_names() {
             "ios",
             8,
             "`status`, `selection` or `selection only` alone",
+        );
+    }
+}
+
+#[test]
+fn bar_axis_requires_an_ios_bar_item() {
+    let view = r#"routes nav:
+  home "/"
+component App:
+  state reset = false
+  action play:
+    reset = !reset
+  view:
+    main navigationKey=`${top(nav).id}`:
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}`:
+          header:
+            h2 "Review"
+            button "12 of 40" press=play -exact-bar-axis="horizontal-only"
+          row role="toolbar" toolbarPlacement="bottom":
+            button "Play" press=play -exact-bar-axis=(reset ? "automatic" : "vertical-preferred")
+"#;
+    let path = app("bar-axis", "", "", view);
+    let check = |host| contract::compile_path_ported_for_target(&path, host);
+    let (plan, map) = contract::compile_path_source_mapped(&path, view).unwrap();
+    for &host in contract::MODULE_TARGETS {
+        let saved = contract::check_plan_target(&plan, host, None, &path);
+        if host == "ios" {
+            check(host).unwrap();
+            saved.unwrap();
+        } else {
+            let errors = check(host).err().expect("unsupported bar axis");
+            assert!(errors[0].message.contains("-exact-bar-axis"), "{errors:?}");
+            let built = contract::check_plan_target(&plan, host, Some(&map), &path).unwrap_err();
+            assert_eq!(built[0].span.line, 13);
+            assert_eq!(saved.unwrap_err()[0].message, built[0].message);
+        }
+    }
+    for invalid in [
+        view.replace("horizontal-only", "vertical-only"),
+        view.replace("vertical-preferred", "vertcal-preferred"),
+    ] {
+        std::fs::write(&path, invalid).unwrap();
+        let errors = check("ios").err().expect("invalid bar axis");
+        assert!(
+            errors[0].message.contains(
+                r#"`-exact-bar-axis` takes "automatic", "horizontal-only" or "vertical-preferred""#
+            ),
+            "{errors:?}"
+        );
+    }
+    for invalid in [
+        view.replace("role=\"toolbar\" ", ""),
+        view.replace("header:", "text \"Before\"\n          header:"),
+        view.replace("button \"12 of 40\" press=play", "button \"12 of 40\""),
+        view.replace("button \"Play", "column:\n              button \"Play"),
+        view.replace("button \"Play", "text \"Other\"\n            button \"Play"),
+        format!("{view}          text \"After\"\n"),
+        view.replace("header:", "header appearance=\"none\":"),
+        view.replace(
+            "button \"12",
+            "dialog aria-label=\"Actions\":\n              button \"12",
+        ),
+        view.replace(
+            "button \"12",
+            "column popover=\"auto\":\n              button \"12",
+        ),
+        view.replace("header:", "column:"),
+    ] {
+        std::fs::write(&path, &invalid).unwrap();
+        let errors = check("ios").err().unwrap_or_else(|| panic!("{invalid}"));
+        assert!(
+            errors.iter().any(|e| e.message.contains("-exact-bar-axis")),
+            "{errors:?}"
         );
     }
 }

@@ -29,9 +29,44 @@ internal fun ExactCanvasView.poster(node: SceneNode, wPx: Float, hPx: Float): Bi
         filmShows?.invoke(node.id) != true
     ) imageBitmap(node) else null
 
+internal fun ExactCanvasView.drawPoster(
+    canvas: Canvas, node: SceneNode, poster: Bitmap?, wPx: Float, hPx: Float, hasRadius: Boolean,
+) {
+    val controls = if (EXACT_VIDEO_CONTROLS_ENABLED) scene.videoControls?.invoke(node.id) else null
+    if (poster == null) {
+        controls?.drawOverPoster(null)
+    } else if (controls == null) {
+        primitives.drawFittedBitmap(canvas, poster, node, wPx, hPx, hasRadius)
+    } else {
+        val save = canvas.save()
+        if (hasRadius) canvas.clipPath(primitives.roundPath(node, wPx, hPx))
+        else canvas.clipRect(0f, 0f, wPx, hPx)
+        primitives.drawFittedBitmap(canvas, poster, node, wPx, hPx, hasRadius = false)
+        controls.drawOverPoster(canvas)
+        canvas.restoreToCount(save)
+    }
+}
+
 /** Whether the canvas draws a video itself, so it clears no shape for the view behind it. */
 internal fun ExactCanvasView.drawsVideo(node: SceneNode, wPx: Float, hPx: Float) =
     isStackedVideo(node) || (VIDEO_POSTER && poster(node, wPx, hPx) != null)
+
+/** Where the view of a video or a web page lies, or null when the canvas keeps the place of the layout. */
+internal fun ExactCanvasView.mediaPlace(node: SceneNode): MediaPlace? = when {
+    renderRootOverride != 0 -> null
+    EXACT_VIDEO_ENABLED && node.kind == KIND_VIDEO -> videoPaint?.place?.invoke(node.id)
+    WEB_FRAMES && node.kind == KIND_FRAME -> scene.frames?.place(node.id)
+    else -> null
+}?.takeIf { it.upright }
+
+/** Cut the hole of [node] before the layer of a box around it opens. [canvas] is at its place in the layout. */
+internal fun ExactCanvasView.punchAhead(canvas: Canvas, node: SceneNode, wPx: Float, hPx: Float) {
+    val place = mediaPlace(node) ?: return punchVideoShape(canvas, node, wPx, hPx)
+    val save = canvas.save()
+    canvas.translate(place.dx, place.dy)
+    punchVideoShape(canvas, node, place.boxWidth.toFloat(), place.boxHeight.toFloat())
+    canvas.restoreToCount(save)
+}
 
 internal fun ExactCanvasView.punchVideoShape(canvas: Canvas, node: SceneNode, wPx: Float, hPx: Float) {
     if (drawsVideo(node, wPx, hPx)) return
@@ -51,7 +86,12 @@ internal fun ExactCanvasView.punchVideoShape(canvas: Canvas, node: SceneNode, wP
         return
     }
     if (videoVisibleCheck?.invoke(node.id) == true || (WEB_FRAMES && scene.frames?.visible(node.id) == true)) {
+        val clip = mediaPlace(node)?.clip
+        val save = if (clip != null) canvas.save() else -1
+        // The edge of a box around the view can fall between two pixels, and the view has one of them.
+        if (clip != null) canvas.clipRect(clip.left.toFloat(), clip.top.toFloat(), clip.right.toFloat(), clip.bottom.toFloat())
         primitives.punchClearShape(canvas, node, wPx, hPx)
+        if (save >= 0) canvas.restoreToCount(save)
     }
 }
 
@@ -344,7 +384,9 @@ internal class CanvasPrimitives(
             val topY = padTop + (availH - size - spacing - textHeight) / 2f
             if (label.isNotEmpty()) {
                 val y = if (placement == 3) topY + size + spacing else topY
-                canvas.drawText(label, alignedX(textWidth), y - paint.ascent(), paint)
+                val x = alignedX(textWidth)
+                val baseline = y - paint.ascent()
+                canvas.drawInkedLine(face, x, baseline, textWidth, paint) { canvas.drawText(label, x, baseline, paint) }
             }
             if (symbol != null) {
                 val y = if (placement == 3) topY else topY + textHeight + spacing
@@ -367,7 +409,8 @@ internal class CanvasPrimitives(
             val midY = padTop + availH / 2f
             if (label.isNotEmpty()) {
                 val x = if (leading) left + size + spacing else left
-                canvas.drawText(label, x, midY - (paint.ascent() + paint.descent()) / 2f, paint)
+                val baseline = midY - (paint.ascent() + paint.descent()) / 2f
+                canvas.drawInkedLine(face, x, baseline, textWidth, paint) { canvas.drawText(label, x, baseline, paint) }
             }
             if (symbol != null) {
                 val x = if (leading) left else left + textWidth + spacing
@@ -551,19 +594,12 @@ internal class CanvasPrimitives(
             return
         }
         val radii = outerRadii(node)
-        val inset = hasBorder(node)
-        if (inset) {
-            insetRadii(
-                radii, wPx, hPx,
-                node.borderTop * density, node.borderRight * density, node.borderBottom * density, node.borderLeft * density,
-            )
-        }
-        tmpPath.rewind()
-        tmpPath.addRoundRect(left, top, right, bottom, radii, Path.Direction.CW)
+        insetRadii(
+            radii, wPx, hPx,
+            node.borderTop * density, node.borderRight * density, node.borderBottom * density, node.borderLeft * density,
+        )
+        tmpPath.setInnerBox(left, top, right, bottom, radii)
         canvas.clipPath(tmpPath)
-        if (inset && !radiiFit(radii, right - left, bottom - top)) {
-            canvas.clipPath(roundPath(node, wPx, hPx))
-        }
     }
 
     /** An [opacity] below one is for a box that no layer fades. */
@@ -679,14 +715,16 @@ internal class CanvasPrimitives(
         return node.singleLineWidthPx > wPx + LINE_ROUNDING_PX
     }
 
-    fun fitsLine(node: SceneNode, paint: Paint, wPx: Float): Boolean {
+    fun fitsLine(node: SceneNode, paint: LabelPaint, wPx: Float): Boolean {
         if (node.singleLineState == 0) {
             val text = node.text
             node.singleLineState = 2
+            val grows = lineOf(node.lineHeight) == 0f && paint.growsFor(text, node.fontFamily)
             if (text.indexOf('\n') < 0 && (!node.singleLine || text.indexOf('\r') < 0)) {
                 val tw = paint.measureText(text)
                 if (tw <= wPx || (!node.singleLine && tw <= wPx + 1.5f)) {
-                    node.singleLineState = 1
+                    // The layout places a line that a glyph of another font makes higher.
+                    node.singleLineState = if (grows) 3 else 1
                     node.singleLineWidthPx = tw
                 }
             }
@@ -694,25 +732,27 @@ internal class CanvasPrimitives(
         return node.singleLineState == 1
     }
 
-    fun drawTextFast(canvas: Canvas, node: SceneNode, wPx: Float, fallbackInk: Int) {
+    fun drawTextFast(canvas: Canvas, node: SceneNode, wPx: Float, fallbackInk: Int, scene: SceneState? = null) {
         val color = if (node.hasTextColor) node.textColor else fallbackInk
-        if (node.singleLineState != 2) {
+        if (node.singleLineState < 2) {
             val drawPaint = measurer.drawPaintFor(node, color)
             if (fitsLine(node, drawPaint, wPx)) {
-                canvas.drawText(node.text, lineLeft(node, wPx), leading(node, drawPaint) - drawPaint.ascent(), drawPaint)
+                val left = lineLeft(node, wPx)
+                val baseline = leading(node, drawPaint) - drawPaint.ascent()
+                scene.drawInk(node, canvas, drawPaint, density) {
+                    canvas.drawInkedLine(node, left, baseline, node.singleLineWidthPx, drawPaint) {
+                        canvas.drawText(node.text, left, baseline, drawPaint)
+                    }
+                }
                 return
             }
         }
         val layout = obtainLayout(node, wPx, color) { node.text }
         val shiftPx = textLeading(node, layout)
-        if (shiftPx != 0f) {
-            val save = canvas.save()
-            canvas.translate(0f, shiftPx)
-            layout.draw(canvas)
-            canvas.restoreToCount(save)
-            return
-        }
-        layout.draw(canvas)
+        val save = if (shiftPx != 0f) canvas.save() else -1
+        if (save >= 0) canvas.translate(0f, shiftPx)
+        scene.drawInk(node, canvas, layout.paint, density) { layout.drawInked(canvas) }
+        if (save >= 0) canvas.restoreToCount(save)
     }
 
     /** The lines that [drawTextFast] shows. [at] receives where they begin in the box of the text. */
@@ -741,7 +781,7 @@ internal class CanvasPrimitives(
     }
 
     private fun drawnLine(node: SceneNode, paint: LabelPaint): Float =
-        if (FONT_LINES && node.lineHeight == 0f) paint.normalLine(density) else node.lineHeight
+        lineOf(node.lineHeight).let { if (FONT_LINES && it == 0f) paint.normalLine(density) else it }
 
     internal inline fun obtainLayout(
         node: SceneNode,
@@ -763,16 +803,19 @@ internal class CanvasPrimitives(
             else -> Layout.Alignment.ALIGN_NORMAL
         }
         val source = content()
-        val text = if (source is String) node.layoutText(source) else source
+        val plain = if (source is String) node.layoutText(source) else source
+        val text = node.inked(plain)
         if (INLINE_CONTROLS) drawPaint.density = density
         // Without an ellipsis, setMaxLines still wraps. Give nowrap text its natural width and clip the ink.
         val lineWidth = if (node.cutsLine) {
             node.singleLineWidthPx = Layout.getDesiredWidth(text, drawPaint)
             maxOf(widthInt, ceil(node.singleLineWidthPx).toInt())
-        } else widthInt
+        } else if (node.singleLineState == 3) maxOf(widthInt, ceil(node.singleLineWidthPx).toInt()) else widthInt
+        val line = lineOf(node.lineHeight)
+        val grows = FONT_LINES && line == 0f && plain is String && drawPaint.tallGlyphs(plain, 0, plain.length) != null
         val layout = measurer.layout(
-            text, drawPaint, lineWidth, if (text is String) drawnLine(node, drawPaint) else node.lineHeight, node.maxLines, align, node.ellipsize,
-            if (node.cutsMiddle) TextUtils.TruncateAt.MIDDLE else TextUtils.TruncateAt.END,
+            text, drawPaint, lineWidth, if (plain is String && !grows) drawnLine(node, drawPaint) else line, node.maxLines, align, node.ellipsize,
+            if (node.cutsMiddle) TextUtils.TruncateAt.MIDDLE else TextUtils.TruncateAt.END, lineRoom(node.lineHeight),
         )
         node.cachedLayout = layout
         node.cachedLayoutWidthPx = widthInt
@@ -780,24 +823,15 @@ internal class CanvasPrimitives(
     }
 
     private fun uniformRadius(n: SceneNode): Boolean =
-        n.radiusTL == n.radiusTR && n.radiusTR == n.radiusBR && n.radiusBR == n.radiusBL
+        n.radiiY == null && n.radiusTL == n.radiusTR && n.radiusTR == n.radiusBR && n.radiusBR == n.radiusBL
 
-    fun outerRadii(n: SceneNode): FloatArray {
-        // Android squares every corner when one radius is infinite.
-        fun corner(index: Int, radius: Float) =
-            tmpRadii.fill(minOf(radius * density, Float.MAX_VALUE), index, index + 2)
-        corner(0, n.radiusTL)
-        corner(2, n.radiusTR)
-        corner(4, n.radiusBR)
-        corner(6, n.radiusBL)
-        return tmpRadii
-    }
+    fun outerRadii(n: SceneNode): FloatArray = n.radii(tmpRadii, density)
 
     fun clipCorners(canvas: Canvas, node: SceneNode, wPx: Float, hPx: Float) {
         canvas.clipPath(roundPath(node, wPx, hPx))
     }
 
-    fun roundPath(n: SceneNode, wPx: Float, hPx: Float): Path {
+    fun roundPath(n: SceneNode, wPx: Float, hPx: Float): BoxPath {
         tmpPath.rewind()
         tmpPath.addRoundRect(0f, 0f, wPx, hPx, outerRadii(n), Path.Direction.CW)
         return tmpPath

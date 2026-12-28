@@ -78,6 +78,8 @@ fn run_on_sim(sim: &SimulatorLease, bin: &Path, case: Option<&str>) -> std::proc
 
 const FOLD_HOST_HARNESS: &str = include_str!("navigation/FoldHostProbe.swift");
 
+#[path = "navigation/applier_helpers.rs"]
+mod applier_helpers;
 #[path = "navigation/fold_seeds.rs"]
 mod fold_seeds;
 #[path = "support/own_simulator.rs"]
@@ -140,6 +142,9 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
         .unwrap();
 
     let tmp = tempfile::tempdir().unwrap();
+    let classes = include_str!("../../swift/SizeClasses.swift");
+    let classes_path = tmp.path().join("SizeClasses.swift");
+    fs::write(&classes_path, classes).unwrap();
     let app_path = tmp.path().join("App.swift");
     let fold_path = tmp.path().join("FoldHost.swift");
     let vp_path = tmp.path().join("Viewport.swift");
@@ -189,6 +194,7 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
                 &root.join("apple/swift/NativeChain.swift"),
                 &root.join("apple/panes/AdjacentBar.swift"),
                 &root.join("apple/swift/ViewGeometry.swift"),
+                &classes_path,
                 &root.join("apple/swift/ViewMargins.swift"),
                 &root.join("apple/swift/ControllerMargins.swift"),
                 &harness_path,
@@ -396,6 +402,23 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
         ]
         .map(|(n, o, r, e)| (seed(&app_path, &app_src, n, o, r), e, false, None)),
     );
+    for (name, target, replacement, message) in [
+        (
+            "missing_class",
+            "traits.horizontalSizeClass.rawValue",
+            "0",
+            "wrong initial size classes",
+        ),
+        (
+            "unobserved_flattened_box",
+            "if #available(iOS 17, *) {",
+            "if #available(iOS 17, *), host.views[node] != nil {",
+            "stale horizontal size class",
+        ),
+    ] {
+        let path = seed(&classes_path, classes, name, target, replacement);
+        inline_seeds.push((path, message, false, None));
+    }
     let viewport_seeds = fold_seeds::viewport_seeds(&viewport_seed);
     let animated = fold_seeds::animated_scroll_seeds(&viewport_seed);
 
@@ -449,8 +472,12 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
     if stdout.contains("ANIMATED_SCROLL_EXECUTED") {
         seeds.extend(animated.into_iter().map(|(b, e, i)| (b, e, i, None)));
     }
-    let markers = ["DIRECT_ROWS_PASSED", "FOLD_APPLIER_PASSED"];
-    let required = if has_ios_27_1 { 2 } else { 1 };
+    let markers = [
+        "DIRECT_ROWS_PASSED",
+        "MOVED_BOXES_PASSED",
+        "FOLD_APPLIER_PASSED",
+    ];
+    let required = if has_ios_27_1 { 3 } else { 2 };
     check(&applier_bin, &markers[..required]);
     let mut failures = 0;
     for (seed, expected, ios_27_1_only, case) in seeds {

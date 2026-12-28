@@ -13,7 +13,7 @@ use crate::geometry::*;
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
 use crate::simple_inline::support::{
-    check_auto_min_col, grid_columns, init_simple_cols, item_widths, signed_h_margin, Placer,
+    check_auto_min_col, grid_columns, init_simple_cols, item_widths, signed_h_margin, Cell, Placer,
 };
 use crate::simple_inline::{MAX_SIMPLE_COLS, MAX_SIMPLE_ITEMS};
 use crate::sizing::finalize_simple_tracks;
@@ -63,7 +63,9 @@ fn place_items_into(
             return None;
         }
         let (r0, r1, c0, c1) = if !is_dense {
-            let (row, c0, c1) = placer.next(&cs.grid_item)?;
+            let Cell::At(row, c0, c1) = placer.next(&cs.grid_item)? else {
+                return None;
+            };
             // A row below others can hold earlier items.
             if placer.names_rows() {
                 return None;
@@ -149,7 +151,7 @@ fn verify_columns(
 
     let ncols = cols.len();
     if !any_auto_col {
-        let inner_x = finalize_simple_tracks(cols, col_gap, geom, 0);
+        let (inner_x, _) = finalize_simple_tracks(cols, col_gap, geom, 0);
         if old_width != inner_x + geom.edges[0] {
             return None;
         }
@@ -200,7 +202,7 @@ fn verify_columns(
             cols[c].limit = Some(w);
         }
     }
-    let inner_x = finalize_simple_tracks(cols, col_gap, geom, 0);
+    let (inner_x, _) = finalize_simple_tracks(cols, col_gap, geom, 0);
     for c in 0..ncols {
         if (was_auto_mask & (1u32 << c)) != 0 {
             cols[c].min = saved_min[c];

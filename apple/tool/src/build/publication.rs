@@ -7,11 +7,11 @@ pub(super) fn check_extensions(
     app_dir: &Path,
     manifest: &contract::Manifest,
     plan: &exact_plan::Plan,
-    standalone: bool,
+    shares: bool,
 ) -> Result<()> {
     widgets::own::check(app_dir, manifest)?;
     widgets::declared::entries(app_dir, manifest)?;
-    share_target::check(&manifest.json, plan, standalone).map_err(Failure::check)
+    share_target::check(&manifest.json, plan, shares).map_err(Failure::check)
 }
 
 pub(super) fn development_sites(
@@ -466,6 +466,9 @@ pub(super) fn signing_inputs(
         let file = bundle.with_file_name(name);
         if bundle.join(&path).is_dir() {
             let mut extension = derive(app, manifest);
+            if path == watch::path(bundle) {
+                watch::sign_health(&bundle.join(&path), &mut extension)?;
+            }
             if share_reads_secrets && path == Path::new(share_target::EXTENSION) {
                 extension.read_keychain_of(app);
             }
@@ -763,6 +766,7 @@ pub(super) fn check_executable_markers(
 pub(super) fn prepare_bundle(bundle: &Path) -> Result<()> {
     reject_if!(bundle.is_symlink() => "product bundle cannot be a symlink");
     if bundle.join("ExactModules.json").is_file()
+        || bundle.join("Metadata.appintents").is_dir()
         || bundle.join("PlugIns").is_dir()
         || bundle.join("Frameworks").is_dir()
         || bundle.join("Watch").is_dir()

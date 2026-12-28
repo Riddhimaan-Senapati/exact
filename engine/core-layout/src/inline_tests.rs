@@ -166,58 +166,43 @@ fn exgl_v2_line_widths(b64: &str) -> (String, Vec<f32>, Vec<(u32, f32, u32, u8, 
 
 #[test]
 fn tier2_text_wrap_balance_and_tight_width() {
-    use exact_core::{
-        style_ir::{StyleIr, StyleOperand, StylePropId, StyleRule, StyleSite, StyleValue},
-        CoreSession,
-    };
+    use exact_core::style_ir::literal::{value, Literal};
+    use exact_core::CoreSession;
+
     let shaper: Rc<RefCell<dyn Shaper>> = Rc::new(RefCell::new(DeterministicShaper::default()));
     let mut session = CoreSession::new(1);
     session.set_layout_driver(Some(driver_all_with_inline(shaper)));
     let phrase = "Balanced headlines avoid an awkward short orphan word";
-
-    let font_rule = StyleRule {
-        selector: Default::default(),
-        specificity: 0,
-        order: 0,
-        property: StylePropId::FONT_SIZE,
-        operand: StyleOperand::Value(StyleValue::Length(16 * 64)),
-    };
-    let greedy_site = StyleSite::new(StyleIr::compile(&[font_rule.clone()]).unwrap());
-    let bal_site = StyleSite::new(
-        StyleIr::compile(&[
-            font_rule,
-            StyleRule {
-                selector: Default::default(),
-                specificity: 0,
-                order: 1,
-                property: StylePropId::TEXT_WRAP_STYLE,
-                operand: StyleOperand::Value(StyleValue::Keyword(1)),
-            },
+    let font = (StylePropId::FONT_SIZE, StyleValue::Length(16 * 64));
+    let wrap = |word| {
+        let property = StylePropId::TEXT_WRAP_STYLE;
+        text_site([
+            font,
+            (property, value(property, Literal::Str(word)).unwrap()),
         ])
-        .unwrap(),
-    );
+    };
 
     let box_w = 240 * 64;
     let space = Constraints::new(box_w, 600 * 64);
-    let (root, greedy_slot, balanced_slot) = session
+    let (root, greedy_slot, balanced_slot, pretty_slot) = session
         .turn(|turn| {
             let root =
-                turn.layout_node("", None, LayoutKind::Container, space, greedy_site.clone())?;
-            let g = turn.layout_node(
-                phrase,
-                Some(root),
-                LayoutKind::Text,
-                Constraints::default(),
-                greedy_site.clone(),
-            )?;
-            let b = turn.layout_node(
-                phrase,
-                Some(root),
-                LayoutKind::Text,
-                Constraints::default(),
-                bal_site.clone(),
-            )?;
-            Ok((root, g, b))
+                turn.layout_node("", None, LayoutKind::Container, space, text_site([font]))?;
+            let mut paragraph = |word| {
+                turn.layout_node(
+                    phrase,
+                    Some(root),
+                    LayoutKind::Text,
+                    Constraints::default(),
+                    wrap(word),
+                )
+            };
+            Ok((
+                root,
+                paragraph("auto")?,
+                paragraph("balance")?,
+                paragraph("pretty")?,
+            ))
         })
         .unwrap();
     assert_eq!(
@@ -230,6 +215,8 @@ fn tier2_text_wrap_balance_and_tight_width() {
     );
 
     let (_, greedy_w, _) = exgl_v2_line_widths(&session.glyph_lines(greedy_slot).unwrap());
+    let (_, pretty_w, _) = exgl_v2_line_widths(&session.glyph_lines(pretty_slot).unwrap());
+    assert_eq!(pretty_w, greedy_w);
     let (_, bal_w, _) = exgl_v2_line_widths(&session.glyph_lines(balanced_slot).unwrap());
     assert_eq!(greedy_w.len(), bal_w.len(), "balance preserves line count");
     assert!(greedy_w.len() >= 2);
@@ -1443,3 +1430,52 @@ fn core_layout_covered_hygiene_nan_border_modal_rollback_and_percent_lengths() {
 mod ellipsis;
 #[path = "inline_language_tests.rs"]
 mod language;
+
+/// A bold face half as tall gives its label half the height: the strut that the driver asks for
+/// is the bold one too.
+#[test]
+fn a_label_is_as_tall_as_the_face_of_its_weight() {
+    struct Weighed(DeterministicShaper);
+    impl Shaper for Weighed {
+        fn shape(&mut self, req: &ShapeRequest<'_>) -> ShapedRun {
+            self.0.shape(req)
+        }
+        fn metrics(&mut self, font: FontId) -> FontMetrics {
+            let em = if font.0 == 9 { 8. } else { 16. };
+            DeterministicShaper { em }.metrics(font)
+        }
+        fn primary(&mut self, style: &FontStyle) -> FontId {
+            let bold = style.weight == 700;
+            FontId(if bold { 9 } else { 0 }).at_size(style.size)
+        }
+        fn fallback(
+            &mut self,
+            text: &str,
+            style: &FontStyle,
+            _: Lang,
+        ) -> Vec<(Range<usize>, FontId)> {
+            vec![(0..text.len(), self.primary(style))]
+        }
+        fn word_boundaries(&mut self, _: &str, _: Lang) -> Option<Segmentation> {
+            None
+        }
+        fn capabilities(&self) -> ShaperCapabilities {
+            self.0.capabilities()
+        }
+    }
+    let (mut session, root) = label_session_with(Weighed(DeterministicShaper::default()));
+    let heights = [400, 700].map(|weight| {
+        let rules = [(StylePropId::WEIGHT, StyleValue::Keyword(weight))];
+        let id = label(&mut session, root, "One", rules);
+        let reader = session.reader();
+        let mut nodes = (0..).map_while(|at| reader.node_at(at));
+        nodes
+            .find(|n| n.id == id)
+            .unwrap()
+            .layout
+            .unwrap()
+            .rect
+            .height
+    });
+    assert_eq!(heights.map(|units| units / 64), [16, 8]);
+}

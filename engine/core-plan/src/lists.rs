@@ -24,6 +24,7 @@ mod margin;
 use margin::Margin;
 mod geometry;
 use geometry::{box_shape, row_geometry, single_row_template};
+pub use geometry::{names_share, spells};
 
 // Check even the arms that have not mounted. A component can supply
 // another photo outside the row declarations, so leave those rows alone.
@@ -296,14 +297,62 @@ pub(crate) fn places_end(host: AdmissionHost) -> bool {
     }
 }
 
+/// Whether this build can window a horizontal list.
+pub(crate) const ACROSS: bool = exact_list_index::GAPS;
+
+fn windows_across(links: &crate::Links) -> bool {
+    ACROSS && links.regions.is_some_and(|r| r.hostless_lists())
+}
+
+/// Whether a windowed list is one row of items that starts at the left and keeps the order of
+/// its keys (LLP 1070).
+pub fn runs_across(p: &Plan, id: NodesId) -> bool {
+    let word = |key, word: &str| {
+        style(p, id, key)
+            .map(|b| crate::literal_value(p, &b).is_some_and(|v| v.as_str() == Some(word)))
+    };
+    word(StyleId::Display, "flex") == Some(true)
+        && word(StyleId::FlexDirection, "row") != Some(false)
+        && word(StyleId::FlexWrap, "nowrap") != Some(false)
+        && !scrolls_left(p)
+        && !has_style(p, id)
+        && !(ACROSS && orders_rows(p, id))
+        && !crate::handles(p, &p.node(id), EventKind::Reorderdrop)
+}
+
+/// Whether a flex row places an item apart from its neighbours in the collection.
+fn orders_rows(p: &Plan, id: NodesId) -> bool {
+    single_row_template(p, id).is_ok_and(|(_, row)| style(p, row, StyleId::Order).is_some())
+}
+
+/// What a windowed list declares that its host does not window. A host without horizontal
+/// windows refuses the axis alone, since the rest of such a list depends on it.
+fn window_gap(
+    p: &Plan,
+    id: NodesId,
+    b: &BindingsRow,
+    links: &crate::Links,
+    host: AdmissionHost,
+    end: bool,
+) -> Option<&'static str> {
+    let across = runs_across(p, id);
+    if across && !windows_across(links) {
+        return b.is_style(StyleId::Display).then_some("list.window-axis");
+    }
+    if !across && unsupported_window_inset(p, b, places_vertical_padding(host, links)) {
+        return Some("list.window-insets");
+    }
+    window_policy_gap(p, b, across, end)
+}
+
 #[inline(always)]
-fn window_policy_gap(p: &Plan, b: &BindingsRow, end: bool) -> Option<&'static str> {
+fn window_policy_gap(p: &Plan, b: &BindingsRow, across: bool, end: bool) -> Option<&'static str> {
     let word = || match Scan::default().literal(&p.code_at(b.expr)) {
         Ok(Literal::Str(id)) => Some(p.str(id)),
         _ => None,
     };
     if b.is_style(StyleId::Display) {
-        return (word() != Some("block")).then_some("list.window-axis");
+        return (!across && word() != Some("block")).then_some("list.window-axis");
     }
     if option(b, PropId::ScrollStart) {
         let allowed = matches!(word(), Some(s) if s == "start" || (end && s == "end"));
@@ -311,7 +360,7 @@ fn window_policy_gap(p: &Plan, b: &BindingsRow, end: bool) -> Option<&'static st
     }
     (option(b, PropId::ScrollRestoration)
         || option(b, PropId::KeepMounted)
-        || option(b, PropId::EstimatedItemWidth))
+        || !across && option(b, PropId::EstimatedItemWidth))
     .then_some("list.window-policy")
 }
 
@@ -399,10 +448,7 @@ pub(crate) fn fallback_eager(p: &Plan, id: NodesId, links: &crate::Links) -> boo
     let hostless = links.regions.is_some_and(|r| r.hostless_lists());
     let host = links.admission_host();
     let end = hostless || places_end(host);
-    let vertical = places_vertical_padding(host, links);
-    bindings(p, id).any(|b| {
-        window_policy_gap(p, &b, end).is_some() || unsupported_window_inset(p, &b, vertical)
-    })
+    bindings(p, id).any(|b| window_gap(p, id, &b, links, host, end).is_some())
 }
 
 pub const SECTION_REORDER: bool = cfg!(any(not(exact_core_product), exact_section_reorder));
@@ -435,6 +481,32 @@ pub fn is_grouped(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
     )
 }
 
+/// Only a footer that always occupies a box in normal flow can supply the
+/// same bottom margin to every section. Its card always precedes it.
+pub fn section_footer_margin(p: &Plan, node: &exact_plan::NodesRow) -> Option<BindingsRow> {
+    if node.order == 0 || crate::literal_text(p, node, PropId::SemanticTag) != Some("footer") {
+        return None;
+    }
+    let mut bottom = None;
+    for b in crate::sites::node_bindings(p, node) {
+        match b.style_id() {
+            Some(StyleId::MarginBottom) => bottom = Some(b),
+            Some(StyleId::Display)
+                if matches!(b.direct_text(p), None | Some("none" | "contents")) =>
+            {
+                return None
+            }
+            Some(StyleId::PositionType)
+                if matches!(b.direct_text(p), None | Some("absolute" | "fixed")) =>
+            {
+                return None
+            }
+            _ => {}
+        }
+    }
+    bottom
+}
+
 /// Whether the list declares a style, so that its rows can be sections.
 pub(crate) fn has_style(p: &Plan, list: NodesId) -> bool {
     matches!(
@@ -443,10 +515,27 @@ pub(crate) fn has_style(p: &Plan, list: NodesId) -> bool {
     )
 }
 
-/// The region of the list and the card around `region`, when it repeats the rows of a section.
+/// The region of the list and the card around `region`, when it repeats rows of a section,
+/// directly in the card or under conditions there. A component whose view is a loop is expanded
+/// where it is used, so no call stands between the two.
 pub(crate) fn section_rows(p: &Plan, region: u32) -> Option<(u32, u32)> {
-    let region = &p.regions[region as usize];
-    let card = region.parent.filter(|_| region.kind == RegionKind::Each)?;
+    let mut region = &p.regions[region as usize];
+    if region.kind != RegionKind::Each {
+        return None;
+    }
+    let card = loop {
+        if let Some(card) = region.parent {
+            break card;
+        }
+        region = p.region(p.arm(region.arm?).region);
+        if region.kind == RegionKind::Each {
+            return None;
+        }
+    };
+    let label = crate::literal_text(p, &p.node(card), PropId::SemanticTag);
+    if matches!(label, Some("header" | "footer")) {
+        return None;
+    }
     let root = p.node(p.node(card).parent?);
     let arm = root.arm.filter(|_| root.parent.is_none())?;
     Some((p.arm(arm).region.0, card.0))
@@ -524,6 +613,9 @@ pub(crate) enum Follow<'a> {
 #[derive(Clone)]
 pub(crate) struct Options {
     pub estimate: f64,
+    horizontal: bool,
+    /// Rows take a percentage of the port, along the list.
+    pub percentage_height: bool,
     pub initial: usize,
     pub margin: Margin,
     pub follow_end: bool,
@@ -545,6 +637,19 @@ fn estimate_expr(p: &Plan, expr: exact_plan::Code) -> Result<exact_plan::Code, &
 }
 
 impl Options {
+    pub fn across(&self) -> bool {
+        ACROSS && self.horizontal
+    }
+
+    /// The place of a row's size along the list in its frame.
+    pub fn size_edge(&self) -> usize {
+        if self.across() {
+            2
+        } else {
+            3
+        }
+    }
+
     pub fn read(
         p: &Plan,
         id: NodesId,
@@ -552,11 +657,24 @@ impl Options {
         follow: Follow<'_>,
     ) -> Result<Self, &'static str> {
         use PropId::{
-            EstimatedItemHeight, InitialItemCount, ReachMargin, ScrollFollowEnd, ScrollStart,
+            EstimatedItemHeight, EstimatedItemWidth, InitialItemCount, ReachMargin,
+            ScrollFollowEnd, ScrollStart,
+        };
+        let horizontal = ACROSS && runs_across(p, id);
+        let (size, estimated) = if horizontal {
+            (StyleId::Width, EstimatedItemWidth)
+        } else {
+            (StyleId::Height, EstimatedItemHeight)
         };
 
         let mut opt = Self {
             estimate: 32.0,
+            horizontal,
+            percentage_height: single_row_template(p, id)
+                .ok()
+                .and_then(|(_, row)| unique_style_binding(p, row, size))
+                .and_then(|b| unthemed_literal(p, &b))
+                .is_some_and(|v| v.as_str().is_some_and(|s| s.ends_with('%'))),
             initial: 0,
             margin: Margin::default(),
             follow_end: false,
@@ -569,20 +687,22 @@ impl Options {
                 continue;
             };
             let expr = match prop {
-                EstimatedItemHeight => estimate_expr(p, b.expr)?,
+                _ if prop == estimated => estimate_expr(p, b.expr)?,
                 InitialItemCount | ReachMargin | ScrollFollowEnd | ScrollStart => b.expr,
                 _ => continue,
             };
             let bytes = p.code_at(expr);
             match (prop, Scan::default().literal(&bytes)) {
-                (EstimatedItemHeight, Ok(Literal::Number(n))) if n.is_finite() && n > 0.0 => {
+                (EstimatedItemHeight | EstimatedItemWidth, Ok(Literal::Number(n)))
+                    if n.is_finite() && n > 0.0 =>
+                {
                     let units = n * 64.;
                     if !crate::vocab::f64_fract_is_zero(units) || units > f64::from(i32::MAX) {
                         return Err("list.estimate-precision");
                     }
                     opt.estimate = n;
                 }
-                (EstimatedItemHeight, _) => return Err("list.estimate"),
+                (EstimatedItemHeight | EstimatedItemWidth, _) => return Err("list.estimate"),
                 (InitialItemCount, Ok(Literal::Number(n)))
                     if crate::vocab::f64_fract_is_zero(n) && (1.0..=64.0).contains(&n) =>
                 {
@@ -700,6 +820,12 @@ pub(super) fn window_arms(
     windows
 }
 
+fn handles_edge(p: &Plan, list: &exact_plan::NodesRow) -> bool {
+    use EventKind::{Reachend, Reachstart};
+    let mut handlers = list.handlers.iter();
+    handlers.any(|h| matches!(p.handler(h).event, Reachstart | Reachend))
+}
+
 pub(super) fn inspect<const SELECT: u32>(
     p: &Plan,
     id: NodesId,
@@ -744,11 +870,7 @@ pub(super) fn inspect<const SELECT: u32>(
         {
             count("list.section-reorder".into(), AdmissionSite::Node(id));
         }
-        use EventKind::{Reachend, Reachstart};
-        if n.handlers
-            .iter()
-            .any(|h| matches!(p.handler(h).event, Reachstart | Reachend))
-        {
+        if handles_edge(p, &n) {
             count("list.edge-without-window".into(), AdmissionSite::Node(id));
         }
     }
@@ -780,16 +902,21 @@ pub(super) fn inspect<const SELECT: u32>(
     if let Some(r) = row_err {
         count(r.into(), AdmissionSite::Node(id));
     }
-    if ancestors(p, id).any(|n| enabled(p, n)) {
+    // A hostless test mounts every row of an inner list, so such a list reaches no edge and keeps
+    // no place.
+    let whole = links.regions.is_some_and(|r| r.hostless_lists())
+        && !handles_edge(p, &n)
+        && !bindings(p, id).any(|b| {
+            [PropId::ScrollFollowEnd, PropId::ScrollStart]
+                .iter()
+                .any(|&prop| b.is_prop(prop))
+        });
+    if !whole && ancestors(p, id).any(|n| enabled(p, n)) {
         count("list.nested-window".into(), AdmissionSite::Node(id));
     }
     if !crate::theme::contextual(links) {
-        let vertical = places_vertical_padding(host, &links);
         for (site, b) in binding_sites(p, id) {
-            if unsupported_window_inset(p, &b, vertical) {
-                count("list.window-insets".into(), site);
-            }
-            if let Some(r) = window_policy_gap(p, &b, places_end(host)) {
+            if let Some(r) = window_gap(p, id, &b, &links, host, places_end(host)) {
                 count(r.into(), site);
             }
         }
@@ -817,30 +944,61 @@ pub fn repair_for(key: &str) -> Option<&'static str> {
     repairs().find_map(|(name, fix)| (name == key).then_some(fix))
 }
 
+#[cfg(not(exact_core_product))]
+const MIDI: &str = "No host runs the built-in MIDI, and no grant enables it. To read notes from a keyboard on the web and in standalone iOS and Android apps, run `exact module install midi`";
+
 fn repairs() -> impl Iterator<Item = (&'static str, &'static str)> {
     const REPAIRS: &[(&str, &str)] = &[
         ("list.section-reorder", "Use a flat virtualized list, or remove reorderdrop and reorderFor"),
         #[cfg(not(exact_core_product))]
+        (crate::support::SIZE_CLASSES, "Only iOS reports `horizontalSizeClass` and `verticalSizeClass`. Omit these fields here or read `frame.width` and `frame.height` for a size breakpoint"),
+        #[cfg(not(exact_core_product))]
+        ("command.forget", "Assign the state its initial value here, which this host keeps. Only the web and Linux can remove a kept value"),
+        #[cfg(not(exact_core_product))]
+        ("resource.exactMIDI", MIDI),
+        #[cfg(not(exact_core_product))]
+        ("completion.exactMIDI", MIDI),
+        #[cfg(not(exact_core_product))]
+        ("command.requestMIDIAccess", MIDI),
+        #[cfg(not(exact_core_product))]
+        ("command.sendMIDI", MIDI),
+        #[cfg(not(exact_core_product))]
         ("resources.repeated-stream", "Only the web can open a module stream for each row, or for each visit to a screen in an `outlet`. Declare this resource in the root component, without `pages`. `provide` its value there and `inject` it in the screen, or pass it to the row as a prop"),
+        #[cfg(not(exact_core_product))]
+        ("command.scrollBy.page", "Give the page's scroller an `id` and write `scrollBy(id, x, y)`, which works on the web, iOS, macOS, Android and Linux. Only the web, Android and Linux scroll the page without an `id`."),
+        #[cfg(not(exact_core_product))]
+        ("command.scrollBy", "The web, iOS, macOS, Android and Linux run `scrollBy`. Here, use `scrollIntoView(id)` with the element to show"),
+        #[cfg(not(exact_core_product))]
+        ("stdlib.scrollMetrics", "The web, iOS, macOS, Android and Linux answer `scrollMetrics`. Here, use `reachend` on a virtualized list to act near its end"),
+        #[cfg(not(exact_core_product))]
+        ("resources.viewport-orientation", "Only the web and Android answer `orientationType` and `orientationAngle` so far. Remove both from the type that this entry reads. `width > height` tells landscape from portrait"),
         #[cfg(not(exact_core_product))]
         ("prop.typeSelect", "Remove `-exact-type-select` and use visible search text outside macOS workspace tables"),
         #[cfg(not(exact_core_product))]
-        ("prop.writingSuggestions", "Only the web, iOS and macOS read `writingsuggestions`. Omit it from this entry. `spellcheck` and `autocorrect` work here."),
+        ("prop.writingSuggestions", "Only the web, iOS, macOS and Windows read `writingsuggestions`. Omit it from this entry. `spellcheck` and `autocorrect` work here."),
         #[cfg(not(exact_core_product))]
-        ("handlers.file-error", "Remove `error` from the `input type=\"file\"`. Only Linux reports a failed import to the app so far. iOS and macOS tell the person that the files could not be copied"),
+        ("handlers.file-error", "Remove `error` from the `input type=\"file\"`. iOS, Linux and macOS report a failed import to the app."),
+        #[cfg(not(exact_core_product))]
+        ("handlers.drop-error", "Remove `error` from this drop target. Only macOS reports a failed Finder import. Use a file filter such as `dropAccept=\"text/csv,.csv\"` on macOS."),
+        #[cfg(not(exact_core_product))]
+        ("prop.keyboardAccessory", "Only iOS presents `-exact-keyboard-accessory`. Omit it and put a Done button beside the editor."),
         #[cfg(not(exact_core_product))]
         ("prop.textAxis", "Only Android wraps the text of an `input` so far. Omit `-exact-text-axis` and `field-sizing` from this entry. To show the whole value, put a `text` with the same value, `width=\"100%\"` and `overflow-wrap=\"break-word\"` below the input."),
         #[cfg(not(exact_core_product))]
-        ("handlers.event.pointercancel", "The web, Android and Windows report `pointercancel`, and Linux on an `input` with `type=\"range\"`. On macOS a cancelled press ends with `pointerup`. To show a preview while a person drags a range on this host, compare the value from its `input` with the value from its last `change`"),
+        ("handlers.event.pointercancel", "The web, iOS, macOS, Android, Linux and Windows report `pointercancel`. To show a preview while a person drags a range on this host, compare the value from its `input` with the value from its last `change`"),
         #[cfg(not(exact_core_product))]
-        ("handlers.pointer-target", "Linux reports `pointerdown`, `pointerup` and `pointercancel` only on an `input` with `type=\"range\"`. For a tap on another element use `press`, and for a hold use `longpress`"),
+        ("handlers.pointer-target", "Linux sends no pointer events from an element inside a button or a link. Put the handlers on the button"),
         #[cfg(not(exact_core_product))]
-        ("handlers.pointer-source", "Android sends no pointer events from a text field, an `iframe`, a native view or a `text` inside another `text`. For a field use `focus`, `input` and `change`. For a word in a paragraph, put the handlers on the outer `text`"),
+        ("handlers.selectionchange-target", "On iOS, `selectionchange` works on an `input` or `textarea`. On Android it works on a `text` with `user-select=\"text\"` and no link, `tabindex` or `press` of its own"),
+        #[cfg(not(exact_core_product))]
+        ("handlers.pointer-source", "Android, iOS and Linux send no pointer events from a text field, an `iframe`, a native view or a `text` inside another `text`. For a field use `focus`, `input` and `change`. For a word in a paragraph, put the handlers on the outer `text`"),
         #[cfg(not(exact_core_product))]
         (crate::support::LIST_SELECTION, "Remove `bind` and toggle selected IDs in app state, or build a virtualized list for iOS or macOS"),
         ("list.window-unlinked", "Regenerate the product links with the virtual-window entry"),
         ("list.window-content", "Give the virtualized list one keyed loop as its only content"),
         ("list.row-root", "Give each windowed row one flow root and put its conditional content inside it"),
+        #[cfg(not(exact_core_product))]
+        ("list.window-fixed", "A virtualized row moves with its window. Put the fixed box outside the `list`."),
         ("list.nested-window", "Use an eager list inside a windowed row"),
         ("list.intrinsic-row-height", "Give the measured text or its enclosing row a definite row height"),
         ("list.grouped-cells", "Use an ungrouped list or select the grouped-cell host"),
@@ -849,20 +1007,21 @@ fn repairs() -> impl Iterator<Item = (&'static str, &'static str)> {
         ("list.content-alignment", "Start the list content at its block start instead of aligning overflowing rows to the center or end"),
         ("list.collapsing-margin", "Put the vertical spacing inside the row or use a flex parent to contain the list margin"),
         ("list.window-flex-percentage-height", "Give the flex row a fixed height or its descendants fixed height bounds"),
-        ("list.row-percentage-height", "Use fixed heights and limits. A single leaf can fill a fixed-height column in block flow with height 100% and no padding or borders. For a block view, use a fixed block parent without vertical padding or borders and a percentage that lands on the 1/64-point grid in every branch. Omit min-height and max-height on the parent or column, or set each to the same literal length as height. A horizontal flex strip allows 100% through definite boxes"),
+        ("list.row-percentage-height", "Use a percentage height directly on the row or fixed heights and limits. A single leaf can fill a fixed-height column in block flow with height 100% and no padding or borders. For a block view, use a fixed block parent without vertical padding or borders and a percentage that lands on the 1/64-point grid in every branch. Omit min-height and max-height on the parent or column, or set each to the same literal length as height. A horizontal flex strip allows 100% through definite boxes"),
+        ("list.row-percentage-width", "Give each item of a horizontal virtualized list a fixed width, `width=\"100%\"`, or no width so that its content sets it"),
         ("list.row-percentage-inset", "Give vertical padding and margins inside the row fixed point lengths"),
         ("list.row-image", "Use a row with supported content until image layout and publication are available"),
-        ("list.row-margin", "Give the outer row nonnegative fixed vertical margins"),
+        ("list.row-margin", "Give the outer row nonnegative fixed margins along the list"),
         ("list.row-flex-basis", "Give the outer row a fixed height and leave its flex basis automatic"),
         ("list.row-position", "Keep the outer row in normal flow and position content inside it"),
         ("list.root-inset", "Place the list inside a positioned container and move that container"),
         ("list.root-direction", "Put the right-to-left list inside a full-width container"),
         ("list.percentage-box", "Give the list fixed lengths for percentage flex basis, horizontal flex padding and rounded corners"),
-        ("list.window-axis", "Use a vertical block list"),
+        ("list.window-axis", "Use a vertical block list, or omit `virtualized=true` so that the strip builds every item. Only the web keeps a horizontal list to the items near the screen. There it is one row, from left to right, without `reorderdrop`"),
         ("list.window-insets", "Put padding and spacing inside each row"),
         ("list.window-policy", "Use `scroll-start=\"start\"`, or `\"end\"` on iOS or in standalone macOS and Android apps, and omit `scroll-restoration`, `keep-mounted` and `estimated-item-width`. `scrollFollowEnd` controls later updates separately."),
         ("list.edge-without-window", "Attach reachend to a virtualized list"),
-        ("list.estimate", "Give the row estimate a positive literal height"),
+        ("list.estimate", "Give the row estimate a positive number, or one from a derive without inputs"),
         ("list.estimate-precision", "Give the estimate in 1/64-point steps within the signed layout range"),
         ("list.initial-count", "Use a literal initial row count from 1 through 64"),
         ("list.reach-margin", "Use one or two nonnegative px or percent lengths"),

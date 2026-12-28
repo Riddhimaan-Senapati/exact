@@ -74,7 +74,7 @@ pub(crate) const DYNAMIC: Links = Links {
     }),
     routes: Some(ROUTES),
     regions: Some(KEYED_REGIONS.with_descriptions()),
-    clips: Some(bound_clips::<true>()),
+    clips: Some(chosen_clips::<true>()),
     data: Some(
         &SOURCES
             .with_members()
@@ -143,7 +143,7 @@ fn inspect(
     inspect_selected::<true, { u32::MAX }, false>(
         p.into(),
         lookup,
-        links.admission_host(),
+        Links::admission_host,
         scan,
         links,
         |_, _| {},
@@ -461,7 +461,7 @@ type Reading = {
 }
 component App:
   state count = 0
-  resource reading = readClock() with count as shape Reading else empty()
+  resource reading = readClock() with count as shape Reading else empty() transient
   action tick:
     count = count + 1
   task changed key=1:
@@ -512,6 +512,7 @@ component App:
     let poll_adm = DYNAMIC.admit(&poll_plan).unwrap();
     assert_eq!(poll_adm.used.get("table.timer_delays"), Some(&1));
     assert_eq!(poll_adm.used.get("resources.context"), Some(&1));
+    assert_eq!(poll_adm.used.get("resources.transient"), Some(&1));
     assert!(poll_adm.missing.is_empty(), "{:?}", poll_adm.missing);
     keys.extend(
         poll_adm
@@ -553,8 +554,11 @@ component App:
     count = w + h
   action observe(e: IntersectionObserverEntry):
     count = e.intersectionRatio
+  action cut(truncated: bool):
+    count = 0
   view:
     column resize=measure intersect=observe:
+      text "Meaning" line-clamp=2 truncationchange=cut
       button id="anchor" press=show:
         text "Open"
       column id="options" popover="auto" toggle=changed:
@@ -585,6 +589,7 @@ component App:
         "handlers.event.toggle",
         "handlers.event.resize",
         "handlers.event.intersect",
+        "handlers.event.truncationchange",
     ];
     for key in apple_keys {
         assert_eq!(popover.used.get(key), Some(&1), "{key}");
@@ -671,7 +676,11 @@ component App:
         }
         let apple = matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit);
         if cfg!(any(not(exact_core_product), exact_vectors)) {
-            assert!(matches!(lookup("style.transform"), Some(Lower::Metadata)));
+            let drawn = matches!(lookup("style.transform"), Some(Lower::Paint(_)));
+            assert_eq!(
+                drawn,
+                host == AdmissionHost::Gtk && cfg!(not(exact_core_product))
+            );
         } else {
             expected.remove("style.transform");
             assert!(lookup("style.transform").is_none());
@@ -735,9 +744,9 @@ component App:
         }
         if host != AdmissionHost::UIKit {
             for key in ["style.filter", "style.text_shadow", "style.scroll_behavior"] {
-                // The Android canvas blurs images.
-                if host == AdmissionHost::AndroidCanvas && key == "style.filter" {
-                    assert!(matches!(lookup(key), Some(Lower::Paint(_))));
+                // The Android canvas blurs images and shades the text of a label.
+                if host == AdmissionHost::AndroidCanvas && key != "style.scroll_behavior" {
+                    assert!(matches!(lookup(key), Some(Lower::Paint(_))), "{key}");
                     continue;
                 }
                 assert!(expected.remove(key), "{key}");
@@ -751,8 +760,8 @@ component App:
                     "style.timeline_scope",
                     "style.drag_timeline",
                 ];
-                // The Android canvas follows a drag but no scroller.
-                let drags = host != AdmissionHost::AndroidCanvas;
+                // The Android canvas and the GTK window follow a drag but no scroller.
+                let drags = !matches!(host, AdmissionHost::AndroidCanvas | AdmissionHost::Gtk);
                 for key in (scrolls.iter()).chain(follows.iter().filter(|_| drags)) {
                     let key = *key;
                     assert!(expected.remove(key), "{key}");
@@ -761,7 +770,7 @@ component App:
             }
         }
         let stop = "style.scroll_snap_stop";
-        if matches!(host, AdmissionHost::UIKit | AdmissionHost::AndroidCanvas) {
+        if apple || host == AdmissionHost::AndroidCanvas {
             assert_eq!(
                 lookup(stop),
                 Some(Lower::Style(StylePropId::SCROLL_SNAP_STOP))
@@ -772,35 +781,48 @@ component App:
         }
         if !matches!(
             host,
-            AdmissionHost::AppKit | AdmissionHost::Gtk | AdmissionHost::AndroidCanvas
+            AdmissionHost::AppKit
+                | AdmissionHost::UIKit
+                | AdmissionHost::Gtk
+                | AdmissionHost::AndroidCanvas
         ) {
             assert!(expected.remove("style.caret_color"));
-        }
-        if matches!(host, AdmissionHost::UIKit | AdmissionHost::AndroidCanvas) {
-            assert!(expected.insert("prop.decorations".into()));
         }
         if host == AdmissionHost::AndroidCanvas {
             assert!(expected.insert("prop.textAxis".into()));
         }
         if apple || host == AdmissionHost::AndroidCanvas {
+            assert!(expected.insert("prop.decorations".into()));
             assert!(expected.insert("prop.atomFaces".into()));
             assert!(expected.insert("table.sounds".into()));
         }
+        assert_eq!(lookup("style.text_decoration_color").is_some(), !apple);
+        assert!(!apple || expected.remove("style.text_decoration_color"));
+        assert_eq!(lookup("style.max_text_size").is_some(), apple);
+        assert!(apple || expected.remove("style.max_text_size"));
         for key in [
             "style.font_variant_caps",
             "style.symbol_variant",
+            "style.symbol_effect",
+            "style.symbol_value",
             "style.allows_tightening",
         ] {
             assert_eq!(lookup(key).is_some(), apple, "{key}");
             assert!(apple || expected.remove(key), "{key}");
+        }
+        if host == AdmissionHost::UIKit && crate::support::KEYBOARD_ACCESSORY {
+            assert!(expected.insert("prop.keyboardAccessory".into()));
         }
         if apple && crate::support::WRITING_SUGGESTIONS {
             assert!(expected.insert("prop.writingSuggestions".into()));
         }
         for key in ["stdlib.rangeFrame", "stdlib.scrollMetrics"] {
             expected.remove(key);
-            assert_eq!(lookup(key).is_some(), apple, "{key}");
-            if apple {
+            let reads = apple
+                || host == AdmissionHost::Gtk
+                || host == AdmissionHost::AndroidCanvas && key == "stdlib.scrollMetrics";
+            assert_eq!(lookup(key).is_some(), reads, "{key}");
+            if reads {
                 expected.insert(key.into());
             }
         }
@@ -808,7 +830,12 @@ component App:
             let reads = |key: &str| match host {
                 AdmissionHost::UIKit => true,
                 AdmissionHost::AndroidCanvas => {
-                    matches!(key, "handlers.event.resize" | "handlers.event.toggle")
+                    matches!(
+                        key,
+                        "handlers.event.resize"
+                            | "handlers.event.toggle"
+                            | "handlers.event.truncationchange"
+                    )
                 }
                 _ => false,
             };
@@ -816,10 +843,14 @@ component App:
                 assert!(expected.remove(key), "{key}");
                 assert!(lookup(key).is_none(), "{key}");
             }
-            for key in ["style.resize", "style.overscroll_behavior_y"] {
-                assert!(expected.remove(key));
-                assert!(lookup(key).is_none());
+            if host != AdmissionHost::UIKit {
+                assert!(expected.remove("style.resize"));
+                assert!(lookup("style.resize").is_none());
+            } else {
+                assert!(matches!(lookup("style.resize"), Some(Lower::Metadata)));
             }
+            assert!(expected.remove("style.overscroll_behavior_y"));
+            assert!(lookup("style.overscroll_behavior_y").is_none());
         } else {
             if cfg!(any(not(exact_core_product), exact_native)) {
                 expected.extend(APPKIT_WHEEL_KEYS.split_whitespace().map(String::from));
@@ -829,9 +860,7 @@ component App:
             }
             assert!(matches!(lookup("style.resize"), Some(Lower::Metadata)));
         }
-        if !matches!(host, AdmissionHost::AppKit | AdmissionHost::UIKit) {
-            assert!(expected.insert("table.dials".into()));
-        }
+        assert!(expected.insert("table.dials".into()));
         if host == AdmissionHost::Portable {
             for edge in ["top", "right", "bottom", "left"] {
                 assert!(expected.remove(&format!("style.scroll_margin_{edge}")));
@@ -926,9 +955,14 @@ fn image_errors_require_a_provider_and_an_image_target() {
             inspect(&iframe).missing.get("handlers.error-target"),
             Some(&1)
         );
-        use AdmissionHost::Gtk;
         let refused = inspect(&file).missing;
-        assert_eq!(refused.contains_key("handlers.file-error"), host != Gtk);
+        assert_eq!(
+            refused.contains_key("handlers.file-error"),
+            !matches!(
+                host,
+                AdmissionHost::Gtk | AdmissionHost::AppKit | AdmissionHost::UIKit
+            )
+        );
         assert!(!refused.contains_key("handlers.error-target"));
         let draws = host != AdmissionHost::Portable;
         assert_eq!(
@@ -1413,15 +1447,18 @@ fn a_percent_knee_is_found_without_a_handler_and_in_text_that_the_app_puts_toget
 
 #[test]
 fn a_swipe_is_found_among_the_clauses_of_a_gesture() {
-    use crate::presentation::swipes;
-    for (spec, found) in [
-        ("swipe(both, knee=64)", true),
-        ("tap(taps=2); swipe(left); exclusive(0, 1)", true),
-        ("tap(taps=2);swipe(left)", true),
-        ("pan", false),
-        ("detents(translate, 0, 300)", false),
-        ("", false),
+    use crate::presentation::drag_clauses;
+    for (spec, swipe, pan) in [
+        ("swipe(both, knee=64)", true, false),
+        ("tap(taps=2); swipe(left); exclusive(0, 1)", true, false),
+        ("tap(taps=2);swipe(left)", true, false),
+        ("tap(taps=2), swipe(left)", true, false),
+        ("tap(taps=2), pan(x)", false, true),
+        ("swipe(right); pan(y)", true, true),
+        ("pan", false, true),
+        ("detents(translate, 0, 300)", false, false),
+        ("", false, false),
     ] {
-        assert_eq!(swipes(spec), found, "{spec}");
+        assert_eq!(drag_clauses(spec), (swipe, pan), "{spec}");
     }
 }

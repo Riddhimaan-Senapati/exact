@@ -78,7 +78,7 @@ pub const DYNAMIC: Links = Links {
             })
         },
     )),
-    clips: Some(exact_core_plan::bound_clips::<true>()),
+    clips: Some(exact_core_plan::chosen_clips::<true>()),
     data: Some(&development::DATA),
     fetches: Some(exact_core_fetch::listing(
         exact_core_fetch::with_pages(exact_core_fetch::REFUSAL_FIELDS),
@@ -95,7 +95,10 @@ pub const DYNAMIC: Links = Links {
     columns: Some(&exact_core_plan::ColumnLink {
         #[cfg(all(exact_core_dynamic, exact_inline_atoms))]
         atoms: crate::atoms::OPENED,
-        #[cfg(all(not(exact_core_product), exact_field_decorations))]
+        #[cfg(all(
+            any(not(exact_core_product), exact_core_dynamic),
+            exact_field_decorations
+        ))]
         decoration: crate::decorations::opened,
         ..exact_core_plan::TAB_COLUMNS
     }),

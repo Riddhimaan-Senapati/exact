@@ -234,8 +234,17 @@ impl Lowerer<'_> {
             }
         }
         let class = expanded.as_deref().unwrap_or(&[]);
-        crate::attrs::check_slider_appearance(tag, class, attrs)?;
-        let button = self.button_appearance(tag, class, attrs, children, button_context, *span)?;
+        crate::attrs::check_control_appearance(tag, class, attrs)?;
+        let mut button =
+            self.button_appearance(tag, class, attrs, children, button_context, *span)?;
+        // The platform presents an alert, so its buttons are the platform's.
+        let alert = self.menu_parent == Some(menu_rows::Parent::Alert);
+        let ours = |b: &&mut ButtonSite| b.native && self.cx.drawn_controls && !alert;
+        let drawn = button
+            .as_mut()
+            .filter(ours)
+            .map(|b| b.native = false)
+            .is_some();
         let native_button = button.as_ref().is_some_and(|b| b.native);
         let painted_group = if tag == "list" {
             None
@@ -252,25 +261,42 @@ impl Lowerer<'_> {
                 || expanded.as_deref().is_some_and(grouped::margins_said);
             grouped::native_rows(&mut sheet, margins);
         }
+        let undrawn;
+        let attrs = if drawn {
+            let said: Vec<_> = class.iter().chain(attrs).collect();
+            sheet.splice(0..0, crate::drawn::button(&said, *span));
+            let face = |a: &Attr| crate::drawn::FACE.contains(&&*a.name);
+            expanded
+                .iter_mut()
+                .for_each(|rows| rows.retain(|a| !face(a)));
+            undrawn = attrs.iter().filter(|a| !face(a)).cloned().collect();
+            &undrawn
+        } else {
+            attrs
+        };
         // @ref LLP 1084 D7 — the platform's separator under a grouped row; a
         // native button row is the platform's control, under none.
         let separated = separated.filter(|_| !native_button);
         let sheet_len = sheet.len();
         let class_len = expanded.as_ref().map_or(0, Vec::len) + sheet_len;
-        let expanded = match &mut expanded {
+        match &mut expanded {
             Some(rows) => {
                 rows.splice(0..0, sheet);
                 rows.extend(attrs.iter().filter(|a| a.name != "class").cloned());
-                rows.as_slice()
             }
             None if !sheet.is_empty() => {
                 sheet.reserve(attrs.len());
                 sheet.extend(attrs.iter().cloned());
                 expanded = Some(sheet);
-                expanded.as_deref().expect("just set")
             }
-            None => attrs.as_slice(),
-        };
+            None => {}
+        }
+        if tag == "section" && sheet_len > 0 {
+            let rows = expanded.as_mut().expect("section sheet");
+            let (sheet, authored) = rows.split_at_mut(sheet_len);
+            grouped::section_margin(sheet, authored);
+        }
+        let expanded = expanded.as_deref().unwrap_or(attrs.as_slice());
         let face = self.button_context == Some("a native button");
         let inked = crate::symbols::symbol_ink(
             tag,
@@ -285,6 +311,7 @@ impl Lowerer<'_> {
             self.styles.get(name).map(Vec::as_slice)
         });
         let inherited_ws = self.with_style_defaults(tag, parent_tag, expanded);
+        self.check_carried(&inherited_ws, tag)?;
         let extra_len = inked.len()
             + usize::from(painted_group.is_some())
             + usize::from(surfaced.is_some())
@@ -306,7 +333,7 @@ impl Lowerer<'_> {
                 if let Some(sites) = &mut self.sites {
                     sites.dialog_bind.get_or_insert(a.span);
                 }
-                if self.profile == Profile::Terminal || self.cx.shortcut_platform == Some("tvos") {
+                if self.cx.shortcut_platform == Some("tvos") {
                     return err("lower-attr-tag", "This host does not support dialog `bind`. Use an explicit confirmation view.", a.span);
                 }
                 let mut owner = arm;
@@ -344,13 +371,7 @@ impl Lowerer<'_> {
             scope,
             (*span, *instance),
         )?;
-        if let (Some(decorations), Some(sites), "input") = (
-            decorations::check_field(tag, expanded)?,
-            &mut self.sites,
-            tag.as_str(),
-        ) {
-            sites.input_decorations.get_or_insert(decorations);
-        }
+        decorations::check_field(tag, expanded)?;
         let in_text = matches!(parent_tag, Some("text" | "p" | "strong" | "em" | "time"));
         if let Some(atoms) = atoms::check_field(tag, expanded)? {
             if let Some(sites) = &mut self.sites {
@@ -358,7 +379,9 @@ impl Lowerer<'_> {
                 if !expanded.iter().any(|a| a.name == "atomFaces") {
                     sites.undrawn_atoms.get_or_insert(atoms);
                 }
-                if in_text || tag == "textarea" {
+                let has = |name| expanded.iter().any(|a| a.name == name);
+                let styled = atoms::is_markdown(expanded) || has("atompress");
+                if tag == "textarea" && styled {
                     sites.apple_atoms.get_or_insert(atoms);
                 }
             }
@@ -434,7 +457,7 @@ impl Lowerer<'_> {
         shorthands::check_text_box(tag, parent_tag, expanded, vertical.is_some())?;
         // @ref LLP 1011.002 D3 — the one box `vertical-align` moves.
         let inline_image = tag == "image" && parent_tag.is_some_and(tags::paragraph);
-        crate::images::check_tag(tag, expanded)?;
+        crate::images::check_tag(tag, expanded, self.cx.shortcut_platform)?;
         if inline_image {
             crate::images::check_box_in_text(expanded)?;
         }
@@ -458,6 +481,13 @@ impl Lowerer<'_> {
                             message: "`color-scheme` on an inline `text` run: a run paints in its paragraph's scheme; set it on the paragraph or a box above".into(),
                             span: a.span,
                         });
+            }
+            if let Some(a) = expanded.iter().find(|a| a.name == "truncationchange") {
+                return Err(LowerError {
+                    id: "lower-attr-tag",
+                    message: "`truncationchange` on an inline `text` run: the whole paragraph is cut, not a run of it. Put it on the paragraph".into(),
+                    span: a.span,
+                });
             }
         }
         // @ref LLP 1055.000 D4 — an `svg` inside an `svg` is a viewport.
@@ -486,6 +516,8 @@ impl Lowerer<'_> {
         let expanded = canonical_type.as_deref().unwrap_or(expanded);
         controls::check_rel_and_tab_role(tag, in_text, expanded)?;
         let control = controls::control(tag, expanded, button.as_ref().is_some_and(|b| b.native))?;
+        let wheel = options::wheel(tag, expanded, children)?;
+        let expanded = wheel.as_ref().map_or(expanded, |(rest, _)| rest);
         let stepper = controls::stepper_attrs(control, expanded)?;
         if let (Some((_, at)), Some(sites)) = (&stepper, &mut self.sites) {
             sites.stepper.get_or_insert(*at);
@@ -534,10 +566,24 @@ impl Lowerer<'_> {
         };
         search::check_results(tag, parent_tag, expanded)?;
         search::check_placement(tag, self.in_header, expanded)?;
+        if let Some(axis) = expanded.iter().find(|a| a.name == "-exact-bar-axis") {
+            if let Some(sites) = &mut self.sites {
+                sites.bar_axis.get_or_insert(axis.span);
+            }
+            if !(self.in_header || self.in_bottom_toolbar) || tag != "button" {
+                return Err(LowerError {
+                    id: "lower-attr-tag",
+                    message: "Use `-exact-bar-axis` on a button in an iOS header or bottom toolbar. Remove it elsewhere.".into(),
+                    span: axis.span,
+                });
+            }
+        }
         search::check_scopes(tag, self.in_header, expanded)?;
         controls::check_slider_values(kind, expanded)?;
         controls::check_suggestions(tag, kind, expanded)?;
         crate::overflow::check_clip_margin(tag, expanded)?;
+        let popup = controls::pushed_select(tag, expanded, self.cx.ios_target)?;
+        let expanded = popup.as_deref().unwrap_or(expanded);
         controls::check_link_interactions(tag, t.node_type, expanded)?;
         crate::tables::check(tag, parent_tag, self.in_dl_group, expanded, children, *span)?;
         controls::check_progress(tag, expanded, children)?;
@@ -546,17 +592,16 @@ impl Lowerer<'_> {
         let parted = self.alert_parts(tag, expanded, children, alert, *span, *instance);
         // The page refers to a title that lowering marks. A native alert shows its first text as
         // its title, however the alert is laid out.
-        if parted.is_some()
-            || alert && !crate::warnings::described::refuses(self.cx.shortcut_platform)
-        {
+        if parted.is_some() || alert && self.cx.shortcut_platform != Some("web") {
             self.cx.titled_alerts.insert(*span);
         }
         let children: &[Node] = parted.as_deref().unwrap_or(children);
         let closedby = menus::implied_closedby(tag, expanded, *span, alert);
         let expanded = closedby.as_deref().unwrap_or(expanded);
-        let menu_only = menus::menu_only(tag, expanded, *span, self.cx.shortcut_platform)?;
+        let menu_only = menus::menu_only(self, tag, expanded, *span, scope)?;
         let expanded = menu_only.as_deref().unwrap_or(expanded);
-        let sheet = scroll_bounds::sheet_column(tag, expanded, children, *span);
+        let sheet =
+            scroll_bounds::sheet_column((tag, expanded), children, &self.file.components, *span);
         let expanded = sheet.as_deref().unwrap_or(expanded);
         let numeric = controls::range_attrs(tag, control, expanded);
         let expanded = numeric.as_deref().unwrap_or(expanded);
@@ -692,6 +737,8 @@ impl Lowerer<'_> {
         let nav_place = self
             .nav_place
             .enter(first, tag, expanded, children, *span)?;
+        let is_route = self.nav_place.is_route(expanded);
+        self.check_route_parts(is_route, tag, expanded)?;
         // @ref LLP 1038 D8 — only the first root selects navigation; an
         // iframe's `navigate` is its guest's (LLP 1020.002 D2). The history
         // swipe and the ways through history offered are the root's too
@@ -740,8 +787,9 @@ impl Lowerer<'_> {
             .any(|a| contract_syntax::state::state_of(&a.name).is_some());
         if run && (has_state_part || !named.rows.is_empty()) {
             let host = |a: &&Attr| {
-                contract_syntax::state::state_of(&a.name)
-                    .is_some_and(|(s, _)| matches!(s, "active" | "hover" | "focus-visible"))
+                contract_syntax::state::state_of(&a.name).is_some_and(|(s, _)| {
+                    matches!(s, "active" | "hover" | "focus-visible" | "has(:active)")
+                })
             };
             if let Some(a) = expanded.iter().chain(&named.rows).find(host) {
                 return err(
@@ -784,6 +832,7 @@ impl Lowerer<'_> {
                     .map(|e| ("color", e)),
             );
             self.fold_states(
+                tag,
                 expanded,
                 target,
                 &implied,
@@ -818,6 +867,24 @@ impl Lowerer<'_> {
                 ));
             }
         }
+        let payload_control = contract_syntax::payload_control(tag, attrs);
+        if payload_control == Some("date multiple") {
+            bindings.push(style_row(
+                StyleId::Height,
+                self.fixed(true, "360px"),
+                IMPLIED,
+            ));
+        }
+        if let Some((_, at)) = wheel.as_ref() {
+            if let Some(sites) = &mut self.sites {
+                sites.select_wheel.get_or_insert(*at);
+            }
+            let on = self.b.constant(&Value::Bool(true));
+            bindings.push(prop_row(exact_kernel_style::PropId::SelectWheel, on, true));
+            for (style, value) in [(StyleId::Width, "100%"), (StyleId::Height, "216px")] {
+                bindings.push(style_row(style, self.fixed(true, value), IMPLIED));
+            }
+        }
         if let Some((_, true)) = option_text {
             // The menu of a host splits the text. HTML has `rows` on a `textarea` only, so a page
             // prints nothing for it here.
@@ -840,12 +907,17 @@ impl Lowerer<'_> {
                 IMPLIED,
             ));
         }
-        if let Some(row) = separated {
+        // Only Count writes a grouped edge. The sheet implies both the row and its title.
+        let count = self.cx.native_scene
+            && !self.cx.android_target
+            && !self.cx.web_target
+            && grouped::count::text(n);
+        if let Some(row) = separated.or(count.then_some(false)) {
             let on = self.b.constant(&Value::Bool(row));
             bindings.push(prop_row(
                 exact_kernel_style::PropId::GroupedRowSeparator,
                 on,
-                IMPLIED,
+                count,
             ));
         }
         // @ref LLP 1115.000 D6 — the author's own disabled look: no default dim.
@@ -975,7 +1047,6 @@ impl Lowerer<'_> {
             }
         }
         let flex = tags::flex_container(tag, expanded);
-        let payload_control = contract_syntax::payload_control(tag, attrs);
         self.element_children = !children.is_empty();
         let mut row_choices = std::collections::BTreeMap::new();
         for (index, a) in expanded.iter().enumerate() {
@@ -1070,19 +1141,23 @@ impl Lowerer<'_> {
                 } else {
                     Origin::Own(written)
                 };
-                // A folded `:disabled` or `:checked` row (LLP 1122): its base's attribute
+                // A folded state row (LLP 1122): its base's attribute
                 // where an author wrote it, and each part folded over it, each the class's
                 // by its span.
                 let fold = (states.as_ref())
                     .filter(|s| index >= s.base_len && index < s.pressed)
                     .map(|s| &s.folds[index - s.base_len]);
-                let choice = fold
-                    .and_then(|f| f.selection.clone())
-                    .or_else(|| class_choices.get(&a.name).cloned());
+                let choice = match fold {
+                    Some(f) => f
+                        .selection
+                        .as_ref()
+                        .filter(|c| !c.inputs.is_empty() || c.candidates.len() > 1),
+                    None => class_choices.get(&a.name),
+                };
                 for b in &bindings[first_binding..] {
                     if b.kind == BindingKind::Style {
                         row_choices.remove(&b.id);
-                        if let Some(c) = &choice {
+                        if let Some(c) = choice {
                             row_choices.insert(b.id, c.clone());
                         }
                     }
@@ -1405,7 +1480,11 @@ impl Lowerer<'_> {
             horizontal_flex: (!attrs
                 .iter()
                 .any(|a| a.name == "class" && !matches!(a.value, Expr::Ident(..))))
-            .then(|| warnings::horizontal_flex(t.fixed_styles, expanded))
+            .then(|| {
+                warnings::horizontal_flex(t.fixed_styles, |name| {
+                    expanded.iter().rfind(|a| a.name == name)
+                })
+            })
             .flatten(),
             nav_place,
             // A row that says `delete=` is its swipe's `scroll` (swipe_rows.rs):

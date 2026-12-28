@@ -28,7 +28,7 @@ impl Intrinsic {
     ) -> Result<Self, UnitDiagnostic> {
         let space = input.content_space();
         let style = ctx.tree.style(node);
-        let c = Container::new(style, &space, ctx.tree.calc_table())?;
+        let c = Container::new(style, &space, ctx.tree.calc_table())?.on_page(ctx.tree, node);
         input.max_content_only &= c.main == 1
             || style.flex_wrap == FlexWrap::Nowrap
             || !has_negative_margin(ctx.tree, ctx.tree.children(node));
@@ -208,6 +208,8 @@ impl Intrinsic {
                             space.available[0] = Available::Definite(unit(room).max(ZERO));
                         }
                         let kind = if orthogonal && !item.fits_inline_bounds() {
+                            // The automatic minimum refers to the content, not to the item's size.
+                            space.ignore_own_size[1] |= self.c.main == 0 && item.minimum.is_none();
                             QuestionKind::Measure(space)
                         } else {
                             item.use_preferred_height(s, &mut space);
@@ -543,6 +545,36 @@ fn image_width_is_simple(s: &BoxStyle, container: &BoxStyle) -> bool {
             && !(in_row && !s.flex_basis.is_auto())
 }
 
+/// Whether the ratio of an item can count for its content width. That of an empty item without a
+/// size does not in a row without a height: its width is then that of its edges.
+#[cold]
+#[inline(never)]
+fn reads_ratio(tree: &dyn LayoutTree, container: NodeKey, item: NodeKey) -> bool {
+    let [row, s] = [container, item].map(|node| tree.style(node));
+    let in_row = !row.flex_direction.is_column();
+    // Beside another basis than its own width, the ratio's minimum counts.
+    if !s.uses_ratio() && (!in_row || s.flex_basis.is_auto()) {
+        return false;
+    }
+    let info = tree.node_info(item);
+    let only_edges = info.children.is_empty()
+        && !info.has_leaf
+        && !s.leaf_sizing.is_replaced()
+        && s.size == [LengthValue::Auto; 2]
+        && [s.min_size[1], s.max_size[1]] == [LengthValue::Auto; 2]
+        && (s.flex_basis.is_auto() || s.flex_basis.is_percentage());
+    let has_no_height = [
+        row.size[1],
+        row.min_size[1],
+        row.max_size[1],
+        row.flex_basis,
+    ] == [LengthValue::Auto; 4]
+        && in_flow(row)
+        && !(tree.parent(container))
+            .is_some_and(|parent| row.may_get_height_from(tree.style(parent)));
+    !(in_row && only_edges && has_no_height)
+}
+
 /// The intrinsic widths of a simple flex subtree. The minimum is exact where it is over
 /// `enough`. Where it is not, it is between the exact one and `enough`.
 #[allow(clippy::too_many_arguments)]
@@ -558,7 +590,16 @@ fn simple_flex_intrinsic(
     mut cost: Option<&mut u32>,
     depth: u8,
 ) -> Option<MinMaxSizes> {
-    let memoizable = percent_basis_x.is_none() && !ignore_inline_bounds;
+    let tree = ctx.tree;
+    // Only the container's own padding and limits read the width around it. A first layout asks
+    // once for each such width, so only turns keep the answer.
+    let reads_width = || {
+        let s = tree.style(node);
+        let own = [s.padding[1], s.padding[3], s.min_size[0], s.max_size[0]];
+        own.iter().any(|v| v.reads_basis(tree.calc_table()))
+    };
+    let memoizable = !ignore_inline_bounds
+        && (percent_basis_x.is_none() || (cold.resizes() || cold.edits()) && !reads_width());
     if memoizable {
         if let Some((max_only, sizes)) = cold.intrinsic_memos.get(&node) {
             // Without the exact minimum, it holds one that is not less.
@@ -574,7 +615,6 @@ fn simple_flex_intrinsic(
             }
         }
     }
-    let tree = ctx.tree;
     let info = tree.node_info(node);
     let s = info.style;
     let is_row = !s.flex_direction.is_column();
@@ -638,9 +678,7 @@ fn simple_flex_intrinsic(
             cs.display,
             Display::Flex | Display::Block | Display::Inline | Display::Grid
         ) || cs.writing != Writing::default()
-            || cs.uses_ratio()
-            // Beside another basis than its own width, the ratio's minimum counts.
-            || (is_row && cs.aspect_ratio.is_some() && !cs.flex_basis.is_auto())
+            || cs.aspect_ratio.is_some() && reads_ratio(tree, node, ch)
             || cs.block.is_some()
             || cs.uses_intrinsic_keyword(0) && !cs.fits_content()
             || cs.has_intrinsic_bounds(0)
@@ -731,7 +769,7 @@ fn simple_flex_intrinsic(
                     let edges = cpad[0] + cpad[2] + cs.border.top + cs.border.bottom;
                     let height = resolve_border_axis(cs.size[1], None, cs.box_sizing, edges, calc)?;
                     let known = [None, height.map(|height| height - edges)];
-                    let [width, _] = measure_image(src.as_ref(), known)?;
+                    let [width, _] = measure_image(cs, src.as_ref(), known)?;
                     MinMaxSizes::fixed(clamp_c(width + cedges))
                 } else {
                     let (src, memos) = (src.as_ref(), &mut *cold.leaf_memos);
@@ -779,7 +817,7 @@ fn simple_flex_intrinsic(
                 writing: Writing::default(),
                 epoch: cinfo.epoch,
                 env,
-                ignore_preferred_inline_size: auto_min && csize.is_some(),
+                ignore_preferred_inline_size: auto_min && (csize.is_some() || cs.fits_content()),
                 ignore_inline_bounds: auto_min
                     && cbasis.is_none()
                     && (!cs.min_size[0].is_auto() || !cs.max_size[0].is_auto()),

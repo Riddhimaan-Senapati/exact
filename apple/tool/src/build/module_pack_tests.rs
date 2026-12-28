@@ -52,6 +52,77 @@ fn the_installed_kit_binds_sdk_target_revision_and_each_input() {
     }
 }
 
+/// The link itself fails here: the module SDK holds no code.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_app_with_a_module_keeps_the_minimum_of_its_host_pack() {
+    use exact_apple_stamp::{plist::Entitlements, stamp::StampRequest};
+    use exact_toolchain_api::{HostEnvironment, Target};
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app");
+    let dir = temp.path().join("pack/apple/modules");
+    let bundle = temp.path().join("out/App.app");
+    for folder in [&app, &dir, &bundle] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    let host = HostPackManifest::default_for(SdkTarget::Device);
+    for file in FILES {
+        fs::write(dir.join(file), file).unwrap();
+    }
+    let index = Index::read(&dir, &host).unwrap();
+    fs::write(dir.join("index.json"), serde_json::to_vec(&index).unwrap()).unwrap();
+    fs::write(
+        app.join("app.contract"),
+        "component App:\n  view:\n    text \"A\"\n",
+    )
+    .unwrap();
+    fs::write(
+        app.join("app.json"),
+        r#"{"app":{"id":"org.example.app","name":"App"}}"#,
+    )
+    .unwrap();
+    let (plan, map) = contract::compile_path_mapped(&app.join("app.contract")).unwrap();
+    let manifest = contract::Manifest::read(&app).unwrap();
+    let mut plist = exact_apple_stamp::plist::PlistOptions::minimal("org.example.app", "App");
+    plist.minimum_os = host.sdk.minimum_os_version.clone();
+    let error = link(LinkInput {
+        request: &StampRequest {
+            app_dir: &app,
+            host_pack_dir: &temp.path().join("pack"),
+            out_dir: &temp.path().join("out"),
+            sdk: SdkTarget::Device,
+            host_target: Target::MacArm64,
+            host_env: HostEnvironment::default(),
+            expected_commit: None,
+            allow_unpinned_host_pack: true,
+            bundle_id_override: None,
+            version_override: None,
+            build_number_override: None,
+            part_pin: None,
+        },
+        host: &host,
+        plan: &plan,
+        map: &map,
+        manifest: &manifest,
+        bundle: &bundle,
+        plist: &mut plist,
+        entitlements: &Entitlements::new(
+            &manifest,
+            "org.example.app",
+            SdkTarget::Device,
+            true,
+            true,
+            false,
+        ),
+    })
+    .unwrap_err();
+    assert!(
+        error.message.contains("-target arm64-apple-ios17.0 "),
+        "{error}"
+    );
+    assert_eq!(plist.minimum_os, "17.0");
+}
+
 /// The error names the app's own file, and needs no packed module SDK.
 #[cfg(target_os = "macos")]
 #[test]
@@ -180,24 +251,40 @@ component App:
 }
 
 #[test]
-fn toolchain_providers_take_the_full_link_without_copying_into_the_app() {
+fn a_standard_package_keeps_the_link_while_its_files_stay_the_same() {
     let app = root().join("modules/packages/maps/tests/places");
     let plan = contract::compile_path(&app.join("app.contract")).unwrap();
     let mut packages = native_views::local::ios(&plan, &app).unwrap();
     assert!(packages.can_reuse_host());
     let work = tempfile::tempdir().unwrap();
-    let why = packages.simulator_inputs(&app, work.path()).unwrap();
-    let why = why.unwrap_err();
-    assert!(why.ends_with("/maps are outside the app"), "{why}");
-    assert!(!work.path().join("inputs").exists());
+    let inputs = packages.simulator_inputs(&app, work.path()).unwrap();
+    let inputs = inputs.unwrap();
+    let provider = "maps/swift/MapProvider.swift";
+    let source = fs::read(root().join("modules/packages").join(provider)).unwrap();
+    let named = format!("@exact/{provider}");
+    // An edit of the package's own file is what ends the reuse, by a name that says so.
+    let mut edited = inputs.clone();
+    let input = edited.iter_mut().find(|(name, _)| *name == named).unwrap();
+    assert_eq!(input.1, sha256_hex(&source));
+    input.1 = sha256_hex(b"edited");
+    assert_eq!(changed_input(&inputs, &edited), Some(named.as_str()));
+    // The link compiles the bytes that were compared.
+    let copy = work.path().join("inputs").join(&named);
+    assert_eq!(fs::read(copy).unwrap(), source);
 }
 
 #[test]
 fn a_reused_link_brings_back_the_resources_of_the_swift_packages() {
     let app = tempfile::tempdir().unwrap();
+    let span = Path::new("Frameworks/libswiftCompatibilitySpan.dylib");
+    let binary = Path::new("Frameworks/Records.framework/Records");
+    let intents = Path::new("Metadata.appintents/extract.actionsdata");
     let privacy = Path::new("Records_Records.bundle/PrivacyInfo.xcprivacy");
     let nested = Path::new("Words_Words.bundle/en.lproj/Localizable.strings");
     for (path, text) in [
+        (binary, "code"),
+        (span, "runtime"),
+        (intents, "shortcuts"),
         (privacy, "privacy"),
         (nested, "words"),
         (Path::new("Assets/Info.plist"), "the app's own"),
@@ -211,7 +298,10 @@ fn a_reused_link_brings_back_the_resources_of_the_swift_packages() {
     fs::write(own.join("version.txt"), "1").unwrap();
     let own = BTreeSet::from([OsStr::new("Ink.bundle")]);
     let resources = package_resources(app.path(), &own).unwrap();
-    assert_eq!(resources.keys().collect::<Vec<_>>(), [privacy, nested]);
+    assert_eq!(
+        resources.keys().collect::<Vec<_>>(),
+        [binary, span, intents, privacy, nested]
+    );
 
     let key = |lock: &str| vec![("modules/Package.resolved".to_owned(), lock.to_owned())];
     let link = SimulatorLink::default();
@@ -225,8 +315,23 @@ fn a_reused_link_brings_back_the_resources_of_the_swift_packages() {
     assert!(!link.restore(&key("b2"), next.path(), "Meter").unwrap());
     assert_eq!(fs::read_dir(next.path()).unwrap().count(), 0);
     assert!(link.restore(&key("a1"), next.path(), "Meter").unwrap());
+    #[cfg(unix)]
+    for binary in [binary, span] {
+        use std::os::unix::fs::PermissionsExt;
+        assert_ne!(
+            fs::metadata(next.path().join(binary))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o111,
+            0
+        );
+    }
     for (path, text) in [
         (Path::new("Meter"), "linked"),
+        (binary, "code"),
+        (span, "runtime"),
+        (intents, "shortcuts"),
         (privacy, "privacy"),
         (nested, "words"),
     ] {
@@ -518,6 +623,12 @@ fn prebuilt_hosts_link_the_live_hosts_readers_without_simulator_checks() {
         let every = own.links_every_reader(live);
         let dialogs = captured_inputs::DialogEntries::for_plan(&plan, false, every, false);
         for (reader, present) in [
+            (
+                "clipboard pictures",
+                sharing::select(&plan, false, false, every)
+                    .unwrap()
+                    .copy_image,
+            ),
             ("images", images && hits && events.load && events.error),
             (
                 "image sources",

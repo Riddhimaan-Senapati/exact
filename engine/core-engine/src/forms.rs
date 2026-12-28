@@ -12,7 +12,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     ) -> Result<(Value, Value), Verdict> {
         let session = self.session.as_ref().ok_or(Verdict::CommitRefused)?;
         let node_kind = self.view.sites.site(session.core(), id).map(|(k, _)| k);
-        crate::input::controls::control_args(node_kind, value, || {
+        crate::input::controls::control_args(node_kind, value, &self.plan, || {
             session.reader().get(id).map(|row| row.properties)
         })
     }
@@ -21,18 +21,17 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 #[cfg(all(feature = "form-controls", not(exact_core_no_std)))]
 mod desktop {
     use super::*;
+    use crate::input::controls::import_failure;
     use exact_plan::EventKind;
     use exact_scene::Snapshot;
-
-    /// What a file input's `error` action gets when the chosen files could not be copied.
-    /// It names no path and no error of the system.
-    pub(crate) const COPY_FAILED: &str = "copy-failed";
 
     /// The options for the next file dialog. As in a browser, a change leaves an open one alone.
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct FileInput {
         pub accept: String,
         pub multiple: bool,
+        /// `webkitdirectory`: the person chooses a folder and gets every file in it.
+        pub folder: bool,
     }
 
     /// The binding and constraints that must survive while a desktop picker is open.
@@ -42,6 +41,8 @@ mod desktop {
         pub value: String,
         pub min: Option<String>,
         pub max: Option<String>,
+        /// The days or minutes between two choices, counted from `min`, 1970-01-01 or midnight.
+        pub step: Option<i64>,
         pub read_only: bool,
         site: u32,
         row: Option<exact_core::keyed::Scalar>,
@@ -49,11 +50,15 @@ mod desktop {
 
     impl Picker {
         pub fn accepts(&self, text: &str) -> bool {
-            use crate::input::controls::{accepts_time, time_units};
+            use crate::input::controls::{accepts_time, simple_color, time_units};
+            if self.kind == Kind::Color {
+                return simple_color(text, false);
+            }
             accepts_time(self.kind, text, |id| {
                 let limit = match id {
                     PropId::Min => &self.min,
                     PropId::Max => &self.max,
+                    PropId::Step => return self.step,
                     _ => return None,
                 };
                 time_units(self.kind, limit.as_deref()?)
@@ -65,12 +70,12 @@ mod desktop {
         CoreEngine<DATA, EDITS, ROUTES, SELECT>
     {
         pub fn picker(&self, node: u32) -> Option<Picker> {
-            use crate::input::controls::time_units;
+            use crate::input::controls::{step_units, time_units};
             use exact_core::scene_delta::columns::Value;
             let target = self.form_target(node)?;
             let session = self.session.as_ref()?;
             let slot = session.shown_target(&self.view.numbers, node, target.generation)?;
-            let (kind @ (Kind::Date | Kind::Time | Kind::File), _) =
+            let (kind @ (Kind::Date | Kind::Time | Kind::File | Kind::Color), _) =
                 self.view.sites.site(session.core(), slot)?
             else {
                 return None;
@@ -78,12 +83,11 @@ mod desktop {
             let reader = session.reader();
             let properties = reader.get(slot)?.properties;
             let carried = properties.carried();
-            let bound = |id: PropId| {
-                let Value::Str(value) = carried.as_ref()?.get(id as u16)? else {
-                    return None;
-                };
-                value.with_str(|s| time_units(kind, s).map(|_| s.to_owned()))
+            let text = |id: PropId| match carried.as_ref()?.get(id as u16)? {
+                Value::Str(value) => Some(value.with_str(str::to_owned)),
+                _ => None,
             };
+            let bound = |id| text(id).filter(|s| time_units(kind, s).is_some());
             let min = bound(PropId::Min);
             let max = bound(PropId::Max)
                 .filter(|hi| kind == Kind::Time || min.as_ref().is_none_or(|lo| hi >= lo));
@@ -95,7 +99,10 @@ mod desktop {
                     .unwrap_or_default(),
                 min,
                 max,
-                read_only: properties.flag(PropId::Editable as u16) == Some(false),
+                step: text(PropId::Step).and_then(|s| step_units(kind, &s)),
+                // In HTML, `readonly` does not apply to a colour.
+                read_only: kind != Kind::Color
+                    && properties.flag(PropId::Editable as u16) == Some(false),
                 site: session.node_site(slot)?.0,
                 row: session
                     .core()
@@ -119,6 +126,7 @@ mod desktop {
                     _ => String::new(),
                 },
                 multiple: properties.flag(PropId::Multiple as u16) == Some(true),
+                folder: properties.flag(PropId::Webkitdirectory as u16) == Some(true),
             })
         }
     }
@@ -227,12 +235,10 @@ mod desktop {
                 }
                 options.push(option(scene, child, 0)?);
             }
-            let value = text(scene, node);
-            let selected = options
-                .iter()
-                .position(|c| c.value == value)
-                .or_else(|| options.iter().position(|c| c.enabled))
-                .or_else(|| (!options.is_empty()).then_some(0));
+            let selected = match scene.row::<exact_scene::Text>(node) {
+                Some((_, value)) => options.iter().position(|c| c.value == *value),
+                None => options.iter().position(|c| c.enabled),
+            };
             Some(Self {
                 options,
                 selected,
@@ -244,11 +250,8 @@ mod desktop {
     impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         CoreEngine<DATA, EDITS, ROUTES, SELECT>
     {
-        pub(crate) fn choice_target(
-            &self,
-            node: u32,
-            choice: &Choice,
-        ) -> Result<Option<Target>, String> {
+        /// Check that the option shown in a native menu is still offered before dispatching its events.
+        pub fn choice_target(&self, node: u32, choice: &Choice) -> Result<Option<Target>, String> {
             let scene = self.view.scene.snapshot();
             let holder = scene.parent(choice.node);
             // A group that has been disabled since the menu opened disables its options.
@@ -299,8 +302,8 @@ mod desktop {
     }
     impl CoreEngine {
         /// Import metadata travels through the same Picked decoder as native control events.
-        /// An empty `value` reports a failed copy, and `None` that the person cancelled: `false`
-        /// means that no action heard of it.
+        /// An empty `value` reports a failed copy, [`TOO_MANY_FILES`] a folder that holds too many,
+        /// and `None` that the person cancelled: `false` means that no action heard of it.
         pub fn pick_files(&mut self, node: u32, value: Option<&str>) -> Result<bool, String> {
             let Some(target) = self.form_target(node) else {
                 return Ok(false);
@@ -313,8 +316,9 @@ mod desktop {
             }
             let report = match value {
                 None => Some((EventKind::Cancel, None)),
-                Some("") => Some((EventKind::Error, Some(Value::str(COPY_FAILED)))),
-                Some(_) => None,
+                Some(wire) => {
+                    import_failure(wire).map(|reason| (EventKind::Error, Some(Value::str(reason))))
+                }
             };
             if let Some((kind, reason)) = report {
                 let listener = self
@@ -400,8 +404,8 @@ mod desktop {
         }
     }
 }
-#[cfg(all(feature = "form-controls", exact_dynamic_host, not(exact_native)))]
-pub(crate) use desktop::COPY_FAILED;
+#[cfg(all(feature = "form-controls", not(exact_core_no_std)))]
+pub use crate::input::controls::TOO_MANY_FILES;
 #[cfg(all(feature = "form-controls", not(exact_core_no_std)))]
 pub use desktop::{options, Choice, Choices, FileInput, Picker};
 #[cfg(all(
@@ -469,6 +473,22 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             let id = crate::carried::column_text(set.as_ref(), PropId::List)?;
             Some(id.with_str(str::to_owned))
         })
+    }
+
+    /// A range that names suggestions, and those that it can hold.
+    #[cfg(all(feature = "form-controls", not(exact_core_no_std)))]
+    pub fn track_marks(
+        &self,
+        scene: &exact_scene::Snapshot,
+        companion: &crate::TerminalCompanion,
+        node: u32,
+    ) -> Option<(FormState, Vec<f64>)> {
+        let list = self.suggestion_list(node)?;
+        let state = self.form_state(node)?;
+        let named = companion.nearest(scene, |id| id == list);
+        let options = options(scene, named.find(scene, node, &list)?)?;
+        let marks = state.marks(&options);
+        Some((state, marks))
     }
 
     /// The value of an edit and the events that it sends.
@@ -542,6 +562,24 @@ impl FormState {
         marks.small_sort_by(f64::total_cmp);
         marks.dedup();
         marks
+    }
+
+    /// The suggestions to mark on a track of this length in pixels: all of them, or none
+    /// where two would touch.
+    #[cfg(all(feature = "form-controls", not(exact_core_no_std)))]
+    pub fn spaced<'a>(&self, marks: &'a [f64], track: f64) -> &'a [f64] {
+        /// The least distance between two marks, in pixels.
+        const GAP: f64 = 8.;
+        let Self::Range { min, max, .. } = *self else {
+            return &[];
+        };
+        let gap = GAP * (max - min) / track.max(1.);
+        let crowded = marks.windows(2).any(|pair| pair[1] - pair[0] < gap);
+        if crowded {
+            &[]
+        } else {
+            marks
+        }
     }
 
     pub(super) fn read(

@@ -1,7 +1,7 @@
 //! The Apple adapters' seams, run in macOS executables:
 //!
 //! - the host and auth-session package receive browser results off the main queue;
-//! - `ExactClipboard.swift`'s `exactClipboardSanitize`, over the C ABI of the Rust sanitizer
+//! - `Sanitizer.swift`'s `exactClipboardSanitize`, over the C ABI of the Rust sanitizer
 //!   linked as a static library, answers every shared vector
 //!   (`modules/packages/clipboard/vectors/sanitize.json`) as the Rust sanitizer does
 //!   (LLP 1172.008.000 §3.7);
@@ -109,6 +109,13 @@ fn cases() -> Vec<String> {
         let (input, expected) = png_case(v);
         lines.push(format!("png {} {expected}", to_hex(&input)));
     }
+    let path = modules_root().join("packages/clipboard/vectors/link.json");
+    let links: Vec<Json> = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    for v in &links {
+        let url = to_hex(v["url"].as_str().unwrap().as_bytes());
+        let answer = v["error"].as_str().map_or("=".into(), |e| format!("!{e}"));
+        lines.push(format!("link {url} {answer}"));
+    }
     lines
 }
 
@@ -165,11 +172,11 @@ fn runtime_for(out: &Path, sdk: &str, target: &str) -> PathBuf {
     lib
 }
 
-/// One adapter, its generated stub, the runtime module, a driver (`tests/<driver>`, built
+/// An adapter's files, its generated stub, the runtime module, a driver (`tests/<driver>`, built
 /// as `main.swift`) and `libraries`, linked into one macOS executable.
 struct Driver {
     package: &'static str,
-    adapter: &'static str,
+    adapter: &'static [&'static str],
     schema: fn() -> exact_module_schema::ModuleSchema,
     driver: &'static str,
 }
@@ -202,7 +209,7 @@ impl Driver {
         }
         command
             .arg(&stub_path)
-            .arg(swift.join(self.adapter))
+            .args(self.adapter.iter().map(|file| swift.join(file)))
             .arg(&main)
             .arg(runtime)
             .args(libraries)
@@ -215,14 +222,14 @@ impl Driver {
 
 const CLIPBOARD: Driver = Driver {
     package: "clipboard",
-    adapter: "ExactClipboard.swift",
+    adapter: &["ExactClipboard.swift", "Sanitizer.swift", "Address.swift"],
     schema: exact_pkg_clipboard::schema,
     driver: "betapkg_s1_clipboard.swift",
 };
 
 const KEYBOARD: Driver = Driver {
     package: "keyboard",
-    adapter: "ExactKeyboard.swift",
+    adapter: &["ExactKeyboard.swift"],
     schema: exact_pkg_keyboard::schema,
     driver: "betapkg_s1_keyboard.swift",
 };
@@ -259,7 +266,7 @@ fn authentication_distinguishes_rejected_callbacks() {
 fn swift_clipboard_seam_answers_every_shared_vector() {
     let driver = CLIPBOARD.build(&[rust_static_library()]);
     let lines = cases();
-    assert!(lines.len() >= 43, "only {} vectors", lines.len());
+    assert!(lines.len() >= 58, "only {} vectors", lines.len());
     let out = run_driver(&driver, &lines, "cases.txt");
     let stdout = String::from_utf8_lossy(&out.stdout);
     println!("{stdout}");
@@ -478,12 +485,46 @@ fn a_search_follows_the_services_and_leaves_nothing_behind() {
 
 #[test]
 #[ignore = "needs the macOS SDK"]
+fn a_hinge_reader_rests_in_the_background_and_ends_with_its_page() {
+    let package = modules_root().join("packages/sensors");
+    let out = scratch().join("sensors");
+    std::fs::create_dir_all(&out).unwrap();
+    let kit = out.join("libUIKit.a");
+    run(Command::new("xcrun")
+        .args(["--sdk", "macosx", "swiftc", "-swift-version", "6"])
+        .args(["-parse-as-library", "-target", MAC_TARGET])
+        .args(["-emit-library", "-static", "-emit-module"])
+        .args(["-module-name", "UIKit", "-emit-module-path"])
+        .arg(out.join("UIKit.swiftmodule"))
+        .arg(package.join("tests/UIKit.swift"))
+        .arg("-o")
+        .arg(&kit));
+    mac_probe(
+        "sensors",
+        &exact_module_schema::local::sensors::schema(),
+        &[
+            package.join("swift/Hinge.swift"),
+            package.join("tests/Readings.swift"),
+            kit,
+        ],
+    );
+}
+
+#[test]
+#[ignore = "needs the macOS SDK"]
 fn a_passkey_ceremony_answers_in_webauthn_json() {
     let package = modules_root().join("packages/passkeys");
     mac_probe(
         "passkeys",
         &exact_pkg_passkeys::schema(),
         &[
+            package.join("swift/Module.swift"),
+            package.join("swift/Capabilities.swift"),
+            package.join("swift/Base64URL.swift"),
+            package.join("swift/Details.swift"),
+            package.join("swift/Support.swift"),
+            package.join("swift/Association.swift"),
+            package.join("swift/Immediate.swift"),
             package.join("swift/Passkeys.swift"),
             package.join("swift/PasskeyOptions.swift"),
             package.join("tests/Ceremonies.swift"),
@@ -491,7 +532,22 @@ fn a_passkey_ceremony_answers_in_webauthn_json() {
     );
 }
 
-/// Builds `sources` with the app-module runtime and the `core` interface, then runs them.
+#[test]
+#[ignore = "needs an active AppKit session"]
+fn photos_belong_to_the_requesting_window() {
+    let package = modules_root().join("packages/photos");
+    mac_probe(
+        "photos",
+        &exact_pkg_photos::schema(),
+        &[
+            package.join("swift/ExactPhotos.swift"),
+            package.join("swift/PickerProvider.swift"),
+            package.join("tests/Windows.swift"),
+        ],
+    );
+}
+
+/// Builds `sources` with the app-module runtime and the generated interface, then runs them.
 fn mac_probe(name: &str, schema: &exact_module_schema::ModuleSchema, sources: &[PathBuf]) {
     let out = scratch().join(name);
     std::fs::create_dir_all(&out).unwrap();
@@ -506,7 +562,14 @@ fn mac_probe(name: &str, schema: &exact_module_schema::ModuleSchema, sources: &[
     };
     let sdk = modules_root().join("apple-runtime");
     let app = out.join("libExactAppModules.a");
-    run(swift()
+    let mut build = swift();
+    if name == "photos" {
+        build
+            .arg(sdk.join("ExactPickedFiles.swift"))
+            .arg(sdk.join("ExactTemporaryFiles.swift"))
+            .arg(modules_root().join("../apple/image-pipeline/ExactAppFiles.swift"));
+    }
+    run(build
         .args(["-emit-library", "-static", "-emit-module"])
         .args(["-module-name", "ExactAppModules", "-emit-module-path"])
         .arg(out.join("ExactAppModules.swiftmodule"))
@@ -515,8 +578,16 @@ fn mac_probe(name: &str, schema: &exact_module_schema::ModuleSchema, sources: &[
         .arg("-o")
         .arg(&app));
     let bindings = out.join("Bindings.swift");
-    let stub = generate_swift6(schema, "core", "ExactModules").unwrap();
-    std::fs::write(&bindings, stub.content).unwrap();
+    let slices: Vec<_> = schema
+        .slices
+        .iter()
+        .map(|slice| slice.name.as_str())
+        .collect();
+    let files =
+        exact_module_schema::codegen::generate_swift6_package(schema, &slices, "ExactModules")
+            .unwrap();
+    let source: String = files.into_iter().map(|file| file.content).collect();
+    std::fs::write(&bindings, source).unwrap();
     let probe = out.join("probe");
     run(swift()
         .arg(bindings)

@@ -38,6 +38,7 @@ struct WorkerCapability {
     ticket: Ticket,
     info: CapabilityInfo,
     limit: u32,
+    picture: Option<exact_apple_session::Picture>,
     #[cfg(exact_mac_calls)]
     app_call: Option<<CoreEngine as Engine>::Capability>,
     #[cfg(exact_mac_modules)]
@@ -61,7 +62,7 @@ struct PublishedMeta {
     #[cfg(exact_delivery_check)]
     delivery_check: bool,
     #[cfg(feature = "clipboard-writer")]
-    clipboard: Vec<String>,
+    clipboard: Vec<(Option<String>, u32, u32)>,
     #[cfg(not(exact_host_appkit))]
     quiet: BTreeMap<u32, (f64, f64)>,
     #[cfg(any(exact_host_appkit, test))]
@@ -575,12 +576,18 @@ impl Engine for WorkerCore {
             let info = work.capability.info();
             let ticket = info.ticket;
             let limit = exact_apple_session::request_limit(&self.loaded, &work.capability);
+            let picture = self
+                .loaded
+                .loader
+                .asker(&work.capability)
+                .and_then(|c| c.picture.clone());
             self.live_exchanges.insert(ticket, work.capability);
             out.push(Work {
                 capability: WorkerCapability {
                     ticket,
                     info,
                     limit,
+                    picture,
                     #[cfg(exact_mac_calls)]
                     app_call: None,
                     #[cfg(exact_mac_modules)]
@@ -1221,7 +1228,8 @@ impl WorkerSession {
                 exact_scene::NativeEvent::ControlChange => {
                     cfg!(exact_select_control) && request == exact_scene::Kind::Select as u64
                 }
-                exact_scene::NativeEvent::CompositionEnd => cfg!(exact_composition),
+                exact_scene::NativeEvent::MarkedInput
+                | exact_scene::NativeEvent::CompositionEnd => cfg!(exact_composition),
                 exact_scene::NativeEvent::RangeReplacement => {
                     cfg!(exact_mac_replacements) || (cfg!(exact_mac_selection) && request == 0)
                 }
@@ -1235,7 +1243,9 @@ impl WorkerSession {
             Event::Native { kind, .. } => match kind {
                 exact_scene::NativeEvent::IntrinsicSize => true,
                 #[cfg(exact_geometry_observers)]
-                exact_scene::NativeEvent::Resize | exact_scene::NativeEvent::Intersect => true,
+                exact_scene::NativeEvent::Resize
+                | exact_scene::NativeEvent::Intersect
+                | exact_scene::NativeEvent::Truncation => true,
                 _ => false,
             },
             _ => false,

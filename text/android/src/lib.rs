@@ -63,6 +63,8 @@ pub struct HostShapeRequest<'a> {
     pub weight: u16,
     pub rtl: bool,
     pub lang_tag: &'a str,
+    /// Whether the text has letter spacing ([`FeatureSetId::SPACED`]).
+    pub spaced: bool,
 }
 
 /// Platform boundary implemented by JNI (`Tier2Shaper.kt`) on Android and by
@@ -542,6 +544,7 @@ impl<B: AndroidShaperBridge> Shaper for AndroidShaper<B> {
             weight,
             rtl,
             lang_tag: &lang_tag,
+            spaced: req.features == FeatureSetId::SPACED,
         };
         let host_out = self.bridge.shape_run(&host_req);
         let mut resolved_font = req.font;
@@ -622,6 +625,11 @@ impl<B: AndroidShaperBridge> Shaper for AndroidShaper<B> {
         metrics
     }
 
+    fn primary(&mut self, style: &FontStyle) -> FontId {
+        self.fonts
+            .resolve_font(style.font, style.size, style.weight)
+    }
+
     fn fallback(
         &mut self,
         text: &str,
@@ -631,9 +639,7 @@ impl<B: AndroidShaperBridge> Shaper for AndroidShaper<B> {
         if text.is_empty() {
             return Vec::new();
         }
-        let requested = self
-            .fonts
-            .resolve_font(style.font, style.size, style.weight);
+        let requested = self.primary(style);
         self.utf16.fill(text);
         let (face_key, weight) = self.fonts.host_key(requested);
         let lang_tag = self.fonts.lang_tag(lang).to_owned();
@@ -646,6 +652,7 @@ impl<B: AndroidShaperBridge> Shaper for AndroidShaper<B> {
             weight,
             rtl: false,
             lang_tag: &lang_tag,
+            spaced: style.features == FeatureSetId::SPACED,
         });
         if host_out.glyphs.is_empty() {
             return vec![(0..text.len(), requested)];

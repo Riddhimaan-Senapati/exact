@@ -1,7 +1,7 @@
 use super::{link_product, Admission, AdmissionHost, Reach, StyleColumn, DYNAMIC_LITERAL_COLOURS};
 use exact_core_plan::{AdmissionSite, BindingKey};
 use exact_kernel_style::StyleId;
-use exact_plan::{BindingsId, BindingsRow, EventKind::Scrolldragstart, NodesId, Plan};
+use exact_plan::{BindingsId, BindingsRow, NodesId, Plan};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write,
@@ -139,7 +139,7 @@ pub fn admit_appkit_with_sites(
         host: AdmissionHost::AppKit,
     });
     let reach = Reach::Development;
-    link_product::<false>(p, false, images, false, target, true, reach, sites).map(drop)
+    link_product::<false>(p, false, images, false, target, true, reach, false, sites).map(drop)
 }
 
 /// Return the generated links and their property mask for archive selection.
@@ -152,11 +152,25 @@ pub fn emit_apple_with_sites(
     reach: Reach,
     gaps: &mut ProductGaps,
 ) -> Result<(String, u32), String> {
+    emit_apple_product(p, images, tier2, host, scene_admission, reach, false, gaps)
+}
+
+/// An App Intent consumes the tools table at packaging. Keep its entry points visible to every link analysis.
+pub fn emit_apple_product(
+    p: &Plan,
+    images: bool,
+    tier2: bool,
+    host: AdmissionHost,
+    scene_admission: Option<bool>,
+    reach: Reach,
+    intents: bool,
+    gaps: &mut ProductGaps,
+) -> Result<(String, u32), String> {
     let target = Some(NativeTarget {
         host,
         scene_admission,
     });
-    link_product::<true>(p, false, images, tier2, target, true, reach, gaps)
+    link_product::<true>(p, false, images, tier2, target, true, reach, intents, gaps)
         .map(|(src, _, mask)| (src, mask))
 }
 
@@ -203,7 +217,7 @@ pub(super) fn product_styles(
             column_links::<BOUND_ROWS, true>(exact_kernel_style::style::metrics::column())
         }
         (_, true, AdmissionHost::AppKit) => APPKIT_LITERAL_COLOURS,
-        (_, true, AdmissionHost::UIKit) => DYNAMIC_LITERAL_COLOURS.in_column(StyleColumn::Web),
+        (_, true, AdmissionHost::UIKit) => DYNAMIC_LITERAL_COLOURS.in_column(StyleColumn::Ios),
         _ => DYNAMIC_LITERAL_COLOURS,
     }
 }
@@ -316,13 +330,19 @@ pub fn enable_plan_updates(links: &mut String) {
         INLINE_SIDES,
         GRID_ROWS,
         ITEM_ORDER,
+        FIXED_BOXES,
         TEXT_FIT,
         FACE_OPTIONS,
+        TEXT_SIZE_LIMIT,
+        DECORATION_INK,
         TEXT_LANGUAGE,
         REREADS,
         SHARED_ANSWERS,
         FORMAT_HOURS,
         FIRST_DAY,
+        REQUEST_BODIES,
+        LIVE_TIME,
+        TRANSITIONS,
         LOCALE_CHOICE,
         FULL_DATES,
         FILE_SIZES,
@@ -333,7 +353,59 @@ pub fn enable_plan_updates(links: &mut String) {
             links.insert_str(header(true).len(), marker);
         }
     }
+    // A replacement can introduce a table even without any style bindings.
+    use exact_core_layout::{solver_link, FlexMode};
+    if links.contains(crate::layout::TEXT_DRIVER) {
+        enable_text_updates(links);
+    }
+    for flex in [FlexMode::Off, FlexMode::Rows, FlexMode::Full] {
+        for buttons in [false, true] {
+            for tier2 in [false, true] {
+                let old = solver_link(flex, false, buttons, tier2);
+                if links.contains(old) {
+                    *links = links
+                        .replace(old, solver_link(flex, true, buttons, tier2))
+                        .replace("grid: false", "grid: true");
+                }
+            }
+        }
+    }
     shrink_text(links);
+}
+
+fn enable_text_updates(links: &mut String) {
+    use exact_core_layout::{solver_link, FlexMode};
+    // The fixed text driver has no session and an empty set of compiled bodies.
+    let start = links.find(STATIC_BODIES).expect("fixed text bodies");
+    let end = links.find("    opcodes:").expect("product opcodes");
+    links.replace_range(
+        start..end,
+        "exact_core_plan::Links {\n    body: exact_core_plan::Bodies::LITERAL_STRINGS,\n",
+    );
+    let mask = links
+        .split_once("property_mask: ")
+        .unwrap()
+        .1
+        .split_once(',')
+        .unwrap()
+        .0;
+    let general = (mask.parse::<u32>().unwrap() & !exact_core_plan::TEXT_ROOT)
+        | exact_core_plan::PROPERTY_WORDS;
+    *links = links
+        .replace(
+            crate::layout::TEXT_DRIVER,
+            solver_link(FlexMode::Off, true, false, false),
+        )
+        .replace("grid: false", "grid: true")
+        .replace("run: None,", "run: Some(exact_core_eval::run),")
+        .replace(
+            &format!("property_mask: {mask},"),
+            &format!("property_mask: {general},"),
+        )
+        .replace(
+            &format!("({mask}, PAGED_CODE"),
+            &format!("({general}, PAGED_CODE"),
+        );
 }
 
 /// Measure text so that a line can shrink to its box.
@@ -352,16 +424,13 @@ pub(super) fn read_values(
     styles: &mut String,
     theme: &mut String,
 ) {
-    let links = match (host, images) {
-        (AdmissionHost::UIKit, false) => "dynamic(exact_core_plan::StyleColumn::Ios)",
-        (AdmissionHost::UIKit, true) => "dynamic_images(exact_core_plan::StyleColumn::Ios)",
-        (AdmissionHost::AppKit, false) => "appkit_development(false)",
-        (AdmissionHost::AppKit, true) => "appkit_development(true)",
-        _ => return,
-    };
+    let mac = host == AdmissionHost::AppKit;
+    if !mac && host != AdmissionHost::UIKit {
+        return;
+    }
     for (link, field) in [(styles, "styles"), (theme, "theme")] {
         if link != "None" {
-            *link = format!("exact_core_link::{links}.{field}");
+            *link = format!("exact_core_link::apple_development({mac}, {images}).{field}");
         }
     }
 }
@@ -400,6 +469,9 @@ pub(super) fn body_links(p: &Plan, session: bool, any: bool) -> Result<String, S
 
 const BODY_LINK: &str = "exact_core_plan::Links {\n    body: exact_core_plan::Bodies { admits: Some(admits_body), lower: |wire| {\n";
 
+const STATIC_BODIES: &str =
+    "    fn linked(wire: &[u8]) -> Option<&'static [exact_core_eval::Step]> {\n";
+
 fn static_bodies(
     plan: &Plan,
     out: &mut String,
@@ -410,7 +482,7 @@ fn static_bodies(
     let indexed = bodies.len() > 256;
     let mut natives = exact_core_eval::native::link::Functions::default();
     let start = out.len();
-    out.push_str("    fn linked(wire: &[u8]) -> Option<&'static [exact_core_eval::Step]> {\n");
+    out.push_str(STATIC_BODIES);
     out.push_str(if indexed {
         "        static BODIES: &[(&[u8], &[exact_core_eval::Step])] = &[\n"
     } else {
@@ -519,9 +591,13 @@ pub(super) fn clipboard_admission_link(plan: &Plan) -> &'static str {
         .any(|row| exact_core_plan::clipboard_module(plan, row))
     {
         "Some(exact_core_plan::admit_clipboard::<true>)"
-    } else if plan.strings.iter().any(|name| name == "copyText")
-        && plan.module_named("copyText").is_none()
-        && exact_core_plan::any_command(plan, |name, argc| name == "copyText" && argc == 1)
+    } else if ["copyText", exact_core_plan::COPY_IMAGE]
+        .iter()
+        .any(|&command| {
+            plan.strings.iter().any(|name| name == command)
+                && plan.module_named(command).is_none()
+                && exact_core_plan::any_command(plan, |name, argc| name == command && argc == 1)
+        })
     {
         "Some(exact_core_plan::admit_clipboard::<false>)"
     } else {
@@ -549,7 +625,14 @@ pub fn clipboard_writer(
         .flatten()
         .any(|v| v.as_str() == Some("clipboard.write"));
     if !granted {
-        return Err("copyText(text) requires the clipboard.write grant in app.json".into());
+        let command = if exact_core_plan::copy_image_required(plan) {
+            "copyImage"
+        } else {
+            "copyText(text)"
+        };
+        return Err(format!(
+            "{command} requires the clipboard.write grant in app.json"
+        ));
     }
     Ok(true)
 }
@@ -604,6 +687,16 @@ pub fn admit_ios_with_sites(
     archive: IosArchive,
     sites: &mut ProductGaps,
 ) -> Result<Admission, String> {
+    admit_ios_product(plan, with_images, archive, false, sites)
+}
+
+pub fn admit_ios_product(
+    plan: &Plan,
+    with_images: bool,
+    archive: IosArchive,
+    intents: bool,
+    sites: &mut ProductGaps,
+) -> Result<Admission, String> {
     let links = DYNAMIC_LITERAL_COLOURS.in_column(StyleColumn::Ios);
     let links = super::split_readers(links, archive == IosArchive::Account);
     admit_product(
@@ -612,6 +705,7 @@ pub fn admit_ios_with_sites(
         links,
         with_images,
         archive != IosArchive::Origin,
+        intents && archive == IosArchive::Standalone,
         sites,
     )
     .map(|(admission, _)| admission)
@@ -623,6 +717,7 @@ pub(super) fn admit_product(
     mut links: super::Links,
     with_images: bool,
     product: bool,
+    intents: bool,
     sites: &mut ProductGaps,
 ) -> Result<(Admission, u32), String> {
     *sites = ProductGaps::default();
@@ -636,15 +731,21 @@ pub(super) fn admit_product(
         links.property_mask |= exact_core_plan::IMAGES;
     }
     let mut reported = Reports::new();
-    let admission = links.admit_on(target, plan, |site, key| {
+    let mut admission = links.admit_on(target, plan, |site, key| {
         if matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit) {
             let (count, sites) = reported.entry(key.into()).or_default();
             *count += 1;
             sites.insert(site);
         }
     })?;
-    if host == AdmissionHost::UIKit && admission.missing.contains_key("table.profiles") {
+    if intents && host == AdmissionHost::UIKit {
+        admission.missing.remove("table.tools");
+    }
+    if matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit) && !admission.missing.is_empty()
+    {
         super::check_decorations(plan, host)?;
+    }
+    if host == AdmissionHost::UIKit && admission.missing.contains_key("table.profiles") {
         super::check_atoms(plan)?;
     }
     reported.retain(|key, _| admission.missing.contains_key(key));
@@ -682,8 +783,10 @@ pub(super) fn emit_for(
 ) -> Result<(String, bool), String> {
     let mut sites = ProductGaps::default();
     let reach = if dev { Reach::Development } else { Reach::Plan };
-    link_product::<true>(p, term, images, tier2, target, colours, reach, &mut sites)
-        .map(|(src, data, _)| (src, data))
+    link_product::<true>(
+        p, term, images, tier2, target, colours, reach, false, &mut sites,
+    )
+    .map(|(src, data, _)| (src, data))
 }
 
 pub(super) fn uses_open_srgb(
@@ -692,7 +795,7 @@ pub(super) fn uses_open_srgb(
     field: Option<exact_core_plan::paint::PaintField>,
 ) -> bool {
     use exact_core_plan::paint::PaintField as F;
-    id == StyleId::TextColor
+    matches!(id, StyleId::TextColor | StyleId::TextDecorationColor)
         || matches!(
             field,
             Some(F::Background | F::PressBackgroundColor | F::CaretColor | F::Border(_))
@@ -711,6 +814,7 @@ pub(super) fn supports_open_paint(
     use exact_core_plan::paint::PaintField as F;
     field.is_some_and(F::supports_open_scalar)
         || host == AdmissionHost::AppKit && id == StyleId::PlaceholderColor
+        || host == AdmissionHost::UIKit && field == Some(F::CaretColor)
         || matches!(host, AdmissionHost::AppKit | AdmissionHost::AndroidCanvas)
             && matches!(
                 field,
@@ -829,6 +933,7 @@ pub fn length_refusals(p: &Plan, links: super::Links) -> impl Iterator<Item = Pr
     let mut readers = BTreeMap::<_, Vec<_>>::new();
     let mut pending = Vec::new();
     let mut unread = BTreeMap::new();
+    let mut returned = BTreeMap::new();
     for (index, b) in p.bindings.iter().enumerate() {
         let Some(id) = b.style_id().filter(|&id| is_length(id)) else {
             continue;
@@ -857,7 +962,8 @@ pub fn length_refusals(p: &Plan, links: super::Links) -> impl Iterator<Item = Pr
                 .flatten();
             for (v, _) in known.map(|(values, _)| values).unwrap_or_default() {
                 let decl =
-                    super::style::metric(p, &b, &v, StyleColumn::Web).or_else(|| parse(p, &b, &v));
+                    super::style::metric(p, &b, &v, links.style_column.unwrap_or(StyleColumn::Web))
+                        .or_else(|| parse(p, &b, &v));
                 if let (Some(text), true) = (v.as_str(), decl.as_ref().is_some_and(lowers)) {
                     words.push((key, text.into(), String::new()));
                 }
@@ -868,8 +974,13 @@ pub fn length_refusals(p: &Plan, links: super::Links) -> impl Iterator<Item = Pr
                     words.push((key, text.into(), String::new()));
                 }
             }
-            for (head, tail, _) in lengths.terms {
-                words.push((key, head, tail));
+            for term in lengths.terms {
+                let (head, tails) = term.pieces.split_first().expect("a text before the number");
+                words.push((key, head.clone(), tails.join("0")));
+            }
+            if !by_platform {
+                let texts = lengths.returned.into_iter();
+                returned.extend(texts.map(|(text, action)| ((action, id.name()), text)));
             }
             if !by_platform && !lengths.unread.is_empty() {
                 pending.push((key, b, lengths.unread));
@@ -939,7 +1050,7 @@ pub fn length_refusals(p: &Plan, links: super::Links) -> impl Iterator<Item = Pr
                 Some(name) if live => (
                     format!("style.{names}"),
                     format!("The product cannot link this computed `{name}()` for {names}."),
-                    "Use one live number, as in `calc(50% - ${gap}px)`. Write a zero length as 0px.",
+                    "Use one live number, as in `calc(50% - ${gap}px)`, or add two in one unit, as in `calc(${a}px + ${b}px)`. Write a zero length as 0px.",
                 ),
                 _ => (COMPUTED.into(), format!("The product cannot read a length computed for {names}."), LENGTH_REPAIR),
             };
@@ -950,6 +1061,19 @@ pub fn length_refusals(p: &Plan, links: super::Links) -> impl Iterator<Item = Pr
                 sites: [AdmissionSite::NodeBinding(exact_plan::NodesId(index), id)].into(),
             });
         }
+    }
+    for ((action, property), text) in returned {
+        let name = property.replace('_', "-");
+        refused.push(PresenterRefusal {
+            key: format!("style.{name}"),
+            message: format!(
+                "The product cannot read `{text}` for {name}, which this action gives to the screen that opened it."
+            ),
+            repair: format!(
+                "Return a length that {name} can take as a literal, such as `24px` or `calc(10vw + 4px)`."
+            ),
+            sites: [AdmissionSite::Action(action)].into(),
+        });
     }
     refused.into_iter()
 }
@@ -1057,9 +1181,9 @@ pub(super) fn require_presenters(p: &Plan, target: Option<NativeTarget>) -> Resu
         COMPOSITION_START_REPAIR
     } else if !scene
         && host != Some(AdmissionHost::AndroidCanvas)
-        && p.handlers.iter().any(|h| h.event == Scrolldragstart)
+        && exact_core_plan::scroll_drags(p)
     {
-        "scrolldragstart requires the native UIKit scroll delegate"
+        "Scroll drag events require a native scroll delegate"
     } else if !scene
         && host != Some(AdmissionHost::AndroidCanvas)
         && exact_core_plan::uses_text_selection(p)

@@ -77,6 +77,7 @@ pub fn compile_assert_plan(
         mutation_names: root_names::first(root.mutations.iter().map(|m| m.name.as_str())),
         source_params: BTreeMap::new(),
         source_secrets: BTreeMap::new(),
+        readonly_sources: Default::default(),
         actions: Vec::new(),
         styles: BTreeMap::new(),
         omitted_styles: BTreeMap::new(),
@@ -85,7 +86,7 @@ pub fn compile_assert_plan(
         atoms: BTreeMap::new(),
         atom_scopes: BTreeMap::new(),
         keyframes: BTreeMap::new(),
-        transform_keyframes: Default::default(),
+        transform_motion: Default::default(),
         fns: file
             .fns
             .iter()
@@ -268,6 +269,7 @@ pub fn compile_route_pages_plan(
         mutation_names: root_names::first(root.mutations.iter().map(|m| m.name.as_str())),
         source_params: BTreeMap::new(),
         source_secrets: BTreeMap::new(),
+        readonly_sources: Default::default(),
         actions: Vec::new(),
         styles: BTreeMap::new(),
         omitted_styles: BTreeMap::new(),
@@ -276,7 +278,7 @@ pub fn compile_route_pages_plan(
         atoms: BTreeMap::new(),
         atom_scopes: BTreeMap::new(),
         keyframes: BTreeMap::new(),
-        transform_keyframes: Default::default(),
+        transform_motion: Default::default(),
         fns: file
             .fns
             .iter()

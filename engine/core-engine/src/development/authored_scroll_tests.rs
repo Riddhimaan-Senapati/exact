@@ -475,6 +475,29 @@ fn orientation_resolves_after_resize_handlers_settle() {
 }
 
 #[test]
+fn truncation_settles_before_the_next_press_in_an_authored_test() {
+    let source = r#"component App:
+  state long = false
+  state reports = ""
+  action record(truncated: bool):
+    reports = `${reports}${truncated},`
+  action toggle:
+    long = !long
+  view:
+    column:
+      p (long ? "one two three four five six seven eight nine ten" : "one") width=80 height=40 flex-shrink=0 overflow="hidden" font-size=16 line-clamp=2 truncationchange=record
+      button "Toggle" press=toggle testId="toggle"
+"#;
+    let (_dir, mut engine) = open(source, true);
+    let reports = ["reports".into()];
+    assert_eq!(engine.state(&reports).unwrap(), [r#""false,""#]);
+    press(&mut engine, "toggle");
+    assert_eq!(engine.state(&reports).unwrap(), [r#""false,true,""#]);
+    press(&mut engine, "toggle");
+    assert_eq!(engine.state(&reports).unwrap(), [r#""false,true,false,""#]);
+}
+
+#[test]
 fn a_resize_reports_the_content_box_once_per_size_and_mount() {
     let source = r#"component App:
   state shown = true
@@ -929,4 +952,141 @@ fn a_refused_swipe_toggle_keeps_what_the_authored_scroll_committed() {
     scroll(&mut engine, "row", ScrollMotion::End);
     assert!(!engine.turns(0).last().unwrap().writes.is_empty());
     assert_eq!(log(&mut engine), "100:");
+}
+
+#[test]
+fn hidden_text_reports_false_on_mount_and_when_hidden_again() {
+    let source = r#"component App:
+  state visible = false
+  state reports = ""
+  action record(cut: bool):
+    reports = `${reports}${cut},`
+  action toggle:
+    visible = !visible
+  view:
+    column:
+      column display=(visible ? "flex" : "none"):
+        text "one two three four" width=60 height=80 font-size=16 line-clamp=2 truncationchange=record
+      button "Toggle" press=toggle testId="toggle"
+"#;
+    let (_dir, mut engine) = open(source, true);
+    let reports = ["reports".into()];
+    assert_eq!(engine.state(&reports).unwrap(), [r#""false,""#]);
+    press(&mut engine, "toggle");
+    press(&mut engine, "toggle");
+    assert_eq!(engine.state(&reports).unwrap(), [r#""false,true,false,""#]);
+}
+
+#[test]
+fn authored_text_reports_line_and_width_limits() {
+    for (width, style, expected) in [
+        (60, "line-clamp=2", true),
+        (110, "line-clamp=2", false),
+        (110, r#"line-clamp=2 white-space="nowrap""#, false),
+        (
+            110,
+            r#"line-clamp=2 white-space="pre" text-overflow="ellipsis" overflow="visible""#,
+            false,
+        ),
+        (
+            110,
+            r#"line-clamp=2 white-space="nowrap" overflow="hidden" text-overflow="clip""#,
+            false,
+        ),
+        (
+            110,
+            r#"line-clamp=2 white-space="pre" overflow="hidden" text-overflow="ellipsis""#,
+            true,
+        ),
+        (
+            0,
+            r#"white-space="nowrap" overflow="hidden" text-overflow="ellipsis""#,
+            false,
+        ),
+    ] {
+        let source = format!(
+            r#"component App:
+  state reports = ""
+  action record(cut: bool):
+    reports = `${{reports}}${{cut}},`
+  view:
+    text "one two three four" width={width} height=80 font-size=16 {style} truncationchange=record
+"#
+        );
+        let (_dir, engine) = open(&source, true);
+        assert_eq!(
+            engine.state(&["reports".into()]).unwrap(),
+            [format!(r#""{expected},""#)],
+            "{style}"
+        );
+    }
+}
+
+/// A windowed strip of 2,000 squares and an application that hears it.
+const STRIP: &str = r#"component App:
+  state count = 2000
+  state left = 0 - 1
+  state top = 0 - 1
+  state first = ""
+  state wide = 0
+  state pages = 0
+  action moved(x: number, y: number, e: ScrollEvent):
+    left = x
+    top = y
+    first = e.firstVisibleKey ?? ""
+    wide = e.scrollWidth
+  action more:
+    pages = pages + 1
+  action jump:
+    scrollIntoView("strip", 1500, inline="start")
+  action near:
+    scrollIntoView("strip", 1502)
+  view:
+    column width="100%":
+      list id="strip" testId="strip" listStyle="none" virtualized=true display="flex" width="100%" height=96 gap=8 estimated-item-width=96 scroll=moved reachend=more:
+        for i in range(count) key=i:
+          view width=96 height=96 testId=`item-${i}`
+      button "Jump" press=jump testId="jump"
+      button "Near" press=near testId="near"
+"#;
+
+#[test]
+fn a_horizontal_list_scrolls_reveals_and_reports_along_its_row() {
+    let (_dir, mut engine) = open(STRIP, true);
+    let port = node(&mut engine, "strip");
+    assert_eq!(engine.test_scroll_horizontal(port), Some(true));
+    let built = |engine: &mut CoreEngine| {
+        let mut shown = Vec::new();
+        for i in 0..2000 {
+            let test_id = format!("item-{i}");
+            if let Ok(Answered::Node(Some(_))) = engine.sync(Question::Find { test_id }) {
+                shown.push(i);
+            }
+        }
+        shown
+    };
+    let heard = |engine: &CoreEngine| {
+        let names = ["left", "top", "first", "wide", "pages"].map(String::from);
+        engine.state(&names).unwrap().join(" ")
+    };
+    let width = f64::from(DEFAULT_VIEWPORT.width);
+    let content = 2000. * 104. - 8.;
+    assert!(built(&mut engine).len() < 20);
+
+    scroll(&mut engine, "strip", ScrollMotion::Offset(1050.));
+    assert_eq!(travelled(&mut engine, "strip"), [1050., 0.]);
+    assert_eq!(heard(&engine), format!("1050 0 \"10\" {content} 0"));
+
+    press(&mut engine, "jump");
+    assert_eq!(travelled(&mut engine, "strip"), [156_000., 0.]);
+    let shown = built(&mut engine);
+    assert!(shown.contains(&1500) && shown.len() < 20, "{shown:?}");
+    // An item in view stays where it is, as `inline` is `nearest` unless a call names it.
+    press(&mut engine, "near");
+    assert_eq!(travelled(&mut engine, "strip"), [156_000., 0.]);
+
+    scroll(&mut engine, "strip", ScrollMotion::End);
+    assert_eq!(travelled(&mut engine, "strip"), [content - width, 0.]);
+    assert!(built(&mut engine).len() < 20);
+    assert!(heard(&engine).ends_with(" 1"));
 }

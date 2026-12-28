@@ -1,3 +1,5 @@
+let macosIsCanonical = false
+@MainActor func giveMacCanonical(_ host: SessionView, _ source: String, _ image: CGImage) {}
 func macTemplateIcon(_ name: String, _ points: CGFloat, tint: NSColor? = nil) -> NSImage? { nil }
 
 extension MacImageLoader {
@@ -127,7 +129,9 @@ extension MacImageLoader {
     }
     writer.start()
     let noticed = Date().addingTimeInterval(10)
-    while try loader.appFiles.imageBytes("app:/data/d/busy.png").file != nil {
+    while try loader.appFiles.imageBytes("app:/data/d/busy.png", limit: ImagePixels.encodedLimit)
+      .file != nil
+    {
       precondition(Date() < noticed, "a file can change while it is read")
     }
     writer.cancel()

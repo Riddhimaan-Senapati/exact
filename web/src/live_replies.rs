@@ -9,7 +9,9 @@ use base64::Engine;
 use exact_kernel_style::PropId;
 use exact_plan::{ActionsId, Code, StrId};
 use exact_plan_kernel_helpers::{bridge, decorations};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::{Arc, Mutex};
 
 #[cfg(test)]
 pub(crate) const AUTHOR_OPTIONS: [&str; 6] = [
@@ -46,6 +48,19 @@ var(--exact-rule,none) 0/100% 1px no-repeat content-box}\
 [data-exact-line=rule]{--exact-rule:linear-gradient(currentColor,currentColor)}\
 [data-exact-line=rule]>span{color:transparent}}";
 
+/// The box that browsers give a `textarea`, for the `div` that draws one whose decorations change
+/// its letters. The declaration of `field-sizing` sets `--exact-fit` where the text sets the size.
+const FONTS: &str = "@layer{\
+div[data-exact-fonts]{box-sizing:content-box;border:1px solid light-dark(#767676,#858585);padding:2px;\
+background:Field;color:FieldText;font-size:13.3333px;font-style:normal;font-weight:400;line-height:normal;\
+letter-spacing:normal;word-spacing:normal;text-align:start;text-indent:0;text-transform:none;text-shadow:none;\
+cursor:text;overflow:auto;resize:both;white-space:pre-wrap;overflow-wrap:break-word;line-break:auto;\
+contain:var(--exact-fit,size);contain-intrinsic-size:calc(20ch + 15px) calc(var(--exact-rows,2)*1lh)}\
+div[data-exact-fonts]:empty::before{content:attr(placeholder);display:inline-block;color:GrayText;pointer-events:none}}";
+
+/// Every projection of a publication adds to one table, also from another thread.
+pub(crate) type ReaderFiles = Arc<Mutex<BTreeMap<String, &'static [u8]>>>;
+
 #[derive(Default, Clone)]
 pub(crate) struct Replies {
     pub live: bool,
@@ -54,6 +69,8 @@ pub(crate) struct Replies {
     pub handle_sites: BTreeSet<usize>,
     /// A field draws atoms.
     pub atoms: bool,
+    /// The decorations of a field change its letters.
+    pub fonts: bool,
     /// A field has `atompress`.
     pub field_press: bool,
     /// The texts that draw atoms.
@@ -64,6 +81,9 @@ pub(crate) struct Replies {
     sends: bool,
     // Baking an earlier app resource can change the request index of a stream.
     streams: BTreeMap<StrId, contract::ResolvedStream>,
+    /// The Wasm readers that the documents of a site share, by their published paths. Without
+    /// it, each script contains its reader.
+    pub files: Option<ReaderFiles>,
 }
 fn callbacks(stream: &contract::ResolvedStream) -> [Option<ActionsId>; 3] {
     [Some(stream.on_event), stream.on_open, stream.on_end]
@@ -85,14 +105,19 @@ impl Replies {
     }
 
     pub fn upgrades(&self) -> bool {
-        self.atoms || self.handles()
+        self.atoms || self.handles() || self.fonts
     }
 
-    pub fn upgrade_row(&self) -> &'static str {
-        match (self.atoms, self.handles()) {
-            (true, true) => "(row.atoms||row.handles)",
-            (_, true) => "row.handles",
-            _ => "row.atoms",
+    pub fn upgrade_row(&self) -> String {
+        let rows = [
+            (self.atoms, "row.atoms"),
+            (self.handles(), "row.handles"),
+            (self.fonts, "row.fonts"),
+        ];
+        let used: Vec<_> = rows.iter().filter(|row| row.0).map(|row| row.1).collect();
+        match used[..] {
+            [one] => one.into(),
+            _ => format!("({})", used.join("||")),
         }
     }
 
@@ -106,6 +131,7 @@ impl Replies {
         for (used, project) in [
             (self.atoms, "if(row.atoms)syncAtoms(node,row);else "),
             (self.handles(), "if(row.handles)node._styled?.sync();else "),
+            (self.fonts, "if(row.fonts)node._styled?.sync();else "),
         ] {
             if used {
                 dom.before(anchor, project)?;
@@ -129,6 +155,8 @@ impl Replies {
     }
 
     pub fn style(&self, css: &mut String) {
+        // A `div` takes the box and the scrolling that browsers give a `textarea`.
+        css.push_if(self.fonts, FONTS);
         // The label wraps with the words around it.
         css.push_if(!self.atom_texts.is_empty(), "[data-exact-atom]{border-radius:1em;padding-inline:.35em;background:color-mix(in srgb,currentColor 14%,transparent);-webkit-box-decoration-break:clone;box-decoration-break:clone}");
         css.push_if(
@@ -139,7 +167,7 @@ impl Replies {
         css.push_if(self.handles(), "@media (any-hover:hover){:where([data-exact-block-handles][contenteditable=plaintext-only]){\
             box-sizing:border-box;padding-inline-start:28px;--exact-padding-inline-start:28px;\
             &:dir(ltr){--exact-padding-left:28px}&:dir(rtl){--exact-padding-right:28px}}}");
-        css.push_if(self.styled || self.upgrades(), "[data-exact-editor][contenteditable]{white-space:pre-wrap;overflow-wrap:anywhere}[data-exact-editor][contenteditable]:empty::before{content:attr(placeholder);color:GrayText;pointer-events:none}");
+        css.push_if(self.styled || self.atoms || self.handles(), "[data-exact-editor][contenteditable]{white-space:pre-wrap;overflow-wrap:anywhere}[data-exact-editor][contenteditable]:empty::before{content:attr(placeholder);color:GrayText;pointer-events:none}");
     }
 
     pub fn select_reader(&mut self, site: usize, text: Code) {
@@ -194,6 +222,7 @@ impl Replies {
         self.markdown_editor &= areas(PropId::Markup);
         self.atoms &= areas(PropId::Atoms);
         self.editor = self.markdown_editor || self.atoms;
+        self.fonts &= (0..page.nodes.len()).any(|i| crate::decorations::change_letters(page, i));
         self.styled &= self.editor;
         self.streams
             .retain(|name, _| page.resources.iter().any(|row| row.name == *name));
@@ -220,6 +249,7 @@ impl Replies {
             let area = nodes::textarea(plan, &node);
             let markdown = props::has_prop(plan, i, PropId::Markup);
             result.markdown_editor |= area && markdown;
+            result.fonts |= crate::decorations::change_letters(plan, i);
             if area && markdown && crate::expr::dataset::block_handles(plan, i)? {
                 result.handle_sites.insert(i);
             }
@@ -305,6 +335,9 @@ pub fn editor(plan: &Plan, site: usize, tag: &str, attrs: &mut Vec<String>) -> S
         let markup = props::has_prop(plan, site, PropId::Markup);
         if atoms || markup {
             attrs.push("'data-exact-editor':''".into());
+        }
+        if crate::decorations::change_letters(plan, site) {
+            attrs.push("'data-exact-fonts':''".into());
         }
         let replies = &plan.facts.replies;
         if markup && (replies.styled || replies.upgrades()) {
@@ -439,8 +472,28 @@ fn sections(plan: &Plan, script: &str) -> String {
 /// The script that tells whether the value of a resource is current.
 pub(crate) fn current(plan: &Plan) -> String {
     let source = include_str!("current.js");
+    // A module's stream has a current value only while its open call has answered.
+    let reads = &crate::resource::sources::failures(plan).current;
+    let calls: Vec<_> = (reads.iter())
+        .filter(|id| {
+            let source = plan.str(plan.resources[**id].source);
+            plan.module_named(source).is_some_and(|row| row.live)
+        })
+        .collect();
+    let source = &select_template(source, "calls", !calls.is_empty())
+        .replace("/*calls*/[]", &format!("{calls:?}"));
     let source = select_template(source, "shared", shares_answers(plan));
     select_template(&source, "stream", reads_current(plan))
+}
+
+/// Whether an atom at this site can have a colour for each scheme. No style holds it, so the text of
+/// the plan tells.
+pub(crate) fn pairs_face_colors(plan: &Plan, site: usize) -> bool {
+    let pair = |text: &str| {
+        text.trim_start().starts_with("light-dark(")
+            && decorations::face_color(text.trim()).is_some()
+    };
+    props::has_prop(plan, site, PropId::Atoms) && plan.strings.iter().any(pair)
 }
 
 /// The entries of an object from the name of each theme colour to its CSS. A face that arrives in
@@ -457,6 +510,52 @@ fn theme_colors(plan: &Plan) -> String {
         }
     }
     out
+}
+
+/// Asks for the shared reader in the head of a document whose script loads it, because a page
+/// can start that script as late as its first input.
+pub(crate) fn preload(plan: &Plan, script: &str) -> Option<String> {
+    let files = plan.facts.replies.files.as_ref()?.lock().unwrap();
+    // The script can also contain text of the app, so only a published path counts.
+    let path = files
+        .keys()
+        .find(|path| script.contains(&format!("fetch('/{path}'")))?;
+    Some(format!(
+        r#"<link rel="preload" as="fetch" href="/{path}" crossorigin>"#
+    ))
+}
+
+/// The script of the styled editor, with the sections that the fields of the page use.
+fn styled_editor(plan: &Plan) -> String {
+    let replies = &plan.facts.replies;
+    let proposes = (plan.handlers.iter()).any(|h| h.event == exact_plan::EventKind::Beforeinput);
+    // A section is chosen after those that it contains.
+    let sections = [
+        ("beforeinput", proposes),
+        ("press", replies.field_press),
+        ("task", replies.markdown_editor),
+        ("atoms", replies.atoms),
+        ("fonts", replies.fonts),
+        ("copy", replies.atoms || replies.fonts),
+        ("read", replies.editor),
+        ("upgrade", replies.upgrades()),
+    ];
+    (sections.iter()).fold(
+        include_str!("styled_editor.js").into(),
+        |script: String, &(name, used)| select_template(&script, name, used),
+    )
+}
+
+/// Replaces each initial `textarea` that the styled editor draws.
+fn upgrade(replies: &Replies, picks: bool) -> String {
+    let fields = [
+        (replies.atoms, "textarea[data-exact-atoms]"),
+        (replies.handles(), "textarea[data-exact-block-handles]"),
+        (replies.fonts, "textarea[data-exact-fonts]"),
+    ];
+    let used: Vec<_> = fields.iter().filter(|row| row.0).map(|row| row.1).collect();
+    select_template(include_str!("upgrade-editor.js"), "picks", picks)
+        .replace("/*fields*/", &used.join(","))
 }
 
 pub fn emit(plan: &Plan, picks: bool, callbacks: &str, development: bool, js: &mut String) {
@@ -480,7 +579,10 @@ pub fn emit(plan: &Plan, picks: bool, callbacks: &str, development: bool, js: &m
         }
         // These sections lie inside the others, so they are chosen first.
         let reconnects = replies.streams.values().any(|s| s.reconnect);
-        let select = |script| select_template(&sections(plan, script), "reconnect", reconnects);
+        let select = |script| {
+            let script = select_template(script, "development", development);
+            select_template(&sections(plan, &script), "reconnect", reconnects)
+        };
         if sockets {
             let socket = select(include_str!("socket.js"));
             js.push_str(&select_template(&socket, "send", replies.sends));
@@ -488,13 +590,15 @@ pub fn emit(plan: &Plan, picks: bool, callbacks: &str, development: bool, js: &m
         let events = select(include_str!("event_stream.js"));
         let events = select_template(&events, "socket", sockets);
         let events = select_template(&events, "ndjson", replies.reads_ndjson());
-        // `exact test web` holds requests, and only this mark tells it which ones stay open.
-        let events = select_template(&events, "development", development);
         js.push_str(&select_template(
             &events,
             "sse",
             replies.streams.values().any(|s| s.socket_url.is_none()),
         ));
+    }
+    if !replies.editor && replies.fonts {
+        js.push_str(&styled_editor(plan));
+        js.push_str(&upgrade(replies, picks));
     }
     if replies.reads() {
         let preview = replies
@@ -503,29 +607,17 @@ pub fn emit(plan: &Plan, picks: bool, callbacks: &str, development: bool, js: &m
             .any(|&site| crate::markup::preview_paragraph(plan, site));
         let read = replies.reads_atoms();
         let mapped = preview && !replies.editor;
-        let module: &[u8] = if replies.editor {
+        let module: &'static [u8] = if replies.editor {
             let select = |source: &str| select_template(source, "atoms", replies.atoms);
             if replies.styled || replies.upgrades() {
-                let proposes = plan
-                    .handlers
-                    .iter()
-                    .any(|h| h.event == exact_plan::EventKind::Beforeinput);
-                let editor =
-                    select_template(include_str!("styled_editor.js"), "beforeinput", proposes);
-                let editor = select_template(&editor, "press", replies.field_press);
-                // It contains the `beforeinput` section, so it is chosen after it.
-                let editor = select_template(&editor, "task", replies.markdown_editor);
-                js.push_str(&select_template(
-                    &select(&editor),
-                    "upgrade",
-                    replies.upgrades(),
-                ));
+                js.push_str(&styled_editor(plan));
             }
             js.push_str(&crate::routes::select_template(
                 &select(include_str!("editor.js")),
                 "format",
                 replies.markdown_editor,
             ));
+            js.push_str(include_str!("replace-editor.js"));
             let moves = crate::commands::selected(plan).block_moves.get();
             if moves || replies.handles() {
                 js.push_str(&select_template(
@@ -533,7 +625,10 @@ pub fn emit(plan: &Plan, picks: bool, callbacks: &str, development: bool, js: &m
                     "commands",
                     moves,
                 ));
-                js.push_if(replies.handles(), include_str!("block-handles.js"));
+                if replies.handles() {
+                    let inert = crate::control::Inert::for_plan(plan);
+                    js.push_str(&inert.guard(include_str!("block-handles.js")));
+                }
             }
             if !replies.markdown_editor && replies.sites.is_empty() {
                 include_bytes!(concat!(env!("OUT_DIR"), "/plain.wasm"))
@@ -563,37 +658,41 @@ pub fn emit(plan: &Plan, picks: bool, callbacks: &str, development: bool, js: &m
         } else {
             include_bytes!(concat!(env!("OUT_DIR"), "/reader.wasm"))
         };
-        // The sections of `theme` lie inside those of `atoms`, which lie inside the others.
-        let ink = if read {
+        let colors = if read || replies.atoms {
             theme_colors(plan)
         } else {
             String::new()
         };
-        let reader = select_template(include_str!("live_markdown.js"), "theme", !ink.is_empty());
-        let reader = select_template(&reader.replace("/*ink*/", &ink), "atoms", read);
+        let themed = !colors.is_empty();
+        if themed {
+            js.push_str(&format!(
+                "function atomColor(color){{return {{{colors}}}[color?.trim()]??color}}\n"
+            ));
+        }
+        // The sections of `theme` lie inside those of `atoms`, which lie inside the others.
+        let reader = select_template(include_str!("live_markdown.js"), "theme", themed);
+        let reader = select_template(&reader, "atoms", read);
         let reader = select_template(&reader, "editor", replies.editor);
         let reader = select_template(&reader, "preview", preview);
         let reader = select_template(&reader, "mapped", mapped);
         let reader = select_template(&reader, "ranges", mapped || replies.editor);
-        js.push_str(&reader.replace(
-            "/*reader*/",
-            &base64::engine::general_purpose::STANDARD.encode(module),
-        ));
-        if replies.upgrades() {
-            let selector = match (replies.atoms, replies.handles()) {
-                (true, true) => "textarea[data-exact-atoms],textarea[data-exact-block-handles]",
-                (_, true) => "textarea[data-exact-block-handles]",
-                _ => "textarea[data-exact-atoms]",
-            };
-            let upgrade = select_template(include_str!("upgrade-editor.js"), "picks", picks);
-            js.push_str(&upgrade.replace("/*fields*/", selector));
+        let reader = select_template(&reader, "file", replies.files.is_some());
+        let encode = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+        if let Some(files) = &replies.files {
+            let digest = Sha256::digest(module);
+            let path = format!("assets/reader.{}.wasm", &format!("{digest:x}")[..12]);
+            let reader = reader.replace("/*path*/", &path);
+            js.push_str(&reader.replace("/*integrity*/", &encode(&digest)));
+            files.lock().unwrap().insert(path, module);
+        } else {
+            js.push_str(&reader.replace("/*reader*/", &encode(module)));
+        }
+        if replies.editor && replies.upgrades() {
+            js.push_str(&upgrade(replies, picks));
         }
         if replies.atoms {
-            js.push_str(&select_template(
-                include_str!("atoms.js"),
-                "press",
-                replies.field_press,
-            ));
+            let atoms = select_template(include_str!("atoms.js"), "theme", themed);
+            js.push_str(&select_template(&atoms, "press", replies.field_press));
         }
     }
 }

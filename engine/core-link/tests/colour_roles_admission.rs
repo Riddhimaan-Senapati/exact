@@ -203,9 +203,12 @@ fn uikit_release_links_open_brand_colours_and_refuses_fields_without_a_reader() 
     exact_core_link::admit_ios(&open, false).unwrap();
     let emit = |plan: &_| exact_core_link::emit_uikit(plan, false, false, true, true);
     let unsupported =
-        contract::compile(&plain.replace("accent-color=ink", "caret-color=ink")).unwrap();
+        contract::compile(&plain.replace("accent-color=ink", "column-rule-color=ink")).unwrap();
     let report = emit(&unsupported).unwrap_err();
-    assert!(report.contains(r#""style.caret_color": 1"#), "{report}");
+    assert!(
+        report.contains(r#""style.column_rule_color": 1"#),
+        "{report}"
+    );
     use exact_core_plan::{
         paint::{PaintOp, ScopeColor, Tint},
         Declaration,
@@ -552,20 +555,31 @@ fn only_open_colours_link_the_srgb_parser() {
 }
 
 #[test]
-fn an_android_product_links_the_reader_of_an_open_caret() {
-    let plan = contract::compile(
-        r#"component App:
-  state ink = "auto"
+fn an_android_product_links_the_reader_of_an_open_caret_or_line_colour() {
+    for (element, bound) in [
+        (
+            r#"input aria-label="Name" caret-color=ink"#,
+            "dynamic_bound_with",
+        ),
+        (
+            r#"text "Due" text-decoration-line="underline" text-decoration-color=ink"#,
+            "bind_scalar_style",
+        ),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  state ink = "currentcolor"
   action change(next: string):
     ink = next
   view:
-    input aria-label="Name" caret-color=ink
-"#,
-    )
-    .unwrap();
-    let links = exact_core_link::emit_android(&plan).unwrap();
-    for reader in ["parse_scalar_open_with::<true>", "dynamic_bound_with"] {
-        assert!(links.contains(reader), "{reader}");
+    {element}
+"#
+        ))
+        .unwrap();
+        let links = exact_core_link::emit_android(&plan).unwrap();
+        for reader in ["parse_scalar_open_with::<true>", bound] {
+            assert!(links.contains(reader), "{element}: {reader}");
+        }
     }
 }
 
@@ -676,6 +690,7 @@ fn open_srgb_matches_literal_css_and_refuses_malformed_values() {
         StyleId::PressBackgroundColor,
         StyleId::CaretColor,
         StyleId::TextColor,
+        StyleId::TextDecorationColor,
     ] {
         binding.id = id as u16;
         assert_eq!(
@@ -896,7 +911,7 @@ component App:
     palette = Palette(ink=next)
   view:
     column background-color=palette.ink border-top-color=palette.ink border-top-width=2:
-      text "Ink" color=palette.ink
+      text "Ink" color=palette.ink text-decoration-line="underline" text-decoration-color=palette.ink
 "#,
     )
     .unwrap();
@@ -905,6 +920,7 @@ component App:
         "PaintField::Background, ",
         "PaintField::Border(0), ",
         "Set(ColorRole(",
+        "Set(ColorPair(",
     ] {
         assert!(links.contains(op), "{op}");
     }

@@ -56,6 +56,8 @@ macro_rules! paint_fields {
 paint_fields! {
     "background_color" => Background(open),
     "object_fit" => ObjectFit(closed),
+    "symbol_value" => SymbolValue(open),
+    "symbol_effect" => SymbolEffect(closed),
     "symbol_rendering" => SymbolRendering(closed),
     "symbol_palette" => SymbolPalette(closed),
     "tint_color" => Tint(open),
@@ -74,6 +76,7 @@ paint_fields! {
     "scale" => Scale(open),
     "rotate" => Rotate(open),
     "transition" | "layout_transition" => Transition(closed),
+    "transform" => TransformList(closed),
     "transform_origin" => TransformOrigin(closed),
     "color_scheme" => ColorScheme(closed),
     "accent_color" => AccentColor(open),

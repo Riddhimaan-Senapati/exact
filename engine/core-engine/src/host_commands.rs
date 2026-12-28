@@ -43,6 +43,9 @@ pub enum FrameCommand {
     Traverse(i32),
     #[cfg(exact_android_frames)]
     Stop,
+    /// Empties the partition of the page and loads the page again.
+    #[cfg(exact_android_frames)]
+    Clear,
     /// The answer to a message, by the number that the page host gave it.
     #[cfg(exact_android_frames)]
     Reply(i32, Box<str>),
@@ -55,12 +58,14 @@ pub enum FrameCommand {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum HostCommand<Id = u32, Target = u32> {
+pub enum HostCommand<Id = u32, Target = u32, Field = Id> {
     SetScheme(u8),
-    Focus(Id),
+    Focus(Field),
     #[cfg(all(exact_native, any(exact_android_frames, exact_document_commands)))]
     Frame(Id, FrameCommand),
     SelectText(Id),
+    #[cfg(any(exact_show_picker, not(exact_core_product)))]
+    ShowPicker(Id),
     ReplaceText(Id, Box<TextReplacement>),
     /// A Markdown command and its argument, for the selection of the named editor.
     Format(Id, Box<[String; 2]>),
@@ -88,7 +93,8 @@ pub enum HostCommand<Id = u32, Target = u32> {
     RevealTicket(u32, TicketTarget),
     /// A refused request still occupies its place in the ordered drain.
     Share(Option<Box<ShareRequest<Id>>>),
-    /// Named scroll view and signed x/y distances as finite float bits.
+    /// Named scroll view and signed x/y distances as finite float bits. An empty name is the
+    /// document scroller of the page in front.
     ScrollBy(Id, [u32; 2]),
     /// The `id` of an audio or a video and the bits of a finite second.
     #[cfg(any(not(exact_core_product), exact_audio_reports, exact_media_seek))]
@@ -168,7 +174,19 @@ pub(super) enum RevealTarget {
     Row(SlotId),
 }
 
-pub(super) type PendingHostCommand = HostCommand<String, RevealTarget>;
+pub(super) type PendingHostCommand = HostCommand<String, RevealTarget, FocusName>;
+
+pub(super) struct FocusName {
+    pub(super) id: String,
+    scope: Vec<String>,
+}
+
+pub(super) fn row_scope(core: &exact_core::CoreSession, slot: SlotId) -> Vec<String> {
+    exact_core_plan::native_tables::invocation_scope(core, slot)
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+}
 
 pub(super) struct CommandTarget {
     pub(super) node: u32,
@@ -179,11 +197,25 @@ pub(super) struct CommandTarget {
 #[derive(Debug, PartialEq, Eq)]
 pub enum EditorCommand {
     Select,
-    Range { offsets: [u32; 2], backward: bool },
+    Range {
+        offsets: [u32; 2],
+        backward: bool,
+        /// As [`TextRange::ticket`].
+        ticket: u32,
+    },
     Replace(Box<TextReplacement>),
+    /// A Markdown command and its argument.
+    Format(Box<[String; 2]>),
 }
 
 impl EditorCommand {
+    /// Stands for a `setSelectionRange` whose arguments name no range.
+    pub const NO_RANGE: Self = Self::Range {
+        offsets: [0; 2],
+        backward: false,
+        ticket: 0,
+    };
+
     pub fn read(name: &str, args: &[Value]) -> Option<(String, Self)> {
         use exact_core_plan::TextMethod;
         let method = exact_core_plan::text_method(name)?;
@@ -197,16 +229,35 @@ impl EditorCommand {
                 Self::Range {
                     offsets: [a.min(*b) as u32, *b as u32],
                     backward: range_mode(tail)? == RangeMode::Backward,
+                    ticket: 0,
                 }
             }
             (TextMethod::RangeText, args) => Self::Replace(replacement(args)?),
+            (TextMethod::Format, args) => Self::Format(format_words(args)?),
             _ => return None,
         };
         Some((id.to_owned(), edit))
     }
 }
 
+/// What a host logs for a `scrollBy(x, y)` that finds nothing to scroll.
+pub const NO_DOCUMENT_SCROLLER: &str = "scrollBy(x, y) moved nothing, because the page in front has no `scroll document`. Write `scroll document` on its scroller, or name a scroller with scrollBy(id, x, y).";
+
+/// The distances of a `scrollBy`, as float bits.
+pub fn scroll_delta(args: &[Value]) -> Option<[u32; 2]> {
+    let [Value::Number(x), Value::Number(y)] = args else {
+        return None;
+    };
+    let delta = [*x as f32, *y as f32];
+    let finite = delta.iter().all(|v| v.is_finite());
+    finite.then(|| delta.map(f32::to_bits))
+}
+
 fn element_command(name: &str, args: &[Value]) -> Option<PendingHostCommand> {
+    #[cfg(any(exact_page_scroll, not(exact_core_product)))]
+    if name == "scrollBy" && args.len() == 2 {
+        return Some(ScrollBy(String::new(), scroll_delta(args)?));
+    }
     let (id, args) = args.split_first()?;
     let id = id.as_str().filter(|s| !s.is_empty())?.to_owned();
     match (name, args) {
@@ -227,13 +278,18 @@ fn element_command(name: &str, args: &[Value]) -> Option<PendingHostCommand> {
         #[cfg(all(exact_native, exact_android_frames))]
         ("stopLoading", []) => Some(Frame(id, FrameCommand::Stop)),
         #[cfg(all(exact_native, exact_android_frames))]
+        ("clearStorageData", []) => Some(Frame(id, FrameCommand::Clear)),
+        #[cfg(all(exact_native, exact_android_frames))]
         ("replyMessage", [text]) => {
             // The page host makes the id of a message from its `iframe` and a number.
             let (node, message) = id.split_once('.')?;
             let reply = FrameCommand::Reply(message.parse().ok()?, text.as_str()?.into());
             Some(Frame(node.to_owned(), reply))
         }
-        ("focus", _) => Some(Focus(id)),
+        ("focus", _) => Some(Focus(FocusName {
+            id,
+            scope: Vec::new(),
+        })),
         #[cfg(exact_field_commands)]
         ("blur", []) => Some(BlurField(id)),
         ("selectText", []) => Some(SelectText(id)),
@@ -249,10 +305,7 @@ fn element_command(name: &str, args: &[Value]) -> Option<PendingHostCommand> {
             ))
         }
         ("setRangeText", args) => Some(ReplaceText(id, replacement(args)?)),
-        ("format", [command, argument @ ..]) => {
-            let words = [command.as_str()?, optional_word(argument, "")?];
-            Some(Format(id, Box::new(words.map(str::to_owned))))
-        }
+        ("format", args) => Some(Format(id, format_words(args)?)),
         #[cfg(any(not(exact_core_product), exact_audio_reports, exact_media_seek))]
         ("fastSeek", [Value::Number(second)]) if second.is_finite() => {
             Some(SeekMedia(id, second.to_bits()))
@@ -264,15 +317,15 @@ fn element_command(name: &str, args: &[Value]) -> Option<PendingHostCommand> {
         )),
         #[cfg(any(not(exact_core_product), exact_video_picture))]
         ("requestPictureInPicture", []) => Some(FloatVideo(Some(id))),
-        ("scrollBy", [Value::Number(x), Value::Number(y)]) => {
-            let delta = [*x as f32, *y as f32];
-            delta
-                .iter()
-                .all(|v| v.is_finite())
-                .then(|| ScrollBy(id, delta.map(f32::to_bits)))
-        }
+        ("scrollBy", delta) => Some(ScrollBy(id, scroll_delta(delta)?)),
         _ => None,
     }
+}
+
+fn format_words(args: &[Value]) -> Option<Box<[String; 2]>> {
+    let (command, argument) = args.split_first()?;
+    let words = [command.as_str()?, optional_word(argument, "")?];
+    Some(Box::new(words.map(str::to_owned)))
 }
 
 fn optional_word<'a>(args: &'a [Value], default: &'a str) -> Option<&'a str> {
@@ -433,12 +486,15 @@ fn reveal<const DATA: bool, const SELECT: u32>(
                 _ => return None,
             };
             let smooth = matches!(position, RevealPosition::Align { smooth: true, .. });
-            let block = block.as_str().unwrap_or("start");
+            let align = [
+                block.as_str().unwrap_or("start"),
+                inline.as_str().unwrap_or("nearest"),
+            ];
             let (row, offset) = session
                 .reveal_row(
                     name.as_str()?,
                     key,
-                    block,
+                    align,
                     outer,
                     offset.as_number(),
                     smooth,
@@ -486,8 +542,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     Reveal(..) | RevealInsets(..) => cfg!(exact_list_reveals),
                     #[cfg(any(not(exact_core_product), exact_reveal_results))]
                     RevealTicket(..) => cfg!(exact_list_reveals),
+                    ScrollBy(..) => cfg!(exact_list_reveals),
                     #[cfg(exact_field_commands)]
-                    Focus(_) | Blur | BlurField(_) => true,
+                    Focus(_) | Blur | BlurField(_) | SelectText(_) | TextRange(..) => true,
                     _ => false,
                 }));
             }
@@ -503,7 +560,13 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     }
 
     /// Drain host commands in order (LLP 1258.001 D3).
-    pub(super) fn collect_host_commands(&mut self, origin: Option<exact_core::SlotId>) {
+    pub(super) fn collect_host_commands(
+        &mut self,
+        input: Option<(exact_core::SlotId, exact_plan::EventKind)>,
+    ) {
+        let origin = input.map(|(id, _)| id);
+        #[cfg(any(exact_show_picker, not(exact_core_product)))]
+        let mut activation = matches!(input, Some((_, exact_plan::EventKind::Press)));
         if const { SELECT & exact_core_plan::HOST_COMMANDS == 0 } {
             return;
         }
@@ -524,14 +587,19 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             #[cfg(all(exact_native, exact_document_commands))]
             name if exact_core_plan::document_command(name, n) => !authored,
             "setScheme" | "blur" => true,
-            // The test viewport handles field focus but cannot present a window or a selection.
+            // The test viewport moves the focus but cannot present a window or a selection.
             "focus" => n != 0 || !authored,
             "share" => NATIVE_SHARE,
             #[cfg(exact_mac_text_export)]
             "saveFile" => n == 4,
-            "selectText" | "setRangeText" | "format" => apple && !authored,
-            "setSelectionRange" => !authored && (appkit || (apple && n == 3)),
-            "scrollBy" => apple && Self::HOST_REVEALS && n == 3,
+            "selectText" => apple || authored || cfg!(exact_field_commands),
+            #[cfg(any(exact_show_picker, not(exact_core_product)))]
+            "showPicker" => n == 1,
+            "setRangeText" | "format" => apple && !authored,
+            "setSelectionRange" => {
+                !authored && (appkit || (apple && n == 3) || cfg!(exact_field_commands))
+            }
+            "scrollBy" => Self::HOST_REVEALS && (n == 3 || !apple),
             #[cfg(any(not(exact_core_product), exact_audio_reports, exact_media_seek))]
             "fastSeek" => (apple || cfg!(exact_media_seek)) && !authored && n == 2,
             #[cfg(exact_canvas_capture)]
@@ -604,6 +672,16 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 }
             }
             let command = match (name.as_str(), args.as_slice()) {
+                #[cfg(any(exact_show_picker, not(exact_core_product)))]
+                ("showPicker", [id]) => {
+                    let Some(id) = id.as_str().filter(|s| !s.is_empty()) else {
+                        continue;
+                    };
+                    if !core::mem::take(&mut activation) {
+                        continue;
+                    }
+                    ShowPicker(id.to_owned())
+                }
                 #[cfg(exact_motion_results)]
                 (name, [ticket, id]) if name.starts_with(exact_plan::MOTION_THEN) => {
                     let ticket = ticket.as_number().expect("the session's ticket") as u32;
@@ -687,7 +765,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     } else {
                         element_command(name, args)
                     };
-                    let Some(command) = command else { continue };
+                    let Some(mut command) = command else { continue };
+                    if let (Focus(field), Some(slot)) = (&mut command, origin) {
+                        field.scope = row_scope(session.core(), slot);
+                    }
                     command
                 }
             };
@@ -722,7 +803,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 false => Verdict::Accepted,
             });
         }
-        let now = self.prepare_input();
+        let now = self.prepare_input(Some(list));
         let session = self.session.as_mut().expect("mounted target");
         let (changed, reached) = session.move_selection(list, key, now)?;
         if let Some(row) = reached.filter(|_| changed.is_ok()) {
@@ -777,13 +858,23 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             }
             last = Some((slot, *position));
         }
-        if let (Some((slot, RevealPosition::Align { block, smooth, .. })), Some(session)) =
-            (last, self.session.as_mut())
+        if let (
+            Some((
+                slot,
+                RevealPosition::Align {
+                    block,
+                    inline,
+                    smooth,
+                },
+            )),
+            Some(session),
+        ) = (last, self.session.as_mut())
         {
-            let block = ["start", "center", "end", "nearest"][usize::from(block)];
+            let align = [block, inline]
+                .map(|edge| ["start", "center", "end", "nearest"][usize::from(edge)]);
             // If the list refuses the rows it needs there, the clip still moves and its report
             // asks for them again.
-            let _ = session.prepare_reveal(slot, block, smooth);
+            let _ = session.prepare_reveal(slot, align, smooth);
         }
     }
 
@@ -821,9 +912,44 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         rtl == Some(true)
     }
 
+    /// A picture carries only the mounted node and its generation. The host owns the pixels.
+    pub fn take_clipboard_items(&mut self, mut write: impl FnMut(Option<&str>, u32, u32)) {
+        if cfg!(all(exact_core_product, not(exact_copy_image))) {
+            return self.take_clipboard_writes(|text| write(Some(text), 0, 0));
+        }
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        let plan = &self.plan;
+        let image =
+            |name: &str| name == exact_core_plan::COPY_IMAGE && plan.module_named(name).is_none();
+        let copy = |name: &str| image(name) || exact_core_plan::clipboard_command(plan, name);
+        let targets = core::cell::OnceCell::new();
+        for (name, args) in session.drain_matching_commands(copy) {
+            if image(&name) {
+                let [value] = args.as_slice() else { continue };
+                let Some(id) = value.as_str().and_then(|s| s.strip_prefix('#')) else {
+                    continue;
+                };
+                let targets = targets.get_or_init(|| self.command_targets());
+                if let Some(target) = targets.get(id).filter(|t| t.unique) {
+                    if let Some(generation) = self.slot_generation(target.slot) {
+                        write(None, target.node, generation);
+                    }
+                }
+            } else if let Some(text) = crate::data::clipboard_text(plan, &name, &args) {
+                write(Some(text), 0, 0);
+            }
+        }
+    }
+
     // Keep the first mounted match that nothing covers: a screen or tab under the open one
     // stays mounted. A match is unique if no other one is as much in the open.
     pub(super) fn command_targets(&self) -> BTreeMap<String, CommandTarget> {
+        self.targets_in_scope(&[])
+    }
+
+    pub(super) fn targets_in_scope(&self, scope: &[String]) -> BTreeMap<String, CommandTarget> {
         let mut targets = BTreeMap::<_, CommandTarget>::new();
         let Some(session) = &self.session else {
             return targets;
@@ -835,18 +961,48 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             let id = row.properties.owned(StringProperty::Id).ok()??;
             let node = numbers.held(slot).or_else(|| reader.number(slot))?;
             let unique = true;
-            Some((id, CommandTarget { node, slot, unique }))
+            let depth = if scope.is_empty() {
+                0
+            } else {
+                let path = exact_core_plan::native_tables::invocation_scope(session.core(), slot);
+                path.into_iter()
+                    .zip(scope)
+                    .take_while(|(a, b)| *a == b.as_str())
+                    .count()
+            };
+            Some((id, CommandTarget { node, slot, unique }, depth))
         };
         let mut mounted: Vec<_> = self.mounted_slots(&reader).filter_map(target).collect();
         let covered = |target: &CommandTarget| self.view.scene.snapshot().inert(target.node);
-        mounted.small_sort_by_key(|(_, target)| covered(target));
-        for (id, target) in mounted {
+        mounted
+            .small_sort_by_key(|(_, target, depth)| (covered(target), core::cmp::Reverse(*depth)));
+        for (id, target, _) in mounted {
             let entry = targets.entry(id);
             entry
                 .and_modify(|t| t.unique &= covered(t) != covered(&target))
                 .or_insert(target);
         }
         targets
+    }
+
+    /// The mounted scrollers of the scene that are `scroll document`, in the order of the page.
+    #[cfg(any(exact_page_scroll, not(exact_core_product)))]
+    pub fn document_scrollers(&self) -> Vec<u32> {
+        let Some(session) = &self.session else {
+            return Vec::new();
+        };
+        let (reader, scene) = (session.reader(), self.view.scene.snapshot());
+        self.mounted_slots(&reader)
+            .filter_map(|slot| {
+                let node = self
+                    .view
+                    .numbers
+                    .held(slot)
+                    .or_else(|| reader.number(slot))?;
+                let scrolls = scene.item(node)?.node.flags & exact_scene::flag::SCROLLS != 0;
+                (scrolls && session.scrolls_document(slot)).then_some(node)
+            })
+            .collect()
     }
 
     /// The id of a mounted element, for a host that keeps it beside its own copy of the element.
@@ -912,7 +1068,11 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             let target = |id: &str| targets.get_or_init(|| self.command_targets()).get(id);
             let node = |id: &str| target(id).map(|t| t.node);
             let command = match cmd {
-                Focus(id) => node(&id).map(Focus),
+                Focus(field) if field.scope.is_empty() => node(&field.id).map(Focus),
+                Focus(field) => self
+                    .targets_in_scope(&field.scope)
+                    .get(&field.id)
+                    .map(|t| Focus(t.node)),
                 #[cfg(all(exact_native, any(exact_android_frames, exact_document_commands)))]
                 Frame(id, command) => match &command {
                     #[cfg(exact_android_frames)]
@@ -926,6 +1086,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 #[cfg(exact_field_commands)]
                 BlurField(id) => node(&id).map(BlurField),
                 SelectText(id) => node(&id).map(SelectText),
+                #[cfg(any(exact_show_picker, not(exact_core_product)))]
+                ShowPicker(id) => node(&id).map(ShowPicker),
                 RemoveAllRanges => Some(RemoveAllRanges),
                 TextRange(id, mut range) => {
                     let scene = self.view.scene.snapshot();
@@ -942,6 +1104,17 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 CommitRange(commit) => Some(CommitRange(commit)),
                 ReplaceText(id, edit) => node(&id).map(|n| ReplaceText(n, edit)),
                 Format(id, words) => node(&id).map(|n| Format(n, words)),
+                #[cfg(any(exact_page_scroll, not(exact_core_product)))]
+                ScrollBy(id, delta) if id.is_empty() => {
+                    let scene = self.view.scene.snapshot();
+                    let mut pages = self.document_scrollers().into_iter();
+                    let page = pages.rfind(|&n| !scene.inert(n));
+                    #[cfg(any(test, exact_names_issuers, exact_android_diagnostics))]
+                    if page.is_none() {
+                        self.log.no_page = true;
+                    }
+                    page.map(|n| ScrollBy(n, delta))
+                }
                 ScrollBy(id, delta) => node(&id).map(|n| ScrollBy(n, delta)),
                 #[cfg(any(not(exact_core_product), exact_audio_reports, exact_media_seek))]
                 SeekMedia(id, second) => node(&id).map(|n| SeekMedia(n, second)),

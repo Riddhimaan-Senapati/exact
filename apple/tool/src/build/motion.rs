@@ -38,12 +38,24 @@ pub(super) fn emit_effect_hooks(out: &mut String, hooks: &SwiftHooks) {
 "#];
         hooks.refresh => [super::swift_link::REFRESH_HOOKS];
         hooks.motion => [MOTION_HOOKS];
+        hooks.motion && !hooks.shared_press => [r#"enum SharedPress {
+  static func follows(_: ExactScenePressFeedback) -> Bool { false }
+  static func trackingRow(_: UInt32, _: Snapshot) -> ExactScenePressFeedback? { nil }
+  static func refresh(_: MotionHost, on _: SessionView, animated _: Bool) {}
+}
+"#];
         hooks.motion && !hooks.scroll_timelines => [r#"struct ScrollTimelines {
   func update(_: UInt32, _: MotionTimeline?, _: [MotionAnimSpec]) -> Bool { false }
   func drives(_: UInt32) -> Bool { false }
   func remove(_: UInt32) {}
   func detach() {}
   func sync(_: MotionHost, _: SessionView) {}
+}
+"#];
+        hooks.scroll_timelines && !hooks.view_timelines => [r#"enum ViewTimeline {
+  init?(_: UInt32, _: UInt32, _: SessionView, _: Snapshot) { return nil }
+  var source: UInt32 { switch self {} }
+  func travel(_: CGRect, _: CGSize) -> (Double, Double) { switch self {} }
 }
 "#];
         hooks.scroll_timelines && !hooks.row_recycle => [r#"extension SessionView {
@@ -74,6 +86,37 @@ pub(super) fn emit_effect_hooks(out: &mut String, hooks: &SwiftHooks) {
             "@inline(__always) func gestureMotionVisual(_: SessionView?, _: UInt64, _: ExactGestureBridge.Sample) -> (CATransform3D, CGFloat)? { nil }\n"
         ];
     }
+}
+
+/// A closed choice can switch between a named timeline, a view and the clock.
+pub(super) fn timelines(plan: &exact_plan::Plan) -> (bool, bool) {
+    use exact_core_plan::{binding_closed_values, paint::Timeline, BindingKey, Declaration};
+    use exact_scene::motion::{VIEW_X, VIEW_Y};
+    let (mut named, mut view) = (false, false);
+    for b in plan
+        .bindings
+        .iter()
+        .filter(|b| b.is_style(exact_schema::StyleId::AnimationTimeline))
+    {
+        let known = binding_closed_values(plan, &b, |value| {
+            let declaration = exact_core_link::parse_style(plan, &b, &value)?;
+            for mode in declaration.in_modes() {
+                let Declaration::Timeline(Timeline::Consumer(id)) = mode else {
+                    continue;
+                };
+                match *id {
+                    VIEW_X | VIEW_Y => view = true,
+                    0 => (),
+                    _ => named = true,
+                }
+            }
+            Some(())
+        });
+        if known.is_none() {
+            return (true, true);
+        }
+    }
+    (named, view)
 }
 
 /// One element can play an entry animation and paint an outer shadow. An exit

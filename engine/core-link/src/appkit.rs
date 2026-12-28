@@ -64,7 +64,8 @@ fn closed_factors(plan: &Plan, binding: &BindingsRow, mut read: impl FnMut([f32;
     .is_some()
 }
 
-fn all_stops(
+/// Whether every keyframe that the binding can select passes `accepts`.
+pub(crate) fn all_stops(
     plan: &Plan,
     binding: &BindingsRow,
     accepts: impl Fn(&exact_core_plan::paint::AnimStop) -> bool,
@@ -81,7 +82,7 @@ fn all_stops(
     if let Some(value) = exact_core_plan::literal_value(plan, binding) {
         return parse(plan, binding, &value).as_ref().is_some_and(supported);
     }
-    exact_core_plan::guarded_forms::<{ exact_core_plan::GUARD_CALLS }>(plan, binding, parse)
+    exact_core_plan::guarded_forms::<{ crate::STYLE_CHOICES }>(plan, binding, parse)
         .is_some_and(|forms| forms.iter().all(|(_, d)| supported(d)))
 }
 
@@ -154,7 +155,9 @@ pub fn appkit_presenter_refusals(plan: &Plan, is_origin: bool) -> (Vec<Presenter
             "set `controls=false` or remove `controls` in a macOS Origin app",
         );
         let file_target = |b: BindingsRow| {
-            b.is_prop(PropId::DropAccept) && b.direct_text(plan) == Some("x-exact/file")
+            b.is_prop(PropId::DropAccept)
+                && b.direct_text(plan)
+                    .is_some_and(exact_core_plan::file_drop_filter)
         };
         report(
             (0..)
@@ -164,13 +167,26 @@ pub fn appkit_presenter_refusals(plan: &Plan, is_origin: bool) -> (Vec<Presenter
                 .collect(),
             "host.macos.file-drops",
             "A macOS Origin app cannot receive files that a person drags from Finder.",
-            "Remove `dropAccept=\"x-exact/file\"`, or receive the files in an app without a collection.",
+            "Remove the file drop target or receive files in an app without an Origin collection.",
         );
     }
     let mut wheels = BTreeSet::new();
     let mut menus = BTreeSet::new();
     let mut submits = BTreeSet::new();
+    let mut one_way = BTreeSet::new();
     for (index, node) in (0..).zip(plan.nodes.iter()) {
+        // A mouse drag scrolls nothing, so the value counts only for a `pan` and on a surface.
+        let canvas = node.node_type == NodeType::Canvas as u8;
+        let pans = (node.handlers.iter()).any(|id| plan.handler(id).event == EventKind::Pan);
+        one_way.extend(node.bindings.iter().filter_map(|id| {
+            let binding = plan.binding(id);
+            let action = binding
+                .direct_text(plan)
+                .filter(|_| binding.is_style(StyleId::TouchAction) && (canvas || pans))?;
+            let open = exact_core_plan::presentation::open_pans(action)?;
+            let obeyed = matches!(action, "pan-x" | "pan-y") || open == 15 && !canvas;
+            (!obeyed).then_some(AdmissionSite::Binding(id))
+        }));
         for id in node.handlers.iter() {
             let handler = plan.handler(id);
             let site = AdmissionSite::Handler(exact_plan::NodesId(index), id);
@@ -192,6 +208,12 @@ pub fn appkit_presenter_refusals(plan: &Plan, is_origin: bool) -> (Vec<Presenter
             }
         }
     }
+    report(
+        one_way,
+        "host.macos.touch-action",
+        "macOS does not obey this `touch-action` on an element with `pan` or on a `canvas`.",
+        "Use \"auto\", \"none\", \"pan-x\" or \"pan-y\" there. Other elements can keep the value, because a mouse drag does not scroll the page.",
+    );
     report(
         submits,
         "host.macos.field-submit",

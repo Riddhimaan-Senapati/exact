@@ -138,6 +138,7 @@ pub fn uikit_node_style<'p, 'plan>(
             // Only an anchored panel can prefer a side. UIKit places menus itself.
             || (id == StyleId::PositionArea as u32 && anchored(site))
             || presented
+            || (id == StyleId::Resize as u32 && exact_core_plan::editor_sizing(plan, &node, binding))
             || presentation::scale_origin(plan, &node, binding)
             || exact_scene::uikit_style(id).is_some_and(|r| r.1)
             || row_default(mounts, &node, binding, glyph_conflict)
@@ -191,6 +192,7 @@ fn row_default(mounts: &Mounts, node: &NodesRow, b: &BindingsRow, glyph_conflict
             && exact_core_plan::theme_fixed_literal(plan, value).is_none()
     };
     match (StyleId::from_bit(u32::from(b.id)), b.written) {
+        (Some(StyleId::TextWrapStyle), _) => exact_core_plan::tier1_text_wrap(value),
         (Some(StyleId::OverflowWrap), written) => match value {
             // A run cannot restore the minimum width of a paragraph that breaks anywhere.
             "break-word" => {

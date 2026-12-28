@@ -21,12 +21,19 @@ BUNDLETOOL = "a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29"
 LIB = "lib/arm64-v8a/libexact_android.so"
 UPDATES = "lib/arm64-v8a/libexact_delivery.so"
 SURFACE = "lib/arm64-v8a/libexact_surface.so"
+WIDGET = "lib/arm64-v8a/libexact_widget.so"
 SERVICES = "root/META-INF/services/"
 MODULE = r"lib/arm64-v8a/(libexact_module_[a-z0-9_]+)\.so"
 ANDROID = "{http://schemas.android.com/apk/res/android}"
 DOMAINS = "com.apple.developer.associated-domains"
 APP_GROUPS = "com.apple.security.application-groups"
 APPLE_SIGN_IN = "com.apple.developer.applesignin"
+MEMORY = {
+    "extendedVirtualAddressing": ("com.apple.developer.kernel.extended-virtual-addressing",
+                                  "Extended Virtual Addressing"),
+    "increasedMemoryLimit": ("com.apple.developer.kernel.increased-memory-limit",
+                             "Increased Memory Limit"),
+}
 MAIL_CLIENT = "com.apple.developer.mail-client"
 HEALTH = "com.apple.developer.healthkit"
 HEALTH_BACKGROUND = HEALTH + ".background-delivery"
@@ -156,6 +163,13 @@ def android_surfaces(app):
     check(not (surfaces and config.get("worlds")),
           "Android draws worlds or surfaces. Keep one of them in app.json.")
     return bool(surfaces)
+
+
+def android_widgets(app):
+    """Whether the app has the library of the home screen. An APK with signed updates leaves it out."""
+    widgets = json.loads((app / "app.json").read_bytes()).get("widgets") or []
+    return not takes_updates(app) and any(
+        family.startswith("system") for widget in widgets for family in widget.get("families", []))
 
 
 def draws(meta):
@@ -291,9 +305,9 @@ def check_debug_metadata(source, metadata):
           and functions(original) == functions(extracted), "native debug metadata mismatch")
 
 
-def android_libraries(drawn, updates, names=()):
+def android_libraries(drawn, updates, widgets, names=()):
     """Each module in Rust has a library of its own, which `names` can hold."""
-    optional = [("surface", SURFACE, drawn), ("updates", UPDATES, updates)]
+    optional = [("surface", SURFACE, drawn), ("updates", UPDATES, updates), ("widgets", WIDGET, widgets)]
     modules = [re.fullmatch(MODULE, name) for name in sorted(names)]
     return ({"native": LIB} | {key: lib for key, lib, used in optional if used}
             | {module[1]: module[0] for module in modules if module})
@@ -301,7 +315,7 @@ def android_libraries(drawn, updates, names=()):
 
 def product_libraries(meta):
     names = [f"lib/arm64-v8a/{key}.so" for key in meta]
-    return android_libraries(draws(meta), "updates" in meta, names)
+    return android_libraries(draws(meta), "updates" in meta, "widgets" in meta, names)
 
 
 def symbol_path(lib):
@@ -340,7 +354,8 @@ def archive_libraries(base, names):
 def android_input(root, world, drawn):
     base = root / "base.zip"
     names = members(base)
-    libraries = android_libraries(drawn, "assets/delivery.json" in names, names)
+    widgets = any(re.fullmatch(r"assets/widgets/[0-9a-f]+\.plan", name) for name in names)
+    libraries = android_libraries(drawn, "assets/delivery.json" in names, widgets, names)
     required = {"manifest/AndroidManifest.xml", "resources.pb", "assets/app.plan", "dex/classes.dex",
                 *libraries.values()}
     if world:
@@ -392,14 +407,17 @@ def check_updates(base, own):
     with ZipFile(base) as z:
         packaged = json.loads(z.read("assets/delivery.json"))
         embedded = json.loads(z.read("assets/delivery-assets.json"))
-        names = [n for n in ("app.plan", "app.ibc", "vectors.bin") if "assets/" + n in z.namelist()]
-        files = {n: z.read("assets/" + n) for n in names}
+        names = ("app.plan", "app.ibc", "vectors.bin", "app.collection")
+        files = {n: z.read("assets/" + n) for n in names if "assets/" + n in z.namelist()}
     digests = {n: {"sha256": list(hashlib.sha256(d).digest()), "bytes": len(d)} for n, d in files.items()}
     check(embedded == digests, "delivery-assets.json does not name the bundle's plan files")
     # The build writes these two. It also writes the defaults of the fields that the app leaves out.
     linked, built = "linked_capabilities", "embedded_bundle_id"
     plan = {"host.android.v1.plan:" + ("" if n == "app.plan" else n + "#") + digest(d) for n, d in files.items()}
-    check({"host.android.v1", *plan, *own.get(linked, [])} <= set(packaged.get(linked, [])),
+    features = set(packaged.get(linked, []))
+    check(("host.android.v1.collection" in features) == ("app.collection" in files),
+          "Rebuild the bundle. The collection feature in delivery.json must match app.collection.")
+    check({"host.android.v1", *plan, *own.get(linked, [])} <= features,
           "the bundle's delivery.json does not list the app's host features and plan files")
     check(re.fullmatch("[0-9a-f]{64}", str(packaged.get(built))), "the bundle's delivery.json does not name its build")
     check(str(packaged.get("origin")).startswith("https://"), "the bundle takes updates without https")
@@ -458,7 +476,7 @@ def android_product(root, meta):
     reject_extra_files(files - required - set(debug.values()) - {"symbols/mapping.txt"})
     check("-" not in meta["id"], "invalid Android application ID")
     measured = android_input(root, meta.get("world"), draws(meta))
-    claimed = {key: meta[key] for key in {"plan", "surface", "updates", *libraries} if key in meta}
+    claimed = {key: meta[key] for key in {"plan", "surface", "updates", "widgets", *libraries} if key in meta}
     check(claimed == measured, "worker plan or native mismatch")
     if "updates" in meta:
         check_updates(root / "base.zip", meta["delivery"])
@@ -656,6 +674,11 @@ def profile_grants(profile, meta):
               f"The profile lacks {MAIL_CLIENT}, which Apple grants on request. Ask Apple for the "
               "default mail app entitlement for the App ID, add it to the distribution profile and "
               "regenerate the profile, or remove host.ios.mailClient.")
+    for field, (key, capability) in MEMORY.items():
+        if meta.get(field):
+            check(permissions.get(key) is True,
+                  f"The profile lacks {key}. Enable {capability} for the App ID and regenerate "
+                  f"the distribution profile, or remove host.ios.{field}.")
     requested = signed_groups(meta, team)
     if requested:
         groups = permissions.get(KEYCHAIN)
@@ -675,6 +698,9 @@ def profile_grants(profile, meta):
         grants[APP_GROUPS] = app_groups
     if meta.get("mail_client"):
         grants[MAIL_CLIENT] = True
+    for field, (key, _) in MEMORY.items():
+        if meta.get(field):
+            grants[key] = True
     if meta.get("push"):
         check(permissions.get("aps-environment") == "production",
               "push requires a production aps-environment in the distribution profile")
@@ -786,6 +812,9 @@ def distribution(app, meta):
           f"Rebuild the archive with every group in host.ios.appGroups in {APP_GROUPS}.")
     check(not meta.get("mail_client") or ent.get(MAIL_CLIENT) is True,
           f"Rebuild the archive with {MAIL_CLIENT} as requested in host.ios.mailClient.")
+    for field, (key, _) in MEMORY.items():
+        check(not meta.get(field) or ent.get(key) is True,
+              f"Rebuild the archive with {key} as requested in host.ios.{field}.")
     if allowed is not None or meta.get(KEYCHAIN):
         check(ent.get(KEYCHAIN, []) == signed_groups(meta, team),
               f"Rebuild with the approved {KEYCHAIN} entitlement.")
@@ -1036,6 +1065,8 @@ def approve(app, root, approval, platform, version, build):
             fields.update({"world" if world else "surfaces", "surface"})
         if takes_updates(app):
             fields.add("updates")
+        if android_widgets(app):
+            fields.add("widgets")
         # The app itself says whether it has the other libraries.
         fields.update(key for key in product_libraries(meta) if key.startswith("libexact_module_"))
     check(set(meta) == fields and re.fullmatch(r"[0-9a-f]{40}", meta["compiler"])
@@ -1066,6 +1097,11 @@ def approve(app, root, approval, platform, version, build):
               "Set host.ios.appGroups to distinct names like group.org.example.shared.")
         if app_groups:
             meta["app_groups"] = app_groups
+        for field in MEMORY:
+            enabled = ios.get(field, False)
+            check(isinstance(enabled, bool), f"Set host.ios.{field} to true or false.")
+            if enabled:
+                meta[field] = True
         mail_client = ios.get("mailClient", False)
         check(isinstance(mail_client, bool), "Set host.ios.mailClient to true or false.")
         if mail_client:

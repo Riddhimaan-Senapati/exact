@@ -48,6 +48,7 @@ final class Snapshot {
   var presenterLive = true
   var generation: UInt32 = 1
   var fieldGeneration: UInt32 = 1
+  var scopeGeneration: UInt32 = 1
   var scope: UInt32?
   var toolbar: UInt32?
   var wrapped = false
@@ -71,7 +72,7 @@ final class Snapshot {
   }
   func node(_ id: UInt32) -> ExactContentOwnerId? {
     ExactContentOwnerId(
-      node: id, generation: id == 12 ? fieldGeneration : generation,
+      node: id, generation: id == 12 ? fieldGeneration : id == 13 ? scopeGeneration : generation,
       flags: SceneFlag.editable
         | (searchFlags & 2 == 0 && id != unavailable ? 0 : SceneFlag.disabled)
         | (id == closed ? SceneFlag.authoredInert : 0))
@@ -116,6 +117,7 @@ final class SceneContent: UIView {}
 
 final class SessionView: UIView {
   func scheduleOwnerReport(_ view: SceneContent) { preconditionFailure("unexpected route") }
+  var unbound = false
   var editable = true
   var fieldValues = [UInt32: String]()
   var edits = [String]()
@@ -270,7 +272,7 @@ extension SessionView: UITextFieldDelegate {
   func observe(_ field: UITextField) { selectionSource = field }
   func edit(_ field: UITextField) {
     edits.append(field.text ?? "")
-    fieldValues[UInt32(field.tag)] = field.text
+    if !unbound { fieldValues[UInt32(field.tag)] = field.text }
   }
   @discardableResult
   func nativeInput(_ id: UInt32, _ input: Input, request: UInt64 = 0, value: String = "") -> Bool {
@@ -402,10 +404,11 @@ func checkSearchClear() {
   }
   scene.allowed = false
   delta(11)
-  precondition(!scope.isEnabled, "inert action")
+  precondition(scope.isEnabled && !scope.isUserInteractionEnabled, "inert action")
+  precondition(!scope.accessibilityActivate(), "VoiceOver activated a covered action")
   scene.allowed = true
   delta(11)
-  precondition(scope.isEnabled, "re-enabled action")
+  precondition(scope.isEnabled && scope.isUserInteractionEnabled, "uncovered action")
   for all in [true, false] {
     field.text = ""
     field.setMarkedText("かな", selectedRange: NSRange(location: 2, length: 0))
@@ -436,11 +439,18 @@ func checkSearchClear() {
     for (flags, activation) in [
       (1 << 15, UISearchController.ScopeBarActivation.manual), (0, .onSearchActivation),
     ] {
-      scene.scope = nil
-      refresh()
+      bar.selectedScopeButtonIndex = 1
+      events.searchBar?(bar, selectedScopeButtonIndexDidChange: 1)
+      precondition(host.choices == ["all"])
+      host.choices.removeAll()
+      scene.selected = "current"
+      bar.showsScopeBar = true
+      scene.scopeGeneration += 1
       scene.scope = 2048 | 1024 | UInt32(flags)
       refresh()
+      precondition(bar.selectedScopeButtonIndex == 0 && host.choices.isEmpty)
       precondition(controller.scopeBarActivation == activation, "requested activation")
+      if activation == .manual { precondition(!bar.showsScopeBar) }
       controller.delegate?.willPresentSearchController?(controller)
       let opened: UISearchController.ScopeBarActivation =
         flags == 0 ? .onSearchActivation : .onTextEntry
@@ -590,11 +600,16 @@ func checkSearchClear() {
   precondition(
     host.edits == ["e", ""] && host.cancellations == 0 && field.text == "",
     "the sidebar clear button became a cancellable close")
-  enter("a")
+  host.unbound = true
+  host.fieldValues.removeAll()
+  enter("とう")
+  field.text = "東京"
+  precondition(completeSearchSuggestion(field))
   dismiss()
   precondition(
-    host.cancellations == 1 && field.text == "a" && host.edits.last == "a",
+    host.cancellations == 1 && field.text == "東京" && host.edits.suffix(2) == ["とう", "東京"],
     "a separate Cancel lost the retained query")
+  host.unbound = false
   precondition(field.delegate?.textFieldShouldClear?(field) != false)
   enter("")
   enter("next")

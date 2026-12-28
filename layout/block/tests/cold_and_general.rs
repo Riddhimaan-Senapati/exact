@@ -3,6 +3,8 @@
 use exact_layout::*;
 use std::rc::Rc;
 
+#[path = "cold_and_general/asked_again.rs"]
+mod asked_again;
 #[path = "cold_and_general/baseline_rows.rs"]
 mod baseline_rows;
 #[path = "cold_and_general/block_items.rs"]
@@ -13,6 +15,12 @@ mod calculations;
 mod captions;
 #[path = "cold_and_general/column_items.rs"]
 mod column_items;
+#[path = "cold_and_general/content_columns.rs"]
+mod content_columns;
+#[path = "cold_and_general/empty_containers.rs"]
+mod empty_containers;
+#[path = "cold_and_general/fitted_boxes.rs"]
+mod fitted_boxes;
 #[path = "cold_and_general/flex_bases.rs"]
 mod flex_bases;
 #[path = "cold_and_general/flex_order.rs"]
@@ -29,6 +37,8 @@ mod image_widths;
 mod implicit_column;
 #[path = "cold_and_general/kept_heights.rs"]
 mod kept_heights;
+#[path = "cold_and_general/key_rows.rs"]
+mod key_rows;
 #[path = "cold_and_general/keyword_heights.rs"]
 mod keyword_heights;
 #[path = "cold_and_general/keyword_widths.rs"]
@@ -39,6 +49,8 @@ mod lane_items;
 mod lanes;
 #[path = "cold_and_general/nests.rs"]
 mod nests;
+#[path = "cold_and_general/photo_grids.rs"]
+mod photo_grids;
 #[path = "cold_and_general/positioned.rs"]
 mod positioned;
 #[path = "cold_and_general/ratios.rs"]

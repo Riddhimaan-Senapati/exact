@@ -22,7 +22,9 @@ exact-js-ts-build = { path = "../../js/ts-build" }
 exact-grants = { path = "../../grants" }
 exact-js-ibex = { path = "../../js/ibex" }
 exact-pkg-notifications = { path = "../../modules/packages/notifications" }
+exact-pkg-sign-in = { path = "../../modules/packages/sign-in" }
 exact-pkg-passkeys = { path = "../../modules/packages/passkeys" }
+exact-pkg-photos = { path = "../../modules/packages/photos" }
 exact-pkg-media = { path = "../../modules/packages/media" }
 exact-pkg-clipboard = { path = "../../modules/packages/clipboard" }
 exact-pkg-webview = { path = "../../modules/packages/webview" }
@@ -65,6 +67,7 @@ toml = "1"
 rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
+exact-toolchain = { path = "../../toolchain" }
 base64 = "0.23"
 sha1 = "0.10"
 exact-core = { path = "../../engine/core" }

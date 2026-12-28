@@ -35,6 +35,26 @@ pub fn files(name: &str) -> Result<Vec<(String, String)>, String> {
             ("android/Audio.kt".into(), include_str!("install/audio/Audio.kt").into()),
             ("web/index.mjs".into(), include_str!("install/audio/index.mjs").into()),
         ],
+        "gallery" => vec![
+            ("module.contract".into(), include_str!("install/gallery/module.contract").into()),
+            ("ios/Provider.swift".into(), include_str!("install/gallery/Provider.swift").into()),
+            ("android/Gallery.kt".into(), include_str!("install/gallery/Gallery.kt").into()),
+        ],
+        "scenes" => vec![
+            ("module.contract".into(), include_str!("install/scenes/module.contract").into()),
+            ("ios/Provider.swift".into(), include_str!("install/scenes/Provider.swift").into()),
+        ],
+        "gamepad" => vec![
+            ("module.contract".into(), include_str!("install/gamepad/module.contract").into()),
+            ("apple/Provider.swift".into(), concat!(
+                include_str!("../../../../apple/keyboard/PadInputs.swift"),
+                include_str!("install/gamepad/Provider.swift")
+            ).into()),
+            ("web/index.mjs".into(), concat!(
+                include_str!("../../../../web/src/pad-names.js"),
+                include_str!("install/gamepad/index.mjs")
+            ).into()),
+        ],
         "midi" => vec![
             ("module.contract".into(), include_str!("install/midi/module.contract").into()),
             ("ios/Provider.swift".into(), include_str!("install/midi/Provider.swift").into()),
@@ -62,7 +82,18 @@ pub fn files(name: &str) -> Result<Vec<(String, String)>, String> {
             ));
             files
         }
+        "window-resize" => apple!("window-resize"),
         "contacts" => apple!("contacts"),
+        "desktop-accessibility" => vec![
+            (
+                "module.contract".into(),
+                include_str!("install/desktop-accessibility/module.contract").into(),
+            ),
+            (
+                "macos/Provider.swift".into(),
+                include_str!("install/desktop-accessibility/Provider.swift").into(),
+            ),
+        ],
         "desktop-window" => vec![
             (
                 "module.contract".into(),
@@ -146,10 +177,15 @@ pub fn files(name: &str) -> Result<Vec<(String, String)>, String> {
         }
         "camera" => {
             let mut files = apple!("camera");
-            files.push((
-                "web/index.mjs".into(),
-                include_str!("install/camera/index.mjs").into(),
-            ));
+            files.extend([
+                ("apple/Preview.swift".into(), include_str!("install/camera/Preview.swift").into()),
+                ("apple/Capture.swift".into(), include_str!("install/camera/Capture.swift").into()),
+                ("android/Camera.kt".into(), include_str!("install/camera/Camera.kt").into()),
+                ("android/Preview.kt".into(), include_str!("install/camera/Preview.kt").into()),
+                ("android/Capture.kt".into(), include_str!("install/camera/Capture.kt").into()),
+                ("android/AndroidManifest.xml".into(), include_str!("install/camera/AndroidManifest.xml").into()),
+                ("web/index.mjs".into(), include_str!("install/camera/index.mjs").into()),
+            ]);
             files
         }
         "window-capture" => vec![
@@ -171,7 +207,7 @@ pub fn files(name: &str) -> Result<Vec<(String, String)>, String> {
         ],
         _ => {
             return Err(
-                "Choose audio, camera, contacts, desktop-window, documents, global-shortcuts, group-storage, maps, microphone, midi, process, reading-text, reminders, scanner, screen-capture, speech, speech-synthesis, storage or window-capture."
+                "Choose audio, camera, contacts, desktop-accessibility, desktop-window, documents, gallery, gamepad, global-shortcuts, group-storage, maps, microphone, midi, process, reading-text, reminders, scanner, scenes, screen-capture, speech, speech-synthesis, storage, window-capture or window-resize."
                     .into(),
             )
         }
@@ -184,6 +220,7 @@ pub fn starter(name: &str) -> Vec<(String, String)> {
     let swift = format!(
         r#"import ExactAppModules
 import struct ExactModules.CallContext
+import enum ExactModules.ModuleCallError
 
 final class {class}Module: ExactModule {{
     func read(context: CallContext, args: Local{class}_ReadArgs) async throws -> String {{
@@ -221,7 +258,16 @@ suspend fun read(context: ExactModuleContext): String = "ready"
 
 pub(super) fn group_id(grant: &str) -> Option<&str> {
     let id = grant.strip_prefix("group:")?.strip_suffix('/')?;
-    let mut parts = id.strip_prefix("group.")?.split('.');
+    let (prefix, suffix) = id.split_once('.')?;
+    if prefix != "group"
+        && !(prefix.len() == 10
+            && prefix
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()))
+    {
+        return None;
+    }
+    let mut parts = suffix.split('.');
     parts
         .all(|part| {
             !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
@@ -239,6 +285,14 @@ pub fn group_files(manifest: &serde_json::Value) -> Result<Vec<(String, String)>
         return Err("Add one App Group root to app.json grants, for example \"group:group.org.example.shared/\".".into());
     };
     Ok([
+        (
+            "macos/Provider.swift",
+            include_str!("install/group-storage/Provider.swift"),
+        ),
+        (
+            "macos/Files.swift",
+            include_str!("install/group-storage/Files.swift"),
+        ),
         (
             "module.contract",
             include_str!("install/group-storage/module.contract"),

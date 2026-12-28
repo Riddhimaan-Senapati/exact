@@ -46,8 +46,14 @@ pub(crate) struct Options {
     pub(crate) client_shell: bool,
     /// The document of an embedded app stands for all of its routes.
     pub(crate) embedded: bool,
+    /// The app is a part of another page, which can make the element around it inert.
+    pub(crate) hosted: bool,
     pub(crate) sheets: std::collections::BTreeSet<String>,
+    /// The page carries the script that captures a page change, for any of the three below.
     pub(crate) slide: bool,
+    pub(crate) page_slide: bool,
+    pub(crate) page_fade: bool,
+    pub(crate) page_motion: bool,
     preserve_query_order: bool,
     pub(crate) reserve_literals: bool,
     pub(crate) stack_hash: bool,
@@ -64,18 +70,19 @@ pub(crate) fn read_options(plan: &mut Plan, manifest: &Json) -> Result<(), Strin
     plan.facts.route_options.preserve_query_order = opts["preserve_query_order"] == true;
     plan.facts.route_options.client_shell = opts["client_shell"] == true;
     plan.facts.route_options.slide = opts["transition"] == "slide";
+    plan.facts.route_options.page_fade = opts["transition"] == "fade";
     if plan.facts.route_options.client_shell && plan.router.is_none() {
         return Err("web_routes.client_shell requires a router at /".into());
     }
     plan.facts.route_options.separate = contract::separate_routes(manifest, plan)?;
     let shared = exact_core_route::check_open_patterns(plan) == Ok(true);
     let plain = plan.route_params.is_empty() && plan.redirects.is_empty();
-    plan.facts.route_options.reserve_literals =
-        shared || plain && opts["reserved_literals"] == true;
-    if shared {
-        if let Some(why) = contract::shared_urls_refusal(plan) {
-            return Err(why.into());
-        }
+    let admits = |r: &str, s: &str, v: &str| exact_core_route::capture_admits(plan, r, s, v);
+    plan.facts.route_options.reserve_literals = shared
+        || plain && opts["reserved_literals"] == true
+        || contract_types::routes::shares_pages(&exact_core_route::route_table(plan), admits);
+    if let Some(why) = (shared.then(|| contract::shared_urls_refusal(plan))).flatten() {
+        return Err(why.into());
     }
     if let Some(names) = opts["numbered_queries"].as_array() {
         for name in names {

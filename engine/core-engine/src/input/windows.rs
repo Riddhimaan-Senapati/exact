@@ -98,7 +98,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         }
     }
 
-    fn collect_surface_messages(&mut self) {
+    /// Keep two-argument canvas posts before a display drains the commands of a companion action.
+    pub fn collect_surface_messages(&mut self) {
         let Some(session) = self
             .session
             .as_mut()
@@ -131,5 +132,31 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         }
         #[cfg(all(exact_native, not(exact_core_no_std)))]
         self.collect_dialog_commands();
+    }
+}
+
+impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
+    CoreEngine<DATA, EDITS, ROUTES, SELECT>
+{
+    /// The standalone app binds both indices from the same immutable plan.
+    pub fn local_tool(&mut self, action: u32, result: u32, input: &str) -> Option<f64> {
+        self.drain();
+        let session = self.session.as_mut()?;
+        let result = exact_plan::DerivesId(result);
+        if !matches!(session.derive(result), Some(Value::Number(_))) {
+            return None;
+        }
+        // A pending press still owns its view commands (LLP 1111 D4a).
+        let prior = session.drain_commands();
+        let called = session.action(exact_plan::ActionsId(action), &[Value::str(input)]);
+        session.drain_matching_commands(|name| exact_plan::TOOL_SKIPS.contains(&name));
+        session.restore_commands(prior);
+        called.ok()?;
+        let Some(Value::Number(value)) = session.derive(result).cloned() else {
+            return None;
+        };
+        let windows = self.project_window(false, false);
+        self.apply_changes(windows);
+        Some(value)
     }
 }
