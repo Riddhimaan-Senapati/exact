@@ -178,9 +178,6 @@ struct Job {
     key: u64,
     queued: bool,
     superseded: bool,
-    /// The number that the status item shows once the call has succeeded.
-    #[cfg(feature = "notifications")]
-    badge: Option<(u32, futures_channel::mpsc::UnboundedSender<u32>)>,
     context: Context,
     operation: String,
     arguments: Fields,
@@ -242,8 +239,6 @@ impl Session {
             key,
             queued,
             superseded: false,
-            #[cfg(feature = "notifications")]
-            badge: None,
             context: Context {
                 call,
                 data_dir: export.data_dir.clone(),
@@ -296,6 +291,8 @@ fn complete(shared: &Mutex<Session>, key: u64, result: Result<Json, String>) {
 struct Worker {
     open: Option<Box<dyn FnOnce() -> Box<dyn Service> + Send>>,
     tx: Option<mpsc::Sender<Job>>,
+    #[cfg(feature = "notifications")]
+    badge: Option<futures_channel::mpsc::UnboundedSender<u32>>,
     retired: Arc<AtomicBool>,
 }
 
@@ -317,6 +314,8 @@ impl Worker {
         }
         if let Some(open) = self.open.take() {
             let (tx, rx) = mpsc::channel::<Job>();
+            #[cfg(feature = "notifications")]
+            let badge = self.badge.take();
             let retired = self.retired.clone();
             thread::Builder::new()
                 .name("module".into())
@@ -354,8 +353,12 @@ impl Worker {
                             })
                         };
                         #[cfg(feature = "notifications")]
-                        if let Some((count, badge)) = job.badge.filter(|_| reply.is_ok()) {
-                            if !job.superseded {
+                        if let Some(badge) =
+                            badge.as_ref().filter(|_| reply.is_ok() && !job.superseded)
+                        {
+                            if let Some(count) =
+                                notifications::badge(&job.operation, &job.arguments)
+                            {
                                 let _ = badge.unbounded_send(count);
                             }
                         }
@@ -462,8 +465,6 @@ pub struct Services {
     gate: Arc<Gate>,
     #[cfg(feature = "notifications")]
     reminders: Vec<Job>,
-    #[cfg(feature = "notifications")]
-    badge: Option<futures_channel::mpsc::UnboundedSender<u32>>,
 }
 
 impl Services {
@@ -489,7 +490,9 @@ impl Services {
     #[cfg(all(feature = "notifications", any(test, feature = "tray")))]
     pub(crate) fn badges(&mut self) -> futures_channel::mpsc::UnboundedReceiver<u32> {
         let (send, counts) = futures_channel::mpsc::unbounded();
-        self.badge = Some(send);
+        if let Some(worker) = self.gate.workers.lock().unwrap().get_mut(NOTIFICATIONS) {
+            worker.badge = Some(send);
+        }
         counts
     }
 
@@ -594,6 +597,8 @@ impl Services {
                 Worker {
                     open: Some(open),
                     tx: None,
+                    #[cfg(feature = "notifications")]
+                    badge: None,
                     retired: Arc::default(),
                 },
             );
@@ -652,8 +657,6 @@ impl Services {
             }),
             #[cfg(feature = "notifications")]
             reminders: Vec::new(),
-            #[cfg(feature = "notifications")]
-            badge: None,
         })
     }
 }
@@ -838,9 +841,7 @@ impl Calls for Services {
 
     #[cfg(feature = "notifications")]
     fn flush_reminders(&mut self) {
-        for mut job in self.reminders.drain(..) {
-            job.badge =
-                notifications::badge(&job.operation, &job.arguments).zip(self.badge.clone());
+        for job in self.reminders.drain(..) {
             self.gate.dispatch(NOTIFICATIONS, job);
         }
     }

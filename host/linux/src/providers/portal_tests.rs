@@ -291,6 +291,19 @@ component App:
     Package::with_reminders(&bytes, |package| {
         let mut services = serve(&unrouted, package);
         let mut counts = services.badges();
+        // app.ts dispatches directly, outside a Contract turn.
+        let gate = &services.gate;
+        let set = gate.exports.values().find(|e| e.operation == "setAppBadge");
+        let mail = Arc::new(Mailbox::default());
+        let (wake, ready) = mpsc::channel();
+        mail.wake_with(Box::new(move || wake.send(()).unwrap()));
+        let args = [Value::record(vec![Value::Number(3.)])];
+        let (package, job) = gate.admit(set, &args, Answer::to(1, mail.clone())).unwrap();
+        gate.dispatch(package, job);
+        ready.recv_timeout(LIMIT).unwrap();
+        assert!(matches!(&mail.take(true)[..], [Mail::Called(1, Ok(_))]));
+        calls.recv_timeout(LIMIT).unwrap();
+        assert_eq!(counts.try_recv(), Ok(3));
         let links = exact_linux_api::providers::links(&unrouted);
         let mut host = crate::Host::<Services, ()>::boot_product(
             unrouted.clone(),

@@ -150,8 +150,6 @@ fn a_linux_host_refuses_a_reminder_sent_from_typescript() {
     for source in [
         "import { scheduleLocal } from '@exact/notifications';\n",
         "import { cancelLocal } from '@exact/notifications';\n",
-        "import { setAppBadge } from '@exact/notifications';\n",
-        "import { clearAppBadge } from '@exact/notifications';\n",
         "import * as n from '@exact/notifications';\nexport const go = () => n.scheduleLocal({ id: 'a', title: 'b' });\n",
     ] {
         app.write("app.ts", source);
@@ -163,6 +161,11 @@ fn a_linux_host_refuses_a_reminder_sent_from_typescript() {
         "import { scheduleLocal } from '@exact/notifications';\n",
     );
     assert_eq!(refusal(&app, "macos"), None);
+    app.write(
+        "app.ts",
+        "import { setAppBadge, clearAppBadge } from '@exact/notifications';\n",
+    );
+    assert_eq!(refusal(&app, "linux"), None);
     // The refusal is about TypeScript. Contract can still send a reminder.
     app.write("app.ts", "export const count = () => 1;\n");
     app.write(
