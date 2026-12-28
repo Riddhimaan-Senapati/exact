@@ -63,6 +63,9 @@ extension ExactMacAppDelegate {
     let largest: NSControl.ControlSize
     if #available(macOS 26, *) { largest = .extraLarge } else { largest = .large }
     precondition(face(auto).cell.controlSize == .regular)
+    let aligned = face(control("aligned"))
+    precondition(aligned.cell.controlSize == .mini)
+    precondition(abs(aligned.bounds.width - aligned.cell.cellSize.width) <= 1)
     for name in ["largest", "next"] {
       let view = face(control(name))
       let cell = view.cell

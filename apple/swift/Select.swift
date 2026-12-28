@@ -156,15 +156,7 @@ extension SessionView {
     default: select.contentHorizontalAlignment = .leading
     }
 
-    var face = UIButton.Configuration.plain()
-    let sizeRow: ExactSceneButtonFace? = snapshot.row(id, .buttonface)
-    switch sizeRow?.control_size {
-    case 1: face.buttonSize = .mini
-    case 2: face.buttonSize = .small
-    case 3: face.buttonSize = .medium
-    case 4, 5: face.buttonSize = .large
-    default: break
-    }
+    var face = menuConfiguration(snapshot, id)
     if !actions.isEmpty { face.indicator = .popup }
     let edges: ExactSceneFieldInsets = snapshot.row(id, .fieldinsets) ?? .init()
     let rtl = direction == .rightToLeft

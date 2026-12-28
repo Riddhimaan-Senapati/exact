@@ -238,12 +238,6 @@ class SceneSelectView: MacFormView {
   }
 
   func updateChoices(_ snapshot: Snapshot) {
-    let raw = macFormSize(snapshot, nodeId)
-    let size = macControlSize(raw)
-    if popup.controlSize != size { popup.controlSize = size }
-    let explicit = raw == 0 ? nil : snapshot.font(nodeId)
-    let points = explicit.map { CGFloat($0) } ?? NSFont.systemFontSize(for: size)
-    if popup.font?.pointSize != points { popup.font = .systemFont(ofSize: points) }
     let next = menuChoices(snapshot)
     let unchanged =
       next.count == choices.count

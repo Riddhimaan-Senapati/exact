@@ -382,6 +382,8 @@ fn smoothed_text_typechecks_without_a_field() {
 fn only_the_sized_control_samples_its_bezel() {
     let config = super::MacosAppConfig::defaults_for("Editor");
     for (view, sample) in [
+        (r#"input aria-label="Title""#, ""),
+        ("select aria-label=\"Status\":\n      option \"Open\"", ""),
         (
             r#"input aria-label="Title" -exact-control-size="small""#,
             "Field",
@@ -396,6 +398,13 @@ fn only_the_sized_control_samples_its_bezel() {
         let plan = contract::compile(&format!("component App:\n  view:\n    {view}\n")).unwrap();
         let selected = super::select_for_plan(&plan, &config, true);
         let (_, links) = crate::links::emit_with_updates(&selected, true, false, true);
+        assert_eq!(links.contains("macFieldFont("), sample == "Field", "{view}");
+        assert_eq!(
+            links.contains("popup.controlSize"),
+            sample == "Select",
+            "{view}"
+        );
+        assert!(!include_str!("../swift/FormControls.swift").contains("macFormSize("));
         for kind in ["Field", "Select", "Button"] {
             assert_eq!(
                 links.contains(&format!("_ = mac{kind}Samples")),

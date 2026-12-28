@@ -145,6 +145,22 @@ extension ExactMacAppDelegate {
       exit(1)
     }
     precondition(fits(long) && long.popup.bounds.width >= long.popup.intrinsicContentSize.width)
+    let snapshot = host.snapshot!
+    let root = host.nodeByTestId("root")!
+    let target = ExactSceneTarget(
+      revision: snapshot.header.revision, node: root, generation: snapshot.node(root)!.generation)
+    precondition(postAppPress(host.session!, target, snapshot))
+    host.take()
+    window.layoutIfNeeded()
+    let menu = NSPopUpButton()
+    menu.addItem(withTitle: "Open")
+    menu.controlSize = .mini
+    menu.font = .systemFont(ofSize: 24)
+    precondition(
+      field.font?.pointSize == 24 && status.popup.font?.pointSize == 24
+        && field.frame.height >= 24 && status.frame.width >= menu.fittingSize.width - 1
+        && fixed.font?.pointSize == 18,
+      "field \(field.frame), menu \(status.frame) expected \(menu.fittingSize)")
     window.setContentSize(NSSize(width: 320, height: host.bounds.height))
     window.layoutIfNeeded()
     let row = long.superview!.bounds

@@ -1309,6 +1309,20 @@ impl<const SELECT: u32> Sites<SELECT> {
             // Native headings keep their own size, even with an app-defined root.
             let resolved = cfg!(exact_android_canvas)
                 || (SELECT & exact_core_plan::ROOT_FONT != 0 && self.root_font);
+            #[cfg(exact_host_appkit)]
+            let resolved = resolved
+                && (core.body_font().app_selected()
+                    || match kind {
+                        Kind::Field | Kind::Select => computed_style
+                            .as_deref()
+                            .is_none_or(|style| style.button_configuration()[1] == 0),
+                        Kind::Text => row
+                            .layout
+                            .and_then(|layout| layout.parent)
+                            .and_then(|parent| core.computed_style(parent))
+                            .is_none_or(|style| style.button_configuration()[1] == 0),
+                        _ => true,
+                    });
             let size = text.font.or_else(|| {
                 row.layout
                     .filter(|_| resolved && fields.heading.is_none())

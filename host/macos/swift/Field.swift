@@ -93,16 +93,6 @@ let macFieldSamples = MainActor.assumeIsolated {
   }
 }
 
-@MainActor func macFieldFont(
-  _ field: NSTextField, _ snapshot: Snapshot, _ id: UInt32, _ font: NSFont
-) -> NSFont {
-  let raw = macFormSize(snapshot, id)
-  let size = macControlSize(raw)
-  if field.controlSize != size { field.controlSize = size }
-  guard raw != 0, snapshot.font(id) == nil else { return font }
-  return NSFontManager.shared.convert(font, toSize: NSFont.systemFontSize(for: size))
-}
-
 private let macAreaInset = NSSize(width: 6, height: 6)
 private let macLinePadding: CGFloat = 5
 

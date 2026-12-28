@@ -5,6 +5,7 @@ use exact_apple_tool::selection::appkit::{
     node_has, plan_uses_form_controls, plan_uses_menu_placement, plan_uses_window_links,
     uses_shared_editor, worker_font_weights,
 };
+use exact_apple_tool::selection::sized_control;
 use exact_apple_tool::{
     build::{native_views::local, scene_catalogue, CapturedInputs, CoreArchivePlan},
     selection,
@@ -783,22 +784,6 @@ fn paragraph_menus(plan: &Plan) -> bool {
                         || exact_core_plan::node_bindings(plan, &parent)
                             .any(|b| b.is_prop(PropId::ContextPopover))
                 }))
-    })
-}
-
-fn sized_control(plan: &Plan, kind: exact_schema::text::ControlSample) -> bool {
-    use exact_schema::text::ControlSample::*;
-    plan.nodes.iter().any(|node| {
-        let matches = match kind {
-            Button => exact_core_plan::button(plan, &node),
-            Field => node.node_type == NodeType::TextInput as u8,
-            Select => {
-                selection::control_kind(plan, &node) == Some(exact_schema::ControlKind::Select)
-            }
-        };
-        matches
-            && exact_core_plan::node_bindings(plan, &node)
-                .any(|b| exact_core_plan::button_size_binding(&b))
     })
 }
 

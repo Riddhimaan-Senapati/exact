@@ -417,7 +417,10 @@ pub(crate) fn control(
             && match a.name.as_str() {
                 "-exact-control-size" => {
                     !(tag == "select"
-                        || tag == "input" && contract_syntax::input_control(tag, attrs).is_none())
+                        || tag == "input"
+                            && contract_syntax::input_control(tag, attrs).is_none()
+                            && !crate::menu_rows::literal(attrs, "type")
+                                .is_some_and(|kind| kind.eq_ignore_ascii_case("color")))
                 }
                 "-exact-corner-style" | "-exact-sizing-titles" => true,
                 _ => false,

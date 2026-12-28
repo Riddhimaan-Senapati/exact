@@ -103,13 +103,36 @@ func workerTextFrame(
 }
 "#]);
     }
-    if selected.field || selected.form_controls {
-        swift_sources!(swift; selected.sized_field || selected.sized_select => [r#"
+    swift_sources!(swift; selected.sized_field || selected.sized_select => [r#"
 func macFormSize(_ snapshot: Snapshot, _ id: UInt32) -> UInt32 {
   let row: ExactSceneButtonFace? = snapshot.row(id, .buttonface)
   return row?.control_size ?? 0
 }
-"#] else "@inline(__always) func macFormSize(_: Snapshot, _: UInt32) -> UInt32 { 0 }\n");
+"#]);
+    swift_sources!(swift; selected.sized_field => [r#"@MainActor func macFieldFont(
+  _ field: NSTextField, _ snapshot: Snapshot, _ id: UInt32, _ font: NSFont
+) -> NSFont {
+  let raw = macFormSize(snapshot, id)
+  let size = macControlSize(raw)
+  if field.controlSize != size { field.controlSize = size }
+  guard raw != 0, snapshot.font(id) == nil else { return font }
+  return NSFontManager.shared.convert(font, toSize: NSFont.systemFontSize(for: size))
+}
+"#]);
+    if selected.form_controls && selected.native_hints {
+        swift_sources!(swift; selected.sized_select => [r#"
+class MacMenuView: SceneSelectView {
+  override func updateChoices(_ snapshot: Snapshot) {
+    let raw = macFormSize(snapshot, nodeId)
+    let size = macControlSize(raw)
+    if popup.controlSize != size { popup.controlSize = size }
+    let explicit = raw == 0 ? nil : snapshot.font(nodeId)
+    let points = explicit.map { CGFloat($0) } ?? NSFont.systemFontSize(for: size)
+    if popup.font?.pointSize != points { popup.font = .systemFont(ofSize: points) }
+    super.updateChoices(snapshot)
+  }
+}
+"#] else "typealias MacMenuView = SceneSelectView\n");
     }
     if selected.styled_measure && !selected.origin {
         swift.push_str(
@@ -1120,8 +1143,9 @@ func matchesMacFieldView(_ view: NSView, multiline: Bool, hints: MacFieldHints?)
             "    (field as? any MacSingleLine)?.changeEditable(editable)\n",
         ),
         r#"    field.isEditable = editable
-    let font = macFieldFont(field, snapshot, id, font)
-    if field.font != font { field.font = font }
+"#,
+        optional(selected.sized_field, "    let font = macFieldFont(field, snapshot, id, font)\n"),
+        r#"    if field.font != font { field.font = font }
     field.applyMacAlignment(alignment)
     applyMacFieldBox(field, node, snapshot, dark)
     field.textColor = color
