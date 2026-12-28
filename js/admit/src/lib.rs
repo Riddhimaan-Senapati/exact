@@ -553,15 +553,25 @@ fn inspect(
                 reason,
             });
         };
-        // Dynamic code identifiers — ALWAYS build-refused across all origins!
-        if matches!(&tok.kind, TokKind::Ident(id) if id == "eval") {
-            refuse(
-                "eval".into(),
-                tok.end,
-                "eval is build-refused across all origins",
-            );
-            i += 1;
-            continue;
+        let followed_by_paren = matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokKind::LParen));
+        if let TokKind::Ident(id) = &tok.kind {
+            let method = || bundle.locals().methods.contains(&(base + tok.start));
+            let reason = match id.as_ref() {
+                "eval" => Some("eval is build-refused across all origins"),
+                "Function" => Some("dynamic Function invocation is build-refused"),
+                "with" if followed_by_paren && !method() => {
+                    Some("with statement creates dynamic object scope and is build-refused")
+                }
+                "constructor" if !method() => {
+                    Some("constructor identifier/destructuring access is build-refused")
+                }
+                _ => None,
+            };
+            if let Some(reason) = reason {
+                refuse(id.to_string(), tok.end, reason);
+                i += 1;
+                continue;
+            }
         }
         if matches!(&tok.kind, TokKind::Ident(id) if id == "new")
             && matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokKind::Ident(f)) if f == "Function")
@@ -574,15 +584,6 @@ fn inspect(
             i += 2;
             continue;
         }
-        if matches!(&tok.kind, TokKind::Ident(id) if id == "Function") {
-            refuse(
-                "Function".into(),
-                tok.end,
-                "dynamic Function invocation is build-refused",
-            );
-            i += 1;
-            continue;
-        }
         let import_refusal = if import_meta_at(&tokens, i) {
             let reason = if static_member_after(&tokens, i + 2)
                 .is_some_and(|(key, _, _)| key == "env")
@@ -592,9 +593,7 @@ fn inspect(
                 "App logic has no module URL. Pass the URL as an argument or use an explicit configured URL."
             };
             Some(("import.meta", i + 2, reason))
-        } else if matches!(&tok.kind, TokKind::Ident(id) if id == "import")
-            && matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokKind::LParen))
-        {
+        } else if matches!(&tok.kind, TokKind::Ident(id) if id == "import") && followed_by_paren {
             Some(("import(...)", i + 1, "dynamic import() is build-refused"))
         } else {
             None
@@ -604,31 +603,8 @@ fn inspect(
             i = last + 1;
             continue;
         }
-        let restricted = match &tok.kind {
-            TokKind::Ident(id)
-                if id == "with"
-                    && matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokKind::LParen)) =>
-            {
-                Some((
-                    "with",
-                    "with statement creates dynamic object scope and is build-refused",
-                ))
-            }
-            TokKind::Ident(id) if id == "constructor" => Some((
-                "constructor",
-                "constructor identifier/destructuring access is build-refused",
-            )),
-            _ => None,
-        };
-        if let Some((symbol, reason)) = restricted {
-            if !bundle.locals().methods.contains(&(base + tok.start)) {
-                refuse(symbol.into(), tok.end, reason);
-            }
-            i += 1;
-            continue;
-        }
         if matches!(&tok.kind, TokKind::Ident(id) if id == "require") {
-            if matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokKind::LParen)) {
+            if followed_by_paren {
                 if let Some(close) = find_matching_rparen(&tokens, i + 1) {
                     let mut at = i + 2;
                     match eval_const_string_expr(&tokens, &mut at, 0) {
