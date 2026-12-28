@@ -37,17 +37,7 @@ fn seeded_sticky_caret_reveals_the_active_line_on_input_only() {
         let (tx, _) = mpsc::channel();
         let (native, editor) = mounted_field(c, tx.clone());
         let scroll = scroll::Scroll::new(c.target, tx);
-        scroll.apply(&Port {
-            extent: (320, 600),
-            hide_bars: true,
-            leftward: false,
-            joins_press: true,
-            across: false,
-            quiet: None,
-            program: None,
-            rows: None,
-            snap: Default::default(),
-        });
+        scroll.apply(&vertical_port((320, 600), None));
         let heading = Button::new();
         heading.set_size_request(320, 64);
         scroll.content.put(&native.widget, 0., 220.);
@@ -142,17 +132,7 @@ fn seeded_windowed_caret_tracks_the_displayed_rows_and_ignores_app_writes() {
     let (mut native, editor) = mounted_field(c, tx.clone());
     native.widget.set_size_request(150, 44);
     let editor = editor.downcast::<gtk4::Text>().unwrap();
-    let port = |rows| Port {
-        extent: (960, 1200),
-        hide_bars: true,
-        leftward: false,
-        joins_press: true,
-        across: false,
-        quiet: None,
-        program: None,
-        rows,
-        snap: Default::default(),
-    };
+    let port = |rows| vertical_port((960, 1200), rows);
     let outer = scroll::Scroll::new(c.target, tx.clone());
     outer.apply(&port(None));
     let list = scroll::Scroll::new(c.target, tx);
@@ -293,17 +273,7 @@ fn seeded_candidate_location_follows_composing_fields_through_scroll() {
         let (native, field) = mounted_field(c, tx.clone());
         native.widget.set_size_request(240, 76);
         let scroll = scroll::Scroll::new(c.target, tx);
-        scroll.apply(&Port {
-            extent: (640, 720),
-            hide_bars: true,
-            leftward: false,
-            joins_press: true,
-            across: false,
-            quiet: None,
-            program: None,
-            rows: None,
-            snap: Default::default(),
-        });
+        scroll.apply(&vertical_port((640, 720), None));
         let other = Button::new();
         scroll.content.put(&native.widget, 84., 112.);
         scroll.content.put(&other, 0., 140.);

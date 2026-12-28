@@ -13,6 +13,21 @@ mod selection;
 #[path = "sideways.rs"]
 mod sideways;
 
+// The fixtures place rows at their final positions. There’s no shift from a refill.
+fn vertical_port(extent: (i32, i32), bounds: Option<(i32, i32)>) -> Port {
+    Port {
+        extent,
+        hide_bars: true,
+        leftward: false,
+        joins_press: true,
+        across: false,
+        quiet: None,
+        program: None,
+        rows: bounds.map(|bounds| Box::new(scroll::MountedRows { bounds, shift: 0. })),
+        snap: Default::default(),
+    }
+}
+
 fn note() -> Host<(), impl Http> {
     let plan = contract::compile(
         r#"component Note:
@@ -1113,17 +1128,7 @@ fn seeded_held_row_keeps_wheel_travel_when_focus_leaves() {
         .default_width(320)
         .default_height(180)
         .build();
-    list.apply(&Port {
-        extent: (320, 1600),
-        hide_bars: true,
-        leftward: false,
-        joins_press: true,
-        across: false,
-        quiet: None,
-        program: None,
-        rows: Some((0, 1200)),
-        snap: Default::default(),
-    });
+    list.apply(&vertical_port((320, 1600), Some((0, 1200))));
     let axis = list.window.vadjustment();
     let first = Button::with_label("First mounted");
     list.content.put(&first, 0., 320.);
