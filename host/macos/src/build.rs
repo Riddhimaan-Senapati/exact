@@ -207,14 +207,9 @@ fn stage_mcp_relay(
 mod swift_inputs;
 use swift_inputs::{frameworks, host_sources, swift_imports};
 
-/// Select the AppKit presenters for a host that links a native session and
-/// shares its generated scene with UIKit. Each platform gets its own links.
-pub fn embedded_swift(
-    app: &Path,
-    plan: &Plan,
-    scene: &Path,
-    out: &Path,
-) -> Result<EmbeddedSwift, String> {
+/// Select the AppKit presenters for a host that links a native session.
+/// Use this target's scene headers. UIKit can omit tables that AppKit reads.
+pub fn embedded_swift(app: &Path, plan: &Plan, out: &Path) -> Result<EmbeddedSwift, String> {
     let config = MacosAppConfig::load(app)?;
     config.validate_workspace(plan)?;
     reject_if!(config.worker_engine || config.store || !config.store_sources.is_empty() =>
@@ -228,7 +223,7 @@ pub fn embedded_swift(
     exact_core_link::dynamic_images(exact_core_plan::StyleColumn::Web)
         .admit_appkit(plan)?
         .require_supported()?;
-    let mut sources = swift_inputs::sources(&selected, out, scene, false);
+    let mut sources = host_sources(&selected, out, false);
     sources.extend(crate::launch::sources(app, &config.launch)?);
     fs::create_dir_all(out).map_err(|e| format!("create {}: {e}", out.display()))?;
     let delegate = sources
@@ -286,10 +281,8 @@ fn write_host_headers(
     };
     let write =
         |file: &str, text: &str| fs::write(work.join(file), text).map_err(|e| e.to_string());
-    if !selected.embedded_session {
-        write("Scene.h", c)?;
-        write("Scene.swift", swift_scene)?;
-    }
+    write("Scene.h", c)?;
+    write("Scene.swift", swift_scene)?;
     if selected.workspace {
         // Keep the selected reader in the same file as the private table class.
         let mut workspace = include_str!("../swift/Workspace.swift").to_owned();

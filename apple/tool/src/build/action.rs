@@ -54,7 +54,7 @@ pub fn embedded_delegate(source: &Path, out: &Path) -> std::result::Result<PathB
 }
 
 /// Files and Swift compilation conditions for an app that links its own session.
-/// Include EmbeddedBridge.h from the host bridge with the output, shared scene
+/// Include EmbeddedBridge.h from the host bridge with the target's output
 /// and apple/include directories on the header search path.
 #[derive(Debug, Default)]
 pub struct EmbeddedSwift {
