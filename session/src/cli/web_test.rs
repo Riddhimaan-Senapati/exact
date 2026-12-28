@@ -16,7 +16,7 @@ use crate::test_driver::{
 use crate::test_faults::{
     browser_calls, renamed, sends, DeferredReplies, DeferredSends, Faults, Hit, Release,
 };
-use contract_syntax::{Span, Step, StreamEvent, TapForm, TestDecl};
+use contract_syntax::{Span, Step, StreamEvent, TestDecl};
 use exact_diag::Severity;
 use exact_engine_api::{CallFailure, CapabilityInfo, FailureKind, Reply, Ticket, Work};
 use exact_js_value::Shape;
@@ -151,26 +151,6 @@ type Error = (Span, String);
 /// The action of a step that sends input. `None` for any other step.
 fn input<'a>(step: &'a Step, root: &Path) -> Option<Result<Action<'a>, String>> {
     let (record, name) = match step {
-        Step::Tap {
-            target,
-            form: TapForm::Press,
-            modifiers,
-            ..
-        } if modifiers.is_empty() => (Record::Press(target.clone()), format!("press {target}")),
-        Step::Type {
-            target,
-            text,
-            append: false,
-            ..
-        } => {
-            let edit = Record::Type {
-                test_id: target.clone(),
-                text: text.clone(),
-            };
-            // The browser may have selected a secure field.
-            (edit, format!("type {target}"))
-        }
-        Step::Back { .. } => (Record::Back, "back".into()),
         Step::Key {
             target,
             key,
@@ -178,7 +158,10 @@ fn input<'a>(step: &'a Step, root: &Path) -> Option<Result<Action<'a>, String>> 
             duration: None,
             ..
         } if key == "Enter" => (Record::Enter(target.clone()), format!("enter {target}")),
-        _ => return Some(gestures::read(step, root)?.map(Action::Gesture)),
+        _ => match super::platform_input(step) {
+            Some(input) => input,
+            None => return Some(gestures::read(step, root)?.map(Action::Gesture)),
+        },
     };
     Some(Ok(Action::Input(record, name)))
 }
@@ -946,7 +929,7 @@ pub(super) fn run(
             layouts: Layouts::default(),
             hint: &hint,
         };
-        let mut journal = TestJournal::new(&config);
+        let mut journal = TestJournal::new("web", &config);
         let mut requests = Requests::new(test, root);
         let mut finished = true;
         let failed = |(span, why)| (span, Problem::Failed(why));
@@ -1069,7 +1052,7 @@ impl Problem {
         Self::Incomplete(format!("Browser {stage}: {why}"))
     }
 
-    fn record(self, span: Span, result: &mut TestResult) {
+    pub(super) fn record(self, span: Span, result: &mut TestResult) {
         match self {
             Self::Failed(why) => result.failures.push((span, why)),
             Self::Incomplete(why) => result.unknown = Some((span, why)),

@@ -268,8 +268,67 @@ fn only_an_explicit_web_host_selects_browser_tests() {
             "requires a host from web"
         );
     }
-    let (out, _) = run("exact test ios", &[]);
+    let (out, _) = run("exact test android", &[]);
     assert_eq!(out.findings[0].id, "cli.host-unsupported");
+}
+
+#[test]
+fn ios_tests_refuse_other_hosts_and_unsupported_steps_before_building() {
+    let suite = br#"test "browser" on web
+  back
+test "keys" on ios
+  tap "add"
+  tap "add" hover
+"#;
+    let (out, _) = run(
+        "exact test ios --json",
+        &[("app.contract", b"broken"), ("app.test.contract", suite)],
+    );
+    assert_eq!(out.exit_code, 1, "{out:?}");
+    for (i, line, why) in [(0, 1, "requires a host from web"), (1, 5, "hover")] {
+        let row = &out.result["tests"][i];
+        assert!(row["unknown"].as_str().unwrap().contains(why));
+        assert_eq!(out.findings[i].range.as_ref().unwrap().line, line);
+        assert_eq!(row["inputs"], serde_json::json!([]));
+        assert!(row["checkpoint"].is_null());
+    }
+}
+
+#[test]
+#[ignore = "runs a development app on the iOS simulator"]
+fn ios_tests_read_the_presented_title_and_edit_a_native_field() {
+    let app = br#"component App:
+  state draft = "Title"
+  view:
+    column:
+      input bind=draft testId="draft" aria-label="Title"
+      text draft testId="title"
+      scroll testId="list" width=300 height=300:
+        text "A long row" height=1200
+"#;
+    let suite = br#"test "locale" on ios
+  expect text "title" == "Title"
+  tap "list" drag 0 -80 over 300
+  type "draft" "Changed"
+  expect text "title" == "Changed"
+test "wrong title" on ios
+  expect text "title" == "Title"
+  expect text "title" == "Changed"
+"#;
+    let (out, _) = run(
+        "exact test ios --json",
+        &[("app.contract", app), ("app.test.contract", suite)],
+    );
+    assert_eq!(out.exit_code, 1, "{out:?}");
+    assert_eq!(out.text, "2 tests, 1 failed");
+    assert_eq!(out.findings.len(), 1);
+    assert_eq!(out.findings[0].range.as_ref().unwrap().line, 8);
+    assert!(out.result["tests"][0]["checkpoint"].is_null());
+    assert!(out.result["tests"][1]["checkpoint"].is_string());
+    assert_eq!(
+        out.result["tests"][0]["inputs"],
+        serde_json::json!(["open /", "drag list 0 -80 over 300", "type draft"])
+    );
 }
 
 #[test]

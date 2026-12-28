@@ -167,6 +167,13 @@ impl IsolatedSimulator {
 }
 
 impl Ios {
+    pub fn launch_test(app: &Path, dir: &Path) -> Result<Box<dyn Host>, String> {
+        if !cfg!(target_os = "macos") {
+            return Err("Run `exact test ios` on a Mac with Xcode and an iPhone simulator.".into());
+        }
+        Ok(Box::new(Self::launch("authored", app, dir)?))
+    }
+
     pub fn launch_at(app: &Path, dir: &Path) -> Result<ResidentIos, String> {
         let parent = dir
             .parent()

@@ -4915,9 +4915,9 @@ exact test: Run Contract tests in fresh sessions.
 
 Usage: exact test [host] [file]... [--target <string>]...
 
-Reports failures, replies and checkpoints.
+iOS needs a Mac with Xcode.
 
-Hosts: web; optional (with none, runs hostless).
+Hosts: web, ios; optional (with none, runs hostless).
 Target: <file>, optional. Test or component files or folders (default app.test.contract).
 Arguments:
   --target <string>  optional. Run as ios, macos, tvos, android, web, linux or windows. Repeatable.

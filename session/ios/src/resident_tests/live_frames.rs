@@ -12,6 +12,7 @@ pub(super) fn check(host: &mut Ios) {
     let path = host.exchange(&Record::Drag {
         test_id: "notes".into(),
         by: 24.,
+        horizontal: None,
         duration_ms: 100,
     });
     for reply in [editor.result, path] {
@@ -32,6 +33,7 @@ pub(super) fn check(host: &mut Ios) {
     let drag = |by| Record::Drag {
         test_id: "s".into(),
         by,
+        horizontal: None,
         duration_ms: 300,
     };
     assert!(host.send(drag(2000.)).result.is_err());
