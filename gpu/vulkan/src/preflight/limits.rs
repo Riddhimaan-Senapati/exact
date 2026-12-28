@@ -4,13 +4,12 @@ use ash::vk;
 
 use crate::storage::BINDING_ALIGNMENT;
 
-/// Each format's image limits for every usage the executor asks for, and the features of every
-/// texture and vertex format, read once at device creation so the preflight makes no Vulkan
-/// call.
+/// Each format's 2D image limits for every usage the executor asks for, and the features of
+/// every texture and vertex format, read once at device creation. The preflight makes no other
+/// Vulkan call than the limits of a volume texture it checks.
 #[derive(Default)]
 pub(crate) struct Formats {
-    pub(super) images:
-        BTreeMap<(vk::Format, vk::ImageUsageFlags, vk::ImageType), vk::ImageFormatProperties>,
+    pub(super) images: BTreeMap<(vk::Format, vk::ImageUsageFlags), vk::ImageFormatProperties>,
     pub(super) features: BTreeMap<vk::Format, vk::FormatProperties>,
 }
 
@@ -84,15 +83,8 @@ pub(crate) fn formats(cx: &ffi::Context) -> Formats {
             if !features.contains(needs) {
                 continue;
             }
-            for ty in [vk::ImageType::TYPE_2D, vk::ImageType::TYPE_3D] {
-                if ty == vk::ImageType::TYPE_3D
-                    && usage.intersects(U::COLOR_ATTACHMENT | U::DEPTH_STENCIL_ATTACHMENT)
-                {
-                    continue;
-                }
-                if let Ok(limits) = cx.image_limits(format, usage, ty) {
-                    formats.images.insert((format, usage, ty), limits);
-                }
+            if let Ok(limits) = cx.image_limits(format, usage, vk::ImageType::TYPE_2D) {
+                formats.images.insert((format, usage), limits);
             }
         }
         for (att_usage, att_feat) in [
@@ -103,16 +95,16 @@ pub(crate) fn formats(cx: &ffi::Context) -> Formats {
             if features.contains(att_feat)
                 && let Ok(limits) = cx.image_limits(format, transient_usage, vk::ImageType::TYPE_2D)
             {
-                formats
-                    .images
-                    .insert((format, transient_usage, vk::ImageType::TYPE_2D), limits);
+                formats.images.insert((format, transient_usage), limits);
             }
         }
     }
     formats
 }
 
-/// Check all entries before creating any native module, including on recovery.
+/// Refuses a shader that needs an image feature the device was not created with, which
+/// `vkCreateShaderModule` requires. It checks all entries before creating any native module,
+/// including on recovery.
 /// A fixed-index heap can have a reflected binding without an indexing capability.
 pub(crate) fn check_shader_images(
     artifact: &BakedVulkanShader,
@@ -135,7 +127,7 @@ pub(crate) fn check_shader_images(
             .any(|m| spirv_uses_extended_storage_formats(m)))
     {
         return Err(
-            "Vulkan shaderStorageImageExtendedFormats unavailable; select a wider storage format"
+            "Vulkan storage texture format unavailable: the device lacks shaderStorageImageExtendedFormats; fix: use a core WebGPU storage format"
                 .into(),
         );
     }
@@ -147,7 +139,7 @@ pub(crate) fn check_shader_images(
                 .any(|m| spirv_uses_sampled_image_indexing(m)))
     {
         return Err(
-            "Vulkan sampled image indexing unavailable; select a shader without texture heaps"
+            "Vulkan texture heap unavailable: the device lacks non-uniform sampled image indexing; fix: bind each texture on its own"
                 .into(),
         );
     }

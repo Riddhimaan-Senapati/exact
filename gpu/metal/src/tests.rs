@@ -892,6 +892,7 @@ fn atlas_stream_is_bounded_and_loses_partial_mappings_on_failure() {
         return;
     }
     let a = [AtlasTile { x: 0, y: 0 }];
+    d.reset_counters();
     d.hold_completion_at(Some(0));
     for tiles in [&a[..], &[], &a] {
         assert_eq!(
@@ -909,6 +910,14 @@ fn atlas_stream_is_bounded_and_loses_partial_mappings_on_failure() {
         AtlasEnqueue::Unchanged
     );
     assert_eq!(d.commands_in_flight(), 3);
+    let calls = d.counters();
+    assert_eq!(
+        (
+            calls.command_buffers_created,
+            calls.command_buffers_committed
+        ),
+        (3, 3)
+    );
     d.fail_next_command_buffer();
     d.hold_completion_at(None);
     assert!(d.set_atlas_tiles(h, &a).is_err());
@@ -1040,6 +1049,63 @@ fn failed_dense_atlas_clear_loses_the_generation() {
         .is_err()
     );
     assert!(d.lost);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn atlas_waits_only_for_a_valid_call_and_faults_the_failed_submission() {
+    let mut d = device();
+    commit(&mut d, 1, &frame(vec![create(0)]));
+    d.hold_completion_at(Some(0));
+    for id in 2..=4 {
+        commit(&mut d, id, &upload(0));
+    }
+    assert_eq!(d.commands_in_flight(), 3);
+    // A command buffer that fails never signals its serial.
+    d.flight[0].serial = u64::MAX;
+    assert!(d.set_atlas_tiles(Handle::new(9, 1), &[]).is_err());
+    assert!(!d.lost, "an unknown atlas must be refused without a wait");
+
+    let size = Size {
+        width: 64,
+        height: 64,
+    };
+    d.fail_next_command_buffer();
+    assert!(d.create_atlas(Handle::new(1, 1), size, 0).is_err());
+    let replies = d.poll();
+    let fault = replies
+        .iter()
+        .find(|r| matches!(r.body, ReplyBody::Fault { .. }));
+    assert_eq!(fault.map(|r| r.submission), Some(SubmissionId(2)));
+    assert!(d.lost);
+}
+
+/// A signaled buffer without its timestamps still holds a slot. The window is
+/// short, so the queue is filled many times to meet it.
+#[cfg(debug_assertions)]
+#[test]
+fn measured_atlas_updates_wait_for_a_slot() {
+    let mut d = device();
+    let h = Handle::new(7, 1);
+    let size = Size {
+        width: 512,
+        height: 512,
+    };
+    if d.create_atlas(h, size, 1).unwrap().is_none() {
+        return;
+    }
+    d.measure_gpu_elapsed(true);
+    let a = [AtlasTile { x: 0, y: 0 }];
+    for _ in 0..200 {
+        d.hold_completion_at(Some(0));
+        for tiles in [&a[..], &[], &a] {
+            d.enqueue_atlas_tiles(h, AtlasUpdate::Replace(tiles))
+                .unwrap();
+        }
+        d.hold_completion_at(None);
+        d.set_atlas_tiles(h, &[]).unwrap();
+        assert_eq!(d.commands_in_flight(), 0);
+    }
 }
 
 #[test]
@@ -1198,6 +1264,28 @@ fn depth_atlas_renders_samples_and_evicts() {
     d.set_atlas_tiles(h, &[a]).unwrap();
     render(&mut d, 8, &resample);
     assert_eq!(atlas_pixel(&mut d, texture, 9), [0; 4]);
+}
+
+#[test]
+fn registration_makes_a_detached_replay_validate_again() {
+    let setup = exact_gpu_ring_fixture::case(1, 15, 0);
+    let baked = exact_gpu_bake::rewrite_frames(&[setup], target(), MetalMathMode::DefaultFast);
+    let mut device = MetalDevice::new(Capabilities::default()).unwrap();
+    let mut stamp = device.replay_state.stamp(device.generation());
+    device
+        .register_shaders(baked.unwrap().metal_variants)
+        .unwrap();
+    let mut validations = 0;
+    for _ in 0..2 {
+        let validate = || {
+            validations += 1;
+            Ok(())
+        };
+        stamp
+            .check(&device.replay_state, device.generation(), validate)
+            .unwrap();
+    }
+    assert_eq!(validations, 1);
 }
 
 mod atlas;

@@ -501,6 +501,10 @@ impl Adapter {
         if self.sampled_indexing && p.api_version < vk::API_VERSION_1_2 {
             extensions.push(ext::descriptor_indexing::NAME.as_ptr());
         }
+        let counted = requested.has(Capability::MultiDrawIndirectCount);
+        if counted {
+            extensions.push(khr::draw_indirect_count::NAME.as_ptr());
+        }
         if self.yields {
             queue = queue.push_next(&mut low);
             extensions.push(ext::global_priority::NAME.as_ptr());
@@ -509,7 +513,6 @@ impl Adapter {
         let enable_f16 = requested.has(Capability::ShaderF16);
         if enable_f16 && p.api_version < vk::API_VERSION_1_2 {
             extensions.push(khr::shader_float16_int8::NAME.as_ptr());
-            extensions.push(khr::_16bit_storage::NAME.as_ptr());
         }
         let mut maintenance1 = vk::PhysicalDeviceSwapchainMaintenance1FeaturesEXT::default()
             .swapchain_maintenance1(true);
@@ -528,7 +531,7 @@ impl Adapter {
             .shader_sampled_image_array_dynamic_indexing(self.sampled_indexing)
             .shader_storage_image_extended_formats(self.extended_storage)
             .independent_blend(p.independent_blend)
-            .multi_draw_indirect(p.draw_indirect_count)
+            .multi_draw_indirect(counted)
             .draw_indirect_first_instance(p.indirect_first_instance)
             .sampler_anisotropy(p.sampler_anisotropy)
             .full_draw_index_uint32(p.full_draw_index)

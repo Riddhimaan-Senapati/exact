@@ -358,7 +358,7 @@ test('EXACT_GPU_COMPUTE = false compiles to 0 B of compute machinery, matches wi
 
   // Feature-absent equality: 0 B delta vs physically deleting compute code.
   assert.equal(offCode, deletedCode, 'EXACT_GPU_COMPUTE = false must bundle byte-for-byte identical to deleted compute source');
-  for (const token of ['createComputePipelineAsync', 'beginComputePass', 'dispatchWorkgroups', 'dispatchWorkgroupsIndirect', 'CreateComputePipeline', 'CreateTextureViewMip', 'BeginComputePass', 'EndComputePass', 'ReadBuffer', 'STORAGE_BINDING', 'unfilterable-float', 'write-only']) {
+  for (const token of ['createComputePipelineAsync', 'beginComputePass', 'dispatchWorkgroups', 'dispatchWorkgroupsIndirect', 'CreateComputePipeline', 'CreateTextureViewMip', 'BeginComputePass', 'EndComputePass', 'ReadBuffer', 'STORAGE_BINDING', 'unfilterable-float', 'write-only', 'CopyBlocks', 'CopyBlockRegion', 'copyBufferToTexture', 'texture-formats-tier1', 'supportsStorageWrite']) {
     assert(!offCode.includes(token), `EXACT_GPU_COMPUTE = false retained compute symbol: ${token}`);
   }
   // Seeded check: EXACT_GPU_COMPUTE = true retains compute symbols.
@@ -383,7 +383,9 @@ test('EXACT_GPU_COMPUTE = false compiles to 0 B of compute machinery, matches wi
     for (let i = 0; i < refusedFrames.length; i++) {
       dev.submit_bytes(BigInt(i + 1), encodeFrame({ commands: refusedFrames[i], bytes: new Uint8Array() }));
       const replies = await drain(dev);
-      assert(replies.some(r => r.body.name === 'Refused'), `stripped bundle must refuse compute case ${i}: ${show(replies)}`);
+      const refusal = replies.find(r => r.body.name === 'Refused');
+      assert(refusal, `stripped bundle must refuse compute case ${i}: ${show(replies)}`);
+      if (i === 1) assert.match(show(refusal), /unsupported StorageBinding; fix: enable compute commands/);
     }
     assert.equal(gpu.log.length, 0, 'stripped bundle must execute zero GPU calls for refused compute frames');
   } finally {
@@ -561,6 +563,47 @@ test('storage shapes and compute mip hazards fail before WebGPU staging on recor
       assert.deepEqual(gpu.layouts[0].entries[0].texture, { sampleType: 'unfilterable-float', viewDimension: '2d-array' });
       assert.equal(bound.texture.desc.format, 'r32float');
       assert.equal(bound.viewDesc.dimension, '2d-array');
+    } finally { device.free(); }
+  }
+});
+
+test('a storage texture outside core WebGPU needs the device feature', async () => {
+  for (const name of ['R8Unorm', 'Rg16Float']) for (const features of [[], ['texture-formats-tier1']]) {
+    const gpu = makeComputeGpu(features);
+    let made = 0;
+    gpu.raw.createTexture = () => { made++; return { destroy() {} }; };
+    const device = new RingDevice(gpu.raw);
+    try {
+      device.submit_bytes(1n, encodeFrame({ commands: [
+        { name: 'CreateTexture', handle: h(1), desc: { size: { width: 4, height: 4 }, format: { name }, usage: 32, samples: { name: 'One' }, layers: 0 } },
+      ], bytes: new Uint8Array() }));
+      const replies = await drain(device);
+      assert.equal(made, features.length, show(replies));
+      if (!features.length) assert(show(replies).includes('texture-formats-tier1'), show(replies));
+    } finally { device.free(); }
+  }
+});
+
+test('a layout or group the browser cannot make is refused by name before any GPU call', async () => {
+  const layout = kind => ({ name: 'CreateBindGroupLayout', handle: h(1), entries: [
+    { binding: 0, visibility: { name: 'Compute' }, kind: { name: kind } },
+  ] });
+  const group = { name: 'CreateBindGroup', handle: h(1), layout: h(1), entries: [
+    { binding: 0, resource: { name: 'TextureHeap', views: [h(1), h(1), h(1), h(1)] } },
+  ] };
+  for (const [commands, reason] of [
+    [[layout('TextureHeap')], 'texture heap'],
+    [[layout('Texture'), group], 'texture heap'],
+    [[layout('StorageTextureWriteR8Unorm')], 'texture-formats-tier1'],
+    [[layout('StorageTextureWriteRg16Float')], 'texture-formats-tier1'],
+  ]) {
+    const gpu = makeComputeGpu();
+    const device = new RingDevice(gpu.raw);
+    try {
+      device.submit_bytes(1n, encodeFrame({ commands, bytes: new Uint8Array() }));
+      const refused = (await drain(device)).find(r => r.body.name === 'Refused')?.body.refusal;
+      assert(refused?.reason.includes(reason), show(refused));
+      assert.equal(gpu.layouts.length, 0, 'the refused frame reached the GPU');
     } finally { device.free(); }
   }
 });
