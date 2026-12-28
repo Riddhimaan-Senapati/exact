@@ -49,18 +49,22 @@ abstract class SurfaceKeyboard(context: Context) : KeyCanvas(context) {
         if (node == null || node.generation != row.generation || node.width <= 0f || node.height <= 0f)
             return leaveEditor(surface)
         if (node.flags and OPENS_KEYBOARD == 0) return hideEditor()
-        if (editor !== surface) {
+        val changed = editor !== surface
+        if (changed) {
             editor = surface
             reveal = FieldFocus(row.node, row.generation)
-            ime?.restartInput(this)
-        } else if (!tap) {
-            reveal?.let { page.revealField(it) }
-            return
+        }
+        if (changed || tap) {
+            // Android can replace the keyboard while the page keeps the focus.
+            if (changed || connection?.composing != true) {
+                connection?.retire()
+                ime?.restartInput(this)
+            }
+            post {
+                if (editor === surface && isFocused && hasWindowFocus()) ime?.showSoftInput(this, 0)
+            }
         }
         reveal?.let { page.revealField(it) }
-        post {
-            if (editor === surface && isFocused && hasWindowFocus()) ime?.showSoftInput(this, 0)
-        }
     }
 
     internal fun leaveEditor(surface: ExactAppSurface) {
@@ -102,6 +106,7 @@ abstract class SurfaceKeyboard(context: Context) : KeyCanvas(context) {
         private var from = -1
         private var to = -1
         private val current get() = connection === this
+        val composing get() = draft.isNotEmpty()
 
         fun retire() {
             if (!current) return

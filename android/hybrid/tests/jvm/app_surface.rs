@@ -4,14 +4,16 @@ use super::*;
 const HOST: &str = "app/src/main/java/exact/android/world/ExactSurfaceHost.kt";
 
 /// A fault of the host that the test must refuse: its name, and a text to replace once.
-const SEEDS: [(&str, &str, &str); 79] = [
+const SEEDS: [(&str, &str, &str); 81] = [
+    ("keep_previous_keyboard", "changed || connection?.composing != true", "changed"),
+    ("lose_live_draft", "changed || connection?.composing != true", "true"),
     ("resize_each_frame", "page.scene.keyboardMotion.isMoving", "false"),
     ("paused_editor", "        if (SURFACE_KEYBOARD) for (current in mounted) page.leaveEditor(current.surface)", ""),
     ("closed_editor", "            retire()\n            super.closeConnection()", "            super.closeConnection()"),
     ("all_type", "node.flags and OPENS_KEYBOARD == 0", "false"),
     ("drag_types", "downX.isFinite()", "true"),
     ("covered_editor", "        hideEditor()\n    }", "        Unit\n    }"),
-    ("no_reveal", "        reveal?.let { page.revealField(it) }\n        post", "        post"),
+    ("no_reveal", "        reveal?.let { page.revealField(it) }", ""),
     ("stale_connection", "connection === this", "true"),
     ("lost_range", "mark(draft, low, high)", "mark(draft, 0, high)"),
     ("split_pair", "start + text.length", "start + Character.codePointCount(text, 0, text.length)"),

@@ -6,7 +6,8 @@ import android.view.View
 class InputMethodManager {
     var open = false
     var selection = emptyList<Int>()
-    fun restartInput(view: View) {}
+    var restarts = 0
+    fun restartInput(view: View) { restarts++ }
     fun showSoftInput(view: View, flags: Int): Boolean {
         check(view.isFocused && view.onCheckIsTextEditor())
         open = true

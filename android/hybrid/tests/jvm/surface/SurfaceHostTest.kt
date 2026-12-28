@@ -446,10 +446,18 @@ class SurfaceHostTest {
         tap()
         check(ime.open && page.onCheckIsTextEditor()) { "a tap on a text surface must open the keyboard" }
         expect(4, page.revealed)
+        val previous = checkNotNull(page.onCreateInputConnection(info))
+        val restarts = ime.restarts
+        ime.open = false
+        tap()
+        check(ime.open && ime.restarts == restarts + 1) { "a new keyboard must reconnect to the same pane" }
+        check(!previous.commitText("late", 1))
         val connection = checkNotNull(page.onCreateInputConnection(info))
         check(info.inputType and 1 == 1 && info.initialSelStart == 0 && info.initialSelEnd == 0)
         check(connection.commitText("ab", 1))
         check(connection.setComposingText("e", 1))
+        tap()
+        expect(restarts + 1, ime.restarts)
         check(connection.setComposingText("é🙂", 1))
         expect(listOf(4, 4, 0, 4), ime.selection)
         check(connection.setComposingRegion(2, 4))
