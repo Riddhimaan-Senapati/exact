@@ -970,7 +970,9 @@ component App:
       text `Page ${saved}`
 ```
 
-`pointerup` comes before `change`. `pointercancel` comes instead of `pointerup` when the system takes the pointer, and no `change` follows. A key sends `input` and `change` and no pointer event. The web, iOS, macOS, Android, Linux and Windows accept all three events. On Android, Linux and Windows, a slider that the app disables or hides with `display="none"` during a drag also sends `pointercancel`. A slider that an `if` removes sends nothing more, so end the preview in the action that removes it.
+`pointerup` comes before `change`. `pointercancel` comes instead of `pointerup` when the system takes the pointer, and no `change` follows. A key sends `input` and `change` and no pointer event. The web, iOS, macOS, Android, Linux and Windows accept all three events. On macOS, a slider sends `pointermove` when AppKit reports a drag through the slider’s value action. Use `input` for the value at each new step.
+
+On macOS, Android, Linux and Windows, disabling a slider or hiding it with `display="none"` during a drag also sends `pointercancel`. A slider that an `if` removes sends nothing more, so end the preview in the action that removes it.
 
 `appearance="-exact-stepper"` draws a range as the platform's stepper on iOS and macOS. It uses the same bounds and value as a slider. Its two buttons move the value by `step` and repeat while held. Each step sends `input`. Releasing the button sends one `change` if the value differs from the starting value. The stepper shows no number, so add a label beside it to show the value. `contract vocab native-stepper` has an example. `contract vocab stepper` shows plus and minus buttons for every host.
 

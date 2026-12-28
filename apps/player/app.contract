@@ -273,6 +273,7 @@ component Player:
     stopAtEnd = !stopAtEnd
   action finish:
     if stopAtEnd || (mode == "off" && position + 1 == tracks.length):
+      endPreview()
       stopAtEnd = false
       resetSeek()
       if duration > 0:

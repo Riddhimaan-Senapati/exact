@@ -10,7 +10,7 @@ impl Viewport {
             && matches!(input, Input::Stroke(..))
             && message.version != self.targets.version.load(Ordering::Acquire)
         {
-            return Some(Input::Cancel);
+            return None;
         }
         Some(input)
     }

@@ -146,7 +146,17 @@ fn range_actions_follow_the_authored_step() {
     saved = 2
     inputs = 0
     changes = 0
+  state hidden = false
+  action hide:
+    hidden = !hidden
+  state distances = ""
+  action sample(phase: string, e: PointerEvent):
+    distances = distances + `${phase}${e.movementX},${e.movementY}`
+    if phase == "U":
+      edges = edges + "U"
   action edge(e: string):
+    if e == "D":
+      distances = ""
     edges = edges + e
     if e == "C":
       level = saved
@@ -168,14 +178,17 @@ fn range_actions_follow_the_authored_step() {
     locked = !locked
   view:
     column:
-      input type="range" min=low max=200 step=stride value=level pointerdown=edge("D") pointerup=edge("U") pointercancel=edge("C") input=preview change=commit disabled=locked -exact-enabled-max=available -exact-neutral-value=normal aria-label="Level" lang="fr" width=240 height=28
+      input type="range" display=(hidden ? "none" : "flex") min=low max=200 step=stride value=level pointerdown=edge("D") pointermove=sample("M") pointerup=sample("U") pointercancel=edge("C") input=preview change=commit disabled=locked -exact-enabled-max=available -exact-neutral-value=normal aria-label="Level" lang="fr" width=240 height=28
       button "Extend" press=extend aria-label="Extend"
       button "Refine" press=setStep("0.25") aria-label="Refine"
       button "Any step" press=setStep("any") aria-label="Any step"
-      button "Lock" press=lock aria-label="Lock"
+      button "Lock" press=lock pointermove=edge("H") aria-label="Lock"
       button "Plain" press=setNormal("") aria-label="Plain"
       button "Seek" press=seek aria-label="Seek"
+      button "Hide" press=hide aria-label="Hide"
+      input type="range" min=1 max=200 value=level pointerdown=edge("D") pointerup=sample("U") input=preview change=commit aria-label="Release" width=240 height=28
       text `edges=${edges}`
+      text distances
       text `${level}/${saved} ${inputs}/${changes}`
 "#,
     )

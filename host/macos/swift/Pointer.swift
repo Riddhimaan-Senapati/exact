@@ -336,11 +336,11 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
     guard let event = NSApp.currentEvent, event.type == .leftMouseDragged, c.last !== event
     else { return true }
     c.record(event)
+    let movement = c.movement
+    reach(host, c, event)
     if let row: ExactScenePointerTarget = host.snapshot?.row(c.target.node, .pointertarget),
       row.motion != 0
     {
-      let movement = c.movement
-      reach(host, c, event)
       post(host, c, slider, .pointermove, event, movement)
     }
     return held === c
@@ -349,8 +349,15 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
   func trackSlider(
     _ host: SessionView, _ view: NSView, _ id: UInt32, _ event: NSEvent, _ track: (Bool) -> Void
   ) -> Bool {
-    guard let scene = host.snapshot, let node = scene.node(id),
-      let row: ExactScenePointerTarget = scene.row(id, .pointertarget),
+    guard let generation = host.snapshot?.node(id)?.generation else { return false }
+    if held != nil || pending != nil { end(host) }
+    leaveHover()
+    host.flushPendingFocusOut()
+    guard held == nil, host.views[id] === view, macFormControlNodeId(view) == id,
+      let scene = host.snapshot, let node = scene.node(id), node.generation == generation,
+      node.flags & SceneFlag.disabled == 0, !scene.inert(id), !view.isHiddenOrHasHiddenAncestor
+    else { return false }
+    guard let row: ExactScenePointerTarget = scene.row(id, .pointertarget),
       row.down != 0 || row.up & 1 != 0 || row.motion != 0
     else {
       track(false)
