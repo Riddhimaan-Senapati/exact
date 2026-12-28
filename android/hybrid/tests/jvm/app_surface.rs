@@ -201,7 +201,10 @@ const SEEDS: [(&str, &str, &str); 86] = [
     ("silent_fifth_shader", "if (row.isShader) fail(row, why)", "Unit"),
 ];
 
-/// Each seeded copy has a package of its own, so one compile holds them all.
+/// Each seeded copy has a package of its own, so one compile holds many. All of them at once need
+/// more than the compiler's 1 GB.
+const BATCH: usize = 45;
+
 #[test]
 #[ignore = "compiles the host of an app's own surfaces with kotlinc and runs SurfaceHostTest on the JVM"]
 fn an_app_surface_and_its_page_hear_each_other_in_order() {
@@ -212,26 +215,20 @@ fn an_app_surface_and_its_page_hear_each_other_in_order() {
     let stage = TempDir(std::env::temp_dir().join(format!("exact-surface-{}", std::process::id())));
     fs::create_dir(&stage.0).unwrap();
     let doubles = hybrid.join("tests/jvm/surface");
-    let mut compile = kotlinc();
-    compile
-        .args(["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-cp"])
-        .arg(std::env::join_paths([&sdk, &stdlib]).unwrap())
-        .args(
-            [
-                "Access",
-                "Animation",
-                "Android",
-                "Clock",
-                "Context",
-                "Graphics",
-                "Json",
-                "Layout",
-                "Log",
-                "Surface",
-                "View",
-            ]
-            .map(|n| doubles.join(format!("{n}.kt"))),
-        );
+    let shared = [
+        "Access",
+        "Animation",
+        "Android",
+        "Clock",
+        "Context",
+        "Graphics",
+        "Json",
+        "Layout",
+        "Log",
+        "Surface",
+        "View",
+    ]
+    .map(|n| doubles.join(format!("{n}.kt")));
     let sources = [
         hybrid.join(HOST),
         hybrid.join("app/src/main/java/exact/android/texture/TextureHolder.kt"),
@@ -240,49 +237,56 @@ fn an_app_surface_and_its_page_hear_each_other_in_order() {
     ]
     .map(|path| {
         let source = fs::read_to_string(&path).unwrap();
-        compile.arg(&path);
         (path, source)
     });
-    for (name, from, to) in SEEDS {
-        assert_eq!(
-            sources[..2]
-                .iter()
-                .map(|(_, s)| s.matches(from).count())
-                .sum::<usize>(),
-            1,
-            "{name}"
-        );
-        // Kotlin names the class of `main` after its file.
-        let copies = stage.0.join(name);
-        fs::create_dir(&copies).unwrap();
-        for (index, (path, source)) in sources.iter().enumerate() {
-            let package = format!("package exact.android.{name}\n");
-            let mut seeded = source.replacen("package exact.android\n", &package, 1);
-            if index < 2 {
-                seeded = seeded.replacen(from, to, 1);
+    for (batch, seeds) in SEEDS.chunks(BATCH).enumerate() {
+        let mut compile = kotlinc();
+        compile
+            .args(["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-cp"])
+            .arg(std::env::join_paths([&sdk, &stdlib]).unwrap())
+            .args(&shared)
+            .args(sources.iter().map(|(path, _)| path));
+        for &(name, from, to) in seeds {
+            assert_eq!(
+                sources[..2]
+                    .iter()
+                    .map(|(_, s)| s.matches(from).count())
+                    .sum::<usize>(),
+                1,
+                "{name}"
+            );
+            // Kotlin names the class of `main` after its file.
+            let copies = stage.0.join(name);
+            fs::create_dir(&copies).unwrap();
+            for (index, (path, source)) in sources.iter().enumerate() {
+                let package = format!("package exact.android.{name}\n");
+                let mut seeded = source.replacen("package exact.android\n", &package, 1);
+                if index < 2 {
+                    seeded = seeded.replacen(from, to, 1);
+                }
+                let staged = copies.join(path.file_name().unwrap());
+                fs::write(&staged, seeded).unwrap();
+                compile.arg(staged);
             }
-            let staged = copies.join(path.file_name().unwrap());
-            fs::write(&staged, seeded).unwrap();
-            compile.arg(staged);
         }
-    }
-    let jar = stage.0.join("surface.jar");
-    run_checked(compile.arg("-d").arg(&jar), "kotlinc SurfaceHostTest");
-    let run = |package: &str| {
-        let mut java = jdk.command("java");
-        java.arg("-cp")
-            .arg(std::env::join_paths([&jar, &stdlib, &sdk]).unwrap())
-            .arg(format!("{package}.SurfaceHostTestKt"));
-        java
-    };
-    let output = run_checked(&mut run("exact.android"), "java SurfaceHostTest");
-    assert!(output.contains("SurfaceHostTest passed"), "{output}");
-    for (name, ..) in SEEDS {
-        let output = run(&format!("exact.android.{name}")).output().unwrap();
-        let why = tools::diagnostic(&output.stderr);
-        // The stack of a refusal goes through the test's `main`.
-        let refused = !output.status.success() && why.contains("SurfaceHostTestKt.main");
-        assert!(refused, "{name} was not refused\n{why}");
+        let jar = stage.0.join(format!("surface-{batch}.jar"));
+        run_checked(compile.arg("-d").arg(&jar), "kotlinc SurfaceHostTest");
+        let run = |package: &str| {
+            let mut java = jdk.command("java");
+            java.arg("-cp")
+                .arg(std::env::join_paths([&jar, &stdlib, &sdk]).unwrap())
+                .arg(format!("{package}.SurfaceHostTestKt"));
+            java
+        };
+        let output = run_checked(&mut run("exact.android"), "java SurfaceHostTest");
+        assert!(output.contains("SurfaceHostTest passed"), "{output}");
+        for (name, ..) in seeds {
+            let output = run(&format!("exact.android.{name}")).output().unwrap();
+            let why = tools::diagnostic(&output.stderr);
+            // The stack of a refusal goes through the test's `main`.
+            let refused = !output.status.success() && why.contains("SurfaceHostTestKt.main");
+            assert!(refused, "{name} was not refused\n{why}");
+        }
     }
 }
 
