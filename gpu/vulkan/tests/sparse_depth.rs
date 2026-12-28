@@ -93,6 +93,30 @@ fn sparse_depth_reuses_only_evicted_slots_and_rejects_opaque_bindings() {
     );
     assert_eq!(added[0].memory_offset, slot_a);
     next.commit();
+    // Beside a resident tile, a refill must take the evicted slot, not the resident's.
+    pages
+        .plan(
+            AtlasUpdate::Delta {
+                remove: &[c],
+                add: &[],
+            },
+            7,
+        )
+        .unwrap()
+        .unwrap()
+        .commit();
+    let refill = pages
+        .plan(
+            AtlasUpdate::Delta {
+                remove: &[],
+                add: &[c],
+            },
+            7,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(refill.add[0].memory_offset, slot_a);
+    refill.commit();
     let empty = pages.plan(AtlasUpdate::Replace(&[]), 7).unwrap().unwrap();
     assert!(empty.clear.regions.is_empty());
     assert_eq!(empty.clear.bytes, 0);
