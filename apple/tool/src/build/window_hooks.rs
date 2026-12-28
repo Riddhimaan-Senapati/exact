@@ -235,7 +235,13 @@ pub(super) fn emit_sheet_options(out: &mut String, hooks: &super::SwiftHooks) {
         }
         out.push_str("    }\n  }\n}\n");
     }
-    return_if!(!hooks.window_host || (hooks.sheet_options.is_empty() && !hooks.route_grabber));
+    return_if!(
+        !hooks.window_host
+            || (hooks.sheet_options.is_empty()
+                && hooks.sheet_placements.is_empty()
+                && !hooks.route_grabber
+                && !hooks.live_routes())
+    );
     if hooks.route_grabber {
         out.push_str(r#"@MainActor private func applyRouteGrabber(
   _ view: SessionView, _ root: ExactSceneEntry, _ sheet: UISheetPresentationController, initial: Bool
@@ -252,6 +258,13 @@ pub(super) fn emit_sheet_options(out: &mut String, hooks: &super::SwiftHooks) {
         hooks.route_grabber,
         "  applyRouteGrabber(view, root, sheet, initial: true)\n",
     );
+    if !hooks.live_routes() && !hooks.sheet_placements.is_empty() {
+        out.push_str("  if #available(iOS 27.0, *) {\n    switch root.route {\n");
+        for (route, word) in &hooks.sheet_placements {
+            let _ = writeln!(out, "    case {route}: sheet.preferredPlacement = .{word}");
+        }
+        out.push_str("    default: break\n    }\n  }\n");
+    }
     if hooks.live_routes() {
         out.push_str("  loadedRoutes(view)?.apply(root.route, to: sheet)\n}\n");
     } else if hooks.sheet_options.is_empty() {

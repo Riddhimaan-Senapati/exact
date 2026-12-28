@@ -690,7 +690,7 @@ fn cold_form_uses_the_visited_routes_width_and_first_detent() {
     let source = CONTRACT.replace(
         r#"sheet "/sheet""#,
         r#"extra "/extra" modal sizing="form" width=640 render=build
-    sheet "/sheet" modal sizing="form" width=640 detents="fit-content""#,
+    sheet "/sheet" modal sizing="form" width=640 -exact-sheet-placement="leading" detents="fit-content""#,
     );
     // A split that the route declares also takes panes keyed by address.
     let mut by_url = source.clone();
@@ -709,6 +709,10 @@ fn cold_form_uses_the_visited_routes_width_and_first_detent() {
         for dev in [false, true] {
             let html = fs::read_to_string(publish(&app, dev).join("sheet/index.html")).unwrap();
             let sheet = pane(&html, "sheet");
+            assert!(
+                sheet.contains(r#"data-sheet-placement="leading""#),
+                "{sheet}"
+            );
             assert!(sheet.contains(r#"data-sheet-width="640""#), "{sheet}");
             assert!(
                 sheet.contains(r#"navigationdetent="fit-content""#),

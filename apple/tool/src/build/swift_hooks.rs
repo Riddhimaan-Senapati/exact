@@ -629,6 +629,7 @@ pub(super) struct SwiftHooks {
     pub report_stop: bool,
     pub selected_stop: bool,
     pub route_grabber: bool,
+    pub sheet_placements: Vec<(u32, String)>,
     pub sheet_options: Vec<(exact_plan::RouteSheetOptionsRow, Option<String>)>,
     pub window_split_acceptance: bool,
     pub tier2_text: bool,

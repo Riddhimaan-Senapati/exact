@@ -1421,6 +1421,14 @@
       "fields": [
         {"name": "slot", "codec": "idx:slots"}
       ]
+    },
+    {
+      "name": "route_sheet_placements", "format_extension": true, "component_extension": true,
+      "_comment": "LLP 1212 D3. Logical placement requests in route order.",
+      "fields": [
+        {"name": "route", "codec": "idx:routes"},
+        {"name": "placement", "codec": "str"}
+      ]
     }
   ],
   "_enums": "Wire ordinal is the 0-based index. An unknown ordinal is a typed decode rejection.",

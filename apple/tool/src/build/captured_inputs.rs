@@ -153,7 +153,7 @@ impl CapturedInputs {
             (posted, publisher, "native", "bool", "void *, const ExactSceneTarget *, const ExactShownIdentity *, uint32_t, uint64_t, const uint8_t *, size_t, bool *"),
             (direct, session, "native_decision", "bool", "void *, ExactSceneNativeDecision *"),
             (live_routes, session, "inset_readers", "ExactInsetReaders", "void *"),
-            (live_routes, session, "sheet_preferences", "void", "void *, void *, void (*)(void *, uint32_t, bool, double), void (*)(void *, uint32_t, bool, const bool *, const bool *, size_t)"),
+            (live_routes, session, "sheet_preferences", "void", "void *, void *, void (*)(void *, uint32_t, bool, double), void (*)(void *, uint32_t, bool, const bool *, const bool *, size_t), void (*)(void *, uint32_t, int32_t)"),
             (live_routes, session, "route_stops", "void", "void *, void *, void (*)(void *, uint32_t, size_t, const char *, double)"),
             (live_routes, session, "page_stops", "void", "void *, void *, void (*)(void *, uint32_t, size_t, const char *, double)"),
             (self.clock, session, "live_clock", "bool", "void *, ExactNow"),

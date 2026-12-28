@@ -266,6 +266,11 @@ pub(crate) fn check_target(
     {
         return Err(vec![name_error("route-detent-target", format!("Remove -exact-detent-change on {target} and display the requested stop or use responsive layout."), Span::default())]);
     }
+    if !plan.route_sheet_placements.is_empty() {
+        if let Some(error) = placement_refusal(target, Span::default()) {
+            return Err(vec![error]);
+        }
+    }
     if !plan.route_form_widths.is_empty() {
         if let Some(error) = form_width_refusal(target, Span::default()) {
             return Err(vec![error]);

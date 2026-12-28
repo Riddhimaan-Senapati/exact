@@ -970,6 +970,9 @@ fn duo_sheet_detents_follow_the_live_presentation() -> Result<()> {
             assert_eq!(state["stopCount"], 2);
             assert_eq!(state["hasGrabber"], true);
             assert_eq!(state["edgeAttached"], true);
+            if let Some(trailing) = state["trailingSheet"].as_bool() {
+                assert_eq!(trailing, !custom, "step {index}");
+            }
             assert_eq!(state["scrollExpands"], !custom);
             assert_eq!(state["widthFollows"], custom);
             let content_height = state["sheetGuide"][3].as_f64().unwrap();
