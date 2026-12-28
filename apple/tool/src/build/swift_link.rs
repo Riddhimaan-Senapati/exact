@@ -264,7 +264,11 @@ pub(super) fn text_sources(
             reloadable || needs_ink_edges(plan, &mounts),
             "fonts/LineHeight",
         );
-        sources.swift(trim, "swift/TextBox");
+        let numerals = reloadable || selection::numerals(plan);
+        if numerals {
+            sources.group("numerals", &["NumericText", "NumericLabel"]);
+        }
+        sources.swift(trim || numerals, "swift/TextBox");
         sources.swift(reloadable || selection::line_room(plan), "fonts/LineRoom");
     }
     let hovered = reload.is_some_and(|h| h.hover) || selection::appkit::hovered_runs(plan);
@@ -599,6 +603,7 @@ pub(super) fn select_opt_in_hosts(
     hooks.font_lines = reloadable || link::plan_uses_custom_fonts(plan);
     hooks.custom_fonts =
         hooks.font_lines || !hooks.app_fonts.is_empty() || link::plan_uses_font_typography(plan);
+    hooks.numerals = reloadable || selection::numerals(plan);
     hooks.face_options = reloadable || selection::face_options(plan);
     hooks.inset_clip = reloadable || exact_core_plan::inset::inset_clip(plan);
     hooks.text_size_limit = reloadable || exact_core_plan::text_size_limit(plan);
@@ -911,9 +916,7 @@ pub(super) fn compile_and_link(
         reference,
     } = ctx.options;
     let mut bridge = String::new();
-    if ctx.own.links.is_some() && !ctx.own.config.field_length {
-        bridge += "#define EXACT_NO_FIELD_LENGTH\n";
-    }
+    ctx.own.select_scene_fields(&mut bridge);
     hooks.link_dialog_fields(&mut bridge, &mut sources);
     hooks.link_background_layers(&mut bridge, &mut sources);
     if !reference {

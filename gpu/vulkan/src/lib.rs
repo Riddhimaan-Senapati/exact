@@ -360,6 +360,17 @@ impl<M: Mode> GraphicsQueue<M> {
         self.install(artifacts, None)
     }
 
+    fn specialize(
+        &mut self,
+        mut artifact: BakedVulkanShader,
+        constants: &exact_gpu_manifest::PipelineConstants,
+    ) -> Result<(), String> {
+        artifact.verify()?;
+        artifact.reflection.key = constants.key(artifact.reflection.key);
+        artifact.manifest_sha256 = artifact.digest();
+        self.install(vec![artifact], resources::Specialization::new(constants))
+    }
+
     fn install(
         &mut self,
         artifacts: Vec<BakedVulkanShader>,
@@ -387,6 +398,7 @@ impl<M: Mode> GraphicsQueue<M> {
                 return Err("Vulkan compute shader requires 64-bit buffer atomics. Select the 32-bit reduction.".into());
             }
             preflight::check_shader_capabilities(&artifact, self.capabilities())?;
+            preflight::check_shader_features(&artifact, &self.cx)?;
             let key = artifact.reflection.key;
             let previous = checked
                 .get(&key)
