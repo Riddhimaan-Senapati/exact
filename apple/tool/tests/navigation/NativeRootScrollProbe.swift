@@ -139,6 +139,8 @@ private final class ScrollListInstance: ExactNativeInstance {
 private final class PlainBoxInstance: ExactNativeInstance {
   let box = UIView()
   override var view: ExactNativeView { box }
+  override var contentScrollView: UIScrollView? { nominated }
+  var nominated: UIScrollView?
 }
 
 private final class ListTestModule: ExactModule {
@@ -182,7 +184,13 @@ private final class SpyScrollVC: UIViewController {
 @main
 @MainActor
 struct NativeRootScrollProbeMain {
-  static func main() {
+  static func main() async {
+    func afterLayout() async {
+      await withCheckedContinuation { done in
+        DispatchQueue.main.async { done.resume() }
+      }
+    }
+
     var failures: [String] = []
     func check(_ ok: Bool, _ msg: String) { if !ok { failures.append(msg) } }
 
@@ -311,8 +319,43 @@ struct NativeRootScrollProbeMain {
     }
     routeVC.onSelection = nil
 
-    // 4. Two native scroll containers -> ambiguous, returns nil.
+    let page = cPlain.instance as! PlainBoxInstance
+    let nested = UIScrollView(frame: CGRect(x: 0, y: 0, width: 390, height: 600))
+    nested.contentSize = CGSize(width: 390, height: 400)
+    page.box.addSubview(nested)
+    page.nominated = nested
+    c1.removeFromSuperview()
+    host.applyNavigationChrome(changed: true, coverage: [])
+    check(routeVC.topSetCalls.last! === explicit, "page displaced explicit navigationScroll")
     snap.chromes[10]?.scroll = 0
+    host.applyNavigationChrome(changed: true, coverage: [])
+    check(routeVC.topSetCalls.last! == nil, "selected a fitting document")
+    nested.contentSize.height = 601
+    snap.chromes[10]?.scroll = 50
+    await afterLayout()
+    check(routeVC.topSetCalls.last! === explicit, "late content missed the new navigationScroll")
+    snap.chromes[10]?.scroll = 0
+    host.applyNavigationChrome(changed: true, coverage: [])
+    check(routeVC.topSetCalls.last! === nested, "missed the widget’s nominated scroller")
+    nested.contentSize.height = 400
+    host.applyNavigationChrome(changed: true, coverage: [])
+    check(routeVC.topSetCalls.last! == nil, "kept a fitting document")
+    nested.bounds.size.height = 390
+    await afterLayout()
+    check(routeVC.topSetCalls.last! === nested, "missed a shorter viewport")
+    host.views[10] = cPlain
+    host.applyNavigationChrome(changed: true, coverage: [])
+    check(routeVC.topSetCalls.last! === nested, "direct widget lost its nominated scroller")
+    host.views[10] = nil
+    routeRoot.addSubview(c1)
+    host.applyNavigationChrome(changed: true, coverage: [])
+    check(routeVC.topSetCalls.last! == nil, "chose between a nomination and another list")
+    page.nominated = s1
+    host.applyNavigationChrome(changed: true, coverage: [])
+    check(routeVC.topSetCalls.last! === s1, "accepted a list outside the widget")
+    page.nominated = nil
+
+    // 4. Two native scroll containers -> ambiguous, returns nil.
     let c2 = SceneNativeViewContainer()
     routeRoot.addSubview(c2)
     try! c2.configure(nodeId: 104, payload: "listtest.list\0{}", sessionView: host, accepted: true)
