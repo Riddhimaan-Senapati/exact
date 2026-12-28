@@ -210,3 +210,23 @@ fn automatic_panes_need_two_ordered_percentage_ranges() {
         );
     }
 }
+
+#[test]
+fn directional_overlay_takes_portrait_and_landscape_edges() {
+    for edges in ["bottom trailing", "top leading", "leading leading"] {
+        assert_eq!(told(&format!(r#""overlay {edges}""#), TWO, Some("ios")), []);
+    }
+    for edges in [
+        "bottom",
+        "top right",
+        "left trailing",
+        "top bottom leading",
+        "horizontal trailing",
+    ] {
+        let warnings = told(&format!(r#""overlay {edges}""#), TWO, Some("ios"));
+        assert!(
+            matches!(warnings.as_slice(), [(_, message)] if message.contains("portrait") && message.contains("landscape")),
+            "{warnings:?}"
+        );
+    }
+}

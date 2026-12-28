@@ -16,6 +16,8 @@ fn native_panes_default_to_automatic_and_can_return_to_authored_layout() {
         ),
         (r#"data-pane-layout="split fit""#, true),
         (r#"data-pane-layout="overlay horizontal""#, true),
+        (r#"data-pane-layout="overlay bottom trailing""#, true),
+        (r#"data-pane-layout="overlay top right""#, false),
         (r#"data-pane-layout="css""#, false),
         (r#"data-pane-layout="unsupported""#, false),
     ] {

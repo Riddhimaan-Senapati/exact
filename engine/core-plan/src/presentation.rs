@@ -1163,6 +1163,16 @@ pub fn native_pane_layout(layout: &str) -> bool {
     if PANE_LAYOUTS.contains(&layout) {
         return true;
     }
+    if let Some(edges) = layout.strip_prefix("overlay ") {
+        let mut words = edges.split_ascii_whitespace();
+        let mut edge = || {
+            matches!(
+                words.next(),
+                Some("top" | "bottom" | "leading" | "trailing")
+            )
+        };
+        return edge() && edge() && words.next().is_none();
+    }
     fn ordered(range: &str) -> bool {
         let mut words = range.split_ascii_whitespace();
         let mut last = 0.;

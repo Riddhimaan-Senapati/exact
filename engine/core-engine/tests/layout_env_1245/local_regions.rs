@@ -579,7 +579,10 @@ fn duo_measured_panes_take_and_release_only_their_own_allocation() {
         assert_eq!(node_frame(&mut e, &s, "panes-workspace-pane").3, 480.);
         assert_eq!(node_frame(&mut e, &s, "panes-activity-pane").3, height);
     }
-    for (name, mode) in [("panes-overlay", Some("overlay")), ("panes-css", None)] {
+    for (name, mode) in [
+        ("panes-overlay", Some("overlay bottom trailing")),
+        ("panes-css", None),
+    ] {
         let node = node_id(&mut e, name);
         assert_eq!(
             e.post(exact_engine_api::Event::Press { node }),

@@ -42,6 +42,7 @@ pub fn check_arranged_panes(
             }
             let known = layouts.iter().copied().chain([OWN]);
             let remedy = match contract_syntax::suggestion(word, known) {
+                _ if word.starts_with("overlay ") => "Use `overlay horizontal`, `overlay vertical`, or give the portrait and landscape edges as in `overlay bottom trailing`. Each edge can be `top`, `bottom`, `leading` or `trailing`.".to_owned(),
                 _ if word.starts_with("automatic ") => "Give the second pane a minimum, preferred and maximum percentage in order from 0% to 100% for width, then height, as in `automatic 25% 33% 45% / 20% 40% 50%`.".to_owned(),
                 Some(near) => format!("Did you mean `{near}`?"),
                 None => format!(

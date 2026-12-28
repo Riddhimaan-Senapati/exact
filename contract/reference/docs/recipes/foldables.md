@@ -33,6 +33,7 @@ on the column.
 | `overlay` | The first pane over the second, which shows wherever the first paints nothing. In a partial fold each pane has its own side. |
 | `overlay horizontal` | The same, but only a fold like a book puts the panes side by side. In a fold like a laptop the first pane stays over the second. |
 | `overlay vertical` | The same, but only a fold like a laptop stacks the panes. |
+| `overlay bottom trailing` | When the panes separate, the first prefers the bottom in portrait and the trailing side in landscape. Choose each edge from `top`, `bottom`, `leading` and `trailing`. UIKit mirrors the side edges in right-to-left layouts. |
 | `css` | Your own layout. |
 
 `exact check ios` and `exact build ios` warn if the layout name is unknown,
