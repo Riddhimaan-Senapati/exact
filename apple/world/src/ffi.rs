@@ -507,6 +507,22 @@ live_world! {
         session.action(code, down, timestamp_s)
     }
 
+    /// Whether player zero has a Shake binding in this mount.
+    ///
+    /// # Safety
+    /// `handle` must be null or a live handle returned by `exact_world_mount`.
+    unsafe fn exact_world_wants_shake(&session) -> bool {
+        session.wants_shake()
+    }
+
+    /// Forwards one completed UIKit shake.
+    ///
+    /// # Safety
+    /// `handle` must be null or a live handle returned by `exact_world_mount`.
+    unsafe fn exact_world_shake(&session, timestamp_s: f64) -> bool {
+        session.shake(timestamp_s)
+    }
+
     /// Publishes the binding decision once the input queue is ready.
     ///
     /// # Safety

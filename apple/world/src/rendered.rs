@@ -73,12 +73,14 @@ impl RenderedWorld {
         at: WallTime,
     ) -> Result<Made<AppleDeviceEvent>, Refusal> {
         hosted.into_made_with(kept, at, move |inner| {
-            if inner
-                .session()
-                .device_bindings()
-                .is_some_and(|bindings| bindings.wants_gamepad(Player(0)))
-            {
-                sides.status.wants_gamepad.store(true, Ordering::SeqCst);
+            if let Some(bindings) = inner.session().device_bindings() {
+                let status = &sides.status;
+                status
+                    .wants_gamepad
+                    .store(bindings.wants_gamepad(Player(0)), Ordering::SeqCst);
+                status
+                    .wants_shake
+                    .store(bindings.wants_shake(Player(0)), Ordering::SeqCst);
             }
             if let Some(audio) = inner.audio_output() {
                 *sides.audio.lock().unwrap_or_else(|e| e.into_inner()) = Some(audio);
@@ -202,6 +204,7 @@ impl World<AppleDeviceEvent> for RenderedWorld {
                             phase,
                         },
                     ),
+                    AppleDeviceEvent::Shake => DeviceEvent::Shake,
                     AppleDeviceEvent::PadLeft { pad } => DeviceEvent::Pad(pad, Pad::Left),
                     AppleDeviceEvent::Action { name, down } => DeviceEvent::Key(name, down),
                     AppleDeviceEvent::PadButton { pad, button, down } => {

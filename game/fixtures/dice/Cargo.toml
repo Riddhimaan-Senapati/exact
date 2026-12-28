@@ -25,11 +25,15 @@ exact-game-input.workspace = true
 exact-game-session.workspace = true
 exact-gpu-device.workspace = true
 
+[target.'cfg(target_vendor = "apple")'.dependencies]
+exact-apple-world.workspace = true
+
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dev-dependencies]
 exact-game-bake.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 exact-game-replay.workspace = true
+exact-apple-world.workspace = true
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_game_multi_touch)'] }

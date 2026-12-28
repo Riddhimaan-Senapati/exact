@@ -58,6 +58,7 @@ extension SessionView {
         explicit = true
         applyEditorCommand(kind, argument)
         applySurfaceCommand(self, kind, argument)
+        applyWorldFocus(self, kind, argument)
       case 16...47, 56, 101, Float.leastNormalMagnitude.bitPattern...:
         if !followReveal(batch) { revealElement(batch) }
       case 65: explicit = replaceTextCommand(batch) || explicit
@@ -92,3 +93,5 @@ private struct NoShareCommands {
 }
 
 @inline(__always) private func shareCommands<T: UIView>(_: T) -> NoShareCommands { .init() }
+
+@inline(__always) private func applyWorldFocus(_: some UIView, _: UInt32, _: UInt32) {}

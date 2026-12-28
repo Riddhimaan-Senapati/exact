@@ -62,6 +62,7 @@ pub enum AppleDeviceEvent {
         axis: u8,
         value: f32,
     },
+    Shake,
     Step(u64),
     /// A sample for an app's `Surface`. A game hears [`Self::Pointer`].
     #[cfg(feature = "surface")]
@@ -530,7 +531,8 @@ impl<S: WorldSurface> HostedWorld<S> {
                         self.give(kind);
                     }
                     // This adapter has no device bindings. Only RenderedWorld opts in.
-                    AppleDeviceEvent::PadLeft { .. }
+                    AppleDeviceEvent::Shake
+                    | AppleDeviceEvent::PadLeft { .. }
                     | AppleDeviceEvent::PadButton { .. }
                     | AppleDeviceEvent::PadAxis { .. } => {}
                     #[cfg(feature = "surface")]

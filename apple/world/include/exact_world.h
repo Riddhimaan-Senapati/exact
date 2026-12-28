@@ -82,6 +82,9 @@ bool exact_world_key_usage(
     bool down,
     double timestamp_s);
 
+bool exact_world_wants_shake(ExactWorldHandle *handle);
+bool exact_world_shake(ExactWorldHandle *handle, double timestamp_s);
+
 /* When the input queue is ready, write whether player zero binds a controller
    and return true. A mount that requests controllers wakes the view at readiness. */
 bool exact_world_gamepad_ready(ExactWorldHandle *handle, bool *enabled);

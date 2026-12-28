@@ -88,8 +88,9 @@ class WorldView: UIView, WorldGamepadHost {
   private let audio = WorldAudioController()
   private var lifecycleObservers: LifecycleObservers?
   private var gamepads = WorldGamepadMount()
-  private var gamepadFocus: LifecycleObservers?
-  private var gamepadVisibility: [NSKeyValueObservation] = []
+  private var controllerFocus: LifecycleObservers?
+  private var controllerVisibility: [NSKeyValueObservation] = []
+  var pendingShake: [NSKeyValueObservation]?
   private var sceneFocused = true
   private var suspended = false
   var acceptsInput: Bool { window != nil && sceneFocused && !suspended }
@@ -245,7 +246,7 @@ class WorldView: UIView, WorldGamepadHost {
 
   func drainWorldOutputs() {
     if let handle {
-      if gamepads.attachIfReady(self) { syncGamepads() }
+      if gamepads.attachIfReady(self) { syncControllers() }
       audio.attachIfReady(worldHandle: handle, active: acceptsInput)
     }
     drainSurfaceRecord()
@@ -280,8 +281,8 @@ class WorldView: UIView, WorldGamepadHost {
       feedback?.stop()
       self.handle = nil
       lifecycleObservers = nil
-      gamepadFocus = nil
-      gamepadVisibility.removeAll()
+      controllerFocus = nil
+      controllerVisibility.removeAll()
       gamepads = WorldGamepadMount()
       forgetTouches()
       exact_world_close(handle)
@@ -374,7 +375,7 @@ class WorldView: UIView, WorldGamepadHost {
       feedback?.stop()
     }
     audio.setActive(acceptsInput)
-    syncGamepads()
+    syncControllers()
   }
 
   private func setFocused(_ next: Bool) {
@@ -453,9 +454,10 @@ class WorldView: UIView, WorldGamepadHost {
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
+    pendingShake = nil
     feedback?.moved(to: window)
-    gamepadFocus = nil
-    gamepadVisibility.removeAll()
+    controllerFocus = nil
+    controllerVisibility.removeAll()
     lifecycleObservers = nil
     if let window {
       mountIfNeeded()
@@ -551,28 +553,32 @@ class WorldView: UIView, WorldGamepadHost {
     return handled
   }
 
-  private func syncGamepads() {
-    guard let input = gamepads.input else { return }
-    if gamepadFocus == nil, let window {
+  var controllerActive: Bool {
+    acceptsInput && window?.isKeyWindow == true
+      && (window?.windowScene?.activationState ?? .foregroundActive) == .foregroundActive
+      && !sequence(first: self as UIView, next: { $0.superview }).contains { $0.isHidden }
+  }
+
+  func syncControllers() {
+    guard gamepads.input != nil || isFirstResponder else { return }
+    if controllerFocus == nil, let window {
       for view in sequence(first: self as UIView, next: { $0.superview }) {
-        gamepadVisibility.append(
+        controllerVisibility.append(
           view.observe(\.isHidden) { [weak self] _, _ in
-            MainActor.assumeIsolated { self?.syncGamepads() }
+            MainActor.assumeIsolated { self?.syncControllers() }
           })
       }
       let names = [UIWindow.didBecomeKeyNotification, UIWindow.didResignKeyNotification]
-      gamepadFocus = LifecycleObservers(
+      controllerFocus = LifecycleObservers(
         names.map { name in
           NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) {
             [weak self] _ in
-            MainActor.assumeIsolated { self?.syncGamepads() }
+            MainActor.assumeIsolated { self?.syncControllers() }
           }
         })
     }
-    let active =
-      acceptsInput && window?.isKeyWindow == true
-      && (window?.windowScene?.activationState ?? .foregroundActive) == .foregroundActive
-      && !sequence(first: self as UIView, next: { $0.superview }).contains { $0.isHidden }
-    input.setActive(active, running: window != nil && !suspended)
+    let active = controllerActive
+    if !active { pendingShake = nil }
+    gamepads.input?.setActive(active, running: window != nil && !suspended)
   }
 }

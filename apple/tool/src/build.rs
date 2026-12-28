@@ -955,9 +955,15 @@ fn build_at(
         );
         sources.swift(hooks.button, "swift/ButtonCaption");
         sources.swift(hooks.button, "swift/Button");
+        let world_focus = app_worlds
+            .values()
+            .any(|row| surface::drawer(row).is_none())
+            && exact_core_plan::any_command(&plan, |name, n| name == "focus" && n == 1);
+        sources.swift(world_focus, "world/swift/WorldShake");
         sharing::emit(
             selected_inputs,
             sharing::Commands {
+                key_surface: commands.key_surface || world_focus,
                 origin: origin_prefix.filter(|_| account),
                 companion,
                 reveal: owner.element_scroll,
@@ -1029,7 +1035,7 @@ fn build_at(
             registry += selection::separator_base(key_surface);
         }
         sources.swift(key_canvas, "keyboard/KeyCanvas");
-        sources.focus(key_surface);
+        sources.focus(key_surface || world_focus);
         sources.swift(hooks.hover, "hover/Hover");
         let hover_event = reloadable || plan.takes_event_record(exact_plan::EventKind::Hover, 1);
         sources.swift(hooks.hover && hover_event, "hover/HoverBox");

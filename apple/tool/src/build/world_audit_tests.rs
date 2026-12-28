@@ -16,13 +16,15 @@ fn repo_root() -> PathBuf {
 fn header_derives_exact_world_exports_mechanically_including_1225_004_additions() {
     let header = include_str!("../../../world/include/exact_world.h");
     let exports = expected_world_exports(header).expect("derive exports from exact_world.h");
-    for required in [
+    let required = [
         "_exact_world_mount",
         "_exact_world_resize",
         "_exact_world_set_safe_area",
         "_exact_world_pointer",
         "_exact_world_key",
         "_exact_world_key_usage",
+        "_exact_world_wants_shake",
+        "_exact_world_shake",
         "_exact_world_gamepad_ready",
         "_exact_world_gamepad_left",
         "_exact_world_gamepad_button",
@@ -44,13 +46,8 @@ fn header_derives_exact_world_exports_mechanically_including_1225_004_additions(
         "_exact_world_audio_set_interrupted",
         "_exact_world_audio_release",
         "_exact_world_close",
-    ] {
-        assert!(
-            exports.contains(required),
-            "header-derived set missing {required}: {exports:?}"
-        );
-    }
-    assert_eq!(exports.len(), 27, "unexpected export drift: {exports:?}");
+    ];
+    assert_eq!(exports, BTreeSet::from(required.map(String::from)));
     assert!(expected_world_exports("/* exact_world_mount() */").is_err());
 }
 

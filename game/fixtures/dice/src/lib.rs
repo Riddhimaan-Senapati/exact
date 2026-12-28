@@ -9,6 +9,8 @@ use exact_game_render_core::{Place, Renderer};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod hosted;
+#[cfg(target_vendor = "apple")]
+pub use hosted::apple_world;
 #[cfg(not(target_arch = "wasm32"))]
 pub use hosted::{hosted_world, hosted_world_for};
 

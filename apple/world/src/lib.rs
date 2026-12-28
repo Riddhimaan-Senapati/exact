@@ -775,13 +775,7 @@ impl WorldSession {
 
     /// Enqueues a touch/pointer event with its monotonic UIKit timestamp.
     pub fn pointer(&self, phase: PointerPhase, at: [f64; 2], timestamp_s: f64) -> bool {
-        let time = self.clocks.event_time(timestamp_s);
-        self.handle()
-            .input(Posted::Device {
-                at: time,
-                event: AppleDeviceEvent::Pointer { phase, at },
-            })
-            .is_ok()
+        self.device(AppleDeviceEvent::Pointer { phase, at }, timestamp_s)
     }
 
     /// Holds room for each accepted contact's up or cancellation until it is sent.
@@ -812,16 +806,13 @@ impl WorldSession {
 
     /// Enqueues a logical action press/release with its monotonic UIKit timestamp.
     pub fn action(&self, name: impl Into<String>, down: bool, timestamp_s: f64) -> bool {
-        let time = self.clocks.event_time(timestamp_s);
-        self.handle()
-            .input(Posted::Device {
-                at: time,
-                event: AppleDeviceEvent::Action {
-                    name: name.into(),
-                    down,
-                },
-            })
-            .is_ok()
+        self.device(
+            AppleDeviceEvent::Action {
+                name: name.into(),
+                down,
+            },
+            timestamp_s,
+        )
     }
 
     /// Updates drawable pixel size and display scale from `layoutSubviews`,
@@ -929,15 +920,23 @@ impl WorldSession {
         self.ready() && self.status.wants_gamepad.load(Ordering::SeqCst) && !self.ended()
     }
 
+    /// The bindings of the mounted game, including those restored from a save.
+    pub fn wants_shake(&self) -> bool {
+        self.ready() && self.status.wants_shake.load(Ordering::SeqCst) && !self.ended()
+    }
+
+    /// One completed gesture, in order with touches and keys.
+    pub fn shake(&self, timestamp_s: f64) -> bool {
+        self.wants_shake() && self.device(AppleDeviceEvent::Shake, timestamp_s)
+    }
+
+    fn device(&self, event: AppleDeviceEvent, timestamp_s: f64) -> bool {
+        let at = self.clocks.event_time(timestamp_s);
+        self.handle().input(Posted::Device { at, event }).is_ok()
+    }
+
     fn gamepad(&self, event: AppleDeviceEvent, timestamp_s: f64) -> bool {
-        self.wants_gamepad()
-            && self
-                .handle()
-                .input(Posted::Device {
-                    at: self.clocks.event_time(timestamp_s),
-                    event,
-                })
-                .is_ok()
+        self.wants_gamepad() && self.device(event, timestamp_s)
     }
 
     /// Release only the departing controller's inputs on the world thread.

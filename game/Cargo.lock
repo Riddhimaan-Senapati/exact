@@ -919,6 +919,7 @@ dependencies = [
 name = "exact-game-dice"
 version = "0.1.0"
 dependencies = [
+ "exact-apple-world",
  "exact-game-2d",
  "exact-game-bake",
  "exact-game-core",
