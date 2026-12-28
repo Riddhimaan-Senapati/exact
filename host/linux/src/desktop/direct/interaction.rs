@@ -1065,26 +1065,30 @@ impl Model {
         }
     }
     /// Move to the next of the tabs or radio buttons beside the focused one.
-    fn choose_beside(&mut self, forward: bool) -> bool {
+    fn choose_beside(&mut self, forward: bool) -> Option<()> {
         use exact_scene::Role::{Radio, Tab};
         let controls = &self.frame.controls;
-        let focused = controls
+        let at = controls.iter().position(|c| {
+            self.focused == Some(Hit::Control(c.target))
+                && c.parent.is_some()
+                && matches!(c.role, Radio | Tab)
+        })?;
+        let now = &controls[at];
+        let mut peers = controls[at + 1..]
             .iter()
-            .find(|c| self.focused == Some(Hit::Control(c.target)))
-            .filter(|c| c.parent.is_some() && matches!(c.role, Radio | Tab));
-        let Some(now) = focused else { return false };
-        let beside = |c: &&Control| c.parent == now.parent && c.role == now.role && c.enabled;
-        let group: Vec<_> = controls.iter().filter(beside).map(|c| c.target).collect();
-        let at = group.iter().position(|t| *t == now.target).unwrap_or(0);
-        let step = if forward { 1 } else { group.len() - 1 };
-        let next = Hit::Control(group[(at + step) % group.len()]);
+            .chain(&controls[..at])
+            .filter(|c| c.parent == now.parent && c.role == now.role && c.enabled);
+        let peer = if forward {
+            peers.next()
+        } else {
+            peers.next_back()
+        }?;
+        let target = peer.target;
         self.keyboard_focus = true;
-        self.focus(Some(next));
-        if let Hit::Control(target) = next {
-            self.reveal(target);
-        }
-        self.activate(next);
-        true
+        self.focus(Some(Hit::Control(target)));
+        self.reveal(target);
+        self.activate(Hit::Control(target));
+        Some(())
     }
     // A Tab into an overscan row must expose it and ask the worker
     // for the next window before traversal reaches the last mount.
@@ -1180,7 +1184,7 @@ impl Model {
                 if self.editor.is_none()
                     && !k.control
                     && !k.shift
-                    && self.choose_beside(k.symbol >= 0xff53) => {}
+                    && self.choose_beside(k.symbol >= 0xff53).is_some() => {}
             0xff09 | 0xfe20 => return self.step(k.shift || k.symbol == 0xfe20),
             0xff0d | 0xff8d | 0x20 if k.symbol != 0x20 || self.editor.is_none() => {
                 if let Some(h) = self.focused.filter(|h| !repeat || !self.discloses(*h)) {

@@ -374,6 +374,16 @@ fn seeded_arrow_keys_choose_the_next_tab() {
         window.next();
         assert_eq!(window.pixel(70, 35), expected);
     }
+    // A group with no enabled neighbour sends no press.
+    let host = &mut window.host;
+    for c in &mut host.frame.controls {
+        c.enabled = host.focused == Some(Hit::Control(c.target));
+    }
+    let (tx, rx) = mpsc::channel();
+    let worker = std::mem::replace(&mut host.input, tx);
+    host.stroke(stroke(RIGHT), 0, false);
+    host.input = worker;
+    assert!(!rx.try_iter().any(|a| matches!(a, Action::Press(_))));
 }
 
 const PINNED: &str = r##"component App
