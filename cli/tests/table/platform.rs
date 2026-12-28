@@ -285,7 +285,7 @@ fn the_web_and_macos_supply_the_keys_of_a_toolbar_and_a_grid() {
     for (role, body) in [("toolbar", toolbar), ("grid", grid)] {
         let source = |value: &str| app(names, &body.replace("ROLE", value));
         let written = format!("\"{role}\"");
-        for host in HOSTS {
+        for host in HOSTS.into_iter().chain(["linux", "windows"]) {
             let out = run_app(&format!("exact check {host}"), &source(&written));
             let warned = finding(&out, id);
             match host {
@@ -317,6 +317,7 @@ fn the_web_and_macos_supply_the_keys_of_a_toolbar_and_a_grid() {
                 let native = matches!(host, "web" | "macos");
                 assert_eq!(message.contains(r#"role="row""#), native, "{message}");
                 assert_eq!(message.contains("keydown"), !native, "{message}");
+                assert_eq!(message.contains("tabindex"), host == "android", "{host}");
                 if !native {
                     let mixed = plain.replace(r#"role="grid""#, r#"role="Grid group""#);
                     let checked = run_app(&format!("exact check {host}"), &mixed);

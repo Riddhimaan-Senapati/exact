@@ -193,8 +193,13 @@ pub(super) fn keys(
     }
     let message = if let Some(host_word) = manual {
         let host = crate::control_roles::host_name(host_word);
+        let stop = if host_word == "android" {
+            "`tabindex=0` and "
+        } else {
+            ""
+        };
         format!(
-            "Only the web and macOS give `role=\"{role}\"` one Tab stop and arrow keys. On {host}, put `tabindex=0` and a `keydown` action on the group, or write `role=(page.platform == \"{host_word}\" ? \"group\" : \"{role}\")` to leave each control to the Tab order"
+            "Only the web and macOS give `role=\"{role}\"` one Tab stop and arrow keys. On {host}, put {stop}a `keydown` action on the group, or write `role=(page.platform == \"{host_word}\" ? \"group\" : \"{role}\")` to leave each control to the Tab order"
         )
     } else if role == "grid" && target == Some("ios") {
         r#"On iOS, keep each line of grid cells in a plain `row`. Move focus with a `keydown` action on the grid."#.into()
