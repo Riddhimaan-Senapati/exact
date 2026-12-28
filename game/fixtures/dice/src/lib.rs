@@ -1,5 +1,5 @@
 //! Five dice. A tap keeps a die or lets it go, and a drag moves it. Each finger
-//! holds its own die, whatever the other fingers do.
+//! holds its own die. A roll changes only dice that are free.
 #![forbid(unsafe_code)]
 
 use exact_game_2d::{Atlas, Shape, Sprites};
@@ -20,6 +20,8 @@ pub const IDENTITY: Identity = Identity {
 /// The seed the page, the app and the tests start a world from.
 pub const SEED: u64 = 1;
 
+const ROLL: &str = "roll";
+
 /// The view's height, in units.
 pub const HEIGHT: f32 = 12.0;
 
@@ -39,6 +41,18 @@ pub struct Die {
     pub at: [f32; 2],
     pub kept: bool,
     pub grab: Option<Grab>,
+    /// Zero keeps the starting face, including in a save from before the first roll.
+    #[data(default)]
+    pub face: u8,
+}
+
+impl Die {
+    fn pips(&self, index: usize) -> usize {
+        match self.face {
+            1..=6 => self.face as usize,
+            _ => index + 1,
+        }
+    }
 }
 
 /// The finger that holds a die, from its down to its up.
@@ -51,7 +65,6 @@ pub struct Grab {
     pub dragged: bool,
 }
 
-/// The die at index `n` shows `n + 1` pips.
 #[derive(Clone, Copy, Debug, PartialEq, Data)]
 pub struct Tray {
     pub dice: [Die; 5],
@@ -126,6 +139,7 @@ impl Game for Dice {
             at,
             kept: false,
             grab: None,
+            face: 0,
         });
         w.insert_resource(Tray { dice });
     }
@@ -136,6 +150,13 @@ impl Game for Dice {
         let single = player.pointers().map(|p| (ContactSlot::First, p));
         for (slot, p) in player.contacts().chain(single) {
             w.resource_mut::<Tray>().finger(slot, p.phase, place(p));
+        }
+        if player.pressed(ROLL) || input.messages().iter().any(|msg| msg.topic == ROLL) {
+            for (n, die) in w.resource_mut::<Tray>().dice.iter_mut().enumerate() {
+                if !die.kept && die.grab.is_none() {
+                    die.face = 1 + (w.roll(n as u64, "face") % 6) as u8;
+                }
+            }
         }
     }
 
@@ -171,9 +192,12 @@ impl Game for Dice {
             view.instance(&[n, 0])
                 .look(at(die.at))
                 .look(body.layer(layer));
-            for (i, [x, y]) in (1..).zip(PIPS[n as usize]) {
+            let pips = PIPS[die.pips(n as usize) - 1];
+            for i in (0..9).filter(|i| pips & (1 << i) != 0) {
+                let x = (i % 3 - 1) as f32;
+                let y = (1 - i / 3) as f32;
                 let pip = Shape::circle(0.16, [30, 40, 44, 255]).layer(layer + 1);
-                view.instance(&[n, i])
+                view.instance(&[n, i + 1])
                     .look(at([die.at[0] + x * HALF / 2.0, die.at[1] + y * HALF / 2.0]))
                     .look(pip);
             }
@@ -181,19 +205,14 @@ impl Game for Dice {
     }
 }
 
-/// The pips of each face, on a grid whose step is half of `HALF`.
-const PIPS: [&[[f32; 2]]; 5] = [
-    &[[0.0, 0.0]],
-    &[[-1.0, 1.0], [1.0, -1.0]],
-    &[[-1.0, 1.0], [0.0, 0.0], [1.0, -1.0]],
-    &[[-1.0, 1.0], [1.0, 1.0], [-1.0, -1.0], [1.0, -1.0]],
-    &[
-        [-1.0, 1.0],
-        [1.0, 1.0],
-        [0.0, 0.0],
-        [-1.0, -1.0],
-        [1.0, -1.0],
-    ],
+/// Three rows of three dots per face, starting at the top left.
+const PIPS: [u16; 6] = [
+    0b000_010_000,
+    0b100_000_001,
+    0b100_010_001,
+    0b101_000_101,
+    0b101_010_101,
+    0b101_101_101,
 ];
 
 pub fn producers(renderer: &mut Renderer) {
@@ -210,11 +229,14 @@ impl exact_game_web::WebGame for Dice {
         IDENTITY
     }
 
-    /// Each die's place in hundredths of a unit, and whether it is kept and held.
+    /// Position in hundredths of a unit, kept, held and face value.
     fn inspect(sim: &Sim) -> String {
-        let dice = sim.world().resource::<Tray>().dice.map(|die| {
+        let tray = sim.world().resource::<Tray>();
+        let dice = [0, 1, 2, 3, 4].map(|i| {
+            let die = tray.dice[i];
             let [x, y] = die.at.map(|side| (side * 100.0) as i32);
-            format!("[{x},{y},{},{}]", die.kept, die.grab.is_some())
+            let pips = die.pips(i);
+            format!("[{x},{y},{},{},{pips}]", die.kept, die.grab.is_some())
         });
         format!("{{\"dice\":[{}]}}", dice.join(","))
     }

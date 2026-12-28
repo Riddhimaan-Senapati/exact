@@ -57,6 +57,58 @@ fn one_pointer_plays_where_the_host_has_no_multi_touch() {
     assert!(!tray(&sim).dice[1].kept, "a drag is no tap");
 }
 
+#[test]
+fn the_roll_button_can_post_to_a_hosted_world() {
+    use exact_game_hosted::exact_game_host::{HostTime, Input, World};
+
+    let mut world = exact_game_dice::hosted_world("{}", None).unwrap();
+    let at = HostTime(0);
+    let mut post = |text| world.admit(Input::Post { at, text });
+    assert!(post("typo").is_err());
+    post("roll").unwrap();
+}
+
+#[test]
+fn a_roll_changes_only_free_dice_and_replays_without_a_device() {
+    use exact_game_replay::{Recorder, Replay};
+
+    let mut sim = start();
+    let dice = tray(&sim).dice;
+    for (i, phase) in [(0, Down), (0, Up), (1, Down)] {
+        send(&mut sim, InputKind::Pointer(pointer(phase, dice[i].at)));
+    }
+    sim.step(1);
+    let before = tray(&sim).dice;
+    assert!(before[0].kept && before[1].grab.is_some());
+    let mut recorder = Recorder::start(&sim, 1).unwrap();
+    let mut step = |sim: &mut Sim| {
+        sim.step(1);
+        recorder.observe(sim).unwrap();
+    };
+    send(&mut sim, InputKind::Pressed("roll".into()));
+    step(&mut sim);
+    let first = tray(&sim).dice;
+    assert_eq!(first[..2], before[..2]);
+    assert_ne!(first[2..], before[2..]);
+    step(&mut sim);
+    send(&mut sim, InputKind::Released("roll".into()));
+    step(&mut sim);
+    assert_eq!(tray(&sim).dice, first);
+    send(
+        &mut sim,
+        InputKind::Message(exact_game_core::Inbound {
+            topic: "roll".into(),
+            payload: Vec::new(),
+        }),
+    );
+    step(&mut sim);
+    assert_ne!(tray(&sim).dice[2..], first[2..]);
+    let capsule = recorder.finish().unwrap();
+    let mut replay = Replay::open::<Dice>(&capsule, IDENTITY).unwrap();
+    replay.step_to(sim.tick()).unwrap();
+    assert_eq!(replay.sim().hash(), sim.hash());
+}
+
 #[cfg(exact_game_multi_touch)]
 mod several {
     use super::*;

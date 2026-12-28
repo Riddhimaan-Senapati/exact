@@ -1,4 +1,5 @@
-use crate::{producers, Args, Dice, IDENTITY, SEED};
+use crate::{producers, Args, Dice, IDENTITY, ROLL, SEED};
+use exact_game_core::Inbound;
 use exact_game_hosted::{exact_game_host::Refusal, HostedWorld};
 use exact_game_session::{core::data, Origin, Renderer, Session};
 
@@ -33,5 +34,12 @@ pub fn hosted_world_for(
     session
         .devices(exact_game_input::Bindings::new())
         .map_err(|why| Refusal(why.to_string()))?;
-    HostedWorld::new(session, bundle.map(<[u8]>::to_vec))
+    let world = HostedWorld::new(session, bundle.map(<[u8]>::to_vec))?;
+    Ok(world.with_posts(|_, text| match text {
+        ROLL => Ok(Inbound {
+            topic: text.into(),
+            payload: Vec::new(),
+        }),
+        _ => Err(Refusal("Unknown dice command. Send roll.".into())),
+    }))
 }
