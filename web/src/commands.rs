@@ -1169,6 +1169,11 @@ pub(crate) fn wire(
             include_str!("blur-target.js"),
         ));
     }
+    if selection.clear_selection {
+        script.push_str(&crate::events::compact_script(include_str!(
+            "clear-selection.js"
+        )));
+    }
     if command_queue || selection.open_window {
         // The route splitter wraps a stable turn declaration to retry a missing view.
         if data_module {

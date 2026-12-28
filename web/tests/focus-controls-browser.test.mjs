@@ -56,8 +56,12 @@ for (const mode of modes) {
   }, 30000);
 
   test(`${mode} removeAllRanges clears only the app's document selection`, async () => {
-    await page(mode, `component App:
+    await page(mode, `atom mention prefix="@"
+component App:
   state clears = 0
+  state styled = "Styled body"
+  action edit(value: string):
+    styled = value
   action clear:
     removeAllRanges()
     clears = clears + 1
@@ -65,6 +69,7 @@ for (const mode of modes) {
     column:
       text "Message body" id="message" user-select="text"
       input id="draft" value="Draft body" aria-label="Draft"
+      textarea id="styled" atoms="mention" value=styled input=edit aria-label="Styled"
       button "Clear" id="clear" press=clear retainFocus=true
       text clears.toString() id="count"
 `, async p => {
@@ -87,10 +92,56 @@ for (const mode of modes) {
       await evaluate("getSelection().selectAllChildren(document.getElementById('outside'))");
       await clear(2);
       expect(await evaluate('String(getSelection())')).toBe('Outside the app');
-      await evaluate("document.getElementById('draft').setSelectionRange(0, 5)");
-      await clear(3);
-      expect(await evaluate("(() => { const draft = document.getElementById('draft'); return [draft.selectionStart, draft.selectionEnd]; })()"))
-        .toEqual([0, 5]);
+      expect(await evaluate("document.getElementById('styled').isContentEditable")).toBe(true);
+      let count = 2;
+      for (const [id, start, end, typed] of [
+        ['draft', 0, 5, '! body'], ['draft', 2, 2, '! !body'],
+        ['styled', 0, 6, '! body'], ['styled', 2, 2, '! !body'],
+      ]) {
+        await evaluate(`document.getElementById('${id}').focus(); document.getElementById('${id}').setSelectionRange(${start}, ${end})`);
+        await clear(++count);
+        await key(p, '!', 'Digit1', 49, 8);
+        expect(await evaluate(`document.getElementById('${id}').value`), id).toBe(typed);
+      }
+    });
+  }, 30000);
+
+  test(`${mode} removeAllRanges clears a drag inside a shadow embed`, async () => {
+    const {output} = await publish(mode, `component App:
+  state clears = 0
+  action clear:
+    removeAllRanges()
+    clears = clears + 1
+  view:
+    column:
+      text "Message body" id="message" user-select="text"
+      button "Clear" id="clear" press=clear
+      text clears.toString() id="count"
+`, undefined, {embed: true});
+    const html = `<!doctype html><p id="outside">Outside the app</p><div id="host"></div>
+<script type="module">import {mount} from './index.js'; mount(host); globalThis.app = host.shadowRoot;</script>`;
+    await page(mode, {output, html}, async p => {
+      const {evaluate, send} = p;
+      const box = id => evaluate(`(() => {
+        const {left, top, width, height} = app.getElementById('${id}').getBoundingClientRect();
+        return {left, x: left + width / 2, y: top + height / 2};
+      })()`);
+      const clear = async count => {
+        await evaluate("app.getElementById('clear').click()");
+        expect(await evaluate("app.getElementById('count').textContent")).toBe(String(count));
+      };
+      await fixtureReady(p, '/', "!!globalThis.app?.getElementById('clear')");
+      const {left, x, y} = await box('message');
+      const mouse = (type, x) => send('Input.dispatchMouseEvent', {type, x, y, button: 'left', buttons: 1, clickCount: 1});
+      await mouse('mousePressed', left + 1);
+      await mouse('mouseMoved', x);
+      await mouse('mouseReleased', x);
+      expect(await evaluate('String(getSelection())')).not.toBe('');
+      await clear(1);
+      expect(await evaluate('getSelection().rangeCount')).toBe(0);
+      await evaluate("getSelection().selectAllChildren(document.getElementById('outside'))");
+      await clear(2);
+      expect(await evaluate('String(getSelection())')).toBe('Outside the app');
     });
   }, 30000);
 
@@ -416,6 +467,7 @@ test('development excess editor work fails the same law', async () => {
 const helpers = {
   focus: 'function focusById(',
   blur: 'function blurActive(',
+  clearSelection: 'function clearSelection(',
   retainFocus: '[data-exact-retain-focus]',
   textarea: 'function writeTextarea(',
   scopedDialog: 'r.getRootNode().getElementById(id)',
@@ -440,6 +492,7 @@ test('publication selects only the requested helpers and records their bytes', a
     for (const [name, yes, no] of [
       ['focus', focus, focus.replace('    focus("entry")\n', '')],
       ['blur', blur, blur.replaceAll('blur()', 'events = events')],
+      ['clearSelection', blur.replaceAll('blur()', 'removeAllRanges()'), blur],
       ['retainFocus', retain, editorSource('input', false)],
       ['textarea', textarea, textarea.replace(' value=draft', '')],
       ['scopedDialog', dialog, dialogControl],
