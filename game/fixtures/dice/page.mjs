@@ -8,7 +8,7 @@ export default {
   seed: 1,
   shaders: 'shapes in fixture.wasm; the atlas is one white texel',
   start: options => ({ paused: !!options.paused }),
-  keys: {},
+  keys: { Shake: 'roll', Space: 'roll' },
   multiTouch: true,
   // Names a delivery still holds until the engine's owners of them change. Each list only falls.
   namesHeld: {

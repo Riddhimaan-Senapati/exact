@@ -212,11 +212,15 @@
   },
   "dice-nightly": {
     "total": 162813,
-    "grow": []
+    "grow": [
+      {"bytes": 702, "for": "Five Dice reads 517 over its record before this change. Shake and Roll add 819 to the host and 230 to the page. The game with its smaller inspector saves 864."}
+    ]
   },
   "dice-stable": {
     "total": 184847,
-    "grow": [],
-    "tierAllowance": {"bytes": 21504, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds"}
+    "grow": [
+      {"bytes": 1704, "for": "Five Dice reads 535 over its record before this change. Shake and Roll add 819 to the host, 230 to the page and 120 to the game with its smaller inspector."}
+    ],
+    "tierAllowance": {"bytes": 23552, "for": "the stable toolchain's prebuilt std retains panic messages, locations and formatting even after the Five Dice inspector stops linking formatting on nightly"}
   }
 }

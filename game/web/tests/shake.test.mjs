@@ -1,11 +1,12 @@
 import '../bun-pin.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'bun:test';
+import dice from '../../fixtures/dice/page.mjs';
 import { devicePage } from './device-harness.mjs';
 import { deferred, turns } from './lifecycle-cases.mjs';
 
 const page = (requestPermission, options) => devicePage({
-  devices: false, keys: { Shake: 'roll', Space: 'roll' }, now: () => 100,
+  devices: false, keys: dice.keys, multiTouch: dice.multiTouch, now: () => 100,
   browser: { isSecureContext: true, DeviceMotionEvent: { requestPermission } }, ...options,
 });
 const sample = (win, timeStamp, x, y = 0, z = 0) =>

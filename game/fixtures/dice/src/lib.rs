@@ -231,14 +231,25 @@ impl exact_game_web::WebGame for Dice {
 
     /// Position in hundredths of a unit, kept, held and face value.
     fn inspect(sim: &Sim) -> String {
+        // Use the game's number writer so the page need not link formatting for this view.
         let tray = sim.world().resource::<Tray>();
-        let dice = [0, 1, 2, 3, 4].map(|i| {
-            let die = tray.dice[i];
-            let [x, y] = die.at.map(|side| (side * 100.0) as i32);
-            let pips = die.pips(i);
-            format!("[{x},{y},{},{},{pips}]", die.kept, die.grab.is_some())
-        });
-        format!("{{\"dice\":[{}]}}", dice.join(","))
+        let mut dice = String::from("{\"dice\":[");
+        for (i, die) in tray.dice.iter().enumerate() {
+            if i != 0 {
+                dice.push(',');
+            }
+            dice.push('[');
+            for side in die.at {
+                dice.push_str(&data::signed(((side * 100.0) as i32).into()));
+                dice.push(',');
+            }
+            for flag in [die.kept, die.grab.is_some()] {
+                dice.push_str(if flag { "true," } else { "false," });
+            }
+            dice.push(char::from(b'0' + die.pips(i) as u8));
+            dice.push(']');
+        }
+        dice + "]}"
     }
 }
 
