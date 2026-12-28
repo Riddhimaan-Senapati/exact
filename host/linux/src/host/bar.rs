@@ -102,25 +102,17 @@ impl<
     /// disables those outside it.
     pub fn bar(&self) -> Vec<Command> {
         let mut rows = self.placed.as_ref().map_or(Vec::new(), |p| p.bar.clone());
-        let mut claimed = std::collections::BTreeSet::new();
         rows.retain_mut(|command| {
             let node = command.row.node;
             if self.companion.mounted(&self.snapshot, node).is_some() {
-                // The first button that names a chord takes it, as in the page.
-                let keys = &mut command.keys;
-                keys.retain(|key| claimed.insert(key.clone()));
                 return true;
             }
-            // The keys go to the dialog.
             command.row.enabled = false;
-            command.keys.clear();
-            let mut path = std::iter::successors(Some(node), |n| self.snapshot.parent(*n));
-            path.all(|n| {
-                let facts = self.companion.nodes.get(&n);
-                let dialog = facts.filter(|m| m.semantic_tag.as_deref() == Some("dialog"));
-                let id = dialog.map(|m| m.id.as_ref());
-                id.is_none_or(|id| id.is_some_and(|id| self.companion.open_modals.contains(id)))
-            })
+            let open = &self.companion.open_modals;
+            std::iter::successors(Some(node), |&id| self.snapshot.parent(id))
+                .filter_map(|id| self.companion.node(id))
+                .filter(|m| m.semantic_tag.as_deref() == Some("dialog"))
+                .all(|m| m.id.as_ref().is_some_and(|id| open.contains(id)))
         });
         rows
     }

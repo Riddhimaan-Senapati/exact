@@ -20,17 +20,17 @@ const PAGE: &str = r##"component App:
       button "Save" -exact-menu="file separator" aria-keyshortcuts="Meta+S Control+S" disabled=clean press=say("save")
       button "Options" -exact-menu="app" press=say("options")
       button "Zoom in" -exact-menu="view" aria-keyshortcuts="Control+=" press=say("zoom")
-      button "Wide" -exact-menu="view" aria-keyshortcuts="F6" aria-pressed=wide press=widen
+      button "Quiet" -exact-menu="none" aria-keyshortcuts="Control+Shift+Q" press=say("quiet")
+      button "Wide" -exact-menu="view" aria-keyshortcuts="Shift+Control+Q F6" aria-pressed=wide press=widen
       button "Repeat" -exact-menu="dock menu(Tool box) separator" aria-keyshortcuts="Control+N K" press=say("repeat")
       if wide:
         button "Minimize" -exact-menu="window" press=say("small")
       button "Hidden" -exact-menu="go" display="none" press=say("hidden")
-      button "Quiet" -exact-menu="none" aria-keyshortcuts="Control+Shift+Q" press=say("quiet")
       button "Dock" -exact-menu="dock" press=say("dock")
       button "About" -exact-menu="about" commandfor="about" command="show-modal"
       dialog id="about" aria-label="About":
-        text "Version 1"
-        button "Copy version" -exact-menu="edit" press=say("version")
+        text "Version 1" aria-keyshortcuts="Control+Shift+Q"
+        button "Copy version" -exact-menu="edit" aria-keyshortcuts="Control+Shift+Q" press=say("version")
       text said testId="said"
 "##;
 
@@ -97,7 +97,7 @@ fn seeded_an_open_dialog_takes_the_menu_bar_from_the_page_behind_it() {
     pick(&mut display, "About");
     let open = bar(&display);
     let (behind, inside): (Vec<_>, Vec<_>) = open.iter().partition(|row| row.ends_with(" off"));
-    assert_eq!(inside, ["Edit: Copy version"]);
+    assert_eq!(inside, ["Edit: Copy version (Ctrl+Shift+Q)"]);
     // The keys of the page behind it do nothing now.
     assert!(behind.contains(&&"File: New off".into()), "{behind:?}");
     assert_eq!(behind.len(), old.len());

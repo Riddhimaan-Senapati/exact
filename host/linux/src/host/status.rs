@@ -88,6 +88,7 @@ impl Page<'_> {
         let scene = self.snapshot;
         let mut hidden = Vec::new();
         let mut placed = Placed::default();
+        let mut claimed = std::collections::BTreeSet::new();
         for command in commands {
             let node = command.node;
             // A drawing without a size gives the button none, and is still an icon.
@@ -101,8 +102,11 @@ impl Page<'_> {
             let facts = self.companion.nodes.get(&node);
             if command.placement.trim() != "status" {
                 let chords = facts.and_then(|m| m.aria_keyshortcuts.as_deref());
-                let chords = chords.unwrap_or("").split_ascii_whitespace();
-                let keys = chords.filter_map(bar::label).collect();
+                // A button outside the menu can take a key too.
+                let active = chords.filter(|_| self.companion.mounted(scene, node).is_some());
+                let chords = active.unwrap_or("").split_ascii_whitespace();
+                let labels = chords.filter_map(bar::label);
+                let keys = labels.filter(|key| claimed.insert(key.clone())).collect();
                 let place = bar::menu(&command.placement);
                 placed.bar.extend(place.map(|(menu, section)| Command {
                     row: button,
@@ -200,7 +204,9 @@ impl<
             snapshot: &self.snapshot,
             companion: &self.companion,
         };
-        let (placed, hidden) = page.place(self.commands(|_| None::<()>));
+        let mut buttons = self.commands(|_| None);
+        buttons.retain(|c| self.button(c.node));
+        let (placed, hidden) = page.place(buttons);
         self.navigation.hidden.extend(hidden);
         self.placed = Some(placed);
     }
