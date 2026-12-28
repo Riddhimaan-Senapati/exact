@@ -2,6 +2,9 @@ import '../bun-pin.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'bun:test';
 import dice from '../../fixtures/dice/page.mjs';
+import { chromium } from '../../../tools/browser/launch.mjs';
+import { motion } from '../shake.mjs';
+import { Steps } from './steps.mjs';
 import { devicePage } from './device-harness.mjs';
 import { deferred, turns } from './lifecycle-cases.mjs';
 
@@ -147,3 +150,30 @@ test('a vertical shake rolls twice in two bursts with only gravity-inclusive rea
     }
   } finally { await p.game.close(); }
 });
+
+test('a second tap cancels a pending Shake request without asking twice', async () => {
+  const steps = new Steps();
+  const result = await steps.owner.run(async () => {
+    const browser = await steps.launch(chromium().executable, 'shake-toggle');
+    const page = await browser.newPage({ hasTouch: true, viewport: { width: 360, height: 752 } });
+    const host = `export async function open(canvas) {
+      window.requests = 0;
+      DeviceMotionEvent.requestPermission = () => new Promise(resolve => { requests++; window.grant = resolve; });
+      return (${motion})(canvas, new AbortController().signal,
+        (target, name, act) => target.addEventListener(name, act), () => true, () => {});
+    }`;
+    await page.route('https://dice.test/**', route => route.fulfill(route.request().url().endsWith('host.mjs')
+      ? { contentType: 'text/javascript', body: host } : { path: 'game/fixtures/dice/web/index.html' }));
+    await page.goto('https://dice.test/');
+    for (const target of ['label', 'input']) {
+      await page.tap(target);
+      await page.tap(target);
+      await page.evaluate(() => grant('granted'));
+      assert.equal(await page.isChecked('input'), false);
+      assert.match(await page.innerText('#status'), /disabled/);
+    }
+    assert.equal(await page.evaluate(() => requests), 2);
+  });
+  if (result.error) throw result.error;
+  assert.equal(result.status, 0);
+}, 60000);

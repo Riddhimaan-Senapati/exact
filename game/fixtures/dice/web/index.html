@@ -19,7 +19,8 @@ const show = message => { get('#status').textContent = message; };
 window.game = open(canvas, { onError: show }).then(game => {
   show('Tap to keep a die. Drag to move it.');
   roll.disabled = shake.disabled = false;
-  roll.onpointerdown = event => event.preventDefault();
+  // Blurring the canvas would clear a pending request before the tap toggles it off.
+  roll.onpointerdown = get('label').onpointerdown = event => event.preventDefault();
   roll.onclick = game.triggerShake;
   let request = 0;
   shake.onchange = async () => {
