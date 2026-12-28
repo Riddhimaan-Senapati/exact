@@ -356,6 +356,17 @@ impl<M: Mode> GraphicsQueue<M> {
         self.install(artifacts, None)
     }
 
+    fn specialize(
+        &mut self,
+        mut artifact: BakedVulkanShader,
+        constants: &exact_gpu_manifest::PipelineConstants,
+    ) -> Result<(), String> {
+        artifact.verify()?;
+        artifact.reflection.key = constants.key(artifact.reflection.key);
+        artifact.manifest_sha256 = artifact.digest();
+        self.install(vec![artifact], resources::Specialization::new(constants))
+    }
+
     fn install(
         &mut self,
         artifacts: Vec<BakedVulkanShader>,

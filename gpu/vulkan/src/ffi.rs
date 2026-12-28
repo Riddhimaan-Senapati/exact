@@ -746,16 +746,10 @@ impl<M: crate::Mode> crate::GraphicsQueue<M> {
     /// types for the supplied IDs. The specialized module must remain valid.
     pub unsafe fn register_specialized(
         &mut self,
-        mut artifact: exact_gpu_manifest::vulkan::BakedVulkanShader,
+        artifact: exact_gpu_manifest::vulkan::BakedVulkanShader,
         constants: &exact_gpu_manifest::PipelineConstants,
     ) -> std::result::Result<(), String> {
-        artifact.verify()?;
-        artifact.reflection.key = constants.key(artifact.reflection.key);
-        artifact.manifest_sha256 = artifact.digest();
-        self.install(
-            vec![artifact],
-            crate::resources::Specialization::new(constants),
-        )
+        self.specialize(artifact, constants)
     }
 
     /// Registers the validated artifact identified by an independent build-time pin.

@@ -9,7 +9,7 @@ mod fixtures;
 mod generated_frames;
 
 pub fn main() {
-    use exact_gpu_bake::{SpirvValidator, bake_vulkan};
+    use exact_gpu_bake::{Specialization, SpecializedShader, SpirvValidator, bake_vulkan};
     use exact_gpu_device::*;
     use exact_gpu_painter::{DESTINATION_WGSL, PAINTER_WGSL, vertex_layout};
     use std::{collections::BTreeMap, fmt::Write, path::PathBuf};
@@ -105,9 +105,16 @@ pub fn main() {
             }
         }
     }
-    let emit_shader = |generated: &mut String, wgsl: &str, layouts: &[&[VertexLayout]]| {
-        let shader = bake_vulkan(wgsl, layouts, &tool)
-            .unwrap_or_else(|error| panic!("cannot bake parity fixture: {error}\n{wgsl}"));
+    let emit_shader = |generated: &mut String,
+                       wgsl: &str,
+                       layouts: &[&[VertexLayout]],
+                       mode: Specialization| {
+        let shader = match mode {
+            Specialization::Baked => bake_vulkan(wgsl, layouts, &tool),
+            Specialization::Native => SpecializedShader::new(wgsl, &[], mode)
+                .and_then(|shader| shader.bake_vulkan(layouts, &tool)),
+        }
+        .unwrap_or_else(|error| panic!("cannot bake parity fixture: {error}\n{wgsl}"));
         writeln!(generated, "({wgsl:?}, BakedVulkanShader {{").unwrap();
         generated.push_str("modules: vec![\n");
         for words in &shader.modules {
@@ -179,7 +186,7 @@ pub fn main() {
         String::from("pub(super) fn baked() -> Vec<(&'static str, BakedVulkanShader)> { vec![\n");
     for (wgsl, layouts) in shaders {
         let layout_refs: Vec<_> = layouts.iter().map(Vec::as_slice).collect();
-        emit_shader(&mut generated, &wgsl, &layout_refs);
+        emit_shader(&mut generated, &wgsl, &layout_refs, Specialization::Baked);
     }
     generated.push_str("] }\n");
 
@@ -233,17 +240,49 @@ fn texels(@builtin(global_invocation_id) id: vec3u) {
     data[id.y * 8u + id.x] = u32(textureLoad(blocks, id.xy, 1).r);
 }
 "#;
-    for (name, wgsl) in [
-        ("baked_compute", compute_wgsl),
-        ("baked_reduction", reduction_wgsl),
-        ("baked_texels", texels_wgsl),
+    let constants_wgsl = r#"
+enable f16;
+@id(2) override flag: bool = false;
+@id(3) override half: f16 = 0.5h;
+@id(5) override offset: i32 = 1;
+@id(7) override scale: f32 = 2.0;
+@id(9) override count: u32 = 4u;
+@group(0) @binding(0) var<storage, read_write> data: array<u32, 5>;
+
+@compute @workgroup_size(1)
+fn constants() {
+    data[0] = u32(flag);
+    data[1] = bitcast<u32>(f32(half));
+    data[2] = bitcast<u32>(offset);
+    data[3] = bitcast<u32>(scale);
+    data[4] = count;
+}
+"#;
+    let positions_wgsl = r#"
+@vertex
+fn cover(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+    return vec4f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0);
+}
+
+@fragment
+fn positions(@builtin(position) at: vec4f) -> @location(0) vec4f {
+    return vec4f(floor(at.xy) / 255.0, 0.0, 1.0);
+}
+"#;
+    use Specialization::{Baked, Native};
+    for (name, wgsl, layouts, mode) in [
+        ("baked_compute", compute_wgsl, &[][..], Baked),
+        ("baked_reduction", reduction_wgsl, &[], Baked),
+        ("baked_texels", texels_wgsl, &[], Baked),
+        ("baked_constants", constants_wgsl, &[], Native),
+        ("baked_positions", positions_wgsl, &[&[][..]], Baked),
     ] {
         writeln!(
             generated,
             "pub(super) fn {name}() -> (&'static str, BakedVulkanShader) {{"
         )
         .unwrap();
-        emit_shader(&mut generated, wgsl, &[]);
+        emit_shader(&mut generated, wgsl, layouts, mode);
         // Remove trailing comma after tuple so it returns a value expression.
         let trimmed = generated.trim_end_matches(",\n").len();
         generated.truncate(trimmed);

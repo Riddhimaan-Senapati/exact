@@ -1,8 +1,11 @@
-//! Texture memory reuse, prepared replay, 64-bit image atomics and compressed region
-//! copies, read back from a driver.
-use super::{assert_clean, baked_reduction, baked_texels, native};
+//! Texture memory reuse, prepared replay, 64-bit image atomics, compressed region copies,
+//! specialization constants and the shading rate, read back from a driver.
+use super::{
+    assert_clean, baked_constants, baked_positions, baked_reduction, baked_texels, native,
+};
 use crate::{resources::Object, tests::clear, *};
 use exact_gpu_device::Command::*;
+use exact_gpu_manifest::{ConstantValue, PipelineConstants};
 
 const RED: [u8; 4] = [255, 0, 0, 255];
 const WAIT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -160,7 +163,7 @@ fn dispatch(
             h(index),
             ComputePipelineDesc {
                 layout: h(index),
-                shader: h(0),
+                shader: h(index),
                 entry: name,
             },
         ),
@@ -339,4 +342,180 @@ fn a_block_region_copy_fills_only_its_region_of_a_mip() {
     let expected: Vec<u32> = (0..64).map(|i| u32::from(i % 8 >= 4)).collect();
     assert_eq!(texels, expected);
     assert_clean(device, "compressed region copy");
+}
+
+#[test]
+#[ignore = "requires a Vulkan driver"]
+fn each_specialization_computes_with_its_own_constants() {
+    let mut device = native(Capabilities::default());
+    if !device.profile().shader_f16 {
+        eprintln!("NOT RUN: the driver has no 16-bit floats");
+        return;
+    }
+    drop(device);
+    device = native(Capabilities::SHADER_F16);
+    let (_, shader) = baked_constants();
+    // The 16-bit value leaves each later one at an offset that is no multiple of four.
+    let all = PipelineConstants::new(&[
+        (2, ConstantValue::Bool(true)),
+        (3, ConstantValue::F16(0x3e00)),
+        (5, ConstantValue::I32(-3)),
+        (7, ConstantValue::F32(0.25)),
+        (9, ConstantValue::U32(70_000)),
+    ])
+    .unwrap();
+    let one = PipelineConstants::new(&[(9, ConstantValue::U32(6))]).unwrap();
+    let defaults = [0, 0.5f32.to_bits(), 1, 2f32.to_bits(), 4];
+    let cases = [
+        (PipelineConstants::default(), defaults),
+        (
+            all,
+            [
+                1,
+                1.5f32.to_bits(),
+                (-3i32) as u32,
+                0.25f32.to_bits(),
+                70_000,
+            ],
+        ),
+        (one, [0, 0.5f32.to_bits(), 1, 2f32.to_bits(), 6]),
+    ];
+    let mut frame = Frame {
+        bytes: vec![],
+        commands: vec![],
+    };
+    for (index, (constants, _)) in (0..).zip(&cases) {
+        device.specialize(shader.clone(), constants).unwrap();
+        frame.commands.extend([
+            CreateBakedShaderModule(
+                h(index),
+                constants.key(shader.reflection.key),
+                Capabilities::SHADER_F16,
+            ),
+            CreateBuffer(
+                h(index),
+                BufferDesc {
+                    size: 20,
+                    usage: BufferUsage::STORAGE | BufferUsage::COPY_SRC,
+                },
+            ),
+        ]);
+        dispatch(
+            &mut frame,
+            index,
+            b"constants",
+            vec![(
+                BindingKind::StorageReadWrite,
+                BindingResource::Buffer(h(index), 0, 20),
+            )],
+            ComputePassDesc {
+                reads: vec![],
+                writes: vec![],
+                pass: index,
+            },
+            1,
+        );
+        frame.commands.push(ReadBuffer {
+            buffer: h(index),
+            offset: 0,
+            size: 20,
+            into: u64::from(index),
+        });
+    }
+    let found = submit(&mut device, 1, &frame);
+    for (index, (_, expected)) in (0..).zip(&cases) {
+        assert_eq!(found[&index], expected.map(u32::to_le_bytes).concat());
+    }
+    assert_clean(device, "specialization constants");
+}
+
+/// The picture of a pass whose fragments write their own position, 4 by 2 pixels.
+fn positions(mut device: VulkanDevice) -> Vec<u8> {
+    let (_, shader) = baked_positions();
+    let mut frame = clear([0.; 4]);
+    frame.bytes = b"coverpositions".to_vec();
+    let CreateTexture(_, desc) = &mut frame.commands[0] else {
+        unreachable!()
+    };
+    desc.size.width = 4;
+    frame.commands.splice(
+        3..3,
+        [
+            SetPipeline(h(0)),
+            Draw(Span { start: 0, end: 3 }, Span { start: 0, end: 1 }),
+        ],
+    );
+    frame.commands.splice(
+        2..2,
+        [
+            CreateBakedShaderModule(h(0), shader.reflection.key, Capabilities::default()),
+            CreatePipelineLayout(h(0), vec![]),
+            CreateRenderPipeline(
+                h(0),
+                PipelineDesc {
+                    layout: h(0),
+                    shader: h(0),
+                    vertex_entry: ByteRange {
+                        offset: 0,
+                        length: 5,
+                    },
+                    fragment_entry: Some(ByteRange {
+                        offset: 5,
+                        length: 9,
+                    }),
+                    vertices: vec![],
+                    targets: vec![ColorTarget {
+                        format: Format::Rgba8Unorm,
+                        blend: None,
+                        write_mask: 15,
+                    }],
+                    depth: None,
+                    topology: Topology::TriangleList,
+                    strip_index: None,
+                    samples: SampleCount::One,
+                    cull: Cull::None,
+                    front: FrontFace::Ccw,
+                },
+            ),
+        ],
+    );
+    device.register(vec![shader]).unwrap();
+    let found = submit(&mut device, 1, &frame);
+    assert_clean(device, "fragment shading rate");
+    found[&1].clone()
+}
+
+#[test]
+#[ignore = "requires a Vulkan driver"]
+fn a_coarse_entry_shades_four_pixels_at_once_where_the_driver_can() {
+    let open = |entry| {
+        let validation = std::env::var_os("EXACT_VULKAN_VALIDATION").is_some();
+        let adapter = VulkanAdapter::configured::<crate::presentation_mode::Plain>(
+            validation,
+            true,
+            Capabilities::default(),
+            None,
+        )
+        .unwrap()
+        .with_fragment_rate_2x2(entry)
+        .unwrap();
+        (
+            adapter.supports_fragment_rate_2x2(),
+            adapter.open().unwrap(),
+        )
+    };
+    let fine: Vec<u8> = (0..8).flat_map(|i| [i % 4, i / 4, 0, 255]).collect();
+    let (_, other) = open("other");
+    assert_eq!(positions(other), fine);
+    let (coarse, device) = open("positions");
+    let picture = positions(device);
+    if coarse {
+        for x in [0, 8] {
+            let quad = [x, x + 4, x + 16, x + 20].map(|at| &picture[at..at + 4]);
+            assert!(quad.iter().all(|pixel| *pixel == quad[0]), "{picture:?}");
+        }
+    } else {
+        eprintln!("NOT RUN: the driver has no 2x2 rate; the pipeline kept the full rate");
+        assert_eq!(picture, fine);
+    }
 }
