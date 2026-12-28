@@ -1283,12 +1283,10 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
         if exact_linux_api::socket_message(&app.streams, plan, &request) {
             continue;
         }
+        let headers = exact_linux_api::request_headers(plan, &request);
         let sent = match (method, plan.str(request.body)) {
-            ("GET", "") => {
-                request.headers.is_empty()
-                    || exact_linux_api::sends_headers(&app.streams, plan, &request)
-            }
-            ("POST" | "PATCH", "" | "json") => request.headers.is_empty(),
+            ("GET", "") => headers || exact_linux_api::sends_headers(&app.streams, plan, &request),
+            ("POST" | "PATCH", "" | "json") => headers,
             _ => false,
         };
         if !sent
@@ -1300,7 +1298,7 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
                 continue;
             }
             report.refuse(
-                format!("Windows cannot send `{method} {url}` yet. It sends GET, and POST or PATCH with a JSON body, over HTTPS or numeric loopback HTTP."),
+                format!("Windows cannot send `{method} {url}` yet. It sends GET, and POST or PATCH with a JSON body, over HTTPS or numeric loopback HTTP. {}", exact_linux_api::HEADERS_REPAIR),
                 None,
             );
         }

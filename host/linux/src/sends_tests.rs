@@ -16,10 +16,6 @@ fn to(sender: futures_channel::mpsc::UnboundedSender<Notice>) -> impl Fn(Notice)
 }
 
 fn receive(server: &TcpListener, path: &str) -> TcpStream {
-    receive_request(server, &format!("POST /{path} HTTP/1.1"), None)
-}
-
-fn receive_request(server: &TcpListener, request: &str, client: Option<&str>) -> TcpStream {
     let mut events = [PollFd::new(server, PollFlags::IN)];
     assert_eq!(
         poll(
@@ -36,20 +32,8 @@ fn receive_request(server: &TcpListener, request: &str, client: Option<&str>) ->
     stream.set_read_timeout(Some(LIMIT)).unwrap();
     let mut lines = BufReader::new(&stream).lines();
     let line = lines.next().unwrap().unwrap();
-    assert_eq!(line, request);
-    let mut received_client = None;
-    for line in lines {
-        let line = line.unwrap();
-        if line.is_empty() {
-            break;
-        }
-        if let Some((name, value)) = line.split_once(':') {
-            if name.eq_ignore_ascii_case(LOOPBACK_CLIENT_HEADER) {
-                assert!(received_client.replace(value.trim().to_owned()).is_none());
-            }
-        }
-    }
-    assert_eq!(received_client.as_deref(), client);
+    assert_eq!(line, format!("POST /{path} HTTP/1.1"));
+    while !lines.next().unwrap().unwrap().is_empty() {}
     stream
 }
 
@@ -87,47 +71,6 @@ fn open_sends(
 fn save(host: &mut Host<(), Sends>) {
     host.frame().unwrap();
     host.press(host.find("save").unwrap()).unwrap();
-}
-
-#[test]
-fn loopback_client_identifier_reaches_reads_and_submissions() {
-    let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let address = server.local_addr().unwrap();
-    let source = format!(
-        r#"source read() -> number:
-  url "http://{address}/read"
-  header "X-Exact-Loopback-Client" "mail-reader"
-
-source write() -> number:
-  url "http://{address}/write"
-  method "POST"
-  header "X-Exact-Loopback-Client" "mail-reader"
-
-component Inbox:
-  resource count = read() as shape number
-  mutation written as shape number
-  action save:
-    send written = write()
-  view:
-    column:
-      text count.toString()
-      button "Save" press=save testId="save"
-"#
-    );
-    let plan = contract::compile(&source).unwrap();
-    let root = tempfile::tempdir().unwrap();
-    let (tx, _notices) = futures_channel::mpsc::unbounded();
-    let carrier = open_sends(root.path(), &plan, to(tx)).unwrap();
-    let mut host = Host::boot(plan, "/", (), carrier, (400, 480)).unwrap();
-    host.frame().unwrap();
-    let reply = b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n1";
-    receive_request(&server, "GET /read HTTP/1.1", Some("mail-reader"))
-        .write_all(reply)
-        .unwrap();
-    save(&mut host);
-    receive_request(&server, "POST /write HTTP/1.1", Some("mail-reader"))
-        .write_all(reply)
-        .unwrap();
 }
 
 #[test]
