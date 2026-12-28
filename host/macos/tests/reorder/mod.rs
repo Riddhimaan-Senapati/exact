@@ -39,6 +39,10 @@ fn reorder_past_recycled_rows() {
     selected = selected == item ? "" : item
 
   action showGestures:"#)
+            .replace("onSingleDrop(item: string, before: string?):", "onSingleDrop(original: string, before: string?, e: ReorderEvent):")
+            .replace("    let without = singleItems.slice(0, 32).filter(k => k != item)", r#"    let item = e.dropEffect == "copy" ? original + "-copy" : original
+    let without = singleItems.filter(k => k != item)"#)
+            .replace("without.slice(idx, 32)", "without.slice(idx, 40)")
             .replace("2. Group Board", "${pointer} Group Board")
             .replace(
                 "reorderdrop=onSingleDrop",
@@ -46,7 +50,7 @@ fn reorder_past_recycled_rows() {
             )
             .replace(
                 r#"column reorderFor="single-list""#,
-                r#"button reorderFor="single-list" cursor="crosshair" pointerdown=start pointermove=moving pointerup=finish press=pick(item) aria-selected=(selected == item) disabled=(item == "t2" && selected == "t1")"#,
+                r#"button reorderFor="single-list" dataTransfer=DataTransfer(effectAllowed="copyMove") cursor="crosshair" pointerdown=start pointermove=moving pointerup=finish press=pick(item) aria-selected=(selected == item) disabled=(item == "t2" && selected == "t1")"#,
             ),
     )
     .unwrap();

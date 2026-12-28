@@ -188,7 +188,7 @@ impl ReorderSession {
             return self.cancel(now_s, engine);
         }
         drag.key_mode = false;
-        let evs = self.commit_or_settle_drop(now_s, engine);
+        let evs = self.commit_or_settle_drop(now_s, engine, false);
         if self.phase() == ReorderPhase::Settling {
             self.finish_to_idle(engine);
         }
@@ -299,6 +299,7 @@ fn drop_kind(
     to: &str,
 ) -> Option<GestureCommitKind> {
     let kind = GestureCommitKind::ReorderDrop(Box::new(ReorderDropCommit {
+        copy: false,
         item_key: row.key.clone(),
         before_key: before.map(str::to_owned),
         from_list_id: from.to_owned(),
