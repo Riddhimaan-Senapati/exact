@@ -4,7 +4,7 @@ const mediaStates = new Map();
 const mediaErrorCodes = [null, 'aborted', 'network', 'decode', 'src-not-supported'];
 // What an element does before its first command. A person can have changed it since.
 const mediaInitial = { volume: 1, playbackRate: 1, currentTime: 0 };
-let mediaHidden = false, mediaVisibilityHooked = false;
+if (typeof document === 'object') document.addEventListener('visibilitychange', mediaSyncAll);
 
 /*media.listed{*/
 // A browser chooses among several files once. It has to choose again after a turn that gave one of
@@ -160,7 +160,7 @@ function mediaShow(el, st) {
 /*}else{*//*}media.session*/
 
 function mediaInactive(el) {
-  return mediaHidden/*picture{*/ && el !== currentPicture()/*}else{*//*}picture*//*media.background{*/ && !mediaContinues(el)/*}else{*//*}media.background*/ || !el.isConnected || !!el.closest('[inert],[hidden],[data-route-top="false"]');
+  return globalThis.document?.visibilityState === 'hidden'/*picture{*/ && el !== currentPicture()/*}else{*//*}picture*//*media.background{*/ && !mediaContinues(el)/*}else{*//*}media.background*/ || !el.isConnected || !!el.closest('[inert],[hidden],[data-route-top="false"]');
 }
 
 function mediaEmitError(el, code) {
@@ -367,13 +367,11 @@ function mediaState(el) {
       el.addEventListener('leavepictureinpicture', pictureChanged);
     }
     /*}else{*//*}picture*/
-    if (!mediaVisibilityHooked && typeof document === 'object') {
-      mediaVisibilityHooked = true;
-      document.addEventListener('visibilitychange', () => {
-        mediaHidden = document.visibilityState === 'hidden';
-        mediaSyncAll();
-      });
-    }
+    /*media.background{*/
+    el.addEventListener('volumechange', () => {
+      if (!el.paused && mediaInactive(el)) mediaSyncPlayback(el, st);
+    });
+    /*}else{*//*}media.background*/
   }
   return st;
 }
@@ -404,30 +402,23 @@ function mediaSyncPlayback(el, st) {
   }
   /*}else{*//*}media.auto*/
   if (mediaInactive(el)) {
-    /*media.early{*/
-    // A press in the log can show again what an earlier one hid. What all of them leave counts,
-    // so the last command no longer tells what the element does.
-    if (!el.paused) {
-      st.paused = undefined;
-      return queueMicrotask(() => {
-        /*picture{*/if (mediaInactive(el)) closePicture(el, st);/*}else{*//*}picture*/
-        if (el.paused || !mediaInactive(el)) return;
+    function stop() {
+      /*picture{*/closePicture(el, st);/*}else{*//*}picture*/
+      // A pause by the viewer survives the return. Only undo a pause we make.
+      if (!el.paused) {
         el.pause();
         st.inactivePaused = true;
-        if (st.props.paused !== undefined) st.paused = true;
-      });
+      } else if (!st.props.paused && st.props.src === st.applied.src) return;
+      if (st.props.paused !== undefined/*media.part{*/ && !st.over/*}else{*//*}media.part*/) st.paused = true;
     }
-    /*picture{*/closePicture(el, st);/*}else{*//*}picture*/
-    /*}else{*/
-    /*picture{*/closePicture(el, st);/*}else{*//*}picture*/
+    /*media.early{*/
+    // A later press in the log can show the player again.
     if (!el.paused) {
-      el.pause();
-      st.inactivePaused = true;
+      st.paused = undefined;
+      return queueMicrotask(() => { if (mediaInactive(el)) stop(); });
     }
-    /*}media.early*/
-    // A part that has played does not play again when the element returns.
-    if (props.paused !== undefined/*media.part{*/ && !st.over/*}else{*//*}media.part*/) st.paused = true;
-    return;
+    /*}else{*//*}media.early*/
+    return stop();
   }
   const resume = st.inactivePaused && el.hasAttribute('autoplay');
   st.inactivePaused = false;
@@ -449,7 +440,8 @@ function mediaSyncPlayback(el, st) {
     // A later press in the log can ask for the opposite. What the last one leaves counts.
     queueMicrotask(() => {
       if (st.retired || st.paused !== paused) return;
-      if (paused) el.pause();
+      if (!paused && mediaInactive(el)) st.paused = undefined;
+      else if (paused) el.pause();
       else mediaPlay(el, st);
     });
     /*}else{*/

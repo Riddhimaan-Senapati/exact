@@ -445,10 +445,17 @@ test('the system controls name the last audible player, and only a player that m
   await playing('sound', 'clip');
   await press('leave');
   await playing('sound');
+  await change('sound', 'volumechange', 'el.volume = 0');
+  await playing();
   await hide(false);
   await playing('sound', 'clip', 'muted');
 
   await names(`Film|||${poster}`);
+  // A user's Pause before the page goes away survives the return.
+  await change('clip', 'pause', 'el.pause()');
+  await hide(true);
+  await hide(false);
+  await playing('sound', 'muted');
   await press('drop');
   expect(await evaluate(shown)).toBeNull();
 }, 60000);
