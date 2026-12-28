@@ -61,31 +61,32 @@ internal fun ExactActivity.drainActions(handle: Long, app: Long, active: () -> B
     val epoch = Native.appAuthEpoch(app)
     val urls = OpenUrlNative.take(handle, epoch) ?: return
     postOwnerResult {
-        for (text in urls) {
-            if (!active() || isDestroyed || isFinishing) return@postOwnerResult
-            if (epoch != Native.appAuthEpoch(app)) return@postOwnerResult
-            // The engine marks a share with NUL, which starts no URL.
-            if (SHARE_COMMANDS && text.startsWith('\u0000')) {
-                share(text)
-                continue
-            }
-            val scheme = if (OPENS_URLS) openUrlScheme(text) else null
-            if (scheme == null) {
-                Log.w("Exact", "URL refused. Check open_url.schemes in app.json.")
-                continue
-            }
-            val intent = if (scheme == "app-settings") {
-                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
-            } else {
-                Intent(Intent.ACTION_VIEW, Uri.parse(text).normalizeScheme())
-            }
-            // URLs and Android exception messages can contain credentials.
-            try {
-                startActivity(intent)
-            } catch (_: ActivityNotFoundException) {
-                Log.w("Exact", "No app handles the $scheme URL. Install a handler.")
-            } catch (_: SecurityException) {
-                Log.w("Exact", "Android refused the $scheme URL. Check handler permissions.")
+        for (entry in urls) {
+            if (!active() || isDestroyed || isFinishing || epoch != Native.appAuthEpoch(app)) return@postOwnerResult
+            prepareLaunch(entry) { text, pictures ->
+                if (!active() || isDestroyed || isFinishing || epoch != Native.appAuthEpoch(app)) return@prepareLaunch
+                if (SHARE_COMMANDS && text.startsWith('\u0000')) {
+                    share(text, pictures)
+                    return@prepareLaunch
+                }
+                val scheme = if (OPENS_URLS) openUrlScheme(text) else null
+                if (scheme == null) {
+                    Log.w("Exact", "URL refused. Check open_url.schemes in app.json.")
+                    return@prepareLaunch
+                }
+                val intent = if (scheme == "app-settings") {
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
+                } else {
+                    Intent(Intent.ACTION_VIEW, Uri.parse(text).normalizeScheme())
+                }
+                // URLs and Android exception messages can contain credentials.
+                try {
+                    startActivity(intent)
+                } catch (_: ActivityNotFoundException) {
+                    Log.w("Exact", "No app handles the $scheme URL. Install a handler.")
+                } catch (_: SecurityException) {
+                    Log.w("Exact", "Android refused the $scheme URL. Check handler permissions.")
+                }
             }
         }
     }

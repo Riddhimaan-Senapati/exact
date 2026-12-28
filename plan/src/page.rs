@@ -178,11 +178,11 @@ pub struct Page {
     pub on_line: bool,
     /// `typeof navigator.share === "function"` (LLP 1069.003 D5).
     pub can_share: bool,
-    /// `share(files=[…])` takes `app:/` files: Apple's sheets, and a
-    /// browser whose `navigator.canShare({files})` is true (LLP 1125 D12).
+    /// Browsers accept `app:/` files in `share(files=[…])` when
+    /// `navigator.canShare({files})` is true (LLP 1125 D12).
     pub can_share_files: bool,
-    /// `share(files=["#id"])` takes an element's picture: iOS and macOS,
-    /// never the web (LLP 1125 D12).
+    /// On iOS, macOS and Android, `share(files=["#id"])` can send a picture
+    /// of a visible element (LLP 1125 D12).
     pub can_share_pictures: bool,
     /// `typeof showOpenFilePicker === "function"`: `showOpenFilePicker` and
     /// `showDirectoryPicker` open a document in place, where without them

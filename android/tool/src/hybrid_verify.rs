@@ -1447,6 +1447,11 @@ pub(crate) fn verify_hybrid_with(
     })?;
     reject_if!(service != playback =>
         "PlaybackService in DEX disagrees with the background playback of the plan. Rebuild the APK.");
+    let tree = if exact_core_link::android_share_pictures(&decoded_plan) {
+        manifest::share_tree(&tree, &expected.package)?
+    } else {
+        tree
+    };
     let tree = if playback {
         playback_tree(&tree)?
     } else {

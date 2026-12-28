@@ -147,6 +147,7 @@ const FLAGS: &[(&str, Predicate)] = &[
     ("--has-selection-events", features::selection_events),
     ("--has-set-scheme", link::plan_uses_set_scheme),
     ("--has-share", features::share_required),
+    ("--has-share-pictures", link::android_share_pictures),
     ("--has-shared-elements", features::shared_elements),
     ("--has-shared-settings", |plan| {
         plan.root_settings_required() && link::plan_opens_android_windows(plan)

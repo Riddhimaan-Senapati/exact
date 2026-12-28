@@ -186,7 +186,7 @@ component App:
 | `hasFocus` | `bool` | Web, iOS, Android, macOS, Linux, Windows | `true` |
 | `canShare` | `bool` | Web | `true` on iOS, on macOS and in an Android app that calls `share`. `false` elsewhere |
 | `canShareFiles` | `bool` | Web | `false` |
-| `canSharePictures` | `bool` | None | `true` on iOS and macOS, `false` elsewhere |
+| `canSharePictures` | `bool` | None | `true` on iOS, macOS and Android apps built to share pictures |
 | [`pictureInPictureEnabled`](../web/INTERACTIONS.md#float-a-video) | `bool` | Web | `true` in an iOS, macOS or Android app that can float a video, `false` elsewhere |
 | `onLine` | `bool` | Web | `true` |
 | `navigationType` | `string` | Web | `""` |
@@ -413,10 +413,10 @@ collection, uses a `canvas` element or has a nonempty `worlds` object in
 opens the app's settings.
 
 `share(title=, text=, html=, url=, files=)` opens the system share sheet. Use
-`text=` for a message or `url=` for a link. On iOS and macOS, you can
+`text=` for a message or `url=` for a link. On iOS, macOS and Android, you can
 also share a picture of a visible element. Give it `id="card"` and pass
-`files=["#card"]`. The web and Android cannot share a picture. To share a
-text there from the same action, test the page's `canSharePictures` field:
+`files=["#card"]`. To share text on the web from the same action, test
+the page's `canSharePictures` field.
 
 ```contract
 type Page = { canSharePictures: bool }
@@ -433,9 +433,11 @@ component App:
       button "Share" press=send
 ```
 
-The web and Android accept a picture only in a branch that cannot run there:
-`if page.canSharePictures`, or a comparison of `page.platform` with a literal
-name.
+On Android, the receiving app can read the PNG of the card and its contents.
+Keep the Share button outside the card to leave it out of the picture.
+Choose a visible element drawn by Exact. A native view, a text field or a
+video inside the card prevents sharing. The limit is 16 pictures and
+8,388,608 pixels in all. If a picture is unavailable, the sheet stays closed.
 
 On the web, you can also [share a file that the app
 holds](../web/DATA.md#share-a-file).
@@ -454,7 +456,7 @@ with a space between them. Write a whole URL, such as
 On iOS, macOS and Android, `exactPage().canShareFiles` is false even with an
 `fs.read` grant. The host check rejects a literal `app:/` path in `files=`
 outside `if page.canShareFiles`. If a computed value produces a path at run
-time, iOS and macOS refuse the whole request, including any text or pictures.
+time, all three hosts refuse the whole request, including any text or pictures.
 
 A browser can lack a share sheet. Show the button where the `canShare` field
 of `exactPage()` is true, and a `copyText` button elsewhere. When a host

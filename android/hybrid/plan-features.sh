@@ -102,6 +102,7 @@ read_plan_features() {
         has_select:--has-select \
         has_selection_events:--has-selection-events \
         has_set_scheme:--has-set-scheme \
+        has_share_pictures:--has-share-pictures \
         has_share:--has-share \
         has_shared_elements:--has-shared-elements \
         has_shared_settings:--has-shared-settings \

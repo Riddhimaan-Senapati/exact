@@ -263,3 +263,59 @@ pub(crate) fn component_tree(tree: &str) -> (Option<[u8; 32]>, String) {
         (None, tree.into())
     }
 }
+
+/// Only the app's private picture provider may be left out of the library audit.
+pub(super) fn share_tree(tree: &str, package: &str) -> Result<String> {
+    const PROVIDER: &str = "          E: provider ";
+    let authority = format!("{package}.exact.share");
+    let mut found = false;
+    let mut rest = String::new();
+    let mut lines = tree.split_inclusive('\n').peekable();
+    while let Some(line) = lines.next() {
+        if !line.starts_with(PROVIDER) {
+            rest.push_str(line);
+            continue;
+        }
+        let mut block = line.to_owned();
+        while let Some(row) = lines.next_if(|r| r.starts_with("           ")) {
+            block.push_str(row);
+        }
+        let attr = |key| verify::attribute(&block, PROVIDER, key);
+        let single = |key| match attr(key)?.as_slice() {
+            [v] => verify::quoted(v),
+            _ => None,
+        };
+        if single("name(0x01010003)") != Some("exact.android.ShareProvider") {
+            rest.push_str(&block);
+            continue;
+        }
+        reject_if!(found || block.lines().count() != 5
+            || single("authorities(0x01010018)") != Some(&authority)
+            || attr("exported(0x01010010)") != Some(vec!["false"])
+            || attr("grantUriPermissions(0x0101001b)") != Some(vec!["true"]) =>
+            "Invalid Android picture provider. Rebuild the APK with one private ShareProvider.");
+        found = true;
+    }
+    reject_if!(!found => "Missing Android picture provider. Rebuild the APK.");
+    Ok(rest)
+}
+
+#[test]
+fn picture_grants_require_a_single_private_provider_for_this_app() {
+    let provider = r#"          E: provider (line=9)
+            A: http://schemas.android.com/apk/res/android:name(0x01010003)="exact.android.ShareProvider"
+            A: http://schemas.android.com/apk/res/android:exported(0x01010010)=false
+            A: http://schemas.android.com/apk/res/android:authorities(0x01010018)="dev.cards.exact.share"
+            A: http://schemas.android.com/apk/res/android:grantUriPermissions(0x0101001b)=true
+"#;
+    assert_eq!(share_tree(provider, "dev.cards").unwrap(), "");
+    for bad in [
+        provider.replace("=false", "=true"),
+        provider.replace("=true", "=false"),
+        provider.replace("dev.cards", "dev.other"),
+        provider.repeat(2),
+        String::new(),
+    ] {
+        assert!(share_tree(&bad, "dev.cards").is_err());
+    }
+}

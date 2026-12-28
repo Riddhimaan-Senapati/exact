@@ -14,7 +14,7 @@ use std::{collections::BTreeSet, fmt::Write};
 mod android_url;
 #[cfg(test)]
 mod android_url_tests;
-pub use android_url::android_open_url;
+pub use android_url::{android_open_url, android_share_pictures};
 mod appkit;
 #[cfg(any(not(exact_core_product), exact_core_dynamic, exact_mac_table))]
 pub use appkit::appkit_workspace_refusal;

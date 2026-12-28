@@ -5,6 +5,7 @@ import android.content.res.AssetManager;
 import android.graphics.Canvas;
 import android.graphics.RenderNode;
 import exact.android.images.ImageStore;
+import java.nio.file.Files;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
@@ -211,7 +212,52 @@ public final class PixelGridTest {
         }
     }
 
-    public static void main(String[] args) {
+    /** A sibling covers the card on screen. Only the card and its child belong in the PNG. */
+    private static void sharesOnlyTheCard() {
+        var page = new Page(2, 0);
+        var card = page.node(GROUP, OUTER, 8, 8, 30, 20, CHILD);
+        page.node(CHILD, GROUP, 5, 5, 10, 10).setBgColor(0xff00ff00);
+        page.node(9, OUTER, 8, 8, 30, 20).setBgColor(0xffff0000);
+        var image = SharePicturesKt.sharePicture(page.view, card, 2400);
+        if (image.getWidth() != 60 || image.getHeight() != 40 ||
+            image.getPixel(10, 10) != 0xff00ff00 || image.getPixel(9, 9) != 0)
+            throw new AssertionError("the card lost its child, scale or transparent margin");
+        var outer = page.scene.getNodes().get(OUTER);
+        for (String failure : List.of("large", "hidden", "outside", "detached", "overlay")) {
+            outer.setOpacity(failure.equals("hidden") ? 0 : 1);
+            outer.setY(failure.equals("outside") ? 800 : 0);
+            card.setParentId(failure.equals("detached") ? 100 : OUTER);
+            if (failure.equals("overlay")) card.setKind(SceneKt.KIND_NATIVE_VIEW);
+            try {
+                SharePicturesKt.sharePicture(page.view, card, failure.equals("large") ? 2399 : 2400);
+                throw new AssertionError("shared a card that was " + failure);
+            } catch (IllegalStateException expected) {}
+        }
+    }
+
+    private static void readsOnlyLivePictures() throws Exception {
+        var folder = Files.createTempDirectory("exact-share");
+        var name = java.util.UUID.randomUUID() + ".png";
+        var picture = folder.resolve(name);
+        try {
+            Files.createFile(picture);
+            var alias = folder.resolve(".").toFile();
+            if (!picture.toFile().getCanonicalFile().equals(SharePicturesKt.sharedPicture(alias, name)))
+                throw new AssertionError("the app cache may have another canonical path");
+            if (SharePicturesKt.sharedPicture(alias, "./" + name) != null)
+                throw new AssertionError("accepted more than a file name");
+            Files.setLastModifiedTime(picture, java.nio.file.attribute.FileTime.fromMillis(1));
+            if (SharePicturesKt.sharedPicture(alias, name) != null)
+                throw new AssertionError("served an expired picture");
+        } finally {
+            Files.deleteIfExists(picture);
+            Files.delete(folder);
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        sharesOnlyTheCard();
+        readsOnlyLivePictures();
         for (float density : new float[]{1, 2.625f}) {
             keepsHeldHeightOfEmptied(density);
             followsTranslation(density);

@@ -291,7 +291,12 @@ pub fn project_page(plan: &Plan, row: &ResourcesRow, facts: &HostFacts) -> Optio
         Some(match name {
             "name" => Value::str(window_name),
             "canShare" if NATIVE_SHARE => Value::Bool(true),
-            "canSharePictures" if NATIVE_SHARE && !cfg!(exact_android_share) => Value::Bool(true),
+            "canSharePictures"
+                if NATIVE_SHARE
+                    && (!cfg!(exact_android_share) || cfg!(exact_android_share_pictures)) =>
+            {
+                Value::Bool(true)
+            }
             #[cfg(exact_video_picture)]
             "pictureInPictureEnabled" => Value::Bool(facts.floats_video),
             "platform" => Value::str(

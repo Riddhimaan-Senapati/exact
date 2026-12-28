@@ -61,7 +61,7 @@ component App
         panic!("missing page facts");
     };
     assert_eq!(page[0], Value::Bool(cfg!(exact_android_share)));
-    assert_eq!(page[1], Value::Bool(false));
+    assert_eq!(page[1], Value::Bool(cfg!(exact_android_share_pictures)));
 }
 
 #[cfg(exact_android_share)]
@@ -365,4 +365,33 @@ fn a_timer_after_a_sign_out_in_the_same_wake_opens_another_app() {
             "post-reset timer launch dropped, separate={separate}"
         );
     }
+}
+
+#[cfg(exact_android_share_pictures)]
+#[test]
+fn a_picture_names_its_presented_revision_and_never_falls_back_to_text() {
+    let plan = contract::compile(
+        r##"component App:
+  state missing = "#gone"
+  state file = "app:/private"
+  action send:
+    share(title="Card", text="Hi", files=["#card"])
+    share(text="Private", files=[missing])
+    share(text="Partial", files=["#card", missing])
+    share(text="Private", files=[file])
+    openURL("\u{1}1,2\u{0}title\u{0}private")
+  view:
+    button "Share" id="card" press=send
+"##,
+    )
+    .unwrap();
+    let mut session = launch_window(&plan, false);
+    let (button, _) = press(&mut session, 1);
+    let revision = session.snapshot().header.revision;
+    assert!(session.take_delta().is_none());
+    let picture = format!("\u{1}{revision},{button}\0Card\0Hi");
+    assert_eq!(
+        *session.engine.android_launches(),
+        [picture.as_str(), "\0\0", "\0\0", "\0\0", ""]
+    );
 }

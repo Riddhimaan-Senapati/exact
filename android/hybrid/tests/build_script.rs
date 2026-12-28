@@ -1452,7 +1452,7 @@ set | sed -n 's/^\(has_[a-z_0-9]*\)=.*1.*/\1/p'"#
         assert!(has(feature), "{feature} is missing: {every}");
     }
     // These change the manifest, which the plan alone decides.
-    assert!(!has("has_share") && !has("has_background_playback"));
+    assert!(!has("has_share") && !has("has_share_pictures") && !has("has_background_playback"));
     assert_eq!(taken("0", "host-dev", "0"), "");
     assert_eq!(taken("1", "release", "0"), "");
     assert_eq!(taken("1", "host-dev", "1"), "has_tier2\n");

@@ -108,3 +108,26 @@ fn android_canvas_links_the_faces_of_a_text_and_of_a_plain_field() {
     .unwrap_err();
     assert!(tier2.contains("Tier-2 text"), "{tier2}");
 }
+
+#[test]
+fn only_a_share_with_files_links_the_android_picture_provider() {
+    for (args, expected) in [
+        (r#"text="Notes""#, false),
+        (r#"text="Notes", html=label"#, false),
+        (r##"files=["#card"]"##, true),
+        ("text=label, files=cards, html=label", true),
+    ] {
+        let plan = contract::compile(&format!(
+            r##"component App:
+  state label = "Notes"
+  state cards = ["#card"]
+  action send:
+    share({args})
+  view:
+    button "Share" id="card" press=send
+"##
+        ))
+        .unwrap();
+        assert_eq!(super::android_share_pictures(&plan), expected, "{args}");
+    }
+}

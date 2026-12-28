@@ -402,7 +402,7 @@ if [ "$all_features$profile$installed$has_tier2$drawn$export_kit" = 1host-dev00 
     for feature in $plan_variables; do
         case $feature in
             # These add a permission, a service or a declaration to the manifest, or another activity.
-            has_background_playback | has_frame_tabs | has_media_artwork | has_share | has_tier2 | has_video_picture) ;;
+            has_background_playback | has_frame_tabs | has_media_artwork | has_share | has_share_pictures | has_tier2 | has_video_picture) ;;
             has_*) eval "$feature=1" ;;
         esac
     done
@@ -663,6 +663,7 @@ for option in \
     "$has_open_url:android_open_url" \
     "$has_delivery:android_delivery" \
     "$has_orientationlock:orientationlock" \
+    "$has_share_pictures:android_share_pictures" \
     "$has_share:android_share" \
     "$has_shared_elements:shared_elements" \
     "$has_sounds:sounds" \
@@ -1112,10 +1113,11 @@ for f in "$host_dir"/*.kt; do
         DialogBackdropStub.kt) [ "$has_dialog_backdrop" = 0 ] || f="$host_dir/dialogs/DialogBackdrop.kt" ;;
         PopoverStub.kt) [ "$has_popovers" = 0 ] || f="$host_dir/dialogs/Popover.kt" ;;
         RouteSheetsStub.kt) [ "$has_route_sheets" = 0 ] || f="$host_dir/dialogs/RouteSheets.kt" ;;
+        SharePicturesStub.kt) [ "$has_share_pictures" = 0 ] || f="$host_dir/url/SharePictures.kt" ;;
         SharedElementsStub.kt) [ "$has_shared_elements" = 0 ] || f="$host_dir/motion/SharedElements.kt" ;;
         ExitMotionStub.kt)
             [ "$has_exit_motion" = 0 ] || f="$host_dir/motion/ExitMotion.kt"
-            [ "$has_exit_motion$has_shared_elements" = 00 ] || set -- "$@" "$host_dir/motion/InView.kt"
+            [ "$has_exit_motion$has_shared_elements$has_share_pictures" = 000 ] || set -- "$@" "$host_dir/motion/InView.kt"
             ;;
         RouteZoomStub.kt) [ "$has_route_zoom" = 0 ] || f="$host_dir/motion/RouteZoom.kt" ;;
         SoundsStub.kt) [ "$has_sounds" = 0 ] || { set -- "$@" "$stage/SoundSession.kt" "$host_dir/sounds/SoundOutput.kt"; f="$host_dir/sounds/Sounds.kt"; } ;;

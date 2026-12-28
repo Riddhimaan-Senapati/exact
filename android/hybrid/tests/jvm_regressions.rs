@@ -807,6 +807,7 @@ object PlainStubParityTest {
         "SelectionEventsStubKt.class",
         "SettingsStubKt.class",
         "ShapedSelectionStubKt.class",
+        "SharePicturesStubKt.class",
         "ShareStubKt.class",
         "SharedElementsStub.class",
         "SharedElementsStubKt.class",

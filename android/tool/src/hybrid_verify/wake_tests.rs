@@ -277,35 +277,43 @@ fn only_an_app_that_saves_a_canvas_has_the_encoder() {
 
 #[test]
 fn the_share_sheet_must_match_the_plan() {
-    for (command, shares) in [
-        (r#"openURL("app-settings:")"#, false),
-        (r#"share(text="Hi")"#, true),
+    for (command, needed) in [
+        (r#"openURL("app-settings:")"#, 1),
+        (r#"share(text="Hi")"#, 2),
+        (r##"share(files=["#card"])"##, 3),
     ] {
         let plan = contract::compile(&format!(
-            "component App:\n  action go:\n    {command}\n  view:\n    button \"Go\" press=go\n"
+            "component App:\n  action go:\n    {command}\n  view:\n    button \"Go\" id=\"card\" press=go\n"
         ))
         .unwrap();
-        for sheet in [false, true] {
+        let classes = ["OpenUrlNative", "ShareKt", "ShareProvider"];
+        for count in 1..=classes.len() {
             for exported in [false, true] {
-                let classes = ["OpenUrlNative", "ShareKt"][..1 + usize::from(sheet)]
+                let dex = classes[..count]
                     .iter()
                     .map(|class| format!("exact.android.{class}"))
                     .collect();
                 let kind = if exported { "T" } else { "U" };
                 let symbol = format!("00000100 {kind} Java_exact_android_OpenUrlNative_take");
                 assert_eq!(
-                    verify(&plan, false, &classes, &symbol).is_ok(),
-                    sheet == shares && exported,
-                    "{command} sheet={sheet} exported={exported}"
+                    verify(&plan, false, &dex, &symbol).is_ok(),
+                    count == needed && exported,
+                    "{command} classes={count} exported={exported}"
                 );
             }
         }
-        let mut classes = vec!["OpenUrlNative", "ShareStubKt"];
-        classes.extend(shares.then_some("ShareKt"));
-        let classes = classes.iter().map(|class| format!("exact.android.{class}"));
-        let symbol = "00000100 T Java_exact_android_OpenUrlNative_take";
-        let left = verify(&plan, false, &classes.collect(), symbol);
-        assert!(left.is_err(), "{command} with a leftover stub");
+        for stub in ["ShareStubKt", "SharePicturesStubKt"] {
+            let dex = classes[..needed]
+                .iter()
+                .chain([&stub])
+                .map(|class| format!("exact.android.{class}"))
+                .collect();
+            let symbol = "00000100 T Java_exact_android_OpenUrlNative_take";
+            assert!(
+                verify(&plan, false, &dex, symbol).is_err(),
+                "{command} with {stub}"
+            );
+        }
     }
 }
 

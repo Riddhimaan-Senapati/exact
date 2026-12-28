@@ -94,3 +94,9 @@ internal fun ExactCanvasView.raise(content: (Canvas) -> Unit): RaisedLayer? {
         page.invalidate()
     }
 }
+
+/** Whether the canvas draws all of the element. A field or a video is a view of its own. */
+internal fun SceneState.isCanvasOnly(node: SceneNode): Boolean = when (node.kind) {
+    KIND_FIELD, KIND_VIDEO, KIND_FRAME, KIND_NATIVE_VIEW -> false
+    else -> !(NATIVE_CONTROLS && node.nativeControl) && node.children.all { id -> nodeById(id)?.let(::isCanvasOnly) != false }
+}

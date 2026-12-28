@@ -83,6 +83,7 @@ pub(super) fn check(jdk: &tools::Jdk, full_classes: &Path, stub_classes: &Path) 
             "ScrollCanvas.class",
             "WheelStep.class",
             "OpenUrlNative.class",
+            "ShareProvider.class",
             "PageNative.class",
             "PlayerNative.class",
             "SchemeNative.class",

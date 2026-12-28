@@ -56,10 +56,10 @@ impl FlightState {
     }
 }
 
-/// The title, and the one text an Android app reads from a share: the words, then the link.
-/// The Activity refuses a request that leaves no text, as it does a picture or a file.
+/// NUL introduces text. A picture starts with SOH and the revision and
+/// node ids that the canvas must still show. Neither can start a URL.
 #[cfg(exact_android_share)]
-fn share_text(request: exact_core_engine::ShareRequest<u32>) -> Option<[String; 2]> {
+fn share_entry(request: exact_core_engine::ShareRequest<u32>, revision: u64) -> Option<String> {
     let mut text = request.text;
     if let Some(url) = request.url {
         if crate::window::url_scheme(&url)?.eq_ignore_ascii_case("file") {
@@ -70,7 +70,20 @@ fn share_text(request: exact_core_engine::ShareRequest<u32>) -> Option<[String; 
         }
         text.push_str(&url);
     }
-    request.pictures.is_empty().then_some([request.title, text])
+    let title = request.title.replace('\0', "");
+    if request.pictures.is_empty() {
+        return Some(format!("\0{title}\0{text}"));
+    }
+    if !cfg!(exact_android_share_pictures) || request.pictures.len() > 16 {
+        return None;
+    }
+    use std::fmt::Write;
+    let mut entry = format!("\u{1}{revision}");
+    for id in request.pictures {
+        write!(entry, ",{id}").ok()?;
+    }
+    write!(entry, "\0{title}\0{text}").ok()?;
+    Some(entry)
 }
 
 impl Session {
@@ -99,17 +112,15 @@ impl Session {
             match command {
                 #[cfg(exact_android_open_url)]
                 OpenUrl(url) => {
-                    // NUL marks a share. The Activity refuses an empty URL in its place.
-                    let marked = cfg!(exact_android_share) && url.starts_with('\0');
+                    let marked = cfg!(exact_android_share) && url.starts_with(['\0', '\u{1}']);
                     let url = if marked { String::new() } else { url };
                     self.engine.android_launches().push(url);
                 }
-                // NUL starts no URL, so it marks a share and ends the title.
                 #[cfg(exact_android_share)]
                 Share(request) => {
-                    let [title, text] = request.and_then(|r| share_text(*r)).unwrap_or_default();
-                    let title = title.replace('\0', "");
-                    let share = format!("\0{title}\0{text}");
+                    let share = request
+                        .and_then(|r| share_entry(*r, self.snapshot.header.revision))
+                        .unwrap_or_else(|| "\0\0".into());
                     self.engine.android_launches().push(share);
                 }
                 #[cfg(all(exact_native, exact_android_frames))]

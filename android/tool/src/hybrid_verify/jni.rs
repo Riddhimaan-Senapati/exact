@@ -222,6 +222,12 @@ pub(super) fn bridges(
         // The sheet reads from OpenUrlNative too, so its own class tells the two readers apart.
         ("ShareKt", share_required(plan), &[]),
         ("ShareStubKt", false, &[]),
+        (
+            "ShareProvider",
+            exact_core_link::android_share_pictures(plan),
+            &[],
+        ),
+        ("SharePicturesStubKt", false, &[]),
     ];
     let exports: HashSet<_> = symbols
         .lines()
