@@ -218,15 +218,7 @@ Each setting is optional and applies to sign-in and to every refresh.
 - `usernameField` replaces `username` in the body.
 - `subjectField` is the path to a string or whole number that identifies the account. The answer may then leave out the issuer. If it names one, it must be `auth.issuer`.
 
-If the profile also requires the public key, declare it on the source. Use the same value in both places. A profile with this header can return `id` or `subject`. One string must identify the signed-in person.
-
-```contract
-type Profile = { id: string }
-source profile() -> Profile:
-  url "https://id.example.com/auth/v1/user"
-  header "Authorization" "Bearer {secret:auth.access_token}"
-  header "apikey" "your-public-key"
-```
+If the profile needs the same public key, add `header "apikey" "your-public-key"` below its `Authorization` header. Use the same value in both places. A profile with this header can return `id` or `subject`. One string must identify the signed-in person.
 
 Changing `tokenRequest` in an update keeps the signed-in account and its records.
 
