@@ -781,10 +781,6 @@ fn style_value(
                     span,
                 );
             }
-            // @ref LLP 1001 §6: CSS's `text-wrap-style` keywords the hosts lack.
-            if rows.contains(&StyleId::TextWrapStyle) && matches!(v.trim(), "stable") {
-                return err("lower-attr-value", format!("`{}=\"{v}\"`: exact3 implements `auto`, `balance`, and `pretty`; Chrome's `stable` line breaker is not implemented. Use `auto` for ordinary wrapping", a.name), span);
-            }
             // @ref LLP 1019 D12: WebKit's keywords no native host draws.
             if rows.contains(&StyleId::FontSmoothing)
                 && matches!(v.trim(), "none" | "subpixel-antialiased")
