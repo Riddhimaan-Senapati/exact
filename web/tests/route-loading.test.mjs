@@ -133,9 +133,9 @@ for (const cold of [true, false]) {
       const posted = page.waitForRequest(request => request.method() === 'POST', {timeout: 4000});
       await page.evaluate(cold => {
         const form = document.createElement('form');
-        form.method = 'post';
+        if (cold) form.method = 'post';
         form.action = cold ? '/items/one' : '/submit';
-        form.innerHTML = '<input name="note" value="first draft"><button>Save</button>';
+        form.innerHTML = '<input name="note" value="first draft"><button formmethod="post">Save</button>';
         document.body.append(form);
         if (cold) form.submit();
         else form.querySelector('button').click();

@@ -941,6 +941,18 @@ for (const path of ['/', '/order']) {
     await page.getByRole('button', {name: 'Send', exact: true}).click();
     expect((await posted).postData()).toBe('order=one');
   });
+  published(`a form with a field named form can post before the first action on ${path}`, 'post-named-form',
+    storefront, path, async page => {
+      const posted = page.waitForRequest(request => request.method() === 'POST');
+      await page.evaluate(() => {
+        const form = document.createElement('form');
+        form.method = 'post';
+        form.innerHTML = '<input name="form" value="order">';
+        document.body.append(form);
+        setTimeout(() => form.requestSubmit());
+      });
+      expect((await posted).postData()).toBe('form=order');
+    });
 }
 
 const column = '    column navigationKey="main" navigate=goTo:\n';

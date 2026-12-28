@@ -286,7 +286,7 @@ fn navigation_helpers(
         select(include_str!("route-links.js"), &choices).trim_end(),
         &[
             ("/*native-link*/", NATIVE_LINK),
-            ("/*external*/", &external_guard(plan, "a")),
+            ("/*external*/", &external_guard(plan, "a?.closest('a')")),
             ("/*undrawn*/", &crate::regions::skip_undrawn(plan)[0]),
             ("/*owner*/", link_owner(authored)),
         ],

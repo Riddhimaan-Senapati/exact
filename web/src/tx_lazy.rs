@@ -679,8 +679,8 @@ on(r,'click',e=>{{const t=e.target?.closest?.(btn);if(!t||{asleep})return;{toggl
 if(!r.contains(t)||{closed})stop(e);}});\
 on(r,'submit',e=>{{if(!e.target)return;stop(e);q.push([1,e.target]);wake();}});\
 sig.capture=0;if(nv){{\
-on(nv,'navigate',e=>{{if(aw||!r.isConnected||!e.canIntercept||e.hashChange||e.formData||e.downloadRequest!==null||!/^push|replace$/.test(e.navigationType))return;\
-const a=e.sourceElement;if(a?.formMethod==='post'||a?.matches('{native}'))return;\
+on(nv,'navigate',e=>{{if(aw||!r.isConnected||!e.canIntercept||e.hashChange||e.formData||e.sourceElement?.formMethod==='post'||e.downloadRequest!==null||!/^push|replace$/.test(e.navigationType))return;\
+const a=e.sourceElement?.closest('a');if(a?.matches('{native}'))return;\
 const u=new URL(e.destination.url);if(u.origin!==location.origin)return;{external}{first_link}}});\
 on(nv,'currententrychange',e=>{{if(!aw&&e.navigationType==='traverse')wake().ec?.(e);}});\
 }}else on(self,'popstate',()=>{{if(!aw)wake().ec?.({{navigationType:'traverse'}});}});\

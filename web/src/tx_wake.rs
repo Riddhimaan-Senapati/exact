@@ -181,10 +181,11 @@ pub(crate) const CLOSED: &str = "[inert],:disabled:not(fieldset)";
 /// The same for a press before the page wakes, which leaves a link to the browser.
 pub(crate) const CLOSED_OR_LINK: &str = "a,[inert],:disabled:not(fieldset)";
 
-// Even a pointerdown can replace the form before the browser sends its body.
+// Even a pointerdown can replace the form before the browser sends its body. A field with the
+// name `form` hides the property of its form, so test the element itself too.
 pub(crate) const LISTEN: &str = "on=(t,k,f)=>t.addEventListener(k,e=>{\
 const n=e.submitter||e.target.closest?.('button,input,textarea,select,form');\
-if(n?.formMethod!=='post'&&!(n?.form||n)?.matches('form[method=post i]'))f(e)},sig)";
+if(n?.formMethod!=='post'&&![n,n?.form].some(f=>f?.matches?.('form[method=post i]')))f(e)},sig)";
 
 /// Restore edits before the actions that read them. An event still on its way to a field
 /// needs no replay. A cancelled click needs the browser to run the button's command too.
@@ -242,9 +243,9 @@ on(r,'click',e=>{const t=e.target?.closest?.(btn);if(!t||/*closed*/)return;/*poi
 on(r,'submit',e=>hold(e,1,e.target));\
 const tr=e=>{if(e.navigationType==='traverse')wake().then(b=>b.onEntryChange(e),()=>location.reload());};\
 if(nv){\
-on(nv,'navigate',e=>{if(!r.isConnected||!e.canIntercept||e.hashChange||e.formData||e.downloadRequest!==null||!/^push|replace$/.test(e.navigationType))return;\
-const a=e.sourceElement,u=new URL(e.destination.url);\
-if(u.origin!==location.origin||a?.formMethod==='post'||a?.matches('/*native-link*/'))return;/*external*/\
+on(nv,'navigate',e=>{if(!r.isConnected||!e.canIntercept||e.hashChange||e.formData||e.sourceElement?.formMethod==='post'||e.downloadRequest!==null||!/^push|replace$/.test(e.navigationType))return;\
+const a=e.sourceElement?.closest('a'),u=new URL(e.destination.url);\
+if(u.origin!==location.origin||a?.matches('/*native-link*/'))return;/*external*/\
 /*leave*/e.intercept({focusReset:'manual',scroll:/*scroll*/,async handler(){try{const b=await wake();e.signal.throwIfAborted();await b.runLink(e,u,a);}catch{if(!e.signal.aborted)location.reload();}}});});\
 on(nv,'currententrychange',tr);\
 }else on(self,'popstate',()=>tr({navigationType:'traverse'}));\
