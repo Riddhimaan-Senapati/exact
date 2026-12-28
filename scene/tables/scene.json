@@ -4625,10 +4625,13 @@
           "u32",
           [
             0,
-            1
+            2
           ]
         ]
       ],
+      "rules": {
+        "enabled": "Zero excludes the subtree. One selects the group together. Two gives each paragraph in an article its own selection and links the paragraphs in reading order on Apple hosts."
+      },
       "raises": {
         "uikit": "View",
         "painted": "Nothing",
@@ -5157,9 +5160,9 @@
           "u32",
           [
             0,
-            255
+            511
           ],
-          "authored presence bits: 0..3 top/right/bottom/left inset, 4 image_padding, 5 corner_radius, 6 tinted, 7 destructive"
+          "authored presence bits: 0..3 top/right/bottom/left inset, 4 image_padding, 5 corner_radius, 6 tinted, 7 destructive, 8 a horizontal direction in a popover (Apple hosts)"
         ],
         [
           "image_padding",
@@ -5682,6 +5685,17 @@
       "fields": [
         ["node", "u32"],
         ["name", "str", "The sharedElement name on this screen (LLP 1013.000)."]
+      ]
+    },
+    {
+      "name": "ListRotor",
+      "rows": "list_rotors",
+      "feature": "native",
+      "sparse_extension": true,
+      "key": ["node"],
+      "fields": [
+        ["node", "u32"],
+        ["name", "str", "The rotor this row belongs to, empty if it is outside the subset."]
       ]
     }
   ],
@@ -6647,7 +6661,8 @@
     "enterKeyHint",
     "inputMode",
     "accessibilityActions",
-    "accessibilityDetails"
+    "accessibilityDetails",
+    "listRotor"
   ],
   "field_sources": {
     "placeholder": "https://developer.apple.com/documentation/uikit/uitextfield/placeholder",
@@ -6963,6 +6978,14 @@
     [
       "share-end",
       79
+    ],
+    [
+      "detent-change",
+      80
+    ],
+    [
+      "url-result",
+      81
     ]
   ],
   "geometry_events": [

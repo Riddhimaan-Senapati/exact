@@ -49,7 +49,7 @@ pub(super) struct Sites<const SELECT: u32> {
     unsupported_colours: Vec<(u32, &'static str, String)>,
     pub back_guards: bool,
     pub drawn_bars: bool,
-    uikit: bool,
+    pub(super) uikit: bool,
     #[cfg(exact_dynamic_slider_text)]
     slider_text: bool,
     #[cfg(any(
@@ -74,7 +74,7 @@ pub(super) struct Sites<const SELECT: u32> {
     #[cfg(exact_native)]
     pub field_policy: bool,
     #[cfg(exact_native)]
-    pub selectable_paragraphs: bool,
+    pub selectable_paragraphs: Option<Box<Vec<u32>>>,
     #[cfg(not(exact_core_no_std))]
     pub focus_bubbles: bool,
     #[cfg(exact_native)]
@@ -248,6 +248,15 @@ impl<const SELECT: u32> Sites<SELECT> {
             .then(|| row.properties.carried())
             .flatten();
         let carried_ref = carried.as_deref();
+        #[cfg(all(exact_native, exact_list_rotors))]
+        if let Some(name) = carried_ref.and_then(|set| carried::column_text(set, PropId::ListRotor))
+        {
+            insert(
+                sides,
+                exact_scene::ListRotor::new(node),
+                name.try_string().map_err(fault)?,
+            );
+        }
         #[cfg(all(exact_native, exact_keyboard_context))]
         if kind == Kind::Field {
             if let Some(role) =
@@ -590,6 +599,19 @@ impl<const SELECT: u32> Sites<SELECT> {
                 }
                 side(sides, face);
             }
+        }
+        // A menu stacks the two texts of a row unless its author wrote a horizontal direction.
+        // The image placement cannot say so: a block with a trailing symbol has one too.
+        #[cfg(exact_native)]
+        if self.dialogs
+            && (crate::native::UIKIT_BAR_MENUS || cfg!(exact_host_appkit))
+            && matches!(kind, Kind::Button | Kind::Pressable)
+            && computed_style.as_deref().is_some_and(helpers::written_row)
+            && helpers::in_popover(core, row.id)
+        {
+            let (face, _) = sides.button_faces.entry(u64::from(node)).or_default();
+            face.node = node;
+            face.flags |= 1 << 8;
         }
         #[cfg(not(exact_native))]
         let has_material = carried_ref
@@ -1043,6 +1065,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         if matches!(kind, Kind::Svg | Kind::SvgPart) {
             crate::border::project_vector_paint(
                 &self.plan,
+                self.uikit,
                 sides,
                 node,
                 kind,

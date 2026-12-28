@@ -23,6 +23,11 @@ fn properties() -> impl Iterator<Item = PropId> {
     let invokers = opens_invokers() || env::var_os("CARGO_CFG_EXACT_INVOKERS").is_some();
     PropId::ALL
         .into_iter()
+        .filter(|&id| {
+            id != PropId::ListRotor
+                || opens_any_plan()
+                || env::var_os("CARGO_CFG_EXACT_LIST_ROTORS").is_some()
+        })
         .filter(|&id| id != PropId::AccessibilityAction || accessibility_actions())
         .filter(move |&id| interest || id != PropId::Interestfor)
         .filter(move |&id| {
@@ -415,6 +420,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_reveal_results)");
     println!("cargo:rustc-check-cfg=cfg(exact_swipe_toggles)");
     println!("cargo:rustc-check-cfg=cfg(exact_text_ranges)");
+    println!("cargo:rustc-check-cfg=cfg(exact_url_results)");
     println!("cargo:rustc-check-cfg=cfg(exact_share_results)");
     println!("cargo:rustc-check-cfg=cfg(exact_scroll_metrics)");
     println!("cargo:rustc-check-cfg=cfg(exact_point_reads)");

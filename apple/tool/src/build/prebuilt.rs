@@ -202,6 +202,7 @@ impl Recipe {
             (true, "exact_native"),
             (shared || app.button_hints, "exact_advisory"),
             (shared || app.access_options, "exact_access_options"),
+            (shared || app.list_rotors, "exact_list_rotors"),
             (
                 shared || app.accessibility_actions,
                 "exact_accessibility_actions",
@@ -234,6 +235,7 @@ impl Recipe {
             (!canvas, "exact_select_control"),
             (!canvas, "exact_search_tokens"),
             (!canvas, "exact_show_picker"),
+            (!canvas, "exact_url_results"),
             (!canvas, "exact_live_options"),
             (!canvas, "exact_shared_labels"),
             (!canvas || app.keyboard_context, "exact_keyboard_context"),
