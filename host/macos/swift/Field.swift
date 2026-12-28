@@ -45,6 +45,7 @@ struct MacWritingSettings: Equatable {
 ) {
   let bare = growing || node.flags & SceneFlag.fieldBare != 0
   let edges = macFieldInsets(snapshot, node.node)
+  let paint: ExactScenePaint? = bare ? snapshot.row(node.node, .paint) : nil
   let restoreNative: Bool
   if let field = view as? NSTextField {
     restoreNative = !bare && !field.isBezeled
@@ -66,12 +67,12 @@ struct MacWritingSettings: Equatable {
       scroll.drawsBackground = !bare
     }
     scroll.textArea.applyContentBox(edges, bare: bare)
+    scroll.box = paint.map { ($0, dark) }
   } else {
     return
   }
   guard bare || restoreNative else { return }
   if bare { view.wantsLayer = true }
-  let paint: ExactScenePaint? = bare ? snapshot.row(node.node, .paint) : nil
   view.applySurfacePaint(paint, dark: dark)
 }
 
@@ -387,11 +388,8 @@ class SceneTextAreaView: NSTextView {
 
   func applyContentBox(_ edges: NSEdgeInsets, bare: Bool) {
     let custom = bare || !NSEdgeInsetsEqual(edges, NSEdgeInsets())
-    if let previous = contentEdges {
-      if custom && NSEdgeInsetsEqual(previous, edges) { return }
-    } else if !custom {
-      return
-    }
+    if !custom && contentEdges == nil { return }
+    if custom, let previous = contentEdges, NSEdgeInsetsEqual(previous, edges) { return }
     contentEdges = custom ? edges : nil
     // TextKit tracks the available size with two equal insets. Use the
     // real left and top in textContainerOrigin for asymmetric padding.
@@ -668,6 +666,13 @@ final class SceneTextAreaScroll: NSScrollView, MacBorderSurface {
   // about layout and accessibility while the empty shell is parked.
   var textArea: SceneTextAreaView { documentView as! SceneTextAreaView }
   private var sparePlaceholder: NSTextField?
+  var box: (paint: ExactScenePaint, dark: Bool)?
+
+  // A scroll view clears its layer's own background and border here.
+  override func updateLayer() {
+    super.updateLayer()
+    if let box { applySurfacePaint(box.paint, dark: box.dark) }
+  }
 
   override func isAccessibilityElement() -> Bool {
     documentView?.isAccessibilityElement() == true && super.isAccessibilityElement()
