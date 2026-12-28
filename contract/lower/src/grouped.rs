@@ -550,7 +550,7 @@ fn section(
     if list.windowed && header.is_some() {
         return err(
             "lower-grouped-list",
-            "a `virtualized` list needs a `header` with a `text` for every case: add an `else` or remove `virtualized`",
+            "in a `virtualized` list, put a `text` in every case of the `header` or remove `virtualized`",
             headers[0].span(),
         );
     }
@@ -559,7 +559,7 @@ fn section(
     if list.look.compact && position.is_none() && header.is_some() {
         return err(
             "lower-grouped-list",
-            "a `compact` list that starts with a loop or condition needs a `header` with a `text` for every case: add an `else` or remove `compact`",
+            "in a `compact` list that starts with a loop or condition, put a `text` in every case of the `header` or remove `compact`",
             headers[0].span(),
         );
     }

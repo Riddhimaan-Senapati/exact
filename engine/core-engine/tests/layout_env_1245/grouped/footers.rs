@@ -75,24 +75,27 @@ fn a_header_appears_above_the_same_field_and_leaves_no_gap() {
         )
     };
     for column in [Column::Ios, Column::Mac, Column::Web] {
-        for (style, margin) in [
-            ("inset-grouped", ""),
-            ("grouped", ""),
-            ("plain", ""),
-            ("grouped compact", ""),
-            ("inset-grouped", "margin-top=18"),
+        for (style, margin, label) in [
+            ("inset-grouped", "", "header"),
+            ("grouped", "", "header"),
+            ("plain", "", "header"),
+            ("grouped compact", "", "header"),
+            ("inset-grouped", "margin-top=18", "header"),
+            ("grouped", "", "header margin-top=16"),
         ] {
-            let open = |header| open(&form(style, margin, header), column);
-            let fixed = |header| {
+            let open = |header: &str| open(&form(style, margin, header), column);
+            let fixed = |header: &str| {
                 let (mut engine, scene) = open(header);
                 places(&mut engine, &scene)
             };
             let bare = fixed("");
-            let titled = fixed("        header:\n          text \"Deck details\"");
+            let titled = fixed(&format!(
+                "        {label}:\n          text \"Deck details\""
+            ));
             assert_ne!(bare, titled);
-            let (mut engine, mut scene) = open(
-                "        header:\n          if name != \"\":\n            text \"Deck details\"",
-            );
+            let (mut engine, mut scene) = open(&format!(
+                "        {label}:\n          if name == \"に\":\n            text \"Deck details\"\n          elif name != \"\":\n            text \"Deck details\""
+            ));
             let field = node_id(&mut engine, "field");
             assert_eq!(places(&mut engine, &scene), bare);
             for (text, expected) in [("に", titled), ("日本", titled), ("", bare)] {

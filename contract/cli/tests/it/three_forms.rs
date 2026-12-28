@@ -117,9 +117,18 @@ fn a_list_that_sets_its_own_opening_gap_needs_a_fixed_header() {
     assert!(e.message.contains("virtualized"), "{e}");
     let whole = optional.replace(" virtualized=true", "");
     contract::compile(&whole).unwrap();
-    let e = contract::compile(&whole.replace("\"grouped\"", "\"grouped compact\"")).unwrap_err();
-    assert_eq!(e.id, "lower-grouped-list", "{e}");
-    assert!(e.message.contains("compact"), "{e}");
+    let compact = whole.replace("\"grouped\"", "\"grouped compact\"");
+    for list in [
+        &compact,
+        &compact.replace("for s in [1, 2] key=s", "if busy"),
+    ] {
+        let e = contract::compile(list).unwrap_err();
+        assert_eq!(e.id, "lower-grouped-list", "{e}");
+        assert!(
+            e.message.contains("compact") && e.message.contains("every case"),
+            "{e}"
+        );
+    }
 }
 
 /// A windowed section takes the margin below it by its footer's own conditions, which it has to
