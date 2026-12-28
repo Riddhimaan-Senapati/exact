@@ -18,11 +18,17 @@ object TextLineInkTest {
     private class Recorder : Canvas() {
         val shown = mutableListOf<String>()
 
-        private fun colour(paint: Paint) = when (paint.color) {
-            BLACK -> "black"
-            GREEN -> "green"
-            RED -> "red"
-            else -> if (paint.color ushr 24 == 0) null else paint.color.toString(16)
+        private fun colour(paint: Paint): String? {
+            if (paint.color ushr 24 == 0) return null
+            // A sharp shadow is a filter that gives every colour its own.
+            if (paint.colorFilter != null) return "shadow"
+            val name = when (paint.color) {
+                BLACK -> "black"
+                GREEN -> "green"
+                RED -> "red"
+                else -> paint.color.toUInt().toString(16)
+            }
+            return if (paint.shadowLayerRadius > 0f) "shadowed $name" else name
         }
 
         override fun drawText(text: String, x: Float, y: Float, paint: Paint) {
@@ -95,11 +101,52 @@ object TextLineInkTest {
         same(listOf("black sale at 16", "red 0..40 at 11"), struck, "a transparent underline")
     }
 
+    private fun wrapped() {
+        // The letters' own paint draws the underline, and the strike has a colour.
+        val label = text(6, "on sale now", 4, LineInks(0, RED))
+        same(
+            listOf(
+                "black on sale at 16", "black 0..70 at 18", "black now at 36", "black 0..30 at 38",
+                "red 0..70 at 11", "red 0..30 at 31",
+            ),
+            drawn { primitives().drawTextFast(it, label, 80f, BLACK, scene) }, "a label on two lines",
+        )
+    }
+
+    /** The shadow of a text falls from its coloured lines too. */
+    private fun shadowed() {
+        fun cast(node: SceneNode, blur: Float) {
+            val bytes = ByteBuffer.allocate(22).order(ByteOrder.LITTLE_ENDIAN)
+            bytes.put(0x82.toByte()).putFloat(3f).putFloat(3f).putFloat(blur).putFloat(0f).putInt(RED).put(0).flip()
+            with(scene) { readShadow(node, bytes) }
+        }
+        val label = text(7, "sale", 0, LineInks(GREEN, 0))
+        val lines = listOf("shadow 0..40 at 18", "shadow sale at 16", "green 0..40 at 18", "black sale at 16")
+        cast(label, 0f)
+        same(lines, drawn { primitives().drawTextFast(it, label, 400f, BLACK, scene) }, "a sharp shadow")
+        cast(label, 4f)
+        same(
+            listOf("shadowed green 0..40 at 18", "shadowed black sale at 16"),
+            drawn { primitives().drawTextFast(it, label, 400f, BLACK, scene) }, "a blurred shadow",
+        )
+        val paragraph = text(8, "on sale", 0, LineInks(GREEN, 0))
+        cast(paragraph, 0f)
+        same(
+            listOf(
+                "shadow 0..20 at 18", "shadow 0..40 at 38", "shadow on at 16", "shadow sale at 36",
+                "green 0..20 at 18", "green 0..40 at 38", "black on at 16", "black sale at 36",
+            ),
+            drawn { primitives().drawTextFast(it, paragraph, 40f, BLACK, scene) }, "a sharp shadow on two lines",
+        )
+    }
+
     @JvmStatic
     fun main(args: Array<String>) {
         decoded()
         paragraph()
         label()
+        wrapped()
+        shadowed()
         println("TextLineInkTest passed")
     }
 }

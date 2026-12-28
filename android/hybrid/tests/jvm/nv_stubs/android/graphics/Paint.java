@@ -7,9 +7,10 @@ public class Paint {
     public enum Join { ROUND }
     public void setStrokeCap(Cap cap) {}
     public void setStrokeJoin(Join join) {}
-    public void setShadowLayer(float radius, float x, float y, int color) {}
-    public void clearShadowLayer() {}
-    public float getShadowLayerRadius() { return 0f; }
+    private float shadowRadius;
+    public void setShadowLayer(float radius, float x, float y, int color) { shadowRadius = radius; }
+    public void clearShadowLayer() { shadowRadius = 0; }
+    public float getShadowLayerRadius() { return shadowRadius; }
     public Shader setShader(Shader shader) { return null; }
 
     public enum Style { FILL, STROKE, FILL_AND_STROKE }
@@ -66,6 +67,15 @@ public class Paint {
 
     public Paint() {}
     public Paint(int flags) {}
+    public Paint(Paint paint) { set(paint); }
+    public void set(Paint paint) {
+        size = paint.size;
+        color = paint.color;
+        filter = paint.filter;
+        shadowRadius = paint.shadowRadius;
+        underline = paint.underline;
+        strike = paint.strike;
+    }
 
     public int getColor() { return color; }
     public void setColor(int c) { color = c; }
@@ -74,8 +84,9 @@ public class Paint {
     public Style getStyle() { return style; }
     public void setStyle(Style s) { style = s; }
     public Xfermode getXfermode() { return xfermode; }
-    public ColorFilter getColorFilter() { return null; }
-    public ColorFilter setColorFilter(ColorFilter filter) { return filter; }
+    private ColorFilter filter;
+    public ColorFilter getColorFilter() { return filter; }
+    public ColorFilter setColorFilter(ColorFilter value) { return filter = value; }
     public Xfermode setXfermode(Xfermode x) {
         xfermode = x;
         return x;

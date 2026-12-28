@@ -131,7 +131,7 @@ class GlyphTextRenderer {
         val thickness = max(1f, round(fontSizePx / 16f))
         val uy = baseline + max(1.8f * density, fontSizePx * 0.12f)
         val sy = baseline - fontSizePx * 0.30f
-        canvas.drawInkedLines(inks, minX, maxX, uy, sy, thickness, glyphs)
+        canvas.drawInkedLines(inks, minX, maxX, uy, sy, thickness, paint, glyphs)
         val plain = run.decorations and inks.plain
         if (plain and ExglWire.DECO_UNDERLINE != 0) canvas.drawRect(minX, uy, maxX, uy + thickness, paint)
         if (plain and ExglWire.DECO_LINE_THROUGH != 0) canvas.drawRect(minX, sy, maxX, sy + thickness, paint)

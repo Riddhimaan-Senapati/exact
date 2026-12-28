@@ -764,7 +764,7 @@ pub(super) fn uses_open_srgb(
     field: Option<exact_core_plan::paint::PaintField>,
 ) -> bool {
     use exact_core_plan::paint::PaintField as F;
-    id == StyleId::TextColor
+    matches!(id, StyleId::TextColor | StyleId::TextDecorationColor)
         || matches!(
             field,
             Some(F::Background | F::PressBackgroundColor | F::CaretColor | F::Border(_))

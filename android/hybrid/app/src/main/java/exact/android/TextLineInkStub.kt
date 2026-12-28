@@ -22,7 +22,8 @@ internal inline fun SpannableStringBuilder.inkLines(run: SceneNode, start: Int) 
 internal inline fun SceneState.runLineInks(node: SceneNode): TreeMap<Int, LineInks?>? = null
 internal inline fun Layout.drawInked(canvas: Canvas) = draw(canvas)
 internal inline fun Canvas.drawInkedLines(
-    inks: LineInks?, left: Float, right: Float, underline: Float, through: Float, thickness: Float, draw: () -> Unit,
+    inks: LineInks?, left: Float, right: Float, underline: Float, through: Float, thickness: Float, paint: Paint,
+    draw: () -> Unit,
 ) = draw()
 internal inline fun Canvas.drawInkedLine(
     node: SceneNode, x: Float, baseline: Float, width: Float, paint: Paint, draw: () -> Unit,

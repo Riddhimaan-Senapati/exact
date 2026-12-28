@@ -103,18 +103,23 @@ internal fun SceneState.runLineInks(text: SceneNode): TreeMap<Int, LineInks?>? {
     return inks.takeIf { it.values.any { ink -> ink != null } }
 }
 
-/** Draw the lines of one straight piece of text around its letters, which [draw] draws. */
+/** Draw the lines of one straight piece of text around its letters, which [draw] draws with [paint]. */
 internal inline fun Canvas.drawInkedLines(
-    inks: LineInks?, left: Float, right: Float, underline: Float, through: Float, thickness: Float, draw: () -> Unit,
+    inks: LineInks?, left: Float, right: Float, underline: Float, through: Float, thickness: Float, paint: Paint,
+    draw: () -> Unit,
 ) {
-    if (inks != null) drawLine(inks.underline, left, underline, right, thickness)
+    if (inks != null) drawLine(inks.underline, left, underline, right, thickness, paint)
     draw()
-    if (inks != null) drawLine(inks.through, left, through, right, thickness)
+    if (inks != null) drawLine(inks.through, left, through, right, thickness, paint)
 }
 
-internal fun Canvas.drawLine(color: Int, left: Float, top: Float, right: Float, thickness: Float) {
+/** [paint] also has the shadow of the text, which falls from its lines too. */
+internal fun Canvas.drawLine(color: Int, left: Float, top: Float, right: Float, thickness: Float, paint: Paint) {
     if (color == 0) return
-    drawRect(left, top, right, top + thickness, Paint().also { it.color = color })
+    val letters = paint.color
+    paint.color = color
+    drawRect(left, top, right, top + thickness, paint)
+    paint.color = letters
 }
 
 /** Draw the coloured lines of a text on one line, where the platform draws those in the colour of the letters. */
@@ -122,7 +127,7 @@ internal inline fun Canvas.drawInkedLine(
     node: SceneNode, x: Float, baseline: Float, width: Float, paint: Paint, draw: () -> Unit,
 ) = drawInkedLines(
     node.lineInks, x, x + width, baseline + paint.underlinePosition, baseline + paint.strikeThruPosition,
-    paint.underlineThickness(), draw,
+    paint.underlineThickness(), paint, draw,
 )
 
 internal fun Paint.underlineThickness() = max(1f, underlineThickness)
