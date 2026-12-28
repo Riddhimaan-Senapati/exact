@@ -16,7 +16,7 @@ use ibex_vm::Vm;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{
     mpsc::{sync_channel, SyncSender},
-    Arc, Mutex,
+    Arc, Mutex, Weak,
 };
 
 /// The requests that one actor can have out.
@@ -27,6 +27,8 @@ const AROUND_A_BODY: usize = 16 * 1024;
 
 type ResultBytes = Result<(HttpResponse, Option<Written>), CarrierError>;
 type Owner = Arc<HttpCalls<()>>;
+/// Before headers the worker owns the hop. None means the source already stopped it.
+type Abort = Arc<Mutex<Option<Weak<HttpCalls<()>>>>>;
 type SendRequest =
     Box<dyn FnOnce(Arc<dyn HttpTransport>, Option<Owner>, &mut dyn FnMut(Event)) + Send>;
 
@@ -89,6 +91,7 @@ pub(super) struct Exchanges {
     /// What each request that is out uploads, by the number of its promise.
     out: BTreeMap<usize, Option<Arc<Progress>>>,
     requests: VecDeque<(usize, SendRequest)>,
+    opening: BTreeMap<usize, Abort>,
     readers: BTreeMap<u64, Reader>,
     next_id: u64,
 }
@@ -124,6 +127,21 @@ impl Exchanges {
         if cancel {
             if let Some((&id, _)) = reader {
                 self.close(vm, id);
+            } else if let Some((&slot, abort)) = self.opening.iter().find(|(slot, _)| {
+                let promise = vm.root_at(self.roots.unwrap() + **slot);
+                promise.is_object() && args.first() == Some(&promise)
+            }) {
+                let owner = abort.lock().unwrap().take();
+                if let Some(i) = self.requests.iter().position(|(n, _)| *n == slot) {
+                    self.requests.remove(i);
+                    self.out.remove(&slot);
+                    self.opening.remove(&slot);
+                }
+                if let Some(owner) = owner.and_then(|w| w.upgrade()) {
+                    owner.retain(|_| false);
+                }
+                // A dispatched request holds its slot until the worker returns.
+                self.resolve(vm, slot, Ok(Value::UNDEFINED));
             }
             return Ok(Value::UNDEFINED);
         }
@@ -145,6 +163,15 @@ impl Exchanges {
     }
 
     fn settle(&mut self, vm: &mut Vm, number: usize, event: Event) {
+        if !matches!(event, Event::Chunk(..))
+            && self
+                .opening
+                .remove(&number)
+                .is_some_and(|a| a.lock().unwrap().is_none())
+        {
+            self.out.remove(&number);
+            return;
+        }
         let result = match event {
             Event::Complete(reply) => {
                 self.out.remove(&number);
@@ -315,6 +342,11 @@ impl CapabilityResolver for Resolver {
                     let session = session.clone();
                     let package = package.clone();
                     exchanges.out.insert(number, upload);
+                    let abort = (stream && args.get(3) == Some(&Value::TRUE)).then(|| {
+                        let state = Arc::new(Mutex::new(Some(Weak::new())));
+                        exchanges.opening.insert(number, state.clone());
+                        state
+                    });
                     let send: SendRequest = Box::new(move |transport, owner, post| {
                         let http = ExactHttpCarrier::new(session, transport);
                         if !stream {
@@ -328,6 +360,15 @@ impl CapabilityResolver for Resolver {
                                 why.into(),
                             ))));
                         };
+                        if let Some(abort) = abort {
+                            let mut state = abort.lock().unwrap();
+                            let Some(waiting) = state.as_mut() else {
+                                drop(state);
+                                let error = CarrierError::Transport("HTTP call cancelled".into());
+                                return post(Event::Complete(Err(error)));
+                            };
+                            *waiting = Arc::downgrade(&owner);
+                        }
                         let response = match http.response(
                             &package,
                             &url,

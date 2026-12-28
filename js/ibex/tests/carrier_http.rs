@@ -907,7 +907,14 @@ fn seeded_actor_reader_iterates_and_cancels_through_exact_fetch() {
     let fetch = include_str!("../../ts-build/src/exact-fetch.mjs").replacen("export ", "", 1);
     let source = r#"
 async function get(mode) {
-    const { body } = await fetch("https://api.example.test/bytes-65537");
+    const ctl = new AbortController();
+    const { body } = await fetch("https://api.example.test/bytes-65537", {signal: ctl.signal});
+    if (mode === "abort") {
+        const pending = body[Symbol.asyncIterator]().next();
+        ctl.abort("left");
+        try { await pending; return "late bytes"; }
+        catch (e) { return String(e); }
+    }
     if (mode === "pending") {
         const reader = body.getReader();
         try { body.getReader(); return "two readers"; }
@@ -939,6 +946,7 @@ export { get };"#;
         ("all", 3, "65536,1"),
         ("break", 1, "65536"),
         ("pending", 0, "closed"),
+        ("abort", 0, "left"),
         ("cancel", 0, "closed"),
         ("return", 0, "closed"),
     ] {
@@ -959,7 +967,7 @@ export { get };"#;
         assert_eq!(actor.take_replies(), [(call, reply)], "{mode}");
         assert!(live.upgrade().is_none(), "{mode} kept the request open");
         worker.join().unwrap();
-        if mode == "pending" {
+        if matches!(mode, "pending" | "abort") {
             actor.complete_fetch(rx.recv().expect("the cancelled read was in flight"));
             assert!(actor.take_replies().is_empty());
         }
@@ -1068,4 +1076,55 @@ export { get };"#;
     assert!(live.upgrade().is_none());
     worker.join().unwrap();
     assert_eq!(count.0.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn seeded_actor_reader_can_stop_a_reply_before_headers() {
+    let fetch = include_str!("../../ts-build/src/exact-fetch.mjs").replacen("export ", "", 1);
+    let source = r#"
+let stop;
+async function get(mode) {
+    if (mode === "leave") { stop.abort("left"); return "stopped"; }
+    stop = new AbortController();
+    if (mode === "closed") stop.abort("closed");
+    try {
+        const opening = fetch("https://api.example.test/chat", { signal: stop.signal });
+        if (mode === "queued") stop.abort("queued");
+        const reply = await opening;
+        await reply.body.cancel();
+        return "opened";
+    } catch (e) { return String(e); }
+}
+export { get };"#;
+    let (mut actor, start) = actor_get(Default::default(), &format!("{fetch}{source}"));
+    let answer = |s| Reply::Called(Ok(Value::str(s).to_bytes()));
+    for mode in ["closed", "queued"] {
+        let call = start(&mut actor, mode);
+        assert!(
+            actor.take_fetch().is_none(),
+            "a cancelled request left the actor"
+        );
+        assert_eq!(actor.take_replies(), [(call, answer(mode))]);
+    }
+    let run = start(&mut actor, "open");
+    let request = actor.take_fetch().unwrap();
+    let owner = Arc::new(HttpCalls::default());
+    owner.issue(0, ());
+    let calls = Arc::downgrade(&owner);
+    let (sent, waits) = std::sync::mpsc::channel();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let server = Arc::new(Unanswered { calls, sent });
+        request.dispatch(server, owner, |reply| tx.send(reply).unwrap());
+    });
+    let bound = Duration::from_secs(10);
+    waits.recv_timeout(bound).unwrap();
+    let leave = start(&mut actor, "leave");
+    let mut replies = actor.take_replies();
+    actor.complete_fetch(rx.recv_timeout(bound).expect("abort closes the hop"));
+    worker.join().unwrap();
+    replies.extend(actor.take_replies());
+    assert_eq!(replies.len(), 2);
+    assert!(replies.contains(&(run, answer("left"))));
+    assert!(replies.contains(&(leave, answer("stopped"))));
 }

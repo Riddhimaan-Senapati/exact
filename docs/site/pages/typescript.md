@@ -273,6 +273,7 @@ export function soFar(): string {
 Each source call still returns one answer. To show the text while it grows, refresh a resource over `soFar` from an [`every` task](contract.md#timers). Send one question at a time, because two calls to `ask` would mix their replies in `text`. For a mutation named `answer`, put `disabled=pending(answer)` on the button that sends it.
 
 - Each part is a `Uint8Array` of up to 64 KiB. `{ stream: true }` keeps a UTF-8 character that is split between two parts whole.
+- To stop a reply from another source in the same actor, pass `{ signal: controller.signal }` to `fetch` and keep the `AbortController` for that run. Calling `controller.abort()` rejects a pending `fetch` or `read()`, even inside a `for await` loop.
 - A body takes one reader. In place of `for await`, you can call `reply.body.getReader()`, then `read()` and `cancel()` on the reader.
 - A reply holds one of the actor's eight requests until its body ends, fails or is cancelled. Leaving the loop early cancels it. Call `reply.body.cancel()` on a body that you do not read.
 - The request fails when no data arrives for 60 seconds. The 35-second limit of `exact:http` does not apply.

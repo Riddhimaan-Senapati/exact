@@ -2,14 +2,40 @@ import { fetch as request, readBody } from "exact:http"
 
 export async function fetch(url, options = {}) {
   if (typeof readBody !== "function") throw new TypeError("Call exact:fetch in a dataActor source")
-  const head = await request(url, options, true)
+  const signal = options.signal
+  signal?.throwIfAborted()
+  let head = request(url, options, true, !!signal)
   let locked = false
   let closed = false
   let pending
 
+  function abort() {
+    if (signal.aborted) {
+      signal.removeEventListener("abort", abort)
+      readBody(head, true)
+    }
+  }
+
+  try {
+    // An option getter may have stopped the request.
+    if (signal?.aborted) abort()
+    else signal?.addEventListener("abort", abort)
+    head = await head
+    signal?.throwIfAborted()
+  } catch (error) {
+    await cancel()
+    signal?.throwIfAborted()
+    throw error
+  }
+
+  function close() {
+    closed = true
+    signal?.removeEventListener("abort", abort)
+  }
+
   async function cancel() {
     if (!closed) {
-      closed = true
+      close()
       readBody(head, true)
     }
   }
@@ -17,9 +43,11 @@ export async function fetch(url, options = {}) {
   async function pull() {
     if (!closed) {
       try {
+        signal?.throwIfAborted()
         const bytes = await readBody(head)
+        signal?.throwIfAborted()
         if (!closed && bytes) return { done: false, value: new Uint8Array(bytes) }
-        closed = true
+        close()
       } catch (e) {
         await cancel()
         throw e

@@ -40,6 +40,8 @@ declare module "exact:fetch" {
     cancel(reason?: unknown): Promise<void>
   }
   /** Read to the end or cancel to release one of the actor's eight requests. */
-  export function fetch(url: string, options?: Omit<RequestOptions, "exactBodyTo">):
-    Promise<Omit<Response, "body" | "exactBodyTo"> & { readonly body: Body }>
+  export function fetch(
+    url: string,
+    options?: Omit<RequestOptions, "exactBodyTo"> & { signal?: AbortSignal }
+  ): Promise<Omit<Response, "body" | "exactBodyTo"> & { readonly body: Body }>
 }
