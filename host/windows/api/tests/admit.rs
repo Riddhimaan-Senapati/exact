@@ -191,6 +191,24 @@ component App:
     }
 }
 
+#[test]
+fn a_dialog_backdrop_does_not_admit_other_data() {
+    let dialog = |more: &str| {
+        plan(&format!(
+            r##"component App:
+  view:
+    dialog aria-label="Edit"{more}:
+      ::backdrop:
+        background-color="#00000066"
+        backdrop-filter="blur(4px)"
+      text "Edit"
+"##
+        ))
+    };
+    assert_eq!(refused(&dialog("")), "");
+    assert!(refused(&dialog(r#" data-kind="edit""#)).contains("Dataset"));
+}
+
 /// An app for a Mac too asks for its sidebar only there. Windows draws the row.
 #[test]
 fn a_sidebar_for_another_host_is_admitted() {
