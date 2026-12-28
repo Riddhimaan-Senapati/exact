@@ -108,8 +108,20 @@ pub(crate) fn product(manifest: &contract::Manifest) -> Option<&str> {
 
 /// The source folder replaces the generated WidgetBundle and its entry point.
 fn files(app: &Path, manifest: &contract::Manifest) -> Result<Option<Files>> {
+    let activity = std::env::var("EXACT_DEVICE_ACTIVITY").unwrap_or_default();
+    files_for(app, manifest, &activity)
+}
+
+fn files_for(app: &Path, manifest: &contract::Manifest, activity: &str) -> Result<Option<Files>> {
     let_or_return!(Some(name) = folder(manifest) => Ok(None));
     for key in ["widgets", "live_activities", "controls"] {
+        // The archive worker gives this plan to the Swift extension (LLP 1265.000 D1).
+        if key == "live_activities"
+            && !activity.is_empty()
+            && matches!(manifest.json[key].as_array().map(Vec::as_slice), Some([row]) if row["kind"] == activity)
+        {
+            continue;
+        }
         if manifest.json.get(key).is_some() {
             return Err(Failure::check(format!(
                 "Both {key} and host.ios.widgetBundle define the widget extension. Move the {key} into `{name}`, or remove host.ios.widgetBundle."

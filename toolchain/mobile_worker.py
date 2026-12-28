@@ -138,12 +138,13 @@ def identify_watch(app, meta):
         path.write_bytes(plistlib.dumps(watch))
 
 
-def device_product(app, work, dest, meta):
+def device_product(app, work, dest, meta, activity=""):
     symbols = work / "App.app.dSYM"
     archive = meta["product"] in ("ios", "ios-repack")
     if archive:
         (work / "Package").mkdir()
     env = dict(os.environ, EXACT_DEVICE_DSYM=str(symbols),
+               EXACT_DEVICE_ACTIVITY=activity,
                EXACT_DEVICE_ICON_OWNER="xcode" if archive else "linker",
                EXACT_DEVICE_ICON_CATALOG=str(work / "Package/Assets.xcassets"),
                CARGO_PROFILE_RELEASE_DEBUG="line-tables-only")
@@ -374,7 +375,7 @@ def activity_bundles(archive, meta):
 
 
 def build_activity_archive(args, app, work, dest, meta, kind, data):
-    copied, symbols = device_product(app, work, dest, meta)
+    copied, symbols = device_product(app, work, dest, meta, kind)
     extension = release.only(copied / "PlugIns", "*.appex")
     sdk = run("xcrun", "--sdk", "iphoneos", "--show-sdk-version").strip()
     for bundle in (copied, extension):

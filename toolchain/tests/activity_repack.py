@@ -95,6 +95,7 @@ class ActivityRepack:
             else:
                 env = kwargs["env"]
                 self.assertEqual(env["EXACT_DEVICE_ICON_OWNER"], "xcode")
+                self.assertEqual(env.get("EXACT_DEVICE_ACTIVITY"), "train")
                 dsym = Path(env["EXACT_DEVICE_DSYM"])
                 self.assertEqual(Path(env["EXACT_DEVICE_ICON_CATALOG"]), dsym.parent / "Package/Assets.xcassets")
                 entry = command[command.index("--app") + 1]

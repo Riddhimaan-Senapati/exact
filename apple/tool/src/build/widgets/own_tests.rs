@@ -54,6 +54,19 @@ fn the_folder_holds_the_extension() {
     }
     let none = contract::Manifest::default();
     assert_eq!(files(app.path(), &none).unwrap(), None);
+
+    manifest.json["live_activities"] = json!([{"kind": "train"}]);
+    let repack = |m: &contract::Manifest| files_for(app.path(), m, "train");
+    assert_eq!(repack(&manifest).unwrap(), Some(expected));
+    assert!(files_for(app.path(), &manifest, "").is_err());
+    assert!(files_for(app.path(), &manifest, "bus").is_err());
+    for key in ["widgets", "controls"] {
+        let mut extra = manifest.clone();
+        extra.json[key] = json!([{"kind": "train"}]);
+        assert!(repack(&extra).is_err());
+    }
+    manifest.json["live_activities"] = json!([{"kind": "train"}, {"kind": "bus"}]);
+    assert!(repack(&manifest).is_err());
 }
 
 #[test]
