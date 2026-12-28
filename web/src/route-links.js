@@ -1,6 +1,6 @@
 function routeInput(raw,owner){/*authored{*/if(owner){/*hover{*/if(!owner._retired)/*}else{*//*}hover*/owner._navigateRun({location:raw,stopPropagation(){}});return;}/*}else{*//*}authored*/turn(()=>{nav=routeMove('go',nav,raw)});}
 /*deferred{*/const regionLink=event=>{if(regionState.native)return true;/*}else{*/navigation.addEventListener('navigate',event=>{/*}deferred*/
-  if(/*startup{*/adoption||/*}else{*//*}startup*/publishing||!r.isConnected||!event.canIntercept||event.hashChange||event.downloadRequest!==null||!['push','replace'].includes(event.navigationType))return;
+  if(/*startup{*/adoption||/*}else{*//*}startup*/publishing||!r.isConnected||event.downloadRequest!==null||!event.canIntercept||event.hashChange||event.formData||!/^push|replace$/.test(event.navigationType))return;
   const a=event.sourceElement?.closest('a');
   if(a?.matches('/*native-link*/'))return;/*external*//*sign-out{*/if(a?.exactSignOut)return;/*}else{*//*}sign-out*/
 /*fragment{*/  if(a&&r.contains(a)&&event.cancelable&&windowRepeatFragment(event.destination.url)){event.preventDefault();return true;}

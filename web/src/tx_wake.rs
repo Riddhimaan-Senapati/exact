@@ -172,6 +172,10 @@ pub(crate) const CLOSED: &str = "[inert],:disabled:not(fieldset)";
 /// The same for a press before the page wakes, which leaves a link to the browser.
 pub(crate) const CLOSED_OR_LINK: &str = "a,[inert],:disabled:not(fieldset)";
 
+/// Listens while the page sleeps. A form with a method is no form of the app: a script put it on the
+/// page, and the browser sends it. Waking would remove it.
+pub(crate) const LISTEN: &str = "on=(t,n,f)=>t.addEventListener(n,e=>e.target.closest?.('[method]')||f(e),sig)";
+
 /// Restore edits before the actions that read them. An event still on its way to a field
 /// needs no replay. A cancelled click needs the browser to run the button's command too.
 const REPLAY: &str = "for(const[n,k,p,v]of vs){if(!r.contains(n))continue;if(n[p]!==v)n[p]=v;if(n.model!==v)for(const[t,e]of k)e.eventPhase||ev(n,t);}\
@@ -206,38 +210,40 @@ if(!q.ok)throw Error(p);\
 const u=URL.createObjectURL(new Blob([await q.arrayBuffer()],{type:'text/javascript'}));\
 try{return await import(u);}finally{URL.revokeObjectURL(u)}}\
 let mp,api,aw=0,t,w=250;const dirty=new Map(),q=[],ac=new AbortController(),sig={capture:1,signal:ac.signal},\
-on=(t,e,f)=>t.addEventListener(e,f,sig),\
-inp='input,textarea,select',btn='button,[role=\"button\"],[role=\"tab\"]/*widgets*/',\
+/*listen*/,\
+inp='input,textarea,select',btn='button,[role=button],[role=tab]/*widgets*/',\
 hold=(e,k,t)=>{e.preventDefault();e.stopPropagation();q.push([k,t,e]);go()},\
 ev=(n,t)=>n.dispatchEvent(new Event(t,{bubbles:1,cancelable:1})),\
 go=e=>{w=e?250:w;wake().catch(()=>{if(!aw){q.length=0;/*retry*/addEventListener('online',go,{once:1})}})},\
 load=()=>mp||=(async()=>{const m=document.querySelector('script[type=\"importmap\"]'),\
 e=m&&Object.entries(JSON.parse(m.textContent).integrity||{})[0];\
 if(!e)throw Error('SRI');return(await verifiedRegion(e[0].slice(1),e[1])).default;})().catch(e=>{mp=0;throw e}),\
-pre=(e,s)=>{if(e.target?.closest?.(s))load().catch(()=>{})},\
+pre=(e,s)=>e.target.closest(s)&&load().catch(()=>{}),\
 wake=()=>load().then(fn=>{if(api)return api;aw=1;ac.abort();\
 /*held*/\
 api=fn(r,verifiedRegion,iu);\
 /*replay*/\
-return api;}),nv=self.navigation;\
+return api;}),\
+mk=e=>{const t=e.target;if(t.matches(inp)){/*note*/go()}},\
+reload=()=>location.reload(),\
+tr=e=>e.navigationType==='traverse'&&wake().then(b=>b.onEntryChange(e),reload),nv=self.navigation;\
 on(r,'pointerdown',e=>{/*out*/pre(e,'a,'+btn+','+inp)});\
 on(r,'focusin',e=>pre(e,inp));\
-const mk=e=>{const t=e.target;if(t?.matches?.(inp)){/*note*/go()}};\
 on(r,'input',mk);on(r,'change',mk);\
-on(r,'click',e=>{const t=e.target?.closest?.(btn);if(!t||/*closed*/)return;/*point*/hold(e,0,t)});\
+on(r,'click',e=>{const t=e.target.closest(btn);if(!t||/*closed*/)return;/*point*/hold(e,0,t)});\
 on(r,'submit',e=>hold(e,1,e.target));\
-const tr=e=>{if(e.navigationType==='traverse')wake().then(b=>b.onEntryChange(e),()=>location.reload());};\
 if(nv){\
-on(nv,'navigate',e=>{if(!r.isConnected||!e.canIntercept||e.hashChange||e.downloadRequest!==null||!/^push|replace$/.test(e.navigationType))return;\
+on(nv,'navigate',e=>{if(!r.isConnected||!e.canIntercept||e.hashChange||e.formData||e.downloadRequest!==null||!/^push|replace$/.test(e.navigationType))return;\
 const a=e.sourceElement?.closest('a'),u=new URL(e.destination.url);\
 if(a?.matches('/*native-link*/')||u.origin!==location.origin)return;/*external*/\
-/*leave*/e.intercept({focusReset:'manual',scroll:/*scroll*/,async handler(){try{const b=await wake();e.signal.throwIfAborted();await b.runLink(e,u,a);}catch{if(!e.signal.aborted)location.reload();}}});});\
+/*leave*/e.intercept({focusReset:'manual',scroll:/*scroll*/,async handler(){try{const b=await wake();e.signal.throwIfAborted();await b.runLink(e,u,a);}catch{e.signal.aborted||reload()}}});});\
 on(nv,'currententrychange',tr);\
 }else on(self,'popstate',()=>tr({navigationType:'traverse'}));\
 /\\?/.test(iu)&&go();\
 })();";
     let script = script
         .replace("/*address*/", &crate::tx_opt::door_address(plan, true))
+        .replace("/*listen*/", LISTEN)
         .replace("/*held*/", HELD_EDITS)
         .replace(
             "/*closed*/",
