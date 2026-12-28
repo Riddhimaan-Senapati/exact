@@ -210,3 +210,38 @@ component App:
         }
     }
 }
+
+#[test]
+fn a_windows_reader_can_set_and_clear_its_taskbar_badge() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path();
+    fs::write(
+        app.join("app.json"),
+        r#"{"app":{"id":"example.reader","name":"Reader"}}"#,
+    )
+    .unwrap();
+    let installed = run(app, "module install desktop-shell");
+    assert_eq!(installed.verdict, Verdict::Pass, "{:?}", installed.findings);
+    fs::write(
+        app.join("app.contract"),
+        r#"use { setAppBadge, clearAppBadge } from "local/desktop-shell"
+
+component App:
+  mutation changed as shape bool
+  action unread:
+    send changed = setAppBadge(count=3)
+  action read:
+    send changed = clearAppBadge()
+  view:
+    row:
+      button "Unread" press=unread
+      button "Read" press=read
+"#,
+    )
+    .unwrap();
+    let checked = run(app, "check windows");
+    assert_eq!(checked.verdict, Verdict::Pass, "{:?}", checked.findings);
+    let linux = run(app, "check linux");
+    assert_ne!(linux.verdict, Verdict::Pass);
+    assert!(format!("{:?}", linux.findings).contains("desktop-shell"));
+}
