@@ -97,21 +97,21 @@ internal fun ExactCanvasView.drawFading(canvas: Canvas, node: SceneNode, ready: 
             images.getOrFetch(state.source, ceil(node.width * density).toInt(), ceil(node.height * density).toInt(), fit)
                 ?.let { state.picture = it }
         }
-        state.picture?.let { primitives.drawFittedBitmap(canvas, it, node, w, h, rounded) }
+        state.picture?.let { drawPicture(canvas, it, node, w, h, rounded) }
         return
     }
     val shown = if (state == null) 1f else scene.shownPart(node, state)
-    if (shown >= 1f) return primitives.drawFittedBitmap(canvas, ready, node, w, h, rounded)
+    if (shown >= 1f) return drawPicture(canvas, ready, node, w, h, rounded)
     // The two parts add up to one, so nothing behind the image shows through on the way.
     val both = canvas.saveLayer(0f, 0f, w, h, null)
     state?.picture?.let {
         val under = canvas.saveLayerAlpha(0f, 0f, w, h, 255 - (shown * 255f).roundToInt())
-        primitives.drawFittedBitmap(canvas, it, node, w, h, rounded)
+        drawPicture(canvas, it, node, w, h, rounded)
         canvas.restoreToCount(under)
     }
     scene.addPaint.alpha = (shown * 255f).roundToInt()
     canvas.saveLayer(0f, 0f, w, h, scene.addPaint)
-    primitives.drawFittedBitmap(canvas, ready, node, w, h, rounded)
+    drawPicture(canvas, ready, node, w, h, rounded)
     canvas.restoreToCount(both)
     scene.fading.add(node.id)
     postInvalidateOnAnimation()
