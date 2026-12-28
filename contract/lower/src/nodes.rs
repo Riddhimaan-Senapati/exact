@@ -584,6 +584,9 @@ impl Lowerer<'_> {
         crate::tables::check(tag, parent_tag, self.in_dl_group, expanded, children, *span)?;
         controls::check_progress(tag, expanded, children)?;
         crate::live_time::check(tag, expanded, *span)?;
+        let (dialog, buttons) = menus::alert_cancel(tag, expanded, children)?.unzip();
+        let expanded = dialog.as_deref().unwrap_or(expanded);
+        let children = buttons.as_deref().unwrap_or(children);
         let alert = self.check_menu_shapes(tag, parent_tag, expanded, children, *span)?;
         let parted = self.alert_parts(tag, expanded, children, alert, *span, *instance);
         // The page refers to a title that lowering marks. A native alert shows its first text as

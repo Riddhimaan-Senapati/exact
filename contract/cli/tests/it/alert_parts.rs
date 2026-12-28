@@ -119,6 +119,50 @@ fn an_alert_is_grouped_into_its_message_and_its_actions() {
 }
 
 #[test]
+fn a_prompt_can_name_its_cancel_action() {
+    let field = r#"  input value=name input=edit aria-label="Name" testId="f""#;
+    let role = r#"-exact-button-role="cancel""#;
+    let cancel = OK.replace("button", &format!("button press=go {role}"));
+    let prompt = dialog(LABELLED, &[field, SAVE, &cancel]);
+    assert_eq!(parts(&prompt), "f actions(save,ok)");
+    for (source, reason) in [
+        (prompt.replace(role, ""), "one cancel"),
+        (
+            prompt.replace(role, &format!("{role} destructive=true")),
+            "destructive",
+        ),
+        (
+            prompt.replace(&cancel, &cancel.replace("press=go", "")),
+            "already Cancel",
+        ),
+        (
+            prompt.replace(
+                &cancel,
+                &cancel.replace("commandfor=\"c\"", "commandfor=\"x\""),
+            ),
+            "commandfor",
+        ),
+        (
+            prompt.replace(role, &format!("{role} disabled=busy")),
+            "disabled",
+        ),
+        (
+            prompt.replace(LABELLED, &format!("{LABELLED} cancel=go")),
+            "cancel=",
+        ),
+        (dialog(LABELLED, &[field, &cancel, OK]), "second cancel"),
+        (
+            dialog(LABELLED, &[field, &cancel, &cancel]),
+            "second cancel",
+        ),
+        (format!("column\n{cancel}"), "header"),
+    ] {
+        let error = contract::compile(&app(&source)).unwrap_err();
+        assert!(error.message.contains(reason), "{error}");
+    }
+}
+
+#[test]
 fn suppression_stays_directly_before_the_actions() {
     let check = r#"  input type="checkbox" bind=busy aria-label="Do not ask again" testId="box""#;
     let nested = format!("  {check}");
