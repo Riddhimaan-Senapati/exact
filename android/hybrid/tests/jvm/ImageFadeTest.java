@@ -166,6 +166,14 @@ final class ImageFadeTest {
         test.images.missing.remove(SMALL);
         expect("a late stand-in", test.after(100), "60 255");
 
+        var fading = new ImageFadeTest(SMALL, 200);
+        fading.images.missing.add(PHOTO);
+        fading.after(0);
+        fading.images.missing.clear();
+        fading.after(500);
+        fading.source(OTHER);
+        expect("another item during a fade", fading.after(50), "60 255");
+
         test.source(PHOTO);
         test.images.missing.add(SMALL);
         expect("nothing of the last item", test.after(100));
