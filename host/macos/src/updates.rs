@@ -201,17 +201,56 @@ component App:
     }
 }
 
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../../delivery/tests/common/mod.rs"]
+mod signed;
+
+#[cfg(test)]
+type Names = std::collections::BTreeSet<String>;
+
+/// What a build of `source` lists in its `delivery.json`.
+#[cfg(test)]
+fn recorded(source: &str, worlds: bool) -> Names {
+    let plan = contract::compile(source).unwrap();
+    let config = crate::MacosAppConfig::defaults_for("mail");
+    let mut selected = crate::select::select_for_plan(&plan, &config, true);
+    selected.worlds = worlds;
+    let mut fixture = signed::Fixture::new();
+    fixture.root.expires_at = u64::from(u32::MAX);
+    let root = String::from_utf8(fixture.bootstrap().root_bytes).unwrap();
+    let bootstrap = serde_json::json!({
+        "domain": fixture.root.domain, "channel": fixture.root.channel,
+        "origin": "https://example.com", "root_version": 1, "root_text": root,
+        "target": "macos-arm64", "runtime_abi": 1, "plan_format": 1, "schema_version": 1
+    });
+    let bootstrap = Some(bootstrap.to_string().into_bytes());
+    let bytes = plan.encode();
+    let json = record_host(
+        bootstrap,
+        &selected,
+        fixture.dir.path(),
+        (&plan, &bytes),
+        &delivery::NO_VECTORS,
+    );
+    let json: serde_json::Value = serde_json::from_slice(&json.unwrap().unwrap()).unwrap();
+    serde_json::from_value(json["linked_capabilities"].clone()).unwrap()
+}
+
+/// What an app with the list `installed` says to an update with the list `listed`.
+#[cfg(test)]
+fn stage(installed: &Names, listed: Names) -> String {
+    let mut fixture = signed::Fixture::new();
+    fixture.envelope.linked_capabilities = installed.clone();
+    let mut update = fixture.manifest(&[("plan.bin", b"plan"), ("vectors.bin", b"")]);
+    update.linked_capabilities = listed;
+    let signed = fixture.signed(1, &update);
+    let staged = fixture.open().stage_update(signed.input(), signed::SCHEMA);
+    staged.map_or_else(|error| error.to_string(), |_| "staged".into())
+}
+
 #[test]
-fn an_update_names_the_route_settings_that_the_app_holds_by_number() {
-    let name = |source: &str| {
-        let plan = contract::compile(source).unwrap();
-        let config = crate::MacosAppConfig::defaults_for("mail");
-        let selected = crate::select::select_for_plan(&plan, &config, true);
-        let features = host_features(&selected, &plan);
-        features
-            .into_iter()
-            .find(|name| name.starts_with("routes#"))
-    };
+fn a_mac_update_keeps_the_route_settings_of_the_installed_app() {
     let sheets = include_str!("../tests/mail/route-heights.contract");
     let split = r#"routes nav:
   home "/" split Home width=240 minWidth=600 minPane=200 maxPane=300:
@@ -224,31 +263,34 @@ component Home:
   view:
     text "Home"
 "#;
+    let reason = "route settings, which only a new binary can change";
     for (source, setting) in [
         (sheets, "width=640"),
         (sheets, "fit-content"),
         (split, "maxPane=300"),
     ] {
-        let installed = name(source);
-        assert!(installed.is_some());
+        let installed = recorded(source, false);
         let changed = setting.replace("640", "650").replace("300", "310");
         let changed = changed.replace("fit-content", "50%");
         let edited = source.replacen(setting, &changed, 1);
-        assert_ne!(installed, name(&edited), "{setting}");
         let above = source.replacen("  home", "  first \"/first\"\n  home", 1);
-        assert_ne!(installed, name(&above));
+        let plain = "component App:\n  view:\n    text \"Hello\"\n";
+        for after in [&edited, &above, plain] {
+            let refused = stage(&installed, recorded(after, false));
+            assert!(refused.contains(reason), "{refused}: {after}");
+        }
         let below = source.replacen("component App:", "  last \"/last\"\ncomponent App:", 1);
-        assert_eq!(installed, name(&below));
         let text = source.replacen("text \"Home\"", "text \"New\"", 1);
         let text = text.replacen("text \"Open\"", "text \"New\"", 1);
-        assert_ne!(source, text);
-        assert_eq!(installed, name(&text));
+        for after in [below, text] {
+            assert_ne!(source, after);
+            assert_eq!(stage(&installed, recorded(&after, false)), "staged");
+        }
     }
-    assert_eq!(name("component App:\n  view:\n    text \"Hello\"\n"), None);
 }
 
 #[test]
-fn an_update_names_the_canvas_worlds_that_the_app_holds_by_number() {
+fn a_mac_update_keeps_the_canvas_worlds_of_the_installed_app() {
     let source = r#"component App:
   view:
     column:
@@ -256,21 +298,14 @@ fn an_update_names_the_canvas_worlds_that_the_app_holds_by_number() {
       canvas surface=arena()
       text "Below"
 "#;
-    let name = |source: &str, worlds: bool| {
-        let plan = contract::compile(source).unwrap();
-        let config = crate::MacosAppConfig::defaults_for("game");
-        let mut selected = crate::select::select_for_plan(&plan, &config, true);
-        selected.worlds = worlds;
-        let features = host_features(&selected, &plan);
-        features
-            .into_iter()
-            .find(|name| name.starts_with("worlds:"))
-    };
-    let installed = name(source, true);
-    assert!(installed.is_some());
-    assert_eq!(name(source, false), None);
+    let named = |names: &Names| names.iter().any(|name| name.contains("worlds:"));
+    let installed = recorded(source, true);
+    assert!(named(&installed));
+    assert!(!named(&recorded(source, false)));
     let above = source.replace("column:\n", "column:\n      text \"New\"\n");
-    assert_ne!(installed, name(&above, true));
+    let refused = stage(&installed, recorded(&above, true));
+    let reason = "canvas worlds, which only a new binary can change";
+    assert!(refused.contains(reason), "{refused}");
     let text = source.replace("Below", "Under");
-    assert_eq!(installed, name(&text, true));
+    assert_eq!(stage(&installed, recorded(&text, true)), "staged");
 }

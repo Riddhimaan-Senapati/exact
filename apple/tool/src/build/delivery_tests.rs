@@ -1033,6 +1033,36 @@ fn an_ios_update_keeps_the_route_settings_of_the_installed_app() {
     }
 }
 
+/// `Links.swift` holds the stops of a page by the place of its element in the plan.
+#[test]
+fn an_ios_update_keeps_the_page_detents_of_the_installed_app() {
+    let source = r#"component App:
+  view:
+    column:
+      column navigationKey="details" navigationPresentation="modal" navigationDetent="medium large":
+        text "Details"
+      text "Below"
+"#;
+    let needs = |source: &str| {
+        let plan = contract::compile(source).unwrap();
+        let names = ios_needs(&plan);
+        (plan, names)
+    };
+    let (_, installed) = needs(source);
+    let above = source.replacen("column:\n", "column:\n      row\n", 1);
+    let stops = source.replace("medium large", "large");
+    let plain = source.replace(" navigationDetent=\"medium large\"", "");
+    for changed in [above, stops, plain] {
+        assert_ne!(changed, source);
+        let (after, listed) = needs(&changed);
+        let refused = stage(&installed, &after, listed);
+        let reason = "route settings, which only a new binary can change";
+        assert!(refused.contains(reason), "{refused}: {changed}");
+    }
+    let (after, listed) = needs(&source.replace("\"Below\"", "\"Under\"\n      row"));
+    assert_eq!(stage(&installed, &after, listed), "staged");
+}
+
 #[test]
 fn an_ios_update_keeps_the_canvas_worlds_of_the_installed_app() {
     let source = r#"component App:
