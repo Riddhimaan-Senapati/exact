@@ -10,8 +10,8 @@ before adding a package to
 ## Where packages run
 
 On **iOS, Android, macOS and Linux**, Contract can call
-`writeText(text=value)` from `@exact/clipboard` as a statement, except in
-[apps that cannot use the clipboard](#apps-that-cannot-use-the-clipboard).
+`writeText(text=value)` from `@exact/clipboard` as a statement. Check the
+[clipboard limits by host](#clipboard-limits-by-host).
 
 On iOS and macOS, an app with `surfaces` or `worlds` can link Swift providers
 when built from an Exact checkout. On iOS, a Canvas drawer in `data/` uses
@@ -542,11 +542,8 @@ web support `writeUrl`, and iOS, macOS and Linux support `clipboardKinds`.
 On the other hosts, `exact check` refuses each of these calls and says what
 to use instead. On iOS and Android, an app with collections can use
 only `writeText`. Omit the options on iOS. On Android, only `localOnly` may
-be present and it has no effect. On macOS, an app with collections cannot
-use this package. On Linux, an app with an account collection cannot use this
-package. An app with a device-local collection can use every call, but then it
-can use no other package except `@exact/notifications`, and no network requests
-or remote images.
+be present and it has no effect. For other restrictions, see
+[clipboard limits by host](#clipboard-limits-by-host).
 
 | Operation | Options | Result | Grants |
 |---|---|---|---|
@@ -790,30 +787,23 @@ The web refuses it, because a page can learn what the clipboard holds only
 by asking to read it. In a test, answer it with
 `answer events "kinds" with [at 0 {"text":true,"url":false,"html":false,"image":false}]`.
 
-#### Apps that cannot use the clipboard
+#### Clipboard limits by host
 
-`exact check` refuses every call of this package, and the
-[`copyText` built-in](BUILTINS.md#copy-text), in these apps:
-
-- On the web, an app with account operations (`exactAccount`, `exactSignIn`
-  or `exactSignOut`).
-- On iOS, an app with Canvas drawers in `data/`.
-- On macOS and Linux, an app with collections.
-- On Linux, an app with `app.ts`, `app.ibc`, `rust.module.package`,
-  `host.linux.updates`, `host.linux.drawing`, `host.linux.local`,
-  `host.linux.workspace`, `worlds`, `surfaces`, live activity calls such as
-  `startActivity`, gestures, transitions or animations, `openWindow`,
-  `exactPage`, `exactViewport`, `exactTime`, `exactDelivery`, or command
-  controls such as checkboxes, selects and shortcuts. Menus are accepted.
-
-On iOS, an app with `surfaces` or `worlds` cannot use `writeText` or
-`copyText`. Without collections or Canvas drawers in `data/`, it can use
-`readText`, `writeHtml`, `writeUrl` and `clipboardKinds` when built
-[from an Exact checkout](../docs/site/pages/platforms/ios.md#link-the-whole-app-from-a-checkout).
-
-On Linux, an app that calls `scheduleLocal` or `cancelLocal` cannot use
-`writeText` or `copyText`. Without collections or `app.ts`, it can use
-`readText`, `writeHtml`, `writeUrl` and `clipboardKinds`.
+- On a web page with account sign-in, use `copyText`, `writeText` or
+  `writeHtml`. The page cannot read the clipboard or write a URL or PNG.
+- On iOS, omit Canvas drawers in `data/`. An app with `surfaces` or `worlds`
+  cannot use `writeText` or `copyText`. Without collections, it can use
+  `readText`, `writeHtml`, `writeUrl` and `clipboardKinds` when built
+  [from an Exact checkout](../docs/site/pages/platforms/ios.md#link-the-whole-app-from-a-checkout).
+- On macOS, omit collections.
+- On Linux, omit account collections. With `app.ts` or a device-local
+  collection, omit network requests and remote images. With a collection,
+  use a press to read text or call `copyText` or `writeText`. The only other
+  package the app can use is `@exact/notifications`.
+- A Linux app with [reminders](#exactnotifications) can use `readText`,
+  `writeHtml`, `writeUrl` and `clipboardKinds`, even with a device-local
+  collection or `app.ts`. It cannot use `writeText` or `copyText`. The
+  [limits on copying text](BUILTINS.md#copy-text) apply to both calls.
 
 #### Test clipboard calls
 
