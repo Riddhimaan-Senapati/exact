@@ -41,5 +41,6 @@ mod served_session;
 mod style_origins;
 #[path = "style_selection.rs"]
 mod style_selection;
+mod support;
 #[path = "wait_conditions.rs"]
 mod wait_conditions;

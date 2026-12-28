@@ -27,5 +27,6 @@ mod render;
 mod static_web;
 #[path = "studio.rs"]
 mod studio;
+mod support;
 #[path = "update_releases.rs"]
 mod update_releases;

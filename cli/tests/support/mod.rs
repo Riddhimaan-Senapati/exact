@@ -22,9 +22,8 @@ impl Scratch {
     pub fn new(files: &[(&str, &[u8])]) -> Scratch {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
-            "exact-cli-{}-{:x}-{}",
+            "exact-cli-{}-{}",
             std::process::id(),
-            (&NEXT as *const AtomicUsize as usize) & 0xffff_ffff,
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         let _ = std::fs::remove_dir_all(&dir);
