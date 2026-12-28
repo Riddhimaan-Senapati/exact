@@ -103,7 +103,7 @@ fn numeric_readout_rolls() -> Result<()> {
             development: false,
             reference: false,
         };
-        let product = build::build_app(options, "apple-text")?;
+        let product = build::build_app_core(options, "apple-text")?;
         let row = read(device, &product, "--numeric-readout")?;
         eprintln!("{row}");
         if row["failures"] != serde_json::json!([]) {
@@ -147,10 +147,10 @@ fn probe(name: &str, run: fn(&mut Simulator, &Path) -> Result<()>) -> Result<()>
         return Ok(());
     }
 
-    build::prebuild(true)?;
     let mut device = if name == "measurement::numeric_readout_rolls" {
         Simulator::fresh_named("mo-numeric")?
     } else {
+        build::prebuild(true)?;
         Simulator::named(&format!("text-measurement-{}", std::process::id()))?
     };
     let result = run(&mut device, &scratch);
