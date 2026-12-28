@@ -230,6 +230,7 @@ paths = [
     "gpu/painter/web/src/lib.rs",
     "gpu/primitives/tests",
     "gpu/ring/tests",
+    "gpu/shader/tests",
     "gpu/surface/tests",
     "gpu/surface/web/tests",
     "gpu/vulkan/src/lib.rs",

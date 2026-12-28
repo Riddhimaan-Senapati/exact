@@ -523,6 +523,7 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         "blur" => Handler("blur"),
         "focusin" => Handler("focusin"),
         "accessibilityfocuschange" => Handler("accessibilityfocuschange"),
+        "-exact-detent-change" => Handler("-exact-detent-change"),
         "truncationchange" => Handler("truncationchange"),
         "focusout" => Handler("focusout"),
         "keydown" => Handler("key"),
@@ -651,6 +652,7 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         "testId" => Prop(TestId),
         "navigationKey" => Prop(NavigationKey),
         "navigationBack" => Prop(NavigationBack),
+        "navigationBackDisplay" => Prop(NavigationBackDisplay),
         "navigationHistory" => Prop(NavigationHistory),
         "navigationPresentation" => Prop(NavigationPresentation),
         "navigationDetent" => Prop(NavigationDetent),
@@ -712,6 +714,7 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         "autofocus" => Prop(Autofocus),
         "-exact-accessibility-default-focus" => Prop(AccessibilityDefaultFocus),
         "-exact-accessibility-action" => Prop(AccessibilityAction),
+        "-exact-rotor" => Prop(ListRotor),
         "-exact-input-labels" => Prop(AccessibilityInputLabels),
         "-exact-accessibility-activation-point" => Prop(AccessibilityActivationPoint),
         "-exact-accessibility-value" => Prop(AccessibilityValue),
@@ -760,6 +763,7 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         // `env(safe-area-inset-*)` lengths carry the insets.
         "viewport-fit" => Prop(ViewportFit),
         "tab-bar-minimize" => Prop(TabBarMinimize),
+        "tabPlacement" => Prop(TabPlacement),
         // The status bar's text over this node's screen, from state (LLP 1105).
         "-exact-defer-system-gestures" => Prop(DeferredGestureEdges),
         "status-bar-style" => Prop(StatusBarStyle),

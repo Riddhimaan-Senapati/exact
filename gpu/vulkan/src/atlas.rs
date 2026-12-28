@@ -43,7 +43,7 @@ impl<M: Mode> GraphicsQueue<M> {
         budget: usize,
         policy: SparsePolicy,
     ) -> Result<AtlasBacking, String> {
-        self.heed();
+        self.settle();
         atlas.validate()?;
         #[cfg(target_os = "android")]
         if self.layer_memory.contains_key(&handle.index) {

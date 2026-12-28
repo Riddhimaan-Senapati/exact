@@ -365,7 +365,8 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
   @MainActor func openAuxiliaryWindow(
     planData: Data, url: String, title: String, size: NSSize, targetId: String? = nil,
     reuse: Bool, epoch: UInt64, present: Bool = true,
-    placement: Placement = .automatic, source: NSWindow? = nil
+    placement: Placement = .automatic, source: NSWindow? = nil,
+    prepare: (NSWindow) -> Void = { _ in }
   ) -> ExactWindow {
     let named = macosHasNamedWindows && targetId?.hasPrefix("exact:window:") == true
     let settings = targetId == "exact:window:settings"
@@ -382,10 +383,7 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
         }
         if opened { host.take() }
       }
-      if !ExactWindow.headless {
-        existing.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
-      }
+      showMacWindow(existing)
       return existing
     }
     let sessionId = allocateSessionId()
@@ -429,6 +427,7 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
       win.appearance = ap
       view.appearance = ap
     }
+    prepare(win)
     placeMacPage(win, view)
     win.sessionView = view
     win.initialFirstResponder = view
@@ -445,6 +444,7 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
         }
       }
       win.makeKeyAndOrderFront(nil)
+      if macAutomatic { (NSApp.delegate as? ExactMacAppDelegate)?.updateMacActivation() }
       // A separate window can itself receive tabs after its first presentation.
       if !settings && placement != .automatic { win.tabbingMode = .automatic }
     }

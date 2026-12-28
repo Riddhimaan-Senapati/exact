@@ -26,8 +26,13 @@ fn refused(plan: &Plan) -> String {
 
 fn hello() -> (exact_windows_api::App, Plan) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../apps/apple-text");
-    let source = std::fs::read_to_string(root.join("app.contract")).unwrap();
-    (describe(&root, false).unwrap(), plan(&source))
+    let compiled = contract::compile_path_ported_for_target(&root.join("app.contract"), "windows");
+    let plan = match compiled {
+        Ok(contract::PortCompiled::Ordinary(plan, _)) => plan,
+        Ok(_) => panic!("the app has no collection"),
+        Err(errors) => panic!("{}", contract::format_compile_errors(&errors)),
+    };
+    (describe(&root, false).unwrap(), plan)
 }
 
 #[test]
@@ -515,6 +520,10 @@ fn seeded_an_iframe_shows_a_passive_document_of_the_app() {
     };
     let documents = packed(r#""terms.html" sandbox="" border-width=1"#).unwrap();
     assert_eq!(documents, [b"<p>Terms"]);
+    let fits = packed(r#""terms.html" sandbox="" frame-sizing="content-height" max-height=90"#);
+    assert_eq!(fits.unwrap(), [b"<p>Terms"]);
+    let more = frame(r#""terms.html" sandbox="" frame-sizing="content-height" data-kind="mail""#);
+    assert!(refused(&more).contains("the property Dataset"));
     // A `data:` source is in the plan.
     let data = packed(r#""data:text/html,<p>A" sandbox="" width=90 height=90"#);
     assert!(data.unwrap().is_empty());
@@ -581,6 +590,10 @@ fn seeded_an_iframe_shows_a_web_page_that_the_app_names() {
     encode(&app, &shows, &Art::default()).unwrap();
     for (frame, reason) in [
         (r#""https://example.com""#, "with a web page needs sandbox"),
+        (
+            r#""https://example.com" sandbox="" frame-sizing="content-height""#,
+            "only from a document of the app",
+        ),
         (
             r#""https://example.com" sandbox="allow-scripts" message=hear"#,
             "Only a document of the app exchanges messages",
@@ -949,6 +962,34 @@ fn seeded_only_json_writes_to_a_safe_address_are_accepted() {
         );
     }
     assert!(!keeps(&app, &hello().1));
+}
+
+/// The carrier of LLP 1231.000 D7 sends one header, and only to this computer.
+#[test]
+fn seeded_only_a_loopback_request_may_name_its_client() {
+    for (method, reads) in [("GET", true), ("POST", false), ("PATCH", false)] {
+        let request = |url: &str, header: &str| {
+            let app = match reads {
+                true => "  resource n = call() as shape number\n  view:\n    text n.toString()\n",
+                false => "  mutation n as shape number\n  action save:\n    send n = call()\n  view:\n    button \"Save\" press=save\n",
+            };
+            refused(&plan(&format!(
+                "source call() -> number:\n  url \"{url}\"\n  method \"{method}\"\n  header \"{header}\" \"mail-reader\"\ncomponent App:\n{app}"
+            )))
+        };
+        let client = exact_linux_api::LOOPBACK_CLIENT_HEADER;
+        assert_eq!(request("http://127.0.0.1:1/x", client), "", "{method}");
+        for (url, header) in [
+            ("https://a.example/x", client),
+            ("http://127.0.0.1:1/x", "X-Key"),
+        ] {
+            let message = request(url, header);
+            assert!(
+                message.contains(exact_linux_api::HEADERS_REPAIR),
+                "{message}"
+            );
+        }
+    }
 }
 
 #[test]
