@@ -226,6 +226,7 @@ fn a_shader_canvas_has_a_type_of_its_own_in_the_library() {
     let table = dir.path().join("table");
     let file = dir.path().join("app.plan");
     assert!(surfaces::generate(&workspace().unwrap(), dir.path(), &file, &table).unwrap());
+    assert!(!surfaces::only_shaders(dir.path()).unwrap());
     let library = fs::read_to_string(table.join("src/lib.rs")).unwrap();
     for row in [
         "name: \"@exact/shader:fog\",\n            make: |name, wake, link| make::<exact_app_shaders::Shader0>(name, include_bytes!(\"../surface-0.shaders\")",
@@ -261,6 +262,7 @@ fn a_shader_canvas_that_android_cannot_draw_is_refused() {
             .unwrap_or_default()
     };
     assert_eq!(refusal(json!({}), TINTED), "");
+    assert!(surfaces::only_shaders(shaded(json!({}), TINTED).0.path()).unwrap());
     let world = json!({"worlds": {"world": "exact-game-plant-life"}});
     assert_eq!(refusal(world, TINTED), BOTH);
     let short = TINTED.replace("[1, 0, 0]", "[1, 0]");

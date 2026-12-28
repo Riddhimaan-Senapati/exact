@@ -15,8 +15,8 @@ public final class ExactAppSurface extends ExactWorldSurface implements TextureV
     private SurfaceTexture source;
     private Surface window;
     private float renderScale = 1;
-    private int width;
-    private int height;
+    private int viewWidth;
+    private int viewHeight;
 
     /** Draws this many pixels for each pixel of the view, on each axis. */
     public void setRenderScale(float scale) {
@@ -30,8 +30,8 @@ public final class ExactAppSurface extends ExactWorldSurface implements TextureV
     }
 
     private void resize() {
-        int w = Math.max(1, Math.round(width * renderScale));
-        int h = Math.max(1, Math.round(height * renderScale));
+        int w = Math.max(1, Math.round(viewWidth * renderScale));
+        int h = Math.max(1, Math.round(viewHeight * renderScale));
         source.setDefaultBufferSize(w, h);
         windowChanged(source, PixelFormat.RGBA_8888, w, h);
     }
@@ -45,8 +45,8 @@ public final class ExactAppSurface extends ExactWorldSurface implements TextureV
     }
 
     @Override public void onSurfaceTextureSizeChanged(SurfaceTexture texture, int width, int height) {
-        this.width = width;
-        this.height = height;
+        viewWidth = width;
+        viewHeight = height;
         resize();
     }
 

@@ -48,6 +48,9 @@ fn command(args: Vec<OsString>) -> Result<()> {
             let [app_dir, plan, out_dir] = [app_dir, plan, out_dir].map(Path::new);
             if surfaces::generate(&workspace, app_dir, plan, out_dir)? {
                 println!("surfaces=1");
+                if surfaces::only_shaders(app_dir)? {
+                    println!("vulkan_optional=1");
+                }
                 return Ok(());
             }
             match generate_world_table(&workspace, app_dir, out_dir)? {

@@ -299,6 +299,7 @@ host_tool exact-android-tool \
 world_crate=$(awk -F= '$1=="world_package"{print $2}' "$stage/world-table.meta")
 world_game=$(awk -F= '$1=="world_stem"{print $2}' "$stage/world-table.meta")
 has_surfaces=$(awk -F= '$1=="surfaces"{print $2}' "$stage/world-table.meta")
+vulkan_optional=$(awk -F= '$1=="vulkan_optional"{print $2}' "$stage/world-table.meta")
 # What libexact_surface.so draws. Most apps have no such library.
 drawn=""
 if [ "$has_surfaces" = 1 ]; then

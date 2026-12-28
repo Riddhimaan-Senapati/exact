@@ -51,6 +51,12 @@ fn shaders(plan: &Plan) -> BTreeMap<&str, NodesId> {
     canvases
 }
 
+/// Whether the library of an app that has one holds only shader canvases, which leave their
+/// background on a device without Vulkan 1.1.
+pub fn only_shaders(app: &Path) -> Result<bool> {
+    Ok(declared(&crate::hybrid_verify::app_config(app)?)?.is_empty())
+}
+
 /// Whether a canvas of the plan draws a shader.
 pub(crate) fn has_shaders(plan: &Plan) -> bool {
     !shaders(plan).is_empty()
