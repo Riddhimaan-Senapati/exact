@@ -158,8 +158,17 @@ struct ListPlaceProbe {
       bar.layoutIfNeeded()
       // UIKit's first layout has the column, and no tab in it that a touch reaches.
       other.isUserInteractionEnabled = false
+      barParent.addSubview(other)
+      let second = UIView(frame: other.bounds)
+      other.addSubview(second)
+      session.frames[20] = CGRect(x: 0, y: root.bounds.height - 80, width: 402, height: 0)
+      session.layoutTabBarHost()
+      tabs.view.layoutIfNeeded()
+      check(
+        column.frame == other.bounds && second.frame == other.bounds,
+        "the bar resized one of two possible columns")
+      second.removeFromSuperview()
       for gap: CGFloat in [70, 0] {
-        if gap > 0 { barParent.addSubview(other) }
         session.frames[20] = CGRect(x: 0, y: root.bounds.height - gap, width: 402, height: 0)
         session.layoutTabBarHost()
         tabs.view.layoutIfNeeded()

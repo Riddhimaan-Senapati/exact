@@ -145,7 +145,7 @@ const SEEDS: [(&str, &str, &str, &str, &str, Option<&str>); 21] = [
         "ContentOwners.swift",
         "layout && !awaitsBar(content, report)",
         "layout",
-        "the returning page did not report its own insets once",
+        "the returning page published the insets of another bar",
         Some("back"),
     ),
     (

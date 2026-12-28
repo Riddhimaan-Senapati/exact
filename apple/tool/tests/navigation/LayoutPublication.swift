@@ -127,8 +127,7 @@ extension FoldHostProbeMain {
 
   // Back lays out the page that it returns before the bar has the height it has on that page.
   static func backToOtherBar() {
-    probe_contain()
-    defer { probe_cover() }
+    probe_cover()
     let rect = CGRect(x: 0, y: 0, width: 390, height: 844)
     let host = SessionView(frame: rect)
     let window = UIWindow(frame: rect)
@@ -159,12 +158,13 @@ extension FoldHostProbeMain {
     drainOwnerReports()
     check(page.window != nil, "the returning page has no window")
     let (takes, reports) = (host.takes, probe_owner_calls())
+    host.scheduleViewportUpdate()
     page.extraRight = 84
     page.safeAreaInsetsDidChange()
     page.setNeedsLayout()
     page.layoutIfNeeded()
     check(
-      host.takes == takes && probe_owner_calls() == reports,
+      host.viewportUpdatePending && host.takes == takes && probe_owner_calls() == reports,
       "the returning page published the insets of another bar")
     _ = measurePages(host, resized: false)
     check(
@@ -172,6 +172,7 @@ extension FoldHostProbeMain {
       "a keyboard change during Back published the insets of another bar")
     page.extraRight = 30
     page.safeAreaInsetsDidChange()
+    page.layoutIfNeeded()
     drainOwnerReports()
     check(
       probe_owner_calls() == reports + 1

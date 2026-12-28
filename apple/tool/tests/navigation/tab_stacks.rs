@@ -810,7 +810,13 @@ fn later_and_higher_siblings_cover_the_pages_of_tabs() {
             "the column ignores the list bottom",
         ),
         (
-            "empty-column",
+            "column-ambiguous",
+            "return hosts.count == 1 ? hosts[0] : nil",
+            "return hosts.first",
+            "the bar resized one of two possible columns",
+        ),
+        (
+            "column-empty",
             "return hosts.count == 1 ? hosts[0] : nil",
             "return nil",
             "the first layout leaves an empty column under the list",
