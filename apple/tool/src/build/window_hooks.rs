@@ -174,26 +174,23 @@ pub(super) fn emit_sheet_options(out: &mut String, hooks: &super::SwiftHooks) {
         } else {
             out.push_str("  default: return nil\n");
         }
-        out.when(shared_ids, "  }\n  return ids\n}\n");
-        out.when(
-            shared_ids && hooks.selected_stop,
-            r#"@MainActor func requestedSheetStop(_ view: SessionView, _ root: ExactSceneEntry) -> UISheetPresentationController.Detent.Identifier? {
+        out.push_str("  }\n");
+        out.when(shared_ids, "  return ids\n}\n");
+        if hooks.selected_stop {
+            if shared_ids {
+                out.push_str(r#"@MainActor func requestedSheetStop(_ view: SessionView, _ root: ExactSceneEntry) -> UISheetPresentationController.Detent.Identifier? {
   guard let row: ExactSceneChrome = view.snapshot?.row(root.node, .chrome), row.selected_detent > 0,
-    row.sheet_stops == 0 || row.sheet_stops & (1 << (row.selected_detent - 1)) != 0,
-    let ids = sheetStopIds(view, root) else { return nil }
-  let index = Int(row.selected_detent) - 1
+"#);
+                out.when(hooks.sheet_stops, "    row.sheet_stops == 0 || row.sheet_stops & (1 << (row.selected_detent - 1)) != 0,\n");
+                out.push_str("    let ids = sheetStopIds(view, root) else { return nil }\n");
+            }
+            out.push_str(
+                r#"  let index = Int(row.selected_detent) - 1
   return ids.indices.contains(index) ? ids[index] : nil
 }
 "#,
-        );
-        out.when(
-            !shared_ids,
-            r#"  }
-  let index = Int(row.selected_detent) - 1
-  return ids.indices.contains(index) ? ids[index] : nil
-}
-"#,
-        );
+            );
+        }
     }
     if hooks.report_stop {
         out.push_str(

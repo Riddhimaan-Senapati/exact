@@ -585,6 +585,15 @@ component App:
         );
     let observed = render(&listener, true);
     assert!(observed.contains("sheetStopIds(view, root)?.firstIndex(of: id)"));
+    let controlled = render(
+        &listener.replace(
+            "-exact-detent-change",
+            "navigationSelectedDetent=stop -exact-detent-change",
+        ),
+        true,
+    );
+    assert!(controlled.contains("let ids = sheetStopIds(view, root)"));
+    assert!(!controlled.contains("row.sheet_stops"));
     assert!(observed.contains("old.index == index"));
     assert!(observed.contains("!snapshot.inert(root.node)"));
     assert!(observed.contains("node.flags & SceneFlag.disabled == 0"));
