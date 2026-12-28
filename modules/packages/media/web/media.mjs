@@ -27,39 +27,22 @@ export {
 export function createMediaSession(context = {}) {
   const audio = createAudioMediaSession(context);
   const camera = createCameraMediaSession(context);
-  let destroyed = false;
+  function destroy() {
+    audio.destroy();
+    camera.destroy();
+  }
 
   return {
     packageId: PACKAGE_ID,/*finder{*/
     finders: camera.finders,/*}else{*//*}finder*/
 /*levels{*/    audioLevel: audio.audioLevel,/*}else{*//*}levels*//*playback{*/
     playbackLevel: createPlaybackSession(context).playbackLevel,/*}else{*//*}playback*/
-    async startAudioRecording() {
-      return audio.startAudioRecording();
-    },
-
-    async stopAudioRecording() {
-      return audio.stopAudioRecording();
-    },
-
-    async takePhoto(opts, signal) {
-      return camera.takePhoto(opts, signal);
-    },
-
-    destroy() {
-      if (destroyed) return;
-      destroyed = true;
-      audio.destroy();
-      camera.destroy();
-    },
-
-    dispose() {
-      this.destroy();
-    },
-
-    isDestroyed() {
-      return destroyed;
-    },
+    startAudioRecording: audio.startAudioRecording,
+    stopAudioRecording: audio.stopAudioRecording,
+    takePhoto: camera.takePhoto,
+    isDestroyed: audio.isDestroyed,
+    destroy,
+    dispose: destroy,
   };
 }
 
