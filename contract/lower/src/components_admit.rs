@@ -278,7 +278,12 @@ fn use_contexts<'a>(
                     .push((*span, context, bad_kind));
             }
             Node::WithStyle { .. } => at.bad |= strict,
-            Node::Element { tag, attrs, .. } => {
+            Node::Element {
+                tag,
+                attrs,
+                positional,
+                ..
+            } => {
                 let bad_button =
                     tag == "button" && !attr_is_literal(attrs, styles, "appearance", "none");
                 let styled_list =
@@ -287,7 +292,15 @@ fn use_contexts<'a>(
                 let merges = attrs.iter().filter(|a| a.name == "a11y-merge");
                 let bad_a11y_merge = merges.clone().any(|a| !matches!(a.value, Expr::Bool(..)));
                 let dialog = tag == "dialog";
-                at.plain = PLAIN.contains(&tag.as_str()) && !bad_button;
+                // A scroll with zoom or swipe actions needs the expanded child boxes.
+                // Styles and the scroll's own position work with a call as a child.
+                at.plain = PLAIN.contains(&tag.as_str())
+                    || tag == "scroll"
+                        && positional.is_empty()
+                        && attrs.iter().all(|a| {
+                            matches!(a.name.as_str(), "id" | "scrollTop" | "scrollLeft")
+                                || crate::tags::style(&a.name)
+                        });
                 at.popover = contract_syntax::inline::is_popover(attrs);
                 at.merged |= merges
                     .clone()
@@ -321,7 +334,7 @@ fn use_contexts<'a>(
 /// What the elements around a node say about a call there.
 #[derive(Clone, Copy, Default)]
 struct Place {
-    /// The nearest element is a [`PLAIN`] container.
+    /// The nearest element is a [`PLAIN`] container or an ordinary scroll.
     plain: bool,
     /// The nearest element is a popover.
     popover: bool,

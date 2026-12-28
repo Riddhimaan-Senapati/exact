@@ -67,7 +67,7 @@ pub(super) fn inline_each(
     }
     let key = subst_expr(key, subst);
     let mut index = index.clone();
-    let receiver = ctx.fill.as_ref().is_some_and(|fill| fill.local_ids);
+    let receiver = ctx.slot.as_ref().is_some_and(|slot| slot.local_ids);
     let (capture, source) = if receiver {
         let (segment, source) = local_ids::row_key(
             &key,
@@ -395,7 +395,10 @@ impl Ctx<'_> {
                         }
                     }
                     Node::Children { .. } | Node::Slot { .. }
-                        if self.fill.as_ref().is_some_and(|fill| !fill.unknown) =>
+                        if self
+                            .slot
+                            .as_ref()
+                            .is_some_and(|slot| slot.inlined.is_some()) =>
                     {
                         return true
                     }

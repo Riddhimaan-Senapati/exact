@@ -180,7 +180,7 @@ struct Prepared<'a> {
     subst: BTreeMap<String, Expr>,
     resources: subst::Resources,
     value_only: BTreeSet<String>,
-    fill: Option<Rc<Fill>>,
+    slot: Option<Slot>,
     instance: u32,
     /// The callee's `provide` bindings, in this use's scope.
     provides: Vec<Provided>,
@@ -214,7 +214,7 @@ pub(super) fn inline_use(
     let Some(prepared) = prepare_use(node, subst, ctx) else {
         return Ok(Vec::new());
     };
-    let outer_fill = std::mem::replace(&mut ctx.fill, prepared.fill);
+    let outer_fill = std::mem::replace(&mut ctx.slot, prepared.slot);
     let outer_instance = std::mem::replace(&mut ctx.instance, prepared.instance);
     // The child's `provide` section covers its whole view, after
     // the fill took the use site's (LLP 1035.005.000 D9).
@@ -231,7 +231,7 @@ pub(super) fn inline_use(
     ctx.in_element = in_element;
     ctx.path.pop();
     ctx.depth -= 1;
-    ctx.fill = outer_fill;
+    ctx.slot = outer_fill;
     ctx.instance = outer_instance;
     let mut body = finish_use(name, node.span(), &prepared.resources, body?, ctx);
     // A detached child owns fresh bindings in this arm. Only an actual
@@ -1050,31 +1050,32 @@ fn prepare_use<'a>(
     }
     // The fill is the use site's: inlined in this scope, at each
     // `children` node (or named `@slot` placeholder) of the child's view.
-    let fill = (c.slot && !ctx.discarded_slots.contains(name)).then(|| {
-        let (default_nodes, named) = split_slot_children(children);
-        Rc::new(Fill {
-            unknown,
-            local_ids: Node::has_local_id_calls(children)
-                || ctx.fill.as_ref().is_some_and(|f| f.local_ids),
-            nodes: default_nodes,
-            named,
-            subst: subst.map().clone(),
-            resources: subst
-                .resources
-                .filter(|r| r.row_operation.is_some())
-                .cloned()
-                .unwrap_or_default(),
-            value_only: subst.value_only.clone(),
-            provider_depth: ctx.provides.len(),
-            exposes: c
-                .exposes
-                .iter()
-                .map(|b| Provided::new(b, &mut child, Origin::Slot(index)))
-                .collect(),
-            outer: ctx.fill.clone(),
-            instance: ctx.instance,
-            path: ctx.path.clone(),
-        })
+    let slot = (c.slot && !ctx.discarded_slots.contains(name)).then(|| Slot {
+        local_ids: Node::has_local_id_calls(children)
+            || ctx.slot.as_ref().is_some_and(|f| f.local_ids),
+        inlined: (!unknown).then(|| {
+            let (nodes, named) = split_slot_children(children);
+            Rc::new(Fill {
+                nodes,
+                named,
+                subst: subst.map().clone(),
+                resources: subst
+                    .resources
+                    .filter(|r| r.row_operation.is_some())
+                    .cloned()
+                    .unwrap_or_default(),
+                value_only: subst.value_only.clone(),
+                provider_depth: ctx.provides.len(),
+                exposes: c
+                    .exposes
+                    .iter()
+                    .map(|b| Provided::new(b, &mut child, Origin::Slot(index)))
+                    .collect(),
+                outer: ctx.slot.clone(),
+                instance: ctx.instance,
+                path: ctx.path.clone(),
+            })
+        }),
     });
     // Inlining can read the original view until the instance needs its own
     // binders, a pruned slot fill or a rewritten prop expression.
@@ -1102,7 +1103,7 @@ fn prepare_use<'a>(
         subst: child_subst,
         resources: lifted_resources,
         value_only: value_names,
-        fill,
+        slot,
         instance,
         provides,
     })

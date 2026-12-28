@@ -192,3 +192,33 @@ component App:
         }
     }
 }
+
+#[test]
+fn a_card_in_a_scroll_shares_its_body_with_a_small_helper_inlined() {
+    let src = r#"component App:
+  state trip = ""
+  action add(stop: string):
+    trip = `${trip}/${stop}`
+  view:
+    scroll height=240:
+      text trip
+      Card(first=true):
+        button "Add York" press=add("York") testId="a"
+      Card(first=false):
+        button "Add Bath" press=add("Bath") testId="b"
+component Card(first: bool):
+  slot
+  view:
+    row:
+      if first:
+        Hint()
+      children
+component Hint:
+  view:
+    text "Tap to add a stop"
+test "each card adds its own stop":
+  tap "b"
+  tap "a"
+"#;
+    shares_alike("trip", src, &[("Card", 2)]);
+}

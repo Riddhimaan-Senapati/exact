@@ -86,21 +86,19 @@ pub(super) fn inline_non_compiled_body_uses(
     let routes = called.routes.take();
     let folds = !flags.1.owning();
     let needs_expansion = |view: &[Node]| {
-        let mut expand = false;
         let mut pending = vec![(view, false)];
         while let Some((nodes, popover)) = pending.pop() {
             for node in nodes {
                 let child_popover = match node {
-                    Node::Children { .. } | Node::Slot { .. } => return false,
                     Node::Element { attrs, .. } => is_popover(attrs),
-                    Node::Use { name, span, .. } => {
-                        expand |= !compiled.contains(name)
-                            || sites.is_some_and(|keep| !keep(name, *span, popover));
-                        popover
+                    Node::Use { name, span, .. }
+                        if !compiled.contains(name)
+                            || sites.is_some_and(|keep| !keep(name, *span, popover)) =>
+                    {
+                        return true
                     }
-                    Node::When { cond, .. } => {
-                        expand |= folds && super::arms::settled(cond).is_some();
-                        popover
+                    Node::When { cond, .. } if folds && super::arms::settled(cond).is_some() => {
+                        return true
                     }
                     _ => popover,
                 };
@@ -109,7 +107,7 @@ pub(super) fn inline_non_compiled_body_uses(
                 }
             }
         }
-        expand
+        false
     };
     for idx in 1..called.components.len() {
         let c = &called.components[idx];
@@ -335,22 +333,22 @@ fn push_element(
 #[inline(never)]
 pub(super) fn inline_fill(
     slot_name: Option<&str>,
-    span: crate::Span,
+    site: &Node,
     ctx: &mut Ctx<'_>,
     out: &mut Vec<Node>,
 ) -> Result<(), SyntaxError> {
-    let Some(fill) = ctx.fill.clone() else {
+    let Some(slot) = ctx.slot.clone() else {
         let msg = match slot_name {
             None => "`children` belongs in a component that declares `slot`".to_string(),
             Some(name) => format!("`@{name}` belongs in a component that declares `slot {name}`"),
         };
-        ctx.refuse("syntax-children-without-slot", msg, span);
+        ctx.refuse("syntax-children-without-slot", msg, site.span());
         return Ok(());
     };
-    if fill.unknown {
-        out.push(Node::Children { span });
+    let Some(fill) = slot.inlined else {
+        out.push(site.clone());
         return Ok(());
-    }
+    };
     let Some(nodes) = slot_name.map_or(Some(&fill.nodes), |name| fill.named.get(name)) else {
         return Ok(());
     };
@@ -361,14 +359,14 @@ pub(super) fn inline_fill(
     if slot_name.is_none() {
         ctx.provides.extend_from_slice(&fill.exposes);
     }
-    let outer_fill = std::mem::replace(&mut ctx.fill, fill.outer.clone());
+    let outer_fill = std::mem::replace(&mut ctx.slot, fill.outer.clone());
     let outer_instance = std::mem::replace(&mut ctx.instance, fill.instance);
     let outer_path = std::mem::replace(&mut ctx.path, fill.path.clone());
     let mut site = Subst::new(&fill.subst, ctx.records)
         .with_value_only(&fill.value_only)
         .with_resources(&fill.resources);
     let mut copy;
-    let nodes = if fill.local_ids {
+    let nodes = if slot.local_ids {
         copy = nodes.clone();
         local_ids::qualify_fill(&mut copy, ctx.instances.len(), &ctx.slot_keys);
         &copy
@@ -378,7 +376,7 @@ pub(super) fn inline_fill(
     let body = inline_nodes(nodes, &mut site, ctx);
     ctx.provides.truncate(fill.provider_depth);
     ctx.provides.extend(hidden);
-    ctx.fill = outer_fill;
+    ctx.slot = outer_fill;
     ctx.instance = outer_instance;
     ctx.path = outer_path;
     out.extend(body?);
