@@ -71,7 +71,7 @@ impl Build {
         let expressions_status = if bodies == 0 { "checked" } else { "refused" };
         let style_status = if styles == 0 { "partial" } else { "refused" };
         let exclusions = [
-            "other style readers, including display scope and paint options",
+            "other style readers, including paint options",
             "runtime results of open style expressions, animation playback and layout admission",
             "native providers",
             "imported modules",

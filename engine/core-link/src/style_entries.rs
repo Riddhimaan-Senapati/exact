@@ -103,6 +103,8 @@ pub(super) fn style_entries<const EMIT: bool>(
     let (grid_choices, mut baked) = exact_core_plan::grid_style_links(p);
     let mut bound_block = false;
     let mut bound_display = false;
+    let components = !p.component_defs.is_empty();
+    let optional = choices & exact_core_plan::OPTIONAL_DISPLAY != 0;
     let mut filter_calls = BTreeSet::new();
     let mut filters = None;
     let mut indirect_filter = false;
@@ -684,13 +686,25 @@ pub(super) fn style_entries<const EMIT: bool>(
         };
         if id == StyleId::Display {
             let block = forms.iter().any(|(v, _)| v.as_str() == Some("block"));
-            bound_block |= block;
+            if block {
+                bound_block = true;
+                record(index, "block guard", None)?;
+                if optional {
+                    record(index, "optional block guard", None)?;
+                }
+            }
             // The flow check covers a panel's guard. A text's needs the scope reader.
             let text = |n: exact_plan::NodesRow| {
                 n.node_type == exact_kernel_style::NodeType::Text as u8
                     && n.bindings.iter().any(|id| id == binding)
             };
-            bound_display |= !block || p.nodes.iter().any(text);
+            if !block || p.nodes.iter().any(text) {
+                bound_display = true;
+                record(index, "display scope", None)?;
+                if components {
+                    record(index, "component display scope", None)?;
+                }
+            }
         }
         if id == StyleId::Filter {
             indirect_filter |= paint::direct_filter_calls(p, &b).is_none();
@@ -773,8 +787,6 @@ pub(super) fn style_entries<const EMIT: bool>(
             "None".into()
         }
     };
-    let components = !p.component_defs.is_empty();
-    let optional = choices & exact_core_plan::OPTIONAL_DISPLAY != 0;
     let display_scope = if !filter_calls.is_empty() {
         let rows = exact_core_plan::filter_row_reader(p, &filter_calls);
         format!("Some(exact_core_plan::style_in_scope::<{components}, {bound_display}, {rows}>)")

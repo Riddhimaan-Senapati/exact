@@ -455,9 +455,11 @@ exact push --check --ios-build "$record_sha256:App.app/App" \
 Run the check for each installed build. When the recorded keys match,
 `result.ios_expressions.status` reads `checked` and `result.ios_styles.status`
 reads `partial`. The check covers generated style cases and selected readers.
-Other readers, including display scope and paint options, can still prevent
-the app from opening the plan. Test the signed update on each build through
-an isolated feed before rollout.
+For example, moving a `display` condition from a panel to a text label can
+require a scope check that the panel didn't need. Older records that lack
+the required reader keys cannot verify such an update. Other readers, such
+as paint options, can still prevent the app from opening the plan. Test the
+signed update on each build through an isolated feed before rollout.
 
 Pass the same option and bootstrap to `--stage`. For a local set, supply
 the option to both `--check` and `--publish`. A missing key stops the

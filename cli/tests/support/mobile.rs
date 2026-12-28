@@ -908,7 +908,7 @@ fn seeded_ios_expression_coverage_follows_the_release_linker() {
             assert_eq!(
                 detail["not_checked"],
                 json!([
-                    "other style readers, including display scope and paint options",
+                    "other style readers, including paint options",
                     "runtime results of open style expressions, animation playback and layout admission",
                     "native providers",
                     "imported modules",
@@ -1197,9 +1197,21 @@ component App:
     let edge = padding.replace("padding-top", "border-top-width");
     let height = padding.replace("padding-top", "line-height");
     let tracks = grid.replacen("=\"2fr\"", "=(wide ? \"2fr\" : \"1fr\")", 1);
+    let panel = r#"component App:
+  state hidden = false
+  view:
+    view:
+      view display=(hidden ? "none" : "block")
+      text "Today"
+"#;
+    let label = panel.replace(
+        r#"text "Today""#,
+        r#"text "Today" display=(hidden ? "none" : "block")"#,
+    );
     let stop = animation.replace("to opacity=1", "to opacity=0.5");
     let rem = spacing.replace("2px", "1rem");
     for (base, edit, property, missing_bodies, missing_styles) in [
+        (panel, label, "display", 0, 1),
         (source, top.clone(), "padding-top", 2, 1),
         (top.as_str(), bottom, "padding-top", 0, 1),
         (&template, wider, "width", 0, 1),
