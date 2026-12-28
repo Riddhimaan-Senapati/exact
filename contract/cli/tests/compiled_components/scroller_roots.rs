@@ -192,3 +192,15 @@ component App:
         }
     }
 }
+
+#[test]
+fn each_scroll_keeps_the_state_of_its_own_cards() {
+    let page = format!("{}\n{STEPS}", lists(&LIST.replace(" STYLE", "")));
+    for parent in [
+        "scroll height=400 testId=\"feed\"",
+        "list height=400 listStyle=\"none\"",
+    ] {
+        let source = page.replacen("column:", &format!("{parent}:"), 1);
+        shares_alike(parent, &source, &[("Rows", 4)]);
+    }
+}

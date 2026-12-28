@@ -158,44 +158,34 @@ fn attr_is_literal(
     name: &str,
     expected: &str,
 ) -> bool {
-    if let Some(a) = attrs.iter().rev().find(|a| a.name == name) {
-        return matches!(&a.value, Expr::Str(s, _) if s == expected);
-    }
-    let Some(Expr::Ident(class_name, _)) =
-        attrs.iter().find(|a| a.name == "class").map(|a| &a.value)
-    else {
-        return false;
+    let class = || {
+        let Expr::Ident(key, _) = &attrs.iter().find(|a| a.name == "class")?.value else {
+            return None;
+        };
+        styles.get(key.as_str())?.iter().rfind(|a| a.name == name)
     };
-    styles
-        .get(class_name.as_str())
-        .and_then(|rows| rows.iter().rev().find(|a| a.name == name))
+    attrs
+        .iter()
+        .rfind(|a| a.name == name)
+        .or_else(class)
         .is_some_and(|a| matches!(&a.value, Expr::Str(s, _) if s == expected))
 }
 
 /// Whether a call's children hold the page's own scroll. The boxes around that scroller decide
 /// whether the window can scroll it, so the call stays inline and the plan has them all.
 fn holds_page(children: &[Node]) -> bool {
+    let document = |a: &Attr| a.name == "document" && !matches!(a.value, Expr::Bool(false, _));
     Node::walk(children).any(|n| {
-        let Node::Element {
-            tag,
-            positional,
-            attrs,
-            ..
-        } = n
-        else {
-            return false;
-        };
-        positional.iter().any(|word| is_scroll_document(tag, word))
-            || attrs
-                .iter()
-                .any(|a| a.name == "document" && !matches!(a.value, Expr::Bool(false, _)))
+        matches!(n, Node::Element { tag, positional, attrs, .. }
+            if positional.iter().any(|word| is_scroll_document(tag, word))
+                || attrs.iter().any(document))
     })
 }
 
 type UseContexts<'a> = BTreeMap<&'a str, Vec<(Span, Option<ContextKey>, Option<&'static str>)>>;
 
 /// Each retained use site's context in an expanded view: `Some(ContextKey)` when its
-/// nearest element is a [`PLAIN`] container with no tainting ancestor and the
+/// nearest element lowers children independently, no ancestor taints the call, and the
 /// caller supplies suitable SVG tints and action bindings.
 fn use_contexts<'a>(
     (caller, types): (&'a Component, &contract_types::ComponentTypes),
@@ -278,7 +268,12 @@ fn use_contexts<'a>(
                     .push((*span, context, bad_kind));
             }
             Node::WithStyle { .. } => at.bad |= strict,
-            Node::Element { tag, attrs, .. } => {
+            Node::Element {
+                tag,
+                attrs,
+                positional,
+                ..
+            } => {
                 let bad_button =
                     tag == "button" && !attr_is_literal(attrs, styles, "appearance", "none");
                 let styled_list =
@@ -287,7 +282,17 @@ fn use_contexts<'a>(
                 let merges = attrs.iter().filter(|a| a.name == "a11y-merge");
                 let bad_a11y_merge = merges.clone().any(|a| !matches!(a.value, Expr::Bool(..)));
                 let dialog = tag == "dialog";
-                at.plain = PLAIN.contains(&tag.as_str()) && !bad_button;
+                // Zoom needs the expanded child, and a cell needs the list's press style.
+                at.plain = PLAIN.contains(&tag.as_str())
+                    || is_scroller(tag)
+                        && positional.is_empty()
+                        && !styled_list
+                        && attrs.iter().all(|a| {
+                            matches!(
+                                a.name.as_str(),
+                                "id" | "testId" | "scrollTop" | "scrollLeft" | "listStyle"
+                            ) || crate::tags::style(&a.name)
+                        });
                 at.popover = contract_syntax::inline::is_popover(attrs);
                 at.merged |= merges
                     .clone()
@@ -321,7 +326,7 @@ fn use_contexts<'a>(
 /// What the elements around a node say about a call there.
 #[derive(Clone, Copy, Default)]
 struct Place {
-    /// The nearest element is a [`PLAIN`] container.
+    /// The nearest element lowers its children independently.
     plain: bool,
     /// The nearest element is a popover.
     popover: bool,
@@ -1015,17 +1020,19 @@ pub(crate) fn prepare_with_expanded_tier(
                 )
             }
         };
-        // Collect use contexts from the expanded root AND from kept component bodies (for nested DAG uses).
-        let mut contexts = use_contexts(
-            (&ex.root, &types.components[0]),
-            &expanded.task_frames,
-            &style_map,
-            &svg_tint_props,
-            &untyped_actions,
-            &boxed,
-            &around,
-            strict,
-        );
+        let contexts_of = |caller| {
+            use_contexts(
+                caller,
+                &expanded.task_frames,
+                &style_map,
+                &svg_tint_props,
+                &untyped_actions,
+                &boxed,
+                &around,
+                strict,
+            )
+        };
+        let mut contexts = contexts_of((&ex.root, &types.components[0]));
         // A key on another call can keep the frame of a page's component. The page's own call still
         // expands, so that its root element carries the visit's key.
         if let Some(routes) = &file.routes {
@@ -1044,23 +1051,12 @@ pub(crate) fn prepare_with_expanded_tier(
             for caller in called.iter().zip(&types.components).skip(1) {
                 let c = caller.0;
                 if keep.contains(&c.name) {
-                    let body_ctxs = use_contexts(
-                        caller,
-                        &expanded.task_frames,
-                        &style_map,
-                        &svg_tint_props,
-                        &untyped_actions,
-                        &boxed,
-                        &around,
-                        strict,
-                    );
-                    for (name, list) in body_ctxs {
+                    for (name, list) in contexts_of(caller) {
                         body_called.insert(name);
                         for &(sp, ctx, _) in &list {
                             body_sites.push((name, sp, ctx, c.name.as_str()));
                         }
-                        let own = contexts.entry(name).or_default();
-                        own.extend(list);
+                        contexts.entry(name).or_default().extend(list);
                     }
                 }
             }
