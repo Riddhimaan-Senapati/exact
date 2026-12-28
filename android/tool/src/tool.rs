@@ -40,7 +40,7 @@ pub use plan::{
 };
 mod verify;
 mod widgets;
-pub use widgets::{has_widgets, stage_widgets, Staged};
+pub use widgets::{leaves_out_widgets, stage_widgets, Staged};
 mod world_table;
 pub use exact_shader_build::FIX as SHADER_FIX;
 pub use world_table::surfaces::shader_refusals;

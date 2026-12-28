@@ -773,6 +773,7 @@ fn compile_for(
     if crate::surfaces::first_shader(&plan).is_some() {
         return Err(crate::NO_SURFACES.into());
     }
+    crate::leaves_out_widgets(app, &plan, "a build on Windows has no widget library")?;
     let pack = pack.map(|root| {
         // The directory selects a candidate. Compatibility still requires the full plan check.
         if installed && link::plan_uses_images(&plan) {
