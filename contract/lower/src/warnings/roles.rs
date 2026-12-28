@@ -160,6 +160,7 @@ pub(super) fn keys(
     children: &[Node],
     span: Span,
     controlled: &Controlled<'_>,
+    target: Option<&str>,
 ) -> Option<LowerError> {
     const COMPOSITES: &[&str] = &[
         "radiogroup",
@@ -180,14 +181,24 @@ pub(super) fn keys(
             .any(|row| row.role == role)
     };
     let supplied = has_keys(written);
+    let manual = target.filter(|host| {
+        matches!(role, "grid" | "toolbar") && !matches!(*host, "web" | "macos" | "ios")
+    });
     if !COMPOSITES.contains(&role)
-        || supplied && (role != "grid" || may_hold_row(children))
-        || role == "toolbar" && has(attrs, "toolbarPlacement")
+        || supplied && manual.is_none() && (role != "grid" || may_hold_row(children))
+        || role == "toolbar" && (target == Some("ios") || has(attrs, "toolbarPlacement"))
         || !unkeyed(attrs, children, span, controlled)
     {
         return None;
     }
-    let message = if supplied {
+    let message = if let Some(host_word) = manual {
+        let host = crate::control_roles::host_name(host_word);
+        format!(
+            "Only the web and macOS give `role=\"{role}\"` one Tab stop and arrow keys. On {host}, put `tabindex=0` and a `keydown` action on the group, or write `role=(page.platform == \"{host_word}\" ? \"group\" : \"{role}\")` to leave each control to the Tab order"
+        )
+    } else if role == "grid" && target == Some("ios") {
+        r#"On iOS, keep each line of grid cells in a plain `row`. Move focus with a `keydown` action on the grid."#.into()
+    } else if supplied {
         r#"this `role="grid"` holds no `role="row"`, so the arrows do nothing. Put each line of cells in a `row role="row"`, and give a cell the role `gridcell`, `columnheader` or `rowheader`"#.into()
     } else {
         let exactly = if has_keys(role) {
@@ -204,38 +215,6 @@ pub(super) fn keys(
         message,
         span,
     })
-}
-
-/// A toolbar or a grid without keys of its own, for a target that supplies none. UIKit
-/// refuses both roles itself.
-pub(crate) fn unsupplied(view: &[Node], target: Option<&str>) -> Vec<LowerError> {
-    let Some(host) = target.filter(|host| !matches!(*host, "web" | "macos" | "ios")) else {
-        return Vec::new();
-    };
-    let controlled = controlled(view);
-    let mut out = Vec::new();
-    let mut seen = BTreeSet::new();
-    elements(view, &mut |attrs, children, span| {
-        let Some(role @ ("toolbar" | "grid")) = literal(attrs, "role") else {
-            return;
-        };
-        if role == "toolbar" && has(attrs, "toolbarPlacement")
-            || !unkeyed(attrs, children, span, &controlled)
-            || !seen.insert(span)
-        {
-            return;
-        }
-        let host_word = host;
-        let host = crate::control_roles::host_name(host);
-        out.push(LowerError {
-            id: "lower-role-keys",
-            message: format!(
-                "Only the web and macOS give `role=\"{role}\"` one Tab stop and arrow keys. On {host}, write the keys in a `keydown` action, or write `role=(page.platform == \"{host_word}\" ? \"group\" : \"{role}\")` to leave each control to the Tab order"
-            ),
-            span,
-        });
-    });
-    out
 }
 
 /// `lower-nested-button`: a `button` inside a `button`, at the inner one. HTML allows

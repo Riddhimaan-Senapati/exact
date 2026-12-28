@@ -116,6 +116,7 @@ pub(crate) fn with_text_styles(
 ) -> Vec<LowerError> {
     let root = &checked.expanded.root;
     let controlled = roles::controlled(&root.view);
+    let target = cx.shortcut_platform;
     let outlet = contract_syntax::inline::routes::declared_router(checked.file).is_some();
     let ios = crate::icons::concerns_ios(cx);
     if ios {
@@ -163,7 +164,7 @@ pub(crate) fn with_text_styles(
                 out.extend(variant.filter(|_| fresh));
                 out.extend(roles::dialog_role(tag, attrs, span).filter(|_| fresh));
                 out.extend(roles::level_without_heading(tag, attrs).filter(|_| fresh));
-                out.extend(roles::keys(attrs, children, span, &controlled).filter(|_| fresh));
+                out.extend(roles::keys(attrs, children, span, &controlled, target));
                 if fresh {
                     line_height::multiplier(attrs, &mut out);
                 }
@@ -248,7 +249,7 @@ pub(crate) fn with_text_styles(
     out.extend(crate::swipe_rows::unplaced(
         &root.view,
         &checked.file.styles,
-        cx.shortcut_platform,
+        target,
     ));
     // @ref LLP 1116.011 D2.1 — a RoundButton label of more than a word.
     out.extend(parts::round_button_label(checked));

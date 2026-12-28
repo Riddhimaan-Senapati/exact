@@ -293,7 +293,7 @@ fn the_web_and_macos_supply_the_keys_of_a_toolbar_and_a_grid() {
                     assert_eq!(out.exit_code, 0, "{host} {role}: {:?}", out.findings);
                     assert!(warned.is_none(), "{host} {role}: {warned:?}");
                 }
-                // UIKit refuses the role itself.
+                // UIKit refuses an in-page toolbar and the explicit row role.
                 "ios" => assert_eq!(out.exit_code, 1, "{role}: {:?}", out.findings),
                 _ => {
                     // An app that built with a warning before still builds.
@@ -302,6 +302,25 @@ fn the_web_and_macos_supply_the_keys_of_a_toolbar_and_a_grid() {
                     let named =
                         format!("Only the web and macOS give `role={written}` one Tab stop");
                     assert!(message.contains(&named), "{message}");
+                }
+            }
+            if role == "grid" {
+                let plain = source(&written).replace(r#"row role="row""#, "row");
+                let out = run_app(&format!("exact check {host}"), &plain);
+                assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
+                let mut warnings = out
+                    .findings
+                    .iter()
+                    .filter(|f| f.actual.as_deref() == Some(id));
+                let message = &warnings.next().expect(host).message;
+                assert!(warnings.next().is_none(), "{host}: {:?}", out.findings);
+                let native = matches!(host, "web" | "macos");
+                assert_eq!(message.contains(r#"role="row""#), native, "{message}");
+                assert_eq!(message.contains("keydown"), !native, "{message}");
+                if !native {
+                    let mixed = plain.replace(r#"role="grid""#, r#"role="Grid group""#);
+                    let checked = run_app(&format!("exact check {host}"), &mixed);
+                    assert_eq!(&finding(&checked, id).unwrap().message, message);
                 }
             }
             // The two remedies of the warning.
