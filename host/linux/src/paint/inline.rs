@@ -9,6 +9,8 @@ pub struct Run {
     pub bytes: std::ops::Range<usize>,
     /// The lines of the run and of the texts around it, as in `text_decoration_line`.
     pub decoration: u8,
+    /// The colours that the underline and the line through the run have of their own.
+    pub line_inks: [Option<u32>; 2],
     pub ink: u32,
     pub backgrounds: Vec<u32>,
     #[cfg(feature = "text-links")]
@@ -101,6 +103,22 @@ pub(super) fn paragraph<'a>(
     Some(paragraph)
 }
 
+/// The text of `id` as one run, when one of its lines has a colour of its own.
+pub(super) fn inked(
+    view: &View<'_>,
+    id: u32,
+    text: &str,
+    palette: Palette,
+    ink: u32,
+) -> Option<Paragraph> {
+    (view.snapshot).row::<exact_scene::TextLineInk>(id)?;
+    let lines = (view.companion.node(id)).map_or(0, |m| m.text_decoration_line);
+    let mut paragraph = Paragraph::default();
+    let lines = palette.text_lines(view.snapshot, id, lines);
+    paragraph.append(id, text, WhiteSpace::PreWrap, ink, lines);
+    Some(paragraph)
+}
+
 impl Paragraph {
     fn collect<'a>(
         &mut self,
@@ -163,7 +181,8 @@ impl Paragraph {
             }
             if let Some(raw) = text {
                 let ink = faded(ink.unwrap_or_else(|| palette.canvas_text()), alpha);
-                self.append(id, raw, space, ink);
+                let lines = palette.text_lines(view.snapshot, id, self.decoration);
+                self.append(id, raw, space, ink, lines);
             }
             #[cfg(feature = "text-links")]
             self.owners.truncate(owners);
@@ -173,7 +192,14 @@ impl Paragraph {
         Some(())
     }
 
-    fn append(&mut self, node: u32, raw: &str, space: WhiteSpace, ink: u32) {
+    fn append(
+        &mut self,
+        node: u32,
+        raw: &str,
+        space: WhiteSpace,
+        ink: u32,
+        (decoration, line_inks): (u8, [Option<u32>; 2]),
+    ) {
         for (i, part) in raw
             .split(|c| space == WhiteSpace::PreLine && c == '\n')
             .enumerate()
@@ -193,7 +219,8 @@ impl Paragraph {
             if self.text.len() > start {
                 self.runs.push(Run {
                     node,
-                    decoration: self.decoration,
+                    decoration,
+                    line_inks,
                     bytes: start..self.text.len(),
                     ink,
                     backgrounds: self.backgrounds.clone(),

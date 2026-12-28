@@ -984,6 +984,33 @@ fn android_text_shadow_needs_a_label_with_visible_overflow() {
 }
 
 #[test]
+fn a_line_colour_is_admitted_or_refused_by_host() {
+    for line in [
+        r##"text-decoration="#245c46 underline""##,
+        r##"text-decoration-line="underline" text-decoration-color=(on ? "#245c46" : "currentcolor")"##,
+    ] {
+        let source =
+            format!("component App:\n  state on = false\n  view:\n    text \"Sale\" {line}\n");
+        for host in ["web", "android", "linux"] {
+            let out = run_app(&format!("exact check {host}"), &source);
+            assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
+        }
+        for host in ["ios", "macos", "windows"] {
+            let out = run_app(&format!("exact check {host}"), &source);
+            let refused = (out.findings.iter()).find(|f| {
+                f.id.contains("text_decoration_color")
+                    || f.message.contains("text-decoration-color")
+            });
+            let refused = refused.unwrap_or_else(|| panic!("{host}: {:?}", out.findings));
+            assert!(
+                format!("{refused:?}").contains("the line in the text's own colour"),
+                "{host}: {refused:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_filter_is_one_blur_on_a_picture() {
     let check = |command: &str, node: &str| {
         let source =

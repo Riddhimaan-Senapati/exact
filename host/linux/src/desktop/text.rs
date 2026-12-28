@@ -128,12 +128,23 @@ pub(super) fn runs(
         }
         // A run that changes with the whole text takes its colour from the widget.
         let follows = own != [None; 3] && owners(id) == own;
-        runs.push(from_meta(
+        let mut run = from_meta(
             m,
             title.len() as u32,
             palette.text_ink(scene, id).filter(|_| !follows),
             language(scene, id),
-        ));
+        );
+        // The lines of a text go on under the runs inside it.
+        let mut around = id;
+        while around != node {
+            let Some(parent) = scene.parent(around) else {
+                break;
+            };
+            around = parent;
+            run.decoration |= (companion.nodes.get(&around)).map_or(0, |m| m.text_decoration_line);
+        }
+        (run.decoration, run.line_inks) = palette.text_lines(scene, id, run.decoration);
+        runs.push(run);
     }
     let space = companion.nodes.get(&node).map(|m| m.white_space);
     if !matches!(space, Some(2 | 3)) {

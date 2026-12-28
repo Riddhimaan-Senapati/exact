@@ -53,6 +53,7 @@ impl Labels {
             let (start, end) = (part.bytes.start as u32, part.bytes.end as u32);
             let mut run = run(part.node, end, Some(part.ink));
             run.decoration = part.decoration;
+            run.line_inks = part.line_inks;
             run.apply(&attrs, start);
             // A highlight inside another one covers it.
             if let Some(rgba) = part.backgrounds.last() {

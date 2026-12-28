@@ -352,7 +352,7 @@ fn css_native_interaction_gaps_are_named_precisely() {
     for (name, value, reason) in [
         ("user-select", "contain", "selection ownership"),
         ("border", "1px double red", "native painters"),
-        ("text-decoration", "underline wavy", "native text painters"),
+        ("text-decoration", "underline wavy", "drawn solid"),
     ] {
         let source = format!("component App\n  view\n    text \"x\" {name}=\"{value}\"\n");
         let error = contract::compile(&source).unwrap_err().to_string();
@@ -403,6 +403,57 @@ fn both_decoration_lines_are_written_as_css_in_either_order() {
         e.message.contains("is spelled `underline line-through`"),
         "{e}"
     );
+}
+
+/// CSS Text Decoration 3 §2.4: the shorthand's parts in any order, and it resets the colour.
+#[test]
+fn a_decoration_takes_one_colour_and_other_apps_keep_their_plan() {
+    let page =
+        |attrs: &str| format!("component App\n  view\n    text \"a\" testId=\"a\" {attrs}\n");
+    let ink = |attrs: &str| {
+        let props = style_of(&boot(&page(attrs)), "a");
+        (props.text_decoration_line, props.text_decoration_color)
+    };
+    use exact_kernel_style::TextDecorationLine::{Underline, UnderlineLineThrough};
+    let green =
+        exact_kernel_style::Color::parse("#245c46").map(exact_kernel_style::ColorValue::from);
+    for (attrs, wanted) in [
+        ("text-decoration=\"underline #245c46\"", (Underline, green)),
+        (
+            "text-decoration=\"#245c46 line-through underline\"",
+            (UnderlineLineThrough, green),
+        ),
+        (
+            "text-decoration-line=\"underline\" text-decoration-color=\"#245c46\"",
+            (Underline, green),
+        ),
+        ("text-decoration=\"underline\"", (Underline, None)),
+        (
+            "text-decoration-color=\"#245c46\" text-decoration=\"underline\"",
+            (Underline, None),
+        ),
+        (
+            "text-decoration=\"underline\" text-decoration-color=\"#245c46\"",
+            (Underline, green),
+        ),
+    ] {
+        assert_eq!(ink(attrs), wanted, "{attrs}");
+    }
+    let bytes = |attrs: &str| contract::compile(&page(attrs)).unwrap().encode();
+    assert_eq!(
+        bytes("text-decoration=\"underline\""),
+        bytes("text-decoration-line=\"underline\"")
+    );
+    for attrs in [
+        "text-decoration=\"underline red blue\"",
+        "text-decoration=\"underline 2px\"",
+        "text-decoration=\"underline dotted red\"",
+    ] {
+        let error = refused(attrs).message;
+        assert!(error.contains("and one colour"), "{attrs}: {error}");
+    }
+    let error = contract::compile("decoration Wrong\n  text-decoration=\"underline red\"\ncomponent App\n  view\n    text \"a\"\n").unwrap_err().to_string();
+    assert!(error.contains("takes no colour of its own"), "{error}");
 }
 
 /// CSS's `background` shorthand names the longhand Contract takes.

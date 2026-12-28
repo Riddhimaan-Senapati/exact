@@ -47,8 +47,11 @@ public class Paint {
     public void setTextSize(float value) { size = value; }
     public Typeface setTypeface(Typeface face) { return face; }
     public float getLetterSpacing() { return 0; }
-    public void setUnderlineText(boolean value) {}
-    private boolean strike;
+    private boolean underline, strike;
+    public void setUnderlineText(boolean value) { underline = value; }
+    public float getUnderlinePosition() { return 2; }
+    public float getUnderlineThickness() { return 1; }
+    public float getStrikeThruPosition() { return -5; }
     public void setStrikeThruText(boolean value) { strike = value; }
 
     public void setAntiAlias(boolean value) {}
@@ -58,7 +61,7 @@ public class Paint {
     public void setFontFeatureSettings(String value) {}
     public android.os.LocaleList getTextLocales() { return null; }
     public void setTextLocales(android.os.LocaleList value) {}
-    public boolean isUnderlineText() { return false; }
+    public boolean isUnderlineText() { return underline; }
     public boolean isStrikeThruText() { return strike; }
 
     public Paint() {}

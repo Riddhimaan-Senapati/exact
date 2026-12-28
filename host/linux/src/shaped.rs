@@ -97,6 +97,7 @@ pub(crate) struct Run {
     pub face: ParagraphFacts,
     italic: bool,
     pub decoration: u8,
+    pub line_inks: [Option<u32>; 2],
     pub ink: Option<u32>,
     language: Language,
 }
@@ -196,11 +197,22 @@ impl Run {
         if let Some(language) = spoken(self.language) {
             add(language.into());
         }
+        // Pango has no opacity for a line, which takes the opacity of the letters.
+        let line_ink = |rgba: u32, new: fn(u16, u16, u16) -> pango::AttrColor| {
+            let [r, g, b, _] = rgba.to_be_bytes().map(|n| u16::from(n) * 257);
+            new(r, g, b).into()
+        };
         if self.decoration & 1 != 0 {
             add(pango::AttrInt::new_underline(pango::Underline::Single).into());
+            if let Some(rgba) = self.line_inks[0] {
+                add(line_ink(rgba, pango::AttrColor::new_underline_color));
+            }
         }
         if self.decoration & 2 != 0 {
             add(pango::AttrInt::new_strikethrough(true).into());
+            if let Some(rgba) = self.line_inks[1] {
+                add(line_ink(rgba, pango::AttrColor::new_strikethrough_color));
+            }
         }
         if let Some(rgba) = self.ink {
             let channel = |shift: u32| (((rgba >> shift) & 255) * 257) as u16;
@@ -523,6 +535,7 @@ pub(crate) fn from_meta(
         face,
         italic: m.font_slant != 0 || m.semantic_tag.as_deref() == Some("em"),
         decoration: m.text_decoration_line,
+        line_inks: [None; 2],
         ink,
         language,
     }

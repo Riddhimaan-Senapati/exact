@@ -1170,6 +1170,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
                         | Fit
                         | TextOverflow
                         | TextDecorationLine
+                        | TextDecorationColor
                         | Direction
                         | TextWrapStyle
                         | PointerEvents

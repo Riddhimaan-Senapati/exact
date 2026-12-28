@@ -2,6 +2,7 @@ package android.text;
 
 import android.graphics.Canvas;
 import android.graphics.Path;
+import android.text.style.CharacterStyle;
 import android.text.style.MetricAffectingSpan;
 import android.text.style.ReplacementSpan;
 import java.util.ArrayList;
@@ -42,12 +43,26 @@ public abstract class Layout {
             }
             var run = new TextPaint(paint);
             span.updateDrawState(run);
+            for (var style : spanned.getSpans(spanned.getSpanStart(span), spanned.getSpanEnd(span), CharacterStyle.class)) {
+                if (!(style instanceof MetricAffectingSpan)) style.updateDrawState(run);
+            }
             float left = spanned.getSpanStart(span) * 10, right = spanned.getSpanEnd(span) * 10;
             var ground = new TextPaint(0);
             ground.setColor(run.bgColor);
             if (run.bgColor != 0) canvas.drawRect(left, 0, right, 20, ground);
-            canvas.drawText(text.substring(spanned.getSpanStart(span), spanned.getSpanEnd(span)), left, 16, run);
+            canvas.drawText(text.substring(spanned.getSpanStart(span), spanned.getSpanEnd(span)), left, 16 + run.baselineShift, run);
+            // The three strokes of AOSP's `TextLine.drawStroke`.
+            float under = 16 + run.baselineShift + run.getUnderlinePosition(), through = 16 + run.baselineShift + run.getStrikeThruPosition();
+            if (run.underlineColor != 0) stroke(canvas, left, right, under, run.underlineThickness, run.underlineColor);
+            if (run.isUnderlineText()) stroke(canvas, left, right, under, 1, run.getColor());
+            if (run.isStrikeThruText()) stroke(canvas, left, right, through, 1, run.getColor());
         }
+    }
+
+    private static void stroke(Canvas canvas, float left, float right, float top, float thickness, int color) {
+        var line = new TextPaint(0);
+        line.setColor(color);
+        canvas.drawRect(left, top, right, top + thickness, line);
     }
 
     public final CharSequence getText() { return source; }

@@ -744,8 +744,8 @@ component App:
         }
         if host != AdmissionHost::UIKit {
             for key in ["style.filter", "style.text_shadow", "style.scroll_behavior"] {
-                // The Android canvas blurs images.
-                if host == AdmissionHost::AndroidCanvas && key == "style.filter" {
+                // The Android canvas blurs images and casts the shadow of a label.
+                if host == AdmissionHost::AndroidCanvas && key != "style.scroll_behavior" {
                     assert!(matches!(lookup(key), Some(Lower::Paint(_))));
                     continue;
                 }
@@ -798,6 +798,8 @@ component App:
             assert!(expected.insert("prop.atomFaces".into()));
             assert!(expected.insert("table.sounds".into()));
         }
+        assert_eq!(lookup("style.text_decoration_color").is_some(), !apple);
+        assert!(!apple || expected.remove("style.text_decoration_color"));
         assert_eq!(lookup("style.max_text_size").is_some(), apple);
         assert!(apple || expected.remove("style.max_text_size"));
         for key in [

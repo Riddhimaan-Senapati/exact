@@ -6963,6 +6963,7 @@ A field draws either `atoms` or `decorations`. Remove one
 
 ```text
 `decoration …`'s `…` takes a literal value
+`decoration …`'s line takes no colour of its own. Write `…` without the colour, and the line is drawn in the decoration's `color`
 `…` cannot style a decoration: a decoration paints and never moves text, so it takes what CSS's `::highlight()` admits: `color`, `background-color`, `text-decoration`, `text-decoration-line` or `text-shadow`
 ```
 
