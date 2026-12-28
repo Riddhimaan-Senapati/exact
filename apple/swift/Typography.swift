@@ -361,6 +361,7 @@ extension SessionView {
     let cached = label as? PlainTypographyLabel
     typo?.contentInsets = textInsets(id)
     let row = textStyle(id)
+    defer { presentNumber(label, (row?.numeric ?? 0) >> 6) }
     applyTightening(label, row?.numeric ?? 0)
     let authored = row.flatMap { $0.line_height_set == 0 ? nil : CGFloat($0.line_height) }
     let gap = lineRoom(authored)
@@ -447,6 +448,7 @@ extension SessionView {
   }
   func resetRecycledTypography(_ view: UIView) {
     guard let label = view as? UILabel else { return }
+    presentNumber(label, 0)
     applyTightening(label, 0)
     if let typo = label as? TypographyLabel {
       typo.contentInsets = .zero
@@ -532,3 +534,5 @@ func typographyFont(_ base: UIFont, _ slant: UInt32, _ numeric: UInt32) -> UIFon
   }
   return UIFont(descriptor: descriptor, size: base.pointSize)
 }
+
+private func presentNumber(_: some UIView, _: UInt32) {}

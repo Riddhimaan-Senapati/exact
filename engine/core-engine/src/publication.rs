@@ -1395,7 +1395,23 @@ impl<const SELECT: u32> Sites<SELECT> {
                         spacing: f32::from_bits(t.spacing),
                         decoration: extended.map_or(0, |r| r.decoration.into()),
                         slant: text.face.slant.into(),
-                        numeric: text.face.numeric.into(),
+                        numeric: {
+                            let bits = u32::from(text.face.numeric);
+                            #[cfg(exact_numerals)]
+                            let bits = {
+                                use exact_core::style_ir::{StylePropId, StyleValue};
+                                match computed_style
+                                    .as_deref()
+                                    .and_then(|s| s.extension(StylePropId::CONTENT_TRANSITION))
+                                {
+                                    Some(StyleValue::Keyword(mode)) => {
+                                        bits | (u32::from(mode) << 6)
+                                    }
+                                    _ => bits,
+                                }
+                            };
+                            bits
+                        },
                         family: text.face.family.into(),
                         whitespace: crate::viewport::text_white_space(
                             site.node_type == NodeType::TextInput as u8,

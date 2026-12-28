@@ -332,6 +332,7 @@ pub fn enable_plan_updates(links: &mut String) {
         ITEM_ORDER,
         FIXED_BOXES,
         TEXT_FIT,
+        NUMERALS,
         FACE_OPTIONS,
         TEXT_SIZE_LIMIT,
         DECORATION_INK,

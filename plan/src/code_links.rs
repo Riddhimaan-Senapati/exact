@@ -270,6 +270,9 @@ pub const TEXT_FIT: &str = "// shrinking text\n";
 /// `-exact-allows-tightening` when a style sets one of them.
 pub const FACE_OPTIONS: &str = "// face options\n";
 
+/// Only a numeric readout needs a content transition.
+pub const NUMERALS: &str = "// numerals\n";
+
 /// Fixed products only carry a text's language when an element declares `lang`.
 pub const TEXT_LANGUAGE: &str = "// text language\n";
 

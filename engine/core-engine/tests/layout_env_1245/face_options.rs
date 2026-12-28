@@ -20,6 +20,7 @@ fn symbols_and_capitals_inherit_while_texts_are_drawn_with_their_own_tightening(
       column font-variant-caps=(selected ? "all-small-caps" : "small-caps") -exact-allows-tightening="true":
         text "Read Later" testId="small" -exact-allows-tightening=(!selected)
         text "Read Later" testId="reset" font-variant-caps="normal" font-variant-numeric="tabular-nums"
+        text "99" testId="goal" font-variant-numeric="tabular-nums" -exact-content-transition=(selected ? "numeric-countdown" : "numeric")
         text "Chapter 12" testId="figures" font-variant-numeric="tabular-nums"
         input value="Plain" aria-label="Plain" testId="field"
         input value="Small" aria-label="Small" testId="own" font-variant-caps="small-caps"
@@ -60,6 +61,7 @@ fn symbols_and_capitals_inherit_while_texts_are_drawn_with_their_own_tightening(
         for (id, plain, changed) in [
             ("small", 1 << 1 | 2 << 4, 2 << 1 | 1 << 4),
             ("reset", 1, 1),
+            ("goal", 3 | 1 << 6, 5 | 2 << 6),
             ("figures", 1 | 1 << 1, 1 | 2 << 1),
             ("field", 0, 0),
             ("own", 1 << 1, 1 << 1),

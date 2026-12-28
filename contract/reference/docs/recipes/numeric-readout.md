@@ -57,6 +57,22 @@ test "the total grows":
   The jump to `100` needs room for another digit. If every digit matters, check
   the widest value at the largest text size and give it enough space.
 
+On iOS, let the changed digits roll in the direction of the change. Use
+`-exact-content-transition="numeric-countdown"` to roll down on every update.
+The label grows to fit the new value, and VoiceOver reads one name. Reduce
+Motion shows the new number immediately.
+
+```contract
+component App:
+  state goal = 99
+  action more:
+    goal = goal + 1
+  view:
+    column:
+      text `${goal}` aria-label=`Goal ${goal}` font-variant-numeric="tabular-nums" -exact-content-transition="numeric"
+      button "Increase" press=more
+```
+
 ## Show the size of a file
 
 Keep the count of bytes, and format it only where it is shown. The rows still

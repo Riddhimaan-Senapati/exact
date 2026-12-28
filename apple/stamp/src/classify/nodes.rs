@@ -142,7 +142,7 @@ pub fn uikit_node_style<'p, 'plan>(
             || presentation::scale_origin(plan, &node, binding)
             || exact_scene::uikit_style(id).is_some_and(|r| r.1)
             || row_default(mounts, &node, binding, glyph_conflict)
-            || (id == StyleId::TextBoxTrim as u32
+            || ((id == StyleId::ContentTransition as u32 || id == StyleId::TextBoxTrim as u32)
                 && !glyph_conflict
                 && node.node_type == exact_schema::NodeType::Text as u8
                 && !exact_core_plan::selectable_text::<{ u32::MAX }>(plan, site, AdmissionHost::UIKit)

@@ -356,6 +356,9 @@ fn link_product<const EMIT: bool>(
     if any || host == AdmissionHost::UIKit && has("style.max_text_size") {
         out.push_str(exact_plan::code_links::TEXT_SIZE_LIMIT);
     }
+    if any || has("style.content_transition") {
+        out.push_str(exact_plan::code_links::NUMERALS);
+    }
     if any || has("style.text_decoration_color") {
         out.push_str(exact_plan::code_links::DECORATION_INK);
     }

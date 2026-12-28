@@ -1984,6 +1984,7 @@ dependencies = [
  "exact-pkg-sign-in",
  "exact-pkg-webview",
  "exact-plan",
+ "exact-plan-kernel-helpers",
  "exact-scene",
  "exact-scene-images",
  "exact-schema",
