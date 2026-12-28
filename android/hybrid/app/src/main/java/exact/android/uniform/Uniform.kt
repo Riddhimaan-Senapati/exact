@@ -198,6 +198,9 @@ internal class UniformPage {
         }
     }
 
+    /** Whether the renderer draws the page. The host does where it cannot. */
+    val draws: Boolean get() = view != 0L
+
     /** Takes the scenes of a session, before it gives the first. */
     fun join(session: Long) {
         val opened = UniformNative.open()

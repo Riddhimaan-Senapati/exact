@@ -1,5 +1,6 @@
 package exact.android
 
+import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.util.TypedValue
@@ -8,6 +9,14 @@ import exact.android.ExactFieldHost.Companion.PLACEHOLDER_COLOURED_BIT
 import exact.android.ExactFieldHost.Companion.resolveFieldBackground
 import exact.android.ExactFieldHost.FieldBinding
 import kotlin.math.roundToInt
+
+/**
+ * Whether a field's own view paints its fill and its border. The canvas paints them for the other fields, and painted
+ * twice, a translucent colour is too strong. A prompt has no canvas, and the shared renderer leaves out the surface
+ * of a field without colours.
+ */
+internal fun ExactFieldHost.paintsBox(node: SceneNode) =
+    canvasView == null || UNIFORM && scene.uniform.draws && !node.isFieldBare
 
 internal fun ExactFieldHost.syncVisualStyle(
     binding: FieldBinding,
@@ -89,8 +98,13 @@ internal fun ExactFieldHost.syncVisualStyle(
         binding.hintColor = hColor
         edit.setHintTextColor(hColor)
     }
-    // A transparent frame is a colour in its own right. The resting field already has its surface.
-    val bg = if (KEYFRAMES && node.hasKeyframes) node.bgColor else resolveFieldBackground(node, darkMode)
+    val paints = paintsBox(node)
+    val bg = when {
+        !paints -> Color.TRANSPARENT
+        // A transparent frame is a colour in its own right. The resting field already has its surface.
+        KEYFRAMES && node.hasKeyframes -> node.bgColor
+        else -> resolveFieldBackground(node, darkMode)
+    }
     val rad = node.radiusTL * density
     val bPx = if (node.borderTop > 0f && node.borderColorTop != 0) {
         (node.borderTop * density).roundToInt().coerceAtLeast(1)
@@ -107,7 +121,7 @@ internal fun ExactFieldHost.syncVisualStyle(
         edit.background = GradientDrawable().apply {
             setColor(bg)
             cornerRadius = rad
-            if (bPx > 0) setStroke(bPx, bColor)
+            if (paints && bPx > 0) setStroke(bPx, bColor)
         }
     }
 }

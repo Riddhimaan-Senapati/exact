@@ -1,7 +1,12 @@
 package exact.android
 
 import android.app.Activity
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.view.MotionEvent
+import android.view.View.MeasureSpec
 import exact.android.images.ImageStore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -12,6 +17,7 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 /** `opacity` fades a field and what it holds. The field keeps the keyboard, as in CSS. */
 @RunWith(RobolectricTestRunner::class)
@@ -37,6 +43,11 @@ class FieldOpacityTest {
         width = 200f
         height = 40f
         scene.nodes[id] = this
+    }
+
+    private fun SceneNode.edge(colour: Int) {
+        borderTop = 4f; borderRight = 4f; borderBottom = 4f; borderLeft = 4f
+        borderColorTop = colour; borderColorRight = colour; borderColorBottom = colour; borderColorLeft = colour
     }
 
     /** Fields are over the canvas, and so over an old page that goes away over the new one. */
@@ -84,6 +95,60 @@ class FieldOpacityTest {
         assertEquals("The page has left the field", listOf(0.5f, 1f), shown())
         fields.clearPredictiveBackTransform()
         assertEquals(listOf(0.5f, 1f), shown())
+    }
+
+    /** The canvas paints the colours of a field once, and the view above it adds only the text. */
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun aFieldLooksLikeABoxWithTheSameColours() {
+        val red = 0x33FF0000
+        val styled = FLAG_EDITABLE or FLAG_FIELD_BARE
+        val looks = listOf<SceneNode.() -> Unit>(
+            { flags = styled; bgColor = red },
+            { flags = styled; bgColor = red; radiusTL = 8f; radiusTR = 8f; radiusBR = 8f; radiusBL = 8f; edge(0x330000FF) },
+            { flags = styled; edge(red) },
+            { flags = styled; bgColor = Color.RED; opacity = 0.5f },
+            // A field without colours has this surface.
+            { flags = FLAG_EDITABLE; bgColor = 0xFFF1F5F9.toInt(); opacity = 0.5f },
+        )
+        for ((row, look) in looks.withIndex()) for (what in listOf(KIND_BOX, KIND_FIELD)) {
+            node(10 * row + what + 1, 0, what).apply {
+                x = if (what == KIND_FIELD) 200f else 0f
+                y = 40f * row
+                look()
+                if (what == KIND_FIELD) scene.editableIds.add(id) else flags = 0
+            }
+        }
+        scene.roots = scene.nodes.keys.toIntArray()
+        page.addView(canvas)
+        activity.setContentView(page)
+        fields.sync(darkMode = false)
+        val image = Bitmap.createBitmap(400, 40 * looks.size, Bitmap.Config.ARGB_8888)
+        val (across, down) = listOf(image.width, image.height).map { MeasureSpec.makeMeasureSpec(it, MeasureSpec.EXACTLY) }
+        page.measure(across, down)
+        page.layout(0, 0, image.width, image.height)
+        page.draw(Canvas(image))
+        for ((row, colour) in listOf(red, red, null, 0x80FF0000.toInt(), null).withIndex()) {
+            if (colour != null) assertEquals("Row $row", colour, image.getPixel(100, 40 * row + 20))
+            for (y in 40 * row until 40 * row + 40) for (x in 0 until 200) {
+                assertEquals("Row $row at $x, $y", image.getPixel(x, y), image.getPixel(x + 200, y))
+            }
+        }
+    }
+
+    /** A prompt shows the fields of a dialog alone, without the canvas. */
+    @Test fun aFieldWithoutACanvasPaintsItself() {
+        val dialog = node(1, 0, KIND_BOX)
+        val name = node(2, dialog.id, KIND_FIELD).apply { flags = FLAG_EDITABLE or FLAG_FIELD_BARE; bgColor = 0x33FF0000 }
+        dialog.children = intArrayOf(name.id)
+        scene.roots = intArrayOf(dialog.id)
+        scene.editableIds.add(name.id)
+        val prompt = ExactFieldHost(
+            activity, activity.packageName, page, scene, null, onDispatchText = { _, _, _, _, _, _ -> },
+            onDispatchEnd = { _, _, _, _, _, _ -> }, onDispatchFocus = { _, _, _, _ -> },
+        )
+        prompt.syncPromptDialogFields(dialog.id, darkMode = false)
+        val ground = prompt.bindings.getValue(name.id).view.background as GradientDrawable
+        assertEquals(name.bgColor, ground.color!!.defaultColor)
     }
 
     @Test fun aFieldThatOpacityHidesKeepsTheKeyboard() {

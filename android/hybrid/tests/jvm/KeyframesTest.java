@@ -158,7 +158,7 @@ final class KeyframesTest {
         KeyframesNative.fill = null;
     }
 
-    private void paintsTheEditor() {
+    private void leavesTheFillOfAFieldToTheCanvas() {
         box.setOpacity(1);
         box.setKind(KIND_FIELD);
         scene.getEditableIds().add(2);
@@ -173,19 +173,18 @@ final class KeyframesTest {
         binding.fieldHints = 0;
         host.bindings.put(2, binding);
         host.sync(false);
-        var background = (GradientDrawable) edit.getBackground();
         row("flash");
-        for (int fill : new int[]{0xFFFF0000, 0xFF800080, 0xFF0000FF, 0}) {
+        for (int fill : new int[]{0xFFFF0000, 0xFF800080, 0xFF0000FF}) {
             KeyframesNative.fill = fill;
             Choreographer.tick();
-            check(background.color == fill, "editor painted " + Integer.toHexString(background.color));
+            check(fills().contains(fill), "painted " + fills());
+            check(((GradientDrawable) edit.getBackground()).color == 0, "the editor painted the fill again");
             host.sync(false);
-            check(edit.getBackground() == background && background.color == fill, "a sync lost the editor's fill");
+            check(((GradientDrawable) edit.getBackground()).color == 0, "a sync gave the editor a fill");
         }
         KeyframesNative.fill = null;
         row("");
-        host.sync(false);
-        check(((GradientDrawable) edit.getBackground()).color == 0xFF808080, "editor kept the animation");
+        check(fills().contains(0xFF808080), "the field kept the animation");
     }
 
     private void asksForFramesOnlyWhileShown() {
@@ -474,7 +473,7 @@ final class KeyframesTest {
         new KeyframesTest().drawsTheSampleOverTheRestingStyles();
         new KeyframesTest().asksForFramesOnlyWhileShown();
         new KeyframesTest().paintsTheFillOverTheRestingOne();
-        new KeyframesTest().paintsTheEditor();
+        new KeyframesTest().leavesTheFillOfAFieldToTheCanvas();
         new KeyframesTest().startsAgainWhenAnimatorsReturn();
         SdkLevel.at(33, () -> new KeyframesTest().startsAgainInView());
         new KeyframesTest().followsADrag();
