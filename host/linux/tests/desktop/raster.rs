@@ -1195,7 +1195,7 @@ component App:
             let (shown, size) = window.resolve();
             if loads {
                 assert_eq!((width(&shown), size), (400, Some((400., 300.))));
-                assert_eq!(window.told(), "loaded.");
+                assert_eq!(window.told(), "400x300.");
                 window.resolve();
                 assert!(!window.cache.current.contains_key(small_url));
             } else {
