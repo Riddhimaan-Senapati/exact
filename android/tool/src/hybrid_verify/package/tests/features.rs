@@ -1207,7 +1207,8 @@ fn only_an_image_with_a_stand_in_or_a_fade_ships_it() {
         (" fadeDuration=250", true),
         (" placeholder=\"https://example.com/b.png\"", true),
     ] {
-        let body = format!(r#"image "https://example.com/a.png" alt="" width=40 height=40{attributes}"#);
+        let body =
+            format!(r#"image "https://example.com/a.png" alt="" width=40 height=40{attributes}"#);
         let sources = Features::for_plan(&hello_plan(dir.path(), &body))
             .kotlin_sources(&root, dir.path())
             .unwrap();
