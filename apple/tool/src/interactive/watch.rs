@@ -131,7 +131,7 @@ impl WatchApp {
         let given = watch::given(phone)?;
         let wanted = Installed {
             watch: watch.udid.clone(),
-            plan: plan.encode(),
+            plan: plan.plan.encode(),
             info: watch::simulator_info(&given),
             sync: entry.sync.clone(),
             watch_state: entry.watch_state.clone(),

@@ -95,6 +95,15 @@ fn edit(tag: &str, name: &str, value: &Expr) -> Option<&'static str> {
 
 /// Compile the watch entry, and refuse at its place in the source what the watch app does not draw.
 pub fn compile_drawn(app: &Path, entry: &WatchEntry) -> Result<Plan, Vec<CompileError>> {
+    compile_with_queries(app, entry, |_| Err::<(), _>(String::new())).map(|(plan, _)| plan)
+}
+
+/// Select a local provider only for a watch that calls app resources.
+pub fn compile_with_queries<T>(
+    app: &Path,
+    entry: &WatchEntry,
+    select: impl FnOnce(&Plan) -> Result<T, String>,
+) -> Result<(Plan, Option<T>), Vec<CompileError>> {
     let (file, sources) = load(app, entry)?;
     let mut errors = Vec::new();
     let nodes = file.components.iter().flat_map(|c| Node::walk(&c.view));
@@ -159,7 +168,21 @@ pub fn compile_drawn(app: &Path, entry: &WatchEntry) -> Result<Plan, Vec<Compile
         .filter(|e| seen.insert((e.span, e.message.clone())))
         .collect();
     let sources = plan.sources.iter().map(|source| plan.str(source.name));
-    for name in sources.filter(|name| !exact_plan::host_owned_source(name)) {
+    let mut sources = sources
+        .filter(|name| !exact_plan::host_owned_source(name))
+        .peekable();
+    let provider = sources.peek().map(|_| select(&plan));
+    for name in sources {
+        if matches!(provider, Some(Ok(_)))
+            && plan.fetch_named(name).is_none()
+            && plan.module_named(name).is_none()
+        {
+            continue;
+        }
+        let reason = match &provider {
+            Some(Err(why)) if !why.is_empty() => format!(" {why}"),
+            _ => String::new(),
+        };
         let asks = |row: &exact_plan::ResourcesRow| plan.str(row.source) == name;
         let row = plan.resources.iter().position(asks);
         let place = row.and_then(|row| {
@@ -170,19 +193,19 @@ pub fn compile_drawn(app: &Path, entry: &WatchEntry) -> Result<Plan, Vec<Compile
         let (file, span) = place.unwrap_or((&entry, Span::default()));
         errors.push(CompileError {
             file: Some(file.into()),
-            ..refusal("watch-unanswered", unanswered(name), span)
+            ..refusal("watch-unanswered", unanswered(name, &reason), span)
         });
     }
     if errors.is_empty() {
-        Ok(plan)
+        Ok((plan, provider.and_then(Result::ok)))
     } else {
         Err(errors)
     }
 }
 
 /// Why the watch app cannot ask for `name`.
-fn unanswered(name: &str) -> String {
-    format!("the watch app sends no requests and carries no `app.ts` or Rust crate, so nothing answers `{name}`; keep the value in a `state`, and name that state in `watch.sync` to send it from the iPhone")
+fn unanswered(name: &str, reason: &str) -> String {
+    format!("nothing answers `{name}` on the watch. Keep the value in a `state` and name it in `watch.sync` to send it from the iPhone.{reason}")
 }
 
 /// Why the platform does not draw this button, without lowering's advice to draw a custom one.
