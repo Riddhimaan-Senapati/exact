@@ -255,28 +255,44 @@ impl Lowerer<'_> {
                     continue;
                 }
             }
-            // A statically bound call expands to a block whose locals drop
-            // before the next statement (LLP 1089 D8).
-            if let Stmt::Call {
-                action: callee,
-                args,
-                body,
-                ..
-            } = stmt
-            {
-                let index = self.action_names.get(callee.as_str()).copied();
-                let outer = self.sites.as_mut().map(|sites| {
-                    let own = index.and_then(|i| sites.actions.get(i)).map(|a| a.instance);
-                    std::mem::replace(&mut sites.callee, own)
-                });
-                let result = self.block(action, asm, body, &scope, locals, Some(args.len()));
-                if let Some(sites) = &mut self.sites {
-                    sites.callee = outer.flatten();
+            match stmt {
+                // A statically bound call expands to a block whose locals drop
+                // before the next statement (LLP 1089 D8).
+                Stmt::Call {
+                    action: callee,
+                    args,
+                    body,
+                    ..
+                } => {
+                    let index = self.action_names.get(callee.as_str()).copied();
+                    let outer = self.sites.as_mut().map(|sites| {
+                        let own = index.and_then(|i| sites.actions.get(i)).map(|a| a.instance);
+                        std::mem::replace(&mut sites.callee, own)
+                    });
+                    let result = self.block(action, asm, body, &scope, locals, Some(args.len()));
+                    if let Some(sites) = &mut self.sites {
+                        sites.callee = outer.flatten();
+                    }
+                    result?
                 }
-                result?;
-                continue;
+                Stmt::If {
+                    cond,
+                    then,
+                    otherwise,
+                    ..
+                } => {
+                    expr::compile(self, asm, cond, &scope, locals)?;
+                    let els = asm.label();
+                    let end = asm.label();
+                    asm.jump_if_false(els);
+                    self.block(action, asm, then, &scope, locals, None)?;
+                    asm.jump(end);
+                    asm.place(els);
+                    self.block(action, asm, otherwise, &scope, locals, None)?;
+                    asm.place(end);
+                }
+                _ => self.stmt(action, asm, stmt, &scope, locals)?,
             }
-            self.stmt(action, asm, stmt, &scope, locals)?;
         }
         for _ in 0..bound {
             *locals -= 1;
@@ -506,7 +522,9 @@ impl Lowerer<'_> {
     ) -> Result<(), LowerError> {
         let root = self.root;
         match stmt {
-            Stmt::Let { .. } | Stmt::Call { .. } => unreachable!("handled by the block"),
+            Stmt::Let { .. } | Stmt::Call { .. } | Stmt::If { .. } => {
+                unreachable!("handled by the block")
+            }
             Stmt::Assign { target, expr, span } => {
                 let have = expr::compile(self, asm, expr, scope, locals)?;
                 if let Some(Ok(si)) = self.slot_names.get(target.as_str()).copied() {
@@ -768,22 +786,6 @@ impl Lowerer<'_> {
                 if let Some(then) = then {
                     self.command_then(name, action, asm, then, scope, locals)?;
                 }
-            }
-            Stmt::If {
-                cond,
-                then,
-                otherwise,
-                ..
-            } => {
-                expr::compile(self, asm, cond, scope, locals)?;
-                let els = asm.label();
-                let end = asm.label();
-                asm.jump_if_false(els);
-                self.block(action, asm, then, scope, locals, None)?;
-                asm.jump(end);
-                asm.place(els);
-                self.block(action, asm, otherwise, scope, locals, None)?;
-                asm.place(end);
             }
             Stmt::Match {
                 subject,
