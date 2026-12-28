@@ -8,6 +8,7 @@ import android.graphics.drawable.GradientDrawable
 import android.view.MotionEvent
 import android.view.View
 import android.view.View.MeasureSpec
+import android.widget.FrameLayout
 import exact.android.images.ImageStore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -197,7 +198,10 @@ class FieldOpacityTest {
             field.applyFieldScale()
         }
         check("Over the first", 0, 255) {}
-        check("Beside the first, which is mirrored", 0, 0) { mirror(first) }
+        val place = second.layoutParams as FrameLayout.LayoutParams
+        check("It touches the first, and rounding makes them share a line", 0, 0) { place.topMargin = 39 }
+        check("Two lines over the first", 0, 255) { place.topMargin = 38 }
+        check("Beside the first, which is mirrored", 0, 0) { place.topMargin = 0; mirror(first) }
         check("Both mirrored", 0, 255) { mirror(second) }
         check("The canvas draws the first in its scroller", 0, 0) { page.assignPort(first, 7) }
         check("Both in the scroller", 0, 255) { page.assignPort(second, 7) }

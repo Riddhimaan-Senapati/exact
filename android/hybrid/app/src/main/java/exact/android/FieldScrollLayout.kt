@@ -295,6 +295,8 @@ internal open class FieldScrollLayout(context: Context) : HoverLayout(context) {
     fun isOverAnother(edit: ExactEditText): Boolean {
         val group = if (edit.drawInPort) fields?.get(edit.port) else null
         upper.setDrawn(edit)
+        // Two fields that touch can share a line of pixels, as the place and the size are rounded on their own.
+        upper.inset(1f, 1f)
         for (i in 0 until (group?.size ?: childCount)) {
             val other = if (group == null) getChildAt(i) else group[i]
             if (other === edit) return false
