@@ -367,15 +367,17 @@ fn grouped_reorder_admission_requires_section_measurement() {
         "component App:\n  state last = \"\"\n  action move(item: string, before: string?):\n    last = item\n  view:\n    list id=\"grid\" display=\"flex\" flex-wrap=\"wrap\" reorderdrop=move:\n      for tile in [\"a\"] key=tile:\n        column width=9 height=9 reorderFor=\"grid\"\n",
     )
     .unwrap();
-    for (host, supported) in [
-        (Host::Portable, true),
-        (Host::AndroidCanvas, true),
-        (Host::AndroidHybrid, true),
-        (Host::UIKit, false),
-        (Host::AppKit, false),
-        (Host::Gtk, false),
+    for (host, column, supported) in [
+        (Host::Portable, StyleColumn::Web, true),
+        (Host::Portable, StyleColumn::Ios, true),
+        (Host::Portable, StyleColumn::Neutral, false),
+        (Host::AndroidCanvas, StyleColumn::Web, true),
+        (Host::AndroidHybrid, StyleColumn::Web, true),
+        (Host::UIKit, StyleColumn::Ios, true),
+        (Host::AppKit, StyleColumn::Ios, false),
+        (Host::Gtk, StyleColumn::Web, false),
     ] {
-        let admission = exact_core_link::dynamic(StyleColumn::Web)
+        let admission = exact_core_link::dynamic(column)
             .admit_on(host, &grid, |_, _| {})
             .unwrap();
         let missing = admission.missing.contains_key("list.section-reorder");

@@ -928,8 +928,10 @@ pub(super) fn inspect<const SELECT: u32>(
         }
         let web =
             host == AdmissionHost::Portable && links.style_column == Some(crate::StyleColumn::Web);
-        let section = || host.uikit_viewport(links.style_column) && is_grouped(p, &n);
-        let tiles = || host.presenter() == AdmissionHost::AndroidCanvas && is_tile_grid(p, id);
+        let ios = host.uikit_viewport(links.style_column);
+        let section = || ios && is_grouped(p, &n);
+        let tiles =
+            || (ios || host.presenter() == AdmissionHost::AndroidCanvas) && is_tile_grid(p, id);
         if crate::handles(p, &n, EventKind::Reorderdrop)
             && !(SECTION_REORDER && (web || section()) || TILE_REORDER && tiles())
         {
