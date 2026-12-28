@@ -2,7 +2,7 @@
 //! never the login Keychain. An unentitled Mac app can see `errSecItemNotFound` on a read
 //! before `errSecMissingEntitlement` on an add.
 
-use crate::{Item, SecOps};
+use crate::{Accessible, Guard, Item, SecOps};
 use std::ffi::c_void;
 use std::ptr::null;
 
@@ -48,6 +48,10 @@ extern "C" {
     static kSecAttrAccount: CFTypeRef;
     static kSecAttrAccessible: CFTypeRef;
     static kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly: CFTypeRef;
+    static kSecAttrAccessibleWhenUnlockedThisDeviceOnly: CFTypeRef;
+    static kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly: CFTypeRef;
+    static kSecAttrAccessControl: CFTypeRef;
+    static kSecUseAuthenticationContext: CFTypeRef;
     static kSecUseDataProtectionKeychain: CFTypeRef;
     static kSecValueData: CFTypeRef;
     static kSecReturnData: CFTypeRef;
@@ -57,7 +61,16 @@ extern "C" {
     fn SecItemAdd(attributes: CFTypeRef, result: *mut CFTypeRef) -> i32;
     fn SecItemUpdate(query: CFTypeRef, attributes: CFTypeRef) -> i32;
     fn SecItemDelete(query: CFTypeRef) -> i32;
+    fn SecAccessControlCreateWithFlags(
+        alloc: CFTypeRef,
+        protection: CFTypeRef,
+        flags: usize,
+        error: *mut CFTypeRef,
+    ) -> CFTypeRef;
 }
+
+/// `errSecParam`: the access control could not be made.
+const PARAM: i32 = -50;
 
 /// A Core Foundation object this module created, released when it drops.
 struct Owned(CFTypeRef);
@@ -132,6 +145,45 @@ fn update_with(
     status(call(query.0, change.0))
 }
 
+/// The `kSecAttrAccessible` value of `accessible`.
+fn accessible(accessible: Accessible) -> CFTypeRef {
+    // SAFETY: the framework's constants are immutable statics.
+    unsafe {
+        match accessible {
+            Accessible::AfterFirstUnlock => kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            Accessible::WhenUnlocked => kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+            Accessible::WhenPasscodeSet => kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly,
+        }
+    }
+}
+
+/// The access control a protected item is added with.
+fn access_control(guard: &Guard) -> Result<Owned, i32> {
+    let mut error: CFTypeRef = null();
+    let flags = guard.protection.flags as usize;
+    // SAFETY: the protection is a framework constant; a failure returns null and an owned error.
+    let control = unsafe {
+        SecAccessControlCreateWithFlags(
+            null(),
+            accessible(guard.protection.accessible),
+            flags,
+            &mut error,
+        )
+    };
+    drop(Owned(error));
+    if control.is_null() {
+        return Err(PARAM);
+    }
+    Ok(Owned(control))
+}
+
+/// The pair that hands a call the guard's context.
+fn context(guard: &Guard) -> (CFTypeRef, CFTypeRef) {
+    // SAFETY: the framework's constant is an immutable static; the context is a live object
+    // that the dictionary retains.
+    unsafe { (kSecUseAuthenticationContext, guard.unlock.context()) }
+}
+
 /// The real Keychain.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Security;
@@ -203,6 +255,60 @@ impl SecOps for Security {
 
     fn delete(&self, item: Item) -> Result<(), i32> {
         let query = Self::query(item, &[]);
+        // SAFETY: `query` is a live dictionary.
+        status(unsafe { SecItemDelete(query.0) })
+    }
+
+    fn copy_guarded(&self, item: Item, guard: &Guard) -> Result<Vec<u8>, i32> {
+        // SAFETY: the framework's constants are immutable statics.
+        let query = Self::query(item, unsafe {
+            &[
+                (kSecReturnData, kCFBooleanTrue),
+                (kSecMatchLimit, kSecMatchLimitOne),
+                context(guard),
+            ]
+        });
+        let mut found: CFTypeRef = null();
+        // SAFETY: `query` is a live dictionary; a success returns one owned data object.
+        status(unsafe { SecItemCopyMatching(query.0, &mut found) })?;
+        let found = Owned(found);
+        // SAFETY: `found` is the data object the query returned.
+        Ok(unsafe {
+            let len = CFDataGetLength(found.0) as usize;
+            if len == 0 {
+                Vec::new()
+            } else {
+                std::slice::from_raw_parts(CFDataGetBytePtr(found.0), len).to_vec()
+            }
+        })
+    }
+
+    fn add_guarded(&self, item: Item, guard: &Guard, bytes: &[u8]) -> Result<(), i32> {
+        let value = data(bytes);
+        let control = access_control(guard)?;
+        // SAFETY: the framework's constants are immutable statics.
+        let attributes = Self::query(item, unsafe {
+            &[
+                (kSecValueData, value.0),
+                (kSecAttrAccessControl, control.0),
+                context(guard),
+            ]
+        });
+        // SAFETY: `attributes` is a live dictionary and no result is asked for.
+        status(unsafe { SecItemAdd(attributes.0, std::ptr::null_mut()) })
+    }
+
+    fn update_guarded(&self, item: Item, guard: &Guard, bytes: &[u8]) -> Result<(), i32> {
+        let value = data(bytes);
+        let query = Self::query(item, &[context(guard)]);
+        // SAFETY: the framework's constant is an immutable static.
+        let change = dictionary(unsafe { &[(kSecValueData, value.0)] });
+        // SAFETY: both dictionaries are live.
+        status(unsafe { SecItemUpdate(query.0, change.0) })
+    }
+
+    fn delete_guarded(&self, item: Item, guard: &Guard) -> Result<(), i32> {
+        let query = Self::query(item, &[context(guard)]);
         // SAFETY: `query` is a live dictionary.
         status(unsafe { SecItemDelete(query.0) })
     }

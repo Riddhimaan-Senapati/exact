@@ -1521,7 +1521,7 @@ no explanation there.
 | Operation | Options | Result | Grants |
 |---|---|---|---|
 | `canAuthenticate` | none | `LocalAuthCapabilities` | `local-auth` |
-| `authenticate` | `reason: string` | `LocalAuthResult` | `local-auth` |
+| `authenticate` | `reason: string`, `secret?: string` | `LocalAuthResult` | `local-auth` |
 
 Call `authenticate` from a press. The system shows `reason`, which can take up
 to 256 bytes. If the person cannot use biometry, the system offers the device
@@ -1559,6 +1559,28 @@ systems do not say which one the person used, so it is absent there. A call
 fails if the reason is blank, no press started it or a prompt is already open.
 On iOS and Android, a prompt closes when the screen with the pressed button
 goes away. The call then has no answer, so nothing unlocks.
+
+On iOS, `secret` names a `secret.keep` name of `app.ts` that has a presence
+policy, such as `secret.keep vault.key biometry-current-set`. The prompt then
+checks that name's policy, so a `biometry-current-set` name does not accept the
+passcode. When the person passes, the next `exact:secrets` call on the name,
+within 10 seconds, can use the unlock once. Send that call from the mutation's
+`then` action. An unlock that no call uses, or whose screen goes away, ends
+unused. A name without such a policy fails the call. Android and macOS refuse
+`secret`.
+
+```contract
+use authenticate, LocalAuthResult from "@exact/local-auth"
+component App:
+  mutation unlocked as shape LocalAuthResult then save
+  mutation saved as shape string
+  action unlock:
+    send unlocked = authenticate(reason="Save the vault key", secret="vault.key")
+  action save:
+    send saved = saveVaultKey()
+  view:
+    button "Save" press=unlock
+```
 
 `LocalAuthCapabilities` is
 `{ available: bool, biometry: string, biometryType?: string }`.

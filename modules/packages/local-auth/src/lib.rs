@@ -84,9 +84,10 @@ pub trait AuthEvaluator {
     ) -> Result<(), LocalAuthError>;
 }
 
-const SWIFT_SOURCES: [&str; 2] = [
+const SWIFT_SOURCES: [&str; 3] = [
     "swift/ExactLocalAuth.swift",
     "swift/LocalAuthProvider.swift",
+    "swift/SecretUnlocks.swift",
 ];
 
 fn adapter(target: Target, paths: &[&str]) -> BundleContribution {
@@ -330,15 +331,28 @@ pub fn schema() -> ModuleSchema {
                 slice: "core".into(),
                 affinity: ExecutionAffinity::Main,
                 sync_from_owner: false,
-                args: vec![FieldDecl {
-                    name: "reason".into(),
-                    ty: TypeRef::String {
-                        max_bytes: Some(256),
+                args: vec![
+                    FieldDecl {
+                        name: "reason".into(),
+                        ty: TypeRef::String {
+                            max_bytes: Some(256),
+                        },
+                        optional: false,
+                        doc: "Localized prompt message explaining why authentication is requested."
+                            .into(),
                     },
-                    optional: false,
-                    doc: "Localized prompt message explaining why authentication is requested."
-                        .into(),
-                }],
+                    FieldDecl {
+                        name: "secret".into(),
+                        ty: TypeRef::String {
+                            max_bytes: Some(64),
+                        },
+                        optional: true,
+                        doc: "A `secret.keep` name with a presence policy. The prompt checks that \
+                              name's policy, and on success the next `exact:secrets` operation on \
+                              it, within a few seconds, may use the unlock once (iOS only)."
+                            .into(),
+                    },
+                ],
                 result: TypeRef::Named {
                     name: "LocalAuthResult".into(),
                 },

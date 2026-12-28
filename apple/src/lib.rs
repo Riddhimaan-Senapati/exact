@@ -1385,6 +1385,8 @@ pub mod ibex_carrier;
 pub mod kept_secrets;
 #[cfg(any(exact_mac_store, exact_live_queries, feature = "ibex-carrier"))]
 pub mod mac_calls;
+#[cfg(not(exact_core_no_std))]
+pub mod secret_unlocks;
 #[cfg(any(test, feature = "share-handler"))]
 mod share_handler;
 #[cfg(all(feature = "tier2-text", exact_core_product, exact_tier2_text))]

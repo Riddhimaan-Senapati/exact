@@ -43,6 +43,14 @@
             "kind": "string",
             "max_bytes": 256
           }
+        },
+        "secret": {
+          "optional": true,
+          "type": "option<string>",
+          "wire": {
+            "kind": "string",
+            "max_bytes": 64
+          }
         }
       },
       "result": {
@@ -118,11 +126,13 @@
         ],
         "ios": [
           "swift/ExactLocalAuth.swift",
-          "swift/LocalAuthProvider.swift"
+          "swift/LocalAuthProvider.swift",
+          "swift/SecretUnlocks.swift"
         ],
         "macos": [
           "swift/ExactLocalAuth.swift",
-          "swift/LocalAuthProvider.swift"
+          "swift/LocalAuthProvider.swift",
+          "swift/SecretUnlocks.swift"
         ]
       },
       "androidPermissions": [

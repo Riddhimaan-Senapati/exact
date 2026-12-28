@@ -3,7 +3,7 @@ import ExactModules
 
 /// Answers an app's calls from one session.
 final class ExactLocalAuthModule: ExactModule {
-  private let session = ExactLocalAuthSession()
+  private let session = ExactLocalAuthSession(unlocks: KeptSecretUnlocks())
 
   func canAuthenticate(
     context call: CallContext, args: ExactLocalAuth_CanAuthenticateArgs
