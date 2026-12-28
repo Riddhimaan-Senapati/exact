@@ -781,6 +781,10 @@ impl SourceMap {
         let (full, map) = self.unpruned().map_or((plan, self), |(p, m)| (p, m));
         let sites = &map.sites;
         let mut errors = image_refusals(full, target, Some(map));
+        errors.extend(
+            self.admitted_manifest()
+                .and_then(|(m, _)| m.password_refusal(target)),
+        );
         errors.extend(crate::dials::refusals(full, target, Some(map)));
         errors.extend(crate::module_targets::reminder_refusal(full, target));
         check_layout_and_press(full, target, Some(map), &mut errors);

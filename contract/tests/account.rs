@@ -1260,7 +1260,8 @@ fn a_password_sign_in_is_admitted_on_linux_and_refused_by_name_elsewhere() {
     let mut service = manifest.clone();
     let request = json!({"format": "json", "headers": {"apikey": "k"}, "subjectField": "user.id"});
     service["auth"]["tokenRequest"] = request.clone();
-    let service = App::new("password-service", SOURCE, Some(&service.to_string()));
+    let screen = "component App:\n  view:\n    text \"Account\"\n";
+    let service = App::new("password-service", screen, Some(&service.to_string()));
     let read_service = Manifest::read(&service.0).unwrap();
     assert_eq!(
         read_service.auth().unwrap().unwrap().token_request,
@@ -1275,16 +1276,14 @@ fn a_password_sign_in_is_admitted_on_linux_and_refused_by_name_elsewhere() {
     assert!(browser.auth().unwrap_err().contains("auth.tokenRequest"));
 
     let compiled = compile_path_collection_mapped(&app.source()).unwrap();
-    let plan = CollectionPlan::decode_with_account(
-        &compiled.envelope,
-        Admission::Open,
-        CollectionPlan::decode,
-    )
-    .unwrap();
-    let check = |target| {
-        contract::check_plan_target(plan.plan(), target, Some(&compiled.map), &app.source())
-    };
+    let plan = compiled.plan.plan();
+    let check =
+        |target| contract::check_plan_target(plan, target, Some(&compiled.map), &app.source());
     check("linux").unwrap();
+    let mut session = contract::CompileSession::new();
+    let mut preflight =
+        |target| session.check_target(&service.source(), Some(target), &mut Default::default());
+    assert!(preflight("linux").is_ok());
     for target in [
         "ios", "macos", "android", "windows", "tvos", "watchos", "web",
     ] {
@@ -1295,6 +1294,10 @@ fn a_password_sign_in_is_admitted_on_linux_and_refused_by_name_elsewhere() {
         }
         let native = read.auth_on(target);
         assert_eq!(native.is_err(), target != "web", "{target}");
+        if !matches!(target, "web" | "watchos") {
+            let checked = preflight(target).err().expect("check accepted password");
+            assert_eq!(checked[0].message, errors[0].message, "{target}");
+        }
     }
 
     for (key, value) in [
