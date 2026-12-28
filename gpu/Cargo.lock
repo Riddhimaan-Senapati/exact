@@ -327,6 +327,7 @@ dependencies = [
  "pollster",
  "raw-window-handle",
  "rustix",
+ "windows-sys",
 ]
 
 [[package]]

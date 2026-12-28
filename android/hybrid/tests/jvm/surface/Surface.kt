@@ -59,6 +59,7 @@ class ExactAppSurface(activity: Activity, name: String, listener: Listener, priv
 
     fun setArgs(args: ByteArray) = note("args ${String(args)}")
 
+    val edits = ArrayList<String>()
     fun setRenderScale(scale: Float) = note("scale $scale")
 
     val events = ArrayList<String>()
@@ -87,4 +88,12 @@ class ExactAppSurface(activity: Activity, name: String, listener: Listener, priv
         const val UNCLAIMED = 4
         val opened = ArrayList<ExactAppSurface>()
     }
+}
+
+object ExactSurfaceText {
+    @JvmStatic fun text(target: ExactAppSurface, text: String, from: Int, to: Int) =
+        target.edits.add(if (from == -1 && to == -1) text else "[$from,$to]$text")
+
+    @JvmStatic fun delete(target: ExactAppSurface, before: Int, after: Int, points: Boolean) =
+        target.edits.add("delete $before $after $points")
 }

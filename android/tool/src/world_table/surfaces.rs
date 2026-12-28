@@ -154,7 +154,10 @@ pub(crate) fn check(workspace: Option<&Path>, app: &Path, plan: &Plan) -> Result
 /// Every canvas that the library draws, once the plan's canvases agree with `app.json`.
 pub(crate) fn admit(app: &serde_json::Value, plan: &Plan) -> Result<Rows> {
     let rows = drawn(app, Some(plan))?;
-    if let Some(why) = shared::canvas_refusals(plan, &rows).into_iter().next() {
+    let mut known = rows.clone();
+    let games = app["worlds"].as_object().into_iter().flatten();
+    known.extend(games.filter_map(|(name, row)| Some((name.clone(), row.as_str()?.into()))));
+    if let Some(why) = shared::canvas_refusals(plan, &known).into_iter().next() {
         return Err(why);
     }
     if !rows.is_empty() {
