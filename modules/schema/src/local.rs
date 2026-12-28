@@ -14,6 +14,11 @@ pub mod browser;
 pub mod clipboard;
 #[path = "../../packages/contacts/src/identity.rs"]
 pub mod contacts;
+pub mod photos {
+    pub const PACKAGE_ID: &str = "@exact/photos";
+    pub const PICKER: &str = "picker";
+    pub const PICK: &str = "pickMedia";
+}
 #[path = "../../packages/device/src/identity.rs"]
 pub mod device;
 #[path = "../../packages/local-auth/src/identity.rs"]
@@ -839,6 +844,7 @@ pub fn provider_interface(id: &str) -> &str {
             | location::PACKAGE_ID
             | dictionary::PACKAGE_ID
             | passkeys::PACKAGE_ID
+            | photos::PACKAGE_ID
             | scanner::PACKAGE_ID
             | translation::PACKAGE_ID),
         ) => name,
@@ -954,6 +960,7 @@ pub fn links_call(package: &str, slice: &str, declared: &str, target: &str) -> b
         (local_network::PACKAGE_ID, local_network::CORE, _) => {
             matches!(target, "ios" | "macos" | "android" | "linux")
         }
+        (photos::PACKAGE_ID, photos::PICKER, photos::PICK) => target == "android",
         (contacts::PACKAGE_ID, contacts::CORE, contacts::SELECT)
         | (location::PACKAGE_ID, location::CORE, location::POSITION | location::PERMISSION) => {
             matches!(target, "ios" | "android")
@@ -1134,6 +1141,20 @@ pub fn clipboard_provider(
         }
     }
     Ok(schema)
+}
+
+pub fn photos_provider(
+    plan: &exact_plan::Plan,
+    id: &str,
+    schema: ModuleSchema,
+) -> Result<ModuleSchema, String> {
+    linked_slice(
+        plan,
+        id,
+        schema,
+        &[(photos::PICKER, &[photos::PICK])],
+        include_bytes!("../../registry/declarations/photos.json"),
+    )
 }
 
 pub fn contacts_provider(

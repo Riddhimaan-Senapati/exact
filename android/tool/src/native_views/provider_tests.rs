@@ -469,3 +469,47 @@ fn a_module_starts_with_the_app_only_when_both_ask_for_it() {
     write("modules/reporter/rust/lib.rs", "pub struct Provider;\n");
     refused("rust", "needs a provider written in Kotlin");
 }
+
+fn stage_photo_pick(root: &std::path::Path) -> std::path::PathBuf {
+    let app = root.join("picker");
+    std::fs::create_dir(&app).unwrap();
+    std::fs::write(
+        app.join("app.json"),
+        r#"{"app":{"id":"dev.example.picker","name":"Picker"},"packages":["@exact/photos"]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("app.contract"),
+        include_str!("../../../../modules/packages/photos/tests/picker.contract"),
+    )
+    .unwrap();
+    let out = root.join("out");
+    stage_package(&app, &out);
+    out
+}
+
+#[test]
+fn a_photo_pick_needs_no_camera_or_library_permission() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = stage_photo_pick(dir.path());
+    let manifest = std::fs::read_to_string(out.join("AndroidManifest.xml")).unwrap();
+    for permission in ["CAMERA", "READ_MEDIA", "READ_EXTERNAL_STORAGE"] {
+        assert!(!manifest.contains(permission), "{manifest}");
+    }
+    let calls = std::fs::read_to_string(out.join("calls.kt")).unwrap();
+    assert!(
+        calls.contains(r#""local/@exact/photos/pickMedia" -> setOf<String>()"#),
+        "{calls}"
+    );
+    assert!(out.join("PickMedia.kt").is_file());
+}
+
+#[test]
+#[ignore = "requires the Android SDK, Kotlin and Java 17 or newer"]
+fn a_photo_pick_through_generated_calls() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = stage_photo_pick(dir.path());
+    let doubles = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules/packages/photos/tests/android");
+    super::run_staged(&out, "exact.android.PhotoTestKt", &[doubles]);
+}

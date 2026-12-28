@@ -2634,10 +2634,16 @@ Before Android 14, `isSupported` answers false and `create` and `get` answer
 
 ### `@exact/photos`
 
-On the web, use `pickMedia` to let the user choose photos and videos.
-The browser picker returns only the selected files. `exact check web`
-refuses `queryLibrary` even with the `photos.library` grant. The five
-native targets refuse both calls.
+On Android, `pickMedia` lets a person choose one existing image without
+camera or library access. The system photo picker opens on devices that
+have it. Older devices open a gallery. The single result has `kind`
+`"image"`. Its `id` is a temporary `content://` URI. To keep the photo,
+pass the URI to an Android module and copy the bytes with
+`ContentResolver.openInputStream` while the app has access.
+
+On the web, the picker accepts photos and videos. Both hosts refuse
+`queryLibrary` even with the `photos.library` grant. Other hosts refuse
+both calls.
 
 | Operation | Options | Result | Grants |
 |---|---|---|---|

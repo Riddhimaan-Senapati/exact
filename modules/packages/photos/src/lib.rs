@@ -13,7 +13,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeSet;
 
-pub const PACKAGE_ID: &str = "@exact/photos";
+pub use exact_module_schema::local::photos::PACKAGE_ID;
+pub const ANDROID_SOURCE: &str = include_str!("../android/calls/PickMedia.kt");
+pub const KOTLIN_PACKAGE: &str = "exact.modules.exact_photos";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -262,7 +264,7 @@ pub fn schema() -> ModuleSchema {
         }],
         operations: vec![
             OperationDecl {
-                name: "pickMedia".into(),
+                name: local::photos::PICK.into(),
                 slice: "picker".into(),
                 affinity: ExecutionAffinity::Main,
                 sync_from_owner: false,
