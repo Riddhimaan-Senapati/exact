@@ -20,6 +20,8 @@ pub(super) fn refuse_close(plan: &Plan) -> Result<(), String> {
     Ok(())
 }
 
+pub(super) const BEFORE_UNLOAD_REFUSAL: &str = "This Linux window does not send `beforeunload`. An app has none with a collection, an account, reminders, live activities, signed updates, server regions or a game. Remove the handler from its Linux entry.";
+
 pub(super) const POINTER_REFUSAL: &str = "This Linux window sends no pointer events. An app has none with Rust modules or queries, live activities, signed updates, server regions or a game. Remove `pointerdown`, `pointermove`, `pointerup` and `pointercancel` from its Linux entry. Use `press` for a tap.";
 
 /// Whether an element handles a pointer event.
@@ -346,6 +348,34 @@ impl Provider {
                 | Self::MotionWindow(MotionWindow::ScriptHttp)
                 | Self::DataTransfer(DataWindow::ScriptHttp)
         )
+    }
+
+    /// Whether a window of this presenter sends `beforeunload`.
+    pub(super) fn before_unload(self) -> bool {
+        match self.base() {
+            #[cfg(feature = "script")]
+            Self::Script | Self::Documents => true,
+            #[cfg(feature = "wall-clock")]
+            Self::TimedFacts => true,
+            #[cfg(feature = "facts")]
+            Self::Facts => true,
+            #[cfg(feature = "queries")]
+            Self::Queries => true,
+            #[cfg(feature = "query-clock")]
+            Self::TimedQueries => true,
+            base => matches!(
+                base,
+                Self::Plain
+                    | Self::Commands
+                    | Self::Motion
+                    | Self::Local
+                    | Self::LocalCommands
+                    | Self::Reads
+                    | Self::ReadsCommands
+                    | Self::Sends
+                    | Self::SendsCommands
+            ),
+        }
     }
 
     pub fn base(self) -> Self {

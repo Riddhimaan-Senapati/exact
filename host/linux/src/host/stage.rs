@@ -103,7 +103,11 @@ impl<
     pub(crate) fn request_desktop_close(&mut self) -> Result<(), String> {
         if self.request_close()? {
             self.closed = true;
+            return Ok(());
         }
+        // The app may need an answer in a window that a status item hides.
+        #[cfg(feature = "kept-window")]
+        self.asked_window.get_or_insert(true);
         Ok(())
     }
 

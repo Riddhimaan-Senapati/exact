@@ -505,6 +505,57 @@ fn seeded_a_status_item_keeps_the_app_without_its_window() {
     with_panel(operate, run);
 }
 
+fn quit_guarded(context: &glib::MainContext) {
+    let mut panel = Panel::new(context);
+    panel.open();
+    panel.put_away();
+    panel.window(false);
+    panel.click("Quit");
+    // The app needs an answer, so its window comes back.
+    panel.window(true);
+    panel.until("the handler", |_| on_gtk(|w| says(w, "Asked 1")));
+    // The next close request hides the window again.
+    on_gtk(|w| w.close());
+    panel.window(false);
+    panel.click("Show");
+    panel.window(true);
+    panel.rest();
+    assert!(on_gtk(|w| says(w, "Asked 1")), "hiding asked the app");
+    press("Leave");
+}
+
+#[test]
+#[ignore = "requires a GTK display and a session bus"]
+fn seeded_quit_in_a_status_item_asks_before_unload() {
+    let source = r#"component App:
+  state asked = 0
+  action before:
+    asked = asked + 1
+    preventDefault()
+  action show:
+    focus()
+  action away:
+    hideWindow()
+  action leave:
+    close()
+  view:
+    column beforeunload=before:
+      button -exact-menu="status" aria-label="Sessions" popovertarget="tools":
+        image "symbol:star-fill" width=16 height=16
+      column id="tools" popover="auto" role="menu":
+        button "Show" press=show popovertarget="tools" popovertargetaction="hide"
+      text `Asked ${asked}`
+      button "Hide" press=away
+      button "Leave" press=leave
+"#;
+    let plan = contract::compile(source).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let app = api::describe(root.path(), &plan, false).unwrap();
+    with_panel(quit_guarded, || {
+        windows::run::<false, _>(app, plan, LaunchUrl::default(), false, |_| Ok(())).unwrap();
+    });
+}
+
 #[test]
 fn seeded_the_page_leaves_a_status_item_to_the_panel() {
     let plan = contract::compile(APP).unwrap();

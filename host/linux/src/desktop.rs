@@ -925,8 +925,11 @@ async fn session(
     #[cfg(feature = "tray")]
     let tray = options.tray.map(|spec| {
         let close = close.clone();
+        let (asks, tx) = (options.before_unload.clone(), input.clone());
         let quit: Box<dyn Fn()> = Box::new(move || {
-            let _ = close.unbounded_send(Ok(()));
+            if !asks.get() || tx.send(Action::RequestClose).is_err() {
+                let _ = close.unbounded_send(Ok(()));
+            }
         });
         #[cfg(feature = "commands")]
         let quit = port.as_ref().map_or(quit, |port| Box::new(port.quit()));
@@ -941,14 +944,11 @@ async fn session(
     });
     // A pending kinetic scroll can still ask for its frame clock in the
     // same main-loop iteration. Keep the window mapped until the loop exits.
-    let before_unload = options.before_unload;
-    let close_input = input.clone();
-    let close_ground = ground.clone();
+    let asks = options.before_unload.clone();
+    let (page, tx) = (ground.downgrade(), input.clone());
     window.connect_close_request(move |_| {
-        if !before_unload
-            || !close_ground.imp().first.get()
-            || close_input.send(Action::RequestClose).is_err()
-        {
+        let shown = page.upgrade().is_some_and(|page| page.imp().first.get());
+        if !(asks.get() && shown && tx.send(Action::RequestClose).is_ok()) {
             let _ = close.unbounded_send(Ok(()));
         }
         glib::Propagation::Stop
@@ -1140,7 +1140,7 @@ async fn session(
                     }
                 }
                 let _ = receipt_tx.send(Action::Presented(receipt));
-                if dev && !clock.first.replace(true) {
+                if !clock.first.replace(true) && dev {
                     println!("ready")
                 }
             }
@@ -1208,9 +1208,7 @@ async fn session(
             if let Some(tray) = &state.tray {
                 tray.release();
             }
-            if before_unload {
-                break Ok(());
-            }
+            options.before_unload.set(false);
             window.close();
             continue;
         }

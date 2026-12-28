@@ -195,7 +195,7 @@ pub fn run_providers(
         surfaces: surface::App::new(&app),
         views,
         editors,
-        before_unload: api::before_unload(&plan),
+        before_unload: Rc::new(Cell::new(api::before_unload(&plan))),
         entry,
         dev,
         hint_delays: app.hint_delays,

@@ -184,9 +184,7 @@ pub fn reads_page(plan: &Plan) -> bool {
 }
 
 pub fn before_unload(plan: &Plan) -> bool {
-    plan.handlers
-        .iter()
-        .any(|handler| handler.event == exact_plan::EventKind::Beforeunload)
+    exact_core_plan::native_tables::root_before_unload(plan) != Ok(false)
 }
 
 /// Whether a command only changes the colours of its window, so that a window without other
@@ -473,23 +471,13 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
     #[cfg(feature = "transfers")]
     app.images.photos.check(p)?;
     let presenter = app.provider(p);
-    if before_unload(p) {
-        let ordinary = matches!(
-            presenter.base(),
-            Provider::Plain
-                | Provider::Commands
-                | Provider::Reads
-                | Provider::ReadsCommands
-                | Provider::Sends
-                | Provider::SendsCommands
-                | Provider::Local
-                | Provider::LocalCommands
-        );
+    if exact_core_plan::native_tables::root_before_unload(p).map_err(|e| format!("Linux {e}"))? {
+        let ordinary = presenter.before_unload();
         #[cfg(feature = "providers")]
         let ordinary = ordinary
             || matches!(&app.payload, Some(Payload::Providers(data)) if data.collection.is_none() && !providers::reminders(p));
         if !ordinary {
-            return Err("Linux beforeunload needs an ordinary desktop window. Remove the handler from this presenter.".into());
+            return Err(presenter::BEFORE_UNLOAD_REFUSAL.into());
         }
     }
     streams::admit(app, presenter)?;

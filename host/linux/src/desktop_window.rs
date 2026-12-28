@@ -52,7 +52,9 @@ struct Options {
     gesture: Option<gesture::Attach>,
     motion: Option<fn(&Window) -> Box<dyn motion::Play>>,
     reorder: bool,
-    before_unload: bool,
+    /// Whether a close request asks the app first. A close that the app or the host decided
+    /// clears it.
+    before_unload: Rc<Cell<bool>>,
     drain_on_close: bool,
     #[cfg(feature = "event-streams")]
     streams: String,
@@ -129,7 +131,7 @@ impl Options {
             #[cfg(feature = "commands")]
             slider: exact_core_plan::needs_slider(plan),
             drain_on_close: cfg!(feature = "local") && app.binding.is_some(),
-            before_unload: api::before_unload(plan),
+            before_unload: Rc::new(Cell::new(api::before_unload(plan))),
             #[cfg(feature = "commands")]
             commands: (provider.base() == api::Provider::Commands || provider.data_commands())
                 .then(|| commands::Policy::read(plan)),
@@ -146,7 +148,7 @@ fn window(
     #[cfg(feature = "wayland-desktop")]
     if options.direct_id.is_some()
         && options.gesture.is_none()
-        && !options.before_unload
+        && !options.before_unload.get()
         && direct::requested(options.dev)
     {
         if let Some(display) = wayland_client::Connection::connect_to_env()

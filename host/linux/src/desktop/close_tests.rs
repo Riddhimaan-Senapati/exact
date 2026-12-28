@@ -66,7 +66,7 @@ const GUARD: &str = r#"component App:
 "#;
 
 #[test]
-fn before_unload_can_keep_the_window_until_an_action_closes_it() {
+fn seeded_before_unload_can_keep_the_window_until_an_action_closes_it() {
     let root = tempfile::tempdir().unwrap();
     let plan = contract::compile(GUARD).unwrap();
     let images = api::describe(root.path(), &plan, false).unwrap().images;
@@ -101,6 +101,36 @@ fn before_unload_can_keep_the_window_until_an_action_closes_it() {
     wait_for(&input, &mut pages, |f| f.closes);
     input.send(Action::End).unwrap();
     worker.join().unwrap().unwrap();
+}
+
+#[test]
+fn seeded_before_unload_needs_one_listener_on_a_permanent_root() {
+    let root = tempfile::tempdir().unwrap();
+    let admit = |source: &str| {
+        let plan = contract::compile(source).unwrap();
+        api::describe(root.path(), &plan, false).map(drop)
+    };
+    admit(GUARD).unwrap();
+    let child = GUARD.replace(" press=finish", " press=finish beforeunload=before");
+    let nested = child.replace("column beforeunload=before:", "column:");
+    for source in [child, nested] {
+        assert_ne!(source, GUARD);
+        let refusal = admit(&source).unwrap_err();
+        assert!(refusal.contains("one beforeunload listener"), "{refusal}");
+    }
+    let collection = GUARD.replace(
+        "component App:",
+        "type Note = { id: string }\ncollection notes: Note key id origin:\n  order (id)\ncomponent App:",
+    );
+    let refusal = admit(&collection).unwrap_err();
+    assert!(refusal.contains("a collection"), "{refusal}");
+    #[cfg(feature = "script")]
+    {
+        let code = "export function count(text) { return text.length; }";
+        let code = exact_js_ibex_compile::compile_module("app.ts", code).unwrap();
+        let plan = contract::compile(GUARD).unwrap();
+        api::script::describe(root.path(), &plan, false, code.bytes).unwrap();
+    }
 }
 
 #[test]
@@ -160,17 +190,122 @@ mod window_tests {
         button.downcast::<Button>().unwrap().emit_clicked();
     }
 
+    /// Run `hand` beside the app, which must not end before `hand` sets the flag.
+    fn held(
+        name: &str,
+        source: &str,
+        hand: impl FnOnce(Rc<Cell<bool>>) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>,
+        run: impl FnOnce(api::App, exact_plan::Plan) -> Result<(), String>,
+    ) {
+        let kept = Rc::new(Cell::new(false));
+        in_app(
+            &format!("close_tests::window_tests::{name}"),
+            contract::compile(source).unwrap(),
+            hand(kept.clone()),
+            |app, plan| {
+                run(app, plan)?;
+                assert!(kept.get(), "the window closed without asking its app");
+                Ok(())
+            },
+        );
+    }
+
+    async fn use_guard(kept: Rc<Cell<bool>>) {
+        until("initial window", || showing("Idle").len() == 1).await;
+        // The window asks its app from the first frame that it shows.
+        let window = showing("Idle").remove(0);
+        let clock = window.frame_clock().unwrap();
+        let (painted, mut after) = unbounded();
+        clock.connect_after_paint(move |_| drop(painted.unbounded_send(())));
+        window.queue_draw();
+        after.next().await;
+        window.close();
+        until("the handler", || showing("Finish saving").len() == 1).await;
+        kept.set(true);
+        press("Finish saving", "Finish saving").await;
+        glib::timeout_future(Duration::from_secs(10)).await;
+        panic!("close() did not end the app");
+    }
+
     #[test]
     #[ignore = "requires a GTK display"]
-    fn before_unload_defers_a_gtk_close_request() {
-        in_window(
-            "close_tests::window_tests::before_unload_defers_a_gtk_close_request",
-            contract::compile(GUARD).unwrap(),
-            async {
-                until("initial window", || showing("Idle").len() == 1).await;
-                showing("Idle")[0].close();
-                press("Finish saving", "Finish saving").await;
-                until("window closed", || showing("Finish saving").is_empty()).await;
+    fn seeded_before_unload_keeps_an_app_of_one_window() {
+        held(
+            "seeded_before_unload_keeps_an_app_of_one_window",
+            GUARD,
+            |kept| Box::pin(use_guard(kept)),
+            |app, plan| {
+                start::show::<false, ()>(app, plan, LaunchUrl::default(), false, |_| Ok(()))
+            },
+        );
+    }
+
+    #[cfg(feature = "facts")]
+    #[test]
+    #[ignore = "requires a GTK display"]
+    fn seeded_before_unload_keeps_the_window_of_an_app_with_queries() {
+        held(
+            "seeded_before_unload_keeps_the_window_of_an_app_with_queries",
+            GUARD,
+            |kept| Box::pin(use_guard(kept)),
+            |app, plan| {
+                let catalogue = vector::decode(&app)?;
+                facts::resource_window(app, plan, LaunchUrl::default(), false, catalogue, ())
+            },
+        );
+    }
+
+    async fn use_guarded_windows(kept: Rc<Cell<bool>>) {
+        press("Page /", "Open").await;
+        until("two windows", || showing("Leave").len() == 2).await;
+        until("the note", || showing("Asked 0").len() == 2).await;
+        glib::timeout_future(Duration::from_millis(500)).await;
+        showing("Page /note/1")[0].close();
+        until("the handler", || showing("Asked 1").len() == 1).await;
+        // A window that stays open still takes a request for its note.
+        press("Page /", "Open").await;
+        glib::timeout_future(Duration::from_millis(500)).await;
+        assert_eq!(
+            showing("Leave").len(),
+            2,
+            "the request opened another window"
+        );
+        press("Page /note/1", "Leave").await;
+        until("one window", || showing("Leave").len() == 1).await;
+        kept.set(true);
+        press("Page /", "Leave").await;
+        glib::timeout_future(Duration::from_secs(10)).await;
+        panic!("close() did not end the app");
+    }
+
+    #[test]
+    #[ignore = "requires a GTK display"]
+    fn seeded_before_unload_keeps_one_of_several_windows() {
+        let source = r#"routes nav:
+  home "/"
+  note "/note/:id"
+component App:
+  state asked = 0
+  action before:
+    asked = asked + 1
+    preventDefault()
+  action open:
+    openWindow(path("note", "1"), reuse=true)
+  action leave:
+    close()
+  view:
+    column beforeunload=before:
+      text `Page ${top(nav).url}`
+      text `Asked ${asked}`
+      button "Open" press=open
+      button "Leave" press=leave
+"#;
+        held(
+            "seeded_before_unload_keeps_one_of_several_windows",
+            source,
+            |kept| Box::pin(use_guarded_windows(kept)),
+            |app, plan| {
+                windows::run::<false, _>(app, plan, LaunchUrl::default(), false, |_| Ok(()))
             },
         );
     }
