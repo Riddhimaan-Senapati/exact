@@ -5,6 +5,7 @@ use crate::Refusal;
 pub struct Arg {
     pub name: &'static str,
     kind: Kind,
+    loose: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -18,18 +19,21 @@ impl Arg {
         Self {
             name,
             kind: Kind::Number,
+            loose: false,
         }
     }
     pub const fn string(name: &'static str) -> Self {
         Self {
             name,
             kind: Kind::String,
+            loose: false,
         }
     }
     pub const fn boolean(name: &'static str) -> Self {
         Self {
             name,
             kind: Kind::Boolean,
+            loose: false,
         }
     }
     /// A list of numbers, which only a shader canvas takes (LLP 1181).
@@ -38,7 +42,15 @@ impl Arg {
         Self {
             name,
             kind: Kind::List,
+            loose: false,
         }
+    }
+    /// Leaves the argument out of [`Args`] while a canvas passes another type, so that the surface
+    /// says so itself. A build still refuses a type that it knows to be wrong.
+    #[doc(hidden)]
+    pub const fn loose(mut self) -> Self {
+        self.loose = true;
+        self
     }
     fn kind(&self) -> &'static str {
         match self.kind {
@@ -120,14 +132,18 @@ impl Args {
         }
         let text = |bytes| std::str::from_utf8(bytes).unwrap_or_default();
         let (rows, _) = fields.as_chunks::<3>();
-        check(
-            surface,
-            declared,
-            rows.iter().map(|[name, kind, _]| (text(name), text(kind))),
-        )?;
+        let loose = |name| declared.iter().any(|arg| arg.loose && arg.name == name);
+        let passed = rows.iter().map(|[name, kind, _]| {
+            let name = text(name);
+            (name, if loose(name) { "" } else { text(kind) })
+        });
+        check(surface, declared, passed)?;
         let mut args = Self::default();
         for arg in declared {
             let value = rows.iter().find(|row| text(row[0]) == arg.name);
+            if value.is_some_and(|row| text(row[1]) != arg.kind()) {
+                continue;
+            }
             let value = value.map_or(&[][..], |row| row[2]);
             args = match arg.kind {
                 Kind::Number => {

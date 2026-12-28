@@ -17,6 +17,9 @@ public final class ExactAppSurface extends ExactWorldSurface implements TextureV
     private float renderScale = 1;
     private int viewWidth;
     private int viewHeight;
+    /** The buffer size that the renderer last took, or 0. */
+    private int bufferWidth;
+    private int bufferHeight;
 
     /** Draws this many pixels for each pixel of the view, on each axis. */
     public void setRenderScale(float scale) {
@@ -32,14 +35,21 @@ public final class ExactAppSurface extends ExactWorldSurface implements TextureV
     private void resize() {
         int w = Math.max(1, Math.round(viewWidth * renderScale));
         int h = Math.max(1, Math.round(viewHeight * renderScale));
+        // The renderer compares its size with the buffer's, so the buffer changes first.
         source.setDefaultBufferSize(w, h);
-        windowChanged(source, PixelFormat.RGBA_8888, w, h);
+        if (windowChanged(source, PixelFormat.RGBA_8888, w, h)) {
+            bufferWidth = w;
+            bufferHeight = h;
+        } else if (bufferWidth != 0) {
+            source.setDefaultBufferSize(bufferWidth, bufferHeight);
+        }
     }
 
     @Override public void onSurfaceTextureAvailable(SurfaceTexture texture, int width, int height) {
         if (window != null) onSurfaceTextureDestroyed(source);
         window = new Surface(texture);
         source = texture;
+        bufferWidth = 0;
         windowCreated(texture, window);
         onSurfaceTextureSizeChanged(texture, width, height);
     }

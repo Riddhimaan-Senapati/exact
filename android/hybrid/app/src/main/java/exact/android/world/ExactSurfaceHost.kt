@@ -58,13 +58,14 @@ internal class ShaderView(args: ByteArray) {
         fun field() = ByteArray(buffer.int).also(buffer::get)
         while (buffer.hasRemaining()) {
             val name = String(field(), Charsets.UTF_8)
-            field()
+            val kind = String(field(), Charsets.UTF_8)
             val value = field()
             if (name == "alphaMode") premultiplied = String(value, Charsets.UTF_8) == "premultiplied"
-            if (name != "renderScale" || value.size != 8) continue
+            if (name != "renderScale" || kind != "number") continue
             // The shader reports a scale that is out of range, and the last good one stays.
-            renderScale = ByteBuffer.wrap(value).order(ByteOrder.LITTLE_ENDIAN).double.toFloat()
-                .takeIf { it > 0f && it <= 1f }
+            // A surface has at most 8192 pixels on a side, so a smaller scale draws one pixel too.
+            renderScale = ByteBuffer.wrap(value).order(ByteOrder.LITTLE_ENDIAN).double
+                .takeIf { it > 0.0 && it <= 1.0 }?.toFloat()?.coerceAtLeast(1f / 8192)
         }
     }
 }
@@ -374,7 +375,7 @@ internal class ExactWorldHost {
 
             // The surface has shown its first picture.
             override fun onReady() {
-                if (next !in mounted) return
+                if (next !in mounted || next.ending) return
                 next.view.ready = true
                 early?.let { record(row.name, it) }
                 early = null

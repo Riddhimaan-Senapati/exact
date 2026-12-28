@@ -560,10 +560,12 @@ class SurfaceHostTest {
         shows(shader(4, "renderScale" to 0.5, "alphaMode" to "premultiplied"))
         expect(false, page.surfaces.single().texture.isOpaque)
         expect("scale 0.5", asked().first())
-        for (refused in listOf(0.0, 1.5, Double.NaN)) shows(shader(4, "renderScale" to refused))
+        for (refused in listOf(0.0, 1.5, 1.00000001, Double.NaN, "aaaaaa@?")) shows(shader(4, "renderScale" to refused))
         expect(emptyList<String>(), asked())
         shows(shader(4, "renderScale" to 1.0))
         expect(listOf("scale 1.0"), asked())
+        shows(shader(4, "renderScale" to 1e-60))
+        expect(listOf("scale ${1f / 8192}"), asked())
         shows(shader(4, "alphaMode" to "opaque", generation = 2))
         expect(true, page.surfaces.single().texture.isOpaque)
     }
@@ -615,6 +617,17 @@ class SurfaceHostTest {
         check(records.single().startsWith("$name {ready=false, error=At most 4"))
     }
 
+    fun aLatePictureLeavesTheFailure() {
+        shows(shader(4))
+        mounted().listener.onRecord("early")
+        activity.settle()
+        mounted().listener.onFailure("lost")
+        mounted().listener.onReady()
+        expect(false, page.surfaces.single().ready)
+        activity.settle()
+        expect(listOf("@exact/shader:fog {ready=false, error=lost}"), records)
+    }
+
     fun aShadersStateReachesThePageFromTheMainThread() {
         shows(shader(4))
         val name = "@exact/shader:fog"
@@ -658,6 +671,7 @@ fun main() {
     SurfaceHostTest().aShaderSaysHowItsViewDraws()
     SurfaceHostTest().aShaderHoldsItsTimeWithoutAnimations()
     SurfaceHostTest().aShaderTakesNoInputAndSaysWhyItStopped()
+    SurfaceHostTest().aLatePictureLeavesTheFailure()
     SurfaceHostTest().aShadersStateReachesThePageFromTheMainThread()
     println("SurfaceHostTest passed")
 }

@@ -209,6 +209,7 @@ impl<S: Shader> Surface for Canvas<S> {
     }
 
     fn device(&mut self, gpu: &mut Gpu<'_>) -> Result<(), Refusal> {
+        self.due = Duration::ZERO;
         if S::SIZE == 0 {
             return Ok(());
         }

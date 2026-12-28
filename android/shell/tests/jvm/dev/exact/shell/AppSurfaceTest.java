@@ -25,11 +25,15 @@ class ExactWorldSurface {
         holder = key;
         surface = next;
     }
-    void windowChanged(Object key, int format, int w, int h) {
+    boolean windowChanged(Object key, int format, int w, int h) {
         assert key == holder && format == PixelFormat.RGBA_8888;
+        // The renderer reads the size of the buffer once it has the new one.
+        assert ((SurfaceTexture) key).width == w && ((SurfaceTexture) key).height == h;
+        if (w > 8192 || h > 8192) return false;
         width = w;
         height = h;
         scale = density();
+        return true;
     }
     void windowDestroyed(Object key) {
         assert key == holder;
@@ -69,6 +73,11 @@ public final class AppSurfaceTest {
         assert app.width == 48 && app.height == 32 && b.width == 48 && b.height == 32 && app.scale == 1;
         app.onSurfaceTextureSizeChanged(b, 31, 1);
         assert app.width == 16 && app.height == 1 && b.width == 16;
+        // A refused size leaves the buffer and the renderer at the last one that both had.
+        app.onSurfaceTextureSizeChanged(b, 100, 20000);
+        assert app.width == 16 && app.height == 1 && b.width == 16 && b.height == 1;
+        app.setRenderScale(0.25f);
+        assert app.width == 25 && app.height == 5000 && b.width == 25 && b.height == 5000;
         assert app.onSurfaceTextureDestroyed(b);
         assert app.onSurfaceTextureDestroyed(b);
         assert app.surface.releases == 1 && app.holder == null;

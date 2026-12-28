@@ -21,6 +21,7 @@ pub(crate) fn declared(app: &serde_json::Value) -> Result<Rows> {
 fn drawn(app: &serde_json::Value, plan: Option<&Plan>) -> Result<Rows> {
     let mut rows = Rows::new();
     shared::declared(app, &mut rows)?;
+    let only = rows.is_empty();
     for (index, (name, _)) in plan.map(shaders).into_iter().flatten().enumerate() {
         rows.insert(name.into(), format!("{SHADERS}::Shader{index}"));
     }
@@ -28,9 +29,14 @@ fn drawn(app: &serde_json::Value, plan: Option<&Plan>) -> Result<Rows> {
         .as_object()
         .is_some_and(|rows| !rows.is_empty());
     if worlds && !rows.is_empty() {
-        return Err(BOTH.into());
+        let shader = rows.keys().next().filter(|_| only);
+        return Err(shader.map_or(BOTH.into(), |name| world_and_shader(name)));
     }
     Ok(rows)
+}
+
+pub(crate) fn world_and_shader(name: &str) -> String {
+    format!("Android draws a world or the shader canvas {name:?}, not both yet. Take \"worlds\" out of app.json, or remove the canvas.")
 }
 
 const BOTH: &str = "Android draws \"worlds\" or \"surfaces\", not both yet. Keep one of them in app.json, or build this app for iOS or macOS.";
@@ -64,9 +70,9 @@ pub fn only_shaders(app: &Path) -> Result<bool> {
     Ok(declared(&crate::hybrid_verify::app_config(app)?)?.is_empty())
 }
 
-/// Whether a canvas of the plan draws a shader.
-pub(crate) fn has_shaders(plan: &Plan) -> bool {
-    shader_canvases(plan).next().is_some()
+/// The name of the plan's first shader canvas.
+pub(crate) fn first_shader(plan: &Plan) -> Option<&str> {
+    Some(shader_canvases(plan).next()?.0)
 }
 
 /// Why the build refuses the shader canvases of the plan, each with its node.
@@ -317,7 +323,7 @@ fn write_shaders(
                     (_, Some(member)) if member.kind.starts_with("vec") => "list",
                     _ => "number",
                 };
-                format!("Arg::{kind}({name:?}), ")
+                format!("Arg::{kind}({name:?}).loose(), ")
             })
             .collect();
         let members: Vec<_> = (shader.members.iter())

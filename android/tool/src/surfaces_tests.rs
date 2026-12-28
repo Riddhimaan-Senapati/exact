@@ -1,6 +1,9 @@
 //! An app's own surfaces on Android (LLP 1009): what `app.json` may say, the crate of their
 //! library, and what the package holds.
-use crate::hybrid_verify::{jni, resolve_expectations, HybridExpectation, HybridVerifyOptions};
+use crate::hybrid_verify::{
+    jni, resolve_expectations, verify_hybrid_with, HybridExpectation, HybridVerifyOptions,
+};
+use crate::hybrid_verify_tests::{build_zip, minimal_dex, minimal_plan_bytes, MockTools};
 use crate::verify::Entry;
 use crate::world_table::surfaces;
 use crate::{check_manifests, stage_hybrid, workspace};
@@ -237,7 +240,7 @@ fn a_shader_canvas_has_a_type_of_its_own_in_the_library() {
     }
     let types = fs::read_to_string(table.join("exact_app_shaders/src/lib.rs")).unwrap();
     for part in [
-        "&[Arg::string(\"src\"), Arg::number(\"level\"), Arg::list(\"tint\"), Arg::number(\"maxFps\"), ];",
+        "&[Arg::string(\"src\").loose(), Arg::number(\"level\").loose(), Arg::list(\"tint\").loose(), Arg::number(\"maxFps\").loose(), ];",
         "&[pipeline(wgsl!(\"1/assets/fog.wgsl\"), \"fog\", true)];",
         "const SIZE: usize = 32;",
         "&[(\"time\", \"f32\", 0), (\"level\", \"f32\", 4), (\"tint\", \"vec3f\", 16)];",
@@ -264,7 +267,22 @@ fn a_shader_canvas_that_android_cannot_draw_is_refused() {
     assert_eq!(refusal(json!({}), TINTED), "");
     assert!(surfaces::only_shaders(shaded(json!({}), TINTED).0.path()).unwrap());
     let world = json!({"worlds": {"world": "exact-game-plant-life"}});
-    assert_eq!(refusal(world, TINTED), BOTH);
+    let why = surfaces::world_and_shader("@exact/shader:fog");
+    assert_eq!(refusal(world.clone(), TINTED), why);
+    let (dir, plan) = shaded(world, TINTED);
+    let table = dir.path().join("table");
+    let file = dir.path().join("app.plan");
+    let built = surfaces::generate(&workspace().unwrap(), dir.path(), &file, &table);
+    assert_eq!(built, Err(why.clone()));
+    let packed = build_zip(&[("assets/app.plan", &plan.encode(), 0)], true);
+    let options = HybridVerifyOptions {
+        app_dir: Some(dir.path().into()),
+        ..Default::default()
+    };
+    let expected = resolve_expectations(&options).unwrap();
+    let tools = MockTools::world(&expected.package, false);
+    let verified = verify_hybrid_with(&packed, &options, &expected, &tools);
+    assert_eq!(verified.unwrap_err(), why);
     let short = TINTED.replace("[1, 0, 0]", "[1, 0]");
     let why = "shader: `tint: vec3f` takes a list of 3 numbers";
     assert_eq!(refusal(json!({}), &short), why);
@@ -450,8 +468,6 @@ fn signed_updates_cannot_replace_a_surface_library() {
 
 #[test]
 fn a_surface_library_needs_the_base_view_in_the_dex() {
-    use crate::hybrid_verify::verify_hybrid_with;
-    use crate::hybrid_verify_tests::{build_zip, minimal_dex, minimal_plan_bytes, MockTools};
     let so = crate::tests::elf(crate::PAGE);
     let apk = build_zip(
         &[

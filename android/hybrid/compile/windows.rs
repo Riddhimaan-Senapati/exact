@@ -770,7 +770,7 @@ fn compile_for(
         return Err("The Windows Android builder requires a plain Contract app.".into());
     };
     map.select_native_scroll_views(&mut plan, "android", |_, _| ());
-    if crate::surfaces::has_shaders(&plan) {
+    if crate::surfaces::first_shader(&plan).is_some() {
         return Err(crate::NO_SURFACES.into());
     }
     let pack = pack.map(|root| {

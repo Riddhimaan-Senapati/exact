@@ -6,13 +6,13 @@ use std::time::Duration;
 struct Fog;
 impl Shader for Fog {
     const ARGS: &'static [Arg] = &[
-        Arg::string("src"),
-        Arg::number("playbackRate"),
-        Arg::number("maxFps"),
-        Arg::number("renderScale"),
-        Arg::number("level"),
-        Arg::number("count"),
-        Arg::list("tint"),
+        Arg::string("src").loose(),
+        Arg::number("playbackRate").loose(),
+        Arg::number("maxFps").loose(),
+        Arg::number("renderScale").loose(),
+        Arg::number("level").loose(),
+        Arg::number("count").loose(),
+        Arg::list("tint").loose(),
     ];
     const PIPELINES: &'static [Pipeline] = &[pipeline(wgsl!("fog.wgsl"), "fog", true)];
     const SIZE: usize = 48;
@@ -299,4 +299,56 @@ fn a_refused_argument_keeps_the_last_good_value_and_names_itself() {
         stage.record().as_deref(),
         Some(r#"{"ready":true,"error":""}"#)
     );
+}
+
+#[test]
+fn an_argument_of_another_type_is_named_and_the_others_arrive() {
+    let wire = |level: (&str, &[u8])| {
+        let one = 1.0f64.to_le_bytes();
+        let tint = [0.1f64, 0.2, 0.3].map(f64::to_le_bytes).concat();
+        let rows: [(&str, &str, &[u8]); 7] = [
+            ("src", "string", b"assets/fog.wgsl"),
+            ("playbackRate", "number", &one),
+            ("maxFps", "number", &one),
+            ("renderScale", "number", &one),
+            ("level", level.0, level.1),
+            ("count", "number", &one),
+            ("tint", "list", &tint),
+        ];
+        let fields = rows
+            .iter()
+            .flat_map(|(name, kind, value)| [name.as_bytes(), kind.as_bytes(), value]);
+        let bytes: Vec<u8> = fields
+            .flat_map(|f| [&(f.len() as u32).to_le_bytes(), f].concat())
+            .collect();
+        Args::read("fog", Fog::ARGS, &bytes).unwrap()
+    };
+    let mut stage = Stage::<Canvas<Fog>>::new().unwrap();
+    stage
+        .args(&wire(("value that may be absent", &[])))
+        .unwrap();
+    stage.run(Duration::ZERO).unwrap();
+    let why = r#"{"ready":true,"error":"level: expected a finite number"}"#;
+    assert_eq!(stage.record().as_deref(), Some(why));
+    assert_eq!((last(&stage, 4), last(&stage, 24)), (0.0, 0.3));
+    stage
+        .args(&wire(("number", &0.75f64.to_le_bytes())))
+        .unwrap();
+    stage.run(SECOND).unwrap();
+    let good = r#"{"ready":true,"error":""}"#;
+    assert_eq!(stage.record().as_deref(), Some(good));
+    assert_eq!(last(&stage, 4), 0.75);
+}
+
+#[test]
+fn a_new_device_gets_a_picture_before_the_limit_allows_the_next() {
+    let mut stage = fog(Given {
+        max_fps: 1.0,
+        ..given()
+    });
+    stage.run(SECOND / 10).unwrap();
+    assert_eq!(stage.frames().len(), 1);
+    stage.lose();
+    stage.run(SECOND / 10).unwrap();
+    assert_eq!(uniforms(stage.frames()).len(), 1);
 }

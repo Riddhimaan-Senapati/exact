@@ -4,7 +4,7 @@ use super::*;
 const HOST: &str = "app/src/main/java/exact/android/world/ExactSurfaceHost.kt";
 
 /// A fault of the host that the test must refuse: its name, and a text to replace once.
-const SEEDS: [(&str, &str, &str); 83] = [
+const SEEDS: [(&str, &str, &str); 86] = [
     ("lost_exit", "hovered = at", "hovered = null"),
     ("page_key", "!focused || !page.isFocused", "!page.isFocused"),
     ("back_touch", "page.predictiveBackTakes(event)", "false"),
@@ -166,7 +166,7 @@ const SEEDS: [(&str, &str, &str); 83] = [
     ),
     (
         "old_picture",
-        "if (next !in mounted) return\n                next.view.ready = true",
+        "if (next !in mounted || next.ending) return\n                next.view.ready = true",
         "page.surfaces.firstOrNull()?.ready = true",
     ),
     (
@@ -184,7 +184,10 @@ const SEEDS: [(&str, &str, &str); 83] = [
     ("hidden_shader_restarts", "!current.row.isShader || current.view.painted", "true"),
     ("type_stops_hidden", "if (row.isShader) next.view.onShown", "next.view.onShown"),
     ("full_scale", "?.let(surface::setRenderScale)", ""),
-    ("any_scale", ".takeIf { it > 0f && it <= 1f }", ""),
+    ("any_scale", ".takeIf { it > 0.0 && it <= 1.0 }?", ""),
+    ("vanishing_scale", "?.coerceAtLeast(1f / 8192)", ""),
+    ("text_as_scale", " || kind != \"number\"", " || value.size != 8"),
+    ("ready_revives", "if (next !in mounted || next.ending) return\n                next.view.ready", "if (next !in mounted) return\n                next.view.ready"),
     ("covers_page", "texture.isOpaque = !ShaderView(row.args).premultiplied", "Unit"),
     ("moves_anyway", "!ValueAnimator.areAnimatorsEnabled()", "false"),
     ("late_motion", "DurationScaleChangeListener { followMotion() }", "DurationScaleChangeListener { }"),
