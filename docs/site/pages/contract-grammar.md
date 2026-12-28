@@ -1378,7 +1378,7 @@ On the vertical `text` itself, use physical sides such as `padding-top` and `mar
 
 | Tags | Meaning | Hosts |
 | --- | --- | --- |
-| `image` | A picture or a `symbol:` icon. | All five |
+| `image` | A picture or a `symbol:` icon. `placeholder` and `fadeDuration` [show something while it loads](styles.md#show-something-while-a-picture-loads). | All five. `placeholder` on the web, Android and Linux. `fadeDuration` on the web and Android. |
 | `video` | A video. `poster` names a picture that shows until the video plays, as in `video "assets/clip.mp4" poster="assets/cover.jpg"`. | Web, iOS, macOS, Android. `poster` on the web and Android. |
 | `source` | One file of a `video` or `audio` that has several, as in `source "assets/clip.webm" type="video/webm"`. The browser plays the first file that it can. [A video with a clear background](#let-the-page-show-through-a-video) needs one for each system. | Web, iOS, Android, and in a `video` on macOS. On Linux and Windows, write one `src`. |
 | `audio` | A sound with playback events. An empty `src` is no file: nothing plays and no `error` runs until `src` names one. [Line up text with a sound](#line-up-text-with-a-sound). | Web and standalone iOS and Android apps. Omit `controls` on iOS and Android. iOS and Android accept `preload` and do not act on it. For background audio, set `audio_session` to `"playback"` and, on iOS, include `"audio"` in `host.ios.backgroundModes`. On iOS and the web `"playback-mix"` also works. |

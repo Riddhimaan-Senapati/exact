@@ -814,6 +814,12 @@ pub fn max_zoom(plan: &Plan) -> bool {
     binds_property(plan, crate::vocab::PropId::MaxZoom)
 }
 
+/// Whether an `image` has a stand-in or fades its picture in.
+pub fn image_fade(plan: &Plan) -> bool {
+    use crate::vocab::PropId::{FadeDuration, ImagePlaceholder};
+    binds_property(plan, ImagePlaceholder) || binds_property(plan, FadeDuration)
+}
+
 fn binds_property(plan: &Plan, prop: crate::vocab::PropId) -> bool {
     plan.bindings
         .iter()

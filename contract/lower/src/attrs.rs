@@ -680,9 +680,11 @@ impl Lowerer<'_> {
             _ => {}
         }
         // HTML's names: an `optgroup`'s heading, and an `option`'s state that CSS calls `:checked`.
+        // A field's `placeholder` is a text, and an image's is a picture.
         let own = match (tag, a.name.as_str()) {
             ("optgroup", "label") => Some(exact_kernel_style::PropId::AccessibilityLabel),
             ("option", "selected") => Some(exact_kernel_style::PropId::Checked),
+            ("image", "placeholder") => Some(exact_kernel_style::PropId::ImagePlaceholder),
             _ => None,
         };
         let known = own
@@ -1197,6 +1199,11 @@ impl Lowerer<'_> {
                 if prop == PropId::MaxZoom {
                     if let Some(sites) = &mut self.sites {
                         sites.max_zoom.get_or_insert(a.span);
+                    }
+                }
+                if matches!(prop, PropId::ImagePlaceholder | PropId::FadeDuration) {
+                    if let Some(sites) = &mut self.sites {
+                        sites.image_fade.get_or_insert(a.span);
                     }
                 }
                 if matches!(prop, PropId::EnabledMin | PropId::EnabledMax) {
