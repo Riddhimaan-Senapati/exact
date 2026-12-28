@@ -51,7 +51,7 @@ fn reorder_past_recycled_rows() {
     let more = (13..=32)
         .map(|i| format!(r#", "t{i}""#))
         .collect::<String>();
-    let source = copy_example(ws);
+    let source = copy_example(&ws);
     fs::write(
         app.path().join("app.contract"),
         source
