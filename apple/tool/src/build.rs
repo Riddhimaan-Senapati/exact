@@ -268,7 +268,12 @@ fn build_at(
         .map_err(|error| error.to_string())?;
     }
     let [app_host, appliers @ ..] = crate::ratchets::LINKED;
-    let mut sources = vec![root().join("apple").join(app_host)];
+    let delegate = root().join("apple").join(app_host);
+    let mut sources = vec![if embedded {
+        embedded_delegate(&delegate, &out)?
+    } else {
+        delegate
+    }];
     let mut launch_marks = false;
     let mut multiple_scenes = false;
     let audit_launch = match action {
@@ -331,8 +336,12 @@ fn build_at(
         );
         flags.landmarks |= selection::landmarks(&plan);
         let scheme = exact_core_link::plan_uses_set_scheme(&plan);
-        flags.scene_admission =
-            canvas || hooks.document_head || flags.landmarks || hooks.colour_scopes || scheme;
+        flags.scene_admission = embedded
+            || canvas
+            || hooks.document_head
+            || flags.landmarks
+            || hooks.colour_scopes
+            || scheme;
         sources.swift(hooks.colour_scopes, "swift/ColourScopes");
         sources.swift(hooks.document_head, "swift/Head");
         let mut owner = swift_hooks::owner_policy(&plan);
@@ -1287,12 +1296,32 @@ import ExactVectors
         link_moments(&out, &mut sources).map_err(|e| e.to_string())?;
         if let BuildAction::Embed { swift, .. } = action {
             own.mark(&mut sources);
+            let mut bridge = String::new();
+            hooks.link_dialog_fields(&mut bridge, &mut sources);
+            hooks.link_background_layers(&mut bridge, &mut sources);
+            for (enabled, flag) in swift_link::bridge_flags(
+                &hooks,
+                own.config.geometry_observers,
+                flags.scene_admission,
+            ) {
+                if enabled {
+                    bridge += &format!("#define {} 1\n", &flag[1][2..]);
+                }
+            }
+            bridge += "#include \"Session.h\"\n#include \"Links.h\"\n#include \"Clock.h\"\n";
+            fs::write(out.join("EmbeddedBridge.h"), bridge)?;
             swift.sources = sources;
-            let flags = swift_link::host_defines(&hooks, &flags).into_iter().chain([
-                (flags.field_change, "FIELD_CHANGE"),
-                (hooks.document_head, "DOCUMENT_HEAD"),
-            ]);
-            swift.defines = selected(flags).map(str::to_owned).collect();
+            swift.defines = selected(
+                swift_link::host_defines(&hooks, &flags)
+                    .into_iter()
+                    .chain(swift_link::captured_defines(captured_inputs))
+                    .chain([
+                        (flags.field_change, "FIELD_CHANGE"),
+                        (hooks.document_head, "DOCUMENT_HEAD"),
+                    ]),
+            )
+            .map(str::to_owned)
+            .collect();
             return Ok(None);
         }
         if development {

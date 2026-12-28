@@ -24,9 +24,21 @@ fn embedded_host_selects_presenters_without_a_second_application() {
     let swift = crate::build::embedded_swift(app.path(), (plan, map.unwrap()), &out).unwrap();
     assert!(out.join("assets/host.txt").is_file());
     assert!(!out.join("hello.plan").exists());
-    assert!(swift.defines.iter().any(|flag| flag == "FIELD"));
+    for flag in ["FIELD", "CAPTURED_SESSION", "CAPTURED_SHOWN"] {
+        assert!(swift.defines.iter().any(|name| name == flag), "{flag}");
+    }
+    assert!(fs::read_to_string(out.join("Scene.swift"))
+        .unwrap()
+        .contains("colourscope"));
     assert!(swift.sources.contains(&out.join("Links.swift")));
     assert!(swift.sources.iter().all(|path| path.is_file()));
+    for file in &swift.sources {
+        assert!(
+            !fs::read_to_string(file).unwrap().contains("@main"),
+            "{}",
+            file.display()
+        );
+    }
     let links = fs::read_to_string(out.join("Links.swift")).unwrap();
     assert!(!links.contains("func appLinks("));
     assert_eq!(

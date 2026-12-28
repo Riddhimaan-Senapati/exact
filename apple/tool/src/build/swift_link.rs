@@ -674,7 +674,28 @@ pub(super) fn triple(simulator: bool, minimum_os: &str) -> String {
     format!("arm64-apple-ios{minimum_os}{suffix}")
 }
 
-/// The Swift conditions of the presenters that a host links.
+pub(super) fn bridge_flags(
+    hooks: &swift_hooks::SwiftHooks,
+    geometry: bool,
+    admission: bool,
+) -> [(bool, &'static [&'static str]); 5] {
+    [
+        (geometry, &["-Xcc", "-DEXACT_GEOMETRY_OBSERVERS"]),
+        (hooks.images, SWIFT_IMAGES),
+        (hooks.vectors, SWIFT_VECTORS),
+        (hooks.native_hints, SWIFT_NATIVE_HINTS),
+        (admission, SWIFT_SCENE_ADMISSION),
+    ]
+}
+
+pub(super) fn captured_defines(captured: Option<CapturedInputs>) -> [(bool, &'static str); 3] {
+    [
+        (captured.is_some(), "CAPTURED_SESSION"),
+        (captured.is_some_and(|i| i.clock), "CAPTURED_CLOCK"),
+        (captured.is_some_and(|i| i.shown), "CAPTURED_SHOWN"),
+    ]
+}
+
 pub(super) fn host_defines(
     hooks: &swift_hooks::SwiftHooks,
     flags: &SwiftFlags,
@@ -1083,16 +1104,11 @@ pub(super) fn compile_and_link(
     // can import the same Clang SDK modules.
     let per_app = ordinary_resident.is_none();
     if per_app {
-        for (enabled, flag) in [
-            (
-                ctx.own.config.geometry_observers,
-                &["-Xcc", "-DEXACT_GEOMETRY_OBSERVERS"][..],
-            ),
-            (hooks.images, SWIFT_IMAGES),
-            (hooks.vectors, SWIFT_VECTORS),
-            (hooks.native_hints, SWIFT_NATIVE_HINTS),
-            (ctx.flags.scene_admission, SWIFT_SCENE_ADMISSION),
-        ] {
+        for (enabled, flag) in bridge_flags(
+            hooks,
+            ctx.own.config.geometry_observers,
+            ctx.flags.scene_admission,
+        ) {
             if enabled && incremental {
                 bridge.insert_str(0, &format!("#define {} 1\n", &flag[1][2..]));
             } else if enabled {
@@ -1165,12 +1181,11 @@ pub(super) fn compile_and_link(
     let captured = ctx
         .selected_inputs
         .filter(|_| per_app && ctx.origin.is_none());
-    args.extend(swift_defines([
-        (per_app && hooks.has_acceptance(), "ACCEPTANCE"),
-        (captured.is_some(), "CAPTURED_SESSION"),
-        (captured.is_some_and(|i| i.clock), "CAPTURED_CLOCK"),
-        (captured.is_some_and(|i| i.shown), "CAPTURED_SHOWN"),
-    ]));
+    args.extend(swift_defines([(
+        per_app && hooks.has_acceptance(),
+        "ACCEPTANCE",
+    )]));
+    args.extend(swift_defines(captured_defines(captured)));
     sources.swift(ctx.observed || hooks.notes_acceptance, "swift/Observation");
     if simulator && !ctx.own.module_host {
         if hooks.nested_paging_fixture {

@@ -10,9 +10,13 @@ fn embedded_host_uses_the_callers_scene_and_writes_its_own_links() {
     let app = tempfile::tempdir().unwrap();
     let scene = app.path().join("scene");
     let out = app.path().join("host");
-    let plan = contract::compile(
-        "component App:\n  view:\n    column box-shadow=\"0 1px 2px black\":\n      text \"Ready\"\n",
+    let entry = app.path().join("app.contract");
+    fs::write(&entry,
+        "component App:\n  view:\n    column box-shadow=\"0 1px 2px black\":\n      input aria-label=\"Title\"\n",
     ).unwrap();
+    let (plan, map) = contract::compile_path_all(&entry, true).unwrap();
+    exact_apple_tool::build::embedded_swift(app.path(), (plan.clone(), map.unwrap()), &scene)
+        .unwrap();
     assert!(super::embedded_swift(app.path(), &plan, &scene, &out)
         .unwrap_err()
         .contains("workerEngine"));
@@ -21,15 +25,21 @@ fn embedded_host_uses_the_callers_scene_and_writes_its_own_links() {
         r#"{"host":{"macos":{"workerEngine":false}}}"#,
     )
     .unwrap();
-    let sources = super::embedded_swift(app.path(), &plan, &scene, &out).unwrap();
+    let swift = super::embedded_swift(app.path(), &plan, &scene, &out).unwrap();
+    assert!(swift.defines.iter().any(|name| name == "CAPTURED_SHOWN"));
+    let sources = swift.sources;
     assert!(sources.contains(&scene.join("Scene.swift")));
     assert!(sources.contains(&out.join("Links.swift")));
     assert!(sources.contains(&out.join("ShadowWire.swift")));
-    assert!(sources
-        .iter()
-        .all(|file| file.starts_with(&scene) || file.is_file()));
     assert!(out.join("Links.h").is_file());
     assert!(!out.join("Scene.swift").exists());
+    for file in &sources {
+        assert!(
+            !fs::read_to_string(file).unwrap().contains("@main"),
+            "{}",
+            file.display()
+        );
+    }
     let links = fs::read_to_string(out.join("Links.swift")).unwrap();
     assert!(!links.contains("func appLinks("));
     assert!(!links.contains("func startMacCalls("));

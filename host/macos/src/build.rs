@@ -28,7 +28,7 @@ use exact_apple_tool::{
         core_archive_recipe, delivery, link_swift_product,
         native_views::{local, reuse},
         prebuilt::compile_clock_object,
-        scene_headers, uniform_archive,
+        scene_headers, uniform_archive, EmbeddedSwift,
     },
     reject_if, root, run_swift, sdk_tool, strings,
 };
@@ -214,7 +214,7 @@ pub fn embedded_swift(
     plan: &Plan,
     scene: &Path,
     out: &Path,
-) -> Result<Vec<PathBuf>, String> {
+) -> Result<EmbeddedSwift, String> {
     let config = MacosAppConfig::load(app)?;
     config.validate_workspace(plan)?;
     reject_if!(config.worker_engine || config.store || !config.store_sources.is_empty() =>
@@ -231,8 +231,18 @@ pub fn embedded_swift(
     let mut sources = swift_inputs::sources(&selected, out, scene, false);
     sources.extend(crate::launch::sources(app, &config.launch)?);
     fs::create_dir_all(out).map_err(|e| format!("create {}: {e}", out.display()))?;
+    let delegate = sources
+        .iter_mut()
+        .find(|path| path.ends_with("App.swift"))
+        .ok_or("missing AppKit delegate")?;
+    *delegate = exact_apple_tool::build::embedded_delegate(delegate, out)?;
     write_host_headers(out, &selected, emit_links(&selected), false)?;
-    Ok(sources)
+    Ok(EmbeddedSwift {
+        sources,
+        defines: crate::select::swift_conditions(&selected)
+            .map(str::to_owned)
+            .collect(),
+    })
 }
 
 // Product and cached development hosts must agree on the selected scene and bridge.
@@ -324,9 +334,6 @@ fn write_host_headers(
     }
     write("Links.h", &header)?;
     write("Links.swift", &swift)?;
-    if selected.embedded_session {
-        return Ok(());
-    }
     let mut bridge = String::from(if template { "#pragma once\n" } else { "" });
     for (enabled, name) in [
         (plan.mac_type_select, "EXACT_MAC_TYPE_SELECT"),
@@ -345,7 +352,14 @@ fn write_host_headers(
         }
     }
     bridge.push_str("#include \"Session.h\"\n#include \"Clock.h\"\n#include \"Links.h\"\n");
-    write("Bridge.h", &bridge)
+    write(
+        if selected.embedded_session {
+            "EmbeddedBridge.h"
+        } else {
+            "Bridge.h"
+        },
+        &bridge,
+    )
 }
 
 fn development_flags() -> Vec<String> {

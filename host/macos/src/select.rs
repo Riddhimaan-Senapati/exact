@@ -767,6 +767,12 @@ pub fn macos_target_triple() -> &'static str {
 
 /// The conditions of the shared Swift sources that hold for a selection.
 pub fn swift_defines(selected: &SelectedPlan) -> Vec<String> {
+    swift_conditions(selected)
+        .flat_map(|name| ["-D".to_owned(), name.to_owned()])
+        .collect()
+}
+
+pub(crate) fn swift_conditions(selected: &SelectedPlan) -> impl Iterator<Item = &'static str> {
     let shown = selected.captured.is_some_and(|c| c.shown);
     [
         (shown, "CAPTURED_SHOWN"),
@@ -774,9 +780,7 @@ pub fn swift_defines(selected: &SelectedPlan) -> Vec<String> {
         (selected.vector_loops, "VECTOR_LOOPS"),
     ]
     .into_iter()
-    .filter(|(holds, _)| *holds)
-    .flat_map(|(_, name)| ["-D".to_owned(), name.to_owned()])
-    .collect()
+    .filter_map(|(holds, name)| holds.then_some(name))
 }
 
 /// Swift target triple for `xcrun --sdk macosx swiftc`.

@@ -41,15 +41,29 @@ pub(super) enum BuildAction<'a> {
     PrepareAndLink(fn(bool) -> Result<PathBuf>),
 }
 
+/// Keep the platform delegate and its presenter helpers when the caller supplies main.
+pub fn embedded_delegate(source: &Path, out: &Path) -> std::result::Result<PathBuf, String> {
+    let app = fs::read_to_string(source).map_err(|e| format!("read {}: {e}", source.display()))?;
+    let (before, after) = app
+        .split_once("\n@main\n")
+        .ok_or_else(|| format!("expected a standalone @main line in {}", source.display()))?;
+    let file = out.join("EmbeddedDelegate.swift");
+    fs::write(&file, format!("{before}\n{after}"))
+        .map_err(|e| format!("write {}: {e}", file.display()))?;
+    Ok(file)
+}
+
 /// Files and Swift compilation conditions for an app that links its own session.
-#[derive(Default)]
+/// Include EmbeddedBridge.h from the host bridge with the output, shared scene
+/// and apple/include directories on the header search path.
+#[derive(Debug, Default)]
 pub struct EmbeddedSwift {
     pub sources: Vec<PathBuf>,
     pub defines: Vec<String>,
 }
 
 /// Select the UIKit presenters for a checked plan. The caller owns the session,
-/// launch, appLinks, transport and final link. Select the fold implementation with
+/// launch, appLinks, transport and final link. If FoldHost.swift is selected, add the fold implementation with
 /// [super::fold_sdk_source] once the SDK path is known.
 pub fn embedded_swift(
     app_dir: &Path,
