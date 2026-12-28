@@ -77,8 +77,10 @@ object SurfaceTouchTest {
                 if (to == Focus.SLIDER) {
                     page.kind = KIND_RANGE
                     page.flags = FLAG_PRESSABLE
-                    scene.readSlider(page, ByteBuffer.allocate(17)
-                        .putFloat(5f).putFloat(0f).putFloat(10f).putFloat(1f).put(0).flip())
+                    scene.readSlider(page, ByteBuffer.allocate(17).apply {
+                        putFloat(5f).putFloat(0f).putFloat(10f).putFloat(1f).put(0)
+                        flip()
+                    })
                 }
                 val stops = ArrayList<View>()
                 canvas.addFocusables(stops, View.FOCUS_FORWARD, View.FOCUSABLES_ALL)
