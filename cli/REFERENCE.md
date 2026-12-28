@@ -59,6 +59,7 @@ Verbs:
   check            Check Contract files and host admission or emit editor grammars.
   setup            Check host prerequisites.
   release          Inspect, sign or stage a mobile release.
+  swift            Select Swift files for an app that owns its session.
   build            Build Web, Mac, Linux or Windows, stamp iOS, or export mobile packages.
   keys             Create an offline trust root and release keys.
   sign             Sign an approved update manifest offline.
@@ -123,7 +124,7 @@ Run `exact --static-web build APP --out DIRECTORY` to publish a site. See the [w
 - [Requests, records and checkpoints](#requests-records-and-checkpoints): [`requests`](#requests), [`answer`](#answer), [`record`](#record), [`why`](#why), [`checkpoint`](#checkpoint), [`reopen`](#reopen), [`leases`](#leases), [`handles`](#handles)
 - [Studio scenarios](#studio-scenarios): [`studio declare`](#studio-declare), [`studio select`](#studio-select), [`studio deselect`](#studio-deselect), [`studio input`](#studio-input), [`studio edit`](#studio-edit), [`studio tick`](#studio-tick), [`studio show`](#studio-show)
 - [Test and verify](#test-and-verify): [`test`](#test), [`verify`](#verify)
-- [Build and release](#build-and-release): [`build`](#build), [`cache`](#cache), [`release`](#release), [`keys`](#keys), [`sign`](#sign), [`push`](#push), [`symbolicate`](#symbolicate)
+- [Build and release](#build-and-release): [`build`](#build), [`swift`](#swift), [`cache`](#cache), [`release`](#release), [`keys`](#keys), [`sign`](#sign), [`push`](#push), [`symbolicate`](#symbolicate)
 
 ## Help and feedback
 
@@ -5574,6 +5575,56 @@ Its result, when it passes:
     "permits_native_code_ota",
     "privacy_manifest",
     "symbol_archive"
+  ],
+  "type": "object"
+}
+```
+
+### `swift`
+
+```text
+exact swift: Select Swift files for an app that owns its session.
+
+Usage: exact swift <host> --out <string> [--sdk <string>]
+
+In the app directory, generate the target's headers and Swift glue.
+--json lists the Swift sources and compilation conditions for the host to link.
+For iOS, pass the SDK directory to include SDK-specific files.
+
+Hosts: ios, macos; it needs one.
+Target: none.
+Arguments:
+  --out <string>  required. New directory for generated files.
+  --sdk <string>  optional. iOS SDK directory.
+Global flags: --json, --strict, --help.
+Side effects: writes-files.
+Progress: none. Cancellation: per-file.
+Refusals: check.finding, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "defines": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "sources": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "sources",
+    "defines"
   ],
   "type": "object"
 }

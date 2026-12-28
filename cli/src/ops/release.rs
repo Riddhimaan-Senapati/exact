@@ -524,6 +524,58 @@ fn profile_refusal(raw: &str, refusal: Refusal) -> Outcome {
     Outcome::refused(vec![finding])
 }
 
+/// Select the presenters and generate their headers without building a second app.
+pub fn swift(request: &Request) -> Outcome {
+    let host = request.host.expect("swift requires an Apple host");
+    let app = &request.cwd;
+    let out = app.join(request.string("out").expect("swift requires --out"));
+    let sdk = request.string("sdk").map(|path| app.join(path));
+    if host == "macos" && sdk.is_some() {
+        return source_finding(
+            host,
+            "Only UIKit takes an iOS SDK. Omit --sdk for macOS.".into(),
+        );
+    }
+    if out.symlink_metadata().is_ok() {
+        return source_finding(
+            host,
+            format!(
+                "Choose a new --out directory. {} already exists.",
+                out.display()
+            ),
+        );
+    }
+    let entry = app.join("app.contract");
+    let compiled = match contract::compile_path_ported_for_target(&entry, host) {
+        Ok(contract::PortCompiled::Ordinary(plan, map)) => (plan, map),
+        Ok(contract::PortCompiled::Collection(_)) => {
+            return source_finding(
+                host,
+                "An origin collection needs the standalone host.".into(),
+            );
+        }
+        Err(errors) => return source_finding(host, contract::format_compile_errors(&errors)),
+    };
+    let selection = match host {
+        "ios" => {
+            exact_apple_tool::build::embedded_swift_with_sdk(app, compiled, &out, sdk.as_deref())
+                .map_err(|e| e.to_string())
+        }
+        "macos" => exact_macos::build::embedded_swift(app, &compiled.0, &out),
+        _ => unreachable!("the operation table admits only Apple hosts"),
+    };
+    match selection {
+        Ok(swift) => Outcome::new(
+            json!({"sources": swift.sources, "defines": swift.defines}),
+            format!(
+                "Selected {} Swift files for {host}. See --json for paths and conditions.",
+                swift.sources.len()
+            ),
+        ),
+        Err(message) => source_finding(host, message),
+    }
+}
+
 /// `exact build [host] [--release] [--plan] [--unsigned] ...`: classifies or builds a target artifact.
 pub fn build(request: &Request) -> Outcome {
     let mut outcome = build_admitted(request);

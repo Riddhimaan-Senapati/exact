@@ -204,10 +204,9 @@ fn build_at(
     };
     let app_target = (resident.is_none() && !reference).then_some(&*manifest);
     let (triple, minimum_os) = swift_link::deployment_target(simulator, app_target)?;
-    let sdk = if embedded {
-        String::new()
-    } else {
-        sdk_tool("xcrun", &strings(&["--sdk", sdk_name, "--show-sdk-path"]))?
+    let sdk = match &action {
+        BuildAction::Embed { sdk, .. } => sdk.to_string(),
+        _ => sdk_tool("xcrun", &strings(&["--sdk", sdk_name, "--show-sdk-path"]))?,
     };
     let identifier = publication::identifier(
         manifest_id,
@@ -381,7 +380,7 @@ fn build_at(
                 "resource-usage/ResourceUsage",
                 &sdk,
             )?;
-            if !embedded {
+            if !embedded || !sdk.is_empty() {
                 sources.push(fold_sdk_source(&sdk)?);
             }
         }

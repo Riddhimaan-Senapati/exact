@@ -6,6 +6,7 @@ pub(super) enum BuildAction<'a> {
         compiled: Option<Box<(exact_plan::Plan, contract::SourceMap)>>,
         out: &'a Path,
         swift: &'a mut EmbeddedSwift,
+        sdk: &'a str,
     },
     Compile,
     Link,
@@ -70,6 +71,25 @@ pub fn embedded_swift(
     compiled: (exact_plan::Plan, contract::SourceMap),
     out: &Path,
 ) -> Result<EmbeddedSwift> {
+    embedded_swift_with_sdk(app_dir, compiled, out, None)
+}
+
+/// With an SDK, select the same versioned presenters and fold implementation
+/// as a standalone build. A host without an SDK resolves them at link time.
+pub fn embedded_swift_with_sdk(
+    app_dir: &Path,
+    compiled: (exact_plan::Plan, contract::SourceMap),
+    out: &Path,
+    sdk: Option<&Path>,
+) -> Result<EmbeddedSwift> {
+    let sdk = match sdk {
+        Some(path) => {
+            let path = path.to_str().ok_or("The SDK path must be UTF-8.")?;
+            super::paths::sdk_version(path)?;
+            path
+        }
+        None => "",
+    };
     let mut swift = EmbeddedSwift::default();
     build_at(
         Options::release(false),
@@ -81,6 +101,7 @@ pub fn embedded_swift(
             compiled: Some(Box::new(compiled)),
             out,
             swift: &mut swift,
+            sdk,
         },
         None,
     )?;

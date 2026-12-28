@@ -283,6 +283,7 @@ fn check_entry(entry: &Entry, emitted: &mut BTreeSet<(String, String)>) -> Vec<S
     // from the attribute edit in the check.finding fixture.
     let extra = (name == "check.finding").then(|| [
         run("exact migrate --write", &[]),
+        run("exact swift macos --out host", &[("app.contract", b"component App:\n  view:\n    text \"Hi\"\n")]),
         run("exact module inspect ios", &[
             ("app.json", br#"{"app":{"id":"com.example.probe","name":"Probe"},"packages":["local/probe"],"grants":["notifications.push"]}"#),
             ("app.contract", b"use probe-view from \"local/probe\"\ncomponent App:\n  view:\n    probe-view(width=350, height=140)\n"),

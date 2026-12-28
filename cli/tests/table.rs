@@ -551,6 +551,10 @@ fn every_verb_passes_with_an_envelope_its_schema_accepts() {
         ("exact module new barcode", &[("app.json", b"{}")]),
         ("exact setup --check", &[]),
         (
+            "exact swift ios --out host",
+            &[("app.contract", b"component App:\n  view:\n    text \"Hi\"\n")],
+        ),
+        (
             "exact build web --release --profile direct",
             &[
                 (
