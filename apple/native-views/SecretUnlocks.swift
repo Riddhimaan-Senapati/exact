@@ -1,4 +1,4 @@
-@_spi(Secrets) import ExactAppModules
+import ExactAppModules
 import LocalAuthentication
 import Security
 

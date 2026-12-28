@@ -1,4 +1,4 @@
-@_spi(Secrets) import ExactAppModules
+import ExactAppModules
 import ExactModules
 
 /// Answers an app's calls from one session.
