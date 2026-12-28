@@ -458,18 +458,16 @@ fn a_press_guard_is_complete_when_bars_are_built() {
             &format!("press=lock\n      {help}"),
         ));
         let mut engine = host.engine;
-        assert!(!engine.view.sites.modal_back);
-        let projection = engine.view.last.as_mut().unwrap();
+        let core = engine.session.as_ref().unwrap().core();
+        let view = &mut engine.view;
+        assert!(!view.sites.modal_back);
+        let projection = view.last.as_mut().unwrap();
         let sides = &mut projection.tables.sides;
         let nav = projection.nav.as_mut().unwrap();
+        let pushed = &view.entries.pushed;
+        let plan = &engine.plan;
         let deferred = nav
-            .publish(
-                &engine.session.as_ref().unwrap().reader(),
-                &engine.view.numbers,
-                sides,
-                &engine.view.entries.pushed,
-                &engine.plan,
-            )
+            .publish(core, &core.reader(), &view.numbers, sides, pushed, plan)
             .unwrap();
         assert!(deferred.is_empty());
         assert_ne!(sides.chrome.values().next().unwrap().0.back, 0);
