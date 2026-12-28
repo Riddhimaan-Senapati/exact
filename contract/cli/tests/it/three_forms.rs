@@ -71,9 +71,10 @@ fn a_footer_that_chooses_its_text_is_one_text() {
         &list("footer\n  if busy\n    if on\n      text \"On\"\n    else\n      text \"Off\""),
         &list("footer\n  if busy\n    text (on ? \"On\" : \"Off\")"),
     );
-    // A header that comes and goes stays refused, and so does a condition around more than a text.
+    let header = headed("header\n  if on\n    text \"On\"");
+    contract::compile(&header).unwrap();
     for refused in [
-        headed("header\n  if on\n    text \"On\""),
+        headed("header\n  if on\n    text \"On\"\n    text \"Two\""),
         list("footer\n  if on\n    text \"On\"\n    text \"Two\""),
         list("footer\n  if on\n    text \"On\" color=\"red\"\n  elif busy\n    text \"Busy\""),
     ] {
@@ -97,6 +98,11 @@ fn a_windowed_section_chooses_its_margin_by_the_conditions_of_its_footer() {
             "list {section} virtualized=true height=400\n  for s in [1, 2] key=s\n    section\n      row\n        text \"x\"\n      footer\n{footer}"
         ))
     };
+    let header = view("list listStyle=\"grouped\" virtualized=true height=400\n  for s in [1, 2] key=s\n    section\n      header\n        if on\n          text \"On\"\n      row\n        text \"x\"");
+    let e = contract::compile(&header).unwrap_err();
+    assert_eq!(e.id, "lower-grouped-list");
+    assert!(e.message.contains("margin-top"), "{e}");
+    contract::compile(&header.replace("section", "section margin-top=8")).unwrap();
     let hint = "\ncomponent Hint\n  state word = \"\"\n  view\n";
     for style in ["inset-grouped", "inset-grouped compact", "grouped", "plain"] {
         let compile = |footer: &str, component: &str| {

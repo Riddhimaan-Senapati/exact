@@ -796,15 +796,15 @@ async function paintedAt(tab, x, y) {
   return literal(above) !== literal(ink);
 }
 
-test('a footer that a condition shows leaves the field its focus, composition and undo', async () => {
+test('a conditional header and footer leave the field its focus, composition and undo', async () => {
   const field = `document.querySelector(${literal(testId('field'))})`;
   const read = () => page.evaluate(`(()=>{
     const input=${field}, [section, next]=document.querySelector(${literal(list)}).children;
-    const box=e=>e.getBoundingClientRect(), card=box(section.querySelector(':scope>div'));
+    const box=e=>e.getBoundingClientRect(), card=box(input.closest('[data-exact-grouped-row]').parentElement);
     return [input===window.editor&&document.activeElement===input, input.value, input.selectionStart, input.selectionEnd,
       section.querySelectorAll(':scope>footer').length, box(section).bottom>card.bottom, box(next).top-box(section).bottom, window.composition];
   })()`);
-  const until = shown => fixtureReady(page, `footer shown: ${shown}`, `!!document.querySelector('footer')===${shown}`);
+  const until = shown => fixtureReady(page, `footer shown: ${shown}`, `!!document.querySelector('footer')===${shown} && (document.querySelector('section>header')?.textContent ?? '')===${literal(shown ? '' : 'Deck details')}`);
   for (const development of modes) {
     await navigate(page, `footer-${development}`);
     await until(true);

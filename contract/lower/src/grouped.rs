@@ -521,31 +521,53 @@ fn section(
     let (above, last) = children.split_at(children.len() - tail);
     let rows = &above[head..];
     let plain = style == "plain";
-    // The margin below a conditional footer, or below the rows without it, is an empty
-    // box's: it collapses with the footer's own and through the section. An authored
-    // margin of the section replaces both.
-    let authors_bottom = || {
-        let written = class.written(attrs);
-        written
-            .iter()
-            .any(|a| tags::rows(a).contains(&StyleId::MarginBottom))
-    };
-    let spaces = (!plain && !last.is_empty() && !authors_bottom()).then(|| {
-        ["section-bottom-footer", list.gap("section-bottom")].map(|metric| Node::Element {
-            tag: "view".into(),
-            positional: Vec::new(),
-            attrs: vec![m("margin-bottom", metric, span)],
-            children: Vec::new(),
-            span,
-            instance: *instance,
+    // An empty box outside the label lets its margin collapse through the section
+    // with the label's own. An authored section margin replaces that box.
+    let spaces = |side, id, metrics: [&str; 2]| {
+        (!plain
+            && !class
+                .written(attrs)
+                .iter()
+                .any(|a| tags::rows(a).contains(&id)))
+        .then(|| {
+            metrics.map(|metric| Node::Element {
+                tag: "view".into(),
+                positional: Vec::new(),
+                attrs: vec![m(side, metric, span)],
+                children: Vec::new(),
+                span,
+                instance: *instance,
+            })
         })
+    };
+    let tops = if first {
+        ["section-top-header-first", "section-top-first"]
+    } else {
+        ["section-top-header", list.gap("section-top")]
+    };
+    let above = &above[..head];
+    let top_boxes = above
+        .first()
+        .and_then(|_| spaces("margin-top", StyleId::MarginTop, tops));
+    let heading = above
+        .first()
+        .and_then(|h| messages::conditional_label(h, top_boxes.as_ref(), declaration_arms));
+    if list.windowed && heading.is_some() && top_boxes.is_some() {
+        return err("lower-grouped-list", "A `virtualized` list needs a fixed space above its sections. Set `margin-top` on the `section` or remove `virtualized` to let this `header` come and go.", above[0].span());
+    }
+    let spaces = last.first().and_then(|_| {
+        spaces(
+            "margin-bottom",
+            StyleId::MarginBottom,
+            ["section-bottom-footer", list.gap("section-bottom")],
+        )
     });
     // A windowed host gives each section a slot, where an empty box's margin collapses with
     // nothing. The section takes the margin by the footer's own conditions.
     let boxes = spaces.as_ref().filter(|_| !list.windowed);
     let conditional = last
         .first()
-        .and_then(|footer| messages::conditional_footer(footer, boxes, declaration_arms));
+        .and_then(|footer| messages::conditional_label(footer, boxes, declaration_arms));
     let moved = conditional.is_some() && boxes.is_some();
     let shown = if list.windowed && conditional.is_some() && spaces.is_some() {
         let Some(shown) = messages::footer_shown(&last[0], declaration_arms) else {
@@ -582,7 +604,8 @@ fn section(
         );
     }
     let always = if conditional.is_some() { &[] } else { last };
-    for label in children[..head].iter().chain(always) {
+    let fixed = if heading.is_some() { &[] } else { above };
+    for label in fixed.iter().chain(always) {
         if let Node::Element {
             tag,
             children,
@@ -604,11 +627,10 @@ fn section(
     let mut sheet = if plain {
         vec![n("margin-top", 0.0, span), n("margin-bottom", 0.0, span)]
     } else {
-        let top = match (head == 1, first) {
-            (true, true) => "section-top-header-first",
-            (true, false) => "section-top-header",
-            (false, true) => "section-top-first",
-            (false, false) => list.gap("section-top"),
+        let top = if heading.is_some() && top_boxes.is_some() {
+            n("margin-top", 0.0, span)
+        } else {
+            m("margin-top", tops[1 - head], span)
         };
         let bottom = if moved {
             n("margin-bottom", 0.0, span)
@@ -626,7 +648,7 @@ fn section(
             m("margin-bottom", list.gap("section-bottom"), span)
         };
         vec![
-            m("margin-top", top, span),
+            top,
             bottom,
             // Where a platform's form has a widest (the Mac's, centred),
             // the section is that wide at most; no row elsewhere.
@@ -847,7 +869,19 @@ fn section(
         .iter()
         .map(|r| over(r, &mut styled))
         .collect::<Result<Vec<_>, _>>()?;
-    let mut out: Vec<Node> = children[..head].iter().map(|h| label(h, false)).collect();
+    let styled_label = |node: &Node| {
+        over(node, &mut |node| {
+            Ok(match node {
+                _ if is(node, "header") => label(node, false),
+                _ if is(node, "footer") => label(node, true),
+                _ => node.clone(),
+            })
+        })
+    };
+    let mut out = Vec::new();
+    if let Some(header) = heading.as_ref().or(above.first()) {
+        out.push(styled_label(header)?);
+    }
     out.push(Node::Element {
         tag: "column".into(),
         positional: Vec::new(),
@@ -857,13 +891,7 @@ fn section(
         instance: *instance,
     });
     if let Some(footer) = conditional.as_ref().or(last.first()) {
-        out.push(over(footer, &mut |node| {
-            Ok(if is(node, "footer") {
-                label(node, true)
-            } else {
-                node.clone()
-            })
-        })?);
+        out.push(styled_label(footer)?);
     }
     Ok(Node::Element {
         tag: tag.clone(),

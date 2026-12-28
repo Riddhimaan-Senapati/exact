@@ -5,8 +5,8 @@ use contract_syntax::{Attr, Expr, Node, Span};
 use std::collections::HashSet;
 
 /// LLP 1116.014 D1: the edit that puts a `header` or `footer` where UIKit
-/// draws one. Its words may change (`text (on ? "A" : "B")`), and a `footer`
-/// may hold a text only while a condition does ([`conditional_footer`]).
+/// draws one. Its words may change (`text (on ? "A" : "B")`), and either
+/// may hold a text only while a condition does ([`conditional_label`]).
 pub(super) fn stray_message(stray: &Stray) -> String {
     let (tag, place) = (
         &stray.tag,
@@ -23,18 +23,11 @@ pub(super) fn stray_message(stray: &Stray) -> String {
         Some("for") => format!(
             "move `{tag}` to the section's {place} line, outside `for`: a section has one `{tag}`"
         ),
-        Some(flow @ ("if" | "match")) if tag == "footer" => format!(
-            "move `footer` to the section's last line and put the `{flow}` inside it, around its `text`: without a text the section has no footer and no space for one, and its rows stay as they are"
-        ),
         Some(flow) => format!(
-            "move `{tag}` to the section's {place} line, outside `{flow}`: a {tag} that changes is `text (cond ? \"A\" : \"B\")` in it{}",
-            if tag == "header" { HEADER_STAYS } else { "" }
+            "move `{tag}` to the section's {place} line and put the `{flow}` inside it around its `text`. Without a text the section has no {tag} and no space for one, and its rows stay as they are"
         ),
     }
 }
-
-/// A `header` has no condition of its own: only a whole section comes and goes.
-const HEADER_STAYS: &str = "; one that comes and goes means two `section`s under the condition, where a field in the rows loses its focus as they change";
 
 /// The edit for a chain of texts that `attr` keeps from being one.
 fn differs(tag: &str, arm: &str, attr: &Attr, how: &How) -> String {
@@ -97,12 +90,8 @@ fn shape(tag: &str, children: &[Node]) -> String {
             Some(n) => format!(
                 "write this `{tag}`'s {n} texts as one `text` whose words the same conditions choose, in order: `text (first ? \"A\" : second ? \"B\" : \"C\")` for `if first` / `else if second` / `else`. UIKit draws a section's `{tag}` as one string"
             ),
-            None if tag == "header" && partial(children) => format!(
-                "give this `header` a `{arm}` for every case, as an `else` or in one `{arm} (cond ? \"A\" : \"B\")`{HEADER_STAYS}",
-                arm = arm_tag(tag, chain)
-            ),
             None if arm_tag(tag, chain) == "strong" => "put a `strong` in every case of this `header`, or write one `strong (cond ? \"A\" : \"B\")`: a heading is prominent in every case or in none".into(),
-            None if partial(children) => "a `footer` that comes and goes holds one `text` in each case that shows it; with more than one such case, their components have no `state`, `resource` or `mutation`".into(),
+            None if partial(children) => format!("a `{tag}` that comes and goes holds one `text` in each case that shows it; with more than one such case, their components have no `state`, `resource` or `mutation`"),
             None => format!("a section's `{tag}` holds one `text`, the words UIKit draws there"),
         },
         _ => format!(
@@ -216,7 +205,7 @@ fn shown(nodes: &[Node], span: Span) -> Expr {
     }
 }
 
-/// Whether a [`conditional_footer`] has its text, read from the section. `None` when a condition
+/// Whether a [`conditional_label`] has its text, read from the section. `None` when a condition
 /// stands in an arm with declarations of its own, whose names the section cannot read.
 pub(super) fn footer_shown(footer: &Node, declaration_arms: &HashSet<(u32, u8)>) -> Option<Expr> {
     fn reads(nodes: &[Node], declaration_arms: &HashSet<(u32, u8)>) -> bool {
@@ -238,11 +227,11 @@ pub(super) fn footer_shown(footer: &Node, declaration_arms: &HashSet<(u32, u8)>)
     reads(children, declaration_arms).then(|| shown(children, *span))
 }
 
-/// LLP 1116.017 D3: a `footer` whose chain leaves some case without a text is
+/// LLP 1116.017 D3: a label whose chain leaves some case without a text is
 /// in the section only while there is one. The rows stay outside the
 /// condition, so a field among them keeps its node. `spaces` are the boxes
-/// below the footer, and in its place while there is none.
-pub(super) fn conditional_footer(
+/// outside the label, and in its place while there is none.
+pub(super) fn conditional_label(
     label: &Node,
     spaces: Option<&[Node; 2]>,
     declaration_arms: &HashSet<(u32, u8)>,
@@ -259,10 +248,15 @@ pub(super) fn conditional_footer(
     let [chain] = children.as_slice() else {
         return None;
     };
-    if tag != "footer" || !partial(children) {
+    if !matches!(tag.as_str(), "header" | "footer") || !partial(children) {
         return None;
     }
-    let [below, bare] = [0, 1].map(|at| spaces.map(|boxes| boxes[at].clone()));
+    let [outside, bare] = [0, 1].map(|at| spaces.map(|boxes| boxes[at].clone()));
+    let with_space = |label| match (tag.as_str(), outside) {
+        ("header", Some(space)) => vec![space, label],
+        (_, Some(space)) => vec![label, space],
+        (_, None) => vec![label],
+    };
     let mut chain = chain;
     // Keep a region that binds names used by the inner condition.
     while let Some([inner]) = live_arm(chain) {
@@ -281,7 +275,7 @@ pub(super) fn conditional_footer(
         Node::Match { some, none, .. } => (&mut some.1, none),
         _ => return None,
     };
-    // One arm has the text: the footer goes into it, where the arm's names
+    // One arm has the text: the label goes into it, where the arm's names
     // and declarations stay in reach.
     if first.is_empty() != second.is_empty() {
         let (arm, empty) = if first.is_empty() {
@@ -294,16 +288,16 @@ pub(super) fn conditional_footer(
         if let Node::Element { children, .. } = &mut inner {
             *children = std::mem::take(arm);
         }
-        *arm = match conditional_footer(&inner, spaces, declaration_arms) {
+        *arm = match conditional_label(&inner, spaces, declaration_arms) {
             Some(chain) => vec![chain],
             None => {
-                let footer = fold_label(&inner, declaration_arms).or_else(|| {
+                let visible = fold_label(&inner, declaration_arms).or_else(|| {
                     let Node::Element { children, .. } = &inner else {
                         return None;
                     };
                     text_label(tag, children).then(|| inner.clone())
                 })?;
-                std::iter::once(footer).chain(below).collect()
+                with_space(visible)
             }
         };
         return Some(out);
@@ -311,23 +305,23 @@ pub(super) fn conditional_footer(
     let (Node::When { tag: region, .. } | Node::Match { tag: region, .. }) = chain else {
         return None;
     };
-    let footer = folded(label, declaration_arms)?;
+    let visible = folded(label, declaration_arms)?;
     Some(Node::When {
         tag: *region,
         cond: shown(children, *span),
-        then: std::iter::once(footer).chain(below).collect(),
+        then: with_space(visible),
         otherwise: bare.into_iter().collect(),
         span: chain.span(),
     })
 }
 
 /// Whether `c` is a `header` or `footer` that lowering writes anew
-/// ([`fold_label`], [`conditional_footer`]) when it labels a grouped list's
+/// ([`fold_label`], [`conditional_label`]) when it labels a grouped list's
 /// section: the design server's write check leaves its rows to the build
 /// (`theme::scan`).
 pub(crate) fn folds(c: &Node, declaration_arms: &HashSet<(u32, u8)>) -> bool {
     fold_label(c, declaration_arms).is_some()
-        || conditional_footer(c, None, declaration_arms).is_some()
+        || conditional_label(c, None, declaration_arms).is_some()
 }
 
 /// LLP 1116.017 D3: a `header` or `footer` whose one child is an `if` /
@@ -555,7 +549,7 @@ component Note(flag: bool, show: bool):
     let label = &pruned.root.view[0];
     let arms = HashSet::new();
     let shown = footer_shown(label, &arms).unwrap();
-    let footer = conditional_footer(label, None, &arms).unwrap();
+    let footer = conditional_label(label, None, &arms).unwrap();
     assert!(
         matches!(
             footer,

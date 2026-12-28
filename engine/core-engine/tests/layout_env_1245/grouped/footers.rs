@@ -169,3 +169,56 @@ fn a_conditional_footer_collapses_authored_margins_as_a_fixed_one_does() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+#[test]
+fn a_conditional_header_moves_the_field_without_replacing_it() {
+    for column in [Column::Ios, Column::Mac, Column::Web] {
+        for style in ["inset-grouped", "grouped compact", "plain"] {
+            let form = |heading: &str| {
+                format!(
+                    r#"
+component App:
+  state name = ""
+  view:
+    list listStyle="{style}" testId="list" height=90:
+      section testId="section-0":
+{heading}        row:
+          input bind=name aria-label="Deck name" testId="field"
+      section testId="section-1":
+        row:
+          text "Next"
+"#
+                )
+            };
+            let geometry = |engine: &mut CoreEngine, scene: &Snapshot| {
+                (
+                    places(engine, scene),
+                    scene.window_frame(node_id(engine, "field")).unwrap().1,
+                )
+            };
+            let fixed = |heading| {
+                let (mut engine, scene) = open(&form(heading), column);
+                geometry(&mut engine, &scene)
+            };
+            let bare = fixed("");
+            let titled = fixed("        header:\n          text \"Deck details\"\n");
+            assert_ne!(bare, titled);
+            let conditional = "        header:\n          if name != \"\":\n            text \"Deck details\" testId=\"title\"\n";
+            let (mut engine, mut scene) = open(&form(conditional), column);
+            let field = node_id(&mut engine, "field");
+            assert_eq!(geometry(&mut engine, &scene), bare);
+            for text in ["にほん", "日本", ""] {
+                enter(&mut engine, &mut scene, field, text);
+                assert_eq!(node_id(&mut engine, "field"), field);
+                assert_eq!(
+                    geometry(&mut engine, &scene),
+                    if text.is_empty() { bare } else { titled },
+                    "{column:?} {style} {text}"
+                );
+                if !text.is_empty() {
+                    assert_eq!(node_text(&mut engine, &scene, "title"), "Deck details");
+                }
+            }
+        }
+    }
+}

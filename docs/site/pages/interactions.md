@@ -1556,21 +1556,25 @@ section:
     text "Amount"
 ```
 
-A section's `footer` can come and go while its rows stay. Put the `if`
-inside the `footer`, around its `text`:
+A section's `header` or `footer` can come and go while its rows stay.
+Put the `if` inside the label, around its `text`.
 
 ```text
 section:
+  header:
+    if name != "":
+      text "Deck details"
   row:
-    input value=name input=edit aria-label="Deck name"
+    input bind=name aria-label="Deck name"
   footer:
     if name == "":
       text "Enter a deck name"
 ```
 
-While the condition is false, the section has no footer and no space for
-one. The field in the row stays mounted. A `header` needs a `text` for every
-case, as in `text (busy ? "Saving" : "Details")`.
+When you clear the field, the header disappears along with its space.
+The field stays mounted and keeps focus. In a virtualized grouped or
+inset-grouped list, set a fixed `margin-top` on the section to use a
+conditional header.
 
 A `virtualized=true` list takes such a footer too, and each section keeps the
 platform's space with and without it. A condition inside a component that has

@@ -781,6 +781,9 @@ component App:
   view:
     list listStyle="inset-grouped":
       section:
+        header:
+          if name != "":
+            text "Deck details"
         row testId="named":
           input bind=name aria-label="Deck name" testId="field"
         footer:
