@@ -204,8 +204,8 @@ fn build_at(
     };
     let app_target = (resident.is_none() && !reference).then_some(&*manifest);
     let (triple, minimum_os) = swift_link::deployment_target(simulator, app_target)?;
-    let sdk = if embedded {
-        String::new()
+    let sdk = if let BuildAction::Embed { sdk, .. } = &action {
+        (*sdk).to_owned()
     } else {
         sdk_tool("xcrun", &strings(&["--sdk", sdk_name, "--show-sdk-path"]))?
     };
@@ -381,7 +381,7 @@ fn build_at(
                 "resource-usage/ResourceUsage",
                 &sdk,
             )?;
-            if !embedded {
+            if !sdk.is_empty() {
                 sources.push(fold_sdk_source(&sdk)?);
             }
         }
