@@ -62,6 +62,8 @@ class Access {
 }
 
 class Scene : CanvasOwner() {
+    val keyboardMotion get() = this
+    var isMoving = false
     val nodes = mapOf(4 to SceneNode(4, 1), 5 to SceneNode(5, 1))
     var parent = 2
     var covered = false

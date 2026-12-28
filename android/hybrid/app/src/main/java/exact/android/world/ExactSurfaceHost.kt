@@ -172,8 +172,10 @@ internal class CanvasSurface(
 
     fun draw(canvas: Canvas, width: Float, height: Float) {
         if (!canvas.isHardwareAccelerated || width <= 0f || height <= 0f) return
-        val w = width.roundToInt().coerceAtLeast(1)
-        val h = height.roundToInt().coerceAtLeast(1)
+        // Scale the last buffer during keyboard motion. Resizing every frame can stall Vulkan.
+        val moving = SURFACE_KEYBOARD && page.scene.keyboardMotion.isMoving && texture.width > 0
+        val w = if (moving) texture.width else width.roundToInt().coerceAtLeast(1)
+        val h = if (moving) texture.height else height.roundToInt().coerceAtLeast(1)
         val limit = minOf(8192, canvas.maximumBitmapWidth, canvas.maximumBitmapHeight)
         if (w > limit || h > limit) {
             listener.onFailure("Surface is ${w}x$h pixels. Reduce each canvas dimension to $limit pixels or less.")

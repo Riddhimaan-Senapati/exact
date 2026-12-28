@@ -128,10 +128,12 @@ no new touch. When the surface loses the focus, its held keys are released once.
 takes up to 256 queued contact samples, reserving the last 16 slots for releases.
 
 On Android, a tap on a surface with `inputmode="text"` opens the software keyboard. The page
-makes room as it does for a field. The drawer owns the document and cursor. The input method
-owns only a draft. Each `Input::Edit` replaces that draft and its marked range, commits text once
-or deletes around the cursor. Losing focus or leaving the page cancels the draft and retires the
-connection. Only a build with such a canvas includes the editor. Up to 64 edits and 64 KiB can
+makes room as it does for a field. While the keyboard moves, the page scales the last buffer
+to the canvas. Vulkan resizes once when the motion ends. The drawer owns the document and
+cursor. The input method owns only a draft. Each `Input::Edit` replaces the draft and its
+marked range, commits text once or deletes around the cursor.
+Losing focus or leaving the page cancels the draft and retires the connection.
+Only a build with such a canvas includes the editor. Up to 64 edits and 64 KiB can
 wait together per mount, with the last slot reserved for cancelling a draft.
 
 **D15. The canvas's accessible name is its `aria-label`.** A picture has one value, the newest text of

@@ -54,14 +54,14 @@ class SurfaceHostTest {
         expect(4, page.scene.dirty)
         check(page.hasSurface(SceneNode(4, 1)))
         check(!page.hasSurface(SceneNode(4, 2)))
-        fun draw(width: Float, outside: Boolean = false, corner: Boolean = false): List<Int> {
+        fun draw(width: Float, outside: Boolean = false, corner: Boolean = false, height: Float = 80f): List<Int> {
             val canvas = android.graphics.Canvas()
             canvas.empty = outside
-            page.drawSurface(SceneNode(4, 1), canvas, width, 80f, if (corner) android.graphics.Path() else null)
+            page.drawSurface(SceneNode(4, 1), canvas, width, height, if (corner) android.graphics.Path() else null)
             expect(outside, canvas.empty)
             if (canvas.pixels.isNotEmpty()) {
                 expect(width, canvas.pixels[0] * canvas.scaleX)
-                expect(80f, canvas.pixels[1] * canvas.scaleY)
+                expect(height, canvas.pixels[1] * canvas.scaleY)
             }
             return canvas.pixels
         }
@@ -80,6 +80,11 @@ class SurfaceHostTest {
         expect(emptyList<Int>(), draw(120f, outside = true))
         expect(listOf(1, 80), draw(0.1f))
         expect(listOf(90, 80), draw(90f))
+        page.scene.isMoving = true
+        expect(listOf(90, 80), draw(90f, height = 60f))
+        expect(listOf(90, 80), draw(90f, height = 48f))
+        page.scene.isMoving = false
+        expect(listOf(90, 40), draw(90f, height = 40f))
         expect(1, ExactAppSurface.opened.size)
         expect(emptyList<Int>(), draw(4097f))
         expect(emptyList<Int>(), draw(4097f))

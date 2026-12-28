@@ -4,7 +4,8 @@ use super::*;
 const HOST: &str = "app/src/main/java/exact/android/world/ExactSurfaceHost.kt";
 
 /// A fault of the host that the test must refuse: its name, and a text to replace once.
-const SEEDS: [(&str, &str, &str); 78] = [
+const SEEDS: [(&str, &str, &str); 79] = [
+    ("resize_each_frame", "page.scene.keyboardMotion.isMoving", "false"),
     ("paused_editor", "        if (SURFACE_KEYBOARD) for (current in mounted) page.leaveEditor(current.surface)", ""),
     ("closed_editor", "            retire()\n            super.closeConnection()", "            super.closeConnection()"),
     ("all_type", "node.flags and OPENS_KEYBOARD == 0", "false"),
