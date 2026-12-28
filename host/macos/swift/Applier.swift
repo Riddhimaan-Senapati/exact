@@ -100,6 +100,8 @@ extension SessionView {
   }
 
   private func applyRevisionBody(_ revision: Revision) throws {
+    let endMotionUpdate = beginMotionUpdate(self, revision)
+    defer { endMotionUpdate() }
     let whole = revision.header.whole != 0
     let removed = revision.removals.compactMap {
       $0.table == SceneTable.node.rawValue ? UInt32(truncatingIfNeeded: $0.key) : nil
@@ -646,6 +648,7 @@ extension SessionView {
     fades.apply(self, snapshot, updates)
     transitions.apply(self, snapshot)
     landLabels?()
+    refreshSliderLists(self, snapshot, touched, !removed.isEmpty || !inertRoots.isEmpty)
     press.refresh(self)
     let reordered = !reorderedParents.isEmpty
     syncAppMenuCommands(
@@ -1108,7 +1111,9 @@ extension SessionView {
     }
 
     if let textView = linkText?.textView ?? (view as? SceneTextView) {
-      if linkText == nil { textView.backgroundTransition.configure(snapshot, node) }
+      if linkText == nil {
+        textView.backgroundTransition.configure(snapshot, node, still: skipsTransitions(self))
+      }
       let ts: ExactSceneTextStyle? = snapshot.row(id, .textstyle)
       let clampInfo = snapshotTextStyleExtra(ts ?? .init())
       let font = fonts.textFont(self, snapshot, id, ts, clampInfo)
@@ -1155,7 +1160,7 @@ extension SessionView {
       let hadReusable = box.canReusePaint
       let previous = hadReusable ? box.paint : nil
       NativeGradient.configure(box, snapshot, id)
-      box.backgroundTransition.configure(snapshot, node)
+      box.backgroundTransition.configure(snapshot, node, still: skipsTransitions(self))
       let paint: ExactScenePaint? = snapshot.row(id, .paint)
       box.headerFace = MacHeaderFace()
       configureBoxCommon(box, paint: paint)
@@ -1351,6 +1356,7 @@ struct MacUpdateFonts {
 // An app with a heading links the concrete overload.
 @inline(__always) private func headMacText<T>(_: T, _: Snapshot, _: UInt32) {}
 
+@inline(__always) private func refreshSliderLists<T>(_: T, _: Snapshot, _: Set<UInt32>, _: Bool) {}
 @inline(__always) private func applyMacAccessSet<T>(_: T, _: Snapshot, _: UInt32) {}
 
 private func boxEdges<T>(_: T, _: UInt32) -> UInt32 { 0 }
@@ -1365,3 +1371,7 @@ private func applyBoxEdges(_: some NSView, _: UInt32) {}
 {
   nil
 }
+@inline(__always) private func beginMotionUpdate(_: some NSView, _: SceneRevision) -> () -> Void {
+  {}
+}
+@inline(__always) func skipsTransitions(_: some NSView) -> Bool { false }

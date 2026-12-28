@@ -2,6 +2,8 @@
   import AppKit
 #else
   import UIKit
+
+  @inline(__always) private func skipsTransitions(_: some UIView) -> Bool { false }
 #endif
 
 /// Only the names cross the scene boundary. Sample positions while the old
@@ -107,7 +109,7 @@
   #else
     let reduced = UIAccessibility.isReduceMotionEnabled
   #endif
-  guard enabled, !reduced, let window = host.window else { return nil }
+  guard enabled, !reduced, !skipsTransitions(host), let window = host.window else { return nil }
   let before = LabelPosition.holders(host, scene, presented: true)
   guard !before.isEmpty else { return nil }
   return {
