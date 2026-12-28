@@ -55,29 +55,37 @@ impl CoreLeaf {
         if let Some((m, _)) = self.intrinsic.get() {
             return Ok([m.width, m.height]);
         }
+        let source = self.measurer.borrow();
+        let body = exact_core::layout_seam::point_units(source.popup_font.points())
+            .map_err(|_| LeafFailure::InvalidReply)?;
         #[cfg(exact_host_appkit)]
         let fit = self.extras.as_ref().and_then(|e| e.control_fit);
-        #[cfg(not(exact_host_appkit))]
-        let fit: Option<[i32; 2]> = None;
+        #[cfg(exact_host_appkit)]
         let font = if fit.is_some() {
             font
         } else {
-            self.popup_font(font)?
+            // An unsized AppKit menu keeps the font sampled when the window opened.
+            let mut style = ComputedStyle::default();
+            style.font_size = body;
+            MeasureFont {
+                size: font_size(LayoutKind::Select, &style),
+                typography: None,
+                ..font
+            }
         };
-        let Some((w, h)) = self.reservation_bounds(&self.measurer.borrow(), font)? else {
+        let Some((w, h)) = self.reservation_bounds(&source, font)? else {
             return Ok(default);
         };
-        // Measured on a regular, text-only NSPopUpButton. Small and mini add
-        // 40 and 32 pt respectively. A leading image needs additional space.
-        // UIKit can add title insets for some scripts even with zero configured insets.
-        let chrome = if cfg!(exact_host_appkit) { 48 } else { 40 };
+        #[cfg(exact_host_appkit)]
         let (width, height) = match fit {
             Some([x, y]) => (w.saturating_add(x), h.max(y)),
-            None => (
-                default[0].max(w.saturating_add(chrome * 64)),
-                default[1].max(h),
-            ),
+            None => (default[0].max(w.saturating_add(48 * 64)), default[1].max(h)),
         };
+        #[cfg(not(exact_host_appkit))]
+        let (width, height) = (
+            default[0].max(w.saturating_add(popup_insets(body, font.size.units))),
+            default[1].max(h),
+        );
         let m = Measurement {
             width,
             height,
@@ -86,21 +94,13 @@ impl CoreLeaf {
         self.intrinsic.set(Some((m, None)));
         Ok([m.width, m.height])
     }
+}
 
-    fn popup_font<'a>(&self, font: MeasureFont<'a>) -> Result<MeasureFont<'a>, LeafFailure> {
-        // SceneSelectView keeps the system font sampled when the window opens.
-        #[cfg(exact_host_appkit)]
-        let font = {
-            let mut style = ComputedStyle::default();
-            style.font_size =
-                exact_core::layout_seam::point_units(self.measurer.borrow().popup_font.points())
-                    .map_err(|_| LeafFailure::InvalidReply)?;
-            MeasureFont {
-                size: font_size(LayoutKind::Select, &style),
-                typography: None,
-                ..font
-            }
-        };
-        Ok(font)
-    }
+// UIKit scales the indicator with the reader's text size and the title insets
+// with the difference between the title and body fonts. Keep the arrow visible
+// beside a small label at the largest accessibility size.
+#[cfg(not(exact_host_appkit))]
+fn popup_insets(body: i32, title: i32) -> i32 {
+    let extra = ((title - body) / 3).max(-8 * 64);
+    (body.min(53 * 64) + 4 * 64 + extra).max(40 * 64)
 }

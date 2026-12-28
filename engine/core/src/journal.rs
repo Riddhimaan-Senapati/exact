@@ -38,6 +38,8 @@ pub(crate) enum Undo {
     LayoutText(SlotId, TouchStamp, Text),
     LayoutPage(u32),
     Body(BodyFont),
+    #[cfg(all(exact_select_control, not(exact_host_appkit)))]
+    PopupFont(BodyFont),
     Named(u32),
     #[cfg(exact_dials)]
     Dial(u32, bool, crate::layout_seam::DialSet),
@@ -246,7 +248,7 @@ impl TxnJournal {
     pub(crate) fn drop_style_records(&mut self) {
         self.records.retain(|r| !matches!(r, Undo::Style(..)));
     }
-    fn push(&mut self, undo: Undo) -> Result<(), CoreFault> {
+    pub(crate) fn push(&mut self, undo: Undo) -> Result<(), CoreFault> {
         self.reserve_one()?;
         self.record(undo);
         Ok(())
@@ -421,6 +423,8 @@ impl TxnJournal {
                 }
                 Undo::LayoutPage(slot) => session.layout.rollback_page(slot)?,
                 Undo::Body(old) => session.layout.body = old,
+                #[cfg(all(exact_select_control, not(exact_host_appkit)))]
+                Undo::PopupFont(old) => session.layout_links.text.popup_font = old,
                 Undo::Insets(old) => session.layout.restore_insets(old),
                 Undo::FontViewport(old) => session.layout.restore_font_viewport(old),
                 #[cfg(exact_theme_modes)]

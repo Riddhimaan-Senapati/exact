@@ -1138,7 +1138,7 @@ const MENU_PAD: f32 = if cfg!(exact_host_appkit) { 48. } else { 40. };
 
 #[test]
 fn only_a_native_popup_sizes_a_flex_start_select_to_its_widest_option() {
-    let plan = contract::compile(
+    let (mut engine, mut scene, select) = select::open(
         r#"component App:
   state short = false
   action shorten:
@@ -1154,15 +1154,9 @@ fn only_a_native_popup_sizes_a_flex_start_select_to_its_widest_option() {
       button press=shorten:
         text "Shorten"
 "#,
-    )
-    .unwrap();
-    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
-    engine.set_native_button_sizing(true);
-    engine.open("/").unwrap();
-    let mut scene = Snapshot::default();
-    present(&mut engine, &mut scene);
+    );
     let root = scene.item(scene.tables().roots[0]).unwrap();
-    let (select, fixed, node) = (root.children[0], root.children[1], root.children[2]);
+    let (fixed, node) = (root.children[1], root.children[2]);
     assert_eq!(scene.item(fixed).unwrap().node.width, 60.);
     let face = scene.item(select).unwrap().node;
     // The Android host also opts into native button sizing, but paints its own select.
@@ -1180,7 +1174,7 @@ fn only_a_native_popup_sizes_a_flex_start_select_to_its_widest_option() {
 #[cfg(exact_select_control)]
 #[test]
 fn popup_titles_reserve_only_the_fallbacks_the_host_displays() {
-    let plan = contract::compile(
+    let (mut engine, mut scene, select) = select::open(
         r#"component App:
   state changed = false
   state title = ""
@@ -1194,15 +1188,9 @@ fn popup_titles_reserve_only_the_fallbacks_the_host_displays() {
       button press=change:
         text "Change"
 "#,
-    )
-    .unwrap();
-    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
-    engine.set_native_button_sizing(true);
-    engine.open("/").unwrap();
-    let mut scene = Snapshot::default();
-    present(&mut engine, &mut scene);
+    );
     let root = scene.item(scene.tables().roots[0]).unwrap();
-    let (select, node) = (root.children[0], root.children[1]);
+    let node = root.children[1];
     let width = (if cfg!(exact_host_appkit) { 4. } else { 6. }) * 8. + MENU_PAD;
     assert_eq!(scene.item(select).unwrap().node.width, width);
     assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);

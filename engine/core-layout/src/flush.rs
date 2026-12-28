@@ -97,10 +97,19 @@ impl CoreLayoutDriver {
             self.undo.push(DriverUndo::TitleInsets(self.title_insets));
         }
         self.title_insets = insets;
+        self.dirty_titles(LayoutKind::Button)
+    }
+
+    #[cfg(any(
+        target_os = "ios",
+        test,
+        all(exact_select_control, not(exact_host_appkit))
+    ))]
+    pub(super) fn dirty_titles(&mut self, kind: LayoutKind) -> bool {
         let buttons: Vec<_> = self
             .nodes
             .iter()
-            .filter(|(_, meta)| meta.kind == LayoutKind::Button)
+            .filter(|(_, meta)| meta.kind == kind)
             .filter_map(|(_, meta)| self.key_to_slot.find(&meta.key?).copied())
             .collect();
         for id in buttons {

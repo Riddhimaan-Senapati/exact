@@ -1335,6 +1335,11 @@ impl LayoutDriver for CoreLayoutDriver {
         self.restyle_lines();
     }
 
+    #[cfg(all(exact_select_control, not(exact_host_appkit)))]
+    fn remeasure_popups(&mut self) -> bool {
+        self.dirty_titles(LayoutKind::Select)
+    }
+
     fn set_native_button_sizing(&mut self, enabled: bool) {
         self.native_button_sizing = enabled;
     }

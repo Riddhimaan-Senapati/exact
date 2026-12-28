@@ -2,7 +2,7 @@ use super::*;
 use exact_core_engine::CoreEngine;
 use exact_scene::Label;
 
-fn open(source: &str) -> (CoreEngine, Snapshot, u32) {
+pub(super) fn open(source: &str) -> (CoreEngine, Snapshot, u32) {
     let plan = contract::compile(source).unwrap();
     let mut engine = CoreEngine::new(plan, 1, host(VIEWPORT)).unwrap();
     engine.set_native_button_sizing(true);
@@ -228,4 +228,53 @@ component Choice:
     assert_eq!(options(&scene, select), [("Team", "team")]);
     press(&mut engine, &mut scene);
     assert_eq!(options(&scene, select), [("Free", "free")]);
+}
+
+#[cfg(exact_select_control)]
+#[test]
+fn native_popup_keeps_room_for_the_indicator_when_text_grows() {
+    let (mut engine, mut scene, _) = open(
+        r#"component App:
+  view:
+    column:
+      select font-size="1rem" align-self="flex-start" min-height=44 aria-label="Size":
+        option "Alpha" value="a"
+      select font-size=17 align-self="flex-start" aria-label="Caption":
+        option "Alpha" value="a"
+      select font-size=64 align-self="flex-start" aria-label="Large":
+        option "عربي" value="a"
+      select font-size="1rem" width=164 height=40 aria-label="Fixed":
+        option "Tall" value="t"
+"#,
+    );
+    let initial = [80., 44., 82.5, 168.];
+    for (step, (font, expected)) in [
+        (16., initial),
+        (52., [186., 52., 90.5, 188.]),
+        (53., [189.5, 53., 91.5, 188. + 42. / 64.]),
+        (16., initial),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if step != 0 {
+            assert_eq!(
+                engine.resize(Viewport { font, ..VIEWPORT }),
+                Verdict::Accepted
+            );
+            present(&mut engine, &mut scene);
+        }
+        let ids = &scene.item(scene.tables().roots[0]).unwrap().children;
+        let [auto, small, large, fixed] = [0, 1, 2, 3].map(|i| scene.item(ids[i]).unwrap().node);
+        let mac = [88., 44., 88., 80.];
+        assert_eq!(
+            [auto.width, auto.height, small.width, large.width],
+            if cfg!(exact_host_appkit) {
+                mac
+            } else {
+                expected
+            }
+        );
+        assert_eq!((fixed.width, fixed.height), (164., 40.));
+    }
 }

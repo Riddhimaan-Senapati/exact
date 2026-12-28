@@ -248,10 +248,7 @@ impl CoreSession {
     ) -> Result<(), crate::CoreVerdict> {
         self.turn(|turn| {
             turn.set_font_viewport([space.width as f32 / 64., space.height as f32 / 64.])?;
-            turn.set_body_font(roots, body)?;
-            roots
-                .iter()
-                .try_for_each(|&id| turn.constrain_root(id, space))
+            turn.resize_roots(roots, space, body, body)
         })
     }
 }
@@ -275,7 +272,7 @@ pub struct TextSource {
     /// The size of the host's switch, or 0 for the size of the control table.
     #[cfg(exact_switch_control)]
     pub switch_size: [i32; 2],
-    #[cfg(all(exact_host_appkit, exact_select_control))]
+    #[cfg(exact_select_control)]
     pub popup_font: BodyFont,
 }
 
@@ -333,7 +330,7 @@ impl core::ops::Deref for TextSource {
 /// The text source and per-session layout driver owned by `CoreSession`.
 #[derive(Default)]
 pub(crate) struct LayoutLinks {
-    pub(super) text: TextSource,
+    pub(crate) text: TextSource,
     pub(crate) borders: Option<BorderReader>,
     pub(crate) driver: Option<Box<dyn LayoutDriver>>,
     retiring: Option<Box<LinkedList<LayoutRetirement>>>,
@@ -460,7 +457,7 @@ impl SessionInputs {
             buttons: self.buttons,
             #[cfg(exact_switch_control)]
             switch_size: self.switch_size.unwrap_or_default(),
-            #[cfg(all(exact_host_appkit, exact_select_control))]
+            #[cfg(exact_select_control)]
             popup_font: self.body,
         };
         result.layout_links.borders = borders;
@@ -1267,6 +1264,35 @@ impl Turn<'_> {
             s.layout
                 .restyle(id, &mut s.scratch.journal, &mut s.layout_links.driver)
         })
+    }
+    /// The host sizes UIKit's menu indicator even when the app pins the root font.
+    pub fn resize_roots(
+        &mut self,
+        roots: &[SlotId],
+        space: Constraints,
+        host: BodyFont,
+        body: BodyFont,
+    ) -> Result<(), CoreFault> {
+        #[cfg(any(not(exact_select_control), exact_host_appkit))]
+        let _ = host;
+        #[cfg(all(exact_select_control, not(exact_host_appkit)))]
+        self.stage(|s| {
+            let links = &mut s.layout_links;
+            if s.layout.native_button_sizing && links.text.popup_font != host {
+                s.scratch
+                    .journal
+                    .push(crate::journal::Undo::PopupFont(links.text.popup_font))?;
+                links.text.popup_font = host;
+                if let Some(driver) = &mut links.driver {
+                    s.layout.needs_flush |= driver.remeasure_popups();
+                }
+            }
+            Ok(())
+        })?;
+        self.set_body_font(roots, body)?;
+        roots
+            .iter()
+            .try_for_each(|&id| self.constrain_root(id, space))
     }
     pub fn set_body_font(&mut self, roots: &[SlotId], body: BodyFont) -> Result<(), CoreFault> {
         self.stage(|s| {

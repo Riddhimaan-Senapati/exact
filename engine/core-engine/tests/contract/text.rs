@@ -770,46 +770,6 @@ component Field(id: string, onEdit: action(string, InputEvent)):
     }
 }
 
-#[cfg(exact_select_control)]
-#[test]
-fn native_popup_respects_authored_heights_when_rem_changes() {
-    let plan = contract::compile(
-        r#"component App:
-  view:
-    column:
-      select font-size="1rem" align-self="flex-start" min-height=44 aria-label="Size":
-        option "Tall" value="t"
-      select font-size="1rem" height=40 aria-label="Fixed":
-        option "Tall" value="t"
-"#,
-    )
-    .unwrap();
-    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
-    engine.set_native_button_sizing(true);
-    engine.open("/").unwrap();
-    let mut scene = Snapshot::default();
-    for (step, font) in [16., 52., 16.].into_iter().enumerate() {
-        if step > 0 {
-            assert_eq!(
-                engine.resize(exact_engine_api::Viewport { font, ..VIEWPORT }),
-                Verdict::Accepted
-            );
-        }
-        super::present(&mut engine, &mut scene);
-        let controls = &scene.item(scene.tables().roots[0]).unwrap().children;
-        let title_size = if cfg!(exact_host_appkit) {
-            VIEWPORT.font
-        } else {
-            font
-        };
-        assert_eq!(
-            scene.item(controls[0]).unwrap().node.height,
-            title_size.max(44.)
-        );
-        assert_eq!(scene.item(controls[1]).unwrap().node.height, 40.);
-    }
-}
-
 #[test]
 fn select_control_reports_bound_value_without_option_labels() {
     use super::find;

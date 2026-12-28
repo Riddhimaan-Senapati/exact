@@ -346,10 +346,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let body = self.state.effective(host)?;
         let edit = move |turn: &mut Turn<'_>| {
             change(turn)?;
-            turn.set_body_font(roots, body)?;
-            roots
-                .iter()
-                .try_for_each(|&id| turn.constrain_root(id, space))
+            turn.resize_roots(roots, space, host, body)
         };
         let prev_split_geom = if self.plan.router.is_some() {
             split_geom.and_then(|next_geom| {
