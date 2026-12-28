@@ -80,7 +80,20 @@ pub fn run_providers(
     let Some((bundle, dev, entry)) = package_for::<false>(provider)? else {
         return Ok(());
     };
-    let (mut app, plan) = bundle.decode(|data| api::providers::decode(data, identity))?;
+    let (app, plan) = bundle.decode(|data| api::providers::decode(data, identity))?;
+    show_providers(app, plan, entry, dev, release, packages, factories)
+}
+
+#[cfg(feature = "providers")]
+pub(super) fn show_providers(
+    mut app: api::App,
+    plan: exact_plan::Plan,
+    entry: LaunchUrl,
+    dev: bool,
+    release: &[u8],
+    packages: Vec<crate::providers::Package>,
+    factories: &[views::Bindings],
+) -> Result<(), String> {
     app.images.open_saved(&plan, data_dir(&app).ok());
     entry.check(&plan)?;
     if dev && !app.dev {

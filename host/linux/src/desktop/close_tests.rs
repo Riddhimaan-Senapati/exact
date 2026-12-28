@@ -75,7 +75,7 @@ fn seeded_an_action_closes_its_window() {
     });
 }
 
-const GUARD: &str = r#"component App:
+pub(super) const GUARD: &str = r#"component App:
   state saving = false
   action before:
     saving = true
@@ -229,7 +229,7 @@ pub(super) mod window_tests {
     }
 
     /// Run `hand` beside the app, which must not end before `hand` sets the flag.
-    fn held(
+    pub(in crate::desktop) fn held(
         name: &str,
         source: &str,
         hand: impl FnOnce(Rc<Cell<bool>>) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>,
@@ -237,7 +237,7 @@ pub(super) mod window_tests {
     ) {
         let kept = Rc::new(Cell::new(false));
         in_app(
-            &format!("close_tests::window_tests::{name}"),
+            name,
             contract::compile(source).unwrap(),
             hand(kept.clone()),
             |app, plan| {
@@ -248,15 +248,20 @@ pub(super) mod window_tests {
         );
     }
 
-    async fn use_guard(kept: Rc<Cell<bool>>) {
-        until("initial window", || showing("Idle").len() == 1).await;
-        // The window asks its app from the first frame that it shows.
-        let window = showing("Idle").remove(0);
+    /// Wait for a frame on the screen, from which on the window asks its app.
+    async fn painted(window: &Window) {
         let clock = window.frame_clock().unwrap();
         let (painted, mut after) = unbounded();
-        clock.connect_after_paint(move |_| drop(painted.unbounded_send(())));
+        let watch = clock.connect_after_paint(move |_| drop(painted.unbounded_send(())));
         window.queue_draw();
         after.next().await;
+        clock.disconnect(watch);
+    }
+
+    pub(in crate::desktop) async fn use_guard(kept: Rc<Cell<bool>>) {
+        until("initial window", || showing("Idle").len() == 1).await;
+        let window = showing("Idle").remove(0);
+        painted(&window).await;
         window.close();
         until("the handler", || showing("Finish saving").len() == 1).await;
         kept.set(true);
@@ -269,7 +274,7 @@ pub(super) mod window_tests {
     #[ignore = "requires a GTK display"]
     fn seeded_before_unload_keeps_an_app_of_one_window() {
         held(
-            "seeded_before_unload_keeps_an_app_of_one_window",
+            "close_tests::window_tests::seeded_before_unload_keeps_an_app_of_one_window",
             GUARD,
             |kept| Box::pin(use_guard(kept)),
             |app, plan| {
@@ -283,7 +288,7 @@ pub(super) mod window_tests {
     #[ignore = "requires a GTK display"]
     fn seeded_before_unload_keeps_the_window_of_an_app_with_queries() {
         held(
-            "seeded_before_unload_keeps_the_window_of_an_app_with_queries",
+            "close_tests::window_tests::seeded_before_unload_keeps_the_window_of_an_app_with_queries",
             GUARD,
             |kept| Box::pin(use_guard(kept)),
             |app, plan| {
@@ -297,8 +302,9 @@ pub(super) mod window_tests {
         press("Page /", "Open").await;
         until("two windows", || showing("Leave").len() == 2).await;
         until("the note", || showing("Asked 0").len() == 2).await;
-        glib::timeout_future(Duration::from_millis(500)).await;
-        showing("Page /note/1")[0].close();
+        let note = showing("Page /note/1").remove(0);
+        painted(&note).await;
+        note.close();
         until("the handler", || showing("Asked 1").len() == 1).await;
         // A window that stays open still takes a request for its note.
         press("Page /", "Open").await;
@@ -339,7 +345,7 @@ component App:
       button "Leave" press=leave
 "#;
         held(
-            "seeded_before_unload_keeps_one_of_several_windows",
+            "close_tests::window_tests::seeded_before_unload_keeps_one_of_several_windows",
             source,
             |kept| Box::pin(use_guarded_windows(kept)),
             |app, plan| {

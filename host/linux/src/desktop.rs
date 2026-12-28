@@ -930,16 +930,23 @@ async fn session(
     }
     #[cfg(all(feature = "commands", not(feature = "tray")))]
     drop(kept);
+    let asks = options.before_unload.clone();
+    let (page, tx) = (ground.downgrade(), input.clone());
+    let request = Rc::new(move || {
+        let shown = page.upgrade().is_some_and(|page| page.imp().first.get());
+        if !(asks.get() && shown && tx.send(Action::RequestClose).is_ok()) {
+            #[cfg(feature = "commands")]
+            if let Some(closing) = &closing {
+                closing.store(true, std::sync::atomic::Ordering::Release);
+            }
+            let _ = close.unbounded_send(Ok(()));
+        }
+    });
     // Before the handler that closes the window, so that this one can hide it.
     #[cfg(feature = "tray")]
     let tray = options.tray.map(|spec| {
-        let close = close.clone();
-        let (asks, tx) = (options.before_unload.clone(), input.clone());
-        let quit: Box<dyn Fn()> = Box::new(move || {
-            if !asks.get() || tx.send(Action::RequestClose).is_err() {
-                let _ = close.unbounded_send(Ok(()));
-            }
-        });
+        let request = request.clone();
+        let quit: Box<dyn Fn()> = Box::new(move || request());
         #[cfg(feature = "commands")]
         let quit = port.as_ref().map_or(quit, |port| Box::new(port.quit()));
         #[cfg(not(feature = "commands"))]
@@ -953,17 +960,8 @@ async fn session(
     });
     // A pending kinetic scroll can still ask for its frame clock in the
     // same main-loop iteration. Keep the window mapped until the loop exits.
-    let asks = options.before_unload.clone();
-    let (page, tx) = (ground.downgrade(), input.clone());
     window.connect_close_request(move |_| {
-        let shown = page.upgrade().is_some_and(|page| page.imp().first.get());
-        if !(asks.get() && shown && tx.send(Action::RequestClose).is_ok()) {
-            #[cfg(feature = "commands")]
-            if let Some(closing) = &closing {
-                closing.store(true, std::sync::atomic::Ordering::Release);
-            }
-            let _ = close.unbounded_send(Ok(()));
-        }
+        request();
         glib::Propagation::Stop
     });
     let context = window.pango_context();

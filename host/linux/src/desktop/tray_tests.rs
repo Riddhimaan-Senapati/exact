@@ -229,7 +229,8 @@ fn on_gtk<T: Send + 'static>(run: impl Fn(&Window) -> T + Send + 'static) -> T {
             let _ = tx.send(run(&window));
         }
     });
-    rx.recv().unwrap()
+    rx.recv_timeout(Duration::from_secs(20))
+        .expect("the app has ended")
 }
 
 fn find(from: &impl IsA<Widget>, wanted: impl Fn(&Widget) -> bool) -> Option<Widget> {
@@ -554,6 +555,86 @@ fn seeded_quit_in_a_status_item_asks_before_unload() {
     with_panel(quit_guarded, || {
         windows::run::<false, _>(app, plan, LaunchUrl::default(), false, |_| Ok(())).unwrap();
     });
+}
+
+/// Run an app that writes to the clipboard, so that it builds its own presenter with one window.
+#[cfg(feature = "clipboard")]
+fn with_one_window(ready: impl FnOnce(), operate: impl FnOnce(&mut Panel) + Send + 'static) {
+    let source = r#"component App:
+  state asked = 0
+  action before:
+    asked = asked + 1
+    preventDefault()
+  action copy:
+    copyText("draft")
+  action leave:
+    close()
+  view:
+    column beforeunload=before:
+      button "Copy" press=copy -exact-menu="status"
+      text `Asked ${asked}`
+      button "Leave" press=leave
+"#;
+    let mut plan = contract::compile(source).unwrap();
+    plan.app_id = "dev.exact.tray".into();
+    let root = tempfile::tempdir().unwrap();
+    let id = r#"{"app": {"id": "dev.exact.tray", "name": "Tray"}}"#;
+    std::fs::write(root.path().join("app.json"), id).unwrap();
+    let app = api::providers::describe(root.path(), &plan, false, [0; 32]).unwrap();
+    let (release, _) =
+        exact_module_schema::local::linux_providers(root.path(), &plan, b"", |_| None).unwrap();
+    let release = serde_json::to_vec(&release).unwrap();
+    let (ended, end) = mpsc::channel();
+    let operate = move |context: &glib::MainContext| {
+        let mut panel = Panel::new(context);
+        operate(&mut panel);
+        panel.until("the end of the app", |_| end.try_recv().is_ok());
+    };
+    with_panel(operate, || {
+        ready();
+        start::show_providers(
+            app,
+            plan,
+            LaunchUrl::default(),
+            false,
+            &release,
+            vec![],
+            &[],
+        )
+        .unwrap();
+        ended.send(()).unwrap();
+    });
+}
+
+#[cfg(feature = "clipboard")]
+#[test]
+#[ignore = "requires a GTK display and a session bus"]
+fn seeded_quit_asks_an_app_that_has_its_own_presenter() {
+    let operate = |panel: &mut Panel| {
+        panel.open();
+        panel.rest();
+        panel.click("Quit");
+        panel.until("the handler", |_| on_gtk(|w| says(w, "Asked 1")));
+        press("Leave");
+    };
+    with_one_window(|| (), operate);
+}
+
+#[cfg(feature = "clipboard")]
+#[test]
+#[ignore = "requires a GTK display and a session bus"]
+fn seeded_quit_closes_the_one_window_before_its_first_frame() {
+    // The first layout tells the worker the size. Its frame then finds the window hidden.
+    let hide = |window: Window| {
+        let clock = window.frame_clock().unwrap();
+        let hidden = window.downgrade();
+        clock.connect_after_paint(move |_| hidden.upgrade().unwrap().set_visible(false));
+    };
+    let operate = |panel: &mut Panel| {
+        panel.open();
+        panel.click("Quit");
+    };
+    with_one_window(|| close_tests::window_tests::next_window(hide), operate);
 }
 
 #[cfg(feature = "origin")]
