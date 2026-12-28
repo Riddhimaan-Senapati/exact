@@ -3,7 +3,7 @@ import QuartzCore
 extension ExactMacAppDelegate {
   @MainActor func exerciseWindow() {
     applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
-    guard let window, let host = sessionView, macCoreOffMain == expectsWorker else {
+    guard let window, let host = sessionView else {
       fatalError("missing search window")
     }
     func find(_ name: String) -> UInt32? { host.testIds.first { $0.value == name }?.key }
@@ -30,7 +30,7 @@ extension ExactMacAppDelegate {
       let layer = view.layer!
       let frame = displayed ? layer.presentation()!.frame : layer.frame
       precondition(frame.size == layer.bounds.size)
-      let x = expectsWorker ? frame.maxX : frame.minX
+      let x = rtl ? frame.maxX : frame.minX
       return view.superview!.convert(CGPoint(x: x, y: frame.midY), to: host).x
     }
     CATransaction.flush()

@@ -1439,6 +1439,12 @@ fn shared_label_on_appkit() {
                     "column testId"
                 },
             );
-        exercise_list_fixture(rtl, "Labels", &source, include_str!("LabelsWindow.swift"));
+        let fixture = include_str!("LabelsWindow.swift");
+        exercise_list_fixture(
+            false,
+            "Labels",
+            &source,
+            &format!("private let rtl = {rtl}\n{fixture}"),
+        );
     }
 }
