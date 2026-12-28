@@ -184,7 +184,12 @@ echo "app$rustflags""#
         let said = String::from_utf8(out.stdout).unwrap();
         <[String; 5]>::try_from(said.lines().map(str::to_owned).collect::<Vec<_>>()).unwrap()
     };
-    for name in ["text_language", "text_line_ink", "scroll_clip", "hover_look"] {
+    for name in [
+        "text_language",
+        "text_line_ink",
+        "scroll_clip",
+        "hover_look",
+    ] {
         let [plain, with] = [0, 1].map(|value| run(name, value));
         let flag = format!("--cfg exact_{name}");
         for ([link, _, key, installed, app], with) in [(&plain, false), (&with, true)] {
