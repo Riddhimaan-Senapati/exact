@@ -376,8 +376,9 @@ than the beta still needs that reason answered.
   Android app, with the camera, size, frame rate and length that an app
   chooses. The owner released still capture from a live `Viewfinder` on iOS,
   Android and the web under the same waiver. This includes
-  `object-fit` and `zoom` on the web. A preview during video recording,
-  muting on Android and the options on other hosts remain outside it.
+  `object-fit` and `zoom` on the web. The owner also released recording
+  from the live Android preview. Muting on Android and the recording
+  options on other hosts remain outside it.
 
 - **App-owned native modules** (owner waiver 2026-12-14, LLP 1172.008.003).
   Shop item lookup may use app-local packages on web, iOS and Android.

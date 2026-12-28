@@ -1,0 +1,44 @@
+use Viewfinder as camera-view, takePhoto, startVideoRecording, stopVideoRecording, RecordingOutput from "@exact/media"
+
+component App:
+  state live = false
+  state reason = ""
+  mutation shot as shape string
+  action snap:
+    send shot = takePhoto()
+  mutation started as shape unit
+  mutation clip as shape RecordingOutput
+  action open:
+    reason = ""
+    live = true
+  action hide:
+    live = false
+  action refused(code: string):
+    live = false
+    reason = code
+  action begin:
+    send started = startVideoRecording(width=1280, height=720, frameRate=30, maxDuration=5000)
+  action finish:
+    send clip = stopVideoRecording()
+  view:
+    column gap=12:
+      box position="relative" width="100%" height=320:
+        camera-view active=live facingMode="environment" unavailable=refused width="100%" height="100%" aria-label="Camera"
+        if live:
+          box position="absolute" inset="20% 10%" border="2px solid light-dark(white, #eeeeee)" border-radius=16
+          button "Record" position="absolute" top=12 left=12 press=begin
+      if live:
+        button "Take photo" press=snap
+        if shot != none:
+          text "Photo taken"
+        button "Hide" press=hide
+      else:
+        button "Show camera" press=open
+      button "Stop and collect" press=finish
+      text reason
+      text (failure(started)?.code ?? "")
+      match clip:
+        case some(take):
+          text `${take.path ?? ""} ${take.durationMs} ms, ${take.size ?? 0} B`
+        case none:
+          text "No clip yet"

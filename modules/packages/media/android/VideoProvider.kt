@@ -15,7 +15,9 @@ import java.util.UUID
 import kotlin.coroutines.suspendCoroutine
 
 /** Owns the movies of a session. A recording starts on the main thread, and the camera thread does the rest. */
-internal class VideoProvider : AutoCloseable {
+internal class VideoProvider(
+    private val preview: ((ExactModuleContext, () -> Unit) -> MoviePreview?)? = null,
+) : AutoCloseable {
     companion object {
         const val NOT_RECORDING = "NotRecording: start a video recording first"
         const val MAX_DURATION_MS = 10 * 60 * 1000L
@@ -51,6 +53,7 @@ internal class VideoProvider : AutoCloseable {
         check(!busy) { "AlreadyRecording: stop the current video recording first" }
         current = take
         try {
+            take.bind(preview)
             for (name in listOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)) {
                 val granted = activity.checkSelfPermission(name) == PackageManager.PERMISSION_GRANTED
                 if (!granted && !context.requestPermission(name)) throw ExactPermissionDenied("Allow $name for this app in Settings")

@@ -31,7 +31,7 @@ import kotlin.coroutines.suspendCoroutine
 import kotlin.math.abs
 import kotlin.math.max
 
-private class Shutter : AutoCloseable {
+internal class Shutter : AutoCloseable {
     var active: Finder? = null
     val waiting = linkedSetOf<Finder>()
     override fun close() {
@@ -40,7 +40,7 @@ private class Shutter : AutoCloseable {
     }
 }
 
-private fun ExactModuleContext.shutter() = service(Shutter::class.java, ::Shutter)
+internal fun ExactModuleContext.shutter() = service(Shutter::class.java, ::Shutter)
 
 fun viewfinder(context: ExactModuleContext) = ExactNativeFactory { _, props, events ->
     Finder(context.androidContext as Activity, context.shutter(), events).apply { setProps(props) }
@@ -62,7 +62,7 @@ suspend fun takePhoto(context: ExactModuleContext): String {
     }
 }
 
-private class Finder(
+internal class Finder(
     private val activity: Activity, private val shutter: Shutter, events: ExactNativeEvents,
 ) : ExactNativeInstance(events), Application.ActivityLifecycleCallbacks {
     private var shown = false
@@ -71,7 +71,8 @@ private class Finder(
     private var asking = false
     private var denied = false
     private var facing = "environment"
-    private var live: Preview? = null
+    var live: Preview? = null
+        private set
     private var photo: Pair<String, Bitmap>? = null
     private val still = ImageView(activity).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
     override val view: FrameLayout = object : FrameLayout(activity) {
@@ -212,14 +213,18 @@ private class Finder(
 }
 
 /** A fresh texture per lens keeps an old frame out of the next capture. */
-private class Preview(
+internal class Preview(
     private val activity: Activity, val facing: String, private val refuse: (Preview, String) -> Unit,
 ) : TextureView(activity), TextureView.SurfaceTextureListener {
-    private var device: CameraDevice? = null
-    private var target: Surface? = null
+    var device: CameraDevice? = null
+        private set
+    var target: Surface? = null
+        private set
     private var size: Size? = null
     private var rotation = 0
-    private var ready = false
+    var ready = false
+        private set
+    var stopMovie: (() -> Unit)? = null
 
     init {
         isOpaque = false
@@ -232,9 +237,11 @@ private class Preview(
         target = null
         device?.close()
         device = null
+        stopMovie?.invoke()
+        stopMovie = null
     }
 
-    private fun fail(reason: String) {
+    fun fail(reason: String) {
         close()
         refuse(this, reason)
     }
@@ -285,7 +292,7 @@ private class Preview(
         catch (_: Exception) { fail("failed") }
     }
 
-    private fun configure(camera: CameraDevice, surface: Surface) {
+    fun configure(camera: CameraDevice, surface: Surface) {
         camera.createCaptureSession(SessionConfiguration(
             SessionConfiguration.SESSION_REGULAR, listOf(OutputConfiguration(surface)), activity.mainExecutor,
             object : CameraCaptureSession.StateCallback() {

@@ -21,6 +21,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.util.Range
 import android.util.Size
+import android.view.Surface
 import exact.android.ExactModuleContext
 import java.io.File
 import java.util.concurrent.Executor
@@ -66,6 +67,10 @@ internal fun nearest(
 internal fun turnOf(sensor: Int, display: Int, front: Boolean) =
     (if (front) sensor + display else sensor - display + 360) % 360
 
+internal class MoviePreview(
+    val device: CameraDevice, val surface: Surface, val release: (restore: Boolean) -> Unit,
+)
+
 /** One movie, from [open] to [end]. All its work is on [thread]. */
 internal class MovieTake(
     private val context: ExactModuleContext,
@@ -78,6 +83,9 @@ internal class MovieTake(
     private val answers = Executor { if (!thread.post(it)) it.run() }
     private var opening: Continuation<Unit>? = null
     private var camera: CameraDevice? = null
+    private var preview: MoviePreview? = null
+    private var configuring = false
+    private var session: CameraCaptureSession? = null
     private var recorder: MediaRecorder? = null
     private var recording = false
     private var ended = false
@@ -85,6 +93,10 @@ internal class MovieTake(
     /** Why the take ended without a file. */
     @Volatile var failure: Throwable? = null
         private set
+
+    fun bind(find: ((ExactModuleContext, () -> Unit) -> MoviePreview?)?) {
+        preview = find?.invoke(context) { thread.post { end() } }
+    }
 
     /** Returns when the recorder runs. */
     suspend fun open() = suspendCoroutine { reply ->
@@ -116,7 +128,11 @@ internal class MovieTake(
         ended = true
         activity.unregisterActivityLifecycleCallbacks(this)
         // The camera must not send pictures to a recorder that stops.
+        session?.close()
         camera?.close()
+        preview?.let { live ->
+            activity.mainExecutor.execute { live.release(configuring) }
+        }
         // Without a picture `stop` throws, and the file is not a movie.
         failure = if (recording) runCatching { recorder?.stop() }.exceptionOrNull() else error
         recorder?.release()
@@ -130,6 +146,11 @@ internal class MovieTake(
         activity.registerActivityLifecycleCallbacks(this)
         check(!context.stopped) { "Unavailable: the app is in the background" }
         val manager = activity.getSystemService(CameraManager::class.java)
+        preview?.let { live ->
+            val range = prepare(manager.getCameraCharacteristics(live.device.id))
+            configure(live.device, range)
+            return
+        }
         val lens = if (wish.back) CameraMetadata.LENS_FACING_BACK else CameraMetadata.LENS_FACING_FRONT
         // A camera that is not backward compatible, such as a depth sensor, need not give a recorder any picture.
         val (id, traits) = checkNotNull(
@@ -222,16 +243,19 @@ internal class MovieTake(
 
     private fun configure(device: CameraDevice, range: Range<Int>) {
         val surface = checkNotNull(recorder).surface
+        val targets = listOfNotNull(preview?.surface, surface)
         val request = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).run {
-            addTarget(surface)
+            targets.forEach { addTarget(it) }
             set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, range)
             build()
         }
         val session = SessionConfiguration(
-            SessionConfiguration.SESSION_REGULAR, listOf(OutputConfiguration(surface)), answers,
+            SessionConfiguration.SESSION_REGULAR, targets.map { OutputConfiguration(it) }, answers,
             object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(ready: CameraCaptureSession) {
-                    if (!ended) attempt { record(ready, request) }
+                    if (ended) return ready.close()
+                    if (preview != null) this@MovieTake.session = ready
+                    attempt { record(ready, request) }
                 }
                 override fun onConfigureFailed(failed: CameraCaptureSession) =
                     end(IllegalStateException("Unavailable: the camera refused the recording"))
@@ -239,6 +263,7 @@ internal class MovieTake(
         )
         // Some cameras choose their mode by the rate before the first picture.
         session.sessionParameters = request
+        configuring = true
         device.createCaptureSession(session)
     }
 

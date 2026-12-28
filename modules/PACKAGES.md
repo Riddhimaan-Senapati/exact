@@ -1780,6 +1780,18 @@ component App:
 | `frameRate` | 30 | Pictures in a second. |
 | `maxDuration` | 600000 | Milliseconds until the recording ends by itself, at most ten minutes. |
 
+To [record with a preview](packages/media/tests/guided/app.contract), show a
+`Viewfinder` and wait for a live picture before pressing Record. On Android
+the view chooses the lens. Omit `facingMode` from the recording call.
+The camera feeds both the view and the file. A frame or countdown drawn
+over the view stays on screen and out of the MP4. The view can crop the
+picture to fit its bounds. The file keeps the full frame.
+
+Stopping the recording leaves the preview live. Hiding the view or
+changing lenses ends the take. Call `stopVideoRecording()` to collect it
+before starting another. Without an active view the recorder chooses
+its own camera.
+
 A device without the camera, the size or the rate uses the nearest that it
 has. Size and rate count together: a phone that cannot record 1920 × 1080 at 60
 can give that size at 30. The camera gets the steadiest range that ends at the rate, but it can

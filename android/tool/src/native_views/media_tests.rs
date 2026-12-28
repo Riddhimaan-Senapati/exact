@@ -152,3 +152,19 @@ fn still_camera_lifecycle() {
         &doubles,
     );
 }
+
+#[test]
+#[ignore = "requires the Android SDK, Kotlin and Java 17 or newer"]
+fn record_the_viewfinder() {
+    let dir = tempfile::tempdir().unwrap();
+    let staged = dir.path().join("guided");
+    stage_package(&tests().join("guided"), &staged);
+    let doubles = [
+        activity_types(dir.path()),
+        tests().join("android-still"),
+        tests().join("android-video"),
+        tests().join("guided/GuidedTest.kt"),
+        tests().join("../../barcode-scanner/tests/android/Json.kt"),
+    ];
+    run_staged(&staged, "exact.modules.exact_media.GuidedTestKt", &doubles);
+}
