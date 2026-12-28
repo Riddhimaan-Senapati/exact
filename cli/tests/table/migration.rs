@@ -74,14 +74,16 @@ fn migration_checklist_inspects_the_named_project_without_writing() {
             ("outside.contract", old),
         ],
     );
-    let steps = out.result["checklist"].as_array().unwrap();
-    let steps = steps
-        .iter()
-        .map(|s| s.as_str().unwrap())
-        .collect::<Vec<_>>()
-        .join("\n");
+    let steps = out.text;
+    let lines: Vec<_> = steps.lines().collect();
+    assert_eq!(out.result["checklist"], json!(lines));
     for keyword in [
-        "hold",
+        "stored secret",
+        "hold fetch",
+        "before data",
+        "defer fetch",
+        "release fetch",
+        "expect fetch",
         "expect request",
         "scrollIntoView",
         "expect layout",
@@ -92,15 +94,12 @@ fn migration_checklist_inspects_the_named_project_without_writing() {
         assert!(steps.contains(keyword), "{keyword}: {steps}");
     }
     assert!(!steps.contains(".vendor"), "{steps}");
-    let manifest_steps: Vec<_> = steps
-        .lines()
+    let manifest_steps: Vec<_> = lines
+        .into_iter()
         .filter(|s| s.starts_with("app.json"))
         .collect();
     assert_eq!(manifest_steps.len(), 1, "{steps}");
-    assert!(
-        manifest_steps.iter().all(|step| !step.contains("Replace")),
-        "{steps}"
-    );
+    assert!(!manifest_steps[0].contains("Replace"), "{steps}");
     assert!(
         manifest_steps[0].starts_with("app.json#/intents/tools/log/apple/tool: "),
         "{steps}"
