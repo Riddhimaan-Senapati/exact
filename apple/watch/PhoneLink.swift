@@ -1,9 +1,9 @@
 // Both ends of watch.sync share the same snapshot format (LLP 1172.016 E4).
 import Foundation
 
-struct WatchSnapshot {
+struct WatchSnapshot: Sendable {
   let install: String
-  let retired: Set<String>
+  private var retired: Set<String>
   let revision: Int
   let states: [String: String]
 
@@ -11,7 +11,7 @@ struct WatchSnapshot {
     if let revision = context["revision"] as? Int { return revision }
     // A phone built before numbered snapshots sent only the date.
     guard let date = context["sent"] as? Date else { return 0 }
-    return Int(date.timeIntervalSince1970 * 1_000_000)
+    return Int(exactly: (date.timeIntervalSince1970 * 1_000_000).rounded(.towardZero)) ?? 0
   }
 
   var inbox: [String: Any] {
@@ -21,71 +21,69 @@ struct WatchSnapshot {
     ]
   }
 
-  static func read(_ context: [String: Any], names: Set<String>, after last: Self? = nil) -> Self? {
-    let next = revision(context)
-    let install = context["install"] as? String ?? ""
-    guard context["format"] as? Int == 1, next > 0,
+  init?(_ context: [String: Any], names: Set<String>) {
+    revision = Self.revision(context)
+    guard revision > 0, context["format"] as? Int == 1,
       let values = context["state"] as? [String: String]
     else { return nil }
-    var retired = last?.retired ?? Set(context["retired"] as? [String] ?? [])
+    install = context["install"] as? String ?? ""
+    retired = Set(context["retired"] as? [String] ?? [])
+    // A change of names can empty the inbox without resetting its revision.
+    states = values.filter { names.contains($0.key) && !$0.value.contains("\0") }
+  }
+
+  func after(_ last: Self?) -> Self? {
+    var next = self
+    next.retired = last?.retired ?? []
     if let last {
       if install == last.install {
-        guard next > last.revision else { return nil }
+        guard revision > last.revision else { return nil }
       } else {
-        guard !install.isEmpty, !retired.contains(install) else { return nil }
-        retired.insert(last.install)
+        guard !install.isEmpty, !last.retired.contains(install) else { return nil }
+        next.retired.insert(last.install)
       }
     }
-    // A change of names can empty the inbox without resetting its revision.
-    let states = values.filter { names.contains($0.key) && !$0.value.contains("\0") }
-    return Self(install: install, retired: retired, revision: next, states: states)
-  }
-
-  static func make(_ states: [String: String], install: String, after last: Int, now: Date) throws
-    -> [String: Any]
-  {
-    let context: [String: Any] = [
-      "format": 1, "install": install, "revision": last + 1, "state": states, "sent": now,
-    ]
-    let size = try PropertyListSerialization.data(
-      fromPropertyList: context, format: .binary, options: 0
-    ).count
-    guard size <= 65_536 else { throw TooLarge(bytes: size) }
-    return context
-  }
-
-  struct TooLarge: Error {
-    let bytes: Int
+    return next
   }
 }
 
 struct WatchSender {
-  private var sent: [String: Data] = [:]
-  private var oversized = false
+  private typealias Bytes = [String: Data]
+  private var sent: (String?, Bytes)?
+  private var oversized: Bytes?
 
-  mutating func reactivate() {
-    if !oversized { sent = [:] }
-  }
+  mutating func reactivate() { sent = nil }
 
   mutating func send(
-    _ states: [String: String], install: String, previous: @autoclosure () -> [String: Any],
+    _ states: [String: String], install: String, to peer: String?,
+    previous: @autoclosure () -> [String: Any], report: (Int) -> Void,
     update: ([String: Any]) throws -> Void
   ) throws {
-    let saved = states.mapValues { Data($0.utf8) }
-    guard saved != sent else { return }
-    oversized = false
-    sent = [:]
-    guard !saved.isEmpty else { return }
+    let bytes = states.mapValues { Data($0.utf8) }
+    if let sent, sent == (peer, bytes) { return }
     let previous = previous()
     let last = previous["install"] as? String == install ? WatchSnapshot.revision(previous) : 0
-    do {
-      try update(WatchSnapshot.make(states, install: install, after: last, now: Date()))
-      sent = saved
-    } catch let error as WatchSnapshot.TooLarge {
-      sent = saved
-      oversized = true
-      throw error
+    if bytes != oversized { oversized = nil }
+    var values = oversized == nil ? states : [:]
+    // Announce this install even if its values don't fit yet. Never clear queued values.
+    while !values.isEmpty || last == 0 {
+      guard last < Int.max else { throw CocoaError(.coderInvalidValue) }
+      let context: [String: Any] = [
+        "format": 1, "install": install, "revision": last + 1, "state": values, "sent": Date(),
+      ]
+      let size = try PropertyListSerialization.data(
+        fromPropertyList: context, format: .binary, options: 0
+      ).count
+      if size <= 65_536 {
+        try update(context)
+        break
+      }
+      report(size)
+      oversized = bytes
+      if values.isEmpty { break }
+      values = [:]
     }
+    sent = (peer, bytes)
   }
 }
 
@@ -114,7 +112,7 @@ struct WatchSender {
       keys = Dictionary(uniqueKeysWithValues: send.map { ($0, "\(prefix)state.\($0)") })
       names = Set(receive)
       super.init()
-      latest = WatchSnapshot.read(
+      latest = WatchSnapshot(
         UserDefaults.standard.dictionary(forKey: inbox) ?? [:], names: names)
       guard WCSession.isSupported() else { return }
       WCSession.default.delegate = self
@@ -122,58 +120,53 @@ struct WatchSender {
     }
 
     func send() {
-      guard !keys.isEmpty, WCSession.isSupported() else { return }
+      guard WCSession.isSupported() else { return }
       let session = WCSession.default
       guard session.activationState == .activated else { return }
       #if os(iOS)
-        guard session.isWatchAppInstalled else { return }
+        guard session.isPaired, session.isWatchAppInstalled else { return }
       #endif
-      var states: [String: String] = [:]
-      for (name, key) in keys { states[name] = UserDefaults.standard.string(forKey: key) }
+      let states = keys.compactMapValues(UserDefaults.standard.string(forKey:))
       do {
         try sender.send(
-          states, install: install, previous: session.applicationContext,
+          states, install: install, to: latest?.install, previous: session.applicationContext,
+          report: { NSLog("watch.sync holds %ld bytes, over 65536. Shorten a state.", $0) },
           update: session.updateApplicationContext)
-      } catch let error as WatchSnapshot.TooLarge {
-        NSLog("watch.sync holds %d bytes, over 65536. Shorten a state.", error.bytes)
       } catch {
         NSLog("watch.sync was not sent: %@", String(describing: error))
       }
     }
 
-    private func read(_ context: [String: Any]) {
-      guard !names.isEmpty, let next = WatchSnapshot.read(context, names: names, after: latest)
-      else { return }
-      // Keep the revision and its values together. Replay them on open if the app stopped
-      // between receiving the context and committing the turn.
-      UserDefaults.standard.set(next.inbox, forKey: inbox)
-      latest = next
-      if !next.states.isEmpty { receive?(next.states) }
+    nonisolated private func exchange(_ context: [String: Any], reactivate: Bool = false) {
+      let snapshot = WatchSnapshot(context, names: names)
+      DispatchQueue.main.async { [self] in
+        if reactivate { sender.reactivate() }
+        if let next = snapshot?.after(latest) {
+          // Replay on open even if the app stops before it commits the turn.
+          UserDefaults.standard.set(next.inbox, forKey: inbox)
+          latest = next
+          if !next.states.isEmpty { receive?(next.states) }
+        }
+        send()
+      }
     }
 
     nonisolated func session(
       _ session: WCSession, activationDidCompleteWith state: WCSessionActivationState, error: Error?
     ) {
       guard state == .activated else { return }
-      DispatchQueue.main.async {
-        self.read(WCSession.default.receivedApplicationContext)
-        self.sender.reactivate()
-        self.send()
-      }
+      exchange(session.receivedApplicationContext, reactivate: true)
     }
 
     nonisolated func session(
       _ session: WCSession, didReceiveApplicationContext context: [String: Any]
     ) {
-      DispatchQueue.main.async { self.read(context) }
+      exchange(context)
     }
 
     #if os(iOS)
       nonisolated func sessionWatchStateDidChange(_ session: WCSession) {
-        DispatchQueue.main.async {
-          self.sender.reactivate()
-          self.send()
-        }
+        exchange([:], reactivate: true)
       }
       nonisolated func sessionDidBecomeInactive(_ session: WCSession) {}
       nonisolated func sessionDidDeactivate(_ session: WCSession) { session.activate() }
