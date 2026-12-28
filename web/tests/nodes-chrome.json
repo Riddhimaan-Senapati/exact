@@ -744,6 +744,10 @@
   {
    "property": "screenbrightness",
    "reason": "only Android sets the brightness of its window with `screenbrightness`; put the element under `if page.platform == \"android\":`, and here show the code large, dark on white"
+  },
+  {
+   "property": "navigationFullSizeContent",
+   "reason": "the browser has no status bar over a sheet"
   }
  ],
  "View": {

@@ -1258,6 +1258,11 @@ echo "$f"
             "dialogs/DialogBackdrop.kt",
         ),
         (
+            "FullSizeSheetsStub.kt",
+            "has_full_size_sheets",
+            "dialogs/FullSizeSheets.kt",
+        ),
+        (
             "PageKeyframesStub.kt",
             "has_page_keyframes",
             "motion/PageKeyframes.kt",
