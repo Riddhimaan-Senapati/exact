@@ -1302,7 +1302,10 @@ test("published web push registers on demand and forwards receipt and click", as
           window.subscriptionOptions = options;
           return sub;
         };
-        PushManager.prototype.getSubscription = async () => sub;
+        PushManager.prototype.getSubscription = async () => {
+          window.cancelLookup?.abort();
+          return sub;
+        };
       });
       await page.goto(origin);
       const enable = page.getByText("Enable alerts");
@@ -1371,7 +1374,7 @@ test("published web push registers on demand and forwards receipt and click", as
         const {implementation} = await import(push);
         const adapter = implementation({config: {"web.vapidPublicKey": key}});
         const token = JSON.parse((await adapter.subscribePush()).token);
-        // One call is cancelled while the browser asks, the other while it waits for its turn.
+        // Cancel the prompt and both calls waiting behind it.
         window.permission = "default";
         window.calls = [];
         Object.defineProperty(navigator, "userActivation", {value: {isActive: true}});
@@ -1379,12 +1382,16 @@ test("published web push registers on demand and forwards receipt and click", as
         const calls = new AbortController(), asked = new Promise(started => {
           Notification.requestPermission = () => prompts++ ? "default" : new Promise(started);
         });
-        const cancelled = [0, 1].map(() => adapter.subscribePush({}, calls.signal).catch(error => error.code));
+        const cancelled = [adapter.subscribePush, adapter.subscribePush, adapter.unsubscribePush]
+          .map(call => call({}, calls.signal).catch(error => error.code));
         const answer = await asked;
         calls.abort();
         // The person dismisses the question. Nothing may ask it again.
         answer("default");
-        const ended = [...await Promise.all(cancelled), prompts, window.calls.length];
+        const ended = await Promise.all(cancelled);
+        window.cancelLookup = new AbortController();
+        const pending = adapter.unsubscribePush({}, window.cancelLookup.signal);
+        ended.push(await pending.catch(error => error.code), prompts, window.calls.length);
         window.permission = "denied";
         const refused = await adapter.subscribePush().catch(error => error.code);
         window.permission = "granted";
@@ -1405,7 +1412,7 @@ test("published web push registers on demand and forwards receipt and click", as
         return {token, ended, refused, occupied, unavailable, done: (await read).done};
       }, [key, push])).toEqual({
         token: {endpoint: "https://push.example/alerts", keys: {auth: "auth", p256dh: "key"}},
-        ended: ["Cancelled", "Cancelled", 1, 0],
+        ended: ["Cancelled", "Cancelled", "Cancelled", "Cancelled", 1, 0],
         refused: "PermissionDenied", occupied: "Unavailable", unavailable: "Unavailable", done: true,
       });
       await page.close();

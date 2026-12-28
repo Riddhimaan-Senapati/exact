@@ -83,12 +83,12 @@ export function implementation(context) {
         throw error;
       }
     }),
-    unsubscribePush: () => inTurn(async () => {
-      active();
+    unsubscribePush: (_, signal) => inTurn(async () => {
+      active(signal);
       requirePush();
       const manager = await registration(false);
       const sub = await manager?.getSubscription();
-      active();
+      active(signal);
       if (!sub || !await sub.unsubscribe()) refusal("NotSubscribed", "No active push subscription");
     }),
     /*}else{*//*}push*/
