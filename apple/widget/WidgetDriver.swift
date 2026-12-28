@@ -40,8 +40,15 @@ struct WidgetItem: Identifiable, Sendable {
   let progress: Double?
   /// The route that a tap opens.
   let link: URL?
+  /// The button of a Live Activity.
+  let press: WidgetPress?
   let name: String
   let heading, hidden: Bool
+}
+
+/// What the app source of a button receives.
+struct WidgetPress: Sendable {
+  let name, value: String
 }
 
 struct WidgetRefusal: Error, CustomStringConvertible {
@@ -114,13 +121,15 @@ private func items(
     }
     let hidden = hidden || state & hiddenState != 0
     let frame = node.frame.offsetBy(dx: origin.x, dy: origin.y)
+    let address = address(snapshot, id)
     items.append(
       WidgetItem(
         id: id, frame: frame, root: root, paint: row(snapshot, id, .paint),
         paragraph: kind == .text ? paragraph(session, snapshot, id, body) : nil,
         picture: picture(snapshot, id),
         progress: kind == .progress ? Double(authored?.value ?? 0) / 1_000_000 : nil,
-        link: link(snapshot, id),
+        link: address.flatMap { $0.hasPrefix(pressPath) ? nil : URL(string: "exact3://" + $0) },
+        press: address.flatMap(press),
         name: string { exact_snapshot_name(snapshot, id, $0) },
         heading: exact_snapshot_role(snapshot, id) == SceneRole.heading.rawValue, hidden: hidden))
     // A positioned box or a coloured symbol is above the boxes beside it.
@@ -151,9 +160,17 @@ private func picture(_ snapshot: UnsafeRawPointer, _ id: UInt32) -> WidgetPictur
 }
 
 /// iOS gives the link of a widget to the app that has the widget, whatever its scheme.
-private func link(_ snapshot: UnsafeRawPointer, _ id: UInt32) -> URL? {
+private func address(_ snapshot: UnsafeRawPointer, _ id: UInt32) -> String? {
   guard let href: ExactSceneHref = row(snapshot, id, .href), href.external == 0 else { return nil }
-  return URL(string: "exact3://" + side(snapshot, .href, id))
+  return side(snapshot, .href, id)
+}
+
+/// The compiler writes a button as this path, its name and its value.
+private func press(_ address: String) -> WidgetPress? {
+  guard address.hasPrefix(pressPath) else { return nil }
+  let parts = address.dropFirst(pressPath.count)
+    .split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
+  return WidgetPress(name: String(parts[0]), value: parts.count == 2 ? String(parts[1]) : "")
 }
 
 private func paragraph(

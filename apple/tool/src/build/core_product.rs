@@ -56,6 +56,8 @@ pub(super) struct Selected {
     /// The manifest declares `background_tasks`: the app links `ExactBackgroundAdapter` and
     /// `apple/background/BackgroundHost.swift` (`LLP 1266.003`).
     pub(super) background_tasks: bool,
+    /// An activity has buttons, which run an app source as a background task does.
+    pub(super) activity_presses: bool,
     /// One of them has kind `module`.
     pub(super) module_tasks: bool,
     /// The watch app that this build embeds.
@@ -278,11 +280,15 @@ impl Selected {
         self.config.clipboard_writer = super::clipboard::select(plan, manifest, standalone)?;
         self.config.clipboard_html = super::native_views::local::writes_clipboard_html(plan);
         let tasks = manifest["background_tasks"].as_array();
-        self.background_tasks = tasks.is_some_and(|entries| !entries.is_empty());
+        self.activity_presses = manifest["live_activities"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row.get("press").is_some()));
+        self.background_tasks =
+            self.activity_presses || tasks.is_some_and(|entries| !entries.is_empty());
         self.module_tasks =
             tasks.is_some_and(|entries| entries.iter().any(|task| task["kind"] == "module"));
         reject_if!(self.background_tasks && !per_app =>
-            "background_tasks require a per-app standalone UIKit product with ExactBackgroundAdapter linked".into());
+            "background_tasks and the press of live_activities require a per-app standalone UIKit product with ExactBackgroundAdapter linked".into());
         if let Some((_, message)) = exact_apple_stamp::classify::unlinked_wakelock(plan) {
             reject_if!(!standalone => message.into());
             self.config.wakelock = true;

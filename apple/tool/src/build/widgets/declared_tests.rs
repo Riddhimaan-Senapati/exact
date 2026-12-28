@@ -407,7 +407,8 @@ component FastActivity
       text "m"
     view slot="expanded"
       view slot="leading"
-        text "l"
+        button name="stop" value=(note ?? "none") font-size=10 line-height=12px
+          text "Stop"
       view slot="trailing"
         text "t"
       view slot="center"
@@ -430,7 +431,7 @@ fn card() -> (tempfile::TempDir, Entries) {
                 "title": "Note", "values": [{"value": "off", "title": "None"},
                     {"value": "°C", "title": "Unit"}]}]}}],
         "live_activities": [{"kind": "fast", "component": "FastActivity", "state": "Fast",
-            "preview": {"left": 3, "note": null}}]
+            "press": "answer", "preview": {"left": 3, "note": null}}]
     });
     fs::write(app.path().join("app.contract"), CARD).unwrap();
     fs::write(app.path().join("app.json"), manifest.to_string()).unwrap();
@@ -593,7 +594,7 @@ import UIKit
     var intent = Choices_card()
     intent.choice_note = .v_c2_b0C
     draw("card", nil, nil, WidgetSelection(intent.choices))
-    for place in [0, 1, 2, 7] { draw("fast", #"{"note":"Eat","left":1}"#, place) }
+    for place in [0, 1, 2, 4, 7] { draw("fast", #"{"note":"Eat","left":1}"#, place) }
     draw("fast", #"{"left":1}"#, 0)
   }
   static func draw(
@@ -617,6 +618,7 @@ import UIKit
           line += " \(text.text) \(Int(font.size))/\(font.weight) \(light)"
         }
         if let link = item.link { line += " opens \(link)" }
+        if let press = item.press { line += " presses \(press.name) with \(press.value)" }
         if let picture = item.picture {
           let light = String(picture.style?.light ?? 0, radix: 16)
           line += " \(picture.symbol ? "symbol" : "picture") \(picture.source) \(light)"
@@ -698,6 +700,10 @@ fast 2
 0,0 14x12
 0,0 14x12 opens exact3:///fast
 0,0 14x12 1 h 10/0 88ffff
+fast 4
+0,0 23x12
+0,0 23x12 presses stop with Eat
+0,0 23x12 Stop 10/0 0
 fast 7
 0,0 140x12 ground 405060ff border 0.0
 0,0 140x12 b 10/0 0

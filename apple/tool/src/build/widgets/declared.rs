@@ -45,7 +45,7 @@ fn bundle(
 ) -> String {
     let hidden = exact_scene::state::HIDDEN;
     let mut swift =
-        format!("import SwiftUI\nimport WidgetKit\nlet hiddenState: UInt32 = {hidden}\n");
+        format!("import SwiftUI\nimport WidgetKit\nlet hiddenState: UInt32 = {hidden}\nlet pressPath = {:?}\n", contract::snapshot::PRESS);
     if chooses(widgets) {
         swift += "import AppIntents\n";
     } else {
@@ -101,6 +101,13 @@ fn bundle(
         "@main struct {NAME}: WidgetBundle {{\n\x20 var body: some Widget {{\n{body}\x20 }}\n}}\n"
     );
     swift
+}
+
+/// Whether an activity has buttons.
+fn presses(entries: &Entries) -> bool {
+    entries
+        .values()
+        .any(|entry| matches!(&entry.declaration, Declaration::Activity(a) if a.press.is_some()))
 }
 
 fn widgets(entries: &Entries) -> Vec<&contract::Widget> {
@@ -190,7 +197,11 @@ fn module(
     fs::write(work.join("Scene.swift"), scene)?;
     let widgets = widgets(entries);
     let activities = activities(entries);
-    let bundle = bundle(&widgets, kinds, &activities);
+    let presses = presses(entries);
+    let mut bundle = bundle(&widgets, kinds, &activities);
+    if !activities.is_empty() && !presses {
+        bundle += "func activityButtons(_: [WidgetItem], _: String, _: String) -> some View { EmptyView() }\n";
+    }
     fs::write(work.join("Declared.swift"), bundle)?;
 
     let mut args = strings(&["--sdk", sdk_name]);
@@ -213,6 +224,9 @@ fn module(
     }
     if !activities.is_empty() {
         optional.extend(["activities/Attributes", "widget/ActivityView"]);
+    }
+    if presses {
+        optional.extend(["activities/Press", "widget/ActivityPress"]);
     }
     for name in optional {
         let file = root().join(format!("apple/{name}.swift"));
@@ -275,9 +289,10 @@ pub(super) fn package(
     let triple = ctx.triple.replace(ctx.minimum_os, minimum_os);
     let kinds = ctx.manifest.entity_kinds(&ctx.manifest.widgets()?)?;
     let (mut args, choices) = module(&work, &entries, &kinds, ctx.sdk_name, ctx.sdk, &triple)?;
+    let presses = presses(&entries);
     let session = session(ctx.options.simulator, declared("live_activities"))?;
     args.push(session.display().to_string());
-    if choices {
+    if choices || presses {
         fs::write(ctx.out.join("protocols.json"), INTENTS)?;
         collect(ctx, &mut args, "widget");
     }
@@ -292,9 +307,12 @@ pub(super) fn package(
     )?;
     run_swift(&args, ctx.swift_cache_root)?;
     sections.remove()?;
-    if choices {
+    if choices || presses {
         let system = (minimum_os, triple.as_str());
-        let intents = [work.join("Declared.swift")];
+        let mut intents = vec![work.join("Declared.swift")];
+        if presses {
+            intents.push(root().join("apple/activities/Press.swift"));
+        }
         extract(ctx, system, &extension, NAME, "widget", &intents)?;
     }
     publication::finish_extension(&extension, &executable, ctx.options.simulator)

@@ -1027,7 +1027,12 @@ pub(super) fn compile_and_link(
             ctx.own.packages.background_calls,
             "background/BackgroundModules",
         );
+        sources.swift(
+            ctx.own.module_tasks || ctx.own.activity_presses,
+            "background/BackgroundWake",
+        );
         sources.swift(ctx.own.module_tasks, "background/ModuleTasks");
+        sources.swift(ctx.own.activity_presses, "background/PressHost");
         attach(clipboard::Adapter::Background {
             has_exact_modules: clipboard,
         })?;

@@ -35,6 +35,12 @@ pub(super) fn for_plan<'a>(
     Cow::Owned(selected)
 }
 
+/// Whether an activity of app.json has buttons.
+pub(super) fn pressed(manifest: &contract::Manifest) -> bool {
+    let rows = manifest.json["live_activities"].as_array();
+    rows.is_some_and(|rows| rows.iter().any(|row| row.get("press").is_some()))
+}
+
 /// What starts an activity of each entry, and whether a push may start it.
 fn entries(app: &Path, manifest: &contract::Manifest) -> Result<Vec<(Value, bool)>> {
     let entries = snapshot::compile_entries(app, manifest)
