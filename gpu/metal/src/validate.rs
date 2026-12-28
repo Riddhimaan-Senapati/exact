@@ -301,6 +301,14 @@ impl<'a, F: Fn(ShaderKey, Option<&[u8; 32]>) -> Option<&'a BakedMetalVariant>> C
                     {
                         self.mesh_pipelines.insert(h.index, program);
                     }
+                } else {
+                    #[cfg(target_os = "macos")]
+                    if let Some(programs) = self.mesh_programs
+                        && let Some(program) =
+                            programs.unkeyed_draw(arena(self.frame, d.vertex_entry)?)
+                    {
+                        self.mesh_pipelines.insert(h.index, program);
+                    }
                 }
             }
             BeginRenderPass(p) => {

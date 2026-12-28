@@ -43,11 +43,11 @@ try {
 
     const optional = [
       'shader-f16',
-      'texture-formats-tier1',
       'texture-compression-astc',
       'texture-compression-bc',
       'texture-compression-etc2',
       'timestamp-query',
+      'texture-formats-tier1',
     ];
     const descriptor = webGpuDeviceDescriptor(adapter, optional);
     const expectedFeatures = optional.filter(name => adapter.features.has(name));

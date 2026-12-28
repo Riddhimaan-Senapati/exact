@@ -1,3 +1,4 @@
+use super::compute_passes::{compute_frame, h};
 use super::*;
 
 #[cfg(debug_assertions)]

@@ -362,6 +362,17 @@ impl<M: Mode> GraphicsQueue<M> {
         self.install(artifacts, None)
     }
 
+    fn specialize(
+        &mut self,
+        mut artifact: BakedVulkanShader,
+        constants: &exact_gpu_manifest::PipelineConstants,
+    ) -> Result<(), String> {
+        artifact.verify()?;
+        artifact.reflection.key = constants.key(artifact.reflection.key);
+        artifact.manifest_sha256 = artifact.digest();
+        self.install(vec![artifact], resources::Specialization::new(constants))
+    }
+
     fn install(
         &mut self,
         artifacts: Vec<BakedVulkanShader>,
@@ -592,6 +603,9 @@ impl<M: Mode> GraphicsQueue<M> {
             .cx
             .reopen::<M>(self.timeline, self.capabilities())
             .map_err(failed)?;
+        if self.cx.extended_storage && !cx.extended_storage {
+            return Err("recovered Vulkan device lacks R8Unorm and Rg16Float storage writes; fix: retry recover_device or open a new device".into());
+        }
         let mut next = Self::from_context(cx, self.capabilities(), self.validation, self.timeline)
             .map_err(failed)?;
         next.belt.readback = self.belt.readback;
