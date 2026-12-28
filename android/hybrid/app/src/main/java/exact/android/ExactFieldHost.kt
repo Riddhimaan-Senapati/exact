@@ -480,8 +480,8 @@ internal class ExactFieldHost(
                 (binding.view.background as GradientDrawable).setColor(node.bgColor)
             }
         }
-        showBoxes()
         if (LAYOUT_MOTION && ExactPredictiveBack.ENABLED && predictiveBackFrame != null) refreshPredictiveBackTransforms()
+        showBoxes()
     }
 
     private fun syncEditableIds(
@@ -573,11 +573,11 @@ internal class ExactFieldHost(
 
         if (DISCLOSURES && !promptOnly) closeEditors(live, canvasView)
         retireExcept(live, rootOverride, promptOnly)
-        showBoxes()
         pruneStaleFocusScopes()
         if (ExactPredictiveBack.ENABLED && !promptOnly && predictiveBackFrame != null) {
             refreshPredictiveBackTransforms()
         }
+        showBoxes()
         if (!promptOnly && !existingLiveFocused && !suppressFocusRestore()) {
             restoreSavedFocusIfEligible(live)
         }
@@ -634,6 +634,7 @@ internal class ExactFieldHost(
         if (frame == null && !hadActive) return
         if (wasOver || frame?.over == true) syncTransforms()
         refreshPredictiveBackTransforms()
+        showBoxes()
     }
 
     /**

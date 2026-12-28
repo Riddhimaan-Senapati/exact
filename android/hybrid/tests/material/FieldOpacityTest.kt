@@ -197,6 +197,14 @@ class FieldOpacityTest {
         assertEquals("Mirrored, the other is beside it", 0, box { mirror(below) })
         assertEquals("Both mirrored", 255, box { mirror(above) })
         assertEquals("The canvas draws the other in its scroller", 0, box { page.assignPort(below, 7) })
+        val back = ExactPredictiveBack.StackFrame(
+            outgoingTxPx = 20f, outgoingTyPx = 0f, outgoingScale = 0.9f, pivotXPx = 0f, pivotYPx = 0f,
+            cornerRadiusPx = 0f, scrimAlpha = 0f, borderAlpha = 0f, incomingTxPx = 0f, incomingScale = 1f,
+        )
+        for ((frame, shown) in listOf(back to 255, null to 0)) {
+            fields.applyPredictiveBackTransform(frame, 3, 0f, 0f)
+            assertEquals("Its page goes back: ${frame != null}", shown, above.background.alpha)
+        }
         assertEquals("Both in the scroller", 255, box { page.assignPort(above, 7) })
         assertEquals("The other is in a closed section", 0, box { below.visibility = View.GONE })
         assertEquals("The lower one", 0, below.background.alpha)

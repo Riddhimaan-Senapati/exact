@@ -34,10 +34,13 @@ private fun FieldBinding.liesOverAnother(): Boolean {
     val page = view.parent as? ViewGroup ?: return false
     for (index in 0 until page.indexOfChild(view)) {
         val below = page.getChildAt(index) as? ExactEditText ?: continue
-        if (below.port == view.port && below.visibility == View.VISIBLE && below.binding?.meets(this) == true) return true
+        if (below.layer == view.layer && below.visibility == View.VISIBLE && below.binding?.meets(this) == true) return true
     }
     return false
 }
+
+/** The scroller that draws the editor. It is 0 above the canvas, also while the page of a scroller goes back. */
+private val ExactEditText.layer get() = if (drawInPort) port else 0
 
 private fun FieldBinding.meets(other: FieldBinding): Boolean {
     val a = bounds
