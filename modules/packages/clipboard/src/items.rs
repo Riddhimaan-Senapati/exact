@@ -70,8 +70,16 @@ pub(super) fn copy(value: Option<&Json>) -> Result<Json, String> {
         .and_then(Json::as_array)
         .filter(|v| !v.is_empty())
         .ok_or(INVALID)?;
-    if items.len() > LIMIT {
-        return Err(LARGE.into());
+    if items.len() > LIMIT
+        || items.iter().any(|item| {
+            ["text", "type", "data"].iter().any(|field| {
+                item[field]
+                    .as_str()
+                    .is_some_and(|s| s.len() > MAX_READ_BYTES)
+            })
+        })
+    {
+        return Err("invalidArgument".into());
     }
     let mut remaining = MAX_READ_BYTES;
     for item in items {

@@ -448,6 +448,8 @@ fn reducer_reads_only_the_current_clipboard_item() {
         call("readText", BTreeMap::new()),
         Ok(json!({"text": "first"}))
     );
+    let mark = json!([{"type":"x-exact/card","text":" \u{301}","data":""}]);
+    assert_eq!(call("writeItems", arg("items", mark)), Ok(json!(true)));
     let cards = json!([
         {"type":"x-exact/card","data":"secret A","text":"A"},
         {"type":"x-exact/card","data":"secret B","text":"B"}
@@ -469,13 +471,18 @@ fn reducer_reads_only_the_current_clipboard_item() {
     }
     for excess in [
         Json::Array(vec![cards[0].clone(); 257]),
-        json!([{"type":"x-exact/card","text":"A","data":"é".repeat(1<<19)}]),
+        json!([{"type":"x-exact/card","text":"A","data":"a".repeat(MAX_READ_BYTES+1)}]),
     ] {
         assert_eq!(
             call("writeItems", arg("items", excess)),
-            Err("PAYLOAD_TOO_LARGE".into())
+            Err("invalidArgument".into())
         );
     }
+    let over_total = json!([{"type":"x-exact/card","text":"A","data":"é".repeat(1<<19)}]);
+    assert_eq!(
+        call("writeItems", arg("items", over_total)),
+        Err("PAYLOAD_TOO_LARGE".into())
+    );
     assert_eq!(call("readText", BTreeMap::new()), Ok(json!({"text":"A"})));
     let html = json!("<b>Fish &amp; chips</b>");
     assert_eq!(call("writeHtml", arg("html", html.clone())), Ok(html));

@@ -698,6 +698,7 @@ fn ordered_clipboard_items() {
         &exact_pkg_clipboard::schema(),
         &[
             package.join("swift/ClipboardItems.swift"),
+            package.join("swift/Write.swift"),
             package.join("tests/Items.swift"),
         ],
     );

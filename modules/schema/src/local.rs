@@ -599,10 +599,17 @@ pub fn vapid_encoding(key: &str) -> bool {
 
 pub const NOTIFICATIONS: &str = "@exact/notifications";
 
+pub fn clipboard_items_refusal(target: &str) -> String {
+    format!("`writeItems` works on iOS and macOS. On `{target}`, use `copyText` and paste plain text into a text field.")
+}
+
 impl ModuleSchema {
     /// Use a slice-specific remedy when a target excludes several different features.
     pub fn slice_refusal(&self, row: &TargetSupport, slice: &str) -> Option<String> {
         let reason = row.refusal_for_slice(slice)?;
+        if self.package_id == clipboard::PACKAGE_ID && slice == clipboard::ITEMS {
+            return Some(clipboard_items_refusal(row.target.as_str()));
+        }
         if self.package_id == device::PACKAGE_ID && slice == device::PIN {
             return Some(device::pin_refusal(row.target.as_str()));
         }
@@ -1006,6 +1013,7 @@ const CLIPBOARD_FILES: [(&str, &[&str]); 5] = [
             clipboard::WRITE_TEXT,
             clipboard::WRITE_HTML,
             clipboard::WRITE_URL,
+            clipboard::WRITE_ITEMS,
         ],
     ),
     ("swift/WriteHtml.swift", &[clipboard::WRITE_HTML]),

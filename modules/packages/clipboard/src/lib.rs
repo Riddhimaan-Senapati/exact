@@ -234,7 +234,7 @@ pub fn schema() -> ModuleSchema {
             doc: "Text, sanitized HTML, and sanitized PNG/APNG clipboard read/write.".into(),
         },
         SliceDecl {
-            contributions: apple_sources(&["ClipboardItems"]),
+            contributions: apple_sources(&["ClipboardItems", "Write"]),
             ..slice(ITEMS, "exact_clipboard_items", "Copy ordered items with private representations.")
         },
         SliceDecl {

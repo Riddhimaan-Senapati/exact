@@ -181,8 +181,9 @@ component App:
         let [provider] = &packages.providers[..] else {
             panic!()
         };
-        assert_eq!(provider.sources.len(), 1);
+        assert_eq!(provider.sources.len(), 2);
         assert!(provider.sources[0].ends_with("ClipboardItems.swift"));
+        assert!(provider.sources[1].ends_with("Write.swift"));
     }
     for target in ["linux", "android", "windows", "web"] {
         let error = contract::compile_path_ported_for_target(&entry, target)
@@ -198,5 +199,138 @@ component App:
             reason.contains("writeItems") && reason.contains("copyText"),
             "{reason}"
         );
+    }
+}
+
+#[test]
+#[ignore = "needs the macOS and iOS simulator SDKs"]
+fn clipboard_item_calls_check_bounds_and_compile_with_text_and_html() {
+    use std::process::Command;
+    let app = tempfile::tempdir().unwrap();
+    let package = root().join("modules/packages/clipboard");
+    let entry = app.path().join("app.contract");
+    fs::copy(
+        package.join("tests/paste/app.json"),
+        app.path().join("app.json"),
+    )
+    .unwrap();
+    let api = root().join("modules/apple-runtime");
+    for (target, sdk, triple) in [
+        (
+            Target::Ios,
+            "iphonesimulator",
+            "arm64-apple-ios17.0-simulator",
+        ),
+        (Target::Macos, "macosx", "arm64-apple-macos14.0"),
+    ] {
+        let out = app.path().join(sdk);
+        fs::create_dir(&out).unwrap();
+        let swift = || {
+            let mut cmd = Command::new("xcrun");
+            cmd.current_dir(&out)
+                .args([
+                    "--sdk",
+                    sdk,
+                    "swiftc",
+                    "-target",
+                    triple,
+                    "-swift-version",
+                    "6",
+                ])
+                .args(["-parse-as-library", "-warnings-as-errors", "-I", ".", "-I"])
+                .arg(package.join("swift/include"));
+            cmd
+        };
+        for (module, files) in [
+            ("ExactModules", &["ExactModules.swift"][..]),
+            (
+                "ExactAppModules",
+                &["ExactAppModules.swift", "ExactSDK.swift"][..],
+            ),
+        ] {
+            assert!(swift()
+                .args([
+                    "-emit-library",
+                    "-static",
+                    "-emit-module",
+                    "-module-name",
+                    module
+                ])
+                .args(files.iter().map(|file| api.join(file)))
+                .status()
+                .unwrap()
+                .success());
+        }
+        let select = |other: &str| {
+            fs::write(&entry, format!(r#"use writeItems, ClipboardItem, readText, ClipboardText, writeHtml, writeText from "@exact/clipboard"
+component App:
+  state items: ClipboardItem[] = []
+  mutation copied as shape bool
+  mutation pasted as shape ClipboardText
+  mutation html as shape string
+  action copy:
+    send copied = writeItems(items=items)
+{other}
+  view:
+    button "Copy" press=copy
+"#)).unwrap();
+            let contract::PortCompiled::Ordinary(plan, _) =
+                contract::compile_path_ported_for_target(&entry, target.as_str()).unwrap()
+            else {
+                panic!()
+            };
+            let packages = resolve(&plan, app.path(), target).unwrap();
+            let [provider] = &packages.providers[..] else {
+                panic!()
+            };
+            fs::write(out.join("Calls.swift"), &provider.bindings).unwrap();
+            let mut cmd = swift();
+            cmd.args(&provider.sources).arg("Calls.swift");
+            cmd
+        };
+        let mut mixed = select(
+            r#"    send pasted = readText()
+    send html = writeHtml(html="<b>a</b>")
+    writeText(text="b", localOnly=true)"#,
+        );
+        assert!(mixed
+            .args(["-emit-library", "-static", "-o", "libMixed.a"])
+            .status()
+            .unwrap()
+            .success());
+        if target == Target::Macos {
+            fs::write(out.join("Boundary.swift"), r#"
+import Foundation
+import ExactAppModules
+import ExactModules
+@main struct Boundary {
+  @MainActor static func main() async throws {
+    let writer = ExactClipboardModule(context: ExactModuleContext())
+    let call = CallContext(sessionId: 1, generation: 1, owner: 1, requestId: 1,
+      origin: .userGesture, userActivation: true, foreground: true)
+    for (count, bytes) in [(257, 1), (1, 1048577)] {
+      let card = ClipboardItem(text: "a", type: "x-exact/card", data: String(repeating: "a", count: bytes))
+      let input = try JSONEncoder().encode(["items": Array(repeating: card, count: count)])
+      do {
+        _ = try await ExactClipboardInvoke(writer, "writeItems", call, input)
+        fatalError("Oversized call succeeded")
+      } catch ModuleCallError.invalidArgument {}
+    }
+  }
+}
+"#).unwrap();
+            assert!(select("")
+                .args([
+                    "Boundary.swift",
+                    "libExactAppModules.a",
+                    "libExactModules.a",
+                    "-o",
+                    "bounds"
+                ])
+                .status()
+                .unwrap()
+                .success());
+            assert!(Command::new(out.join("bounds")).status().unwrap().success());
+        }
     }
 }

@@ -338,7 +338,7 @@ pub(crate) fn call_refusal(package: &str, operation: &str, target: &str) -> Opti
         return None;
     }
     if operation == local::clipboard::WRITE_ITEMS && !matches!(target, "ios" | "macos") {
-        return Some(format!("`writeItems` works on iOS and macOS. On `{target}`, use `copyText` and paste plain text into a text field."));
+        return Some(local::clipboard_items_refusal(target));
     }
     let paste = match target {
         "windows" => "let a person paste into a text field",
