@@ -1,8 +1,6 @@
-//! Kept names behind a presence policy (LLP 1172.009.000 D4). The item carries a
-//! `SecAccessControl` built from the policy, and every operation on it passes the `LAContext`
-//! that `@exact/local-auth`'s `authenticate` evaluated for that name. The context does not
-//! allow interaction, so no Keychain call opens a prompt: without an unlock, or with one the
-//! item's policy does not accept, the operation fails with `PresenceRequired`.
+//! A protected item carries a `SecAccessControl` built from its policy (LLP 1172.009.000 D4).
+//! Each operation supplies the `LAContext` evaluated for that name with interaction disabled.
+//! A missing or rejected unlock returns `PresenceRequired` without opening a prompt.
 
 use crate::{Item, SecOps};
 use std::ffi::c_void;
