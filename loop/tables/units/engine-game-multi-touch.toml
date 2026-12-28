@@ -2,16 +2,16 @@ check = """
 export RUSTFLAGS='--cfg=exact_game_two_contacts --cfg=exact_game_multi_touch' &&
 cargo test --locked --manifest-path game/Cargo.toml -p exact-game-dice -p exact-game-core -p exact-game-replay -p exact-game-mount -p exact-game-session &&
 cargo test --locked --manifest-path game/Cargo.toml -p exact-game-android --lib contacts:: &&
-cargo test --locked --manifest-path game/Cargo.toml -p exact-game-android -p exact-apple-world --test hosted_fingers --test host_safety &&
+cargo test --locked --manifest-path game/Cargo.toml -p exact-game-android -p exact-apple-world -p exact-game-hosted --test hosted_fingers --test host_safety --test state &&
 bun test game/web/tests/multi-touch.test.mjs game/web/tests/device-page.test.mjs
 """
 gate = false
 # An estimate, apportioned in recorded.jsonl until an hourly run measures the unit.
 hourly_seconds = 150.0
 
-paths = ["apple/world", "game/fixtures/dice", "game/core", "game/replay", "game/mount", "game/session", "game/android", "game/web", "game/GUIDE.md", "game/native/src/window/pointer.rs", "game/fixtures/greybox/web/index.html", "gpu/ring", "gpu/web/shared/replies.mjs"]
+paths = ["apple/world", "game/host", "game/hosted", "game/fixtures/dice", "game/core", "game/replay", "game/mount", "game/session", "game/android", "game/web", "game/GUIDE.md", "game/native/src/window/pointer.rs", "game/fixtures/greybox/web/index.html", "gpu/ring", "gpu/web/shared/replies.mjs"]
 
-reason = "Check that the Apple bridge, Android and a web page keep each finger in its slot through release, save and replay. A page without pointer capture must omit its code."
+reason = "Check that the Apple bridge, Android and a web page keep each finger in its slot through release, a save before the next frame and replay. A page without pointer capture must omit its code."
 
 builds = "Cargo builds the game and both mobile hosts with sixteen contact slots."
 exclusive = ["build-directory"]
