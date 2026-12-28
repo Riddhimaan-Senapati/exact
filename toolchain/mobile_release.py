@@ -457,12 +457,10 @@ def android_manifest(xml, meta):
           (meta["rehearsal"] or app.get(ANDROID + "icon")),
           "unexpected release manifest")
     if drawn:
-        check(any(
-            feature.get(ANDROID + "name") == "android.hardware.vulkan.version"
-            and feature.get(ANDROID + "required") == "true"
-            and int(feature.get(ANDROID + "version", "0"), 0) == 0x401000
-            for feature in manifest.findall("uses-feature")),
-            "Require Vulkan 1.1 for the renderer.")
+        vulkan = manifest.findall(f"uses-feature[@{ANDROID}name='android.hardware.vulkan.version']")
+        check(len(vulkan) == 1 and vulkan[0].get(ANDROID + "required") == "true"
+              and int(vulkan[0].get(ANDROID + "version", "0"), 0) == 0x401000,
+              "Require Vulkan 1.1 exactly once for the renderer.")
     if "updates" in meta:
         check(app.get(ANDROID + "name") == "exact.android.ExactDeliveryApplication",
               "Rebuild the Play base module. Its manifest does not start the update client.")

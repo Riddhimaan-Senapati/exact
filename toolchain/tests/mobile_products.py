@@ -642,10 +642,11 @@ class Products(ActivityRepack, AppleSigning, ArchiveIcons, AndroidDebugMetadata,
         release.android_manifest(xml.replace("<application ", client), updates)
         vulkan = ('<uses-feature android:name="android.hardware.vulkan.version" '
                   'android:required="true" android:version="0x00401000"/>')
-        xml = self.android_xml(33).replace("<application ", vulkan + "<application ")
+        xml = self.android_xml(33).replace("</manifest>", vulkan + '<uses-feature android:name="gps"/></manifest>')
         for drawn in [dict(meta, world="plant-life"), dict(meta, surfaces=True)]:
             release.android_manifest(xml, drawn)
-            for old, bad in [(vulkan, ""), ("33", "29"), ("0x00401000", "0x00400000"), ("true", "false")]:
+            for old, bad in [(vulkan, ""), ("33", "29"), ("401000", "400000"), ("true", "false"),
+                             (vulkan, vulkan + vulkan.replace("401000", "403000"))]:
                 with self.subTest(old=old), self.assertRaises(ValueError):
                     release.android_manifest(xml.replace(old, bad), drawn)
             release.android_manifest(xml.replace("33", "30"), dict(drawn, minSdkVersion=30))
