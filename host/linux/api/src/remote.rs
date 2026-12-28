@@ -6,6 +6,18 @@ use super::{
 };
 use exact_plan::Plan;
 
+pub const LOOPBACK_CLIENT_HEADER: &str = "X-Exact-Loopback-Client";
+
+/// A public client identifier for a numeric loopback service.
+pub fn loopback_client(url: &str, value: &str) -> bool {
+    url.starts_with("http://")
+        && read_url(url)
+        && (1..=64).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+}
+
 /// The compiler expands path arguments. An argument must never select an authority.
 pub fn read_url(url: &str) -> bool {
     let Some((scheme, rest)) = url.split_once("://") else {
@@ -111,21 +123,29 @@ pub(crate) fn network(app: &App, plan: &Plan) -> Result<(), String> {
         }
         // The connection carries the message, so it has no address of its own.
         let message = socket_message(&app.streams, plan, &read);
+        let url = plan.str(read.url);
+        let mut client = false;
+        let mut content = false;
+        let ordinary_headers = plan.fetch_parts(read.headers).all(|(name, value)| {
+            if name.eq_ignore_ascii_case(LOOPBACK_CLIENT_HEADER)
+                && !client
+                && loopback_client(url, value)
+            {
+                client = true;
+                true
+            } else if name.eq_ignore_ascii_case("content-type") && !content && !body.is_empty() {
+                content = true;
+                value == "application/json"
+            } else {
+                false
+            }
+        });
         let valid = match method {
             _ if message => true,
             "GET" => {
-                body.is_empty()
-                    && (read.headers.is_empty() || sends_headers(&app.streams, plan, &read))
+                body.is_empty() && (ordinary_headers || sends_headers(&app.streams, plan, &read))
             }
-            "POST" | "PATCH" => {
-                matches!(body, "" | "json" | "graphql")
-                    && read.headers.len <= 1
-                    && plan.fetch_parts(read.headers).all(|(name, value)| {
-                        name.eq_ignore_ascii_case("content-type")
-                            && value == "application/json"
-                            && !body.is_empty()
-                    })
-            }
+            "POST" | "PATCH" => matches!(body, "" | "json" | "graphql") && ordinary_headers,
             _ => false,
         };
         if !valid
@@ -136,11 +156,63 @@ pub(crate) fn network(app: &App, plan: &Plan) -> Result<(), String> {
             if let Some(why) = invalid_socket_url(plan.str(read.url)) {
                 return Err(format!("Linux cannot open `{}`. {why}", plan.str(read.url)));
             }
-            return Err("Linux needs GET or a JSON POST or PATCH over HTTPS or numeric loopback HTTP without custom headers".into());
+            return Err("Linux needs GET or a JSON POST or PATCH over HTTPS or numeric loopback HTTP. Only numeric loopback HTTP accepts the X-Exact-Loopback-Client header with a fixed client name.".into());
         }
     }
     if sources.len() != plan.sources.len() {
         return Err("Linux needs a declared URL for every remote source".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn client_identifier_admission_is_limited_to_numeric_loopback() {
+        let app: App =
+            serde_json::from_str(r#"{"id":"dev.example.client","name":"Client","dev":true}"#)
+                .unwrap();
+        let check = |url, name, value| {
+            let plan = contract::compile(&format!(
+                r#"source mailbox() -> string:
+  url "{url}"
+  header "{name}" "{value}"
+
+component Inbox:
+  resource subject = mailbox() as shape string
+  view:
+    text subject
+"#
+            ))
+            .unwrap();
+            network(&app, &plan).is_ok()
+        };
+        assert!(check(
+            "http://127.0.0.1:1/mailbox",
+            LOOPBACK_CLIENT_HEADER,
+            "mail-reader"
+        ));
+        assert!(check(
+            "http://[::1]:1/mailbox",
+            LOOPBACK_CLIENT_HEADER,
+            "mail-reader"
+        ));
+        assert!(!check(
+            "https://example.test/mailbox",
+            LOOPBACK_CLIENT_HEADER,
+            "mail-reader"
+        ));
+        assert!(!check(
+            "http://127.0.0.1:1/mailbox",
+            "Authorization",
+            "mail-reader"
+        ));
+        assert!(!check(
+            "http://127.0.0.1:1/mailbox",
+            LOOPBACK_CLIENT_HEADER,
+            "two words"
+        ));
+    }
 }
