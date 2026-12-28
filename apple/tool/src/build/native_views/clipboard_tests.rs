@@ -261,8 +261,9 @@ fn clipboard_item_calls_check_bounds_and_compile_with_text_and_html() {
                 .unwrap()
                 .success());
         }
+        let package_id = local::clipboard::PACKAGE_ID;
         let select = |other: &str| {
-            fs::write(&entry, format!(r#"use writeItems, ClipboardItem, readText, ClipboardText, writeHtml, writeText from "@exact/clipboard"
+            fs::write(&entry, format!(r#"use writeItems, ClipboardItem, readText, ClipboardText, writeHtml, writeText from "{package_id}"
 component App:
   state items: ClipboardItem[] = []
   mutation copied as shape bool
