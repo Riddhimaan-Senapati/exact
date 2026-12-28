@@ -82,6 +82,9 @@ pub fn embedded_swift_for_sdk(
     out: &Path,
     sdk: &str,
 ) -> Result<EmbeddedSwift> {
+    if !sdk.is_empty() {
+        super::paths::sdk_version(sdk)?;
+    }
     let mut swift = EmbeddedSwift::default();
     build_at(
         Options::release(false),

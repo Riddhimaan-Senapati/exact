@@ -1418,3 +1418,29 @@ component App:
         .iter()
         .any(|d| d == "CAPTURED_SHOWN"));
 }
+
+#[test]
+fn swift_checks_the_sdk_and_destination_before_writing() {
+    let files: Files = &[
+        (
+            "app.contract",
+            b"component App:\n  view:\n    text \"Hi\"\n",
+        ),
+        ("host/Links.swift", b"existing"),
+    ];
+    let (bad_sdk, dir) = run("exact swift ios --sdk missing --out new", files);
+    assert!(bad_sdk
+        .findings
+        .iter()
+        .any(|d| d.message.contains("SDKSettings.json")));
+    assert!(!dir.0.join("new").exists());
+    let (occupied, dir) = run("exact swift ios --out host", files);
+    assert!(occupied
+        .findings
+        .iter()
+        .any(|d| d.message.contains("already exists")));
+    assert_eq!(
+        std::fs::read(dir.0.join("host/Links.swift")).unwrap(),
+        b"existing"
+    );
+}
