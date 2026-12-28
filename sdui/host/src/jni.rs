@@ -599,7 +599,7 @@ pub fn optional_byte_array(env: &mut Env<'_>, bytes: Option<Vec<u8>>) -> Result<
     }
 }
 
-/// Export all 29 `Java_dev_exact_sdui_ExactSduiBridge_native*` JNI entry points from an opt-in
+/// Export all 30 `Java_dev_exact_sdui_ExactSduiBridge_native*` JNI entry points from an opt-in
 /// Android `cdylib` (`LLP 1210.000`, `LLP 1219.002`, `LLP 1220.000`, `LLP 1222.000`, `LLP 1222.001`, `P9`).
 #[macro_export]
 macro_rules! android_sdui_jni {

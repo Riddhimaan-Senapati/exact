@@ -1,11 +1,14 @@
 package dev.exact.sdui
 
 import android.app.Activity
+import android.app.Instrumentation
+import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.webkit.WebView
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import java.net.DatagramPacket
@@ -14,6 +17,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.SocketException
 import java.util.Collections
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.FutureTask
 import kotlin.concurrent.thread
 
@@ -104,14 +108,17 @@ private fun document(ports: List<Int>) = """
         for (let i = 0; i < 200; i += 1) say("burst");
         emit("late");
       },
+      () => {
+        setTimeout(emit, 5500, "old");
+        return 5600;
+      },
       () => emit("end"),
     ];
-    // Each tap waits until the count of the one before it has ended.
+    // Each tap waits until the count of the one before it has ended, or as long as that one says.
     const ready = () => { document.title = "ready for " + taps.length; };
     addEventListener("click", click => {
       if (!click.isTrusted) return;
-      taps.shift()?.();
-      setTimeout(ready, 1100);
+      setTimeout(ready, taps.shift()?.() ?? 1100);
     });
     emit("early");
     setTimeout(ready, 1100);
@@ -124,6 +131,7 @@ private fun document(ports: List<Int>) = """
  * one event for each tap.
  */
 class ArtifactSheetTests : Activity() {
+    val instrumentation = CompletableFuture<Instrumentation>()
     private val heard = Collections.synchronizedList(ArrayList<String>())
 
     override fun onCreate(state: Bundle?) {
@@ -131,11 +139,11 @@ class ArtifactSheetTests : Activity() {
         ExactSduiBridge.loadLibrary()
         val closed = Server()
         val open = Server()
-        val bridge = bridge("early", "child", "ran", "late", "end")
+        val bridge = bridge("early", "child", "ran", "late", "old", "end")
         bridge.openArtifactSheet(this, "network", document(closed.ports)) { heard += it }
         thread {
             val sheet = BottomSheetDialog.opened.last()
-            val ranInSheet = (3 downTo 1).all { left ->
+            val ranInSheet = (4 downTo 1).all { left ->
                 val ready = wait { onUi { sheet.web.title } == "ready for $left" }
                 if (ready) onUi { sheet.web.tap() }
                 ready
@@ -151,7 +159,7 @@ class ArtifactSheetTests : Activity() {
                 closed.arrived.isNotEmpty() -> "reached by ${closed.arrived}"
                 else -> null
             }
-            val result = (failure ?: keyboard() ?: closing())
+            val result = (failure ?: withoutTouch() ?: closing())
                 ?.let { "ARTIFACT_SHEET_FAILED $it" } ?: "ARTIFACT_SHEET_PASSED"
             Log.i("ExactArtifactSheet", result)
         }
@@ -171,31 +179,57 @@ class ArtifactSheetTests : Activity() {
         }
     }
 
-    /** Enter presses the focused button of a document. */
-    private fun keyboard(): String? {
+    /** Enter, the space bar and a screen reader each press the focused button of a document. */
+    private fun withoutTouch(): String? {
         val texts = Collections.synchronizedList(ArrayList<String>())
         val html = "<button autofocus onclick='emit(`key`)'>Send</button>" +
             "<script>$SENDER document.querySelector('button').focus(); document.title = 'ready'</script>"
         onUi { bridge("key").openArtifactSheet(this, "keyboard", html) { texts += it } }
         val sheet = BottomSheetDialog.opened.last()
         if (!wait { onUi { sheet.web.title } == "ready" }) return "the button is not ready"
-        onUi {
-            sheet.web.requestFocus()
-            for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
-                sheet.web.dispatchKeyEvent(KeyEvent(action, KeyEvent.KEYCODE_ENTER))
-            }
+        val presses = listOf(
+            "Enter" to { sheet.web.press(KeyEvent.KEYCODE_ENTER) },
+            "Space" to { sheet.web.press(KeyEvent.KEYCODE_SPACE) },
+            "A screen reader" to ::click,
+        )
+        val silent = presses.firstOrNull { (_, press) ->
+            texts.clear()
+            !press() || !wait { texts.isNotEmpty() }
         }
-        val pressed = wait { texts.isNotEmpty() }
         onUi { sheet.dismiss() }
-        return if (pressed) null else "Enter does not count"
+        return silent?.let { (name, _) -> "$name does not count" }
+    }
+
+    private fun WebView.press(key: Int): Boolean = onUi {
+        requestFocus()
+        for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
+            dispatchKeyEvent(KeyEvent(action, key))
+        }
+        true
+    }
+
+    /** The system hands the click to the sheet's view as it does for an accessibility service. */
+    private fun click(): Boolean {
+        val screenReader = instrumentation.get().uiAutomation
+        return wait {
+            screenReader.rootInActiveWindow?.findAccessibilityNodeInfosByText("Send").orEmpty()
+                .any { it.isClickable && it.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
+        }
     }
 
     /** One sheet opens over another, and then the app closes it. */
     private fun closing(): String? {
         val bridge = bridge("tap")
         val texts = Collections.synchronizedList(ArrayList<String>())
-        val html = "<body style='height: 100vh'><script>$SENDER" +
-            "addEventListener('click', () => emit('tap')); document.title = 'ready'</script>"
+        val html = """<body style="height: 100vh"><script>
+            $SENDER
+            let taps = 0;
+            addEventListener("click", () => {
+              document.title = "tap " + ++taps;
+              setTimeout(emit, 2000, "tap");
+            });
+            document.title = "ready";
+          </script>"""
         onUi {
             bridge.openArtifactSheet(this, "older", html) {}
             bridge.openArtifactSheet(this, "next", html) { texts += it }
@@ -204,8 +238,16 @@ class ArtifactSheetTests : Activity() {
         if (!wait { onUi { next.web.title } == "ready" }) return "a sheet over another is empty"
         onUi { next.web.tap() }
         if (!wait { texts.isNotEmpty() }) return "a sheet over another is silent"
-        onUi(bridge::dismissArtifactSheet)
-        return if (onUi { next.isShowing }) "a closed sheet stays open" else null
+        onUi { next.web.tap() }
+        if (!wait { onUi { next.web.title } == "tap 2" }) return "a second tap is lost"
+        onUi {
+            // The second event arrives in this time, but nothing can handle it before the sheet closes.
+            Thread.sleep(3000)
+            bridge.dismissArtifactSheet()
+        }
+        if (onUi { next.isShowing }) return "a closed sheet stays open"
+        if (!wait { onUi { next.web.url } == null }) return "a closed sheet keeps its document"
+        return if (texts.size == 1) null else "a closed sheet still speaks"
     }
 
     private fun openPlain(html: String) {
@@ -218,5 +260,16 @@ class ArtifactSheetTests : Activity() {
     private fun wait(done: () -> Boolean): Boolean {
         repeat(3000) { if (done()) return true else Thread.sleep(10) }
         return done()
+    }
+}
+
+/** Starts the tests, which use it to click as a screen reader does. */
+class SheetInstrumentation : Instrumentation() {
+    override fun onCreate(arguments: Bundle?) = start()
+
+    override fun onStart() {
+        val open = Intent(targetContext, ArtifactSheetTests::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        (startActivitySync(open) as ArtifactSheetTests).instrumentation.complete(this)
     }
 }

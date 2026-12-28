@@ -41,7 +41,8 @@ xcrun simctl install "$device" Sheet.app
 xcrun simctl launch --console "$device" com.exact.artifactsheet || true
 "#;
 
-/// `KOTLIN` or `JAVA` makes `classes.dex`, the host library and `$activity` between these two parts.
+/// `KOTLIN` or `JAVA` makes `classes.dex` and the host library between these two parts, and sets
+/// `$activity` and the command that starts it.
 const ANDROID_TOOLS: &str = r#"
 newest() { printf '%s\n' "$@" | sort -V | tail -1; }
 unavailable() { echo "The Android sheet cannot run here (exit 77): $1" >&2; exit 77; }
@@ -96,6 +97,7 @@ kotlin -no-stdlib -no-reflect -jvm-target 11 -d sheet.jar \
   bridge.kt dialog.kt "$root/sdui/android/ArtifactSheetTests.kt"
 d8 --min-api 26 --lib "$platform" --output . sheet.jar classes.jar "$kotlin_stdlib"
 activity=dev.exact.sdui.ArtifactSheetTests
+start="am instrument dev.exact.artifactsheet/dev.exact.sdui.SheetInstrumentation"
 # The folder selects the toolchain.
 android_rust() { (cd "$root" && "$@" --target aarch64-linux-android); }
 [ -d "$(android_rust rustc --print target-libdir)" ] \
@@ -116,6 +118,7 @@ javac --release 11 -cp "$platform" -d classes \
 jar cf sheet.jar -C classes .
 d8 --min-api 26 --lib "$platform" --output . sheet.jar
 activity=dev.exact.sdui.SheetTests
+start="am start -W -n dev.exact.artifactsheet/$activity"
 sed -n 's/.* static native .* \(native[A-Za-z0-9]*\)(.*/static long \1_calls; long Java_dev_exact_sdui_ExactSduiBridge_\1(void) { return ++\1_calls; }/p' \
   bridge.java > stubs.c
 echo 'long Java_dev_exact_sdui_SheetTests_dismissals(void) { return nativeDismissArtifactSheet_calls; }' >> stubs.c
@@ -130,6 +133,8 @@ cat > AndroidManifest.xml <<XML
   <application android:usesCleartextTraffic="true" android:extractNativeLibs="true">
     <activity android:name="$activity" android:exported="true"/>
   </application>
+  <instrumentation android:name="dev.exact.sdui.SheetInstrumentation"
+    android:targetPackage="dev.exact.artifactsheet"/>
 </manifest>
 XML
 aapt2 link -I "$platform" --manifest AndroidManifest.xml -o raw.apk
@@ -142,7 +147,7 @@ apksigner sign --ks key --ks-pass pass:android sheet.apk
 adb uninstall dev.exact.artifactsheet || true
 adb install sheet.apk
 adb logcat -c
-adb shell am start -W -n "dev.exact.artifactsheet/$activity"
+adb shell "$start"
 for _ in $(seq 90); do
   log=$(adb logcat -d -s ExactArtifactSheet AndroidRuntime:E)
   case $log in *ARTIFACT_SHEET_*|*FATAL*) break ;; esac
@@ -303,11 +308,32 @@ fn seeded_a_document_in_the_android_sheet_reaches_no_network() {
             (" allow-forms", "", "did not run"),
             (trusted, "", "a call inside a child"),
             ("isMainFrame && ", "", "heard by the app"),
+            (
+                "&& webView.isAttachedToWindow",
+                "",
+                "a closed sheet still speaks",
+            ),
+            ("webView.destroy()", "", "a closed sheet keeps its document"),
             ("if (count <= 64)", "", "\"late\""),
             // Without a tap, the document speaks when it opens.
             ("text, webView.tapped)", "text, true)", "\"early\""),
             ("webView.tapped = false", "", "\"ran\",\"payload\":{}}, {"),
+            (
+                "SystemClock.uptimeMillis() - tappedAt < 5000",
+                "true",
+                "\"old\"",
+            ),
             ("if (presses) tapped = true", "", "Enter does not count"),
+            (
+                "event.action == KeyEvent.ACTION_UP",
+                "false",
+                "Space does not count",
+            ),
+            (
+                "if (action == AccessibilityNodeInfo.ACTION_CLICK) tapped = true",
+                "",
+                "A screen reader does not count",
+            ),
             (
                 "if (activeSheet !== sheet) return",
                 "",

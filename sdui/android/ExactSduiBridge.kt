@@ -210,7 +210,9 @@ class ExactSduiBridge(
             "exactArtifactBridge",
             setOf("*"),
         ) { _, message, _, isMainFrame, _ ->
-            if (isMainFrame && message.type == WebMessageCompat.TYPE_STRING) {
+            // A closed sheet keeps its view until its listener runs, which is later.
+            val fromSheet = isMainFrame && webView.isAttachedToWindow
+            if (fromSheet && message.type == WebMessageCompat.TYPE_STRING) {
                 val data = message.data ?: return@addWebMessageListener
                 if (data.toByteArray(Charsets.UTF_8).size <= 4096) {
                     val now = SystemClock.uptimeMillis()
@@ -246,6 +248,7 @@ class ExactSduiBridge(
         val reason = when (status) {
             ERR_PROFILE_MISMATCH -> "no tap came before it"
             ERR_INVALID_ARG -> "registerAction does not name its action"
+            ERR_BUDGET_EXCEEDED -> "it is longer than 4096 bytes"
             else -> "it is not {\"action\": text, \"payload\": object}"
         }
         Log.w("ExactSdui", "Dropped a text of the artifact: $reason")
