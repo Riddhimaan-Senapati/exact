@@ -119,8 +119,7 @@ extension GestureSessionHost {
       }
     }
     var items: [Action] = []
-    let previous = tiles ? "earlier" : "up"
-    let next = tiles ? "later" : "down"
+    let (previous, next) = tiles ? ("earlier", "later") : ("up", "down")
     if bits & 1 != 0 { items.append(make("Move \(previous)", 0, 0, "Moved \(previous)")) }
     if bits & 2 != 0 { items.append(make("Move \(next)", 1, 0, "Moved \(next)")) }
     for (lid, id) in targets { items.append(make("Move to \(id)", 2, lid, "Moved to \(id)")) }
@@ -168,7 +167,8 @@ extension GestureSessionHost {
     var offsets: [UInt32: CGPoint] = [:]
     let active = withUnsafeMutablePointer(to: &offsets) { ptr in
       exact_gesture_reorder_sibling_offsets(raw, now, ptr) { ctx, row, dx, dy in
-        ctx?.assumingMemoryBound(to: [UInt32: CGPoint].self).pointee[UInt32(row)] = CGPoint(x: dx, y: dy)
+        ctx?.assumingMemoryBound(to: [UInt32: CGPoint].self).pointee[UInt32(row)] = CGPoint(
+          x: dx, y: dy)
       }
     }
     var hidden: [UInt32] = []
@@ -206,11 +206,8 @@ private func selectedRows(_: GestureSessionHost, on _: some CALayer, in _: Sessi
       let path = offset == nil ? "opacity" : "position"
       for case let layer? in [host.views[id]?.layer, host.reorderPaintLayer(id)] {
         next.insert(layer)
-        if let old = layer.animation(forKey: key) as? CABasicAnimation, old.keyPath == path,
-          old.toValue as? CGPoint == offset
-        {
-          continue
-        }
+        let old = layer.animation(forKey: key) as? CABasicAnimation
+        if old?.keyPath == path && old?.toValue as? CGPoint == offset { continue }
         let effect = CABasicAnimation(keyPath: path)
         effect.isAdditive = offset != nil
         effect.fromValue = offset.map { $0 as Any } ?? 0
@@ -223,9 +220,7 @@ private func selectedRows(_: GestureSessionHost, on _: some CALayer, in _: Sessi
       }
     }
     for id in hidden { apply(id, offset: nil) }
-    for (id, offset) in offsets where abs(offset.x) > 0.01 || abs(offset.y) > 0.01 {
-      apply(id, offset: offset)
-    }
+    for (id, p) in offsets where abs(p.x) > 0.01 || abs(p.y) > 0.01 { apply(id, offset: p) }
     for layer in displaced where !next.contains(layer) { layer.removeAnimation(forKey: key) }
     displaced = next
   }
