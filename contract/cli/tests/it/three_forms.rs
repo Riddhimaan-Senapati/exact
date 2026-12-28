@@ -40,7 +40,7 @@ fn a_fn_body_may_start_on_the_next_line() {
 }
 
 #[test]
-fn a_footer_that_chooses_its_text_is_one_text() {
+fn a_section_label_that_chooses_its_text_is_one_text() {
     let list = |footer: &str| {
         let footer: String = footer.lines().map(|l| format!("    {l}\n")).collect();
         view(&format!(
@@ -71,9 +71,13 @@ fn a_footer_that_chooses_its_text_is_one_text() {
         &list("footer\n  if busy\n    if on\n      text \"On\"\n    else\n      text \"Off\""),
         &list("footer\n  if busy\n    text (on ? \"On\" : \"Off\")"),
     );
-    // A header that comes and goes stays refused, and so does a condition around more than a text.
+    same(
+        &headed("header\n  if busy\n    if on\n      text \"On\"\n    else\n      text \"Off\""),
+        &headed("header\n  if busy\n    text (on ? \"On\" : \"Off\")"),
+    );
+    // A condition cannot leave two texts in one label.
     for refused in [
-        headed("header\n  if on\n    text \"On\""),
+        headed("header\n  if on\n    text \"On\"\n    text \"Two\""),
         list("footer\n  if on\n    text \"On\"\n    text \"Two\""),
         list("footer\n  if on\n    text \"On\" color=\"red\"\n  elif busy\n    text \"Busy\""),
     ] {
@@ -86,6 +90,36 @@ fn a_footer_that_chooses_its_text_is_one_text() {
     let e = contract::compile(&source).unwrap_err();
     assert_eq!(e.id, "lower-grouped-list", "{e}");
     assert!(e.message.contains("have no `state`"), "{e}");
+
+    // The section cannot read a condition local to the arm to choose its margin.
+    let source = headed("header\n  if on\n    Hint()")
+        + "component Hint\n  state word = \"On\"\n  view\n    if word != \"\"\n      text word\n";
+    let e = contract::compile(&source).unwrap_err();
+    assert_eq!(e.id, "lower-grouped-list", "{e}");
+    assert!(e.message.contains("margin-top"), "{e}");
+    contract::compile(&source.replace("section\n", "section margin-top=4\n")).unwrap();
+}
+
+#[test]
+fn a_list_that_sets_its_own_opening_gap_needs_a_fixed_header() {
+    let optional = view(
+        r#"list listStyle="grouped" virtualized=true height=400
+  for s in [1, 2] key=s
+    section
+      header
+        if on
+          text "Title"
+      row
+        text "x""#,
+    );
+    let e = contract::compile(&optional).unwrap_err();
+    assert_eq!(e.id, "lower-grouped-list", "{e}");
+    assert!(e.message.contains("virtualized"), "{e}");
+    let whole = optional.replace(" virtualized=true", "");
+    contract::compile(&whole).unwrap();
+    let e = contract::compile(&whole.replace("\"grouped\"", "\"grouped compact\"")).unwrap_err();
+    assert_eq!(e.id, "lower-grouped-list", "{e}");
+    assert!(e.message.contains("compact"), "{e}");
 }
 
 /// A windowed section takes the margin below it by its footer's own conditions, which it has to

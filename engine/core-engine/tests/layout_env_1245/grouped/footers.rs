@@ -1,4 +1,4 @@
-//! A section's footer that a condition shows: its space, and the field beside it.
+//! A section's conditional labels: their space and the field beside them.
 use super::*;
 
 /// Two sections with that footer, the second the list's last.
@@ -40,8 +40,7 @@ fn places(engine: &mut CoreEngine, scene: &Snapshot) -> ([[f32; 2]; 2], Option<f
 fn open(source: &str, column: Column) -> (CoreEngine, Snapshot) {
     let mut inputs = host(sample_at(390., 800.).viewport());
     inputs.column = column;
-    let links = exact_core_link::DYNAMIC.in_column(column);
-    let mut engine = CoreEngine::selected(&compile(source), 1, inputs, links).unwrap();
+    let mut engine = CoreEngine::new(&compile(source), 1, inputs).unwrap();
     engine.open("/").unwrap();
     let mut scene = Snapshot::default();
     sync_snapshot(&mut engine, &mut scene);
@@ -54,6 +53,59 @@ fn enter(engine: &mut CoreEngine, scene: &mut Snapshot, node: u32, text: &str) {
     assert_eq!(engine.post(edit), Verdict::Queued);
     assert_eq!(engine.run(), Verdict::Accepted);
     sync_snapshot(engine, scene);
+}
+
+#[test]
+fn a_header_appears_above_the_same_field_and_leaves_no_gap() {
+    let form = |style: &str, margin: &str, header: &str| {
+        format!(
+            r#"component App:
+  state name = ""
+  view:
+    list listStyle="{style}" height=70 testId="list":
+      section testId="section-0" {margin}:
+{header}
+        row:
+          input bind=name aria-label="Deck name" testId="field"
+      section testId="section-1":
+{header}
+        row:
+          text "Review settings"
+"#
+        )
+    };
+    for column in [Column::Ios, Column::Mac, Column::Web] {
+        for (style, margin) in [
+            ("inset-grouped", ""),
+            ("grouped", ""),
+            ("plain", ""),
+            ("grouped compact", ""),
+            ("inset-grouped", "margin-top=18"),
+        ] {
+            let open = |header| open(&form(style, margin, header), column);
+            let fixed = |header| {
+                let (mut engine, scene) = open(header);
+                places(&mut engine, &scene)
+            };
+            let bare = fixed("");
+            let titled = fixed("        header:\n          text \"Deck details\"");
+            assert_ne!(bare, titled);
+            let (mut engine, mut scene) = open(
+                "        header:\n          if name != \"\":\n            text \"Deck details\"",
+            );
+            let field = node_id(&mut engine, "field");
+            assert_eq!(places(&mut engine, &scene), bare);
+            for (text, expected) in [("に", titled), ("日本", titled), ("", bare)] {
+                enter(&mut engine, &mut scene, field, text);
+                assert_eq!(node_id(&mut engine, "field"), field);
+                assert_eq!(
+                    places(&mut engine, &scene),
+                    expected,
+                    "{column:?} {style} {margin} {text}"
+                );
+            }
+        }
+    }
 }
 
 /// After each edit the sections stand where a section with that footer, or with none, puts
