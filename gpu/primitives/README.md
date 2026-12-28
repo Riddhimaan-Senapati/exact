@@ -40,6 +40,12 @@ Up to 128 records fit in one dispatch including scatter. Sorting repeats
 the scan once per bit. Compaction and sorting retain each selection bit
 with the local rank so scatter can skip a second key lookup.
 
+`Plan::new` sorts with `RadixStrategy::Retained`. `Plan::radix_sort` takes a
+strategy: `AncestorReads` needs fewer dispatches above 16,384 records, and
+`DirectKeys` carries the keys of one-word records instead of their indices.
+Each has its own shader, which `plan.kernel()` names. Measure them on the
+intended adapter before choosing one.
+
 For `Operation::Reduce`, pass `device.capabilities()` as `granted`.
 Bake both `Kernel::Tree` and `Kernel::Subgroup` for targets with varying
 support. Register only the selected variant for the device. The tree has
@@ -71,6 +77,6 @@ The group and first binding determine the two helper names. In this example,
 explicit floating-point level. Either returns zero for an invalid table index.
 Different lanes can select different views without descriptor indexing.
 
-Metal and Vulkan can also use the existing four-view `TextureHeap` with a
+Metal and Vulkan can also use the four-view `TextureHeap` with a
 matching native shader when `supports_texture_heap()` is true. Select the
 shader and binding layout together.

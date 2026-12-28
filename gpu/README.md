@@ -137,6 +137,7 @@ four array views per binding through one shader index. For eight views in
 one binding, use `BindingKind::TextureHeap8`, `BindingResource::TextureHeap8`
 and a WGSL `binding_array<texture_2d_array<f32>, 8>`. Include all views in the
 pass read declarations. The ordinary `TextureTable<N>` works across executors.
+
 Metal can share one rasterization rate map across pass IDs with
 `share_rasterization_rate_map`. Rebinding one ID leaves the other IDs intact.
 Convert coordinates with `rasterization_screen_to_physical` and
@@ -144,10 +145,6 @@ Convert coordinates with `rasterization_screen_to_physical` and
 Mesh and tile pipelines staged together share loads of the same static library.
 Metal also caches up to 128 committed ordinary render pipeline states per
 device. Mesh, tile and archive pipelines bypass this cache.
-
-`Plan::radix_sort` defaults via `RadixStrategy::default()` to `Retained`.
-Benchmark `AncestorReads` for fewer dispatches or `DirectKeys` for one-word
-records on the intended adapter before choosing either strategy.
 
 Destroying a private texture within a frame releases its storage
 for a later creation with the same descriptor and mip count. Metal reuses one
