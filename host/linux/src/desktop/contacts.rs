@@ -112,13 +112,10 @@ impl Listener {
 
     /// Start the press, if no element or control inside takes it.
     fn press(&self, widget: &Widget, event: &gdk::Event) -> bool {
-        let second = event
-            .downcast_ref::<gdk::TouchEvent>()
-            .is_some_and(|touch| !touch.is_emulating_pointer());
         let hit = gesture::gesture_target(widget, event).filter(|hit| {
             !inside(widget, hit).any(|w| w.has_css_class(FIELD) || hears(&w, PRESSES))
         });
-        let (false, Some(hit), Some(contact)) = (second, hit, forms::contact(widget, event)) else {
+        let (Some(hit), Some(contact)) = (hit, forms::contact(widget, event)) else {
             return false;
         };
         // As in a browser, `touch-action` counts up to the first scroller around the finger.
@@ -263,6 +260,7 @@ pub(super) fn attach(
     }
     let gesture = GestureDrag::new();
     gesture.set_name(Some(PRESSES));
+    gesture.set_exclusive(true);
     gesture.set_propagation_phase(gtk4::PropagationPhase::Capture);
     let to = listener.clone();
     gesture.connect_drag_begin(move |gesture, _, _| {

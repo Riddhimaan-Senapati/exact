@@ -101,7 +101,26 @@ async fn cleared(hand: &Hand) {
 }
 
 async fn use_page() {
+    use gdk::EventType::{TouchBegin, TouchEnd, TouchUpdate};
     let hand = Hand::opened("Grip").await;
+    // The second finger never ends or takes over the first one's press.
+    for (first, last) in [(7, 8), (8, 7)] {
+        let steps = [
+            (TouchBegin, 7),
+            (TouchBegin, 8),
+            (TouchEnd, first),
+            (TouchUpdate, last),
+            (TouchEnd, last),
+        ];
+        let at = |id| [if id == 7 { 20. } else { 60. }, GRIP + 10.];
+        touches(&hand, steps.map(|(edge, id)| (edge, id, at(id)))).await;
+        logs(
+            &hand,
+            "grip:down 0 1 touch true 20,10 0.5 false; grip:up 0 0 20; ",
+        )
+        .await;
+        cleared(&hand).await;
+    }
     // A box follows its press outside its bounds, and other elements hear nothing of it.
     at(
         &hand,
@@ -353,10 +372,19 @@ const FORM: f32 = 150.;
 const KEPT: f32 = 190.;
 const OVER: f32 = 250.;
 
-/// Drag a finger up from a place in the page. No X11 tool sends a touch, so this fills in the event
-/// of GDK's backends (`_GdkTouchEvent` in GTK's gdkeventsprivate.h) and hands it to the surface.
+/// Drag a finger up from a place in the page.
 async fn swipes(hand: &Hand, [x, y]: [f32; 2]) {
     use gdk::EventType::{TouchBegin, TouchEnd, TouchUpdate};
+    let ways = [0., 3., 6., 9., 15., 30., 45.];
+    let moves = ways.map(|way| {
+        let kind = if way == 0. { TouchBegin } else { TouchUpdate };
+        (kind, 7, [x, y - way])
+    });
+    touches(hand, moves.into_iter().chain([(TouchEnd, 7, [x, y - 45.])])).await;
+}
+
+/// Send GTK's `_GdkTouchEvent` directly to the surface. Finger 7 emulates the pointer.
+async fn touches(hand: &Hand, points: impl IntoIterator<Item = (gdk::EventType, usize, [f32; 2])>) {
     use glib::{gobject_ffi, translate::*};
     #[repr(C)]
     struct Touch {
@@ -377,9 +405,7 @@ async fn swipes(hand: &Hand, [x, y]: [f32; 2]) {
     let surface = hand.0.surface().unwrap();
     let device = surface.display().default_seat().unwrap().pointer();
     let device = device.unwrap();
-    let ways = [0., 3., 6., 9., 15., 30., 45.];
-    let moves = ways.map(|way| (if way == 0. { TouchBegin } else { TouchUpdate }, way));
-    for (kind, way) in moves.into_iter().chain([(TouchEnd, 45.)]) {
+    for (kind, id, at) in points {
         // SAFETY: GObject fills in the class of a zeroed instance, whose size is checked. The shared
         // count (`grefcount`, below zero) never ends, so nothing frees what the event points to.
         unsafe {
@@ -393,9 +419,9 @@ async fn swipes(hand: &Hand, [x, y]: [f32; 2]) {
             (*event).surface = surface.to_glib_none().0;
             (*event).device = device.to_glib_none().0;
             (*event).time = (glib::monotonic_time() / 1000) as u32;
-            (*event).at = on_surface(hand, [x, y - way]);
-            (*event).sequence = 7;
-            (*event).touch_emulating = 1;
+            (*event).at = on_surface(hand, at);
+            (*event).sequence = id;
+            (*event).touch_emulating = i32::from(id == 7);
             let mut handled = 0;
             let from = (*event).surface.cast();
             let handled: *mut i32 = &mut handled;
