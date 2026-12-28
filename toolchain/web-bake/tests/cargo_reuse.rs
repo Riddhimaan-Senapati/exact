@@ -182,6 +182,39 @@ crate-type = ["cdylib"]
 }
 
 #[test]
+fn caltrain_builds_schedule_and_widget_queries_in_one_portable_module() {
+    let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/caltrain");
+    let target = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    accepted(
+        Command::new(env!("CARGO_BIN_EXE_exact-web-bake"))
+            .env("CARGO_TARGET_DIR", target.path())
+            .arg("build")
+            .arg(app)
+            .args([
+                "caltrain-logic",
+                "defaultLocation",
+                "station",
+                "board",
+                "nearest",
+                "stations",
+                "search",
+                "nextTrains",
+            ])
+            .output()
+            .unwrap(),
+    );
+    let release = target.path().join("wasm32-unknown-unknown/release");
+    let modules: Vec<_> = fs::read_dir(release)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "wasm"))
+        .collect();
+    assert_eq!(modules.len(), 1);
+    let bytes = fs::read(&modules[0]).unwrap();
+    exact_web_bake::Module::compile(&bytes, &exact_web_bake::Work::default()).unwrap();
+}
+
+#[test]
 fn duo_lab_prepares_fixed_answers_without_a_linux_view() {
     let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/duo-lab");
     let output = Command::new(env!("CARGO_BIN_EXE_exact-web-bake"))
