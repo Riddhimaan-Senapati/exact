@@ -170,32 +170,25 @@ fn run<L: Library>(boot: Boot, frame: &mut FrameHandle<NativeWindow>) -> Result<
     #[cfg(debug_assertions)]
     let readings = DevelopmentReadings::requested(&boot.files_dir, game.name)?;
     #[cfg(debug_assertions)]
-    let make = {
-        let dev_prepare = readings.prepare();
-        game.make_with_assets(
-            Some(&bundle),
-            assets.as_deref(),
-            granted_caps,
-            Some(readings.frames()),
-            move |world| {
-                dev_prepare(world);
-                install_haptics(world, haptics_inbox);
-                if let Some(bridge) = os_text_bridge {
-                    world.set_os_text_bridge(bridge);
-                }
-                if let Some(pull) = world.audio_output() {
-                    *capture_audio.lock().unwrap_or_else(|e| e.into_inner()) = Some(pull);
-                }
-            },
-        )
-    };
-    #[cfg(not(debug_assertions))]
+    let dev_prepare = readings.prepare();
+    let installed = &*frame;
     let make = game.make_with_assets(
         Some(&bundle),
         assets.as_deref(),
         granted_caps,
+        #[cfg(debug_assertions)]
+        Some(readings.frames()),
+        #[cfg(not(debug_assertions))]
         None,
         move |world| {
+            installed.set_shake_binding(
+                world
+                    .session()
+                    .device_bindings()
+                    .is_some_and(|keys| keys.wants_shake(exact_game_core::Player(0))),
+            );
+            #[cfg(debug_assertions)]
+            dev_prepare(world);
             install_haptics(world, haptics_inbox);
             if let Some(bridge) = os_text_bridge {
                 world.set_os_text_bridge(bridge);

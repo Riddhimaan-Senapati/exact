@@ -441,6 +441,7 @@ open class ExactActivity : FileInputActivity() {
                     dispatchGestureCommitOnOwner(canvasView, rev, node, gen, wireKind, payload)
                 },
                 onHardResetSheets = { if (::dialogHost.isInitialized) dialogHost.resetNativeViews() },
+                shake = worldHost.shake,
                 session = if (EXACT_LOCAL_CALLS) localCalls?.moduleContext else null,
             )
             nativeViewHost?.observeNativeUpdates(

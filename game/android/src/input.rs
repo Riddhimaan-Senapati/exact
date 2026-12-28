@@ -70,6 +70,9 @@ pub enum AndroidEvent {
         code: &'static str,
         down: bool,
     },
+    Shake {
+        at: HostTime,
+    },
     PadRemoved {
         at: HostTime,
         device: i32,
@@ -98,6 +101,7 @@ impl From<AndroidEvent> for Posted<AndroidEvent> {
         match event {
             AndroidEvent::Focus { at, wall, focused } => Self::Focus { at, wall, focused },
             AndroidEvent::Pointer { at, .. }
+            | AndroidEvent::Shake { at }
             | AndroidEvent::Key { at, .. }
             | AndroidEvent::PadRemoved { at, .. }
             | AndroidEvent::PadButton { at, .. }
@@ -334,6 +338,14 @@ impl AndroidInputAdapter {
                     timestamp_ns: sample.at_ns,
                 }];
                 (action, sample.at_ns, current)
+            }
+            ShellInput::Shake { at_ns } => {
+                if self.admits_downs() && self.spare() > 0 {
+                    self.pending.push(AndroidEvent::Shake {
+                        at: HostTime(at_ns),
+                    });
+                }
+                return;
             }
             ShellInput::PadRemoved { device, at_ns } => {
                 if self.pads.remove(device) {

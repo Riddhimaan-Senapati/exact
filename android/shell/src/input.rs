@@ -107,6 +107,10 @@ pub struct PadAxisSample {
 pub enum Input {
     Pointer(PointerSample),
     Key(KeySample),
+    /// A completed gesture. Accelerometer readings stay with the listener.
+    Shake {
+        at_ns: u64,
+    },
     PadButton(PadButtonSample),
     PadAxis(PadAxisSample),
     PadRemoved {
@@ -541,6 +545,10 @@ impl Inputs {
         match input {
             Input::Pointer(sample) => self.post_pointer(sample, Self::held_pointer),
             Input::Key(sample) => self.post_key(sample),
+            Input::Shake { .. } if self.room(1) => {
+                self.push(input);
+                Queued
+            }
             Input::PadButton(mut sample) => {
                 if !self.pads.admit(input, self.spare()) {
                     return Refused;

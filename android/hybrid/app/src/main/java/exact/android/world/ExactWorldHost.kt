@@ -118,6 +118,8 @@ internal class ExactWorldHost {
         onWake()
     }
 
+    val shake: (Boolean) -> Boolean = { send -> surface?.shake(send) == true }
+
     fun latestRecord(): String? = latestJson
 
     fun postMessage(target: String, text: String): Int {

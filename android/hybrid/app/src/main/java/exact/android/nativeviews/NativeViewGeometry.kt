@@ -1076,6 +1076,7 @@ internal fun createNativeViewHostSlot(
     onNativeEvent: (Long, Int, Int, Int, String) -> Unit,
     onHardResetSheets: () -> Unit,
     session: ExactModuleContext?,
+    shake: ((Boolean) -> Boolean)? = null,
 ): NativeViewHostSlot = ExactNativeViewHost(
     context = context,
     packageName = packageName,
@@ -1084,7 +1085,7 @@ internal fun createNativeViewHostSlot(
     canvasView = canvasView,
     onNativeEvent = onNativeEvent,
     onHardResetSheets = onHardResetSheets,
-    moduleContext = ExactModuleContext(androidContext = context, session = session),
+    moduleContext = ExactModuleContext(androidContext = context, session = session).also { it.worldShake = shake },
 )
 
 internal fun NativeViewHostSlot.createSheetNativeViewHostSlot(

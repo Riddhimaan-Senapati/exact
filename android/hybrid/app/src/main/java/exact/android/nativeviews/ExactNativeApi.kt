@@ -182,6 +182,14 @@ class ExactModuleContext internal constructor(
 ) {
     constructor() : this(androidContext = null)
 
+    internal var worldShake: ((Boolean) -> Boolean)? = null
+
+    /** Check on the UI thread before enabling a motion listener for the mounted game. */
+    fun wantsShake(): Boolean = contextRef != null && !closed && worldShake?.invoke(false) == true
+
+    /** Send one recognized gesture from the UI thread. Never retry after focus changes. */
+    fun sendShake(): Boolean = contextRef != null && !closed && worldShake?.invoke(true) == true
+
     private var latest: LatestSamples? = null
 
     @Synchronized internal fun publishLatest(bytes: ByteArray) {
@@ -612,6 +620,7 @@ class ExactModuleContext internal constructor(
         finishSamples()
         permissions = null
         launch = null
+        worldShake = null
         for (stop in stops) runCatching { stop() }
         frameCallbacks.clear()
         if (frameScheduled && !dispatchingFrame) {

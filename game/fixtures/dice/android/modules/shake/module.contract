@@ -1,3 +1,3 @@
 module:
   view shake-toggle:
-    event shaken()
+    event unavailable(reason: string)

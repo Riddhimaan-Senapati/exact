@@ -491,6 +491,10 @@ than the beta still needs that reason answered.
   the scene loses focus. Games select this per world. The default is one primary
   pointer. UIKit object identities stay on the device.
 
+- **Shake in an Android game** (request under the owner waiver of 2026-12-23,
+  LLP 1183.000 F5). Five Dice binds one gesture to Roll. Its opt-in view
+  keeps accelerometer samples on the device. Raw motion in `@exact/sensors` stays out.
+
 - **Multi-touch for games on iOS, Android and the web** (owner waiver of 2026-12-23 for
   requested improvements, LLP 1225.004 D2). A world or page opts in and receives up
   to sixteen contacts, each in its own slot. The default stays one pointer. Other

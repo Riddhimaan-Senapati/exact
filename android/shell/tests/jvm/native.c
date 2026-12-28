@@ -252,6 +252,12 @@ JNIEXPORT jlong JNICALL Java_dev_exact_shell_ExactWorldSurface_nativeOpen(
     return 42;
 }
 
+JNIEXPORT jboolean JNICALL Java_dev_exact_shell_ExactWorldSurface_nativeShake(
+        JNIEnv *env, jclass type, jlong handle, jboolean send) {
+    lifecycle(send ? "shake" : "query", handle);
+    return JNI_TRUE;
+}
+
 JNIEXPORT void JNICALL Java_dev_exact_shell_ExactWorldSurface_nativePadRemoved(
         JNIEnv *env, jclass type, jlong handle, jint device) {
     lifecycle(handle == 42 ? "remove" : "wrong-handle", device);

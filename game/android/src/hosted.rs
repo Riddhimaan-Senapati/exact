@@ -74,8 +74,8 @@ impl Registered {
         })
     }
 
-    /// `make`, forwarding an optional baked asset bundle and negotiated device
-    /// capabilities into [`Self::hosted_with_assets`] when configured (LLP 1226.001 D3).
+    /// Install the platform callbacks after loading the player's bindings. Forward
+    /// assets and capabilities to [`Self::hosted_with_assets`] (LLP 1226.001 D3).
     pub fn make_with_assets<'a>(
         &self,
         bundle: Option<&'a [u8]>,
@@ -88,6 +88,7 @@ impl Registered {
             bundle,
             assets,
             capabilities,
+            |_| {},
             prepare,
             move |world| match readings {
                 Some(readings) => readings.observe(world),
@@ -108,6 +109,7 @@ impl Registered {
             None,
             exact_gpu_device::Capabilities::default(),
             prepare,
+            |_| {},
             wrap,
         )
     }
@@ -118,6 +120,7 @@ impl Registered {
         assets: Option<&'a [u8]>,
         capabilities: exact_gpu_device::Capabilities,
         prepare: impl FnOnce(&mut HostedWorld) + 'a,
+        installed: impl FnOnce(&mut HostedWorld) + 'a,
         wrap: impl FnOnce(Box<dyn World<DeviceEvent>>) -> Box<dyn World<DeviceEvent>> + 'a,
     ) -> impl FnOnce(&str, Option<&[u8]>, WallTime) -> Result<Made<DeviceEvent>, Refusal> + 'a {
         let hosted = self.hosted;
@@ -132,7 +135,11 @@ impl Registered {
                 world = world.with_bundle_sha256_hex(hex)?;
             }
             prepare(&mut world);
-            Ok(match world.into_made(kept, now)? {
+            let made = world.into_made_with(kept, now, |mut world| {
+                installed(&mut world);
+                world
+            })?;
+            Ok(match made {
                 Made::Ready { world, occupancy } => Made::Ready {
                     world: wrap(world),
                     occupancy,
@@ -185,6 +192,10 @@ pub fn posted(event: AndroidEvent) -> Posted<DeviceEvent> {
                     phase,
                 },
             ),
+        },
+        AndroidEvent::Shake { at } => Posted::Device {
+            at,
+            event: DeviceEvent::Shake,
         },
         AndroidEvent::PadRemoved { at, device } => Posted::Device {
             at,

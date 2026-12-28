@@ -229,6 +229,8 @@ internal class CanvasSurface(
  * holds a game.
  */
 internal class ExactWorldHost {
+    val shake: ((Boolean) -> Boolean)? get() = null
+
     private class Mounted(val row: ShownSurface) {
         lateinit var surface: ExactAppSurface
         lateinit var view: CanvasSurface

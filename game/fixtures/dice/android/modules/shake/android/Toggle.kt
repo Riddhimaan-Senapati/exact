@@ -18,13 +18,14 @@ import exact.android.ExactNativeInstance
 fun exactModule(context: ExactModuleContext): ExactModule = object : ExactModule(context) {
     override val views = mapOf(
         "shake-toggle" to ExactNativeFactory { module, _, events ->
-            Toggle(module.androidContext as Activity, events)
+            Toggle(module.context, events)
         },
     )
 }
 
-private class Toggle(private val activity: Activity, events: ExactNativeEvents) :
+private class Toggle(private val context: ExactModuleContext, events: ExactNativeEvents) :
     ExactNativeInstance(events), Application.ActivityLifecycleCallbacks {
+    private val activity = context.androidContext as Activity
     private val manager = activity.getSystemService(SensorManager::class.java)
     private var listening: SensorEventListener? = null
     private var shown = false
@@ -52,6 +53,12 @@ private class Toggle(private val activity: Activity, events: ExactNativeEvents) 
 
     override fun setProps(props: Map<String, String>) {}
 
+    private fun refuse(reason: String) {
+        view.isChecked = false
+        view.text = if (reason == "denied") "Shake denied" else "Shake unavailable"
+        events.event("unavailable", reason)
+    }
+
     private fun sync() {
         if (retired || paused || !shown || !view.hasWindowFocus() || !view.isChecked) {
             val old = listening ?: return
@@ -60,27 +67,27 @@ private class Toggle(private val activity: Activity, events: ExactNativeEvents) 
             return
         }
         if (listening != null) return
+        if (!context.wantsShake()) return refuse("inactive")
         val listener = object : SensorEventListener {
             private val shake = Shake(SystemClock.elapsedRealtimeNanos())
             override fun onSensorChanged(event: SensorEvent) {
-                if (listening === this && shake.sample(event.timestamp, event.values)) events.event("shaken")
+                if (listening === this && shake.sample(event.timestamp, event.values) && !context.sendShake()) {
+                    refuse("inactive")
+                }
             }
 
             override fun onAccuracyChanged(sensor: Sensor, accuracy: Int) {}
         }
-        val status = try {
+        try {
             val sensor = manager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
-            if (sensor != null &&
-                manager.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_GAME)
-            ) {
-                listening = listener
-                "Shake to roll"
-            } else "Shake unavailable"
+            if (sensor == null || !manager.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_GAME)) {
+                return refuse("unavailable")
+            }
+            listening = listener
+            view.text = "Shake to roll"
         } catch (_: SecurityException) {
-            "Shake denied"
+            refuse("denied")
         }
-        if (status != view.text) view.text = status
-        if (listening == null) view.isChecked = false
     }
 
     override fun destroy() {

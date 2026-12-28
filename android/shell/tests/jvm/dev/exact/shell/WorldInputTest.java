@@ -15,7 +15,9 @@ public final class WorldInputTest {
             public void onRecord(String json) {}
         });
         if (inputs.listener != null) inputs.listener.onInputDeviceRemoved(5);
+        if (world.shake(true)) throw new AssertionError("input before readiness");
         activity.runMainCallbacks();
+        if (!world.shake(false) || !world.shake(true)) throw new AssertionError("shake refused");
         InputManager.InputDeviceListener listener = inputs.listener;
         if (listener == null) throw new AssertionError("world missed controller removal");
         listener.onInputDeviceAdded(7);
@@ -25,7 +27,8 @@ public final class WorldInputTest {
         if (inputs.listener != null) throw new AssertionError("world leaked its listener");
         // A callback already queued when the native holder retained the handle.
         listener.onInputDeviceRemoved(8);
-        if (!calls().equals("remove:7;destroy:42;")) throw new AssertionError(calls());
+        if (world.shake(true)) throw new AssertionError("input after teardown");
+        if (!calls().equals("query:42;shake:42;remove:7;destroy:42;")) throw new AssertionError(calls());
     }
 }
 

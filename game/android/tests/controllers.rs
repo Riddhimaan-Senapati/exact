@@ -10,6 +10,47 @@ fn focused_adapter() -> AndroidInputAdapter {
 }
 
 #[test]
+fn only_a_bound_focused_world_receives_a_shake_and_a_full_queue_keeps_focus_loss() {
+    use exact_game_android::posted;
+    use exact_game_hosted::DeviceEvent;
+    use exact_game_mount::Posted;
+
+    let (main, mut frame) = ShellCrossing::<()>::new().split();
+    assert!(main.lifecycle(Lifecycle::Resume, 1, 1));
+    assert!(main.lifecycle(Lifecycle::WindowFocus(true), 2, 2));
+    frame.drain();
+    let shake = Input::Shake { at_ns: 4 };
+    assert!(!main.input(shake));
+    frame.set_shake_binding(true);
+    assert!(main.wants_shake());
+    assert!(main.input(shake));
+    let mut input = focused_adapter();
+    for event in frame.drain().inputs {
+        input.on_shell_input(event);
+    }
+    let events = input.drain();
+    assert_eq!(events.len(), 1);
+    assert!(matches!(
+        posted(events.into_iter().next().unwrap()),
+        Posted::Device {
+            at: HostTime(4),
+            event: DeviceEvent::Shake
+        }
+    ));
+    for _ in 0..MAX_INPUTS {
+        main.input(shake);
+    }
+    assert!(!main.input(shake));
+    assert!(main.lifecycle(Lifecycle::Pause, 5, 5));
+    assert!(!main.input(shake));
+    assert_eq!(frame.drain().inputs.len(), MAX_INPUTS);
+    assert!(matches!(
+        frame.drain().inputs.back(),
+        Some(Input::Focus { focused: false, .. })
+    ));
+}
+
+#[test]
 fn controller_removal_survives_a_full_adapter_and_does_not_spend_a_key_release() {
     let mut input = focused_adapter();
     input.on_key_event(33, AndroidKeyAction::Down, 3);

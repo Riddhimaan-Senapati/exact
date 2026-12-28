@@ -54,6 +54,7 @@ public class ExactWorldSurface implements SurfaceHolder.Callback, InputManager.I
     private static native boolean nativeTouch(long handle, MotionEvent event);
     private static native boolean nativeKey(long handle, KeyEvent event);
     private static native boolean nativeGenericMotion(long handle, MotionEvent event);
+    private static native boolean nativeShake(long handle, boolean send);
     private static native void nativePadRemoved(long handle, int deviceId);
     private static native int nativeTakeHaptics(
             long handle, byte[] kinds, float[] intensities, float[] sharpnesses);
@@ -143,6 +144,14 @@ public class ExactWorldSurface implements SurfaceHolder.Callback, InputManager.I
                         FrameLayout.LayoutParams.MATCH_PARENT,
                         FrameLayout.LayoutParams.MATCH_PARENT));
         return view;
+    }
+
+    /** Query the binding before listening, or send one recognized gesture. */
+    public boolean shake(boolean send) {
+        if (activity.isDestroyed() || activity.isFinishing()) return false;
+        synchronized (handleLock) {
+            return !destroyed && ready && handle != 0 && nativeShake(handle, send);
+        }
     }
 
     public int postMessage(String text) {

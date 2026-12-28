@@ -263,6 +263,7 @@ pub(crate) struct Shared<W: Send + 'static> {
     activity_waking: ArcSwapOption<PendingActivity<W>>,
     #[cfg(test)]
     before_helper_exchange: std::sync::OnceLock<StateHook<W>>,
+    wants_shake: AtomicBool,
     window_timeouts: AtomicUsize,
     bound: Duration,
     identity: Arc<()>,
@@ -328,6 +329,7 @@ impl<W: Send + 'static> ShellCrossing<W> {
             activity_waking: ArcSwapOption::empty(),
             #[cfg(test)]
             before_helper_exchange: std::sync::OnceLock::new(),
+            wants_shake: AtomicBool::new(false),
             window_timeouts: AtomicUsize::new(0),
         }))
     }
@@ -702,7 +704,14 @@ impl<W: Send + 'static> MainHandle<W> {
         accepted
     }
 
+    pub fn wants_shake(&self) -> bool {
+        self.0.shared.wants_shake.load(Ordering::Acquire)
+    }
+
     pub fn input(&self, input: Input) -> bool {
+        if matches!(input, Input::Shake { .. }) && !self.wants_shake() {
+            return false;
+        }
         self.post_input(input, false)
     }
 
@@ -759,6 +768,11 @@ impl<W: Send + 'static> MainHandle<W> {
 }
 
 impl<W: Send + 'static> FrameHandle<W> {
+    /// Publish the mounted world's binding after restoring the player's settings.
+    pub fn set_shake_binding(&self, bound: bool) {
+        self.0.wants_shake.store(bound, Ordering::Release);
+    }
+
     #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
     pub(crate) fn cancel_startup_or_release_ended(&self) -> bool {
         self.0.begin_frame_help();
