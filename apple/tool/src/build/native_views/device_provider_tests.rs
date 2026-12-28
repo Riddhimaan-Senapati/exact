@@ -1374,3 +1374,10 @@ component App:
         }
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn ink_pad_compiles_for_ios() {
+    let app = root().join("apps/apple-gestures/ink");
+    compile("ios", &packages_for(&app, "ios"));
+}
