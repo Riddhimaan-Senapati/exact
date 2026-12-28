@@ -1,6 +1,7 @@
 #[test]
 fn packaged_host_classes_reject_stale_or_damaged_products() {
     let cache = include_str!("../../host-products.sh");
+    let omissions = include_str!("../../compile/compile-only.txt");
     let tmp = std::env::temp_dir().join(format!("exact-host-classes-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).unwrap();
@@ -100,6 +101,13 @@ miss damaged
 printf changed > Host.kt
 if host_product classes save; then exit 1; fi
 miss concurrent
+printf '%s' '{omissions}' > "$omissions"
+classes="$stage/classes/exact/android"
+mkdir -p "$classes"
+touch "$classes/SurfaceKeyboardStubKt.class" "$classes/SurfaceCanvas.class"
+has_image_sizes=0 has_frames=0 has_field_commands=0 has_list_reveals=0 has_placement=0 has_native_views=0 omit_compile_only
+test ! -e "$classes/SurfaceKeyboardStubKt.class"
+test -e "$classes/SurfaceCanvas.class"
 "#
     );
     let result = std::process::Command::new("/bin/sh")

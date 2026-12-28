@@ -1,4 +1,4 @@
-@file:Suppress("UNUSED_PARAMETER")
+@file:Suppress("NOTHING_TO_INLINE", "UNUSED_PARAMETER")
 
 package exact.android
 
@@ -7,6 +7,6 @@ import dev.exact.shell.ExactAppSurface
 
 internal const val SURFACE_KEYBOARD = false
 typealias SurfaceKeyboard = KeyCanvas
-internal fun SurfaceKeyboard.surfaceTouch(event: MotionEvent, surface: ExactAppSurface, row: ShownSurface) {}
-internal fun SurfaceKeyboard.syncEditor(surface: ExactAppSurface, row: ShownSurface) {}
-internal fun SurfaceKeyboard.leaveEditor(surface: ExactAppSurface) {}
+internal inline fun SurfaceKeyboard.surfaceTouch(event: MotionEvent, surface: ExactAppSurface, row: ShownSurface) {}
+internal inline fun SurfaceKeyboard.syncEditor(surface: ExactAppSurface, row: ShownSurface) {}
+internal inline fun SurfaceKeyboard.leaveEditor(surface: ExactAppSurface) {}

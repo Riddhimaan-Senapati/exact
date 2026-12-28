@@ -8,6 +8,8 @@ import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
+import android.view.inputmethod.SurroundingText
+import android.view.inputmethod.TextAttribute
 import dev.exact.shell.ExactAppSurface
 import dev.exact.shell.ExactSurfaceText
 import kotlin.math.hypot
@@ -18,7 +20,6 @@ internal const val SURFACE_KEYBOARD = true
 abstract class SurfaceKeyboard(context: Context) : KeyCanvas(context) {
     private val page get() = this as ExactCanvasView
     private val ime get() = context.getSystemService(InputMethodManager::class.java)
-    private var tapped: ExactAppSurface? = null
     private var editor: ExactAppSurface? = null
     private var connection: Connection? = null
     private var reveal: FieldFocus? = null
@@ -33,10 +34,13 @@ abstract class SurfaceKeyboard(context: Context) : KeyCanvas(context) {
             }
             MotionEvent.ACTION_POINTER_DOWN -> downX = Float.NaN
             MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
+                for (i in 0 until event.historySize) {
+                    if (hypot(event.getHistoricalX(0, i) - downX, event.getHistoricalY(0, i) - downY) > page.touchSlop)
+                        downX = Float.NaN
+                }
                 if (hypot(event.x - downX, event.y - downY) > page.touchSlop) downX = Float.NaN
                 if (event.actionMasked == MotionEvent.ACTION_UP && downX.isFinite() && isFocused) {
                     if (KEY_SURFACES) page.commandKeys(0, true)
-                    tapped = surface
                     syncEditor(surface, row, true)
                 }
             }
@@ -44,17 +48,17 @@ abstract class SurfaceKeyboard(context: Context) : KeyCanvas(context) {
     }
 
     internal fun syncEditor(surface: ExactAppSurface, row: ShownSurface, tap: Boolean = false) {
-        if (surface !== tapped) return
+        if (!tap && surface !== editor) return
         val node = page.scene.nodes[row.node]
-        if (node == null || node.generation != row.generation || node.width <= 0f || node.height <= 0f)
+        if (node == null || node.generation != row.generation || node.width <= 0f || node.height <= 0f ||
+            node.flags and OPENS_KEYBOARD == 0)
             return leaveEditor(surface)
-        if (node.flags and OPENS_KEYBOARD == 0) return hideEditor()
         val changed = editor !== surface
         if (changed) {
             editor = surface
             reveal = FieldFocus(row.node, row.generation)
         }
-        if (changed || tap) {
+        if (tap) {
             // Android can replace the keyboard while the page keeps the focus.
             if (changed || connection?.composing != true) {
                 connection?.retire()
@@ -68,13 +72,7 @@ abstract class SurfaceKeyboard(context: Context) : KeyCanvas(context) {
     }
 
     internal fun leaveEditor(surface: ExactAppSurface) {
-        if (surface !== tapped) return
-        tapped = null
-        hideEditor()
-    }
-
-    private fun hideEditor() {
-        if (editor == null) return
+        if (surface !== editor) return
         connection?.retire()
         editor = null
         reveal = null
@@ -124,15 +122,25 @@ abstract class SurfaceKeyboard(context: Context) : KeyCanvas(context) {
             super.closeConnection()
         }
 
-        override fun getTextBeforeCursor(length: Int, flags: Int): String {
-            val end = minOf(anchor, cursor)
-            return draft.substring(end - length.coerceIn(0, end), end)
+        private val low get() = minOf(anchor, cursor)
+        private val high get() = maxOf(anchor, cursor)
+        private val replaceStart get() = if (from >= 0) from else low
+        private val replaceEnd get() = if (to >= 0) to else high
+
+        override fun getSelectedText(flags: Int) =
+            if (anchor == cursor) null else draft.substring(low, high)
+
+        override fun getSurroundingText(before: Int, after: Int, flags: Int): SurroundingText {
+            val start = low - before.coerceIn(0, low)
+            val end = high + after.coerceIn(0, draft.length - high)
+            return SurroundingText(draft.substring(start, end), anchor - start, cursor - start, start)
         }
 
-        override fun getTextAfterCursor(length: Int, flags: Int): String {
-            val start = maxOf(anchor, cursor)
-            return draft.substring(start, start + length.coerceIn(0, draft.length - start))
-        }
+        override fun getTextBeforeCursor(length: Int, flags: Int) =
+            draft.substring(low - length.coerceIn(0, low), low)
+
+        override fun getTextAfterCursor(length: Int, flags: Int) =
+            draft.substring(high, high + length.coerceIn(0, draft.length - high))
 
         override fun setSelection(start: Int, end: Int): Boolean {
             if (!current || start !in 0..draft.length || end !in 0..draft.length) return false
@@ -145,8 +153,9 @@ abstract class SurfaceKeyboard(context: Context) : KeyCanvas(context) {
         private fun mark(text: String, start: Int, end: Int): Boolean {
             if (!current || !ExactSurfaceText.text(target, text, start, end)) return false
             draft = if (start < 0) "" else text
-            from = start
-            to = end
+            // An empty mark leaves the rest of the draft available for selection.
+            from = if (start == end) -1 else start
+            to = if (start == end) -1 else end
             return true
         }
 
@@ -158,8 +167,8 @@ abstract class SurfaceKeyboard(context: Context) : KeyCanvas(context) {
         }
 
         override fun setComposingText(text: CharSequence, position: Int): Boolean {
-            val start = from.coerceAtLeast(0)
-            val next = draft.replaceRange(start, to.coerceAtLeast(0), text)
+            val start = replaceStart
+            val next = draft.replaceRange(start, replaceEnd, text)
             val end = start + text.length
             if (next.isEmpty()) return commitText("", 1)
             val at = if (position > 0) end.toLong() + position - 1 else start.toLong() + position
@@ -167,19 +176,56 @@ abstract class SurfaceKeyboard(context: Context) : KeyCanvas(context) {
             return mark(next, start, end) && setSelection(caret, caret)
         }
 
-        override fun commitText(text: CharSequence, position: Int): Boolean {
-            val next = if (from < 0) text.toString() else draft.replaceRange(from, to, text)
+        override fun commitText(text: CharSequence, position: Int) =
+            commitRange(replaceStart, replaceEnd, text)
+
+        override fun replaceText(start: Int, end: Int, text: CharSequence, position: Int, attr: TextAttribute?): Boolean {
+            if (start < 0 || end < 0) return false
+            return commitRange(minOf(start, end, draft.length), maxOf(start, end).coerceAtMost(draft.length), text)
+        }
+
+        private fun commitRange(start: Int, end: Int, text: CharSequence): Boolean {
+            val next = draft.replaceRange(start, end, text)
             return mark(next, -1, -1) && setSelection(0, 0)
         }
 
         override fun finishComposingText() =
             current && (draft.isEmpty() || mark(draft, -1, -1) && setSelection(0, 0))
 
-        override fun deleteSurroundingText(before: Int, after: Int) =
-            current && ExactSurfaceText.delete(target, before, after, false)
+        override fun deleteSurroundingText(before: Int, after: Int) = delete(before, after, false)
 
-        override fun deleteSurroundingTextInCodePoints(before: Int, after: Int) =
-            current && ExactSurfaceText.delete(target, before, after, true)
+        override fun deleteSurroundingTextInCodePoints(before: Int, after: Int) = delete(before, after, true)
+
+        private fun delete(before: Int, after: Int, points: Boolean): Boolean {
+            if (!current || before < 0 || after < 0) return false
+            val left = minOf(before, if (points) draft.codePointCount(0, low) else low)
+            val right = minOf(after, if (points) draft.codePointCount(high, draft.length) else draft.length - high)
+            if (left != 0 || right != 0) {
+                var start = if (points) draft.offsetByCodePoints(low, -left) else low - left
+                var end = if (points) draft.offsetByCodePoints(high, right) else high + right
+                // A UTF-16 deletion can stop between the two halves of a supplementary character.
+                fun splitsPair(at: Int) = at in 1 until draft.length &&
+                    draft[at - 1].isHighSurrogate() && draft[at].isLowSurrogate()
+                if (start < low && splitsPair(start)) start--
+                if (end > high && splitsPair(end)) end++
+                if (!erase(start, low, high, end)) return false
+            }
+            return before == left && after == right ||
+                ExactSurfaceText.delete(target, before - left, after - right, points)
+        }
+
+        // Surrounding deletion preserves the selection. A Delete key removes the selection itself.
+        private fun erase(start: Int, keepStart: Int, keepEnd: Int, end: Int): Boolean {
+            val next = draft.removeRange(keepEnd, end).removeRange(start, keepStart)
+            fun shift(at: Int) = at - (at - start).coerceIn(0, keepStart - start) -
+                (at - keepEnd).coerceIn(0, end - keepEnd)
+            val a = shift(anchor)
+            val b = shift(cursor)
+            val first = if (from < 0) start else shift(from)
+            val last = if (to < 0) start else shift(to)
+            val sent = if (next.isEmpty()) mark("", -1, -1) else mark(next, first, last)
+            return sent && setSelection(a, b)
+        }
 
         override fun performEditorAction(action: Int) = finishComposingText() && commitText("\n", 1)
 
@@ -187,8 +233,12 @@ abstract class SurfaceKeyboard(context: Context) : KeyCanvas(context) {
             if (!current) return false
             val up = event.action == KeyEvent.ACTION_UP
             return when (event.keyCode) {
-                KeyEvent.KEYCODE_DEL -> up || deleteSurroundingTextInCodePoints(1, 0)
-                KeyEvent.KEYCODE_FORWARD_DEL -> up || deleteSurroundingTextInCodePoints(0, 1)
+                KeyEvent.KEYCODE_DEL, KeyEvent.KEYCODE_FORWARD_DEL -> when {
+                    up -> true
+                    anchor != cursor -> erase(low, high, high, high)
+                    event.keyCode == KeyEvent.KEYCODE_DEL -> deleteSurroundingTextInCodePoints(1, 0)
+                    else -> deleteSurroundingTextInCodePoints(0, 1)
+                }
                 KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> up || performEditorAction(0)
                 else -> super.sendKeyEvent(event)
             }

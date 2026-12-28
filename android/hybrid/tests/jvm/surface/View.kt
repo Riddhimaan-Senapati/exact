@@ -32,13 +32,14 @@ class MotionEvent(val actionMasked: Int, vararg val points: Pair<Int, Float>) {
     val y get() = getY(0)
     val actionIndex = if (actionMasked == ACTION_POINTER_DOWN) points.lastIndex else 0
     val metaState = 0
-    val historySize = 0
+    var history = floatArrayOf()
+    val historySize get() = history.size
     fun getX(i: Int) = points[i].second
     fun getY(i: Int) = 80f
     fun getPointerId(i: Int) = points[i].first
     fun findPointerIndex(id: Int) = points.indexOfFirst { it.first == id }
-    fun getHistoricalX(i: Int, j: Int): Float = error("no history")
-    fun getHistoricalY(i: Int, j: Int): Float = error("no history")
+    fun getHistoricalX(i: Int, j: Int): Float = history[j]
+    fun getHistoricalY(i: Int, j: Int): Float = getY(i)
     fun getAxisValue(axis: Int) = if (axis == AXIS_VSCROLL) 1f else 0f
     fun recycle() {}
     fun isFromSource(source: Int) = true

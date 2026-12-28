@@ -4,7 +4,15 @@ use super::*;
 const HOST: &str = "app/src/main/java/exact/android/world/ExactSurfaceHost.kt";
 
 /// A fault of the host that the test must refuse: its name, and a text to replace once.
-const SEEDS: [(&str, &str, &str); 81] = [
+const SEEDS: [(&str, &str, &str); 89] = [
+    ("drag_returns", "0 until event.historySize) {", "0 until 0) {"),
+    ("revive_editor", "!tap && surface !== editor", "false"),
+    ("skip_draft", "if (left != 0 || right != 0)", "if (false)"),
+    ("lose_selection", "to else high", "to else low"),
+    ("lose_selected_text", "null else draft.substring(low, high)", "null else null"),
+    ("surrounding_end", "draft.substring(start, end)", "draft.substring(start)"),
+    ("ignore_replace", "return commitRange(minOf(start, end, draft.length), maxOf(start, end).coerceAtMost(draft.length), text)", "return true"),
+    ("half_emoji", "if (start < low && splitsPair(start)) start--", ""),
     ("keep_previous_keyboard", "changed || connection?.composing != true", "changed"),
     ("lose_live_draft", "changed || connection?.composing != true", "true"),
     ("resize_each_frame", "page.scene.keyboardMotion.isMoving", "false"),
@@ -12,13 +20,13 @@ const SEEDS: [(&str, &str, &str); 81] = [
     ("closed_editor", "            retire()\n            super.closeConnection()", "            super.closeConnection()"),
     ("all_type", "node.flags and OPENS_KEYBOARD == 0", "false"),
     ("drag_types", "downX.isFinite()", "true"),
-    ("covered_editor", "        hideEditor()\n    }", "        Unit\n    }"),
+    ("covered_editor", "        editor = null\n", ""),
     ("no_reveal", "        reveal?.let { page.revealField(it) }", ""),
     ("stale_connection", "connection === this", "true"),
     ("lost_range", "mark(draft, low, high)", "mark(draft, 0, high)"),
     ("split_pair", "start + text.length", "start + Character.codePointCount(text, 0, text.length)"),
     ("lost_finish", "mark(draft, -1, -1)", "mark(\"\", -1, -1)"),
-    ("wrong_units", "delete(target, before, after, true)", "delete(target, after, before, false)"),
+    ("wrong_units", "delete(before, after, true)", "delete(after, before, false)"),
     ("lost_enter", "commitText(\"\\n\", 1)", "true"),
     ("lost_exit", "hovered = at", "hovered = null"),
     ("page_key", "!focused || !page.isFocused", "!page.isFocused"),

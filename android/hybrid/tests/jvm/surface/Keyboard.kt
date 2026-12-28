@@ -35,7 +35,13 @@ class EditorInfo {
     }
 }
 
+class TextAttribute
+class SurroundingText(val text: CharSequence, val selectionStart: Int, val selectionEnd: Int, val offset: Int)
+
 interface InputConnection {
+    fun getSelectedText(flags: Int): CharSequence?
+    fun getSurroundingText(before: Int, after: Int, flags: Int): SurroundingText?
+    fun replaceText(start: Int, end: Int, text: CharSequence, position: Int, attr: TextAttribute?): Boolean
     fun commitText(text: CharSequence, position: Int): Boolean
     fun setComposingText(text: CharSequence, position: Int): Boolean
     fun setComposingRegion(start: Int, end: Int): Boolean
@@ -51,6 +57,9 @@ interface InputConnection {
 }
 
 abstract class BaseInputConnection(view: View, editor: Boolean) : InputConnection {
+    override fun replaceText(start: Int, end: Int, text: CharSequence, position: Int, attr: TextAttribute?) = false
+    override fun getSelectedText(flags: Int): CharSequence? = null
+    override fun getSurroundingText(before: Int, after: Int, flags: Int): SurroundingText? = null
     override fun sendKeyEvent(event: KeyEvent) = false
     override fun closeConnection() { finishComposingText() }
 }
