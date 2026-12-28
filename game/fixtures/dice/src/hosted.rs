@@ -1,5 +1,5 @@
 use crate::{producers, Args, Dice, IDENTITY, ROLL, SEED};
-use exact_game_core::Inbound;
+use exact_game_core::{Inbound, Player};
 use exact_game_hosted::{exact_game_host::Refusal, HostedWorld};
 use exact_game_session::{core::data, Origin, Renderer, Session};
 
@@ -31,8 +31,11 @@ pub fn hosted_world_for(
             },
         )
         .map_err(|why| Refusal(why.to_string()))?;
+    let mut keys = exact_game_input::Bindings::new();
+    keys.bind_action(Player(0), ROLL, "Shake")
+        .map_err(|why| Refusal(why.to_string()))?;
     session
-        .devices(exact_game_input::Bindings::new())
+        .devices(keys)
         .map_err(|why| Refusal(why.to_string()))?;
     let world = HostedWorld::new(session, bundle.map(<[u8]>::to_vec))?;
     Ok(world.with_posts(|_, text| match text {

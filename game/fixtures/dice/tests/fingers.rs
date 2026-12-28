@@ -66,6 +66,8 @@ fn the_roll_button_can_post_to_a_hosted_world() {
     let mut post = |text| world.admit(Input::Post { at, text });
     assert!(post("typo").is_err());
     post("roll").unwrap();
+    let bindings = world.session().device_bindings().unwrap();
+    assert!(bindings.wants_shake(Player(0)));
 }
 
 #[test]
