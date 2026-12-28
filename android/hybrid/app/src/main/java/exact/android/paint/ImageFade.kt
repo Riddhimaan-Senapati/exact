@@ -16,10 +16,8 @@ internal const val IMAGE_FADES = true
 /** A picture that comes this soon after the first frame without it needs no fade. */
 private const val AT_ONCE_MS = 50L
 
-/** What an image shows until its own picture is ready, from `placeholder` and `fadeDuration`. */
-internal class StandIn(val source: String, val fadeMs: Float) {
-    /** The source of the image that the rest is about. */
-    var url = ""
+/** What an image shows until its own picture at [url] is ready, from `placeholder` and `fadeDuration`. */
+internal class StandIn(val source: String, val fadeMs: Float, val url: String) {
     /** When a frame first missed the picture, or 0. */
     var missedAt = 0L
     /** When the store reported the picture that a frame missed, or 0. A row out of view is not drawn then. */
@@ -65,9 +63,10 @@ internal fun SceneState.readStandIn(node: SceneNode, buf: ByteBuffer) {
     val fade = buf.float
     val source = readUtf8(buf)
     val last = standIns[node]
-    if (last?.source == source && last.fadeMs == fade) return
+    if (last?.source == source && last.fadeMs == fade && last.url == node.imageUrl) return
+    // Another picture starts over here, because a row out of view is not drawn.
     removeStandIn(node)
-    standIns[node] = StandIn(source, fade)
+    standIns[node] = StandIn(source, fade, node.imageUrl)
     markEnclosingRowDirty(node.id)
 }
 
@@ -87,11 +86,6 @@ internal fun SceneState.stepFades() {
 /** Draws the picture of [node] if it is [ready], or its stand-in, or the one fading into the other. */
 internal fun ExactCanvasView.drawFading(canvas: Canvas, node: SceneNode, ready: Bitmap?, w: Float, h: Float, rounded: Boolean) {
     val state = scene.standIns[node]
-    if (state != null && state.url != node.imageUrl) {
-        scene.useStandIn(node, state.source, false)
-        state.settle()
-        state.url = node.imageUrl
-    }
     if (ready == null) {
         if (state == null) return
         state.arrivedAt = 0L

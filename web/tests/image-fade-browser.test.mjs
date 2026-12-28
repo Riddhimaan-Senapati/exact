@@ -60,7 +60,7 @@ afterAll(async () => {
 });
 
 /** Opens the app with a server that holds each picture until `reply` names it. */
-async function open(more, run, { reduced = false, contract = app(more), holds = true } = {}) {
+async function open(more, run, { reduced = false, contract = app(more), holds = true, prepare } = {}) {
   const dir = mkdtempSync(join(work, 'app-')), source = join(dir, 'app');
   mkdirSync(source);
   writeFileSync(join(source, 'app.contract'), contract);
@@ -83,6 +83,7 @@ async function open(more, run, { reduced = false, contract = app(more), holds = 
   await page.emulateMedia({ reducedMotion: reduced ? 'reduce' : 'no-preference' });
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
+  if (prepare) await page.addInitScript(prepare);
   // The page counts as loaded only after its pictures.
   await page.goto(server.url.href, { waitUntil: 'domcontentloaded' });
   const box = page.getByTestId('photo');
@@ -212,6 +213,29 @@ test('a picture in memory has no stand-in and no fade', () => open(`${STAND_IN} 
   expect(at.asked.toSorted()).toEqual(['/photo', '/small']);
 }), 20000);
 
+test('a picture that arrives within 50 ms has no fade', () => open(`${LONG} object-fit="fill"`, async at => {
+  const animations = () => at.box.evaluate(node => node.getAnimations().length);
+  // The page's clock moves only here, so a slow machine cannot make the picture late.
+  const passes = ms => at.page.evaluate(ms => window.passes(ms), ms);
+  await until(animations, 'wait for the picture');
+  await passes(49);
+  await at.reply('/photo');
+  await at.paints([BLUE, NAVY]);
+  expect(await animations()).toBe(0);
+  expect(at.asked).toEqual(['/photo']);
+  // One millisecond more, and the next picture fades.
+  await at.press('other');
+  await until(animations, 'wait for the other picture');
+  await passes(50);
+  await at.reply('/other');
+  await at.half();
+  await at.paints([[127, 127, 191], [127, 127, 255]]);
+}, { prepare: () => {
+  let time = 0;
+  performance.now = () => time;
+  window.passes = ms => { time += ms; };
+} }), 20000);
+
 test('Reduce Motion shows the picture without the fade', () => open(`${STAND_IN} ${LONG} object-fit="fill"`, async at => {
   await at.reply('/small');
   await at.paints([RED, GREEN]);
@@ -232,6 +256,18 @@ test('a source that fails keeps the stand-in and reports it once', () => open(`$
   await at.reply('/other');
   await at.paints([NAVY, BLUE]);
   expect(await at.counts()).toBe('2 loads, 1 errors');
+}), 20000);
+
+test('without a stand-in, a source that fails leaves the image to the browser', () => open(`${LONG} object-fit="fill"`, async at => {
+  const look = () => at.box.evaluate(node => [node.getAnimations().length, getComputedStyle(node).objectPosition, getComputedStyle(node).backgroundImage]);
+  await at.press('broken');
+  await at.reply('/broken');
+  await until(async () => await at.counts() === '0 loads, 1 errors', 'error');
+  expect(await look()).toEqual([0, '50% 50%', 'none']);
+  // A stand-in that is set after the failure still shows.
+  await at.box.evaluate(node => { node.dataset.exactImagePlaceholder = '/photos/small'; });
+  await at.reply('/small');
+  await at.paints([RED, GREEN]);
 }), 20000);
 
 for (const [fit, above, end] of [['contain', WHITE, RED], ['cover', null, GREEN], ['none', WHITE, RED]]) {

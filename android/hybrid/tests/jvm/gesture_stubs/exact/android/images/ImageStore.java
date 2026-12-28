@@ -27,6 +27,14 @@ public final class ImageStore {
         return Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
     }
 
+    /** The URLs that the scene wants now, drawn or not. */
+    public final Set<String> wanted = new HashSet<>();
+
+    public void syncSceneNodes(List<ImageDemandSpec> specs) {
+        wanted.clear();
+        for (var spec : specs) wanted.add(spec.getUrl());
+    }
+
     public void drainReadyUrls(List<String> into) {
         into.addAll(ready);
         ready.clear();

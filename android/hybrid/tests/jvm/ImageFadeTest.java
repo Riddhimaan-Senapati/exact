@@ -10,6 +10,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -161,7 +162,7 @@ final class ImageFadeTest {
         test.images.missing.add(PHOTO);
         test.after(0);
         test.images.missing.add(SMALL);
-        test.source(OTHER);
+        test.updates(OTHER);
         expect("the picture of the new item", test.after(500), "60 255");
         check(!test.uses(SMALL), "no stand-in for it");
         test.images.missing.remove(SMALL);
@@ -172,24 +173,48 @@ final class ImageFadeTest {
         fading.after(0);
         fading.images.missing.clear();
         fading.after(500);
-        fading.source(OTHER);
+        fading.updates(OTHER);
         expect("another item during a fade", fading.after(50), "60 255");
 
-        test.source(PHOTO);
+        test.updates(PHOTO);
         test.images.missing.add(SMALL);
         expect("nothing of the last item", test.after(100));
         test.standIn("", 0);
         check(!test.uses(SMALL), "a stand-in that was taken away is not wanted");
     }
 
-    /** The rest of the scene drops a source when its image changes, but not the stand-in. */
-    private static void forgetsTheStandInOfTheLastItem() {
-        var test = new ImageFadeTest(SMALL, 200);
-        test.images.missing.add(PHOTO);
-        test.after(0);
-        test.image.setImageUrl(OTHER);
-        test.after(100);
-        check(!test.uses(SMALL), "the stand-in of a picture that is here is not wanted");
+    /** An update gives the image another source, and the host asks for pictures before it draws. */
+    private void updates(String url) {
+        var row = ByteBuffer.allocate(256).order(ByteOrder.LITTLE_ENDIAN);
+        row.putLong(scene.getRevision() + 1).putInt(1).put((byte) 0).putInt(1).putInt(1);
+        row.putInt(0).putInt(0); // removed, renewed
+        row.putInt(1).putInt(1).put((byte) SceneKt.MASK_META_STR);
+        for (var text : List.of("", "", url, "")) putText(row, text);
+        putText(row.put((byte) 0x2e).putFloat(200), SMALL);
+        row.put((byte) 0); // no field hints
+        for (int i = 0; i < 4; i++) row.putInt(0); // gestures, removed gestures, styles, reorders
+        scene.applyDelta(Arrays.copyOf(row.array(), row.position()));
+        SceneImageDemandKt.syncSceneImageDemands(scene, images, 1, 400, 400, node -> false, id -> false);
+    }
+
+    private static void putText(ByteBuffer row, String text) {
+        byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+        row.putInt(bytes.length).put(bytes);
+    }
+
+    /** A row out of view is not drawn, so the update itself has to end the need for the stand-in. */
+    private static void asksForNoStandInOfTheLastItem() {
+        for (float y : new float[]{0, 5000}) {
+            var test = new ImageFadeTest(SMALL, 200);
+            test.images.missing.addAll(Set.of(PHOTO, SMALL));
+            test.updates(PHOTO);
+            test.after(0);
+            test.updates(PHOTO);
+            check(test.images.wanted.equals(Set.of(PHOTO, SMALL)), "the wait wants " + test.images.wanted);
+            test.image.setY(y);
+            test.updates(OTHER);
+            check(test.images.wanted.equals(Set.of(OTHER)), "another item at " + y + " wants " + test.images.wanted);
+        }
     }
 
     /** The store reports [url], as when its picture arrives. */
@@ -274,7 +299,7 @@ final class ImageFadeTest {
         fadesFromNothing();
         keepsTheStandInOfAFailure();
         startsOverForAnotherItem();
-        forgetsTheStandInOfTheLastItem();
+        asksForNoStandInOfTheLastItem();
         sharesOnlyThePicture();
         fadesWhenThePictureArrives();
         asksForOneSizeWhileTheKeyboardMoves();

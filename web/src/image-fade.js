@@ -51,6 +51,7 @@ function start(image){
   const failed=()=>{
     // The stand-in also takes the place of the browser's sign for a missing picture.
     if(standIn)held.push(hold(image,{content:url(standIn)}));
+    else end.abort();
   };
   // Until then it hides what the browser has: the last picture, or a part of this one.
   const veil=(standIn||fades)&&hold(image,away);
@@ -75,9 +76,9 @@ function start(image){
 }
 function find(records){
   for(const {type,target,attributeName} of records??[]){
-    // An image that still waits takes what it has then. A picture that is there needs no stand-in.
+    // An image without its picture takes what it has then. A picture that is there needs no stand-in.
     const now=shown.get(target);
-    if(type==='attributes'&&now&&(attributeName==='src'||!now.signal.aborted))start(target);
+    if(type==='attributes'&&now&&(attributeName==='src'||!now.signal.aborted||!target.naturalWidth))start(target);
   }
   for(const image of root.querySelectorAll('img[data-exact-image-placeholder],img[data-exact-image-fade]')){
     if(shown.has(image))continue;
