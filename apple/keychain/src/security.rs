@@ -2,7 +2,7 @@
 //! never the login Keychain. An unentitled Mac app can see `errSecItemNotFound` on a read
 //! before `errSecMissingEntitlement` on an add.
 
-use crate::{Accessible, Guard, Item, SecOps};
+use crate::{Accessible, Guard, Item, Protection, SecOps};
 use std::ffi::c_void;
 use std::ptr::null;
 
@@ -157,24 +157,21 @@ fn accessible(accessible: Accessible) -> CFTypeRef {
     }
 }
 
-/// The access control a protected item is added with.
-fn access_control(guard: &Guard) -> Result<Owned, i32> {
-    let mut error: CFTypeRef = null();
-    let flags = guard.protection.flags as usize;
-    // SAFETY: the protection is a framework constant; a failure returns null and an owned error.
-    let control = unsafe {
-        SecAccessControlCreateWithFlags(
-            null(),
-            accessible(guard.protection.accessible),
-            flags,
-            &mut error,
-        )
-    };
-    drop(Owned(error));
-    if control.is_null() {
-        return Err(PARAM);
+impl Protection {
+    /// Create a retained SecAccessControl for the prompt or the new item.
+    pub fn access_control(self) -> Result<*const c_void, i32> {
+        let mut error: CFTypeRef = null();
+        let flags = self.flags as usize;
+        // SAFETY: the protection is a framework constant; a failure returns null and an owned error.
+        let control = unsafe {
+            SecAccessControlCreateWithFlags(null(), accessible(self.accessible), flags, &mut error)
+        };
+        drop(Owned(error));
+        if control.is_null() {
+            return Err(PARAM);
+        }
+        Ok(control)
     }
-    Ok(Owned(control))
 }
 
 /// The pair that hands a call the guard's context.
@@ -189,6 +186,22 @@ fn context(guard: &Guard) -> (CFTypeRef, CFTypeRef) {
 pub struct Security;
 
 impl Security {
+    fn copy_data(query: Owned) -> Result<Vec<u8>, i32> {
+        let mut found: CFTypeRef = null();
+        // SAFETY: `query` is a live dictionary; a success returns one owned data object.
+        status(unsafe { SecItemCopyMatching(query.0, &mut found) })?;
+        let found = Owned(found);
+        // SAFETY: `found` is the data object the query returned.
+        Ok(unsafe {
+            let len = CFDataGetLength(found.0) as usize;
+            if len == 0 {
+                Vec::new()
+            } else {
+                std::slice::from_raw_parts(CFDataGetBytePtr(found.0), len).to_vec()
+            }
+        })
+    }
+
     /// The item's query, `extra` appended.
     fn query(item: Item, extra: &[(CFTypeRef, CFTypeRef)]) -> Owned {
         let (service, account) = (string(item.service), string(item.account));
@@ -215,19 +228,7 @@ impl SecOps for Security {
                 (kSecMatchLimit, kSecMatchLimitOne),
             ]
         });
-        let mut found: CFTypeRef = null();
-        // SAFETY: `query` is a live dictionary; a success returns one owned data object.
-        status(unsafe { SecItemCopyMatching(query.0, &mut found) })?;
-        let found = Owned(found);
-        // SAFETY: `found` is the data object the query returned.
-        Ok(unsafe {
-            let len = CFDataGetLength(found.0) as usize;
-            if len == 0 {
-                Vec::new()
-            } else {
-                std::slice::from_raw_parts(CFDataGetBytePtr(found.0), len).to_vec()
-            }
-        })
+        Self::copy_data(query)
     }
 
     fn add(&self, item: Item, bytes: &[u8]) -> Result<(), i32> {
@@ -268,24 +269,12 @@ impl SecOps for Security {
                 context(guard),
             ]
         });
-        let mut found: CFTypeRef = null();
-        // SAFETY: `query` is a live dictionary; a success returns one owned data object.
-        status(unsafe { SecItemCopyMatching(query.0, &mut found) })?;
-        let found = Owned(found);
-        // SAFETY: `found` is the data object the query returned.
-        Ok(unsafe {
-            let len = CFDataGetLength(found.0) as usize;
-            if len == 0 {
-                Vec::new()
-            } else {
-                std::slice::from_raw_parts(CFDataGetBytePtr(found.0), len).to_vec()
-            }
-        })
+        Self::copy_data(query)
     }
 
     fn add_guarded(&self, item: Item, guard: &Guard, bytes: &[u8]) -> Result<(), i32> {
         let value = data(bytes);
-        let control = access_control(guard)?;
+        let control = Owned(guard.protection.access_control()?);
         // SAFETY: the framework's constants are immutable statics.
         let attributes = Self::query(item, unsafe {
             &[

@@ -7,18 +7,16 @@
 //! holds a name or a value. Each starts with the code that `exact-secrets` gives its cause (D1),
 //! which this crate restates because an app without sign-in cannot link that one (P9).
 
-use crate::guard::{Guard, Guarded, NoUnlocks, Protection, Unlock, Unlocks};
+use crate::guard::{Guard, Guarded, Protection, Unlock};
 use crate::{
     identity, keep_readable, open_lease_directory, open_lease_file, unlocked, write_item, Item,
-    SecOps, AUTH_FAILED, INTERACTION_NOT_ALLOWED, ITEM_NOT_FOUND, MISSING_ENTITLEMENT,
+    SecOps, Unlocks, AUTH_FAILED, INTERACTION_NOT_ALLOWED, ITEM_NOT_FOUND, MISSING_ENTITLEMENT,
     USER_CANCELED,
 };
-use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{self, File, TryLockError};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// The Keychain service of the kept names, under the app's bundle identifier.
@@ -45,9 +43,7 @@ pub struct KeptStore<S> {
     marks: String,
     lease: PathBuf,
     wait: Duration,
-    /// The names behind a presence policy, and the protection of each.
-    protected: Mutex<BTreeMap<String, Protection>>,
-    unlocks: Box<dyn Unlocks>,
+    unlocks: Unlocks,
 }
 
 impl<S> fmt::Debug for KeptStore<S> {
@@ -105,14 +101,13 @@ impl<S: SecOps> KeptStore<S> {
             service,
             lease: directory.join(format!(".{app_id}.{SERVICE}.kept.lease")),
             wait: WAIT,
-            protected: Mutex::default(),
-            unlocks: Box::new(NoUnlocks),
+            unlocks: Unlocks::default(),
         })
     }
 
     /// The store, taking the unlocks of protected names from `unlocks`.
-    pub fn with_unlocks(mut self, unlocks: impl Unlocks + 'static) -> Self {
-        self.unlocks = Box::new(unlocks);
+    pub fn with_unlocks(mut self, unlocks: Unlocks) -> Self {
+        self.unlocks = unlocks;
         self
     }
 
@@ -125,15 +120,13 @@ impl<S: SecOps> KeptStore<S> {
         else {
             return Ok(());
         };
-        let mut protected = self.protected.lock().unwrap_or_else(|e| e.into_inner());
-        protected.insert(name.to_owned(), protection);
+        self.unlocks.declare(name, protection);
         Ok(())
     }
 
     /// The protection of `name`, when its grant asks for a presence policy.
     pub fn protection(&self, name: &str) -> Option<Protection> {
-        let protected = self.protected.lock().unwrap_or_else(|e| e.into_inner());
-        protected.get(name).copied()
+        self.unlocks.policy(name)
     }
 
     /// The value kept as `name`, `None` when nothing is kept. A protected name takes the

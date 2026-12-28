@@ -126,13 +126,11 @@
         ],
         "ios": [
           "swift/ExactLocalAuth.swift",
-          "swift/LocalAuthProvider.swift",
-          "swift/SecretUnlocks.swift"
+          "swift/LocalAuthProvider.swift"
         ],
         "macos": [
           "swift/ExactLocalAuth.swift",
-          "swift/LocalAuthProvider.swift",
-          "swift/SecretUnlocks.swift"
+          "swift/LocalAuthProvider.swift"
         ]
       },
       "androidPermissions": [

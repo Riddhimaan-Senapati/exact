@@ -1,25 +1,15 @@
 //! The Keychain store behind `exact:secrets` (LLP 1172.009.000 D4, D5). Only an app whose
 //! bytecode keeps a secret links it (P9), and it names no sign-in code. Items are readable after
 //! first unlock on this device only. A name with a presence policy takes the unlock that
-//! `authenticate` left for it in [`crate::secret_unlocks`].
-use crate::secret_unlocks;
+//! `authenticate` left for it with its worker.
 use core_foundation::{base::TCFType, string::CFString};
 use core_foundation_sys::bundle::{CFBundleGetIdentifier, CFBundleGetMainBundle};
-use exact_apple_keychain::{KeptStore, Security, Unlock, Unlocks};
+use exact_apple_keychain::{KeptStore, Security, Unlocks};
 use exact_js_ibex::capsec_secrets::SecretStore;
 use exact_js_ibex::IbexAppCarrier;
 use std::sync::Arc;
 
 struct KeptSecrets(KeptStore<Security>);
-
-/// The unlocks that `authenticate` left, each ended after its one operation.
-struct LeftUnlocks;
-
-impl Unlocks for LeftUnlocks {
-    fn take(&self, name: &str) -> Option<Unlock> {
-        secret_unlocks::take(name).map(|context| Unlock::new(context, secret_unlocks::end))
-    }
-}
 
 impl SecretStore for KeptSecrets {
     fn read(&self, name: &str) -> Result<Option<String>, String> {
@@ -36,21 +26,21 @@ impl SecretStore for KeptSecrets {
     }
 
     fn protect(&self, name: &str, words: &str) -> bool {
-        if self.0.protect(name, words).is_err() {
-            return false;
-        }
-        let Some(protection) = self.0.protection(name) else {
-            return false;
-        };
-        secret_unlocks::declare(name, protection.flags);
-        true
+        self.0.protect(name, words).is_ok() && self.0.protection(name).is_some()
     }
 }
 
 /// Back `carrier`'s `exact:secrets` with the app's Keychain.
 pub fn install(carrier: IbexAppCarrier) -> Result<IbexAppCarrier, String> {
+    install_with(carrier, Unlocks::default())
+}
+
+pub(crate) fn install_with(
+    carrier: IbexAppCarrier,
+    unlocks: Unlocks,
+) -> Result<IbexAppCarrier, String> {
     let app = bundle_identifier().ok_or("the app has no bundle identifier to keep secrets for")?;
-    let store = KeptStore::for_app(Security, &app)?.with_unlocks(LeftUnlocks);
+    let store = KeptStore::for_app(Security, &app)?.with_unlocks(unlocks);
     carrier.with_secret_store(Arc::new(KeptSecrets(store)))
 }
 

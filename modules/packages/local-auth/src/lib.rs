@@ -84,10 +84,9 @@ pub trait AuthEvaluator {
     ) -> Result<(), LocalAuthError>;
 }
 
-const SWIFT_SOURCES: [&str; 3] = [
+const SWIFT_SOURCES: [&str; 2] = [
     "swift/ExactLocalAuth.swift",
     "swift/LocalAuthProvider.swift",
-    "swift/SecretUnlocks.swift",
 ];
 
 fn adapter(target: Target, paths: &[&str]) -> BundleContribution {
@@ -349,7 +348,7 @@ pub fn schema() -> ModuleSchema {
                         optional: true,
                         doc: "A `secret.keep` name with a presence policy. The prompt checks that \
                               name's policy, and on success the next `exact:secrets` operation on \
-                              it, within a few seconds, may use the unlock once (iOS only)."
+                              it, within 10 seconds, may use the unlock once (iOS only)."
                             .into(),
                     },
                 ],

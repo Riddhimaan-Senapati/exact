@@ -119,36 +119,31 @@ impl SecOps for Keychain {
     }
 }
 
-/// The unlocks `authenticate` left: how many each name has, and how many ended.
+/// The unlocks `authenticate` left: how many were granted, and how many ended.
 #[derive(Clone, Default)]
 struct Unlocker {
-    left: Arc<Mutex<BTreeMap<String, usize>>>,
-    taken: Arc<AtomicUsize>,
+    slot: Unlocks,
+    granted: Arc<AtomicUsize>,
     ended: Arc<AtomicUsize>,
 }
 
 impl Unlocker {
     fn grant(&self, name: &str) {
-        *self.left.lock().unwrap().entry(name.into()).or_default() += 1;
-    }
-}
-
-impl Unlocks for Unlocker {
-    fn take(&self, name: &str) -> Option<Unlock> {
-        let mut left = self.left.lock().unwrap();
-        let count = left.get_mut(name).filter(|count| **count > 0)?;
-        *count -= 1;
-        let id = self.taken.fetch_add(1, Ordering::SeqCst) + 1;
+        let id = self.granted.fetch_add(1, Ordering::SeqCst) + 1;
         let ended = self.ended.clone();
-        Some(Unlock::new(id as *const _, move |_| {
-            ended.fetch_add(1, Ordering::SeqCst);
-        }))
+        // SAFETY: Only the double receives these identifiers. It never dereferences them.
+        let unlock = unsafe {
+            Unlock::new(id as *const _, move |_| {
+                ended.fetch_add(1, Ordering::SeqCst);
+            })
+        };
+        assert!(self.slot.set(name, Some(unlock)));
     }
 }
 
 fn store(ops: &Keychain, unlocks: &Unlocker, dir: &std::path::Path) -> KeptStore<Keychain> {
     let store = KeptStore::in_directory(ops.clone(), "com.exact.vault", dir).unwrap();
-    store.with_unlocks(unlocks.clone())
+    store.with_unlocks(unlocks.slot.clone())
 }
 
 /// A refusal that needs a new unlock, and says neither the name nor the value.
@@ -208,7 +203,7 @@ fn a_write_that_names_what_it_saw_reads_and_changes_with_the_same_unlock() {
     store.protect(NAME, "user-presence").unwrap();
     unlocks.grant(NAME);
     assert_eq!(store.write(NAME, Some(None), Some(KEY)), Ok(true));
-    assert_eq!(unlocks.taken.load(Ordering::SeqCst), 1);
+    assert_eq!(unlocks.granted.load(Ordering::SeqCst), 1);
     let contexts = ops.contexts.lock().unwrap().clone();
     assert!(
         contexts.len() >= 2 && contexts.iter().all(|&c| c == 1),
@@ -249,6 +244,7 @@ fn a_changed_policy_starts_the_name_empty_and_never_weakens_it() {
     );
     let plain = store(&ops, &unlocks, dir.path());
     assert_eq!(plain.write(NAME, None, Some("plain")), Ok(true));
+    let unlocks = Unlocker::default();
     let strict = store(&ops, &unlocks, dir.path());
     strict.protect(NAME, "biometry-current-set").unwrap();
     unlocks.grant(NAME);
@@ -259,6 +255,7 @@ fn a_changed_policy_starts_the_name_empty_and_never_weakens_it() {
     );
     unlocks.grant(NAME);
     assert_eq!(strict.write(NAME, None, Some(KEY)), Ok(true));
+    let unlocks = Unlocker::default();
     let looser = store(&ops, &unlocks, dir.path());
     looser.protect(NAME, "user-presence").unwrap();
     unlocks.grant(NAME);

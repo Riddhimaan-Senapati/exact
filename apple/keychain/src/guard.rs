@@ -88,7 +88,11 @@ unsafe impl Sync for Unlock {}
 
 impl Unlock {
     /// An unlock of `context`, which `end` invalidates and releases.
-    pub fn new(
+    ///
+    /// # Safety
+    /// For the Security backend, `context` must be a retained, noninteractive
+    /// `LAContext` evaluated for the item, valid until `end` releases it.
+    pub unsafe fn new(
         context: *const c_void,
         end: impl FnOnce(*const c_void) + Send + Sync + 'static,
     ) -> Self {
@@ -115,22 +119,6 @@ impl Drop for Unlock {
         if let Some(end) = self.end.take() {
             end(self.context);
         }
-    }
-}
-
-/// Where the store finds the unlock that `authenticate` left for a name.
-pub trait Unlocks: Send + Sync {
-    /// The unlock for `name`, taken so that no other operation uses it.
-    fn take(&self, name: &str) -> Option<Unlock>;
-}
-
-/// No unlocks, as for a store that no `authenticate` reaches.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct NoUnlocks;
-
-impl Unlocks for NoUnlocks {
-    fn take(&self, _: &str) -> Option<Unlock> {
-        None
     }
 }
 
@@ -204,9 +192,12 @@ mod tests {
         use std::sync::Arc;
         let ended = Arc::new(AtomicUsize::new(0));
         let counter = ended.clone();
-        let unlock = Unlock::new(std::ptr::null(), move |_| {
-            counter.fetch_add(1, Ordering::SeqCst);
-        });
+        // SAFETY: The test drops the placeholder without calling Security.
+        let unlock = unsafe {
+            Unlock::new(std::ptr::null(), move |_| {
+                counter.fetch_add(1, Ordering::SeqCst);
+            })
+        };
         assert_eq!(ended.load(Ordering::SeqCst), 0);
         drop(unlock);
         assert_eq!(ended.load(Ordering::SeqCst), 1);

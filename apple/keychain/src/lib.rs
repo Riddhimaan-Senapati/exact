@@ -8,8 +8,9 @@ mod kept;
 mod lease;
 #[cfg(target_vendor = "apple")]
 mod security;
+mod unlocks;
 
-pub use guard::{Accessible, Guard, NoUnlocks, Protection, Unlock, Unlocks};
+pub use guard::{Accessible, Guard, Protection, Unlock};
 pub use kept::KeptStore;
 #[cfg(unix)]
 pub use lease::keep_readable_with;
@@ -18,6 +19,7 @@ pub use lease::{
 };
 #[cfg(target_vendor = "apple")]
 pub use security::Security;
+pub use unlocks::Unlocks;
 
 /// `errSecItemNotFound`: the only status that means absent.
 pub const ITEM_NOT_FOUND: i32 = -25300;

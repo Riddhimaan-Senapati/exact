@@ -952,6 +952,11 @@ pub(super) fn compile_and_link(
         bridge.push_str("bool exact_app_modules_retire(void *, uint64_t);\n");
         if hooks.ibex_carrier {
             bridge.push_str(native_views::calls::WORKER);
+            if ctx.own.config.app_secrets && ctx.own.packages.local_auth() {
+                bridge += "const void *exact_secret_begin(const void *, const uint8_t *, size_t);\n\
+                           bool exact_secret_set(const void *, const uint8_t *, size_t, const void *, void (*)(const void *));\n";
+                sources.push(root().join("apple/native-views/SecretUnlocks.swift"));
+            }
             sources.push(root().join("apple/native-views/ModuleCarrier.swift"));
         }
     }

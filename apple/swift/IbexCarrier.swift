@@ -60,6 +60,10 @@ public final class IbexCarrierHost: AppWorkerOwner, @unchecked Sendable {
     }
   }
 
+  @MainActor func withWorker<T>(_ body: (AppWorker) -> T?) -> T? {
+    lock.withLock { worker.flatMap(body) }
+  }
+
   public func reload(plan: Data, ibc: Data) {
     replace((plan, ibc))
   }

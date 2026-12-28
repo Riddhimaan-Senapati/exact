@@ -1574,24 +1574,28 @@ fails if the reason is blank, no press started it or a prompt is already open.
 On iOS and Android, a prompt closes when the screen with the pressed button
 goes away. The call then has no answer, so nothing unlocks.
 
-On iOS, `secret` names a `secret.keep` name of `app.ts` that has a presence
-policy, such as `secret.keep vault.key biometry-current-set`. The prompt then
-checks that name's policy, so a `biometry-current-set` name does not accept the
-passcode. When the person passes, the next `exact:secrets` call on the name,
-within 10 seconds, can use the unlock once. Send that call from the mutation's
-`then` action. An unlock that no call uses, or whose screen goes away, ends
-unused. A name without such a policy fails the call. Android and macOS refuse
-`secret`.
+On iOS, pass `secret` to unlock a protected name declared in `app.ts`, such
+as `secret.keep vault.key biometry-current-set`. The prompt follows that
+policy. For example, `biometry-current-set` requires enrolled biometry and
+does not accept the passcode. A successful prompt allows one `read`, `write`
+or `remove` on that name in the same session within 10 seconds. Another
+prompt for the name or the end of the module session cancels an unused unlock.
+Android and macOS refuse `secret`, as does iOS for an unprotected name.
+
+The mutation's `then` action also runs after cancellation. Check the status
+before sending the operation that uses the unlock.
 
 ```contract
 use authenticate, LocalAuthResult from "@exact/local-auth"
 component App:
   mutation unlocked as shape LocalAuthResult then save
   mutation saved as shape string
+  derive status = match unlocked { case some(r) => r.status, case none => "locked" }
   action unlock:
     send unlocked = authenticate(reason="Save the vault key", secret="vault.key")
   action save:
-    send saved = saveVaultKey()
+    if status == "authenticated":
+      send saved = saveVaultKey()
   view:
     button "Save" press=unlock
 ```
