@@ -17,7 +17,13 @@ fn seeded_linux_portal_replaces_and_withdraws_only_its_session() {
     }
     let context = glib::MainContext::new();
     context.block_on(async {
-        let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE).unwrap();
+        // A dock must not keep the app's connection alive.
+        let flags = gio::DBusConnectionFlags::AUTHENTICATION_CLIENT
+            | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION;
+        let address = std::env::var("DBUS_SESSION_BUS_ADDRESS").unwrap();
+        let bus =
+            gio::DBusConnection::for_address_sync(&address, flags, None, gio::Cancellable::NONE)
+                .unwrap();
         let node = gio::DBusNodeInfo::for_xml(
             r#"<node><interface name="org.freedesktop.portal.Notification">
             <method name="AddNotification"><arg type="s"/><arg type="a{sv}"/></method>
@@ -52,7 +58,7 @@ fn seeded_linux_portal_replaces_and_withdraws_only_its_session() {
             None,
             gio::DBusSignalFlags::NONE,
             move |signal| {
-                let sent = (signal.signal_name.to_owned(), signal.parameters.clone());
+                let sent = (signal.sender_name.to_owned(), signal.parameters.clone());
                 docked.send(sent).unwrap();
             },
         );
@@ -302,9 +308,11 @@ component App:
         )
         .unwrap();
         host.frame().unwrap();
+        let mut senders = BTreeSet::new();
         for (button, count) in [("count", 12i64), ("uncount", 0)] {
             host.press(host.find(button).unwrap()).unwrap();
-            let args = next("Update");
+            let (sender, args) = calls.recv_timeout(LIMIT).unwrap();
+            senders.insert(sender);
             let (app, fields) = args.get::<(String, BTreeMap<String, Variant>)>().unwrap();
             assert_eq!(app, "application://org.example.notes.desktop");
             assert_eq!(fields["count"].get(), Some(count));
@@ -316,6 +324,11 @@ component App:
             assert_eq!(shown.unwrap().map(i64::from), Some(count));
             assert!(counts.try_recv().is_err());
         }
+        assert_eq!(
+            senders.len(),
+            1,
+            "the dock drops the badge when its sender leaves"
+        );
         Ok(())
     })
     .unwrap();

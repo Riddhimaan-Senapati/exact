@@ -14,6 +14,7 @@ pub(crate) const INTERFACE: &str = "org.freedesktop.portal.Notification";
 struct Reminders {
     prefix: glib::GString,
     bus: Option<gio::DBusConnection>,
+    launcher: Option<gio::DBusConnection>,
     posted: BTreeMap<String, Option<PathBuf>>,
     installed: bool,
     closed: Sender<Result<(), String>>,
@@ -31,6 +32,7 @@ impl Package {
             Box::new(Reminders {
                 prefix: glib::uuid_string_random(),
                 bus: None,
+                launcher: None,
                 posted: BTreeMap::new(),
                 installed: false,
                 closed,
@@ -92,10 +94,10 @@ pub(super) fn badge(operation: &str, args: &Fields) -> Option<u32> {
 
 /// Docks show the number on the app whose desktop file has this id, and drop it when the
 /// sender leaves the bus. <https://wiki.ubuntu.com/Unity/LauncherAPI>
-fn dock(ctx: &Context, count: u32) -> Result<(), String> {
+fn dock(ctx: &Context, count: u32) -> Result<gio::DBusConnection, String> {
     let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE).map_err(failure)?;
     let Some(id) = ctx.data_dir.as_deref().and_then(Path::file_name) else {
-        return Ok(());
+        return Ok(bus);
     };
     let fields = BTreeMap::from([
         ("count", i64::from(count).to_variant()),
@@ -105,7 +107,8 @@ fn dock(ctx: &Context, count: u32) -> Result<(), String> {
     let interface = "com.canonical.Unity.LauncherEntry";
     let path = "/com/canonical/unity/launcherentry/app";
     bus.emit_signal(None, path, interface, "Update", Some(&args))
-        .map_err(failure)
+        .map_err(failure)?;
+    Ok(bus)
 }
 
 pub(crate) fn installed(dir: &Path) -> bool {
@@ -240,7 +243,8 @@ impl Reminders {
 impl Service for Reminders {
     fn invoke(&mut self, ctx: &Context, operation: &str, args: &Fields) -> Result<Json, String> {
         if let Some(count) = badge(operation, args) {
-            return dock(ctx, count).map(|()| Json::Null);
+            self.launcher = Some(dock(ctx, count)?);
+            return Ok(Json::Null);
         }
         let id = args
             .get("id")
