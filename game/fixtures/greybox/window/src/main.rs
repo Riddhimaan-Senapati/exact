@@ -68,7 +68,7 @@ struct Host {
     next: Instant,
     callbacks: u64,
     attached: Option<Size>,
-    cursor: Option<(i32, i32)>,
+    cursor: (i32, i32),
     detached: bool,
     visible: bool,
     dirty: bool,
@@ -100,7 +100,7 @@ impl Host {
             next: start,
             callbacks: 0,
             attached: None,
-            cursor: None,
+            cursor: (-1, -1),
             detached: false,
             visible: true,
             dirty: true,
@@ -118,26 +118,6 @@ impl Host {
                 self.game.state(Event::Show, wall);
             }
             WindowEvent::RedrawRequested => self.dirty = true,
-            WindowEvent::CursorMoved { position, .. } => {
-                self.cursor = Some((position.x as i32, position.y as i32))
-            }
-            WindowEvent::CursorLeft { .. } => self.cursor = None,
-            WindowEvent::MouseInput {
-                button: MouseButton::Left,
-                state,
-                ..
-            } if self.attached.is_some() => {
-                let (x, y) = self.cursor.unwrap_or((-1, -1));
-                self.game.control(
-                    if state == ElementState::Pressed {
-                        Input::Down(x, y)
-                    } else {
-                        Input::Up(x, y)
-                    },
-                    wall,
-                );
-                self.dirty = true;
-            }
             WindowEvent::KeyboardInput {
                 event,
                 is_synthetic: false,
@@ -174,7 +154,14 @@ impl Host {
                     }
                 }
             }
-            _ => (),
+            event => {
+                if let Some(input) = pointer(&mut self.cursor, event)
+                    && self.attached.is_some()
+                {
+                    self.game.control(input, wall);
+                    self.dirty = true;
+                }
+            }
         }
         if paused && !self.game.hud.paused() {
             self.window.set_title("Grey Box · F2 detaches");
@@ -233,4 +220,57 @@ impl Host {
         }
         Ok(())
     }
+}
+
+fn pointer(cursor: &mut (i32, i32), event: WindowEvent) -> Option<Input> {
+    match event {
+        WindowEvent::CursorMoved { position, .. } => {
+            *cursor = (position.x as i32, position.y as i32);
+            None
+        }
+        // Win32 winit omits CursorMoved on reentry at the same pixel.
+        // Cancel the old press but retain that pixel for a new one.
+        WindowEvent::CursorLeft { .. } => Some(Input::Cancel),
+        WindowEvent::MouseInput {
+            button: MouseButton::Left,
+            state,
+            ..
+        } => {
+            let (x, y) = *cursor;
+            Some(if state == ElementState::Pressed {
+                Input::Down(x, y)
+            } else {
+                Input::Up(x, y)
+            })
+        }
+        _ => None,
+    }
+}
+
+#[test]
+fn resume_at_the_same_pixel_after_leaving_the_window() {
+    let device_id = winit::event::DeviceId::dummy();
+    let click = |state| WindowEvent::MouseInput {
+        device_id,
+        state,
+        button: MouseButton::Left,
+    };
+    let mut hud = hud::Hud::new(false);
+    let mut cursor = (-1, -1);
+    let mut send = |event| {
+        if let Some(input) = pointer(&mut cursor, event) {
+            hud.input(input);
+        }
+        hud.paused()
+    };
+    send(WindowEvent::CursorMoved {
+        device_id,
+        position: (192., 24.).into(),
+    });
+    send(click(ElementState::Pressed));
+    assert!(send(click(ElementState::Released)));
+    send(WindowEvent::CursorLeft { device_id });
+    send(WindowEvent::CursorEntered { device_id });
+    send(click(ElementState::Pressed));
+    assert!(!send(click(ElementState::Released)));
 }
