@@ -756,7 +756,7 @@ pub const fn loader_with<const ROWS: u32, const PREVIEW: bool>() -> PaintUnit {
     .filter_checks::<true, true, true>()
 }
 
-fn corner_index(ordinal: u16) -> Option<usize> {
+pub(super) fn corner_index(ordinal: u16) -> Option<usize> {
     use crate::vocab::StyleId as S;
     [
         S::BorderRadiusTopLeft as u16,
