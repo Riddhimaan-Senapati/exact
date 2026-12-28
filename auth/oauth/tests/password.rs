@@ -185,62 +185,67 @@ fn a_service_receives_its_own_request_format_and_names_the_subject() {
     // The service refuses a request that leaves out any one of its settings.
     let refused = |request| sign_in(request, PASSWORD).unwrap_err();
     assert_eq!(refused(config(&idp)), AuthError::TokenHttp(400));
-    for (change, error) in [
-        (
-            TokenRequest {
-                format: BodyFormat::Form,
-                ..request.clone()
-            },
-            AuthError::TokenHttp(400),
-        ),
-        (
-            TokenRequest {
-                headers: Default::default(),
-                ..request.clone()
-            },
-            AuthError::TokenHttp(400),
-        ),
-        (
-            TokenRequest {
-                username_field: None,
-                ..request.clone()
-            },
-            AuthError::TokenHttp(400),
-        ),
-        (
-            TokenRequest {
-                subject_field: None,
-                ..request.clone()
-            },
-            AuthError::InvalidTokenResponse,
-        ),
+    for (name, error) in [
+        ("format", AuthError::TokenHttp(400)),
+        ("headers", AuthError::TokenHttp(400)),
+        ("usernameField", AuthError::TokenHttp(400)),
+        ("subjectField", AuthError::InvalidTokenResponse),
     ] {
-        assert_eq!(refused(with(change)), error);
+        let mut settings = serde_json::to_value(&request).unwrap();
+        settings.as_object_mut().unwrap().remove(name).unwrap();
+        let changed = serde_json::from_value(settings).unwrap();
+        assert_eq!(refused(with(changed)), error, "{name}");
     }
 
-    // An identifier may be a whole number. An answer that names another issuer is refused.
-    let answer = |body| {
+    let reply = |body| {
         idp.set_faults(FaultConfig {
             token_status: Some("200 OK"),
             token_body: Some(body),
             ..Default::default()
-        });
-        let (config, store) = (with(request.clone()), OAuthMemoryStore::new());
-        let transport = ServiceTransport::new(&config);
-        let mut session = AuthSessionController::new(config, &store, transport)?;
+        })
+    };
+    let store = OAuthMemoryStore::new();
+    let auth = with(request);
+    let transport = ServiceTransport::new(&auth);
+    let mut session = AuthSessionController::new(auth, &store, transport).unwrap();
+    let mut attempt = |body| {
+        reply(body);
         let id = session.begin_password_sign_in()?;
         session.complete_password(id, &typed(PASSWORD))?;
         Ok(session.snapshot().subject.clone())
     };
+    let mixed =
+        r#"{"access_token":"trial-A","token_type":"bearer","sub":"other","user":{"id":42}}"#;
+    for body in [
+        mixed,
+        r#"{"access_token":"trial-A","token_type":"bearer","subject":"","user":{"id":42}}"#,
+        r#"{"access_token":"trial-A","token_type":"bearer","iss":"","user":{"id":42}}"#,
+        r#"{"access_token":"trial-A","token_type":"bearer","user":{"id":1},"user":{"id":42}}"#,
+        r#"{"access_token":"trial-A","token_type":"bearer","user":{"id":1,"\u0069d":42}}"#,
+    ] {
+        assert_eq!(attempt(body), Err(AuthError::InvalidTokenResponse));
+    }
     assert_eq!(
-        answer(r#"{"access_token":"a1","token_type":"bearer","user":{"id":42}}"#),
-        Ok("42".into())
-    );
-    assert_eq!(
-        answer(
-            r#"{"access_token":"a1","token_type":"bearer","iss":"https://other.example","user":{"id":"x"}}"#
+        attempt(
+            r#"{"access_token":"trial-A","token_type":"bearer","iss":"https://other.example","user":{"id":"x"}}"#
         ),
         Err(AuthError::IssuerMismatch)
+    );
+    // An integer names the same subject as its decimal spelling.
+    assert_eq!(
+        attempt(
+            r#"{"access_token":"trial-B","refresh_token":"rotate-B","token_type":"bearer","subject":"42","user":{"id":42}}"#
+        ),
+        Ok("42".into())
+    );
+    reply(mixed);
+    assert_eq!(
+        session.refresh_access(),
+        Err(AuthError::InvalidTokenResponse)
+    );
+    assert_eq!(
+        session.read_secret_for_header(SECRET),
+        Ok(Some("trial-B".into()))
     );
 
     let standard = TestIdp::spawn(IdpConfig::default()).unwrap();

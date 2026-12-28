@@ -216,7 +216,7 @@ Each setting is optional and applies to sign-in and to every refresh.
 - `format` is `"form"` (the default) or `"json"`. With `"json"`, the body is an object of strings, and `grant_type` is in both the body and the query of `tokenEndpoint`.
 - `headers` are sent with each token request, not with the app's API request. They ship with the app, so use public values only. The host sets `Accept`, `Authorization`, `Content-Type`, `Cookie`, `Host` and the connection headers itself and refuses them here.
 - `usernameField` replaces `username` in the body.
-- `subjectField` is the path to a string or whole number that identifies the account. The answer may then leave out the issuer. If it names one, it must be `auth.issuer`.
+- `subjectField` is the path to a string or whole number that identifies the account. Each field on the path must appear once. If the answer also includes `sub` or `subject`, it must name the same account. The answer may omit the issuer. If it names one, it must be `auth.issuer`.
 
 Changing `tokenRequest` in an update keeps the signed-in account and its records.
 

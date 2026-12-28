@@ -1,4 +1,5 @@
 use crate::{config::parse_endpoint, AuthConfig, AuthError, BodyFormat, TokenRequest};
+use serde::de::{self, DeserializeSeed, Error as _};
 use serde::Deserialize;
 use std::{borrow::Cow, collections::BTreeMap, time::Duration};
 use ureq::tls::{RootCerts, TlsConfig};
@@ -13,12 +14,21 @@ pub struct TokenResponse(pub(crate) TokenFields, pub(crate) Option<Duration>);
 pub(crate) struct TokenFields {
     pub(crate) access_token: String,
     pub(crate) refresh_token: Option<String>,
-    #[serde(default, alias = "sub")]
+    #[serde(default, alias = "sub", deserialize_with = "identity")]
     pub(crate) subject: String,
-    #[serde(default, alias = "iss")]
+    #[serde(default, alias = "iss", deserialize_with = "identity")]
     pub(crate) issuer: String,
     pub(crate) expires_in: Option<u64>,
     token_type: String,
+}
+
+// Only an omitted field may take its value from the service or its profile.
+fn identity<'de, D: de::Deserializer<'de>>(source: D) -> Result<String, D::Error> {
+    let value = String::deserialize(source)?;
+    if value.is_empty() {
+        return Err(D::Error::custom("empty account identity"));
+    }
+    Ok(value)
 }
 
 impl TokenResponse {
@@ -62,17 +72,14 @@ impl TokenResponse {
     /// An answer that names its account at `path`. Its issuer, when it gives none, is
     /// `issuer`, whose endpoint answered.
     fn with_subject_at(body: &[u8], path: &str, issuer: &str) -> Result<Self, AuthError> {
-        use serde_json::Value;
-        let answer: Value = bounded(body)?;
-        let subject = path
-            .split('.')
-            .try_fold(&answer, |value, name| value.get(name));
         let mut reply = Self::bearer(body)?;
-        reply.subject = match subject {
-            Some(Value::String(subject)) => subject.clone(),
-            Some(Value::Number(id)) if !id.is_f64() => id.to_string(),
-            _ => return Err(AuthError::InvalidTokenResponse),
-        };
+        let subject = Subject(path)
+            .deserialize(&mut serde_json::Deserializer::from_slice(body))
+            .map_err(|_| AuthError::InvalidTokenResponse)?;
+        if !reply.subject.is_empty() && reply.subject != subject {
+            return Err(AuthError::InvalidTokenResponse);
+        }
+        reply.subject = subject;
         if reply.issuer.is_empty() {
             reply.issuer = issuer.to_owned();
         }
@@ -128,6 +135,48 @@ impl TokenResponse {
         } else {
             AuthError::TokenHttp(status)
         }
+    }
+}
+
+/// Read the configured path one object at a time. A JSON map would keep only the
+/// last of two fields with the same name, even if they name different accounts.
+struct Subject<'a>(&'a str);
+
+impl<'de> DeserializeSeed<'de> for Subject<'_> {
+    type Value = String;
+
+    fn deserialize<D: de::Deserializer<'de>>(self, source: D) -> Result<String, D::Error> {
+        source.deserialize_map(self)
+    }
+}
+
+impl<'de> de::Visitor<'de> for Subject<'_> {
+    type Value = String;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        formatter.write_str("an object with one account identifier")
+    }
+
+    fn visit_map<M: de::MapAccess<'de>>(self, mut map: M) -> Result<String, M::Error> {
+        use serde_json::Value;
+        let (name, rest) = self.0.split_once('.').unwrap_or((self.0, ""));
+        let mut subject = None;
+        while let Some(key) = map.next_key::<BorrowStr>()? {
+            if key.as_ref() != name {
+                map.next_value::<Value>()?;
+            } else if subject.is_some() {
+                return Err(M::Error::custom("repeated account field"));
+            } else if !rest.is_empty() {
+                subject = Some(map.next_value_seed(Subject(rest))?);
+            } else {
+                subject = Some(match map.next_value()? {
+                    Value::String(s) => s,
+                    Value::Number(n) if !n.is_f64() => n.to_string(),
+                    _ => return Err(M::Error::custom("invalid account identifier")),
+                });
+            }
+        }
+        subject.ok_or_else(|| M::Error::custom("missing account field"))
     }
 }
 
