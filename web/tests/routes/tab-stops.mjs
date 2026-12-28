@@ -1223,6 +1223,15 @@ export function tabStopTests({test,tab,afterAll}) {
       }
     }),300000);
     for(const shadow of [true,false]){
+      for(const change of ['click()','disabled=true']){
+        test(`tab lists outside recovery shadow=${shadow} ${change}/${mode}`,()=>serve('local-static',mode,async p=>{
+          await mountFragment(p,readFileSync(join(output,'local-fragment-recovery',mode,'index.html'),'utf8'),shadow);
+          const first="embeddedTabs.querySelector('[data-testid=first]')";
+          await p.evaluate(`${first}.focus();${first}.${change};${node('after')}.focus()`);
+          await settle(p);
+          assert.equal(await active(p),'after','explicit focus after a removal or disable wins');
+        }),300000);
+      }
       test(`tab lists recovery fragment shadow=${shadow}/${mode}`,()=>serve('local-static',mode,async p=>{
         await mountFragment(p,readFileSync(join(output,'local-fragment-recovery',mode,'index.html'),'utf8'),shadow);
         await p.evaluate("embeddedTabs.querySelector('[data-testid=first]').focus()");

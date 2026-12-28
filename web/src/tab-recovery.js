@@ -57,7 +57,7 @@ function update(p){
     }
     /*}else{*//*}panels*/
     const lost=old&&old===focused&&!live.includes(old);
-    const take=lost&&(!active||active===doc.body||active===old);
+    const take=lost&&(active===old||document.activeElement===document.body);
     const {entry}=rules[p.role];
     let stop=live.includes(active)?active:null;
     /*panels{*//*}else{*/if(!stop&&p.role==='toolbar')stop=/*widgets{*/supplied(p)&&live.find(n=>n===old&&n.tabIndex===0)||/*}else{*//*}widgets*/live.find(n=>n.tabIndex===0);/*}panels*/
