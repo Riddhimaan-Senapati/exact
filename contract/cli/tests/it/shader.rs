@@ -74,6 +74,7 @@ fn each_shader_canvas_has_a_name_of_its_own() {
 
 #[test]
 fn a_shaders_own_arguments_are_checked_where_they_are_written() {
+    const NO_COLOUR: &str = "surface \"@exact/shader:fog\" takes no color(…)";
     let app = App::new("shader-arguments");
     for (args, expected) in [
         (
@@ -115,6 +116,11 @@ fn a_shaders_own_arguments_are_checked_where_they_are_written() {
             "more than one shader canvas",
         ),
         (canvas("").replace("wgsl(", "wgsl(1, "), "named arguments"),
+        (canvas(", tint=color(\"red\")"), NO_COLOUR),
+        (
+            canvas("").replace("\"assets/fog.wgsl\"", "color(\"red\")"),
+            NO_COLOUR,
+        ),
     ] {
         let errors = app.compile(&view).unwrap_err();
         assert!(
