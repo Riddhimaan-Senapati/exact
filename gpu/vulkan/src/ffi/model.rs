@@ -143,7 +143,7 @@ pub fn cold() -> bool {
 
 /// The devices this thread opens next claim strict sparse residency, so that a software driver
 /// that only lacks zero reads from unmapped pages runs the sparse paths.
-#[cfg_attr(not(feature = "corpus"), allow(dead_code))]
+#[cfg_attr(not(feature = "surface-tests"), allow(dead_code))]
 pub fn claim_strict_sparse(on: bool) {
     STRICT_SPARSE.with(|s| *s.borrow_mut() = on);
 }
