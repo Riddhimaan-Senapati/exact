@@ -60,6 +60,47 @@ extension ExactMacAppDelegate {
     until("message row") { find("open-30", in: host) != nil }
     press("open-30", in: host)
     let detail = message(2)
+    func checkSelection(_ view: SessionView, active: Bool) {
+      let box = view.views[find("selected", in: view)!] as! SceneBoxView
+      let text = view.views[find("selected-text", in: view)!] as! SceneTextView
+      box.displayIfNeeded()
+      text.displayIfNeeded()
+      let fill =
+        active
+        ? NSColor.selectedContentBackgroundColor : .unemphasizedSelectedContentBackgroundColor
+      let ink = active ? NSColor.alternateSelectedControlTextColor : .unemphasizedSelectedTextColor
+      let caption = text.readerText(text.label!)
+      let foreground = caption.attribute(.foregroundColor, at: 0, effectiveRange: nil) as! NSColor
+      view.effectiveAppearance.performAsCurrentDrawingAppearance {
+        precondition(
+          box.layer?.backgroundColor == fill.cgColor,
+          "selection fill \(active) \(String(describing: box.layer?.backgroundColor)) expected \(fill.cgColor)"
+        )
+        precondition(
+          foreground.cgColor == ink.cgColor, "selection ink \(active) \(foreground) expected \(ink)"
+        )
+      }
+    }
+    host.isWindowKey = true
+    detail.isWindowKey = false
+    checkSelection(host, active: true)
+    checkSelection(detail, active: false)
+    host.isWindowKey = false
+    detail.isWindowKey = true
+    checkSelection(host, active: false)
+    checkSelection(detail, active: true)
+    let search = NSSearchField(frame: NSRect(x: 0, y: 0, width: 120, height: 24))
+    detail.addSubview(search)
+    precondition(detail.window!.makeFirstResponder(search))
+    checkSelection(detail, active: true)
+    let previous = detail.window?.appearance
+    detail.window?.appearance = NSAppearance(named: macViewIsDark(detail) ? .aqua : .darkAqua)
+    checkSelection(detail, active: true)
+    checkSelection(host, active: false)
+    detail.window?.appearance = previous
+    detail.window?.makeFirstResponder(detail)
+    search.removeFromSuperview()
+    detail.isWindowKey = false
     let target = "exact:entity:note:/note"
     guard findAppWindowByTarget(appHandle, target) == 2 else { fatalError("unregistered note") }
     press("star", in: detail)
