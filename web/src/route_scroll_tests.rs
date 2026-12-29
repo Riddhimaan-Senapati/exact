@@ -332,3 +332,30 @@ fn many_scroll_boxes_share_key_prefix_tests() {
         assert!(selector.contains(&term), "{term}");
     }
 }
+
+#[test]
+fn wide_split_does_not_repeat_attribute_selectors_per_scroll_box() {
+    let source = include_str!("../tests/routes/declared-split.contract").replace(
+        "            header:",
+        &("            scroll height=80:\n              text \"Options\"\n".repeat(160)
+            + "            header:"),
+    );
+    let compiled = contract::compile(&source).unwrap();
+    let plan = plan::Plan::new(&compiled);
+    let sites = route_scroll::scroll_kinds(&plan);
+    assert!(sites.len() >= 160);
+    let session =
+        route_scroll::scroll_session(&plan, &sites, false, true, false, false, (false, false))
+            .unwrap();
+    let terms = session.split_once("const scrollers=/^(?:").unwrap().1;
+    let (terms, _) = terms.split_once(")/;").unwrap();
+    assert!(terms.len() < route_scroll::scroll_selector(&plan, &sites, false).len() / 2);
+    for id in sites {
+        let suffix = if id * 10 < plan.nodes.len() {
+            r"(?:$|\[)"
+        } else {
+            ""
+        };
+        assert!(format!("|{terms}|").contains(&format!("|n{id}{suffix}|")));
+    }
+}
