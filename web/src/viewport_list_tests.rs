@@ -124,14 +124,22 @@ const rows=[
   {key:'existing',group:true,get children(){throw Error('rescanned an existing group')}},
   {key:'fresh',group:true,children:[{key:'inside',group:true,children:[{key:'nested'}]}]},
 ];
+let sets=0;
 class Set extends globalThis.Set {
   constructor(input){
+    sets++;
     if(Array.isArray(input))throw Error('temporary key array');
     super(input);
   }
 }
+function prune(rows){
 "#;
-    let check = "if(removed.join()!=='gone'||old.size!==3)throw Error('wrong survivors');";
+    let check = r#"}
+prune([...rows.slice(0,2),{key:'nested'},{key:'gone'},{key:'extra'}]);
+if(sets)throw Error('indexed a matching prefix');
+prune(rows);
+if(removed.join()!=='gone'||old.size!==3)throw Error('wrong survivors');
+"#;
     check_edits(
         &prune,
         |code| format!("{RUNTIME}{fixture}{code}{check}"),
@@ -141,6 +149,7 @@ class Set extends globalThis.Set {
                 "new Set()",
                 "new Set(rows.map(r=>r.key))",
             ),
+            ("indexed a matching prefix", "rows[i++]?.key===key", "false"),
             ("wrong survivors", "viewportFlatten(item.children)", "[]"),
         ],
     );

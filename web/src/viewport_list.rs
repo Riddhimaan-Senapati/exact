@@ -291,7 +291,7 @@ const DOM_HOOKS:&[(&str,&str)]=&[
         ("let cursor=parent.firstElementChild", "let cursor=viewportCursor(parent,parent.firstChild)"),
         ("for(const row of rows){", "for(const row of rows){if(row.group){let unit=old.get(row.key);const fresh=!unit;old.delete(row.key);if(!unit)unit=viewportRange(parent,row,old,cursor);next.set(row.key,unit);patch(unit,row.children);if(!fresh&&unit.start!==cursor)viewportMove(parent,unit,cursor);cursor=viewportCursor(parent,unit.end.nextSibling);continue;}"),
         ("let node=old.get(row.key);", "let node=old.get(row.key);if(node)next.set(row.key,node);"),
-        ("node.dataset.k=row.key;}", "node.dataset.k=row.key;}next.set(row.key,node);"),
+        ("node.dataset.k=row.key;}", "node.dataset.k=row.key;next.set(row.key,node);}"),
     ];
 pub(crate) fn dom(plan: &Plan, mut source: String, retire: &str) -> Checked<String> {
     if !enabled(plan) {
@@ -456,13 +456,19 @@ pub(crate) fn preserve(
     let platforms = crate::resource::sources::platforms(plan);
     // As in `CLAIM_ROWS`, elements without a row leave before the first row is placed.
     let anchor = "let cursor=viewportCursor(parent,parent.firstChild)";
+    // Matching keys stay even when the list grows. Only a mismatch needs
+    // a search through the other rows and the children of new groups.
     let wanted = concat!(
-        "const wanted=new Set();",
+        "let i=0,wanted;",
+        "for(const [key,node]of old){",
+        "if(!wanted){",
+        "if(rows[i++]?.key===key)continue;",
+        "wanted=new Set();",
         "for(const item of rows){",
         "wanted.add(item.key);",
         "if(item.group&&!old.has(item.key))",
         "for(const child of viewportFlatten(item.children))wanted.add(child.key);",
-        "}"
+        "}}"
     );
     let count = pick(
         plan.facts.development && platforms,
@@ -487,7 +493,7 @@ pub(crate) fn preserve(
         &source,
         anchor,
         &format!(
-            "{open}{count}{wanted}for(const [key,node]of old)if(!wanted.has(key)){{{retire}{leave}old.delete(key);}}}}{anchor}"
+            "{open}{count}{wanted}if(!wanted.has(key)){{{retire}{leave}old.delete(key);}}}}}}{anchor}"
         ),
     )?;
     if reuse {
@@ -529,7 +535,6 @@ const ORDERED_HOOKS: &[(&str, &str)] = &[
         "if(node)next.set(row.key,node);const fresh=!node;old.delete(row.key);",
         "const fresh=!node;if(!ordered&&node){old.delete(row.key);next.set(row.key,node);}",
     ),
-    ("}next.set(row.key,node);", "next.set(row.key,node);}"),
 ];
 fn ordered(mut source: String) -> Checked<String> {
     source.patch_all(ORDERED_HOOKS)?;
