@@ -642,7 +642,7 @@ ${column}      head title=(shown ? "Edit  draft" : "Saved") description=(shown ?
     })()`));
     const exactRow = 'width:24ch;height:100px;font:16px/20px monospace;padding:0;border:0;scrollbar-width:none;overflow-wrap:anywhere';
     test(`${mode} a textarea measures through the active line and skips later paragraphs`, async () => {
-      const {copies, gap, away} = await resizeProbe(`
+      const {copies, gap, away, last} = await resizeProbe(`
         const copies = [];
         new MutationObserver(records => {
           for (const record of records) for (const node of record.addedNodes) {
@@ -667,11 +667,21 @@ ${column}      head title=(shown ? "Edit  draft" : "Saved") description=(shown ?
         await frame();
         entry.style.width = '16ch';
         await frame();
-        return {copies, gap:entry.scrollHeight - entry.scrollTop - entry.clientHeight, away};
+        const gap = entry.scrollHeight - entry.scrollTop - entry.clientHeight;
+        // With a border, the rounded client width can wrap every earlier row.
+        entry.blur();
+        entry.style.cssText = '${exactRow};box-sizing:content-box;border:1px solid';
+        entry.setSelectionRange(entry.value.length - 2, entry.value.length, 'backward');
+        entry.scrollTop = entry.scrollHeight;
+        entry.focus();
+        await frame();
+        entry.style.width = '16ch';
+        await frame();
+        return {copies, gap, away, last:entry.scrollHeight - entry.scrollTop - entry.clientHeight};
       `);
       // At the end only the marker is needed, even when the field must scroll.
       const throughLine = 9 * row.length + 1;
-      expect({away, visible:gap <= 4, copies}).toEqual({away:0, visible:true, copies:[throughLine, throughLine, 1, 1, 1]});
+      expect({away, visible:gap <= 4 && last <= 4, copies}).toEqual({away:0, visible:true, copies:[throughLine, throughLine, 1, 1, 1, 5, 5]});
     });
     test(`${mode} a resize checks whether an edit moved the end offscreen without a scroll`, async () => {
       const {gap, moved} = await resizeProbe(`
@@ -695,8 +705,10 @@ ${column}      head title=(shown ? "Edit  draft" : "Saved") description=(shown ?
       expect(gap).toBeLessThanOrEqual(4);
       expect(moved).toBe(0);
     });
+    // A single paragraph needs the measured width even on its last line.
+    const wrapped = editorSource('textarea', true, {text:'x'.repeat(24 * 120) + 'end'});
     // The zoom turns 0.4px into a border of a third of a pixel. The outer and client widths then round to the same number.
-    const keepsEdges = seed => page(mode, source, p => p.evaluate(`(async () => {
+    const keepsEdges = (seed, documentSource = wrapped) => page(mode, documentSource, p => p.evaluate(`(async () => {
       const frame = () => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
       const sheet = document.createElement('style');
       sheet.textContent = '#entry.bar::-webkit-scrollbar{width:15px}';
@@ -708,7 +720,7 @@ ${column}      head title=(shown ? "Edit  draft" : "Saved") description=(shown ?
         // A row fits exactly without the edge and wraps with it.
         entry.style.cssText = 'box-sizing:border-box;width:24ch;height:100px;font:16px/20px monospace;padding:0;overflow-wrap:anywhere;' + edge;
         entry.focus();
-        entry.setSelectionRange(${text.length - 1}, ${text.length - 1});
+        entry.setSelectionRange(entry.value.length - 1, entry.value.length - 1);
         entry.scrollTop = entry.scrollHeight;
         await frame();
         const taken = entry.offsetWidth - entry.clientWidth;
@@ -720,7 +732,7 @@ ${column}      head title=(shown ? "Edit  draft" : "Saved") description=(shown ?
       return kept;
     })()`), seed && {seed});
     test(`${mode} a resized textarea keeps the caret beside a border or a scrollbar`, async () => {
-      expect(await keepsEdges()).toEqual({hairline:[0, true], scrollbar:[15, true]});
+      for (const doc of [source, wrapped]) expect(await keepsEdges(undefined, doc)).toEqual({hairline:[0, true], scrollbar:[15, true]});
     });
     for (const [name, part, lost] of [
       ['border', "&&style.borderInlineWidth==='0px'", 'hairline'],

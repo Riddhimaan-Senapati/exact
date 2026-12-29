@@ -23,15 +23,18 @@ function caretView(n){
 }
 function caretLine(n,{mirror,height,extent,value}){
   const at=n.selectionDirection==='backward'?n.selectionStart:n.selectionEnd,rest=document.createElement('span');
-  // At the end, measure up from the field's own bottom instead of wrapping the text again.
-  const end=at&&extent>height&&at===value.length&&value===n.value;
+  // Measure the last paragraph from the bottom. Rounding the width of a
+  // bordered field can change how many lines earlier paragraphs take.
+  // Include the break so a first-line indent stays on the first line.
+  const end=at===value.length,start=end?at:value.lastIndexOf('\n');
+  const bottom=extent>height&&value===n.value&&(end||start>=0&&start<at);
   // Later paragraphs cannot move the caret line. The rest of its own can: a word wraps as a whole.
-  rest.append(end?'\u200b':n.value.slice(at).split('\n',1)[0]+'\n\u200b');
-  mirror.replaceChildren(end?'':n.value.slice(0,at),rest);
+  rest.append(bottom?value.slice(at)+'\u200b':n.value.slice(at).split('\n',1)[0]+'\n\u200b');
+  mirror.replaceChildren(n.value.slice(bottom?start:0,at),rest);
   r.append(mirror);
   const line=rest.getClientRects()[0],box=mirror.getBoundingClientRect(),scale=box.height/mirror.offsetHeight;
   mirror.remove();
-  return line&&[end?extent+(line.top-box.bottom)/scale:(line.top-box.top)/scale,line.height/scale];
+  return line&&[bottom?extent+(line.top-box.bottom)/scale:(line.top-box.top)/scale,line.height/scale];
 }
 function keepCaret(n){
   if(!n.isConnected){caretResize.unobserve(n);n._caret=null;}
