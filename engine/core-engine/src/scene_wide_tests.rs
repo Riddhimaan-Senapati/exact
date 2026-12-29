@@ -1256,9 +1256,13 @@ fn changing_header_coverage_ranks_only_the_settled_scene() {
 component App
   state shown = true
   state front = false
+  state other = false
   action change
     shown = !shown
     front = !front
+  action replace
+    other = !other
+    shown = !shown
   action raise
     front = !front
   view
@@ -1268,12 +1272,13 @@ component App
           header
             text "Inbox" role="heading" aria-level=1
           button "Change" testId="change" press=change
+          button "Replace" testId="replace" press=replace
           button "Raise" testId="raise" press=raise
           column height=60 position="relative"
             view position="absolute" width=60 height=60 z-index=(front ? 3 : 0)
             view position="absolute" width=60 height=60 z-index=1
           column
-            for i in range(ROWS) key=i
+            for i in range(ROWS) key=(other ? i : i + ROWS)
               view width=80 height=20 position="relative" z-index=1
 "#;
     let extra = [8, 64].map(|rows| {
@@ -1285,8 +1290,13 @@ component App
         let raise = compare(&mut delta, &mut whole, "raise");
         let restore = compare(&mut delta, &mut whole, "change");
         assert_eq!(delta.scene.tables().sides.covered.len(), 1);
-        [change[2].abs_diff(raise[2]), restore[2].abs_diff(raise[2])]
+        let [projected, ..] = compare(&mut delta, &mut whole, "replace");
+        [
+            change[2].abs_diff(raise[2]),
+            restore[2].abs_diff(raise[2]),
+            projected.saturating_sub(rows),
+        ]
     });
-    // Retrying layout must not add another comparison for every sibling.
+    // The second layout adds a fixed cost even when every sibling is new.
     assert_eq!(extra[0], extra[1]);
 }

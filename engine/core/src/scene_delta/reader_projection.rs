@@ -77,6 +77,69 @@ impl ReaderProjection {
         }
         Ok(())
     }
+    /// The rows replaced during a layout turn that preserves membership and order.
+    /// A new row handle also records changes of the separate extended layout.
+    pub fn layout_updates_since(&self, previous: &Self) -> Option<Vec<TextNode>> {
+        fn visit(
+            tree: &Tree<TextNode>,
+            before: &Link<TextNode>,
+            after: &Link<TextNode>,
+            updates: &mut Vec<TextNode>,
+        ) -> Option<()> {
+            if before.page.identical(&after.page) {
+                return Some(());
+            }
+            match (&*before.page.get(), &*after.page.get()) {
+                (Page::Branch(a), Page::Branch(b)) => {
+                    for pair in a.iter().zip(b) {
+                        match pair {
+                            (Some(old), Some(new)) => visit(tree, old, new, updates)?,
+                            (None, None) => {}
+                            _ => return None,
+                        }
+                    }
+                }
+                (
+                    Page::Leaf {
+                        rows: a,
+                        occupied: x,
+                    },
+                    Page::Leaf {
+                        rows: b,
+                        occupied: y,
+                    },
+                ) if x == y => {
+                    for (old, new) in a.iter().flatten().zip(b.iter().flatten()) {
+                        if !old.identical(new) {
+                            let old = tree.read_row(old);
+                            let row = tree.read_row(new);
+                            if row.id != old.id
+                                || row.mount_generation != old.mount_generation
+                                || row.layout.and_then(|l| l.parent)
+                                    != old.layout.and_then(|l| l.parent)
+                                || row.properties != old.properties
+                                || row.text != old.text
+                            {
+                                return None;
+                            }
+                            updates.push(row.clone());
+                        }
+                    }
+                }
+                _ => return None,
+            }
+            Some(())
+        }
+        let mut rows = Vec::new();
+        visit(
+            &self.nodes,
+            previous.nodes.root.as_ref()?,
+            self.nodes.root.as_ref()?,
+            &mut rows,
+        )?;
+        Some(rows)
+    }
+
     pub fn epoch(&self) -> u64 {
         self.epoch
     }
