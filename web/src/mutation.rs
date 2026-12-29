@@ -565,7 +565,11 @@ pub(crate) fn script(
         head.replace_range(write_span, "");
     }
     let runtime = if cold {
-        include_str!("region-turn.js").to_owned()
+        crate::routes::select_template(
+            include_str!("region-turn.js"),
+            "batch",
+            !plan.mutations.is_empty(),
+        )
     } else {
         let mut template = host::page_request_template(
             plan,
