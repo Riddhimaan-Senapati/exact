@@ -404,6 +404,24 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                     _ => false,
                 })
                 && ops.all(|op| matches!(op.op, Opcode::Field | Opcode::Return));
+            // The only input is also the result. Keep the checked value once per row.
+            // Development counts reads and split sessions share the ordinary cache format.
+            let reads = crate::active::access(plan, d.body, Opcode::LoadSlot);
+            if direct
+                && !plan.facts.development
+                && !plan.facts.tx_split
+                && crate::bindings::scoped(plan)
+                && !reads.iter().any(|&slot| plan.instance_value(slot))
+            {
+                if let Some((check, name)) = finite_writes::derive_check(plan, id, true) {
+                    crate::expr::Helper::Projection.require(plan);
+                    definition.push_str(&format!(
+                        "return $projection({id},k,{body},{check},{name});}}"
+                    ));
+                    entry.insert(definition);
+                    continue;
+                }
+            }
             let deps = if direct {
                 definition.push_str(&format!("const $input={body};"));
                 body = "$input".into();
@@ -413,7 +431,7 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             };
             finite_writes::finish_derive(plan, id, &mut body, true);
             // Read each visit's slot once. The body can use it for every row of a list.
-            for slot in crate::active::access(plan, d.body, Opcode::LoadSlot) {
+            for slot in reads {
                 if plan.instance_value(slot) {
                     if let Ok(i) = slots(plan).binary_search(&slot) {
                         definition.push_str(&format!("const s{i}=routeLocal({i},k).value;"));

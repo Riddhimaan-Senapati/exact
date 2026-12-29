@@ -83,6 +83,7 @@ impl Helper {
             | Helper::RangeLimit
             | Helper::InvalidLength
             | Helper::Finite
+            | Helper::Projection
             | Helper::FiniteParts => return None,
         })
     }

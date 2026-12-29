@@ -163,6 +163,7 @@ helpers! {
     ),
     Finite => include_str!("finite.js"),
     FiniteParts => include_str!("finite-parts.js"),
+    Projection => include_str!("projection.js"),
     Data => include_str!("dataset.js"),
     Custom => include_str!("custom-properties.js"),
     UtcOffsetAt => include_str!("utc-offset-at.js"),

@@ -37,8 +37,9 @@ fn run(source: &str, seed: bool) -> bool {
     let call = call(&plan, 1, &Scope::default()).unwrap();
     let prelude = prelude(&plan);
     let runtime = if seed {
-        assert_eq!(plain.matches("if(old&&").count(), 1);
-        plain.replace("if(old&&", "if(false&&old&&")
+        let hit = "if(inputs.length===";
+        assert_eq!(plain.matches(hit).count(), 1);
+        plain.replace(hit, "if(false&&inputs.length===")
     } else {
         plain
     };
@@ -140,11 +141,12 @@ fn a_cached_derive_reads_a_visit_draft_once() {
     assert_eq!(prelude(&plan).matches("routeLocal(").count(), 1);
 }
 
+const LABELED_ROWS: &str = "type Row = {\n  id: number,\n  label: string,\n}\ncomponent App:\n  state rows = [Row(id=1, label=\"one\"), Row(id=2, label=\"two\")]\n  view:\n    column:\n      for row in rows key=row.id:\n        Label(value=row.label)\ncomponent Label(value: string):\n  view:\n    Caption(label=value)\ncomponent Caption(label: string):\n  view:\n    text label\n";
+
 #[test]
 fn moving_a_row_preserves_its_field_and_forwarded_argument() {
     let plain = runtime(false, false, false);
-    let source = "type Row = {\n  id: number,\n  label: string,\n}\ncomponent App:\n  state rows = [Row(id=1, label=\"one\"), Row(id=2, label=\"two\")]\n  view:\n    column:\n      for row in rows key=row.id:\n        Label(value=row.label)\ncomponent Label(value: string):\n  view:\n    Caption(label=value)\ncomponent Caption(label: string):\n  view:\n    text label\n";
-    let compiled = contract::compile(source).unwrap();
+    let compiled = contract::compile(LABELED_ROWS).unwrap();
     let mut plan = Plan::new(&compiled);
     plan.facts.development = true;
     plan.facts.derive_cache.set(true);
@@ -439,4 +441,35 @@ for(const [n,name] of [[0,"ratio"],[2,"inverse"]]){{
     let plan = Plan::new(&compiled);
     plan.facts.derive_cache.set(true);
     assert_eq!(call(&plan, 1, &Scope::default()).unwrap(), "d1('')");
+}
+
+#[test]
+fn a_projected_row_caches_its_checked_value_once_per_key() {
+    let compiled = contract::compile(LABELED_ROWS).unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    plan.facts.binding_graph.set(true);
+    plan.facts.joined.set(true).unwrap();
+    plan.facts.guarded.set(true).unwrap();
+    plan.facts.binding_instances.set(true).unwrap();
+    define(&plan, 0).unwrap();
+    let code = prelude(&plan);
+    let script = format!(
+        r#"{code}{}
+let seen=[];
+function scopeUse(kind,id){{seen.push(kind+'|'+id)}}
+function read(key,value){{return d0(key,[[1,value]])}}
+const first=read("a",["red"]);
+const old=deriveCache.get("0|a");
+if("inputs" in old||first!==read("a",["red"])||deriveCache.get("0|a")!==old)throw Error("hit");
+const v=read("b","blue");
+let refused=false;
+try{{read("b",Infinity)}}catch(e){{refused=e.message.includes("NonFiniteValue")}}
+if(!refused||v!=="blue"||deriveCache.get("0|b").value!==v)throw Error("refusal");
+if(read("a","green")!=="green"||seen.join()!=="d|0|a,d|0|a,d|0|b,d|0|b,d|0|a")throw Error("owner");
+if(derived(0,"a",["next"],()=>"next")!=="next"||read("a","next")!=="next")throw Error("shared");
+"#,
+        runtime(true, false, false)
+    );
+    crate::tests::run_js(&script);
 }

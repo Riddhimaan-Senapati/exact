@@ -222,8 +222,8 @@ pub(crate) fn store_check(plan: &Plan, ty: TypesId, site: Site) -> Option<&'stat
     store_checked(plan, ty, site).then(|| function(plan, ty))
 }
 
-/// Check the result and count the evaluation whether the derive is inlined or cached.
-pub(crate) fn finish_derive(plan: &Plan, id: u32, body: &mut String, cached: bool) -> bool {
+/// A cached value must pass the same check as an inline read at this site.
+pub(crate) fn derive_check(plan: &Plan, id: u32, cached: bool) -> Option<(&'static str, String)> {
     let row = &plan.derives[id as usize];
     let name = plan.str(row.name);
     let guarded = !crate::expr::capture_thunk(plan, row) && crate::resource::guarded(plan, None);
@@ -233,19 +233,27 @@ pub(crate) fn finish_derive(plan: &Plan, id: u32, body: &mut String, cached: boo
         && !name.starts_with('@')
         && arrives(plan, row.ty, Site::Derive(id));
     let checked = guarded && (cached || crate::active::numeric(plan, row.ty) || parts);
-    if checked {
+    checked.then(|| {
         let check = if parts {
             function(plan, row.ty)
         } else {
             plan.facts.expr_finite.set(true);
             "finite"
         };
-        *body = format!("{check}({body},{})", crate::resource::quote(name));
+        (check, crate::resource::quote(name))
+    })
+}
+
+/// Check the result and count the evaluation whether the derive is inlined or cached.
+pub(crate) fn finish_derive(plan: &Plan, id: u32, body: &mut String, cached: bool) -> bool {
+    let checked = derive_check(plan, id, cached);
+    if let Some((check, name)) = &checked {
+        *body = format!("{check}({body},{name})");
     }
     if plan.facts.development {
         *body = format!("($work.derives[{id}]=($work.derives[{id}]||0)+1,{body})");
     }
-    checked
+    checked.is_some()
 }
 
 #[cfg(test)]
