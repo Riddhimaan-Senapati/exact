@@ -1244,7 +1244,9 @@ pub(crate) fn emit_sibling_mutation_registration(
                 .extend(decoder.map(|js| crate::resource::sources::engine_words(plan, js.into())));
         }
     }
-    if registration.contains("urlEncode(") && !common.contains("urlEncode") {
+    if !common.contains("urlEncode")
+        && (registration.contains("urlEncode(") || crate::expr::Helper::CheckedPath.needed(plan))
+    {
         registration.push_str(URL_ENCODE.trim_end());
     }
     Ok(registration)

@@ -148,6 +148,11 @@ helpers! {
         r"const $pathSegment=v=>{if(!v||v==='.'||v==='..'||/[\/\\\0]/.test(v))",
         "throw Error('PathParameter: Use a path segment without separators or NUL');return v};",
     ),
+    CheckedPath => concat!(
+        // Percent encoding produces ASCII, so each output code unit is one byte.
+        "const $checkedPath=(v,limit)=>{const s=urlEncode($pathSegment(v));",
+        "if(s.length>limit)throw Error('StringTooLong');return s};",
+    ),
     CheckedJoin => concat!(
         "function $checkedJoin(items,sep,limit){if(!items.length)return '';",
         "const gaps=items.length-1,size=s=>{let n=0;for(const c of s){const v=c.codePointAt(0);n+=v<128?1:v<2048?2:v<65536?3:4}return n};",
@@ -409,6 +414,7 @@ impl Helpers {
             Exp | Pow => self.with(High).with(ExpKernel),
             Parsed => self.with(Number),
             CheckedConcat | CheckedText => self.with(StringExtent),
+            CheckedPath => self.with(PathSegment),
             Day => self.with(Date).with(Time),
             ZoneNames | TimestampAt => self.with(UtcOffsetAt),
             NamedTimestampAt => self.with(TimestampAt).with(ZoneNames),

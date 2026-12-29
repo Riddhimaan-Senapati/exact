@@ -79,6 +79,7 @@ impl Helper {
             | Helper::CheckedConcat
             | Helper::CheckedText
             | Helper::PathSegment
+            | Helper::CheckedPath
             | Helper::CheckedJoin
             | Helper::CheckedList
             | Helper::RangeLimit

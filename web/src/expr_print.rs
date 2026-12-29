@@ -797,6 +797,19 @@ pub(super) fn call(
                 e.bool_text = false;
                 e.scalar = true;
                 Ok(e)
+            } else if ordered && f == Stdlib::EncodeRouteSegment {
+                plan.facts.route_encode.set(true);
+                Helper::CheckedPath.require(plan);
+                *traps = true;
+                let js = format!(
+                    "$checkedPath({},{})",
+                    args[0].js,
+                    exact_plan::strings::MAX_STRING
+                );
+                return Ok(Entry {
+                    style_type,
+                    ..entry(js, false)
+                });
             } else {
                 Ok(entry(crate::routes::call(plan, f, &args)?, false))
             }

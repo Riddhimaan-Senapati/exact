@@ -144,10 +144,10 @@ component App
         "{write}"
     );
     assert!(
-        num.contains(".replace('+','%2B')") && !num.contains("urlEncode("),
+        num.contains(".replace('+','%2B')") && !num.contains("$checkedPath("),
         "{num}"
     );
-    assert!(field.contains("urlEncode("), "{field}");
+    assert!(field.contains("$checkedPath("), "{field}");
 }
 
 #[test]

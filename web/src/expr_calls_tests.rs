@@ -240,7 +240,7 @@ component App
     let open_bool = crate::expr::lower(&plan, plan.actions[1].body, &scope).unwrap();
     let open_nested = crate::expr::lower(&plan, plan.actions[2].body, &scope).unwrap();
     assert!(
-        !open_num.contains("PathParameter:") && !open_num.contains("urlEncode("),
+        !open_num.contains("urlEncode(") && !open_num.contains("$checkedPath("),
         "numeric segment should avoid the general PathParameter/urlEncode path: {open_num}"
     );
     assert!(
@@ -248,12 +248,14 @@ component App
         "numeric segment must percent-encode scientific-notation '+': {open_num}"
     );
     assert!(
-        !open_bool.contains("urlEncode(") && !open_bool.contains(".replace("),
+        !open_bool.contains("$checkedPath(")
+            && !open_bool.contains("urlEncode(")
+            && !open_bool.contains(".replace("),
         "boolean segment needs neither urlEncode nor replace: {open_bool}"
     );
     assert!(
-        open_nested.contains("urlEncode("),
-        "a second EncodeRouteSegment must use the general encoder, not reuse number_text: {open_nested}"
+        open_nested.contains("$checkedPath("),
+        "a second EncodeRouteSegment must use the general encoder: {open_nested}"
     );
 
     // Compare against the runner on every numeric case (including 1e21) for both single
@@ -326,13 +328,19 @@ component App
         .collect();
     let encoder = include_str!("route-url-encode.js");
     let helpers = crate::expr::Helpers::default()
-        .with(crate::expr::Helper::PathSegment)
-        .with(crate::expr::Helper::CheckedText)
+        .with(crate::expr::Helper::CheckedPath)
         .with(crate::expr::Helper::CheckedConcat)
         .definitions(&plan, false, false)
         .unwrap();
     let probe = format!(
         r#"{encoder}{helpers}
+if ($checkedPath("é",6)!=="%C3%A9") throw Error("at limit");
+try {{ $checkedPath("é",5); throw Error("accepted overflow") }}
+catch (e) {{ if (e.message!=="StringTooLong") throw e }}
+for (const bad of ["", ".", "..", "/", "\\", "\0"]) {{
+  try {{ $checkedPath(bad,0); throw Error("accepted invalid path") }}
+  catch (e) {{ if (!e.message.startsWith("PathParameter:")) throw e }}
+}}
 for (const [n, expectedSingle, expectedNested] of [{num_cases}]) {{
   let s0 = n, s1 = true, nav = null, got = null;
   const routeMove = (_op, _live, url) => (got = url, null);
@@ -417,11 +425,11 @@ component Visit
     let jump_js = crate::expr::lower(&plan, action_body("jump"), &scope).unwrap();
     let boxed_js = crate::expr::lower(&plan, action_body("jumpBoxed"), &scope).unwrap();
     assert!(
-        !jump_js.contains("urlEncode(") && jump_js.contains(".replace('+','%2B')"),
+        !jump_js.contains("$checkedPath(") && jump_js.contains(".replace('+','%2B')"),
         "checked scalar slot arithmetic should take the short path: {jump_js}"
     );
     assert!(
-        boxed_js.contains("urlEncode($pathSegment("),
+        boxed_js.contains("$checkedPath("),
         "arithmetic over an unchecked record field must keep the general encoder: {boxed_js}"
     );
 
