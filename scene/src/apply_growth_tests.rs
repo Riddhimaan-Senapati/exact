@@ -285,6 +285,23 @@ fn nested_list_rows_share_the_walk_to_the_root() {
         assert_eq!(after.tables(), walk.tables());
         reads[i] = work.parent_reads;
         assert!(extra.parent_reads > depth as usize);
+
+        // Move each leaf under the next row and give it a child. The rows
+        // still share one path through unchanged ancestors.
+        let mut moved = Vec::new();
+        for i in 0..32 {
+            let row = depth + 2 + i * 2;
+            let leaf = depth + 3 + ((i + 31) % 32) * 2;
+            let child = row + 64;
+            moved.push(node_item(row, 1, 0., 0, vec![leaf]));
+            moved.push(node_item(leaf, 1, 0., 0, vec![child]));
+            moved.push(node_item(child, 1, 0., 0, vec![]));
+        }
+        let rows = moved.iter().collect::<Vec<_>>();
+        let delta = encode(header(3, 0), &[1], &rows, &Sides::default(), vec![]).unwrap();
+        let (next, work) = apply_edit(&after, &delta, ApplySeed::None);
+        assert_eq!(next.parent(depth + 3), Some(depth + 4));
+        assert!(work.parent_reads <= depth as usize + 128);
     }
     assert_growth(reads, 100).unwrap();
 }
