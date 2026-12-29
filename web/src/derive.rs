@@ -347,6 +347,33 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
     ))
 }
 
+// Count every read, including repeated references to one declaration. A chain
+// of small conditions can otherwise double the work at each level.
+fn scalar_read(plan: &Plan, id: usize, remaining: &mut usize) -> bool {
+    use exact_plan::TypeKind::{Bool, Number, String};
+    let d = &plan.derives[id];
+    if !settled_root(plan, id) || !matches!(plan.type_(d.ty).kind, Bool | Number | String) {
+        return false;
+    }
+    instructions(plan.code(d.body))
+        .map(Result::unwrap)
+        .all(|i| {
+            use Opcode::*;
+            if *remaining == 0 {
+                return false;
+            }
+            *remaining -= 1;
+            match i.op {
+                LoadDerive => scalar_read(plan, i.args[0] as usize, remaining),
+                LoadSlot => plan.slots[i.args[0] as usize].owner.is_none(),
+                LoadResource | Field | PendingResource | FailedResource | PendingMutation
+                | FailedMutation | BindLocal | LoadLocal | DropLocal | Jump | JumpIfFalse | Not
+                | Lt | Le | Gt | Ge | Bool | Number | Str | Return => true,
+                _ => false,
+            }
+        })
+}
+
 // A body needs only the names of its callees. Queue them in read order so
 // lowering a dependency never nests another cached derive on the Rust stack.
 fn define(plan: &Plan, root: u32) -> Result<(), String> {
@@ -371,10 +398,11 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             });
         let mut body = crate::expr::lower(plan, d.body, &declared)?;
         let thunk = crate::expr::capture_thunk(plan, d);
-        let trivial_tx = (plan.facts.tx_split || plan.facts.release_single_session)
+        let release = (plan.facts.tx_split || plan.facts.release_single_session)
             && !plan.facts.development
             && !d.unsettled
-            && !thunk
+            && !thunk;
+        let projection = release
             && instructions(plan.code(d.body))
                 .map(Result::unwrap)
                 .all(|i| {
@@ -382,13 +410,17 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                     literal_op(i.op) && !matches!(i.op, List | Record)
                         || matches!(i.op, LoadItem | LoadIndex | Field)
                 });
+        let scalar = release && !projection && scalar_read(plan, id as usize, &mut 32);
         let params = optional(d.owner.is_some(), || {
             crate::shapes::environment(plan, &declared).join(",")
         });
         let comma = if params.is_empty() { "" } else { "," };
         let mut definition = format!("function d{id}(k{comma}{params}){{");
         definition.push_if(joined, "const v=items[0];");
-        if trivial_tx {
+        if projection || scalar {
+            if scalar {
+                finite_writes::finish_derive(plan, id, &mut body, false);
+            }
             definition.push_str(&format!("return {body};"));
         } else {
             // A plain row projection reads one value, even in a deeply nested scope.

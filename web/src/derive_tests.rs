@@ -440,3 +440,39 @@ for(const [n,name] of [[0,"ratio"],[2,"inverse"]]){{
     plan.facts.derive_cache.set(true);
     assert_eq!(call(&plan, 1, &Scope::default()).unwrap(), "d1('')");
 }
+
+#[test]
+fn short_root_reads_keep_numeric_checks_and_bound_repeated_work() {
+    let compiled = contract::compile(
+        r#"type Sample = { value: number, ready: bool }
+component App:
+  state sample = Sample(value=1, ready=true)
+  derive reading = sample.value
+  derive high = sample.ready && reading >= 5
+  derive label = high ? "high" : "low"
+  derive repeated = high ? label : label
+  action change:
+    sample = Sample(value=10 / reading, ready=true)
+  view:
+    button repeated press=change
+"#,
+    )
+    .unwrap();
+    let mut plan = Plan::new(&compiled);
+    plan.facts.release_single_session = true;
+    plan.facts.derive_cache.set(true);
+    define(&plan, 3).unwrap();
+    let js = prelude(&plan);
+    assert!(!js.contains("derived(2,"), "{js}");
+    assert!(js.contains("derived(3,"), "{js}");
+    crate::tests::run_js(&format!(
+        r#"{js}
+let s0=[1,true];
+if(d2('')!=='low')throw Error('initial');
+s0=[5,true];
+if(d2('')!=='high')throw Error('stale');
+s0=[Infinity,false];
+if(d2('')!=='low')throw Error('branch');
+try{{d0('');throw Error('accepted')}}catch(e){{if(!e.message.includes('NonFiniteValue'))throw e}}"#
+    ));
+}
