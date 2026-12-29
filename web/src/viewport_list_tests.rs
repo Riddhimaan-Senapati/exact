@@ -368,3 +368,47 @@ fn seeded_publication_hooks_require_every_anchor() {
         });
     }
 }
+
+#[test]
+fn list_versions_share_reads_until_an_instance_changes() {
+    let compiled = contained_plan();
+    let plan = Plan::new(&compiled);
+    let mut functions = crate::shapes::ViewFunctions::default();
+    let mut deps: Vec<_> = (0..128).map(|i| format!("$bv[{i}]")).collect();
+    deps.push("item".into());
+    share_versions(&plan, &mut deps, &mut functions);
+    let locals = crate::tests::form(
+        include_str!("route-instances.js"),
+        &["graph", "list-versions", "route-locals", "ordinary-local"],
+    );
+    let visits = crate::tests::form(
+        include_str!("route-kept.js"),
+        &["kept-bindings", "list-versions"],
+    );
+    let script = format!(
+        r#"let $bv=Array(128).fill(0);
+const cacheEqual=Object.is,routeDepth=[1,1],routeOwn={{1:0}},nav={{}},start={{router:null}},read=()=>[0];
+const scopeNew=()=>({{}}),key='[[0,1]]';
+{locals}{visits}{}
+function inputs(item){{return [{}]}}"#,
+        functions.take(),
+        deps.join(",")
+    );
+    let checks = r#"
+const a=inputs(1),b=inputs(2);
+if(a[0]!==b[0]||b[1]!==2)throw Error('repeated read');
+const save=$bv.slice();
+routeWrite(0,key,7);
+const c=inputs(1);
+if(c[0][0]!==1||a[0][0]!==0)throw Error('local write');
+keptValue(1,key,null,4);
+if(inputs(1)[0][1]!==1||c[0][1]!==0)throw Error('visit write');
+$bv=save;
+if(inputs(1)[0].some(Boolean))throw Error('restored counters');
+"#;
+    check_edits(
+        &script,
+        |source| format!("{source}{checks}"),
+        &[("local write", "$bv.lists=null", "null")],
+    );
+}

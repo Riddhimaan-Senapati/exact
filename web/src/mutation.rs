@@ -448,6 +448,7 @@ pub(crate) fn script(
         &f.filtered_rows,
         &f.covered_regions,
         &f.member_collection,
+        &f.list_versions,
         &f.member_version,
         &f.visit_resource_inputs,
     ] {

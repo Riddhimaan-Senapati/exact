@@ -253,6 +253,9 @@ pub(crate) fn region(
     if navigation {
         deps.extend(crate::bindings::split_revision(plan));
     }
+    if scope.flat && !plan.facts.tx_split && !plan.facts.development && plan.repeated(r.arm) {
+        share_versions(plan, &mut deps, &mut census.view_functions);
+    }
     let inputs = crate::shapes::inputs(plan, scope, deps);
     let rows = value
         .strip_prefix("...")
@@ -285,6 +288,38 @@ pub(crate) fn region(
         Ok(format!("viewportList({id},k,{inputs},()=>{{{compute}}})"))
     }
 }
+
+// A list under several rows reads the same instance counters in each row.
+// Keep the counters together. The other inputs still belong to the row.
+fn share_versions(
+    plan: &Plan,
+    deps: &mut Vec<String>,
+    functions: &mut crate::shapes::ViewFunctions,
+) {
+    const MIN_COUNTERS: usize = 128;
+    if deps.len() < MIN_COUNTERS {
+        return;
+    }
+    let slots = deps
+        .iter()
+        .map_while(|d| d.strip_prefix("$bv[")?.strip_suffix(']'))
+        .collect::<Vec<_>>();
+    if slots.len() < MIN_COUNTERS {
+        return;
+    }
+    let count = slots.len();
+    let body = format!(
+        "const s=[{}],v=[];for(let i=0;i<s.length;i++)v.push($bv[s[i]]);return v",
+        slots.join(",")
+    );
+    let reader = functions.declare("", &body);
+    // Rollback and account changes replace the counter array. Local writes
+    // clear its cached lists before another row can read them.
+    let group = format!("(($bv.lists??=Object.create(null)).{reader}??={reader}())");
+    deps.splice(..count, [group]);
+    plan.facts.list_versions.set(true);
+}
+
 // A full patch installs the new slot map before removing anything
 // from the old one. The ordered path keeps its map and skips removal.
 const DOM_HOOKS:&[(&str,&str)]=&[
