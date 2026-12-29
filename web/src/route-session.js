@@ -1,4 +1,4 @@
-/*tabs{*/function routeShape(value){return Object.defineProperties(value,{stack:{get(){return routeTab(this.tabs,this.tab)?.[1]||[];},set(v){routeTab(this.tabs,this.tab)[1]=v;},enumerable:true},0:{get(){return this.tab;}},1:{get(){return this.tabs;}},2:{get(){return this.next;}}});}
+/*tabs{*/function routeShape(value){/*cache-tab{*/let tabs,row;/*}else{*//*}cache-tab*/return Object.defineProperties(value,{stack:{get(){/*cache-tab{*/if(tabs!==this.tabs||row?.[0]!==this.tab)row=routeTab(tabs=this.tabs,this.tab);return row/*}else{*/return routeTab(this.tabs,this.tab)/*}cache-tab*/?.[1]||[];},set(v){routeTab(this.tabs,this.tab)[1]=v;},enumerable:true},0:{get(){return this.tab;}},1:{get(){return this.tabs;}},2:{get(){return this.next;}}});}
 const routeTabIndex=Object.create(null);for(let i=0,n=0;i<routeRows.length;i++)if(!routeRows[i].notfound&&routeRows[i].parent===null)routeTabIndex[routeRows[i].name]=n++;
 const routeTab=(t,k)=>{const i=routeTabIndex[k];return i!==undefined&&t[i]?.[0]===k?t[i]:t.find(x=>x[0]===k);};
 /*}else{*//*}tabs*/

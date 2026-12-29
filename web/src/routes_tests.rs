@@ -62,7 +62,8 @@ fn seeded_navigation_hooks_refuse_missing_and_duplicate_anchors() {
         "/*undrawn*/",
     ];
     check(hook, include_str!("route-links.js"), &links);
-    let session = include_str!("route-session.js");
+    let session = select_template(include_str!("route-session.js"), "cache-tab", false);
+    let session = session.as_str();
     let shared = ["/*route.path*/", "/*route.valid*/", "/*route.ancestor*/"];
     check(hook, session, &shared);
     check(hook, include_str!("region-capture.js"), &shared[1..2]);
@@ -534,7 +535,8 @@ fn route_tab_lookup_is_constant_time_and_multi_route_publishes() {
     let loader = include_str!("../tests/route-loading/loader-law.mjs");
     // Verify O(1) tab lookup across 8, 64, and 512 routes using the actual route-session.js source.
     let session_src = include_str!("route-session.js");
-    let tab_block = session_src
+    let cached = select_template(session_src, "cache-tab", true);
+    let tab_block = cached
         .strip_prefix("/*tabs{*/")
         .and_then(|rest| rest.split_once("/*}else{*/"))
         .map(|(yes, _)| yes)
@@ -567,7 +569,16 @@ function testSize(n) {{
     const chosen = routeTab(nav.tabs, target);
     if (chosen[0] !== target) throw Error('select mismatch');
   }}
-  return findCalls;
+  const ordered = findCalls;
+  nav.tabs = structuredClone(tabs).reverse();
+  const restored = nav.stack;
+  for (let i = 0; i < 50; i++) if (nav.stack !== restored) throw Error('lost stack');
+  if (findCalls > ordered + 1) throw Error('rescanned restored tabs');
+  nav.stack = [restored[0], restored[0]];
+  if (nav.stack.length !== 2) throw Error('stale stack');
+  nav.tabs = tabs;
+  if (nav.stack.length !== 1) throw Error('stale tabs');
+  return ordered;
 }}
 const counts = [8, 64, 512].map(testSize);
 if (counts.some(c => c !== 0)) throw Error('linear tab lookup: ' + counts);

@@ -506,17 +506,22 @@ fn tab_entries(plan: &Plan) -> String {
 }
 
 /// Small tab tables cost less to print than to reconstruct at startup.
+/// For larger tables, keep the selected row across stack reads. Replacing the
+/// table or selecting another tab resolves the row again, while a stack write
+/// replaces the value inside the row.
 pub(crate) fn tab_index(plan: &Plan, mut source: String) -> String {
+    let mut cache = false;
     if let Some(index) = source
         .lines()
         .find(|line| line.starts_with("const routeTabIndex="))
     {
         let table = format!("const routeTabIndex={{{}}};", tab_entries(plan));
-        if table.len() < index.len() {
+        cache = table.len() >= index.len();
+        if !cache {
             source = source.replacen(index, &table, 1);
         }
     }
-    source
+    crate::control_emission::select_template(&source, "cache-tab", cache)
 }
 
 /// Emit the minimal inline cold route-session core (~1.1 KB raw / ~530 B br) that preserves

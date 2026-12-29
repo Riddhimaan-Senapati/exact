@@ -1168,6 +1168,7 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let source = select_template(&source, "reset", ops.reset || refusable_tabs(plan));
     let source = select_template(&source, "select", ops.select);
     let expanded = expanded(plan);
+    let source = crate::tx_opt::tab_index(plan, source);
     let source = select_template(&source, "tabs", expanded);
     let source = select_template(&source, "replace", ops.replace);
     let other_tabs = multiple_roots(plan);
@@ -1195,7 +1196,6 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let source = select_template(&source, "development", plan.facts.development);
     // Back or Forward can make a visit again with a new ID. A saved path then needs its loop.
     let visits = crate::active::visit_loop(plan);
-    let source = crate::tx_opt::tab_index(plan, source);
     let pages = plan.nodes.iter().filter(|node| entry_frame(plan, node));
     let mut rows = pages
         .filter_map(|node| plan.repeat_regions(node.arm).next())
