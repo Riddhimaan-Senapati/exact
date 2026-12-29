@@ -54,7 +54,7 @@ extension ExactClipboardModule {
 private func pictureFolder() -> URL {
   var tmp = FileManager.default.temporaryDirectory
   #if os(macOS)
-    tmp.appendPathComponent(ExactAppFiles.macTemporaryID)
+    tmp.appendPathComponent(ExactAppFiles.macTemporaryID())
   #endif
   return tmp.appendingPathComponent("picked")
 }
