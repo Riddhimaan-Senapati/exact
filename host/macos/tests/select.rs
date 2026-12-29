@@ -636,16 +636,17 @@ fn tooltips_on_inline_links_link_for_a_titled_link_beside_runs() {
 fn image_results_link_only_the_events_the_image_reads() {
     let config =
         MacosAppConfig::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/select")).unwrap();
-    for handlers in [
-        "",
-        "load=loaded",
-        "error=failed",
-        "load=loaded error=failed",
+    for (handlers, parameter) in [
+        ("", ""),
+        ("load=loaded", ""),
+        ("load=loaded", "(e: ImageLoadEvent)"),
+        ("error=failed", ""),
+        ("load=loaded error=failed", ""),
     ] {
         let source = format!(
             r#"component App:
   state status = ""
-  action loaded:
+  action loaded{parameter}:
     status = "loaded"
   action failed(message: string):
     status = message
@@ -659,14 +660,26 @@ fn image_results_link_only_the_events_the_image_reads() {
         for release in [true, false] {
             let selected = select_for_plan(&plan, &config, release);
             let (_, swift) = emit_links(&selected);
+            let reads = !parameter.is_empty();
+            assert_eq!(
+                selected
+                    .archive_plan
+                    .product_rustflags()
+                    .contains(&"exact_load_sizes"),
+                reads
+            );
+            assert_eq!(swift.contains("let size: CGSize?"), reads);
             assert_eq!(swift.contains("class ImageLoadHost"), !handlers.is_empty());
             assert_eq!(
                 swift.contains("scene.sideText(id, .imagesource)"),
                 !handlers.is_empty()
             );
-            assert_eq!(swift.contains("event: .load)"), handlers.contains("load="));
             assert_eq!(
-                swift.contains("event: .imageerror)"),
+                swift.contains("ImageLoadResult(.load,"),
+                handlers.contains("load=")
+            );
+            assert_eq!(
+                swift.contains("ImageLoadResult(.imageerror,"),
                 handlers.contains("error=")
             );
             if !handlers.is_empty() {
@@ -898,6 +911,20 @@ fn only_a_plan_with_room_between_lines_links_it() {
 }
 
 #[test]
+fn only_a_frame_reader_links_the_zero_counts_in_a_release() {
+    let config = MacosAppConfig::defaults_for("Clock");
+    let clock = "component App:\n  resource wall = exactTime()\n  view:\n    text wall.timeZone\n";
+    let frames = "type Frames = { late: number }\ncomponent App:\n  resource frames = exactFrames() as shape Frames\n  view:\n    text `${frames.late}`\n";
+    for (source, reads) in [(clock, false), (frames, true)] {
+        let plan = contract::compile(source).unwrap();
+        let selected = select_for_plan(&plan, &config, true);
+        let flags = selected.archive_plan.product_rustflags();
+        assert_eq!(flags.contains(&"exact_zero_frames"), reads);
+        assert!(!flags.contains(&"exact_frame_counts"));
+    }
+}
+
+#[test]
 fn wall_clock_follows_the_resource_even_without_a_timer() {
     let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/select");
     let config = MacosAppConfig::load(&app).unwrap();
@@ -1033,6 +1060,26 @@ fn only_a_window_region_links_the_drag_of_its_window() {
         for release in [false, true] {
             let (_, swift) = emit_links(&select_for_plan(&plan, &config, release));
             assert_eq!(swift.contains("performDrag(with: event)"), drags, "{word}");
+        }
+    }
+}
+
+#[test]
+fn macos_only_show_file_links_quick_look() {
+    let config = MacosAppConfig::defaults_for("Plans");
+    for (command, shows) in [
+        ("openURL(\"https://example.org/\")", false),
+        (r#"showFile("app:/data/plan.pdf", title="Plan")"#, true),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  action open:\n    {command}\n  view:\n    button \"Open\" press=open\n"
+        )).unwrap();
+        for release in [true, false] {
+            let (links, args) =
+                exact_macos::build::preview_recipe_args(&plan, &config, release).unwrap();
+            assert_eq!(args.iter().any(|a| a.contains("exact_show_file")), shows);
+            assert_eq!(emit_links(&links).1.contains("import QuickLookUI"), shows);
+            assert!(links.host_commands);
         }
     }
 }
@@ -1290,6 +1337,39 @@ fn macos_field_decorations_select_the_scene_rows_and_reader_together() {
                 assert_eq!(links.contains(name), decorated, "{name}");
             }
         }
+    }
+}
+
+#[test]
+fn only_selection_roles_link_window_emphasis() {
+    let cfg = MacosAppConfig::defaults_for("Selection");
+    let folder = contract::compile(
+        r#"component App:
+  state on = true
+  view:
+    button aria-label="Folder" color=(on ? "SelectedItemText" : "black"):
+      svg width=20 height=20:
+        rect width=20 height=20 fill="currentColor"
+"#,
+    )
+    .unwrap();
+    assert!(select_for_plan(&folder, &cfg, true).vector_colours);
+    for (attribute, expected) in [
+        (
+            r#"background-color="Highlight" color="HighlightText""#,
+            false,
+        ),
+        (r#"background-color="SelectedItem""#, true),
+        (r#"color=(on ? "SelectedItemText" : "CanvasText")"#, true),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  state on = true\n  view:\n    text \"Deck\" {attribute}\n"
+        ))
+        .unwrap();
+        assert_eq!(
+            select_for_plan(&plan, &cfg, true).selection_colours,
+            expected
+        );
     }
 }
 
