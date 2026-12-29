@@ -449,8 +449,54 @@ pub(crate) fn value(
     value: String,
     census: &mut crate::census::Census,
 ) -> Result<String, String> {
+    let value = prepare_value(plan, code, scope, id, value, census)?;
+    Ok(value.emit(plan, scope, census))
+}
+
+pub(crate) struct ValueBinding {
+    js: String,
+    cache: Option<(BindingsId, Vec<String>)>,
+}
+
+impl ValueBinding {
+    fn plain(js: String) -> Self {
+        Self { js, cache: None }
+    }
+
+    fn emit(self, plan: &Plan, scope: &Scope, census: &mut crate::census::Census) -> String {
+        let Some((id, inputs)) = self.cache else {
+            return self.js;
+        };
+        let id = format!("\"binding:{}\"", runtime_id(plan, id));
+        // Joined views keep the two row arrays at the end of every input vector.
+        // Let one reader unpack them on a miss, with the value function as its site.
+        if scope.flat
+            && !scope.root_text
+            && scope.uses_route_frames(plan)
+            && crate::expr::indexed(plan)
+            && self.js.contains("items")
+            && self.js.contains("indices")
+        {
+            let deps = crate::shapes::inputs(plan, scope, inputs);
+            let functions = &mut census.view_functions;
+            let read = functions.declare("f,k,a", "return f(k,a.at(-2),a.at(-1))");
+            let site = functions.declare("k,items,indices", &format!("return {}", self.js));
+            return format!("kept({id},k,{deps},{read},{site})");
+        }
+        keep(plan, scope, &id, inputs, &self.js, census)
+    }
+}
+
+fn prepare_value(
+    plan: &Plan,
+    code: Code,
+    scope: &Scope,
+    id: BindingsId,
+    value: String,
+    census: &mut crate::census::Census,
+) -> Result<ValueBinding, String> {
     if scope.direct_rows || !is_dynamic(plan, code) || scope.component_def.is_some() {
-        return Ok(value);
+        return Ok(ValueBinding::plain(value));
     }
     let value = if census.development {
         format!("($work.bindings++,{value})")
@@ -458,29 +504,16 @@ pub(crate) fn value(
         value
     };
     if !plan.facts.binding_graph.get() {
-        return Ok(value);
+        return Ok(ValueBinding::plain(value));
     }
     if crate::binding_elide::elide_value_binding(plan, code, scope, census.development)? {
-        return Ok(value);
+        return Ok(ValueBinding::plain(value));
     }
     let inputs = crate::derive::inputs(plan, code, scope)?;
-    let id = format!("\"binding:{}\"", runtime_id(plan, id));
-    // Joined views keep the two row arrays at the end of every input vector.
-    // Let one reader unpack them on a miss, with the value function as its site.
-    if scope.flat
-        && !scope.root_text
-        && scope.uses_route_frames(plan)
-        && crate::expr::indexed(plan)
-        && value.contains("items")
-        && value.contains("indices")
-    {
-        let deps = crate::shapes::inputs(plan, scope, inputs);
-        let functions = &mut census.view_functions;
-        let read = functions.declare("f,k,a", "return f(k,a.at(-2),a.at(-1))");
-        let site = functions.declare("k,items,indices", &format!("return {value}"));
-        return Ok(format!("kept({id},k,{deps},{read},{site})"));
-    }
-    Ok(keep(plan, scope, &id, inputs, &value, census))
+    Ok(ValueBinding {
+        js: value,
+        cache: Some((id, inputs)),
+    })
 }
 
 pub(crate) fn inputs(plan: &Plan, codes: Vec<Code>, scope: &Scope) -> Result<Vec<String>, String> {
