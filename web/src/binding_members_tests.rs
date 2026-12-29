@@ -2,23 +2,32 @@ use super::*;
 
 #[test]
 fn covered_rows_without_locals_share_one_set_of_removed_paths() {
-    let compiled = contract::compile(include_str!(
-        "../../apps/web-fixture/navigation-shell/app.contract"
-    ))
-    .unwrap();
-    let runtime = scope_runtime(&Plan::new(&compiled), "", None);
+    let compiled =
+        contract::compile(include_str!("../../apps/web-fixture/tabs/app.contract")).unwrap();
+    let mut plan = Plan::new(&compiled);
+    plan.facts.tx_split = true;
+    let runtime = scope_runtime(&plan, "", None);
+    let derives = crate::derive::runtime(true, false, false);
     let checks = r#"
-const gone='[[1,2]]',nested='[[1,2],[3,4]]',sibling='[[1,20]]';
+const gone='[[1,2]]',nested='[[1,2],[3,"a|b"]]',sibling='[[1,20]]';
 const scope={entries:new Set(['b|n0|'+nested,'r|1|'+sibling]),
              children:new Map([['n1|'+gone,{}],['n2|'+sibling,{}]])};
+routeSeen=scope;
+derived(1,nested,[],()=>1);
+derived(10,sibling,[],()=>2);
+if(!scope.entries.has('1|'+nested))throw Error('expected the derive cache key');
 sets=0;
 const kept=scopePrune(scope,['p|'+gone]);
 if(sets!==2)throw Error('expected one path set and one retained entry set, got '+sets);
-if(kept.entries.size!==1||!kept.entries.has('r|1|'+sibling))throw Error('wrong entries');
+if(kept.entries.size!==2||!kept.entries.has('r|1|'+sibling)||!kept.entries.has('10|'+sibling))throw Error('wrong entries');
+const bindingCache=new Map(),regionCache=new Map();
+scopeRetire(null,scope);
+scopeRetire(scope,kept);
+if(deriveCache.size!==1||!deriveCache.has('10|'+sibling))throw Error('wrong derive retired');
 if(kept.children.size!==1||!kept.children.has('n2|'+sibling))throw Error('wrong children');
 "#;
     crate::tests::run_js(&format!(
-        "let sets=0;class Set extends globalThis.Set {{constructor(...a){{super(...a);sets++;}}}}{runtime}{checks}"
+        "let sets=0;class Set extends globalThis.Set {{constructor(...a){{super(...a);sets++;}}}}{runtime}{derives}{checks}"
     ));
 }
 

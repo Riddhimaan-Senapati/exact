@@ -1070,6 +1070,8 @@ pub(crate) fn scope_runtime(plan: &Plan, instances: &str, slots: Option<usize>) 
     let facts = &plan.facts;
     let locals = slots.is_some();
     let viewport = crate::viewport_list::enabled(plan);
+    // A derive key starts with a decimal ID. The scope can use the cache key
+    // directly because binding and region entries start with b| and r|.
     let source = [
         include_str!("binding-scopes.js"),
         include_str!("scope-retire.js"),
@@ -1088,6 +1090,7 @@ pub(crate) fn scope_runtime(plan: &Plan, instances: &str, slots: Option<usize>) 
                 locals && !facts.development && crate::tx_opt::fast_scopes(plan),
             ),
             ("binding-only", facts.binding_only.get()),
+            ("derives", crate::derive::runtime_needed(plan)),
             ("viewport", viewport),
             (
                 "viewport-members",

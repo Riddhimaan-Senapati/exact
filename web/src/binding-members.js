@@ -7,7 +7,7 @@ function prune(a){
 const b=scopeNew();
 let changed=false;
 /*locals{*/if(a.locals)for(const k of a.locals)if(locals.has(k)||within(owner(k),paths))changed=true;else(b.locals??=new Set()).add(k);
-/*}else{*//*}locals*/if(a.entries)for(const k of a.entries)if(within(/*locals{*/path(path(k)),cache/*}else{*/path(k.slice(2)),paths/*}locals*/))changed=true;else(b.entries??=new Set()).add(k);
+/*}else{*//*}locals*/if(a.entries)for(const k of a.entries)if(within(path(/*derives{*/identity(k)/*}else{*/k.slice(2)/*}derives*/),/*locals{*/cache/*}else{*/paths/*}locals*/))changed=true;else(b.entries??=new Set()).add(k);
 if(a.children)for(const [id,child]of a.children){
 if(within(path(id),paths)){changed=true;continue;}
 const kept=prune(child);
