@@ -112,16 +112,16 @@ pub(crate) fn conditional(condition: &str, yes: &str, no: &str) -> String {
     // Keep the established spelling for a single test. Fold a conjunction
     // when its operand already contains a branch.
     if condition == no && (no.contains('?') || no.contains("||") || no.contains("&&")) {
-        return format!("({no}&&{yes})");
+        return ["(", no, "&&", yes, ")"].concat();
     }
     if negated == Some(no) {
-        return format!("({no}||{yes})");
+        return ["(", no, "||", yes, ")"].concat();
     }
     // $num returns a number or null. Its fallback must stay lazy even for zero.
     if yes.starts_with("$num(") && condition == format!("({yes}!==null)") {
-        return format!("({yes}??{no})");
+        return ["(", yes, "??", no, ")"].concat();
     }
-    format!("({condition}?{yes}:{no})")
+    ["(", condition, "?", yes, ":", no, ")"].concat()
 }
 
 pub(crate) use exact_plan_analysis::arguments::primitive_arity;
@@ -130,13 +130,13 @@ pub(crate) fn primitive(op: Opcode, args: &[impl AsRef<str>], scalar: bool) -> S
     if matches!(op, Opcode::Eq | Opcode::Ne) {
         let (a, b) = (args[0].as_ref(), args[1].as_ref());
         match (op, scalar) {
-            (Opcode::Eq, true) => format!("({a}==={b})"),
-            (Opcode::Ne, true) => format!("({a}!=={b})"),
-            (Opcode::Eq, false) => format!("(equal({a},{b}))"),
-            _ => format!("(!equal({a},{b}))"),
+            (Opcode::Eq, true) => ["(", a, "===", b, ")"].concat(),
+            (Opcode::Ne, true) => ["(", a, "!==", b, ")"].concat(),
+            (Opcode::Eq, false) => ["(equal(", a, ",", b, "))"].concat(),
+            _ => ["(!equal(", a, ",", b, "))"].concat(),
         }
     } else if let Some(bin) = js_binary_operator(op) {
-        format!("({}{bin}{})", args[0].as_ref(), args[1].as_ref())
+        ["(", args[0].as_ref(), bin, args[1].as_ref(), ")"].concat()
     } else {
         let Disposition::Lowered(form) = opcode(op) else {
             unreachable!("primitive opcode {op:?}");
@@ -147,24 +147,25 @@ pub(crate) fn primitive(op: Opcode, args: &[impl AsRef<str>], scalar: bool) -> S
 
 pub(super) fn merge_entries(
     no: &mut [Entry],
-    yes: &[Entry],
+    yes: Vec<Entry>,
+    start: usize,
     test: &Condition,
     mut arms: Option<(&mut String, &mut String, String)>,
     scope: &super::Scope,
 ) -> Checked<()> {
-    if no.len() != yes.len() {
+    if no.len() != start + yes.len() {
         return Err("resource conditional arms need equal stack and local shapes".into());
     }
     fn source(value: &Entry) -> &str {
         value.binding.as_ref().map_or(&value.js, |(js, _)| js)
     }
-    for (index, (no, yes)) in no.iter_mut().zip(yes).enumerate() {
+    for (index, (no, yes)) in no[start..].iter_mut().zip(yes).enumerate() {
         no.needs_resource_projection |= yes.needs_resource_projection;
-        let (yes_js, no_js) = (source(yes), source(no));
+        let (yes_js, no_js) = (source(&yes), source(no));
         if yes_js != no_js {
             scope.spend(test.printed_len() + yes_js.len() + no_js.len())?;
             let js = if let Some((yes, no, prefix)) = arms.as_mut() {
-                let name = format!("{prefix}{index}");
+                let name = format!("{prefix}{}", index + start);
                 yes.push_str(&format!("var {name}={yes_js};"));
                 no.push_str(&format!("var {name}={no_js};"));
                 name
@@ -586,13 +587,12 @@ fn counted_list_call(plan: &Plan, f: Stdlib, args: &[Entry], page: bool) -> Chec
 pub(super) fn call(
     plan: &Plan,
     stack: &mut Vec<Entry>,
-    id: u32,
+    f: Stdlib,
     traps: &mut bool,
     ordered: bool,
     budget: Option<bool>,
     analysed: Option<&Entry>,
 ) -> Checked<Entry> {
-    let f = Stdlib::from_wire(id as u8).ok_or("resource standard function")?;
     let args = stack.split_off(stack.len().checked_sub(f.arity()).ok_or("call arguments")?);
     if let Some(page) = budget.filter(|_| stdlib_list_stepped(f)) {
         *traps = true;
