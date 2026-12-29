@@ -77,16 +77,25 @@ pub(crate) fn each_runtime(plan: &Plan, source: &str, flat: bool) -> Checked<Str
         && plan.router.is_none()
         && rows.peek().is_some()
         && rows.all(|row| plain_key(plan, row));
-    if flat && !scoped {
+    if flat {
         if !plan.facts.development && crate::tx_opt::fast_scopes(plan) {
             let (counts, out, id) = if primitive {
                 ("c", "a", "key(v,site)")
             } else {
                 ("counts", "out", "JSON.stringify(key(v,site))")
             };
+            if scoped {
+                return Ok(format!(
+                    "const $ids=[];function each(rows,key,emit,site){{const c=rows.length>1?new Map():null,a=[];\
+                     for(let i=0;i<rows.length;i++){{if(!(i in rows))continue;\
+                     const v=rows[i],id={id},o=c?.get(id)||0;c?.set(id,o+1);\
+                     const k=id+':'+o;$ids.push(k);let r;try{{r=emit(v,k,site);}}finally{{$ids.pop();}}\
+                     for(let j=0;j<r.length;j++)a.push(r[j]);}}return a;}}"
+                ));
+            }
             return Ok(format!("function each(rows,key,emit,site){{const {counts}=new Map(),{out}=[];for(let i=0;i<rows.length;i++){{const v=rows[i],id={id},o={counts}.get(id)||0;{counts}.set(id,o+1);const r=emit(v,id+':'+o,site);for(let j=0;j<r.length;j++){out}.push(r[j]);}}return {out};}}"));
         }
-        if primitive {
+        if !scoped && primitive {
             return Ok("function each(rows,key,emit,s){const c=new Map();return rows.flatMap(v=>{const id=key(v,s),o=c.get(id)||0;c.set(id,o+1);return emit(v,id+':'+o,s);});}".into());
         }
     }
