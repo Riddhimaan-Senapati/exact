@@ -315,6 +315,14 @@ pub(crate) fn scoped(plan: &Plan) -> bool {
         && plan.facts.binding_graph.get()
         && instances(plan)
 }
+pub(crate) fn capture_roots(plan: &Plan) -> bool {
+    plan.facts.release_single_session
+        && !plan.facts.test_hooks
+        && plan.facts.derive_cache.get()
+        && scoped(plan)
+        && plan.slots.iter().any(|slot| slot.owner.is_some())
+}
+
 fn instances(plan: &Plan) -> bool {
     *plan
         .facts
@@ -1239,6 +1247,7 @@ pub(crate) fn scope_runtime(plan: &Plan, instances: &str, slots: Option<usize>) 
     let scopes = select(
         &source.concat(),
         &[
+            ("roots", capture_roots(plan)),
             ("prior", facts.range_prior.get()),
             ("shaped", crate::shapes::shared(plan)),
             ("narrow", facts.member_version.get()),

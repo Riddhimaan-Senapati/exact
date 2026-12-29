@@ -516,6 +516,13 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 definition.push_str(&format!("return $derive('{id}|'+k,{},$run=>", d.unsettled));
                 body = format!("$run(()=>{body}))");
             } else {
+                // During a synchronous capture the root inputs cannot change. The first
+                // read registers its dependencies in this scope. Child scopes start empty.
+                if settled_root(plan, id as usize) && crate::bindings::capture_roots(plan) {
+                    definition.push_str(&format!(
+                        "if(routeSeen.reading&&routeSeen.entries?.has('d|{id}|'))return deriveCache.get('{id}|').value;"
+                    ));
+                }
                 definition.push_str("return ");
             }
             definition.push_str(&format!("derived({id},k,{deps},()=>{body});"));

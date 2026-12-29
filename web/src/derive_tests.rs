@@ -806,3 +806,54 @@ try {{
         runtime(false, false, false)
     ));
 }
+
+#[test]
+fn each_capture_reads_a_shared_root_once() {
+    let compiled = contract::compile(
+        r#"component App:
+  state n = 1
+  derive next = n + 1
+  action increment:
+    n = n + 1
+  view:
+    column:
+      for row in [1, 2] key=row:
+        Entry(seed=next + row)
+component Entry(seed: number):
+  state saved = seed
+  view:
+    text saved.toString()
+"#,
+    )
+    .unwrap();
+    let mut plan = Plan::new(&compiled);
+    plan.facts.release_single_session = true;
+    plan.facts.binding_graph.set(true);
+    plan.facts.derive_cache.set(true);
+    let read = call(&plan, 0, &Scope::default()).unwrap();
+    let script = format!(
+        r#"{}{}{}
+let s0=1, visits=0;
+const pull=derived;
+derived=(...args)=>{{visits++;return pull(...args)}};
+const read=()=>{read};
+scopeCapture('row',()=>{{
+  if(read()!==2||read()!==2||visits!==1)throw Error('repeat');
+  scopeCapture('child',read);
+  if(read()!==2||visits!==2)throw Error('nested');
+}});
+s0=2;
+if(scopeCapture('row',read).value!==3||visits!==3)throw Error('stale');
+if(read()!==3)throw Error('outside');
+s0=4;
+if(read()!==5)throw Error('write');
+scopeRetire(null,routeSeen);
+scopeRetire(routeSeen,null);
+if(deriveCache.size)throw Error('leaked');
+"#,
+        crate::bindings::scope_runtime(&plan, "", None),
+        runtime(true, false, false),
+        prelude(&plan)
+    );
+    crate::tests::run_js(&script);
+}
