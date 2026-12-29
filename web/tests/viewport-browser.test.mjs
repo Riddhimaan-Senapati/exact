@@ -467,7 +467,7 @@ test('initial ranges move zero rows and keep focus and unkeyed host children',as
 test('moving adopted rows or collecting unkeyed children fails the same focus acceptance',async()=>{
  for(const seed of [
   s=>once(s,"parent.insertBefore(end,last?last.nextSibling:cursor);","parent.insertBefore(end,first||cursor);"),
-  s=>once(s,"if(!node.dataset.k)continue;",""),
+  s=>once(s,"if(k)old.set(","old.set("),
  ])await refuses(s=>rowAdoptionAcceptance(s,true),seed);
 },60000);
 
