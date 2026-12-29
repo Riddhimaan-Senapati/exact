@@ -227,9 +227,20 @@ pub(crate) fn action_call(
             }
         }
 
-        // Use first occurrence order so the same pattern shares one body. No other
-        // generated name is a dollar and a digit, and a name this short rarely
-        // costs a handler without a twin any bytes.
+        // The action already declares temporaries for deferred writes. A parameter
+        // with the same name would use a computed value as the address to write.
+        let taken = scope
+            .symbol_names()
+            .chain(
+                scope
+                    .root_unresolved_references()
+                    .keys()
+                    .map(|n| n.as_str()),
+            )
+            .collect::<BTreeSet<_>>();
+        let mut names = (0..)
+            .map(|i| format!("${i}"))
+            .filter(|n| !taken.contains(n.as_str()));
         sites.sort_unstable();
         let mut args = params.clone();
         let mut slots = BTreeMap::new();
@@ -240,9 +251,8 @@ pub(crate) fn action_call(
             if slots.len() >= 8 && !slots.contains_key(value) {
                 continue;
             }
-            let at = slots.len();
             let name = slots.entry(value).or_insert_with(|| {
-                let name = format!("${at}");
+                let name = names.next().unwrap();
                 params.push(name.clone());
                 args.push(value.to_owned());
                 name

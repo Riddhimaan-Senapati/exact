@@ -6,6 +6,17 @@ use super::{
 use std::collections::{BTreeMap, BTreeSet};
 
 #[test]
+fn a_shared_action_keeps_write_addresses_distinct_from_values() {
+    let body = "var $0=routeLocal(3,k).value+1;routeWrite(3,k,$0);";
+    let source = format!("{body}/*{}*/", "x".repeat(HOIST_THRESHOLD_BYTES));
+    let (params, args, shared) = action_call(&source, &["k"]).unwrap();
+    assert_eq!(args, "k,3");
+    let slot = params.strip_prefix("k,").unwrap();
+    assert_ne!(slot, "$0");
+    assert!(shared.starts_with(&body.replace("(3,", &format!("({slot},"))));
+}
+
+#[test]
 fn seeded_nested_closure_above_4096_and_body_span_above_225_are_refused() {
     let pct = check_chunk_ratchets(
         10_000,
