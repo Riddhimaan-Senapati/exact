@@ -3,7 +3,8 @@ import ExactModules
 import UIKit
 
 final class ExactAppIconModule: ExactModule {
-  private let names = Bundle.main.object(forInfoDictionaryKey: "ExactAlternateIcons") as? [String] ?? []
+  private let names =
+    Bundle.main.object(forInfoDictionaryKey: "ExactAlternateIcons") as? [String] ?? []
 
   private func current() -> AppIcon {
     let app = UIApplication.shared
