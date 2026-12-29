@@ -84,3 +84,24 @@ fn a_popover_rect_needs_a_source_and_an_opening_command() {
         }
     }
 }
+
+#[test]
+fn popover_selection_requires_a_nonempty_editor_range() {
+    let call = r#"showPopover("reading", source="sentence", selectionStart=v, selectionEnd=8)"#;
+    assert_eq!(refusal("number = 2", call), None);
+    for bad in [
+        call.replace("selectionStart=v, ", ""),
+        call.replace(", selectionEnd=8", ""),
+        call.replace("=v", "=8"),
+        call.replace("=v", "=-1"),
+        call.replace("=v", "=2.5"),
+        call.replace("=v", "=true"),
+        call.replace("showPopover", "togglePopover"),
+    ] {
+        assert_eq!(
+            refusal("number = 2", &bad),
+            Some("type-popover-command"),
+            "{bad}"
+        );
+    }
+}

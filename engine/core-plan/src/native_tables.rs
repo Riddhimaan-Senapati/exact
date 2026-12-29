@@ -428,10 +428,14 @@ fn uikit_panel_has(plan: &Plan, placed: impl Fn(&BindingsRow) -> bool) -> bool {
     })
 }
 
+pub fn popover_range(plan: &Plan) -> bool {
+    crate::any_command(plan, |name, argc| name == "showPopover" && argc == 4)
+}
+
 pub fn popover_rect(plan: &Plan) -> bool {
     crate::code::any_instruction(plan, |ins| {
         ins.op == Opcode::Command
-            && ins.args[1] == 3
+            && matches!(ins.args[1], 3 | 4)
             && matches!(
                 plan.str(StrId(ins.args[0] as u32)),
                 "showPopover" | "togglePopover"
@@ -481,6 +485,7 @@ pub struct PanelCommand<'a> {
     pub target: &'a str,
     pub source: Option<&'a str>,
     pub opens: bool,
+    pub range: bool,
 }
 
 /// Collect literal modal targets for source checks or panel calls for UIKit admission.
@@ -521,7 +526,7 @@ pub fn panel_commands(
                     let opens = matches!(word(), "showPopover" | "togglePopover");
                     let (target, source) = match (opens, ins.args[1]) {
                         (true, 2) => (args[0]?, args[1]),
-                        (true, 3) => (args[0]?, Some(args[1]?)),
+                        (true, 3 | 4) => (args[0]?, Some(args[1]?)),
                         (false, 1) => (args[1]?, None),
                         _ => return None,
                     };
@@ -529,6 +534,7 @@ pub fn panel_commands(
                         target,
                         source,
                         opens,
+                        range: ins.args[1] == 4,
                     });
                 }
                 _ => {}

@@ -249,6 +249,10 @@ pub(super) fn plan_refusals(
     use exact_schema::{NodeType, PropId};
 
     let mut refusals = std::collections::BTreeMap::new();
+    if exact_core_plan::native_tables::popover_range(plan) {
+        let key = "command.showPopover";
+        refusals.insert(key.to_owned(), keyed(key, "AppKit cannot use selectionStart and selectionEnd on showPopover. Use source= alone."));
+    }
     let leaf = exact_core_plan::leaf_test(plan);
     let mut cache = Default::default();
     let mounts = std::cell::LazyCell::new(|| exact_core_plan::Mounts::new(plan, &mut cache));

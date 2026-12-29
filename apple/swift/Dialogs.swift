@@ -805,7 +805,7 @@ final class DialogHost: NSObject, UIPopoverPresentationControllerDelegate {
   ) {
     reconcilePresented()
     if let fromRect, stands(id), let host {
-      _ = pointAtRect(controllers[id], fromRect, in: host)
+      if !pointAtRect(controllers[id], fromRect, in: host), retiresAnchor(fromRect) { close(id) }
       return
     }
     let asSheet = fromQueue ? pendingShows[id]?.modal == true : modal
@@ -1400,3 +1400,5 @@ extension SessionView {
 ) -> Bool { false }
 
 @MainActor private func interruptPointer(_: some AnyObject) {}
+
+@MainActor @inline(__always) private func retiresAnchor(_: some Any) -> Bool { false }

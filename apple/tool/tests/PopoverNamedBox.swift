@@ -95,6 +95,33 @@
   host.addSubview(page)
   host.views[name] = page
   let pageTarget = host.snapshot!.nativeTarget(name)!.target
+  let sentence = UITextView(frame: CGRect(x: 160, y: 200, width: 180, height: 100))
+  sentence.font = .systemFont(ofSize: 24)
+  sentence.text = "😀漢字\n漢字\n3\n4\n5\n6\n7\n8"
+  host.addSubview(sentence)
+  host.views[name] = sentence
+  sentence.layoutIfNeeded()
+  let selection = [5.0, 7, -Double.infinity, 0].withUnsafeBufferPointer {
+    DialogHost.DialogRect($0.baseAddress)!
+  }
+  dialogs.show(2, animated: false, fromRect: rectOpener(pageTarget, selection))
+  guard let reading = dialogs.controllers[2], let arrow = reading.popoverPresentationController,
+    await require("reading panel", { reading.view.window === window && !dialogs.moving })
+  else { return }
+  let start = sentence.position(from: sentence.beginningOfDocument, offset: 5)!
+  let end = sentence.position(from: start, offset: 2)!
+  let second = sentence.firstRect(for: sentence.textRange(from: start, to: end)!)
+  check(arrow.sourceRect == sentence.convert(second, to: window), "second occurrence")
+  sentence.contentOffset.y = ceil(second.midY)
+  check(
+    arrow.sourceRect == sentence.convert(second.intersection(sentence.bounds), to: window),
+    "clipped selection")
+  sentence.contentOffset.y = second.maxY + 5
+  guard await require("selection retired", { !dialogs.stands(2) && !dialogs.moving }) else {
+    return
+  }
+  sentence.removeFromSuperview()
+  host.views[name] = page
   let word = CGRect(x: 20, y: 32, width: 64, height: 18)
   for invalid in [
     CGRect.zero, word.offsetBy(dx: 600, dy: 0), CGRect(x: CGFloat.nan, y: 0, width: 1, height: 1),
