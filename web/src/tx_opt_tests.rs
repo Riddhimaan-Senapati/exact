@@ -1328,3 +1328,29 @@ fn routed_key_uses_the_current_row_and_the_parent_frame() {
          if(key([7,2],['', ['b',1]])!=='b/1/7/2')throw Error('row key');"
     ));
 }
+
+#[test]
+fn a_release_view_shares_listener_keys_across_buttons() {
+    let mut src = String::from(
+        r#"component App
+  state picked = ""
+  action pick(id: string)
+    picked = id
+  view
+    column
+      text picked
+"#,
+    );
+    for i in 0..32 {
+        src.push_str(&format!(
+            r#"      button press=pick("p{i}") focus=pick("f{i}")
+        text "Tile {i}"
+"#
+        ));
+    }
+    let page = crate::expr_tests::build(&src).unwrap();
+    for event in ["focus", "click"] {
+        let descriptor = format!(r#"["{event}","Listener","{event}:Listener"]"#);
+        assert_eq!(page.matches(&descriptor).count(), 1, "{event}");
+    }
+}

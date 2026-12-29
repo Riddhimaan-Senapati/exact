@@ -594,20 +594,31 @@ pub(crate) fn arguments(
 }
 
 pub(crate) fn event_field(kind: EventKind) -> String {
-    attached_field(admit_for(kind, true).expect("admission checked the event row"))
+    let row = admit_for(kind, true).expect("admission checked the event row");
+    attached_field(row, None)
 }
 
 /// The field of a handler on this element, which can decide how the event is heard.
-pub(crate) fn node_field(plan: &Plan, id: NodesId, kind: EventKind) -> String {
+pub(crate) fn node_field(
+    plan: &Plan,
+    id: NodesId,
+    kind: EventKind,
+    view: Option<&mut crate::shapes::ViewFunctions>,
+) -> String {
     let row = admit_for(kind, true).expect("admission checked the event row");
-    attached_field(on_node(plan, id, kind, row).unwrap_or(row))
+    attached_field(on_node(plan, id, kind, row).unwrap_or(row), view)
 }
 
-fn attached_field(row: Lowered) -> String {
-    format!(
-        ",event:{}",
-        serde_json::json!([row.dom, format!("{:?}", row.attachment)])
-    )
+fn attached_field(row: Lowered, view: Option<&mut crate::shapes::ViewFunctions>) -> String {
+    let dom = row.dom;
+    let kind = format!("{:?}", row.attachment);
+    let event = match view {
+        Some(view) => {
+            view.literal(&serde_json::json!([dom, kind, format!("{dom}:{kind}")]).to_string())
+        }
+        None => serde_json::json!([dom, kind]).to_string(),
+    };
+    format!(",event:{event}")
 }
 #[path = "drops.rs"]
 pub(crate) mod drops;
@@ -867,7 +878,7 @@ fn runtime_for(
         "if(n._control&&row.event[0]==='input')return;",
     );
     out.push_str(if multi {
-        "const id=row.event.join(':');(n._events??={})[id]=row.press;"
+        "const id=row.event[2]??row.event.join(':');(n._events??={})[id]=row.press;"
     } else {
         "n._eventRun=row.press;"
     });
@@ -975,7 +986,7 @@ fn runtime_for(
     const MODULE_EVENTS: &[EventKind] = &[
         Press, Change, Hover, Focus, Blur, Key, Submit, Load, Message,
     ];
-    out.push_if(hooks.native_views && kinds.iter().any(|kind| MODULE_EVENTS.contains(kind)), "const mv=row.press.moduleEvent?'exact:event:'+row.press.moduleEvent:{click:'press',change:'change',pointerenter:'hover',focus:'focus',blur:'blur',keydown:'key',submit:'submit',load:'load',message:'message'}[row.event[0]];if(mv)(n._modEvents??={})[mv]=row.press;");
+    out.push_if(hooks.native_views && kinds.iter().any(|kind| MODULE_EVENTS.contains(kind)), "if(n._modSpec){const mv=row.press.moduleEvent?'exact:event:'+row.press.moduleEvent:{click:'press',change:'change',pointerenter:'hover',focus:'focus',blur:'blur',keydown:'key',submit:'submit',load:'load',message:'message'}[row.event[0]];if(mv)(n._modEvents??={})[mv]=row.press;}");
     if hooks.text_input && controls == Some(true) {
         out.push_str(&format!("{attach}const run=e=>{guard}{dispatch};"));
     } else {

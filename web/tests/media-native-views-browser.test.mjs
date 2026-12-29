@@ -190,7 +190,7 @@ component App
         button press=toggleShown testId="toggle"
           text "Toggle"
       text \`loads:\${loads}|msg:\${msg}|zoom:\${zoom}\` testId="state"
-      button "Inspect" press=inspect testId="inspect"
+      button "Inspect" press=inspect focus=onMsg("inspect") testId="inspect"
       text (failed(info) ? "Refused" : platform) testId="platform"
       demo-map city="ny" level=10 width=120 height=60 testId="preview"
       if shown
@@ -876,6 +876,9 @@ test('web app-owned native view mounts, updates props, emits events, destroys cl
   expect(afterUnmount.visits[1]).toBe(afterUnmount.visits[0]);
   expect(afterUnmount.state).toBe('loads:1|msg:pin:sf@11|zoom:11');
   expect(afterUnmount.log.map((e) => e[0])).toEqual(['create', 'create', 'setProps', 'destroy']);
+  await evaluate(`document.querySelector('[data-testid="inspect"]').focus()`);
+  expect(await evaluate(`document.querySelector('[data-testid="state"]').textContent`)).toContain('msg:inspect|');
+  expect(await evaluate(`'_modEvents' in document.querySelector('[data-testid="inspect"]')`)).toBe(false);
 }, 60000);
 
 test('metro overlays update beneath a retained price button', async () => {
