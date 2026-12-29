@@ -1,6 +1,75 @@
 use super::*;
 
 #[test]
+fn an_oversized_child_can_share_its_column_with_a_lifted_sibling() {
+    for (margin, x, y) in [(-110, 0, -10), (-25, 300, 0)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(2, Some(50.), ColumnFill::Auto));
+        let parent = tree.insert(Some(root), block(None));
+        let mut child = block(Some(100.));
+        child.size_containment_mut();
+        let whole = tree.insert(Some(parent), child);
+        let mut lifted = block(Some(45.));
+        lifted.margin[0] = LengthValue::Px(margin as f32);
+        let sibling = tree.insert(Some(root), lifted);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        assert_eq!(geometry(&job, id, whole), [(0, 0, 0, 300 * 64, 100 * 64)]);
+        assert_eq!(
+            geometry(&job, id, sibling),
+            [(0, x * 64, y * 64, 300 * 64, 45 * 64)]
+        );
+    }
+}
+
+#[test]
+fn lifted_siblings_wait_for_the_last_piece_of_an_avoided_block() {
+    for contained in [false, true] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(2, Some(50.), ColumnFill::Auto));
+        let mut first = block((!contained).then_some(100.));
+        first.padding[2] = LengthValue::Px(10.);
+        first.column_style_mut().avoid_inside = true;
+        first.column_style_mut().breaks[1] = ColumnBreak::Avoid;
+        let parent = tree.insert(Some(root), first);
+        if contained {
+            let mut child = block(Some(100.));
+            child.size_containment_mut();
+            tree.insert(Some(parent), child);
+        }
+        let mut lifted = block(Some(45.));
+        lifted.margin[0] = LengthValue::Px(-110.);
+        let a = tree.insert(Some(root), lifted);
+        let b = tree.insert(Some(root), block(Some(45.)));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let row = job.arena().get(id);
+        let pieces: Vec<_> = row
+            .children
+            .iter()
+            .filter_map(|c| {
+                let f = job.arena().get(c.fragment);
+                (f.node == parent).then_some((f.size.height.to_f64(), f.padding.bottom.to_f64()))
+            })
+            .collect();
+        if contained {
+            assert_eq!(pieces, [(100., 0.), (10., 10.)]);
+        } else {
+            assert_eq!(pieces, [(50., 0.), (50., 0.), (10., 10.)]);
+        }
+        let x = if contained { 300 } else { 600 };
+        assert_eq!(
+            geometry(&job, id, a),
+            [(0, x * 64, -100 * 64, 300 * 64, 45 * 64)]
+        );
+        assert_eq!(
+            geometry(&job, id, b),
+            [(0, x * 64, -55 * 64, 300 * 64, 45 * 64)]
+        );
+    }
+}
+
+#[test]
 fn a_float_that_fits_stays_whole_beside_a_sibling_break() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, container(2, Some(100.), ColumnFill::Auto));

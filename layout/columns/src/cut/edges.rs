@@ -1,5 +1,68 @@
 use super::*;
 
+/// Only the end decoration can break away from a single indivisible
+/// child that fills its block from the column start.
+pub(super) fn indivisible_contents(ctx: &StepContext<'_>, frag: &Fragment) -> bool {
+    if frag.children.len() != 1
+        || frag.lines.is_some()
+        || ctx.tree.style(frag.node).display != Display::Block
+    {
+        return false;
+    }
+    let c = frag.children.get(0).unwrap();
+    let child = ctx.arena.borrow(c.fragment);
+    c.offset.y == Z
+        && child.size.height + frag.padding.bottom + frag.border.bottom == frag.size.height
+        && in_flow(ctx, c.fragment)
+        && monolithic(ctx.tree, child.node)
+}
+
+impl Cutter<'_, '_> {
+    /// Overflow of a whole box at the column start leaves room for
+    /// siblings that a negative margin lifts into the same column.
+    pub(super) fn fit_end(&self, frag: &Fragment, top: U) -> U {
+        let end = bottom(frag, top);
+        if top == self.start
+            && end > self.end
+            && frag.padding.bottom == Z
+            && frag.border.bottom == Z
+            && indivisible_contents(self.ctx, frag)
+        {
+            self.end
+        } else {
+            end
+        }
+    }
+
+    pub(super) fn block_end(&mut self, frag: &Fragment, top: U, content_end: U, avoid: bool) {
+        if let Some(band) = self.band.filter(|b| b.node == frag.node) {
+            if let Some(pos) = band.split {
+                self.push_division(frag.node, pos, avoid);
+            }
+            return;
+        }
+        let floor = (top + frag.border.top + frag.padding.top).max(self.start);
+        if frag.node == self.ctx.node || floor >= self.end {
+            return;
+        }
+        let end = bottom(frag, top);
+        let ceiling = end - frag.border.bottom - frag.padding.bottom;
+        if content_end <= self.end && self.end < ceiling {
+            self.push_division(frag.node, self.end, avoid);
+        } else if end > ceiling
+            && self.candidates.is_empty()
+            && (self.end == ceiling && content_end <= self.end
+                || top == self.start
+                    && content_end > self.end
+                    && indivisible_contents(self.ctx, frag))
+        {
+            // Leave the end decoration for the next piece only when no
+            // earlier break can keep it with the rest of the block.
+            self.push_division(frag.node, ceiling, avoid);
+        }
+    }
+}
+
 pub(super) fn end_margin(
     ctx: &StepContext<'_>,
     frag: &Fragment,

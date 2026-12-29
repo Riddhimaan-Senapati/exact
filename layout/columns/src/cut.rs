@@ -278,10 +278,16 @@ impl<'a, 'b> Cutter<'a, 'b> {
         if candidate.pos <= self.start && !advances {
             return;
         }
-        // The scan ends at the first perfect point whose content does not
-        // fit: no later point can be chosen, and balancing reads how much
-        // more room it needed.
-        if candidate.fit > self.end && candidate.appeal == PERFECT {
+        // When a block divides at the column end, a later sibling
+        // lifted above that end cannot displace the block's continuation.
+        // Keep the first point that does not fit for the shortage.
+        if candidate.fit > self.end
+            && (candidate.appeal == PERFECT
+                || self
+                    .candidates
+                    .last()
+                    .is_some_and(|b| b.at.ordinal == u32::MAX && b.fit >= self.end))
+        {
             self.done = true;
         }
         self.candidates.push(candidate);
@@ -397,26 +403,6 @@ impl<'a, 'b> Cutter<'a, 'b> {
         let result = self.scan_box(frag, top, avoid, attached);
         self.depth -= 1;
         result
-    }
-
-    fn block_end(&mut self, frag: &Fragment, top: U, content_end: U, avoid: bool) {
-        if let Some(band) = self.band.filter(|b| b.node == frag.node) {
-            if let Some(pos) = band.split {
-                self.push_division(frag.node, pos, avoid);
-            }
-            return;
-        }
-        // The column's end inside the box's own block size and past its
-        // last child: the box divides there.
-        let floor = (top + frag.border.top + frag.padding.top).max(self.start);
-        let ceiling = bottom(frag, top) - frag.border.bottom - frag.padding.bottom;
-        if self.end >= content_end
-            && floor < self.end
-            && self.end < ceiling
-            && frag.node != self.ctx.node
-        {
-            self.push_division(frag.node, self.end, avoid);
-        }
     }
 
     fn scan_box(
@@ -709,7 +695,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 self.started |= self
                     .after
                     .is_some_and(|at| at.owner == child.node && at.ordinal == u32::MAX);
-                previous = Some((c.fragment, child_bottom, self.started));
+                previous = Some((c.fragment, self.fit_end(&child, child_top), self.started));
             } else if let Some(p) = &mut previous {
                 // A forced break before the float is offered once; the next
                 // boundary is after the float.
@@ -858,7 +844,6 @@ impl Pieces<'_, '_> {
         {
             return Ok(None);
         }
-        let float = style.float != FloatSide::None;
         let bottom = bottom(&frag, top);
         // The unbroken containing block has already resolved the child's
         // insets. A fragment of that block carries the part of the child in
@@ -996,8 +981,7 @@ impl Pieces<'_, '_> {
         // A box the chosen break is inside has content after it, whatever
         // its own block size.
         let continues = holds_break
-            || (!(stop.is_some() && !absolute && (self.stop_forced || float))
-                && self.stop.is_some_and(|end| bottom > end));
+            || ((stop.is_none() || absolute) && self.stop.is_some_and(|end| bottom > end));
         let open = self
             .open
             .iter()
@@ -1025,6 +1009,7 @@ impl Pieces<'_, '_> {
             }
             if !continues
                 && self.band.is_none_or(|b| b.node != frag.node)
+                && !(top == self.start && edges::indivisible_contents(self.ctx, &frag))
                 && !whole
                 && style.display == Display::Block
                 && frag.children.iter().enumerate().any(|(i, c)| {
@@ -1365,7 +1350,7 @@ pub fn column_in(
             let child = ctx.arena.borrow(c.fragment);
             let style = ctx.tree.style(child.node);
             (!positioned(style) && (i >= first || style.float != FloatSide::None))
-                .then(|| bottom(&child, c.offset.y))
+                .then(|| cutter.fit_end(&child, c.offset.y))
         })
         .max()
         .unwrap_or(start)
