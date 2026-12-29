@@ -75,6 +75,12 @@ fn unused_tab(plan: &Plan, scope: &Scope, visit: RegionsId) -> bool {
         && !plan.derives.iter().any(|derive| inherited(derive.owner))
 }
 
+// Ordinary keyed lists already visit rows in order. Windowed lists can
+// revisit a row by key, so keep the index with its value there.
+fn direct_index(plan: &Plan, scope: &Scope, windowed: bool) -> bool {
+    scope.flat && !windowed && !plan.facts.development && scope.uses_route_frames(plan)
+}
+
 #[allow(clippy::too_many_arguments, reason = "Grouping adds a one-use type.")]
 pub(super) fn emit(
     plan: &Plan,
@@ -165,7 +171,13 @@ pub(super) fn emit(
                 } else {
                     capture(plan, scope)
                 };
-            let pattern = index.map_or_else(|| item.into(), |i| format!("[{item},{i}]"));
+            let (pattern, position) = match index {
+                Some(i) if direct_index(plan, scope, lazy.is_some()) => {
+                    (item.into(), format!(",{i}"))
+                }
+                Some(i) => (format!("[{item},{i}]"), String::new()),
+                None => (item.into(), String::new()),
+            };
             let layout = match (joined, env.as_slice()) {
                 (true, [_, _]) => ",[a,b]".into(),
                 (true, _) => ",a".into(),
@@ -212,7 +224,7 @@ pub(super) fn emit(
                     "",
                 );
                 census.view_functions.declare(
-                    &format!("{pattern},[k{layout}]"),
+                    &format!("{pattern},[k{layout}]{position}"),
                     &format!("{key_frames}return {key_expr}"),
                 )
             };
@@ -248,7 +260,7 @@ pub(super) fn emit(
             let arm = arm.as_deref().unwrap_or("[]");
             let mut row_function = |value: &str| {
                 census.view_functions.declare(
-                    &format!("{pattern},key,[parentKey{layout}]"),
+                    &format!("{pattern},key,[parentKey{layout}]{position}"),
                     &format!("const k={instance};{frames}return {value}"),
                 )
             };
@@ -433,7 +445,11 @@ pub(super) fn regions(
             }
         };
         let (subject, row) = match &index {
-            Some(x) if region.kind == RegionKind::Each && page.is_none() => {
+            Some(x)
+                if region.kind == RegionKind::Each
+                    && page.is_none()
+                    && !direct_index(plan, scope, lazy_window.is_some()) =>
+            {
                 (format!("{subject}.map((v,i)=>[v,i])"), format!("[{v},{x}]"))
             }
             _ => (subject, v.clone()),
