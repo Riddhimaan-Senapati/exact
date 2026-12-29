@@ -560,7 +560,7 @@ entry = ["base"]
 base = []
 trial = []
 [workspace]
-members = ["."]
+members = [".", "neste[d]"]
 [package]
 name = "p"
 edition = "2021"
@@ -609,6 +609,7 @@ edition = "2021"
             ["scheduled", "suite::actual", "scheduled", "optional"]
         );
         let workspace = crate::checks::Workspace::read(&dir).unwrap();
+        workspace.resolve("cargo test -p q belongs_to_q").unwrap();
         let check = |args: &str| workspace.resolve(&format!("cargo test -p p {args}"));
         assert!(check("--all-features --example alt shadowed").is_err());
         assert!(check("--all-features actual").is_err());

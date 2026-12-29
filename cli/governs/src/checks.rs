@@ -65,18 +65,35 @@ fn split_eq(word: &str) -> (&str, Option<&str>) {
 impl Workspace {
     /// Reads the members of the root `Cargo.toml`.
     pub fn read(root: &Path) -> Result<Workspace, String> {
-        let m = discover::manifest(root)?;
-        let members = m
-            .get("workspace")
-            .and_then(|w| w.get("members")?.as_array())
-            .ok_or("the root Cargo.toml lists no workspace members")?;
-        let mut packages = BTreeMap::new();
-        for member in members.iter().filter_map(|m| m.as_str()) {
-            let dir = root.join(member);
-            let name =
-                package_name(&dir).ok_or(format!("member `{member}` has no package name"))?;
-            packages.insert(name, dir);
+        // Cargo expands member patterns and applies the workspace exclusions.
+        #[derive(serde::Deserialize)]
+        struct Member {
+            name: String,
+            manifest_path: PathBuf,
         }
+        #[derive(serde::Deserialize)]
+        struct Metadata {
+            packages: Vec<Member>,
+        }
+        let output = std::process::Command::new(env!("CARGO"))
+            .current_dir(root)
+            .args(["metadata", "--format-version=1", "--no-deps", "--offline"])
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+        }
+        let metadata: Metadata =
+            serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
+        let packages = metadata
+            .packages
+            .into_iter()
+            .map(|member| {
+                let mut dir = member.manifest_path;
+                dir.pop();
+                (member.name, dir)
+            })
+            .collect();
         Ok(Workspace {
             root: root.to_path_buf(),
             packages,
