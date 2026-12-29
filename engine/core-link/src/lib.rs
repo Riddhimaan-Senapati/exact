@@ -49,12 +49,12 @@ mod native;
 pub use native::{
     admit_appkit, admit_appkit_with_sites, admit_ios, admit_ios_account, admit_ios_product,
     admit_ios_with_sites, android_presenter_refusals, android_target, app_clipboard_writer,
-    check_android_commands, check_android_source_plan, clipboard_writer, each_uikit_style, emit,
-    emit_android, emit_appkit, emit_appkit_development, emit_apple_product, emit_apple_with_sites,
-    emit_images, emit_images_tier2, emit_module_development, emit_native, emit_native_with_colours,
-    emit_tier2, emit_uikit, emit_uikit_development, enable_plan_updates, length_refusals,
-    linked_styles, paint_refusal, refused_filter, uikit_filter_repair, uikit_paint_repair,
-    unlinked_uikit_paint, AppkitGaps, IosArchive, PaintGap, PresenterRefusal,
+    app_manifest, check_android_commands, check_android_source_plan, clipboard_writer,
+    each_uikit_style, emit, emit_android, emit_appkit, emit_appkit_development, emit_apple_product,
+    emit_apple_with_sites, emit_images, emit_images_tier2, emit_module_development, emit_native,
+    emit_native_with_colours, emit_tier2, emit_uikit, emit_uikit_development, enable_plan_updates,
+    length_refusals, linked_styles, paint_refusal, refused_filter, uikit_filter_repair,
+    uikit_paint_repair, unlinked_uikit_paint, AppkitGaps, IosArchive, PaintGap, PresenterRefusal,
     PresenterRefusal as AndroidPresenterRefusal, ProductGaps, ANDROID_FILTER_REPAIR,
     ANDROID_STYLES, COMPOSITION_START_REPAIR, COMPUTED, FILTER_VALUE, MOTION_REPAIR,
     MOTION_THEN_REPAIR, UIKIT_FILTER_REPAIR, UIKIT_PAINT_REPAIR,
@@ -339,7 +339,7 @@ fn link_product<const EMIT: bool>(
         );
     }
     native::require_presenters(p, native_target)?;
-    let any = reach != Reach::Plan;
+    let any = matches!(reach, Reach::Expressions | Reach::Development);
     let session =
         reach == Reach::Expressions || exact_core_plan::needs_session(p, used, base_links.opcodes);
     let mut out = native::body_links(p, session, any)?;
@@ -802,7 +802,7 @@ fn link_product<const EMIT: bool>(
     );
     select(plan::ROOT_FONT, plan::sets_root_font(used));
     let mut decoder = native::decoder_link(p, property_mask, reach);
-    if reach == Reach::Expressions {
+    if matches!(reach, Reach::Expressions | Reach::Updates) {
         let own = exact_core_plan::kinds(p, used).join(" ");
         write!(decoder, "{}{own:?})", exact_plan::code_links::KINDS).unwrap();
     }

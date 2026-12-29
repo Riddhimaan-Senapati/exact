@@ -158,6 +158,8 @@ enum WorkerSignal {
     Page {
         focused: bool,
         hidden: bool,
+        #[cfg(not(exact_core_product))]
+        stop_sequence: bool,
     },
     #[cfg(all(exact_host_appkit, exact_native))]
     Shortcut(Target, ShownIdentity, u64),
@@ -194,7 +196,9 @@ struct WorkerCore {
     recovery: mac::Recovery,
     #[cfg(any(exact_host_appkit, test))]
     last_frame: Option<Arc<mac::Frame>>,
-    deadline_changed: bool,
+    #[cfg(any(exact_sounds, not(exact_core_product)))]
+    voices: exact_apple_session::sounds::Voices,
+    wake_pending: bool,
     #[cfg(exact_mac_modules)]
     modules: modules::Publisher,
     live_scroll_nodes: Vec<u32>,
@@ -269,7 +273,7 @@ impl WorkerCore {
             self.loaded.engine.shown_identity()
         };
         #[cfg(any(exact_sounds, not(exact_core_product)))]
-        self.refresh_sounds();
+        let ops = self.loaded.engine.take_sounds(&mut self.voices);
         let armed = self.loaded.engine.armed_deadline();
         let kept = self.loaded.take_kept();
         let mut m = self.meta.0.lock().unwrap();
@@ -277,6 +281,12 @@ impl WorkerCore {
         {
             let burst = std::mem::take(&mut self.burst);
             m.idle_relief.activity(&self.meta, burst);
+        }
+        #[cfg(any(exact_sounds, not(exact_core_product)))]
+        if !m.closed && !ops.is_empty() {
+            m.sounds.origin = self.clock.lock().unwrap().host_origin.unwrap_or(0.);
+            m.sounds.ops.extend(ops);
+            self.wake_pending = true;
         }
         // Earlier turns may still report a timer already in the worker queue.
         let armed = armed.filter(|a| {
@@ -292,7 +302,7 @@ impl WorkerCore {
         // A receipt or a return to the app may move a timer without publishing another scene.
         // Advancing the clock alone leaves the existing host wake valid.
         let key = |a: ArmedDeadline| (a.construction, a.owner, a.time.at_ms, a.time.tolerance_ms);
-        self.deadline_changed |= m.armed_deadline.map(key) != armed.map(key);
+        self.wake_pending |= m.armed_deadline.map(key) != armed.map(key);
         m.armed_deadline = armed;
         if let Some(bytes) = kept {
             m.kept_bytes = Some(bytes);
@@ -346,15 +356,14 @@ impl WorkerCore {
                     Err(_) => Verdict::CommitRefused,
                 },
                 #[cfg(any(exact_page, test))]
-                Some(WorkerSignal::Page { focused, hidden }) => {
+                Some(WorkerSignal::Page {
+                    focused,
+                    hidden,
                     #[cfg(not(exact_core_product))]
-                    self.meta
-                        .0
-                        .lock()
-                        .unwrap()
-                        .sounds
-                        .voices
-                        .set_sequence_hidden(hidden);
+                    stop_sequence,
+                }) => {
+                    #[cfg(not(exact_core_product))]
+                    self.voices.set_sequence_hidden(stop_sequence);
                     let engine = &mut self.loaded.engine;
                     match engine.set_window_visibility(focused, hidden) {
                         Ok(true) => self.run(),
@@ -484,11 +493,11 @@ impl Engine for WorkerCore {
     fn run(&mut self) -> Verdict {
         self.apply_pending_fixtures();
         self.advance_loader_clock();
-        let v = self.loaded.run();
+        let (v, _input) = crate::captured::run_posted(&mut self.loaded.engine, Engine::run);
         #[cfg(exact_mac_modules)]
-        self.modules.committed(v);
+        self.modules.committed(_input);
         #[cfg(all(exact_host_appkit, exact_native))]
-        self.finish_window_input(v);
+        self.finish_window_input(_input);
         self.settle_and_forget();
         v
     }
@@ -775,7 +784,9 @@ impl WorkerSession {
                     recovery: mac::Recovery::Ready,
                     #[cfg(any(exact_host_appkit, test))]
                     last_frame: None,
-                    deadline_changed: false,
+                    #[cfg(any(exact_sounds, not(exact_core_product)))]
+                    voices: Default::default(),
+                    wake_pending: false,
                     #[cfg(exact_mac_modules)]
                     modules: modules::Publisher::default(),
                     live_scroll_nodes: Vec::new(),
@@ -1206,6 +1217,18 @@ pub unsafe extern "C" fn exact_worker_run_shown(_raw: *mut c_void, ran: *mut boo
         *ran = false;
     }
     true
+}
+
+/// # Safety
+/// Both outputs are disjoint and writable. Delivery happens on the worker.
+#[no_mangle]
+pub unsafe extern "C" fn exact_worker_run_shown_with_delivery(
+    raw: *mut c_void,
+    ran: *mut bool,
+    delivered: *mut bool,
+) -> bool {
+    *delivered = false;
+    exact_worker_run_shown(raw, ran)
 }
 
 impl WorkerSession {

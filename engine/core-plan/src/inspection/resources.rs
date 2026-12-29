@@ -80,9 +80,7 @@ pub(super) fn inspect<const SELECT: u32>(
             && links
                 .native
                 .is_some_and(|t| t.preview && t.sequence_observer)
-            && (matches!(src, "exactTransport" | "exactMIDI")
-                || p.module_named(src)
-                    .is_some_and(|m| host_facts::alarm_operation(p, m)))
+            && matches!(src, "exactTransport" | "exactMIDI")
         {
             missing_resource("resources.host-fact-fields");
         }

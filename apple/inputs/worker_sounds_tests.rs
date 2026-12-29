@@ -211,6 +211,16 @@ fn metronome_refills_without_a_frame_and_stays_stopped_after_background() {
         };
         let running = press(&first, 0);
         assert_eq!(take(), [(0, 1, 50_000.), (0, 2, 50_500.)]);
+        // UIKit allows playback while the page itself remains hidden.
+        (*session.cast::<WorkerSession>())
+            .queue_signal(WorkerSignal::Page {
+                focused: false,
+                hidden: true,
+                stop_sequence: false,
+            })
+            .unwrap();
+        settle();
+        assert!(take().is_empty());
         for i in 1..=3 {
             let (at, arm) = due().unwrap();
             assert_eq!(at, 50_000. + i as f64 * 500.);
@@ -222,6 +232,8 @@ fn metronome_refills_without_a_frame_and_stays_stopped_after_background() {
             assert!(exact_worker_take(session).is_null());
             assert_eq!(take(), [(0, 2 + i, at + 500.)]);
         }
+        assert_eq!(exact_worker_window_visibility(session, true, false), 0);
+        settle();
         NOW.store(51_750, Ordering::Relaxed);
         let faster = press(&running, 1);
         let edits = take();

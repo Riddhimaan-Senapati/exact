@@ -7,6 +7,8 @@ use exact_plan::{Plan, Value};
 mod segment;
 #[cfg(not(any(exact_core_no_std, exact_core_product)))]
 mod sequence;
+#[cfg(exact_engine_development)]
+pub(crate) use sequence::STALLED;
 
 #[derive(Debug, PartialEq)]
 pub enum Op {
@@ -37,7 +39,7 @@ pub enum Op {
 #[derive(Clone, Default)]
 pub struct Voices {
     #[cfg(exact_engine_development)]
-    pub(crate) impacts: Option<Vec<(u64, &'static str)>>,
+    pub(crate) notes: Option<Notes>,
     next: u64,
     voices: Vec<Voice>,
     #[cfg(not(any(exact_core_no_std, exact_core_product)))]
@@ -45,6 +47,17 @@ pub struct Voices {
     /// Whether the app is in the background.
     #[cfg(not(any(exact_core_no_std, exact_core_product)))]
     hidden: bool,
+}
+
+/// What a recorder needs to know of the latest operations and a player does not.
+#[cfg(exact_engine_development)]
+#[derive(Clone, Default)]
+pub(crate) struct Notes {
+    pub(crate) impacts: Vec<(u64, &'static str)>,
+    /// Voices that an edit of the sequence retracted.
+    pub(crate) edited: Vec<u64>,
+    /// Voices that a later one of their group cut, and when.
+    pub(crate) cut: Vec<(u64, f64)>,
 }
 
 #[derive(Clone)]
@@ -306,6 +319,10 @@ impl Voices {
             if same(w) && w.start <= at && at < w.cut {
                 w.cut = at;
                 ops.push(Op::End { id: w.id, at });
+                #[cfg(exact_engine_development)]
+                if let Some(notes) = &mut self.notes {
+                    notes.cut.push((w.id, at));
+                }
                 return w.start < at;
             }
             true
@@ -322,6 +339,10 @@ impl Voices {
         });
         if cut.is_finite() {
             ops.push(Op::End { id, at: cut });
+            #[cfg(exact_engine_development)]
+            if let Some(notes) = &mut self.notes {
+                notes.cut.push((id, cut));
+            }
         }
         self.voices.push(v);
     }
