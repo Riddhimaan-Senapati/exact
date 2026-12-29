@@ -207,3 +207,25 @@ fn record_lists_keep_optional_numbers_and_bounded_enums_strict() {
         assert!(!bad.conforms(&plan, rows));
     }
 }
+
+#[test]
+fn wide_rows_check_every_field_in_the_last_group() {
+    let mut b = PlanBuilder::new(1, 1);
+    let text = b.primitive(TypeKind::String);
+    let state = b.string_enum(&["new".into(), "used".into()]);
+    let names: Vec<_> = (0..34).map(|i| format!("label{i}")).collect();
+    let mut fields: Vec<_> = names.iter().map(|s| (s.as_str(), text)).collect();
+    fields[33].1 = state;
+    let row = b.record("Product", &fields);
+    let list = b.list(row);
+    let p = b.finish().unwrap();
+    let page = |last: &str| {
+        let mut values = vec![Value::str("label"); 34];
+        values[33] = Value::str("new");
+        let first = Value::record(values.clone());
+        values[33] = Value::str(last);
+        Value::list(vec![first, Value::record(values)])
+    };
+    assert!(page("used").conforms(&p, list));
+    assert!(!page("old").typed(&p, list));
+}
