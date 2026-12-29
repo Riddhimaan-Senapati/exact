@@ -153,10 +153,9 @@ pub(crate) fn wire_mount(hooks: &mut crate::control_emission::RowHooks) {
         .push_str("if(row.scrollFrame!==undefined)routeScrollFrames.set(node,row.scrollFrame);");
 }
 
-// Capture every shown pane. A fresh reset skips panes kept as lists.
-// Task placement leaves the frame epoch and retry state alone. Each pass captures
-// the covered pane before it places or queues the reset. The frame pass
-// keeps the pane selected by the accepted turn.
+// Capture every shown pane, including lists that a fresh reset will skip.
+// Both passes capture the covered pane before placing or queuing the reset.
+// The task preserves the frame epoch and retries. The frame keeps the pane the turn chose.
 // If a task fails midway, undo its writes immediately, even on smooth scrollers.
 // CSS can see a resize before the published media-query object does.
 // A fresh visit uses bound offsets to avoid a spurious scrollend at zero.
