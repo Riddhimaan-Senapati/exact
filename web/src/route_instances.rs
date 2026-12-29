@@ -96,11 +96,7 @@ pub(crate) fn instances(
             "local.value=value;$bv[slot]++;",
             "local.value=value;local.version=++$bv[slot];",
         )?;
-        head.push_str("function $lv(slot,key){");
-        if own {
-            head.push_str("if(routeOwn[slot]!==undefined)return $bv[slot];");
-        }
-        head.push_str("return $bv[slot]&&(routeLocals.get('['+slot+','+key+']')?.version||0);}");
+        head.push_str("function $lv(slot,key){return $bv[slot]&&(routeLocals.get('['+slot+','+key+']')?.version||0);}");
     }
     if graph {
         runtime = crate::bindings::scope_runtime(plan, &runtime, snapshot.then_some(reached.len()));

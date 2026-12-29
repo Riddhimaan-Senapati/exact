@@ -828,6 +828,11 @@ fn visit_inputs(
     {
         plan.repeat_regions(item.arm)
             .next()
+            // History entries can restore state without an ordinary local write.
+            .filter(|&row| {
+                plan.presenting_stack(row).is_none()
+                    && crate::route_scroll::entry_tabs(plan, row).is_none()
+            })
             .map_or(Version::Full, Version::Row)
     } else {
         Version::Full
