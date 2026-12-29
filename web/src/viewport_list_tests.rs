@@ -150,6 +150,10 @@ fn retained_list_journals_restore_reused_versions_and_nested_publications() {
     let check = r#"
 const assert=Object.assign(value=>{if(!value)throw Error('cache assertion');},{equal:(actual,expected)=>{if(!Object.is(actual,expected))throw Error('cache assertion '+actual+' != '+expected);}});let version=0,value=0,calls=0;
 const read=id=>viewportList(id,'k',[version],()=>({value,calls:++calls}));read(0);read(1);
+let reads=0;
+const inputs=Object.defineProperty([],0,{get(){reads++;return version;}});
+assert.equal(viewportList(0,'k',inputs).value,0);
+assert.equal(reads,1);
 viewportBegin();version=1;value=1;read(0);viewportBegin();read(1);viewportEnd();
 viewportRollback();cacheRefuse();version=0;value=0;viewportEnd();
 const before=calls;assert.equal(read(0).value,0);assert.equal(read(1).value,0);assert.equal(calls,before);
