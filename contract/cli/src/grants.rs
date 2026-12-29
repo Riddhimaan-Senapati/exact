@@ -148,15 +148,14 @@ fn read_literals(path: &Path) -> Option<Vec<literals::Lit>> {
     literals::literals(&text, path.extension().is_some_and(|e| e == "ts"))
 }
 
-/// Kept secret names declared as literal data-module grants.
-pub fn kept_names(root: &Path) -> Vec<String> {
+fn literal_grants(root: &Path) -> Option<String> {
     let entry = root.join("app.ts");
     let (entry, typescript) = if entry.is_file() {
         (entry, true)
     } else if root.join("data/Cargo.toml").is_file() {
         (root.join("data/src/lib.rs"), false)
     } else {
-        return Vec::new();
+        return None;
     };
     let allowed = read_literals(&entry)
         .into_iter()
@@ -164,11 +163,9 @@ pub fn kept_names(root: &Path) -> Vec<String> {
         .filter(|lit| lit.grant && !lit.joined)
         .collect::<Vec<_>>();
     let [literal] = allowed.as_slice() else {
-        return Vec::new();
+        return None;
     };
-    let Some(mut text) = literals::decode_grant(&literal.text, typescript) else {
-        return Vec::new();
-    };
+    let mut text = literals::decode_grant(&literal.text, typescript)?;
     // Only app.ts takes these two lines; the data-module grammar would refuse the whole set.
     if typescript {
         text = text
@@ -177,6 +174,27 @@ pub fn kept_names(root: &Path) -> Vec<String> {
             .collect::<Vec<_>>()
             .join("\n");
     }
+    Some(text)
+}
+
+impl crate::SourceMap {
+    pub fn declares_device(&self, name: &str) -> bool {
+        let root = self.compiled_app_root();
+        if ["app.ts", "data", "data/src", "data/src/lib.rs"]
+            .iter()
+            .any(|file| root.join(file).is_symlink())
+        {
+            return false;
+        }
+        literal_grants(root).is_some_and(|spec| exact_plan_analysis::device::granted(&spec, name))
+    }
+}
+
+/// Kept secret names declared as literal data-module grants.
+pub fn kept_names(root: &Path) -> Vec<String> {
+    let Some(text) = literal_grants(root) else {
+        return Vec::new();
+    };
     exact_data_seam::grants::parse(&text)
         .map(|grants| grants.secrets().map(str::to_owned).collect())
         .unwrap_or_default()
