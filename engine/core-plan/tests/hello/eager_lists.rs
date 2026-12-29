@@ -892,9 +892,14 @@ fn windowed_half_height_rows_track_a_resized_port() {
 }
 
 #[test]
-fn later_siblings_do_not_inherit_a_long_lists_height_checks() {
-    let rows = "        view height=1\n".repeat(256);
-    for (indent, expected) in [(8, Some(&1)), (6, None)] {
+fn a_height_check_finds_the_list_of_a_distant_parent() {
+    // 256 siblings put the last view out of reach of the answers kept for nearby parents.
+    let views = |n: usize| format!("{:n$}view height=1\n", "").repeat(256);
+    for (rows, indent, expected) in [
+        (views(8), 8, Some(&1)),
+        (views(8), 6, None),
+        (format!("        view:\n{}", views(10)), 10, Some(&1)),
+    ] {
         let source = format!(
             "component App:\n  view:\n    column:\n      list:\n{rows}{:indent$}view min-height=\"50%\"\n",
             ""
