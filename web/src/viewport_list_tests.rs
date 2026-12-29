@@ -44,8 +44,7 @@ component App:
         {
             check_anchor(&generated, anchor, ordered);
         }
-        let cursor = "let cursor=viewportCursor(parent,parent.firstChild)";
-        check_anchor(&generated, cursor, |s| preserve(&plan, s, &hooks));
+        check_anchor(&generated, CURSOR, |s| preserve(&plan, s, &hooks));
     }
     for source in [include_str!("mutation.js"), include_str!("region-turn.js")] {
         check_anchor(source, "/*control.adoption*/", |s| {
@@ -109,10 +108,9 @@ if(JSON.stringify(writes)!=='[["data-k","now"],["changed","to"],["fresh","new"]]
 #[test]
 fn viewport_retains_keys_without_staging_row_arrays() {
     let compiled = contained_plan();
-    let cursor = "let cursor=viewportCursor(parent,parent.firstChild);";
     let prune = preserve(
         &Plan::new(&compiled),
-        cursor.to_owned(),
+        format!("{CURSOR};"),
         &crate::control_emission::RowHooks::plain(),
     )
     .unwrap();
@@ -382,4 +380,38 @@ const removed=Array.from(old.values());
 if(removed.length!==2||removed[0]!==stale||removed[1]!==other)throw Error('wrong removals');
 "#;
     check_script(&format!("{RUNTIME}{check}"), "");
+}
+
+#[test]
+fn viewport_cursor_stops_at_the_last_row() {
+    let compiled = contained_plan();
+    let plan = Plan::new(&compiled);
+    let hooks = crate::control_emission::RowHooks::plain();
+    let runtime = hooks.runtime("", "", "").unwrap();
+    let source = crate::bindings::dom(&runtime, false, "", false, hooks.placement()).unwrap();
+    let patch = preserve(&plan, dom(&plan, source, "").unwrap(), &hooks).unwrap();
+    let check = r#"
+function tail(){throw Error('read past last row')}
+patch({_slots:new Map(),get firstChild(){tail()}},[]);
+const a={key:'a'},b={key:'b'};
+const last={dataset:{k:'b'},_row:b,get nextSibling(){tail()}};
+const first={dataset:{k:'a'},_row:a,nextSibling:{nextSibling:last}};
+const parent={firstChild:first,_slots:new Map([['a',first],['b',last]])};
+patch(parent,[a,b]);
+const group={key:'range',group:true,children:[]};
+const unit={start:{_viewportEdge:true},end:last,_rows:group.children};
+patch({firstChild:unit.start,_slots:new Map([[group.key,unit]])},[group]);
+"#;
+    check_edits(
+        &patch,
+        |source| format!("{source}{check}"),
+        &[
+            (
+                "read past last row",
+                "left&&viewportCursor",
+                "viewportCursor",
+            ),
+            ("read past last row", "left--;", ""),
+        ],
+    );
 }
