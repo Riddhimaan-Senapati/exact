@@ -27,7 +27,19 @@ pub(crate) fn elide_value_binding(
     if development {
         return Ok(false);
     }
+    let cached =
+        scope.flat && plan.facts.derive_cache.get() && !scope.alternatives && scope.visit.is_none();
     if let Some(enclosing) = scope.enclosing_kept.as_deref() {
+        // The row keeps its identity. A string read straight from its local
+        // derive needs no second cache entry or callback.
+        if let Some(op) =
+            crate::plan::direct(plan, code).filter(|op| cached && op.op == Opcode::LoadDerive)
+        {
+            let derive = &plan.derives[op.args[0] as usize];
+            if derive.owner.is_some() && plan.type_(derive.ty).kind == TypeKind::String {
+                return Ok(true);
+            }
+        }
         // A row can compare the entire viewport while this binding reads only its width.
         let norm = if crate::resource::sources::platforms(plan) {
             crate::derive::inputs(plan, code, scope)?
@@ -39,8 +51,6 @@ pub(crate) fn elide_value_binding(
             return Ok(true);
         }
     }
-    let cached =
-        scope.flat && plan.facts.derive_cache.get() && !scope.alternatives && scope.visit.is_none();
     Ok(scalar_leaf(plan, code, cached).is_some())
 }
 

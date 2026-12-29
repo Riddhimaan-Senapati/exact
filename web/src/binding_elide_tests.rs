@@ -220,6 +220,9 @@ component App:
       text (available ? "Open" : "Closed")
       text badge(available)
       text (available ? label : "Closed")
+      for row in [1, 2] key=row:
+        let status = badge(row == count)
+        text status
 "##,
     )
     .unwrap();
@@ -233,9 +236,16 @@ component App:
             .map(|b| elide_value_binding(&plan, b.expr, scope, development).unwrap())
             .collect::<Vec<_>>()
     };
-    assert_eq!(elides(&scope, false), [false; 5]);
+    assert_eq!(elides(&scope, false), [false; 6]);
     plan.facts.derive_cache.set(true);
-    assert_eq!(elides(&Scope::default(), false), [false; 5]);
-    assert_eq!(elides(&scope, true), [false; 5]);
-    assert_eq!(elides(&scope, false), [true, true, true, true, false]);
+    assert_eq!(elides(&Scope::default(), false), [false; 6]);
+    assert_eq!(elides(&scope, true), [false; 6]);
+    assert_eq!(
+        elides(&scope, false),
+        [true, true, true, true, false, false]
+    );
+    let mut row = Scope::at_arm(&plan, plan.derives.last().unwrap().owner);
+    row.flat = true;
+    row.enclosing_kept = Some("[s0,s1,items]".into());
+    assert_eq!(elides(&row, false), [true, true, true, true, false, true]);
 }
