@@ -471,6 +471,24 @@ pub(super) fn inline_derive(
     Ok(value)
 }
 
+/// The final check in this arm, if no write or other statement follows it.
+/// The prefix is the offset of the arm in the enclosing statement buffer.
+pub(super) fn last_check(
+    statements: &str,
+    prefix: usize,
+    check: std::ops::Range<usize>,
+) -> Option<(usize, &str, &str)> {
+    if prefix + statements.len() != check.end || check.is_empty() {
+        return None;
+    }
+    let start = check.start.checked_sub(prefix)?;
+    let (name, value) = statements[start..]
+        .strip_prefix("var ")?
+        .strip_suffix(';')?
+        .split_once('=')?;
+    Some((start, name, value))
+}
+
 pub(super) fn ordered_instruction(plan: &Plan, instruction: &Instruction) -> bool {
     matches!(instruction.op, Opcode::CallFn | Opcode::Div | Opcode::Rem)
         || can_refuse(plan, instruction)

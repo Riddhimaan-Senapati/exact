@@ -94,16 +94,7 @@ fn checked_arm(
     check: std::ops::Range<usize>,
     names: &mut String,
 ) {
-    if prefix + statements.len() != check.end || check.start < prefix || check.is_empty() {
-        return;
-    }
-    let start = check.start - prefix;
-    let declaration = &statements[start..];
-    let Some((name, value)) = declaration
-        .strip_prefix("var ")
-        .and_then(|s| s.strip_suffix(';'))
-        .and_then(|s| s.split_once('='))
-    else {
+    let Some((start, name, value)) = printer::last_check(statements, prefix, check) else {
         return;
     };
     if name == result {
@@ -163,6 +154,8 @@ pub(super) fn lower_ops(
     let transactional = scope.turns || scope.fn_arity == 0 && transactional(plan);
     let pop = |s: &mut Slots| s.pop().ok_or("resource expression stack".to_string());
     let action = plan.is_action_body(code);
+    let cached =
+        plan.facts.derive_cache.get() && !scope.alternatives && scope.component_def.is_none();
     let format_numbers = !scope.gesture
         && ops
             .iter()
@@ -633,10 +626,7 @@ pub(super) fn lower_ops(
                 }
                 _ if length.is_some() => length.map(|js| entry(js, false)),
                 Opcode::LoadDerive
-                    if plan.facts.derive_cache.get()
-                        && !scope.alternatives
-                        && scope.component_def.is_none()
-                        && !capture_thunk(plan, &plan.derives[id as usize]) =>
+                    if cached && !capture_thunk(plan, &plan.derives[id as usize]) =>
                 {
                     let d = &plan.derives[id as usize];
                     let option = is_option(d.ty);
@@ -1418,7 +1408,22 @@ pub(super) fn lower_ops(
                     && !matches!(ops, [_, ret] if ret.op == Opcode::Return)
                     && crate::derive::read_may_refuse(plan, id)
                 {
-                    checked(&mut next, &mut statements);
+                    // Only a settled root can reuse the preceding check.
+                    // A row can charge list steps on each read.
+                    let prior = check.take();
+                    match printer::last_check(&statements, 0, prior.clone()) {
+                        Some((_, name, read))
+                            if cached
+                                && read == next.js
+                                && !plan.facts.development
+                                && !plan.facts.test_hooks
+                                && crate::derive::settled_root(plan, id as usize) =>
+                        {
+                            next.js = name.to_owned();
+                            check.set(prior);
+                        }
+                        _ => checked(&mut next, &mut statements),
+                    }
                 }
                 stack.push(next);
             } else if matches!(i.op, Opcode::Str | Opcode::Number | Opcode::Bool) {
