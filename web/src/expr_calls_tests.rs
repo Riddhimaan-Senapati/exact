@@ -540,12 +540,12 @@ fn seeded_unused_runtime_names_are_absent_where_unused_and_present_where_used() 
         "joined view function that never references `indices` should omit it"
     );
     assert!(
-        routes_page.contains("const items=env.at("),
-        "joined view function that references `items` must still bind it"
+        routes_page.contains("_,k,{1:items}"),
+        "the frame follows the route input"
     );
     assert!(
         routes_page.contains(&button("Open")),
-        "a button whose press only names `/items/` in an address should omit `const items=env.at(`"
+        "the address alone does not read the frame"
     );
 
     // 2. A joined row and its index travel in the same frame.
@@ -568,6 +568,11 @@ fn seeded_unused_runtime_names_are_absent_where_unused_and_present_where_used() 
         indexed_page.contains(&button("Show items and indices")),
         "a label that mentions row variables does not read them"
     );
+
+    let counted =
+        crate::expr_tests::build(&label.replace("row ${i}", "row ${i} at ${count}")).unwrap();
+    assert!(counted.contains("_,k,{1:items}"));
+    assert!(counted.contains("_,k,{2:items}"));
 
     // 3. A page with a resource + mutation keeps `forced=new Set()`, and a routed page with
     // visit-owned slots (scopes) keeps `regionCache`.

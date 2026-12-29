@@ -871,22 +871,24 @@ pub(crate) fn keep(
     body: &str,
     census: &mut crate::census::Census,
 ) -> String {
+    let offset = deps.len();
     let deps = crate::shapes::inputs(plan, scope, deps);
-    keep_with_inputs(plan, scope, id, &deps, body, census)
+    keep_with_inputs(plan, scope, id, (&deps, offset), body, census)
 }
 
 pub(crate) fn keep_with_inputs(
     plan: &Plan,
     scope: &Scope,
     id: &str,
-    deps: &str,
+    (deps, offset): (&str, usize),
     body: &str,
     census: &mut crate::census::Census,
 ) -> String {
     if scope.flat {
-        let compute = census
-            .view_functions
-            .callback(plan, scope, &census.css_sheet, body);
+        let compute =
+            census
+                .view_functions
+                .callback(plan, scope, &census.css_sheet, body, Some(offset));
         format!("kept({id},k,{deps},{compute})")
     } else {
         format!("kept({id},k,{deps},()=>{body})")

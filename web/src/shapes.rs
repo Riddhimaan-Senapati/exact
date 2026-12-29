@@ -149,8 +149,9 @@ impl ViewFunctions {
         scope: &crate::expr::Scope,
         sheet: &crate::css_sheet::Sheet,
         expr: &str,
+        offset: Option<usize>,
     ) -> String {
-        self.compute(plan, scope, sheet, &format!("return {expr}"))
+        self.compute(plan, scope, sheet, &format!("return {expr}"), offset)
     }
 
     pub fn compute(
@@ -159,6 +160,7 @@ impl ViewFunctions {
         scope: &crate::expr::Scope,
         sheet: &crate::css_sheet::Sheet,
         body: &str,
+        offset: Option<usize>,
     ) -> String {
         if scope.root_text {
             return self.declare("_,k", body);
@@ -177,6 +179,12 @@ impl ViewFunctions {
             let read = crate::chunk_api::missing_session_helpers(&js, &names);
             debug_assert!(read.is_ok(), "{read:?} in {js}");
             used = read.unwrap_or(used);
+            // Each fixed input precedes the captured row. A region can choose a
+            // different number of inputs on each read, so it counts from the end.
+            if let (Some(at), [frame]) = (offset, used.as_slice()) {
+                let params = format!("_,k,{{{at}:{frame}}}");
+                return self.declare(&params, body);
+            }
         }
         let locals = env
             .iter()

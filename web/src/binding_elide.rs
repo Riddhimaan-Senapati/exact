@@ -13,8 +13,8 @@ use exact_plan::{Code, Opcode, Stdlib, TypeKind};
 const MAX_LEAF_OPS: usize = 32;
 
 pub(crate) enum RowPlan {
-    Shared(std::rc::Rc<str>),
-    Local(String, Vec<usize>),
+    Shared(std::rc::Rc<str>, usize),
+    Local(String, Vec<usize>, usize),
 }
 
 /// True when a dynamic scalar value binding in `bindings::wrap` should omit `kept()` wrapping.
@@ -283,6 +283,7 @@ pub(crate) fn enter_row(
         && fast.is_empty();
     let constant = deps.is_empty() && fast.is_empty();
     // The same script compares a child with its parent and guards the row at runtime.
+    let offset = deps.len();
     let inputs = crate::shapes::inputs(plan, scope, deps);
     if keyed {
         if scope.enclosing_kept.as_deref() == Some(&inputs) {
@@ -291,9 +292,9 @@ pub(crate) fn enter_row(
         let inputs: std::rc::Rc<str> = inputs.into();
         let mut inner = scope.clone();
         inner.enclosing_kept = Some(inputs.clone());
-        return Ok((Some(RowPlan::Shared(inputs)), Some(inner)));
+        return Ok((Some(RowPlan::Shared(inputs, offset)), Some(inner)));
     }
-    let rp = RowPlan::Local(inputs, fast);
+    let rp = RowPlan::Local(inputs, fast, offset);
     // Without a key, a button with no changing inputs can still own its literal caption.
     if !development && constant {
         let site = exact_plan::NodesId(id as u32);
@@ -319,23 +320,29 @@ pub(crate) fn row_with(
     row: String,
     census: &mut crate::census::Census,
 ) -> Result<String, String> {
-    let (inputs, fast): (&str, &[usize]) = match &rp {
-        RowPlan::Shared(inputs) => (inputs, &[]),
-        RowPlan::Local(inputs, fast) => (inputs, fast),
+    let (inputs, fast, offset): (&str, &[usize], _) = match &rp {
+        RowPlan::Shared(inputs, offset) => (inputs, &[], *offset),
+        RowPlan::Local(inputs, fast, offset) => (inputs, fast, *offset),
     };
     let id = format!("'n{id}'");
     if fast.is_empty() {
         let body = if scope.flat { row } else { format!("({row})") };
         return Ok(crate::bindings::keep_with_inputs(
-            plan, scope, &id, inputs, &body, census,
+            plan,
+            scope,
+            &id,
+            (inputs, offset),
+            &body,
+            census,
         ));
     }
     let slots = crate::resource::comma(fast.iter());
     Ok(if scope.flat {
         let version = census.view_functions.read(plan, scope, inputs);
-        let compute = census
-            .view_functions
-            .callback(plan, scope, &census.css_sheet, &row);
+        let compute =
+            census
+                .view_functions
+                .callback(plan, scope, &census.css_sheet, &row, Some(offset));
         let env = crate::shapes::capture(plan, scope);
         format!("leaf({id},k,{version},{compute},[{slots}]{env})")
     } else {

@@ -253,6 +253,7 @@ pub(crate) fn region(
     if navigation {
         deps.extend(crate::bindings::split_revision(plan));
     }
+    let offset = deps.len();
     let inputs = crate::shapes::inputs(plan, scope, deps);
     let rows = value
         .strip_prefix("...")
@@ -277,9 +278,10 @@ pub(crate) fn region(
     };
     let compute = format!("const {children};return {{group:true,key:'viewport-list:{id}'+k,inert:children.every(row=>{inert}){top}{metadata},children}};");
     if scope.flat {
-        let name = census
-            .view_functions
-            .compute(plan, scope, &census.css_sheet, &compute);
+        let name =
+            census
+                .view_functions
+                .compute(plan, scope, &census.css_sheet, &compute, Some(offset));
         Ok(format!("viewportList({id},k,{inputs},{name})"))
     } else {
         Ok(format!("viewportList({id},k,{inputs},()=>{{{compute}}})"))

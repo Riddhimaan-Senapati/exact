@@ -219,7 +219,7 @@ pub(crate) fn hidden(
         };
         let compute = census
             .view_functions
-            .callback(plan, scope, &census.css_sheet, &body);
+            .callback(plan, scope, &census.css_sheet, &body, None);
         let members = members.map_or_else(
             || "null".into(),
             |body| census.view_functions.read(plan, scope, &body),
