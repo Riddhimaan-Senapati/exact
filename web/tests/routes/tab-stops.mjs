@@ -1313,6 +1313,32 @@ export function tabStopTests({test,tab,afterAll}) {
       await arrow(p,'one','ArrowRight','two');
       await walk(p,'show','one','two');
     }),300000);
+    test(`tab lists added to a shared parent in one update/${mode}`,()=>serve('local-menus',mode,async p=>{
+      const result=await p.evaluate(`(async()=>{
+        const host=document.createElement('div');
+        document.body.append(host);
+        await Promise.resolve();
+        let searches=0;
+        const closest=host.closest;
+        host.closest=function(selector){searches++;return closest.call(this,selector)};
+        const addMenu=()=>{
+          const menu=document.createElement('div');
+          menu.role='menu';
+          menu.append(document.createElement('button'),document.createElement('button'));
+          host.append(menu);
+          return menu;
+        };
+        const first=addMenu(),second=addMenu();
+        await Promise.resolve();
+        const stops=menu=>[...menu.children].map(n=>n.tabIndex);
+        const before=[stops(first),stops(second),searches];
+        first.firstChild.focus();
+        first.firstChild.disabled=true;
+        await Promise.resolve();
+        return [before,stops(first),document.activeElement===first.lastChild];
+      })()`);
+      assert.deepEqual(result,[[[0,-1],[0,-1],1],[-1,0],true]);
+    }),300000);
     for (const path of ['/','/other']) {
       test(`tab lists leave authored menu keys alone from ${path}/${mode}`,
         ()=>serve('routed-menu-keys',mode,async(p,origin)=>{

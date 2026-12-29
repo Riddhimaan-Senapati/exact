@@ -123,13 +123,15 @@ new MutationObserver(records=>{
         [...addedNodes,...removedNodes].some(n=>n.matches?.(panel)||n.querySelector?.(panel))))
         root.querySelectorAll('[role=tablist]').forEach(add);
     /*}else{*//*}panels*/
-    for(const /*grid{*/record of records){
-        const {target,addedNodes,attributeName}=record;/*}else{*/{target,addedNodes,attributeName} of records){/*}grid*/
-        const p=group(target);
+    let previous,p,scanned;
+    for(const record of records){
+        const {target,attributeName}=record;
+        if(target!==previous)p=group(previous=target);
         /*grid{*/if(p?.role==='grid'&&settled(p,record))continue;/*}else{*//*}grid*/
         if(p)add(p);
-        for(const n of addedNodes)scan(n,add);
-        if(attributeName&&!p&&target.childElementCount)scan(target,add);
+        if(!attributeName){
+            for(const n of record.addedNodes)scan(n,add);
+        }else if(!p&&target!==scanned&&target.childElementCount)scan(scanned=target,add);
     }
     dirty.forEach(update);
 }).observe(root,{subtree:true,childList:true,attributeFilter:[
