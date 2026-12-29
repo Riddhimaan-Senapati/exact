@@ -134,11 +134,17 @@ component App:
     let compiled = contract::compile(source).unwrap();
     let plan = crate::plan::Plan::new(&compiled);
     let ty = plan.resources[0].ty;
-    let decoder = super::decode_app(&plan, ty, "item", Some("app")).unwrap();
+    let [decoder, owned] =
+        ["app", "1"].map(|app| super::decode_app(&plan, ty, "item", Some(app)).unwrap());
     let json = super::decode(&plan, ty, "v", None).unwrap();
     let script = format!(
         r#"{}{}
         const app=(v,app=1)=>{decoder}, http=v=>app(v,0), plain=v=>{json};
+        const original=$fields;
+        $fields=(value,fields,...rest)=>{{
+          if(Array.isArray(fields))throw Error('per-record field table');
+          return original(value,fields,...rest)
+        }};
         const trace=[], read=name=>(trace.push(name),name);
         const base={{get id(){{return read('id')}},get pin(){{throw Error('not its own')}}}};
         const item={{__proto__:base,get last(){{return read('last')}},
@@ -146,6 +152,9 @@ component App:
         const row=JSON.stringify(app(item));
         if(row!=='["id","constructor","toString",true,"last"]')throw Error(row);
         if(trace.join()!=='id,constructor,toString,last')throw Error(trace);
+        trace.length=0;
+        const direct=v=>{owned};
+        if(JSON.stringify(direct(item))!==row||trace.join()!=='id,constructor,toString,last')throw Error(trace);
         for(const decode of [http,plain]){{
           const full=decode({{id:'a',constructor:'b',last:'c'}});
           if(JSON.stringify(full)!=='["a","b",null,true,"c"]')throw Error(full);
@@ -155,9 +164,11 @@ component App:
         }}
         // The engine's words for what only a script can answer.
         const refuses=(value,words)=>{{
-          let error;
-          try{{app(value)}}catch(e){{error=e.message}}
-          if(error!==words)throw Error(error);
+          for(const read of [app,direct]){{
+            let error;
+            try{{read(value)}}catch(e){{error=e.message}}
+            if(error!==words)throw Error(error);
+          }}
         }};
         refuses({{}},'field `id`: expected a string, got undefined');
         refuses({{id:undefined}},'field `id`: expected a string, got undefined');
