@@ -26,6 +26,8 @@ fn turn(widget: &Widget, direction: gtk4::TextDirection) {
 pub(super) struct DialogSlot {
     root: gtk4::Overlay,
     widgets: std::cell::OnceCell<DialogWidgets>,
+    /// The dialog of the last frame.
+    pub shown: Cell<Option<Target>>,
 }
 
 pub(super) struct DialogWidgets {
@@ -39,6 +41,7 @@ impl DialogSlot {
         Self {
             root: root.clone(),
             widgets: Default::default(),
+            shown: Default::default(),
         }
     }
 
@@ -66,6 +69,10 @@ impl DialogSlot {
                 self.root.add_overlay(&card);
                 // Menus and notices can already be above the page.
                 card.insert_after(&self.root, Some(page));
+                let over = card.downgrade();
+                keep_unread(page.upcast_ref(), move || {
+                    over.upgrade().is_some_and(|card| card.get_visible())
+                });
                 DialogWidgets {
                     card,
                     content,
@@ -241,10 +248,44 @@ pub(super) struct Native {
     /// None until the control first says whether it is expanded.
     expanded_state: Option<bool>,
     described: bool,
+    /// What the player shows of its `visibility` hides it.
+    pub unseen: bool,
+    /// Whether the app hides it from a screen reader, from the first time that it does.
+    unread: Option<Rc<Cell<bool>>>,
     widget_facts: Option<Box<exact_core_engine::WidgetFacts>>,
     applying: LazyCell<Rc<Cell<bool>>>,
     edit: Option<Rc<FieldEdit>>,
     tint: Option<gtk4::CssProvider>,
+}
+
+/// The widget that a screen reader reads: the label of a paragraph, whose own text has its spacers,
+/// and the editor of a text area, which is in a scroller.
+pub(super) fn spoken(widget: &Widget) -> Widget {
+    let text = || Some(inline::label(widget)?.clone().upcast());
+    let field = editor(widget).map(|field| field.upcast());
+    field.or_else(text).unwrap_or_else(|| widget.clone())
+}
+
+/// GTK takes the hidden state away from a widget right after its `map` signal. Set it again before
+/// the frame is drawn.
+fn keep_unread(widget: &Widget, unread: impl Fn() -> bool + 'static) {
+    let unread = Rc::new(unread);
+    widget.connect_map(move |widget| {
+        let (widget, unread) = (widget.downgrade(), unread.clone());
+        glib::idle_add_local_full(glib::Priority::HIGH, move || {
+            if let Some(widget) = widget.upgrade().filter(|_| unread()) {
+                spoken(&widget).update_state(&[State::Hidden(true)]);
+            }
+            glib::ControlFlow::Break
+        });
+    });
+}
+
+/// Whether the player hides this widget or a box around it now. It takes `can-focus` away for that
+/// time.
+pub(super) fn concealed(widget: &Widget) -> bool {
+    let mut around = std::iter::successors(Some(widget.clone()), |w| w.parent());
+    around.any(|w| !w.can_focus())
 }
 
 fn label(halign: gtk4::Align) -> Label {
@@ -530,6 +571,14 @@ impl Native {
             .unwrap_or_else(|| self.widget.downcast_ref().unwrap())
     }
 
+    fn is_picture(&self) -> bool {
+        #[cfg(feature = "uniform")]
+        if self.widget.is::<uniform::Quiet>() {
+            return true;
+        }
+        self.widget.is::<DrawingArea>()
+    }
+
     pub fn holds_text(&self) -> bool {
         self.edit.is_some()
     }
@@ -560,7 +609,7 @@ impl Native {
             && self.content.is_some() == (c.group && (c.kind == Kind::Pressable || canvas))
             && self.kind == c.kind
             && self.role == c.role
-            && (!canvas && standalone_image(c)) == self.widget.is::<DrawingArea>()
+            && (!canvas && standalone_image(c)) == self.is_picture()
             && self.parent == c.parent
             && (c.fades && c.port.is_none()) == fading::fades(&self.widget)
             && lined::fits(&self.widget, c.row.is_some())
@@ -652,6 +701,8 @@ impl Native {
             Kind::Checkbox | Kind::Switch => forms::input(c, tx.clone(), applying.clone())?,
             #[cfg(feature = "reader")]
             Kind::WebView => reader.as_ref().unwrap().widget(),
+            #[cfg(feature = "uniform")]
+            _ if uniform::draws(c) && standalone_image(c) => uniform::quiet(),
             _ if standalone_image(c) => DrawingArea::new().upcast(),
             Kind::Scroll => scroll.as_ref().unwrap().window.clone().upcast(),
             Kind::Field if c.multiline => {
@@ -714,6 +765,8 @@ impl Native {
 
                 field.upcast()
             }
+            #[cfg(feature = "uniform")]
+            Kind::Text if !inline::needs_paragraph(c) => uniform::Words::new().upcast(),
             Kind::Text => {
                 let text = label(gtk4::Align::Fill);
                 text.set_xalign(0.);
@@ -873,6 +926,8 @@ impl Native {
             pressed_state: false,
             expanded_state: None,
             described: false,
+            unseen: false,
+            unread: None,
             widget_facts: None,
             applying,
             edit,
@@ -1004,8 +1059,12 @@ impl Native {
                 "background: #{colour:08x}; box-shadow: inset 0 0 0 1px #18224020, inset 0 1px #ffffffaa;"
             ));
         }
-        let solid = pressable.is_some_and(|button| button.update_face(c));
-        if let Some(p) = c.background.filter(|_| !solid) {
+        #[cfg(feature = "uniform")]
+        let drawn = uniform::draws(c);
+        #[cfg(not(feature = "uniform"))]
+        let drawn = false;
+        let solid = !drawn && pressable.is_some_and(|button| button.update_face(c));
+        if let Some(p) = c.background.filter(|_| !solid && !drawn) {
             if p.background_light & 255 != 0 {
                 push_fill(&mut properties, c.kind, p.background_light);
             }
@@ -1017,7 +1076,14 @@ impl Native {
             }
             push_insets(&mut properties, &p);
         }
-        hover::apply(&mut self.background, w, c, properties, tinted);
+        if !drawn {
+            hover::apply(&mut self.background, w, c, properties, tinted);
+        } else if let Some(p) = c.background.filter(|_| w.is::<Button>()) {
+            // The ring around the focus has the box's corners.
+            let mut corners = String::new();
+            push_radii(&mut corners, &p);
+            self.background.apply(w, corners);
+        }
         w.set_sensitive(c.enabled);
         // A group can have a descendant that restores pointer-events:auto.
         w.set_can_target(c.group || !c.meta.pointer_ignored);
@@ -1028,7 +1094,7 @@ impl Native {
                 w.remove_css_class(name)
             }
         };
-        class("background", c.sticky.is_some());
+        class("background", c.sticky.is_some() && !drawn);
         w.set_size_request(c.rect.w, c.rect.h);
         #[cfg(feature = "reader")]
         if let Some(reader) = &mut self.reader {
@@ -1038,18 +1104,27 @@ impl Native {
         if let Some(view) = w.downcast_ref::<surface::View>() {
             view.apply(c);
         }
-        w.set_opacity(hover::widget_opacity(c));
+        #[cfg(feature = "uniform")]
+        class(uniform::DRAWN, drawn);
+        w.set_opacity(match drawn {
+            // A paragraph with links has them in what it draws.
+            true if w.is::<inline::Paragraph>() => 0.,
+            true => 1.,
+            false => hover::widget_opacity(c),
+        });
         let use_title = c.name.is_empty() && c.kind != Kind::Field;
         let name = if use_title { &c.title } else { &c.name };
-        // A screen reader reads the label of a paragraph, whose own text has its spacers.
-        let text = inline::label(w).map(|text| text.upcast_ref::<Widget>());
-        let accessible = text.unwrap_or(w).upcast_ref::<gtk4::Accessible>();
-        content::set_flags(accessible, c.hidden, c.state & state::BUSY != 0);
+        if let Some(unread) = &self.unread {
+            unread.set(c.hidden);
+        } else if c.hidden {
+            let unread = Rc::new(Cell::new(true));
+            self.unread = Some(unread.clone());
+            keep_unread(w, move || unread.get());
+        }
+        let hidden = c.hidden || self.unseen;
+        let spoken = &spoken(w);
+        content::set_flags(spoken.upcast_ref(), hidden, c.state & state::BUSY != 0);
         let described = c.meta.described_by.is_some();
-        // A text area is an editor in a scroller. A screen reader reads the editor.
-        let area = editor(w);
-        let field = area.as_ref().map(|field| field.upcast_ref());
-        let spoken = field.or(text).unwrap_or(w);
         if std::mem::replace(&mut self.described, described) && !described {
             spoken.reset_property(gtk4::AccessibleProperty::Description);
         }
@@ -1130,7 +1205,13 @@ impl Native {
             forms::apply(w, form, c.rect.w, self.kept.as_ref());
             self.applying.set(false);
         }
-        if pressable.is_some_and(|button| button.update_caption(c, sources)) {
+        if drawn && !w.is::<inline::Paragraph>() {
+            // The renderer shows its text and pictures.
+            #[cfg(feature = "uniform")]
+            if let Some(words) = w.downcast_ref::<uniform::Words>() {
+                words.update(&c.words, text::links(c));
+            }
+        } else if pressable.is_some_and(|button| button.update_caption(c, sources)) {
             // The button draws this caption itself. It still needs its name below.
         } else if c.kind == Kind::Button
             && !c.title.is_empty()
@@ -1191,12 +1272,12 @@ impl Native {
                     self.tint = Some(css);
                 }
             }
-        } else if let Some(field) = &area {
+        } else if let Some(field) = &editor(w) {
             field.set_editable(field_state(field, c));
             let (purpose, hints) = field_hints(&c.meta);
             field.set_input_purpose(purpose);
             field.set_input_hints(hints);
-            field.update_property(&[Property::Label(name), Property::MultiLine(true)]);
+            field.update_property(&[Property::MultiLine(true)]);
             let edit = self.edit.as_ref().unwrap();
             edit.limit.set(c.meta.maxlength());
             #[cfg(feature = "commands")]
@@ -1250,6 +1331,6 @@ impl Native {
             }
         }
         // Setting a label's text can replace its accessible name.
-        content::set_name(accessible, name);
+        content::set_name(spoken.upcast_ref(), name);
     }
 }

@@ -32,16 +32,12 @@ pub type Asked = (Request, Option<PathBuf>);
 
 pub fn request(mut args: impl Iterator<Item = OsString>) -> Result<Asked, String> {
     let (first, package) = (args.next(), args.next().map(PathBuf::from));
-    let request = match first.as_ref().map(|a| a.to_string_lossy()).as_deref() {
+    let request = match first.as_deref() {
         None => Request::Open,
-        Some("--protocol") => Request::Protocol,
-        Some("--verify") => Request::Verify,
-        Some("--dev") => Request::Dev,
-        Some(other) => {
-            return Err(format!(
-                "unknown argument {other:?}. Use --protocol, --verify or --dev."
-            ))
-        }
+        Some(arg) if arg == "--protocol" => Request::Protocol,
+        Some(arg) if arg == "--verify" => Request::Verify,
+        Some(arg) if arg == "--dev" => Request::Dev,
+        Some(_) => return Err("unknown argument. Use --protocol, --verify or --dev.".into()),
     };
     let extra = package.is_some() && !matches!(request, Request::Verify | Request::Dev);
     if extra || args.next().is_some() {
@@ -51,7 +47,7 @@ pub fn request(mut args: impl Iterator<Item = OsString>) -> Result<Asked, String
 }
 
 /// Everything this program keeps for an app is under one folder.
-#[cfg(any(windows, feature = "script"))]
+#[cfg(any(windows, feature = "standard"))]
 pub(crate) fn folder(app: &App) -> Result<PathBuf, String> {
     let data = std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is not set")?;
     let data = PathBuf::from(data);
@@ -208,6 +204,14 @@ impl Sources for Standard {
     #[cfg(feature = "standard")]
     const OUTSIDE: bool = true;
     #[cfg(feature = "standard")]
+    const FILE_VIEWER: bool = true;
+    #[cfg(feature = "standard")]
+    fn preview_files(&self) -> Option<(PathBuf, String)> {
+        let app = self.app.as_ref()?;
+        let grants: Vec<_> = app.preview_reads().collect();
+        Some((folder(app).ok()?, grants.join("\n")))
+    }
+    #[cfg(feature = "standard")]
     const TEXT_EXPORT: bool = true;
 
     #[cfg(feature = "standard")]
@@ -242,6 +246,19 @@ impl Sources for Standard {
         plan: &Plan,
         wake: std::sync::Arc<dyn Fn() + Send + Sync>,
     ) -> Result<Option<Box<dyn exact_windows::Http>>, String> {
+        #[cfg(feature = "picture-cache")]
+        if let Some(cache) = self
+            .app
+            .as_ref()
+            .and_then(|app| app.picture_cache.as_deref())
+        {
+            let kept = self.kept.as_ref().ok_or("the app has no folder")?;
+            let root = kept.folder.path.join("pictures");
+            return Ok(Some(Box::new(exact_windows::Reads::cached(
+                root,
+                cache.clone(),
+            )?)));
+        }
         let local = self.app.as_ref().and_then(|app| app.local.clone());
         if local.is_none() && !writes(plan) {
             return Ok(None);
@@ -282,7 +299,7 @@ pub fn check_linked(
         #[cfg(feature = "surfaces")]
         surface: None,
         #[cfg(feature = "standard")]
-        artwork: match exact_windows::Artwork::needed(&plan) {
+        artwork: match exact_windows::Artwork::needed(&plan) || cfg!(feature = "clipboard-image") {
             true => Some(
                 exact_windows::Artwork::read(_art.pictures, &_art.symbols, &_art.vectors)?.into(),
             ),

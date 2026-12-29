@@ -102,6 +102,13 @@ impl SliderValue {
     }
 }
 
+/// What a press asks another application to open.
+#[cfg(feature = "web-links")]
+pub enum Launch<'a> {
+    Web(&'a str),
+    File { path: &'a str, title: &'a str },
+}
+
 /// The app's own functions, which answer the sources its plan asks as calls.
 pub trait Calls {
     /// A durable worker needs the final queued inputs and their replies before close.
@@ -384,7 +391,7 @@ pub struct Host<
     #[cfg(feature = "copy-output")]
     copy: Option<Box<dyn Fn(&str)>>,
     #[cfg(feature = "web-links")]
-    browse: Option<Box<dyn Fn(&str)>>,
+    browse: Option<Box<dyn Fn(Launch<'_>)>>,
     /// The app's own choice, over the system's.
     #[cfg(feature = "web-links")]
     scheme: Option<bool>,
@@ -451,6 +458,9 @@ pub struct Host<
     /// What actions asked of an `iframe`, with its `id`.
     #[cfg(any(feature = "pages", feature = "reader"))]
     asks: Vec<(String, asks::Ask)>,
+    /// The web addresses that presses asked the GTK window to open.
+    #[cfg(feature = "reader")]
+    pub(crate) links: Vec<String>,
     #[cfg(feature = "pages")]
     entry: pages::Entry,
     editor: Option<Box<Editing>>,
@@ -742,7 +752,7 @@ impl<
         }
     }
 
-    fn settle_from(&mut self, press: bool) -> Result<(), String> {
+    pub(crate) fn settle_from(&mut self, press: bool) -> Result<(), String> {
         self.settle_with(press, true)
     }
 
@@ -751,6 +761,8 @@ impl<
         let mut _resume = None;
         for turn in 0..64 {
             self.drain_input();
+            #[cfg(feature = "picture-cache")]
+            self.observe_picture_account()?;
             // This display never replays old turns. Each can hold a whole field.
             self.engine.forget_turns(self.engine.next_turn_index());
             let mut calls: Vec<exact_engine_api::Call<Capability>> = self.engine.released_calls();
@@ -784,11 +796,11 @@ impl<
             let called = self.run_streams() || called;
             #[cfg(all(feature = "clipboard", feature = "clipboard-read"))]
             if press && turn == 0 {
-                for (earlier, text) in self.engine.take_ordered_clipboard_writes(&mut calls) {
-                    for call in &earlier {
+                for write in self.engine.take_ordered_clipboard_writes() {
+                    for call in &write.take_earlier(&mut calls) {
                         self.ask(call, true);
                     }
-                    self.calls.write_text(&text);
+                    self.calls.write_text(&write.text);
                 }
             }
             #[cfg(any(
@@ -863,6 +875,10 @@ impl<
                     item.headers.truncate(item.headers.len() - 2);
                 }
                 let limit = self.engine.request_limit(&item.capability);
+                #[cfg(feature = "picture-cache")]
+                if self.submit_cached_picture(&item, limit) {
+                    continue;
+                }
                 let answer = HttpAnswer::to(item.capability.clone(), limit, &self.mailbox);
                 #[cfg(feature = "loopback")]
                 if let Some(local) = &mut self.loopback {
@@ -885,10 +901,8 @@ impl<
             }
             #[cfg(feature = "web-links")]
             if press && turn == 0 {
-                let asked = commands.iter().find(|(name, _)| name == "openURL");
-                if let Some(address) = asked.and_then(|(_, args)| args.first()?.as_str()) {
-                    self.browse(address);
-                }
+                self.preview_file(&commands);
+                self.open_url(&commands);
             }
             for (name, arguments) in commands {
                 self.command(&name, &arguments);
@@ -1074,12 +1088,6 @@ impl<
         self.calls.call(&call.source, args, answer);
     }
 
-    /// How many pictures of declared sources the resources hold.
-    #[cfg(any(feature = "web-reads", all(target_os = "linux", feature = "reads")))]
-    pub fn pictures_held(&self) -> usize {
-        self.http.pictures().map_or(0, |pictures| pictures.count())
-    }
-
     /// Call `wake` whenever something arrives for the session from another thread: the
     /// loop that shows the session wakes and settles it.
     pub fn wake_with(&self, wake: Box<dyn Fn() + Send>) {
@@ -1209,7 +1217,11 @@ impl<
         if self.enabled(node) && !self.inert(node) {
             self.engine.terminal_submit(node)?;
             // Enter sends a form as a press on its button does.
-            let press = cfg!(any(feature = "native-fields", feature = "loopback"));
+            let press = cfg!(any(
+                feature = "native-fields",
+                feature = "loopback",
+                feature = "web-links"
+            ));
             self.settle_from(press)?;
         }
         Ok(())
@@ -1219,8 +1231,11 @@ impl<
         &self,
         normalize: impl Fn(&str) -> Option<K>,
     ) -> Vec<exact_core_engine::DesktopCommand<K>> {
-        self.engine
-            .desktop_commands(&self.snapshot, |node| !self.inert(node), normalize)
+        self.engine.desktop_commands(
+            &self.snapshot,
+            |node| !self.inert(node) && !self.companion.unseen(&self.snapshot, node),
+            normalize,
+        )
     }
 
     pub fn region(

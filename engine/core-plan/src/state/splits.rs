@@ -295,9 +295,9 @@ pub(super) struct PaneStyleState {
     width: WidthClass,
     /// The pages that then stand in the flow. When one unmounts, the page below it is on top.
     tops: Vec<SlotId>,
-    /// Where the outlet of a split was last laid out, and its width.
+    /// Whether the last split layout hid the first column.
     #[cfg(exact_visit_visible)]
-    outlet: Option<(u32, u32)>,
+    pub(super) first_hidden: bool,
 }
 
 /// Whether a binding of `navigationSplit` can ask for the width of a column.
@@ -362,11 +362,6 @@ fn hide_panes<'v>(
 impl State {
     pub(super) fn pane_requests(&self) -> Option<&PaneRequests> {
         self.split_saved_styles.requests.as_ref()?.panes.as_ref()
-    }
-
-    #[cfg(exact_visit_visible)]
-    pub(super) fn outlet(&self) -> Option<(u32, u32)> {
-        self.split_saved_styles.outlet
     }
 
     /// The declared splits, with the widths that mounted visits ask for.
@@ -547,6 +542,17 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
         Ok(changed)
     }
 
+    /// The provider supplies only a width. Inset readers still use the enclosing owner's edges.
+    pub fn offer_slot(
+        &mut self,
+        slot: SlotId,
+        width: Option<i32>,
+    ) -> Result<(), exact_core::CoreVerdict> {
+        self.core
+            .turn(|turn| turn.set_owner(slot, None, width.map(|w| (w, None))))?;
+        Ok(())
+    }
+
     /// Stage one mounted route's allocation in the same transaction as layout.
     pub fn update_owner(
         &mut self,
@@ -556,6 +562,7 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
         resize_content: bool,
         binding: (Option<bool>, Option<SlotId>),
         dialog: bool,
+        fit_height: bool,
     ) -> Result<bool, exact_core::CoreVerdict> {
         let Some(state) = self.state.as_ref() else {
             return Ok(false);
@@ -570,7 +577,8 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
         // as a constraint would lock that measurement to the last selected stop.
         let page_fit = modal_route.is_some_and(|route| detents(&self.plan, route).next().is_none())
             && page_fits(&self.plan, self.node_site(slot).map(|id| id.0));
-        let intrinsic_height = page_fit
+        let intrinsic_height = fit_height
+            || page_fit
             || owner.is_some()
                 && modal_route
                     .is_some_and(|route| route_uses_fit_content_detent(&self.plan, route))
@@ -922,6 +930,10 @@ pub(super) fn route_columns(
     turn: &mut Turn<'_>,
     geom: ViewportGeometry,
 ) -> Result<(), CoreFault> {
+    #[cfg(exact_visit_visible)]
+    {
+        state.split_saved_styles.first_hidden = false;
+    }
     let has_splits = !plan.route_splits.is_empty();
     let plain = state.split_saved_styles.plain(plan);
     let changed = state.split_saved_styles.stack_changed(turn, Some(geom));
@@ -1115,10 +1127,6 @@ pub(super) fn route_columns(
                 }
             }
         }
-        #[cfg(exact_visit_visible)]
-        {
-            state.split_saved_styles.outlet = Some((outlet_x, outlet_w));
-        }
         let rtl = turn.is_rtl(primary_outlet);
         let active = active_split_layout(
             &router,
@@ -1130,6 +1138,10 @@ pub(super) fn route_columns(
             rtl,
             !outlet_placeholders.is_empty(),
         );
+        #[cfg(exact_visit_visible)]
+        {
+            state.split_saved_styles.first_hidden = !active.columns[0].visible;
+        }
         if active.columns.len() == 1 {
             // A compact pane keeps its authored layout. Only its container
             // units need the width of a constrained navigation outlet.

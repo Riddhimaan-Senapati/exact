@@ -12,7 +12,13 @@ impl Session {
         }
         #[cfg(exact_local_calls)]
         self.pump_with_local_calls(now_ms);
-        #[cfg(all(feature = "ibex-carrier", not(exact_local_calls)))]
+        #[cfg(all(exact_app_library, not(exact_local_calls)))]
+        self.pump_with_app_libraries(now_ms);
+        #[cfg(all(
+            feature = "ibex-carrier",
+            not(exact_local_calls),
+            not(exact_app_library)
+        ))]
         core_engine::pump_loader_with_ibex(
             &mut self.engine,
             &mut self.loader,
@@ -20,15 +26,18 @@ impl Session {
             &mut self.ibex,
             now_ms,
         );
-        #[cfg(not(any(feature = "ibex-carrier", exact_local_calls)))]
+        #[cfg(not(any(feature = "ibex-carrier", exact_local_calls, exact_app_library)))]
         let _ = self
             .loader
             .pump(core(&mut self.engine), &mut self.transport, now_ms);
         #[cfg(any(exact_collection, not(any(target_os = "android", exact_core_product))))]
         self.engine.settle();
         let end = self.engine.next_turn_index();
-        #[cfg(exact_android_diagnostics)]
+        #[cfg(any(test, exact_android_diagnostics))]
         for index in std::mem::replace(&mut self.next_report, end)..end {
+            if self.error.is_empty() {
+                self.error = turn_refusal(&self.engine, index).unwrap_or_default();
+            }
             log_warning(turn_warning(&self.engine, index));
             log_warning(self.engine.next_limit());
         }

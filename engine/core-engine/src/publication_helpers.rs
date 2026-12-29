@@ -17,6 +17,7 @@ pub(crate) struct Defects {
     /// It leaves the created nodes' side rows out of its revision and the kept tables.
     pub drop_fresh_side: bool,
     /// It keeps the snap rows of every other node, whatever changed.
+    #[cfg(exact_native)]
     pub stand: bool,
 }
 
@@ -163,7 +164,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             numbers,
             &entries.pushed,
             &self.plan,
-            self.dialogs,
+            self.has_dialogs(),
             self.native.copied(),
         )?;
         self.publish_tab_bars(core, numbers, projection);
@@ -497,8 +498,10 @@ impl Staged {
         removals: &[exact_scene::Removal],
     ) {
         #[cfg(exact_native)]
-        for (node, entry) in self.dialog_updates {
-            last.dialogs.apply(node, entry);
+        if exact_core_plan::DIALOG_ROWS {
+            for (node, entry) in self.dialog_updates {
+                last.dialogs.apply(node, entry);
+            }
         }
         for (at, item) in self.items {
             last.tables.items[at].node = item.node;
@@ -588,7 +591,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         rows: &exact_scene::Sides,
         removals: &[exact_scene::Removal],
     ) -> bool {
-        #[cfg(test)]
+        #[cfg(all(test, exact_native))]
         if self.defects.stand {
             return true;
         }
