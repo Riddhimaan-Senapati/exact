@@ -512,9 +512,14 @@ fn a_child_after_a_forced_break_uses_the_new_column_start() {
 
 #[test]
 fn end_padding_can_preserve_a_signed_margin_through_an_empty_child() {
-    for (count, before, padding, height, x, y) in
-        [(3, 20., 40., 54., 200, -6), (4, 30., 20., 25., 300, -15)]
-    {
+    for (count, before, padding, size, margin, height, x, y) in [
+        (3, 20., 40., 20, 9., 54., 200, -6),
+        (4, 30., 20., 20, 9., 25., 300, -15),
+        (4, 20., 10., 10, 6., 10., 300, -15),
+        (4, 20., 10., 20, 1., 16., 300, -14),
+        (4, 30., 10., 20, 1., 15., 300, -15),
+        (4, 20., 10., 20, 6., 20., 150, -15),
+    ] {
         let mut tree = SimpleTree::default();
         let root = tree.insert(None, container(count, None, ColumnFill::Balance));
         let mut preceding = block(Some(before));
@@ -525,9 +530,9 @@ fn end_padding_can_preserve_a_signed_margin_through_an_empty_child() {
         wrapper.padding[2] = LengthValue::Px(padding);
         let parent = tree.insert(Some(root), wrapper);
         tree.insert(Some(parent), block(Some(0.)));
-        let mut last = block(Some(20.));
+        let mut last = block(Some(size as f32));
         last.size_containment_mut();
-        last.margin[0] = LengthValue::Px(9.);
+        last.margin[0] = LengthValue::Px(margin);
         let node = tree.insert(Some(parent), last);
         let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
         let id = run(&mut job, root).0.unwrap();
@@ -535,7 +540,7 @@ fn end_padding_can_preserve_a_signed_margin_through_an_empty_child() {
         let width = 600 / i32::from(count);
         assert_eq!(
             geometry(&job, id, node),
-            [(0, x * 64, y * 64, width * 64, 20 * 64)]
+            [(0, x * 64, y * 64, width * 64, size * 64)]
         );
     }
 }

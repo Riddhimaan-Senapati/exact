@@ -332,18 +332,24 @@ impl Balancer {
             if overflow {
                 // A lifted last child can leave its block with no height
                 // while an earlier child still extends into this row.
-                edges = edges.max(cut::tallest_unbreakable(
+                edges = edges.max(cut::balance_floor(
                     ctx,
                     content,
                     self.segment.clone(),
                     self.start.start(),
+                    share,
                 )?);
             }
             return Ok(Some(edges.min(self.maximum)));
         }
-        let tallest =
-            cut::tallest_unbreakable(ctx, content, self.segment.clone(), self.start.start())?;
-        let floor = row_block.map_or(tallest, |block| block.floor(tallest));
+        let natural = cut::balance_floor(
+            ctx,
+            content,
+            self.segment.clone(),
+            self.start.start(),
+            share,
+        )?;
+        let floor = row_block.map_or(natural, |block| block.floor(natural));
         let mut low = share.max(floor).max(pixel);
         if self.segment == (0..1) {
             if let Some(child) = cut::leading::leaf(ctx, content) {

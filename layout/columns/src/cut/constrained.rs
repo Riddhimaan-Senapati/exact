@@ -38,11 +38,11 @@ impl FixedStart {
             && limit > Z
             && bound > self.margin
         {
-            // The empty child offers no growth. Increase the column by the
-            // last slice of the block, a full column for an exact multiple.
+            // The empty child offers no growth. Increase the column by
+            // the last slice of the block.
             let size = bound - self.margin;
             if size > limit {
-                return Some(U::from_raw((size.raw() - 1) % limit.raw() + 1));
+                return Some(last_slice(size, limit));
             }
             // The whole block fits once the margin is discarded. Each trial
             // adds the same size until the column is taller than the margin.

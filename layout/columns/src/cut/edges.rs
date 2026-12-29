@@ -386,7 +386,7 @@ impl FollowingMargin {
 
     /// The preserved margin and the height needed to reach the end
     /// of the content when the decoration can break away.
-    pub(super) fn after_break(self, gap: U, previous: U, limit: Option<U>) -> (U, U) {
+    pub(super) fn after_break(self, gap: U, previous: U, floor: U, limit: Option<U>) -> (U, U) {
         let keep = (self.full, Z);
         if self.full == self.before_empty || gap != self.full {
             return keep;
@@ -406,9 +406,24 @@ impl FollowingMargin {
                 keep
             };
         }
-        // Before choosing a height the preceding run can itself split.
-        // Keep the content floor even if removing the margin lifts the box.
-        if previous + gap > Z && content <= self.height && previous < end {
+        if previous + gap <= Z || content > self.height {
+            return keep;
+        }
+        if self.full <= Z && self.first_whole.is_some() {
+            // Only the last slice of the preceding run adjoins the margin.
+            // If the lift consumes that slice or the decoration spans it,
+            // grow to the nearer end before trying to separate the edges.
+            let trial = floor.max(content).max(self.decoration);
+            if trial >= end {
+                return keep;
+            }
+            let last = last_slice(previous, trial);
+            if last + gap <= Z || last + content <= self.decoration {
+                return (self.before_empty, previous.min(end));
+            }
+            return (self.before_empty, content);
+        }
+        if previous < end {
             (self.before_empty, content)
         } else {
             keep

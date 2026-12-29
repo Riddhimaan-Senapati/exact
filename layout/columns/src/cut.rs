@@ -21,6 +21,12 @@ use exact_layout_block::{is_inline, lines as line_output, positioned, sides};
 type U = LayoutUnit;
 const Z: U = U::ZERO;
 
+/// The last slice of a positive extent divided into equal columns.
+/// An exact multiple ends with a full column.
+fn last_slice(size: U, limit: U) -> U {
+    U::from_raw((size.raw() - 1) % limit.raw() + 1)
+}
+
 fn point(x: U, y: U) -> LayoutPoint {
     LayoutPoint { x, y }
 }
@@ -657,6 +663,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
                     let (kept, minimum) = following_margin(ctx, frag, c.fragment)?.after_break(
                         child_top - fit,
                         fit - self.run_start,
+                        self.tallest,
                         attached.is_none().then_some(self.end - self.start),
                     );
                     self.tallest = self.tallest.max(minimum);
@@ -794,17 +801,18 @@ impl<'a, 'b> Cutter<'a, 'b> {
     }
 }
 
-/// The tallest piece of the content no break enters: a monolithic box or a
-/// line box. Balancing never chooses a column shorter. Refused for content
-/// holding a nested multi-column container, which the browser balances
-/// through and this cutter does not divide.
-pub fn tallest_unbreakable(
+/// Raise the initial share to fit the tallest line or monolithic box
+/// with the edges and margins that stay on its piece. The cutter cannot
+/// balance through a nested multi-column container.
+pub fn balance_floor(
     ctx: &StepContext<'_>,
     content: &Fragment,
     segment: std::ops::Range<usize>,
     row_start: U,
+    share: U,
 ) -> Result<U, LayoutRefusal> {
     let mut cutter = Cutter::new(ctx, segment, (row_start, U::MAX), None, 0);
+    cutter.tallest = share;
     cutter.scan(content, Z, false, Some([Z - row_start, Z]))?;
     if cutter.nested {
         return Err(refuse("a nested multi-column container in a balanced row"));
