@@ -463,8 +463,7 @@ component App:
     plan.facts.derive_cache.set(true);
     define(&plan, 3).unwrap();
     let js = prelude(&plan);
-    assert!(!js.contains("derived(2,"), "{js}");
-    assert!(js.contains("derived(3,"), "{js}");
+    assert_eq!(js.matches("return derived(").count(), 1, "{js}");
     crate::tests::run_js(&format!(
         r#"{js}
 let s0=[1,true];
