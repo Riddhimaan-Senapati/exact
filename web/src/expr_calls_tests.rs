@@ -528,6 +528,7 @@ fn seeded_unused_runtime_names_are_absent_where_unused_and_present_where_used() 
     assert_ne!(indexed_src, routes_src);
     let label = indexed_src.replace("text \"Open\"", "text \"Show items and indices\"");
     let indexed_page = crate::expr_tests::build(&label).unwrap();
+    assert!(!indexed_page.contains("){return []}"));
     assert!(
         indexed_page.contains("const indices=env.at("),
         "joined view function that references `indices` must emit it"

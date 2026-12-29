@@ -103,12 +103,10 @@ pub(super) fn emit(
         }
     };
     let mut render = |expr: &Option<String>, arm: &Scope, args: &str| {
-        let Some(expr) = expr else {
-            return "[]".to_owned();
+        let expr = match expr.as_deref() {
+            None | Some("[]") => return "[]".to_owned(),
+            Some(expr) => expr,
         };
-        if compact && expr == "[]" {
-            return expr.clone();
-        }
         let names = environment(plan, arm);
         let mut params = vec!["k".to_owned()];
         params.extend(names);
