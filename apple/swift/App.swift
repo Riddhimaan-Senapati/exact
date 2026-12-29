@@ -764,7 +764,7 @@ private func ensureSharedExactApp(_: some UIResponder, _ slot: inout UnsafeMutab
 { nil }
 private func destroySharedExactApp(_: some UIResponder, _ slot: inout UnsafeMutableRawPointer?) {}
 private func appendTabBarAccessibility(_: some UIView, _ base: [Any]) -> [Any] { base }
-private func applyWindowAccent(_: some UIView) {}
+func applyWindowAccent(_: some UIView) {}
 private func sceneContentDidLayoutHook(_: some UIView, _: UIView) {}
 private func keepsViewportHeight(_: some UIView) -> Bool { false }
 @MainActor private func readsKeyboardHeight(_: some UIView) -> Bool { false }
@@ -779,7 +779,7 @@ private func prepareKeyboardHost<S: UIViewController>(_: S) {}
 private func recordKeyboardLayout<S: UIViewController>(_: S, _: CGRect, _: CGFloat?) {}
 private func observedKeyboardOverlap<V: UIView>(_: V) -> CGRect? { nil }
 
-@inline(__always) private func sceneLocation<T: UIViewController>(
+@inline(__always) func sceneLocation<T: UIViewController>(
   _ controller: T, _ raw: String, _ entries: @autoclosure () -> Int
 ) -> String? { raw }
 @MainActor private func resumeRestoration(_: some UIViewController, _: UIScene) {}
