@@ -28,7 +28,7 @@ final class AlarmsModule: ExactModule {
       throw ModuleCallError.declaredRefusal(reason: "Alarm countdown is not packaged.")
     }
     if activated && !(call.foreground && call.userActivation && call.origin == .userGesture) {
-      throw ModuleCallError.presentationRefused
+      throw ModuleCallError.declaredRefusal(reason: "Start an alarm from a foreground user action.")
     }
   }
 
