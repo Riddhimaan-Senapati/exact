@@ -164,6 +164,11 @@ pub(super) fn tree(
         let v = scope.next(joined);
         let x = indexed.then(|| format!("x{}", v.trim_start_matches('v')));
         let mut arms = Vec::new();
+        let reads = (joined
+            && region.kind == RegionKind::Each
+            && !plan.facts.development
+            && !plan.facts.test_hooks)
+            .then(crate::expr::RangeReads::default);
         let guard = membership
             .visit
             .filter(|_| region.kind == RegionKind::When)
@@ -189,7 +194,10 @@ pub(super) fn tree(
                 arms.push(None);
                 continue;
             }
-            let inner = scope.clone().in_arm(plan, arm);
+            let mut inner = scope.clone().in_arm(plan, arm);
+            if let Some(reads) = &reads {
+                inner.range_reads = Some((Some(arm), reads.clone()));
+            }
             let start = membership.codes.len();
             let body = tree(plan, None, Some(arm), &inner, membership)?;
             if let Some(guard) = guard
@@ -252,10 +260,17 @@ pub(super) fn tree(
                     None | Some("[]") => format!("['p|'+{path}]"),
                     Some(a) => {
                         let body = format!("['p|'+k,...{a}]");
-                        if joined && indexed {
-                            format!("((items,k)=>{body})([v,x,...items],{path})")
-                        } else if joined {
-                            format!("((items,k)=>{body})([v,...items],{path})")
+                        if joined {
+                            // Each row gets fresh unbound parameters. The first condition
+                            // that needs a value fills it for the rest of this row.
+                            let mut params = String::new();
+                            if let Some(reads) = &reads {
+                                for id in reads.borrow().iter() {
+                                    params.push_str(&format!(",$d{id}"));
+                                }
+                            }
+                            let frame = if indexed { "v,x" } else { "v" };
+                            format!("((items,k{params})=>{body})([{frame},...items],{path})")
                         } else {
                             format!("(k=>{body})({path})")
                         }

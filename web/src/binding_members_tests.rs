@@ -210,3 +210,43 @@ fn covered_rows_extend_the_encoded_owner_path() {
     assert!(!reader.contains("JSON.parse("), "{reader}");
     assert!(!reader.contains("...[]"), "{reader}");
 }
+
+#[test]
+fn conditions_in_one_member_row_share_the_first_taken_read() {
+    let source = r#"component App:
+  state ids = [1, 0, 2]
+  view:
+    column:
+      for id in ids key=id:
+        let rank = id + 1
+        if id > 0:
+          if rank > 1:
+            text "One"
+          if rank > 2:
+            text "Two"
+"#;
+    let compiled = contract::compile(source).unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.joined.set(true).unwrap();
+    plan.facts.derive_cache.set(true);
+    let mut members = members::Membership::default();
+    let rows = members::tree(&plan, None, None, &Scope::default(), &mut members).unwrap();
+    let each = include_str!("resource.js")
+        .lines()
+        .find(|s| s.starts_with("function each("))
+        .unwrap();
+    let body = rows.join(",");
+    let script = format!(
+        r#"{each}
+const k='',items=[],s0=[1,0,2],reads=[];
+function d0(key,values){{reads.push(values[0]);return values[0]+1;}}
+function run(){{return [{body}];}}
+run();s0.reverse();run();
+if(reads.join()!=='1,2,2,1')throw Error('reads '+reads);
+"#
+    );
+    crate::tests::run_js(&script);
+    let repeated = script.replace("($d0??=d0(k,items))", "d0(k,items)");
+    let error = crate::tests::bun::run(&repeated).stderr;
+    assert!(String::from_utf8_lossy(&error).contains("reads 1,1,2,2,2,2,1,1"));
+}

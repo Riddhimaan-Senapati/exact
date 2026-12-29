@@ -667,8 +667,11 @@ pub(super) fn lower_ops(
                         let name = format!("$d{id}");
                         read = format!("({name}??={read})");
                         callback_reads.insert(name);
-                    } else if let Some(reads) = &scope.range_reads {
-                        if d.owner.is_none() && !option {
+                    } else if let Some((owner, reads)) = &scope.range_reads {
+                        if d.owner == *owner
+                            && !option
+                            && (owner.is_none() || repeated_member(plan, id))
+                        {
                             reads.borrow_mut().insert(id);
                             read = format!("($d{id}??={read})");
                         }

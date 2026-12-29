@@ -793,7 +793,7 @@ pub(super) fn emit(
             let inputs = crate::bindings::inputs(plan, codes, scope)?;
             inner.fixed_fields = !inputs.is_empty() && fixed_fields(plan, arm);
             let reads = crate::expr::RangeReads::default();
-            inner.range_reads = Some(reads.clone());
+            inner.range_reads = Some((None, reads.clone()));
             let body = numeric(census, &inner)?;
             plan.facts.fixed_text_range.set(true);
             helpers.set(helpers.get().with_mapped_range());

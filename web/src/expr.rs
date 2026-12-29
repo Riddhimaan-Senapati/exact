@@ -72,7 +72,28 @@ pub(crate) use helpers::{call_form, checked_concat, concat_fits, Helper, Helpers
 /// LoadBound count frames from the innermost).
 type Frame = (Option<String>, Option<String>, bool, Option<u32>);
 
-// Cloned lexical scopes in a fixed row contribute to one set of lazy reads.
+// A region can read a row's derive in several of its conditions.
+// Count once for all the membership readers of this publication.
+fn repeated_member(plan: &Plan, id: u32) -> bool {
+    let counts = plan.facts.member_reads.get_or_init(|| {
+        let mut counts = vec![0u8; plan.derives.len()];
+        for region in &plan.regions {
+            for op in
+                exact_plan::bytecode::instructions(plan.code(region.subject)).map(Result::unwrap)
+            {
+                if op.op == Opcode::LoadDerive {
+                    let count = &mut counts[op.args[0] as usize];
+                    *count = count.saturating_add(1);
+                }
+            }
+        }
+        counts
+    });
+    counts[id as usize] > 1
+}
+
+// A range shares root reads across its rows. A membership walk shares reads
+// within a single row owned by the corresponding list arm.
 pub(crate) type RangeReads = std::rc::Rc<std::cell::RefCell<std::collections::BTreeSet<u32>>>;
 
 impl Scope {
@@ -113,7 +134,7 @@ pub(crate) struct Scope {
     pub(crate) shared_press: bool,
     pub(crate) root_text: bool,
     pub(crate) fixed_fields: bool,
-    pub(crate) range_reads: Option<RangeReads>,
+    pub(crate) range_reads: Option<(Option<exact_plan::ArmsId>, RangeReads)>,
     pub(crate) instances: bool,
     /// The visit whose own state a request reads, by name.
     pub(crate) visit: Option<&'static str>,
