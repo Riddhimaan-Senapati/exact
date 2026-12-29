@@ -90,24 +90,16 @@ impl Edit {
     }
 
     fn between_with_lengths(before: &str, after: &str) -> (Self, u32, u32) {
-        if before == after {
-            let len = utf16_len(before);
-            return (
-                Self {
-                    start: len,
-                    old_end: len,
-                    new_end: len,
-                },
-                len,
-                len,
-            );
-        }
-        let shared = before
-            .bytes()
-            .zip(after.bytes())
-            .take_while(|(a, b)| a == b)
-            .count();
-        let prefix_bytes = before.floor_char_boundary(shared);
+        let prefix_bytes = if before.starts_with(after) || after.starts_with(before) {
+            before.len().min(after.len())
+        } else {
+            let shared = before
+                .bytes()
+                .zip(after.bytes())
+                .take_while(|(a, b)| a == b)
+                .count();
+            before.floor_char_boundary(shared)
+        };
         let shared = before[prefix_bytes..]
             .bytes()
             .rev()
