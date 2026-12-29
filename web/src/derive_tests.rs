@@ -99,7 +99,7 @@ fn unread_root_refusals_keep_the_copied_runners_turn_boundary() {
 fn cache_leaves_distinguish_signed_zero_and_retain_nan() {
     let plain = runtime(false, false, false);
     let accepts = |comparison: &str| {
-        let script = format!("{comparison}{plain}if(cacheEqual(-0,0)||cacheEqual([-0],[0])||cacheEqual([[-0]],[[0]])||!cacheEqual(NaN,NaN))process.exit(1);let calls=0;derived(0,'',[NaN],()=>{{calls++;return NaN}});derived(0,'',[NaN],()=>{{calls++;return NaN}});if(calls!==1)process.exit(2);");
+        let script = format!("{comparison}{plain}if(cacheEqual(-0,0)||cacheEqual([-0],[0])||cacheEqual([[-0]],[[0]])||!cacheEqual(NaN,NaN))process.exit(1);let calls=0;derived('d|0|',[NaN],()=>{{calls++;return NaN}});derived('d|0|',[NaN],()=>{{calls++;return NaN}});if(calls!==1)process.exit(2);");
         execute(&script)
     };
     assert!(accepts(crate::bindings::EQUALITY));
@@ -115,7 +115,7 @@ fn a_replacement_list_is_compared_by_content_only_once() {
     assert!(execute(&format!(
         r#"{equality}{plain}
 let reads=0, calls=0;
-const read=list=>derived(0,'',[list],()=>{{calls++;return list}});
+const read=list=>derived('d|0|',[list],()=>{{calls++;return list}});
 const first=read([1]), copy=[1];
 Object.defineProperty(copy,0,{{get(){{reads++;return 1;}}}});
 if(read(copy)!==first||read(copy)!==first||reads!==1||calls!==1)process.exit(1);
@@ -157,7 +157,7 @@ fn a_cached_derive_reads_a_visit_draft_once() {
 
 #[test]
 fn moving_a_row_preserves_its_field_and_forwarded_argument() {
-    let plain = runtime(false, false, false);
+    let scoped = runtime(true, false, false);
     let source = "type Row = {\n  id: number,\n  label: string,\n}\ncomponent App:\n  state rows = [Row(id=1, label=\"one\"), Row(id=2, label=\"two\")]\n  view:\n    column:\n      for row in rows key=row.id:\n        Label(value=row.label)\ncomponent Label(value: string):\n  view:\n    Caption(label=value)\ncomponent Caption(label: string):\n  view:\n    text label\n";
     let compiled = contract::compile(source).unwrap();
     let mut plan = Plan::new(&compiled);
@@ -169,15 +169,20 @@ fn moving_a_row_preserves_its_field_and_forwarded_argument() {
     scope.turns = true;
     let expr = call(&plan, 1, &scope).unwrap();
     let script = format!(
-        r#"{}{plain}
+        r#"{}{}{scoped}
 const $work={{derives:{{}}}};
 function read(k,label,index){{const items=[[1,label]],indices=[index];return {expr};}}
 if([read('x','A',0),read('x','A',1),read('x','B',1),read('y','B',1)].join('')!=='AABB')process.exit(1);
 if($work.derives[0]!==3||$work.derives[1]!==3)process.exit(1);
+if(deriveCache.size!==4||![...deriveCache.keys()].every(k=>routeSeen.entries.has(k)))process.exit(2);
+scopeRetire(null,routeSeen);
+scopeRetire(routeSeen,null);
+if(deriveCache.size)process.exit(3);
 "#,
-        prelude(&plan)
+        prelude(&plan),
+        crate::bindings::scope_runtime(&plan, "", None)
     );
-    assert!(execute(&script));
+    crate::tests::run_js(&script);
 }
 
 #[test]

@@ -133,18 +133,18 @@ function observe(seed, sites) {
     return native.region(id, key, visible, trackVersion, trackCompute, members, site);
   };
 
-  derived = (id, key, inputs, compute) => {
+  derived = (key, inputs, compute) => {
     visit('derived');
-    return native.derived(id, key, inputs, () => {
+    return native.derived(key, inputs, () => {
       const run = () => {
         if (active) {
-          const identity = id + '|' + key;
+          const identity = key.slice(2);
           active.deriveSites[identity] = (active.deriveSites[identity] || 0) + 1;
         }
         return compute();
       };
       const result = run();
-      if (active && seed === 'derive' && id === 0) run();
+      if (active && seed === 'derive' && key.startsWith('d|0|')) run();
       return result;
     });
   };

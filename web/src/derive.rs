@@ -21,7 +21,6 @@ pub(crate) fn runtime(scoped: bool, journal: bool, root_only: bool) -> String {
         include_str!("derive.js"),
         &[
             // The unscoped range runtime has no owner path or retirement journal.
-            ("root", root_only),
             ("journal", journal && !root_only),
             ("scoped", scoped && !root_only),
         ],
@@ -427,7 +426,9 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             } else {
                 definition.push_str("return ");
             }
-            definition.push_str(&format!("derived({id},k,{deps},()=>{body});"));
+            // The cache and its owning scopes share one key. A root has no instance path.
+            let path = if d.owner.is_some() { "+k" } else { "" };
+            definition.push_str(&format!("derived('d|{id}|'{path},{deps},()=>{body});"));
         }
         definition.push('}');
         entry.insert(definition);
