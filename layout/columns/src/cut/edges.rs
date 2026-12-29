@@ -298,20 +298,80 @@ pub(crate) fn edge_break(ctx: &StepContext<'_>, id: FragmentId, side: usize) -> 
     value
 }
 
-/// At a forced break the following box keeps the adjoining margins on
-/// its side of the break. The preceding sibling's margin is discarded.
-/// A trial supplies the unbroken gap and the available column height.
+/// A break at an empty child can discard the positive margin that
+/// collapsed through it. Negative margins still lift the whole block.
+pub(super) struct FollowingMargin {
+    full: U,
+    before_empty: U,
+    height: U,
+    decoration: U,
+    /// Height of the first size-contained box after a collapsed empty child.
+    pub(super) first_whole: Option<U>,
+}
+
+impl FollowingMargin {
+    pub(super) fn after_spanner(self) -> U {
+        // A spanner starts a new row. The end decoration can take the
+        // space of the margin when the content ends exactly at the cut,
+        // or when the remaining margin lifts the box across it.
+        if self.full == self.decoration || self.full < self.decoration && self.before_empty < Z {
+            self.before_empty
+        } else {
+            self.full
+        }
+    }
+
+    /// The preserved margin and the height needed to reach the end
+    /// of the content when the decoration can break away.
+    pub(super) fn after_break(self, gap: U, previous: U, limit: Option<U>) -> (U, U) {
+        let keep = (self.full, Z);
+        if self.full == self.before_empty || gap != self.full {
+            return keep;
+        }
+        let end = self.height + self.full;
+        let content = end - self.decoration;
+        // If the end edge alone spans both runs up to this point,
+        // it sets the floor without taking space from the margin.
+        if self.full > Z && previous + content <= self.decoration {
+            return keep;
+        }
+        if let Some(limit) = limit {
+            return if (content..end).contains(&limit) {
+                (self.before_empty, Z)
+            } else {
+                keep
+            };
+        }
+        // Before choosing a height the preceding run can itself split.
+        // Keep the content floor even if removing the margin lifts the box.
+        if previous + gap > Z && content <= self.height && previous < end {
+            (self.before_empty, content)
+        } else {
+            keep
+        }
+    }
+}
+
+/// A forced break discards the preceding sibling's margin. Collapse
+/// the adjoining margins on the following side again (CSS Break 3 §5.2).
 pub(super) fn following_margin(
     ctx: &StepContext<'_>,
+    parent: &Fragment,
     id: FragmentId,
-    own: U,
-    trial: Option<(U, U)>,
-) -> Result<U, LayoutRefusal> {
+) -> Result<FollowingMargin, LayoutRefusal> {
     let mut frag = ctx.arena.borrow(id);
+    let own = sides(
+        ctx.tree.style(frag.node).margin,
+        Some(content_width(parent)),
+        ctx.tree.calc_table(),
+    )
+    .map_err(|_| refuse("margin across a break"))?
+    .top;
     let (mut positive, mut negative) = (own.max(Z), own.min(Z));
     let height = frag.size.height;
     let end_edge = frag.padding.bottom + frag.border.bottom;
     let mut through_positive = Z;
+    let mut first_whole = None;
     for _ in 0..MAX_DEPTH {
         let style = ctx.tree.style(frag.node);
         if style.display != Display::Block
@@ -324,7 +384,7 @@ pub(super) fn following_margin(
             break;
         }
         let mut next = None;
-        let mut through = false;
+        let mut empty = None;
         for c in frag.children.iter().filter(|c| in_flow(ctx, c.fragment)) {
             if c.offset.y != Z {
                 break;
@@ -338,18 +398,25 @@ pub(super) fn following_margin(
             )
             .map_err(|_| refuse("margin across a break"))?
             .unwrap_or_default();
-            if through {
+            if empty.is_some() {
                 through_positive = through_positive.max(margin);
             } else {
                 positive = positive.max(margin);
             }
             negative = negative.min(margin);
             if !child.self_collapsing {
+                if child.size.height > Z
+                    && style.size_containment().is_some()
+                    && empty.is_some_and(|id| edge_break(ctx, id, 1) != ColumnBreak::Force)
+                    && edge_break(ctx, c.fragment, 0) != ColumnBreak::Force
+                {
+                    first_whole = Some(child.size.height);
+                }
                 next = Some(child);
                 break;
             }
             let end = end_margin(ctx, &frag, child.node)?;
-            through = true;
+            empty = Some(c.fragment);
             through_positive = through_positive.max(end);
             negative = negative.min(end);
         }
@@ -358,18 +425,16 @@ pub(super) fn following_margin(
         };
         frag = child;
     }
-    let collapsed = positive.max(through_positive) + negative;
-    if end_edge == Z {
-        return Ok(collapsed);
-    }
-    if let Some((gap, limit)) = trial {
-        let end = height + collapsed;
-        // When the content fits but its end decoration crosses the cut,
-        // a break at the empty child can discard positive space. A different
-        // preceding gap requires collapsing the following margins afresh.
-        if gap != collapsed || !(end - end_edge..end).contains(&limit) {
-            return Ok(collapsed);
-        }
-    }
-    Ok(positive + negative)
+    let full = positive.max(through_positive) + negative;
+    Ok(FollowingMargin {
+        full,
+        first_whole,
+        before_empty: if end_edge == Z {
+            full
+        } else {
+            positive + negative
+        },
+        height,
+        decoration: end_edge,
+    })
 }

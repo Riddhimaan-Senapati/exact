@@ -159,6 +159,7 @@ struct Cutter<'a, 'b> {
     band: Option<Band>,
     done: bool,
     tallest: U,
+    start_shortage: Option<U>,
     /// The current run can start above or below the row's origin.
     run_start: U,
     /// Whether the content holds a nested multi-column container.
@@ -254,6 +255,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
             end,
             done: false,
             tallest: Z,
+            start_shortage: None,
             run_start: start,
             nested: false,
             after,
@@ -585,6 +587,14 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 forced: false,
             };
             if resumes && !float && self.after.is_some_and(|b| b.forced) {
+                // If the margin fills the column, an empty first child
+                // leaves no content before the next unforced break.
+                if child_top >= self.end {
+                    self.start_shortage = following_margin(ctx, frag, c.fragment)?
+                        .first_whole
+                        .map(|height| child_top + height - self.end)
+                        .filter(|&needed| needed > Z);
+                }
                 // The preceding box can end above the resumed scan. The
                 // remaining margin may still take a column of its own.
                 self.push(
@@ -605,27 +615,14 @@ impl<'a, 'b> Cutter<'a, 'b> {
                     edge_break(ctx, c.fragment, 0)
                 };
                 let forced = before == ColumnBreak::Force || after == ColumnBreak::Force;
-                let margin = sides(
-                    style.margin,
-                    Some(edges::content_width(frag)),
-                    ctx.tree.calc_table(),
-                )
-                .map_err(|_| refuse("margin across a break"))?;
                 let avoided = avoid || before == ColumnBreak::Avoid || after == ColumnBreak::Avoid;
                 if forced {
-                    // Before the balancer chooses a height, compare the
-                    // following box with the run that ends here.
-                    let limit = if attached.is_some() {
-                        fit - self.run_start
-                    } else {
-                        self.end - self.start
-                    };
-                    let kept = following_margin(
-                        ctx,
-                        c.fragment,
-                        margin.top,
-                        Some((child_top - fit, limit)),
-                    )?;
+                    let (kept, minimum) = following_margin(ctx, frag, c.fragment)?.after_break(
+                        child_top - fit,
+                        fit - self.run_start,
+                        attached.is_none().then_some(self.end - self.start),
+                    );
+                    self.tallest = self.tallest.max(minimum);
                     let pos = child_top - kept;
                     self.run_start = pos;
                     leading = kept;
@@ -919,6 +916,10 @@ pub fn column_in(
             violates |= grow;
             shortage = Some(needed);
         }
+    }
+    if let Some(needed) = cutter.start_shortage {
+        violates = true;
+        shortage = Some(needed);
     }
     let reach = cutter
         .candidates

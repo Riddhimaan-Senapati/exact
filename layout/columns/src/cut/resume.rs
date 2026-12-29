@@ -136,17 +136,10 @@ impl Resume {
         let Some(c) = content.children.get(index) else {
             return Ok(Self::default());
         };
-        let style = ctx.tree.style(ctx.arena.get(c.fragment).node);
-        let margin = sides(
-            style.margin,
-            Some(edges::content_width(content)),
-            ctx.tree.calc_table(),
-        )
-        .map_err(|_| refuse("margin across a break"))?;
         Ok(Self {
             column: 0,
             used: Z,
-            start: c.offset.y - following_margin(ctx, c.fragment, margin.top, None)?,
+            start: c.offset.y - following_margin(ctx, content, c.fragment)?.after_spanner(),
             after: Some(Break {
                 owner: content.node,
                 ordinal: index as u32,

@@ -321,6 +321,76 @@ fn an_empty_child_keeps_its_collapsed_margin_after_a_spanner() {
 }
 
 #[test]
+fn an_empty_child_at_the_column_end_needs_room_for_the_next_block() {
+    for (span, margin, height, offset, x, y) in [
+        (false, 15., 20., 15, 400, 0),
+        (false, 20., 40., 20, 200, 20),
+        (true, 10., 50., 20, 0, 20),
+        (true, 30., 70., 50, 200, 20),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+        let mut before = block(Some(if span { 20. } else { 5. }));
+        let mut wrapper = block(None);
+        if span {
+            before.column_style_mut().spans_all = true;
+            wrapper.padding[2] = LengthValue::Px(10.);
+        } else {
+            before.column_style_mut().breaks[1] = ColumnBreak::Force;
+        }
+        tree.insert(Some(root), before);
+        let parent = tree.insert(Some(root), wrapper);
+        let mut first = block(Some(0.));
+        first.size_containment_mut();
+        let empty = tree.insert(Some(parent), first);
+        let mut last = block(Some(20.));
+        last.size_containment_mut();
+        last.margin[0] = LengthValue::Px(margin);
+        let whole = tree.insert(Some(parent), last);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        assert_eq!(job.arena().get(id).size.height.to_f64(), height);
+        let left = if span { 0 } else { 200 };
+        assert_eq!(
+            geometry(&job, id, empty),
+            [(0, left * 64, offset * 64, 200 * 64, 0)]
+        );
+        assert_eq!(
+            geometry(&job, id, whole),
+            [(0, x * 64, y * 64, 200 * 64, 20 * 64)]
+        );
+    }
+}
+
+#[test]
+fn only_a_margin_at_the_resumed_start_can_require_a_taller_column() {
+    for (prior, height, x, y) in [(5., 22.5, 400, 0), (0., 40., 200, 20)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+        let mut before = block(Some(5.));
+        before.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(root), before);
+        let outer = tree.insert(Some(root), block(None));
+        tree.insert(Some(outer), block(Some(prior)));
+        let inner = tree.insert(Some(outer), block(None));
+        let mut empty = block(Some(0.));
+        empty.size_containment_mut();
+        tree.insert(Some(inner), empty);
+        let mut last = block(Some(20.));
+        last.size_containment_mut();
+        last.margin[0] = LengthValue::Px(20.);
+        let whole = tree.insert(Some(inner), last);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        assert_eq!(job.arena().get(id).size.height.to_f64(), height);
+        assert_eq!(
+            geometry(&job, id, whole),
+            [(0, x * 64, y * 64, 200 * 64, 20 * 64)]
+        );
+    }
+}
+
+#[test]
 fn a_lifted_sibling_after_a_spanner_counts_only_its_part_below_the_row_start() {
     for (height, first_height, padding) in [
         (0., 10., 10.),
@@ -411,6 +481,7 @@ fn a_child_after_a_forced_break_uses_the_new_column_start() {
         (0., -15., 0., 5., 20., 200, -10),
         (0., 0., 0., 10., 30., 200, 0),
         (0., 0., 0., 15., 30., 400, 0),
+        (0., -15., 0., 20., 25., 200, -15),
     ] {
         let mut tree = SimpleTree::default();
         let root = tree.insert(None, container(3, None, ColumnFill::Balance));
