@@ -33,6 +33,30 @@ pub(super) fn visit_visibility(plan: &Plan, site: NodesId, scope: &Scope) -> Opt
     Some(format!("({item}[0]===routeTop()[0])"))
 }
 
+/// The inputs of a covered view's members, spelled as in `view`, its visible inputs.
+fn member_inputs(
+    plan: &Plan,
+    codes: Vec<Code>,
+    scope: &Scope,
+    view: &[String],
+) -> Result<Vec<String>, String> {
+    let mut inputs = version_inputs(plan, codes, scope, Version::Membership, false)?.values;
+    // The members may read one list of a resource that the view compares whole.
+    for input in &mut inputs {
+        let whole = view.iter().find(|dep| {
+            input
+                .strip_prefix(dep.as_str())
+                .is_some_and(|field| field.starts_with("?.["))
+        });
+        if let Some(whole) = whole {
+            input.clone_from(whole);
+        }
+    }
+    inputs.sort_unstable();
+    inputs.dedup();
+    Ok(inputs)
+}
+
 pub(crate) fn hidden(
     plan: &Plan,
     id: usize,
@@ -105,7 +129,7 @@ pub(crate) fn hidden(
     let version = if !membership.collection {
         None
     } else if !partitioned && !wide {
-        let narrow = version_inputs(plan, all, scope, Version::Membership, false)?.values;
+        let narrow = member_inputs(plan, all, scope, &deps)?;
         deps.retain(|dep| !narrow.contains(dep));
         deps.extend(narrow.iter().cloned());
         let narrow = print(narrow);
@@ -120,17 +144,10 @@ pub(crate) fn hidden(
         let item = scope
             .item(depth, scope.uses_route_frames(plan))
             .ok_or("membership visit is outside its shell scope")?;
-        let common = version_inputs(
-            plan,
-            std::mem::take(&mut membership.codes),
-            scope,
-            Version::Membership,
-            false,
-        )?
-        .values;
+        let common = member_inputs(plan, std::mem::take(&mut membership.codes), scope, &deps)?;
         let mut groups = BTreeMap::<_, Vec<_>>::new();
         for (name, codes) in std::mem::take(&mut membership.arms) {
-            let mut inputs = version_inputs(plan, codes, scope, Version::Membership, false)?.values;
+            let mut inputs = member_inputs(plan, codes, scope, &deps)?;
             inputs.retain(|dep| common.binary_search(dep).is_err());
             if !inputs.is_empty() {
                 groups.entry(inputs).or_default().push(name);

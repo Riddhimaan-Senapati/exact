@@ -989,3 +989,80 @@ component App:
         plain_runtime()
     ));
 }
+
+#[test]
+fn a_covered_view_compares_each_resource_once() {
+    let source = r#"routes nav:
+  tab home "/"
+  tab search "/search"
+  tab saved "/saved"
+  notfound
+type Catalog = { products: string[], status: string, tags: string[] }
+source load() -> Catalog:
+  url "https://catalog.example/all"
+component App:
+  resource catalog = load() as shape Catalog
+  state first = false
+  state second = false
+  action pick(name: string):
+    nav = select(nav, name)
+  action toggle:
+    first = !first
+    second = !second
+  view:
+    main navigationKey=`${top(nav).id}`:
+      button press=pick("search"):
+        text "Search"
+      button press=toggle:
+        text "Toggle"
+      for tab in nav.tabs key=tab.name:
+        for visit in tab.stack key=visit.id:
+          column navigationKey=`${visit.id}`:
+            if visit.name == "home":
+              HOME
+              for product in catalog.products key=product:
+                text product
+            if visit.name == "search":
+              SEARCH
+            if visit.name == "saved":
+              SAVED
+"#;
+    let none = "text (first ? \"On\" : \"Off\")";
+    let tags =
+        "if first:\n                for tag in catalog.tags key=tag:\n                  text tag";
+    let saved = "if second:\n                for product in catalog.products key=product:\n                  text product";
+    for (home, search, saved, compact) in [
+        (none, none, none, false),
+        ("text catalog.status", none, none, false),
+        (none, tags, none, false),
+        (none, tags, saved, true),
+    ] {
+        let app = tempfile::tempdir().unwrap();
+        let write = |name: &str, text: &str| std::fs::write(app.path().join(name), text).unwrap();
+        write("app.json", include_str!("../../apps/hello/app.json"));
+        let source = source
+            .replace("HOME", home)
+            .replace("SEARCH", search)
+            .replace("SAVED", saved);
+        write("app.contract", &source);
+        let html = crate::tests::publish(app.path(), &app.path().join("site"));
+        let version = html
+            .split("function ")
+            .find(|part| part.contains("(items,k,m") && part.contains("resources[0].value"))
+            .expect("a covered view needs its version reader");
+        assert_eq!(version.contains("(items,k,m,w,n,t)"), compact, "{version}");
+        let (_, version) = version.split_once('(').unwrap();
+        // The covered comparison reads the tail of the visible inputs.
+        crate::tests::run_js(&format!(
+            "const s0=true,s1=true,reply=[['a'],'open',['b']],resources=[{{value:reply}}];
+            const version=function({version};
+            for(const name of ['home','search','saved']){{
+                const item=[[1,name]],full=version(item,'',false),narrow=version(item,'',true);
+                const reads=full.filter(value=>value===reply||reply.includes(value));
+                if(reads.length!==1)throw Error(name+' compares the resource '+reads.length+' times');
+                if(narrow.some((value,i)=>value!==full[full.length-narrow.length+i]))
+                    throw Error(name+' misaligns its covered inputs');
+            }}"
+        ));
+    }
+}
