@@ -370,7 +370,8 @@ fn mac_restricts_the_shared_module_to_explicit_authenticated_refreshes() {
         ("https://api.example.test", "http://api.example.test"),
         ("https://api.example.test", "local-network"),
         ("https://api.example.test", "https://127.0.0.1"),
-        ("https://api.example.test", "https://printer.local"),
+        ("https://api.example.test", "https://localhost"),
+        ("https://api.example.test", "https://[fe80::1]"),
     ] {
         fs::write(app.join("app.ts"), AUTHENTICATED.replacen(from, to, 1)).unwrap();
         let error = select(app, &plan).unwrap_err();
