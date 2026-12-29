@@ -483,7 +483,7 @@ pub(crate) fn preserve(
     };
     let retire = pick(!hooks.holds_leaving, hooks.retire.as_str());
     let open = choose(reuse, "if(!ordered&&old.size){", "if(old.size){");
-    let source = crate::active::events::replace_once(
+    let mut source = crate::active::events::replace_once(
         &source,
         anchor,
         &format!(
@@ -491,10 +491,21 @@ pub(crate) fn preserve(
         ),
     )?;
     if reuse {
-        ordered(source)
-    } else {
-        Ok(source)
+        return ordered(source);
     }
+    // A new wrapper can hold the same single child. Its mounted row proves that
+    // the writer would skip it. Keep the root's post-patch work and range moves.
+    if plan.facts.binding_graph.get() {
+        source.before(
+            "parent._rows=rows;",
+            concat!(
+                "if(rows.length<2&&parent!==r&&parent._rows&&parent._slots?.size===rows.length&&",
+                "(!rows.length||parent._slots.get(rows[0].key)?._row===rows[0]))",
+                "{parent._rows=rows;return;}"
+            ),
+        )?;
+    }
+    Ok(source)
 }
 
 // The accepted slot map already names each element and group. Reuse it

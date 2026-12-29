@@ -24,6 +24,7 @@ component App:
     )
     .unwrap();
     let plan = Plan::new(&compiled);
+    plan.facts.binding_graph.set(true);
     for stable_focus in [false, true] {
         let hooks = crate::control_emission::RowHooks {
             stable_focus,
@@ -46,6 +47,26 @@ component App:
         }
         let cursor = "let cursor=viewportCursor(parent,parent.firstChild)";
         check_anchor(&generated, cursor, |s| preserve(&plan, s, &hooks));
+        if !stable_focus {
+            let patch = preserve(&plan, generated, &hooks).unwrap();
+            let check = r#"
+const r={},row={key:'a',attrs:{},text:'A'},label={data:'A'};
+const node={dataset:{k:'a'},_row:row,firstChild:label};
+const slots=new Map([['a',node]]),parent={_slots:slots,_rows:[row],firstChild:node};
+patch(parent,[row]);
+if(parent._slots!==slots)throw Error('rebuilt');
+patch(parent,[{...row,text:'B'}]);
+if(label.data!=='B')throw Error('stale');
+"#;
+            check_edits(
+                &patch,
+                |code| format!("{code}{check}"),
+                &[
+                    ("rebuilt", "rows.length<2", "false"),
+                    ("stale", "?._row===rows[0]", ""),
+                ],
+            );
+        }
     }
     for source in [include_str!("mutation.js"), include_str!("region-turn.js")] {
         check_anchor(source, "/*control.adoption*/", |s| {
