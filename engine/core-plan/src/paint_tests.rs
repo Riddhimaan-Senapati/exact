@@ -248,6 +248,43 @@ fn paint_rows_reuse_the_operation_range_for_repeated_guards() {
 }
 
 #[test]
+fn region_checks_both_widths_before_mount() {
+    use exact_core::style_ir::StylePropId;
+    let p = plan(
+        r#"component App:
+  state wide = true
+  view:
+    view:
+      if wide:
+        view width=(wide ? "min(1rem, 17px)" : "min(2rem, 19px)")
+"#,
+    );
+    let b = p
+        .bindings
+        .iter()
+        .find(|b| b.is_style(StyleId::Width))
+        .unwrap();
+    let table = baked::prepare(&p, DYNAMIC).unwrap();
+    for word in ["min(1rem, 17px)", "min(2rem, 19px)"] {
+        let actual = table.get(None, StylePropId::WIDTH, b.written, Literal::Str(word));
+        let expected = (DYNAMIC.styles.unwrap().parse)(&p, &b, &Value::str(word));
+        assert_eq!(Some(Declaration::Set(actual.unwrap())), expected);
+    }
+    const INVALID: StyleUnit = StyleUnit {
+        parse: |p, b, v| match v.as_str() {
+            Some("min(2rem, 19px)") => Some(Declaration::Invalid(String::new())),
+            _ => (DYNAMIC.styles.unwrap().parse)(p, b, v),
+        },
+        ..*DYNAMIC.styles.unwrap()
+    };
+    let links = Links {
+        styles: Some(&INVALID),
+        ..DYNAMIC
+    };
+    assert!(baked::prepare(&p, links).is_none());
+}
+
+#[test]
 fn layout_only_rows_do_not_call_the_paint_parser() {
     let p = plan(
         r#"component App:

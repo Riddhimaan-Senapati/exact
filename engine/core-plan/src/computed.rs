@@ -1240,6 +1240,22 @@ impl Alternatives {
     }
 }
 
+pub(crate) fn checked_alternative(
+    p: &Plan,
+    b: &BindingsRow,
+    d: Declaration,
+) -> Option<Declaration> {
+    // Direct line heights retain their view number. The region check
+    // separately refuses invalid alternatives in a row.
+    if matches!(d, Declaration::Invalid(_))
+        && !p.regions.is_empty()
+        && !b.is_style(crate::vocab::StyleId::LineHeight)
+    {
+        return None;
+    }
+    Some(d)
+}
+
 pub(crate) fn alternatives<const SELECT: u32>(
     p: &Plan,
     b: &BindingsRow,
@@ -1247,15 +1263,7 @@ pub(crate) fn alternatives<const SELECT: u32>(
 ) -> Option<Alternatives> {
     let mut out = Alternatives::default();
     guarded_values::<SELECT>(p, b, |v: Value| {
-        let d = parse(p, b, &v)?;
-        // Direct line heights retain their view number. The region check
-        // separately refuses invalid alternatives in a row.
-        if matches!(d, Declaration::Invalid(_))
-            && !p.regions.is_empty()
-            && !b.is_style(crate::vocab::StyleId::LineHeight)
-        {
-            return None;
-        }
+        let d = checked_alternative(p, b, parse(p, b, &v)?)?;
         out.insert(v, d)
     })?;
     Some(out)

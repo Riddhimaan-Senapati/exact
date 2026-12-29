@@ -432,11 +432,22 @@ pub fn prepare_with<const SELECT: u32>(p: &Plan, links: Links) -> Option<Box<dyn
                 let unit = links.styles?;
                 // A slot can yield an initial value before a writer opens its domain.
                 // Finish the proof even after a value needs the linked parser.
+                let mut pair = [Value::Unit, Value::Unit];
+                let mut count = 0;
+                let mut replay = prop == StylePropId::LINE_HEIGHT;
                 let mut scalar_numbers = true;
                 let closed = crate::code::guarded_values::<SELECT>(p, &b, |v| {
                     scalar_numbers = scalar_numbers
                         && matches!(v, Value::Number(_))
                         && scalar(prop, &v, unit.named).is_some();
+                    // Do not retain large strings from a writer that may still
+                    // turn out to have an open domain.
+                    if count == pair.len() || v.text().len() > 256 {
+                        replay = true;
+                    } else if !replay {
+                        pair[count] = v;
+                        count += 1;
+                    }
                     Some(())
                 })
                 .is_some();
@@ -449,15 +460,26 @@ pub fn prepare_with<const SELECT: u32>(p: &Plan, links: Links) -> Option<Box<dyn
                     }
                 } else if !scalar_numbers {
                     let parse = unit.reader(links.style_column);
-                    for (v, d) in crate::guarded_forms::<SELECT>(p, &b, parse)? {
+                    let mut store = |v: &Value, d: Declaration| {
                         let value = match d {
-                            Declaration::Clear if table_clear(&v).is_some() => None,
-                            _ => match selected_in(prop, &v, &d, unit.named) {
+                            Declaration::Clear if table_clear(v).is_some() => None,
+                            _ => match selected_in(prop, v, &d, unit.named) {
                                 Some(t) => Some(t),
-                                None => continue,
+                                None => return Some(()),
                             },
                         };
-                        table.store((prop, b.written), &v, value)?;
+                        table.store((prop, b.written), v, value)
+                    };
+                    // Line heights need sorted insertion because trimming can merge keys.
+                    if replay {
+                        for (v, d) in crate::guarded_forms::<SELECT>(p, &b, parse)? {
+                            store(&v, d)?;
+                        }
+                    } else {
+                        for v in &pair[..count] {
+                            let d = crate::computed::checked_alternative(p, &b, parse(p, &b, v)?)?;
+                            store(v, d)?;
+                        }
                     }
                 }
             }
