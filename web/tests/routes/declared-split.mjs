@@ -84,8 +84,8 @@ export function declaredSplitTests({ test, afterAll }) {
       const page = await browser.newPage({ viewport: { width, height: 760 } });
       const errors = [];
       page.on('pageerror', error => errors.push(error.message));
-      await check(page, errors);
-      assert.deepEqual(errors, []);
+      await check(page);
+      assert.deepEqual(errors, [], 'the document reported no page error');
     } finally { await browser.close(); }
   }
 
@@ -95,7 +95,7 @@ export function declaredSplitTests({ test, afterAll }) {
       test(`declared split ${title}/${suffix}`, async () => {
         await fixtures(variant);
         const {url} = servers.get(variant + profile);
-        await withPage(engine, width, (page, errors) => check(page, url, errors, engine));
+        await withPage(engine, width, page => check(page, url, engine));
       }, 45_000);
     }
   }
@@ -122,10 +122,15 @@ export function declaredSplitTests({ test, afterAll }) {
     const { x, y, height } = await separator.boundingBox();
     await page.mouse.move(x + 4, y + height / 2);
     await page.mouse.down();
+    await separator.evaluate(node => node.addEventListener('pointermove',
+      event => node.releasePointerCapture(event.pointerId), { once: true }));
     await page.mouse.move(x + 44, y + height / 2);
+    await page.mouse.move(x + 100, y + height / 2);
     await page.mouse.up();
-    assert.equal(await separator.getAttribute('aria-valuenow'), '300');
+    await page.mouse.move(x + 46, y + height / 2);
+    assert.equal(await separator.getAttribute('aria-valuenow'), '300', 'hover after capture loss leaves the split in place');
     await check(true);
+    assert.equal((await page.locator('[data-route-split-empty]').boundingBox()).x, 300);
     await resizeAndPaint(page, 699);
     await check(false);
     await list.click();
@@ -409,6 +414,22 @@ export function declaredSplitTests({ test, afterAll }) {
     await page.mouse.up();
     await second.press('End');
     await check([240, 420, 340], 'the second list');
+    const repeat = await second.evaluate(divider => {
+      const style = CSSStyleDeclaration.prototype, set = style.setProperty;
+      let writes = 0;
+      style.setProperty = function (...args) {
+        if (args[0] === '--exact-col-width') writes++;
+        return set.apply(this, args);
+      };
+      try {
+        const key = new KeyboardEvent('keydown', { key: 'End', cancelable: true });
+        divider.dispatchEvent(key);
+        return [key.defaultPrevented, writes];
+      } finally { style.setProperty = set; }
+    });
+    assert.deepEqual(repeat, [true, 0], 'repeating End leaves column widths alone');
+    assert.equal(await first.getAttribute('aria-label'), 'Sidebar width');
+    assert.equal(await second.getAttribute('aria-label'), 'Second column width');
   }, engines);
 
   regressionTest('split-hide-first', 1024, 'keeps the divider in use when another list closes', async (page, url) => {
@@ -433,9 +454,11 @@ export function declaredSplitTests({ test, afterAll }) {
     await press('Hide');
     assert.deepEqual(await columns(page), [[0, 320], [320, 704]]);
     assert.ok(await focused(), 'the second list keeps its divider');
+    assert.equal(await divider.getAttribute('aria-label'), 'Sidebar width');
     await press('Hide');
     assert.equal(await page.getByRole('separator').count(), 2);
     assert.ok(await focused(), 'the first list gets another divider before it');
+    assert.equal(await divider.getAttribute('aria-label'), 'Second column width');
     const { x, y } = await divider.boundingBox();
     await page.mouse.move(x + 4, y + 200);
     await page.mouse.down();
@@ -471,7 +494,7 @@ export function declaredSplitTests({ test, afterAll }) {
     }
   });
 
-  regressionTest('split-widths', 900, 'reads splitCollapsed for independent split routes', async (page, url, errors, engine) => {
+  regressionTest('split-widths', 900, 'reads splitCollapsed for independent split routes', async (page, url, engine) => {
     const layout = page.getByTestId('layout');
     await page.goto(new URL('/book?cold', url).href);
     assert.equal(await layout.textContent(), 'false true 390', 'the static snapshot uses its own width');
@@ -491,7 +514,6 @@ export function declaredSplitTests({ test, afterAll }) {
       assert.equal(await layout.textContent(), reading + ' 900', 'the window stays wide');
       assert.equal(await page.locator('[data-exact-visit]:visible:not([inert])').count(), count);
     }
-    assert.deepEqual(errors, []);
     if (engine !== 'chromium') return;
     const cdp = await page.context().newCDPSession(page);
     await page.evaluate(() => document.documentElement.style.width = '349px');
@@ -598,9 +620,8 @@ export function declaredSplitTests({ test, afterAll }) {
       assert.equal(await visible.textContent(), '1', 'each visit has its own count');
     }
   }
-  regressionTest('shared-root', 900, 'separates visits to the same list', async (page, url, errors) => {
+  regressionTest('shared-root', 900, 'separates visits to the same list', async (page, url) => {
     await sharedRoot(page, url);
-    assert.deepEqual(errors, []);
     await page.goto(new URL('/two?cold', url).href);
     assert.equal(await page.locator('#panel-one').getByTestId('press').isVisible(), false);
     assert.equal((await page.locator('#panel-two').getByTestId('press').boundingBox()).width, 240);
@@ -630,13 +651,12 @@ export function declaredSplitTests({ test, afterAll }) {
       error => error.code === 'ERR_ASSERTION' && error.message.startsWith('only the selected tab has a separator'));
   }, 45_000);
 
-  regressionTest('field-tab', 900, 'restores width across a form with a field named style', async (page, url, errors) => {
+  regressionTest('field-tab', 900, 'restores width across a form with a field named style', async (page, url) => {
     await page.goto(url.href);
     const list = page.locator('#panel-one').getByTestId('press');
     await page.getByRole('separator').press('ArrowRight');
     assert.equal((await list.boundingBox()).width, 256);
     await press(page, 'Two');
-    assert.deepEqual(errors, []);
     const field = page.getByLabel('Search');
     assert.ok(await field.isVisible(), 'the tab switch reaches the form');
     assert.equal(await field.getAttribute('id'), 'style@field');
@@ -644,20 +664,18 @@ export function declaredSplitTests({ test, afterAll }) {
     await field.fill('draft');
     await press(page, 'One');
     await frames(page);
-    assert.deepEqual(errors, []);
     assert.equal((await list.boundingBox()).width, 256, 'the returning list keeps its width');
     await page.reload();
     await frames(page);
     assert.equal((await list.boundingBox()).width, 256, 'the saved width survives a reload');
   }, engines);
 
-  regressionTest('shared-field', 900, 'sizes a submit form as the list', async (page, url, errors) => {
+  regressionTest('shared-field', 900, 'sizes a submit form as the list', async (page, url) => {
     const form = page.locator('#panel-two > form');
     await page.goto(new URL('/two?cold', url).href);
     assert.equal((await form.boundingBox())?.width, 240);
     await page.goto(url.href);
     await press(page, 'Two');
-    assert.deepEqual(errors, []);
     await page.getByRole('separator').press('ArrowRight');
     await form.getByLabel('Search').fill('draft');
     assert.equal((await form.boundingBox()).width, 256);
@@ -768,7 +786,7 @@ export function declaredSplitTests({ test, afterAll }) {
     assert.deepEqual(await lists(), [['visible', false], ['hidden', true]]);
   });
 
-  // WebKit does not focus a slider that is dragged, so no blur ends the drag.
+  // WebKit can blur a held slider before it sends change on release.
   regressionTest('flat-tabs', 900, `ends a drag in the tab it leaves`, async (page, url) => {
     await page.goto(url.href);
     await press(page, 'Open');
@@ -777,12 +795,14 @@ export function declaredSplitTests({ test, afterAll }) {
     await page.mouse.move(x + 8, y + height / 2);
     await page.mouse.down();
     await page.mouse.move(x + 120, y + height / 2);
+    await level.focus();
     assert.notEqual(await level.inputValue(), '0');
     await page.getByRole('button', { name: 'Two', exact: true }).evaluate(node => node.click());
     await frames(page);
     assert.equal(await level.inputValue(), '0', 'the list drops the value it never sent');
     await page.mouse.up();
-  }, ['chromium', 'webkit']);
+    assert.equal(await level.inputValue(), '0', 'releasing the thumb cannot restore the edit');
+  }, engines);
 
   regressionTest('empty-tabs', 900, `observes the active tab with one observer`, async (page, url) => {
     await page.addInitScript(() => {
@@ -899,7 +919,7 @@ export function declaredSplitTests({ test, afterAll }) {
   }, engines);
 
   function paneReaders(profile, seed) {
-    return withPage('chromium', 900, async (page, errors) => {
+    return withPage('chromium', 900, async page => {
       const server = serve('readers-' + profile + (seed ?? ''), join(root, profile), seed === 'focus'
         ? html => once(html, /node=(?:Array\.from\([^;]*?\)\.find\(routeVisible\)|routeHeading\([^;]*?\)\|\|routeHeading\(''\));/,
           "node=r.querySelector('[data-route-list] [data-testid=list-heading]');if(!routeVisible(node))throw Error('seed requires the shown list heading');")
@@ -942,7 +962,6 @@ export function declaredSplitTests({ test, afterAll }) {
         active: document.activeElement.dataset.testid,
         visits: window.fallbackFocus,
       }));
-      assert.deepEqual(errors, [], 'the document reported no page error');
       assert.ok(!entry.focus?.length, 'the returning browser entry has no saved focus');
       const visit = model.s.nav.tabs.flatMap(tab => tab.stack).find(visit => visit.id === model.screen.focus.pane);
       const heading = 'heading-' + visit.route;
@@ -1209,7 +1228,7 @@ export function declaredSplitTests({ test, afterAll }) {
       () => waitingScroll(engine, profile), 45_000);
 
     test(`declared split follows the narrow model/${engine}/${profile}`, () =>
-      withPage(engine, 899, async (page) => {
+      withPage(engine, 899, async page => {
         await page.goto(servers.get(profile).url.href);
         await page.getByTestId('first-link').click();
         await frames(page);
@@ -1238,7 +1257,7 @@ export function declaredSplitTests({ test, afterAll }) {
       }), 45_000);
 
     test(`declared split widens only the selected list/${engine}/${profile}`, () =>
-      withPage(engine, 899, async (page) => {
+      withPage(engine, 899, async page => {
         page.setDefaultTimeout(3500);
         const first = new URL('/first', servers.get(profile).url);
         await page.goto(first.href);
@@ -1311,7 +1330,7 @@ export function declaredSplitTests({ test, afterAll }) {
       }), 45_000);
 
     for (const width of [899, 900]) test(`declared split settles focus and scroll/${engine}/${profile}/${width}`, () =>
-      withPage(engine, width, async (page) => {
+      withPage(engine, width, async page => {
         page.setDefaultTimeout(3500);
         const focus = () => page.evaluate(() => document.activeElement.dataset.testid);
         const scroll = (id, value) => (id === 'detail-scroll'
