@@ -264,8 +264,12 @@ test('a recycled row takes focus from its own button', async () => {
 `, {}, async (page, url) => {
     await page.goto(url);
     const list = page.getByTestId('rows');
+    // A row can take a button that left the window several jumps earlier.
+    const buttons = await page.evaluateHandle(() => new Set());
     for (const row of [100, 0, 50]) {
-      const buttons = await list.evaluateHandle(node => new Set(node.querySelectorAll('button[id]')));
+      await list.evaluate((node, buttons) => {
+        for (const button of node.querySelectorAll('button[id]')) buttons.add(button);
+      }, buttons);
       await list.evaluate((node, y) => { node.scrollTop = y; }, row * 40);
       const aim = page.getByTestId(`aim-${row}`);
       await aim.waitFor();
