@@ -947,3 +947,46 @@ component Dot(name: string, tone: string):
     ];
     assert_eq!(found, expected);
 }
+
+#[test]
+fn shared_bindings_call_each_reader_only_in_its_selected_branch() {
+    let compiled = contract::compile(
+        "component App:\n  state n = 0\n  derive a = n + 1\n  derive b = n + 2\n  view:\n    text \"Catalog\"\n",
+    ).unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.flat_view.set(true);
+    let mut scope = Scope::default();
+    scope.flat = true;
+    let mut census = crate::census::Census::default();
+    let bindings = [0, 1].map(|i| {
+        keep(
+            &plan,
+            &scope,
+            &format!("\"binding:{i}\""),
+            vec!["open".into()],
+            &format!("open?d{i}(k)+d{i}(k):'d0(k)'"),
+            &mut census,
+        )
+    });
+    let functions = census.view_functions.take();
+    assert_eq!(functions.matches("function ").count(), 1);
+    for expr in ["d0(k)+d1(k)", "(_=>d0(_))(k)", "d0(_)", "d0", "v.d0(k)"] {
+        assert!(crate::chunk_api::binding_reader(expr).is_none(), "{expr}");
+    }
+    let runtime = crate::tests::form(RUNTIME, &["shaped"]);
+    let [first, second] = bindings;
+    crate::tests::run_js(&format!(
+        r#"import assert from 'node:assert/strict';
+        {EQUALITY}{runtime}{functions}
+        const k='x', read=()=>[{first},{second}];
+        let open=false, calls=0;
+        function d0(k){{calls++;return 'a'+k}}
+        function d1(k){{calls++;return 'b'+k}}
+        assert.deepEqual(read(),['d0(k)','d0(k)']);
+        assert.equal(calls,0);
+        open=true;
+        assert.deepEqual(read(),['axax','bxbx']);
+        assert.deepEqual(read(),['axax','bxbx']);
+        assert.equal(calls,4);"#
+    ));
+}

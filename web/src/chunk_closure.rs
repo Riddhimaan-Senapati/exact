@@ -181,3 +181,45 @@ pub fn missing_session_helpers(
         missing
     })
 }
+
+/// A binding's site argument can carry its derive function. Only replace
+/// free calls, leaving literal text, local names and the call order intact.
+pub(crate) fn binding_reader(expr: &str) -> Option<(String, String)> {
+    module(expr, |semantic| {
+        let scope = semantic.scoping();
+        let free = scope.root_unresolved_references();
+        let mut readers = free.iter().filter(|(name, _)| {
+            name.as_str()
+                .strip_prefix('d')
+                .is_some_and(|id| id.parse::<u32>().is_ok())
+        });
+        let (name, refs) = readers.next()?;
+        if readers.next().is_some()
+            || scope.symbol_names().any(|n| n == "_")
+            || free.contains_key("_")
+        {
+            return None;
+        }
+        let name = name.as_str();
+        let mut starts = Vec::new();
+        for &reference in refs {
+            let node = scope.get_reference(reference).node_id();
+            let at = semantic.nodes().kind(node).span().start as usize;
+            if !expr[at..].strip_prefix(name)?.starts_with('(') {
+                return None;
+            }
+            starts.push(at);
+        }
+        starts.sort_unstable();
+        let mut body = String::with_capacity(expr.len());
+        let mut at = 0;
+        for start in starts {
+            body.push_str(&expr[at..start]);
+            body.push('_');
+            at = start + name.len();
+        }
+        body.push_str(&expr[at..]);
+        Some((body, name.to_owned()))
+    })
+    .ok()?
+}

@@ -764,10 +764,25 @@ pub(crate) fn keep(
 ) -> String {
     let deps = crate::shapes::inputs(plan, scope, deps);
     if scope.flat {
+        // With a single derive, identical readers already share a callback.
+        let reader = if plan.derives.len() > 1
+            && plan.facts.flat_view.get()
+            && id.starts_with("\"binding:")
+            && body
+                .as_bytes()
+                .windows(2)
+                .any(|w| w[0] == b'd' && w[1].is_ascii_digit())
+        {
+            crate::chunk_api::binding_reader(body)
+        } else {
+            None
+        };
+        let expr = reader.as_ref().map_or(body, |(expr, _)| expr.as_str());
         let compute = census
             .view_functions
-            .callback(plan, scope, &census.css_sheet, body);
-        format!("kept({id},k,{deps},{compute})")
+            .callback(plan, scope, &census.css_sheet, expr);
+        let site = reader.map_or(String::new(), |(_, name)| format!(",{name}"));
+        format!("kept({id},k,{deps},{compute}{site})")
     } else {
         format!("kept({id},k,{deps},()=>{body})")
     }
