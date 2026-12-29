@@ -200,12 +200,9 @@ for(const retained of [8,64]){
             );
             crate::tests::bun::run(&script)
         };
-        let bindings = crate::active::events::replace_once(
-            &bindings,
-            "cacheEqual(a[i],b[i])",
-            "measuredEqual(a[i],b[i])",
-        )
-        .unwrap();
+        let bindings =
+            crate::active::events::replace_once(&bindings, "cacheEqual(x,y)", "measuredEqual(x,y)")
+                .unwrap();
         let result = run(&bindings, &scopes, &leaf);
         assert!(
             result.status.success(),
@@ -236,8 +233,8 @@ for(const retained of [8,64]){
         refused(seed, "shared environment did not repaint");
         let excess = crate::active::events::replace_once(
             &bindings,
-            "measuredEqual(a[i],b[i])",
-            "(measuredEqual(a[i],b[i]),measuredEqual(a[i],b[i]))",
+            "measuredEqual(x,y)",
+            "(measuredEqual(x,y),measuredEqual(x,y))",
         )
         .unwrap();
         refused(
@@ -450,4 +447,22 @@ component App:
         assert_eq!(page.matches("(p0);})(1);").count(), 1);
         assert_eq!(page.matches("(p0);})(2);").count(), 1);
     }
+}
+
+#[test]
+fn a_changed_revision_skips_the_records_longer_list() {
+    let bindings = form(crate::bindings::RUNTIME, &["shaped"]);
+    crate::tests::run_js(&format!(
+        r#"{bindings}
+const cacheEqual=(a,b)=>Object.is(a,b)||(Array.isArray(a)&&Array.isArray(b)&&shapeSameInputs(a,b));
+for (const n of [8,1024]) {{
+  let reads=0;
+  const a=Array.from({{length:n}},(_,i)=>i),b=a.slice();
+  Object.defineProperty(a,0,{{get(){{reads++;return 0;}}}});
+  if(shapeSameInputs(['tray',a,1],['tray',b,2])||reads)throw Error('visited the samples before the revision');
+  if(!shapeSameInputs(['tray',a,1],['tray',b,1]))throw Error('missed an equal list');
+  b[n-1]++;
+  if(shapeSameInputs(['tray',a,1],['tray',b,1]))throw Error('missed a changed sample');
+}}"#
+    ));
 }
