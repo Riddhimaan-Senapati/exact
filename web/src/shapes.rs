@@ -32,6 +32,7 @@ pub(crate) struct Shapes {
 #[derive(Default)]
 pub(crate) struct ViewFunctions {
     bodies: Vec<String>,
+    indexed: Vec<String>,
     interned: HashMap<(String, String), String>,
     action_uses: Option<HashMap<exact_plan::Code, usize>>,
     retained: bool,
@@ -51,7 +52,7 @@ impl ViewFunctions {
             return;
         }
         let mut counts = BTreeMap::new();
-        for body in self.bodies.iter().chain([&*view]) {
+        for body in self.bodies.iter().chain(&self.indexed).chain([&*view]) {
             for value in body.split('\0').skip(1).step_by(2) {
                 *counts.entry(value).or_insert(0usize) += 1;
             }
@@ -65,7 +66,12 @@ impl ViewFunctions {
                 names.insert(value.to_owned(), name);
             }
         }
-        for body in self.bodies.iter_mut().chain([view]) {
+        for body in self
+            .bodies
+            .iter_mut()
+            .chain(&mut self.indexed)
+            .chain([view])
+        {
             if body.contains('\0') {
                 *body = body
                     .split('\0')
@@ -99,8 +105,17 @@ impl ViewFunctions {
         if let Some(existing) = self.interned.get(&key) {
             return existing.clone();
         }
-        let name = format!("j{}", self.bodies.len());
-        self.declare_named(&name, params, body);
+        // A large scope needs a binding for every named callback, even before
+        // its first use. Keep the short names and index the rest in one array.
+        let name = if self.interned.len() < 1024 {
+            let name = format!("j{}", self.bodies.len());
+            self.declare_named(&name, params, body);
+            name
+        } else {
+            let index = self.indexed.len();
+            self.indexed.push(format!("function({params}){{{body}}},"));
+            format!("$j[{index}]")
+        };
         self.interned.insert(key, name.clone());
         name
     }
@@ -216,7 +231,19 @@ impl ViewFunctions {
     }
 
     pub fn take(&mut self) -> String {
-        std::mem::take(self).bodies.concat()
+        let Self {
+            bodies,
+            mut indexed,
+            ..
+        } = std::mem::take(self);
+        if indexed.is_empty() {
+            return bodies.concat();
+        }
+        // A constant initializer can refer to an indexed callback.
+        indexed.insert(0, "const $j=[".into());
+        indexed.push("];".into());
+        indexed.extend(bodies);
+        indexed.concat()
     }
 }
 

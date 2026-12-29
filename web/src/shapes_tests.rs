@@ -352,3 +352,25 @@ fn only_local_reads_and_forwarded_mouse_records_project_the_point() {
         assert_eq!(html.contains("exactoffset"), reads, "{body}");
     }
 }
+
+#[test]
+fn large_views_share_a_binding_for_their_callbacks() {
+    let mut functions = ViewFunctions::default();
+    let first = functions.declare("n", "return n + 1");
+    for i in 1..1024 {
+        functions.declare("n", &format!("return n - {i}"));
+    }
+    let last = functions.declare("n", &format!("return {first}(n) * 3"));
+    let alias = functions.constant(&last, None);
+    functions.declare_named("read", "n", &format!("return {alias}(n) * 4"));
+    let value = functions.literal("5000000");
+    let body = format!("return read(n) + {value} / 1000000");
+    let next = functions.declare("n", &body);
+    assert_eq!(next, functions.declare("n", &body));
+    functions.share_literals(&mut String::new());
+    let js = functions.take();
+    assert_eq!(js.matches("function j").count(), 1024);
+    crate::tests::run_js(&format!(
+        "{js}if({next}(2)!==41 || {last}(3)!==12) throw Error('wrong callback');"
+    ));
+}
