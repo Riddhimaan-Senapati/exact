@@ -5,8 +5,8 @@ use exact_core::vm::KeyTable;
 use exact_plan::{Code, CodeSlice, StrId};
 use AdmissionHost::AppKit;
 
-/// Returns how often the plan uses each body of code. `pooled` says that `code_at` reads from
-/// one block and does not copy.
+/// Retains per-body counts only when a linked evaluator checks them.
+/// With `pooled`, `code_at` reads from one block without copying.
 pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
     p: &Plan,
     links: Links,
@@ -183,7 +183,6 @@ pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
     if let (true, Some(sources)) = (DATA, sources.as_ref()) {
         resources::completions(p, sources, controls(), site, record);
     }
-    // Only the linked evaluator checks the bodies again after inspecting the nodes.
     if keep_codes {
         code_counts
     } else {
