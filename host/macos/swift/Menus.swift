@@ -957,7 +957,9 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
       guard at >= 0 else { return }
       if link.menu == context.menu { break }
       var invoker = item.parent
-      if #available(macOS 14, *), item.menu?.presentationStyle == .palette {
+      if let group = invoker, group.tag == snapshot.parent(key), group.representedObject == nil {
+        invoker = group.parent
+      } else if #available(macOS 14, *), item.menu?.presentationStyle == .palette {
         invoker = invoker?.parent
       }
       guard let parent = invoker, let owner = UInt32(exactly: parent.tag),

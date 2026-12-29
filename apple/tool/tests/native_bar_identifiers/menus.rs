@@ -571,6 +571,11 @@ pub(super) fn link_menu() -> Probe {
     scene.detail = nil
     if #available(iOS 17, *) {
       scene.palette = true
+      scene.commands = true
+      let commands = buttonMenuElements(host, button).first as! UIMenu
+      check(commands.title == "Alignment" && commands.options.isEmpty && commands.children.count == 3,
+            "named commands did not form a submenu")
+      scene.commands = false
       for center in [false, true] {
         scene.center = center
         let sections = buttonMenuElements(host, button) as! [UIMenu]

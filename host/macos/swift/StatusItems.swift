@@ -159,9 +159,10 @@ final class MacStatusItems: NSObject {
     host.flushPendingFocusOut()
     guard !host.retired, let item = items[id], let menu = item.menu else { return }
     if sender.menu !== menu {
-      guard #available(macOS 14, *), sender.menu?.presentationStyle == .palette,
-        sender.menu?.supermenu === menu
-      else { return }
+      guard sender.menu?.supermenu === menu else { return }
+      if sender.parent.map({ Int64($0.tag) }) != host.snapshot?.parent(row) {
+        guard #available(macOS 14, *), sender.menu?.presentationStyle == .palette else { return }
+      }
     }
     guard
       item.button?.isEnabled == true, sender.isEnabled,

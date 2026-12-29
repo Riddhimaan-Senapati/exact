@@ -12,6 +12,17 @@ fn a_hidden_bar_removes_back_from_the_toolbar() {
     );
 }
 
+#[test]
+#[ignore = "chooses momentary actions in an AppKit toolbar and its menu"]
+fn named_toolbar_commands() {
+    exercise_list_fixture(
+        false,
+        "Commands",
+        include_str!("commands.contract"),
+        include_str!("CommandsWindow.swift"),
+    );
+}
+
 fn follow(case: &str, contract: &str, steps: &str) {
     let window = include_str!("BarSteps.swift");
     exercise_list_fixture(
