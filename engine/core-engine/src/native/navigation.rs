@@ -143,7 +143,7 @@ impl crate::publication::Projection {
         if let Some(nav) = with_bar::<SELECT, _>(self.nav.as_mut()) {
             let sides = &mut self.tables.sides;
             for (route, name) in backs {
-                let back = nav.find_back_control(route, &name, sides);
+                let back = nav.find_back_control(route, &name, sides, &reader);
                 sides.chrome.get_mut(&u64::from(route)).unwrap().0.back = back;
                 nav.watched_names.insert(name);
             }
@@ -446,7 +446,7 @@ impl Navigation {
                 }
                 Some(name) => {
                     self.watched_names.insert(name.to_owned());
-                    self.find_back_control(r.node, name, sides)
+                    self.find_back_control(r.node, name, sides, reader)
                 }
                 None => 0,
             };

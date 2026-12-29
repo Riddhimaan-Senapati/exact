@@ -12,26 +12,60 @@ const SEGMENT: u32 = 1 << 17;
 const BACK: u32 = 1 << 20;
 
 impl Navigation {
-    pub(super) fn find_back_control(&self, route: u32, back_name: &str, sides: &Sides) -> u32 {
-        if !self.names.contains_key(back_name) {
+    pub(super) fn find_back_control(
+        &self,
+        route: u32,
+        back_name: &str,
+        sides: &Sides,
+        reader: &ReaderProjection,
+    ) -> u32 {
+        let Some(named) = self.names.get(back_name) else {
             return 0;
+        };
+        let blocked = |id, facts: u32| {
+            id != route && (self.routes.contains_key(&id) || facts & fact::HIDDEN != 0)
+        };
+        let handles = |id, facts: u32| {
+            facts & fact::PRESS != 0
+                || (cfg!(exact_invokers)
+                    && self.modal_back
+                    && super::modal_target(&sides.invocations, id).is_some())
+        };
+        let mut candidates = named.iter().copied().filter(|&id| {
+            let facts = self.nodes[&id].props.facts;
+            !blocked(id, facts) && handles(id, facts)
+        });
+        let Some(target) = candidates.next() else {
+            return 0;
+        };
+        if candidates.next().is_none() {
+            let stop = reader.resolve(target).and_then(|slot| {
+                reader.ancestor(slot, |id| {
+                    reader.number(id).is_some_and(|n| {
+                        n == route
+                            || self
+                                .nodes
+                                .get(&n)
+                                .is_some_and(|node| blocked(n, node.props.facts))
+                    })
+                })
+            });
+            if let Some(id) = stop.and_then(|id| reader.number(id)) {
+                return if id == route { target } else { 0 };
+            }
         }
+
+        // Only a walk in tree order can break a tie between two controls.
+        // It also covers nodes without a layout path to the route.
         let mut stack = vec![route];
         while let Some(cur) = stack.pop() {
             let Some(node) = self.nodes.get(&cur) else {
                 continue;
             };
-            if cur != route
-                && (self.routes.contains_key(&cur) || node.props.facts & fact::HIDDEN != 0)
-            {
+            if blocked(cur, node.props.facts) {
                 continue;
             }
-            if node.props.name.as_deref() == Some(back_name)
-                && (node.props.facts & fact::PRESS != 0
-                    || (cfg!(exact_invokers)
-                        && self.modal_back
-                        && super::modal_target(&sides.invocations, cur).is_some()))
-            {
+            if node.props.name.as_deref() == Some(back_name) && handles(cur, node.props.facts) {
                 return cur;
             }
             stack.extend(node.children.iter().rev().copied());
