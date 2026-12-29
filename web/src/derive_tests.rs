@@ -541,6 +541,20 @@ catch(error) {{ if(!error.message.includes('NonFiniteValue') || !error.message.i
             crate::expr::Helper::FiniteParts.source(),
         )));
     }
+    plan.facts.derive_cache.set(true);
+    let price = call(&plan, 1, &Scope::default()).unwrap();
+    crate::tests::run_js(&format!(
+        r#"{}{}
+let s0=1;
+if({price}!==10)throw Error("initial");
+s0=2;
+if({price}!==5||deriveCache.size!==1)throw Error("expected only the quote cache");
+s0=0;
+try {{ {price}; throw Error("accepted"); }}
+catch(error) {{ if(!error.message.includes("NonFiniteValue"))throw error; }}"#,
+        runtime(false, false, false),
+        prelude(&plan),
+    ));
 }
 
 #[test]

@@ -7,7 +7,7 @@ use exact_plan::bytecode::{
     instructions, page_derive, page_projection, stdlib_checks_string_extent, Instruction,
     PageProjection,
 };
-use exact_plan::{Code, Opcode, Stdlib};
+use exact_plan::{Code, Opcode, Stdlib, TypeKind};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 pub(crate) type Pending = std::rc::Rc<std::cell::RefCell<VecDeque<u32>>>;
@@ -454,15 +454,28 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
         let comma = if params.is_empty() { "" } else { "," };
         let mut definition = format!("function d{id}(k{comma}{params}){{");
         definition.push_if(joined && local, "const v=items[0];");
-        let predicate = joined
-            && local
-            && !trivial_tx
+        // A scalar field already reads the cached record. Caching it again
+        // would read that same record to check for a change.
+        let root_field = d.owner.is_none()
+            && !d.unsettled
+            && !declared.ordered
+            && matches!(
+                plan.type_(d.ty).kind,
+                TypeKind::Bool | TypeKind::Number | TypeKind::String
+            )
+            && matches!(crate::plan::pair(plan, d.body), Some([load, field])
+                if load.op == Opcode::LoadDerive && field.op == Opcode::Field
+                    && settled_root(plan, load.args[0] as usize));
+        let scalar = !trivial_tx
             && !plan.facts.development
             && !plan.facts.test_hooks
-            && plan.type_(d.ty).kind == exact_plan::TypeKind::Bool
-            && row_predicate(plan.code(d.body));
-        if trivial_tx || predicate {
-            if predicate {
+            && (root_field
+                || joined
+                    && local
+                    && plan.type_(d.ty).kind == TypeKind::Bool
+                    && row_predicate(plan.code(d.body)));
+        if trivial_tx || scalar {
+            if scalar {
                 finite_writes::finish_derive(plan, id, &mut body, true);
             }
             definition.push_str(&format!("return {body};"));
