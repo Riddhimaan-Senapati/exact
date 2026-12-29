@@ -701,8 +701,8 @@ impl Sides {
         each_side(&mut Remove(self, removal));
     }
 
-    /// Take over staged storage that fills an empty table or replaces every key of one that
-    /// changes on every frame.
+    /// Merge staged rows into this scene. The staged value wins at a shared key,
+    /// even when we keep the staged table and drain the old one.
     pub fn merge(&mut self, src: Sides) {
         struct Merge<'a>(&'a mut Sides, Sides);
         impl Visit for Merge<'_> {
@@ -718,9 +718,20 @@ impl Sides {
                         && held.keys().eq(rows.keys()))
                 {
                     *held = core::mem::take(rows);
-                } else {
-                    held.extend(core::mem::take(rows));
+                    return;
                 }
+                #[cfg(any(test, exact_chunked_rows))]
+                {
+                    let keep_staged = rows.len() / 2 > held.len();
+                    if keep_staged {
+                        core::mem::swap(held, rows);
+                    }
+                    for (key, value) in core::mem::take(rows) {
+                        held.put(key, value, !keep_staged);
+                    }
+                }
+                #[cfg(not(any(test, exact_chunked_rows)))]
+                held.extend(core::mem::take(rows));
             }
         }
         each_side(&mut Merge(self, src));

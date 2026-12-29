@@ -157,3 +157,18 @@ fn a_departure_leaves_the_other_blocks_shared() {
     // The first and the last block change, and each joins its neighbour.
     assert_eq!(shared_after(vec![0, ROWS - 2]), 16);
 }
+
+#[test]
+fn merging_a_large_table_keeps_its_untouched_blocks() {
+    let staged = crate::Sides { texts: numbered(256), ..Default::default() };
+    let before = staged.texts.clone();
+    let mut held = crate::Sides::default();
+    for node in [5, 300] {
+        held.texts.insert(node.into(), (Text { node, ..Text::default() }, "old".into()));
+    }
+    held.merge(staged);
+    assert_eq!(held.texts.len(), 257);
+    assert_eq!(held.texts[&5].1, "5");
+    assert_eq!(held.texts[&300].1, "old");
+    assert_eq!(held.texts.span(0).address, before.span(0).address);
+}

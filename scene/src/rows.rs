@@ -585,14 +585,24 @@ impl<R> Rows<R> {
         !self.is_empty() && self.find(*key).is_ok()
     }
 
-    #[inline(never)]
     pub fn insert(&mut self, key: u64, value: (R, String)) -> Option<(R, String)>
+    where
+        R: Clone,
+    {
+        self.put(key, value, true)
+    }
+
+    /// Return the unused value at an occupied key. Only the newer row may
+    /// replace the entry, so an older row never detaches a shared block.
+    #[inline(never)]
+    pub(crate) fn put(&mut self, key: u64, value: (R, String), replace: bool) -> Option<(R, String)>
     where
         R: Clone,
     {
         let place = match &mut self.repr {
             Repr::Empty => (0, 0),
             Repr::Flat(v) => match search(v, key) {
+                Ok(_) if !replace => return Some(value),
                 Ok(at) => return Some(core::mem::replace(&mut v[at].1, value)),
                 Err(at) if v.len() < CHUNK_CAP => {
                     v.insert(at, (key, value));
@@ -604,6 +614,7 @@ impl<R> Rows<R> {
                 let block = c.seek(key).min(c.chunks.len() - 1);
                 let ch = &mut c.chunks[block];
                 match search(ch.as_slice(), key) {
+                    Ok(_) if !replace => return Some(value),
                     Ok(at) => return Some(core::mem::replace(&mut ch.slice_mut()[at].1, value)),
                     Err(at) if ch.len() < CHUNK_CAP => {
                         c.len += 1;
