@@ -782,7 +782,11 @@ pub(crate) fn script(
         if flat && f.binding_graph.get() {
             // The synchronous view only reads its inputs. Discard every comparison
             // before the patch can dispatch an event or a refused view rolls back.
-            if f.view_each.get() && !f.tx_split && !census.split_regions && !census.literal_regions
+            if f.worlds.reads_records()
+                && f.view_each.get()
+                && !f.tx_split
+                && !census.split_regions
+                && !census.literal_regions
             {
                 js.push_str(include_str!("view-equal.js"));
                 view = format!("compareView(()=>{view})");
