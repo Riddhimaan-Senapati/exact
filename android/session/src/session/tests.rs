@@ -574,7 +574,7 @@ fn quiet_presses(app: &Arc<App>, retained: usize) {
 #[test]
 fn seeded_sessions_share_the_decoded_plan_until_the_last_close() {
     let app = app(8);
-    let plan = Arc::downgrade(&app.plan);
+    let plan = Arc::downgrade(app.input.plan());
     let start = |id| {
         Boot::from_product::<true, true, { u32::MAX }>(&app, CORE_LINKS, id, VIEWPORT, Measured)
     };
