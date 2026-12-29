@@ -163,6 +163,7 @@ fn close<'a>(
             | AstKind::ContinueStatement(_)
             | AstKind::Function(_)
             | AstKind::ThisExpression(_)
+            | AstKind::AssignmentTargetPropertyIdentifier(_)
             | AstKind::ObjectPattern(_) => return None,
             _ => continue,
         };
@@ -250,6 +251,7 @@ fn arms_with_a_shared_write_or_an_escaping_local_stay_inline() {
         "capture++;",
         "var escaped=1;",
         "var hidden={capture};",
+        "var local;({local}=data);",
         "s=2;",
     ] {
         let body = format!(
