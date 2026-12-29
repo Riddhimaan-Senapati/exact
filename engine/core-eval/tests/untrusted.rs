@@ -853,10 +853,10 @@ fn crossing_and_shared_jump_targets_keep_their_order() {
     let mut asm = exact_plan::asm::Asm::new();
     let (near, far) = (asm.label(), asm.label());
     asm.jump(near).jump(far).jump(far).simple(Opcode::Unit);
-    asm.place(near).simple(Opcode::Unit).place(far);
+    asm.place(near).jump(far).place(far);
     let mut wire = asm.finish();
     let steps = lower(&wire).unwrap();
-    assert_eq!([0, 1, 2].map(|i| steps[i].operand), [4, 5, 5]);
+    assert_eq!([0, 1, 2, 4].map(|i| steps[i].operand), [4, 5, 5, 5]);
 
     wire[6] = 0;
     assert_eq!(lower(&wire).err().unwrap(), "backward jump at 5");

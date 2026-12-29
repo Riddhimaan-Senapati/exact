@@ -51,24 +51,25 @@ fn resolve(
             call
         };
         let run = handler(op, link)?;
-        // Resolve nested arms as their ends arrive, before adding the jump over
-        // the next arm. The high word links to the previous pending step, plus one.
-        while pending != 0 {
-            let index = pending - 1;
-            let operand = steps[index].operand;
-            if operand as u32 as usize != r.position() {
-                break;
-            }
-            steps[index].operand = (steps.len() + 1) as u64;
-            pending = (operand >> 32) as usize;
-        }
         let operand = match op {
             Opcode::Jump
             | Opcode::JumpIfFalse
             | Opcode::JumpIfNone
             | Opcode::Map
             | Opcode::Filter => {
-                // A forward target is a wire u32, so the one-based step index fits too.
+                // The jump over an else arm often ends where that arm begins.
+                // Resolve its guard here without checking every instruction.
+                while pending != 0 {
+                    let index = pending - 1;
+                    let operand = steps[index].operand;
+                    if operand as u32 as usize != r.position() {
+                        break;
+                    }
+                    steps[index].operand = (steps.len() + 1) as u64;
+                    pending = (operand >> 32) as usize;
+                }
+                // Store the previous jump index plus one in the high word.
+                // A forward target is a wire u32, so that index fits too.
                 if args[0] as usize <= pc || invalid.is_some() {
                     invalid.get_or_insert((pc, args[0] as usize));
                     args[0]
@@ -95,7 +96,7 @@ fn resolve(
         };
         steps.push(Step { run, pc, operand });
     }
-    // Crossing jumps may remain. Walk back to the first error in source order.
+    // Patch the remaining jumps in reverse and keep the first error in source order.
     while pending != 0 {
         let index = pending - 1;
         let operand = steps[index].operand;
