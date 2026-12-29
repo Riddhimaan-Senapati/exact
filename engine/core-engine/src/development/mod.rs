@@ -346,7 +346,7 @@ impl DevState {
 
     pub(super) fn opened(&mut self) {
         if let Some(recorder) = self.transport.as_mut() {
-            **recorder = Default::default();
+            recorder.clear();
         }
         self.focused = None;
         if let Some(autofocus) = self.autofocus.as_mut() {
@@ -499,12 +499,14 @@ impl CoreEngine {
         // A pause or budget refusal has no final cutoff turn. Every recorded
         // clock turn in that batch is a fire, including those with zero delta.
         let fired = seek.map_or(0, |(_, fired)| fired) + turns.len();
+        let turn = turns.iter().find(|t| t.verdict == verdict);
+        let named = turn.and_then(|t| self.detail(t.index)?.refusal.clone());
+        if verdict == Verdict::AppRefused {
+            return Err(named.unwrap_or_else(|| refused.into()));
+        }
         if verdict == Verdict::CommitRefused {
-            if let Some(turn) = turns.iter().find(|t| t.verdict == Verdict::CommitRefused) {
-                return Err(self
-                    .detail(turn.index)
-                    .and_then(|d| d.refusal.clone())
-                    .unwrap_or_else(|| verdict.fix().into()));
+            if turn.is_some() {
+                return Err(named.unwrap_or_else(|| verdict.fix().into()));
             }
             if fired == TIMER_FIRE_LIMIT {
                 if let Some((name, task, count)) = self
@@ -582,7 +584,9 @@ impl CoreEngine {
                 }
                 page.hidden = hidden;
                 page.has_focus = !hidden;
-                return self.update_host_facts(|facts| facts.window_page = Some(page));
+                let verdict = self.update_host_facts(|facts| facts.window_page = Some(page));
+                // This is no turn, and a hidden page stops the sequence at once.
+                return self.record_sequence(verdict, &mut Vec::new());
             }
             ("exactActivities", json) => return self.set_activities(false, Some(json)),
             (exact_plan::PLACED_WIDGETS, json) => {
@@ -675,17 +679,20 @@ impl CoreEngine {
                     .clone()
             })
         };
-        const UIKIT: &NativeTables = &NativeTables::UIKIT_TEST;
+        let native = match silent {
+            true => &NativeTables::SILENT_UIKIT_TEST,
+            false => &NativeTables::UIKIT_TEST,
+        };
         let portable = start(StyleColumn::Web, tables, &app.portable, false);
         // A failed boot after successful admission must remain visible to the verifier.
         let refused = matches!(mode, Mode::Verification) && app.preview_refused();
         let mut unlaid = Rc::default();
         let mut engine = match portable {
             Err(mut web) if test || refused => {
-                let uikit = |ignoring| start(StyleColumn::Ios, UIKIT, &app.native, ignoring);
+                let uikit = |ignoring| start(StyleColumn::Ios, native, &app.native, ignoring);
                 let strict = [
                     links(StyleColumn::Web, tables),
-                    links(StyleColumn::Ios, UIKIT),
+                    links(StyleColumn::Ios, native),
                 ];
                 let mut engine = uikit(false);
                 if !test && engine.is_err() && app.left_out().is_none() {
@@ -725,7 +732,11 @@ impl CoreEngine {
         }
         let mut dev = app.dev.clone();
         dev.authored = test;
-        dev.transport = silent.then(Box::default);
+        if silent {
+            let manifest = app.map.compiled_app_root().join("app.json");
+            let manifest = exact_core_link::app_manifest(&manifest)?;
+            dev.transport = Some(Box::new(transport::Recorder::new(&manifest)));
+        }
         dev.unlaid = unlaid;
         if test {
             if views::packages(plan).next().is_some() {

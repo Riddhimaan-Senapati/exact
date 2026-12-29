@@ -8,6 +8,14 @@ use exact_plan::Plan;
 impl crate::native_tables::NativeTables {
     pub const SEQUENCE_OBSERVER: Self = Self::COMMAND_OBSERVER.silent();
 
+    /// An authored test in a UIKit scene that has no device.
+    #[cfg(any(not(exact_native), not(exact_core_product)))]
+    pub const SILENT_UIKIT_TEST: Self = {
+        let mut tables = Self::UIKIT_TEST.silent();
+        tables.preview = true;
+        tables
+    };
+
     pub const fn silent(mut self) -> Self {
         self.sequence_observer = true;
         self
