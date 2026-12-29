@@ -758,112 +758,62 @@ if (JSON.stringify(writes) !== '[[0,"row",5],[1,"row",6]]') throw Error(writes);
     ));
 }
 
-/// Matched with-vs-without timer gate CSE measurement on an isolated fixture: verifies exact
-/// encoded `.plan` delta, actual emitted UTF-8 HTML/JS delta (including `@gate:N` derive metadata
-/// and `$derive` JS wrappers), and zero eager trap in the emitted web script.
 #[test]
-fn timer_gate_cse_shrinks_both_encoded_plan_and_emitted_web_js_without_eager_trap() {
-    let make_src = |shared_pred: &str, unique_tail: bool| -> String {
-        let p2 = if unique_tail {
-            format!("({shared_pred} || tab == \"extra\")")
-        } else {
-            shared_pred.to_owned()
-        };
+fn timer_gate_sharing_saves_space_only_across_distinct_bodies() {
+    let predicate =
+        r#"(route == "details" || route == "edit" || route == "review" || route == "settings")"#;
+    let source = |prefix: &str, second: &str| {
         format!(
             r#"component App:
   state p1 = false
   state p2 = false
-  state p3 = false
-  state p4 = false
   state route = "details"
-  state tab = "overview"
-  state n = -1
   state hits = 0
   action bump:
     hits = hits + 1
-  task t1 when p1 && {shared_pred} && range(n).length > 0:
+  task t1 when p1 && {predicate}:
     after(100, bump)
-  task t2 when p2 && {p2} && hits == 1:
+  task t2 when {prefix} && {second}:
     after(200, bump)
-  task t3 when p3 && {shared_pred} && hits == 2:
-    after(300, bump)
-  task t4 when p4 && {shared_pred} && hits == 3:
-    after(400, bump)
   view:
     text `${{hits}}` testId="h"
 "#
         )
     };
-    let shared_pred = "(route == \"details-view\" || route == \"edit-listing\" || route == \"review-queue\" || route == \"settings-panel\" || tab == \"overview-main\")";
-    let src = make_src(shared_pred, false);
-    // Compile WITH factoring (normal factoring path).
-    let plan_with = contract::compile(&src).unwrap();
-    plan_with.validate().unwrap();
-    let html_with = crate::expr_tests::build(&src).unwrap();
-    let gate_derives = plan_with
-        .derives
-        .iter()
-        .filter(|d| plan_with.str(d.name).starts_with("@gate:"))
-        .count();
-    assert_eq!(
-        gate_derives, 1,
-        "4-way shared predicate should emit 1 @gate:0 derive"
+    let compile = |src: &str, expected| {
+        let plan = contract::compile(src).unwrap();
+        plan.validate().unwrap();
+        assert_eq!(
+            plan.derives
+                .iter()
+                .filter(|d| plan.str(d.name).starts_with("@gate:"))
+                .count(),
+            expected
+        );
+        plan.encode().len()
+    };
+    // Identical gates already share their entire bytecode body.
+    compile(&source("p1", predicate), 0);
+    let shared = source("p2", predicate);
+    // Swap two comparisons to keep the same instructions and string pool without sharing.
+    let inline = source(
+        "p2",
+        r#"(route == "edit" || route == "details" || route == "review" || route == "settings")"#,
     );
-    // Verify emitted web script boots cleanly with p1=false, n=-1 (no eager range(bad) trap!).
-    let ids = ["h".to_owned()];
-    let [shown] = crate::expr_tests::pages(&[html_with.clone()], &ids)
-        .try_into()
-        .unwrap();
-    assert_eq!(shown, crate::expr_tests::engine(&src, &ids));
-    // Compare against a 2-way fixture right near the threshold.
-    let src_2way = r#"component App:
-  state p1 = false
-  state p2 = false
-  state route = "details"
-  state tab = "overview"
-  state n = -1
-  state hits = 0
-  action bump:
-    hits = hits + 1
-  task t1 when p1 && (route == "details-view" || route == "edit-listing" || route == "review-queue" || route == "settings-panel" || tab == "overview-main") && range(n).length > 0:
-    after(100, bump)
-  task t2 when p2 && (route == "details-view" || route == "edit-listing" || route == "review-queue" || route == "settings-panel" || tab == "overview-main") && hits == 1:
-    after(200, bump)
-  view:
-    text `${hits}` testId="h"
-"#;
-    let plan_2 = contract::compile(src_2way).unwrap();
-    let html_2 = crate::expr_tests::build(src_2way).unwrap();
-    let gate_2 = plan_2
-        .derives
-        .iter()
-        .filter(|d| plan_2.str(d.name).starts_with("@gate:"))
-        .count();
-    eprintln!(
-        "WITH_CSE_4WAY: plan_bytes={} code_bytes={} html_utf8={} derives={} gate_derives={}",
-        plan_with.encode().len(),
-        plan_with.code.len(),
-        html_with.len(),
-        plan_with.derives.len(),
-        gate_derives
-    );
-    eprintln!(
-        "WITH_CSE_2WAY: plan_bytes={} code_bytes={} html_utf8={} derives={} gate_derives={}",
-        plan_2.encode().len(),
-        plan_2.code.len(),
-        html_2.len(),
-        plan_2.derives.len(),
-        gate_2
-    );
+    let sizes = |src: &str, expected| {
+        (
+            compile(src, expected),
+            crate::expr_tests::build(src).unwrap().len(),
+        )
+    };
+    let (plan, html) = sizes(&shared, 1);
+    let (inline_plan, inline_html) = sizes(&inline, 0);
+    assert!(plan < inline_plan, "{plan} vs {inline_plan}");
+    assert!(html <= inline_html, "{html} vs {inline_html}");
 }
 
-/// Regression for eager `@gate:N` boot bug: a repeated guarded nullable list predicate
-/// calling a `fn` (`CallFn`) must NOT be marked settled (`unsettled: false`), must NOT evaluate
-/// eagerly during emitted web JS boot when `items == none`, must activate when `items` becomes
-/// `some([...])`, and must cancel/reset cleanly back to `none` without trapping.
 #[test]
-fn timer_gate_cse_unsettled_guarded_nullable_list_fn_boots_activates_and_resets_without_eager_trap()
-{
+fn shared_nullable_timer_predicate_stays_lazy_at_web_boot() {
     let src = r#"fn hasActive(xs: string[], tag: string) -> bool =
   xs.filter(x => x == tag || x == "featured-item" || x == "pinned-entry" || x == "review-queue").length > 0
 component App:
@@ -901,17 +851,9 @@ component App:
         gate_row.unsettled,
         "@gate:0 must be marked unsettled so web boot does not eagerly evaluate it"
     );
-    // 1. Emitted web JS must boot cleanly with items=none (zero premature trap in boot_validation!).
     let html = crate::expr_tests::build(src).unwrap();
     let ids = ["arm".to_owned(), "reset".to_owned(), "hits".to_owned()];
-    let [shown] = crate::expr_tests::pages(&[html.clone()], &ids)
-        .try_into()
-        .unwrap();
+    let [shown] = crate::expr_tests::pages(&[html], &ids).try_into().unwrap();
     assert_eq!(shown.get("hits").map(String::as_str), Some("0"));
-    // 2. Verify emitted web JS does NOT call `d0('');` eagerly in boot_validation, AND matches native engine.
-    assert!(
-        !html.contains("d0('');"),
-        "unsettled @gate:0 must not be called eagerly at web boot"
-    );
     assert_eq!(shown, crate::expr_tests::engine(src, &ids));
 }

@@ -754,26 +754,22 @@ fn shared_gate_conjunct_preserves_untaken_trap_cancellation_and_rekey_across_dif
         .derives
         .iter()
         .any(|d| plan.str(d.name).starts_with("@gate:")));
-    // Boot with p1=false and n=-1: untaken-branch `range(bad)` must NOT trap.
+    // A false prefix must guard range(-1) at boot and again on cancellation.
     let mut r = boot(plan).unwrap();
     assert_eq!(r.timer_due_ms(), None);
     let click = |r: &mut Runner<StubData>, id: &str| {
         let node = find_by_test_id(r, id).unwrap();
         r.dispatch(node, Event::Press).unwrap();
     };
-    // Arm t1 (p1=true, n=2) -> due at 100ms.
     click(&mut r, "arm-a");
     assert_eq!(r.timer_due_ms(), Some(100.));
-    // Advance to 50ms and rekey -> deadline restarts to 150ms.
     r.advance(50.).unwrap();
     click(&mut r, "rekey-a");
     assert_eq!(r.timer_due_ms(), Some(150.));
-    // Cancel before 150ms (p1=false, n=-1) -> cancelled cleanly without trapping.
     r.advance(100.).unwrap();
     click(&mut r, "cancel-a");
     assert_eq!(r.timer_due_ms(), None);
     assert_eq!(texts(&r, ["out"])[0].as_deref(), Some("0:0"));
-    // Arm t2 (different prefix p2=true) -> fires at +200ms.
     click(&mut r, "arm-b");
     assert_eq!(r.timer_due_ms(), Some(300.));
     r.advance(300.).unwrap();
@@ -781,9 +777,7 @@ fn shared_gate_conjunct_preserves_untaken_trap_cancellation_and_rekey_across_dif
 }
 
 #[test]
-fn timer_gate_cse_handles_utf8_emoji_quoted_span_literals_without_panic_or_collision() {
-    // 1. Japanese (`初`), emoji (`🎌✨`), and quoted literal `Span { ... }` text at different
-    //    source spans factor cleanly without panicking.
+fn gate_sharing_ignores_positions_but_preserves_unicode_and_quoted_spans() {
     let shared_src = r#"component App:
   state p1 = false
   state p2 = false
@@ -807,8 +801,7 @@ fn timer_gate_cse_handles_utf8_emoji_quoted_span_literals_without_panic_or_colli
         "identical UTF-8/emoji/quoted-Span conjuncts at different source spans should factor into 1 @gate:0 derive"
     );
 
-    // 2. Two semantically different literals differing ONLY in quoted `Span { ... }` text
-    //    must NEVER collide or share a derive — each timer triggers strictly on its own literal.
+    // Span-like text inside a literal must survive removal of source positions.
     let distinct_src = r#"component App:
   state p = true
   state note = "keep Span { a: 1 } end"
@@ -842,7 +835,7 @@ fn timer_gate_cse_handles_utf8_emoji_quoted_span_literals_without_panic_or_colli
 }
 
 #[test]
-fn timer_gate_cse_unsettled_nullable_list_fn_activates_cancels_and_resets_across_turns() {
+fn shared_nullable_timer_predicate_cancels_and_rearms() {
     let src = r#"fn hasActive(xs: string[], tag: string) -> bool =
   xs.filter(x => x == tag || x == "featured-item" || x == "pinned-entry" || x == "review-queue").length > 0
 component App:
@@ -887,11 +880,9 @@ component App:
     click(&mut r, "arm");
     r.advance(550.).unwrap();
     assert_eq!(texts(&r, ["hits"])[0].as_deref(), Some("0"));
-    // Reset back to none mid-delay: timer cancels cleanly without trapping.
     click(&mut r, "reset");
     r.advance(750.).unwrap();
     assert_eq!(texts(&r, ["hits"])[0].as_deref(), Some("0"));
-    // Re-arm and let it fire.
     click(&mut r, "arm");
     r.advance(850.).unwrap();
     assert_eq!(texts(&r, ["hits"])[0].as_deref(), Some("1"));

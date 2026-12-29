@@ -224,7 +224,7 @@ impl PlanBuilder {
             .expect("unconditional accept")
     }
 
-    /// Finish `asm` once and intern it into the code pool only when `accept(&bytes)` holds.
+    /// Finish `asm` once and intern it into the code pool only when `accept` approves the bytes and plan.
     /// Rejected bodies leave the code pool and dedup map untouched.
     pub fn code_if(
         &mut self,
