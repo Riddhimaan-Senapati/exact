@@ -66,6 +66,7 @@ exact-filesystem = { path = "../filesystem" }
 exact-session = { path = "../session" }
 
 [target.'cfg(unix)'.dependencies]
+exact-session-host = { path = "../session/host" }
 exact-session-host-engine = { path = "../session/host/engine" }
 exact-session-verify = { path = "../session/verify" }
 exact-session-ios = { path = "../session/ios" }
@@ -75,9 +76,9 @@ signal-hook = "0.4"
 # toml and serde_json: the operation table is TOML, with each output schema
 # as JSON, read once at build.
 [dev-dependencies]
+exact-static-web = { path = "../web", features = ["worker-counts"] }
 exact-js-ibex-compile = { path = "../js/ibex-compile" }
 exact-studio-api = { path = "../studio/api" }
-exact-session-host = { path = "../session/host" }
 wat = "1"
 
 [build-dependencies]

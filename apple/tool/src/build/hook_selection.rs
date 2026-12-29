@@ -11,7 +11,7 @@ use std::{
 impl SwiftHooks {
     pub(super) fn sidebar_lists(&self) -> bool {
         self.grouped_rows
-            && self.owner.inspector
+            && (self.owner.inspector || self.owner.split_sidebar)
             && self.window_host
             && self.route_split
             && self.chrome_badges
@@ -70,6 +70,7 @@ impl SwiftHooks {
         let reloadable = self.resident || dynamic_core;
         let sheets = navigation && selection::route_sheets(plan);
         self.window_host = navigation;
+        self.handoff = plan.publishes_handoff();
         self.restoration_lookup = navigation
             && !self.account_view
             && exact_core_plan::native_tables::restoration_resources(plan)
@@ -82,6 +83,12 @@ impl SwiftHooks {
         self.route_zoom = navigation
             && (reloadable || selection::native_property(plan, &[PropId::NavigationSource]));
         self.shared_elements = navigation && (reloadable || exact_core_plan::shared_elements(plan));
+        self.route_motion = navigation
+            && super::super::prebuilt::route_motion(
+                self.canvas,
+                reloadable,
+                exact_core_plan::page_motion::has_page_motion(plan),
+            );
         self.moving_mounts = reloadable
             || navigation
             || selection::moving_mounts(plan)
@@ -132,8 +139,15 @@ impl SwiftHooks {
         self.sheet_stops = self.live_routes()
             || sheets && exact_core_plan::native_tables::limits_sheet_stops(plan);
         self.route_sheet_sizes = plan.sheet_sizes().collect();
-        self.window_split_acceptance = navigation && development && self.route_split;
+        self.window_split_acceptance =
+            navigation && development && self.route_split && !self.account_view;
         self.menu_interactions |= dynamic_core;
+    }
+
+    // A template reads column frames from the engine. Its placeholder has no
+    // split routes and must not select the per-app divider or pane controls.
+    pub(crate) fn presents_splits(&self) -> bool {
+        self.live_routes() || (self.window_host && self.route_split)
     }
 
     pub(crate) fn resizable_split(&self) -> bool {
@@ -156,7 +170,7 @@ impl SwiftHooks {
                     &["RestorationInterval", "RestoringWindowHost"],
                 );
             }
-            sources.swift(self.route_split, "panes/SplitHost");
+            sources.swift(self.presents_splits(), "panes/SplitHost");
         }
         sources.swift(
             self.window_split_acceptance,
@@ -224,6 +238,9 @@ impl SwiftHooks {
     ) {
         self.select_chrome_extras(chrome, plan, reloadable, sources);
         config.header_default = self.header_default;
+        config.bar_priority = self.bar_priority;
+        config.bar_groups = self.bar_groups;
+        config.bar_placement = self.bar_placement;
         config.bar_axis = self.bar_axis;
         config.back_display = self.back_display;
         let menus = config.uikit.bar_menus && self.alerts;
@@ -318,7 +335,7 @@ impl SwiftHooks {
         self.atom_press_checks = app == "press-atoms" && config.atom_press;
         self.run_checks = app == "inline-runs" && pads_runs;
         self.fit_checks = app == "fitting-text";
-        self.leaving_checks = app == "leaving-field";
+        self.leaving_checks = matches!(app, "leaving-field" | "inline-keyboard");
         self.language_checks = app == "languages" && config.text_language;
         self.selected_run_checks = app == "selected-runs";
         self.measured_checks = app == "measured" && config.range_frames;
@@ -369,7 +386,9 @@ impl SwiftHooks {
         self.keyboard_geometry = shared || selection::keyboard_geometry(plan);
         self.field_keys = shared || selection::window_keys(plan);
         self.key_releases = shared || selection::listens(plan, exact_plan::EventKind::Keyup);
-        self.hover = shared || selection::listens(plan, exact_plan::EventKind::Hover);
+        self.hover = shared
+            || exact_core_plan::hover_looks(plan)
+            || selection::listens(plan, exact_plan::EventKind::Hover);
         self.pointer_events = shared || exact_core_plan::pointer_events(plan);
         self.pointer_samples = shared || plan.names_samples();
         self.context_events = shared || selection::context_events(plan);
@@ -408,6 +427,7 @@ impl SwiftHooks {
                 | "tab-hints"
                 | "editor-hints"
                 | "disclosure-access"
+                | "sidebar-disclosure"
                 | "collection-items"
                 | "system-actions"
                 | "a-rotor"

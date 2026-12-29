@@ -186,7 +186,11 @@ impl AppleGestureSession {
         if self.height_nodes.is_empty() && self.height_nodes.capacity() > 8 {
             self.height_nodes = Vec::new();
         }
-        self.pending_commits.retain(|commit| commit.node != node);
+        // UIKit may already have cancelled the owning touch before removing its bridge.
+        self.pending_commits.retain(|commit| {
+            commit.node != node
+                || matches!(&commit.kind, GestureCommitKind::Pinch(p) if p.parts().1)
+        });
         self.pending_haptics.retain(|cue| cue.node != node);
         self.record_events(evs);
     }
@@ -296,12 +300,13 @@ pub unsafe extern "C" fn exact_gesture_set_still(raw: *mut c_void, still: bool) 
 pub struct GestureRegistration {
     primary: u32,
     photo: bool,
+    pinch: bool,
     press_only: bool,
     handoff: bool,
     minimum: f64,
 }
 
-/// Registers a gesture declaration, returning a zero primary id on failure.
+/// The first non-pinch clause arbitrates scrolling. A pinch alone or a failed registration has no primary id.
 ///
 /// # Safety
 /// `raw` must be a live handle and `dsl_ptr` valid for `dsl_len` bytes.
@@ -316,12 +321,23 @@ pub unsafe extern "C" fn exact_gesture_register_dsl(
     let_or_return!(Ok(dsl) = crate::read(dsl_ptr, dsl_len) => Default::default());
     let_or_return!(Ok((ids, parsed)) = session.register_with_clauses(node, dsl) => Default::default());
     let bounds = session.runtime.handoff_detent_bounds(node);
+    let is_pinch = |clause: &exact_motion::gesture::GestureClause| {
+        matches!(
+            clause,
+            exact_motion::gesture::GestureClause::Recognizer {
+                spec: exact_motion::gesture::GestureSpec::Pinch { .. },
+                ..
+            }
+        )
+    };
+    let primary = parsed.clauses.iter().position(|clause| !is_pinch(clause));
     GestureRegistration {
-        primary: ids
-            .first()
+        primary: primary
+            .and_then(|index| ids.get(index))
             .and_then(|id| session.runtime.primary_gesture_id(*id))
             .map_or(0, |id| id.0),
         photo: parsed.has_photo_transform(),
+        pinch: parsed.clauses.iter().any(is_pinch),
         press_only: parsed.press_only(),
         handoff: bounds.is_some(),
         minimum: bounds.map_or(0.0, |(minimum, _)| minimum),
@@ -1119,6 +1135,21 @@ pub unsafe extern "C" fn exact_gesture_observe_style(
     };
     let session = &mut *raw.cast::<AppleGestureSession>();
     session.observe_authored(node, prop, Value::new(x, y), now_s)
+}
+
+/// Whether this channel still has a curve or a finger holding it after the last sample.
+///
+/// # Safety
+/// `raw` must be a live gesture session.
+#[cfg(exact_motion_results)]
+#[no_mangle]
+pub unsafe extern "C" fn exact_gesture_style_active(
+    raw: *mut c_void,
+    node: u64,
+    channel: u32,
+) -> bool {
+    let session = &*raw.cast::<AppleGestureSession>();
+    session.engine.is_active(node, CHANNELS[channel as usize])
 }
 
 /// Finish just the authored channel that changed during this update.

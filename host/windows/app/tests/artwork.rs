@@ -11,7 +11,7 @@ use exact_linux::frame::Grid;
 use exact_windows::Display;
 use exact_windows_api::{describe, encode, Art, Runner};
 use exact_windows_app::{check, Standard};
-use large::{framed, jpeg, near, padded, striped, turned, TURNED};
+use large::{framed, jpeg, near, padded, png, striped, turned, TURNED};
 use std::path::Path;
 use support::*;
 
@@ -433,6 +433,10 @@ fn seeded_a_symbol_shows_everywhere_in_the_window_at_every_scale() {
 
 /// Open a page whose package holds `photo` as `assets/photo.jpg`, in a box that grows.
 fn photo_page(photo: &[u8], source: &str) -> Page {
+    photo_app(photo, &PHOTO.replace("SOURCE", source))
+}
+
+fn photo_app(photo: &[u8], source: &str) -> Page {
     let root = tempfile::tempdir().unwrap();
     std::fs::create_dir(root.path().join("assets")).unwrap();
     std::fs::write(root.path().join("assets/photo.jpg"), photo).unwrap();
@@ -440,7 +444,7 @@ fn photo_page(photo: &[u8], source: &str) -> Page {
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../apps/apple-images"),
         false,
     );
-    let plan = contract::compile(&PHOTO.replace("SOURCE", source)).unwrap();
+    let plan = contract::compile(source).unwrap();
     Page::open(|wake| launch(root.path(), app.unwrap(), plan, None, wake))
 }
 
@@ -474,16 +478,44 @@ fn corners_are(display: &Display<Standard>, expected: [[u8; 3]; 4], of: &str) {
 fn seeded_a_phones_photo_shows_upright_from_the_package_and_the_network() {
     let photo = jpeg(4000, 3000);
     for (orientation, corners) in (1..).zip(TURNED) {
-        let bytes = turned(&photo, orientation);
-        let web = serve(bytes.clone());
-        for source in ["assets/photo.jpg", web.as_str()] {
-            let mut page = photo_page(&bytes, source);
-            page.says("told loaded.");
-            show(&mut page.display);
-            corners_are(&page.display, corners, &format!("{source} {orientation}"));
-            assert_eq!(page.display.host.text("told").unwrap(), "told loaded.");
+        for bytes in [turned(&photo, orientation), png(400, 300, orientation)] {
+            let web = serve(bytes.clone());
+            for source in ["assets/photo.jpg", web.as_str()] {
+                let mut page = photo_page(&bytes, source);
+                page.says("told loaded.");
+                show(&mut page.display);
+                corners_are(&page.display, corners, &format!("{source} {orientation}"));
+                assert_eq!(page.display.host.text("told").unwrap(), "told loaded.");
+            }
         }
     }
+}
+
+#[test]
+fn an_image_load_reports_each_upright_source_once_in_a_fixed_box() {
+    let source = r#"component App:
+  state second = false
+  state told = ""
+  action loaded(e: ImageLoadEvent):
+    told = `${told}${e.naturalWidth}x${e.naturalHeight}.`
+  action change:
+    second = true
+  view:
+    column:
+      image (second ? "NEXT" : "assets/photo.jpg") width=100 height=100 load=loaded
+      button "Change" press=change testId="change"
+      text told testId="told"
+"#;
+    let next = serve(png(40, 20, 1));
+    let mut page = photo_app(
+        &turned(&jpeg(4032, 3024), 6),
+        &source.replace("NEXT", &next),
+    );
+    page.says("3024x4032.");
+    click(&mut page.display, "change");
+    page.says("40x20.");
+    show(&mut page.display);
+    assert_eq!(page.display.host.text("told").unwrap(), "3024x4032.40x20.");
 }
 
 #[test]
@@ -492,27 +524,21 @@ fn seeded_a_photo_keeps_the_size_of_its_file_in_the_layout() {
         "width=(wide ? 2000 : 80) height=(wide ? 1500 : 60) ",
         "width=80 ",
     );
-    let root = tempfile::tempdir().unwrap();
-    std::fs::create_dir(root.path().join("assets")).unwrap();
-    std::fs::write(
-        root.path().join("assets/photo.jpg"),
-        turned(&jpeg(4000, 3000), 6),
-    )
-    .unwrap();
     let apps = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../apps/apple-images");
-    let plan = contract::compile(&source.replace("SOURCE", "assets/photo.jpg")).unwrap();
-    let mut page = Page::open(|wake| {
-        launch(
-            root.path(),
-            describe(&apps, false).unwrap(),
-            plan,
-            None,
-            wake,
-        )
-    });
-    page.says("told loaded.");
-    let [_, _, w, h] = bounds(&page.display, "photo");
-    assert_eq!((w, h), (80, 107));
+    for (name, bytes) in [
+        ("assets/photo.jpg", turned(&jpeg(4000, 3000), 6)),
+        ("assets/photo.png", png(400, 300, 6)),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("assets")).unwrap();
+        std::fs::write(root.path().join(name), bytes).unwrap();
+        let plan = contract::compile(&source.replace("SOURCE", name)).unwrap();
+        let app = describe(&apps, false).unwrap();
+        let mut page = Page::open(|wake| launch(root.path(), app, plan, None, wake));
+        page.says("told loaded.");
+        let [_, _, w, h] = bounds(&page.display, "photo");
+        assert_eq!((w, h), (80, 107), "{name}");
+    }
 }
 
 #[test]
@@ -537,7 +563,13 @@ fn seeded_a_picture_over_the_limit_reports_the_reason_once() {
 #[test]
 fn seeded_a_photo_gets_more_pixels_when_its_box_grows() {
     let photo = striped(4000, 3000);
-    for source in ["assets/photo.jpg", &serve(photo.clone())] {
+    let (asked, requests) = std::sync::mpsc::channel();
+    let sent = photo.clone();
+    let web = serve_each(move |turn| {
+        asked.send(turn).unwrap();
+        sent.clone()
+    });
+    for source in ["assets/photo.jpg", &web] {
         let mut page = photo_page(&photo, source);
         page.says("told loaded.");
         show(&mut page.display);
@@ -545,28 +577,45 @@ fn seeded_a_photo_gets_more_pixels_when_its_box_grows() {
         sharpens(&mut page, source);
         assert_eq!(page.display.host.text("told").unwrap(), "told loaded.");
     }
+    // The larger picture comes from the file that the window kept.
+    assert_eq!(requests.try_iter().collect::<Vec<_>>(), [0]);
 }
 
 #[test]
-fn seeded_a_photo_stays_when_its_larger_picture_cannot_load() {
-    let photo = jpeg(4000, 3000);
+fn seeded_a_photo_stays_when_its_file_is_evicted_and_cannot_load_again() {
+    // The window keeps 32 MiB, which is less than two of these files.
+    const SECOND: &str = r#"
+      button press=add testId="add":
+        text "Add"
+      if more:
+        image "SOURCE?second" width=8 height=8 load=loaded
+"#;
+    let source = PHOTO.replace(
+        "  action grow:",
+        "  state more = false\n  action add:\n    more = true\n  action grow:",
+    ) + SECOND;
+    let photo = padded(&jpeg(4000, 3000), 20 << 20);
     let (asked, requests) = std::sync::mpsc::channel();
     let web = serve_each(move |turn| {
         asked.send(turn).unwrap();
-        if turn == 0 {
+        if turn < 2 {
             photo.clone()
         } else {
             b"gone".to_vec()
         }
     });
-    let mut page = photo_page(&jpeg(8, 8), &web);
+    let mut page = photo_app(&jpeg(8, 8), &source.replace("SOURCE", &web));
     page.says("told loaded.");
+    show(&mut page.display);
+    click(&mut page.display, "add");
+    page.says("told loaded.loaded.");
     show(&mut page.display);
     while page.woken.try_recv().is_ok() {}
     click(&mut page.display, "grow");
     let limit = std::time::Duration::from_secs(20);
-    assert_eq!(requests.recv_timeout(limit), Ok(0));
-    assert_eq!(requests.recv_timeout(limit), Ok(1));
+    for turn in 0..3 {
+        assert_eq!(requests.recv_timeout(limit), Ok(turn));
+    }
     page.woken.recv_timeout(limit).unwrap();
     // A picture that wanted more again would ask at once.
     while page.woken.recv_timeout(limit / 100).is_ok() {
@@ -577,7 +626,10 @@ fn seeded_a_photo_stays_when_its_larger_picture_cannot_load() {
     let [x, y, ..] = bounds(&page.display, "photo");
     let [_, r, g, b] = pixel(&page.display, x, y).to_be_bytes();
     assert!(near([r, g, b], TURNED[0][0]), "{r},{g},{b}");
-    assert_eq!(page.display.host.text("told").unwrap(), "told loaded.");
+    assert_eq!(
+        page.display.host.text("told").unwrap(),
+        "told loaded.loaded."
+    );
 }
 
 #[test]
@@ -598,15 +650,14 @@ fn seeded_a_photo_of_any_shape_or_length_settles_when_its_box_grows() {
         show(&mut page.display);
         click(&mut page.display, "grow");
         let quiet = std::time::Duration::from_secs(1);
+        let mut woken = 0;
         while page.woken.recv_timeout(quiet).is_ok() {
             send(&mut page.display, exact_windows::Input::Tick);
             show(&mut page.display);
-            // One before the page has drawn the box, and one for each of its two sizes.
-            assert!(
-                requests.try_iter().all(|turn| turn < 3),
-                "{of} never settles"
-            );
+            woken += 1;
+            assert!(woken < 9, "{of} never settles");
         }
+        assert_eq!(requests.try_iter().collect::<Vec<_>>(), [0], "{of}");
         assert_eq!(page.display.host.text("told").unwrap(), "told loaded.");
     }
 }

@@ -636,16 +636,17 @@ fn tooltips_on_inline_links_link_for_a_titled_link_beside_runs() {
 fn image_results_link_only_the_events_the_image_reads() {
     let config =
         MacosAppConfig::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/select")).unwrap();
-    for handlers in [
-        "",
-        "load=loaded",
-        "error=failed",
-        "load=loaded error=failed",
+    for (handlers, parameter) in [
+        ("", ""),
+        ("load=loaded", ""),
+        ("load=loaded", "(e: ImageLoadEvent)"),
+        ("error=failed", ""),
+        ("load=loaded error=failed", ""),
     ] {
         let source = format!(
             r#"component App:
   state status = ""
-  action loaded:
+  action loaded{parameter}:
     status = "loaded"
   action failed(message: string):
     status = message
@@ -659,14 +660,26 @@ fn image_results_link_only_the_events_the_image_reads() {
         for release in [true, false] {
             let selected = select_for_plan(&plan, &config, release);
             let (_, swift) = emit_links(&selected);
+            let reads = !parameter.is_empty();
+            assert_eq!(
+                selected
+                    .archive_plan
+                    .product_rustflags()
+                    .contains(&"exact_load_sizes"),
+                reads
+            );
+            assert_eq!(swift.contains("let size: CGSize?"), reads);
             assert_eq!(swift.contains("class ImageLoadHost"), !handlers.is_empty());
             assert_eq!(
                 swift.contains("scene.sideText(id, .imagesource)"),
                 !handlers.is_empty()
             );
-            assert_eq!(swift.contains("event: .load)"), handlers.contains("load="));
             assert_eq!(
-                swift.contains("event: .imageerror)"),
+                swift.contains("ImageLoadResult(.load,"),
+                handlers.contains("load=")
+            );
+            assert_eq!(
+                swift.contains("ImageLoadResult(.imageerror,"),
                 handlers.contains("error=")
             );
             if !handlers.is_empty() {
@@ -1038,6 +1051,26 @@ fn only_a_window_region_links_the_drag_of_its_window() {
 }
 
 #[test]
+fn macos_only_show_file_links_quick_look() {
+    let config = MacosAppConfig::defaults_for("Plans");
+    for (command, shows) in [
+        ("openURL(\"https://example.org/\")", false),
+        (r#"showFile("app:/data/plan.pdf", title="Plan")"#, true),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  action open:\n    {command}\n  view:\n    button \"Open\" press=open\n"
+        )).unwrap();
+        for release in [true, false] {
+            let (links, args) =
+                exact_macos::build::preview_recipe_args(&plan, &config, release).unwrap();
+            assert_eq!(args.iter().any(|a| a.contains("exact_show_file")), shows);
+            assert_eq!(emit_links(&links).1.contains("import QuickLookUI"), shows);
+            assert!(links.host_commands);
+        }
+    }
+}
+
+#[test]
 fn only_a_callable_text_export_links_the_panel_and_the_native_press() {
     let config = MacosAppConfig::defaults_for("Exporter");
     let action = r#"  action save:
@@ -1290,6 +1323,39 @@ fn macos_field_decorations_select_the_scene_rows_and_reader_together() {
                 assert_eq!(links.contains(name), decorated, "{name}");
             }
         }
+    }
+}
+
+#[test]
+fn only_selection_roles_link_window_emphasis() {
+    let cfg = MacosAppConfig::defaults_for("Selection");
+    let folder = contract::compile(
+        r#"component App:
+  state on = true
+  view:
+    button aria-label="Folder" color=(on ? "SelectedItemText" : "black"):
+      svg width=20 height=20:
+        rect width=20 height=20 fill="currentColor"
+"#,
+    )
+    .unwrap();
+    assert!(select_for_plan(&folder, &cfg, true).vector_colours);
+    for (attribute, expected) in [
+        (
+            r#"background-color="Highlight" color="HighlightText""#,
+            false,
+        ),
+        (r#"background-color="SelectedItem""#, true),
+        (r#"color=(on ? "SelectedItemText" : "CanvasText")"#, true),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  state on = true\n  view:\n    text \"Deck\" {attribute}\n"
+        ))
+        .unwrap();
+        assert_eq!(
+            select_for_plan(&plan, &cfg, true).selection_colours,
+            expected
+        );
     }
 }
 

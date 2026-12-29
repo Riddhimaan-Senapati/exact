@@ -100,7 +100,7 @@ impl State {
                 Destination::Resource(_) => return Err(Trap::Malformed { pc: 0 }),
             };
             const RET: u8 = Opcode::Return as u8;
-            if standard {
+            if standard && code.len == 6 {
                 if let [op, a, b, c, d, RET] = *plan.code_at(code) {
                     let id = u32::from_le_bytes([a, b, c, d]);
                     if op == Opcode::LoadDerive as u8
@@ -228,8 +228,14 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let mut previous_locale = None;
         #[cfg(exact_locale_choice)]
         let mut locale_choice = None;
-        #[cfg(not(any(exact_core_no_std, exact_core_product)))]
+        #[cfg(all(not(exact_core_no_std), any(not(exact_core_product), exact_forget)))]
         let mut forgotten = Vec::new();
+        #[cfg(all(
+            exact_restoration_state,
+            not(exact_core_no_std),
+            any(not(exact_core_product), exact_forget)
+        ))]
+        let mut assigned = Vec::new();
         let mut next_size = None;
         let paint_rows = self.styles.as_ref().and_then(|s| s.paint());
         let refused_style = crate::field::RefusedStyle::default();
@@ -311,8 +317,12 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let mutation_rows = const { DATA && SELECT & crate::MUTATION_OWNERS != 0 }
             .then(|| state.data.as_ref()?.mutation_rows())
             .flatten();
+        #[cfg(exact_confirm_leave)]
+        let mut departing = Vec::new();
         let operation = |turn: &mut Turn<'_>| {
             let ActionIntents {
+                #[cfg(exact_confirm_leave)]
+                user_move,
                 #[cfg(exact_list_selection)]
                 boot_questions,
                 #[cfg(exact_list_selection)]
@@ -320,7 +330,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 #[cfg(exact_list_selection)]
                 opened,
                 mut writes,
-                #[cfg(not(any(exact_core_no_std, exact_core_product)))]
+                #[cfg(all(not(exact_core_no_std), any(not(exact_core_product), exact_forget)))]
                     forgotten: removed,
                 mut journal,
                 mut demands,
@@ -339,7 +349,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 result,
                 did_reset: action_did_reset,
             } = writes(&self.plan, state).map_err(|e| refuse(e, CoreFault::InvalidPlan))?;
-            #[cfg(not(any(exact_core_no_std, exact_core_product)))]
+            #[cfg(all(not(exact_core_no_std), any(not(exact_core_product), exact_forget)))]
             {
                 forgotten = removed;
             }
@@ -574,6 +584,15 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 staging.value(turn, index, value)?;
             }
             last_writes(&mut writes);
+            // Staging drops equal values, but assigning the default is still a choice.
+            #[cfg(all(
+                exact_restoration_state,
+                not(exact_core_no_std),
+                any(not(exact_core_product), exact_forget)
+            ))]
+            if self.plan.has_restoration_state() {
+                assigned.extend(writes.iter().map(|(id, _)| *id));
+            }
             for (id, value) in writes {
                 #[cfg(exact_localized)]
                 if Some(id) == self.plan.locale && state.graph.slots[id.0 as usize].value != value {
@@ -585,6 +604,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 } else {
                     context.stage(&mut locals, id.0, value, exact_core_eval::equivalent)?;
                 }
+            }
+            #[cfg(exact_visit_visible)]
+            if let Some((slot, value)) = state.covered_by(&self.plan, &staging.candidate.changes) {
+                staging.stage(turn, slot.0 as usize, value)?;
             }
             let edited_visit = DATA && state.visit_inputs.is_some() && !locals.is_empty();
             if edited_visit {
@@ -826,9 +849,30 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 for (index, value) in writes.slots.into_iter().flatten() {
                     staging.stage(turn, index, value)?;
                 }
+                #[cfg(exact_visit_visible)]
+                if let Some((slot, value)) =
+                    state.covered_by(&self.plan, &staging.candidate.changes)
+                {
+                    staging.stage(turn, slot.0 as usize, value)?;
+                }
                 if writes.reset {
                     did_reset = true;
                     settled_view.end_answers(&self.plan);
+                }
+            }
+            #[cfg(exact_confirm_leave)]
+            if user_move
+                && !did_reset
+                && state
+                    .split_saved_styles
+                    .requests
+                    .as_ref()
+                    .is_some_and(|r| r.departure.is_some())
+            {
+                departing = guards::departures(&self.plan, state, &staging.candidate.changes, turn);
+                if !departing.is_empty() {
+                    // Roll back the entire proposal, including writes made alongside navigation.
+                    return Err(CoreFault::InvalidPlan);
                 }
             }
             let data::Staging {
@@ -857,6 +901,12 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 } else {
                     None
                 };
+                if DATA && state.project_fields {
+                    state.changed_fields(&self.plan, &candidate.changes, &mut changed, |id| {
+                        let field = exact_core::small_set([id]);
+                        region.reads_any(&field) || windows.is_some_and(|w| w.reads_changed(&field))
+                    });
+                }
                 let reads_changed = region.reads_any(&changed);
                 let inputs_changed =
                     reads_changed || windows.is_some_and(|w| w.reads_changed(&changed));
@@ -872,6 +922,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                         &refused_style,
                     );
                     let mut image = Image::<DATA>::new(state, &candidate.changes);
+                    image.project_fields = state.project_fields;
                     image.selecting = locals.is_empty()
                         && questions.is_empty()
                         && changed
@@ -1156,13 +1207,15 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                             true
                         }
                         ("showModal" | "close", [id, ..]) => ok(id, Modal),
-                        ("showPopover", [id, Value::Option(None)]) | ("hidePopover", [id]) => {
-                            ok(id, Popover)
-                        }
-                        ("showPopover", [id, src]) => {
-                            id != src && ok(id, Popover) && ok(src, Anchor)
-                        }
-                        ("showModal" | "showPopover" | "hidePopover", _) => false,
+                        ("showPopover" | "togglePopover", [id, Value::Option(None)])
+                        | ("hidePopover", [id]) => ok(id, Popover),
+                        (
+                            "showPopover" | "togglePopover",
+                            [id, src]
+                            | [Value::Record(_), id, src]
+                            | [Value::Number(_), Value::Number(_), id, src],
+                        ) => id != src && ok(id, Popover) && ok(src, Anchor),
+                        ("showModal" | "showPopover" | "togglePopover" | "hidePopover", _) => false,
                         _ => true,
                     })
                 {
@@ -1274,6 +1327,24 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         if let Some(hook) = &state.action_hook {
             hook.borrow_mut().commit_concluded(result.is_err());
         }
+        #[cfg(exact_confirm_leave)]
+        if let Some(check) = state
+            .split_saved_styles
+            .requests
+            .as_mut()
+            .and_then(|r| r.departure.as_mut())
+        {
+            check.withheld = !departing.is_empty();
+            if check.withheld {
+                check.visits = departing;
+                return Ok(Vec::new());
+            }
+            if let Ok((_, written)) = &result {
+                if self.plan.router.is_some_and(|id| written.contains(&id)) {
+                    check.visits.clear();
+                }
+            }
+        }
         let (prepared, written) = result.map_err(|v| refusal.unwrap_or(ActionError::Core(v)))?;
         if const { SELECT & crate::ROOT_FONT != 0 } {
             if let (Some(font), Some(size)) = (font, next_size) {
@@ -1335,6 +1406,14 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 *last = args;
             }
         }
+        #[cfg(all(not(exact_core_no_std), any(not(exact_core_product), exact_forget)))]
+        forgotten.retain(|(id, initial)| state.graph.slots[id.0 as usize].value == *initial);
+        #[cfg(all(
+            exact_restoration_state,
+            not(exact_core_no_std),
+            any(not(exact_core_product), exact_forget)
+        ))]
+        state.record_window_choices(&self.plan, &assigned, &forgotten);
         #[cfg(not(exact_core_no_std))]
         if let Some(store) = &state.settings {
             #[cfg(exact_locale_choice)]
@@ -1343,18 +1422,15 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     store.save(&self.plan, slot, &tag);
                 }
             }
-            #[cfg(not(exact_core_product))]
-            {
-                // A later assignment of another value is a choice, which is saved.
-                forgotten
-                    .retain(|(id, initial)| state.graph.slots[id.0 as usize].value == *initial);
-                for (id, initial) in &forgotten {
+            #[cfg(any(not(exact_core_product), exact_forget))]
+            for (id, initial) in &forgotten {
+                if self.plan.slot(*id).persist {
                     store.forget(&self.plan, *id, initial);
                 }
             }
             for &id in &written {
                 let row = self.plan.slot(id);
-                #[cfg(not(exact_core_product))]
+                #[cfg(any(not(exact_core_product), exact_forget))]
                 if forgotten.iter().any(|(forgotten, _)| *forgotten == id) {
                     continue;
                 }
@@ -1371,6 +1447,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let written = self.rested(written);
         if DATA {
             self.ask_guards(turn_did_reset, &turn_asked);
+        }
+        #[cfg(exact_visit_visible)]
+        if self.covers_anew(&written) {
+            self.cover_visits();
         }
         Ok(written)
     }

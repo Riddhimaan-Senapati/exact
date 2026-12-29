@@ -393,6 +393,7 @@ fn element_reveal_only_links_with_a_scroll_command() {
         ("n = n + 1", false),
         (r#"scrollIntoView("end")"#, true),
         (r#"scrollBy("port", 0, -20.5)"#, true),
+        ("scrollBy(0, 120)", true),
     ] {
         let plan = contract::compile(&format!(
             r#"component App
@@ -411,6 +412,10 @@ fn element_reveal_only_links_with_a_scroll_command() {
         assert!(selected.scroll);
         assert_eq!(selected.host_commands, enabled);
         assert_eq!(selected.reveal, enabled);
+        assert_eq!(
+            selected.archive_plan.page_scroll,
+            action == "scrollBy(0, 120)"
+        );
         let (_, swift) = emit_links(&selected);
         assert_eq!(swift.contains("func revealOffset("), enabled);
         let product =
@@ -484,6 +489,8 @@ fn window_commands_link_without_a_field_or_a_sibling() {
         ("exitFullscreen()", true),
         ("requestFullscreen()", true),
         ("setWindowOpacity(0.25)", true),
+        ("setWindowAlwaysOnTop(true)", true),
+        ("setWindowIgnoreMouseEvents(false)", true),
         (r#"focus("editor")"#, false),
         ("blur()", false),
         (r#"setScheme("dark")"#, false),
@@ -833,7 +840,7 @@ fn only_virtualized_local_lists_select_the_worker_without_a_store() {
         let (_, links) = emit_links(&selected);
         assert!(links.contains("resolveWorkerCustomFontHook("));
         assert_eq!(
-            links.contains("MacCustomFontRegistry"),
+            links.contains("MacCustomFontRegistry.sharedReadOnly.resolve"),
             selected.custom_fonts
         );
         if family == "ui-rounded" {
@@ -1383,6 +1390,29 @@ mod pickers;
 mod presses;
 #[path = "worker/viewport.rs"]
 mod viewport;
+
+#[test]
+fn only_standalone_apps_that_await_motion_link_the_reply() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = MacosAppConfig::defaults_for("Cards");
+    for (command, waits) in [("", false), (r#"    motion("card", then=advance)"#, true)] {
+        let plan = contract::compile(&format!(
+            "component Deck:\n  state graded = false\n  action advance:\n    graded = false\n  action grade:\n    graded = true\n{command}\n  view:\n    button (graded ? \"Next\" : \"Good\") id=\"card\" press=grade\n"
+        )).unwrap();
+        let selected = select_for_plan(&plan, &config, true);
+        assert_eq!(
+            emit_links(&selected).1.contains("class MotionResults"),
+            waits
+        );
+        if waits {
+            let errors = exact_macos::admit_plan(&plan, dir.path(), true).unwrap_err();
+            assert!(errors
+                .iter()
+                .any(|e| e.key.as_deref() == Some("command.motion.then")
+                    && e.message.contains("standalone")));
+        }
+    }
+}
 
 #[test]
 fn only_a_possible_meter_links_the_numeric_range_reader() {

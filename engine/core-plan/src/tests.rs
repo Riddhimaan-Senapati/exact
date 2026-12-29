@@ -548,6 +548,7 @@ component App:
   state count = 0
   action show:
     showPopover("options", source="anchor")
+    togglePopover("options", source="anchor", sourceRect=DOMRect(x=count, y=32, width=64, height=18))
   action hide:
     hidePopover("options")
   action changed:
@@ -587,6 +588,7 @@ component App:
     assert!(toggles(list).contains_key("handlers.toggle-target"));
     let apple_keys = [
         "command.showPopover",
+        "command.togglePopover",
         "command.hidePopover",
         "handlers.event.toggle",
         "handlers.event.resize",
@@ -681,7 +683,7 @@ component App:
             let drawn = matches!(lookup("style.transform"), Some(Lower::Paint(_)));
             assert_eq!(
                 drawn,
-                host == AdmissionHost::Gtk && cfg!(not(exact_core_product))
+                (host == AdmissionHost::Gtk || apple) && cfg!(not(exact_core_product))
             );
         } else {
             expected.remove("style.transform");
@@ -755,7 +757,13 @@ component App:
                 assert_eq!(lookup(key), None, "{key}");
             }
             if cfg!(any(not(exact_core_product), exact_native)) {
-                let scrolls = ["style.scroll_timeline_name", "style.scroll_timeline_axis"];
+                let scrolls = [
+                    "style.scroll_timeline_name",
+                    "style.scroll_timeline_axis",
+                    "style.view_timeline_name",
+                    "style.view_timeline_axis",
+                    "style.view_timeline_inset",
+                ];
                 let follows = [
                     "style.animation_timeline",
                     "style.animation_range",
@@ -803,8 +811,10 @@ component App:
             assert!(expected.insert("prop.atomFaces".into()));
             assert!(expected.insert("table.sounds".into()));
         }
-        assert_eq!(lookup("style.text_decoration_color").is_some(), !apple);
-        assert!(!apple || expected.remove("style.text_decoration_color"));
+        assert!(lookup("style.text_decoration_color").is_some());
+        let offset = matches!(host, AdmissionHost::AndroidCanvas | AdmissionHost::Portable);
+        assert_eq!(lookup("style.text_underline_offset").is_some(), offset);
+        assert!(offset || expected.remove("style.text_underline_offset"));
         assert_eq!(lookup("style.max_text_size").is_some(), apple);
         assert!(apple || expected.remove("style.max_text_size"));
         for key in [
@@ -877,9 +887,17 @@ component App:
             }
             assert!(matches!(lookup("style.resize"), Some(Lower::Metadata)));
         }
+        if cfg!(exact_confirm_leave)
+            && matches!(
+                host,
+                AdmissionHost::AppKit | AdmissionHost::UIKit | AdmissionHost::Portable
+            )
+        {
+            expected.insert("prop.confirmLeave".into());
+        }
         assert!(expected.insert("table.restoration_state".into()));
         assert!(expected.insert("table.dials".into()));
-        if host == AdmissionHost::AndroidCanvas {
+        if apple || host == AdmissionHost::AndroidCanvas {
             assert!(expected.insert("table.surface_colors".into()));
         }
         if host == AdmissionHost::Portable {
@@ -1017,8 +1035,7 @@ fn census_and_lowering_counts_charge_each_reference_to_a_shared_body() {
     for n in [8, 64] {
         p.bindings.to_mut().resize(n, one);
         p.nodes.to_mut()[0].bindings.len = n as u32;
-        // The census recognizes a scalar directly. Only the literal check walks
-        // its two instructions per binding.
+        // Both the census and the literal check recognize a scalar directly.
         let mut scan = code::Scan::default();
         let probes = std::cell::Cell::new(0);
         let lookup = |key: &str| {
@@ -1037,12 +1054,10 @@ fn census_and_lowering_counts_charge_each_reference_to_a_shared_body() {
             "{} probes for {n} bindings",
             probes.get()
         );
-        let within_admission = |scan: &code::Scan| scan.instructions <= 2 * n;
-        assert!(within_admission(&scan));
-        assert_eq!(scan.instructions, 2 * n);
+        assert_eq!(scan.instructions, 0);
         p.each_code(&mut |c| scan.walk(p.code(c), |_| {}));
         assert!(
-            !within_admission(&scan),
+            scan.instructions > 0,
             "walking every scalar again exceeds the binding budget"
         );
     }
@@ -1396,7 +1411,12 @@ fn a_percent_knee_is_found_without_a_handler_and_in_text_that_the_app_puts_toget
 
 #[test]
 fn a_swipe_is_found_among_the_clauses_of_a_gesture() {
-    use crate::presentation::drag_clauses;
+    use crate::presentation::appkit_clauses;
+    assert_eq!(appkit_clauses("long-press"), (false, false, true));
+    assert_eq!(
+        appkit_clauses("long-press(duration=0.2); pan; sequence(0, 1)"),
+        (false, true, true)
+    );
     for (spec, swipe, pan) in [
         ("swipe(both, knee=64)", true, false),
         ("tap(taps=2); swipe(left); exclusive(0, 1)", true, false),
@@ -1408,6 +1428,32 @@ fn a_swipe_is_found_among_the_clauses_of_a_gesture() {
         ("detents(translate, 0, 300)", false, false),
         ("", false, false),
     ] {
-        assert_eq!(drag_clauses(spec), (swipe, pan), "{spec}");
+        assert_eq!(appkit_clauses(spec), (swipe, pan, false), "{spec}");
     }
+}
+
+#[test]
+fn departure_alone_needs_no_pane_requests() {
+    let plan = contract::compile(
+        r#"
+routes nav:
+  home "/" Home:
+    edit "/edit" Editor
+component App:
+  view:
+    main navigationKey=`${top(nav).id}`:
+      outlet
+component Home:
+  view:
+    text "Home"
+component Editor:
+  view:
+    column -exact-confirm-leave=true:
+      text "Draft"
+"#,
+    )
+    .unwrap();
+    let session = boot(&plan, 1, Constraints::new(20480, 40960)).unwrap();
+    let (routes, _) = session.route().unwrap();
+    assert!(session.split_panes(routes).requests.is_none());
 }

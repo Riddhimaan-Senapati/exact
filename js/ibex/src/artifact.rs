@@ -4,17 +4,21 @@ use exact_js_api::{CompiledModule, EngineConfig, RuntimeFault, StatelessGrants};
 use ibex_bc::verify_module_header;
 
 pub(super) fn requires_profile(bytes: &[u8]) -> bool {
-    !cfg!(exact_ibex_raw_only) && bytes.starts_with(CompiledModule::STATELESS_PROFILE)
+    !cfg!(exact_ibex_raw_only) && CompiledModule::has_profile(bytes)
 }
 
 pub(super) fn check_profile(
     bytes: &[u8],
-    stateless: Option<&EngineConfig>,
+    config: Option<&EngineConfig>,
 ) -> Result<(), RuntimeFault> {
-    if requires_profile(bytes) && !stateless.is_some_and(|c| c.disable_eval && c.freeze_intrinsics)
-    {
+    if requires_profile(bytes) && !config.is_some_and(|c| c.disable_eval && c.freeze_intrinsics) {
+        let mode = if bytes.starts_with(CompiledModule::ACTOR_PROFILE) {
+            "actor-capable"
+        } else {
+            "stateless"
+        };
         return Err(RuntimeFault::InvalidBytecode {
-            detail: "This module requires stateless Ibex with disable_eval and freeze_intrinsics. Rebuild for this host.".into(),
+            detail: format!("This module requires {mode} Ibex with disable_eval and freeze_intrinsics. Rebuild for this host."),
         });
     }
     Ok(())
@@ -24,6 +28,8 @@ pub(super) struct VerifiedModule<'a> {
     pub(super) ibc: &'a [u8],
     pub(super) grants: StatelessGrants,
     pub(super) fetch: Vec<String>,
+    /// The `net.websocket` lines, for a session actor that names `WebSocket`.
+    pub(super) sockets: Vec<String>,
     pub(super) secrets: Vec<String>,
 }
 
@@ -44,10 +50,13 @@ pub(super) fn verified_module(bytes: &[u8]) -> Result<VerifiedModule<'_>, Runtim
             bytes.len().saturating_sub(end)
         )));
     };
+    let socket = |line: &String| line.starts_with("net.websocket ");
+    let (sockets, fetch) = trailer.fetch.into_iter().partition(socket);
     Ok(VerifiedModule {
         ibc: &bytes[..end],
         grants: trailer.grants,
-        fetch: trailer.fetch,
+        fetch,
+        sockets,
         secrets: trailer.secrets,
     })
 }
@@ -122,6 +131,11 @@ pub fn verify_ibc_bytes(bytes: &[u8]) -> Result<(), RuntimeFault> {
 /// The `net.fetch` grant lines a verified module carries for its HTTP capability.
 pub fn fetch_grants(bytes: &[u8]) -> Result<Vec<String>, RuntimeFault> {
     verified_module(bytes).map(|module| module.fetch)
+}
+
+/// The `net.websocket` grant lines a verified module carries for the sockets of its actor.
+pub fn socket_grants(bytes: &[u8]) -> Result<Vec<String>, RuntimeFault> {
+    verified_module(bytes).map(|module| module.sockets)
 }
 
 /// The `secret.keep` grant lines a verified module carries for `exact:secrets`.

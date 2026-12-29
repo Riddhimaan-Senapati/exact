@@ -360,6 +360,7 @@ pub fn native_hints(plan: &Plan) -> bool {
 /// The local origin archive reports scroll offsets without the native list placement table.
 pub(crate) fn uikit_native_hints(plan: &Plan, list_placement: bool) -> bool {
     shared_hints(plan, list_placement)
+        || fields::number_field(plan)
         || exact_apple_stamp::classify::url_results(plan)
         || accessibility_focus(plan)
         || exact_core_link::plan_uses_alpha_shadow(plan)
@@ -502,6 +503,7 @@ fn shared_hints(plan: &Plan, list_placement: bool) -> bool {
         || exact_core_plan::snap_changes(plan)
         || classify::system_bars(plan)
         || authored_native_hints(plan)
+        || exact_core_plan::presentation::has_section_disclosures(plan)
         // The placement table is native (LLP 1172.002.001).
         || list_placement && exact_core_plan::lists::places(plan)
         || exact_core_plan::lists::has_scroll_from_end(plan)
@@ -534,6 +536,7 @@ pub fn appearance(plan: &Plan) -> bool {
                     StyleId::OutlineStyle
                         | StyleId::PositionArea
                         | StyleId::Resize
+                        | StyleId::TouchCallout
                         | StyleId::ScrollBehavior
                 ))
                 || field.starts_with("border_")
@@ -570,7 +573,7 @@ fn paint_style(style: StyleId) -> bool {
 }
 
 pub(crate) use exact_core_link::plan_uses_background_layers as background_layers;
-pub use exact_core_plan::native_tables::popover_anchor as mac_popover_anchor;
+pub use exact_core_plan::native_tables::{popover_anchor as mac_popover_anchor, popover_rect};
 pub(crate) fn popover_anchor(plan: &Plan) -> bool {
     exact_core_plan::native_tables::uikit_popover_anchor(plan)
         || exact_apple_stamp::popovers::page_menu_anchor(plan, crate::admit::inactive_site)
@@ -583,6 +586,13 @@ pub(crate) fn popover_side(plan: &Plan) -> bool {
 
 pub fn mac_popover_side(plan: &Plan) -> bool {
     mac_popover_anchor(plan) || selects_style(plan, |style| style == StyleId::PositionArea)
+}
+
+pub(crate) fn rounded_clips(plan: &Plan) -> bool {
+    selects_style(plan, |s| s == StyleId::BorderRadiusTopLeft)
+        && selects_style(plan, |s| {
+            matches!(s, StyleId::OverflowX | StyleId::OverflowY)
+        })
 }
 
 pub(crate) fn emits_paint(plan: &Plan) -> bool {
@@ -726,7 +736,8 @@ pub use fields::{
 };
 pub(crate) use fields::{
     alert_nodes, caret_color, field_completion, field_handles, field_insets, field_policy,
-    field_refuses, secure_field_text, suggestions, unsupported_keyboard_contexts, DatePickers,
+    field_refuses, number_field, secure_field_text, suggestions, unsupported_keyboard_contexts,
+    DatePickers,
 };
 
 pub(crate) fn keyboard_context(plan: &Plan) -> bool {
@@ -839,7 +850,10 @@ pub(crate) fn listens(plan: &Plan, event: EventKind) -> bool {
 }
 
 pub(crate) fn uses_box_transforms(plan: &Plan) -> bool {
-    if exact_core_link::plan_uses_translate(plan) || presentation::hears_pan(plan) {
+    if exact_core_link::plan_uses_box_lists(plan)
+        || exact_core_link::plan_uses_translate(plan)
+        || presentation::hears_pan(plan)
+    {
         return true;
     }
     let vectors = vector_sites(plan);
@@ -971,6 +985,7 @@ pub(crate) fn style_refusals_for_product(
                     if canvas
                         && (id == StyleId::BackgroundImage as u32
                             || id == StyleId::Rotate as u32
+                            || id == StyleId::Transform as u32
                             || id == StyleId::LayoutTransition as u32
                             || (!gesture && id == StyleId::Scale as u32)
                             || exact_core_plan::selection_binding(plan, &b))
@@ -1349,6 +1364,12 @@ pub(crate) fn size_classes(plan: &Plan) -> bool {
         .any(|row| exact_core_plan::geometry_size_classes(plan, row))
 }
 
+pub(crate) fn tab_presentation(plan: &Plan) -> bool {
+    plan.resources
+        .iter()
+        .any(|r| exact_core_plan::geometry_tab_presentation(plan, r))
+}
+
 pub(crate) fn accessory_environment(plan: &Plan) -> bool {
     plan.resources
         .iter()
@@ -1357,6 +1378,10 @@ pub(crate) fn accessory_environment(plan: &Plan) -> bool {
 
 pub(crate) fn canvas_traits(plan: &Plan) -> impl Iterator<Item = (&'static str, &'static str)> {
     [
+        tab_presentation(plan).then_some((
+            "resource.exactGeometry.tabBarPlacement",
+            "The iOS Canvas host cannot read `tabBarPlacement` or `isTabBarShowingSections`. Omit these fields and always show the page shortcuts.",
+        )),
         accessory_environment(plan).then_some((
             "resource.exactGeometry.tabAccessoryEnvironment",
             "The iOS Canvas host cannot read `tabAccessoryEnvironment`. Omit this field and use an accessory layout that fits both placements.",
@@ -1433,7 +1458,7 @@ pub use viewport::{
     appkit_viewport, appkit_window_insets, color_differentiation, fold_env, geometry_scroll,
     keyboard_geometry, show_borders, viewport, viewport_preferences,
 };
-pub(crate) use viewport::{keyboard_drag, reads_layout_region, resource_usage};
+pub(crate) use viewport::{keyboard_drag, reads_layout_region, resource_usage, screen_turn};
 
 pub use exact_core_plan::geometry_hierarchy as native_chain;
 pub use exact_core_plan::reads_resource;

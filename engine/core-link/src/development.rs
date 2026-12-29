@@ -118,6 +118,11 @@ pub const fn apple_development(mac: bool, images: bool) -> Links {
         (false, true) => (PICTURES, &const { read::<false, IMAGE_ROWS>(PICTURES) }),
     };
     Links {
+        native: Some(if mac {
+            &super::NativeTables::APPKIT_WINDOW
+        } else {
+            &super::NativeTables::UIKIT_WINDOW
+        }),
         styles: Some(styles),
         ..base.in_column(apple_column(mac))
     }

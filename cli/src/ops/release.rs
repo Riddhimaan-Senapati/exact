@@ -7,6 +7,7 @@ use exact_android_tool::windows_host as android;
 mod build_log;
 mod expressions;
 mod installed;
+mod mac_push;
 mod macos;
 mod push;
 #[path = "sets.rs"]
@@ -78,6 +79,19 @@ fn host_pin(core: &exact_toolchain::Manifest, part: &str) -> Option<HostPartPin>
         sha256: p.sha256.clone(),
         archive_bytes: p.archive_bytes,
     })
+}
+
+pub(super) fn split_warning(sdk: SdkTarget) -> String {
+    let remedy = split_pack_help(sdk);
+    format!("The prebuilt host lacks the split presenter. Even a wide iPad will show one column. {remedy}")
+}
+
+pub(super) fn split_pack_help(sdk: SdkTarget) -> String {
+    let (command, dir) = match sdk {
+        SdkTarget::Simulator => ("pack-dev-sim", "ios-host-simulator"),
+        SdkTarget::Device => ("pack-dev-device", "ios-host-device"),
+    };
+    format!("Run `exact update` in the app directory or build a current pack from the root of an Exact checkout.\ncargo run --locked --release -p exact-apple-tool -- {command} ../{dir}")
 }
 
 fn load_host_metadata_for_plan(
@@ -478,6 +492,15 @@ fn build_ios(
             );
         }
     }
+    if !module_link
+        && stamped
+            .classification
+            .host
+            .as_ref()
+            .is_some_and(|host| host.omits_split)
+    {
+        eprintln!("exact build (iOS) warning: {}", split_warning(sdk));
+    }
     let signed = stamped.product.signed;
     let product = stamped.product.ipa.as_ref().unwrap_or(&stamped.bundle_path);
     Outcome::new(
@@ -551,6 +574,11 @@ fn links_drawing(request: &Request, manifest: &contract::Manifest) -> bool {
         || request.flag("export-host-pack");
     let checkout =
         super::check::direct_profile(request) && std::env::var_os("EXACT_TOOLCHAIN_ROOT").is_none();
+    if manifest.lists_package("@exact/shader")
+        && ios_plan(request).is_some_and(|plan| exact_apple_tool::build::has_shader(&plan))
+    {
+        return true;
+    }
     if !manifest.draws_in_rust() {
         let app = &request.cwd;
         return checkout
@@ -714,6 +742,15 @@ fn build_admitted(request: &Request) -> Outcome {
 
 /// What the options of a build have wrong by themselves, whatever the app and this machine are.
 fn refused_options(request: &Request, host: &str, standalone: bool) -> Option<Outcome> {
+    if host != "macos"
+        && ["notary-key", "notary-key-id", "notary-issuer"]
+            .iter()
+            .any(|flag| request.string(flag).is_some())
+    {
+        return Some(usage(
+            "--notary-key, --notary-key-id and --notary-issuer require macos",
+        ));
+    }
     if host == "linux" {
         return super::linux::refused_options(request);
     }
@@ -747,6 +784,14 @@ fn refused_options(request: &Request, host: &str, standalone: bool) -> Option<Ou
         "macos" => macos::refused_options(request, profile),
         "windows" => refused_windows_options(request, profile),
         "ios" | "android" => refused_mobile_options(request, host == "ios", profile),
+        "web"
+            if request.string("host-pack").is_some()
+                || request.flag("allow-unpinned-host-pack") =>
+        {
+            Some(usage(
+                "Web builds do not use a host pack; omit --host-pack.",
+            ))
+        }
         _ => None,
     }
 }
