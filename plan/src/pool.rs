@@ -11,20 +11,15 @@ use crate::{
 };
 use alloc::{borrow::ToOwned, boxed::Box, string::String, vec::Vec};
 
-const STATIC_PAGE_SHIFT: usize = 13;
-
 #[derive(Clone)]
 struct StaticPool {
     /// Wire records `[len: u32 LE][utf8]` borrowed directly from the plan bytes.
     raw: &'static [u8],
-    /// Exclusive byte end in `raw` of each record (`[len: u32 LE][utf8]`).
+    /// Exclusive byte end of each record in `raw`.
     ends: Box<[u32]>,
-    /// Pre-validated zero-copy `&'static str` spans covering every string in `raw`.
     spans: Box<[&'static str]>,
-    /// Start byte offset in `raw` of each span in `spans`.
-    span_starts: Box<[u32]>,
-    /// Last span index with `span_starts[i] <= page_start` for each 8 KiB page of `raw`.
-    page_spans: Box<[u32]>,
+    /// Per 32 strings, the number of earlier span breaks and a bit per new span.
+    breaks: Box<[(u32, u32)]>,
 }
 
 impl StaticPool {
@@ -34,112 +29,65 @@ impl StaticPool {
         whole: &[u8],
         lent: &'static [u8],
     ) -> Result<Self, PlanError> {
-        let start = whole.len() - r.remaining();
+        let raw = &lent[whole.len() - r.remaining()..];
+        let span = |start, end| from_utf8(&raw[start..end]).map_err(|_| PlanError::BadUtf8);
         let mut ends = Vec::with_capacity(r.reserve(n, 4));
-        let mut spans: Vec<&'static str> = Vec::new();
-        let mut span_starts: Vec<u32> = Vec::new();
-        let mut span_start = 0usize;
-        for _ in 0..n {
-            let rec_start = whole.len() - r.remaining() - start;
+        let mut spans = Vec::new();
+        let mut breaks = Vec::new();
+        let mut start = 0;
+        for id in 0..n {
+            let at = raw.len() - r.remaining();
             let len = match r.count() {
                 Ok(len) => len,
                 Err(err) => {
-                    if rec_start > span_start
-                        && from_utf8(&lent[start + span_start..start + rec_start]).is_err()
-                    {
-                        return Err(PlanError::BadUtf8);
-                    }
+                    // A bad string takes precedence over a later truncated record.
+                    span(start, at)?;
                     return Err(err);
                 }
             };
-            if let Err(err) = r.bytes(len) {
-                if rec_start > span_start
-                    && from_utf8(&lent[start + span_start..start + rec_start]).is_err()
-                {
-                    return Err(PlanError::BadUtf8);
-                }
-                return Err(err);
-            }
-            let rec_end = whole.len() - r.remaining() - start;
-            ends.push(u32::try_from(rec_end).map_err(|_| PlanError::BadCount(u32::MAX))?);
-            // A 4-byte LE length with no high bit set is four ASCII bytes, so the
-            // record stays inside the current valid UTF-8 span without breaking.
-            if (len as u32) & 0x8080_8080 != 0 {
-                if rec_start > span_start {
-                    let s = from_utf8(&lent[start + span_start..start + rec_start])
-                        .map_err(|_| PlanError::BadUtf8)?;
-                    spans.push(s);
-                    span_starts.push(span_start as u32);
-                }
-                let s = from_utf8(&lent[start + rec_start + 4..start + rec_end])
-                    .map_err(|_| PlanError::BadUtf8)?;
-                spans.push(s);
-                span_starts.push((rec_start + 4) as u32);
-                span_start = rec_end;
+            r.bytes(len)?;
+            let end = raw.len() - r.remaining();
+            ends.push(u32::try_from(end).map_err(|_| PlanError::BadCount(u32::MAX))?);
+
+            // An ASCII length can stay between two strings in a UTF-8 span.
+            // Otherwise the next span starts just after this length.
+            if len & 0x8080_8080 != 0 {
+                breaks.resize(id / 32 + 1, (spans.len() as u32, 0u32));
+                breaks[id / 32].1 |= 1 << (id % 32);
+                spans.push(span(start, at)?);
+                start = at + 4;
             }
         }
-        let pool_end = whole.len() - r.remaining() - start;
-        if pool_end > span_start {
-            let s = from_utf8(&lent[start + span_start..start + pool_end])
-                .map_err(|_| PlanError::BadUtf8)?;
-            spans.push(s);
-            span_starts.push(span_start as u32);
+        if !breaks.is_empty() {
+            breaks.resize(n.div_ceil(32), (spans.len() as u32, 0));
         }
-        let page_spans = if spans.len() <= 1 {
-            Box::new([])
-        } else {
-            let pages = (pool_end >> STATIC_PAGE_SHIFT) + 1;
-            let mut dir = Vec::with_capacity(pages);
-            let mut cur = 0usize;
-            for p in 0..pages {
-                let page_off = (p << STATIC_PAGE_SHIFT) as u32;
-                while cur + 1 < span_starts.len() && span_starts[cur + 1] <= page_off {
-                    cur += 1;
-                }
-                dir.push(cur as u32);
-            }
-            dir.into_boxed_slice()
-        };
-        Ok(StaticPool {
-            raw: &lent[start..start + pool_end],
+        let end = raw.len() - r.remaining();
+        spans.push(span(start, end)?);
+        Ok(Self {
+            raw: &raw[..end],
             ends: ends.into_boxed_slice(),
             spans: spans.into_boxed_slice(),
-            span_starts: span_starts.into_boxed_slice(),
-            page_spans,
+            breaks: breaks.into_boxed_slice(),
         })
     }
 
     #[inline]
-    fn slice_span(&self, text_start: usize, text_end: usize) -> Option<&'static str> {
-        let base0 = self.span_starts[0] as usize;
-        let s0 = self.spans[0];
-        if text_start >= base0 && text_end <= base0 + s0.len() {
-            return s0.get(text_start - base0..text_end - base0);
-        }
-        let p = text_start >> STATIC_PAGE_SHIFT;
-        let lo = *self.page_spans.get(p)? as usize;
-        let idx = if lo + 1 == self.spans.len() || text_start < self.span_starts[lo + 1] as usize {
-            lo
-        } else {
-            let hi = self.page_spans.get(p + 1).map_or(self.spans.len(), |&v| {
-                (v as usize + 1).min(self.spans.len())
-            });
-            let rel = self.span_starts[lo..hi].partition_point(|&off| off as usize <= text_start);
-            lo + rel.checked_sub(1)?
-        };
-        let base = self.span_starts[idx] as usize;
-        self.spans[idx].get(text_start - base..text_end - base)
-    }
-
-    #[inline]
     fn get(&self, id: usize) -> Option<&'static str> {
-        let text_end = *self.ends.get(id)? as usize;
-        let text_start = if id == 0 {
+        let end = *self.ends.get(id)? as usize;
+        let start = if id == 0 {
             4
         } else {
             self.ends[id - 1] as usize + 4
         };
-        self.slice_span(text_start, text_end)
+        // Count breaks through this string, including the one at its own length.
+        let index = match self.breaks.get(id / 32) {
+            None => 0,
+            Some(&(before, 0)) => before,
+            Some(&(before, bits)) => before + (bits << (31 - id % 32)).count_ones(),
+        };
+        let span = self.spans[index as usize];
+        let offset = span.as_ptr() as usize - self.raw.as_ptr() as usize;
+        span.get(start - offset..end - offset)
     }
 }
 
@@ -483,7 +431,11 @@ mod tests {
             String::new(),
         ];
         for i in 0..600 {
-            words.push(format!("label/section/{i}/item"));
+            words.push(match words.len() {
+                31 | 32 | 63 | 128 => s200.clone(),
+                64 | 129 => String::new(),
+                _ => format!("label/section/{i}/item"),
+            });
         }
         let refs: Vec<&str> = words.iter().map(String::as_str).collect();
         let bytes: &'static [u8] = Box::leak(encoded(&refs).into_boxed_slice());
