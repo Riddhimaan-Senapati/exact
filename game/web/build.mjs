@@ -170,7 +170,7 @@ export const refusalSources = (game, development = false) => [
   ['game/store/src/lending.rs', 1], ['game/store/src/refusal.rs', 6], ['game/core/src/scratch.rs', 1], ['game/core/src/present/scopes.rs', 5], ['game/core/src/content.rs', 11], ['game/scene/src/refusal.rs', 18], ['game/input/src/refusal.rs', 3], ['game/input/src/errors.rs', 8], ['game/mesh/src/refusal.rs', 1],
   ['game/core/src/save/migration.rs', 2], ...(development ? [['game/core/src/save.rs', 2]] : []), ['game/render-core/src/lit.rs', 2],
   ['game/core/src/development.rs', 2],
-  ...(game.store ? [['game/durable/src/refusal.rs', 4]] : []), ...(game.devices ? [['game/session/src/devices.rs', 11]] : []),
+  ...(game.store ? [['game/durable/src/refusal.rs', 4]] : []), ...(game.devices ? [['game/session/src/devices.rs', 12]] : []),
   ...(game.refusals ? [[join(game.dir, game.refusals.file), game.refusals.count]] : []), ['game/audio/src/refusal.rs', 34],
 ];
 export const refusalCheckSources = game => refusalSources({ ...game, store: game.store ?? {} }, true);
@@ -477,6 +477,7 @@ export const deviceFeatures = names => ({
   pointerLock: names.includes('devices_lock'),
   wheel: names.includes('devices_wheel'),
   touch: names.includes('devices_virtual_motion'),
+  shake: names.includes('devices_shake'),
 });
 export const assertBridgeExports = exports =>
   assert(!exports.includes('bridge_new') || exports.includes('bridge_history'), 'the page exports bridge_new without bridge_history; fix: add bridge_history(s, reader) -> u64 = reader.history(s) to the custom calls! list, or use exact_game_web::export_bridge!()');
@@ -665,7 +666,7 @@ async function buildPage(argv, game, place) {
   const wasmNames = functionsOf(inspectWasm(compiler)).names;
   assertResumeExport(game, exports);
   const heard = assertHeard(game.name, sidecar, exports), bridge = exports.includes('bridge_new');
-  const embed = game.embed && embedSource(await readSource('game/web/embed.mjs'), game.embed.command, schemaValues.messagesIn, bridge, development || game.frameRate);
+  const embed = game.embed && embedSource(await readSource('game/web/embed.mjs'), game.embed.command, schemaValues.messagesIn, bridge, development || game.frameRate, game.shake);
   if (development) {
     assertOneCallDriver(wasmNames, game.check?.singleView);
     if (!heard && !exports.includes('messages_attach')) assertNoDeliveryQueue(game.name, wasmNames);

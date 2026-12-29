@@ -1,6 +1,6 @@
 // The page of a script game in a browser: what a person's mouse, keys and fingers become, and what a drawing leaves.
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { suiteBrowser } from '../../../tools/browser/launch.mjs';
@@ -24,7 +24,7 @@ async function opened(html, options = {}) {
   await page.waitForFunction(() => exactGame.tick > 0);
   return { page, context, errors, state: () => page.evaluate(() => exactGame.state), ticks: async n => { const from = await page.evaluate(() => exactGame.tick); await page.waitForFunction(at => exactGame.tick >= at, from + n); } };
 }
-const game = source => pageOf(written(`${made++}.js`, `export default { size: [160, 90], draw() {}, ${source} };`), 'Game', { minify: false });
+const game = (source, parts) => pageOf(written(`${made++}.js`, `export default { size: [160, 90], draw() {}, ${source} };`), 'Game', { minify: false, ...parts });
 
 test('each mouse button is held from its press to its own release, in any order', async () => {
   const { page, state, ticks, context } = await opened(await game(`
@@ -75,6 +75,44 @@ test('a view does not turn for what the mouse did while the game was paused', as
   await page.mouse.move(300, 100); await page.mouse.move(20, 100);
   await page.keyboard.press('KeyG'); await page.mouse.move(25, 100); await page.mouse.move(28, 100); await ticks(2);
   expect(await state()).toEqual({ far: 23 });
+  await context.close();
+});
+
+/** Moves the phone as the first of the sample traces does: one shake of several peaks. */
+const shaking = readFileSync(join(HERE, '../web/tests/shake-samples.txt'), 'utf8').split('\n= ')[1].split('\n').slice(1).map(line => line.split(' ').map(Number));
+const shake = page => page.evaluate(samples => {
+  for (const [t, x, y, z] of samples) {
+    const event = new DeviceMotionEvent('devicemotion', { accelerationIncludingGravity: { x, y, z } });
+    Object.defineProperty(event, 'timeStamp', { value: t + (window.shaken ?? 0) });
+    dispatchEvent(event);
+  }
+  window.shaken = (window.shaken ?? 0) + 10_000;
+}, shaking);
+const ROLLS = "controls: { roll: ['Space', 'Shake'] }, start: () => ({ rolls: 0 }), update(s, g) { if (g.pressed('roll')) s.rolls++; }";
+
+test('one shake presses its control once, and none does while the game is paused', async () => {
+  const { page, state, ticks, errors, context } = await opened(await game(ROLLS, { shake: true }));
+  await shake(page); await ticks(2);
+  expect(await state()).toEqual({ rolls: 1 });
+  await shake(page); await ticks(2);
+  expect(await state()).toEqual({ rolls: 2 });
+  await page.keyboard.press('KeyP'); await shake(page); await page.keyboard.press('KeyG'); await ticks(2);
+  expect(await state()).toEqual({ rolls: 2 });
+  await page.waitForFunction(() => performance.now() > 2000);
+  expect(await page.getByRole('button').count()).toBe(0);
+  expect(errors).toEqual([]);
+  await context.close();
+});
+
+test('a browser that asks gets its question from a press, once', async () => {
+  const html = await game(ROLLS, { shake: true });
+  // As Safari does before it has an answer, this page hears no motion.
+  const { page, context } = await opened(html.replace('<body>', '<body><script>addEventListener("devicemotion", event => event.stopImmediatePropagation()); DeviceMotionEvent.requestPermission = async () => { window.asked = (window.asked ?? 0) + navigator.userActivation.isActive; return "denied"; };</script>'));
+  await page.getByRole('button', { name: 'Allow shake' }).waitFor();
+  expect(await page.evaluate(() => window.asked)).toBeUndefined();
+  await page.getByRole('button', { name: 'Allow shake' }).click();
+  expect(await page.evaluate(() => window.asked)).toBe(1);
+  expect(await page.getByRole('button').count()).toBe(0);
   await context.close();
 });
 

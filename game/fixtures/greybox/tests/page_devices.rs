@@ -89,6 +89,28 @@ fn standard_pad_up_and_east_reach_the_beacon_like_w_and_e() {
     );
 }
 
+#[test]
+fn a_shake_lights_the_beacon_as_its_key_does() {
+    let mut page = page();
+    let named = |s: &mut exact_game_web::Session| {
+        s.bytes = b"act KeyE\nact Shake\nmove KeyW KeyS KeyA KeyD".to_vec();
+        devices::rebind(s)
+    };
+    assert_eq!(named(&mut page), 1);
+    assert!(page.message.contains("no shake"), "{}", page.message);
+    assert_eq!(devices::shake_ready(&mut page), 0);
+    assert_eq!(devices::install(&mut page, bindings()), 0);
+    assert_eq!(named(&mut page), 0, "{}", page.message);
+    assert_eq!(key(&mut page, "KeyW", true), 0);
+    run(&mut page, 90);
+    assert_eq!(key(&mut page, "KeyW", false), 0);
+    // A tap on the page's own button took the focus from the canvas.
+    assert_eq!(devices::focus(&mut page, false), 0);
+    assert_eq!(devices::shake(&mut page), 0);
+    run(&mut page, 2);
+    assert_eq!(lit(&mut page), Some(90));
+}
+
 fn resume(game: &mut exact_game_web::Session, using_key: bool) -> u32 {
     let keys = if using_key {
         vec![String::from("KeyE")]

@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { check, drive } from '../play.mjs';
 import { chance, gameOf, Play, unplain } from '../runtime.mjs';
 import { make, stageSources } from '../new.mjs';
+import { pageOf } from '../ship.mjs';
 import { told } from '../tool.mjs';
 import { facesOf } from '../touch.mjs';
 
@@ -214,3 +215,13 @@ test('a play file may play in the portrait size, and a game knows what the playe
   writeFileSync(join(dir, 'tall.js'), "export default player => { player.hold(); player.print(player.s.tall, player.s.using); player.again(1, { portrait: true }); player.print(player.s.tall); };");
   expect((await drive(dir, file, 'tall.js')).lines).toEqual(['tick 1  90 keys', 'tick 0  160']);
 });
+
+test('a control may name a shake, and only such a game reads the phone\'s motion', async () => {
+  const [dir, file] = write({ controls: "{ roll: ['Space', 'Shake'] }", update: "(s, g) => { s.x += g.move.x; if (g.pressed('roll')) s.x = 0; }" });
+  const said = await check(dir, file);
+  expect(said.shake).toBe(true);
+  expect(await pageOf(file, 'Game', said)).toContain('devicemotion');
+  expect(await pageOf(file, 'Game')).not.toContain('devicemotion');
+  const asked = await check(...write({ update: "(s, g) => { s.x += g.move.x; g.pressed('Shake'); }" })).catch(error => error);
+  expect(asked.problems?.join() ?? asked.message).toMatch(/asks for the control "Shake", which it does not declare/);
+}, 60_000);

@@ -37,11 +37,11 @@ export function gamesOf(members) {
 }
 export const games = gamesOf(members);
 /** A bridge accepts a text command. A page with no bridge can still mount its assets. */
-export function embedSource(source, command, messagesIn, bridge, frameRate = false) {
+export function embedSource(source, command, messagesIn, bridge, frameRate = false, shake = false) {
   const shape = typeof command === 'string' && Object.hasOwn(messagesIn ?? {}, command) && messagesIn[command];
   assert(bridge ? shape === 'Str' || (Number.isInteger(shape?.str) && shape.str > 0) : command === undefined,
     `embed.command "${command}" must name a text input in the game's schema`);
-  return source.replace('EMBED_COMMAND', () => JSON.stringify(command ?? null)).replace('/*embedFrames*/false', String(!!frameRate));
+  return source.replace('EMBED_COMMAND', () => JSON.stringify(command ?? null)).replace('/*embedFrames*/false', String(!!frameRate)).replace('/*embedShake*/false', String(!!shake));
 }
 export async function selectGame(argv) {
   const at = argv.indexOf('--game'), named = at >= 0 ? argv[at + 1] ?? '' : '', dir = games[named]?.dir ?? named.replace(/\/(?:page\.mjs)?$/, '');
