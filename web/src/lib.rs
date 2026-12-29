@@ -1278,12 +1278,14 @@ fn prepare_inner(
                 .map(Box::new)
         })
         .transpose()?;
-    let reader = plan.facts.replies.reads();
+    // A client shell can use an app worker without rendering Markdown.
+    let worker_shell = client_shell && manifest.get("web_source_worker").is_some();
+    let needs_reader_policy = worker_shell || plan.facts.replies.reads();
     let head_policies = if collected.head_sources.active() && !census.edit_only {
         let docs = document_files
             .iter()
             .filter(|file| {
-                !reader
+                !needs_reader_policy
                     && !census
                         .regions
                         .as_ref()
@@ -1310,7 +1312,7 @@ fn prepare_inner(
     } else {
         None
     };
-    let reader_policies = if reader {
+    let reader_policies = if needs_reader_policy {
         let docs = document_files.into_iter().collect::<Vec<_>>();
         let head = &collected.head_sources;
         let rows = chunk_api::reader_policies(&docs, &files, &import_map, &plan, manifest, head)
