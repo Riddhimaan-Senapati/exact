@@ -26,6 +26,12 @@ pub const MAX_VALUE_DEPTH: u32 = 64;
 pub const MAX_LIST_STEPS: u32 = 1 << 16;
 
 impl Opcode {
+    /// The number of bytes this instruction occupies, including its opcode.
+    #[inline]
+    pub fn encoded_len(self) -> usize {
+        Self::WIDTHS[self as usize] as usize
+    }
+
     /// Whether this instruction reads the status of the mutation it names.
     pub fn reads_mutation(self) -> bool {
         #[cfg(exact_send_keys)]
@@ -1030,6 +1036,17 @@ mod tests {
         assert_eq!(js_number_expr(f64::NAN), "NaN");
         assert_eq!(js_number_expr(f64::INFINITY), "Infinity");
         assert_eq!(js_number_expr(f64::NEG_INFINITY), "(-Infinity)");
+    }
+
+    #[test]
+    fn instruction_width_matches_the_decoder_for_every_opcode() {
+        for op in Opcode::ALL {
+            let mut bytes = [0; 32];
+            bytes[0] = op as u8;
+            let mut reader = Reader::new(&bytes);
+            assert_eq!(decode(&mut reader).unwrap().op, op);
+            assert_eq!(op.encoded_len(), reader.position(), "{op:?}");
+        }
     }
 
     #[test]

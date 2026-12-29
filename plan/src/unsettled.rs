@@ -1,4 +1,4 @@
-use crate::{DerivesRow, Opcode, Operand, Plan, PlanError};
+use crate::{DerivesRow, Opcode, Plan, PlanError};
 
 impl Plan {
     /// The body and owner behind an at-read derive load; settled loads stay values.
@@ -132,22 +132,10 @@ impl Plan {
                     }
                     continue;
                 }
-                for operand in op.operands() {
-                    reader.bytes(operand_width(operand))?;
-                }
+                reader.bytes(op.encoded_len() - 1)?;
             }
         }
         Ok(())
-    }
-}
-
-#[inline]
-fn operand_width(operand: &Operand) -> usize {
-    match operand {
-        Operand::U8 | Operand::Enum(_) => 1,
-        Operand::U16 => 2,
-        Operand::U32 | Operand::Str | Operand::Idx(_) => 4,
-        Operand::F64 => 8,
     }
 }
 
@@ -167,11 +155,7 @@ fn skip_literals(mut code: &[u8]) -> Option<&[u8]> {
             | Opcode::Return => {}
             _ => return None,
         }
-        code = match op.operands() {
-            [] => tail,
-            [operand] => tail.get(operand_width(operand)..)?,
-            _ => return None,
-        };
+        code = tail.get(op.encoded_len() - 1..)?;
     }
     Some(code)
 }

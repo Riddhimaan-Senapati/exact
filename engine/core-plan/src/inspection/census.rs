@@ -11,7 +11,7 @@ pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
     p: &Plan,
     links: Links,
     host: AdmissionHost,
-    scan: &mut code::Scan,
+    _scan: &mut code::Scan,
     (pooled, code_at): (bool, &impl Fn(Code) -> CodeSlice<'a>),
     site: &mut impl FnMut(AdmissionSite, &str),
     record: &mut impl FnMut(&str, usize),
@@ -110,8 +110,26 @@ pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
         code_counts.bump_pair(body.offset, body.len);
     });
     for (offset, len, count) in code_counts.iter_pairs() {
-        scan.walk(&code_at(Code { offset, len }), |i| {
-            opcodes[i.op as usize] += count;
+        let body = code_at(Code { offset, len });
+        let mut reader = exact_plan::bytes::Reader::new(&body);
+        while let Some(byte) = reader.peek() {
+            #[cfg(test)]
+            {
+                _scan.instructions += 1;
+            }
+            let op = Opcode::from_wire(byte).expect("validated opcode");
+            opcodes[op as usize] += count;
+            // Only four instructions contribute more than their own count.
+            if !matches!(
+                op,
+                Opcode::Call | Opcode::Command | Opcode::Send | Opcode::StoreSlot
+            ) {
+                reader
+                    .bytes(op.encoded_len())
+                    .expect("validated instruction");
+                continue;
+            }
+            let i = exact_plan::bytecode::decode(&mut reader).expect("validated instruction");
             if i.op == Opcode::Call {
                 calls[i.args[0] as usize] += count;
             }
@@ -158,7 +176,7 @@ pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
                 let sources = sources.as_ref();
                 resources::send::<DATA, SELECT>(p, links, sources, &i, count, site, record);
             }
-        });
+        }
     }
     for (op, n) in Opcode::ALL
         .into_iter()

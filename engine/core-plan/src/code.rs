@@ -391,11 +391,17 @@ mod domain {
 
     pub(super) fn decode(code: &[u8]) -> Option<(Vec<Step>, u64)> {
         let mut r = exact_plan::bytes::Reader::new(code);
-        let mut steps = Vec::new();
+        // A local load takes three bytes. Reserve for short choices without
+        // making a second pass over the body to count instructions.
+        let mut steps = Vec::with_capacity((code.len() / 3).min(exact_plan::bytes::RESERVE));
         while !r.is_empty() {
-            let pc = r.position() as u64;
-            let (op, args) = exact_core_eval::instruction(&mut r).ok()?;
-            steps.push((pc, op, args[0]));
+            let step = exact_plan::bytecode::decode(&mut r).ok()?;
+            let arg = if step.op == Opcode::Number {
+                step.number.to_bits()
+            } else {
+                step.args[0]
+            };
+            steps.push((step.pc as u64, step.op, arg));
         }
         let (ret, op, _) = steps.pop()?;
         (op == Opcode::Return).then_some((steps, ret))
