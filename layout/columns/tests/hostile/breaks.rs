@@ -442,6 +442,86 @@ fn a_forced_break_between_empty_blocks_keeps_the_row_empty() {
 }
 
 #[test]
+fn a_split_containing_block_counts_each_positioned_box_in_its_run() {
+    for (count, auto, height) in [(2, false, 70), (2, true, 80), (5, true, 20)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(count, None, ColumnFill::Balance));
+        let mut relative = block(None);
+        relative.position = Position::Relative;
+        let parent = tree.insert(Some(root), relative);
+        let mut before = block(Some(10.));
+        before.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(parent), before);
+        tree.insert(Some(parent), block(Some(10.)));
+        let mut absolute = block(Some(70.));
+        absolute.position = Position::Absolute;
+        absolute.size[0] = LengthValue::Px(20.);
+        absolute.inset[3] = LengthValue::Px(0.);
+        if !auto {
+            absolute.inset[0] = LengthValue::Px(0.);
+        }
+        let child = tree.insert(Some(parent), absolute);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let width = 600 * 64 / i32::from(count);
+        assert_eq!(job.arena().get(id).size.height.raw(), height * 64);
+        assert_eq!(
+            geometry(&job, id, parent),
+            [(0, 0, 0, width, height * 64), (1, width, 0, width, 10 * 64)]
+        );
+        let pieces = geometry(&job, id, child);
+        if count == 5 {
+            assert_eq!(
+                pieces,
+                [
+                    (0, width, 10 * 64, 20 * 64, 10 * 64),
+                    (1, 2 * width, 0, 20 * 64, 20 * 64),
+                    (2, 3 * width, 0, 20 * 64, 20 * 64),
+                    (3, 4 * width, 0, 20 * 64, 20 * 64),
+                ]
+            );
+        } else {
+            let (x, y) = if auto { (width, 10 * 64) } else { (0, 0) };
+            assert_eq!(pieces, [(0, x, y, 20 * 64, 70 * 64)]);
+        }
+    }
+}
+
+#[test]
+fn the_sibling_forcing_a_break_selects_the_run_for_positioned_overflow() {
+    for (after, height, x, y) in [(true, 70, 300, 0), (false, 85, 0, 15)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(2, None, ColumnFill::Balance));
+        tree.insert(Some(root), block(Some(5.)));
+        let mut relative = block(None);
+        relative.position = Position::Relative;
+        let parent = tree.insert(Some(root), relative);
+        let inner = tree.insert(Some(parent), block(None));
+        let mut first = block(Some(10.));
+        let mut last = block(Some(10.));
+        if after {
+            first.column_style_mut().breaks[1] = ColumnBreak::Force;
+        } else {
+            last.column_style_mut().breaks[0] = ColumnBreak::Force;
+        }
+        tree.insert(Some(inner), first);
+        let mut absolute = block(Some(70.));
+        absolute.position = Position::Absolute;
+        absolute.size[0] = LengthValue::Px(20.);
+        absolute.inset[3] = LengthValue::Px(0.);
+        let child = tree.insert(Some(inner), absolute);
+        tree.insert(Some(inner), last);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        assert_eq!(job.arena().get(id).size.height.raw(), height * 64);
+        assert_eq!(
+            geometry(&job, id, child),
+            [(0, x * 64, y * 64, 20 * 64, 70 * 64)]
+        );
+    }
+}
+
+#[test]
 fn a_forced_break_keeps_the_overflow_of_each_run() {
     for positioned in [false, true] {
         let mut tree = SimpleTree::default();

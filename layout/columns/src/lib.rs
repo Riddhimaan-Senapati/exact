@@ -227,7 +227,7 @@ struct Columns {
     record: Vec<RecordedColumn>,
     forced: bool,
     children: Vec<PlacedChild>,
-    flow_containers: std::collections::HashMap<NodeKey, PlacedChild>,
+    flow_containers: positioned_flow::FlowContainers,
     placed_containers: Vec<(usize, u32)>,
     static_anchors: std::collections::HashMap<NodeKey, (usize, LayoutPoint)>,
     refs: Vec<FragmentId>,
@@ -464,7 +464,12 @@ impl Columns {
             budget.layout_work.column_answers += 1;
         }
         let _ = &budget;
-        match balancer.step(ctx, &content, self.row_block.as_ref()) {
+        match balancer.step(
+            ctx,
+            &content,
+            self.row_block.as_ref(),
+            &self.flow_containers,
+        ) {
             Ok(None) => FrameStep::Continue,
             Ok(Some(block)) => {
                 let start = self.balancer.take().unwrap().start();

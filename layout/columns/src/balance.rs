@@ -54,6 +54,7 @@ enum Stage {
     Runs {
         at: Option<Resume>,
         runs: Vec<(i64, i64)>,
+        positions: Option<Box<positioned_flow::PositionedRuns>>,
     },
     /// Trying `low` for the column `column` of the row, from `at`.
     Probe {
@@ -129,6 +130,7 @@ impl Balancer {
             stage: Stage::Runs {
                 at,
                 runs: Vec::new(),
+                positions: None,
             },
         }
     }
@@ -143,10 +145,15 @@ impl Balancer {
         ctx: &StepContext<'_>,
         content: &Fragment,
         row_block: Option<&cut::ConstrainedBlock>,
+        containers: &positioned_flow::FlowContainers,
     ) -> Result<Option<U>, LayoutRefusal> {
         let pixel = U::from_raw(64);
         match &mut self.stage {
-            Stage::Runs { at, runs } => {
+            Stage::Runs {
+                at,
+                runs,
+                positions,
+            } => {
                 if let Some(from) = at.take() {
                     let column = cut::column_in(
                         ctx,
@@ -166,6 +173,12 @@ impl Balancer {
                     } else {
                         column.run_height(ctx, content, from.start(), self.overflow)
                     };
+                    if !single && !containers.is_empty() {
+                        let positions = positions.get_or_insert_with(|| {
+                            Box::new(positioned_flow::PositionedRuns::new(ctx, containers))
+                        });
+                        positions.record(ctx, from.start(), &column.children);
+                    }
                     column.release(&ctx.arena);
                     let mut height = height?;
                     if single {
@@ -174,6 +187,9 @@ impl Balancer {
                     runs.push((i64::from(height.raw()), 1));
                     *at = next;
                     return Ok(None);
+                }
+                if let Some(positions) = positions.take() {
+                    positions.include(ctx, containers, runs);
                 }
                 let runs = std::mem::take(runs);
                 self.first_height(ctx, content, runs, row_block, pixel)

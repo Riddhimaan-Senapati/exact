@@ -54,95 +54,85 @@ pub(super) enum StaticStart {
 
 impl StaticStart {
     pub fn resolve(self, columns: &[RecordedColumn], y: U) -> (u32, U) {
+        self.local(y, |k| columns[k].start)
+    }
+
+    fn local(self, y: U, origin: impl FnOnce(usize) -> U) -> (u32, U) {
         match self {
-            Self::In(k) => (k, y - columns[k as usize].start),
+            Self::In(k) => (k, y - origin(k as usize)),
             Self::After(k) => (k + 1, ZERO),
         }
     }
 }
 
-impl Columns {
-    // A forced break can reverse the order of column offsets. Even an
-    // unforced break can leave a static position in the unused space
-    // after its preceding sibling.
-    pub(super) fn static_starts(&self, ctx: &StepContext<'_>) -> StaticStarts {
-        let mut starts = StaticStarts::new();
-        if self.segments.len() != 1 {
-            return starts;
-        }
-        let content = ctx.arena.borrow(self.content.unwrap());
-        let exported = self.forced && !content.out_of_flow.is_empty();
-        if !exported && self.placed_containers.is_empty() {
-            return starts;
-        }
+pub(super) type FlowContainers = std::collections::HashMap<NodeKey, PlacedChild>;
 
-        // A positioned child is stored on its containing block. Its
-        // static position still follows siblings under its own parent.
-        let mut parents = std::collections::HashMap::new();
-        let mut path = |node| {
-            let mut parent = ctx.tree.parent(node);
-            while let Some(p) = parent {
-                if p == ctx.node || parents.contains_key(&p) {
-                    break;
-                }
-                if ctx.tree.style(p).display != Display::Contents {
-                    parents.insert(p, None);
-                }
-                parent = ctx.tree.parent(p);
+/// A forced break can reverse the order of offsets. Record the first
+/// piece of each parent and the last piece of its in-flow children in
+/// tree order, both for unbounded runs and for the final columns.
+#[derive(Default)]
+struct Anchors {
+    first: std::collections::HashMap<NodeKey, Option<u32>>,
+    last: StaticStarts,
+    stack: Vec<PlacedChild>,
+}
+
+fn automatic(style: &BoxStyle) -> bool {
+    style.inset[0].is_auto() && style.inset[2].is_auto()
+}
+
+impl Anchors {
+    fn path(&mut self, ctx: &StepContext<'_>, node: NodeKey) {
+        let mut parent = ctx.tree.parent(node);
+        while let Some(p) = parent {
+            if p == ctx.node || self.first.contains_key(&p) {
+                break;
             }
-        };
-        if exported {
-            for e in content.out_of_flow.iter() {
-                path(e.node);
+            if ctx.tree.style(p).display != Display::Contents {
+                self.first.insert(p, None);
             }
+            parent = ctx.tree.parent(p);
         }
-        for container in self.flow_containers.values() {
+    }
+
+    fn containers(ctx: &StepContext<'_>, containers: &FlowContainers, measuring: bool) -> Self {
+        let mut anchors = Self::default();
+        for container in containers.values() {
             let f = ctx.arena.borrow(container.fragment);
             for c in f.children.iter() {
                 let node = ctx.arena.borrow(c.fragment).node;
                 let style = ctx.tree.style(node);
-                if exact_layout_block::positioned(style)
-                    && style.inset[0].is_auto()
-                    && style.inset[2].is_auto()
-                {
-                    path(node);
+                if exact_layout_block::positioned(style) && (measuring || automatic(style)) {
+                    anchors.path(ctx, node);
                 }
             }
         }
-        if exported {
-            parents.insert(ctx.node, Some(0));
-        } else if parents.is_empty() {
-            return starts;
-        }
+        anchors
+    }
 
-        let mut last = std::collections::HashMap::new();
-        let mut stack = Vec::new();
-        let mut visit = |column, piece: PlacedChild| {
-            stack.push(piece);
-            while let Some(c) = stack.pop() {
-                let f = ctx.arena.borrow(c.fragment);
-                let style = ctx.tree.style(f.node);
-                if style.float == FloatSide::None && !exact_layout_block::positioned(style) {
-                    last.insert(f.node, (column, c.fragment));
-                }
-                if let Some(first) = parents.get_mut(&f.node) {
-                    first.get_or_insert(column);
-                    stack.extend(f.children.iter().copied());
-                }
+    fn visit(&mut self, ctx: &StepContext<'_>, column: u32, piece: PlacedChild) {
+        self.stack.push(piece);
+        while let Some(c) = self.stack.pop() {
+            let f = ctx.arena.borrow(c.fragment);
+            let style = ctx.tree.style(f.node);
+            if style.float == FloatSide::None && !exact_layout_block::positioned(style) {
+                let start = if cut::edge_break(ctx, c.fragment, 1) == ColumnBreak::Force {
+                    StaticStart::After(column)
+                } else {
+                    StaticStart::In(column)
+                };
+                self.last.insert(f.node, start);
             }
-        };
-        if exported {
-            for (k, r) in self.record.iter().enumerate() {
-                for &piece in &r.pieces {
-                    visit(k as u32, piece);
-                }
-            }
-        } else {
-            for &(index, column) in &self.placed_containers {
-                visit(column, self.children[index]);
+            if let Some(first) = self.first.get_mut(&f.node) {
+                first.get_or_insert(column);
+                self.stack.extend(f.children.iter().copied());
             }
         }
-        for (parent, first) in parents {
+    }
+
+    fn starts(&self, ctx: &StepContext<'_>) -> StaticStarts {
+        let mut starts = StaticStarts::new();
+        for (&parent, &first) in &self.first {
             let Some(first) = first else { continue };
             // In flex and grid layout the container aligns the static
             // position independently of sibling breaks (CSS Position 3).
@@ -150,23 +140,123 @@ impl Columns {
             let mut previous = None;
             let mut children = BoxChildren::measured(parent);
             for node in std::iter::from_fn(|| children.step(ctx.tree)).flatten() {
-                if let Some(&entry) = last.get(&node) {
+                if let Some(&entry) = self.last.get(&node) {
                     previous = Some(entry);
                 } else if exact_layout_block::positioned(ctx.tree.style(node)) {
-                    if let Some((k, id)) = previous.filter(|_| !aligned) {
-                        let start = if cut::edge_break(ctx, id, 1) == ColumnBreak::Force {
-                            StaticStart::After(k)
-                        } else {
-                            StaticStart::In(k)
-                        };
-                        starts.insert(node, start);
-                    } else {
-                        starts.insert(node, StaticStart::In(first));
-                    }
+                    starts.insert(
+                        node,
+                        previous
+                            .filter(|_| !aligned)
+                            .unwrap_or(StaticStart::In(first)),
+                    );
                 }
             }
         }
         starts
+    }
+}
+
+/// A split containing block has no positioned children on its measured
+/// pieces. Each child contributes to the run of its static position, even
+/// if an explicit inset later places it in a different column.
+pub(super) struct PositionedRuns {
+    anchors: Anchors,
+    origins: Vec<U>,
+}
+
+impl PositionedRuns {
+    pub(super) fn new(ctx: &StepContext<'_>, containers: &FlowContainers) -> Self {
+        Self {
+            anchors: Anchors::containers(ctx, containers, true),
+            origins: Vec::new(),
+        }
+    }
+
+    pub(super) fn record(&mut self, ctx: &StepContext<'_>, start: U, children: &[PlacedChild]) {
+        let index = self.origins.len() as u32;
+        self.origins.push(start);
+        for &c in children {
+            if self
+                .anchors
+                .first
+                .contains_key(&ctx.arena.borrow(c.fragment).node)
+            {
+                self.anchors.visit(ctx, index, c);
+            }
+        }
+    }
+
+    pub(super) fn include(
+        self,
+        ctx: &StepContext<'_>,
+        containers: &FlowContainers,
+        runs: &mut [(i64, i64)],
+    ) {
+        let starts = self.anchors.starts(ctx);
+        for (&node, c) in containers {
+            let Some(&Some(first)) = self.anchors.first.get(&node) else {
+                continue;
+            };
+            let Some(&last) = self.anchors.last.get(&node) else {
+                continue;
+            };
+            let (StaticStart::In(end) | StaticStart::After(end)) = last;
+            if first == end {
+                continue;
+            }
+            let parent = ctx.arena.borrow(c.fragment);
+            for child in parent.children.iter() {
+                let f = ctx.arena.borrow(child.fragment);
+                let Some(&start) = starts.get(&f.node) else {
+                    continue;
+                };
+                let (run, local) = start.local(c.offset.y + child.offset.y, |k| self.origins[k]);
+                let Some(height) = runs.get_mut(run as usize) else {
+                    continue;
+                };
+                let top = if automatic(ctx.tree.style(f.node)) {
+                    local
+                } else if first == run {
+                    c.offset.y - self.origins[run as usize] + child.offset.y
+                } else {
+                    child.offset.y
+                };
+                height.0 = height.0.max(i64::from((top + f.size.height).raw()));
+            }
+        }
+    }
+}
+
+impl Columns {
+    pub(super) fn static_starts(&self, ctx: &StepContext<'_>) -> StaticStarts {
+        if self.segments.len() != 1 {
+            return StaticStarts::new();
+        }
+        let content = ctx.arena.borrow(self.content.unwrap());
+        let exported = self.forced && !content.out_of_flow.is_empty();
+        if !exported && self.placed_containers.is_empty() {
+            return StaticStarts::new();
+        }
+
+        // A positioned child is stored on its containing block. Its
+        // static position still follows siblings under its own parent.
+        let mut anchors = Anchors::containers(ctx, &self.flow_containers, false);
+        if exported {
+            for e in content.out_of_flow.iter() {
+                anchors.path(ctx, e.node);
+            }
+            anchors.first.insert(ctx.node, Some(0));
+            for (k, r) in self.record.iter().enumerate() {
+                for &piece in &r.pieces {
+                    anchors.visit(ctx, k as u32, piece);
+                }
+            }
+        } else if !anchors.first.is_empty() {
+            for &(index, column) in &self.placed_containers {
+                anchors.visit(ctx, column, self.children[index]);
+            }
+        }
+        anchors.starts(ctx)
     }
 
     fn track_x(&self, column: u32, direction: Direction) -> U {
@@ -199,7 +289,14 @@ impl Columns {
     ) -> Result<(), LayoutRefusal> {
         let style = ctx.tree.style(ctx.node);
         let direction = style.writing.direction;
-        let track_width = self.tracks.as_ref().unwrap().width;
+        let tracks = self.tracks.as_ref().unwrap();
+        // A forced run can use several balanced tracks for positioned
+        // overflow even when in-flow content occupies only the first.
+        let balanced = if self.forced && style.column_style().fill == ColumnFill::Balance {
+            tracks.count
+        } else {
+            0
+        };
         let inner_shift = if self.available_block > used {
             ZERO
         } else {
@@ -235,8 +332,7 @@ impl Columns {
                     children.push(child);
                     continue;
                 }
-                let inset = ctx.tree.style(f.node).inset;
-                let auto = inset[0].is_auto() && inset[2].is_auto();
+                let auto = automatic(ctx.tree.style(f.node));
                 let (anchor, local) = match starts.get(&f.node).filter(|_| auto) {
                     Some(start) => {
                         #[cfg(debug_assertions)]
@@ -273,7 +369,9 @@ impl Columns {
                             || f.padding != LayoutSides::default()
                             || f.border != LayoutSides::default()
                             || f.scroll.is_some()
-                            || (ordinal > self.column && end < bottom)
+                            || (ordinal > self.column
+                                && end < bottom
+                                && i64::from(k) + 1 >= balanced)
                         {
                             return Err(LayoutRefusal::UnsupportedFragmentation(
                                 "positioned contents across a column boundary",
@@ -325,7 +423,7 @@ impl Columns {
                         };
                         self.scroll.include(
                             LayoutRect {
-                                width: track_width,
+                                width: tracks.width,
                                 height: self.available_block,
                                 ..Default::default()
                             },
