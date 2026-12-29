@@ -7,11 +7,22 @@ function scopeRetire(old,next){/*fast{*/if(!old){
   if(next)addAll(next);
   return;
 }/*}else{*//*}fast*/const /*locals{*/locals=new Map(),/*}else{*//*}locals*/entries=new Map();
-function diff(a,b,m){
+/*fast{*/function diff(a,b,m){
+const it=b?.values();
+let key=it?.next().value;
+if(a)for(const k of a){
+  if(k===key)key=it.next().value;
+  else if(!b?.has(k))m.set(k,(m.get(k)||0)-1);
+}
+for(;key!==undefined;key=it.next().value){
+  if(!a?.has(key))m.set(key,(m.get(key)||0)+1);
+}
+}
+/*}else{*/function diff(a,b,m){
 if(a)for(const k of a)if(!b?.has(k))m.set(k,(m.get(k)||0)-1);
 if(b)for(const k of b)if(!a?.has(k))m.set(k,(m.get(k)||0)+1);
 }
-function walk(a,b){
+/*}fast*/function walk(a,b){
 if(a===b)return;
 /*locals{*/diff(a?.locals,b?.locals,locals);
 /*}else{*//*}locals*/diff(a?.entries,b?.entries,entries);

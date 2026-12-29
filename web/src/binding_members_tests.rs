@@ -1,6 +1,31 @@
 use super::*;
 
 #[test]
+fn matching_scope_keys_need_no_membership_lookup() {
+    let source = crate::tests::form(
+        include_str!("scope-retire.js"),
+        &["fast", "locals", "binding-only"],
+    );
+    let checks = r#"
+const scopeRefs=new Map(),cacheRefs=new Map(),bindingCache=new Map();
+let probes=0;
+class Keys extends Set {
+  has(key){probes++;return super.has(key)}
+}
+const row=(...keys)=>({entries:new Keys(keys.map(k=>'b|'+k))});
+const first=row('a','b','c'),changed=row('a','c','d');
+scopeRetire(null,first);
+scopeRetire(first,row('a','b','c'));
+if(probes)throw Error('matched keys required '+probes+' lookups');
+scopeRetire(first,changed);
+scopeRetire(changed,row('d','a','c'));
+if(cacheRefs.size!==3||['a','c','d'].some(k=>cacheRefs.get('b|'+k)!==1))
+  throw Error('wrong owners after removal and reorder');
+"#;
+    crate::tests::run_js(&format!("{source}{checks}"));
+}
+
+#[test]
 fn covered_rows_without_locals_share_one_set_of_removed_paths() {
     let compiled = contract::compile(include_str!(
         "../../apps/web-fixture/navigation-shell/app.contract"
