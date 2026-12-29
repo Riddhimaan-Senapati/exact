@@ -303,8 +303,12 @@ fn key_root_by_visit(view: &mut [Node], file: &File, routes: &RoutesDecl) {
 }
 
 /// Whether the `outlet` in `view` keys its pages by their visits. No other key on the root matches
-/// a screen without one, so the author's keys stay only when every screen has its own.
+/// a screen without one, so the author's keys stay only when every screen has its own. They stay too
+/// in an app with a function named `top`, which the key that lowering writes would call.
 pub(super) fn keys_by_visit(file: &File, view: &[Node], routes: &RoutesDecl) -> bool {
+    if file.fns.iter().any(|f| f.name == "top") {
+        return false;
+    }
     let root = match view.first() {
         Some(Node::Element { attrs, .. }) => attrs.iter().find(|a| a.name == "navigationKey"),
         _ => None,
