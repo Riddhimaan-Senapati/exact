@@ -21,7 +21,8 @@ pub(crate) fn body_hash(bytes: &[u8]) -> u64 {
     })
 }
 
-type Span = (u32, u32);
+// Hash the two halves of a code range in a single write.
+type Span = u64;
 
 #[derive(Default)]
 struct BodyCache {
@@ -46,7 +47,7 @@ impl Bodies {
     }
 
     pub fn resolve(&self, plan: &Plan, code: Code) -> Result<Rc<[Step]>, String> {
-        let key = (code.offset, code.len);
+        let key = (u64::from(code.offset) << 32) | u64::from(code.len);
         let cache = self.cache.borrow();
         if let Some(steps) = cache.by_span.get(&key) {
             return Ok(steps.clone());
@@ -56,7 +57,9 @@ impl Bodies {
         let shared = cache
             .by_hash
             .get(&hash)
-            .filter(|&&(offset, len)| {
+            .filter(|&&span| {
+                let offset = (span >> 32) as u32;
+                let len = span as u32;
                 len == code.len && plan.code_at(Code { offset, len }) == bytes
             })
             .map(|span| cache.by_span[span].clone());
