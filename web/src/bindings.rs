@@ -963,6 +963,7 @@ pub(crate) fn cache_runtime(
         RUNTIME,
         &[
             ("prior", facts.range_prior.get()),
+            ("journal", journal),
             ("shaped", shaped),
             ("flat", facts.flat_view.get()),
             ("scoped", scoped),
@@ -974,7 +975,6 @@ pub(crate) fn cache_runtime(
                 "region-cache",
                 !single && (regions || scopes && !binding_only),
             ),
-            ("journal", journal),
             ("region", !single && regions),
         ],
     );
