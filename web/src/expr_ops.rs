@@ -148,6 +148,7 @@ pub(super) fn lower_ops(
         value: Option<Entry>,
         statements: String,
         prefix: usize,
+        middle: usize,
         used: usize,
         base: usize,
     }
@@ -230,22 +231,28 @@ pub(super) fn lower_ops(
                     let test = join.test;
                     let condition = test.condition();
                     let no_check = check.take();
-                    let mut no_statements = statements.split_off(join.prefix);
-                    let mut yes_statements = join.statements;
-                    let pure = yes_statements.is_empty() && no_statements.is_empty();
-                    let staged = ordered && !pure;
                     let (local_start, prior_locals) = locals.join()?;
                     let (stack_start, prior_stack) = stack.join()?;
-                    // A branch with no result and no changed outer slots owns all its
-                    // temporaries. A function lets the browser compile it on first use.
-                    let isolated = join.value.is_none() && base == 0 && prior_locals.is_empty();
-                    if action && staged && isolated {
-                        for arm in [&mut yes_statements, &mut no_statements] {
-                            if arm.len() >= 16 * 1024 && !arm.contains("const $arm=") {
-                                *arm = format!("const $arm=function(){{{arm}}};$arm();");
-                            }
-                        }
+                    let isolated = action && ordered && base == 0 && join.value.is_none();
+                    if isolated
+                        && stack.is_empty()
+                        && local_start == locals.len()
+                        && prior_locals.is_empty()
+                    {
+                        // A nontransactional action had to check the second arm in isolation.
+                        let middle = join.middle + join.statements.len();
+                        statements.insert_str(join.prefix, &join.statements);
+                        condition.wrap_statements(&mut statements, join.prefix, middle);
+                        continue;
                     }
+                    let mut no_statements = statements.split_off(join.middle);
+                    let mut yes_statements = if join.middle == join.prefix {
+                        join.statements
+                    } else {
+                        statements.split_off(join.prefix)
+                    };
+                    let pure = yes_statements.is_empty() && no_statements.is_empty();
+                    let staged = ordered && !pure;
                     for (prefix, values, saved, start) in [
                         ("l", &mut locals.values[..], prior_locals, local_start),
                         ("b", &mut stack.values[..base], prior_stack, stack_start),
@@ -501,9 +508,12 @@ pub(super) fn lower_ops(
                         Some(1) => Some(pop(&mut stack)?),
                         _ => return Err("resource branch stack shape".into()),
                     };
-                    let yes_statements = statements.split_off(prefix);
                     let clean_locals = locals.switch()?;
                     let clean_stack = stack.switch()?;
+                    // A statement branch can leave both arms in the output buffer until
+                    // the join. Keep value branches separate for their final checks.
+                    let keep = transactional && ordered && action && base == 0 && yes.is_none();
+                    let middle = if keep { statements.len() } else { prefix };
                     let used = next.get();
                     // Merging surviving slots compares their printed expressions.
                     // Distinct values there need distinct names.
@@ -517,7 +527,8 @@ pub(super) fn lower_ops(
                         callbacks: callbacks.len(),
                         test: condition,
                         value: yes,
-                        statements: yes_statements,
+                        statements: statements.split_off(middle),
+                        middle,
                         prefix,
                         base,
                     });

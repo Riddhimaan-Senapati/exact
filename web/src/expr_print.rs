@@ -90,12 +90,42 @@ impl Condition {
         }
     }
 
-    pub(super) fn branch(&self, yes: &str, no: &str) -> String {
-        let body = format!("if({}){{{yes}}}else{{{no}}}", self.js);
+    fn branch_edges(&self) -> (String, &'static str) {
         match &self.subject {
-            Some(s) => format!("{{const {}={};{body}}}", s.name, s.argument),
-            None => body,
+            Some(s) => (
+                format!("{{const {}={};if({}){{", s.name, s.argument, self.js),
+                "}}",
+            ),
+            None => (format!("if({}){{", self.js), "}"),
         }
+    }
+
+    pub(super) fn branch(&self, yes: &str, no: &str) -> String {
+        let (open, close) = self.branch_edges();
+        [open.as_str(), yes, "}else{", no, close].concat()
+    }
+
+    // Put delimiters around two consecutive statement ranges, starting at the
+    // end so that the earlier offsets remain valid. The browser can compile a
+    // large, isolated arm on first use.
+    pub(super) fn wrap_statements(&self, out: &mut String, start: usize, middle: usize) {
+        let lazy = |arm: &str| {
+            if arm.len() >= 16 * 1024 && !arm.contains("const $arm=") {
+                ("const $arm=function(){", "};$arm();")
+            } else {
+                ("", "")
+            }
+        };
+        let (yes_start, yes_end) = lazy(&out[start..middle]);
+        let (no_start, no_end) = lazy(&out[middle..]);
+        let (mut open, close) = self.branch_edges();
+        open.push_str(yes_start);
+        let separator = [yes_end, "}else{", no_start].concat();
+        out.reserve(open.len() + separator.len() + no_end.len() + close.len());
+        out.push_str(no_end);
+        out.push_str(close);
+        out.insert_str(middle, &separator);
+        out.insert_str(start, &open);
     }
 }
 
