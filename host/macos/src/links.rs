@@ -501,6 +501,14 @@ extension SessionView {
     crate::links_optional::emit_wheel_links(selected, &mut swift);
     crate::links_desktop::emit_desktop_links(selected, &mut header, &mut swift);
     swift_sources!(&mut swift; !selected.archive_plan.mac_table => ["@inline(__always) func macTableHeaderAction(_ host: SessionView, _ id: UInt32) -> Bool { false }\n"]);
+    if !selected.archive_plan.uikit.widget_values {
+        swift.push_str(
+            "@inline(__always) func saveWidgetValues(_ session: UnsafeMutableRawPointer) {}\n",
+        );
+    } else if selected.origin {
+        header.push_str("int32_t exact_origin_view_widget_values(void *, const uint8_t *, size_t, const uint8_t **, size_t *);\n");
+        swift.push_str("let exact_session_widget_values = exact_origin_view_widget_values\n");
+    }
     (header, swift)
 }
 

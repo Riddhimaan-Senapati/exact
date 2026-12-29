@@ -820,3 +820,89 @@ fn mac_profile_pins_the_widget_helper_and_app_to_one_certificate() {
         ]
     );
 }
+
+#[test]
+fn contract_widget_selects_a_dedicated_mac_session_and_shared_group() {
+    use crate::build::{compatibility::requirements, compile_presented_app, record_signing_plan};
+    use crate::{MacosAppConfig, MacosBuildOptions};
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let file = dir.join("app.json");
+    let mut manifest = serde_json::json!({
+        "app":{"name":"Shelf","id":"org.example.shelf"},
+        "widgets":[{"kind":"reading","families":["systemSmall","accessoryRectangular"],
+          "component":"Reading", "props":"Props", "refresh":"values","preview":{"title":"empty"}}]
+    });
+    fs::write(&file, manifest.to_string()).unwrap();
+    fs::write(
+        dir.join("app.contract"),
+        r#"type Props = { title: string }
+type Entry = { date: number, props: Props }
+component App:
+  state label = "First"
+  derive values = [Entry(date=1, props=Props(title=label))]
+  view:
+    text label
+component Reading:
+  props:
+    title: string
+  view:
+    text title
+"#,
+    )
+    .unwrap();
+    let app = compile_presented_app(dir, None, false).unwrap();
+    let mut config = MacosAppConfig::load(dir).unwrap();
+    let (shared, report) = requirements(&app, &config, dir, false);
+    assert!(
+        !shared
+            && report["missing"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == "widgets"),
+        "{report}"
+    );
+    let selection = app.select(&mut config, true);
+    assert!(config.url_schemes.iter().any(|s| s == "exact3"));
+    assert!(selection.archive_plan.uikit.widget_values);
+    assert!(!selection.worker_engine && !selection.no_std);
+    let options = MacosBuildOptions {
+        unsigned: true,
+        release: true,
+        ..Default::default()
+    };
+    let mut plan = serde_json::json!({});
+    let mut blockers = Vec::new();
+    record_signing_plan(&mut plan, dir, &options, false, &mut blockers).unwrap();
+    assert!(blockers.is_empty(), "{blockers:?}");
+    assert!(plan["entitlements"]
+        .as_str()
+        .unwrap()
+        .contains("group.org.example.shelf.widgets"));
+    let error = record_signing_plan(&mut plan, dir, &options, true, &mut blockers).unwrap_err();
+    assert!(error.to_string().contains("dedicated build"), "{error}");
+
+    manifest["host"] = serde_json::json!({"macos":{"appGroups":["ABC1234567.shared"]}});
+    fs::write(&file, manifest.to_string()).unwrap();
+    let signed = MacosBuildOptions {
+        unsigned: false,
+        signing_identity: Some("identity".into()),
+        ..options
+    };
+    record_signing_plan(&mut plan, dir, &signed, false, &mut blockers).unwrap();
+    assert!(blockers.is_empty(), "{blockers:?}");
+    let xml = plan["entitlements"].as_str().unwrap();
+    assert!(
+        xml.contains("ABC1234567.org.example.shelf.widgets") && xml.contains("ABC1234567.shared")
+    );
+    manifest["host"]["macos"]["widgetBundle"] = "Widgets".into();
+    fs::write(&file, manifest.to_string()).unwrap();
+    let error = record_signing_plan(&mut plan, dir, &signed, false, &mut blockers).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Choose widgets or host.macos.widgetBundle"),
+        "{error}"
+    );
+}

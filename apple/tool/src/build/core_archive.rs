@@ -206,7 +206,6 @@ fn rustflags(plan: &CoreArchivePlan, linked: bool) -> Vec<&'static str> {
         (plan.forget, "exact_forget"),
         (plan.uikit.watch_state, "exact_watch_state"),
         (plan.restoration_state, "exact_restoration_state"),
-        (plan.uikit.widget_values, "exact_widget_values"),
         (plan.uikit.app_intents, "exact_app_intents"),
         (plan.screen_turn, "exact_screen_turn"),
         (plan.wall_clock, "exact_wall_clock"),
@@ -501,7 +500,7 @@ pub(super) fn core_links(out: &Path, source: &str) -> Result<String> {
     Ok(archive_path(&path)?.to_owned())
 }
 
-/// Archive inputs only the UIKit builder can select. Move a field to
+/// Archive inputs outside the shared AppKit host. Move a field to
 /// `CoreArchivePlan` when AppKit needs to include it in host reuse.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct UIKitFeatures {
@@ -563,7 +562,8 @@ pub struct UIKitFeatures {
     pub(super) show_file: bool,
     pub(super) url_results: bool,
     pub(super) watch_state: bool,
-    pub(super) widget_values: bool,
+    /// The app saves values for its widgets from the displayed session.
+    pub widget_values: bool,
     pub(super) app_intents: bool,
 }
 
@@ -948,6 +948,7 @@ pub fn core_archive_recipe(
 pub(super) fn plan_cfgs(plan: &CoreArchivePlan) -> impl Iterator<Item = &'static str> {
     let mac = plan.appkit_host;
     cfgs([
+        (plan.uikit.widget_values, "exact_widget_values"),
         (plan.uikit.tile_reorder, "exact_tile_reorder"),
         (plan.link_drags, "exact_link_drags"),
         (plan.drag_results, "exact_drag_results"),

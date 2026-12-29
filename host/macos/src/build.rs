@@ -648,7 +648,8 @@ fn build_compiled(
     )?;
     local::check_apple_client(plan, &manifest.json, &config.bundle_id)
         .map_err(BuildError::Admission)?;
-    let groups = plan::app_groups(&manifest);
+    let widget_group = widgets::group(&manifest, packages, &config.bundle_id);
+    let groups = plan::app_groups(&manifest, widget_group.as_deref());
     if !matches!(product, Product::Update) {
         plan::check_groups(&groups, options, packages)?;
     }
@@ -659,6 +660,7 @@ fn build_compiled(
         &config,
         origin.is_some(),
         options.release,
+        packages.declared_widgets(),
     )?;
     // Only a release that takes signed updates pays for them.
     config.any_expression = manifest.updates_use_any_expression("macos")?
@@ -809,6 +811,7 @@ fn build_compiled(
     }
     // Origin, stores, worlds and signed updates can supply app-specific host inputs.
     let local_dev = !options.release
+        && packages.declared_widgets().is_none()
         && ordinary_core
         && manifest.data_actor().is_empty()
         && selected.archive_plan.event_streams.is_empty();
@@ -829,6 +832,7 @@ fn build_compiled(
     let (mut links_h, mut links_swift) =
         crate::links::emit_with_updates(&selected, delivery_json.is_some(), ibex, framed);
     links_h.push_str(&delivery_header);
+    widgets::app_links(packages, widget_group.as_deref(), &mut links_swift);
 
     let (mut layers, mut links_source, mut _template) = (None, None, None);
     let origin_archive = if let Some(envelope) = origin {
@@ -912,19 +916,18 @@ fn build_compiled(
     swift_sources.extend(launch_sources);
     swift_sources.extend(delivery_sources);
     let driver = swift_driver(&swift_triple, &sdk);
-    let widget = if let Some(files) = &packages.mac_widgets {
-        widgets::embed(
-            files,
-            &contents_dir,
-            &config,
-            &groups,
-            &driver,
-            (work_dir, stage_root),
-            options,
-        )?
-    } else {
-        None
-    };
+    let widget = widgets::embed(
+        packages,
+        &contents_dir,
+        &config,
+        (&groups, widget_group.as_deref()),
+        &sdk,
+        (work_dir, stage_root),
+        options,
+    )?;
+    if widget_group.is_some() {
+        swift_sources.push(ws.join("apple/widgets/Values.swift"));
+    }
     let helper = stage_mcp_relay(&config, &driver, &contents_dir, work_dir, options.release)?;
     let binary =
         compiled
@@ -1254,7 +1257,7 @@ pub fn build_dev_selection(
     reject_if!(compiled.packages.refuses_dev_host() => BuildError::ExternalSigning);
     let manifest = mapped_manifest(&app_dir, Some(&compiled.map))?;
     plan::check_groups(
-        &plan::app_groups(&manifest),
+        &plan::app_groups(&manifest, None),
         &MacosBuildOptions::default(),
         &compiled.packages,
     )?;
@@ -1292,6 +1295,7 @@ pub fn build_dev_selection(
         &config,
         false,
         false,
+        None,
     )?
     .ibc;
 

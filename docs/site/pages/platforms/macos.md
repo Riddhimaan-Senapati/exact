@@ -349,6 +349,12 @@ Exact refuses `host.macos.entitlements`, even without an `infoPlist` entry. Decl
 
 For [CloudKit or iCloud Documents](../../../@main/modules/AUTHORING.md#ask-for-access), add `requires device.cloudkit` or `requires device.icloud-documents` to the Swift module's `module.contract`, and add the same name to `grants` in `app.json`. The container is `iCloud.` and the bundle ID unless the grant names another, as in `device.cloudkit iCloud.org.example.shared`. Inspect `entitlements` with `exact build macos --unsigned --plan --json`. Build with `--unsigned` and have your signer embed a matching profile and sign with the plist at `entitlements_path`. Add `--release` to both commands for the production environment.
 
+### Add a desktop widget
+
+Declare [a widget in app.json](../../../@main/contract/reference/APP-JSON.md#mac-widgets) and write its component in Contract. The Mac build generates a WidgetKit extension for the desktop and Notification Center. Include at least one system family, such as `systemSmall`.
+
+Set `refresh` to a root value to publish changes from the running app. The app and extension need a shared App Group. To calculate a timeline independently of the app, export a function of the same name from a grant-free `app.ts`. Run `exact check macos` to check the component and the timeline.
+
 ### Keep a secret on the Mac
 
 An app whose `app.ts` imports [`exact:secrets`](../typescript.md#keep-a-secret) keeps each value in the data protection Keychain, in the app's own group, readable after first unlock on this Mac only. `app.json` must name the app with an `app.id`, because macOS keeps each value under it. `exact build macos` and `exact dev macos` link the store only for such an app, and `exact dev macos` builds the whole app for it in place of the shared development host.

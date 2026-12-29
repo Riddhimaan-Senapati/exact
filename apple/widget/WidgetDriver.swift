@@ -1,5 +1,5 @@
 // One settled frame of a widget's plan, as values that SwiftUI can draw (LLP 1126.000 D3).
-import UIKit
+import Foundation
 
 /// A colour of the light and of the dark appearance, as packed RGBA.
 struct WidgetColour: Equatable, Sendable {
@@ -150,7 +150,7 @@ private func picture(_ snapshot: UnsafeRawPointer, _ id: UInt32) -> WidgetPictur
     style: row(snapshot, id, .imagestyle), weight: text?.weight ?? 0)
 }
 
-/// iOS gives the link of a widget to the app that has the widget, whatever its scheme.
+/// A widget opens routes in its own app.
 private func address(_ snapshot: UnsafeRawPointer, _ id: UInt32) -> String? {
   guard let href: ExactSceneHref = row(snapshot, id, .href), href.external == 0 else { return nil }
   return side(snapshot, .href, id)

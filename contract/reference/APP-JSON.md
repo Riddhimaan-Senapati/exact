@@ -248,6 +248,27 @@ A [signed update](../../toolchain/guides/app.md) can change the values of a widg
 
 Build from source with `exact build ios --sdk simulator` or `exact build ios --sdk device --unsigned`. For a device, provision the app and its `<bundle-id>.widgets` extension separately. Both profiles need the App Group `group.<bundle-id>.widgets`, which holds the values. Sign `PlugIns/ExactWidgets.appex` first with `widgets-entitlements.plist`, then sign the app with `entitlements.plist`. `exact check` names the hosts that show no widgets.
 
+#### Mac widgets
+
+Use the [Next train declaration and component](#iphone-widgets) unchanged for the desktop and Notification Center. Run `exact check macos` and build from source with `exact build macos`. Exact generates the WidgetKit extension from Contract. The Mac offers `systemSmall`, `systemMedium`, `systemLarge` and `systemExtraLarge`. It skips a kind that has only accessory families. A `link` opens the app through the reserved `exact3` scheme.
+
+When `refresh` names a root value, the app saves changes while it runs, including changes to the rows of a choice. WidgetKit can keep showing the dated entries after the app quits. To share them, include a team-prefixed group such as `ABCDE12345.com.example.trains.widgets` in `host.macos.appGroups` and build with `--release --sign-identity <identity>` for that team. The extension gets only `<team>.<bundle-id>.widgets`. Without a team prefix, use `--release --unsigned` and profiles authorizing `group.<bundle-id>.widgets` for both bundles. Sign `Contents/Frameworks/ExactWidgetReload.dylib`, then the [extension and app](#your-own-widgetkit-extension).
+
+For a Mac widget that computes a new timeline while the app is closed, omit the root value and export the function named by `refresh` from `app.ts`. Both `now` and `date` are Unix milliseconds. For example, a train every ten minutes can use the same `NextTrain` component.
+
+```ts
+export function nextTrains(now: number) {
+  const interval = 600000
+  const first = (Math.floor(now / interval) + 1) * interval
+  return Array.from({ length: 12 }, (_, i) => ({
+    date: first + (i - 1) * interval,
+    props: { station: "Palo Alto", leaves: first + i * interval }
+  }))
+}
+```
+
+The build checks the function at time zero. Keep the module free of grants and host calls. A standalone timeline with no entity choices needs no App Group. For network data, have the app save a root value. The Mac extension cannot use `requiresSecrets`. Omit `host.macos.widgetBundle`, host packs, account collections and `delivery.json` when using Contract widgets on the Mac.
+
 #### Android widgets
 
 The same entries give an app widgets on the home screen of Android 12 and later, and `exact build android` adds them. `systemSmall` takes 2 × 2 cells, `systemMedium` 4 × 2, and `systemLarge` and `systemExtraLarge` 4 × 4. An entry with several of these families is one widget, which starts at the smallest and which a person can resize. The component lays out again for each size. Android does not offer an entry with only `accessory` families, and `exact check android` says so.

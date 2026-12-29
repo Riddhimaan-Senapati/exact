@@ -31,6 +31,12 @@ pub(in crate::build) use editor::publish as publish_commands;
 #[path = "provider_inputs.rs"]
 mod provider_inputs;
 
+#[derive(Debug)]
+pub enum MacWidgets {
+    Own(WidgetFiles),
+    Declared(crate::mac_widgets::MacWidgets),
+}
+
 #[derive(Debug, Default)]
 pub struct Packages {
     providers: Vec<Provider>,
@@ -70,7 +76,7 @@ pub struct Packages {
     live_activities: bool,
     /// A server starts a Live Activity of the app by push.
     push_start: bool,
-    pub mac_widgets: Option<Box<WidgetFiles>>,
+    pub mac_widgets: Option<Box<MacWidgets>>,
     pub(super) routes: BTreeMap<String, String>,
     pub callbacks: BTreeSet<String>,
     pub(super) installed_abi: bool,
@@ -314,6 +320,11 @@ pub(crate) fn check_with_requests(
         // The macOS host accepts an app.json without an `app` and reports one it cannot parse.
         let json = fs::read(app.join("app.json")).ok();
         let json = json.and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+        if json.as_ref().is_some_and(|j| j.get("widgets").is_some()) {
+            result.mac_widgets = crate::mac_widgets::select(app, plan)
+                .map_err(general)?
+                .map(|w| Box::new(MacWidgets::Declared(w)));
+        }
         if let Some(value) = json
             .as_ref()
             .and_then(|j| j.pointer("/host/macos/widgetBundle"))
@@ -321,12 +332,19 @@ pub(crate) fn check_with_requests(
             let name = value.as_str().filter(|s| !s.is_empty()).ok_or_else(|| {
                 general("Set /host/macos/widgetBundle to the Swift source folder.".into())
             })?;
-            if result.routes.contains_key("exact3") {
-                return Err(general("host.macos.widgetBundle uses exact3. Choose another scheme in protocol_handlers.".into()));
+            if result.mac_widgets.is_some() {
+                return Err(general(
+                    "Choose widgets or host.macos.widgetBundle for the Mac extension.".into(),
+                ));
             }
             let files = crate::build::widgets::own::sources(app, name, "macos")
                 .map_err(|e| general(e.to_string()))?;
-            result.mac_widgets = Some(Box::new(files));
+            result.mac_widgets = Some(Box::new(MacWidgets::Own(files)));
+        }
+        if result.mac_widgets.is_some() && result.routes.contains_key("exact3") {
+            return Err(general(
+                "Mac widgets use exact3. Choose another scheme in protocol_handlers.".into(),
+            ));
         }
     }
     if !uses.is_empty() || !reachable_hatches.is_empty() {
@@ -363,7 +381,10 @@ pub(crate) fn check_with_requests(
             .iter()
             .any(|s| s.eq_ignore_ascii_case("exact3"))
     {
-        return Err(general("host.macos.widgetBundle uses exact3. Choose another callback scheme in host.macos.urlSchemes.".into()));
+        return Err(general(
+            "Mac widgets use exact3. Choose another callback scheme in host.macos.urlSchemes."
+                .into(),
+        ));
     }
     Ok(result)
 }

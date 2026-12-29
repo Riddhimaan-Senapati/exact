@@ -872,6 +872,7 @@ pub fn select_for_plan(plan: &Plan, config: &MacosAppConfig, release: bool) -> S
         local::has_views(plan),
         local::has_calls(plan),
         false,
+        false,
     )
 }
 
@@ -1067,6 +1068,7 @@ pub(crate) fn select_with_modules(
     local_views: bool,
     app_modules: bool,
     account: bool,
+    widget_values: bool,
 ) -> SelectedPlan {
     let mut s = SelectedPlan::from_plan(plan, config, release, local_views, app_modules);
     // The account view posts a press. Core resolves the window target itself.
@@ -1239,6 +1241,7 @@ pub(crate) fn select_with_modules(
         ..s.archive_plan
     };
 
+    s.archive_plan.uikit.widget_values = widget_values;
     // Only a candidate for the minimal archive needs its engine links before
     // Swift selects the session constructor. Keep them for the archive build.
     if s.archive_plan.uses_no_std() {
@@ -1250,6 +1253,7 @@ pub(crate) fn select_with_modules(
     // Every selected entry must accept a WorkerSession. Companions with
     // direct engine access stay on the ordinary captured session.
     s.worker_engine = config.worker_engine
+        && !widget_values
         && plan.module_events.is_empty()
         && !s.tab_presentation
         && !s.archive_plan.playback.audio_level

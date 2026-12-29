@@ -99,6 +99,7 @@ pub(crate) fn collection_product(
         local::has_views(plan),
         local::has_calls(plan),
         true,
+        false,
     );
     let name = &collection.declaration().name;
     reject_if!(dir.join("app.ibc").is_file() =>
@@ -869,19 +870,22 @@ fn macos_checker<'a>(
                 if is_origin && contract::Manifest::read(app_dir).map_err(general)?.maps_spotlight() {
                     return Err(general("app.spotlight needs a standalone Mac app. Remove the provider or build without collections.".into()));
                 }
-                local::check_macos(plan, app_dir).map_err(|errors| {
+                let packages = local::check_macos(plan, app_dir).map_err(|errors| {
                     errors
                         .into_iter()
                         .map(|e| refusal(e.message, e.node))
                         .collect::<Vec<_>>()
                 })?;
+                if account && packages.declared_widgets().is_some() {
+                    return Err(general("Mac widgets cannot publish account collection data. Remove the Mac widget families.".into()));
+                }
                 // Give the playback remedy before the general refusal for calls in a collection.
                 if is_origin {
                     if let Some(refusal) = audio_level_refusal(plan, true) {
                         return Err(vec![refusal]);
                     }
                 }
-                crate::calls::compile_mapped(plan, app_dir, map, config, is_origin, release)
+                crate::calls::compile_mapped(plan, app_dir, map, config, is_origin, release, packages.declared_widgets())
                     .map_err(|refusal| vec![refusal])?;
                 if config.store {
                     crate::calls::store_package(app_dir, config, false).map_err(general)?;

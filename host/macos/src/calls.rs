@@ -34,7 +34,8 @@ pub fn compile(
     origin: bool,
     release: bool,
 ) -> Result<Option<Vec<u8>>, String> {
-    compile_mapped(plan, dir, None, config, origin, release)
+    let widgets = exact_apple_tool::mac_widgets::select(dir, plan)?;
+    compile_mapped(plan, dir, None, config, origin, release, widgets.as_ref())
         .map(|provider| provider.ibc)
         .map_err(|refusal| refusal.message)
 }
@@ -82,6 +83,7 @@ pub(crate) fn compile_mapped(
     config: &MacosAppConfig,
     origin: bool,
     release: bool,
+    widgets: Option<&exact_apple_tool::mac_widgets::MacWidgets>,
 ) -> Result<Provider, MacosAdmissionRefusal> {
     use exact_apple_tool::build::native_views::local;
     let has_ts = dir.join("app.ts").is_file();
@@ -154,7 +156,20 @@ pub(crate) fn compile_mapped(
         )
         .into());
     }
-    let types = contract::typescript_exporting(plan, None, &elsewhere)?;
+    if sources.is_empty() && widgets.is_some_and(|w| w.has_refresh()) {
+        // Only the extension calls app.ts. The widget compiler checked its exports.
+        return Ok(Provider::default());
+    }
+    let signatures = widgets
+        .filter(|w| w.has_refresh())
+        .map(|w| w.source_plan(plan))
+        .transpose()?;
+    let signatures = signatures.as_ref().unwrap_or(plan);
+    if widgets.is_some_and(|w| w.has_refresh()) {
+        sources = exact_core_plan::app_sources(signatures);
+        sources.retain(|name| !elsewhere.contains(name));
+    }
+    let types = contract::typescript_exporting(signatures, None, &elsewhere)?;
     let env = match map {
         Some(map) => exact_js_ts_build::PublicEnv::for_app(
             map.app_settings()?,

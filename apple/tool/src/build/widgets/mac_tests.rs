@@ -1,0 +1,293 @@
+use crate::mac_widgets::select;
+use serde_json::{json, Value};
+use std::fs;
+
+const APP: &str = r#"type Props = { title: string }
+type Entry = { date: number, props: Props }
+type Time = { epochAtZero: number }
+type City = { id: string, title: string }
+type Choice = { city: string? }
+component App
+  state label = "Today"
+  resource clock = exactTime() as shape Time
+  derive forecast = [Entry(date=clock.epochAtZero, props=Props(title=label))]
+  derive cities = [City(id="1", title=label)]
+  view
+    text label
+component Forecast
+  inject
+    snapshot_configuration: Choice
+  props
+    title: string
+  view
+    text (snapshot_configuration.city ?? title)
+component Plain
+  props
+    title: string
+  view
+    text title
+"#;
+
+fn manifest() -> Value {
+    json!({
+        "app": {"id": "example.weather", "name": "Weather"},
+        "widgets": [
+            {"kind": "weather", "families": ["systemSmall", "accessoryRectangular", "systemExtraLarge"],
+             "watchFamilies": ["accessoryCorner"], "component": "Forecast", "props": "Props",
+             "refresh": "forecast", "preview": {"title": "Today"}, "requiresSecrets": false,
+             "configuration": {"title": "Weather", "parameters": [
+                 {"name": "city", "type": "entity", "title": "City", "entity": "city"}]}},
+            {"kind": "wrist", "families": ["accessoryCircular"], "requiresSecrets": true,
+             "component": "Missing", "props": "Props", "refresh": "cities", "preview": {}}
+        ],
+        "intents": {"entities": {"city": {"title": "City", "rows": "cities"}}},
+        "live_activities": [{"kind": "storm", "component": "Missing", "state": "Storm", "preview": {}}],
+        "watch": {"source": "missing.contract", "component": "Missing"}
+    })
+}
+
+#[test]
+fn mac_compiles_only_desktop_widgets_and_saves_their_values_and_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    fs::write(app.join("app.contract"), APP).unwrap();
+    fs::write(app.join("app.json"), manifest().to_string()).unwrap();
+    let plan = contract::compile(APP).unwrap();
+    let selected = select(app, &plan).unwrap().unwrap();
+    assert!(!selected.has_refresh());
+    assert!(selected.saves_values());
+    assert!(selected
+        .app_swift()
+        .contains(r#"("weather.values", ["weather"], "forecast\0clock")"#));
+    assert!(selected
+        .app_swift()
+        .contains(r#"("city.rows", ["weather"], "cities")"#));
+
+    let work = app.join("work");
+    let resources = app.join("Resources");
+    let (args, choices) = selected
+        .module(&work, &resources, "SDK", "arm64-apple-macos14.0")
+        .unwrap();
+    assert!(choices);
+    assert_eq!(&args[..3], ["--sdk", "macosx", "swiftc"]);
+    for file in [
+        "WidgetChoices.swift",
+        "WidgetRows.swift",
+        "widget.swiftconstvalues",
+    ] {
+        assert!(args.iter().any(|arg| arg.ends_with(file)), "{args:?}");
+    }
+    assert!(work.join("Scene.h").is_file());
+    let swift = fs::read_to_string(work.join("Declared.swift")).unwrap();
+    assert!(
+        swift.contains("[.systemSmall, .systemExtraLarge]"),
+        "{swift}"
+    );
+    assert!(!swift.contains("ActivityWidget"));
+    assert_eq!(fs::read_dir(&resources).unwrap().count(), 1);
+    exact_plan::Plan::decode(&fs::read(resources.join("weather.plan")).unwrap()).unwrap();
+}
+
+#[test]
+fn mac_skips_a_bundle_with_no_desktop_family_before_loading_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut json = manifest();
+    json["widgets"][0]["families"] = json!(["accessoryInline"]);
+    fs::write(dir.path().join("app.json"), json.to_string()).unwrap();
+    let plan = contract::compile("component App\n  view\n    text \"App\"\n").unwrap();
+    assert!(select(dir.path(), &plan).unwrap().is_none());
+}
+
+#[test]
+fn mac_refuses_an_unavailable_keychain_or_invalid_saved_values() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("app.contract"), APP).unwrap();
+    let plan = contract::compile(APP).unwrap();
+    for (pointer, value, expected) in [
+        ("/widgets/0/refresh", json!("cities"), "snapshot-refresh"),
+        (
+            "/intents/entities/city/rows",
+            json!("forecast"),
+            "snapshot-rows",
+        ),
+        ("/widgets/0/requiresSecrets", json!(true), "keychain"),
+    ] {
+        let mut json = manifest();
+        *json.pointer_mut(pointer).unwrap() = value;
+        fs::write(dir.path().join("app.json"), json.to_string()).unwrap();
+        let error = select(dir.path(), &plan).unwrap_err();
+        assert!(error.contains(expected), "{error}");
+    }
+}
+
+#[test]
+fn mac_static_widget_needs_no_app_intent_sources_or_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    let mut json = manifest();
+    json["widgets"][0]["component"] = json!("Plain");
+    json["widgets"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("configuration");
+    fs::write(app.join("app.contract"), APP).unwrap();
+    fs::write(app.join("app.json"), json.to_string()).unwrap();
+    let selected = select(app, &contract::compile(APP).unwrap())
+        .unwrap()
+        .unwrap();
+    let (args, choices) = selected
+        .module(
+            &app.join("work"),
+            &app.join("Resources"),
+            "SDK",
+            "arm64-apple-macos14.0",
+        )
+        .unwrap();
+    assert!(!choices);
+    assert!(!args.iter().any(|arg| arg.ends_with("WidgetChoices.swift")
+        || arg.ends_with("WidgetRows.swift")
+        || arg.ends_with(".swiftconstvalues")));
+    assert!(!selected.app_swift().contains(".rows"));
+}
+
+fn standalone() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let mut json = manifest();
+    json["widgets"][1] = json!({
+        "kind": "daily", "families": ["systemMedium"], "component": "Plain",
+        "props": "Props", "refresh": "tomorrow", "preview": {"title": "Tomorrow"}
+    });
+    fs::write(dir.path().join("app.contract"), APP).unwrap();
+    fs::write(dir.path().join("app.json"), json.to_string()).unwrap();
+    dir
+}
+
+#[test]
+fn mac_packages_a_callable_refresh_only_for_the_kind_without_a_saved_value() {
+    use exact_plan::{Plan, Value};
+    let dir = standalone();
+    let app = dir.path();
+    fs::write(
+        app.join("app.ts"),
+        "export function tomorrow(now: number) {
+            return [{date: now + 1000, props: {title: 'Tomorrow'}}]
+        }",
+    )
+    .unwrap();
+    let selected = select(app, &contract::compile(APP).unwrap())
+        .unwrap()
+        .unwrap();
+    assert!(selected.has_refresh());
+    assert!(selected.saves_values());
+    assert!(!selected.app_swift().contains("daily.values"));
+    assert!(selected.app_swift().contains("weather.values"));
+    let resources = app.join("Resources");
+    selected
+        .module(
+            &app.join("work"),
+            &resources,
+            "SDK",
+            "arm64-apple-macos14.0",
+        )
+        .unwrap();
+    for kind in ["daily", "weather"] {
+        let bytes = fs::read(resources.join(format!("{kind}.plan"))).unwrap();
+        let drawing = Plan::decode(&bytes).unwrap();
+        assert!(drawing.snapshot_refresh.is_none());
+    }
+    assert!(!resources.join("weather.ibc").exists());
+    assert!(!resources.join("weather.refresh").exists());
+    let refresh = fs::read(resources.join("daily.refresh")).unwrap();
+    let plan = Plan::decode_snapshot(refresh.strip_prefix(b"daily\0").unwrap(), "daily").unwrap();
+    let source = plan.source(plan.snapshot_refresh.unwrap());
+    assert_eq!(plan.str(source.name), "tomorrow");
+    let bytes = fs::read(resources.join("daily.ibc")).unwrap();
+    let mut carrier =
+        exact_js_ibex::IbexAppCarrier::from_plan(plan, bytes, Default::default()).unwrap();
+    let args = Value::list(vec![Value::Number(1234.0)]).to_bytes();
+    let (reply, _) = carrier.invoke_bytes("tomorrow", &args).unwrap();
+    assert_eq!(
+        Value::from_bytes(&reply).unwrap(),
+        Value::list(vec![Value::record(vec![
+            Value::Number(2234.0),
+            Value::record(vec!["Tomorrow".into()])
+        ])])
+    );
+}
+
+#[test]
+fn standalone_widgets_share_app_exports_and_only_save_offered_rows() {
+    let dir = standalone();
+    let app = dir.path();
+    let source = APP.replace(
+        "  state label",
+        "  resource current = currentCity() as shape Props else empty()\n  state label",
+    );
+    fs::write(app.join("app.contract"), &source).unwrap();
+    let plan = contract::compile(&source).unwrap();
+    fs::write(
+        app.join("app.ts"),
+        "export function currentCity() { return {title: 'Oslo'} }
+         export function tomorrow(now: number) { return [{date: now, props: currentCity()}] }
+         export function nextCity(now: number) { return tomorrow(now + 1000) }",
+    )
+    .unwrap();
+    let mut manifest: Value =
+        serde_json::from_slice(&fs::read(app.join("app.json")).unwrap()).unwrap();
+    manifest["widgets"][0]["refresh"] = json!("nextCity");
+    for chooses in [true, false] {
+        if !chooses {
+            let weather = &mut manifest["widgets"][0];
+            weather["component"] = json!("Plain");
+            weather.as_object_mut().unwrap().remove("configuration");
+        }
+        fs::write(app.join("app.json"), manifest.to_string()).unwrap();
+        let selected = select(app, &plan).unwrap().unwrap();
+        assert!(selected.has_refresh());
+        assert_eq!(selected.saves_values(), chooses);
+        assert_eq!(selected.app_swift().contains("city.rows"), chooses);
+        assert_eq!(selected.app_swift().is_empty(), !chooses);
+        let sources = selected.source_plan(&plan).unwrap();
+        let mut exports = exact_core_plan::app_sources(&sources);
+        exports.sort();
+        assert_eq!(exports, ["currentCity", "nextCity", "tomorrow"]);
+    }
+}
+
+#[test]
+fn mac_refuses_missing_mistyped_or_privileged_refreshes_before_linking() {
+    let dir = standalone();
+    let app = dir.path();
+    let plan = contract::compile(APP).unwrap();
+    for source in [
+        None,
+        Some("export function another(now: number) { return [] }"),
+        Some("export function tomorrow(now: string) { return [] }"),
+        Some("export function tomorrow(now: number) { return [{date: now, props: {title: 1}}] }"),
+        Some("export function tomorrow(now: number): any { return [{date: now, props: {title: 1}}] }"),
+        Some("export const grants = 'secret.keep token'; export function tomorrow(now: number) { return [] }"),
+        Some("export const grants = 'net.fetch https://example.com'; export function tomorrow(now: number) { return [] }"),
+        Some("export async function tomorrow(now: number) { await fetch('https://example.com'); return [] }"),
+    ] {
+        if let Some(text) = source {
+            fs::write(app.join("app.ts"), text).unwrap();
+        }
+        let error = select(app, &plan).expect_err("standalone refresh was not checked");
+        for word in ["daily", "tomorrow", "app.ts"] {
+            assert!(error.contains(word), "{source:?}: {error}");
+        }
+    }
+    fs::write(
+        app.join("app.ts"),
+        "export function tomorrow(now: number) {
+            if (now === 0) throw new Error('no epoch')
+            return [{date: now, props: {title: 'Tomorrow'}}]
+        }",
+    )
+    .unwrap();
+    let error = select(app, &plan).unwrap_err();
+    assert!(
+        error.contains("Unix time zero") && error.contains("no epoch"),
+        "{error}"
+    );
+}

@@ -5,6 +5,13 @@ use super::local::Packages;
 use std::fmt::Write;
 
 impl Packages {
+    pub fn declared_widgets(&self) -> Option<&crate::mac_widgets::MacWidgets> {
+        match self.mac_widgets.as_deref()? {
+            super::local::MacWidgets::Declared(widgets) => Some(widgets),
+            super::local::MacWidgets::Own(_) => None,
+        }
+    }
+
     pub fn opens_window_routes(&self) -> bool {
         self.mac_widgets.is_some()
             || !self.routes.is_empty()

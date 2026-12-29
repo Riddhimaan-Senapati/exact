@@ -138,3 +138,70 @@ fn the_state_of_an_activity_is_its_json() {
         assert_eq!(*other, (false, all[0].1.clone()));
     }
 }
+
+#[test]
+fn standalone_refresh_uses_the_declared_source_and_only_the_supplied_clock() {
+    let widget = contract::Widget {
+        kind: "departures".into(),
+        title: None,
+        description: None,
+        families: vec!["systemSmall".into()],
+        watch_families: vec![],
+        component: "Card".into(),
+        props: "Props".into(),
+        refresh: "nextTrains".into(),
+        requires_secrets: false,
+        preview: serde_json::json!({"title": "Preview"}),
+        configuration: None,
+    };
+    let source = r#"type Props = { title: string }
+component App:
+  view:
+    text "App"
+component Card:
+  props:
+    title: string
+  view:
+    text title
+"#;
+    let snapshot = contract::snapshot::compile(source, &widget).unwrap();
+    let mut plan = b"departures\0".to_vec();
+    plan.extend(snapshot.encode());
+    let module = exact_js_ibex_compile::compile_module(
+        "widget.ts",
+        r#"export function nextTrains(now: number) {
+            if (now === 0) return [];
+            if (now === 1) return [{date: now, props: {title: 1}}];
+            if (now === 2) return [{date: Date.now(), props: {title: "Clock"}}];
+            if (now === 3) while (true) {}
+            if (now === 4) return [{date: Infinity, props: {title: "Invalid"}}];
+            if (now === 5) return [{date: new Uint8Array(16 << 20).length, props: {title: "Large"}}];
+            return [{date: now + 60, props: {title: "Later"}}, {date: now, props: {title: "Now"}}];
+        }"#,
+    )
+    .unwrap()
+    .with_grants(exact_js_api::StatelessGrants::CLOCK);
+    let call = |plan: &[u8], now, out: &mut [u8]| unsafe {
+        exact_widget_refresh(
+            plan.as_ptr(),
+            plan.len(),
+            module.bytes.as_ptr(),
+            module.bytes.len(),
+            now,
+            out.as_mut_ptr(),
+            out.len(),
+        )
+    };
+    let expected = b"100 [\"{title:s,}\",[\"Now\"]]\n160 [\"{title:s,}\",[\"Later\"]]\n";
+    let mut out = [0; 128];
+    assert_eq!(call(&plan, 100., &mut out), expected.len() as isize);
+    assert_eq!(&out[..expected.len()], expected);
+    out.fill(0);
+    assert_eq!(call(&plan, 0., &mut out), 0);
+    for now in [1., 2., 3., 4., 5., f64::NAN] {
+        assert!(call(&plan, now, &mut out) < 0, "{now}");
+    }
+    assert!(call(&plan, 100., &mut out[..1]) < 0);
+    assert!(call(&plan[1..], 100., &mut out) < 0);
+    assert_eq!(out, [0; 128]);
+}

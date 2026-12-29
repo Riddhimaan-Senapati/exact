@@ -1,4 +1,5 @@
 // SwiftUI over one settled frame, for WidgetKit's archive (LLP 1126.000 D5).
+import ImageIO
 import SwiftUI
 import WidgetKit
 
@@ -10,8 +11,16 @@ struct WidgetContent: View {
   @Environment(\.colorScheme) private var scheme
   @Environment(\.displayScale) private var scale
 
+  private var inline: Bool {
+    #if os(macOS)
+      false
+    #else
+      family == .accessoryInline
+    #endif
+  }
+
   var body: some View {
-    if family == .accessoryInline {
+    if inline {
       content(entry.size)
     } else {
       GeometryReader { geometry in
@@ -39,7 +48,7 @@ struct WidgetContent: View {
       }
     }
     if let items = drawn {
-      if family == .accessoryInline {
+      if inline {
         // The system draws this family as one line of its own text, with one picture before it.
         Label {
           items.compactMap(\.paragraph).reduce(Text(verbatim: "")) { line, paragraph in
@@ -76,8 +85,12 @@ struct WidgetContent: View {
 extension DynamicTypeSize {
   /// The size of a text without one.
   var body: CGFloat {
-    let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(self))
-    return UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits).pointSize
+    #if os(macOS)
+      NSFont.preferredFont(forTextStyle: .body).pointSize
+    #else
+      let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(self))
+      return UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits).pointSize
+    #endif
   }
 }
 
@@ -181,7 +194,12 @@ extension WidgetPicture {
   /// The picture at the size of its box: the system gives the extension little memory.
   fileprivate func image(_ size: CGSize, _ scale: CGFloat) -> Image? {
     if symbol { return Image(systemName: source) }
-    let app = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
+    let parent = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
+    #if os(macOS)
+      let app = parent.appendingPathComponent("Resources")
+    #else
+      let app = parent
+    #endif
     let file = app.appendingPathComponent(source)
     guard file.standardizedFileURL.path.hasPrefix(app.standardizedFileURL.path + "/assets/"),
       let source = CGImageSourceCreateWithURL(file as CFURL, nil),
@@ -200,7 +218,7 @@ extension WidgetPicture {
         kCGImageSourceThumbnailMaxPixelSize: max(1, max(width, height) * min(1, box)),
       ] as CFDictionary
     return CGImageSourceCreateThumbnailAtIndex(source, 0, options)
-      .map { Image(uiImage: UIImage(cgImage: $0, scale: scale, orientation: .up)) }
+      .map { Image(decorative: $0, scale: scale) }
   }
 }
 
@@ -241,7 +259,7 @@ private struct WidgetParagraphView: View {
   }
 
   /// A time that the system keeps is one line in the box that the layout reserved.
-  private func lines(_ font: UIFont) -> [Text] {
+  private func lines(_ font: WidgetPlatformFont) -> [Text] {
     if paragraph.time != nil { return [paragraph.spoken(from: date)] }
     let style = paragraph.style
     let lines = widgetLines(
@@ -251,7 +269,7 @@ private struct WidgetParagraphView: View {
     return lines.texts.map { Text(verbatim: $0) }
   }
 
-  private func styled(_ line: Text, _ font: UIFont) -> Text {
+  private func styled(_ line: Text, _ font: WidgetPlatformFont) -> Text {
     let decoration = paragraph.style?.decoration ?? 0
     return line.font(Font(font as CTFont))
       .foregroundColor(paragraph.colour.map { colour($0.light, $0.dark, scheme) } ?? .primary)
