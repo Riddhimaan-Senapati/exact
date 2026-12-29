@@ -20,6 +20,7 @@ pub(super) fn lower_ops(
     let mut projected_record = false;
     struct Join {
         end: usize,
+        yes_last: usize,
         callbacks: usize,
         test: Entry,
         value: Option<Entry>,
@@ -65,6 +66,7 @@ pub(super) fn lower_ops(
     let mut remaining = ops.iter().enumerate().peekable();
     while let Some((at, i)) = remaining.next() {
         scope.spend(stack.last().map_or(0, |e| e.js.len()))?;
+        let previous_pc = || ops[at - 1].pc;
         let mut close_branches = || -> Checked<()> {
             loop {
                 if joins
@@ -90,17 +92,28 @@ pub(super) fn lower_ops(
                     }
                     let statement_branch = join.value.is_none();
                     match join.value {
-                        Some(mut yes) => {
+                        Some(yes) => {
                             reject_if(stack.len() != base + 1, "resource branch result shape")?;
-                            let mut no = pop(&mut stack)?;
+                            let no = pop(&mut stack)?;
                             let arms = yes_statements.len()
                                 + no_statements.len()
                                 + condition.printed_len();
                             scope.spend(arms + yes.js.len() + no.js.len())?;
                             let js = if staged {
-                                let name = format!("b{}", i.pc);
-                                materialize(name.clone(), &mut yes, &mut yes_statements);
-                                materialize(name.clone(), &mut no, &mut no_statements);
+                                let name = if yes.emitted_at(join.yes_last) {
+                                    yes.js.clone()
+                                } else if no.emitted_at(previous_pc()) {
+                                    no.js.clone()
+                                } else {
+                                    format!("b{}", i.pc)
+                                };
+                                printer::assign_join(
+                                    &mut yes_statements,
+                                    &mut no_statements,
+                                    &name,
+                                    &yes.js,
+                                    &no.js,
+                                );
                                 name
                             } else if pure {
                                 condition.select(&yes.js, &no.js)
@@ -307,6 +320,7 @@ pub(super) fn lower_ops(
                     let yes_statements = statements.split_off(prefix);
                     joins.push(Join {
                         end: id as usize,
+                        yes_last: previous_pc(),
                         callbacks: callbacks.len(),
                         test: condition,
                         value: yes,

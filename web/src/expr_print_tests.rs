@@ -96,3 +96,33 @@ for (const [s0, first, rest, count, label, picked] of [
     );
     crate::tests::run_js(&probe);
 }
+
+#[test]
+fn a_checked_branch_reuses_its_result() {
+    let compiled = contract::compile(
+        r#"component App:
+  state active = true
+  state name = "East"
+  action label:
+    name = active ? name + "-A" : name + "-B"
+  view:
+    button "Label" press=label
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let mut scope = Scope::default();
+    scope.turns = true;
+    let action = crate::expr::lower(&plan, plan.actions[0].body, &scope).unwrap();
+    assert!(action.matches("var ").count() <= 2, "{action}");
+    crate::tests::run_js(&format!(
+        r#""use strict";
+for (const s0 of [false, true]) {{
+    let calls = 0, value;
+    const s1 = "East", write = (_, v) => value = v;
+    const $concat = (a, b) => {{ calls++; return a + b; }};
+    {action}
+    if (calls !== 1 || value !== (s0 ? "East-A" : "East-B")) throw Error(value);
+}}"#
+    ));
+}

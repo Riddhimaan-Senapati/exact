@@ -35,6 +35,13 @@ pub(crate) fn print(form: &str, args: &[impl AsRef<str>]) -> String {
 }
 
 impl Entry {
+    // Reuse only a temporary defined by the last instruction in the arm.
+    // A temporary from before the branch could still have other readers.
+    pub(super) fn emitted_at(&self, pc: usize) -> bool {
+        self.js.starts_with('c') && self.js == format!("c{pc}")
+            || self.js.starts_with("$v") && self.js == format!("$v{pc}")
+    }
+
     pub(super) fn simple_read(&self) -> bool {
         !self.js.starts_with('[')
             && self
@@ -145,6 +152,19 @@ pub(crate) fn primitive(op: Opcode, args: &[impl AsRef<str>], scalar: bool) -> S
     }
 }
 
+// A var declaration covers both arms of the same function. Only the
+// assignment depends on which arm runs.
+pub(super) fn assign_join(yes: &mut String, no: &mut String, name: &str, a: &str, b: &str) {
+    use std::fmt::Write;
+    if name != a {
+        let declare = if name == b { "" } else { "var " };
+        write!(yes, "{declare}{name}={a};").unwrap();
+    }
+    if name != b {
+        write!(no, "{name}={b};").unwrap();
+    }
+}
+
 pub(super) fn merge_entries(
     no: &mut [Entry],
     yes: Vec<Entry>,
@@ -165,8 +185,7 @@ pub(super) fn merge_entries(
             scope.spend(test.printed_len() + yes_js.len() + no_js.len())?;
             let js = if let Some((yes, no, prefix)) = arms.as_mut() {
                 let name = format!("{prefix}{index}");
-                yes.push_str(&format!("var {name}={yes_js};"));
-                no.push_str(&format!("var {name}={no_js};"));
+                assign_join(yes, no, &name, yes_js, no_js);
                 name
             } else {
                 test.select(yes_js, no_js)
