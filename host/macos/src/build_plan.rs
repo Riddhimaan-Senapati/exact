@@ -47,8 +47,6 @@ pub(super) fn admit_updates(
 ) -> Result<Option<Vec<u8>>, String> {
     if packages.declared_widgets().is_some() {
         reject_if!(use_pack => "Contract widgets need a dedicated build. Omit the host pack options.".into());
-        reject_if!(app_dir.join("delivery.json").is_file() =>
-            "Mac widget plans ship in the app extension. Remove delivery.json or the Mac widgets.".into());
     }
     reject_if!(use_pack && packages.mac_widgets.is_some() =>
         "host.macos.widgetBundle needs a dedicated build. Omit the host pack options.".into());

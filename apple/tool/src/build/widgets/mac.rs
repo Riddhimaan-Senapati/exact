@@ -28,6 +28,12 @@ pub fn select(app_dir: &Path, plan: &Plan) -> Result<Option<MacWidgets>, String>
     if widgets.is_empty() {
         return Ok(None);
     }
+    if app_dir.join("delivery.json").is_file() {
+        return Err(
+            "Mac widget plans ship in the app extension. Remove delivery.json or the Mac widgets."
+                .into(),
+        );
+    }
     let object = manifest.json.as_object_mut().unwrap();
     object.remove("live_activities");
     object.remove("watch");

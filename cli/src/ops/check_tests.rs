@@ -488,6 +488,9 @@ component Gym:
     std::fs::remove_file(app.path().join("delivery.json")).unwrap();
     let next = "derive next = [Entry(date=0, props=NextProps(set=set))]";
     source(next, "text set");
+    write("delivery.json", "{}");
+    refused("macos", "Remove delivery.json or the Mac widgets");
+    std::fs::remove_file(app.path().join("delivery.json")).unwrap();
     for cmd in ["check ios --strict", "check macos --strict"] {
         let findings = run(cmd);
         assert!(findings.is_empty(), "{cmd}: {findings:?}");
