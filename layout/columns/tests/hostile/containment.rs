@@ -330,13 +330,17 @@ fn a_negative_margin_can_lift_a_whole_block_above_the_row_after_a_spanner() {
 }
 
 #[test]
-fn a_lifted_child_after_a_forced_break_uses_the_new_column_start() {
-    for (prev, margin, first_height, lift, height, x, y) in [
+fn a_child_after_a_forced_break_uses_the_new_column_start() {
+    for (prev, margin, first_height, child_margin, height, x, y) in [
         (0., 0., 0., -10., 20., 200, -10),
         (0., 0., 5., -30., 10., 400, -25),
         (10., 0., 5., -10., 25., 200, -5),
         (10., 10., 5., -30., 20., 200, -15),
         (0., -10., 5., -30., 10., 400, -35),
+        (30., -10., 0., 10., 30., 200, 0),
+        (0., -15., 0., 5., 20., 200, -10),
+        (0., 0., 0., 10., 30., 200, 0),
+        (0., 0., 0., 15., 30., 400, 0),
     ] {
         let mut tree = SimpleTree::default();
         let root = tree.insert(None, container(3, None, ColumnFill::Balance));
@@ -353,7 +357,7 @@ fn a_lifted_child_after_a_forced_break_uses_the_new_column_start() {
         tree.insert(Some(parent), first);
         let mut last = block(Some(20.));
         last.size_containment_mut();
-        last.margin[0] = LengthValue::Px(lift);
+        last.margin[0] = LengthValue::Px(child_margin);
         let node = tree.insert(Some(parent), last);
         let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
         let id = run(&mut job, root).0.unwrap();

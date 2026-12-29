@@ -300,13 +300,18 @@ pub(crate) fn edge_break(ctx: &StepContext<'_>, id: FragmentId, side: usize) -> 
 
 /// At a forced break the following box keeps the adjoining margins on
 /// its side of the break. The preceding sibling's margin is discarded.
+/// A trial supplies the unbroken gap and the available column height.
 pub(super) fn following_margin(
     ctx: &StepContext<'_>,
     id: FragmentId,
     own: U,
+    trial: Option<(U, U)>,
 ) -> Result<U, LayoutRefusal> {
     let mut frag = ctx.arena.borrow(id);
     let (mut positive, mut negative) = (own.max(Z), own.min(Z));
+    let height = frag.size.height;
+    let end_edge = frag.padding.bottom + frag.border.bottom;
+    let mut through_positive = Z;
     for _ in 0..MAX_DEPTH {
         let style = ctx.tree.style(frag.node);
         if style.display != Display::Block
@@ -333,9 +338,9 @@ pub(super) fn following_margin(
             )
             .map_err(|_| refuse("margin across a break"))?
             .unwrap_or_default();
-            // After a self-collapsing child, a break can discard
-            // positive space. A negative margin can still lift the block.
-            if !through {
+            if through {
+                through_positive = through_positive.max(margin);
+            } else {
                 positive = positive.max(margin);
             }
             negative = negative.min(margin);
@@ -345,12 +350,23 @@ pub(super) fn following_margin(
             }
             let end = end_margin(ctx, &frag, child.node)?;
             through = true;
+            through_positive = through_positive.max(end);
             negative = negative.min(end);
         }
         let Some(child) = next else {
             break;
         };
         frag = child;
+    }
+    if let Some((gap, limit)) = trial {
+        let collapsed = positive.max(through_positive) + negative;
+        let end = height + collapsed;
+        // If only the end decoration crosses the cut, a break at the
+        // empty child can discard positive space. A different preceding
+        // gap requires collapsing the following margins afresh.
+        if gap != collapsed || !(end - end_edge..end).contains(&limit) {
+            return Ok(collapsed);
+        }
     }
     Ok(positive + negative)
 }

@@ -609,9 +609,19 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 .map_err(|_| refuse("margin across a break"))?;
                 let avoided = avoid || before == ColumnBreak::Avoid || after == ColumnBreak::Avoid;
                 if forced {
-                    // A forced break keeps the following margin. The next
-                    // box can still move past it, truncating it.
-                    let kept = following_margin(ctx, c.fragment, margin.top)?;
+                    // Before the balancer chooses a height, compare the
+                    // following box with the run that ends here.
+                    let limit = if attached.is_some() {
+                        fit - self.run_start
+                    } else {
+                        self.end - self.start
+                    };
+                    let kept = following_margin(
+                        ctx,
+                        c.fragment,
+                        margin.top,
+                        Some((child_top - fit, limit)),
+                    )?;
                     let pos = child_top - kept;
                     self.run_start = pos;
                     leading = kept;

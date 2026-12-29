@@ -144,14 +144,14 @@ impl Resume {
         let style = ctx.tree.style(ctx.arena.get(c.fragment).node);
         let margin = sides(
             style.margin,
-            Some(content.size.width),
+            Some(edges::content_width(content)),
             ctx.tree.calc_table(),
         )
         .map_err(|_| refuse("margin across a break"))?;
         Ok(Self {
             column: 0,
             used: Z,
-            start: c.offset.y - following_margin(ctx, c.fragment, margin.top)?,
+            start: c.offset.y - following_margin(ctx, c.fragment, margin.top, None)?,
             after: Some(Break {
                 owner: content.node,
                 ordinal: index as u32,
