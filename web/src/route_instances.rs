@@ -127,6 +127,14 @@ pub(crate) fn instances(
             (false, false) => format!("(p=>routeDepth[slot]<0?p:p.slice(0,routeDepth[slot]))({path})"),
         };
         runtime.patch("JSON.parse(key||'[]').slice(0,routeDepth[slot])", &prefix)?;
+    } else if slots.ordinary && plan.direct_local_defaults() {
+        // Each row appends one pair to the encoded path. A separator in the key
+        // can only overcount the depth and send the read through the usual slice.
+        runtime.patch(
+            "const identity=JSON.stringify([slot,",
+            "let i=0;for(let d=routeDepth[slot];key&&d>0&&i>=0;d--)i=key.indexOf('],[',i+1);\
+             const identity=i<0?'['+slot+','+key+']':JSON.stringify([slot,",
+        )?;
     }
     if initializers {
         if own {

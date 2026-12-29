@@ -107,6 +107,22 @@ component Counter:
     let wide = publish_with_fields(511, source);
     assert!(wide.contains("routeLocal(511,k,()=>s511)"));
     assert!(wide.contains("init?init():read()[slot]"));
+    let local = wide.split_once("function routeLocal(").unwrap().1;
+    let local = local.split_once("function routeWrite(").unwrap().0;
+    let checks = r#"
+const first = '[[5,"a:0"]]', other = '[[5,"a:1"]]', nested = '[[5,"a:0"],[6,"b:0"]]';
+const routeDepth=[1],routeLocals=new Map(),routeSeen=new Set();
+let parses=0;
+const JSON={stringify:globalThis.JSON.stringify,parse(text){parses++;return globalThis.JSON.parse(text)}};
+const tricky = JSON.stringify([[5, '"x],[y":0']]);
+const owner=routeLocal(0,first,()=>7);
+owner.value=8;
+if(routeLocal(0,first)!==owner||parses)throw Error('owner redecoded');
+if(routeLocal(0,nested)!==owner||routeLocal(0,other,()=>7).value!==7)throw Error('wrong owner');
+routeLocal(0,tricky,()=>9);
+if(routeLocals.get('[0,'+tricky+']')?.value!==9||routeLocals.size!==3)throw Error('truncated key');
+"#;
+    crate::tests::run_js(&format!("function routeLocal({local}{checks}"));
     let narrow = publish_with_fields(510, source);
     assert!(narrow.contains("function routeLocal(slot,key){"));
 }
