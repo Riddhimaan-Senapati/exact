@@ -136,6 +136,32 @@ fn a_lifted_float_follows_its_sibling_across_a_forced_break() {
 }
 
 #[test]
+fn a_forced_break_in_a_wrapper_survives_boxless_ancestors() {
+    for depth in [0, 1, 2] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(2, Some(100.), ColumnFill::Auto));
+        let mut parent = root;
+        for _ in 0..depth {
+            let mut contents = block(None);
+            contents.display = Display::Contents;
+            parent = tree.insert(Some(parent), contents);
+        }
+        let wrapper = tree.insert(Some(parent), block(None));
+        let mut first = block(Some(10.));
+        first.column_style_mut().breaks[1] = ColumnBreak::Force;
+        let before = tree.insert(Some(wrapper), first);
+        let after = tree.insert(Some(wrapper), block(Some(10.)));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        assert_eq!(geometry(&job, id, before), [(0, 0, 0, 300 * 64, 10 * 64)]);
+        assert_eq!(
+            geometry(&job, id, after),
+            [(0, 300 * 64, 0, 300 * 64, 10 * 64)]
+        );
+    }
+}
+
+#[test]
 fn static_positions_follow_the_sibling_that_forced_the_break() {
     for relative in [false, true] {
         let mut tree = SimpleTree::default();

@@ -84,7 +84,10 @@ impl Break {
         }
         let mut node = self.owner;
         while node != ctx.node {
-            let parent = ctx.tree.parent(node)?;
+            let mut parent = ctx.tree.parent(node)?;
+            while ctx.tree.style(parent).display == Display::Contents {
+                parent = ctx.tree.parent(parent)?;
+            }
             if parent == frag.node {
                 return frag
                     .children
