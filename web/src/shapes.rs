@@ -90,9 +90,10 @@ impl ViewFunctions {
             if let Some(inputs) = value.strip_prefix(INPUTS) {
                 let args = choose(inputs.contains("items"), "k,items", "k");
                 let call = format!("{name}({args})");
-                if (count - 1) * inputs.len()
-                    > (count + 1) * call.len() + "function {return }".len()
-                {
+                // Short repeats already compress well. Keep them inline unless a
+                // single reader removes at least 2 KiB of source.
+                let overhead = (count + 1) * call.len() + "function {return }".len();
+                if (count - 1) * inputs.len() >= overhead + 2048 {
                     declarations.push(format!("function {call}{{return {inputs}}}"));
                     names.insert(value.to_owned(), call);
                 }

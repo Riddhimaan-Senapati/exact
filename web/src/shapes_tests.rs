@@ -484,11 +484,16 @@ fn joined_bindings_share_the_reader_but_read_each_key_and_row() {
     scope.flat = true;
     let mut census = Census::default();
     let inputs = "[routeLocal(15,k).value,resources[3].value,items[0],items]";
-    let mut rows = (0..6)
-        .map(|i| keep_with_inputs(&plan, &scope, &i.to_string(), inputs, "true", &mut census))
+    let short = "[routeLocal(16,k).value,resources[3].value,items[0],items]";
+    let mut rows = (0..66)
+        .map(|i| {
+            let deps = if i < 64 { inputs } else { short };
+            keep_with_inputs(&plan, &scope, &i.to_string(), deps, "true", &mut census)
+        })
         .collect::<Vec<_>>()
         .join(",");
     census.view_functions.share_literals(&mut rows);
+    assert_eq!(rows.matches(short).count(), 2);
     let code = format!(
         "{}function draw(k,items){{return [{rows}]}}",
         census.view_functions.take()
