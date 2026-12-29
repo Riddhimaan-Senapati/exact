@@ -1,6 +1,12 @@
 use super::*;
 
 impl Resume {
+    /// The first top-level child whose in-flow content can still contribute.
+    pub fn first_child(&self, ctx: &StepContext<'_>, content: &Fragment) -> Option<usize> {
+        let at = self.after?;
+        at.boundary(ctx, content).map(Boundary::start)
+    }
+
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut bytes = Vec::new();
         let after = self.after;

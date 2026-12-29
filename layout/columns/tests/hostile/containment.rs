@@ -353,6 +353,33 @@ fn a_split_after_a_negative_margin_cannot_revisit_a_forced_break() {
 }
 
 #[test]
+fn an_earlier_column_does_not_consume_space_after_a_negative_margin() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, Some(20.), ColumnFill::Auto));
+    let mut first = block(Some(10.));
+    first.size_containment_mut();
+    first.margin[2] = LengthValue::Px(-51.);
+    tree.insert(Some(root), first);
+    let mut second = block(Some(16.));
+    second.size_containment_mut();
+    second.column_style_mut().breaks[0] = ColumnBreak::Force;
+    second.margin[0] = LengthValue::Px(-9.);
+    tree.insert(Some(root), second);
+    let mut last = block(Some(7.));
+    last.size_containment_mut();
+    tree.insert(Some(root), last);
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let row = job.arena().get(id);
+    let offsets: Vec<_> = row
+        .children
+        .iter()
+        .map(|c| (c.offset.x.to_f64(), c.offset.y.to_f64()))
+        .collect();
+    assert_eq!(offsets, [(0., 0.), (200., -9.), (200., 7.)]);
+}
+
+#[test]
 fn forced_breaks_advance_even_when_the_next_column_starts_earlier() {
     for (end, start) in [(-20., 0.), (0., -20.)] {
         let mut tree = SimpleTree::default();

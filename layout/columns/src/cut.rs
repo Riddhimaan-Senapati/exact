@@ -1358,20 +1358,26 @@ pub fn column_in(
     let band = block.map(|b| b.band(resume, limit));
     cutter.band = band;
     cutter.scan(content, Z, false, None)?;
+    // A negative margin can put the whole column above the row's origin.
+    // Earlier in-flow siblings have finished, but a float can continue.
+    let first = resume.first_child(ctx, content).unwrap_or(0);
     let content_end = content
         .children
         .iter()
         .enumerate()
         .filter(|(i, _)| segment.contains(i))
-        .map(|(_, c)| (ctx.arena.borrow(c.fragment), c.offset.y))
-        .filter(|(f, _)| !positioned(ctx.tree.style(f.node)))
-        .map(|(f, top)| bottom(&f, top))
+        .filter_map(|(i, c)| {
+            let child = ctx.arena.borrow(c.fragment);
+            let style = ctx.tree.style(child.node);
+            (!positioned(style) && (i >= first || style.float != FloatSide::None))
+                .then(|| bottom(&child, c.offset.y))
+        })
         .max()
-        .unwrap_or(Z)
-        .max(content.lines.map_or(Z, |lines| {
+        .unwrap_or(start)
+        .max(content.lines.map_or(start, |lines| {
             line_output::line_boxes(&ctx.arena.lines(lines))
                 .last()
-                .map_or(Z, |&(y, h)| y + h)
+                .map_or(start, |&(y, h)| y + h)
         }));
     let content_end = band.map_or(content_end, |b| b.content_end);
     let fitting = || {
