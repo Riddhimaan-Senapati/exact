@@ -426,9 +426,9 @@ fn compile_presentation(
     used.map_err(BuildError::Admission)?;
     let (plan_bytes, plan_digest) = crate::bundle_plan::encode(&plan, envelope.as_deref());
     Ok(PresentedApp {
+        packages: local::macos_mapped(&plan, app_dir, Some(&map)).map_err(BuildError::Admission)?,
         map,
         resources,
-        packages: local::macos(&plan, app_dir).map_err(BuildError::Admission)?,
         plan_bytes,
         plan_digest,
         plan,
@@ -546,11 +546,7 @@ pub fn build_with_notary_defaults(
     let use_pack = release.host_pack.is_some() || release.export_host_pack;
     plan::admit_helpers(&app_dir, &options, use_pack)?;
     let compiled = compile_presented_app(&app_dir, None, options.release)?;
-    plan::check_signing(
-        &options,
-        compiled.packages.needs_profile(),
-        compiled.account.is_some(),
-    )?;
+    plan::check_signing(&options, &compiled.packages, compiled.account.is_some())?;
     signing::resolve_notary(&mut options, release, defaults)?;
     build_compiled(
         &app_dir,
@@ -1254,11 +1250,14 @@ pub fn build_dev_selection(
     let compiled = compile_presentation(&app_dir, inputs.as_deref_mut(), false, preview)?;
     let mut config = MacosAppConfig::load_mapped(&app_dir, Some(&compiled.map))?;
     config.check_containers(&app_dir)?;
+    let options = MacosBuildOptions::default();
+    plan::check_widget_signing(&options, &compiled.packages)?;
     reject_if!(compiled.packages.refuses_dev_host() => BuildError::ExternalSigning);
     let manifest = mapped_manifest(&app_dir, Some(&compiled.map))?;
+    let widget_group = widgets::group(&manifest, &compiled.packages, &config.bundle_id);
     plan::check_groups(
-        &plan::app_groups(&manifest, None),
-        &MacosBuildOptions::default(),
+        &plan::app_groups(&manifest, widget_group.as_deref()),
+        &options,
         &compiled.packages,
     )?;
     crate::admit::warn_unsaved(&compiled.plan, generation);

@@ -67,7 +67,7 @@ mod mac {
 
     impl SecretStore for ReadOnly {
         fn read(&self, name: &str) -> Result<Option<String>, String> {
-            self.0.read(name)
+            self.0.read_only(name)
         }
 
         fn write(&self, _: &str, _: Option<Option<&str>>, _: Option<&str>) -> Result<bool, String> {

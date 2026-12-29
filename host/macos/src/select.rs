@@ -308,8 +308,8 @@ selection_flags! {
         geometry_observers: true [input] from handles(plan, &[Resize, Intersect, Truncationchange]),
         host_requires_std: true,
         paint_order: true,
-        ibex_carrier: true from (!config.store || !config.store_sources.is_empty())
-            && exact_core_plan::has_app_sources(plan),
+        ibex_carrier: true from exact_core_plan::has_app_sources(plan)
+            && !crate::calls::store_owns_all(plan, config),
         app_code: true from config.app_code,
         app_http: true,
         app_upload: true,

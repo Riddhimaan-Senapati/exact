@@ -21,7 +21,18 @@ struct Refreshes {
 
 /// Compile only the entries the Mac can display, before linking either executable.
 pub fn select(app_dir: &Path, plan: &Plan) -> Result<Option<MacWidgets>, String> {
-    let mut manifest = contract::Manifest::read(app_dir)?;
+    select_mapped(app_dir, plan, None)
+}
+
+pub(crate) fn select_mapped(
+    app_dir: &Path,
+    plan: &Plan,
+    map: Option<&contract::SourceMap>,
+) -> Result<Option<MacWidgets>, String> {
+    let mut manifest = match map.and_then(|m| m.admitted_manifest()) {
+        Some((manifest, _)) => manifest.clone(),
+        None => contract::Manifest::read(app_dir)?,
+    };
     let Some(Value::Array(widgets)) = manifest.json.get_mut("widgets") else {
         return Ok(None);
     };
@@ -87,24 +98,19 @@ pub fn select(app_dir: &Path, plan: &Plan) -> Result<Option<MacWidgets>, String>
             })
             .collect::<Vec<_>>()
             .join(", ");
-        let code = compile_refreshes(
-            app_dir,
-            &entries,
-            plan,
-            requires_secrets.then_some(&manifest),
-        )
-        .map_err(|why| {
-            let limits = if requires_secrets {
-                ""
-            } else {
-                " without grants, network access or secrets"
-            };
-            format!(
-                "Mac widget refresh {names}: {why} Export the refresh from app.ts{limits}. \
+        let code = compile_refreshes(app_dir, &entries, plan, &manifest, map, requires_secrets)
+            .map_err(|why| {
+                let limits = if requires_secrets {
+                    ""
+                } else {
+                    " without grants, network access or secrets"
+                };
+                format!(
+                    "Mac widget refresh {names}: {why} Export the refresh from app.ts{limits}. \
              Use Unix milliseconds for both times. \
              Alternatively, set `refresh` to the name of a root app value."
-            )
-        })?;
+                )
+            })?;
         for widget in &standalone {
             check_refresh(&entries[&widget.kind].plan, &code, requires_secrets).map_err(|why| {
                 let failure = if requires_secrets {
@@ -136,11 +142,25 @@ pub fn select(app_dir: &Path, plan: &Plan) -> Result<Option<MacWidgets>, String>
     }))
 }
 
+pub fn public_env(
+    map: Option<&contract::SourceMap>,
+) -> Result<exact_js_ts_build::PublicEnv, String> {
+    Ok(match map {
+        Some(map) => exact_js_ts_build::PublicEnv::for_app(
+            map.app_settings()?,
+            map.api_bases().keys().cloned(),
+        ),
+        None => Default::default(),
+    })
+}
+
 fn compile_refreshes(
     dir: &Path,
     entries: &Entries,
     app: &Plan,
-    authenticated: Option<&contract::Manifest>,
+    manifest: &contract::Manifest,
+    map: Option<&contract::SourceMap>,
+    authenticated: bool,
 ) -> Result<Vec<u8>, String> {
     use exact_js_ts_build::{
         build_app, calls, check_app_grants, compile_to_ibc, BuildMode, BuildRequest,
@@ -152,9 +172,19 @@ fn compile_refreshes(
         .map(|g| g.lines)
         .unwrap_or_default();
     let sources = contract::snapshot::source_plan(entries, app)?;
-    let declarations = contract::typescript(&sources)?;
-    let expected = exact_core_plan::app_sources(&sources);
-    if let Some(manifest) = authenticated {
+    let mut native = crate::build::app_code::sources(dir)?;
+    if let Some(store) = manifest
+        .host("macos")
+        .get("storeSources")
+        .and_then(Value::as_array)
+    {
+        native.extend(store.iter().filter_map(Value::as_str).map(str::to_owned));
+    }
+    let declarations = contract::typescript_exporting(&sources, None, &native)?;
+    let mut expected = exact_core_plan::app_sources(&sources);
+    expected.retain(|name| !native.contains(name));
+    let env = public_env(map)?;
+    if authenticated {
         if !manifest.data_actor().is_empty() {
             return Err("Remove dataActor to run a stateless widget refresh.".into());
         }
@@ -168,7 +198,7 @@ fn compile_refreshes(
             &declarations,
             &expected,
             true,
-            &Default::default(),
+            &env,
             &[],
             &reserved,
         )?;
@@ -191,7 +221,7 @@ fn compile_refreshes(
             grants: Default::default(),
             mode: BuildMode::Release,
         },
-        &Default::default(),
+        &env,
     )?;
     if bundle.needs_host_capabilities() {
         return Err("Remove host capabilities and exact: imports from app.ts.".into());

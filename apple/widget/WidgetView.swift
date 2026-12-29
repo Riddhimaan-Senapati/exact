@@ -68,12 +68,7 @@ struct WidgetContent: View {
         .frame(width: size.width, height: size.height, alignment: .topLeading)
         .widgetURL(small ? items.lazy.compactMap(\.link).first : nil)
         .containerBackground(for: .widget) {
-          if let ground = ground(items, scheme) {
-            ground
-          } else {
-            Rectangle().fill(.background)
-          }
-          items.first?.gradient?.fill(scheme)
+          widgetBackground(items, scheme)
         }
       }
     } else {
@@ -101,6 +96,18 @@ func ground(_ items: [WidgetItem], _ scheme: ColorScheme) -> Color? {
     (paint.background_light | paint.background_dark) & 255 != 0
   else { return nil }
   return colour(paint.background_light, paint.background_dark, scheme)
+}
+
+@ViewBuilder func widgetBackground(_ items: [WidgetItem], _ scheme: ColorScheme) -> some View {
+  ZStack {
+    if let ground = ground(items, scheme) {
+      ground
+    } else {
+      Rectangle().fill(.background)
+    }
+    items.first?.gradient?.fill(scheme)
+  }
+  .clipShape(WidgetOutline(radii: items.first?.paint?.radii ?? []))
 }
 
 private func colour(_ light: UInt32, _ dark: UInt32, _ scheme: ColorScheme) -> Color {

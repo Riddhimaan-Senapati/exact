@@ -225,7 +225,15 @@ pub fn ios(plan: &Plan, app: &Path) -> Result<Packages, String> {
 }
 
 pub fn macos(plan: &Plan, app: &Path) -> Result<Packages, String> {
-    let mut packages = resolve(plan, app, Target::Macos)?;
+    macos_mapped(plan, app, None)
+}
+
+pub fn macos_mapped(
+    plan: &Plan,
+    app: &Path,
+    map: Option<&contract::SourceMap>,
+) -> Result<Packages, String> {
+    let mut packages = check_macos(plan, app, map).map_err(messages)?;
     packages.documents = contract::Manifest::read(app)?
         .host("macos")
         .contains_key("document");
@@ -240,13 +248,15 @@ pub fn inspect(app: &Path, plan: &Plan, target: Target) -> Result<local::Release
 }
 
 fn resolve(plan: &Plan, app: &Path, target: Target) -> Result<Packages, String> {
-    check(plan, app, target).map_err(|errors| {
-        errors
-            .into_iter()
-            .map(|error| error.message)
-            .collect::<Vec<_>>()
-            .join("\n")
-    })
+    check(plan, app, target).map_err(messages)
+}
+
+fn messages(errors: Vec<ViewRefusal>) -> String {
+    errors
+        .into_iter()
+        .map(|error| error.message)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 pub struct ViewRefusal {
@@ -284,12 +294,22 @@ impl From<local::AppleAccessError> for ViewRefusal {
     }
 }
 
-pub fn check_macos(plan: &Plan, app: &Path) -> Result<Packages, Vec<ViewRefusal>> {
-    check(plan, app, Target::Macos)
+pub fn check_macos(
+    plan: &Plan,
+    app: &Path,
+    map: Option<&contract::SourceMap>,
+) -> Result<Packages, Vec<ViewRefusal>> {
+    check_with_requests(
+        plan,
+        app,
+        Target::Macos,
+        legacy_requests(plan, Target::Macos),
+        map,
+    )
 }
 
 pub(crate) fn check(plan: &Plan, app: &Path, target: Target) -> Result<Packages, Vec<ViewRefusal>> {
-    check_with_requests(plan, app, target, legacy_requests(plan, target))
+    check_with_requests(plan, app, target, legacy_requests(plan, target), None)
 }
 
 pub(crate) fn check_with_requests(
@@ -300,6 +320,7 @@ pub(crate) fn check_with_requests(
         uses,
         hatches: reachable_hatches,
     }: LegacyRequests<'_>,
+    map: Option<&contract::SourceMap>,
 ) -> Result<Packages, Vec<ViewRefusal>> {
     let general = |message: String| vec![ViewRefusal::from(message)];
     if target == Target::Ios {
@@ -321,7 +342,7 @@ pub(crate) fn check_with_requests(
         let json = fs::read(app.join("app.json")).ok();
         let json = json.and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
         if json.as_ref().is_some_and(|j| j.get("widgets").is_some()) {
-            result.mac_widgets = crate::mac_widgets::select(app, plan)
+            result.mac_widgets = crate::mac_widgets::select_mapped(app, plan, map)
                 .map_err(general)?
                 .map(|w| Box::new(MacWidgets::Declared(w)));
         }

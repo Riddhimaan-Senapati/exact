@@ -121,10 +121,7 @@ fn mac_refuses_keychain_access_or_invalid_shapes_for_saved_values() {
     }
 }
 
-#[test]
-fn mac_static_widget_needs_no_app_intent_sources_or_metadata() {
-    let dir = tempfile::tempdir().unwrap();
-    let app = dir.path();
+fn static_widget(app: &std::path::Path) -> (Vec<String>, bool) {
     let mut json = manifest();
     json["widgets"][0]["component"] = json!("Plain");
     json["widgets"][0]
@@ -136,19 +133,25 @@ fn mac_static_widget_needs_no_app_intent_sources_or_metadata() {
     let selected = select(app, &contract::compile(APP).unwrap())
         .unwrap()
         .unwrap();
-    let (args, choices) = selected
+    assert!(!selected.app_swift().contains(".rows"));
+    selected
         .module(
             &app.join("work"),
             &app.join("Resources"),
             "SDK",
             "arm64-apple-macos14.0",
         )
-        .unwrap();
+        .unwrap()
+}
+
+#[test]
+fn mac_static_widget_needs_no_app_intent_sources_or_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let (args, choices) = static_widget(dir.path());
     assert!(!choices);
     assert!(!args.iter().any(|arg| arg.ends_with("WidgetChoices.swift")
         || arg.ends_with("WidgetRows.swift")
         || arg.ends_with(".swiftconstvalues")));
-    assert!(!selected.app_swift().contains(".rows"));
 }
 
 fn standalone_manifest() -> Value {
@@ -430,4 +433,43 @@ fn mac_restricts_the_shared_module_to_explicit_authenticated_refreshes() {
     manifest["widgets"][0]["requiresSecrets"] = json!(true);
     fs::write(app.join("app.json"), manifest.to_string()).unwrap();
     assert!(select(app, &plan).unwrap().unwrap().requires_secrets());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "compiles and renders the SwiftUI widget background"]
+fn widget_background_picture() {
+    use std::process::Command;
+    let dir = tempfile::tempdir().unwrap();
+    let (args, _) = static_widget(dir.path());
+    let work = dir.path().join("work");
+    let source = work.join("Declared.swift");
+    let declared = fs::read_to_string(&source).unwrap().replace("@main", "");
+    fs::write(
+        source,
+        format!("{declared}\nlet macWidgetGroup: String? = nil\n"),
+    )
+    .unwrap();
+    let probe = work.join("picture");
+    // ImageRenderer draws a supplied frame, so the probe never opens a Rust session.
+    let status = Command::new("xcrun")
+        .args([
+            "--sdk",
+            "macosx",
+            "swiftc",
+            "-swift-version",
+            "6",
+            "-parse-as-library",
+            "-target",
+            "arm64-apple-macos14.0",
+        ])
+        .args(args.iter().skip_while(|arg| *arg != "-I"))
+        .arg(crate::root().join("apple/widget/WidgetRefresh.swift"))
+        .arg(crate::root().join("apple/tool/tests/WidgetBackground.swift"))
+        .args(["-Xlinker", "-undefined", "-Xlinker", "dynamic_lookup", "-o"])
+        .arg(&probe)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert!(Command::new(probe).status().unwrap().success());
 }

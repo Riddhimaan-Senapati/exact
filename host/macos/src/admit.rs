@@ -870,7 +870,7 @@ fn macos_checker<'a>(
                 if is_origin && contract::Manifest::read(app_dir).map_err(general)?.maps_spotlight() {
                     return Err(general("app.spotlight needs a standalone Mac app. Remove the provider or build without collections.".into()));
                 }
-                let packages = local::check_macos(plan, app_dir).map_err(|errors| {
+                let packages = local::check_macos(plan, app_dir, map).map_err(|errors| {
                     errors
                         .into_iter()
                         .map(|e| refusal(e.message, e.node))

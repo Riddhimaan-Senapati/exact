@@ -12,6 +12,13 @@ pub use exact_js_ts_build::calls::watch_inputs;
 use exact_plan::Plan;
 use std::{fmt::Write, path::Path};
 
+pub(super) fn store_owns_all(plan: &Plan, config: &MacosAppConfig) -> bool {
+    config.store
+        && (config.store_sources.is_empty()
+            || exact_core_plan::app_source_names(plan)
+                .all(|name| config.store_sources.iter().any(|s| s == name)))
+}
+
 pub(super) fn store_package(
     dir: &Path,
     config: &MacosAppConfig,
@@ -125,6 +132,13 @@ pub(crate) fn compile_mapped(
                 "List the calls handled by store.rs in host.macos.storeSources when app.ts is present.");
             return Ok(Provider::default());
         }
+        // The store can own every app call when only the extension runs app.ts.
+        if widgets.is_some_and(|w| w.has_refresh())
+            && config.store_sources.len() == sources.len()
+            && store_owns_all(plan, config)
+        {
+            return Ok(Provider::default());
+        }
         sources = calls::partition(sources, &config.store_sources)
             .map_err(|e| format!("host.macos.storeSources {e}"))?;
     }
@@ -170,13 +184,7 @@ pub(crate) fn compile_mapped(
         sources.retain(|name| !elsewhere.contains(name));
     }
     let types = contract::typescript_exporting(signatures, None, &elsewhere)?;
-    let env = match map {
-        Some(map) => exact_js_ts_build::PublicEnv::for_app(
-            map.app_settings()?,
-            map.api_bases().keys().cloned(),
-        ),
-        None => Default::default(),
-    };
+    let env = exact_apple_tool::mac_widgets::public_env(map)?;
     let manifest = crate::build::mapped_manifest(dir, map)?;
     // The fallback bundle identifier comes from the folder name, which two apps can share.
     let app = &manifest.json;

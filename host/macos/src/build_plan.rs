@@ -120,7 +120,8 @@ pub fn record_signing_plan(
     if use_pack && config.store {
         crate::calls::store_package(app_dir, &config, use_pack).map_err(BuildError::Admission)?;
     }
-    let packages = local::macos(&plan, app_dir).map_err(BuildError::Admission)?;
+    let packages =
+        local::macos_mapped(&plan, app_dir, Some(&map)).map_err(BuildError::Admission)?;
     let unused = (&mut String::new(), &mut Vec::new());
     admit_updates(
         app_dir,
@@ -135,7 +136,7 @@ pub fn record_signing_plan(
         .map_err(BuildError::Admission)?;
     let widget_group = widgets::group(&manifest, &packages, &config.bundle_id);
     let groups = app_groups(&manifest, widget_group.as_deref());
-    if let Err(error) = check_signing(options, packages.needs_profile(), account.is_some())
+    if let Err(error) = check_signing(options, &packages, account.is_some())
         .and_then(|_| check_groups(&groups, options, &packages))
     {
         blockers.push(error.to_string());
@@ -157,11 +158,26 @@ pub fn record_signing_plan(
     Ok(None)
 }
 
+pub(super) fn check_widget_signing(
+    options: &MacosBuildOptions,
+    packages: &local::Packages,
+) -> Result<(), BuildError> {
+    if packages
+        .declared_widgets()
+        .is_some_and(|widget| widget.requires_secrets())
+        && (!options.unsigned || !options.release)
+    {
+        return Err(BuildError::GroupProfile("A widget that reads the Keychain needs two profiles. Build with --release --unsigned and sign both bundles externally.".into()));
+    }
+    Ok(())
+}
+
 pub(super) fn check_signing(
     options: &MacosBuildOptions,
-    profile: bool,
+    packages: &local::Packages,
     account: bool,
 ) -> Result<(), BuildError> {
+    check_widget_signing(options, packages)?;
     let identity = options.signing_identity.is_some();
     if options.provisioning_profile.is_some() {
         if !options.release
@@ -177,7 +193,7 @@ pub(super) fn check_signing(
         }
         return Ok(());
     }
-    if profile && (!options.unsigned || identity) {
+    if packages.needs_profile() && (!options.unsigned || identity) {
         return Err(BuildError::ExternalSigning);
     }
     if account && identity {
@@ -210,9 +226,6 @@ pub(super) fn check_groups(
     packages: &local::Packages,
 ) -> Result<(), BuildError> {
     let widgets = packages.declared_widgets();
-    if widgets.is_some_and(|w| w.requires_secrets()) && (!options.unsigned || !options.release) {
-        return Err(BuildError::GroupProfile("A widget that reads the Keychain needs two profiles. Build with --release --unsigned and sign both bundles externally.".into()));
-    }
     let Some(first) = groups.first() else {
         return Ok(());
     };
@@ -229,6 +242,9 @@ pub(super) fn check_groups(
     }
     let identity = package::identity(options.signing_identity.as_deref());
     if let Some(group) = groups.iter().find(|id| id.starts_with("group.")) {
+        if widgets.is_some_and(|w| w.saves_values()) && options.provisioning_profile.is_some() {
+            return Err(BuildError::GroupProfile(format!("Sharing saved widget values in a build with App Group {group} needs two profiles. Build with --release --unsigned and sign both bundles externally.")));
+        }
         if widgets.is_some_and(|w| w.saves_values())
             && !groups.iter().any(|id| !id.starts_with("group."))
             && (!options.unsigned || identity.is_some())
