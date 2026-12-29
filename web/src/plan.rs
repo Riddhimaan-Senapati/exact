@@ -428,6 +428,7 @@ pub(crate) struct Facts {
     /// Whether any reachable code does arithmetic (`resource::guarded`).
     pub(crate) guarded: OnceCell<bool>,
     pub(crate) finite_writes: OnceCell<Option<HashSet<crate::visit_writes::finite_writes::Site>>>,
+    pub(crate) input_reads: RefCell<HashMap<Code, Rc<crate::derive::Reads>>>,
     pub(crate) effects: Rc<RefCell<HashMap<exact_plan::Code, crate::derive::Effects>>>,
     pub(crate) app_id: Option<String>,
     pub(crate) commands: OnceCell<crate::commands::Selection>,

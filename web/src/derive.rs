@@ -9,8 +9,9 @@ use exact_plan::bytecode::{
 };
 use exact_plan::{Code, Opcode, Stdlib};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::rc::Rc;
 
-pub(crate) type Pending = std::rc::Rc<std::cell::RefCell<VecDeque<u32>>>;
+pub(crate) type Pending = Rc<std::cell::RefCell<VecDeque<u32>>>;
 
 pub(crate) fn equality() -> &'static str {
     crate::expr::Helper::Equal.source()
@@ -114,10 +115,56 @@ pub(crate) fn request_input(plan: &Plan, op: Opcode, id: u32) -> Option<String> 
     })
 }
 
+enum Input {
+    Fixed,
+    Slot(u32),
+    Derive(u32),
+}
+
+#[derive(Default)]
+pub(crate) struct Reads {
+    conditional: bool,
+    paths: Vec<(Input, String)>,
+}
+
+// Only the instructions and field paths belong to the body. The caller still
+// decides the name of a slot and whether a derive can be read eagerly.
+fn reads(plan: &Plan, code: Code) -> Rc<Reads> {
+    let mut cache = plan.facts.input_reads.borrow_mut();
+    if let Some(found) = cache.get(&code) {
+        return Rc::clone(found);
+    }
+    let mut reads = Reads::default();
+    let ops = instructions(plan.code(code))
+        .map(Result::unwrap)
+        .collect::<Vec<_>>();
+    for (at, i) in ops.iter().enumerate() {
+        let id = i.args[0] as u32;
+        let (input, value) = match i.op {
+            Opcode::JumpIfFalse | Opcode::JumpIfNone => {
+                reads.conditional = true;
+                continue;
+            }
+            Opcode::LoadSlot if plan.router.is_some_and(|r| r.0 == id) => {
+                (Input::Fixed, "nav".into())
+            }
+            Opcode::LoadSlot => (Input::Slot(id), String::new()),
+            Opcode::LoadDerive => (Input::Derive(id), String::new()),
+            op => match request_input(plan, op, id) {
+                Some(value) => (Input::Fixed, value),
+                None => continue,
+            },
+        };
+        reads.paths.push((input, projected(&ops[at + 1..], value)));
+    }
+    let reads = Rc::new(reads);
+    cache.insert(code, Rc::clone(&reads));
+    reads
+}
+
 pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<String>, String> {
     let mut inputs = BTreeSet::new();
-    let conditional = instructions(plan.code(code))
-        .any(|i| i.is_ok_and(|i| matches!(i.op, Opcode::JumpIfFalse | Opcode::JumpIfNone)));
+    let conditional = reads(plan, code).conditional;
     // Keep instruction adjacency while traversing conditional derives. Pulling
     // one here could evaluate an untaken branch and change its refusal boundary.
     let mut pending = vec![code];
@@ -126,21 +173,20 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
         if !seen.insert((code.offset, code.len)) {
             continue;
         }
-        let ops = instructions(plan.code(code))
-            .map(Result::unwrap)
-            .collect::<Vec<_>>();
-        for (at, i) in ops.iter().enumerate() {
-            let id = i.args[0] as u32;
-            let value = match i.op {
-                Opcode::LoadSlot if plan.router.is_some_and(|r| r.0 == id) => "nav".into(),
-                Opcode::LoadSlot => scope.slot(
+        for (input, path) in &reads(plan, code).paths {
+            let mut value = match *input {
+                Input::Fixed => {
+                    inputs.insert(path.clone());
+                    continue;
+                }
+                Input::Slot(id) => scope.slot(
                     plan,
                     id,
                     slots(plan)
                         .binary_search(&id)
                         .map_err(|_| crate::bindings::missing::why(plan, id, code))?,
                 ),
-                Opcode::LoadDerive
+                Input::Derive(id)
                     if scope
                         .component_def
                         .is_some_and(|(_, start, len, _)| id >= start && id < start + len) =>
@@ -148,7 +194,7 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
                     let (_, start, _, _) = scope.component_def.unwrap();
                     format!("$p[{}]", id - start)
                 }
-                Opcode::LoadDerive
+                Input::Derive(id)
                     if !conditional
                         && page_derive(plan, id as usize).is_none()
                         && !lazy_input(plan, id)
@@ -156,19 +202,16 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
                 {
                     call(plan, id, scope)?
                 }
-                Opcode::LoadDerive => {
+                Input::Derive(id) => {
                     let body = plan.derives[id as usize].body;
                     if effects(plan, body).nonliteral {
                         pending.push(body);
                     }
                     continue;
                 }
-                op => match request_input(plan, op, id) {
-                    Some(value) => value,
-                    None => continue,
-                },
             };
-            inputs.insert(projected(&ops[at + 1..], value));
+            value.push_str(path);
+            inputs.insert(value);
         }
     }
     // A lexical frame is an explicit input, including a row and its index.

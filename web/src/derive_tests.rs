@@ -136,6 +136,13 @@ fn a_cached_derive_reads_a_visit_draft_once() {
         .replace("value=draft", "value=echo");
     let compiled = contract::compile(&source).unwrap();
     let plan = Plan::new(&compiled);
+    let body = plan.derives[0].body;
+    let original = reads(&plan, body);
+    let mut visit = Scope::default();
+    visit.visit = Some("current");
+    let paths = inputs(&plan, body, &visit).unwrap();
+    assert!(paths.iter().any(|p| p.starts_with("visitSlot(")));
+    assert!(Rc::ptr_eq(&original, &reads(&plan, body)));
     define(&plan, 0).unwrap();
     assert_eq!(prelude(&plan).matches("routeLocal(").count(), 1);
 }
