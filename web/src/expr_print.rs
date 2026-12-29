@@ -581,6 +581,19 @@ fn counted_list_call(plan: &Plan, f: Stdlib, args: &[Entry], page: bool) -> Chec
     Ok(value)
 }
 
+// Only a complete literal can be erased. A checked list or a word produced by
+// a call must still run, even when the value of that call is known.
+fn literal_membership(args: &[Entry]) -> Option<(bool, usize)> {
+    let word = args[1].value.as_ref()?.as_str()?;
+    let list = &args[0].js;
+    if !list.starts_with("[\"") || args[1].js != quote(word) {
+        return None;
+    }
+    let words: Vec<String> = serde_json::from_str(list).ok()?;
+    let hit = words.iter().position(|v| v == word);
+    Some((hit.is_some(), hit.map_or(words.len(), |i| i + 1)))
+}
+
 /// A standard call, folded where its arguments are constant, else printed by its disposition.
 /// With a `budget`, a call on a list counts its steps; the flag is that of [`list_budget`].
 pub(super) fn call(
@@ -594,6 +607,15 @@ pub(super) fn call(
 ) -> Checked<Entry> {
     let f = Stdlib::from_wire(id as u8).ok_or("resource standard function")?;
     let args = stack.split_off(stack.len().checked_sub(f.arity()).ok_or("call arguments")?);
+    if f == Stdlib::Includes && !plan.facts.development {
+        if let Some((found, steps)) = literal_membership(&args) {
+            if budget.is_some() {
+                *traps = true;
+                return Ok(entry(format!("($step({steps}),{found})"), true));
+            }
+            return Ok(known(Value::Bool(found)).unwrap());
+        }
+    }
     if let Some(page) = budget.filter(|_| stdlib_list_stepped(f)) {
         *traps = true;
         return counted_list_call(plan, f, &args, page);
