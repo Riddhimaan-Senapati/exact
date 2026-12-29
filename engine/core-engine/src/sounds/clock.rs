@@ -1,4 +1,8 @@
+use super::segment::Segment;
 use std::collections::VecDeque;
+
+pub const HOLD: f64 = 50.;
+pub const TICKS_PER_SECOND: f64 = 1000.;
 
 /// Tick stamps the tempo window holds (two beats).
 pub const WINDOW: usize = 48;
@@ -76,6 +80,7 @@ impl Follow {
     }
 
     /// Tick stamps in the window.
+    #[cfg(test)]
     pub fn window(&self) -> usize {
         self.stamps.len()
     }
@@ -86,6 +91,7 @@ impl Follow {
     }
 
     /// The beat the ticks counted since Start reached (`from` before one).
+    #[cfg(test)]
     pub fn position(&self) -> f64 {
         if self.next > 0.0 {
             self.base + (self.next - 1.0) / 24.0

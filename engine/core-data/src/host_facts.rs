@@ -168,6 +168,8 @@ impl PartialEq for FrameCounts {
 #[derive(Clone, Debug, PartialEq)]
 pub struct HostFacts {
     #[cfg(not(any(exact_core_product, exact_core_no_std)))]
+    pub midi: Option<Box<MidiPorts>>,
+    #[cfg(not(any(exact_core_product, exact_core_no_std)))]
     pub transport: Transport,
     pub epoch_at_zero: f64,
     pub utc_offset: f64,
@@ -199,6 +201,8 @@ impl Default for HostFacts {
     fn default() -> Self {
         Self {
             #[cfg(not(any(exact_core_product, exact_core_no_std)))]
+            midi: None,
+            #[cfg(not(any(exact_core_product, exact_core_no_std)))]
             transport: Transport::default(),
             epoch_at_zero: 0.0,
             utc_offset: 0.0,
@@ -229,11 +233,22 @@ pub type Project = fn(&Plan, &ResourcesRow, &HostFacts) -> Option<Value>;
 #[cfg(not(any(exact_core_product, exact_core_no_std)))]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Transport {
+    pub external: bool,
+    pub waiting: bool,
+    pub clock_stopped: bool,
     pub playing: bool,
     pub counting: bool,
     pub bpm: f64,
     pub anchor_at: f64,
     pub anchor_beat: f64,
+}
+
+#[cfg(not(any(exact_core_product, exact_core_no_std)))]
+#[derive(Clone, Debug, PartialEq)]
+pub struct MidiPorts {
+    pub access: &'static str,
+    pub inputs: Vec<(String, bool)>,
+    pub outputs: Vec<(String, bool)>,
 }
 
 #[cfg(not(any(exact_core_product, exact_core_no_std)))]
@@ -259,19 +274,23 @@ pub fn silent(plan: &Plan, row: &ResourcesRow, facts: &HostFacts) -> Option<Valu
     match plan.str(row.source) {
         "exactTransport" => project_record::<6>(plan, row.ty, |name, _| {
             Some(match name {
-                "state" => Value::str(if !t.playing {
+                "state" => Value::str(if t.waiting {
+                    "waiting"
+                } else if !t.playing {
                     "stopped"
                 } else if t.counting {
                     "countin"
                 } else {
                     "playing"
                 }),
-                "reason" => Value::str(if !t.playing && t.bpm != 0. {
+                "reason" => Value::str(if t.clock_stopped {
+                    "clock"
+                } else if !t.waiting && !t.playing && t.bpm != 0. {
                     "gate"
                 } else {
                     ""
                 }),
-                "clock" => Value::str("internal"),
+                "clock" => Value::str(if t.external { "midi" } else { "internal" }),
                 "bpm" => Value::Number(t.bpm),
                 "anchorAt" => Value::Number(t.anchor_at),
                 "anchorBeat" => Value::Number(t.anchor_beat),
@@ -279,8 +298,40 @@ pub fn silent(plan: &Plan, row: &ResourcesRow, facts: &HostFacts) -> Option<Valu
             })
         }),
         "exactMIDI" => project_record::<3>(plan, row.ty, |name, ty| match name {
-            "state" => Some(Value::str("unavailable")),
-            "inputs" | "outputs" if plan.type_(ty).kind == TypeKind::List => zero(plan, ty),
+            "state" => Some(Value::str(
+                facts.midi.as_ref().map_or("unavailable", |m| m.access),
+            )),
+            "inputs" | "outputs" if plan.type_(ty).kind == TypeKind::List => {
+                let item = plan.type_(ty).elem?;
+                let Some(m) = facts.midi.as_ref().filter(|m| m.access == "granted") else {
+                    return zero(plan, ty);
+                };
+                let ports = if name == "inputs" {
+                    &m.inputs
+                } else {
+                    &m.outputs
+                };
+                let values = ports
+                    .iter()
+                    .map(|(id, connected)| {
+                        project_record::<4>(plan, item, |key, _| {
+                            Some(Value::str(match key {
+                                "id" | "name" => id.as_str(),
+                                "manufacturer" => "",
+                                "state" => {
+                                    if *connected {
+                                        "connected"
+                                    } else {
+                                        "disconnected"
+                                    }
+                                }
+                                _ => return None,
+                            }))
+                        })
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                Some(Value::list(values))
+            }
             _ => None,
         }),
         source => match plan

@@ -346,7 +346,7 @@ impl DevState {
 
     pub(super) fn opened(&mut self) {
         if let Some(recorder) = self.transport.as_mut() {
-            **recorder = Default::default();
+            **recorder = transport::Recorder::new(recorder.voices.midi.is_some());
         }
         self.focused = None;
         if let Some(autofocus) = self.autofocus.as_mut() {
@@ -729,7 +729,7 @@ impl CoreEngine {
         }
         let mut dev = app.dev.clone();
         dev.authored = test;
-        dev.transport = silent.then(Box::default);
+        dev.transport = silent.then(|| transport::Recorder::open(app, test));
         dev.unlaid = unlaid;
         if test {
             if views::packages(plan).next().is_some() {

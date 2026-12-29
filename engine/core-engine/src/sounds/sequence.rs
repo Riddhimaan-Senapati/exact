@@ -30,6 +30,8 @@ struct Pattern {
 
 #[derive(Clone, PartialEq)]
 struct Step {
+    #[cfg(exact_engine_development)]
+    note: Option<midi::Note>,
     impact: Option<&'static str>,
     beat: f64,
     src: String,
@@ -74,20 +76,23 @@ impl Pattern {
         plan: &Plan,
         [tracks, bpm, start, intro]: &[Value; 4],
         record_impacts: bool,
+        #[cfg(exact_engine_development)] ports: Option<&midi::Midi>,
     ) -> Result<Self, Failure> {
         let bpm = number(bpm)?;
         let start = number(start)?;
         if !(30. ..=300.).contains(&bpm) || !(-4. ..=0.).contains(&start) {
             return Err("Unsupported sequence tempo or count-in");
         }
-        let read = |span: f64, steps: &Value| -> Result<Vec<Step>, Failure> {
+        let read = |span: f64, steps: &Value, _output: &str| -> Result<Vec<Step>, Failure> {
             let steps = list(steps)?;
             if steps.len() > 128 {
                 return Err("Too many sequence steps");
             }
             let mut result = Vec::with_capacity(steps.len());
             for step in steps {
-                let [beat, src, gain, group, _, _, _, _, haptic] = fields(step)? else {
+                let [beat, src, gain, group, _key, _velocity, _channel, _duration, haptic] =
+                    fields(step)?
+                else {
                     return Err("Unsupported sequence step");
                 };
                 let beat = number(beat)?;
@@ -110,6 +115,29 @@ impl Pattern {
                     return Err("Undeclared sound");
                 }
                 result.push(Step {
+                    #[cfg(exact_engine_development)]
+                    note: if !_output.is_empty() && number(_key)? != -1. {
+                        let byte = |v: &Value, low: f64, high: f64| {
+                            let n = number(v)?;
+                            if n.fract() != 0. || n < low || n > high {
+                                return Err("Invalid MIDI note");
+                            }
+                            Ok(n as u8)
+                        };
+                        let beats = number(_duration)?;
+                        if beats <= 0. {
+                            return Err("Invalid MIDI note length");
+                        }
+                        Some(midi::Note {
+                            output: _output.into(),
+                            key: byte(_key, 0., 127.)?,
+                            velocity: byte(_velocity, 1., 127.)?,
+                            channel: byte(_channel, 0., 15.)?,
+                            beats,
+                        })
+                    } else {
+                        None
+                    },
                     impact,
                     beat,
                     src: src.to_owned(),
@@ -119,7 +147,7 @@ impl Pattern {
             Ok(result)
         };
         let intro = if start < 0. {
-            read(-start, intro)?
+            read(-start, intro, "")?
         } else {
             Vec::new()
         };
@@ -133,14 +161,19 @@ impl Pattern {
                 return Err("Invalid sequence track");
             };
             let length = number(beats)?;
+            let output = output.as_str().ok_or("Invalid sequence output")?;
+            #[cfg(exact_engine_development)]
+            let available = ports.is_some_and(|m| m.output(output));
+            #[cfg(not(exact_engine_development))]
+            let available = false;
             if length < 0.25
                 || number(loops)? != 0.
                 || number(offset)? != 0.
-                || output.as_str() != Some("")
+                || (!output.is_empty() && !available)
             {
                 return Err("Unsupported sequence track");
             }
-            tracks.push((length, read(length, steps)?));
+            tracks.push((length, read(length, steps, output)?));
         }
         Ok(Self {
             bpm,
@@ -194,6 +227,9 @@ impl Playing {
 impl Voices {
     #[cfg(exact_engine_development)]
     pub(crate) fn position(&self, now: f64) -> Option<exact_core_plan::host_facts::Transport> {
+        if let Some(position) = self.midi.as_ref().and_then(|m| m.position(now)) {
+            return Some(position);
+        }
         let Transport::Playing(t) = self.transport.as_ref()? else {
             return None;
         };
@@ -204,6 +240,7 @@ impl Voices {
             bpm: anchor.bpm,
             anchor_at: anchor.at,
             anchor_beat: anchor.beat,
+            ..Default::default()
         })
     }
 
@@ -218,6 +255,10 @@ impl Voices {
 
     /// When the next [`CoreEngine::take_sounds`] is due, ms on the session clock.
     pub fn next_sequence_wake(&self) -> Option<f64> {
+        #[cfg(exact_engine_development)]
+        if self.midi.as_ref().is_some_and(|m| m.follow.is_some()) {
+            return None;
+        }
         match &self.transport {
             Some(Transport::Playing(t)) => Some(t.until - REFILL),
             _ => None,
@@ -225,6 +266,10 @@ impl Voices {
     }
 
     fn retract(&mut self, now: f64, stop: bool, ops: &mut Vec<Op>) {
+        #[cfg(exact_engine_development)]
+        if let Some(m) = self.midi.as_mut() {
+            m.retract(now, stop)
+        }
         self.voices.retain(|voice| {
             if voice.beat.is_none() || (!stop && voice.start <= now) {
                 return true;
@@ -281,7 +326,27 @@ impl Voices {
         let impacts = self.impacts.is_some();
         #[cfg(not(exact_engine_development))]
         let impacts = false;
-        let pattern = Pattern::read(plan, &inputs, impacts)?;
+        let pattern = Pattern::read(
+            plan,
+            &inputs,
+            impacts,
+            #[cfg(exact_engine_development)]
+            self.midi.as_deref(),
+        )?;
+        #[cfg(exact_engine_development)]
+        let followed = self.midi.as_mut().and_then(|m| {
+            Some((
+                m.follow.as_ref()?.seen?,
+                m.horizon,
+                std::mem::take(&mut m.restart),
+            ))
+        });
+        #[cfg(not(exact_engine_development))]
+        let followed: Option<(Segment, f64, bool)> = None;
+        if followed.is_some_and(|(_, _, restart)| restart) {
+            self.retract(now, true, ops);
+            self.transport = None;
+        }
         let bpm = pattern.bpm;
         let mut edit = None;
         let mut playing = match self.transport.take() {
@@ -313,8 +378,25 @@ impl Voices {
                 until: now,
             }),
         };
-        if now >= playing.until - REFILL {
-            let end = now + LOOKAHEAD;
+        let mut end = now + LOOKAHEAD;
+        if let Some((anchor, horizon, restart)) = followed {
+            end = horizon;
+            if restart {
+                playing.anchor = anchor;
+                playing.until = now;
+            } else {
+                let drift = |at| (playing.anchor.time(anchor.beat_at(at)) - at).abs();
+                #[cfg(exact_engine_development)]
+                if drift(now + clock::HOLD).max(drift(end)) > clock::DRIFT {
+                    self.retract(now + clock::HOLD, false, ops);
+                    playing.until = playing.until.min(now + clock::HOLD);
+                    playing.anchor = anchor;
+                }
+                #[cfg(not(exact_engine_development))]
+                let _ = drift;
+            }
+        }
+        if playing.until < end && (followed.is_some() || now >= playing.until - REFILL) {
             let from = playing.until.max(now - REFILL);
             let edited = edit.is_some();
             let hits = playing.hits(from, end, edit)?;
@@ -323,6 +405,10 @@ impl Voices {
             }
             if edited {
                 self.retract(now, false, ops);
+            }
+            #[cfg(exact_engine_development)]
+            if let Some(m) = self.midi.as_mut() {
+                m.ticks(playing.anchor, end, now, edited)?;
             }
             for (at, beat, step) in hits {
                 let args = [
@@ -335,6 +421,10 @@ impl Voices {
                 if self.next != prior {
                     let voice = self.voices.last_mut().unwrap();
                     voice.beat = Some(beat);
+                    #[cfg(exact_engine_development)]
+                    if let (Some(m), Some(note)) = (&mut self.midi, &step.note) {
+                        m.note(note, voice.id, voice.start, playing.anchor.bpm)?;
+                    }
                     #[cfg(exact_engine_development)]
                     if let (Some(impacts), Some(impact)) = (&mut self.impacts, step.impact) {
                         impacts.push((voice.id, impact));
