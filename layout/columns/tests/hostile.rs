@@ -643,6 +643,51 @@ fn size_containment_keeps_only_the_outer_edges_on_each_piece() {
 }
 
 #[test]
+fn size_containment_keeps_the_margin_after_a_forced_break_with_the_end_padding() {
+    for (margin, nested, expected) in [
+        (20., false, 69),
+        (20., true, 77),
+        (-9., false, 40),
+        (-9., true, 48),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+        let mut wrapper = block(None);
+        wrapper.padding[0] = LengthValue::Px(9.);
+        wrapper.padding[2] = LengthValue::Px(13.);
+        let parent = tree.insert(Some(root), wrapper);
+        let mut first = block(Some(10.));
+        first.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(parent), first);
+        let mut next = block(None);
+        next.margin[0] = LengthValue::Px(margin);
+        if nested {
+            next.padding[0] = LengthValue::Px(3.);
+            next.padding[2] = LengthValue::Px(5.);
+            let inner = tree.insert(Some(parent), next);
+            let mut child = block(Some(36.));
+            child.size_containment_mut();
+            tree.insert(Some(inner), child);
+        } else {
+            next.size[1] = LengthValue::Px(36.);
+            next.size_containment_mut();
+            tree.insert(Some(parent), next);
+        }
+        let releases = LayoutReleases::default();
+        let mut job = releases.job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let row = job.arena().get(id);
+        assert_eq!(row.size.height.raw(), expected * 64, "{margin} {nested}");
+        assert_eq!(row.children.len(), 2);
+        let second = job.arena().get(row.children.get(1).unwrap().fragment);
+        assert_eq!(
+            second.children.get(0).unwrap().offset.y.to_f64(),
+            f64::from(margin)
+        );
+    }
+}
+
+#[test]
 fn size_containment_counts_the_part_below_the_column_start() {
     for (padding, margin, height, child_margin, expected) in [
         ([0., 22.], 10., 17., [-12., 11.], 48),

@@ -483,6 +483,9 @@ impl<'a, 'b> Cutter<'a, 'b> {
                     );
                 }
             }
+            let enclosing = attached.filter(|_| !float);
+            let keeps_edges = enclosing.is_some() && style.size_containment().is_some();
+            let mut forced_start = Z;
             if let Some((id, fit, holds_content)) = previous {
                 let before = edge_break(ctx, id, 1);
                 let after = if float {
@@ -504,15 +507,16 @@ impl<'a, 'b> Cutter<'a, 'b> {
                     forced: false,
                 };
                 if forced {
-                    // A forced break keeps the following margin (a negative one
-                    // is not kept above the column top); the box
-                    // can still move on past it, truncating it.
+                    // A forced break keeps the following margin. The next
+                    // box can still move past it, truncating it.
                     let kept = following_margin(ctx, c.fragment, margin.top)?;
-                    if monolithic(ctx.tree, child.node) {
+                    let pos = (child_top - kept).max(fit);
+                    forced_start = child_top - pos;
+                    if !keeps_edges && monolithic(ctx.tree, child.node) {
                         self.tallest = self.tallest.max(kept + child.size.height);
                     }
                     let candidate = Candidate {
-                        pos: (child_top - kept).max(fit),
+                        pos,
                         fit,
                         appeal: PERFECT,
                         forced,
@@ -602,19 +606,21 @@ impl<'a, 'b> Cutter<'a, 'b> {
             }
             // Slicing keeps the enclosing block's edges with its first and last
             // pieces (CSS Fragmentation 3 §5.4).
-            let kept = attached.filter(|_| !float).map(|[before, after]| {
+            let kept = enclosing.map(|[before, after]| {
                 let first =
                     previous.is_none() && (frag.node != ctx.node || self.segment.start == 0);
-                let lead = if first { before + c.offset.y } else { Z };
+                let lead = if first {
+                    before + c.offset.y
+                } else {
+                    forced_start
+                };
                 let trail = last
                     .filter(|(id, _)| *id == c.fragment)
                     .map_or(Z, |(_, space)| space + after);
                 [lead, trail]
             });
             if parallel || monolithic(ctx.tree, child.node) {
-                let [lead, trail] = kept
-                    .filter(|_| style.size_containment().is_some())
-                    .unwrap_or([Z; 2]);
+                let [lead, trail] = kept.filter(|_| keeps_edges).unwrap_or([Z; 2]);
                 // When the enclosing block fits in the child's height, the
                 // child can overflow it. A negative margin still lifts the
                 // child above the column start.
