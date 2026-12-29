@@ -12,10 +12,16 @@ function writeTextarea(n,value){
     b=Math.max(b,end)-end+to;
     a=a<end?b:a-end+to
   }
-  // A new character can span an end of the selection. Put the caret after it.
-  if(Intl.Segmenter)for(const p of [a,b]){
-    const c=new Intl.Segmenter().segment(value).containing(p);
-    if(c?.index<p)a=b=c.index+c.segment.length
+  if(Intl.Segmenter){
+    const chars=new Intl.Segmenter().segment(value);
+    for(const p of [a,b]){
+      const c=chars.containing(p);
+      if(c?.index<p){
+        // If the edit extends the previous character, skip the rest of the replacement too.
+        const last=p===i&&to>p?chars.containing(to-1):c;
+        a=b=last.index+last.segment.length
+      }
+    }
   }
 /*atoms{*/  if(n._styled)return n._styled.rewrite(value,a,b);
 /*}else{*//*}atoms*/  n.setRangeText(value.slice(i,to),i,end);
