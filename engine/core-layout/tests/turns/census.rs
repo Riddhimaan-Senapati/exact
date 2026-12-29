@@ -265,6 +265,7 @@ const PLACES: &[(&str, Place, &[&str])] = &[
         "LayoutDriver",
         Read,
         &[
+            "mounted_style",
             "view_regions",
             "scroll_padding",
             "scroll_gutters",

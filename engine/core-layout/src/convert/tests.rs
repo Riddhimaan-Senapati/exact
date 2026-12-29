@@ -66,7 +66,7 @@ fn offset_edits_keep_the_solver_style_and_rollback() {
 }
 
 #[test]
-fn a_changed_box_keeps_one_computed_style_across_rollback() {
+fn a_box_keeps_one_computed_style_from_mount_through_rollback() {
     use exact_core::{
         layout_seam::Constraints,
         style_ir::{StyleOperand, StyleSite},
@@ -78,15 +78,13 @@ fn a_changed_box_keeps_one_computed_style_across_rollback() {
     let length = |n| Some(StyleOperand::Value(StyleValue::Length(n * 64)));
     let id = session
         .turn(|turn| {
-            let id = turn.layout_node(
+            turn.layout_node(
                 "",
                 None,
                 LayoutKind::Container,
                 Constraints::new(6400, 6400),
                 StyleSite::default(),
-            )?;
-            turn.set_style_value(id, StylePropId::HEIGHT, length(29))?;
-            Ok(id)
+            )
         })
         .unwrap();
     let retained = |s: &CoreSession| {
@@ -99,7 +97,12 @@ fn a_changed_box_keeps_one_computed_style_across_rollback() {
         ));
         style.clone()
     };
+    let initial = retained(&session);
+    session
+        .turn(|turn| turn.set_style_value(id, StylePropId::HEIGHT, length(29)))
+        .unwrap();
     let original = retained(&session);
+    assert_ne!(initial.height, original.height);
     session.limits().committed_effects = 0;
     let refused = session.turn(|turn| {
         turn.propose_effect(99)?;

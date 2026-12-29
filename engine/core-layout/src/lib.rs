@@ -728,10 +728,11 @@ impl CoreLayoutDriver {
         // Absolute rows often differ only in the top inset near the end of the style.
         let same = |(k, computed, _): &(LayoutKind, Rc<ComputedStyle>, _)| {
             *k == kind
-                && style_candidate(computed, style)
-                && computed.padding[0] == style.padding[0]
-                && computed.font_size == style.font_size
-                && **computed == *style
+                && (core::ptr::eq(computed.as_ref(), style)
+                    || style_candidate(computed, style)
+                        && computed.padding[0] == style.padding[0]
+                        && computed.font_size == style.font_size
+                        && **computed == *style)
         };
         let hit = self.styled.iter().rposition(same);
         if let Some(at) = hit.filter(|&at| self.styled.len() - at <= KEPT_STYLES) {
@@ -828,6 +829,12 @@ impl LayoutDriver for CoreLayoutDriver {
 
     fn rollback(&mut self) -> Option<u64> {
         self.rollback_step(&mut Budget::new(1))
+    }
+
+    fn mounted_style(&self, id: SlotId) -> Option<Rc<ComputedStyle>> {
+        self.nodes
+            .find(&slot_key(id))
+            .map(|node| node.style.clone())
     }
 
     fn mount(

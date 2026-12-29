@@ -513,6 +513,11 @@ pub trait LayoutDriver: core::any::Any {
         root_space: Option<Constraints>,
     ) -> Result<bool, CoreFault>;
 
+    /// Lend the style the driver already holds for a completed mount.
+    fn mounted_style(&self, _id: SlotId) -> Option<alloc::rc::Rc<ComputedStyle>> {
+        None
+    }
+
     /// One bounded part of the unmount; whether it is complete. Until it is, the
     /// caller makes this call again and no other.
     fn unmount(&mut self, id: SlotId) -> Result<bool, CoreFault>;

@@ -818,11 +818,19 @@ impl LayoutSeam {
             .then(|| self.scan_style(|h| h.memo == Some(mount_key)))
             .flatten()
             .or(ready);
+        let mount = |d: &mut dyn LayoutDriver, style: &ComputedStyle| {
+            let root_space = parent.is_none().then_some(space);
+            while !d.mount(id, parent, kind, style, text_str, root_space)? {}
+            Ok::<_, CoreFault>(())
+        };
         let (style, named, inherits) = if let Some(hit) = memo_hit {
             let (named, inherits) = {
                 let style = hit.get();
                 if let Some(insets) = &mut self.insets {
                     insets.mark(id, None, Some(&style), j)?;
+                }
+                if let Some(d) = driver.as_deref_mut() {
+                    mount(d, &style)?;
                 }
                 (style.named, style.inherits)
             };
@@ -867,14 +875,15 @@ impl LayoutSeam {
             if let Some(insets) = &mut self.insets {
                 insets.mark(id, None, Some(&style), j)?;
             }
-            let style = self.shared(style, cacheable, None, j)?;
+            let retained = if let Some(d) = driver.as_deref_mut() {
+                mount(d, &style)?;
+                d.mounted_style(id)
+            } else {
+                None
+            };
+            let style = self.shared(style, cacheable, retained, j)?;
             (style, named, inherits)
         };
-        let root_space = parent.is_none().then_some(space);
-        if let Some(d) = driver.as_mut() {
-            let style = style.get();
-            while !d.mount(id, parent, kind, &style, text_str, root_space)? {}
-        }
         self.log(id, j)?;
         self.depends(id, false, named, j)?;
         let row = LayoutRow {
