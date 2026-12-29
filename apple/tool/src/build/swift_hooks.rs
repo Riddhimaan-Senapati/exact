@@ -572,6 +572,7 @@ pub(super) struct SwiftHooks {
     pub chrome_readouts: bool,
     pub chrome_prominence: bool,
     pub header_default: bool,
+    pub bar_groups: bool,
     pub bar_placement: bool,
     pub bar_priority: bool,
     pub bar_axis: bool,
@@ -726,7 +727,7 @@ pub(super) fn launch_hooks(
         out += "@inline(__always) func readLaunchAudit(_ view: SessionView) {}\n";
     }
     if !transport {
-        out += r#"@inline(__always) func prepareAppTransport(_ screen: ScreenController) {}
+        out += r#"@inline(__always) func prepareAppTransport(_ screen: ScreenController, restartingAt: String? = nil) {}
 @inline(__always) func installAppTransport(_ screen: ScreenController, _ view: SessionView) {}
 @inline(__always) func pumpAppTransport(_ view: SessionView) {}
 "#;
