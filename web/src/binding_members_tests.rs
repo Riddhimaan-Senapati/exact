@@ -1,6 +1,34 @@
 use super::*;
 
 #[test]
+fn a_visible_region_refreshes_only_the_inputs_its_members_still_share() {
+    let compiled =
+        contract::compile(include_str!("../../apps/web-fixture/tabs/app.contract")).unwrap();
+    let plan = Plan::new(&compiled);
+    let cache = cache_runtime(&plan, true, false, true, true);
+    let scopes = scope_runtime(&plan, "", None);
+    let checks = r#"
+const assert = require('node:assert/strict');
+let reads = 0, walks = 0;
+const show = (rows, visible = true) => region(0, '', visible, () => [rows], () => rows,
+  () => { walks++; return rows.length === 1 ? ['p|[1]'] : ['p|[1]', 'p|[2]']; });
+const first = show([1]), copy = [1];
+Object.defineProperty(copy, 0, { get() { reads++; return 1; } });
+assert.equal(show(copy), first);
+assert.equal(show(copy), first);
+assert.equal(show(copy, false), first);
+assert.equal(reads, 1);
+// A covered addition changes membership without changing the last visible rows.
+show([1, 2], false);
+assert.equal(show(copy), first);
+show(copy, false);
+assert.equal(walks, 3);
+assert.deepEqual(show([3]), [3]);
+"#;
+    crate::tests::run_js(&format!("{EQUALITY}{cache}{scopes}{checks}"));
+}
+
+#[test]
 fn covered_rows_without_locals_share_one_set_of_removed_paths() {
     let compiled = contract::compile(include_str!(
         "../../apps/web-fixture/navigation-shell/app.contract"
