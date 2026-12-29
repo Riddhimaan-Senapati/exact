@@ -7,6 +7,8 @@ use std::{cell::Cell, collections::BTreeMap};
 thread_local! {
     /// Whether this test's builds print every call in place.
     pub(super) static IN_PLACE: Cell<bool> = const { Cell::new(false) };
+    /// Trial lowerings needed to decide which route builders to share.
+    pub(super) static PROBES: Cell<usize> = const { Cell::new(0) };
 }
 
 fn in_place(source: &str) -> Result<String, String> {
@@ -768,4 +770,35 @@ fn a_colour_page_prints_each_long_function_once() {
         .collect();
     let (before, after) = sizes[2];
     assert!(after * 3 <= before * 2, "{after} of {before} bytes");
+}
+
+#[test]
+fn route_actions_stop_probing_after_the_builder_is_shared() {
+    let mut actions = String::new();
+    let mut controls = String::new();
+    for i in 0..12 {
+        actions.push_str(&format!(
+            "  action see{i}:\n    nav = push(nav, address(id + \"{i}\", id + `${{n}}`))\n"
+        ));
+        controls.push_str(&format!("      button \"Photo {i}\" press=see{i}\n"));
+    }
+    let source = format!(
+        r#"{ITEM_ROUTES}
+fn address(id: string, label: string) -> string = path("item", id + label)
+component App:
+  state id = "a"
+  state n = 1
+  action next:
+    n = n + 1
+    id = id + "q"
+{actions}  view:
+    column:
+      text top(nav).url
+      button "Next" press=next
+{controls}"#
+    );
+    PROBES.set(0);
+    let html = build(&source).unwrap();
+    assert_eq!(shared(&html).len(), 1);
+    assert!(PROBES.get() < 12, "{} probes for 12 actions", PROBES.get());
 }

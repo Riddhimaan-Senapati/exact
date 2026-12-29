@@ -229,12 +229,24 @@ fn live(plan: &Plan, code: Code) -> bool {
 
 /// An interpolated segment can keep a call inline. Count only the calls that
 /// survive in the probe, where each function's number is its body index.
-fn count_calls(plan: &Plan, probe: &Plan, code: Code, calls: &[Call], prints: &mut [usize]) {
+fn count_calls(
+    plan: &Plan,
+    probe: &Plan,
+    code: Code,
+    calls: &[Call],
+    prints: &mut [usize],
+    pays: &impl Fn(usize, usize) -> bool,
+) {
     let outer = calls.iter().filter(|call| call.outer);
     let mut uses = HashMap::new();
     let mut interpolates = false;
     let mut depth = 0;
-    if outer.clone().any(|call| call.encodes_segment) {
+    // Once a body pays for itself, more copies cannot reverse that choice.
+    // Its inner calls will be counted once, regardless of the remaining uses.
+    if outer
+        .clone()
+        .any(|call| call.encodes_segment && !pays(call.body, prints[call.body]))
+    {
         crate::active::visit(plan, vec![code], |ops, _| {
             interpolates |= calls_stdlib(ops, Stdlib::ToString);
             for i in ops {
@@ -248,6 +260,8 @@ fn count_calls(plan: &Plan, probe: &Plan, code: Code, calls: &[Call], prints: &m
         });
     }
     if interpolates {
+        #[cfg(test)]
+        super::shared_fn_tests::PROBES.set(super::shared_fn_tests::PROBES.get() + 1);
         // The probe needs names for row and match bindings, but prints none of them.
         let scope = Scope {
             shares_fns: true,
@@ -291,29 +305,45 @@ fn selected<'a>(plan: &'a Plan) -> &'a [Option<usize>] {
         let ordered = crate::resource::transactional(plan);
         let _ = probe.facts.transactional.set(ordered);
         probe.facts.derive_cache.set(plan.facts.derive_cache.get());
+        let lengths = vec![std::cell::OnceCell::new(); bodies.all.len()];
+        let pays = |id: usize, uses: usize| {
+            if uses < 2 {
+                return false;
+            }
+            let body = &bodies.all[id];
+            let length = *lengths[id].get_or_init(|| {
+                function(&probe, bodies, id, ordered, ListWork::None)
+                    .map_or(0, |(_, f)| f.definition.len())
+            });
+            let call = "f00(),".len() + 2 * body.params.len();
+            let wrapper = "const f00=()=>;".len() + 2 * body.params.len();
+            (uses - 1) * length.saturating_sub(wrapper) > wrapper + uses * call
+        };
+        // Short expressions can settle a route builder before a long action needs a probe.
+        let mut actions = Vec::new();
         for &code in &crate::active::reached(plan).codes {
             let Some(calls) = bodies.calls.get(plan.code(code)) else {
                 continue;
             };
-            if !calls.is_empty() && live(plan, code) {
-                count_calls(plan, &probe, code, calls, &mut prints);
+            if calls.is_empty() || !live(plan, code) {
+                continue;
             }
+            if plan.is_action_body(code) && calls.iter().any(|call| call.encodes_segment) {
+                actions.push((code, calls));
+            } else {
+                count_calls(plan, &probe, code, calls, &mut prints, &pays);
+            }
+        }
+        for (code, calls) in actions {
+            count_calls(plan, &probe, code, calls, &mut prints, &pays);
         }
         let mut selected = vec![None; prints.len()];
         let mut count = 0;
         for (id, body) in bodies.all.iter().enumerate().rev() {
             let uses = prints[id];
-            if uses > 1 {
-                let length = function(&probe, bodies, id, ordered, ListWork::None)
-                    .map_or(0, |(name, _)| {
-                        probe.facts.printed_fns.borrow()[&name].definition.len()
-                    });
-                let call = "f00(),".len() + 2 * body.params.len();
-                let wrapper = "const f00=()=>;".len() + 2 * body.params.len();
-                if (uses - 1) * length.saturating_sub(wrapper) > wrapper + uses * call {
-                    selected[id] = Some(count);
-                    count += 1;
-                }
+            if pays(id, uses) {
+                selected[id] = Some(count);
+                count += 1;
             }
             let copies = if selected[id].is_some() { 1 } else { uses };
             for call in body.calls.iter().filter(|call| call.outer) {
