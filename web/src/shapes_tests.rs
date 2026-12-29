@@ -127,21 +127,18 @@ fn shared_environment_layout_keeps_keyed_lists_on_ordinary_rows() {
 
 #[test]
 fn seeded_shared_inputs_repaint_when_the_site_and_key_stay_fixed() {
+    let source = r#"type Item = { value: number }
+component App:
+  state items: Item[64] = []
+  view:
+    text `${items.length}`
+"#;
+    let compiled = contract::compile(source).unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.flat_view.set(true);
+    plan.facts.cache_journal.set(true);
     for scoped in [false, true] {
-        let scoped_form = if scoped { "scoped" } else { "" };
-        let bindings = form(
-            crate::bindings::RUNTIME,
-            &[
-                "shaped",
-                scoped_form,
-                "region",
-                "region-cache",
-                "derives",
-                "journal",
-                "miss",
-            ],
-        );
-        let journal = form(include_str!("binding-journal.js"), &["journal"]);
+        let bindings = crate::bindings::cache_runtime(&plan, scoped, false, false, scoped);
         let scopes = form(include_str!("binding-scopes.js"), &["shaped", "locals"]);
         let leaf = form(include_str!("leaf-updates.js"), &["shaped"]);
         let program = r#"
@@ -187,7 +184,7 @@ for(const retained of [8,64]){
 "#;
         let run = |bindings: &str, scopes: &str, leaf: &str| {
             let script = format!(
-                "{}let comparisons=0;const measuredEqual=(a,b)=>{{comparisons++;return cacheEqual(a,b)}};{scopes}let routeSeen=scopeNew();{journal}{bindings}{leaf}{program}",
+                "{}let comparisons=0;const measuredEqual=(a,b)=>{{comparisons++;return cacheEqual(a,b)}};{scopes}let routeSeen=scopeNew();{bindings}{leaf}{program}",
                 crate::bindings::EQUALITY
             );
             crate::tests::bun::run(&script)

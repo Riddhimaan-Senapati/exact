@@ -959,10 +959,30 @@ pub(crate) fn cache_runtime(
     // The only region returned a kept group. No other cache owns it.
     let single =
         root_only && shaped && plan.regions.len() == 1 && facts.fixed_text_range.get() && !viewport;
+    // Siblings can share a long prefix when state or a reply carries a
+    // list of records. The router's own list of visits doesn't qualify.
+    use exact_plan::TypeKind;
+    let records = |ty| {
+        let row = plan.type_(ty);
+        row.kind == TypeKind::List
+            && row
+                .elem
+                .is_some_and(|t| plan.type_(t).kind == TypeKind::Record)
+    };
+    let carries = |ty| {
+        let fields = plan.type_(ty).fields;
+        records(ty) || fields.iter().any(|id| records(plan.field(id).ty))
+    };
+    let router = plan.router.map(|id| id.0 as usize);
+    let mut state = plan.slots.iter().enumerate();
+    let miss = journal
+        && shaped
+        && (state.any(|(i, s)| Some(i) != router && carries(s.ty))
+            || plan.resources.iter().any(|r| carries(r.ty)));
     let cache = select(
         RUNTIME,
         &[
-            ("miss", journal),
+            ("miss", miss),
             ("prior", facts.range_prior.get()),
             ("shaped", shaped),
             ("flat", facts.flat_view.get()),
