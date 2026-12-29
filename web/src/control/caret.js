@@ -21,9 +21,8 @@ function caretView(n){
   layout.width=sameBox?style.width:width+'px';
   return {layout,width,height,top:n.scrollTop,extent:n.scrollHeight,value:n.value};
 }
-function caretLine(n,{layout,height,extent,value}){
-  const mirror=document.createElement('div');
-  Object.assign(mirror.style,layout,{position:'fixed',visibility:'hidden',display:'block',border:0,margin:0,left:0,top:0});
+function caretLine(n,mirror,{layout,height,extent,value}){
+  Object.assign(mirror.style,layout);
   const at=n.selectionDirection==='backward'?n.selectionStart:n.selectionEnd,rest=document.createElement('span');
   // At the end, measure up from the field's own bottom instead of wrapping the text again.
   const end=at&&extent>height&&at===value.length&&value===n.value;
@@ -40,7 +39,9 @@ function keepCaret(n){
   if(!n.clientHeight)return;
   const seen=n._caret,view=caretView(n);
   if(seen&&!n.readOnly&&(seen.height!==view.height||Object.keys(view.layout).some(key=>seen.layout[key]!==view.layout[key]))&&view.extent>view.height){
-    const old=caretLine(n,seen),middle=old&&old[0]+old[1]/2-seen.top,line=middle>=0&&middle<seen.height&&caretLine(n,view);
+    const mirror=document.createElement('div');
+    Object.assign(mirror.style,{position:'fixed',visibility:'hidden',display:'block',border:0,margin:0,left:0,top:0});
+    const old=caretLine(n,mirror,seen),middle=old&&old[0]+old[1]/2-seen.top,line=middle>=0&&middle<seen.height&&caretLine(n,mirror,view);
     if(line)n.scrollTo({top:Math.min(line[0],Math.max(n.scrollTop,line[0]+line[1]-view.height)),behavior:'instant'});
   }
   view.top=n.scrollTop;

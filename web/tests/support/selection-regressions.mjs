@@ -675,8 +675,8 @@ ${column}      head title=(shown ? "Edit  draft" : "Saved") description=(shown ?
         const made = created.filter(n => n.style?.visibility === 'hidden').length;
         return {copies, made, gap:entry.scrollHeight - entry.scrollTop - entry.clientHeight, away};
       `);
-      // Focus and scrolling record styles without building unused copies.
-      expect(made).toBe(copies.length);
+      // Focus and scroll need no copy. Each of the three resizes uses one.
+      expect(made).toBe(3);
       // At the end only the marker is needed, even when the field must scroll.
       const throughLine = 9 * row.length + 1;
       expect({away, visible:gap <= 4, copies}).toEqual({away:0, visible:true, copies:[throughLine, throughLine, 1, 1, 1]});
