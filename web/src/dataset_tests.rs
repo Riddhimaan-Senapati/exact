@@ -24,8 +24,11 @@ impl Helper {
             Helper::Units => ("$units", "formatDecimal(count, 2)"),
             Helper::Decimal => ("$decimal", r#"formatNumber(count, "decimal")"#),
             Helper::Styled => ("$styled", r#"formatNumber(count, "percent")"#),
-            // A development page alone reaches it.
-            Helper::ListSteps => return None,
+            // Dataset expressions in a published page have no list counter.
+            Helper::ListSteps
+            | Helper::CountConcat
+            | Helper::CountSlice
+            | Helper::CountIncludes => return None,
             // `$graphemes` and `$segments` call its method.
             Helper::Clusters => return None,
             Helper::Range => ("$range", "range(count).length"),

@@ -531,3 +531,26 @@ fn a_colour_page_prints_each_long_function_once() {
     let (before, after) = sizes[2];
     assert!(after * 3 <= before * 2, "{after} of {before} bytes");
 }
+
+#[test]
+fn list_calls_share_their_code_and_charge_the_callers_counter() {
+    let html = build(
+        r#"component App:
+  state tags: string[] = []
+  action add:
+    tags = tags.includes("north") ? tags.slice(1) : tags.concat(["north"])
+  action remove:
+    tags = tags.includes("south") ? tags.slice(1) : tags.concat(["south"])
+  view:
+    column:
+      button "North" press=add
+      button "South" press=remove
+      text `${tags.length}`
+"#,
+    )
+    .unwrap();
+    for name in ["$countIncludes", "$countSlice", "$countConcat"] {
+        assert_eq!(html.matches(&format!("function {name}(")).count(), 1);
+        assert_eq!(html.matches(&format!("{name}($step,")).count(), 2);
+    }
+}

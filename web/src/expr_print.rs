@@ -535,46 +535,42 @@ pub(super) fn list_budget(ops: &[Instruction], page: bool, each: bool) -> String
 
 fn counted_list_call(plan: &Plan, f: Stdlib, args: &[Entry], page: bool) -> Checked<Entry> {
     use Stdlib::*;
-    let body = match f {
+    let args = comma(args.iter().map(|v| v.js.as_str()));
+    let inline = |body| format!("((a,b,c)=>{{{body}}})({args})");
+    // The shared code charges the caller's counter, including inside nested callbacks.
+    let counted = |helper: Helper, name| {
+        helper.require(plan);
+        format!("{name}($step,{args})")
+    };
+    let js = match f {
         Range => {
             Helper::Range.require(plan);
-            "if(Number.isInteger(a)&&a>=0)$step(a);return $range(a)"
+            inline("if(Number.isInteger(a)&&a>=0)$step(a);return $range(a)")
         }
         Join => {
             Helper::CheckedJoin.require(plan);
-            return Ok(entry(format!(
-                "((a,b)=>{{$step(a.length);return $checkedJoin(a,b,{})}})({},{})",
-                exact_plan::strings::MAX_STRING, args[0].js, args[1].js
-            ), true));
+            format!(
+                "((a,b)=>{{$step(a.length);return $checkedJoin(a,b,{})}})({args})",
+                exact_plan::strings::MAX_STRING
+            )
         }
-        Sum => "$step(a.length);return a.reduce((s,x)=>s+x,0)",
-        Concat => "$step(a.length+b.length);return a.concat(b)",
-        Flat => "$step(a.length);for(const list of a)$step(list.length);return a.flat()",
-        Split => "const parts=a.split(b,$left+1);$step(parts.length);return parts.map(p=>p.toWellFormed())",
+        Sum => inline("$step(a.length);return a.reduce((s,x)=>s+x,0)"),
+        Concat => counted(Helper::CountConcat, "$countConcat"),
+        Flat => inline("$step(a.length);for(const list of a)$step(list.length);return a.flat()"),
+        Split => inline("const parts=a.split(b,$left+1);$step(parts.length);return parts.map(p=>p.toWellFormed())"),
         Graphemes => {
             Helper::Graphemes.require(plan);
-            "const parts=$segments(a);$step(parts.length);return parts"
+            inline("const parts=$segments(a);$step(parts.length);return parts")
         }
-        Slice => concat!(
-            "if(typeof a==='string')return a.slice(b,c).toWellFormed();",
-            "const index=n=>{n=Math.trunc(n)||0;return n<0?Math.max(a.length+n,0):Math.min(n,a.length)};",
-            "$step(Math.max(0,index(c)-index(b)));return a.slice(b,c)"
-        ),
-        Includes => concat!(
-            "if(typeof a==='string')return a.includes(b);",
-            "for(const x of a){$step(1);if(x===b||x!==x&&b!==b)return true}return false"
-        ),
-        IndexOf => concat!(
+        Slice => counted(Helper::CountSlice, "$countSlice"),
+        Includes => counted(Helper::CountIncludes, "$countIncludes"),
+        IndexOf => inline(concat!(
             "if(typeof a==='string')return a.indexOf(b);",
             "for(let i=0;i<a.length;i++){$step(1);if(a[i]===b)return i}return -1"
-        ),
+        )),
         _ => return Err(format!("unhandled stepped list function {f:?}")),
     };
-    let args = comma(args.iter().map(|v| v.js.as_str()));
-    let mut value = entry(
-        format!("((a,b,c)=>{{{body}}})({args})"),
-        matches!(f, Sum | Includes | IndexOf),
-    );
+    let mut value = entry(js, matches!(f, Sum | Join | Includes | IndexOf));
     if page && matches!(f, Concat | Flat | Split | Graphemes) {
         value.js = format!("pageValue({})", value.js);
     }
