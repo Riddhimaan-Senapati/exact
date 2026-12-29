@@ -228,12 +228,14 @@ impl Names {
 const NUMBER_PAGE: usize = 256;
 type NumberPage<T> = Arc<Vec<(u32, T)>>;
 
+// The most recent write suggests a page for nearby operations. A split or
+// removal can invalidate the hint, so check both boundaries before using it.
 #[derive(Clone, Debug)]
-struct NumberIndex<T>(Vec<NumberPage<T>>);
+struct NumberIndex<T>(Vec<NumberPage<T>>, usize);
 
 impl<T> Default for NumberIndex<T> {
     fn default() -> Self {
-        Self(Vec::new())
+        Self(Vec::new(), 0)
     }
 }
 
@@ -254,18 +256,11 @@ fn shrink_vec<T>(v: &mut Vec<T>) {
 
 impl<T: Copy> NumberIndex<T> {
     fn page(&self, key: u32) -> usize {
-        // Mounts append host numbers. Retiring a subtree often drains the oldest page.
-        let Some(last) = self.0.last() else {
-            return 0;
-        };
-        if key > last.last().unwrap().0 {
-            return self.0.len();
-        }
-        if key >= last[0].0 {
-            return self.0.len() - 1;
-        }
-        if key <= self.0[0].last().unwrap().0 {
-            return 0;
+        let i = self.1;
+        if self.0.get(i).is_some_and(|p| key <= p.last().unwrap().0)
+            && (i == 0 || self.0[i - 1].last().unwrap().0 < key)
+        {
+            return i;
         }
         self.0.partition_point(|p| p.last().unwrap().0 < key)
     }
@@ -291,6 +286,7 @@ impl<T: Copy> NumberIndex<T> {
 
     fn insert(&mut self, key: u32, value: T) -> Option<T> {
         let page = self.page(key);
+        self.1 = page;
         if page == self.0.len() {
             if self.0.last().is_none_or(|p| p.len() == NUMBER_PAGE) {
                 self.0.push(Arc::default());
@@ -324,11 +320,13 @@ impl<T: Copy> NumberIndex<T> {
                 .chunks(NUMBER_PAGE)
                 .map(|c| Arc::new(c.to_vec()))
                 .collect(),
+            0,
         )
     }
 
     fn remove(&mut self, key: u32) {
         let page = self.page(key);
+        self.1 = page;
         let Some(entries) = self.0.get_mut(page) else {
             return;
         };
