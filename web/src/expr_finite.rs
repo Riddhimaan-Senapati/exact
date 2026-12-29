@@ -70,9 +70,13 @@ impl Entry {
         }
     }
 
-    pub(super) fn project(&self, plan: &Plan, id: u32) -> Self {
-        let mut field = entry(format!("{}[{id}]", self.js), false);
-        field.projection = Some((self.js.clone(), id));
+    pub(super) fn project(self, plan: &Plan, id: u32, parse_fields: bool) -> Self {
+        use std::fmt::Write;
+        // Only the parsed number cache needs the row separately from the field.
+        let projection = parse_fields.then(|| (self.js.clone(), id));
+        let mut field = entry(self.js, false);
+        write!(field.js, "[{id}]").unwrap();
+        field.projection = projection;
         field.style_type = match self.style_type {
             Some(StyleType::Record(ty)) => plan
                 .field_type(ty, id as usize)

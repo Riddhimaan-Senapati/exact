@@ -36,10 +36,20 @@ pub(super) fn lower_ops(
     let transactional = scope.turns || scope.fn_arity == 0 && transactional(plan);
     let pop = |s: &mut Vec<Entry>| s.pop().ok_or("resource expression stack".to_string());
     let action = plan.is_action_body(code);
-    let format_numbers = !scope.gesture
-        && ops
-            .iter()
-            .any(|i| i.op == Opcode::Call && i.args[0] == Stdlib::FormatNumber as u64);
+    let calls_fn = |f: Stdlib| {
+        ops.iter()
+            .any(|i| i.op == Opcode::Call && i.args[0] == f as u64)
+    };
+    let format_numbers = !scope.gesture && calls_fn(Stdlib::FormatNumber);
+    // A caller can parse the result of an inlined derive.
+    let scope = if !scope.parse_fields && calls_fn(Stdlib::ParseNumber) {
+        &Scope {
+            parse_fields: true,
+            ..scope.clone()
+        }
+    } else {
+        scope
+    };
     let ordered = scope.page
         || transactional
             && !scope.alternatives
@@ -780,12 +790,12 @@ pub(super) fn lower_ops(
                     if record.failure && id == 1 && !crate::resource::sources::has_messages(plan) {
                         return Err("the page has no message for this failure".into());
                     }
-                    let printed = record.project(plan, id);
                     let project = record.value.is_some() || scope.credential_alternatives.is_some();
-                    Some(if project {
-                        alternatives::attach(printed, alternatives::field(&record, id as usize))
-                    } else {
-                        printed
+                    let known = project.then(|| alternatives::field(&record, id as usize));
+                    let printed = record.project(plan, id, scope.parse_fields);
+                    Some(match known {
+                        Some(field) => alternatives::attach(printed, field),
+                        None => printed,
                     })
                 }
                 Opcode::CallFn => {

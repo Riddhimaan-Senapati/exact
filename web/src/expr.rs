@@ -87,6 +87,7 @@ impl Scope {
 #[derive(Clone, Default)]
 pub(crate) struct Scope {
     fn_arity: u16,
+    parse_fields: bool,
     /// The script lands beside the page's functions, so it can call them.
     pub(crate) shares_fns: bool,
     initializing: bool,

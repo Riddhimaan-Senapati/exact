@@ -96,3 +96,27 @@ for (const [s0, first, rest, count, label, picked] of [
     );
     crate::tests::run_js(&probe);
 }
+
+#[test]
+fn only_a_number_parse_keeps_the_record_of_an_inlined_field() {
+    let raw = contract::compile(
+        r#"type Price = { amount: string }
+component App:
+  state price = Price(amount="2.50")
+  derive amount = price.amount
+  derive total = parseNumber(amount) ?? 0
+  view:
+    text total
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&raw);
+    let lower = |i: usize| {
+        let code = plan.derives[i].body;
+        crate::expr::lower_checked(&plan, code, &Scope::default(), None, &mut false, None).unwrap()
+    };
+    assert!(lower(1).js.contains("$parsed(s0,0)"));
+    let amount = lower(0);
+    assert_eq!(amount.js, "s0[0]");
+    assert!(amount.projection.is_none());
+}
