@@ -268,6 +268,19 @@ fn projected(ops: &[exact_plan::bytecode::Instruction], mut value: String) -> St
     value
 }
 
+// A projection reads a single input. A row or index can travel alone across
+// the ownership boundary. A call to another derive still needs its frames.
+fn projection(plan: &Plan, d: &exact_plan::DerivesRow) -> Option<(Opcode, u64)> {
+    let mut ops = instructions(plan.code(d.body)).map(Result::unwrap);
+    let first = ops.next()?;
+    (matches!(
+        first.op,
+        Opcode::LoadItem | Opcode::LoadIndex | Opcode::LoadDerive
+    ) && !crate::expr::capture_thunk(plan, d)
+        && ops.all(|op| matches!(op.op, Opcode::Field | Opcode::Return)))
+    .then_some((first.op, first.args[0]))
+}
+
 pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, String> {
     // A settled root already answers for its own refusal. Stop at an
     // ownership boundary or an operation with a check of its own.
@@ -324,11 +337,17 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
     let joined = d.owner.is_some() && crate::routes::joined(plan);
     let args = if joined {
         let offset = owner.shift();
-        let slice = optional(offset != 0, || format!(".slice({offset})"));
-        if crate::expr::indexed(plan) {
-            format!("items{slice},indices{slice}")
-        } else {
-            format!("items{slice}")
+        match projection(plan, d) {
+            Some((Opcode::LoadItem, depth)) => format!("items[{}]", depth + u64::from(offset)),
+            Some((Opcode::LoadIndex, depth)) => format!("indices[{}]", depth + u64::from(offset)),
+            _ => {
+                let slice = optional(offset != 0, || format!(".slice({offset})"));
+                if crate::expr::indexed(plan) {
+                    format!("items{slice},indices{slice}")
+                } else {
+                    format!("items{slice}")
+                }
+            }
         }
     } else {
         owner.values(plan).join(",")
@@ -361,6 +380,9 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
         let joined = d.owner.is_some() && crate::routes::joined(plan);
         let mut declared = Scope::at_arm(plan, d.owner);
         declared.turns = true;
+        let projection = joined.then(|| projection(plan, d)).flatten();
+        declared.row_argument =
+            matches!(projection, Some((Opcode::LoadItem | Opcode::LoadIndex, _)));
         declared.shares_fns = true;
         declared.pending_derives = Some(pending.clone());
         // A cached root can be reached first by either a view or a request.
@@ -383,27 +405,22 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                         || matches!(i.op, LoadItem | LoadIndex | Field)
                 });
         let params = optional(d.owner.is_some(), || {
-            crate::shapes::environment(plan, &declared).join(",")
+            if declared.row_argument {
+                "v".into()
+            } else {
+                crate::shapes::environment(plan, &declared).join(",")
+            }
         });
         let comma = if params.is_empty() { "" } else { "," };
         let mut definition = format!("function d{id}(k{comma}{params}){{");
-        definition.push_if(joined, "const v=items[0];");
+        definition.push_if(joined && !declared.row_argument, "const v=items[0];");
         if trivial_tx {
             definition.push_str(&format!("return {body};"));
         } else {
             // A plain row projection reads one value, even in a deeply nested scope.
-            let mut ops = instructions(plan.code(d.body)).map(Result::unwrap);
-            let direct = joined
-                && !thunk
-                && ops.next().is_some_and(|op| match op.op {
-                    Opcode::LoadItem | Opcode::LoadIndex => true,
-                    Opcode::LoadDerive => {
-                        page_derive(plan, op.args[0] as usize).is_none()
-                            && !lazy_input(plan, op.args[0] as u32)
-                    }
-                    _ => false,
-                })
-                && ops.all(|op| matches!(op.op, Opcode::Field | Opcode::Return));
+            let direct = declared.row_argument
+                || matches!(projection, Some((Opcode::LoadDerive, source))
+                    if page_derive(plan, source as usize).is_none() && !lazy_input(plan, source as u32));
             let deps = if direct {
                 definition.push_str(&format!("const $input={body};"));
                 body = "$input".into();

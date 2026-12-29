@@ -617,8 +617,14 @@ pub(super) fn lower_ops(
                 Opcode::FailureResource => Some(printer::resource_failure(format!(
                     "resources[{id}].failure"
                 ))),
+                Opcode::LoadIndex if scope.row_argument => Some(entry("v".into(), true)),
                 Opcode::LoadItem => {
-                    let js = scope.row_item(plan, i.args[0]).ok_or_else(unlowered)?;
+                    let js = if scope.row_argument {
+                        scope.record_outer_item_read(plan, i.args[0]);
+                        "v".into()
+                    } else {
+                        scope.row_item(plan, i.args[0]).ok_or_else(unlowered)?
+                    };
                     let scalar = crate::derive::scalar_page_item(plan, scope, i.args[0]);
                     let item = entry(js, scalar || scope.fixed_fields && id == 0);
                     Some(if scope.finite_items {

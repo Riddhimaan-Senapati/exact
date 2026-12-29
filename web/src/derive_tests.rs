@@ -440,3 +440,42 @@ for(const [n,name] of [[0,"ratio"],[2,"inverse"]]){{
     plan.facts.derive_cache.set(true);
     assert_eq!(call(&plan, 1, &Scope::default()).unwrap(), "d1('')");
 }
+
+#[test]
+fn a_nested_reader_passes_one_row_to_a_projection() {
+    let compiled = contract::compile(
+        r#"type Row = { id: number, label: string }
+component App:
+  state rows = [Row(id=1, label="one")]
+  view:
+    column:
+      for row, i in rows key=row.id:
+        Caption(label=row.label, rank=row.id + i)
+component Caption(label: string, rank: number):
+  view:
+    text `${label} ${rank}`
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.joined.set(true).unwrap();
+    plan.facts.indexed.set(true).unwrap();
+    plan.facts.derive_cache.set(true);
+    let outer = Scope::at_arm(&plan, plan.derives[0].owner.unwrap());
+    let inner = outer.with(Some("v".into()), Some("x".into()), false);
+    let reads = [0, 1].map(|id| call(&plan, id, &inner).unwrap());
+    let script = format!(
+        r#"{}{}
+function read(k,label,i){{
+    const items=[[9,'inner'],[1,label]],indices=[7,i];
+    return [{}].join('/');
+}}
+if(read('a','A',0)!=='A/1'||read('a','A',2)!=='A/3'||read('b','B',1)!=='B/2')process.exit(1);
+"#,
+        prelude(&plan),
+        runtime(false, false, false),
+        reads.join(","),
+    );
+    assert!(execute(&script), "{script}");
+    assert_eq!(reads[0], "d0(k,items[1])");
+}
