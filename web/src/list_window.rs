@@ -970,7 +970,8 @@ macro_rules! window_flags {
             $($vis $field: bool,)+
             pub reach: bool,
             pub margin: Option<EdgeMargin>,
-            pub page_items_indexed: Option<bool>,
+            pub pages: bool,
+            pub indexed: bool,
             pub lazy: bool,
             pub recycle: bool,
         }
@@ -984,7 +985,8 @@ macro_rules! window_flags {
                 $(self.$field |= other.$field;)+
                 self.reach |= other.reach;
                 self.margin = self.margin.or(other.margin);
-                self.page_items_indexed = self.page_items_indexed.or(other.page_items_indexed);
+                self.pages |= other.pages;
+                self.indexed |= other.indexed;
                 self.lazy |= other.lazy;
                 self.recycle |= other.recycle;
             }
@@ -1047,14 +1049,14 @@ impl Selection {
                 continue;
             }
             self.include(window);
-            self.include_lazy(window);
+            self.include_lazy(window, session);
             if window.lazy
                 && window.item_only_key
                 && session
                     .regions_at(Some(id), node.arm)
                     .any(|(_, r)| crate::derive::page_view(session, r.subject).is_some())
             {
-                self.page_items_indexed = Some(crate::expr::indexed(session));
+                self.pages = true;
             }
         }
     }
@@ -1077,7 +1079,8 @@ impl Selection {
         self.include_flags(window);
     }
 
-    pub(crate) fn include_lazy(&mut self, window: Window) {
+    pub(crate) fn include_lazy(&mut self, window: Window, plan: &Plan) {
+        self.indexed |= window.lazy && crate::expr::indexed(plan);
         self.lazy |= window.lazy;
         self.recycle |= window.recycle;
     }
@@ -1212,8 +1215,7 @@ pub(crate) fn runtime(
     if selection.lazy {
         source.push_str(include_str!("list-window-lazy.js"));
         source.push_if(selection.recycle, include_str!("list-window-reuse.js"));
-        let pages = selection.page_items_indexed.is_some();
-        source.push_if(pages, include_str!("list-window-pages.js"));
+        source.push_if(selection.pages, include_str!("list-window-pages.js"));
         source.push_if(selection.images, include_str!("list-window-images.js"));
     }
     source.push_if(record_scroll, include_str!("list-window-anchor.js"));
@@ -1264,7 +1266,7 @@ pub(crate) fn runtime(
             ("scoped", scoped),
             ("scoped-ids", scoped_ids),
             ("qualified", qualified_keys),
-            ("indexed", selection.page_items_indexed == Some(true)),
+            ("indexed", selection.indexed),
             ("lazy-scopes", selection.lazy && scoped),
             ("lazy", selection.lazy),
             ("fresh", kept && selection.measured_reach),
@@ -1273,7 +1275,7 @@ pub(crate) fn runtime(
                 selection.patch_items && selection.literal_items,
             ),
             ("row-content", selection.row_content),
-            ("pages", selection.page_items_indexed.is_some()),
+            ("pages", selection.pages),
             ("discovers", !development && selection.lazy),
             ("covered", selection.covered),
             ("document-port", selection.document),

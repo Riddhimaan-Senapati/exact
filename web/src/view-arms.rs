@@ -251,7 +251,7 @@ pub(super) fn emit(
             };
             let row = row_function(arm);
             if let Some(window) = lazy {
-                census.list_windows.include_lazy(window);
+                census.list_windows.include_lazy(window, plan);
                 // A row out of view keeps its height without a new drawing while these stay the same.
                 let inputs = if window.row_content() {
                     let (_, row_scope) = &arms[0];
@@ -409,7 +409,7 @@ pub(super) fn regions(
         let subject = if let Some(subject) = baked_row {
             subject
         } else if let Some(ref view) = page {
-            census.list_windows.page_items_indexed = Some(crate::expr::indexed(plan));
+            census.list_windows.pages = true;
             view.clone()
         } else {
             match plan.baked_arms().get(&exact_plan::RegionsId(id as u32)) {
@@ -437,7 +437,7 @@ pub(super) fn regions(
             }
         };
         let (subject, row) = match &index {
-            Some(x) if region.kind == RegionKind::Each && page.is_none() => {
+            Some(x) if region.kind == RegionKind::Each && lazy_window.is_none() => {
                 (format!("{subject}.map((v,i)=>[v,i])"), format!("[{v},{x}]"))
             }
             _ => (subject, v.clone()),
