@@ -4,8 +4,8 @@
 //! Fixed products with no eligible body link [`op::load_derive`] and omit the cache.
 use super::*;
 
-/// Only a body with its own call or callback warrants a lookup. Follow its
-/// inputs through lazy component arguments, which can refuse navigation.
+/// Two at-read loads can branch again in each body. Check their inputs
+/// through lazy component arguments, which can refuse navigation.
 fn candidate(plan: &Plan, derive: u32) -> bool {
     use exact_plan::bytecode::{input_instructions, instructions};
     use Opcode::*;
@@ -13,7 +13,15 @@ fn candidate(plan: &Plan, derive: u32) -> bool {
         return false;
     };
     let code = plan.code_at(row.body);
-    if !instructions(&code).any(|s| s.is_ok_and(|s| matches!(s.op, Call | Map | Filter))) {
+    let mut nested = 0;
+    if !instructions(&code).flatten().any(|s| match s.op {
+        Call | Map | Filter => true,
+        LoadDerive if plan.unsettled_body(s.args[0] as u32).is_some() => {
+            nested += 1;
+            nested == 2
+        }
+        _ => false,
+    }) {
         return false;
     }
     let mut steps = input_instructions(plan, &code);
