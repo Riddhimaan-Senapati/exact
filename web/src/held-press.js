@@ -5,7 +5,10 @@
   /*disable{*/const watch=new MutationObserver(()=>h=true);/*}else{*//*}disable*/
   for(const t of ['pointerdown','mousedown','click'])r.addEventListener(t,e=>{
     if(!e.isTrusted||e.button)return;
-    const n=e.target.localName==='button'?e.target:e.target.closest?.('button');
+    // A press usually lands on the button or on its label.
+    let n=e.target;
+    if(n.localName&&n.localName!=='button')n=n.parentNode;
+    if(n?.localName!=='button')n=n?.closest?.('button');
     if(t==='pointerdown'){
       if(!e.isPrimary)return;
       h=n&&(n._h={});
