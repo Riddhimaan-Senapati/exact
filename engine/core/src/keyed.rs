@@ -661,10 +661,14 @@ pub(crate) enum InsertPoint {
 }
 
 const GROUP: usize = 16;
-#[derive(Clone)]
-enum CollectionGroup {
-    One(KeyedCollection),
-    Many([Option<Rc<KeyedCollection>>; GROUP]),
+const WIDTH: usize = 64;
+const _: () = assert!(WIDTH * WIDTH * GROUP == crate::slot::SLOT_LIMIT as usize);
+type Page<T, const N: usize = WIDTH> = [Option<Rc<T>>; N];
+type CollectionGroup = Page<KeyedCollection, GROUP>;
+type Groups = Option<Rc<Page<Page<CollectionGroup>>>>;
+
+fn write_page<T, const N: usize>(slot: &mut Option<Rc<Page<T, N>>>) -> &mut Page<T, N> {
+    Rc::make_mut(slot.get_or_insert_with(|| Rc::new([const { None }; N])))
 }
 
 #[derive(Clone, Default)]
@@ -674,21 +678,26 @@ pub(crate) struct Collections {
     pub(crate) windows: Directory<crate::window::Window>,
     pub(crate) orders: OrderPool,
     parents: Directory<CountedOrderTree>,
-    items: Directory<CollectionGroup>,
+    items: Groups,
     /// The style program every row of a declared tree starts from, compiled once.
     row_site: Option<StyleSite>,
 }
 impl Collections {
-    pub(crate) async fn drop_async(self) {
+    pub(crate) async fn drop_async(mut self) {
         self.parents
             .drop_with_async(async |tree| tree.drop_async().await)
             .await;
-        self.items
-            .drop_with_async(async |group| {
-                drop(group);
-                crate::stepped::yield_checkpoint().await;
-            })
-            .await;
+        if let Some(root) = self.items.as_mut().and_then(Rc::get_mut) {
+            for mut page in root.iter_mut().filter_map(Option::take) {
+                let Some(groups) = Rc::get_mut(&mut page) else {
+                    continue;
+                };
+                for group in groups.iter_mut().filter_map(Option::take) {
+                    drop(group);
+                    crate::stepped::yield_checkpoint().await;
+                }
+            }
+        }
         self.windows.drop_async().await;
         self.window_owners.drop_async().await;
     }
@@ -698,79 +707,58 @@ impl Collections {
             ..Self::default()
         }
     }
-    fn address(parent: SlotId) -> (u64, usize) {
+    fn address(parent: SlotId) -> (usize, usize, usize) {
         let slot = parent.slot as usize;
-        ((slot / GROUP) as u64, slot % GROUP)
+        (slot / GROUP / WIDTH, slot / GROUP % WIDTH, slot % GROUP)
     }
     pub fn get(&self, parent: SlotId) -> Option<&KeyedCollection> {
         Self::lookup(&self.items, parent)
     }
-    fn lookup(items: &Directory<CollectionGroup>, parent: SlotId) -> Option<&KeyedCollection> {
-        let (group, index) = Self::address(parent);
-        let item = match items.get(group)? {
-            CollectionGroup::One(item) => item,
-            CollectionGroup::Many(items) => items[index].as_deref()?,
-        };
+    fn lookup(items: &Groups, parent: SlotId) -> Option<&KeyedCollection> {
+        let (page, group, index) = Self::address(parent);
+        let groups = items.as_ref()?.get(page)?.as_ref()?;
+        let item = groups[group].as_ref()?[index].as_deref()?;
         (item.base.parent == parent).then_some(item)
     }
+    fn entry(&mut self, parent: SlotId) -> &mut Option<Rc<KeyedCollection>> {
+        let (page, group, index) = Self::address(parent);
+        let groups = write_page(&mut write_page(&mut self.items)[page]);
+        &mut write_page(&mut groups[group])[index]
+    }
     fn edit(&mut self, parent: SlotId) -> &mut KeyedCollection {
-        let (group, index) = Self::address(parent);
-        match self.items.get_mut(group) {
-            Some(CollectionGroup::One(item)) if item.base.parent == parent => item,
-            Some(CollectionGroup::Many(items)) => Rc::make_mut(
-                items[index]
-                    .as_mut()
-                    .filter(|c| c.base.parent == parent)
-                    .expect("validated source"),
-            ),
-            _ => unreachable!("validated source"),
-        }
+        Rc::make_mut(
+            self.entry(parent)
+                .as_mut()
+                .filter(|c| c.base.parent == parent)
+                .expect("validated source"),
+        )
     }
     fn attach(&mut self, collection: KeyedCollection) -> Result<(), CoreFault> {
-        let (group, index) = Self::address(collection.base.parent);
-        let Some(page) = self.items.get_mut(group) else {
-            self.items.put(group, CollectionGroup::One(collection));
-            return Ok(());
-        };
-        if let CollectionGroup::One(old) = page {
-            let (_, other) = Self::address(old.base.parent);
-            if other == index {
-                return Err(CoreFault::StaleBase);
-            }
-            let mut items = core::array::from_fn(|_| None);
-            items[index] = Some(Rc::new(collection));
-            let CollectionGroup::One(first) =
-                core::mem::replace(page, CollectionGroup::Many(items))
-            else {
-                unreachable!()
-            };
-            let CollectionGroup::Many(items) = page else {
-                unreachable!()
-            };
-            items[other] = Some(Rc::new(first));
-        } else if let CollectionGroup::Many(items) = page {
-            if items[index].is_some() {
-                return Err(CoreFault::StaleBase);
-            }
-            items[index] = Some(Rc::new(collection));
+        let slot = self.entry(collection.base.parent);
+        if slot.is_some() {
+            return Err(CoreFault::StaleBase);
         }
+        *slot = Some(Rc::new(collection));
         Ok(())
     }
     fn detach(&mut self, parent: SlotId) {
         if self.get(parent).is_none() {
             return;
         }
-        let (group, index) = Self::address(parent);
-        if matches!(self.items.get(group), Some(CollectionGroup::Many(_))) {
-            let Some(CollectionGroup::Many(items)) = self.items.get_mut(group) else {
-                unreachable!()
-            };
-            items[index] = None;
-            if items.iter().any(Option::is_some) {
-                return;
+        let (page, group, index) = Self::address(parent);
+        let root = write_page(&mut self.items);
+        let groups = write_page(&mut root[page]);
+        let entries = write_page(&mut groups[group]);
+        entries[index] = None;
+        if entries.iter().all(Option::is_none) {
+            groups[group] = None;
+            if groups.iter().all(Option::is_none) {
+                root[page] = None;
+                if root.iter().all(Option::is_none) {
+                    self.items = None;
+                }
             }
         }
-        self.items.remove(group);
     }
 }
 impl CoreSession {

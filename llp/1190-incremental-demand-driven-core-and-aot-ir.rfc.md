@@ -391,13 +391,12 @@ order. Appending a third counter skips the two earlier buttons and both
 labels. A press on a retained button updates its count as in a full render
 (`keyed_siblings_retain_local_writes_across_insertions_and_key_changes`).
 
-The collection directory groups sixteen consecutive parent slots so
-nearby parents share one directory entry. A group holds its first
-collection inline. When a second parent arrives, the group switches to
-an array of shared references until it empties. Each slot has one live
-owner. Lookup, edit and removal check the full handle, including its
-generation. With a retained root, a write copies the directory path
-and the changed collection. Other collections keep their storage.
+The collection directory indexes the 65,536 parent slots directly.
+Two levels of 64 pointers reach a group of sixteen consecutive parents.
+Each page exists only while it leads to a live collection. Lookup, edit
+and removal check the full handle, including its generation. With a
+retained root, a write copies only the pages on its path and the changed
+collection. Other collections keep their storage.
 Thirty-three consecutive parents starting at slot zero use three entries
 (`nearby_collections_share_a_page_but_keep_their_generations`).
 

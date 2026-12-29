@@ -486,12 +486,29 @@ fn nearby_collections_share_a_page_but_keep_their_generations() {
     let ids = s
         .turn(|turn| (0..33).map(|_| mount(turn)).collect::<Result<Vec<_>, _>>())
         .unwrap();
-    assert_eq!(s.keyed.items.iter().count(), 3);
+    let groups = |s: &CoreSession| {
+        s.keyed
+            .items
+            .as_ref()
+            .unwrap()
+            .iter()
+            .flatten()
+            .map(|page| page.iter().flatten().count())
+            .sum::<usize>()
+    };
+    assert_eq!(groups(&s), 3);
     let held = s.keyed.clone();
-    assert!(matches!(
-        held.items.get(2),
-        Some(CollectionGroup::One(c)) if c.base.parent == ids[32]
-    ));
+    assert_eq!(held.get(ids[32]).unwrap().base().parent, ids[32]);
+    let mut high = held.get(ids[32]).unwrap().clone();
+    let last = SlotId::initial(crate::slot::SLOT_LIMIT - 1);
+    high.base.parent = last;
+    let mut copy = held.clone();
+    copy.attach(high).unwrap();
+    assert_eq!(copy.get(last).unwrap().base().parent, last);
+    assert!(held.get(last).is_none());
+    assert!(copy.get(SlotId::initial(crate::slot::SLOT_LIMIT)).is_none());
+    copy.detach(last);
+    assert!(copy.items.as_ref().unwrap().last().unwrap().is_none());
     let first = ids[0];
     let stale = SlotId {
         generation: first.generation + 1,
@@ -527,8 +544,11 @@ fn nearby_collections_share_a_page_but_keep_their_generations() {
     ));
     s.turn(|turn| ids[1..16].iter().try_for_each(|id| turn.remove(*id)))
         .unwrap();
-    assert_eq!(s.keyed.items.iter().count(), 2);
+    assert_eq!(groups(&s), 2);
     assert!(ids[16..].iter().all(|id| s.collection(*id).is_some()));
+    s.turn(|turn| ids[16..].iter().try_for_each(|id| turn.remove(*id)))
+        .unwrap();
+    assert!(s.keyed.items.is_none());
 }
 
 #[test]
