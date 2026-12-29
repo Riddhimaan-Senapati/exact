@@ -28,6 +28,129 @@ fn sounding(plan: &Plan) -> crate::failure_tests::Host {
 }
 
 #[test]
+fn sequence_edits_preserve_the_beat_and_retract_only_future_hits() {
+    use crate::failure_tests::Op as Input;
+    let dir = tempfile::tempdir().unwrap();
+    let assets = dir.path().join("assets");
+    std::fs::create_dir(&assets).unwrap();
+    let silence = b"RIFF\x28\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x04\0\0\0\0\0\0\0";
+    for file in ["high", "low"] {
+        std::fs::write(assets.join(format!("{file}.wav")), silence).unwrap();
+    }
+    let file = dir.path().join("app.contract");
+    let source = r#"sound "assets/high.wav"
+sound "assets/low.wav"
+type Step = {
+  beat: number, src: string, gain: number, group: string, note: number,
+  velocity: number, channel: number, duration: number, haptic: string,
+}
+type Track = { beats: number, loops: number, offset: number, output: string, steps: Step[] }
+fn hit(beat: number, high: bool) -> Step = Step(beat=beat, src=high ? "assets/high.wav" : "assets/low.wav", gain=high ? 1 : 0.6, group="", note=76, velocity=127, channel=9, duration=0.1, haptic="")
+component App:
+  state playing = false
+  state rate = 120
+  state accent = true
+  derive tracks = [Track(beats=2, loops=0, offset=0, output="", steps=[hit(0, accent), hit(1, false)])]
+  action toggle:
+    playing = !playing
+  action faster:
+    rate = 150
+  action unaccent:
+    accent = false
+  sequence click when playing:
+    play(tracks, bpm=rate, from=-4, countIn=[hit(0, true), hit(1, true), hit(2, true), hit(3, true)])
+  view:
+    column:
+      button "Start" press=toggle testId="toggle"
+      button "Faster" press=faster testId="faster"
+      button "Accent" press=unaccent testId="accent"
+"#;
+    std::fs::write(&file, source).unwrap();
+    let plan = contract::compile_path(&file).unwrap();
+    let host = crate::failure_tests::test_host(DEFAULT_VIEWPORT);
+    assert!(CoreEngine::new(&plan, 7, host).is_err());
+    let host = crate::failure_tests::test_host(DEFAULT_VIEWPORT);
+    let links = Links {
+        native: Some(&exact_core_plan::native_tables::NativeTables::SEQUENCE_OBSERVER),
+        ..exact_core_link::dynamic(host.column)
+    };
+    let mut h = crate::failure_tests::Host {
+        engine: CoreEngine::selected(&plan, 7, host, links).unwrap(),
+        scene: Default::default(),
+        last: None,
+    };
+    let mut voices = Voices::default();
+    let mut turn = |input| {
+        h.apply(&input);
+        h.apply(&Input::Present);
+        h.engine.take_sounds(&mut voices)
+    };
+    assert!(turn(Input::Open("/")).is_empty());
+    assert!(matches!(
+        turn(Input::Press("toggle"))[..],
+        [Play { at: 0., .. }, Play { at: 500., .. }]
+    ));
+    assert!(matches!(
+        turn(Input::Clock(500.))[..],
+        [Play { at: 1000., .. }]
+    ));
+    assert!(matches!(
+        turn(Input::Clock(500.))[..],
+        [Play { at: 1500., .. }]
+    ));
+    assert!(matches!(
+        turn(Input::Clock(500.))[..],
+        [Play {
+            at: 2000.,
+            id: 5,
+            ..
+        }]
+    ));
+    assert!(turn(Input::Clock(250.)).is_empty());
+    assert!(matches!(
+        turn(Input::Press("accent"))[..],
+        [
+            End { id: 5, at: 1750. },
+            Play {
+                at: 2000.,
+                gain: 0.6,
+                ..
+            },
+            Play { at: 2500., .. }
+        ]
+    ));
+    assert!(turn(Input::Clock(375.)).is_empty());
+    let ops = turn(Input::Press("faster"));
+    assert!(
+        matches!(
+            ops[..],
+            [
+                End { id: 7, at: 2125. },
+                Play { at: 2425., .. },
+                Play { at: 2825., .. }
+            ]
+        ),
+        "{ops:?}"
+    );
+    assert!(matches!(
+        turn(Input::Press("toggle"))[..],
+        [End { id: 8, .. }, End { id: 9, .. }]
+    ));
+    assert!(turn(Input::Clock(2000.)).is_empty());
+    std::fs::write(
+        &file,
+        source.replace("bpm=rate", "bpm=rate, clock=\"external\""),
+    )
+    .unwrap();
+    let external = contract::compile_path(&file).unwrap();
+    let host = crate::failure_tests::test_host(DEFAULT_VIEWPORT);
+    let Err(reason) = CoreEngine::selected(&external, 8, host, links) else {
+        panic!("the silent scheduler accepted a MIDI clock")
+    };
+    assert!(reason.contains("sequence.unsupported"), "{reason}");
+}
+
+#[test]
 fn only_committed_sounds_leave_the_engine_once_in_order() {
     use crate::failure_tests::Op as Input;
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

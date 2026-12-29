@@ -3,6 +3,11 @@ use super::*;
 use exact_core::SmallSort;
 use exact_plan::{Plan, Value};
 
+#[cfg(not(any(exact_core_no_std, exact_core_product)))]
+mod segment;
+#[cfg(not(any(exact_core_no_std, exact_core_product)))]
+mod sequence;
+
 #[derive(Debug, PartialEq)]
 pub enum Op {
     Play {
@@ -33,10 +38,14 @@ pub enum Op {
 pub struct Voices {
     next: u64,
     voices: Vec<Voice>,
+    #[cfg(not(any(exact_core_no_std, exact_core_product)))]
+    transport: Option<Box<sequence::Transport>>,
 }
 
 struct Voice {
     id: u64,
+    #[cfg(not(any(exact_core_no_std, exact_core_product)))]
+    sequenced: bool,
     group: String,
     start: f64,
     cut: f64,
@@ -76,6 +85,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let mut ops = Vec::new();
         if let Some(session) = self.session.as_mut() {
             let now = session.now();
+            #[cfg(not(any(exact_core_no_std, exact_core_product)))]
+            if !self.plan.sequences.is_empty() || voices.transport.is_some() {
+                voices.sequence(&self.plan, now, session.sequence_inputs(), &mut ops);
+            }
             if ROUTES && voices.voices.iter().any(|v| v.page.is_some()) {
                 if let Some((routes, value)) = session.route() {
                     let shown = routes.shown_visits(value, |v| session.presentation_request(v));
@@ -96,6 +109,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 
 impl Voices {
     pub fn end(&mut self, now: f64) -> Vec<Op> {
+        #[cfg(not(any(exact_core_no_std, exact_core_product)))]
+        {
+            self.transport = None;
+        }
         self.voices
             .drain(..)
             .filter(|v| v.start > now || v.active(now))
@@ -233,6 +250,8 @@ impl Voices {
         let rate = rate.unwrap_or(1.);
         let v = Voice {
             id,
+            #[cfg(not(any(exact_core_no_std, exact_core_product)))]
+            sequenced: false,
             group: group.into(),
             start: at,
             cut,

@@ -701,6 +701,8 @@ macro_rules! native_readers {
             pub(crate) style_snapshot: bool,
             pub(crate) preview: bool,
             record_commands: bool,
+            #[cfg(not(any(exact_core_no_std, exact_core_product)))]
+            pub(crate) sequence_observer: bool,
             pub(crate) unpainted: bool,
             /// The presenter measures and draws vertical paragraphs.
             pub vertical_text: bool,
@@ -730,6 +732,8 @@ macro_rules! native_readers {
                     style_snapshot: false,
                     preview: false,
                     record_commands: false,
+                    #[cfg(not(any(exact_core_no_std, exact_core_product)))]
+                    sequence_observer: false,
                     unpainted: false,
                     vertical_text: false,
                     selectable_paragraphs: false,
@@ -836,7 +840,17 @@ impl NativeTables {
         ..Self::DYNAMIC
     };
 
+    #[cfg(not(any(exact_core_no_std, exact_core_product)))]
+    pub const SEQUENCE_OBSERVER: Self = Self {
+        sequence_observer: true,
+        ..Self::COMMAND_OBSERVER
+    };
+
     pub(super) fn portable_metadata(&self, key: &str) -> bool {
+        #[cfg(not(any(exact_core_no_std, exact_core_product)))]
+        if self.sequence_observer && (key == "table.sequences" || key.starts_with("sequences.")) {
+            return true;
+        }
         if self.record_commands
             && (matches!(key, "table.sounds" | "command.sendMIDI")
                 || key
