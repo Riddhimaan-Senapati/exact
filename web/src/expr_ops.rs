@@ -870,7 +870,7 @@ pub(super) fn lower_ops(
                 }
                 Opcode::LoadBound => {
                     scope.record_outer_item_read(plan, i.args[0], None);
-                    let Some((name, _, failure, _)) = frame.filter(|f| f.0.is_some()) else {
+                    let Some((Some(name), _, failure, _)) = frame else {
                         if scope.uses_route_frames(plan) && !scope.fixed_fields {
                             return Ok(Some(entry(
                                 format!("items[{}]", scope.frame_offset(plan, i.args[0])),
@@ -884,7 +884,7 @@ pub(super) fn lower_ops(
                     {
                         format!("items[{}]", scope.frame_offset(plan, i.args[0]))
                     } else {
-                        name.clone().unwrap()
+                        name.clone()
                     };
                     Some(Entry {
                         failure: *failure,

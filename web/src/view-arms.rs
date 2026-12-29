@@ -177,11 +177,7 @@ pub(super) fn emit(
                 None => "[]".into(),
             };
             if let Some(&branch) = plan.baked_arms().get(&RegionsId(id as u32)) {
-                let rendered = side(branch);
-                if rendered == "[]" {
-                    return Ok("...[]".into());
-                }
-                rendered
+                side(branch)
             } else {
                 let (yes, no) = (side(0), side(1));
                 if yes == "[]" && no == "[]" {
