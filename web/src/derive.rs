@@ -492,6 +492,25 @@ fn row_predicate(body: &[u8]) -> bool {
     })
 }
 
+// A short comparison against a literal costs less than keeping the slot
+// in every row's scope. An empty list tests length without visiting elements.
+fn state_test(plan: &Plan, body: Code) -> bool {
+    use Opcode::*;
+    let mut ops = instructions(plan.code(body)).map(Result::unwrap);
+    if !ops.next().is_some_and(|i| i.op == LoadSlot) {
+        return false;
+    }
+    ops.enumerate().all(|(at, i)| {
+        at < 8
+            && match i.op {
+                Field | Bool | Number | Record | None | Eq | Ne | Not | Return => true,
+                Str => plan.str(exact_plan::StrId(i.args[0] as u32)).len() <= 32,
+                List => i.args[0] == 0,
+                _ => false,
+            }
+    })
+}
+
 // A body needs only the names of its callees. Queue them in read order so
 // lowering a dependency never nests another cached derive on the Rust stack.
 fn define(plan: &Plan, root: u32) -> Result<(), String> {
@@ -534,13 +553,12 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
         let comma = if params.is_empty() { "" } else { "," };
         let mut definition = format!("function d{id}(k{comma}{params}){{");
         definition.push_if(joined && frames, "const v=items[0];");
-        let predicate = joined
-            && frames
-            && !trivial_tx
+        let predicate = !trivial_tx
             && !plan.facts.development
             && !plan.facts.test_hooks
             && plan.type_(d.ty).kind == exact_plan::TypeKind::Bool
-            && row_predicate(plan.code(d.body));
+            && ((joined && frames && row_predicate(plan.code(d.body)))
+                || (d.owner.is_none() && crate::routes::joined(plan) && state_test(plan, d.body)));
         if trivial_tx || predicate {
             if predicate {
                 finite_writes::finish_derive(plan, id, &mut body, true);
