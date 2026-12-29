@@ -55,8 +55,8 @@ a host that cannot link these providers.
 - Standalone iOS, macOS and Android apps without collections, and web apps, can scan
   codes with the camera through
   [`@exact/barcode-scanner`](#exactbarcode-scanner).
-- Standalone iOS and macOS apps without collections can read labels in still
-  pictures with [`@exact/vision`](#exactvision).
+- Standalone iOS and macOS apps without collections can read labels and find
+  faces in still pictures with [`@exact/vision`](#exactvision).
 - Standalone iOS and Android apps without collections, and web apps, can read
   the [level of a playing sound](#show-the-level-of-a-playing-sound).
   On iOS, the player requires an app without Canvas drawers, `surfaces`
@@ -109,7 +109,7 @@ Check each package's entry for browser requirements.
 | [`@exact/app-icon`](#exactapp-icon) | Let a person choose the app's icon on standalone iOS or Android | `appIcon()` reports `available = false`. `setAppIcon` fails. |
 | [`@exact/auth-session`](#exactauth-session) | Sign in through the system browser | `openAuthSession` |
 | [`@exact/background`](#exactbackground) | Recurring and one-shot background sync on iOS | Refused |
-| [`@exact/vision`](#exactvision) | Read barcodes and text in a picture | Refused |
+| [`@exact/vision`](#exactvision) | Read barcodes and text and find faces in a picture | Refused |
 | [`@exact/barcode-scanner`](#exactbarcode-scanner) | Show the camera and report barcodes and QR codes | `barcode-scanner`, `getSupportedFormats` |
 | [`@exact/bluetooth`](#exactbluetooth) | Find nearby Bluetooth LE devices and exchange packets | Refused |
 | [`@exact/calls`](#exactcalls) | Ring a stopped iPhone app for an incoming call | Refused |
@@ -508,6 +508,7 @@ requires a new binary.
 | Operation | Options | Result |
 |---|---|---|
 | `detectBarcodes` | `image: string`, optional `formats: string[]` | `DetectedBarcodes` |
+| `detectFaces` | `image: string`, optional `maxDetectedFaces: int` | `DetectedFaces` |
 | `detectText` | `image: string` | `DetectedText` |
 
 ```contract
@@ -527,10 +528,10 @@ component App:
 ```
 
 Each call returns `width` and `height` after turning the picture upright and
-reducing its longer side to at most 4096 pixels. Each item in `barcodes` or
-`lines` has `rawValue` and a `boundingBox` with `x`, `y`, `width` and `height`
-in those pixels, measured from the top left. No matches means an empty list.
-Check recognized text before saving it.
+reducing its longer side to at most 4096 pixels. Each item in `barcodes`,
+`faces` or `lines` has a `boundingBox` with `x`, `y`, `width` and `height`
+in those pixels, measured from the top left. Barcodes and lines also have
+`rawValue`. No matches means an empty list. Check recognized text before saving it.
 
 A barcode also has a `format`. Omit `formats` or pass an empty list to read all
 formats. To narrow the search, choose from `aztec`, `codabar`, `code_39`,
@@ -540,6 +541,24 @@ Vision reads UPC-A as EAN-13 with a leading zero. An unknown format gives `NotSu
 A missing or expired picture gives `NotFoundError`. A file over 50 MiB or
 one that cannot be decoded gives `InvalidStateError`. A path outside the
 granted folders gives `NotAllowedError`.
+
+#### Accept only a photo of a whole face
+
+`detectFaces` lists the largest face first. `maxDetectedFaces` limits the list
+and must be at least 1. Finding a face does not mean that the photo shows all
+of it, or that the person looks at the camera. Check these fields:
+
+| Field of a face | Meaning |
+|---|---|
+| `boundingBox` | The face, about from the forehead to the chin. If the edge of the photo cuts the face off, the box reaches past that edge: `x` or `y` is negative, or the far side lies beyond `width` or `height`. |
+| `pose` | Angles in degrees. `yaw` is positive when the person turns to their left, `pitch` when they look up, and `roll` when they lean their head to their left. |
+| `landmarks` | Outlines of the features found, each with a `type` (`eye`, `mouth` or `nose`) and its points in `locations`. Vision also guesses the features it cannot see, so two eyes and a mouth do not prove a whole face. |
+| `faceCaptureQuality` | From 0 to 1, or `none`. Use it to compare photos of the same person. |
+
+The names follow the
+[Shape Detection API](https://wicg.github.io/shape-detection-api/#face-detection-api).
+The iOS simulator gives boxes and angles, but no landmarks or quality. Check
+those on a device or a Mac.
 
 ### `@exact/barcode-scanner`
 
