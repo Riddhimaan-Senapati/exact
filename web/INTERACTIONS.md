@@ -151,7 +151,7 @@ Use this on live standalone pages with no canvas, declared worlds or account sig
 
 To let the browser measure visits, set `web_routes.report_visible_visits` to `true` in `app.json`. Read the record in your routed app.
 
-The page must have a pane for a visit. Use a named page in an `outlet` or an element with `navigationKey`. A URL router that only switches the text in its view gives the browser no pane to measure.
+The page must have a pane for a visit. Use a named page in an `outlet`, or an element with `navigationKey` in a root that has a `navigationKey` too. A URL router that only switches the text in its view gives the browser no pane to measure.
 
 ```contract
 type Pane = { id: string, interactive: bool, width: number }

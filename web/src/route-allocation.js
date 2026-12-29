@@ -25,6 +25,8 @@ function routeAllocation(node, row) {
   const id = row.allocation ?? row.attrs?.['data-exact-visit'];
   if (id == null) {
     if (allocatedRoutes.has(node)) routeAllocationRemove(node);
+    /* Hiding a tab panel hides its panes without resizing them. */
+    else if ([...allocatedRoutes.keys()].some(pane => node.contains(pane))) scheduleAllocation();
     return;
   }
   if (allocationStopped) return;

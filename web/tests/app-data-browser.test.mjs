@@ -1555,7 +1555,7 @@ test('a chapter keeps its visit ID and its settings dialog can take a click', ()
     await check({home: true});
   }), 30000);
 
-test('a pane reports its visit whatever its key is, and a removed pane is no longer measured', () =>
+test('a pane reports its visit whatever its key is, and a hidden or removed pane is left out', () =>
   withBrowserApp('pane-keys', async (app, browser) => {
     const {page, check} = await openReadingRoom(app, browser, './support/pane-keys.contract', true,
       {web_mounted_references: true});
@@ -1568,6 +1568,19 @@ test('a pane reports its visit whatever its key is, and a removed pane is no lon
         observe.call(this, node);
       };
     });
+    const turns = async (visibility, panes) => {
+      await until(() => page.getByTestId('home-pane').evaluate(
+        (pane, visibility) => getComputedStyle(pane).visibility === visibility, visibility), visibility + ' pane');
+      await check(panes);
+    };
+    await page.getByTestId('fold').click();
+    await turns('hidden', {});
+    await page.getByTestId('fold').click();
+    await turns('visible', {home: true});
+    await page.setViewportSize({width: 480, height: 700});
+    await turns('hidden', {});
+    await page.setViewportSize({width: 1000, height: 700});
+    await turns('visible', {home: true});
     await page.getByTestId('tab-library').click();
     await check({library: true});
     await page.getByTestId('tab-home').click();

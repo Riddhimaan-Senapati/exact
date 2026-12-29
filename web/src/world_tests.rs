@@ -97,23 +97,40 @@ fn measuring_visits_requires_a_router_and_a_live_reader() {
 }
 
 #[test]
-fn a_url_router_without_a_visit_pane_cannot_report_measurements() {
-    let source = r#"type Placement = { id: string, interactive: bool, width: number }
-type Allocation = { entries: Placement[] }
+fn measuring_visits_requires_a_reader_and_a_pane_the_browser_can_find() {
+    for (surface, view, reason) in [
+        ("exact.navigation", "text top(nav).name", "no visit pane"),
+        // The root has no key to compare the pane's with.
+        (
+            "exact.navigation",
+            "column navigationKey=top(nav).url",
+            "no visit pane",
+        ),
+        (
+            "seat.map",
+            "column navigationKey=top(nav).url",
+            "No resource reads",
+        ),
+    ] {
+        let source = format!(
+            r#"type Placement = {{ id: string, interactive: bool, width: number }}
+type Allocation = {{ entries: Placement[] }}
 routes nav:
   home "/" render=build:
     detail "/detail" render=build
 component App:
-  resource allocation = exactSurface("exact.navigation") as shape Allocation
+  resource allocation = exactSurface("{surface}") as shape Allocation
   view:
     main:
-      text top(nav).name
-"#;
-    let compiled = contract::compile(source).unwrap();
-    let mut plan = Plan::new(&compiled);
-    plan.facts.modules.app_sources = true;
-    link_host_records(&mut plan, true);
-    let refusal = link_navigation_record(&mut plan).unwrap_err();
-    assert!(refusal.contains("no visit pane"), "{refusal:?}");
-    assert!(!plan.facts.worlds.reports_navigation());
+      {view}
+"#
+        );
+        let compiled = contract::compile(&source).unwrap();
+        let mut plan = Plan::new(&compiled);
+        plan.facts.modules.app_sources = true;
+        link_host_records(&mut plan, true);
+        let refusal = link_navigation_record(&mut plan).unwrap_err();
+        assert!(refusal.contains(reason), "{refusal:?}");
+        assert!(!plan.facts.worlds.reports_navigation());
+    }
 }
