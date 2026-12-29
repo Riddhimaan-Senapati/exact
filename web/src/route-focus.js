@@ -1,5 +1,4 @@
-/*late-heading{*/let routeFallback;
-/*}else{*//*}late-heading*/function routeArrive(visit/*split-editor{*/,field/*}else{*//*}split-editor*/){
+function routeArrive(visit/*split-editor{*/,field/*}else{*//*}split-editor*/){
   /*native-pop{*/entry/*}else{*/const entry/*}native-pop*/=historyEntry();
   /*late-heading{*/let fallback;
   /*}else{*//*}late-heading*//*split-editor{*/const editor=field?.matches('[data-route-list] :is(input,textarea)[autofocus]')&&routeVisible(field);
@@ -26,19 +25,22 @@
       node.focus({preventScroll:true});
       /*late-heading{*/if(node===heading&&node.matches(':focus')){
         const arrival=historyEntry(),events=new AbortController(),{signal}=events;
-        const cancel=()=>{routeFallback=null;events.abort();};
-        routeFallback=leaving=>{
+        const cancel=()=>{r._routeFallback=null;events.abort();};
+        r._routeFallback=leaving=>{
           if(leaving||historyEntry()!==arrival||routeTop()!==visit)cancel();
-          else if(!node.isConnected)queueMicrotask(()=>{
-            if(signal.aborted)return;
-            cancel();
-            if(!node.isConnected&&historyEntry()===arrival){
-              fallback=pane;
-              land();
-            }
-          });
+          else if(!node.isConnected){
+            if(!pane.querySelector('[autofocus]:not(:disabled)'))return cancel();
+            queueMicrotask(()=>{
+              if(signal.aborted)return;
+              cancel();
+              if(!node.isConnected&&historyEntry()===arrival){
+                fallback=pane;
+                land();
+              }
+            });
+          }
         };
-        for(const type of ['focusin','keydown','pointerdown','wheel'])
+        for(const type of ['focusin','keydown','pointerdown','wheel','beforeinput','compositionstart'])
           r.addEventListener(type,cancel,{capture:true,passive:true,signal});
         addEventListener('blur',cancel,{signal});
         node.addEventListener('blur',()=>queueMicrotask(()=>{

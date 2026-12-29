@@ -457,12 +457,13 @@ function select(src, choice, on) {
 
 test('a removed route heading hands focus to the replacing field without a blur event', async () => {
   const receipt = readFileSync(resolve(root, 'web/src/route-receipt.js'), 'utf8').split('if(published&&moved')[0];
-  let src = routeFocusJs.split('/*stack-hash{*/')[0] +
+  const blurSource = readFileSync(resolve(root, 'web/src/blur-target.js'), 'utf8');
+  let src = blurSource + routeFocusJs.split('/*stack-hash{*/')[0] +
     `function commit(changed, traversing){${receipt}}`;
   for (const key of ['split-editor','editor-only','native-pop','embed']) src = select(src, key, false);
   for (const key of ['headings','arrival-autofocus','late-heading']) src = select(src, key, true);
   src = src.split('\n').map(line => line.trim()).join('').replace('/*arrival.pane*/', 'targetPane');
-  for (const change of ['field', 'blur', 'navigation', 'input', 'kept', 'entry', 'hidden', 'window']) {
+  for (const change of ['field', 'blur', 'navigation', 'input', 'kept', 'entry', 'hidden', 'window', 'cancel', 'other', 'compositionstart', 'beforeinput', 'later']) {
     const r = new EventTarget(), heading = new EventTarget();
     let entry = 1;
     const body = { matches: () => true };
@@ -470,20 +471,27 @@ test('a removed route heading hands focus to the replacing field without a blur 
     const field = {focus() { doc.activeElement = field; }, matches: () => true};
     Object.assign(heading, {isConnected: true, hasAttribute: () => true, matches: () => true,
       focus() { doc.activeElement = heading; }});
-    const pane = {querySelector: () => heading, querySelectorAll: () => heading.isConnected ? [] : [field]};
-    const [arrive, commit] = new Function('r', 'document', 'targetPane', 'routeTop', 'historyEntry',
-      'requestAnimationFrame', 'routeVisible', 'addEventListener', src + 'return [routeArrive,commit];')(
+    let present = change !== 'later';
+    const pane = {querySelector: s => s.startsWith(':scope') ? heading : present && field,
+      querySelectorAll: () => !heading.isConnected && present ? [field] : []};
+    r.ownerDocument = doc;
+    const [arrive, commit, blur] = new Function('r', 'document', 'targetPane', 'routeTop', 'historyEntry',
+      'requestAnimationFrame', 'routeVisible', 'addEventListener', src + 'return [routeArrive,commit,blurActive];')(
         r, doc, pane, () => 1, () => entry, cb => cb(),
         node => node !== field || change !== 'hidden', r.addEventListener.bind(r));
     arrive(1);
     expect(doc.activeElement === heading).toBe(true);
+    if (['beforeinput', 'compositionstart'].includes(change)) r.dispatchEvent(new Event(change));
     if (change === 'input') r.dispatchEvent(new Event('keydown'));
     if (change === 'blur') heading.dispatchEvent(new Event('blur'));
     if (change !== 'kept') { heading.isConnected = false; doc.activeElement = body; }
     commit(change === 'navigation', false);
     if (change === 'entry') entry++;
+    if (change === 'cancel') blur();
+    if (change === 'other') blur('unrelated');
+    if (change === 'later') { present = true; commit(false, false); }
     await Promise.resolve();
-    const expected = change === 'kept' ? heading : ['field', 'blur'].includes(change) ? field : body;
+    const expected = change === 'kept' ? heading : ['field', 'blur', 'other'].includes(change) ? field : body;
     expect(doc.activeElement).toBe(expected);
   }
 });

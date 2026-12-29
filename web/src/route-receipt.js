@@ -1,5 +1,5 @@
 /*late-heading{*//* Follow a removed arrival heading only through the commit that removed it. */
-routeFallback?.(changed||traversing);
+r._routeFallback?.(changed||traversing);
 /*}else{*//*}late-heading*/if(published&&moved&&/*tabs{*//*tab-focus{*/!tabChanged&&traversing!==true&&/*}else{*/traversing!==true&&(tabChanged||/*}tab-focus*//*}else{*/traversing!==true&&/*}tabs*/now.length>=old.length/*tabs{*//*tab-focus{*//*}else{*/)/*}tab-focus*//*}else{*//*}tabs*/)routeArrive(top/*split-editor{*/,field/*}else{*//*}split-editor*/);
 /*stack-hash{*/routeJump(changed,(moved||prev[5]!==top[5])&&(!published||traversing!==true&&now.length>=old.length)&&top[5]);/*}else{*//*}stack-hash*/
 /*shell-travel{*/routeKeepControl(moved||prev[5]!==top[5]);/*}else{*//*}shell-travel*/
