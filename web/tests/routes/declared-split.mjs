@@ -110,21 +110,21 @@ export function declaredSplitTests({ test, afterAll }) {
     }));
     await page.getByTestId('first-link').press('Enter');
     await back.press('Enter');
-    const held = () => page.waitForFunction(() => navigation.transition?.navigationType === 'traverse').then(() => frames(page));
-    await held();
-    assert.equal(await focus(), 'first-link');
+    const heldFocus = () => page.waitForFunction(() => navigation.transition?.navigationType === 'traverse')
+      .then(() => frames(page)).then(focus);
+    assert.equal(await heldFocus(), 'first-link');
     await page.keyboard.press('Enter');
     await back.press('Enter');
-    await held();
+    assert.equal(await heldFocus(), 'first-link');
     await page.keyboard.press('Tab');
     await page.evaluate(() => window.release());
     await page.waitForURL(url.href);
     assert.equal(await focus(), 'second-link');
     await page.getByTestId('first-link').press('Enter');
+    await frames(page);
     await page.getByTestId('second-link').focus();
     await back.evaluate(node => node.click());
-    await held();
-    assert.equal(await focus(), 'second-link');
+    assert.equal(await heldFocus(), 'second-link');
   }
   regressionTest('', 900, 'returns focus before history confirms Back', returnFocus);
   regressionTest('split-return', 900, 'returns focus before history confirms Back on a route split', returnFocus);
