@@ -5,6 +5,7 @@ use super::*;
 pub(crate) struct ConstrainedBlock {
     node: NodeKey,
     outer: PlacedChild,
+    maximum: U,
     /// Distance from the start of the row to the specified or minimum border end.
     bound: U,
     fixed: Option<FixedStart>,
@@ -61,6 +62,7 @@ impl ConstrainedBlock {
         content: &Fragment,
         segment: &std::ops::Range<usize>,
         origin: U,
+        maximum: U,
     ) -> Result<Option<Self>, LayoutRefusal> {
         if segment.len() != 1 {
             return Ok(None);
@@ -71,7 +73,9 @@ impl ConstrainedBlock {
         let block = ctx.arena.borrow(outer.fragment);
         let style = ctx.tree.style(block.node);
         if style.display != Display::Block
-            || (style.size[1].is_auto() && style.min_size[1].is_auto())
+            || (style.size[1].is_auto()
+                && style.min_size[1].is_auto()
+                && outer.offset.y - origin + block.size.height <= maximum)
             || !style.max_size[1].is_auto()
             || style.aspect_ratio.is_some()
             || !edges::in_flow(ctx, outer.fragment)
@@ -89,6 +93,8 @@ impl ConstrainedBlock {
         let fixed = !style.size[1].is_auto();
         let size = if fixed {
             style.size[1]
+        } else if style.min_size[1].is_auto() {
+            LengthValue::Px(0.)
         } else {
             style.min_size[1]
         };
@@ -136,6 +142,7 @@ impl ConstrainedBlock {
         Ok(Some(Self {
             node: block.node,
             outer: *outer,
+            maximum,
             bound: margin + bound,
             fixed: fixed.then_some(FixedStart {
                 margin,
@@ -173,10 +180,24 @@ impl ConstrainedBlock {
             .filter(|b| b.owner == self.node)
             .map_or(0, |b| b.ordinal);
         let block = ctx.arena.borrow(self.outer.fragment);
-        let extent = block.children.get(ordinal as usize).map_or(limit, |c| {
-            let child = ctx.arena.borrow(c.fragment);
-            limit.max(self.outer.offset.y + c.offset.y + child.size.height - from.start)
-        });
+        let mut extent = limit;
+        let mut leading = None;
+        if let Some(c) = block.children.get(ordinal as usize) {
+            let top = self.outer.offset.y + c.offset.y;
+            let end = top + ctx.arena.borrow(c.fragment).size.height - from.start;
+            // A capped row can leave the leading space behind and
+            // start the child at the top of a fresh column.
+            if from.column == 0
+                && limit == self.maximum
+                && top > from.start
+                && end > limit
+                && (self.fixed.is_none() || self.bound > limit)
+            {
+                leading = Some(top);
+            } else {
+                extent = extent.max(end);
+            }
+        }
         let remaining = self.bound - from.used;
         let inner = remaining - self.decoration;
         let past = ordinal == u32::MAX;
@@ -187,14 +208,22 @@ impl ConstrainedBlock {
         } else {
             remaining.max(natural + self.decoration)
         };
-        // A break in free space can truncate the last margin. Keep the
-        // end padding and border together on the last piece.
+        // Prefer a sibling break to leaving the end decoration alone.
+        // After the last child starts a capped column, the decoration
+        // can still need its own piece.
+        let last = ordinal as usize == block.children.len() - 1;
         let split = children <= extent
             && border > extent
-            && (inner > extent || inner > natural || extent > limit);
+            && (inner > extent || inner > natural || limit == self.maximum && last);
+        let slice = if split {
+            (border - self.decoration).min(extent)
+        } else {
+            extent
+        };
         Band {
             node: self.node,
             extent,
+            leading,
             border_end: from.start
                 + if past {
                     border.max(self.decoration)
@@ -202,7 +231,8 @@ impl ConstrainedBlock {
                     border
                 },
             content_end: from.start + border.max(children),
-            split: split.then(|| from.start + inner.min(extent).max(children)),
+            split: split.then(|| from.start + slice.max(children)),
+            piece_end: from.start + slice.min(border),
             exhausted: self.fixed.is_some() && remaining <= Z && !past,
         }
     }
@@ -237,8 +267,32 @@ impl ConstrainedBlock {
 pub(super) struct Band {
     pub node: NodeKey,
     pub extent: U,
+    pub piece_end: U,
+    leading: Option<U>,
     pub border_end: U,
     pub content_end: U,
     pub split: Option<U>,
     pub exhausted: bool,
+}
+
+impl Cutter<'_, '_> {
+    pub(super) fn before_first_child(&mut self, node: NodeKey) {
+        let Some(pos) = self.band.filter(|b| b.node == node).and_then(|b| b.leading) else {
+            return;
+        };
+        self.push(
+            Candidate {
+                pos,
+                fit: self.start,
+                appeal: PERFECT,
+                forced: false,
+                at: Break {
+                    owner: node,
+                    ordinal: 0,
+                    forced: false,
+                },
+            },
+            false,
+        );
+    }
 }

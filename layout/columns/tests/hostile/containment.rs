@@ -835,48 +835,82 @@ fn balanced_pieces(
     (row.size.height.to_f64(), pieces)
 }
 
+fn capped_pieces(wrapper: BoxStyle, children: &[f32]) -> Vec<(f64, f64, usize)> {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, container(3, Some(40.), ColumnFill::Balance));
+    let parent = tree.insert(Some(root), wrapper);
+    for &h in children {
+        let mut child = block(Some(h));
+        child.size_containment_mut();
+        tree.insert(Some(parent), child);
+    }
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+    let id = run(&mut job, root).0.unwrap();
+    let row = job.arena().get(id);
+    row.children
+        .iter()
+        .map(|p| {
+            let f = job.arena().get(p.fragment);
+            (
+                f.size.height.to_f64(),
+                f.padding.bottom.to_f64(),
+                f.children.len(),
+            )
+        })
+        .collect()
+}
+
 #[test]
 fn capped_columns_account_for_the_size_of_each_indivisible_child() {
     for (height, padding, children, expected) in [
-        (70., 10., &[90., 10.][..], &[(80., 10.), (0., 0.)][..]),
-        (95., 5., &[60., 5.], &[(60., 0.), (40., 5.)]),
-        (95., 10., &[90.], &[(90., 0.), (15., 10.)]),
+        (70., 10., &[90., 10.][..], &[(80., 10., 1), (0., 0., 1)][..]),
+        (95., 5., &[60., 5.], &[(60., 0., 1), (40., 5., 1)]),
+        (95., 10., &[90.], &[(90., 0., 1), (15., 10., 0)]),
         (
             100.,
             10.,
             &[20., 60., 5.],
-            &[(40., 0.), (60., 0.), (10., 10.)],
+            &[(40., 0., 1), (60., 0., 1), (10., 10., 1)],
         ),
         (
             190.,
             10.,
             &[60., 60., 30.],
-            &[(60., 0.), (60., 0.), (40., 0.), (40., 10.)],
+            &[(60., 0., 1), (60., 0., 1), (40., 0., 1), (40., 10., 0)],
         ),
     ] {
-        let mut tree = SimpleTree::default();
-        let root = tree.insert(None, container(3, Some(40.), ColumnFill::Balance));
         let mut wrapper = block(Some(height));
         wrapper.padding[2] = LengthValue::Px(padding);
-        let parent = tree.insert(Some(root), wrapper);
-        for &h in children {
-            let mut child = block(Some(h));
-            child.size_containment_mut();
-            tree.insert(Some(parent), child);
-        }
-        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
-        let id = run(&mut job, root).0.unwrap();
-        let row = job.arena().get(id);
-        let pieces: Vec<_> = row
-            .children
-            .iter()
-            .map(|p| {
-                let f = job.arena().get(p.fragment);
-                (f.size.height.to_f64(), f.padding.bottom.to_f64())
-            })
-            .collect();
-        assert_eq!(pieces, expected, "{height} {padding} {children:?}");
+        assert_eq!(
+            capped_pieces(wrapper, children),
+            expected,
+            "{height} {padding} {children:?}"
+        );
     }
+}
+
+#[test]
+fn capped_columns_can_separate_the_edges_from_the_first_child() {
+    let mut minimum = block(None);
+    minimum.min_size[1] = LengthValue::Px(100.);
+    for mut wrapper in [block(Some(100.)), minimum, block(None)] {
+        wrapper.padding[0] = LengthValue::Px(5.);
+        wrapper.padding[2] = LengthValue::Px(5.);
+        assert_eq!(
+            capped_pieces(wrapper, &[60., 5.]),
+            [(40., 0., 0), (60., 0., 1), (10., 5., 1)]
+        );
+    }
+    let mut natural = block(None);
+    natural.padding[2] = LengthValue::Px(5.);
+    assert_eq!(
+        capped_pieces(natural.clone(), &[39.]),
+        [(39., 0., 1), (5., 5., 0)]
+    );
+    assert_eq!(
+        capped_pieces(natural, &[90., 10., 30.]),
+        [(90., 0., 1), (40., 0., 1), (35., 5., 1)]
+    );
 }
 
 #[test]

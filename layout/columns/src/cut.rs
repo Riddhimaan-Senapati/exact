@@ -497,6 +497,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
                 self.tallest = self.tallest.max(edges);
             }
         }
+        self.before_first_child(frag.node);
         let boundary = self.after.and_then(|at| at.boundary(ctx, frag));
         let reaching = first_reaching(ctx, frag, top, self.start, boundary);
         let start = if self.started { 0 } else { reaching };
@@ -1200,10 +1201,7 @@ impl Pieces<'_, '_> {
         let band = self.band.filter(|b| b.node == frag.node);
         let piece_bottom = if let Some(b) = band {
             if continues {
-                b.split
-                    .unwrap_or(self.start + b.extent)
-                    .min(b.border_end)
-                    .max(piece_top)
+                b.piece_end.max(piece_top)
             } else {
                 b.border_end.max(piece_top)
             }

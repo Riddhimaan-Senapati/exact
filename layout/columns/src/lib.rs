@@ -416,7 +416,7 @@ impl Columns {
             }));
         }
         let maximum = remaining.unwrap_or(cap).max(pixel);
-        self.row_block = cut::ConstrainedBlock::new(ctx, content, segment, start.start())?;
+        self.row_block = cut::ConstrainedBlock::new(ctx, content, segment, start.start(), maximum)?;
         let end = self
             .row_block
             .as_ref()
