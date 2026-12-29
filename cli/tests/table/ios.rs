@@ -168,6 +168,10 @@ fn a_line_is_cut_in_its_middle_where_the_target_can_draw_it() {
     let line = source(r#"text "lesson-01.pdf" white-space="nowrap""#);
     let paragraph = source(r#"text "lesson-01.pdf" line-clamp=1"#);
     let title = source(r#"button "lesson-01.pdf" id="lesson" white-space="nowrap""#);
+    let runs = line.replace("App:", "File:").replace(
+        "component",
+        "component App:\n  view:\n    text:\n      File()\n      File()\ncomponent",
+    );
     let nowrap = r#"`white-space="nowrap"`"#;
     let other = "a `text` of its own";
     for (host, line_repair, repair) in [
@@ -196,6 +200,13 @@ fn a_line_is_cut_in_its_middle_where_the_target_can_draw_it() {
             assert_eq!(&source[range.start..range.end], "text-overflow", "{host}");
             assert!(error.message.contains(repair), "{host}: {}", error.message);
         }
+        // Each call of the component is a part of the line around it.
+        let command = format!("exact check {host}");
+        let found = run(&command, &[("app.contract", runs.as_bytes())])
+            .0
+            .findings;
+        assert!(!found.is_empty(), "{host}");
+        assert!(found.iter().all(|e| e.message.contains(repair)), "{host}");
     }
     // A value that is only known at run time can become this one.
     let open = r#"component App:
@@ -1407,4 +1418,78 @@ fn linux_formats_markdown_in_a_plain_and_a_collection_app() {
         .replace("    draft = v", r#"    format("draft", "moveBlockUp")"#);
     let out = check(&origin);
     assert!(out.findings.is_empty(), "{:?}", out.findings);
+}
+
+#[test]
+fn the_reason_of_a_refused_update_is_admitted_only_where_the_host_gives_it() {
+    let source = br#"type Release = { refusedReason: string, refusedSeq: number }
+component App:
+  resource release = exactDelivery() as shape Release
+  view:
+    text `${release.refusedSeq} ${release.refusedReason}`
+"#;
+    let manifest = serde_json::json!({"app":{"id":"test.app","name":"Example"}}).to_string();
+    let files: &[(&str, &[u8])] = &[("app.contract", source), ("app.json", manifest.as_bytes())];
+    for host in ["android", "linux", "ios"] {
+        let (out, _) = run(&format!("exact check {host}"), files);
+        assert_eq!(out.exit_code, 0, "{host} {:?}", out.findings);
+    }
+    let (mac, _) = run("exact check macos", files);
+    assert_ne!(mac.exit_code, 0);
+    assert!(
+        mac.findings.iter().any(|finding| {
+            ["refusedReason", "refusedSeq", "buildNumber"]
+                .iter()
+                .all(|name| finding.message.contains(name))
+        }),
+        "{:?}",
+        mac.findings
+    );
+    let (web, _) = run("exact check web", files);
+    assert_ne!(web.exit_code, 0);
+}
+
+#[test]
+fn apple_collections_refuse_page_scroll_without_command_delivery() {
+    let local = r#"type Note = { id: string, title: string }
+collection notes: Note key id origin:
+  order (id)
+component App:
+  view:
+    column:
+      list virtualized=true height=384 estimated-item-height=48:
+        for n in notes:
+          text n.title
+"#;
+    let account = include_str!("../../../contract/tests/fixtures/account/app.contract");
+    let account_manifest = include_bytes!("../../../contract/tests/fixtures/account/app.json");
+    for (entry, manifest) in [
+        (
+            local,
+            br#"{"app":{"name":"Notes","id":"dev.exact.notes"}}"#.as_slice(),
+        ),
+        (account, account_manifest.as_slice()),
+    ] {
+        let source = entry.replace(
+            "  view:\n    column:",
+            r#"  action down:
+    scrollBy(0, 120)
+  view:
+    column:
+      button "Down" press=down
+      scroll document height=100:
+        text "Body" height=500 flex-shrink=0"#,
+        );
+        let files = [("app.contract", source.as_bytes()), ("app.json", manifest)];
+        for host in ["ios", "macos"] {
+            let (out, _) = run(&format!("exact check {host}"), &files);
+            assert!(
+                out.findings
+                    .iter()
+                    .any(|f| f.message.contains("scrollBy(x, y)")),
+                "{host}: {:?}",
+                out.findings
+            );
+        }
+    }
 }

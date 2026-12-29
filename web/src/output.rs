@@ -211,11 +211,12 @@ pub(crate) fn inert_patch(plan: &Plan, control_end: bool, split: bool) -> (&'sta
         "if(name==='inert'&&row.inert!==undefined)continue;",
     );
     let authored = pick(has_inert, "||row.attrs.inert===''");
-    // The split commit owns visible lists. Making one inert mid-patch can
-    // flush layout before the detail regains its width and clamp its scroll.
+    // The split commit owns visible lists. A push can turn the top pane into
+    // another list. Covering it mid-patch would end gestures and flush layout
+    // before the detail regains its width.
     let outside_list = pick(
         split && !plan.route_splits.is_empty(),
-        "&&!routeSplitPanes.includes(node)",
+        "&&!routeSplitPanes.includes(node)&&!(row.inert&&node===routeSplitCandidate)",
     );
     let patch = format!("if(row.inert!==undefined{outside_list}){{const inert=!!row.inert{authored};if(node.inert!==inert){{node.inert=inert;{tab}{snap}{end}}}}}");
     (guard, patch)
@@ -362,8 +363,7 @@ pub(crate) fn open_document(
         (page.html.as_str(), "")
     } else {
         // The launch starts before the data and scripts that follow the markup.
-        page.html
-            .split_at(page.html.len() - page.tail - page.activation.len())
+        page.html.split_at(page.html.len() - page.tail)
     };
     let css = crate::sanitize::escape_inline_style(css);
     let preconnect = &page.request_head.preconnect;
@@ -391,10 +391,11 @@ pub(crate) fn open_document(
     let dir = pick(rtl, r#" dir="rtl""#);
     let mut html = format!("<!doctype html><html lang=\"{}\"{dir}><head><meta charset=\"utf-8\">{}<title>{}</title><meta name=\"viewport\" content=\"width=device-width,initial-scale=1{viewport}\">{icon}{preconnect}{preloads}{order}<style{editable}>{css}{DOCUMENT_BASE_CSS}</style>{sizes}{metadata}{}{app_head}</head><body{mode}{root}>", escape(lang), page.past_page, escape(title), page.host_head);
     // Leave room for the closing tags before retaining the document for assembly.
-    html.reserve_exact(page.html.len() + launch.len() + DOCUMENT_END.len());
+    html.reserve_exact(page.html.len() + page.activation.len() + launch.len() + DOCUMENT_END.len());
     html.push_str(markup);
     html.push_str(launch);
     html.push_str(scripts);
+    html.push_str(&page.activation);
     html
 }
 
@@ -570,6 +571,34 @@ pub(crate) fn check_document_assets(
 
 fn io_error(action: &'static str, fix: &'static str) -> impl FnOnce(std::io::Error) -> Diagnostic {
     move |error| refusal(IO, format!("Cannot {action}: {error}"), fix)
+}
+
+/// Writes the plan to the file that `EXACT_EMIT_PLAN` names, before anything is published.
+pub(crate) fn emit_plan(out: &Path, plan: &[u8]) -> Result<(), Box<Diagnostic>> {
+    let Some(path) = std::env::var_os("EXACT_EMIT_PLAN").filter(|path| !path.is_empty()) else {
+        return Ok(());
+    };
+    let cannot = || {
+        io_error(
+            "write the plan to EXACT_EMIT_PLAN",
+            "Set EXACT_EMIT_PLAN to a writable file, or unset it",
+        )
+    };
+    let path = std::path::absolute(path).map_err(cannot())?;
+    // The next build would refuse to replace a directory that holds a file it did not publish.
+    if path.starts_with(std::path::absolute(out).map_err(cannot())?) {
+        return Err(refusal(
+            IO,
+            "EXACT_EMIT_PLAN names a file inside the output directory",
+            "Set EXACT_EMIT_PLAN to a file outside the output directory",
+        )
+        .into());
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(cannot())?;
+    }
+    std::fs::write(&path, plan).map_err(cannot())?;
+    Ok(())
 }
 
 pub(crate) fn publish_recorded(
