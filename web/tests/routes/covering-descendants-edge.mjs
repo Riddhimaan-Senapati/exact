@@ -315,6 +315,7 @@ export function coveringDescendantEdgeTests({
           bump();
           const changed = getComputedStyle(pane).opacity;
           bump();
+          document.querySelector('[role=separator]').dispatchEvent(new KeyboardEvent('keydown', {key:'End'}));
           const observer = new MutationObserver(() => {});
           observer.observe(pane, { attributeFilter: ['style'] });
           bump();
@@ -322,9 +323,9 @@ export function coveringDescendantEdgeTests({
           observer.disconnect();
           pane.style.opacity = '0.25';
           bump();
-          return [changed, writes, getComputedStyle(pane).opacity, ${node('home-hits')}.textContent];
+          return [changed, writes, pane.offsetWidth, getComputedStyle(pane).opacity, ${node('home-hits')}.textContent];
         })()`);
-        assert.deepEqual(result, ['0.5', 0, '1', '5']);
+        assert.deepEqual(result, ['0.5', 0, 544, '1', '5']);
       },
     });
   });
