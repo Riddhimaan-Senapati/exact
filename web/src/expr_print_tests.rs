@@ -158,7 +158,8 @@ fn large_statement_arms_keep_the_turn_and_the_join() {
       if take:
         label = first + "{text}"
     else:
-      label = "skip"
+      if !take:
+        label = "skip{text}"
     end = take ? "yes" : first + "{text}"
   view:
     button press=pick:
@@ -170,7 +171,7 @@ fn large_statement_arms_keep_the_turn_and_the_join() {
     let mut scope = Scope::default();
     scope.turns = true;
     let action = crate::expr::lower(&plan, plan.actions[0].body, &scope).unwrap();
-    assert_eq!(action.matches("const $arm=").count(), 1);
+    assert_eq!(action.matches("const $arm=").count(), 2);
     crate::tests::run_js(&format!(
         r#"const finite = n => n, s1 = "first", s3 = 4, text = s1 + "x".repeat(16384);
 for (const s0 of [false, true]) {{
@@ -183,7 +184,7 @@ for (const s0 of [false, true]) {{
         if (e.message !== "refused" || writes.length) throw e;
     }}
     run((a, b) => a + b);
-    const expected = [[3, 5], [1, s0 ? text : "skip"], [2, s0 ? "yes" : text]];
+    const expected = [[3, 5], [1, s0 ? text : "skip" + "x".repeat(16384)], [2, s0 ? "yes" : text]];
     if (JSON.stringify(writes) !== JSON.stringify(expected)) throw Error("wrong writes");
 }}"#
     ));

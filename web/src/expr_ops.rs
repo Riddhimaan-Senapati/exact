@@ -138,6 +138,7 @@ pub(super) fn lower_ops(
     let mut send_key = None;
     let mut choices: Vec<(Entry, usize, usize, usize)> = vec![];
     let mut statements = String::new();
+    let mut large_arms = Vec::new();
     let mut callback_reads = std::collections::BTreeSet::new();
     let mut projected_record = false;
     struct Join {
@@ -242,6 +243,14 @@ pub(super) fn lower_ops(
                     if action && staged && isolated {
                         for arm in [&mut yes_statements, &mut no_statements] {
                             if arm.len() >= 16 * 1024 && !arm.contains("const $arm=") {
+                                // Enclosing branches copy only the wrapper. Budgeted
+                                // probes still need the full length at every join.
+                                if scope.budget.is_none()
+                                    && (!joins.is_empty() || !choices.is_empty())
+                                {
+                                    let mark = format!("\x1e{}\x1e", large_arms.len());
+                                    large_arms.push(std::mem::replace(arm, mark));
+                                }
                                 *arm = format!("const $arm=function(){{{arm}}};$arm();");
                             }
                         }
@@ -1416,7 +1425,7 @@ pub(super) fn lower_ops(
         };
         push()?;
     }
-    let finish = || {
+    let finish = || -> Checked<Entry> {
         if !choices.is_empty() || !joins.is_empty() {
             return Err("unclosed resource branch".into());
         }
@@ -1469,7 +1478,21 @@ pub(super) fn lower_ops(
             _ => Err("resource expression result".into()),
         }
     };
-    finish()
+    let mut result = finish()?;
+    if !large_arms.is_empty() {
+        // JavaScript literals escape the record separator.
+        let mut out = String::with_capacity(
+            result.js.len() + large_arms.iter().map(String::len).sum::<usize>(),
+        );
+        let mut parts = result.js.split('\x1e');
+        out.push_str(parts.next().unwrap());
+        while let Some(index) = parts.next() {
+            out.push_str(&large_arms[index.parse::<usize>().unwrap()]);
+            out.push_str(parts.next().unwrap());
+        }
+        result.js = out;
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
