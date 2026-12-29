@@ -1307,6 +1307,16 @@ allocations before render, excluding the plan. In `template_bodies`, raising
 the number of hidden rows from 1,000 to 2,000 adds no forest allocations
 during lowering, whether labels repeat or are distinct.
 
+A session can retain a short path through each of eight binding bodies
+over 4,096 steps. Resolve the entire body before recording any path.
+Follow forward jump targets for up to sixteen instructions through
+simple loads, locals and Boolean guards. Only a path to the final return
+qualifies. Execute each retained instruction against the current scope.
+At the first different branch, resolve the body again and resume at the
+next instruction with the same stack, locals, fuel and subscriptions.
+Check the result and resolver count in
+`a_large_binding_resumes_after_the_last_shared_guard`.
+
 The mounted argument cache holds at most 256 spans and 4,096 lowered
 steps. Evict the oldest spans first. A body larger than the step limit
 runs without displacing cached bodies. A direct load can select a record

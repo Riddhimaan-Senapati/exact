@@ -758,6 +758,83 @@ pub struct Scratch {
     locals: Vec<Value>,
 }
 
+/// The short side of a conditional can run in a few steps even when the
+/// full binding is too large to keep. Each session owns its paths.
+#[derive(Default)]
+pub struct ShortPaths(core::cell::RefCell<Vec<(exact_plan::Code, Path)>>);
+type Path = alloc::rc::Rc<[(usize, Step)]>;
+
+impl ShortPaths {
+    /// Retain only a path that jumps to a return within sixteen steps.
+    /// Every instruction and target has already passed the full resolver.
+    fn path(wire: &[u8], steps: &[Step]) -> Option<Path> {
+        let mut indices = [0; 16];
+        let mut at = 0;
+        for n in 0..indices.len() {
+            indices[n] = at;
+            let step = steps.get(at)?;
+            use Opcode::*;
+            at = match Opcode::from_wire(*wire.get(step.pc)?)? {
+                Return if at + 1 == steps.len() => {
+                    return Option::Some(
+                        indices[..=n]
+                            .iter()
+                            .map(|&i| (i, steps[i].clone()))
+                            .collect(),
+                    );
+                }
+                Jump | JumpIfFalse | JumpIfNone => step.operand as usize,
+                LoadSlot | LoadDerive | LoadLocal | BindLocal | DropLocal | Bool | Not => at + 1,
+                _ => return Option::None,
+            };
+        }
+        None
+    }
+
+    pub fn run(
+        &self,
+        plan: &Plan,
+        code: exact_plan::Code,
+        scope: &mut dyn Scope,
+        scratch: &mut Scratch,
+        resolve: impl FnOnce() -> Result<alloc::rc::Rc<[Step]>, Trap>,
+    ) -> Result<(Value, usize), Trap> {
+        let path = self
+            .0
+            .borrow()
+            .iter()
+            .find(|e| e.0 == code)
+            .map(|e| e.1.clone());
+        let Some(path) = path else {
+            let steps = resolve()?;
+            if steps.len() > 4096 && self.0.borrow().len() < 8 {
+                if let Some(path) = Self::path(&plan.code_at(code), &steps) {
+                    self.0.borrow_mut().push((code, path));
+                }
+            }
+            return Ok((
+                scratch.run(&steps, plan, scope)?,
+                steps.last().map_or(0, |s| s.pc),
+            ));
+        };
+        let steps;
+        let mut eval = Evaluation::default();
+        let mut fresh = Scratch::default();
+        let mut f = Frame::new(&[], plan, scope, &mut fresh, &mut eval);
+        for (index, step) in path.iter() {
+            if f.next != *index {
+                // Resume in place without rereading a guard or restoring fuel.
+                steps = resolve()?;
+                f.steps = &steps;
+                return Ok((execute(&mut f)?, steps.last().map_or(0, |s| s.pc)));
+            }
+            f.next += 1;
+            (step.run)(&mut f, step)?;
+        }
+        Ok((execute(&mut f)?, path.last().unwrap().1.pc))
+    }
+}
+
 impl Scratch {
     pub fn run(
         &mut self,

@@ -627,3 +627,49 @@ fn reusing_a_row_preserves_which_limit_fails_first() {
         Err(Trap::ValueTooLarge { pc })
     );
 }
+
+#[test]
+fn a_large_binding_resumes_after_the_last_shared_guard() {
+    let (mut plan, guard, item) = test_plan();
+    let mut a = Asm::new();
+    let short = a.label();
+    let end = a.label();
+    a.load_slot(item).bind_local().load_slot(guard);
+    let pc = a.position() as usize;
+    a.jump_if_false(short);
+    for _ in 0..2048 {
+        a.number(0.).simple(Opcode::Pop);
+    }
+    a.load_local(0).number(1.).simple(Opcode::Add).jump(end);
+    a.place(short).load_local(0).place(end).drop_local();
+    let wire = a.finish();
+    let code = exact_plan::Code {
+        offset: 0,
+        len: wire.len() as u32,
+    };
+    plan.replace_code(wire);
+    let paths = exact_core_eval::ShortPaths::default();
+    let mut scope = TestScope::new(vec![]);
+    let mut scratch = Scratch::default();
+    let mut calls = 0;
+    let mut evaluate = |test, number| {
+        scope.slots = vec![test, Value::Number(number)];
+        paths.run(&plan, code, &mut scope, &mut scratch, || {
+            calls += 1;
+            Ok(lower(&plan.code_at(code)).unwrap().into())
+        })
+    };
+    let result = |n| Ok((Value::Number(n), code.len as usize - 1));
+    assert_eq!(evaluate(Value::Bool(false), 2.), result(2.));
+    assert_eq!(evaluate(Value::Bool(false), 4.), result(4.));
+    assert_eq!(
+        evaluate(Value::Unit, 7.),
+        Err(Trap::TypeMismatch {
+            pc,
+            op: Opcode::JumpIfFalse
+        })
+    );
+    assert_eq!(evaluate(Value::Bool(true), 9.), result(10.));
+    assert_eq!(evaluate(Value::Bool(false), 3.), result(3.));
+    assert_eq!(calls, 2);
+}

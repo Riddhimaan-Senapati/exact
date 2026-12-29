@@ -101,6 +101,13 @@ impl State {
             };
             const RET: u8 = Opcode::Return as u8;
             if standard {
+                if code.len > 4096 {
+                    return self.short_paths.run(plan, code, scope, scratch, || {
+                        self.bodies
+                            .resolve(plan, code)
+                            .map_err(|_| Trap::Malformed { pc: 0 })
+                    });
+                }
                 if let [op, a, b, c, d, RET] = *plan.code_at(code) {
                     let id = u32::from_le_bytes([a, b, c, d]);
                     if op == Opcode::LoadDerive as u8

@@ -148,6 +148,7 @@ struct State {
     derives: Vec<Option<Derived>>,
     #[cfg(test)]
     alias_cells: Vec<exact_core::demand::CellId>,
+    short_paths: exact_core_eval::ShortPaths,
     bodies: Bodies,
     patched_bodies: BTreeMap<usize, alloc::rc::Rc<[Step]>>,
     #[cfg(exact_shared_derives)]
