@@ -1000,3 +1000,31 @@ if(css()===before || !css().includes('width:88px;'))throw Error(css());
 "#,
     );
 }
+
+#[test]
+fn list_comparisons_expire_before_patch_even_on_refusal() {
+    let bindings = crate::tests::form(RUNTIME, &["shaped"]);
+    let cases = r#"
+let reads=0;
+const a=Array(212).fill(0), b=a.slice(), c=a.slice();
+Object.defineProperty(a,0,{get(){reads++;return 0}});
+c[211]=-0;
+function repeat(right,want){
+  for(let i=0;i<32;i++)if(cacheEqual(a,right)!==want)throw Error("wrong comparison");
+}
+compareView(()=>{
+  repeat(b,true);
+  repeat(c,false);
+  if(reads!==2)throw Error("repeated walk");
+});
+b[211]=1;
+if(cacheEqual(a,b))throw Error("stale match");
+try{compareView(()=>{repeat(b,false);throw 1})}catch(e){if(e!==1)throw e}
+b[211]=0;
+if(!cacheEqual(a,b))throw Error("stale difference");
+"#;
+    crate::tests::run_js(&format!(
+        "{bindings}{}{cases}",
+        include_str!("view-equal.js")
+    ));
+}

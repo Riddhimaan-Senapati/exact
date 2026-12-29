@@ -780,7 +780,15 @@ pub(crate) fn script(
     )?;
     if (f.binding_graph.get() || f.replies.atoms) && (!delivery || plan.resource_pages.is_empty()) {
         if flat && f.binding_graph.get() {
-            js.push_str("const cacheEqual=(a,b)=>Object.is(a,b)||(Array.isArray(a)&&Array.isArray(b)&&shapeSameInputs(a,b));");
+            // The synchronous view only reads its inputs. Discard every comparison
+            // before the patch can dispatch an event or a refused view rolls back.
+            if f.view_each.get() && !f.tx_split && !census.split_regions && !census.literal_regions
+            {
+                js.push_str(include_str!("view-equal.js"));
+                view = format!("compareView(()=>{view})");
+            } else {
+                js.push_str("const cacheEqual=(a,b)=>Object.is(a,b)||(Array.isArray(a)&&Array.isArray(b)&&shapeSameInputs(a,b));");
+            }
         } else {
             js.push_str(crate::bindings::EQUALITY);
         }
