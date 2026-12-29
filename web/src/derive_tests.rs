@@ -214,6 +214,27 @@ fn field_paths_and_conservative_reads_keep_their_outcomes() {
 }
 
 #[test]
+fn only_a_whole_router_input_covers_the_top_visit() {
+    let compiled = contract::compile(
+        r#"routes nav:
+  tab shop "/":
+    item "/item"
+  tab saved "/saved"
+component Catalog:
+  derive mixed = stack(nav).length + top(nav).id
+  derive current = nav.tab == "shop" ? top(nav).id : 0
+  view:
+    text `${mixed} ${current}`
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let deps = |id: usize| inputs(&plan, plan.derives[id].body, &Scope::default()).unwrap();
+    assert_eq!(deps(0), ["nav"]);
+    assert_eq!(deps(1), ["nav?.[0]", "routeTop()?.[0]"]);
+}
+
+#[test]
 fn page_dependencies_and_lengths_leave_the_prefix_lazy() {
     let compiled = contract::compile(
         r#"type Page = { items: string[3], token: string? }

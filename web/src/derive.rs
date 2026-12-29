@@ -171,6 +171,10 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
             inputs.insert(projected(&ops[at + 1..], value));
         }
     }
+    // Navigation replaces the router when the top visit changes.
+    if plan.router.is_some() && inputs.contains("nav") {
+        inputs.retain(|input| !input.starts_with("routeTop()"));
+    }
     // A lexical frame is an explicit input, including a row and its index.
     if !scope.flat {
         inputs.extend(scope.values(plan));
