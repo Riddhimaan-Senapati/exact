@@ -346,7 +346,13 @@ const recovery = {
     assert.equal(await canceled(p,'ArrowRight','red',8),false);
     await p.evaluate("document.querySelector('[role=menu]').removeAttribute('popover')");
     await focus(p,'open');
-    await p.evaluate(`${node('save')}.onclick=()=>self.saved=true`);
+    await p.evaluate(`(()=>{
+      const submenu=document.createElement('div');
+      submenu.role='menu';
+      submenu.append(Object.assign(document.createElement('button'),{textContent:'Other'}));
+      ${node('open')}.after(submenu);
+      ${node('save')}.onclick=()=>self.saved=true;
+    })()`);
     for(const [first,last] of [['Home','End'],['PageUp','PageDown']]){
       assert.equal(await canceled(p,last,'open',8),false);
       assert.equal(await canceled(p,last,'save'),true);

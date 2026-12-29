@@ -1,6 +1,8 @@
 const doc=root.getRootNode();
 const groups=Object.keys(rules).map(r=>'[role='+r+']').join(',');
-const group=n=>/*dialogs{*/[n?.closest?.(groups+',dialog:modal')].find(p=>p?.matches(groups))/*}else{*/n?.closest?.(groups)/*}dialogs*/;
+const owners=groups/*dialogs{*/+',dialog:modal'/*}else{*//*}dialogs*/;
+const boundary=':is('+owners+')';
+const group=n=>/*dialogs{*/[n?.closest?.(owners)].find(p=>p?.matches(groups))/*}else{*/n?.closest?.(groups)/*}dialogs*/;
 const mount=root.nodeType===1?root:null;
 /*menus{*/const automatic=p=>p?.role==='menu'&&p.popover==='auto';
 const opens=n=>n?.commandForElement?/^(show|toggle)-popover$/i.test(n.command)&&n.commandForElement:
@@ -15,8 +17,11 @@ const inside=(n,p)=>[...n.querySelectorAll(widgets)].filter(w=>w.closest('[popov
 function members(p){
     /*widgets{*/if(supplied(p))return inside(p,p);/*}else{*//*}widgets*/
     const {selector,direct}=rules[p.role];
-    return [...p.querySelectorAll('button,a[href]')].filter(n=>
-        (direct?n.parentNode:group(n))===p&&n.matches(selector));
+    const member=':is(button,a[href]):is('+selector+')';
+    const owned=direct?':scope > '+member:member+':not('+boundary+',:scope '+boundary+' *)';
+    const nodes=p.querySelectorAll(owned),all=[];
+    for(let i=0;i<nodes.length;i++)all.push(nodes[i]);
+    return all;
 }
 const eligible=n=>!n.closest(':disabled:not(fieldset),[inert],[aria-disabled=true],dialog:not([open])')&&
     n.checkVisibility({visibilityProperty:1})&&[...n.getClientRects()].some(r=>r.width*r.height);
