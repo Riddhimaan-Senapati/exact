@@ -478,7 +478,7 @@ pub(crate) fn script(
     let adopt_windows = page.window_baked || continued;
     let component_keys = !census.emitted_component_defs.is_empty();
     census.emitted_component_defs.clear();
-    let view_functions = census.view_functions.take();
+    let view_functions = census.view_functions.take_bodies();
     let mut view = view?;
     let direct_ranges = plan.facts.range_selection.get()
         || plan.facts.fixed_text_range.get()
@@ -1119,42 +1119,46 @@ pub(crate) fn script(
     page.boot.tail_remove = tail_remove.map(|at| tail_length - "})();</script>".len() - at);
     page.viewport_activation = platform;
     census.handler_count(plan, census.emitted_handlers - emitted_start)?;
-    let mut insert_head = |at: usize, code: &str| {
-        head.insert_str(at, code);
-        page.region_edits
-            .iter_mut()
-            .for_each(|e| e.shift(at, code.len()));
-    };
     let maximum_code =
         crate::list_maximum::runtime(plan, development, crate::list_maximum::Carrier::Transaction);
-    insert_head(maximum_start, &maximum_code);
-    let view_code = shapes.runtime(plan, reached.len(), detached || module_url) + &view_functions;
-    let view_start = shape_start + definitions.len();
-    let added = definitions.len() + view_code.len();
+    head.insert_str(maximum_start, &maximum_code);
+    let mut rest = head.split_off(shape_start);
+    tail::cold_links(plan, census, &mut rest)?;
+    let encodes = tail::encodes(plan, page, launch, routed || standalone);
+    let runtime = shapes.runtime(plan, reached.len(), detached || module_url);
+    // Select the helpers from whole declarations before copying them into the script.
+    let mut activation = {
+        let mut after = vec![definitions.as_str(), &runtime, &rest, &view, &js];
+        after.extend(view_functions.iter().map(String::as_str));
+        crate::expr::script(plan, head, !equality.is_empty(), encodes, census, &after)?
+    };
+    page.boot.root = activation.len() - shape_start;
+    let functions_len = view_functions.iter().map(String::len).sum::<usize>();
+    let added = definitions.len() + runtime.len() + functions_len;
+    activation.reserve(added + rest.len() + view.len() + js.len() + "const view=()=>;".len());
+    activation.push_str(&definitions);
+    let view_start = activation.len();
+    activation.push_str(&runtime);
+    activation.extend(view_functions);
+    for edit in &mut page.region_edits {
+        edit.shift(maximum_start, maximum_code.len());
+        edit.shift(shape_start, added);
+        edit.shift(0, page.boot.root);
+    }
     page.boot.session += added + maximum_code.len();
     if remove_script {
         page.boot.remove = Some(shape_start + added - crate::expr::SCRIPT_START.len());
     }
-    insert_head(shape_start, &(definitions + &view_code));
     if census.literal_regions {
+        let view_code = &activation[view_start..];
         if census.split_regions && !view_code.is_empty() {
             page.region_edits
-                .push(Edit::at(view_start, &view_code, String::new()));
+                .push(Edit::at(view_start, view_code, String::new()));
         } else if detached && !cold {
-            census.region_view_code = view_code;
+            census.region_view_code = view_code.to_owned();
         }
     }
-    tail::cold_links(plan, census, &mut head)?;
-    let encodes = tail::encodes(plan, page, launch, routed || standalone);
-    let head_length = head.len();
-    let mut activation = {
-        let after = [view.as_str(), js.as_str()];
-        crate::expr::script(plan, head, !equality.is_empty(), encodes, census, &after)?
-    };
-    page.boot.root = activation.len() - head_length;
-    page.region_edits
-        .iter_mut()
-        .for_each(|e| e.shift(0, activation.len() - head_length));
+    activation.push_str(&rest);
     if plan.facts.tx_split {
         let _ = write!(activation, "const coldView=()=>{view};const view=()=>{{const n=routeTop()[1],f=regionViews.get(n);if(!f)throw Error('Region not loaded: '+n);return f();}};");
     } else {

@@ -224,7 +224,11 @@ impl ViewFunctions {
     }
 
     pub fn take(&mut self) -> String {
-        std::mem::take(self).bodies.concat()
+        self.take_bodies().concat()
+    }
+
+    pub fn take_bodies(&mut self) -> Vec<String> {
+        std::mem::take(self).bodies
     }
 }
 
