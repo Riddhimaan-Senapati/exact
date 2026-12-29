@@ -8,8 +8,8 @@ fn covered_rows_without_locals_share_one_set_of_removed_paths() {
     .unwrap();
     let runtime = scope_runtime(&Plan::new(&compiled), "", None);
     let checks = r#"
-const gone='[[1,2]]',nested='[[1,2],[3,4]]',sibling='[[1,20]]';
-const scope={entries:new Set(['b|n0|'+nested,'r|1|'+sibling]),
+const gone='[[1,"a|b"]]',nested='[[1,"a|b"],[3,4]]',sibling='[[1,"a|b0"]]';
+const scope={entries:new Set(['b|n0|'+nested,'r|1|'+sibling,'7|'+nested,'18|'+gone]),
              children:new Map([['n1|'+gone,{}],['n2|'+sibling,{}]])};
 sets=0;
 const kept=scopePrune(scope,['p|'+gone]);
@@ -39,6 +39,7 @@ function check(s,m) {
 }
 "#;
     let checks = r#"
+const deriveCache=new Map([['7|',1]]);
 sets=maps=0;
 routeSeen=scopeNew();
 check(0,0);
@@ -48,18 +49,20 @@ check(0,1);
 for(let i=0;i<2;i++)scopeCapture('child'+i,()=>{
   scopeUse('b','row');
   scopeUse('b','row');
+  scopeUse('d','7|');
   routeLocal(0,'[[0,1]]');
   routeLocal(0,'[[0,1]]');
 });
 check(4,1);
 const first=routeSeen;
+if(!first.children.get('child0').entries.has('7|'))throw Error('expected the derive cache key');
 scopeRetire(null,first);
 routeSeen=scopeNew();
 scopeKeep('child0',first.children.get('child0'));
 scopeRetire(first,routeSeen);
-if(routeLocals.size!==1||bindingCache.size!==1)throw Error('lost shared owner');
+if(routeLocals.size!==1||bindingCache.size!==1||deriveCache.size!==1)throw Error('lost shared owner');
 scopeRetire(routeSeen,empty);
-if(routeLocals.size||bindingCache.size||scopeRefs.size||cacheRefs.size)throw Error('leaked owner');
+if(routeLocals.size||bindingCache.size||deriveCache.size||scopeRefs.size||cacheRefs.size)throw Error('leaked owner');
 "#;
     for fast in [false, true] {
         plan.facts.release_single_session = fast;

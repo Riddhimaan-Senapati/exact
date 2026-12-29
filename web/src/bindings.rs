@@ -1227,6 +1227,8 @@ pub(crate) fn hooks(source: &str, rows: &[(&str, &str)]) -> Result<String, Strin
 
 /// The scopes that own cache entries, and the state of the instances in `slots`. Cache entries
 /// still need owners when no instance can read or write local state.
+/// Derive keys start with a decimal ID, so a scope can use them directly
+/// alongside the tagged binding and region keys.
 pub(crate) fn scope_runtime(plan: &Plan, instances: &str, slots: Option<usize>) -> String {
     let facts = &plan.facts;
     let locals = slots.is_some();

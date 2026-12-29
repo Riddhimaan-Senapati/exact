@@ -24,9 +24,11 @@ function omitInput(html, testId, chooseKept, chooseInput) {
 const faults = [
   {
     name:'scope pruning parses an empty derive key',
-    mutate: html => once(html,
-      'within(path(path(k)),cache)',
-      "within((k.startsWith('d|')&&JSON.parse(path(path(k))),path(path(k))),cache)"),
+    mutate: html => {
+      const key = "path(k[0]==='b'||k[0]==='r'?k.slice(2):k)";
+      return once(html, `within(${key},cache)`,
+        `within((k[0]<='9'&&JSON.parse(path(k)),${key}),cache)`);
+    },
     cause:'refused accepted turn',
     matches:(row,before,after) => /Unexpected end of JSON input/.test(row.actual)
       && after.exceptions === before.exceptions + 1 && identical(after.state,before.state),
