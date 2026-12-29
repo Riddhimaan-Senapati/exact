@@ -29,8 +29,10 @@ pub unsafe extern "C" fn exact_session_window_visibility(
     #[cfg(all(exact_sounds, not(exact_core_product)))]
     let stop = {
         let stop = stop_sequence(hidden);
+        // Hiding a sequence clears its wake before the player takes the cancellations.
+        let needs_drain = stop && session.sounds.next_sequence_wake().is_some();
         session.sounds.set_sequence_hidden(stop);
-        stop && session.sounds.next_sequence_wake().is_some()
+        needs_drain
     };
     #[cfg(not(all(exact_sounds, not(exact_core_product))))]
     let stop = false;
