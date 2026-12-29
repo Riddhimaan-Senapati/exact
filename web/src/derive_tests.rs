@@ -102,10 +102,16 @@ fn cache_leaves_distinguish_signed_zero_and_retain_nan() {
         let script = format!("{comparison}{plain}if(cacheEqual(-0,0)||cacheEqual([-0],[0])||cacheEqual([[-0]],[[0]])||!cacheEqual(NaN,NaN))process.exit(1);let calls=0;derived(0,'',[NaN],()=>{{calls++;return NaN}});derived(0,'',[NaN],()=>{{calls++;return NaN}});if(calls!==1)process.exit(2);");
         execute(&script)
     };
-    assert!(accepts(crate::bindings::EQUALITY));
-    assert!(!accepts(
-        &crate::bindings::EQUALITY.replace("Object.is(a,b)", "(a===b)")
-    ));
+    let dense = crate::tests::form(crate::bindings::RUNTIME, &["shaped", "dense"]);
+    let dense = format!("{dense}const cacheEqual=(a,b)=>shapeSameInputs([a],[b]);");
+    for comparison in [crate::bindings::EQUALITY, &dense] {
+        assert!(accepts(comparison));
+        assert!(!accepts(
+            &comparison
+                .replace("Object.is(a,b)", "(a===b)")
+                .replace("Object.is(x,y)", "(x===y)")
+        ));
+    }
 }
 
 #[test]

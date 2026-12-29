@@ -1002,6 +1002,11 @@ pub(crate) fn cache_runtime(
         RUNTIME,
         &[
             ("prior", facts.range_prior.get()),
+            // Flat views without pages already compare nested arrays by index.
+            (
+                "dense",
+                facts.flat_view.get() && plan.resource_pages.is_empty(),
+            ),
             ("shaped", shaped),
             ("flat", facts.flat_view.get()),
             ("scoped", scoped),
