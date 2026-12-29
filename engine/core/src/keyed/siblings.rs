@@ -164,6 +164,9 @@ pub struct Siblings<V> {
 }
 
 struct Frame<V> {
+    // The corresponding children in a nearby row suggest read sets to share.
+    // A match never supplies a value or decides whether a site renders.
+    peers: Option<Rc<[Part<V>]>>,
     parents: Vec<Part<V>>,
     earlier: BTreeSet<usize>,
     prior_reuse: usize,
@@ -489,7 +492,16 @@ impl<V: Clone + Default> Siblings<V> {
         }
         let mut children = self.spare.pop().unwrap_or_default();
         children.extend_from_slice(part.child_slice());
+        let peers = self
+            .peer(index)
+            .and_then(|p| p.children.clone())
+            .or_else(|| {
+                index
+                    .checked_sub(1)
+                    .and_then(|i| self.parts[i].children.clone())
+            });
         self.stack.push(Frame {
+            peers,
             parents: core::mem::replace(&mut self.parts, children),
             earlier: core::mem::take(reads),
             prior_reuse: self.reused,
@@ -498,6 +510,10 @@ impl<V: Clone + Default> Siblings<V> {
             volatile: false,
         });
         None
+    }
+
+    fn peer(&self, index: usize) -> Option<&Part<V>> {
+        self.stack.last()?.peers.as_ref()?.get(index)
     }
 
     pub fn finish(
@@ -511,8 +527,7 @@ impl<V: Clone + Default> Siblings<V> {
             return;
         };
         let mut children = core::mem::replace(&mut self.parts, frame.parents);
-        let own_reads = core::mem::replace(reads, frame.earlier);
-        let shared = (!own_reads.is_empty()).then(|| {
+        let shared = (!reads.is_empty()).then(|| {
             let prior = self.parts[index].reads.as_ref();
             let prev = index
                 .checked_sub(1)
@@ -520,9 +535,10 @@ impl<V: Clone + Default> Siblings<V> {
             prior
                 .into_iter()
                 .chain(prev)
-                .find(|r| r.as_ref() == &own_reads)
+                .chain(self.peer(index).and_then(|p| p.reads.as_ref()))
+                .find(|r| r.as_ref() == reads)
                 .cloned()
-                .unwrap_or_else(|| Rc::new(own_reads))
+                .unwrap_or_else(|| Rc::new(core::mem::take(reads)))
         });
         let part = &mut self.parts[index];
         part.first_else = first_else;
@@ -533,7 +549,12 @@ impl<V: Clone + Default> Siblings<V> {
         }
         part.leaves = None;
         part.reads = shared;
-        part.merge_reads(reads);
+        // A shared set leaves its reads in place. They already represent
+        // the full union when the caller had no other reads.
+        if reads.is_empty() || !frame.earlier.is_empty() {
+            *reads = frame.earlier;
+            part.merge_reads(reads);
+        }
         part.flat = frame.flat;
         part.rows = if part.flat {
             part.child_slice().iter().map(|row| row.rows).sum()

@@ -365,8 +365,10 @@ holds at most 16 branch cursors on the stack
 
 When a binding runs twice in a turn, compare its reads with its latest
 staged reads. Equal reads need no subscription edits. Adjacent siblings
-can share an identical read set. Each contributes its reads to the set
-its caller is collecting.
+and their corresponding descendants can share an identical read set.
+The position suggests a set to compare only after the site has run.
+Each site contributes its reads to the set its caller is collecting
+(`corresponding_descendants_share_only_equal_reads`).
 
 When the last live reader leaves a derive, retire its reverse subscriptions and memo. Release newly unreferenced ancestors in proportion to retired edges. Reattachment starts from current sources. No sweep over dormant derives is permitted. The uncached evaluator applies the same roots, guard order and phase images under LLP 1172.005 E16 and LLP 1172.013 Q5.
 

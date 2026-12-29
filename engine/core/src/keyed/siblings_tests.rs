@@ -68,3 +68,32 @@ fn plain_subscription_storage() {
         core::mem::size_of::<BTreeSet<usize>>()
     );
 }
+
+#[test]
+fn corresponding_descendants_share_only_equal_reads() {
+    let mut parts = Siblings::<usize>::default();
+    let mut reads = BTreeSet::new();
+    for (i, cell) in [3, 3, 4].into_iter().enumerate() {
+        let start = (i, 0, 0);
+        let end = (i + 1, 1, 0);
+        for (level, index) in [i, 0, 0].into_iter().enumerate() {
+            let path = format!("/{i}{}", "/0".repeat(level));
+            assert!(parts
+                .begin(index, &path, &mut reads, start, 100, false, |_| true)
+                .is_none());
+        }
+        reads.insert(cell);
+        for index in [0, 0, i] {
+            parts.finish(index, &mut reads, end, false);
+        }
+    }
+    assert_eq!(reads, BTreeSet::from([3, 4]));
+    let leaf = |i: usize| {
+        parts.parts[i].child_slice()[0].child_slice()[0]
+            .reads
+            .as_ref()
+            .unwrap()
+    };
+    assert!(Rc::ptr_eq(leaf(0), leaf(1)));
+    assert_eq!(**leaf(2), BTreeSet::from([4]));
+}
