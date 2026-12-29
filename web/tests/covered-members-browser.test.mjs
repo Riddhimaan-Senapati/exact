@@ -315,8 +315,11 @@ describe('covered collection membership', () => {
     source = once(source, 'commitView();cacheUndo=null;',
       "globalThis.journalReading={entries:cacheUndo.length,replaced:globalThis.replaced};commitView();cacheUndo=null;");
     source = once(source, 'cacheUndo=[];', 'cacheUndo=[];globalThis.replaced=0;');
-    source = once(source, 'function save(key,value){',
-      'function save(key,value){if(cacheUndo&&!Object.is(cache.get(key),value))globalThis.replaced++;');
+    source = once(source, 'if(cacheUndo&&old!==value)', `if(cacheUndo){
+      const current=cache.get(key);
+      if(current!==old)throw Error('The journal lost the prior cache entry');
+      if(!Object.is(current,value))globalThis.replaced++;
+    }if(cacheUndo&&old!==value)`);
     source = once(source, 'const previous=entry.memberInputs;',
       'const previous=entry.memberInputs;if(cacheUndo&&(inputs.length!==previous.length||inputs.some((value,i)=>!Object.is(value,previous[i]))))globalThis.replaced++;');
     if (source.includes('function leafLinks(')) {
