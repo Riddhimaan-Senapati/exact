@@ -430,18 +430,28 @@ pub fn prepare_with<const SELECT: u32>(p: &Plan, links: Links) -> Option<Box<dyn
                 store(&raw)?;
             } else if forest && crate::code::Scan::scalar(&p.code_at(b.expr)).is_none() {
                 let unit = links.styles?;
-                // A closed set of scalar numbers needs no mounted declarations.
-                if crate::code::guarded_values::<SELECT>(p, &b, |v| match v {
-                    Value::Number(_) => scalar(prop, &v, unit.named).map(drop),
-                    _ => None,
+                // An open expression needs a dynamic reader. For a closed set,
+                // only alternatives beyond the scalar parser need a table.
+                let mut scalar_numbers = true;
+                let closed = crate::code::guarded_values::<SELECT>(p, &b, |v| {
+                    scalar_numbers = scalar_numbers
+                        && matches!(v, Value::Number(_))
+                        && scalar(prop, &v, unit.named).is_some();
+                    Some(())
                 })
-                .is_some()
-                {
-                    continue;
-                }
-                if let Some(forms) =
-                    crate::guarded_forms::<SELECT>(p, &b, unit.reader(links.style_column))
-                {
+                .is_some();
+                if !closed {
+                    if !crate::computed::open_style_supported(prop)
+                        || links.product.is_some()
+                            && unit
+                                .prepare(p, &b, false, None, links.style_column)
+                                .is_none()
+                    {
+                        return None;
+                    }
+                } else if !scalar_numbers {
+                    let forms =
+                        crate::guarded_forms::<SELECT>(p, &b, unit.reader(links.style_column))?;
                     for (v, d) in forms {
                         let value = match d {
                             Declaration::Clear if table_clear(&v).is_some() => None,
@@ -452,14 +462,6 @@ pub fn prepare_with<const SELECT: u32>(p: &Plan, links: Links) -> Option<Box<dyn
                         };
                         table.store((prop, b.written), &v, value)?;
                     }
-                } else if (links.product.is_some()
-                    && unit
-                        .prepare(p, &b, false, None, links.style_column)
-                        .is_none())
-                    || !crate::computed::open_style_supported(prop)
-                    || crate::code::guarded_values::<SELECT>(p, &b, |_| Some(())).is_some()
-                {
-                    return None;
                 }
             }
         }

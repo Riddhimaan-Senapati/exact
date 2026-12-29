@@ -267,6 +267,20 @@ fn layout_only_rows_do_not_call_the_paint_parser() {
         ..DYNAMIC
     };
     assert!(baked::prepare(&p, LINKS).is_none());
+    // The initial width is known, but a writer can replace it with any number.
+    let open = plan(
+        r#"component App:
+  state wide = true
+  state size = 16
+  action resize(next: number):
+    size = next
+  view:
+    view:
+      if wide:
+        view width=(size)
+"#,
+    );
+    assert!(baked::prepare(&open, LINKS).is_none());
 }
 
 #[test]

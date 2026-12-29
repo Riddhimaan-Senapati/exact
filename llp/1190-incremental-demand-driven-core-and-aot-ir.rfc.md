@@ -1034,6 +1034,12 @@ The panel and its direct children stay in normal flow. They may omit `position` 
 
 The format-6 style link lowers each proved alternative through the current binding bridge and its kernel style parser before mount. The generated link supplies the typed answers for that plan. The session retains paint and parsed constants together only when its plan needs them. Products without a vector catalogue omit the shape metrics from admission, scalar parsing, paint inputs and companion rows (LLP 1177.019). A mounting or settlement turn borrows the constants while it publishes its fields. A computed binding selects its evaluator at link time and its declaration on each edit. An invalid alternative clears the row and records its diagnostic in the successful turn. Admission refuses an open domain or a parsed operand the scene cannot represent.
 
+Mount checks whether a computed row style has a finite set of values
+while it checks for scalar numbers. An open expression needs a dynamic
+reader. A closed expression needs a parsed table only for alternatives
+the scalar reader cannot supply. A failed parse of a closed choice
+refuses the table (`layout_only_rows_do_not_call_the_paint_parser`).
+
 To prove that a press cue is silent, admission can use only guard calls that the product links and the host enables (`a_silent_press_cue_needs_only_the_calls_in_its_condition`). Transition declarations have no rows in the guard call table. They use the ordinary closed-value check. Neither check brings the table into Hello (`the_guards_block_is_held_only_where_it_is_selected`).
 
 Two keyed loops can set the same property with different expressions. A scalar value needs no lookup in the keyed row. When a computed value needs its binding, look it up by node declaration, property and written flag. A later literal on that declaration removes the earlier computed binding. A design change replays each non-keyed style through its own prepared binding. Only a successful turn installs the new alternatives, including the inactive ones, and publishes diagnostics (`direct_line_height_choices_follow_only_committed_design_edits`).
