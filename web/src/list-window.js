@@ -90,14 +90,16 @@ function windowRemoveSlot(state,i,slot){
 /*patch-items{*/function windowPatchBand(state,rows,keys){
   const {rail,slots,first,end,observer}=state;
   const last=Math.min(rows.length,state.rows?end:slots.size);
-  const wanted=Array.from({length:Math.max(0,last-first)},(_,i)=>first+i);
+  const count=Math.max(0,last-first);
+  const wanted=Array.from({length:count},(_,i)=>first+i);
   const pinned=/*keeps-baked{*/!state.rows||/*}else{*//*}keeps-baked*/state.pins?.length;
   for(const [i,slot]of slots){
     const index=keys.get(slot.dataset.k.slice(2));
     if(index===undefined)windowRemoveSlot(state,i,slot);
-    else if(pinned&&(i<first||i>=end)&&(index<first||index>=last))wanted.push(index);
+    // A visible row can move out of view before the next frame records its focus.
+    else if((index<first||index>=last)&&(pinned&&(i<first||i>=end)/*pins{*/||slot.contains(document.activeElement)/*}else{*//*}pins*/))wanted.push(index);
   }
-  if(pinned)wanted.sort((a,b)=>a-b);
+  if(wanted.length>count)wanted.sort((a,b)=>a-b);
   const before=observer&&new Set(slots.values());
   /*held-rows{*/patchSlots/*}else{*/patch/*}held-rows*/(rail,wanted.map(i=>windowSlot(state,i)));
   slots.clear();/*held-rows{*/const placed=[...rail.children].filter(n=>!gone?.has(n));/*}else{*//*}held-rows*/

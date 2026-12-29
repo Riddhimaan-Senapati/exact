@@ -40,8 +40,10 @@ export const edits = {
 `,
   focus: windowed => `component App
   state rows = ["A", "B"]
+  state moved = false
   action reorder
-    rows = ["B", "A"]
+    rows = moved ? ["B", "A"] : ${JSON.stringify(['A', ...Array.from({length:62}, (_, i) => String(i)), 'B'])}
+    moved = !moved
   view
     column${list(windowed, 'rows', `            button press=reorder testId=\`button-\${row}\`
               text row`)}
@@ -131,6 +133,9 @@ export async function observeEdit({ cli, engine }, kind, mode, source, change = 
     } else if (kind === 'focus') {
       const focused = page.getByTestId('button-B');
       await focused.press('Space');
+      await nextPaint(page);
+      expect(await page.evaluate(() => document.activeElement.closest('[aria-posinset]')?.getAttribute('aria-posinset'))).toBe('64');
+      await page.keyboard.press('Space');
       await nextPaint(page);
       result = await page.getByTestId('list').evaluate(node => ({
         order:[...node.querySelectorAll('button')].map(button => button.textContent),
