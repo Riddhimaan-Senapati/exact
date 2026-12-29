@@ -275,7 +275,7 @@ component App:
       frame => toolbarFailures(frame, false),
       patch('data-testid="toolbar"', 'data-testid="toolbar" tabindex="-1"'), ['active element', 'event order', 'selection', 'value']],
     ['rewrite moves the caret to the end', editorSource('textarea', true), rewrite, rewriteFailures,
-      patch('n.setSelectionRange(a,b,selectionDirection)',
+      patch('n.setSelectionRange(a,b,d)',
         'n.setSelectionRange(n.value.length,n.value.length)'), ['caret']],
     ['rewrite overwrites marked text', editorSource('textarea', true),
       async p => {

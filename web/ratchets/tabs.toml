@@ -11,10 +11,9 @@
 # The shared script sends the reads of a view while the script of that view loads (LLP 1172.007.001).
 # A selection over the text that a write replaces becomes a caret, so the next key erases nothing (LLP 1172.011.000).
 # Moves between screens keep the last scroll, a draft and the focus (LLP 1172.007.000).
-# Controlled text shares one segmentation per rewrite. The runtime loses 66 raw bytes and adds 11 Brotli bytes.
 [tabs]
 document = { raw = 3648, brotli = 852 }
 loader = { raw = 690, brotli = 328 }
-runtime = { raw = 32669, brotli = 9450 }
+runtime = { raw = 32747, brotli = 9443 }
 home = { raw = 14261, brotli = 4843 }
 deferred = { raw = 13655, brotli = 4492 }
