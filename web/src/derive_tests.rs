@@ -141,6 +141,41 @@ fn a_cached_derive_reads_a_visit_draft_once() {
 }
 
 #[test]
+fn rows_share_the_offer_but_keep_their_own_labels() {
+    let compiled = contract::compile(
+        r#"component App:
+  state offer = false
+  view:
+    column:
+      for item in ["A", "B"] key=item:
+        Card(caption=(offer ? "Sale" : "New"), label=(item == "A" ? "A" : "B"))
+component Card(caption: string, label: string):
+  view:
+    text caption + label
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    plan.facts.joined.set(true).unwrap();
+    let scope = Scope::at_arm(&plan, plan.derives[0].owner.unwrap());
+    let caption = call(&plan, 0, &scope).unwrap();
+    let label = call(&plan, 1, &scope).unwrap();
+    crate::tests::run_js(&format!(
+        r#"{}{}
+let s0=false;
+function row(k){{const items=[k];return {caption}+{label}}}
+if(row('A')!=='NewA'||row('B')!=='NewB')throw Error('initial');
+s0=true;
+if(row('B')!=='SaleB'||row('A')!=='SaleA')throw Error('changed');
+if(deriveCache.size!==3)throw Error('expected one offer and two labels');
+"#,
+        prelude(&plan),
+        runtime(false, false, false)
+    ));
+}
+
+#[test]
 fn moving_a_row_preserves_its_field_and_forwarded_argument() {
     let plain = runtime(false, false, false);
     let source = "type Row = {\n  id: number,\n  label: string,\n}\ncomponent App:\n  state rows = [Row(id=1, label=\"one\"), Row(id=2, label=\"two\")]\n  view:\n    column:\n      for row in rows key=row.id:\n        Label(value=row.label)\ncomponent Label(value: string):\n  view:\n    Caption(label=value)\ncomponent Caption(label: string):\n  view:\n    text label\n";

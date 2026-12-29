@@ -189,6 +189,7 @@ fn lazy_input(plan: &Plan, id: u32) -> bool {
 pub(crate) struct BodyChecks {
     read: std::cell::OnceCell<bool>,
     candidate: std::cell::OnceCell<bool>,
+    reads_frame: std::cell::OnceCell<bool>,
 }
 
 /// Cache only checks of the declared body. Route selection still decides if it validates.
@@ -268,6 +269,36 @@ fn projected(ops: &[exact_plan::bytecode::Instruction], mut value: String) -> St
     value
 }
 
+// An argument can be declared in a row and still depend only on page state.
+// Keep the read at its call site, including its refusal and scope registration.
+fn cache_owner(plan: &Plan, id: u32) -> Option<exact_plan::ArmsId> {
+    let d = &plan.derives[id as usize];
+    let owner = d.owner?;
+    if plan.facts.development || plan.facts.test_hooks || !crate::routes::joined(plan) {
+        return Some(owner);
+    }
+    let local = *checks(plan, id).reads_frame.get_or_init(|| {
+        instructions(plan.code(d.body))
+            .map(Result::unwrap)
+            .any(|i| {
+                let index = i.args[0] as usize;
+                match i.op {
+                    Opcode::LoadItem
+                    | Opcode::LoadIndex
+                    | Opcode::LoadBound
+                    | Opcode::LoadParam => true,
+                    Opcode::LoadSlot => plan.slots[index].owner.is_some(),
+                    Opcode::LoadDerive => plan.derives[index].owner.is_some(),
+                    Opcode::Call => {
+                        Stdlib::from_wire(index as u8).is_some_and(crate::active::reads_host_or_url)
+                    }
+                    op => crate::active::reads_mutation(op),
+                }
+            })
+    });
+    local.then_some(owner)
+}
+
 pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, String> {
     // A settled root already answers for its own refusal. Stop at an
     // ownership boundary or an operation with a check of its own.
@@ -321,8 +352,10 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
             return Ok(format!("d{id}()"));
         }
     }
-    let joined = d.owner.is_some() && crate::routes::joined(plan);
-    let args = if joined {
+    let local = cache_owner(plan, id).is_some();
+    let args = if !local {
+        String::new()
+    } else if crate::routes::joined(plan) {
         let offset = owner.shift();
         let slice = optional(offset != 0, || format!(".slice({offset})"));
         if crate::expr::indexed(plan) {
@@ -342,7 +375,7 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
     }
     Ok(format!(
         "d{id}({}{}{args})",
-        if d.owner.is_none() { "''" } else { "k" },
+        if local { "k" } else { "''" },
         if args.is_empty() { "" } else { "," }
     ))
 }
@@ -358,8 +391,9 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             continue;
         };
         let d = &plan.derives[id as usize];
-        let joined = d.owner.is_some() && crate::routes::joined(plan);
-        let mut declared = Scope::at_arm(plan, d.owner);
+        let owner = cache_owner(plan, id);
+        let joined = owner.is_some() && crate::routes::joined(plan);
+        let mut declared = Scope::at_arm(plan, owner);
         declared.turns = true;
         declared.shares_fns = true;
         declared.pending_derives = Some(pending.clone());
@@ -382,7 +416,7 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                     literal_op(i.op) && !matches!(i.op, List | Record)
                         || matches!(i.op, LoadItem | LoadIndex | Field)
                 });
-        let params = optional(d.owner.is_some(), || {
+        let params = optional(owner.is_some(), || {
             crate::shapes::environment(plan, &declared).join(",")
         });
         let comma = if params.is_empty() { "" } else { "," };
