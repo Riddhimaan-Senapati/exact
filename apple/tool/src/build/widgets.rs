@@ -173,6 +173,7 @@ fn extract(
     IntentTarget {
         out: ctx.out,
         sdk: ctx.sdk,
+        platform: "iOS",
         minimum_os,
         triple,
         bundle,
@@ -184,6 +185,7 @@ fn extract(
 struct IntentTarget<'a> {
     out: &'a Path,
     sdk: &'a str,
+    platform: &'a str,
     minimum_os: &'a str,
     triple: &'a str,
     bundle: &'a Path,
@@ -234,7 +236,7 @@ impl IntentTarget<'_> {
             "--sdk-root",
             self.sdk,
             "--platform-family",
-            "iOS",
+            self.platform,
             "--deployment-target",
             self.minimum_os,
             "--target-triple",
@@ -420,6 +422,7 @@ pub(super) fn shortcuts(
         IntentTarget {
             out: build.out,
             sdk: build.sdk,
+            platform: "iOS",
             minimum_os,
             triple: build.triple,
             bundle: build.resources,
@@ -474,20 +477,21 @@ pub(super) fn package(
     publication::finish_extension(&bundle, &bundle.join(NAME), ctx.options.simulator)
 }
 
+pub(super) fn extension_info(
+    opts: &exact_apple_stamp::plist::PlistOptions,
+    simulator: bool,
+) -> Value {
+    let point = json!({"NSExtensionPointIdentifier": "com.apple.widgetkit-extension"});
+    publication::extension_info(opts, NAME, "widgets", point, simulator)
+}
+
 pub(super) fn link_arguments(
     ctx: &SwiftLinkInputs<'_>,
     opts: &exact_apple_stamp::plist::PlistOptions,
     app: &exact_apple_stamp::plist::Entitlements,
 ) -> Result<(Vec<String>, swift_link::SimulatorEntitlements)> {
     let bundle = ctx.bundle.join(EXTENSION);
-    let info = publication::extension_info(
-        opts,
-        NAME,
-        "widgets",
-        json!({
-            "NSExtensionPointIdentifier": "com.apple.widgetkit-extension"
-        }),
-    );
+    let info = extension_info(opts, ctx.options.simulator);
     publication::prepare_extension(&bundle, &info)?;
     let executable = bundle.join(NAME);
     let mut args = strings(&["--sdk", ctx.sdk_name]);

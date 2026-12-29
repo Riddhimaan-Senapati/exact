@@ -11,6 +11,8 @@ pub(crate) fn guarded(plan: &Plan, root: Option<exact_plan::Code>) -> bool {
 }
 
 fn arithmetic(plan: &Plan) -> bool {
+    #[cfg(test)]
+    crate::census::record_visit(&plan.facts.publication_work.arithmetic_scans);
     let mut codes = if plan.facts.route_arms.is_some() {
         crate::regions::codes(plan)
     } else {
@@ -24,7 +26,7 @@ fn arithmetic(plan: &Plan) -> bool {
     crate::active::extend_async_inputs(plan, &mut codes);
     let derives = plan.derives.iter().filter(|d| d.owner.is_none());
     codes.extend(derives.map(|d| d.body));
-    crate::derive::summarize(plan, codes).arithmetic
+    plan.any_instruction(codes, crate::derive::arithmetic)
 }
 
 pub(crate) fn can_cycle_gates(plan: &Plan) -> bool {

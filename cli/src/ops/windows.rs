@@ -60,6 +60,7 @@ fn verify_runner(
         let features = match runner {
             api::Runner::Plain => "",
             api::Runner::Standard => " --features standard",
+            api::Runner::PictureCache => " --features picture-cache",
             api::Runner::Script => " --features script",
             api::Runner::Web => " --features web",
             api::Runner::Streams => " --features streams",
@@ -85,13 +86,17 @@ fn verify_runner(
     }
 }
 
-/// Every program an app can need is installed. The answer is what an app with native
-/// modules needs in addition.
+/// Every general program is installed. The answer is what an app with native modules needs
+/// in addition.
 pub(super) fn setup() -> Result<Option<String>, String> {
-    for runner in api::Runner::ALL {
-        probe(runner, false)?;
-    }
+    general(|runner| probe(runner, false))?;
     Ok(providers::cargo(api::Runner::Standard).err())
+}
+
+fn general(probe: impl Fn(api::Runner) -> Result<PathBuf, String>) -> Result<(), String> {
+    api::Runner::GENERAL
+        .into_iter()
+        .try_for_each(|runner| probe(runner).map(drop))
 }
 
 /// The streams that the app declares, as its package holds them.
@@ -688,6 +693,19 @@ export function ask(token: string): string {
     }
 
     #[test]
+    fn setup_needs_each_general_program_and_no_picture_cache() {
+        let without = |missing: api::Runner| {
+            general(|runner| match runner == missing {
+                true => Err(runner.program()),
+                false => Ok(PathBuf::new()),
+            })
+        };
+        without(api::Runner::PictureCache).unwrap();
+        without(api::Runner::Standard).unwrap_err();
+        without(api::Runner::Sockets).unwrap_err();
+    }
+
+    #[test]
     fn seeded_a_runner_built_before_a_rule_needs_a_rebuild() {
         let runner = api::Runner::Script;
         let path = PathBuf::from(runner.program());
@@ -695,6 +713,7 @@ export function ask(token: string): string {
             "exact-windows/0.1.0/script/763870ce53f5b7d4",
             "exact-windows/0.1.0/script/ae220522f665294a",
             "exact-windows/0.1.0/script/ee57c7e01193c027",
+            "exact-windows/0.1.0/script/d9fb127578d5d4e2",
         ] {
             let error = verify_runner(runner, false, path.clone(), Some(old.into())).unwrap_err();
             assert!(error.contains("from another version"), "{error}");

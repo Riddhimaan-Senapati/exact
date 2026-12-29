@@ -81,6 +81,7 @@ fn seeded_account_packages_bind_the_declared_login() {
         std::fs::write(&path, app.replacen("component Notes:", &read, 1)).unwrap();
         let compiled = contract::compile_path_collection_mapped(&path).unwrap();
         package::describe(&root, compiled.envelope, login.clone(), false)
+            .map_err(String::from)
             .and_then(|(app, p)| package::decode(&encode(&app, &p)?))
     };
     reads("exactViewport", "width: number").unwrap();
@@ -510,9 +511,10 @@ fn seeded_collection_markdown_picks_an_editor_before_the_first_visit() {
         };
         let (ordinary, plain) = compile("textarea").unwrap();
         assert_eq!(ordinary.provider(&plain), provider.base());
+        let (app, plan) = compile(r#"textarea markup="none""#).unwrap();
+        assert_eq!(app.provider(&plan), provider.base());
         for field in [
             r#"textarea markup="markdown""#,
-            r#"textarea markup="none""#,
             r#"textarea markup=(draft == "" ? "none" : "markdown")"#,
         ] {
             let (app, plan) = compile(field).unwrap();
@@ -629,7 +631,7 @@ fn seeded_account_script_binds_its_worker_without_changing_the_login_namespace()
         .unwrap()
         .bytes
     };
-    let prepare = |bytes, module| package::prepare(dir, bytes, login(dir), false, module, "");
+    let prepare = |bytes, module| package::describe_script(dir, bytes, login(dir), module);
     assert!(prepare(bytes.clone(), None).is_err());
     assert!(prepare(plain.clone(), Some(code("heading"))).is_err());
     assert!(prepare(bytes.clone(), Some(code("whoAmI"))).is_err());

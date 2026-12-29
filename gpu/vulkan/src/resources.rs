@@ -129,8 +129,7 @@ pub(super) struct Shader {
     pub artifact: BakedVulkanShader,
     /// The module of each reflected entry, in the reflection's order.
     pub modules: Vec<ffi::Owned<vk::ShaderModule>>,
-    /// `OpExecutionMode LocalSize` for each `Stages::Compute` entry, `None` for other stages.
-    pub local_sizes: Vec<Option<[u32; 3]>>,
+    pub compute_checks: Vec<Option<Rc<crate::preflight::ComputeChecks>>>,
 }
 
 pub(super) enum TextureImage {
@@ -202,7 +201,7 @@ impl Texture {
     }
 
     /// A texture in memory that the window system shows.
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "linux"))]
     pub fn in_layer(
         cx: &Rc<ffi::Context>,
         desc: &TextureDesc,
@@ -691,7 +690,7 @@ impl Pipeline {
 pub(super) struct ComputeState {
     pub raw: ffi::Owned<vk::Pipeline>,
     pub layout: Rc<PipelineLayout>,
-    pub minimums: BTreeMap<(u32, u32), u64>,
+    pub checks: Rc<crate::preflight::ComputeChecks>,
 }
 
 impl ComputeState {
@@ -1041,10 +1040,10 @@ impl<M: Mode> GraphicsQueue<M> {
             pending: pass_delta,
         };
         use Command::*;
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_os = "linux"))]
         let slots =
             TexturePlacements::plan_excluding(frame, |id| self.layer_memory.contains_key(&id));
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(any(target_os = "android", target_os = "linux")))]
         let slots = TexturePlacements::plan(frame);
         let mut staged = Objects::default();
         let mut pending = Vec::new();
@@ -1084,7 +1083,7 @@ impl<M: Mode> GraphicsQueue<M> {
                             .map_err(fail)?,
                     ))
                 }
-                #[cfg(target_os = "android")]
+                #[cfg(any(target_os = "android", target_os = "linux"))]
                 CreateTexture(_, d) if self.layer_memory.contains_key(&id) => Object::Texture(
                     Rc::new(Texture::in_layer(cx, d, &self.layer_memory[&id]).map_err(fail)?),
                 ),
@@ -1250,11 +1249,14 @@ impl<M: Mode> GraphicsQueue<M> {
                         .layout(layout.raw.raw);
                     let raw = cx.compute_pipeline(&info).map_err(|e| fail(e.into()))?;
                     self.counters.pipelines(1);
-                    let minimums = crate::preflight::minimums(&[&reflected[idx]]);
+                    let checks = shader.compute_checks[idx]
+                        .as_ref()
+                        .expect("validated compute entry")
+                        .clone();
                     Object::ComputePipeline(Rc::new(ComputeState {
                         raw,
                         layout,
-                        minimums,
+                        checks,
                     }))
                 }
                 _ => unreachable!("only creation commands have a key"),
@@ -1270,7 +1272,7 @@ impl<M: Mode> GraphicsQueue<M> {
             &mut pending,
             &mut staged,
         )?;
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_os = "linux"))]
         self.layer_memory
             .retain(|id, _| !staged.contains_key(&(Kind::Texture as u32, *id)));
         Ok(staged)

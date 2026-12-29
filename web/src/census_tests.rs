@@ -31,6 +31,7 @@ pub(crate) fn record_visit(counter: &std::cell::Cell<usize>) {
 
 #[derive(Default)]
 pub(crate) struct PublicationWork {
+    pub(crate) asset_indexes: std::cell::Cell<usize>,
     pub(crate) location_checks: std::cell::Cell<usize>,
     pub(crate) rebuild_location_table: bool,
     pub(crate) location_validation_visits: std::cell::Cell<usize>,
@@ -54,11 +55,13 @@ pub(crate) struct PublicationWork {
     pub(crate) copied_route_rows: std::cell::Cell<usize>,
     pub(crate) rebuild_view_index: bool,
     pub(crate) dialog_row_scans: std::cell::Cell<usize>,
-    pub(crate) dialog_argument_plans: std::cell::Cell<usize>,
+    pub(crate) argument_plans: std::cell::Cell<usize>,
     pub(crate) action_body_visits: std::cell::Cell<usize>,
     pub(crate) initializer_visits: std::cell::Cell<usize>,
     pub(crate) owner_paths: std::cell::Cell<usize>,
     pub(crate) selection_tables: std::cell::Cell<usize>,
+    pub(crate) live_image_proofs: std::cell::Cell<usize>,
+    pub(crate) arithmetic_scans: std::cell::Cell<usize>,
     pub(crate) route_hash_rows: std::cell::Cell<usize>,
     pub(crate) codec_builds: std::cell::Cell<usize>,
     pub(crate) scope_key_builds: std::cell::Cell<usize>,

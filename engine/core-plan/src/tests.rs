@@ -8,6 +8,8 @@ mod admission_drawing_tests;
 mod admission_tests;
 #[path = "code_pool_tests.rs"]
 mod code_pool_tests;
+#[path = "component_frame_tests.rs"]
+mod component_frame_tests;
 #[path = "computed_tests.rs"]
 mod computed_tests;
 #[path = "../../core-link/src/style.rs"]
@@ -546,6 +548,7 @@ component App:
   state count = 0
   action show:
     showPopover("options", source="anchor")
+    togglePopover("options", source="anchor", sourceRect=DOMRect(x=count, y=32, width=64, height=18))
   action hide:
     hidePopover("options")
   action changed:
@@ -585,6 +588,7 @@ component App:
     assert!(toggles(list).contains_key("handlers.toggle-target"));
     let apple_keys = [
         "command.showPopover",
+        "command.togglePopover",
         "command.hidePopover",
         "handlers.event.toggle",
         "handlers.event.resize",
@@ -679,7 +683,7 @@ component App:
             let drawn = matches!(lookup("style.transform"), Some(Lower::Paint(_)));
             assert_eq!(
                 drawn,
-                host == AdmissionHost::Gtk && cfg!(not(exact_core_product))
+                (host == AdmissionHost::Gtk || apple) && cfg!(not(exact_core_product))
             );
         } else {
             expected.remove("style.transform");
@@ -753,7 +757,13 @@ component App:
                 assert_eq!(lookup(key), None, "{key}");
             }
             if cfg!(any(not(exact_core_product), exact_native)) {
-                let scrolls = ["style.scroll_timeline_name", "style.scroll_timeline_axis"];
+                let scrolls = [
+                    "style.scroll_timeline_name",
+                    "style.scroll_timeline_axis",
+                    "style.view_timeline_name",
+                    "style.view_timeline_axis",
+                    "style.view_timeline_inset",
+                ];
                 let follows = [
                     "style.animation_timeline",
                     "style.animation_range",
@@ -793,6 +803,8 @@ component App:
         }
         if host == AdmissionHost::AndroidCanvas {
             assert!(expected.insert("prop.screencapture".into()));
+        }
+        if matches!(host, AdmissionHost::AndroidCanvas | AdmissionHost::UIKit) {
             assert!(expected.insert("prop.screenbrightness".into()));
         }
         if apple || host == AdmissionHost::AndroidCanvas {
@@ -801,8 +813,10 @@ component App:
             assert!(expected.insert("prop.atomFaces".into()));
             assert!(expected.insert("table.sounds".into()));
         }
-        assert_eq!(lookup("style.text_decoration_color").is_some(), !apple);
-        assert!(!apple || expected.remove("style.text_decoration_color"));
+        assert!(lookup("style.text_decoration_color").is_some());
+        let offset = matches!(host, AdmissionHost::AndroidCanvas | AdmissionHost::Portable);
+        assert_eq!(lookup("style.text_underline_offset").is_some(), offset);
+        assert!(offset || expected.remove("style.text_underline_offset"));
         assert_eq!(lookup("style.max_text_size").is_some(), apple);
         assert!(apple || expected.remove("style.max_text_size"));
         for key in [
@@ -810,6 +824,7 @@ component App:
             "style.font_variant_caps",
             "style.symbol_variant",
             "style.symbol_effect",
+            "style.symbol_scale",
             "style.symbol_value",
             "style.allows_tightening",
         ] {
@@ -867,14 +882,25 @@ component App:
             if cfg!(any(not(exact_core_product), exact_native)) {
                 expected.extend(APPKIT_WHEEL_KEYS.split_whitespace().map(String::from));
             }
+            if cfg!(any(not(exact_core_product), exact_host_appkit)) {
+                expected.insert("prop.scrollerStyle".into());
+            }
             if cfg!(any(not(exact_core_product), exact_mac_type_select)) {
                 expected.insert("prop.typeSelect".into());
             }
             assert!(matches!(lookup("style.resize"), Some(Lower::Metadata)));
         }
+        if cfg!(exact_confirm_leave)
+            && matches!(
+                host,
+                AdmissionHost::AppKit | AdmissionHost::UIKit | AdmissionHost::Portable
+            )
+        {
+            expected.insert("prop.confirmLeave".into());
+        }
         assert!(expected.insert("table.restoration_state".into()));
         assert!(expected.insert("table.dials".into()));
-        if host == AdmissionHost::AndroidCanvas {
+        if apple || host == AdmissionHost::AndroidCanvas {
             assert!(expected.insert("table.surface_colors".into()));
         }
         if host == AdmissionHost::Portable {
@@ -1012,8 +1038,7 @@ fn census_and_lowering_counts_charge_each_reference_to_a_shared_body() {
     for n in [8, 64] {
         p.bindings.to_mut().resize(n, one);
         p.nodes.to_mut()[0].bindings.len = n as u32;
-        // The census recognizes a scalar directly. Only the literal check walks
-        // its two instructions per binding.
+        // Both the census and the literal check recognize a scalar directly.
         let mut scan = code::Scan::default();
         let probes = std::cell::Cell::new(0);
         let lookup = |key: &str| {
@@ -1032,12 +1057,10 @@ fn census_and_lowering_counts_charge_each_reference_to_a_shared_body() {
             "{} probes for {n} bindings",
             probes.get()
         );
-        let within_admission = |scan: &code::Scan| scan.instructions <= 2 * n;
-        assert!(within_admission(&scan));
-        assert_eq!(scan.instructions, 2 * n);
+        assert_eq!(scan.instructions, 0);
         p.each_code(&mut |c| scan.walk(p.code(c), |_| {}));
         assert!(
-            !within_admission(&scan),
+            scan.instructions > 0,
             "walking every scalar again exceeds the binding budget"
         );
     }
@@ -1194,7 +1217,7 @@ fn wakelock_is_admitted_only_beside_a_linked_consumer() {
 }
 
 #[test]
-fn only_android_answers_what_an_element_asks_of_the_window() {
+fn each_host_answers_what_an_element_asks_of_the_window() {
     for (request, key) in [
         ("screencapture=\"none\"", "prop.screencapture"),
         ("screenbrightness=1", "prop.screenbrightness"),
@@ -1204,7 +1227,9 @@ fn only_android_answers_what_an_element_asks_of_the_window() {
         assert!(window_requests_required(&plan));
         for (name, host) in SCREEN_HOSTS {
             let missing = DYNAMIC.admit_on(host, &plan, |_, _| {}).unwrap().missing;
-            let admitted = support::WINDOW_REQUESTS && host == AdmissionHost::AndroidCanvas;
+            let admitted = support::WINDOW_REQUESTS
+                && (host == AdmissionHost::AndroidCanvas
+                    || (key == "prop.screenbrightness" && host == AdmissionHost::UIKit));
             assert_eq!(!missing.contains_key(key), admitted, "{name} {key}");
         }
     }
@@ -1367,96 +1392,6 @@ component App:
     assert_eq!(Product::new(wide, DYNAMIC).err(), Some(expected));
 }
 
-fn framed_calls() -> Plan {
-    let source = include_str!("../tests/fixtures/display-length-fill.contract");
-    let p = contract::compile_at_tier(source, contract::ComponentTier::Frames).unwrap();
-    Plan::decode(&p.encode()).unwrap()
-}
-
-#[test]
-fn component_indexes_keep_fill_regions_and_first_definition_and_call_order() {
-    let mut p = framed_calls();
-    let def = p.component_defs[0].clone();
-    let root = p
-        .nodes
-        .iter()
-        .find(|n| n.arm == Some(def.arm) && n.parent.is_none())
-        .unwrap();
-    let expected = p
-        .region(p.arm(p.component_uses[0].arm.unwrap()).region)
-        .parent;
-    assert!(expected.is_some());
-    p.component_uses[1].arm = None;
-    p.component_uses[1].parent = None;
-    p.validate().unwrap();
-    assert_eq!(p.layout_parents()(&root), expected);
-    let check = |p: &Plan| {
-        let marks = p.component_regions();
-        assert!(marks.iter().filter(|&&x| x).count() >= 3);
-        for (i, &mark) in marks.iter().enumerate() {
-            assert_eq!(mark, p.is_component_region(exact_plan::RegionsId(i as u32)));
-        }
-        let parent = p.layout_parents();
-        for node in p.nodes.iter() {
-            assert_eq!(
-                parent(&node),
-                exact_core_regions::template::layout_parent(p, &node)
-            );
-        }
-    };
-    check(&p);
-    p.component_defs.push(def);
-    for site in &mut p.component_uses {
-        site.def = exact_plan::ComponentDefsId(1);
-    }
-    p.validate().unwrap();
-    assert_eq!(p.layout_parents()(&root), None);
-    check(&p);
-}
-
-#[test]
-fn display_sources_follow_a_single_fill_but_refuse_ambiguous_callers() {
-    let mut p = framed_calls();
-    let fill = p.component_use_frames[0].slot_arm;
-    let arm = p.component_uses[0].arm.unwrap();
-    let source = |p: &Plan, arm| {
-        display_scope::guard_payload::<true, false>(p, None, arm, 0, Opcode::LoadItem).cloned()
-    };
-    let expected = Some(p.region(p.arm(arm).region).clone());
-    assert_eq!(source(&p, Some(arm)), expected);
-    assert_eq!(source(&p, fill), expected);
-    assert!(
-        display_scope::guard_payload::<true, false>(&p, None, fill, 1, Opcode::LoadItem).is_none()
-    );
-    p.component_use_frames[1].slot_arm = fill;
-    p.validate().unwrap();
-    assert_eq!(source(&p, fill), None);
-    assert_eq!(source(&p, Some(arm)), expected);
-}
-
-#[test]
-fn component_frame_arity_uses_the_first_definition_frame() {
-    let mut p = framed_calls();
-    let empty = exact_plan::ComponentDefFramesRow {
-        def: p.component_uses[0].def,
-        slots: Default::default(),
-        action_props: Default::default(),
-    };
-    let mut one = empty.clone();
-    one.action_props.len = 1;
-    p.component_def_frames = vec![empty, one];
-    p.validate().unwrap();
-    p.component_def_frames.reverse();
-    assert!(matches!(
-        p.validate(),
-        Err(exact_plan::PlanError::BadReference {
-            table: "component_use_frames",
-            field: "action_args",
-            ..
-        })
-    ));
-}
-
 #[test]
 fn a_percent_knee_is_found_without_a_handler_and_in_text_that_the_app_puts_together() {
     for (gesture, found) in [
@@ -1481,7 +1416,12 @@ fn a_percent_knee_is_found_without_a_handler_and_in_text_that_the_app_puts_toget
 
 #[test]
 fn a_swipe_is_found_among_the_clauses_of_a_gesture() {
-    use crate::presentation::drag_clauses;
+    use crate::presentation::appkit_clauses;
+    assert_eq!(appkit_clauses("long-press"), (false, false, true));
+    assert_eq!(
+        appkit_clauses("long-press(duration=0.2); pan; sequence(0, 1)"),
+        (false, true, true)
+    );
     for (spec, swipe, pan) in [
         ("swipe(both, knee=64)", true, false),
         ("tap(taps=2); swipe(left); exclusive(0, 1)", true, false),
@@ -1493,6 +1433,32 @@ fn a_swipe_is_found_among_the_clauses_of_a_gesture() {
         ("detents(translate, 0, 300)", false, false),
         ("", false, false),
     ] {
-        assert_eq!(drag_clauses(spec), (swipe, pan), "{spec}");
+        assert_eq!(appkit_clauses(spec), (swipe, pan, false), "{spec}");
     }
+}
+
+#[test]
+fn departure_alone_needs_no_pane_requests() {
+    let plan = contract::compile(
+        r#"
+routes nav:
+  home "/" Home:
+    edit "/edit" Editor
+component App:
+  view:
+    main navigationKey=`${top(nav).id}`:
+      outlet
+component Home:
+  view:
+    text "Home"
+component Editor:
+  view:
+    column -exact-confirm-leave=true:
+      text "Draft"
+"#,
+    )
+    .unwrap();
+    let session = boot(&plan, 1, Constraints::new(20480, 40960)).unwrap();
+    let (routes, _) = session.route().unwrap();
+    assert!(session.split_panes(routes).requests.is_none());
 }

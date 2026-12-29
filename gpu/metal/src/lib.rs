@@ -16,7 +16,9 @@ macro_rules! is_seeded {
 }
 mod archive;
 mod atlas;
+mod clear;
 mod compute;
+mod direct;
 mod feedback;
 mod ffi;
 pub use ffi::{LayerMemory, raise_frame_thread};
@@ -120,6 +122,7 @@ counters!(
     encoders_opened,
     draws,
     tile_dispatches,
+    sparse_discard_tiles,
     bind_group_lookups,
     pipeline_sets,
     resource_binds,
@@ -477,7 +480,8 @@ impl MetalDevice {
         self.feedback.evicted()
     }
     /// Gives `memory` to the texture that a later frame creates as `texture`, which has its size,
-    /// one level and one sample, and the format `Bgra8Unorm`.
+    /// one level and one sample, and the format `Bgra8Unorm`, or `Rgba8Unorm` for
+    /// [`LayerMemory::written`].
     pub fn draw_into(&mut self, texture: Handle<Texture>, memory: &LayerMemory) {
         self.layer_memory.insert(texture.index, memory.clone());
     }
@@ -611,6 +615,11 @@ impl MetalDevice {
     pub fn commands_in_flight(&self) -> usize {
         self.flight.len()
     }
+    /// Monotonic serial of the last command buffer committed on this device, and the highest
+    /// serial the GPU has signaled complete.
+    pub fn completion_serial(&self) -> (u64, u64) {
+        (self.serial, self.event.signaledValue())
+    }
     /// The absolute host time by which pending work is polled: one cadence
     /// after the first reading while work is pending, and unmoved until the
     /// device is polled. Only an executor reads it.
@@ -651,6 +660,10 @@ impl MetalDevice {
             generation: self.generation(),
             body,
         });
+    }
+    /// Lets go of the upload memory kept for the next submission, which then takes new.
+    pub fn trim(&mut self) {
+        self.belt = Default::default();
     }
     pub fn lose_device(&mut self) {
         if self.lost {
@@ -839,13 +852,7 @@ impl MetalDevice {
                 }
                 Command::CreateBindGroupLayout(_, entries)
                 | Command::CreateDynamicBindGroupLayout(_, entries, _)
-                    if entries.iter().any(|b| {
-                        matches!(
-                            b.kind,
-                            BindingKind::StorageTextureAtomicR64Uint
-                                | BindingKind::StorageTextureAtomicR32Uint
-                        )
-                    }) =>
+                    if entries.iter().any(|b| b.kind.is_image_atomic()) =>
                 {
                     return Err(refuse(i, "image atomics require Vulkan"));
                 }

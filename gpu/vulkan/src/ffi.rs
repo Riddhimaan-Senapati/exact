@@ -24,6 +24,9 @@ mod encode;
 mod layer_fault;
 #[cfg(target_os = "android")]
 pub(super) mod layer_memory;
+#[cfg(target_os = "linux")]
+#[path = "ffi/dmabuf.rs"]
+pub(super) mod layer_memory;
 mod legacy_barriers;
 mod mesh_pipeline;
 #[cfg(target_os = "android")]
@@ -46,7 +49,7 @@ mod reopen;
 #[cfg(any(target_os = "android", feature = "frame-pacing", test))]
 pub(super) use reopen::ReopenInstance;
 mod resources;
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "linux"))]
 use resources::Backing;
 pub(super) use resources::{Descriptor, Destroy, Image, Owned};
 use resources::{Memory, MemoryPools};
@@ -61,6 +64,8 @@ pub(crate) use swapchain::Window;
 #[cfg(all(test, feature = "xlib-test", target_os = "linux"))]
 pub(crate) mod xlib;
 use crate::SurfacePlatform;
+#[cfg(target_os = "windows")]
+pub use swapchain::OwnedWindow;
 pub(super) use swapchain::{Chain, Configuration, NativeSurface};
 
 use crate::profile::{Path, Profile};
@@ -118,13 +123,14 @@ unsafe extern "system" fn diagnostic(
     data: *mut std::ffi::c_void,
 ) -> vk::Bool32 {
     // SAFETY: Vulkan supplies a live message and Instance retains the callback log.
-    let (log, message) = unsafe {
+    let (log, id, message) = unsafe {
         (
             &*data.cast::<Diagnostics>(),
+            (*info).message_id_name_as_c_str(),
             CStr::from_ptr((*info).p_message),
         )
     };
-    let message = message.to_string_lossy();
+    let message = with_rule(id, message);
     // Plain queues reset completed buffers individually while their peers are in flight;
     // the boundary tests assert exact flags for both kinds of pool directly.
     if severity == vk::DebugUtilsMessageSeverityFlagsEXT::WARNING
@@ -137,6 +143,27 @@ unsafe extern "system" fn diagnostic(
         log.push(format!("{severity:?}: {message}"));
     }
     vk::FALSE
+}
+
+/// Some layers supply the rule only in pMessageIdName. Keep the bracketed form
+/// that callers also receive from older layers.
+fn with_rule<'a>(id: Option<&CStr>, message: &'a CStr) -> std::borrow::Cow<'a, str> {
+    let message = message.to_string_lossy();
+    match id.and_then(|s| s.to_str().ok()).filter(|s| !s.is_empty()) {
+        Some(id) if !message.contains(&format!("[ {id} ]")) => format!("[ {id} ] {message}").into(),
+        _ => message,
+    }
+}
+
+#[test]
+fn diagnostics_keep_the_rule_when_the_layer_omits_it_from_the_text() {
+    let id = Some(c"SYNC-HAZARD-READ-AFTER-WRITE");
+    let named = "[ SYNC-HAZARD-READ-AFTER-WRITE ] hazard";
+    assert_eq!(with_rule(None, c"hazard"), "hazard");
+    assert_eq!(with_rule(Some(c""), c"hazard"), "hazard");
+    assert_eq!(with_rule(id, c"hazard"), named);
+    let bracketed = c"[ SYNC-HAZARD-READ-AFTER-WRITE ] hazard";
+    assert_eq!(with_rule(id, bracketed), named);
 }
 
 impl Instance {
@@ -232,6 +259,9 @@ impl Instance {
         };
         let enabled = [
             setting(c"validate_sync"),
+            // The corpus drops shader-read barriers to check that sync validation sees them.
+            #[cfg(all(test, feature = "corpus"))]
+            setting(c"syncval_shader_accesses_heuristic"),
             setting(c"validate_best_practices"),
         ];
         let mut settings = vk::LayerSettingsCreateInfoEXT::default().settings(&enabled);
@@ -378,7 +408,7 @@ pub(super) struct Context {
     pub visibility: crate::VisibilityReduction,
     pub sampled_indexing: bool,
     pub sparse_images: bool,
-    pub sparse_buffer: bool,
+    sparse_space: resources::AddressSpace,
     pub sparse_depth: Option<exact_gpu_device::Size>,
     pub extended_storage: bool,
     pub properties: vk::PhysicalDeviceProperties,
@@ -575,7 +605,7 @@ impl Context {
             #[cfg(feature = "runtime-creation")]
             provider,
         )?;
-        let extensions = Extensions::load(a.profile, &instance.raw, &raw);
+        let extensions = Extensions::load(&a, &instance.raw, &raw);
         let wsi = platform.map(|_| swapchain::Wsi::new(&instance, &raw, &a));
         let mut device = Self {
             counted: requested
@@ -595,8 +625,10 @@ impl Context {
             visibility: a.visibility,
             sampled_indexing: a.sampled_indexing,
             sparse_depth: a.sparse_depth,
-            sparse_buffer: a.sparse_buffer,
             sparse_images: a.sparse_images,
+            sparse_space: resources::AddressSpace::new(
+                a.properties.limits.sparse_address_space_size,
+            ),
             extended_storage: a.extended_storage,
             properties: a.properties,
             max_buffer_size: a.max_buffer_size,

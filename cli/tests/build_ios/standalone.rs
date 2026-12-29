@@ -699,9 +699,10 @@ fn a_precompiled_module_is_held_to_its_grants_before_the_link() {
             "secret.keep auth.session",
             Some("reserved by app.json auth.secret"),
         ),
+        ("secret.keep totp.entries user-presence", None),
         (
-            "secret.keep totp.entries user-presence",
-            Some("`user-presence` policy of `totp.entries`"),
+            "secret.keep totp.entries user-presence optional",
+            Some("`optional` in the `user-presence` policy of `totp.entries`"),
         ),
         ("secret.hold totp.entries", Some("held for one launch")),
     ] {
@@ -1006,5 +1007,82 @@ fn ios_refuses_to_append_shortcuts_to_a_non_array() {
                 .contains("Use an array for host.ios.infoPlist.UIApplicationShortcutItems"),
             "{result}"
         );
+    }
+}
+
+#[test]
+fn frame_counts_ship_and_name_the_systems_that_answer_zero() {
+    let app = TempDir::new().unwrap();
+    let dir = app.path();
+    frame_health_app(dir, "off");
+    fs::write(
+        dir.join("app.contract"),
+        r#"type Frames = { updates: number, late: number }
+component App:
+  resource frames = exactFrames() as shape Frames
+  action read:
+    refresh frames
+  view:
+    button `${frames.late} of ${frames.updates}` press=read
+"#,
+    )
+    .unwrap();
+    for host in ["ios", "android", "macos", "web", "windows", "linux"] {
+        let mut args = vec!["check", host];
+        if host == "ios" {
+            args.extend(["--release", "--profile", "app-store"]);
+        }
+        let out = exact_cli::run(&args.into_iter().map(String::from).collect::<Vec<_>>(), dir);
+        let notes = out
+            .findings
+            .iter()
+            .filter(|f| f.message.contains("exactFrames()"))
+            .collect::<Vec<_>>();
+        assert_eq!(notes.len(), 1, "{host}: {:?}", out.findings);
+        assert!(
+            notes[0].message.contains("0") && notes[0].id == "check.warning",
+            "{host}: {:?}",
+            out.findings
+        );
+        assert!(
+            out.findings
+                .iter()
+                .all(|f| f.severity != exact_diag::Severity::Error),
+            "{host}: {:?}",
+            out.findings
+        );
+    }
+    make_host_pack(&dir.join("pack"), SdkTarget::Simulator);
+    let check = mobile(dir, "check ios --host-pack pack --sdk simulator", false);
+    assert_eq!(check["exit_code"], 1, "{check}");
+    let findings = check["findings"].as_array().unwrap();
+    let error = findings.iter().find(|f| f["severity"] == "error").unwrap();
+    assert_eq!(
+        error["message"],
+        "`exactFrames()` needs a window counter. Build from source without a host pack."
+    );
+    let plan = mobile(
+        dir,
+        "build ios --plan --host-pack pack --sdk simulator",
+        false,
+    );
+    assert_eq!(plan["result"]["stampable"], false, "{plan}");
+    assert_eq!(
+        plan["result"]["native_reasons"][0]["detail"],
+        "Build from source to link the window counter for `exactFrames()`."
+    );
+    let source = fs::read_to_string(dir.join("app.contract")).unwrap();
+    let remote = source.replace(
+        "component App:",
+        r#"source title() -> string:
+  url "https://read.example/title"
+component App:
+  resource name = title()"#,
+    );
+    fs::write(dir.join("app.contract"), remote).unwrap();
+    for host in ["linux", "web"] {
+        let args = ["check", host, "--strict"].map(String::from);
+        let out = exact_cli::run(&args, dir);
+        assert!(out.findings.is_empty(), "{host}: {:?}", out.findings);
     }
 }

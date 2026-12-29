@@ -344,7 +344,19 @@ impl Model {
         if let Some(Hit::Control(t)) = self.focused.filter(|_| self.focused != focused) {
             self.reveal(t);
         }
+        self.tell_page();
         self.follow_handlers();
+    }
+    /// Tell an app that reads places how far its page has scrolled, when that changes.
+    fn tell_page(&mut self) {
+        let root = self.frame.controls.first();
+        let Some(root) = root.filter(|c| self.frame.observed && c.kind != Kind::Scroll) else {
+            return;
+        };
+        let top = self.top(root.target);
+        if std::mem::replace(&mut self.told_top, top) != top {
+            let _ = self.input.send(Action::Page([0., top as f32]));
+        }
     }
     /// A page taller than its window scrolls as a whole.
     fn hold_page(&mut self) {
@@ -396,6 +408,13 @@ impl Model {
                 self.stop_fling(target);
                 let to = self.offsets.get(&target).copied().unwrap_or(0.);
                 self.scroll_to(target, to + f64::from(f32::from_bits(y)));
+                continue;
+            }
+            if let Aimed::ScrollWithin(span) = aim {
+                self.stop_fling(target);
+                let [least, greatest] = span.map(f64::from_bits);
+                let at = self.offsets.get(&target).copied().unwrap_or(0.);
+                self.scroll_to(target, at.clamp(least, greatest));
                 continue;
             }
             if takes_focus && matches!(aim, Aimed::Focus) {
@@ -939,6 +958,7 @@ impl Model {
                 let _ = self.input.send(Action::Scroll(t, pos));
             }
         }
+        self.tell_page();
         self.moved = true;
         self.show_bar(t);
     }

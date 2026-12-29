@@ -77,6 +77,10 @@ pub trait MeasureLeaf {
     fn unwrapped_text(&self) -> Result<Option<[U; 3]>, LeafFailure> {
         Ok(None)
     }
+    /// Whether text on one line has the height of `unwrapped_text` at every width that line fits.
+    fn is_one_line_wherever_it_fits(&self) -> bool {
+        true
+    }
     /// The last measured first line from the content top, wherever the box puts its baseline.
     fn first_line(&self) -> i32 {
         0
@@ -105,6 +109,9 @@ pub trait MeasureLeaf {
     fn cuts_text(&self, _: [U; 2], _ellipsis: bool) -> Result<bool, LeafFailure> {
         Ok(false)
     }
+    /// The size of the content, on each axis the one given if there is one, and its contributions.
+    /// A height that is given does not change the block contributions: those are the natural height
+    /// at this width, which is kept to answer for other heights.
     fn measure(&self, known: [Option<U>; 2]) -> Result<LeafMetrics, LeafFailure>;
 }
 
@@ -119,6 +126,11 @@ impl LeafMetrics {
             baseline: None,
             widest_line: ZERO,
         }
+    }
+
+    /// Whether an image of this natural size has a ratio, of its own or of its style, and no size.
+    pub(crate) fn has_only_a_ratio(&self, style: &BoxStyle) -> bool {
+        !self.has_natural_size && (self.ratio.is_some() || style.uses_ratio())
     }
 
     #[cold]

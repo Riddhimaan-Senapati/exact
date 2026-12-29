@@ -157,6 +157,8 @@ impl Stage {
             .set_env(&exact_core::layout_seam::LayoutEnv::default())
             .unwrap();
         self.driver.set_covered(self.texts[5], false).unwrap();
+        #[cfg(target_os = "macos")]
+        self.driver.set_scroll_gutters(page, [0, 0]).unwrap();
     }
 
     /// The canonical tree of each box that is a root, by its slot.
@@ -193,6 +195,7 @@ impl Stage {
 fn text_and_environment_edits_roll_back_together() {
     let mut stage = Stage::new();
     let text = stage.texts[0];
+    stage.driver.expect_env_revision(1);
     stage.driver.set_env_revision(1);
     let before = (stage.trees(), stage.driver.state_text());
     stage.driver.begin();

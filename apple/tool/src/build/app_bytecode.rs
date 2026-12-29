@@ -73,8 +73,16 @@ pub(super) fn resolve(
     development: bool,
     resident: bool,
 ) -> Result<Option<Vec<u8>>, String> {
+    // Only an account collection can supply app sources on iOS.
+    let store = exact_js_ts_build::secret_store("ios", map.collection_source().is_some());
     let sidecar = dir.join("app.ibc");
-    let sources = exact_core_plan::app_sources(plan);
+    let mut sources = exact_core_plan::app_sources(plan);
+    let own = if resident {
+        Vec::new()
+    } else {
+        super::app_code::sources(dir)?
+    };
+    sources.retain(|source| !own.contains(source));
     let authored = !resident && dir.join("app.ts").is_file();
     let manifest = map.admitted_manifest().map(|(m, _)| m);
     let actor = manifest.map_or_else(Vec::new, |m| m.data_actor());
@@ -88,10 +96,11 @@ pub(super) fn resolve(
     };
     if authored && !sources.is_empty() {
         let declarations = map
-            .publication_declarations(plan, true, false)?
+            .publication_declarations_excluding(plan, true, false, &own)?
             .ok_or("missing TypeScript declarations for app.ts")?;
-        let expected =
+        let mut expected =
             exact_core_plan::app_sources(declarations.widget_sources.as_ref().unwrap_or(plan));
+        expected.retain(|source| !own.contains(source));
         let mut env = PublicEnv::for_app(map.app_settings()?, map.api_bases().keys().cloned());
         if map
             .admitted_manifest()
@@ -110,12 +119,12 @@ pub(super) fn resolve(
             &actor,
             &reserved,
         )?;
-        admit_kept("ios", &bytes, &reserved, &actor).map_err(|why| format!("app.ts: {why}"))?;
+        admit_kept(store, &bytes, &reserved, &actor).map_err(|why| format!("app.ts: {why}"))?;
         return Ok(Some(bytes));
     }
-    if !authored && sidecar.is_file() {
+    if !authored && (!sources.is_empty() || own.is_empty()) && sidecar.is_file() {
         let bytes = fs::read(&sidecar).map_err(|e| format!("read {}: {e}", sidecar.display()))?;
-        admit_kept("ios", &bytes, &reserved()?, &actor)
+        admit_kept(store, &bytes, &reserved()?, &actor)
             .map_err(|why| format!("app.ibc keeps a secret this app cannot give it. {why}"))?;
         return Ok(Some(bytes));
     }

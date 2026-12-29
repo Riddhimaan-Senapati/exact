@@ -78,6 +78,13 @@ fn a_swipe_and_a_reorder_list_select_the_gesture_runtime_on_their_own() {
             false,
             "MacPointerInput",
         ),
+        (
+            r#"gesture="long-press" longpress=done"#,
+            "",
+            true,
+            false,
+            "MacSwipeInput",
+        ),
         (swipe, "", true, false, "MacSwipeInput"),
         (
             r#"gesture="swipe(left, haptic=none)" swipeleft=done"#,
@@ -121,6 +128,10 @@ fn a_swipe_and_a_reorder_list_select_the_gesture_runtime_on_their_own() {
         assert_eq!(selected.archive_plan.gestures, swipes || reorders);
         assert_eq!(selected.archive_plan.mac_swipes, swipes);
         assert_eq!(swift.contains("class MacSwipeInput"), swipes);
+        assert_eq!(
+            swift.contains("class MacHoldClock"),
+            row.contains("longpress")
+        );
         assert_eq!(
             swift.contains("NSHapticFeedbackManager.defaultPerformer"),
             row.contains("haptic=both")
@@ -179,6 +190,8 @@ fn spring_link_destination_and_source_are_independently_opt_in() {
         let selected = select_for_plan(&plan, &config, true);
         let (_, links) = emit_links(&selected);
         assert_eq!(links.contains("NSSpringLoadingDestination"), dwell);
+        assert!(!links.contains(".exactLocalItem"));
+        assert!(!selected.archive_plan.link_drags, "{attr}");
         assert!(!links.contains("class MacLinkControl:"));
         assert_eq!(links.contains("NSDraggingSource"), lift);
         assert_eq!(links.contains("struct LinkOffer"), lift);
@@ -198,7 +211,7 @@ component App:
     value = e.items.map((it) => it.data).join(",")
   view:
     column:
-      link href="/items" draggable=true dataTransfer=DataTransfer(text="Peak", type="x-exact/item", data="42"):
+      link href="/items" draggable=true dataTransfer=DataTransfer(type="x-exact/item", data="42", effectAllowed="move"):
         text "Peak"
       view dropAccept="x-exact/item" drop=accept:
         text value
@@ -207,6 +220,8 @@ component App:
     assert!(!selected.field);
     let (_, links) = emit_links(&selected);
     assert!(links.contains("as? LinkSource"));
+    assert!(selected.archive_plan.link_drags && !selected.archive_plan.drag_results);
+    assert!(links.contains(".exactLocalItem"));
     assert!(!links.contains("struct PickedFiles"));
     assert!(links.contains("registerForDraggedTypes"));
 }
@@ -267,6 +282,7 @@ component App:
     assert!(!selected.field && !selected.drag_links);
     let (_, links) = emit_links(&selected);
     assert!(links.contains("registerForDraggedTypes") && links.contains(".fileURL"));
+    assert!(!links.contains(".exactLocalItem"));
     assert!(links.contains("struct PickedFiles") && selected.native_events);
     assert!(!links.contains("struct LinkOffer") && !links.contains("services.registerPickedFiles"));
 
@@ -296,5 +312,20 @@ component App:
             linked,
             "{accepted}"
         );
+    }
+}
+
+#[test]
+fn only_a_bound_pinch_links_magnification() {
+    let config = MacosAppConfig::defaults_for("grid");
+    for bound in [false, true] {
+        let source = include_str!("../mail/pinch.contract");
+        let plain = source.replace(" pinch=zoom pinchrelease=endZoom", "");
+        let plan = contract::compile(if bound { source } else { &plain }).unwrap();
+        let selected = select_for_plan(&plan, &config, true);
+        let (header, swift) = emit_links(&selected);
+        assert_eq!(selected.archive_plan.pinch, bound);
+        assert_eq!(header.contains("exact_mac_pinch_threshold"), bound);
+        assert_eq!(swift.contains("final class MacPinch"), bound);
     }
 }

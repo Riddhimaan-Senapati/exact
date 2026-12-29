@@ -4,6 +4,14 @@ use exact_core_plan::RouteLinks;
 use exact_route::{Router, StackPresentation, ViewportGeometry};
 use exact_scene::Rows;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RouteChange {
+    Move,
+    Reset,
+    #[cfg(not(exact_core_no_std))]
+    Restore,
+}
+
 #[derive(Default)]
 pub(super) struct Entries {
     pub rows: Rows<Entry>,
@@ -603,14 +611,18 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 
     fn reset_to(&mut self, location: &str, broadcast: bool) -> Verdict {
         let mut writes = Vec::new();
-        let verdict = self.navigate(
+        let verdict = self.navigate_with_policy(
             |routes, router| {
                 exact_route::reset(&routes.table, router, &routes.resolve_redirect(location)).0
             },
             &mut writes,
+            RouteChange::Reset,
         );
-        if broadcast && verdict == Verdict::Accepted && self.record_reset() {
-            self.session.as_mut().unwrap().discard_launches();
+        if verdict == Verdict::Accepted
+            && self.session.as_mut().unwrap().take_did_reset()
+            && broadcast
+            && self.record_reset()
+        {
             self.broadcast_auth_fence_if_attached();
         }
         self.record(Cause::Open(self.url.clone()), verdict, writes);
@@ -870,7 +882,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         }
         let value = routes.value(&router);
         let sample = self.sample_turn_clock();
-        self.commit_router(value, sample, writes, false)
+        self.commit_router(value, sample, writes, RouteChange::Move)
     }
 
     /// Pop the selected stack, leaving a root unchanged.
@@ -951,11 +963,26 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         self.navigate(|_, _| router, writes)
     }
 
+    /// The issuing window owns the visits awaiting a departure decision.
+    #[cfg(exact_confirm_leave)]
+    pub fn departing_visits(&self) -> &[u64] {
+        self.session.as_ref().map_or(&[], |s| s.departing_visits())
+    }
+
     /// Apply the router's next value through the transactional route setter.
     fn navigate(
         &mut self,
         step: impl FnOnce(&exact_core_route::Routes, Router) -> Router,
         writes: &mut Vec<Write>,
+    ) -> Verdict {
+        self.navigate_with_policy(step, writes, RouteChange::Move)
+    }
+
+    fn navigate_with_policy(
+        &mut self,
+        step: impl FnOnce(&exact_core_route::Routes, Router) -> Router,
+        writes: &mut Vec<Write>,
+        change: RouteChange,
     ) -> Verdict {
         // Boot refuses a router a product does not link, so without one there is no route.
         if !ROUTES {
@@ -971,7 +998,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         if &value == current {
             return Verdict::Accepted;
         }
-        self.commit_router(value, sample, writes, false)
+        self.commit_router(value, sample, writes, change)
     }
 
     fn commit_router(
@@ -979,11 +1006,24 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         value: Value,
         sample: Option<f64>,
         writes: &mut Vec<Write>,
-        _forced: bool,
+        change: RouteChange,
     ) -> Verdict {
         let session = self.session.as_mut().expect("open document");
-        if session.set_route(value, sample).is_err() {
+        let result = match change {
+            RouteChange::Reset => session.reset_route(value, sample),
+            #[cfg(exact_confirm_leave)]
+            RouteChange::Move => session.move_route(value, sample),
+            #[cfg(not(exact_core_no_std))]
+            RouteChange::Restore => session.set_route(value, sample),
+            #[cfg(not(exact_confirm_leave))]
+            RouteChange::Move => session.set_route(value, sample),
+        };
+        if result.is_err() {
             return Verdict::CommitRefused;
+        }
+        #[cfg(exact_confirm_leave)]
+        if session.move_withheld() {
+            return Verdict::Accepted;
         }
         let slot = self.plan.router.unwrap();
         writes.push(journal::write(
@@ -992,7 +1032,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             session.slot(slot).unwrap(),
         ));
         #[cfg(test)]
-        if !_forced && self.tests.seed == Seed::StaleRoute {
+        if change == RouteChange::Move && self.tests.seed == Seed::StaleRoute {
             self.view.status.changed(true);
             return Verdict::Accepted;
         }
@@ -1016,9 +1056,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 return Verdict::CommitRefused;
             };
             let value = routes.value(&router);
-            self.commit_router(value, sample, &mut writes, true)
+            self.commit_router(value, sample, &mut writes, RouteChange::Restore)
         } else {
-            self.navigate(|_, _| router, &mut writes)
+            self.navigate_with_policy(|_, _| router, &mut writes, RouteChange::Restore)
         };
         self.record(Cause::Open(self.url.clone()), verdict, writes);
         verdict

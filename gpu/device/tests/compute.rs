@@ -688,6 +688,71 @@ fn dispatch_checks_aliases_after_eight_groups_and_buffers() {
     assert!(refusal.reason.starts_with("aliased storage buffer"));
 }
 
+/// A group can outlive its bindings. A dispatch that reads it is refused; setting it is not.
+#[test]
+fn dispatch_refuses_a_destroyed_binding() {
+    let destroyed = |kind, index, other: Option<BindingKind>| {
+        let mut frame = dispatch_alias_frame(other, false, false, false);
+        for command in &mut frame.commands {
+            if let Command::CreateBindGroup(_, _, entries) = command
+                && other == Some(BindingKind::Sampler)
+            {
+                entries[1].resource = BindingResource::Sampler(h(0));
+            }
+        }
+        let sampler = SamplerDesc {
+            address: AddressMode::ClampToEdge,
+            min: Filter::Nearest,
+            mag: Filter::Nearest,
+            mipmap: Filter::Nearest,
+            compare: None,
+        };
+        frame
+            .commands
+            .insert(0, Command::CreateSampler(h(0), sampler));
+        let begin = frame
+            .commands
+            .iter()
+            .position(|c| matches!(c, Command::BeginComputePass(_)))
+            .unwrap();
+        let pass = Frame {
+            commands: frame.commands.split_off(begin),
+            bytes: Vec::new(),
+        };
+        let mut table = ResourceTable::new(1, Capabilities::default());
+        let mut commit = |commands| {
+            let bytes = frame.bytes.clone();
+            let changes = validate(&Frame { commands, bytes }, &table).unwrap();
+            table.commit(changes);
+        };
+        commit(frame.commands);
+        commit(vec![Command::Destroy(kind, h(index))]);
+        let mut unused = pass.clone();
+        unused
+            .commands
+            .retain(|c| !matches!(c, Command::DispatchWorkgroups(..)));
+        validate(&unused, &table).expect("no dispatch reads the group");
+        let refusal = validate(&pass, &table).unwrap_err();
+        assert!(matches!(
+            pass.commands[refusal.command_index as usize],
+            Command::DispatchWorkgroups(..)
+        ));
+        refusal.reason
+    };
+    let read = Some(BindingKind::StorageRead);
+    for (kind, index, other) in [
+        (Kind::Buffer, 0, read),
+        (Kind::Buffer, 1, read),
+        (Kind::Sampler, 0, Some(BindingKind::Sampler)),
+    ] {
+        let reason = destroyed(kind, index, other);
+        assert!(
+            reason.starts_with(&format!("unknown {kind:?} handle {index};")),
+            "{reason}"
+        );
+    }
+}
+
 #[test]
 fn compute_volume_depth_shrinks_while_array_layers_stay_constant() {
     let table = ResourceTable::new(1, Capabilities::default());
@@ -811,6 +876,22 @@ fn visibility_atomic_image_binding() {
         assert_eq!(decode(&encode(&frame)).unwrap(), frame);
         validate(&frame, &table).map(|_| ())
     };
+    let sampled = TextureUsage::TEXTURE_BINDING;
+    check(
+        BindingKind::TextureUint,
+        Format::R32Uint,
+        sampled,
+        Stages::Compute,
+    )
+    .unwrap();
+    for kind in [BindingKind::Texture, BindingKind::TextureUnfilterable] {
+        assert_eq!(
+            check(kind, Format::R32Uint, sampled, Stages::Compute)
+                .unwrap_err()
+                .command_index,
+            3
+        );
+    }
     let storage = TextureUsage::STORAGE_BINDING;
     for (kind, format, wrong) in [
         (
@@ -849,4 +930,53 @@ fn visibility_atomic_image_binding() {
         .command_index,
         0
     );
+}
+
+#[test]
+fn comparison_sampler_kind_matches_the_descriptor() {
+    use Command::*;
+    let table = ResourceTable::new(1, Capabilities::default());
+    for compare in [None, Some(Compare::Less)] {
+        let desc = SamplerDesc {
+            address: AddressMode::ClampToEdge,
+            min: Filter::Linear,
+            mag: Filter::Linear,
+            mipmap: Filter::Linear,
+            compare,
+        };
+        for sampler in [
+            CreateSampler(h(0), desc.clone()),
+            CreateAnisotropicSampler(h(0), desc, 4),
+        ] {
+            for kind in [BindingKind::Sampler, BindingKind::ComparisonSampler] {
+                let frame = Frame {
+                    commands: vec![
+                        sampler.clone(),
+                        CreateBindGroupLayout(
+                            h(0),
+                            vec![BindingLayout {
+                                binding: 0,
+                                visibility: Stages::Fragment,
+                                kind,
+                            }],
+                        ),
+                        CreateBindGroup(
+                            h(0),
+                            h(0),
+                            vec![Binding {
+                                binding: 0,
+                                resource: BindingResource::Sampler(h(0)),
+                            }],
+                        ),
+                    ],
+                    bytes: vec![],
+                };
+                let refusal = validate(&frame, &table).err().map(|e| e.command_index);
+                assert_eq!(
+                    refusal,
+                    (compare.is_some() != (kind == BindingKind::ComparisonSampler)).then_some(2)
+                );
+            }
+        }
+    }
 }

@@ -167,6 +167,19 @@ fn a_text_on_one_line_answers_from_the_width_of_that_line() {
     }
 }
 
+/// A clamp to two lines shows a text of one line whole. Of a longer text it leaves two lines.
+#[test]
+fn a_line_under_a_clamp_of_two_answers_from_its_width() {
+    let clamp = (P::LINE_CLAMP, V::Integer(2));
+    let mut page = Page::new("word word", &[FONT, clamp], 200 * 64);
+    assert!(!page.asks_at(LINE));
+    assert!(page.asks_at(LINE - 1), "two lines");
+    let mut page = Page::new("one two three four five", &[FONT, clamp], 80 * 64);
+    for width in [130 * 64, 200 * 64] {
+        assert!(page.asks_at(width), "{width}");
+    }
+}
+
 #[test]
 fn a_word_broken_inside_is_not_on_one_line() {
     let mut page = Page::new("unbreakable", &[FONT], 80 * 64);
@@ -206,8 +219,9 @@ fn other_texts_are_asked_at_each_width() {
         Page::new(label, &style, 200 * 64).asks_at(100 * 64)
     };
     assert!(!asks("word word", &[]));
+    assert!(!asks("word word", &[(P::LINE_CLAMP, V::Integer(2))]));
     for style in [
-        (P::LINE_CLAMP, V::Integer(2)),
+        (P::LINE_CLAMP, V::Integer(1)),
         (P::TEXT_WRAP_STYLE, V::Keyword(1)),
         (P::LETTER_SPACING, V::Factor(1f32.to_bits())),
         (P::WHITE_SPACE, V::Keyword(1)),
@@ -245,6 +259,140 @@ fn other_texts_are_asked_at_each_width() {
             assert!(asks(label, style), "{label:?}");
         }
     }
+}
+
+/// Whether each width asks the host for the text, after a first layout at 200 px.
+fn asked_at(label: &str, style: &[(P, V)], widths: &[i32]) -> Vec<bool> {
+    let style: Vec<_> = [FONT].iter().chain(style).copied().collect();
+    let mut page = Page::new(label, &style, 200 * 64);
+    widths.iter().map(|&w| page.asks_at(w * 64)).collect()
+}
+
+/// These lines do not tell how wide they are, so the second width asks for that. The line takes
+/// 72 px.
+#[test]
+fn a_line_of_any_style_is_asked_for_its_width_once() {
+    let set = (P::LINE_HEIGHT, V::Length(24 * 64));
+    for style in [
+        (P::TEXT_WRAP_STYLE, V::Keyword(1)),
+        (P::WHITE_SPACE, V::Keyword(3)),
+        (P::TEXT_OVERFLOW, V::Keyword(1)),
+        (P::FONT_FAMILY, V::Keyword(8)),
+    ] {
+        for align in [None, Some(3), Some(4)] {
+            let align = align.map(|n| (P::TEXT_ALIGN, V::Keyword(n)));
+            let style: Vec<_> = [style].into_iter().chain(align).collect();
+            assert_eq!(
+                asked_at("word word", &style, &[100, 150, 72, 71, 80, 60]),
+                [true, false, false, true, false, true],
+                "{style:?}"
+            );
+        }
+    }
+    for (label, style) in [
+        (" word", &[][..]),
+        ("word ", &[set]),
+        ("\u{6587}\u{5b57}", &[]),
+    ] {
+        assert_eq!(
+            asked_at(label, style, &[100, 150]),
+            [true, false],
+            "{label:?}"
+        );
+    }
+}
+
+/// As Pango answers: without a width it cuts no line, and its widest line leaves out the letter
+/// spacing after the last letter.
+fn pango(r: &TextRequest<'_>) -> [f32; 3] {
+    let spacing = f32::from_bits(r.typography.spacing);
+    let clamp = r.typography.clamp as usize;
+    let lines = r.text.split('\u{2028}').count();
+    let line = 1.25 * r.size;
+    let widest = 72.;
+    let mut lines = lines + usize::from(r.width < widest + spacing);
+    if clamp > 0 && r.width.is_finite() {
+        lines = lines.min(clamp);
+    }
+    [widest, lines as f32 * line, 0.95 * r.size]
+}
+
+/// As Pango answers for "при\u{ad}i": up to 1.75 px over the widest line it breaks at the soft
+/// hyphen, where the letter behind it is narrower than a hyphen.
+fn soft_hyphen(r: &TextRequest<'_>) -> [f32; 3] {
+    if r.width > 35.75 {
+        [34., 19., 15.]
+    } else {
+        [26., 38., 15.]
+    }
+}
+
+#[test]
+fn a_line_with_a_soft_hyphen_is_asked_at_each_width() {
+    let text = "\u{43f}\u{440}\u{438}\u{ad}i";
+    let mut page = Page::with_host(text, &[FONT], 200 * 64, soft_hyphen);
+    assert_eq!([150, 35].map(|w| page.asks_at(w * 64)), [true; 2]);
+}
+
+/// For these, a widest line that fits does not give the height, so each width is asked.
+#[test]
+fn a_line_that_a_width_can_change_is_asked_at_each_width() {
+    let [one, two] = [1, 2].map(|n| (P::LINE_CLAMP, V::Integer(n)));
+    let spacing = (P::LETTER_SPACING, V::Factor(1f32.to_bits()));
+    for (label, style) in [
+        ("word\u{2028}word", &[FONT, one][..]),
+        ("word word", &[FONT, spacing]),
+        ("word word", &[FONT, two, spacing]),
+    ] {
+        let mut page = Page::with_host(label, style, 200 * 64, pango);
+        let asked = [100 * 64, LINE + 1, 150 * 64].map(|w| page.asks_at(w));
+        assert_eq!(asked, [true; 3], "{style:?}");
+    }
+}
+
+/// Markdown and styled runs can hold more than one kind of line.
+#[test]
+fn markdown_and_styled_runs_are_asked_at_each_width() {
+    for markdown in [true, false] {
+        let mut page = Page::new("word word", &[FONT], 200 * 64);
+        let (root, text) = (page.root, page.text);
+        let run = exact_core::layout_seam::OwnedTextRun {
+            text: "word word".into(),
+            size: 16.,
+            weight: 400,
+            ..Default::default()
+        };
+        page.session
+            .turn(|t| match markdown {
+                true => t.set_markdown(text, true),
+                false => t.set_text_runs(text, Some([run].into())),
+            })
+            .unwrap();
+        for width in [100, 150, 120] {
+            let before = page.asked.get();
+            let space = Constraints::new(width * 64, 6400);
+            page.session
+                .turn(|t| t.constrain_root(root, space))
+                .unwrap();
+            assert!(page.asked.get() > before, "{markdown} at {width}");
+        }
+    }
+}
+
+/// A line that tells its width is not asked for it where it no longer fits, and one that never
+/// wraps is asked nothing.
+#[test]
+fn a_line_that_tells_its_width_is_asked_for_nothing_more() {
+    let mut page = Page::new("word word", &[FONT], 200 * 64);
+    let before = page.asked.get();
+    page.asks_at(60 * 64);
+    assert_eq!(page.asked.get() - before, 1);
+    let nowrap = [FONT, (P::WHITE_SPACE, V::Keyword(2))];
+    let mut page = Page::with_host("word word", &nowrap, 200 * 64, |r| {
+        let width = f32::INFINITY;
+        host(&TextRequest { width, ..*r })
+    });
+    assert_eq!([100, 60].map(|w| page.asks_at(w * 64)), [false; 2]);
 }
 
 /// The terminal's rows are 16 px high whatever the style says, so two of them can be as high as one
@@ -379,4 +527,171 @@ fn a_line_that_does_not_wrap_is_cut_when_it_is_wider_than_its_box() {
         assert!(!at(LINE - 64, &[end]), "a text that wraps has no ellipsis");
     }
     assert!(!at(LINE - 64, &[nowrap]), "a line without an ellipsis");
+}
+
+/// Lays a text out in a row 10 px wide, where it is as wide as its longest word. Returns whether
+/// the host was asked for that word, and the width of the text in pixels.
+fn narrowest(label: &str, style: &[(P, V)]) -> (bool, i32) {
+    narrowest_as(Kind::Styled, label, style)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Styled,
+    /// In a product without typography.
+    Plain,
+    Markdown,
+    /// Measured by the grid that stands in for a host.
+    Grid,
+}
+
+fn narrowest_as(kind: Kind, label: &str, style: &[(P, V)]) -> (bool, i32) {
+    let asked = Rc::new(Cell::new(false));
+    let seen = asked.clone();
+    let measure = move |r: &TextRequest<'_>| {
+        seen.set(seen.get() || r.min_content);
+        host(r)
+    };
+    let mut session = SessionInputs {
+        measure: (kind != Kind::Grid).then(|| Rc::new(measure) as _),
+        ..SessionInputs::from(1)
+    }
+    .session();
+    let mut driver = crate::driver_all_without_inline();
+    if kind != Kind::Plain {
+        driver = with_typography(driver).unwrap();
+    }
+    session.set_layout_driver(Some(driver));
+    let text = session
+        .turn(|t| {
+            let (row, any) = (LayoutKind::Container, Default::default());
+            let row = t.layout_node("row", None, row, Constraints::new(640, 6400), any)?;
+            let flex = V::Display(exact_core::style_ir::Display::Flex);
+            t.set_style_value(row, P::DISPLAY, Some(StyleOperand::Value(flex)))?;
+            let (leaf, any) = (LayoutKind::Text, Default::default());
+            let text = t.layout_node("text", Some(row), leaf, Constraints::default(), any)?;
+            for &(p, v) in [FONT].iter().chain(style) {
+                t.set_style_value(text, p, Some(StyleOperand::Value(v)))?;
+            }
+            t.set_markdown(text, kind == Kind::Markdown)?;
+            t.set_text(text, label)?;
+            Ok(text)
+        })
+        .unwrap();
+    let width = session.layout_output(text).unwrap().rect.width;
+    (asked.get(), width / 64)
+}
+
+#[test]
+fn one_word_is_not_asked_for_its_narrowest_width() {
+    for (label, letters) in [("a", 1), ("unbreakable", 11), ("Build2026", 9), ("007", 3)] {
+        for style in [
+            &[][..],
+            &[(P::WHITE_SPACE, V::Keyword(2))],
+            &[(P::HYPHENS, V::Keyword(0))],
+            &[(P::HYPHENS, V::Keyword(1))],
+            &[(P::TEXT_DECORATION, V::Keyword(1))],
+            &[(P::FONT_FAMILY, V::Keyword(8))],
+        ] {
+            assert_eq!(
+                narrowest(label, style),
+                (false, 8 * letters),
+                "{label} {style:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_text_that_never_wraps_is_not_asked_for_its_narrowest_width() {
+    let [nowrap, pre] = [2, 4].map(|n| (P::WHITE_SPACE, V::Keyword(n)));
+    for (label, letters) in [
+        ("two words", 9),
+        ("two  words ", 11),
+        ("a\tb", 3),
+        ("w\u{f6}rd", 4),
+    ] {
+        for space in [nowrap, pre] {
+            for style in [
+                &[][..],
+                &[(P::TEXT_OVERFLOW, V::Keyword(1))],
+                &[(P::OVERFLOW_WRAP, V::Keyword(2))],
+                &[(P::LETTER_SPACING, V::Factor(1f32.to_bits()))],
+            ] {
+                let style = [&[space], style].concat();
+                assert_eq!(
+                    narrowest(label, &style),
+                    (false, 8 * letters),
+                    "{label:?} {style:?}"
+                );
+            }
+            // A clamp lets the box be as narrow as the row.
+            let clamp = (P::LINE_CLAMP, V::Integer(1));
+            assert_eq!(narrowest(label, &[space, clamp]), (false, 10), "{label:?}");
+        }
+    }
+    assert_eq!(
+        narrowest_as(Kind::Plain, "two words", &[nowrap]),
+        (false, 9 * 8)
+    );
+    // These wrap, or a host was not checked.
+    for wraps in [0, 1, 3] {
+        assert!(
+            narrowest("two words", &[(P::WHITE_SPACE, V::Keyword(wraps))]).0,
+            "{wraps}"
+        );
+    }
+    assert!(narrowest("two words", &[nowrap, (P::WRITING_MODE, V::Keyword(1))]).0);
+    assert!(narrowest_as(Kind::Markdown, "two words", &[nowrap]).0);
+}
+
+/// Hosts differ in where they break these texts, and in what these styles do to one word.
+#[test]
+fn any_other_text_is_asked_for_its_narrowest_width() {
+    assert_eq!(narrowest("two words", &[]), (true, 5 * 8));
+    for label in [
+        "well-known",
+        "wo\u{ad}rd",
+        "wo\u{200b}rd",
+        "wo\u{2060}rd",
+        "wo\u{a0}rd",
+        "and/or",
+        "under_score",
+        "3.5",
+        "50%",
+        "word.",
+        " word",
+        "word ",
+        "wo\nrd",
+        "wo\trd",
+        "w\u{f6}rd",
+        "wo\u{308}rd",
+        "\u{6587}\u{5b57}",
+        "a\u{6587}",
+        "\u{30ab}\u{30fc}",
+        "\u{e44}\u{e17}\u{e22}",
+        "\u{627}\u{644}",
+        "\u{ac00}\u{b098}",
+        "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}",
+        "1\u{fe0f}\u{20e3}",
+    ] {
+        assert!(narrowest(label, &[]).0, "{label:?}");
+    }
+    for style in [
+        (P::OVERFLOW_WRAP, V::Keyword(1)),
+        (P::OVERFLOW_WRAP, V::Keyword(2)),
+        (P::HYPHENS, V::Keyword(2)),
+        (P::LETTER_SPACING, V::Factor(1f32.to_bits())),
+        (P::LINE_CLAMP, V::Integer(1)),
+        (P::TEXT_OVERFLOW, V::Keyword(1)),
+        (P::WRITING_MODE, V::Keyword(1)),
+    ] {
+        assert!(narrowest("word", &[style]).0, "{style:?}");
+    }
+    let ellipsis = [(P::TEXT_OVERFLOW, V::Keyword(1))];
+    assert_eq!(narrowest_as(Kind::Plain, "word", &[]), (false, 4 * 8));
+    assert!(narrowest_as(Kind::Plain, "word", &ellipsis).0);
+    assert!(narrowest_as(Kind::Markdown, "word", &[]).0);
+    // The grid lets the word be as narrow as the row.
+    assert_eq!(narrowest_as(Kind::Grid, "word", &[]).1, 10);
 }

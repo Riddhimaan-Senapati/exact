@@ -1,3 +1,16 @@
+/// AppKit aligns the title but places the symbol against the full bezel. Ask for the
+/// image rect of a fitted button at the same alignment, including the native gap.
+class MacCaptionCell: NSButtonCell {
+  override func imageRect(forBounds bounds: NSRect) -> NSRect {
+    guard image != nil, !title.isEmpty else { return super.imageRect(forBounds: bounds) }
+    let spare = max(0, bounds.width - cellSize.width)
+    var fitted = bounds
+    fitted.origin.x += spare * (alignment == .left ? 0 : alignment == .right ? 1 : 0.5)
+    fitted.size.width -= spare
+    return super.imageRect(forBounds: fitted)
+  }
+}
+
 func macSymbolWeight(_ snapshot: Snapshot, _ id: UInt32) -> NSFont.Weight {
   let text: ExactSceneTextStyle? = snapshot.row(id, .textstyle)
   let weight = text?.weight ?? 0
@@ -30,6 +43,7 @@ private func macRightToLeft(_ symbol: NSImage) -> NSImage {
     _ = macButtonSpinner(view, "")
     cell.image = nil
     cell.imagePosition = .noImage
+    view.alignCaption()
     if hadImage { view.fitBezel() }
     view.reported = nil
     return
@@ -47,6 +61,7 @@ private func macRightToLeft(_ symbol: NSImage) -> NSImage {
   } else if let tint {
     config = config.applying(.init(paletteColors: [tint]))
   }
+  config = scaledSymbol(config, symbolScale(style))
   let spinner = macButtonSpinner(view, source)
   defer { placeMacButtonSpinner(view) }
   var resolved: String?
@@ -80,6 +95,9 @@ private func macRightToLeft(_ symbol: NSImage) -> NSImage {
     default: cell.imagePosition = leading ? .imageLeading : .imageTrailing
     }
   }
+
+  // Setting imagePosition resets the alignment, including when the image moves above the title.
+  view.alignCaption()
 
   // A chosen button draws its own fill in the room of the bezel that it replaces.
   let bordered = cell.isBordered
@@ -225,6 +243,8 @@ final class MacWindowImages {
 }
 
 @inline(__always) private func symbolValue<T>(_ style: T?) -> UInt32 { 0 }
+@inline(__always) private func scaledSymbol<T>(_ font: T, _: UInt32) -> T { font }
+@inline(__always) private func symbolScale<T>(_ style: T?) -> UInt32 { 0 }
 @inline(__always) private func symbolPaint<T>(_ style: T?, _ tint: NSColor?) -> NSImage
   .SymbolConfiguration?
 { nil }

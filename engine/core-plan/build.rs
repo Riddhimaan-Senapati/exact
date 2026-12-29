@@ -15,7 +15,7 @@ fn accessibility_actions() -> bool {
     opens_any_plan() || env::var_os("CARGO_CFG_EXACT_ACCESSIBILITY_ACTIONS").is_some()
 }
 
-fn properties() -> impl Iterator<Item = PropId> {
+fn properties(confirm_leave: bool) -> impl Iterator<Item = PropId> {
     let interest = env::var_os("CARGO_CFG_EXACT_CORE_PRODUCT").is_none()
         || env::var_os("CARGO_CFG_EXACT_INTEREST").is_some();
     let window = env::var_os("CARGO_CFG_EXACT_CORE_PRODUCT").is_none()
@@ -23,6 +23,7 @@ fn properties() -> impl Iterator<Item = PropId> {
     let invokers = opens_invokers() || env::var_os("CARGO_CFG_EXACT_INVOKERS").is_some();
     PropId::ALL
         .into_iter()
+        .filter(move |&id| confirm_leave || id != PropId::ConfirmLeave)
         .filter(|&id| {
             id != PropId::ListRotor
                 || opens_any_plan()
@@ -104,19 +105,21 @@ macro_rules! admission {
     ) => {
         fn styles() -> Vec<StyleId> {
             let [inline, grid_rows, order, text_fit, face_options, text_limit, numerals, decoration_ink] = product::style_readers();
+            let views = product::marked("exact_view_timelines", product::code_links::VIEW_TIMELINES);
             StyleId::ALL.into_iter()
+                .filter(|id| views || !matches!(id, StyleId::ViewTimelineName | StyleId::ViewTimelineAxis | StyleId::ViewTimelineInset))
                 .filter(|id| grid_rows || *id != StyleId::GridTemplateRows)
                 .filter(|id| order || *id != StyleId::Order)
                 .filter(|id| text_fit || *id != StyleId::Fit)
                 .filter(|id| face_options || !FACE_OPTIONS.contains(id))
                 .filter(|id| text_limit || *id != StyleId::MaxTextSize)
                 .filter(|id| numerals || *id != StyleId::ContentTransition)
-                .filter(|id| decoration_ink || *id != StyleId::TextDecorationColor)
+                .filter(|id| decoration_ink || !matches!(id, StyleId::TextDecorationColor | StyleId::TextUnderlineOffset))
                 .filter(|id| inline || ![$(StyleId::$side),*].contains(id))
                 .collect()
         }
 
-        fn admission(styles: &[StyleId], image_nodes: bool, native: bool, field_events: bool, metadata: bool, dates: bool, results: bool) -> String {
+        fn admission(styles: &[StyleId], image_nodes: bool, native: bool, field_events: bool, metadata: bool, dates: bool, results: bool, confirm_leave: bool) -> String {
             let mut out = String::from("pub(crate) const SUPPORT: &[(&str, Lower)] = &[\n");
             let mut keys = Vec::new();
             let mut emit = |key: &str, rule: &str| {
@@ -127,7 +130,7 @@ macro_rules! admission {
             // kind for it: its ordinal and kind, in ordinal order.
             let mut carried = std::collections::BTreeMap::new();
             let no_std = env::var_os("CARGO_CFG_EXACT_CORE_NO_STD").is_some();
-            for prop in properties() {
+            for prop in properties(confirm_leave) {
                 if prop == PropId::ImageSource && !image_nodes {continue;}
                 let rule = match prop {
                     $(PropId::$prop => stringify!($rule),)*
@@ -152,6 +155,7 @@ macro_rules! admission {
                 emit(&format!("prop.{}", prop.name()), rule);
             }
             let host_tool = env::var_os("CARGO_CFG_EXACT_CORE_PRODUCT").is_none();
+            let lists = host_tool || env::var_os("CARGO_CFG_EXACT_BOX_TRANSFORMS").is_some();
             let vectors = host_tool || env::var_os("CARGO_CFG_EXACT_VECTORS").is_some();
             let inset = host_tool || env::var_os("CARGO_CFG_EXACT_INSET_CLIP").is_some();
             let clips = host_tool || env::var_os("CARGO_CFG_EXACT_VECTOR_CLIPS").is_some();
@@ -171,7 +175,7 @@ macro_rules! admission {
                     continue;
                 }
                 // A product reads the lists of an `svg` from its vector catalogue.
-                if id == StyleId::Transform && !host_tool {
+                if id == StyleId::Transform && !lists {
                     continue;
                 }
                 let text = match id {
@@ -208,9 +212,9 @@ macro_rules! admission {
                 && (face_options || !matches!($key, "style.font_variant_caps" | "style.symbol_variant" | "style.allows_tightening"))
                 && (text_limit || $key != "style.max_text_size")
                 && (styles.contains(&StyleId::ContentTransition) || $key != "style.content_transition")
-                && (decoration_ink || $key != "style.text_decoration_color")
+                && (decoration_ink || !matches!($key, "style.text_decoration_color" | "style.text_underline_offset"))
                 && (image_nodes || $key != "node.Image")
-                && (vectors && !host_tool || $key != "style.transform")
+                && (vectors && !lists || $key != "style.transform")
                 && (clips || !matches!($key, "node.SvgClipPath" | "node.SvgMask" | "style.svg_mask"))
                 && (clips || inset || $key != "style.clip_path")
                 && (gradients || !matches!($key, "node.SvgLinearGradient" | "node.SvgRadialGradient" | "node.SvgStop" | "style.stop_color" | "style.stop_opacity"))
@@ -228,7 +232,7 @@ macro_rules! admission {
             }
             if field_events { $(emit($field, "Metadata");)* }
             out.push_str("];\n");
-            let props: Vec<_> = properties().map(|v| (v as u16, v.name())).collect();
+            let props: Vec<_> = properties(confirm_leave).map(|v| (v as u16, v.name())).collect();
             binding_index(&mut out, &keys, "prop", &props);
             let rows: Vec<_> = styles.iter().map(|&v| (v as u16, v.name())).collect();
             binding_index(&mut out, &keys, "style", &rows);
@@ -322,8 +326,7 @@ fn binding_index(out: &mut String, keys: &[String], kind: &str, rows: &[(u16, &s
     writeln!(out, "const {table}_RULES: &[u16] = &{index:?};").unwrap();
 }
 
-/// Only a release that takes any expression compares an update's kinds with its own. The
-/// build of its core or of a tool reads the list, and every other product stays as it is.
+/// Only a product with a generated list of kinds needs the admission check.
 fn update_kinds() {
     println!("cargo:rustc-check-cfg=cfg(exact_update_kinds)");
     println!("cargo:rerun-if-env-changed=EXACT_CORE_LINKS");
@@ -342,6 +345,12 @@ fn update_kinds() {
 }
 
 fn main() {
+    product::marked("exact_swipe_groups", product::code_links::SWIPE_GROUPS);
+    product::marked("exact_layout_reads", product::code_links::LAYOUT_READS);
+    product::marked("exact_leaf_refresh", product::code_links::LEAF_REFRESH);
+    product::marked("exact_dialog_rows", product::code_links::DIALOG_ROWS);
+    product::marked("exact_out_of_flow", product::code_links::OUT_OF_FLOW);
+    println!("cargo:rustc-check-cfg=cfg(exact_box_transforms)");
     println!("cargo:rustc-check-cfg=cfg(exact_android_frames)");
     println!("cargo:rustc-check-cfg=cfg(exact_hover_look)");
     println!("cargo:rustc-check-cfg=cfg(exact_modal_blur)");
@@ -356,6 +365,8 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_window_requests)");
     println!("cargo:rustc-check-cfg=cfg(exact_atom_press)");
     println!("cargo:rustc-check-cfg=cfg(exact_live_options)");
+    let confirm_leave = product::marked("exact_confirm_leave", product::code_links::CONFIRM_LEAVE);
+    product::marked("exact_visit_visible", product::code_links::VISIT_VISIBLE);
     product::fixed_boxes();
     product::marked("exact_format_hours", product::code_links::FORMAT_HOURS);
     product::marked("exact_live_time", product::code_links::LIVE_TIME);
@@ -363,6 +374,7 @@ fn main() {
     product::marked("exact_first_day", product::code_links::FIRST_DAY);
     update_kinds();
     product::marked("exact_accent_roles", product::code_links::ACCENT_ROLES);
+    product::marked("exact_translate_math", product::code_links::TRANSLATE_MATH);
     println!("cargo:rustc-check-cfg=cfg(exact_localized)");
     println!("cargo:rustc-check-cfg=cfg(exact_locale_choice)");
     if localized() {
@@ -389,6 +401,34 @@ fn main() {
     let mut format: Value = serde_json::from_slice(&fs::read(schema).unwrap()).unwrap();
     assert_eq!(format["formatVersion"], 7);
     let mut out = format!("pub const KERNEL_DIGEST: u64 = {SCHEMA_DIGEST};\n");
+    // The native provider and the test clock both deliver the notification event slice.
+    let notifications = "../../modules/registry/declarations/notifications.json";
+    println!("cargo:rerun-if-changed={notifications}");
+    let package: Value = serde_json::from_slice(&fs::read(notifications).unwrap()).unwrap();
+    let mut emitted = Vec::new();
+    for (name, stream) in package["streams"].as_object().unwrap() {
+        let contract = &stream["contract"];
+        if contract["kind"] != "event" {
+            continue;
+        }
+        let slice = &package["slices"][stream["slice"].as_str().unwrap()];
+        let supports = |host: &str| {
+            package["targetRefusals"][host].is_null() && slice["targetRefusals"][host].is_null()
+        };
+        emitted.push((
+            package["name"].as_str().unwrap(),
+            name,
+            contract["hold"].as_u64().unwrap(),
+            supports("ios"),
+            supports("macos"),
+        ));
+    }
+    writeln!(
+        out,
+        "#[cfg(any(not(exact_core_product), feature = \"app-modules\"))]\n\
+         pub const EMITTED: &[(&str, &str, u32, bool, bool)] = &{emitted:?};"
+    )
+    .unwrap();
     // Only names are needed at admission. The links already carry each column's values.
     let bases: Vec<_> = exact_schema::SCALE.iter().map(|row| row.name).collect();
     writeln!(out, "pub const BASE_LENGTHS: &[&str] = &{bases:?};").unwrap();
@@ -416,11 +456,16 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_show_file)");
     println!("cargo:rustc-check-cfg=cfg(exact_motion_transaction)");
     println!("cargo:rustc-check-cfg=cfg(exact_motion_results)");
+    if env::var_os("CARGO_FEATURE_MOTION_RESULTS").is_some() {
+        println!("cargo:rustc-cfg=exact_motion_results");
+    }
     println!("cargo:rustc-check-cfg=cfg(exact_video_picture)");
+    println!("cargo:rustc-check-cfg=cfg(exact_forget)");
     println!("cargo:rustc-check-cfg=cfg(exact_reveal_results)");
     println!("cargo:rustc-check-cfg=cfg(exact_swipe_toggles)");
     println!("cargo:rustc-check-cfg=cfg(exact_text_ranges)");
     println!("cargo:rustc-check-cfg=cfg(exact_url_results)");
+    println!("cargo:rustc-check-cfg=cfg(exact_restart_session)");
     println!("cargo:rustc-check-cfg=cfg(exact_share_results)");
     println!("cargo:rustc-check-cfg=cfg(exact_scroll_metrics)");
     println!("cargo:rustc-check-cfg=cfg(exact_point_reads)");
@@ -433,6 +478,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_reader_lost)");
     println!("cargo:rustc-check-cfg=cfg(exact_mac_export_check)");
     println!("cargo:rustc-check-cfg=cfg(exact_button_metrics)");
+    println!("cargo:rustc-check-cfg=cfg(exact_date_metrics)");
     println!("cargo:rustc-check-cfg=cfg(exact_copy_image)");
     println!("cargo:rustc-check-cfg=cfg(exact_activities)");
     println!("cargo:rustc-check-cfg=cfg(exact_core_product)");
@@ -449,10 +495,12 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_tile_reorder)");
     println!("cargo:rustc-check-cfg=cfg(exact_no_section_rows)");
     println!("cargo:rustc-check-cfg=cfg(exact_field_length)");
+    println!("cargo:rustc-check-cfg=cfg(exact_editor_find)");
     println!("cargo:rustc-check-cfg=cfg(exact_field_graphemes)");
     println!("cargo:rustc-check-cfg=cfg(exact_mac_table)");
     println!("cargo:rustc-check-cfg=cfg(exact_mac_paragraph_menus)");
     println!("cargo:rustc-check-cfg=cfg(exact_mac_type_select)");
+    println!("cargo:rustc-check-cfg=cfg(exact_list_strip)");
     println!("cargo:rustc-check-cfg=cfg(exact_list_pins)");
     if opens_any_plan() {
         println!("cargo:rustc-cfg=exact_list_pins");
@@ -484,6 +532,7 @@ fn main() {
             metadata,
             selected.dates,
             selected.route_results,
+            confirm_leave,
         ),
     )
     .unwrap();
@@ -504,7 +553,7 @@ fn main() {
     // The scene's accessibility states a property authors: the property's ordinal, the
     // state's bit, and the word a string property holds for it (a boolean property holds
     // the state when it is true and the word is empty, or when it is false and the word is "false").
-    out.push_str("pub const STATES: &[(u16, u32, &str)] = &[\n");
+    let mut states = Vec::new();
     for (bit, state) in rows(&table["states"]).enumerate() {
         let Some(prop) = state["prop"].as_str() else {
             continue;
@@ -527,9 +576,10 @@ fn main() {
                 continue;
             }
         }
-        writeln!(out, "({id}, {}, {word:?}),", 1u32 << bit).unwrap();
+        states.push((id, 1u32 << bit, word));
     }
-    out.push_str("];\n");
+    states.sort_unstable();
+    writeln!(out, "pub const STATES: &[(u16, u32, &str)] = &{states:?};").unwrap();
     // The two properties a host reads as a node's flags.
     writeln!(
         out,
@@ -553,7 +603,7 @@ fn main() {
     names(
         &mut out,
         "PROPS",
-        properties().map(|v| (v as u16, v.name())),
+        properties(confirm_leave).map(|v| (v as u16, v.name())),
     );
     // Tests compare the product's admission keys with every schema row.
     out.push_str("#[cfg(test)]\n");

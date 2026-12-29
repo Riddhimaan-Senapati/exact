@@ -1,7 +1,7 @@
 // AppKit may coalesce several scene commits before updateLayer.
 // Set the policy here and observe only the fill it actually paints.
 @MainActor struct MacBackground {
-  private var transition: BackgroundTransition?
+  private(set) var transition: BackgroundTransition?
   private var generation: UInt32?
 
   mutating func configure(_ snapshot: Snapshot, _ node: ExactSceneNode, still: Bool) {
@@ -34,9 +34,14 @@
   var active: Bool { transition != nil }
 
   func painted(_ layer: CALayer) {
-    transition?.painted(layer, reduced: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+    guard let transition else { return }
+    transition.painted(layer, reduced: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) {
+      watchMotionFill(transition, $0)
+    }
   }
 }
+
+@inline(__always) private func stopLabel<T>(_: T) {}
 
 /// Keep the old model only through the current commit. AppKit owns the
 /// destination and Core Animation owns any intermediate value.
@@ -200,7 +205,7 @@
   ]
   private static let allResetKeys = layoutKeys.union(scaleKeys).union([
     "exact.transform.translation.x", "exact.transform.translation.y", "exact.opacity",
-    "exact.label", "exact.label.front", MacPose.key,
+    MacPose.key,
   ])
 
   /// A change of one factor animates only its own axis. A held scale can
@@ -271,8 +276,12 @@
 
   static func reset(_ view: NSView) {
     MacHeights.drop(view)
-    guard let layer = view.layer, let keys = layer.animationKeys() else { return }
-    for key in keys where allResetKeys.contains(key) { layer.removeAnimation(forKey: key) }
+    guard let layer = view.layer else { return }
+    stopLabel(layer)
+    guard let keys = layer.animationKeys() else { return }
+    for key in keys where allResetKeys.contains(key) || isPoseClock(key) {
+      layer.removeAnimation(forKey: key)
+    }
   }
 
   func apply(_ host: SessionView, _ snapshot: Snapshot) {
@@ -334,8 +343,9 @@
         let animation = timing.animation(key, from: start, to: to, now: now)
         if timing.duration == 0 { animation.beginTime = now }
         animation.isAdditive = base != nil
-        layer.add(animation, forKey: name)
         if key == "opacity" { fadeShadows(animation) }
+        watchMotion(host, id, animation)
+        layer.add(animation, forKey: name)
       }
       if row.transitions & 2 != 0 {
         update("opacity", old.opacity, view.alphaValue, row.opacity_timing)
@@ -412,7 +422,9 @@
         }
       }
       if poses {
-        MacPose.play(layer, from: old.row, to: row, now, resizes: boxClock != nil, still: still)
+        MacPose.play(layer, from: old.row, to: row, now, resizes: boxClock != nil, still: still) {
+          watchPose(host, id, layer, $0, $1)
+        }
       } else if row.transitions & 1 != 0, hidden || size == old.size {
         let timing = row.scale_timing
         if old.row.factors != row.factors || timing.duration + timing.delay <= 0 {
@@ -491,3 +503,11 @@ extension ExactSceneTransform {
     transitions & 16 != 0 ? layout_timing : transitions & 8 != 0 ? height_timing : nil
   }
 }
+
+@inline(__always) private func watchMotion(_: some NSView, _: UInt32, _: CAAnimation) {}
+@inline(__always) private func watchMotionFill<T>(_: T, _: CAAnimation) {}
+
+@inline(__always) private func isPoseClock<T>(_: T) -> Bool { false }
+@inline(__always) private func watchPose(
+  _: some NSView, _: UInt32, _: CALayer, _: String, _: CABasicAnimation?
+) {}
