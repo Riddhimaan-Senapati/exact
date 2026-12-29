@@ -91,38 +91,36 @@ pub(crate) fn each_runtime(plan: &Plan, source: &str, flat: bool) -> Checked<Str
         }
     }
     let mut each = source.to_owned();
-    let mut emit = "return emit(v,id+':'+ordinal);";
     if primitive {
         each.patch("JSON.stringify(key(v))", "key(v)")?;
     }
+    let prefix = !flat && plan.facts.each_prefix.get();
     if flat {
         each.patch("rows,key,emit)", "rows,key,emit,site)")?;
         each.patch("key(v)", "key(v,site)")?;
-        let named = "return emit(v,id+':'+ordinal,site);";
-        each.patch(emit, named)?;
-        emit = named;
-    } else if plan.facts.each_prefix.get() {
+    } else if prefix {
         each.patch("function each(rows", "function each(p,rows")?;
-        let prefixed = "return emit(v,p+id+':'+ordinal);";
-        each.patch(emit, prefixed)?;
-        emit = prefixed;
     }
-    if scoped && crate::projection::props::idref::shared_suffix(plan) {
-        // The suffix belongs to the current row. A handler can keep its own copy of the keys.
-        each.before(
-            "function each(",
-            "const $ids=[],$rowId=keys=>keys.suffix??=encodeURIComponent(JSON.stringify(keys));",
-        )?;
-        each.patch(
-            emit,
-            &format!("const outer=$ids.suffix;$ids.suffix=null;$ids.push(id+':'+ordinal);try{{{emit}}}finally{{$ids.pop();$ids.suffix=outer;}}"),
-        )?;
-    } else if scoped {
-        each.before("function each(", "const $ids=[];")?;
-        each.patch(
-            emit,
-            &format!("$ids.push(id+':'+ordinal);try{{{emit}}}finally{{$ids.pop();}}"),
-        )?;
+    if flat || prefix || scoped {
+        let row = if scoped { "k" } else { "id+':'+ordinal" };
+        let mut emit = format!(
+            "return emit(v,{}{row}{});",
+            pick(prefix, "p+"),
+            pick(flat, ",site")
+        );
+        if scoped {
+            // The stack holds the local key. Only the emitted row takes the parent prefix.
+            let suffix = crate::projection::props::idref::shared_suffix(plan);
+            let encode = pick(
+                suffix,
+                ",$rowId=keys=>keys.suffix??=encodeURIComponent(JSON.stringify(keys))",
+            );
+            let save = pick(suffix, "const outer=$ids.suffix;$ids.suffix=null;");
+            let restore = pick(suffix, "$ids.suffix=outer;");
+            each.before("function each(", &format!("const $ids=[]{encode};"))?;
+            emit = format!("{save}const k=id+':'+ordinal;$ids.push(k);try{{{emit}}}finally{{$ids.pop();{restore}}}");
+        }
+        each.patch("return emit(v,id+':'+ordinal);", &emit)?;
     }
     if plan.facts.development && super::sources::platforms(plan) {
         each = crate::turn_work::rows(&each)?;
