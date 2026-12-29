@@ -1096,12 +1096,13 @@ impl<'p> Plan<'p> {
                 );
             } else {
                 targets.push(action);
-                pending.extend(
-                    crate::active::walk(self, vec![self.action(action).body])
-                        .into_iter()
-                        .filter(|op| op.op == Opcode::CallActionProp)
-                        .map(|op| ActionsId(op.args[0] as u32)),
-                );
+                crate::active::visit(self, vec![self.action(action).body], |ops, _| {
+                    pending.extend(
+                        ops.iter()
+                            .filter(|op| op.op == Opcode::CallActionProp)
+                            .map(|op| ActionsId(op.args[0] as u32)),
+                    );
+                });
             }
         }
         targets
