@@ -1,5 +1,5 @@
 53850783968cb6d4de0d0c83dd27c7875caf2f8c
-97edb35dabf8f3a2838d905801f1d82c1500a68c2897caa9701161389e018ce0
+a886dd1af7d66812ec0c930ddbedb3c3342aba764f60d2b332bb0141e6173c86
 resources/
 fonts/Ahem.ttf
 fonts/ahem.css
@@ -14,4 +14,5 @@ css/css-box/
 css/css-display/
 css/css-values/
 css/css-text/
+css/css-multicol/
 css/CSS2/
