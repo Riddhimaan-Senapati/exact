@@ -97,25 +97,21 @@ fn checked_arm(
     if prefix + statements.len() != check.end || check.start < prefix || check.is_empty() {
         return;
     }
-    let start = check.start - prefix;
-    let declaration = &statements[start..];
-    let Some((name, value)) = declaration
-        .strip_prefix("var ")
-        .and_then(|s| s.strip_suffix(';'))
-        .and_then(|s| s.split_once('='))
-    else {
+    let (head, tail) = statements.split_at(check.start - prefix);
+    let Some((name, value)) = tail.strip_suffix(';').and_then(|s| s.split_once('=')) else {
         return;
     };
     if name == result {
         *result = value.to_owned();
-    } else if start == 0 {
+    } else if head == "var " {
         names.push_str(name);
         names.push(',');
         *result = format!("({name}={value},{result})");
     } else {
         return;
     }
-    statements.truncate(start);
+    // Keep the comma for the variable that receives the branch result.
+    statements.truncate(head.strip_suffix("var ").unwrap_or(head).len());
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -197,16 +193,26 @@ pub(super) fn lower_ops(
     };
     let assign = |name: &str, value: &Entry, out: &mut String| {
         use std::fmt::Write;
-        write!(out, "var {name}={};", value.js).unwrap();
+        if !out.ends_with(',') {
+            out.push_str("var ");
+        }
+        let start = out.len();
+        write!(out, "{name}={};", value.js).unwrap();
+        start
     };
     let save = |value: &mut Entry, out: &mut String| {
         let name = temporary();
-        assign(&name, value, out);
+        // Initializers run in order. Each arm and callback starts a new declaration.
+        if check.take().end == out.len() && !out.is_empty() {
+            out.pop();
+            out.push(',');
+        }
+        let start = assign(&name, value, out);
         value.js = name;
+        start
     };
     let checked = |value: &mut Entry, out: &mut String| {
-        let start = out.len();
-        save(value, out);
+        let start = save(value, out);
         if !scope.page && scope.budget.is_none() {
             check.set(start..out.len());
         }
@@ -469,6 +475,7 @@ pub(super) fn lower_ops(
                     };
                     locals.branch();
                     stack.branch();
+                    check.take();
                     choices.push((test, statements.len(), base, next.get()));
                     None
                 }
@@ -594,6 +601,7 @@ pub(super) fn lower_ops(
                         style_type: Some(StyleType::Number),
                         ..entry(format!("a{}", at + 1), true)
                     });
+                    check.take();
                     callbacks.push((
                         id as usize,
                         std::mem::take(&mut stack),

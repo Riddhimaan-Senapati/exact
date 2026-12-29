@@ -757,3 +757,46 @@ const writes = [], routeWrite = (slot, key, value) => writes.push([slot,key,valu
 if (JSON.stringify(writes) !== '[[0,"row",5],[1,"row",6]]') throw Error(writes);"#
     ));
 }
+
+#[test]
+fn adjacent_checks_share_a_declaration_only_inside_their_arm() {
+    let compiled = contract::compile(
+        r#"component App
+  state word = "x"
+  action build
+    word = word + "a" + "b" + (word == "x" ? word + "c" + "d" + "e" : word + "f" + "g" + "h")
+  view
+    button press=build
+      text word
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let scope = Scope {
+        turns: true,
+        ..Scope::default()
+    };
+    let body = crate::expr::lower(&plan, plan.actions[0].body, &scope).unwrap();
+    assert!(body.matches("var ").count() <= 3, "{body}");
+    crate::tests::run_js(&format!(
+        r#"
+const write = (_, value) => s0 = value;
+const $concat = (a,b) => {{
+  if (b === refused) throw Error(a);
+  return a+b;
+}};
+let s0 = "x", refused = "f";
+function build() {{ {body} }}
+build();
+if (s0 !== "xabxcde") throw Error(s0);
+s0 = "y";
+refused = "h";
+let failed;
+try {{ build(); }} catch (error) {{ failed = error.message; }}
+if (failed !== "yfg" || s0 !== "y") throw Error("wrong check order");
+refused = "c";
+build();
+if (s0 !== "yabyfgh") throw Error(s0);
+"#
+    ));
+}
