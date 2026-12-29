@@ -593,6 +593,54 @@ assert.throws(() => links('blue'), /Expected #RRGGBB/);
 }
 
 #[test]
+fn shared_resource_inputs_keep_the_current_key_and_row() {
+    let compiled = contract::compile("component App:\n  view:\n    text \"Readings\"\n").unwrap();
+    let mut plan = Plan::new(&compiled);
+    plan.facts.release_single_session = true;
+    let mut scope = Scope::default().with(Some("v".into()), Some("x".into()), false);
+    scope.flat = true;
+    let mut census = crate::census::Census::default();
+    let bindings = [1, 2, 3, 4].map(|id| {
+        let deps = (0..5).map(|i| format!("resources[{i}].value")).collect();
+        keep(
+            &plan,
+            &scope,
+            &format!("'n{id}'"),
+            deps,
+            &format!("[k,v,x,resources[{}].value]", id - 1),
+            &mut census,
+        )
+    });
+    let mut pair = crate::shapes::ViewFunctions::default();
+    let small = "[resources[0].value,resources[1].value,resources[2].value,resources[3].value,v,x]";
+    let mut two = [0, 1]
+        .map(|_| pair.inputs(&plan, &scope, small.to_owned()))
+        .join(",");
+    pair.share_literals(&mut two);
+    assert_eq!(two, format!("{small},{small}"));
+    let mut calls = bindings.join(",");
+    census.view_functions.share_literals(&mut calls);
+    let functions = census.view_functions.take();
+    let runtime = crate::tests::form(RUNTIME, &["shaped"]);
+    let script = format!("{EQUALITY}{runtime}{functions}function read(k,v,x){{return [{calls}]}}");
+    assert_eq!(script.matches("resources[4].value").count(), 1);
+    crate::tests::run_js(&format!(
+        r#"{script}
+const resources=[1,2,3,4,5].map(value=>({{value}}));
+const check=(k,v,x)=>{{
+  const rows=read(k,v,x);
+  for(let i=0;i<4;i++)
+    if(rows[i].join()!==[k,v,x,resources[i].value].join())throw Error('stale row');
+}};
+check('a',5,0);
+resources[1].value=6;
+check('a',5,0);
+check('b',7,0);
+check('a',5,1);"#
+    ));
+}
+
+#[test]
 fn rows_of_a_shared_component_follow_its_parameters() {
     let compiled = contract::compile(
         r#"component App:
@@ -946,52 +994,4 @@ component Dot(name: string, tone: string):
         ("Dot::toned", false, false),
     ];
     assert_eq!(found, expected);
-}
-
-#[test]
-fn shared_resource_inputs_keep_the_current_key_and_row() {
-    let compiled = contract::compile("component App:\n  view:\n    text \"Readings\"\n").unwrap();
-    let mut plan = Plan::new(&compiled);
-    plan.facts.release_single_session = true;
-    let mut scope = Scope::default().with(Some("v".into()), Some("x".into()), false);
-    scope.flat = true;
-    let mut census = crate::census::Census::default();
-    let bindings = [1, 2, 3, 4].map(|id| {
-        let deps = (0..5).map(|i| format!("resources[{i}].value")).collect();
-        keep(
-            &plan,
-            &scope,
-            &format!("'n{id}'"),
-            deps,
-            &format!("[k,v,x,resources[{}].value]", id - 1),
-            &mut census,
-        )
-    });
-    let mut pair = crate::shapes::ViewFunctions::default();
-    let small = "[resources[0].value,resources[1].value,resources[2].value,resources[3].value,v,x]";
-    let mut two = [0, 1]
-        .map(|_| pair.inputs(&plan, &scope, small.to_owned()))
-        .join(",");
-    pair.share_literals(&mut two);
-    assert_eq!(two, format!("{small},{small}"));
-    let mut calls = bindings.join(",");
-    census.view_functions.share_literals(&mut calls);
-    let functions = census.view_functions.take();
-    let runtime = crate::tests::form(RUNTIME, &["shaped"]);
-    let script = format!("{EQUALITY}{runtime}{functions}function read(k,v,x){{return [{calls}]}}");
-    assert_eq!(script.matches("resources[4].value").count(), 1);
-    crate::tests::run_js(&format!(
-        r#"{script}
-const resources=[1,2,3,4,5].map(value=>({{value}}));
-const check=(k,v,x)=>{{
-  const rows=read(k,v,x);
-  for(let i=0;i<4;i++)
-    if(rows[i].join()!==[k,v,x,resources[i].value].join())throw Error('stale row');
-}};
-check('a',5,0);
-resources[1].value=6;
-check('a',5,0);
-check('b',7,0);
-check('a',5,1);"#
-    ));
 }
