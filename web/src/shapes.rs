@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap},
+    fmt::Write,
 };
 
 #[derive(Clone, Copy)]
@@ -31,8 +32,9 @@ pub(crate) struct Shapes {
 /// the values they had when the view prepared the record.
 #[derive(Default)]
 pub(crate) struct ViewFunctions {
-    bodies: Vec<String>,
-    interned: HashMap<(String, String), String>,
+    code: String,
+    count: usize,
+    interned: HashMap<(String, String), usize>,
     action_uses: Option<HashMap<exact_plan::Code, usize>>,
     retained: bool,
     literals: bool,
@@ -51,21 +53,22 @@ impl ViewFunctions {
             return;
         }
         let mut counts = BTreeMap::new();
-        for body in self.bodies.iter().chain([&*view]) {
+        for body in [&self.code, &*view] {
             for value in body.split('\0').skip(1).step_by(2) {
                 *counts.entry(value).or_insert(0usize) += 1;
             }
         }
         let mut names = HashMap::new();
-        let mut declarations = Vec::new();
+        let mut declarations = String::new();
         for (value, count) in counts {
-            let name = format!("j{}", self.bodies.len() + declarations.len());
+            let name = format!("j{}", self.count);
             if (count - 1) * value.len() > (count + 1) * name.len() + "const =;".len() {
-                declarations.push(format!("const {name}={value};"));
+                write!(declarations, "const {name}={value};").unwrap();
+                self.count += 1;
                 names.insert(value.to_owned(), name);
             }
         }
-        for body in self.bodies.iter_mut().chain([view]) {
+        for body in [&mut self.code, view] {
             if body.contains('\0') {
                 *body = body
                     .split('\0')
@@ -80,34 +83,37 @@ impl ViewFunctions {
                     .collect();
             }
         }
-        self.bodies.extend(declarations);
+        self.code.push_str(&declarations);
     }
 
     pub fn constant(&mut self, value: &str, template: Option<&mut String>) -> String {
         let prefix = template.as_ref().map_or("j", |_| "routeMemberTable");
-        let name = format!("{prefix}{}", self.bodies.len());
+        let name = format!("{prefix}{}", self.count);
         let declaration = format!("const {name}={value};");
         if let Some(template) = template {
             template.push_str(&declaration);
         }
-        self.bodies.push(declaration);
+        self.code.push_str(&declaration);
+        self.count += 1;
         name
     }
 
     pub fn declare(&mut self, params: &str, body: &str) -> String {
-        let key = (params.to_owned(), body.to_owned());
-        if let Some(existing) = self.interned.get(&key) {
-            return existing.clone();
-        }
-        let name = format!("j{}", self.bodies.len());
-        self.declare_named(&name, params, body);
-        self.interned.insert(key, name.clone());
-        name
+        let id = self
+            .interned
+            .entry((params.to_owned(), body.to_owned()))
+            .or_insert_with(|| {
+                let id = self.count;
+                write!(self.code, "function j{id}({params}){{{body}}}").unwrap();
+                self.count += 1;
+                id
+            });
+        format!("j{id}")
     }
 
     pub fn declare_named(&mut self, name: &str, params: &str, body: &str) {
-        self.bodies
-            .push(format!("function {name}({params}){{{body}}}"));
+        write!(self.code, "function {name}({params}){{{body}}}").unwrap();
+        self.count += 1;
     }
 
     /// Keep site arguments in the event handler. Only the free row and event
@@ -213,14 +219,15 @@ impl ViewFunctions {
 
     pub fn retained(&mut self) -> &'static str {
         if !self.retained {
-            self.bodies.push(crate::tokens::retained(true));
+            self.code.push_str(&crate::tokens::retained(true));
+            self.count += 1;
             self.retained = true;
         }
         "retainedRegion"
     }
 
     pub fn take(&mut self) -> String {
-        std::mem::take(self).bodies.concat()
+        std::mem::take(self).code
     }
 }
 
