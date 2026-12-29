@@ -56,6 +56,31 @@ async function stop(p, role, expected) {
 }
 
 const recovery = {
+  async 'an arrow reaches its neighbor without listing the whole menu'(p) {
+    await p.evaluate(`(()=>{
+      const menu=document.querySelector('[role=menu]');
+      menu.removeAttribute('popover');
+      menu.innerHTML='<button data-testid="start">Start</button>'+
+        '<div role="menu"><button>Nested</button></div><button disabled>Skip</button>'+
+        '<div><button data-testid="next">Next</button></div>'+
+        '<button hidden>Hidden</button>'.repeat(128);
+      menu.firstElementChild.focus();
+    })()`);
+    await p.evaluate(`(()=>{
+      const menu=document.querySelector('[role=menu]');
+      self.scans=0;
+      menu.querySelectorAll=function(selector){
+        scans++;
+        return Element.prototype.querySelectorAll.call(this,selector);
+      };
+      menu.addEventListener('focusin',()=>delete menu.querySelectorAll,{once:true});
+    })()`);
+    await key(p,'ArrowDown','next');
+    assert.equal(await p.evaluate('scans'),0,'no full scan before focus');
+    await key(p,'ArrowDown','start');
+    await key(p,'ArrowUp','next');
+    await key(p,'ArrowUp','start');
+  },
   async 'toolbar loses its last button'(p) {
     await focus(p,'before');
     await key(p,'Tab','Bold');

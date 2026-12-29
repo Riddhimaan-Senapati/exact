@@ -44,14 +44,34 @@ if(!r.isConnected||!r.contains(p)||(n.closest('[data-exact-tabs]')??r.host)!==h)
 /*grid{*/if(p.role=="grid")return focus(reach(p,n,i,e.ctrlKey).find(l=>l&&eligible(l)));
 if(e.ctrlKey)return;
 /*}else{*//*}grid*/
-/*roving{*/let m=members(p);/*}else{*/
+/*roving{*/
+/*ends{*/if(i>3){
+    const m=members(p);
+    return m.includes(n)&&focus(i%2?m.findLast(eligible):m.find(eligible));
+}/*}else{*//*}ends*/
+const [tags,belongs]=memberRule(p),member=l=>Element.prototype.matches.call(l,tags)&&belongs(l);
+if(n===p||!member(n))return;
+const back=i<2!=(i%2&&getComputedStyle(p).direction=="rtl");
+const walk=window.document.createTreeWalker(p,NodeFilter.SHOW_ELEMENT);
+walk.currentNode=n;
+for(;;){
+    let l=back?walk.previousNode():walk.nextNode();
+    if(!l||l===p){
+        walk.currentNode=p;
+        if(back){
+            while(walk.lastChild()){}
+            l=walk.currentNode;
+        }else l=walk.nextNode();
+    }
+    if(l===n)return;
+    if(!member(l))continue;
+/*}else{*/
 let m=[...p.querySelectorAll("[role=tab]:is(button:enabled,a[href]):not(:scope [role=tablist] *,dialog:not([open]) *)")];
-/*}roving*/
-/*ends{*/if(i>3)return m.includes(n)&&focus(i%2?m.findLast(eligible):m.find(eligible));/*}else{*//*}ends*/
 if(i<2!=(i%2&&getComputedStyle(p).direction=="rtl"))m.reverse();
 for(let j=m.indexOf(n);j>=0;){
     let l=m[++j%m.length];
     if(l==n)return;
+/*}roving*/
     if(/*roving{*/eligible(l)/*}else{*/!p.contains(l.closest("[aria-disabled=true],[inert]"))&&l.checkVisibility({visibilityProperty:1})&&[...l.getClientRects()].some(r=>r.width*r.height)/*}roving*/){
         l.focus();
         if(l==document.activeElement)/*roving{*/{

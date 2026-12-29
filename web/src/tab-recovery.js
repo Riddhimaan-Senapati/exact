@@ -9,14 +9,18 @@ let opened,last;/*}else{*//*}menus*/
 /*widgets{*/
 const supplied=p=>p.hasAttribute('data-exact-arrows');
 const widgets='button,a[href],summary,input[type=checkbox],[data-exact-press]:not([aria-hidden=true])';
-const inside=(n,p)=>[...n.querySelectorAll(widgets)].filter(w=>w.closest('[popover],dialog,'+groups)===p);
+const inWidget=p=>w=>w.closest('[popover],dialog,'+groups)===p;
 /*}else{*//*}widgets*/
-/*grid{*//*grid-keys*//*}else{*//*}grid*/
-function members(p){
-    /*widgets{*/if(supplied(p))return inside(p,p);/*}else{*//*}widgets*/
+/*grid{*/const inside=(n,p)=>[...n.querySelectorAll(widgets)].filter(inWidget(p));
+/*grid-keys*//*}else{*//*}grid*/
+function memberRule(p){
+    /*widgets{*/if(supplied(p))return [widgets,inWidget(p)];/*}else{*//*}widgets*/
     const {selector,direct}=rules[p.role];
-    return [...p.querySelectorAll('button,a[href]')].filter(n=>
-        (direct?n.parentNode:group(n))===p&&n.matches(selector));
+    return ['button,a[href]',n=>(direct?n.parentNode:group(n))===p&&n.matches(selector)];
+}
+function members(p){
+    const [tags,belongs]=memberRule(p);
+    return [...p.querySelectorAll(tags)].filter(belongs);
 }
 const eligible=n=>!n.closest(':disabled:not(fieldset),[inert],[aria-disabled=true],dialog:not([open])')&&
     n.checkVisibility({visibilityProperty:1})&&[...n.getClientRects()].some(r=>r.width*r.height);
