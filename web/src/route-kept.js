@@ -45,7 +45,7 @@ function keptValue(slot,key,init,value){
     const next=row.slice();next[position]=value;
     keptSet(id,next);
     /*kept-work{*/$work.keptEdits=($work.keptEdits||0)+next.length;/*}else{*//*}kept-work*/
-    /*kept-bindings{*/if(writing&&!cacheEqual(row[position],value))$bv[slot]++;/*}else{*//*}kept-bindings*/
+    /*kept-bindings{*/if(writing&&!cacheEqual(row[position],value))/*version-pages{*/advanceVersion(slot)/*}else{*/$bv[slot]++/*}version-pages*/;/*}else{*//*}kept-bindings*/
   }
   return value;
 }

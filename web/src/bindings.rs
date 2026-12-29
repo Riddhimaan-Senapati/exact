@@ -259,6 +259,7 @@ pub(crate) fn share_graph(app: &Plan, view: &Plan) {
     view.facts.binding_graph.set(app.facts.binding_graph.get());
     let _ = view.facts.own_instances.set(needs_instances(view));
     let _ = view.facts.binding_instances.set(instances(app));
+    let _ = view.facts.version_pages.set(version_pages(app));
 }
 
 /// A small local view visits every live arm on each turn. Its instance table
@@ -516,7 +517,7 @@ fn prepare_value(
 }
 
 pub(crate) fn inputs(plan: &Plan, codes: Vec<Code>, scope: &Scope) -> Result<Vec<String>, String> {
-    subtree_inputs(plan, codes, scope, false)
+    Ok(version_inputs(plan, codes, scope, Version::Value, false)?.values)
 }
 
 pub(crate) fn subtree_inputs(
@@ -530,7 +531,10 @@ pub(crate) fn subtree_inputs(
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Version<'a> {
+    // Retained subtrees can compare whole groups. Other readers may
+    // share just a suffix, so their individual inputs stay addressable.
     Full,
+    Value,
     Text,
     Membership(&'a [String]),
     Resource,
@@ -538,7 +542,7 @@ enum Version<'a> {
 
 impl Version<'_> {
     fn is_view(self) -> bool {
-        matches!(self, Self::Full | Self::Text)
+        matches!(self, Self::Full | Self::Value | Self::Text)
     }
 }
 
@@ -621,6 +625,23 @@ fn row_choice(
     ))
 }
 
+// A large view usually reads many more local versions than it writes.
+// Each page is an immutable snapshot. A partial read still compares just
+// the requested slots, so an unrelated write cannot invalidate the view.
+pub(crate) fn version_pages(plan: &Plan) -> bool {
+    *plan.facts.version_pages.get_or_init(|| {
+        plan.facts.release_single_session
+            && !plan.facts.development
+            && !plan.facts.test_hooks
+            && plan
+                .slots
+                .iter()
+                .filter(|s| s.owner.is_some())
+                .nth(511)
+                .is_some()
+    })
+}
+
 fn version_inputs(
     plan: &Plan,
     codes: Vec<Code>,
@@ -633,6 +654,7 @@ fn version_inputs(
         values.insert("!!liveReader".to_owned());
     }
     let mut router = navigation && plan.router.is_some();
+    let mut pages = BTreeMap::<usize, u8>::new();
     let mut slots = BTreeMap::new();
     let mut choices = Vec::new();
     let mut pending = codes;
@@ -692,7 +714,14 @@ fn version_inputs(
                         .binary_search(&id)
                         .map_err(|_| missing::why(plan, id, code))?;
                     if plan.instance_value(id) {
-                        format!("$bv[{index}]")
+                        if !version_pages(plan) {
+                            format!("$bv[{index}]")
+                        } else if kind == Version::Full {
+                            *pages.entry(index / 8).or_default() |= 1 << (index % 8);
+                            continue;
+                        } else {
+                            format!("$bv[{}][{}]", index / 8, index % 8)
+                        }
                     } else {
                         // Keep one input per slot. A whole read or two different fields
                         // require the record. Repeated reads of one field depend only on it.
@@ -717,6 +746,17 @@ fn version_inputs(
             values.insert(value);
         }
     }
+    for (page, mut used) in pages {
+        if used == u8::MAX {
+            values.insert(format!("$bv[{page}]"));
+        } else {
+            while used != 0 {
+                let at = used.trailing_zeros();
+                values.insert(format!("$bv[{page}][{at}]"));
+                used &= used - 1;
+            }
+        }
+    }
     values.extend(slots.into_iter().map(|(index, field)| {
         let slot = format!("s{index}");
         let Some(key) = field else { return slot };
@@ -731,7 +771,7 @@ fn version_inputs(
                 .enclosing_kept
                 .as_deref()
                 .is_some_and(|parent| parent.contains(&narrow)),
-            Version::Full | Version::Resource => false,
+            Version::Full | Version::Value | Version::Resource => false,
         };
         if record {
             slot
@@ -1275,6 +1315,14 @@ pub(crate) fn scope_runtime(plan: &Plan, instances: &str, slots: Option<usize>) 
         ],
     );
     match slots {
+        Some(slots) if version_pages(plan) => {
+            let count = slots.div_ceil(8);
+            format!(
+                "{scopes}let $bv=Array({count}).fill(Array(8).fill(0));\
+                 function advanceVersion(slot){{const i=slot>>3,row=$bv[i].slice();\
+                 row[slot&7]++;$bv[i]=row;}}{instances}"
+            )
+        }
         Some(slots) => format!("{scopes}let $bv=Array({slots}).fill(0);{instances}"),
         None => format!("{scopes}let routeSeen=scopeNew(),acceptedScope=null;"),
     }

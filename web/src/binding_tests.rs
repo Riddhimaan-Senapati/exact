@@ -1227,3 +1227,62 @@ for (const [row,want] of [[['Roof',1],'1,2'],[['Roof',2],'1,3'],[['Door',2],'4,5
         reads.join(",")
     ));
 }
+
+#[test]
+fn a_snapshot_keeps_the_versions_of_unwritten_rows() {
+    let mut src = String::from("component App\n  view\n    column\n      for id in [1, 2] key=id\n        Meter()\ncomponent Meter()\n");
+    for i in 0..512 {
+        src.push_str(&format!("  state v{i} = 0\n"));
+    }
+    src.push_str("  view\n    column\n");
+    for i in 0..512 {
+        src.push_str(&format!("      text `${{v{i}}}`\n"));
+    }
+    let compiled = contract::compile(&src).unwrap();
+    let mut plan = Plan::new(&compiled);
+    plan.facts.release_single_session = true;
+    plan.facts.binding_graph.set(true);
+    let fields = plan
+        .bindings
+        .iter()
+        .filter(|b| b.id == exact_kernel_style::PropId::Text as u16)
+        .map(|b| b.expr)
+        .collect::<Vec<_>>();
+    let deps =
+        |range: &[Code]| subtree_inputs(&plan, range.to_vec(), &Scope::default(), false).unwrap();
+    assert_eq!(deps(&fields).len(), 64);
+    let scalar = inputs(&plan, fields[8..16].to_vec(), &Scope::default()).unwrap();
+    assert_eq!(scalar.len(), 8);
+    let part = deps(&fields[7..17]);
+    assert_eq!(part, ["$bv[0][7]", "$bv[1]", "$bv[2][0]"]);
+    let instances = crate::tests::form(
+        include_str!("route-instances.js"),
+        &["graph", "route-locals", "ordinary-local", "version-pages"],
+    );
+    let runtime = scope_runtime(&plan, &instances, Some(512));
+    let sample = part.join(",");
+    let checks = format!(
+        r#"
+const read=()=>Array(512).fill(0),routeDepth=read(),sample=()=>[{sample}];
+const before=sample(),saved=$bv.slice();
+routeWrite(6,'',1);
+routeWrite(15,'',0);
+if(!cacheEqual(before,sample()))throw Error('unrelated slot');
+routeWrite(15,'',1);
+if(cacheEqual(before,sample()))throw Error('missed write');
+$bv=saved;
+if(!cacheEqual(before,sample()))throw Error('mutated snapshot');
+routeWrite(16,'',1);
+if(cacheEqual(before,sample()))throw Error('missed boundary');
+"#
+    );
+    let run = |script: &str| crate::tests::bun::run(&format!("{EQUALITY}{script}{checks}"));
+    let result = run(&runtime);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let changed = runtime.replace("$bv[i].slice()", "$bv[i]");
+    assert!(String::from_utf8_lossy(&run(&changed).stderr).contains("missed write"));
+}
