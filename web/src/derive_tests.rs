@@ -440,3 +440,45 @@ for(const [n,name] of [[0,"ratio"],[2,"inverse"]]){{
     plan.facts.derive_cache.set(true);
     assert_eq!(call(&plan, 1, &Scope::default()).unwrap(), "d1('')");
 }
+
+#[test]
+fn a_row_forwards_a_literal_without_a_keyed_cache_entry() {
+    let source = r#"component App:
+  state rows = ["A", "B"]
+  view:
+    column:
+      for row in rows key=row:
+        Tile(colors=["red", "blue"])
+component Tile(colors: string[]):
+  view:
+    Label(colors=colors)
+component Label(colors: string[]):
+  view:
+    text first(colors) ?? ""
+"#;
+    for (color, check) in [
+        (
+            r#""red""#,
+            "a===b && a.join()==='red,blue' && !deriveCache.size",
+        ),
+        ("row", "a.join()==='A,blue' && b.join()==='B,blue'"),
+    ] {
+        let compiled = contract::compile(&source.replace(r#""red""#, color)).unwrap();
+        let plan = Plan::new(&compiled);
+        plan.facts.derive_cache.set(true);
+        plan.facts.joined.set(true).unwrap();
+        plan.facts.indexed.set(true).unwrap();
+        let mut scope = Scope::at_arm(&plan, plan.derives[1].owner.unwrap());
+        scope.turns = true;
+        let read = call(&plan, 1, &scope).unwrap();
+        let script = format!(
+            r#"{}{}
+function read(k,i){{const items=[k],indices=[i];return {read}}}
+const a=read("A",0), b=read("B",1);
+if(!({check}))process.exit(1);"#,
+            prelude(&plan),
+            runtime(false, false, false)
+        );
+        assert!(execute(&script), "{script}");
+    }
+}

@@ -189,6 +189,7 @@ fn lazy_input(plan: &Plan, id: u32) -> bool {
 pub(crate) struct BodyChecks {
     read: std::cell::OnceCell<bool>,
     candidate: std::cell::OnceCell<bool>,
+    literal: std::cell::OnceCell<Option<u32>>,
 }
 
 /// Cache only checks of the declared body. Route selection still decides if it validates.
@@ -205,6 +206,30 @@ pub(crate) fn literal_op(op: Opcode) -> bool {
         op,
         Str | Number | Bool | List | Record | None | Some | Return
     )
+}
+
+// Component arguments can forward the same immutable list or record into
+// every row. Neither the row nor its index can change a literal.
+fn literal_source(plan: &Plan, id: u32) -> Option<u32> {
+    use exact_plan::TypeKind::{List, Record};
+    *checks(plan, id).literal.get_or_init(|| {
+        let d = &plan.derives[id as usize];
+        if !matches!(plan.type_(d.ty).kind, List | Record) {
+            return None;
+        }
+        let source = match crate::bindings::stops::direct_read(plan, d.body) {
+            Some((Opcode::LoadDerive, source)) => source,
+            _ => id,
+        };
+        let value = &plan.derives[source as usize];
+        if value.owner.is_none() || value.ty != d.ty {
+            return None;
+        }
+        plan.frame_cut(d.owner, value.owner)?;
+        instructions(plan.code(value.body))
+            .all(|i| i.is_ok_and(|i| literal_op(i.op) && i.op != Opcode::Number))
+            .then_some(source)
+    })
 }
 
 pub(crate) fn read_may_refuse(plan: &Plan, id: u32) -> bool {
@@ -319,6 +344,17 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
                 format!("const d{id}_v={lit};function d{id}(){{return d{id}_v;}}")
             });
             return Ok(format!("d{id}()"));
+        }
+    } else if !plan.facts.development && !plan.facts.test_hooks {
+        if let Some(source) = literal_source(plan, id) {
+            if !functions.borrow().contains_key(&source) {
+                let body = crate::expr::expr(plan, plan.derives[source as usize].body)?;
+                functions.borrow_mut().insert(
+                    source,
+                    format!("let d{source}_v;function d{source}(){{return d{source}_v??={body};}}"),
+                );
+            }
+            return Ok(format!("d{source}()"));
         }
     }
     let joined = d.owner.is_some() && crate::routes::joined(plan);
