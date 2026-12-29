@@ -1,4 +1,5 @@
 use super::*;
+use std::fmt::Write;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn lower_ops(
@@ -34,7 +35,7 @@ pub(super) fn lower_ops(
     // Deciding whether a page needs transactions can itself lower a derive
     // that calls this pure body.
     let transactional = scope.turns || scope.fn_arity == 0 && transactional(plan);
-    let pop = |s: &mut Vec<Entry>| s.pop().ok_or("resource expression stack".to_string());
+    let pop = |s: &mut Vec<Entry>| s.pop().ok_or("resource expression stack");
     let action = plan.is_action_body(code);
     let calls_fn = |f: Stdlib| {
         ops.iter()
@@ -65,7 +66,7 @@ pub(super) fn lower_ops(
     let straight_stores = defer_writes && !ops.iter().any(|i| fns::target(i.op));
     let mut deferred_stores: Vec<String> = Vec::new();
     let materialize = |name: String, value: &mut Entry, out: &mut String| {
-        out.push_str(&format!("var {name}={};", value.js));
+        write!(out, "var {name}={};", value.js).unwrap();
         value.js = name;
     };
     let prove_id_text = scope.proof_kind == Some(analysis::ProofKind::IdText)
@@ -94,8 +95,8 @@ pub(super) fn lower_ops(
                         ("b", &mut stack[..base], join.stack),
                     ] {
                         let name = || format!("{prefix}{}_", i.pc);
-                        let arms =
-                            staged.then(|| (&mut yes_statements, &mut no_statements, name()));
+                        let arms = (staged && !saved.is_empty())
+                            .then(|| (&mut yes_statements, &mut no_statements, name()));
                         merge_entries(values, saved, &condition, arms, scope)?;
                     }
                     let statement_branch = join.value.is_none();
@@ -117,7 +118,9 @@ pub(super) fn lower_ops(
                             } else {
                                 let yes = format!("{yes_statements}return {};", yes.js);
                                 let no = format!("{no_statements}return {};", no.js);
-                                format!("(()=>{{{}}})()", condition.branch(&yes, &no))
+                                let mut js = String::from("(()=>{");
+                                condition.branch(&mut js, &yes, &no);
+                                js + "})()"
                             };
                             let mut result = entry(js, yes.scalar && no.scalar);
                             result.style_type = yes.join_type(&no);
@@ -154,7 +157,7 @@ pub(super) fn lower_ops(
                         None => return Err("resource statement branch leaves a value".into()),
                     }
                     if staged || statement_branch {
-                        statements.push_str(&condition.branch(&yes_statements, &no_statements));
+                        condition.branch(&mut statements, &yes_statements, &no_statements);
                     }
                 } else if callbacks.last().is_some_and(|c| c.0 == i.pc) {
                     let (_, caller, call, start, filter) = callbacks.pop().unwrap();

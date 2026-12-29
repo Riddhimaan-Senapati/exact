@@ -214,14 +214,13 @@ pub(crate) fn read_may_refuse(plan: &Plan, id: u32) -> bool {
 fn check_read(plan: &Plan, id: u32) -> bool {
     let derive = &plan.derives[id as usize];
     let body = derive.body;
-    let ops = crate::active::walk(plan, vec![body]);
     // Publication has already settled literal root values. They have no input
     // that could change their evaluation on the page.
     if derive.owner.is_none()
         && !derive.unsettled
-        && ops
-            .iter()
-            .all(|i| i.op == Opcode::LoadDerive || literal_op(i.op))
+        && !plan.any_instruction(vec![body], |i| {
+            i.op != Opcode::LoadDerive && !literal_op(i.op)
+        })
     {
         return false;
     }
@@ -232,7 +231,7 @@ fn check_read(plan: &Plan, id: u32) -> bool {
             .as_ref()
     };
     string_checks(plan, body)
-        || ops.iter().any(|i| match i.op {
+        || plan.any_instruction(vec![body], |i| match i.op {
             Opcode::Call => exact_plan::Stdlib::from_wire(i.args[0] as u8).is_some_and(|f| {
                 match crate::expr::call_check(f) {
                     crate::expr::CallCheck::Total => false,
@@ -700,23 +699,25 @@ pub(crate) fn effects(plan: &Plan, code: Code) -> Effects {
 
 fn summarize(plan: &Plan, code: Code) -> Effects {
     let mut e = Effects::default();
-    for i in crate::active::walk(plan, vec![code]) {
-        if literal_op(i.op) {
-            continue;
+    crate::active::visit(plan, vec![code], |ops, _| {
+        for i in ops {
+            if literal_op(i.op) {
+                continue;
+            }
+            e.nonliteral = true;
+            match i.op {
+                _ if arithmetic(i) => e.arithmetic = true,
+                Opcode::Concat => e.concat = true,
+                Opcode::Call => match Stdlib::from_wire(i.args[0] as u8) {
+                    Some(Stdlib::Range) => e.range = true,
+                    Some(Stdlib::ToFixed) => e.to_fixed = true,
+                    Some(f) => e.lengthens |= stdlib_checks_string_extent(f),
+                    None => (),
+                },
+                op => e.resource |= crate::active::uses_resource(op),
+            }
         }
-        e.nonliteral = true;
-        match i.op {
-            _ if arithmetic(&i) => e.arithmetic = true,
-            Opcode::Concat => e.concat = true,
-            Opcode::Call => match Stdlib::from_wire(i.args[0] as u8) {
-                Some(Stdlib::Range) => e.range = true,
-                Some(Stdlib::ToFixed) => e.to_fixed = true,
-                Some(f) => e.lengthens |= stdlib_checks_string_extent(f),
-                None => (),
-            },
-            op => e.resource |= crate::active::uses_resource(op),
-        }
-    }
+    });
     e
 }
 

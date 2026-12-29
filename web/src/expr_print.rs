@@ -90,11 +90,14 @@ impl Condition {
         }
     }
 
-    pub(super) fn branch(&self, yes: &str, no: &str) -> String {
-        let body = format!("if({}){{{yes}}}else{{{no}}}", self.js);
-        match &self.subject {
-            Some(s) => format!("{{const {}={};{body}}}", s.name, s.argument),
-            None => body,
+    pub(super) fn branch(&self, out: &mut String, yes: &str, no: &str) {
+        use std::fmt::Write;
+        if let Some(s) = &self.subject {
+            write!(out, "{{const {}={};", s.name, s.argument).unwrap();
+        }
+        write!(out, "if({}){{{yes}}}else{{{no}}}", self.js).unwrap();
+        if self.subject.is_some() {
+            out.push('}');
         }
     }
 }
