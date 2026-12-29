@@ -95,10 +95,6 @@ pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
                 .is_some_and(|check| check(p, site, writer, &mut required))
     };
     for row in &p.modules {
-        #[cfg(not(any(exact_core_no_std, exact_core_product)))]
-        if silent && host_facts::alarm_operation(p, row) {
-            continue;
-        }
         if !row.live && p.str(row.package).starts_with("local/") {
             continue;
         }
@@ -143,10 +139,6 @@ pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
                     && admits_clipboard(ClipboardSite::Command(name))
                     && (apple || name != COPY_IMAGE || p.module_named(name).is_some());
                 match (name, i.args[1]) {
-                    #[cfg(not(any(exact_core_no_std, exact_core_product)))]
-                    _ if silent
-                        && p.module_named(name)
-                            .is_some_and(|m| m.send && host_facts::alarm_operation(p, m)) => {}
                     // An unreachable write needs no host command.
                     _ if copy && (!writer || controls()) => {}
                     _ if copy => record("command.copyText", count),

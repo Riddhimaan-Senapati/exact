@@ -1,0 +1,233 @@
+use super::*;
+
+const WAV: &[u8] = b"RIFF\x28\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x04\0\0\0\0\0\0\0";
+
+/// A sequence of one hit a beat, counted in for a beat. `more` extends the component and
+/// `view` its column.
+fn compile(more: &str, view: &str) -> (tempfile::TempDir, Compiled) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("assets")).unwrap();
+    std::fs::write(dir.path().join("assets/beat.wav"), WAV).unwrap();
+    // A second of silence.
+    let mut long = WAV.to_vec();
+    long[40..44].copy_from_slice(&16000u32.to_le_bytes());
+    long[4..8].copy_from_slice(&16036u32.to_le_bytes());
+    long.resize(16044, 0);
+    std::fs::write(dir.path().join("assets/long.wav"), long).unwrap();
+    let source = format!(
+        r#"sound "assets/beat.wav"
+sound "assets/long.wav"
+type Step = {{
+  beat: number, src: string, gain: number, group: string, note: number,
+  velocity: number, channel: number, duration: number, haptic: string,
+}}
+type Track = {{ beats: number, loops: number, offset: number, output: string, steps: Step[] }}
+type Port = {{ id: string, name: string }}
+type Ports = {{ state: string, inputs: Port[], outputs: Port[] }}
+type Position = {{ state: string, reason: string, bpm: number, anchorAt: number, anchorBeat: number }}
+fn hit(level: number) -> Step = Step(beat=0, src="assets/beat.wav", gain=level, group="", note=76, velocity=127, channel=9, duration=0.1, haptic="impact-light")
+component App:
+  state playing = false
+  state tempo = 100
+  state external = ""
+  resource position = exactTransport() as shape Position
+  derive tracks = [Track(beats=1, loops=0, offset=0, output="", steps=[hit(0.5)])]
+  action toggle:
+    playing = !playing
+  action faster:
+    tempo = 120
+{more}  sequence click when playing:
+    play(tracks, bpm=tempo, from=-1, countIn=[hit(1)], clock=external)
+  view:
+    column:
+      text `${{position.state}} ${{position.reason}}`
+      text `${{position.bpm}} ${{position.anchorAt}} ${{position.anchorBeat}}`
+      button "Start" press=toggle testId="toggle"
+      button "Faster" press=faster testId="faster"
+{view}"#
+    );
+    let entry = dir.path().join("app.contract");
+    std::fs::write(&entry, source).unwrap();
+    let app = Compiled::new(&entry).unwrap();
+    (dir, app)
+}
+
+fn open(app: &Compiled) -> CoreEngine {
+    let mut engine = CoreEngine::compiled_for_test(app, 1, false).unwrap();
+    engine.open("/").unwrap();
+    engine
+}
+
+fn press(engine: &mut CoreEngine, id: &str) -> Verdict {
+    let Answered::Node(Some(node)) = engine.sync(Question::Find { test_id: id.into() }).unwrap()
+    else {
+        panic!("{id} missing");
+    };
+    assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+    engine.run()
+}
+
+fn advance(engine: &mut CoreEngine, ms: f64) {
+    let mut step = Some(TestClock::Advance(ms));
+    while let Some(next) = step {
+        step = engine.test_clock(next).unwrap();
+    }
+}
+
+fn state(engine: &CoreEngine, path: &str) -> String {
+    engine.state(&[path.into()]).unwrap().remove(0)
+}
+
+fn starts(engine: &CoreEngine) -> Vec<f64> {
+    let hits = engine.sequence_hits().unwrap();
+    hits.iter().map(|hit| hit.at).collect()
+}
+
+#[test]
+fn the_position_follows_the_count_in_an_edit_and_the_gate() {
+    let (_dir, app) = compile("", "");
+    let mut engine = open(&app);
+    let shows = |engine: &CoreEngine| engine.screen().unwrap()[..2].join(" | ");
+    assert_eq!(shows(&engine), "stopped  | 0 0 0");
+    assert_eq!(press(&mut engine, "toggle"), Verdict::Accepted);
+    assert_eq!(shows(&engine), "countin  | 100 0 -1");
+    advance(&mut engine, 1500.);
+    assert_eq!(shows(&engine), "playing  | 100 0 -1");
+    assert_eq!(press(&mut engine, "faster"), Verdict::Accepted);
+    assert_eq!(shows(&engine), "playing  | 120 1500 1.5");
+    assert_eq!(press(&mut engine, "toggle"), Verdict::Accepted);
+    assert_eq!(shows(&engine), "stopped gate | 120 1500 1.5");
+
+    let hits = engine.sequence_hits().unwrap();
+    let hits: Vec<_> = hits.iter().map(|h| (h.at, h.gain, h.by)).collect();
+    assert_eq!(
+        hits,
+        [
+            (0., 1., "end"),
+            (600., 0.5, "end"),
+            (1200., 0.5, "end"),
+            (1800., 0.5, "edit"),
+            (2400., 0.5, "edit"),
+            (1750., 0.5, "cancelled"),
+            (2250., 0.5, "cancelled"),
+        ]
+    );
+    assert!(engine.sequence_hits().unwrap()[0].impact.is_some());
+    // A session opened again starts with nothing played.
+    while !engine.retire_step() {}
+    engine.open("/").unwrap();
+    assert!(engine.sequence_hits().unwrap().is_empty());
+    assert_eq!(shows(&engine), "stopped  | 0 0 0");
+}
+
+#[test]
+fn a_long_advance_plays_every_hit_between_app_timers() {
+    let timer = "  state ticks = 0\n  action tick:\n    ticks = ticks + 1\n  task slow when playing:\n    every(3500, tick)\n";
+    for more in ["", timer] {
+        let (_dir, app) = compile(more, "");
+        let mut engine = open(&app);
+        press(&mut engine, "toggle");
+        advance(&mut engine, 7100.);
+        let expected: Vec<_> = (0..14).map(|beat| f64::from(beat) * 600.).collect();
+        assert_eq!(starts(&engine)[..12], expected[..12], "{more}");
+        if !more.is_empty() {
+            assert_eq!(state(&engine, "ticks"), "2");
+        }
+    }
+}
+
+/// An app timer at 700 ms sees the count-in that ended at 600 ms, though no refill is due.
+#[test]
+fn the_count_in_ends_on_its_beat() {
+    let watch = "  state seen = 0\n  action note:\n    seen = performanceNow()\n  task follow when position.state == \"playing\" && seen == 0:\n    every(50, note)\n";
+    let (_dir, app) = compile(watch, "");
+    let mut engine = open(&app);
+    press(&mut engine, "toggle");
+    advance(&mut engine, 800.);
+    assert_eq!(state(&engine, "seen"), "650");
+}
+
+/// What a position mounts is presented in the same turn.
+#[test]
+fn a_view_that_the_position_mounts_takes_its_focus() {
+    let more = "  state focused = false\n  action enter:\n    focused = true\n  state name = \"\"\n  action set(v: string):\n    name = v\n";
+    let view = "      if position.state == \"countin\":\n        input value=name input=set focus=enter autofocus=true aria-label=\"Name\"\n";
+    let (_dir, app) = compile(more, view);
+    let mut engine = open(&app);
+    press(&mut engine, "toggle");
+    assert_eq!(state(&engine, "focused"), "true");
+}
+
+#[test]
+fn a_refusal_names_what_the_silent_session_cannot_do() {
+    let more = "  action follow:\n    external = \"input\"\n    playing = true\n  action send:\n    share(text=\"beat\")\n";
+    let view = "      button \"Follow\" press=follow testId=\"follow\"\n      button \"Share\" press=send testId=\"share\"\n";
+    let (_dir, app) = compile(more, view);
+    for (id, reason) in [("follow", "MIDI"), ("share", "share")] {
+        let mut engine = open(&app);
+        let turn = engine.next_turn_index();
+        assert_eq!(press(&mut engine, id), Verdict::AppRefused, "{id}");
+        let refusal = engine.detail(turn).and_then(|d| d.refusal.clone());
+        assert!(
+            refusal.as_deref().is_some_and(|r| r.contains(reason)),
+            "{refusal:?}"
+        );
+        // The refused effect does not refuse the turns after it.
+        if id == "share" {
+            assert_eq!(press(&mut engine, "faster"), Verdict::Accepted);
+        }
+    }
+}
+
+#[test]
+fn a_hit_says_what_ended_it() {
+    let more = "  action pad:\n    playSound(\"assets/long.wav\", group=\"pad\")\n  action loop:\n    playSound(\"assets/long.wav\", loop=true)\n  action hush:\n    stopSounds()\n";
+    let view = "      button \"Pad\" press=pad testId=\"pad\"\n      button \"Loop\" press=loop testId=\"loop\"\n      button \"Hush\" press=hush testId=\"hush\"\n";
+    let (_dir, app) = compile(more, view);
+    let mut engine = open(&app);
+    press(&mut engine, "toggle");
+    press(&mut engine, "loop");
+    press(&mut engine, "pad");
+    advance(&mut engine, 100.);
+    press(&mut engine, "pad");
+    let ends = |engine: &CoreEngine| {
+        let hits = engine.sequence_hits().unwrap().iter();
+        let hits = hits.filter(|hit| hit.src.contains("long"));
+        hits.map(|hit| (hit.ends, hit.by)).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        ends(&engine),
+        [(f64::INFINITY, "end"), (100., "group"), (1100., "end")]
+    );
+    advance(&mut engine, 100.);
+    // The sequence still plays, and this is no edit of it.
+    press(&mut engine, "hush");
+    assert_eq!(
+        ends(&engine),
+        [(200., "stop"), (100., "group"), (200., "stop")]
+    );
+    // A step that waits is the sequence's own to end.
+    let waiting = &engine.sequence_hits().unwrap()[1];
+    assert_eq!((waiting.at, waiting.by), (600., "end"));
+}
+
+#[test]
+fn a_preview_publishes_the_position_and_no_midi() {
+    let more = "  resource midi = exactMIDI() as shape Ports\n";
+    let view =
+        "      text `${midi.state} ${midi.inputs.length} ${midi.outputs.length}` testId=\"midi\"\n";
+    let (_dir, app) = compile(more, view);
+    let mut engine = CoreEngine::compiled(&app, 1).unwrap();
+    engine.open("/").unwrap();
+    assert_eq!(engine.screen().unwrap().last().unwrap(), "unavailable 0 0");
+    press(&mut engine, "toggle");
+    assert_eq!(engine.screen().unwrap()[0], "countin ");
+    // One jump past every issued hit loses sounds that nobody hears.
+    let clock = Event::Clock { by_ms: Some(2100.) };
+    assert_eq!(engine.post(clock), Verdict::Queued);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    assert_eq!(engine.screen().unwrap()[0], "playing ");
+    assert!(engine.sequence_hits().unwrap().is_empty());
+    // A verification reads the plan as a host would, and no host runs a sequence.
+    assert!(CoreEngine::compiled_for_verification(&app, 1).is_err());
+}
