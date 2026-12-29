@@ -1,6 +1,6 @@
 //! Retain list regions as DOM ranges without wrapping their rows.
 use crate::active::{placement, reads_resource, view_inputs};
-use crate::control_emission::{choose, optional, pick};
+use crate::control_emission::{optional, pick};
 use crate::events::Template;
 use crate::{expr::Scope, plan::Plan};
 use exact_plan::{Opcode, RegionKind};
@@ -286,12 +286,12 @@ pub(crate) fn region(
     }
 }
 // A full patch installs the new slot map before removing anything
-// from the old one. The ordered path keeps its map and skips removal.
+// from the old one. A matching key sequence needs neither step.
 const DOM_HOOKS:&[(&str,&str)]=&[
         ("let cursor=parent.firstElementChild", "let cursor=viewportCursor(parent,parent.firstChild)"),
-        ("for(const row of rows){", "for(const row of rows){if(row.group){let unit=old.get(row.key);const fresh=!unit;old.delete(row.key);if(!unit)unit=viewportRange(parent,row,old,cursor);next.set(row.key,unit);patch(unit,row.children);if(!fresh&&unit.start!==cursor)viewportMove(parent,unit,cursor);cursor=viewportCursor(parent,unit.end.nextSibling);continue;}"),
-        ("let node=old.get(row.key);", "let node=old.get(row.key);if(node)next.set(row.key,node);"),
-        ("node.dataset.k=row.key;}", "node.dataset.k=row.key;}next.set(row.key,node);"),
+        ("for(const row of rows){", "for(const row of rows){if(row.group){let unit=old.get(row.key);const fresh=!unit;if(next!==old)old.delete(row.key);if(!unit)unit=viewportRange(parent,row,old,cursor);if(next!==old)next.set(row.key,unit);patch(unit,row.children);if(!fresh&&unit.start!==cursor)viewportMove(parent,unit,cursor);cursor=viewportCursor(parent,unit.end.nextSibling);continue;}"),
+        ("let node=old.get(row.key);const fresh=!node;old.delete(row.key);", "let node=old.get(row.key);const fresh=!node;if(next!==old&&node){old.delete(row.key);next.set(row.key,node);}"),
+        ("node.dataset.k=row.key;}", "node.dataset.k=row.key;next.set(row.key,node);}"),
     ];
 pub(crate) fn dom(plan: &Plan, mut source: String, retire: &str) -> Checked<String> {
     if !enabled(plan) {
@@ -299,7 +299,7 @@ pub(crate) fn dom(plan: &Plan, mut source: String, retire: &str) -> Checked<Stri
     }
     let hook = crate::active::events::replace_once;
     crate::control_emission::replace_claim(&mut source, |_| {
-        "const old=viewportOld(parent),next=new Map();parent._slots=next;".into()
+        "const old=viewportOld(parent),next=viewportNext(old,rows);parent._slots=next;".into()
     })?;
     source.patch_all(DOM_HOOKS)?;
     let focused = source.contains("parent.firstChild),focus;");
@@ -358,7 +358,7 @@ pub(crate) fn dom(plan: &Plan, mut source: String, retire: &str) -> Checked<Stri
         if nested {
             // A new range is in its place when it has no rows, or when the cursor is on one of them:
             // the patch puts that row into the range. A move in front of it would never end.
-            source.before("next.set(row.key,unit);","if(fresh&&(!unit._slots.size||unit._slots.has(cursor?.dataset?.k)))cursor=unit.start;")?;
+            source.before("if(next!==old)next.set(row.key,unit);","if(fresh&&(!unit._slots.size||unit._slots.has(cursor?.dataset?.k)))cursor=unit.start;")?;
             source.patch("if(!fresh&&unit.start!==cursor", "if(unit.start!==cursor")?;
         }
     }
@@ -430,6 +430,8 @@ pub(crate) fn dom(plan: &Plan, mut source: String, retire: &str) -> Checked<Stri
             runtime.extend(fill.lines().map(str::trim_start));
         }
         runtime.extend(compared.lines().map(str::trim_start));
+    } else {
+        runtime.extend(NEXT.lines().map(str::trim_start));
     }
     let remove = if retire.is_empty() {
         "node=>node.remove()"
@@ -505,12 +507,11 @@ pub(crate) fn preserve(
         "node.remove();".into()
     };
     let retire = pick(!hooks.holds_leaving, hooks.retire.as_str());
-    let open = choose(reuse, "if(!ordered&&old.size){", "if(old.size){");
     let source = crate::active::events::replace_once(
         &source,
         anchor,
         &format!(
-            "{open}{count}{wanted}for(const [key,node]of old)if(!wanted.has(key)){{{retire}{leave}old.delete(key);}}}}{anchor}"
+            "if(old!==parent._slots&&old.size){{{count}{wanted}for(const [key,node]of old)if(!wanted.has(key)){{{retire}{leave}old.delete(key);}}}}{anchor}"
         ),
     )?;
     if reuse {
@@ -529,7 +530,7 @@ const ORDERED_HOOKS: &[(&str, &str)] = &[
         "function patch(parent,rows,changes",
     ),
     (
-        "parent._rows=rows;const old=viewportOld(parent),next=new Map();parent._slots=next;",
+        "parent._rows=rows;const old=viewportOld(parent),next=viewportNext(old,rows);parent._slots=next;",
         concat!(
             "const before=parent._rows,ordered=changes||viewportOrdered(parent,before,rows);",
             "parent._rows=rows;let position=0;",
@@ -548,11 +549,6 @@ const ORDERED_HOOKS: &[(&str, &str)] = &[
             "if(row.group){if(ordered){viewportGroup(old.get(row.key),row);continue;}"
         ),
     ),
-    (
-        "if(node)next.set(row.key,node);const fresh=!node;old.delete(row.key);",
-        "const fresh=!node;if(!ordered&&node){old.delete(row.key);next.set(row.key,node);}",
-    ),
-    ("}next.set(row.key,node);", "next.set(row.key,node);}"),
 ];
 fn ordered(mut source: String) -> Checked<String> {
     source.patch_all(ORDERED_HOOKS)?;
@@ -848,6 +844,16 @@ function viewportShorter(unit,cursor){
     node=node.nextSibling;
   }
   return false;
+}
+"#;
+// Compare the actual keys even after a refusal. Reusing the map says
+// nothing about DOM order, so placement still checks each physical row.
+const NEXT: &str = r#"
+function viewportNext(old,rows){
+  if(old.size!==rows.length)return new Map();
+  let i=0;
+  for(const key of old.keys())if(key!==rows[i++].key)return new Map();
+  return old;
 }
 "#;
 const RUNTIME: &str = r#"

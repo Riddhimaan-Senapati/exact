@@ -383,3 +383,30 @@ if(removed.length!==2||removed[0]!==stale||removed[1]!==other)throw Error('wrong
 "#;
     check_script(&format!("{RUNTIME}{check}"), "");
 }
+
+#[test]
+fn stable_viewport_keys_reuse_slots_but_still_place_rows() {
+    let compiled = contained_plan();
+    let plan = Plan::new(&compiled);
+    let hooks = crate::control_emission::RowHooks::plain();
+    let runtime = hooks.runtime("", "", "").unwrap();
+    let source = crate::bindings::dom(&runtime, false, "", false, hooks.placement()).unwrap();
+    let source = preserve(&plan, dom(&plan, source, "").unwrap(), &hooks).unwrap();
+    let check = r#"
+const a={key:'a'},b={key:'b'},rows=[a,b];
+const one={dataset:{k:'a'},_row:a},two={dataset:{k:'b'},_row:b};
+const slots=new Map([['a',one],['b',two]]);
+let moves=0;
+const parent={_slots:slots,firstChild:two,insertBefore(node,before){
+  if(node!==one||before!==two)throw Error('placement');
+  moves++;
+}};
+patch(parent,rows);
+if(parent._slots!==slots||slots.size!==2||moves!==1)throw Error('reuse');
+parent.firstChild=two;
+two.nextSibling=one;
+patch(parent,[b,a]);
+if([...parent._slots.keys()].join()!=='b,a')throw Error('order');
+"#;
+    check_script(&format!("{source}{check}"), "");
+}
