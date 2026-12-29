@@ -72,12 +72,19 @@ fn row_sites(plan: &Plan, site: usize) -> Vec<RegionsId> {
 }
 
 fn mounted_count(plan: &Plan, site: usize, within: bool) -> usize {
-    enclosing(plan, site).fold(1usize, |count, (id, arm)| match plan.region(id).kind {
-        RegionKind::Each if within => count,
-        RegionKind::Each => count.saturating_mul(row_count(plan, id).unwrap_or(0)),
-        RegionKind::When if selected_arm(plan, id, arm) == Some(true) => count,
-        _ => 0,
-    })
+    let mut count = 1usize;
+    for (id, arm) in enclosing(plan, site) {
+        match plan.region(id).kind {
+            RegionKind::Each if within => {}
+            RegionKind::Each => match row_count(plan, id) {
+                Some(n @ 1..) => count = count.saturating_mul(n),
+                _ => return 0,
+            },
+            RegionKind::When if selected_arm(plan, id, arm) == Some(true) => {}
+            _ => return 0,
+        }
+    }
+    count
 }
 
 pub(crate) fn validate(
@@ -103,7 +110,22 @@ pub(crate) fn validate(
     for site in 0..plan.nodes.len() {
         let named = aliases.get(&site).map(String::as_str) == Some(id)
             || props::literal(plan, site, PropId::Id).as_deref() == Some(id);
-        if !named || !reachable(plan, site) {
+        if !named {
+            continue;
+        }
+        // Without a calling row only a positive count matters. Counting already
+        // rules out every empty list and unselected conditional arm.
+        if origin.is_empty() {
+            let node = plan.node(exact_plan::NodesId(site as u32));
+            if crate::regions::included(plan, node.parent, node.arm) {
+                mounted = mounted.saturating_add(mounted_count(plan, site, false));
+                if mounted > 1 {
+                    break;
+                }
+            }
+            continue;
+        }
+        if !reachable(plan, site) {
             continue;
         }
         let target = row_sites(plan, site);
@@ -313,4 +335,28 @@ function selectTextById(id,key){{focusById(id,key,node=>{{
     }
     script.push_if(development, "function warnFocus(id,reason){console.warn('Focus target '+id+' is '+reason+'. Use a visible, unique id inside the mount.');}\n");
     Ok(script)
+}
+
+#[test]
+fn an_unscoped_target_needs_only_one_mount_count() {
+    let source = r#"component App:
+  state open = true
+  action toggle:
+    open = !open
+  view:
+    column:
+      button "Toggle" press=toggle
+      if open:
+        for item in ["a", "b"] key=item:
+          input id="conditional" aria-label=item
+      for item in ["c", "d"] key=item:
+        input id="both" aria-label=item
+"#;
+    let raw = contract::compile(source).unwrap();
+    let plan = Plan::new(&raw);
+    let visits = &plan.facts.publication_work.arm_visits;
+    assert!(validate(&plan, None, "both", "focus").is_err());
+    visits.set(0);
+    validate(&plan, None, "conditional", "focus").unwrap();
+    assert!(visits.get() <= 2, "{} arm visits", visits.get());
 }
