@@ -36,6 +36,13 @@ pub(super) fn write_check_code(w: &mut String, opcodes: &[Opcode]) {
         if key != 0 && scratch.validated[slot] == key {
             return Ok(());
         }
+        // Two large bodies can alternate in a single slot. Search recent
+        // page-sized bodies only when a miss would cost at least a page.
+        let large = c.len as usize >= crate::code_pool::PAGE_SIZE;
+        if large && scratch.large.contains(&key) {
+            scratch.validated[slot] = key;
+            return Ok(());
+        }
         let bytes = code.get(c).ok_or(CodeError::Truncated { pc: 0 })?;
         let bytes = bytes.as_slice();
         if bytes.is_empty() { return Err(CodeError::Empty); }
@@ -43,7 +50,7 @@ pub(super) fn write_check_code(w: &mut String, opcodes: &[Opcode]) {
         let mut last = 0;
         #[cfg(exact_send_keys)]
         let mut keyed = None;
-        let JumpChecks { boundaries, jumps, bodies, validated } = scratch;
+        let JumpChecks { boundaries, jumps, bodies, validated, .. } = scratch;
         jumps.clear();
         bodies.clear();
         boundaries.clear();
@@ -129,6 +136,10 @@ pub(super) fn write_check_code(w: &mut String, opcodes: &[Opcode]) {
                 if pc >= end { break; }
                 if target as usize > end { return Err(CodeError::BadJump { pc, target }); }
             }
+        }
+        if large {
+            scratch.large.rotate_right(1);
+            scratch.large[0] = key;
         }
         validated[slot] = key;
         Ok(())

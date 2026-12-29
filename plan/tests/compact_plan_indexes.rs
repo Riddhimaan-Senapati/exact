@@ -504,12 +504,12 @@ fn an_action_prop_call_requires_a_framed_binding() {
 
 #[test]
 fn validating_a_shared_body_again_fetches_no_page() {
-    let allocations = |count: usize| {
+    let allocations = |count: usize, repeats| {
         let mut b = PlanBuilder::new(1, 1);
         // Each body fills pages of its own, so fetching one after the other decompresses them.
         let bodies = [1.0, 2.0].map(|n| {
             let mut a = Asm::new();
-            for _ in 0..4096 {
+            for _ in 0..repeats {
                 a.number(n).simple(Opcode::Pop);
             }
             a.simple(Opcode::Unit);
@@ -523,5 +523,8 @@ fn validating_a_shared_body_again_fetches_no_page() {
         assert!(plan.is_code_paged());
         measure(|| plan.validate().unwrap()).1.total_allocs
     };
-    assert_eq!(allocations(2), allocations(64));
+    // With 3,502 repetitions, both 35,022-byte bodies map to the same slot.
+    for repeats in [4096, 3502] {
+        assert_eq!(allocations(2, repeats), allocations(64, repeats));
+    }
 }
