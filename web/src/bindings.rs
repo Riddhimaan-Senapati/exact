@@ -512,27 +512,43 @@ fn version_inputs(
     }
     let mut router = navigation && plan.router.is_some();
     let mut pending = codes;
-    let mut derives = BTreeSet::new();
+    let mut derives = BTreeMap::new();
     let mut seen = BTreeSet::new();
     while let Some(code) = pending.pop() {
         if !seen.insert((code.offset, code.len)) {
             continue;
         }
-        for i in exact_plan::bytecode::instructions(plan.code(code)).map(Result::unwrap) {
+        let mut ops = exact_plan::bytecode::instructions(plan.code(code))
+            .map(Result::unwrap)
+            .peekable();
+        while let Some(i) = ops.next() {
             let id = i.args[0] as u32;
             if i.op == Opcode::LoadDerive {
-                if !derives.insert(id) {
+                let field = ops
+                    .peek()
+                    .filter(|next| next.op == Opcode::Field)
+                    .map(|next| next.args[0]);
+                let entry = derives.entry(id);
+                if let std::collections::btree_map::Entry::Occupied(mut prior) = entry {
+                    let (_, projection) = prior.get_mut();
+                    if *projection != field {
+                        *projection = None;
+                    }
                     continue;
                 }
                 let body = plan.derives[id as usize].body;
                 let effects = crate::derive::effects(plan, body);
-                if !crate::derive::validates(plan, id) {
+                let input = if !crate::derive::validates(plan, id) {
                     if effects.nonliteral {
                         pending.push(body);
                     }
+                    None
                 } else if kind != Version::Resource || effects.resource {
-                    values.insert(crate::derive::call(plan, id, scope)?);
-                }
+                    Some(crate::derive::call(plan, id, scope)?)
+                } else {
+                    None
+                };
+                derives.insert(id, (input, field));
                 continue;
             }
             // A new request can keep the previous answer. Only the value or
@@ -567,6 +583,19 @@ fn version_inputs(
             };
             values.insert(value);
         }
+    }
+
+    // A sibling field can change while a single projection stays equal.
+    // Visit masks also need the parent key when two arms read different fields.
+    for (input, field) in derives.into_values() {
+        let Some(mut value) = input else { continue };
+        if let Some(field) = field {
+            if kind == Version::Resource {
+                values.insert(value.clone());
+            }
+            value.push_str(&format!("?.[{field}]"));
+        }
+        values.insert(value);
     }
     if !scope.flat && kind != Version::Resource {
         // A row is kept until an input changes, and a shared component reads its caller

@@ -972,3 +972,32 @@ component App:
         ["resources[0].pending", "resources[0].value"]
     );
 }
+
+#[test]
+fn a_derived_record_can_keep_its_rows_while_the_caption_changes() {
+    let compiled = contract::compile(
+        r#"type Report = { rows: string[], label: string }
+source read() -> Report:
+  url "https://example.org/report"
+component App:
+  state name = "April"
+  resource report = read() as shape Report
+  derive display = report with { label: name + " report" }
+  action rename:
+    name = "May"
+  view:
+    column:
+      button "Rename" press=rename
+      text display.label
+      for item in display.rows key=item:
+        text item
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let scope = Scope::default();
+    let rows = vec![plan.regions[0].subject];
+    let (both, _) = codes(&plan, None, None);
+    assert_eq!(inputs(&plan, rows, &scope).unwrap(), ["d0('')?.[0]"]);
+    assert_eq!(inputs(&plan, both, &scope).unwrap(), ["d0('')"]);
+}
