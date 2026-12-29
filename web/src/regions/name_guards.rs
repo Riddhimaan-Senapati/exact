@@ -194,7 +194,7 @@ pub(super) fn route_name_guard(plan: &Plan, code: Code, split: bool) -> Option<b
     let router = u64::from(plan.router?.0);
     let mut reads_router = false;
     let mut short_circuit = false;
-    for i in active::walk(plan, vec![code]) {
+    if plan.any_instruction(vec![code], |i| {
         match i.op {
             Opcode::LoadSlot if i.args[0] == router => reads_router = true,
             Opcode::BindLocal => short_circuit = true,
@@ -202,7 +202,7 @@ pub(super) fn route_name_guard(plan: &Plan, code: Code, split: bool) -> Option<b
             Opcode::Call => match Stdlib::from_wire(i.args[0] as u8) {
                 Some(Stdlib::Top | Stdlib::StartsWith | Stdlib::EndsWith) => {}
                 Some(Stdlib::Slice) if split => {}
-                _ => return None,
+                _ => return true,
             },
             Opcode::LoadDerive if !split || plan.derives[i.args[0] as usize].owner.is_none() => {}
             Opcode::LoadSlot | Opcode::Number | Opcode::Neg if split => {}
@@ -216,8 +216,11 @@ pub(super) fn route_name_guard(plan: &Plan, code: Code, split: bool) -> Option<b
             | Opcode::Jump
             | Opcode::JumpIfFalse
             | Opcode::Return => {}
-            _ => return None,
+            _ => return true,
         }
+        false
+    }) {
+        return None;
     }
     (reads_router && (!split || only_route_names(plan, code, router))).then_some(short_circuit)
 }
