@@ -62,7 +62,9 @@ fn cache_runtime(plan: Option<&Plan>, scoped: bool, journal: bool, root_only: bo
         && plan.is_some_and(|plan| {
             plan.facts.release_single_session
                 && !plan.facts.test_hooks
-                && plan.derives.iter().any(|d| d.owner.is_none())
+                // The smallest measured row reads eight roots. Keep the smaller
+                // reader for pages with fewer declarations.
+                && plan.derives.iter().filter(|d| d.owner.is_none()).take(8).count() == 8
         });
     select(
         include_str!("derive.js"),

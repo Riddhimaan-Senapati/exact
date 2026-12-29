@@ -213,10 +213,12 @@ fn covered_rows_extend_the_encoded_owner_path() {
 
 #[test]
 fn a_row_registers_a_repeated_root_once_in_the_current_block() {
-    let compiled = contract::compile(
-        "component App\n  state count = 0\n  derive total = count + 1\n  view\n    text `${total}`\n",
-    )
-    .unwrap();
+    let mut source = "component App\n  state count = 0\n".to_owned();
+    for i in 0..8 {
+        source.push_str(&format!("  derive total{i} = count + {i}\n"));
+    }
+    source.push_str("  view\n    text `${total0}`\n");
+    let compiled = contract::compile(&source).unwrap();
     let mut plan = Plan::new(&compiled);
     plan.facts.release_single_session = true;
     let scopes = scope_runtime(&plan, "", None);
