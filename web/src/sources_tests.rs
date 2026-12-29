@@ -164,7 +164,7 @@ component App:
         refuses({{id:1n}},'field `id`: expected a string, got a bigint');
         refuses(()=>1,'expected an object, got a function');"#,
         super::helpers(&plan),
-        super::engine_words(&plan, super::APP_FIELDS.into()),
+        super::app_fields(&plan),
     );
     crate::tests::run_js(&script);
 }

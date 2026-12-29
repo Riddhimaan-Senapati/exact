@@ -1228,7 +1228,7 @@ pub(crate) fn runtime(plan: &Plan) -> String {
     });
     let misfit = crate::resource::sources::misfit(plan);
     let fields = optional(crate::resource::sources::app_records(plan), || {
-        crate::resource::sources::engine_words(plan, crate::resource::sources::APP_FIELDS.into())
+        crate::resource::sources::app_fields(plan)
     });
     // Rollback replaces the pending row. Mark its spent answer before the recovery snapshot.
     format!(
