@@ -374,3 +374,37 @@ fn large_views_share_a_binding_for_their_callbacks() {
         "{js}if({next}(2)!==41 || {last}(3)!==12) throw Error('wrong callback');"
     ));
 }
+
+#[test]
+fn buttons_on_a_page_without_regions_share_the_action_but_keep_their_arguments() {
+    let source = r#"type Saved = { name: string }
+source save(name: string) -> Saved:
+  url "https://parts.example/save"
+  method "POST"
+  body json
+
+component App:
+  state draft = "blue"
+  state name = ""
+  mutation saved as shape Saved
+  action pick(row: number):
+    if row == 1:
+      name = draft + " in the first display case"
+    else:
+      name = draft + " in the second display case"
+  action submit:
+    send saved = save(name)
+  view:
+    column:
+      button "First" press=pick(1)
+      button "Second" press=pick(2)
+      button "Submit" press=submit
+      text name
+"#;
+    for development in [false, true] {
+        let page = document(&app(source), development);
+        assert_eq!(page.matches("in the first display case").count(), 1);
+        assert_eq!(page.matches("(p0);})(1);").count(), 1);
+        assert_eq!(page.matches("(p0);})(2);").count(), 1);
+    }
+}
