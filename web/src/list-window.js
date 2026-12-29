@@ -57,30 +57,31 @@ function windowRows(node,row){
   // The browser follows the item it stopped at, so read the offset before that item moves.
   if(state.marks)state.was??=state.port.scrollTop;/*}else{*//*}snaps*/
   const before=state.next||[],keys=state.keys,changed=[];
+  const len=rows.length,oldLength=before.length;
   // With no old keys or measured heights, the first rows need only the key index.
-  const fill=!before.length/*measured{*/&&!state.heights?.size/*}else{*//*}measured*/;
+  const fill=!oldLength/*measured{*/&&!state.heights?.size/*}else{*//*}measured*/;
   // Read ordinary rows in order. Indexing an old page can create a row.
-  const compareRows=Array.isArray(before)&&keys.size===before.length;
-  /*discovers{*/if(!(rows._same&&before._same===rows._same)){/*}else{*//*}discovers*/for(let i=/*pages{*/rows._publish?.(before)??/*}else{*//*}pages*/0;i<rows.length;i++){
+  const compareRows=Array.isArray(before)&&keys.size===oldLength;
+  /*discovers{*/if(!(rows._same&&before._same===rows._same)){/*}else{*//*}discovers*/for(let i=/*pages{*/rows._publish?.(before)??/*}else{*//*}pages*/0;i<len;i++){
     /*work{*/node.windowRowWork.discovered++;/*}else{*//*}work*/
     if(fill)keys.set(rows[i].key,i);
-    else if(compareRows?before[i]?.key!==rows[i].key:keys.get(rows[i].key)!==i)changed.push(i);
+    else if(i>=oldLength||(compareRows?before[i].key!==rows[i].key:keys.get(rows[i].key)!==i))changed.push(i);
   }
-  for(let i=rows.length;i<before.length;i++)changed.push(i);
-  for(const i of changed)if(i<before.length)keys.delete(before[i].key);
-  for(const i of changed)if(i<rows.length)keys.set(rows[i].key,i);/*discovers{*/}/*}else{*//*}discovers*/
+  for(let i=len;i<oldLength;i++)changed.push(i);
+  for(const i of changed)if(i<oldLength)keys.delete(before[i].key);
+  for(const i of changed)if(i<len)keys.set(rows[i].key,i);/*discovers{*/}/*}else{*//*}discovers*/
   state.next=rows;
-  /*end{*/const len=rows.length;if(!len||keys.get(before.at(-1)?.key)<len-(len<=before.length))state.arm=true;/*}else{*//*}end*//*measured{*/state.markKeys/*either-extent{*/?./*}else{*//*}either-extent*/(changed/*measured-end{*/,fill&&rows.length/*}else{*//*}measured-end*/);/*}else{*//*}measured*//*window-kept{*/if(state.reuse){state.reuse=0;state.revise(rows);}/*}else{*//*}window-kept*/
-  state.shorter||=rows.length<before.length;
-  /*either-items{*/if(state.patchItems){/*}else{*//*}either-items*//*patch-items{*//*staged{*/if((!state.rows||changed[0]<before.length)/*}else{*/if(changed[0]<before.length/*}staged*/&&state.slots.size)windowPatchBand(state,rows,keys);
+  /*end{*/if(!len||keys.get(before.at(-1)?.key)<len-(len<=oldLength))state.arm=true;/*}else{*//*}end*//*measured{*/state.markKeys/*either-extent{*/?./*}else{*//*}either-extent*/(changed/*measured-end{*/,fill&&len/*}else{*//*}measured-end*/);/*}else{*//*}measured*//*window-kept{*/if(state.reuse){state.reuse=0;state.revise(rows);}/*}else{*//*}window-kept*/
+  state.shorter||=len<oldLength;
+  /*either-items{*/if(state.patchItems){/*}else{*//*}either-items*//*patch-items{*//*staged{*/if((!state.rows||changed[0]<oldLength)/*}else{*/if(changed[0]<oldLength/*}staged*/&&state.slots.size)windowPatchBand(state,rows,keys);
   else for(const [i,slot]of state.slots){
     const next=/*widgets{*/windowPlaced(rows,keys.get(slot.dataset.k.slice(2)),state.widget)/*}else{*/rows[keys.get(slot.dataset.k.slice(2))]/*}widgets*/;
     if(next)windowPatchItem(slot,next);
     else windowRemoveSlot(state,i,slot);
-  }/*}else{*//*}patch-items*//*either-items{*/}else /*}else{*//*}either-items*//*literal-items{*/if(changed[0]<before.length)for(const [i,slot]of state.slots)
+  }/*}else{*//*}patch-items*//*either-items{*/}else /*}else{*//*}either-items*//*literal-items{*/if(changed[0]<oldLength)for(const [i,slot]of state.slots)
     if(!keys.has(slot.dataset.k.slice(2)))windowRemoveSlot(state,i,slot);/*}else{*//*}literal-items*/
-  if(rows.length>=before.length){
-    /*either-extent{*/if(state.publish)/*}else{*//*}either-extent*//*measured{*/state.publish(state.offsetAt(rows.length));/*}else{*//*}measured*//*either-extent{*/else /*}else{*//*}either-extent*//*proven{*/state.rail.style.height=(rows.length*pitch)+'px';/*}else{*//*}proven*/
+  if(len>=oldLength){
+    /*either-extent{*/if(state.publish)/*}else{*//*}either-extent*//*measured{*/state.publish(state.offsetAt(len));/*}else{*//*}measured*//*either-extent{*/else /*}else{*//*}either-extent*//*proven{*/state.rail.style.height=(len*pitch)+'px';/*}else{*//*}proven*/
   }
   /*keep{*/if(state.requestPins)windowBand(node,state);/*}else{*//*}keep*/state.queue();/*fragments{*/if(row.windowFragment)windowQueueFragment();/*}else{*//*}fragments*/
 }
