@@ -842,3 +842,21 @@ try {{
         runtime(false, false, false)
     ));
 }
+
+#[test]
+fn a_whole_input_covers_its_fields_but_keeps_siblings() {
+    let compiled = contract::compile(
+        r#"type Rate = { unit: number, fee: number }
+type Price = { rate: Rate, tax: number }
+component App:
+  state price = Price(rate=Rate(unit=5, fee=1), tax=4)
+  derive amount = price.rate.unit + (price.rate == Rate(unit=5, fee=1) ? 0 : price.tax)
+  view:
+    text `${amount}`
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let inputs = inputs(&plan, plan.derives[0].body, &Scope::default()).unwrap();
+    assert_eq!(inputs, ["s0?.[0]", "s0?.[1]"]);
+}

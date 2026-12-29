@@ -257,8 +257,15 @@ pub(crate) fn binding_inputs(
     if lexical && !scope.flat {
         inputs.extend(scope.values(plan));
     }
+    // A whole record or list already compares every field. Keep calls,
+    // which can register a cache entry or count work on this turn.
+    let mut values: Vec<_> = inputs.into_iter().collect();
+    values.dedup_by(|next, prior| {
+        next.strip_prefix(prior.as_str())
+            .is_some_and(|field| field.starts_with("?.") && !prior.contains('('))
+    });
     Ok(BindingInputs {
-        values: inputs.into_iter().collect(),
+        values,
         forwarded: forwarded
             && !lexical
             && scope.flat
