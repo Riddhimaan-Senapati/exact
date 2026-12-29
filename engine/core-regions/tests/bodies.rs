@@ -112,6 +112,17 @@ fn lower_allocates_exact_capacity_without_growing() {
 }
 
 #[test]
+fn an_uncached_body_runs_from_the_lowerers_allocation() {
+    let mut plan = Plan::default();
+    let span = push_code(&mut plan, &body(7, 2048));
+    let bodies = Bodies::new(lower);
+    let before = CALLS.get();
+    let steps = bodies.body(&plan, span).unwrap();
+    assert_eq!(CALLS.get() - before, 1);
+    assert_eq!(steps.len(), 4098);
+}
+
+#[test]
 fn duplicate_spans_share_one_lowered_slice() {
     thread_local! {
         static LOWERED: Cell<usize> = const { Cell::new(0) };

@@ -1309,7 +1309,10 @@ during lowering, whether labels repeat or are distinct.
 
 The mounted argument cache holds at most 256 spans and 4,096 lowered
 steps. Evict the oldest spans first. A body larger than the step limit
-runs without displacing cached bodies. A direct load can select a record
+runs without displacing cached bodies. An action over the limit runs
+from its original allocation. The step count is known after lowering,
+even when the byte length alone cannot rule out a cache hit.
+A direct load can select a record
 field using the evaluator’s field check and byte offset. Compare resource
 loads and their status reads with the evaluator in
 `direct_field_and_resource_ops_match_evaluator_without_growing_exec_body`.

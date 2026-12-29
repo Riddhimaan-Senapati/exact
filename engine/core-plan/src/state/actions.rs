@@ -270,7 +270,7 @@ impl<'a, const DATA: bool, const SELECT: u32> Image<'a, DATA, SELECT> {
         let row = plan.action(id);
         let body = state
             .bodies
-            .resolve(plan, row.body)
+            .body(plan, row.body)
             .map_err(|_| ActionError::Trap(Trap::Malformed { pc: 0 }))?;
         self.params = params;
         self.allowed = Some((plan, row.writes));

@@ -40,10 +40,17 @@ impl Bodies {
     }
 
     pub fn resolve(&self, plan: &Plan, code: Code) -> Result<Rc<[Step]>, String> {
+        Ok(match self.body(plan, code)? {
+            Body::Shared(steps) => steps,
+            Body::Owned(steps) => steps.into(),
+        })
+    }
+
+    pub fn body(&self, plan: &Plan, code: Code) -> Result<Body, String> {
         let key = (code.offset, code.len);
         let cache = self.cache.borrow();
         if let Some(steps) = cache.by_span.get(&key) {
-            return Ok(steps.clone());
+            return Ok(Body::Shared(steps.clone()));
         }
         let bytes = plan.code_at(code);
         let hash = bytes.digest();
@@ -57,14 +64,17 @@ impl Bodies {
         drop(cache);
         let steps = match shared {
             Some(steps) => steps,
-            None => Rc::from((self.lower.ok_or("missing body lowerer")?)(&bytes)?),
+            None => {
+                let steps = (self.lower.ok_or("missing body lowerer")?)(&bytes)?;
+                if steps.len() > BODY_CACHE_STEP_LIMIT {
+                    return Ok(Body::Owned(steps));
+                }
+                steps.into()
+            }
         };
-        if steps.len() > BODY_CACHE_STEP_LIMIT {
-            return Ok(steps);
-        }
         let mut cache = self.cache.borrow_mut();
         if let Some(existing) = cache.by_span.get(&key) {
-            return Ok(existing.clone());
+            return Ok(Body::Shared(existing.clone()));
         }
         while cache.order.len() >= BODY_CACHE_LIMIT
             || cache.steps + steps.len() > BODY_CACHE_STEP_LIMIT
@@ -87,7 +97,25 @@ impl Bodies {
         cache.by_hash.entry(hash).or_insert(key);
         cache.order.push_back((key, hash));
         cache.steps += steps.len();
-        Ok(steps)
+        Ok(Body::Shared(steps))
+    }
+}
+
+/// A body can run after the cache releases its borrow. Only retained
+/// instructions need to move into a shared slice.
+pub enum Body {
+    Shared(Rc<[Step]>),
+    Owned(Vec<Step>),
+}
+
+impl core::ops::Deref for Body {
+    type Target = [Step];
+
+    fn deref(&self) -> &[Step] {
+        match self {
+            Self::Shared(steps) => steps,
+            Self::Owned(steps) => steps,
+        }
     }
 }
 
