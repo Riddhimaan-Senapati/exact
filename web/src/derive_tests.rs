@@ -667,14 +667,19 @@ if (reads !== 3) throw Error("source reads " + reads);
 #[test]
 fn a_row_predicate_reads_current_fields_without_comparing_the_list() {
     let compiled = contract::compile(
-        r#"type Product = { id: number, count: number, hidden: bool, label: string, code: string }
+        r#"type Tag = { name: string }
+type Product = { id: number, count: number, hidden: bool, label: string, code: string, tag: Tag }
 component App:
-  state products = [Product(id=1, count=2, hidden=false, label="Apple", code="P")]
+  state products = [Product(id=1, count=2, hidden=false, label="Apple", code="P", tag=Tag(name="Sale"))]
   view:
     column:
       for p in products key=p.id:
         let available = !p.hidden && p.count > 0
         let first = p.label < p.code
+        let badge = !p.hidden && p.tag == Tag(name="Sale") ? p.label : ""
+        let other = p.tag != (p.hidden ? p.tag : Tag(name="Sale"))
+        text badge
+        text (other ? "Other" : "Same")
         text (available ? "Available" : "Sold out")
         text (first ? p.label : p.code)
 "#,
@@ -685,16 +690,22 @@ component App:
         plan.facts.development = development;
         plan.facts.joined.set(true).unwrap();
         plan.facts.derive_cache.set(true);
-        define(&plan, 0).unwrap();
-        define(&plan, 1).unwrap();
+        for id in 0..4 {
+            define(&plan, id).unwrap();
+        }
         let script = format!(
             r#"{}{}
 const $work={{derives:{{}}}};
-const item=(count,hidden)=>[[1,count,hidden,"Apple","P"]];
+const item=(count,hidden,name="Sale")=>[[1,count,hidden,"Apple","P",[name]]];
 const read=(count,hidden)=>d0('p',item(count,hidden));
 if(!read(1,false)||read(0,false)||read(1,true)) process.exit(1);
 if(deriveCache.size!=={expected}) process.exit(2);
 if(!d1('p',item(1,false))||deriveCache.size!=={expected}+1) process.exit(3);
+const badge=(name,hide=false)=>d2('p',item(1,hide,name));
+if(badge("Sale")!=="Apple"||badge("Other")||badge("Sale",true)) process.exit(4);
+if(deriveCache.size!==2*{expected}+1) process.exit(5);
+if(d3('p',item(1,true,"New"))||!d3('p',item(1,false,"New"))) process.exit(6);
+if(deriveCache.size!==2*{expected}+2) process.exit(7);
 "#,
             prelude(&plan),
             runtime(false, false, false),

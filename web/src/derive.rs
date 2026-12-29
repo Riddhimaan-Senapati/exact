@@ -474,22 +474,41 @@ pub(crate) fn define_used(plan: &Plan, pending: Pending, js: &str) -> Result<(),
     Ok(())
 }
 
-// A short predicate can cost less than comparing its enclosing list.
-// An ordering can read two long strings unless one operand is numeric.
-fn row_predicate(body: &[u8]) -> bool {
+// Reading a few fields can cost less than comparing the enclosing list.
+// A tag test compares with a one-field record containing a short literal.
+// A jump into the comparison could supply a different operand.
+fn row_predicate(plan: &Plan, d: &exact_plan::DerivesRow) -> bool {
+    use exact_plan::{StrId, TypeKind, TypesId};
     use Opcode::*;
-    let mut numeric = false;
-    instructions(body).enumerate().all(|(at, op)| {
-        let op = op.unwrap().op;
-        let cheap = match op {
+    let kind = plan.type_(d.ty).kind;
+    if !matches!(kind, TypeKind::Bool | TypeKind::Number | TypeKind::String) {
+        return false;
+    }
+    let mut previous = Return;
+    let mut tag_test = false;
+    let mut targets = Vec::new();
+    for (at, op) in instructions(plan.code(d.body)).enumerate() {
+        if at >= 64 {
+            return false;
+        }
+        let op = op.unwrap();
+        let id = op.args[0] as u32;
+        match op.op {
             LoadItem | LoadIndex | Field | Bool | Number | Not | BindLocal | LoadLocal
-            | DropLocal | Jump | JumpIfFalse | Return => true,
-            Lt | Gt | Le | Ge => numeric,
-            _ => false,
-        };
-        numeric = matches!(op, Number | LoadIndex);
-        at < 64 && cheap
-    })
+            | DropLocal | Return => {}
+            Jump | JumpIfFalse => targets.push(id as usize),
+            Lt | Gt | Le | Ge if matches!(previous, Number | LoadIndex) => {}
+            Str if plan.str(StrId(id)).len() <= 64 => {}
+            Record
+                if previous == Str
+                    && !targets.contains(&op.pc)
+                    && plan.type_(TypesId(id)).fields.len == 1 => {}
+            Eq | Ne if previous == Record && !targets.contains(&op.pc) => tag_test = true,
+            _ => return false,
+        }
+        previous = op.op;
+    }
+    kind == TypeKind::Bool || tag_test
 }
 
 // A body needs only the names of its callees. Queue them in read order so
@@ -539,8 +558,8 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             && !trivial_tx
             && !plan.facts.development
             && !plan.facts.test_hooks
-            && plan.type_(d.ty).kind == exact_plan::TypeKind::Bool
-            && row_predicate(plan.code(d.body));
+            && !thunk
+            && row_predicate(plan, d);
         if trivial_tx || predicate {
             if predicate {
                 finite_writes::finish_derive(plan, id, &mut body, true);
