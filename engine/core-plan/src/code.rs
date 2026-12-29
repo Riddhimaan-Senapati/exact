@@ -391,15 +391,28 @@ mod domain {
     type Step = (u64, Opcode, u64);
 
     pub(super) fn decode(code: &[u8]) -> Option<(Vec<Step>, u64)> {
-        let mut r = exact_plan::bytes::Reader::new(code);
-        let mut steps = Vec::new();
+        let body = code.strip_suffix(&[Opcode::Return as u8])?;
+        let mut r = exact_plan::bytes::Reader::new(body);
+        // Slot loads, jumps and string literals each take five bytes.
+        let mut steps = Vec::with_capacity(body.len().div_ceil(5).min(exact_plan::bytes::RESERVE));
         while !r.is_empty() {
             let pc = r.position() as u64;
-            let (op, args) = exact_core_eval::instruction(&mut r).ok()?;
+            let (op, args) = Opcode::read_raw(&mut r)?;
             steps.push((pc, op, args[0]));
         }
-        let (ret, op, _) = steps.pop()?;
-        (op == Opcode::Return).then_some((steps, ret))
+        Some((steps, body.len() as u64))
+    }
+
+    #[test]
+    fn choice_return_must_be_an_instruction() {
+        use Opcode::{Bool, Return};
+        let mut code = alloc::vec![Bool as u8, Return as u8];
+        assert!(decode(&code).is_none());
+        code.push(Return as u8);
+        assert_eq!(
+            decode(&code),
+            Some((alloc::vec![(0, Bool, Return as u64)], 2))
+        );
     }
 
     mod keywords;
