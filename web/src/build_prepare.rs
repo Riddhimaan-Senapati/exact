@@ -271,6 +271,7 @@ pub(crate) fn lower_plan(
     app_data::delivery(plan, manifest, production)?;
     admission::authored_data(&manifest.json)?;
     admission::omit_native_hatch_props(plan);
+    crate::events::omit_inert(plan);
     grouped::neutral(plan);
     Ok(())
 }

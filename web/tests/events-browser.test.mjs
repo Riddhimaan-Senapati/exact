@@ -292,6 +292,38 @@ test('paste reaches the action before the field, and files stay out of the field
   ]);
 }, 60000);
 
+for (const record of [false, true]) {
+  test(`drag actions cancel the browser event ${record ? 'with' : 'without'} a DragEvent`, async () => {
+    await published(`component App:
+  state log = ""
+  action enter${record ? '(e: DragEvent)' : ''}:
+    preventDefault()
+    log = log + ${record ? 'e.types.join(",")' : '"enter"'}
+  action leave:
+    preventDefault()
+    log = log + " leave"
+  action receive${record ? '(e: DragEvent)' : ''}:
+    preventDefault()
+    log = log + " drop"
+  view:
+    column:
+      column testId="zone" dropAccept="text/plain" dragenter=enter dragleave=leave drop=receive:
+        text "Here"
+      text log testId="log"
+`, async page => {
+      const canceled = await page.getByTestId('zone').evaluate(node => {
+        const dataTransfer = new DataTransfer();
+        dataTransfer.setData('text/plain', 'text');
+        return ['dragenter', 'dragleave', 'dragenter', 'drop'].map(type =>
+          !node.dispatchEvent(new DragEvent(type, {dataTransfer, bubbles: true, cancelable: type !== 'dragleave'})));
+      });
+      expect(canceled).toEqual([true, false, true, true]);
+      const entry = record ? 'text/plain' : 'enter';
+      expect(await page.getByTestId('log').textContent()).toBe(`${entry} leave${entry} drop`);
+    });
+  }, 60000);
+}
+
 test('a file drag enters and leaves each drop target once, and a drop leaves only the others', async () => {
   await published(`component App:
   state log = ""
@@ -303,6 +335,7 @@ test('a file drag enters and leaves each drop target once, and a drop leaves onl
     log = log + "-" + zone
     over = false
   action receive(zone: string, e: DragEvent):
+    preventDefault()
     log = log + "!" + zone + e.files.map(f => f.path + " " + f.type + " " + f.size.toString()).join(",") + ":" + e.dropEffect
   action clear:
     log = ""

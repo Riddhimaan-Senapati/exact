@@ -31,7 +31,6 @@ pub(crate) enum Carried {
     Drag(DropTokens),
     /// The `ClipboardEvent` of a paste, with its HTML only where the app reads it.
     Paste(bool),
-    ScrollDrag,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Attachment {
@@ -57,7 +56,6 @@ pub(crate) enum Attachment {
     Window,
     /// `copy`, `cut` and `paste` of the focused element, which the document hears.
     Clipboard,
-    Inert,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Lowered {
@@ -69,6 +67,8 @@ pub(crate) struct Lowered {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Disposition {
     Lowered(Lowered),
+    /// Native drag boundaries have no browser event. Drop these bindings before selecting script.
+    Inert,
     Refused(&'static str),
 }
 
@@ -237,12 +237,34 @@ pub(crate) const fn disposition(kind: EventKind) -> Disposition {
         E::Compositionend => Disposition::Lowered(Lowered { dom: "compositionend", inline: false, carried: Carried::Composition, attachment: Attachment::Listener }),
         E::ExactDetentChange => Disposition::Refused("Remove -exact-detent-change and use responsive layout or display the requested stop."),
         E::Accessibilityfocuschange => Disposition::Refused("The web does not expose screen reader focus to a page. Remove `accessibilityfocuschange` and keep the controls on screen."),
-        E::Scrolldragstart => Disposition::Lowered(Lowered { dom: "scrolldragstart", inline: false, carried: Carried::None, attachment: Attachment::Inert }),
-        E::Scrolldragend => Disposition::Lowered(Lowered { dom: "scrolldragend", inline: false, carried: Carried::ScrollDrag, attachment: Attachment::Inert }),
+        E::Scrolldragstart | E::Scrolldragend => Disposition::Inert,
         E::Detentrelease => Disposition::Lowered(Lowered { dom: "detentrelease", inline: false, carried: Carried::Fixed(&["e.target", "e.velocity"]), attachment: Attachment::Gesture }),
         E::Longpress => Disposition::Lowered(Lowered { dom: "longpress", inline: false, carried: Carried::None, attachment: Attachment::Gesture }),
     }
 }
+pub(crate) fn omit_inert(plan: &mut Plan) {
+    let inert = |h: &HandlersRow| matches!(disposition(h.event), Disposition::Inert);
+    if !plan.handlers.iter().any(inert) {
+        return;
+    }
+    // Map both ends of each node's handler range into the compacted table.
+    let mut offsets = Vec::with_capacity(plan.handlers.len() + 1);
+    let mut kept = 0;
+    plan.handlers.retain(|h| {
+        offsets.push(kept);
+        let keep = !inert(h);
+        kept += u32::from(keep);
+        keep
+    });
+    offsets.push(kept);
+    for node in plan.nodes.to_mut() {
+        let range = &mut node.handlers;
+        let start = offsets[range.start as usize];
+        range.len = offsets[(range.start + range.len) as usize] - start;
+        range.start = start;
+    }
+}
+
 pub(crate) fn admit(kind: EventKind) -> Result<Lowered, String> {
     admit_for(kind, false)
 }
@@ -252,6 +274,7 @@ pub(crate) fn admit_for(kind: EventKind, window: bool) -> Result<Lowered, String
     }
     match disposition(kind) {
         Disposition::Lowered(row) => Ok(row),
+        Disposition::Inert => Err(format!("{kind:?} has no browser listener")),
         Disposition::Refused(reason) => Err(reason.into()),
     }
 }
@@ -551,7 +574,6 @@ pub(crate) fn arguments(
         Carried::Drag(_) => DRAG_ARGS,
         Carried::Paste(false) => &[concat!("[e.text,", picked!(), "]")],
         Carried::Paste(true) => &[concat!("[e.text,", picked!(), ",e.html]")],
-        Carried::ScrollDrag => &["[0,0,null,null]"],
         Carried::Scroll if window && count == 3 => &[
             "e.target.scrollLeft",
             "e.target.scrollTop",
@@ -1112,9 +1134,7 @@ fn runtime_for(
     if has(Attachment::Frame) {
         out.push_str("if(row.event[1]==='Frame'){");
         out.push_if(hooks.window_scroll, "const state=windowLists.get(n);if(state?.scrollRecord){state.reportScroll=run;return;}");
-        out.push_str("let pending=false;if(n.hasAttribute('data-exact-scroll-document')){const h=()=>{if(!r.contains(n)){window.removeEventListener('scroll',h);return;}if(pending)return;pending=true;requestAnimationFrame(()=>{pending=false;const s=document.scrollingElement||document.documentElement;run({target:s,stopPropagation(){}})});");
-        out.push_if(hooks.after_scroll, "viewportAfterScroll();");
-        out.push_str("};window.addEventListener('scroll',h,{passive:true});return;}n.addEventListener('scroll',()=>{if(pending)return;pending=true;requestAnimationFrame(()=>{pending=false;run({target:n,stopPropagation(){}})})");
+        out.push_str("let pending=false;n.addEventListener('scroll',()=>{if(pending)return;pending=true;requestAnimationFrame(()=>{pending=false;run({target:n,stopPropagation(){}})})");
         out.push_if(hooks.after_scroll, ";viewportAfterScroll()");
         out.push_str("},{passive:true});return;}");
     }
@@ -1168,16 +1188,14 @@ fn runtime_for(
         out.push_str("if(row.event[0]==='paste'){attachPaste(n,run);return;}");
     }
     let drag = drags(kinds);
-    removal.push_str(
-        &hooks
-            .drop_tokens
-            .scripts(hooks.drag_record, drag, hooks.inert),
-    );
+    removal.push_str(&hooks.drop_tokens.scripts(
+        hooks.drag_record,
+        drag,
+        hooks.cancel_drag_entry,
+        hooks.inert,
+    ));
     if drag {
         out.push_str("if(row.event[0]==='dragenter'||row.event[0]==='dragleave'){(n._drag??={})[row.event[0]]=run;return;}");
-    }
-    if has(Attachment::Inert) {
-        out.push_str("if(row.event[1]==='Inert'){return;}");
     }
     if kinds.contains(&EventKind::Drop) {
         // During dragover the browser exposes the types but protects the files.

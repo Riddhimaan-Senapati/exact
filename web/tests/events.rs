@@ -57,6 +57,7 @@ fn every_generated_event_has_one_disposition() {
         let kind = E::from_wire(wire as u8).unwrap();
         match disposition(kind) {
             Disposition::Lowered(row) => assert!(!row.dom.is_empty()),
+            Disposition::Inert => assert!(matches!(kind, E::Scrolldragstart | E::Scrolldragend)),
             Disposition::Refused(reason) => assert!(
                 reason.to_lowercase().contains(name.as_str().unwrap()),
                 "{kind:?}: {reason}"
@@ -250,6 +251,23 @@ fn a_rows_delete_is_refused_where_it_is_written() {
         d.message.contains("no swipe for `delete`") && d.range.is_some()
     };
     assert!(findings.iter().any(refused), "{findings:?}");
+}
+
+#[test]
+fn native_scroll_drags_leave_no_script_or_listeners_on_the_web() {
+    let source = r#"component App:
+  state moving = false
+  action grab:
+    moving = true
+  action release(e: ScrollDragEvent):
+    moving = e.settling
+  view:
+    scroll height=100 scrolldragstart=grab scrolldragend=release:
+      text (moving ? "Moving" : "Still")
+"#;
+    let html = published_html(source);
+    assert!(html.contains("Still"));
+    assert!(!html.contains("<script"), "{html}");
 }
 
 #[test]
@@ -1037,7 +1055,7 @@ fn events_recorded_app_census() {
             let count = row["count"].as_u64().unwrap();
             was += count;
             match disposition(E::from_wire(wire as u8).unwrap()) {
-                Disposition::Lowered(_) => {}
+                Disposition::Lowered(_) | Disposition::Inert => {}
                 Disposition::Refused(_) => now += count,
             }
         }
