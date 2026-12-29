@@ -15,6 +15,11 @@ impl Resume {
         self.after.is_some_and(|at| at.forced)
     }
 
+    /// Each constrained piece consumes at least one positive column height.
+    pub fn constrained(&self) -> bool {
+        self.used > Z
+    }
+
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut bytes = Vec::new();
         let after = self.after;

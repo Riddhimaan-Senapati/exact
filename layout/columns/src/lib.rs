@@ -486,7 +486,8 @@ impl Columns {
         if self.segments.len() == 1 {
             let content = ctx.arena.borrow(self.content.unwrap());
             let width = self.tracks.as_ref().unwrap().width;
-            self.retained = record::Retained::new(ctx, &content, width, block);
+            self.retained =
+                record::Retained::new(ctx, &content, width, block, self.row_block.is_some());
         }
         FrameStep::Continue
     }

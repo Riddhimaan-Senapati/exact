@@ -35,6 +35,34 @@ fn size_containment_keeps_a_block_whole_in_columns() {
 }
 
 #[test]
+fn changing_column_fill_restarts_the_constrained_block() {
+    let scene = |fill| {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(2, Some(40.), fill));
+        let wrapper = tree.insert(Some(root), block(Some(80.)));
+        let mut child = block(Some(20.));
+        child.size_containment_mut();
+        tree.insert(Some(wrapper), child);
+        let job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        (job, root, wrapper)
+    };
+    let (mut job, root, wrapper) = scene(ColumnFill::Auto);
+    let id = run(&mut job, root).0.unwrap();
+    assert_eq!(geometry(&job, id, wrapper).len(), 2);
+    assert_eq!(
+        job.write(move |tree| tree.set_style(root, container(2, Some(40.), ColumnFill::Balance))),
+        WriteDisposition::Applied
+    );
+    let updated = run(&mut job, root).0.unwrap();
+    let (mut cold, cold_root, cold_wrapper) = scene(ColumnFill::Balance);
+    let fresh = run(&mut cold, cold_root).0.unwrap();
+    assert_eq!(
+        geometry(&job, updated, wrapper),
+        geometry(&cold, fresh, cold_wrapper)
+    );
+}
+
+#[test]
 fn size_containment_stops_break_propagation_at_the_box() {
     for force_on_box in [false, true] {
         let mut tree = SimpleTree::default();

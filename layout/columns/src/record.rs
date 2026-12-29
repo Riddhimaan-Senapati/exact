@@ -60,6 +60,7 @@ impl Retained {
         new: &Fragment,
         column_width: U,
         block_size: U,
+        constrained: bool,
     ) -> Option<Self> {
         let record = ctx.arena.column_record(ctx.node)?;
         if record.node != ctx.node
@@ -70,7 +71,12 @@ impl Retained {
             return None;
         }
         let old = ctx.arena.get(record.content);
-        if old.node != ctx.node || record.columns.iter().any(|c| resume(&c.next).is_none()) {
+        if old.node != ctx.node
+            || record.columns.iter().any(|c| {
+                resume(&c.next)
+                    .is_none_or(|next| next.is_some_and(|r| r.constrained() != constrained))
+            })
+        {
             return None;
         }
         let (new_len, old_len) = (new.children.len(), old.children.len());
