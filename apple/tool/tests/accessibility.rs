@@ -209,7 +209,7 @@ fn a_switch_takes_a_tap_in_its_44_points() -> Result<()> {
     observe_controls(
         "switch-target",
         "apple/tool/tests/accessibility/switch-target.contract",
-        false,
+        true,
         include_str!("accessibility/SwitchTarget.swift"),
         "SwitchTarget",
     )
@@ -542,6 +542,65 @@ fn collection_items_expose_their_names_states_and_press() -> Result<()> {
     assert_eq!(
         accessibility_steps("collection-items")?,
         serde_json::json!([{"selected":["Banana"]}, {"selected":["Cherry"]}])
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "asks UIKit for the next page and reads its selectable paragraphs on a simulator"]
+fn reading_turns_once_and_stops_at_the_last_page() -> Result<()> {
+    let page = |n: u32, next: bool| {
+        let resume =
+            serde_json::json!({"first": format!("Page {n}"), "scrolled": true, "settled": true});
+        serde_json::json!({
+            "resumed": if n == 1 { vec![] } else { vec![resume] },
+            "paragraphs": [format!("Page {n}"), format!("Last line of page {n}")],
+            "turns": [false, next], "accepted": next, "presses": u32::from(next),
+        })
+    };
+    assert_eq!(
+        accessibility_steps("page-turn")?,
+        serde_json::json!([page(1, true), page(2, true), page(3, false)])
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "taps Next without asking UIKit for a fresh tree on a simulator"]
+fn reading_keeps_the_mark_current_after_a_tap() -> Result<()> {
+    assert_eq!(
+        accessibility_steps("page-turn-manual")?,
+        serde_json::json!([
+            {"last":"Last line of page 1", "marked":true},
+            {"last":"Last line of page 2", "marked":true},
+            {"last":"Last line of page 3", "marked":false},
+        ])
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "turns from a pushed page and an undimmed sheet on a simulator"]
+fn reading_turns_in_the_front_page() -> Result<()> {
+    assert_eq!(
+        accessibility_steps("page-turn-routes")?,
+        serde_json::json!([
+            {"first":"Reader 2", "scrolled":true, "settled":true},
+            {"first":"Sheet 2", "scrolled":true, "settled":true},
+        ])
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "loads a page while a clock updates the scene on a simulator"]
+fn reading_waits_for_the_page_through_a_clock_tick() -> Result<()> {
+    assert_eq!(
+        accessibility_steps("page-turn-delay")?,
+        serde_json::json!([
+            {"first":"Page 2", "scrolled":true, "settled":true},
+            {"first":"Page 3", "scrolled":true, "settled":true},
+        ])
     );
     Ok(())
 }
