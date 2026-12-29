@@ -16,7 +16,23 @@ pub(crate) fn comma(items: impl IntoIterator<Item = impl std::fmt::Display>) -> 
 }
 
 pub(crate) fn quote(s: &str) -> String {
-    crate::sanitize::escape_inline_script(&serde_json::to_string(s).unwrap())
+    use std::fmt::Write;
+    let literal = crate::sanitize::escape_inline_script(&serde_json::to_string(s).unwrap());
+    // A single symbol can make a browser store the entire script as UTF-16.
+    // Escape up to two scalars (e.g. a symbol and a variation selector),
+    // leaving longer passages in UTF-8.
+    if literal.is_ascii() || literal.chars().filter(|c| !c.is_ascii()).nth(2).is_some() {
+        return literal;
+    }
+    let mut out = String::with_capacity(literal.len() + 16);
+    for unit in literal.encode_utf16() {
+        if unit < 128 {
+            out.push(unit as u8 as char);
+        } else {
+            write!(out, "\\u{unit:04x}").unwrap();
+        }
+    }
+    out
 }
 
 pub(crate) fn js_value(v: &Value) -> Option<String> {
@@ -43,7 +59,7 @@ fn push_js_value<const PLACEHOLDER: bool>(v: &Value, out: &mut String) -> Checke
         }
         Value::Number(n) => out.push_str(&exact_plan::bytecode::js_number(*n)),
         exact_plan::str_value!()
-            if PLACEHOLDER || v.text().contains(['<', '>', '\u{2028}', '\u{2029}']) =>
+            if PLACEHOLDER || !v.text().is_ascii() || v.text().contains(['<', '>']) =>
         {
             out.push_str(&quote(v.text()));
         }

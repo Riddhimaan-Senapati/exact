@@ -1,6 +1,20 @@
 use super::*;
 
 #[test]
+fn short_symbols_keep_script_literals_ascii() {
+    use crate::resource::{js_value, quote};
+    use exact_plan::Value;
+
+    for text in ["Next →", "🏔️", "\\\"</script>-->雪"] {
+        let literal = quote(text);
+        assert!(literal.is_ascii() && !literal.contains('<') && !literal.contains("-->"));
+        assert_eq!(serde_json::from_str::<String>(&literal).unwrap(), text);
+        assert_eq!(js_value(&Value::str(text)).unwrap(), literal);
+    }
+    assert_eq!(quote("星空の観察"), "\"星空の観察\"");
+}
+
+#[test]
 fn seeded_javascript_scheme_relative_backslash_and_custom_bypass_refused() {
     let custom = &["javascript", "vbscript", "myapp"];
     for bad in [
