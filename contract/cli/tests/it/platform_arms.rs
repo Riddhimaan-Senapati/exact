@@ -140,27 +140,40 @@ component App:
 
 #[test]
 fn a_helper_selects_only_for_a_known_device() {
-    let source = r#"type Page = { platform: string }
-fn onWeb(p: Page) -> bool = p.platform == "web"
+    let dir = std::env::temp_dir().join(format!("exact-helper-arms-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("helpers.contract"),
+        r#"type Page = { platform: string }
+fn web(p: Page) -> bool = p.platform == "web"
+fn onWeb(p: Page) -> bool = web(p)
+"#,
+    )
+    .unwrap();
+    let source = r#"use Page, onWeb as isWeb from "./helpers.contract"
 component App:
   resource page = exactPage() as shape Page
   view:
     column:
-      if onWeb(page):
+      if isWeb(page):
         text "Web"
       else:
         text "Other"
 "#;
-    let path = std::path::Path::new("app.contract");
+    let path = dir.join("app.contract");
     let mut session = contract::CompileSession::new();
-    session.set_contract_overlay(path, source);
+    std::fs::write(&path, source).unwrap();
     for (target, expected) in [("ios", "Other"), ("web", "Web")] {
         let contract::PortCompiled::Ordinary(plan, _) = session
-            .check_target(path, Some(target), &mut Default::default())
+            .check_target(&path, Some(target), &mut Default::default())
             .unwrap()
         else {
             panic!("expected an ordinary plan")
         };
         assert_eq!(texts(&plan), [expected]);
     }
+    std::fs::write(&path, source.replace("isWeb(page)", "onWeb(page)")).unwrap();
+    let error = contract::compile_path(&path).unwrap_err();
+    assert_eq!(error.id, "contract-use-missing", "{error}");
+    std::fs::remove_dir_all(dir).unwrap();
 }

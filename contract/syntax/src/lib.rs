@@ -84,7 +84,7 @@ pub use parser::{
 };
 pub use platform_arms::{
     compares_platform, constant_call, platform_closes, platform_view, select_platform,
-    select_platform_files, undecided_platform, UndecidedPlatform,
+    select_platform_files, select_platform_scoped, undecided_platform, UndecidedPlatform,
 };
 pub use sequence::Sequence;
 pub use share::share_calls;

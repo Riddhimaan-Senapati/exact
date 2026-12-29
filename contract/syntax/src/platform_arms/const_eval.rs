@@ -48,13 +48,13 @@ pub fn constant_call<'a>(
     lookup: impl Fn(&str) -> Option<&'a FnDecl>,
 ) -> Option<Expr> {
     let mut eval = Eval {
-        lookup: Some(&lookup),
+        lookup: Some(&|name, _| lookup(name)),
         target: None,
         facts: None,
         steps: LIMIT,
         uses_fact: false,
     };
-    eval.call(name, args, &[], 0)?.literal(span)
+    eval.call(name, args, span, &[], 0)?.literal(span)
 }
 
 impl Platform<'_> {
@@ -65,8 +65,8 @@ impl Platform<'_> {
         facts: &Facts,
         span: Span,
     ) -> Option<Expr> {
-        let lookup = |name: &str| self.helpers.get(name)?.as_deref();
-        let crate::TypeExpr::Named(ty, _) = &lookup(name)?.ret else {
+        let lookup = |name: &str, span: Span| self.function(name, span);
+        let crate::TypeExpr::Named(ty, _) = &lookup(name, span)?.ret else {
             return None;
         };
         if !matches!(ty.as_str(), "bool" | "number" | "string") {
@@ -79,7 +79,7 @@ impl Platform<'_> {
             steps: LIMIT,
             uses_fact: false,
         };
-        let value = eval.call(name, args, &[], 0)?;
+        let value = eval.call(name, args, span, &[], 0)?;
         // The selector must leave unrelated calls for the ordinary lowering pass.
         if !eval.uses_fact {
             return None;
@@ -91,7 +91,7 @@ impl Platform<'_> {
 const LIMIT: u8 = 128;
 
 struct Eval<'a, 'f> {
-    lookup: Option<&'a dyn Fn(&str) -> Option<&'f FnDecl>>,
+    lookup: Option<&'a dyn Fn(&str, Span) -> Option<&'f FnDecl>>,
     target: Option<&'a Platform<'a>>,
     facts: Option<&'a Facts>,
     steps: u8,
@@ -103,10 +103,11 @@ impl Eval<'_, '_> {
         &mut self,
         name: &str,
         args: &[Expr],
+        span: Span,
         env: &[(&str, Value)],
         depth: usize,
     ) -> Option<Value> {
-        let f = (self.lookup?)(name)?;
+        let f = (self.lookup?)(name, span)?;
         if f.params.len() != args.len() || args.len() > self.steps as usize {
             return None;
         }
@@ -159,9 +160,11 @@ impl Eval<'_, '_> {
                     return Some(value.clone());
                 }
                 let fact = self.facts?.get(name)?;
-                self.uses_fact = true;
                 match fact {
-                    Fact::Is(b) => Bool(*b),
+                    Fact::Is(b) => {
+                        self.uses_fact = true;
+                        Bool(*b)
+                    }
                     Fact::Page => Page,
                     Fact::Platform => Platform,
                 }
@@ -178,12 +181,14 @@ impl Eval<'_, '_> {
                     if left == (*op == BinOp::Or) {
                         Bool(left)
                     } else {
-                        read(b)?
+                        let Bool(right) = read(b)? else { return None };
+                        Bool(right)
                     }
                 }
                 BinOp::Eq | BinOp::Ne => {
                     let equal = match (read(a)?, read(b)?) {
                         (Platform, Str(s)) | (Str(s), Platform) if self.target?.names(&s) => {
+                            self.uses_fact = true;
                             self.target?.name == s
                         }
                         (Page | Platform, _) | (_, Page | Platform) => return None,
@@ -212,8 +217,52 @@ impl Eval<'_, '_> {
                 let Bool(yes) = read(c)? else { return None };
                 read(if yes { a } else { b })?
             }
-            Expr::Call(name, args, _) => self.call(name, args, env, depth + 1)?,
+            Expr::Call(name, args, span) => self.call(name, args, *span, env, depth + 1)?,
             _ => return None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folds(source: &str) -> bool {
+        let file = crate::parse(source).unwrap();
+        let first = &file.fns[0];
+        constant_call(&first.name, &[], first.span, |name| {
+            file.fns.iter().find(|f| f.name == name)
+        })
+        .is_some()
+    }
+
+    #[test]
+    fn logical_operands_must_be_boolean() {
+        for body in ["true && \"a\"", "false || 1"] {
+            assert!(!folds(&format!("fn test() -> bool = {body}\n")), "{body}");
+        }
+    }
+
+    #[test]
+    fn helper_depth_is_bounded() {
+        let chain = |n| {
+            let mut source = String::new();
+            for i in 0..n {
+                source += &format!("fn f{i}() -> bool = f{}()\n", i + 1);
+            }
+            folds(&format!("{source}fn f{n}() -> bool = true\n"))
+        };
+        assert!(chain(15));
+        assert!(!chain(17));
+    }
+
+    #[test]
+    fn helper_visits_are_bounded() {
+        let mut body = "true".to_string();
+        for _ in 0..6 {
+            body = format!("({body} && {body})");
+        }
+        assert!(folds(&format!("fn test() -> bool = {body}\n")));
+        assert!(!folds(&format!("fn test() -> bool = {body} && true\n")));
     }
 }

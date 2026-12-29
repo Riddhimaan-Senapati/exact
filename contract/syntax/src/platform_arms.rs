@@ -7,6 +7,7 @@
 
 use crate::ast::vnext::{AssertStep, MatchPattern};
 use crate::ast::{Attr, BinOp, Component, Expr, File, Node, Stmt, UnOp, STYLE_LIST_ATTR};
+use crate::scope::{Kind, Scope};
 use crate::walk::Binds;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,10 +37,23 @@ type Facts = BTreeMap<String, Fact>;
 struct Platform<'a> {
     name: &'a str,
     known: &'a [&'a str],
+    scopes: &'a [Scope],
     helpers: BTreeMap<String, Option<Cow<'a, crate::FnDecl>>>,
 }
 
 impl<'a> Platform<'a> {
+    fn function(&self, name: &str, span: crate::Span) -> Option<&crate::FnDecl> {
+        let key = if self.scopes.is_empty() {
+            name
+        } else {
+            self.scopes
+                .get(span.source_id as usize)?
+                .names
+                .get(&(Kind::Call, name.to_owned()))?
+        };
+        self.helpers.get(key)?.as_deref()
+    }
+
     fn new(
         name: &'a str,
         known: &'a [&'a str],
@@ -47,7 +61,6 @@ impl<'a> Platform<'a> {
     ) -> Self {
         let mut helpers = BTreeMap::new();
         for f in fns {
-            // Before merging, different files can declare the same local name.
             helpers
                 .entry(f.name.clone())
                 .and_modify(|slot| *slot = None)
@@ -56,6 +69,7 @@ impl<'a> Platform<'a> {
         Self {
             name,
             known,
+            scopes: &[],
             helpers,
         }
     }
@@ -97,13 +111,34 @@ pub fn select_platform_files(
     known: &[&str],
     started: &[&str],
 ) -> bool {
-    let target = Platform::new(
-        platform,
-        known,
-        files
-            .iter()
-            .flat_map(|file| file.fns.iter().cloned().map(Cow::Owned)),
-    );
+    select_platform_scoped(files, platform, known, started, &[])
+}
+
+/// Select before merging, using the loader's declarations and imports for each source.
+/// Without scopes, only a single file has an unambiguous set of visible helpers.
+pub fn select_platform_scoped(
+    files: &mut [File],
+    platform: &str,
+    known: &[&str],
+    started: &[&str],
+    scopes: &[Scope],
+) -> bool {
+    let visible = files.len() == 1 || !scopes.is_empty();
+    let declarations = files
+        .iter()
+        .filter(|_| visible)
+        .enumerate()
+        .flat_map(|(index, file)| {
+            file.fns.iter().filter_map(move |f| {
+                let mut f = f.clone();
+                if !scopes.is_empty() {
+                    f.name = scopes.get(index)?.names.get(&(Kind::Call, f.name))?.clone();
+                }
+                Some(Cow::Owned(f))
+            })
+        });
+    let mut target = Platform::new(platform, known, declarations);
+    target.scopes = scopes;
     // The whole program is normalized too, and reports a fragment that cannot expand.
     let mut expanded = files.iter_mut();
     expanded.all(|file| crate::normalize_vnext::expand_local_fragments(file).is_ok())
@@ -965,6 +1000,74 @@ component Count:
     }
 
     #[test]
+    fn passing_the_page_is_not_a_platform_comparison() {
+        for arg in ["page", "page.platform"] {
+            let ty = if arg == "page" { "Page" } else { "string" };
+            let source = format!(
+                r#"type Page = {{ platform: string }}
+fn tag(p: {ty}) -> bool = true
+component App:
+  resource page = exactPage() as shape Page
+  view:
+    column:
+      if page.platform == "web":
+        text "web"
+      if tag({arg}):
+        text "tag"
+"#
+            );
+            assert_eq!(
+                shown(&crate::parse(&source).unwrap(), "web").as_deref(),
+                Some("web if tag")
+            );
+        }
+    }
+
+    #[test]
+    fn helper_names_belong_to_the_calling_file() {
+        let library = crate::parse_source(
+            r#"fn web(p: Page) -> bool = p.platform == "web"
+fn onWeb(p: Page) -> bool = web(p)
+"#,
+            1,
+        )
+        .unwrap();
+        let mut results = Vec::new();
+        for name in ["isWeb", "onWeb"] {
+            let app = crate::parse(&format!(
+                r#"use onWeb as isWeb from "./helpers.contract"
+type Page = {{ platform: string }}
+component App:
+  resource page = exactPage() as shape Page
+  view:
+    if {name}(page):
+      text "web"
+"#
+            ))
+            .unwrap();
+            let mut files = [app, library.clone()];
+            let mut scopes = [Scope::default(), Scope::default()];
+            for (unit, local, unique) in [
+                (0, "isWeb", "onWeb"),
+                (1, "onWeb", "onWeb"),
+                (1, "web", "web"),
+            ] {
+                scopes[unit]
+                    .names
+                    .insert((Kind::Call, local.into()), unique.into());
+            }
+            results.push(select_platform_scoped(
+                &mut files,
+                "web",
+                &KNOWN,
+                &[],
+                &scopes,
+            ));
+        }
+        assert_eq!(results, [true, false]);
+    }
+
+    #[test]
     fn helpers_share_device_facts_but_keep_runtime_arguments() {
         let source = r#"type Page = { platform: string }
 fn web(p: Page) -> bool = p.platform == "web"
@@ -990,6 +1093,9 @@ component App:
             assert_eq!(shown(&file, platform).as_deref(), Some(words));
             assert_eq!(actions(&file, platform).as_deref(), Some(action));
             let selected = select_platform(&file, platform, &KNOWN, &[]).unwrap();
+            let open = undecided_platform(&selected, platform, &KNOWN);
+            assert_eq!(open.len(), 1);
+            assert!(open[0].reason.contains("`busy`"));
             let mut exprs = selected.components[0].view[0].exprs();
             assert!(!exprs.any(|e| matches!(e, Expr::Ternary(..))));
         }

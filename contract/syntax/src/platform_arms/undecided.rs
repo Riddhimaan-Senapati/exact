@@ -60,6 +60,14 @@ impl Scope<'_> {
         })
     }
 
+    fn page(&self, expr: &Expr) -> bool {
+        let Expr::Ident(name, _) = expr else {
+            return false;
+        };
+        self.facts.get(name) == Some(&Fact::Page)
+            || matches!(self.inputs.get(name), Some(input) if matches!(input.kind, Kind::Page))
+    }
+
     /// Whether `expr` reads the device's platform.
     fn reads_platform(&self, expr: &Expr) -> bool {
         expr.walk().any(|expr| match expr {
@@ -67,13 +75,8 @@ impl Scope<'_> {
                 matches!(self.facts.get(name), Some(Fact::Platform | Fact::Is(_)))
                     || self.inputs.get(name).is_some_and(|input| input.platform)
             }
-            Expr::Member(page, field, _) if field == "platform" => match &**page {
-                Expr::Ident(name, _) => {
-                    self.facts.get(name) == Some(&Fact::Page)
-                        || matches!(self.inputs.get(name), Some(input) if matches!(input.kind, Kind::Page))
-                }
-                _ => false,
-            },
+            Expr::Member(page, field, _) if field == "platform" => self.page(page),
+            Expr::Call(_, args, _) => args.iter().any(|arg| self.page(arg)),
             _ => false,
         })
     }
@@ -180,6 +183,16 @@ impl Platform<'_> {
     ) -> Result<(Span, String, &'static str), Span> {
         let decided = |expr| self.fact(expr, &scope.facts).is_some();
         match expr {
+            Expr::Call(_, args, at) => {
+                for arg in args {
+                    if !decided(arg)
+                        && !matches!(arg, Expr::Bool(..) | Expr::Number(..) | Expr::Str(..))
+                    {
+                        return self.undecided(arg, scope, derives);
+                    }
+                }
+                Err(*at)
+            }
             Expr::Unary(UnOp::Not, of, _) => self.undecided(of, scope, derives),
             Expr::Binary(BinOp::And | BinOp::Or | BinOp::Eq | BinOp::Ne, left, right, _) => {
                 match (&**left, &**right) {
