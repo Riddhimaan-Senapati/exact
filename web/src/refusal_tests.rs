@@ -640,3 +640,22 @@ component App:
         assert!(home.contains("[data-route-pane]{"), "{source}\n{home}");
     }
 }
+
+#[test]
+fn a_row_key_cannot_shadow_a_popover_outside_its_literal_edges() {
+    use crate::regressions_tests::{fixture, refused};
+    let source = r#"component App:
+  view:
+    column:
+      button "Open" popovertarget="order"
+      column id="order" popover="auto":
+        text "Details"
+      for i in range(2) key=`item-${i}`:
+        text "Row" id=`item-${i}`
+"#;
+    let (_dir, request) = fixture(source);
+    crate::prepare(&request).unwrap();
+
+    let (_dir, collision) = fixture(&source.replace("order", "item-0"));
+    refused(&collision, "constant id is declared more than once");
+}

@@ -208,7 +208,13 @@ fn existing_target(
     let mut cache = ids.candidates.borrow_mut();
     let candidates = cache.entry(name.to_owned()).or_insert_with(|| {
         let mut sites = ids.constants.get(name).cloned().unwrap_or_default();
-        sites.extend(&ids.dynamic);
+        // Unrelated row IDs can expand a whole derive tree just to compare
+        // the key. Their literal edges can rule out the name before lowering.
+        sites.extend(
+            ids.open
+                .iter()
+                .filter_map(|(site, text)| text.could_be(name).then_some(*site)),
+        );
         sites.sort_unstable();
         sites.dedup();
         sites.retain(|&site| possible_id(plan, site, name));
