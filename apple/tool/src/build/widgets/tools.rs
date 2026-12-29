@@ -287,8 +287,11 @@ component Shelf:
         let plan = contract::compile_path(&source).unwrap();
         lower(&manifest, &plan, true, app.path())
     };
-    let tools = compile(&json).unwrap().unwrap();
-    assert!(tools.entities.contains("book"));
+    let mut tools = compile(&json).unwrap().unwrap();
+    let manifest = contract::Manifest::read(app.path()).unwrap();
+    let kinds = manifest.entity_kinds(&manifest.widgets().unwrap()).unwrap();
+    assert!(tools.link_entity(&kinds[0]));
+    assert!(tools.swift.contains("struct Rows_book: EntityStringQuery"));
     let swift = tools.swift;
     assert!(swift.contains("var input_id: Row_book"));
     assert!(swift.contains("var input_page: Int"));
@@ -302,6 +305,16 @@ component Shelf:
         .unwrap()
         .swift
         .contains("var input_page: Double"));
+    fs::write(
+        &source,
+        text.replace(
+            "currentPage = page",
+            "currentPage = page\n      preventDefault()",
+        ),
+    )
+    .unwrap();
+    assert!(compile(&json).unwrap_err().1.contains("external commands"));
+    fs::write(&source, text).unwrap();
     json.as_object_mut().unwrap().remove("widgets");
     assert!(compile(&json).unwrap_err().1.contains("entity offered"));
 }

@@ -14,8 +14,11 @@ component Shelf:
   tool logPages writes idempotent closed "Set the page you're on in a book." = logPages
   action logPages(id: string, page: number):
     pages = ids.map((key, i) => key == id ? page : (pages.at(i) ?? 0))
+  action remove:
+    ids = ["seed-3"]
   view:
-    text `${pages.at(0) ?? 0} ${pages.at(1) ?? 0}`
+    button press=remove:
+      text `${pages.at(0) ?? 0} ${pages.at(1) ?? 0}`
 "#,
     )
     .unwrap();
@@ -94,7 +97,17 @@ component Shelf:
     assert!(invoke(&mut session, &good), "{}", session.error);
     assert_eq!(read(&mut session), "0 130");
     drop(session);
-    assert_eq!(read(&mut launch()), "0 130");
+    let mut reopened = launch();
+    let frame = crate::tests::presented(&mut reopened);
+    assert_eq!(crate::tests::drawn(&frame), "0 130");
+    let node = frame
+        .nodes
+        .iter()
+        .find(|row| row.flags & exact_scene::flag::PRESSABLE != 0)
+        .unwrap()
+        .node;
+    assert!(reopened.post(crate::Event::Press { node }));
+    assert!(!invoke(&mut reopened, &good));
 }
 
 impl Drop for Cleanup {
