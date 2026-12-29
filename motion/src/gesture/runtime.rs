@@ -90,6 +90,7 @@ pub struct GestureRuntime {
     next_program_id: u32,
     programs: BTreeMap<ProgramId, RegisteredProgram>,
     by_gesture: GestureIndex,
+    last_declaration: Option<(String, SwipeHaptic, GestureDsl)>,
     feel: Option<PlatformFeel>,
     reorder: super::reorder::ReorderSession,
     /// By node, where a swipe with `commit=` left its element and the authored place it left.
@@ -208,7 +209,17 @@ impl GestureRuntime {
         dsl: &str,
         default: SwipeHaptic,
     ) -> Result<(Vec<ProgramId>, GestureDsl), GestureError> {
-        let parsed = parse_clauses(dsl, default)?;
+        // Adjacent rows often use the same declaration. Bound the text we keep and
+        // register fresh recognizers even when we can reuse the parsed clauses.
+        let prior = self
+            .last_declaration
+            .as_ref()
+            .filter(|(src, cue, _)| src == dsl && *cue == default);
+        let parsed = match prior {
+            Some((_, _, plan)) => plan.clone(),
+            None => parse_clauses(dsl, default)?,
+        };
+        let remember = prior.is_none() && dsl.len() <= 256;
         let program = self.next_program_id;
         let gesture = self.arena.next_gesture_id;
         let ids = self.register_clauses(node, &parsed).inspect_err(|_| {
@@ -224,6 +235,9 @@ impl GestureRuntime {
                 self.arena.next_gesture_id -= 1;
             }
         })?;
+        if remember {
+            self.last_declaration = Some((dsl.into(), default, parsed.clone()));
+        }
         Ok((ids, parsed))
     }
 
