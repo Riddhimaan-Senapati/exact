@@ -484,10 +484,27 @@ pub fn panel_commands(
     if !plan.strings.iter().any(candidate) {
         return Some(commands);
     }
+    // Several actions can share one body. Remember only bodies without a panel
+    // call, since every occurrence of a call contributes to the result in order.
+    let mut silent = alloc::collections::BTreeSet::new();
     for row in plan.actions.iter() {
+        let key = (row.body.offset, row.body.len);
+        if silent.contains(&key) {
+            continue;
+        }
+        let body = plan.code_at(row.body);
+        let steps = || exact_plan::bytecode::instructions(&body);
+        if steps().all(|step| {
+            step.is_ok_and(|ins| {
+                ins.op != Opcode::Command || !candidate(plan.str(StrId(ins.args[0] as u32)))
+            })
+        }) {
+            silent.insert(key);
+            continue;
+        }
         let mut joins = alloc::collections::BTreeSet::new();
         let mut args = [None; 2];
-        for ins in exact_plan::bytecode::instructions_of(plan.code_at(row.body)) {
+        for ins in steps() {
             let ins = ins.ok()?;
             if joins.remove(&ins.pc) {
                 args = [None; 2];
