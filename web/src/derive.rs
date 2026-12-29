@@ -494,6 +494,46 @@ fn row_scalar(plan: &Plan, body: &[u8]) -> bool {
     })
 }
 
+// Follow the false path of an initial field test. A lowered conjunction
+// can pass that false value through a local to the next test.
+fn row_guard(plan: &Plan, scope: &Scope, code: Code) -> Option<String> {
+    use Opcode::{BindLocal, Bool, DropLocal, Field, JumpIfFalse, LoadItem, LoadLocal, Return};
+    let bytes = plan.code(code);
+    let mut ops = instructions(bytes).map(Result::unwrap);
+    let (item, field) = (ops.next()?, ops.next()?);
+    if (item.op, field.op) != (LoadItem, Field) || effects(plan, code).local_slot {
+        return None;
+    }
+    let mut value = ops.next()?;
+    loop {
+        let bound = value.op == BindLocal;
+        if bound {
+            let read = ops.next()?;
+            if read.op != LoadLocal || read.args[0] != 0 {
+                return None;
+            }
+            value = ops.next()?;
+        }
+        if value.op != JumpIfFalse {
+            return None;
+        }
+        let target = value.args[0] as usize;
+        let saved = ops.find(|i| i.pc == target)?;
+        let expected = if bound { LoadLocal } else { Bool };
+        if saved.op != expected || saved.args[0] != 0 {
+            return None;
+        }
+        if bound && ops.next()?.op != DropLocal {
+            return None;
+        }
+        value = ops.next()?;
+        if value.op == Return {
+            let row = scope.item(plan, item.args[0])?;
+            return Some(format!("if(!{row}[{}])return false;", field.args[0]));
+        }
+    }
+}
+
 // A body needs only the names of its callees. Queue them in read order so
 // lowering a dependency never nests another cached derive on the Rust stack.
 fn define(plan: &Plan, root: u32) -> Result<(), String> {
@@ -536,11 +576,9 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
         let comma = if params.is_empty() { "" } else { "," };
         let mut definition = format!("function d{id}(k{comma}{params}){{");
         definition.push_if(joined && frames, "const v=items[0];");
-        let scalar = joined
-            && !thunk
+        let release_row = joined && !thunk && !plan.facts.development && !plan.facts.test_hooks;
+        let scalar = release_row
             && !trivial_tx
-            && !plan.facts.development
-            && !plan.facts.test_hooks
             && matches!(
                 plan.type_(d.ty).kind,
                 TypeKind::Bool | TypeKind::String | TypeKind::Number
@@ -552,6 +590,14 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             }
             definition.push_str(&format!("return {body};"));
         } else {
+            if release_row
+                && plan.type_(d.ty).kind == TypeKind::Bool
+                && !crate::expr::Helper::ListSteps.needed(plan)
+            {
+                if let Some(guard) = row_guard(plan, &declared, d.body) {
+                    definition.push_str(&guard);
+                }
+            }
             // A row projection and its negation each depend on just one value.
             let mut ops = instructions(plan.code(d.body)).map(Result::unwrap);
             let direct = joined

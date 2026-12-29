@@ -678,7 +678,8 @@ component App:
         let available = !p.hidden && p.count > 0
         let first = p.label < p.code
         let title = p.hidden ? "Hidden" : (display.enabled ? p.label : display.fallback)
-        text title
+        let listed = p.hidden && p.label < p.code && display.enabled
+        text (listed ? "Listed" : title)
         text (available ? "Available" : "Sold out")
         text (first ? p.label : p.code)
 "#,
@@ -689,9 +690,9 @@ component App:
         plan.facts.development = development;
         plan.facts.joined.set(true).unwrap();
         plan.facts.derive_cache.set(true);
-        define(&plan, 0).unwrap();
-        define(&plan, 1).unwrap();
-        define(&plan, 2).unwrap();
+        for id in 0..4 {
+            define(&plan, id).unwrap();
+        }
         let script = format!(
             r#"{}{}
 const $work={{derives:{{}}}};
@@ -704,6 +705,11 @@ if(!d1('p',item(1,false))||deriveCache.size!=={expected}+1) process.exit(3);
 if(d2('p',item(1,false))!=="Apple"||d2('p',item(1,true))!=="Hidden") process.exit(4);
 s0=[false,"Closed"];
 if(d2('p',item(1,false))!=="Closed"||deriveCache.size!==2*{expected}+1) process.exit(5);
+const listed=hidden=>d3('p',item(1,hidden));
+if(listed(false)||deriveCache.size!==3*{expected}+1) process.exit(6);
+if(listed(true)||deriveCache.size!==2*{expected}+2) process.exit(7);
+s0=[true,"Open"];
+if(!listed(true)||listed(false)) process.exit(8);
 "#,
             prelude(&plan),
             runtime(false, false, false),
