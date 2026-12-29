@@ -655,6 +655,11 @@ ${column}      head title=(shown ? "Edit  draft" : "Saved") description=(shown ?
         entry.focus();
         entry.style.width = '16ch';
         await frame();
+        // Height alone needs no new copy. A new width needs only its own.
+        entry.style.height = '96px';
+        await frame();
+        entry.style.width = '17ch';
+        await frame();
         // Offscreen at the end. Only the old width needs measuring.
         entry.setSelectionRange(${caret}, entry.value.length, 'forward');
         entry.scrollTop = 0;
@@ -671,7 +676,7 @@ ${column}      head title=(shown ? "Edit  draft" : "Saved") description=(shown ?
       `);
       // At the end only the marker is needed, even when the field must scroll.
       const throughLine = 9 * row.length + 1;
-      expect({away, visible:gap <= 4, copies}).toEqual({away:0, visible:true, copies:[throughLine, throughLine, 1, 1, 1]});
+      expect({away, visible:gap <= 4, copies}).toEqual({away:0, visible:true, copies:[throughLine, throughLine, throughLine, 1, 1, 1]});
     });
     test(`${mode} a resize checks whether an edit moved the end offscreen without a scroll`, async () => {
       const {gap, moved} = await resizeProbe(`

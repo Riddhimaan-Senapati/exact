@@ -19,10 +19,16 @@ function caretView(n){
   const sameBox=width===n.offsetWidth&&style.borderInlineWidth==='0px';
   Object.assign(mirror.style,{position:'fixed',visibility:'hidden',display:'block',border:0,margin:0,left:0,top:0,
     boxSizing:sameBox?style.boxSizing:'border-box',width:sameBox?style.width:width+'px'});
-  return {mirror,width,height,top:n.scrollTop,extent:n.scrollHeight,value:n.value};
+  const seen=n._caret,view={mirror,width,height,top:n.scrollTop,extent:n.scrollHeight,value:n.value};
+  // A scroll or a change in height can leave every line in the same place.
+  if(seen?.line&&view.extent>height&&seen.extent===view.extent&&seen.value===view.value&&seen.mirror.style.cssText===mirror.style.cssText)view.line=seen.line;
+  return view;
 }
-function caretLine(n,{mirror,height,extent,value}){
-  const at=n.selectionDirection==='backward'?n.selectionStart:n.selectionEnd,rest=document.createElement('span');
+function caretLine(n,view){
+  const {mirror,height,extent,value}=view;
+  const at=n.selectionDirection==='backward'?n.selectionStart:n.selectionEnd;
+  if(view.line?.[2]===at&&value===n.value)return view.line;
+  const rest=document.createElement('span');
   // At the end, measure up from the field's own bottom instead of wrapping the text again.
   const end=at&&extent>height&&at===value.length&&value===n.value;
   // Later paragraphs cannot move the caret line. The rest of its own can: a word wraps as a whole.
@@ -31,7 +37,7 @@ function caretLine(n,{mirror,height,extent,value}){
   r.append(mirror);
   const line=rest.getClientRects()[0],box=mirror.getBoundingClientRect(),scale=box.height/mirror.offsetHeight;
   mirror.remove();
-  return line&&[end?extent+(line.top-box.bottom)/scale:(line.top-box.top)/scale,line.height/scale];
+  return view.line=line&&[end?extent+(line.top-box.bottom)/scale:(line.top-box.top)/scale,line.height/scale,at];
 }
 function keepCaret(n){
   if(!n.isConnected){caretResize.unobserve(n);n._caret=null;}
