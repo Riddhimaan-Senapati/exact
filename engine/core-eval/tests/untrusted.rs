@@ -23,6 +23,20 @@ fn before(op: Opcode) -> &'static [u8] {
     }
 }
 
+#[test]
+fn crossing_jumps_keep_their_targets_and_report_the_first_invalid_one() {
+    let mut asm = exact_plan::asm::Asm::new();
+    let (a, b) = (asm.label(), asm.label());
+    asm.jump(a).jump(b).simple(Opcode::Unit);
+    asm.place(a).simple(Opcode::Unit).place(b);
+    let mut wire = asm.finish();
+    let steps = lower(&wire).unwrap();
+    assert_eq!((steps[0].operand, steps[1].operand), (3, 4));
+    wire[1] = 7;
+    wire[6] = 0;
+    assert_eq!(lower(&wire).err().unwrap(), "invalid jump target 7");
+}
+
 fn table(p: &Plan, operand: Operand) -> Option<usize> {
     Some(match operand {
         Operand::Str => p.strings.len(),

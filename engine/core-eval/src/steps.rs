@@ -43,8 +43,8 @@ fn resolve(
     mut handler: impl FnMut(Opcode, Option<Stdlib>) -> Result<Handler, String>,
 ) -> Result<Vec<Step>, String> {
     let mut r = Reader::new(bytes);
-    let mut steps = Vec::with_capacity(exact_plan::bytecode::instructions(bytes).count());
-    let mut jumps = Vec::new();
+    let mut steps = Vec::<Step>::with_capacity(exact_plan::bytecode::instructions(bytes).count());
+    let mut jumps = Vec::<usize>::new();
     while !r.is_empty() {
         let pc = r.position();
         let (op, args) = instruction(&mut r).map_err(|e| format!("{e:?}"))?;
@@ -61,6 +61,10 @@ fn resolve(
             call
         };
         let run = handler(op, link)?;
+        // A branch over an arm ends just after the jump over its alternative.
+        while let Some(index) = jumps.pop_if(|&mut i| steps[i].operand == r.position() as u64) {
+            steps[index].operand = (steps.len() + 1) as u64;
+        }
         if matches!(
             op,
             Opcode::Jump | Opcode::JumpIfFalse | Opcode::JumpIfNone | Opcode::Map | Opcode::Filter
@@ -86,6 +90,7 @@ fn resolve(
         };
         steps.push(Step { run, pc, operand });
     }
+    // Crossing branches can leave unresolved jumps. Check them in source order.
     for index in jumps {
         let target = steps[index].operand as usize;
         if target <= steps[index].pc {
