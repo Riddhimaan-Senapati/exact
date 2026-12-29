@@ -347,6 +347,17 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
     ))
 }
 
+// In `item ?? fallback`, the row already holds the present value and the
+// fallback derive tracks its own inputs. A second cache would read those
+// inputs even when the row is present.
+fn item_or_derive(plan: &Plan, body: Code) -> bool {
+    use Opcode::*;
+    instructions(plan.code(body)).map(|i| i.unwrap().op).eq([
+        LoadItem, JumpIfNone, Unwrap, BindLocal, LoadLocal, DropLocal, Jump, Pop, LoadDerive,
+        Return,
+    ])
+}
+
 // A body needs only the names of its callees. Queue them in read order so
 // lowering a dependency never nests another cached derive on the Rust stack.
 fn define(plan: &Plan, root: u32) -> Result<(), String> {
@@ -388,7 +399,16 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
         let comma = if params.is_empty() { "" } else { "," };
         let mut definition = format!("function d{id}(k{comma}{params}){{");
         definition.push_if(joined, "const v=items[0];");
-        if trivial_tx {
+        let forwarded = joined
+            && !thunk
+            && !plan.facts.development
+            && !plan.facts.test_hooks
+            && !crate::expr::Helper::ListSteps.needed(plan)
+            && item_or_derive(plan, d.body);
+        if forwarded {
+            finite_writes::finish_derive(plan, id, &mut body, true);
+        }
+        if trivial_tx || forwarded {
             definition.push_str(&format!("return {body};"));
         } else {
             // A plain row projection reads one value, even in a deeply nested scope.

@@ -440,3 +440,38 @@ for(const [n,name] of [[0,"ratio"],[2,"inverse"]]){{
     plan.facts.derive_cache.set(true);
     assert_eq!(call(&plan, 1, &Scope::default()).unwrap(), "d1('')");
 }
+
+#[test]
+fn present_item_skips_the_inputs_of_its_fallback() {
+    let compiled = contract::compile(
+        r#"type Row = { id: number, title: string }
+component App:
+  state title = "Unknown"
+  derive missing = Row(id=0, title=title)
+  view:
+    column:
+      for entry, index in [some(Row(id=1, title="First")), none] key=index:
+        let item = entry ?? missing
+        text item.title
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    plan.facts.joined.set(true).unwrap();
+    plan.facts.indexed.set(true).unwrap();
+    define(&plan, 1).unwrap();
+    let script = format!(
+        r#"{}{}
+function read(entry){{return d1('row',[entry],[0])[1];}}
+if(read([1,'First'])!=='First')throw Error('present');
+let s0='Unknown';
+if(read(null)!=='Unknown')throw Error('missing');
+s0='New';
+if(read(null)!=='New'||read([2,'Other'])!=='Other')throw Error('changed');
+"#,
+        prelude(&plan),
+        runtime(false, false, false)
+    );
+    crate::tests::run_js(&script);
+}
