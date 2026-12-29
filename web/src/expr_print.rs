@@ -394,6 +394,26 @@ pub(super) fn membership_count(visible: &str, selected: &str, budget: Option<boo
     }
 }
 
+// At the start of a filter, recognize selected.includes(row.field).
+// Only a list supports set membership. Strings search for a substring.
+pub(super) fn filter_selection(plan: &Plan, before: &[Instruction]) -> Option<String> {
+    let mut ops = before.iter().rev().skip_while(|i| i.op == Opcode::Field);
+    if ops.next()?.op != Opcode::LoadLocal {
+        return None;
+    }
+    let read = ops.next()?;
+    if ops.next()?.op != Opcode::Filter {
+        return None;
+    }
+    let id = read.args[0] as usize;
+    let (kind, ty) = match read.op {
+        Opcode::LoadSlot => ("s", plan.slots[id].ty),
+        Opcode::LoadDerive if plan.derives[id].owner.is_none() => ("d", plan.derives[id].ty),
+        _ => return None,
+    };
+    (plan.type_(ty).kind == TypeKind::List).then(|| format!("$set{kind}{id}"))
+}
+
 pub(super) fn joins_strings(instruction: &Instruction) -> bool {
     instruction.op == Opcode::Call && instruction.args[0] == Stdlib::Join as u64
 }

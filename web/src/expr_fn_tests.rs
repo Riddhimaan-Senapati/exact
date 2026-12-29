@@ -207,3 +207,43 @@ fn selection_count_shares_a_length_with_another_branch() {
     ));
     assert_eq!(run.stdout, b"2 3\n", "{js}");
 }
+
+#[test]
+fn a_filter_indexes_the_selection_only_until_the_derive_returns() {
+    let src = r#"type Product = { id: number }
+component App:
+  state products: Product[256] = []
+  state selected: number[256] = []
+  derive rest = products.filter(p => !selected.includes(p.id))
+  view:
+    text rest.length.toString()
+"#;
+    let raw = contract::compile(src).unwrap();
+    let mut plan = crate::plan::Plan::new(&raw);
+    let scope = super::Scope {
+        pending_derives: Some(Default::default()),
+        ..Default::default()
+    };
+    let code = raw.derives[0].body;
+    let js = super::lower(&plan, code, &scope).unwrap();
+    crate::tests::run_js(&format!(
+        r#"
+const rest = (s0,s1) => {js};
+const rows = Array.from({{length:128}}, (_,i) => [i%4]);
+const selected = [-0,1,1];
+let scans = 0;
+selected.includes = function(id) {{ scans++; return Array.prototype.includes.call(this,id); }};
+for(const id of [2,3]) {{
+    selected[2] = id;
+    const kept = rest(rows,selected);
+    const expected = rows.filter(([key])=>key>1 && key!==id);
+    if(kept.length!==expected.length || kept.some((r,i)=>r!==expected[i])) throw Error("wrong rows");
+}}
+if(scans>=128) throw Error("rescanned the list");
+if(rest([],null).length) throw Error("empty filter");
+"#
+    ));
+    plan.facts.development = true;
+    let counted = super::lower(&plan, code, &scope).unwrap();
+    assert!(counted.contains("$each(") && !counted.contains("new Set"));
+}

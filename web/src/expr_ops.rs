@@ -960,6 +960,23 @@ pub(super) fn lower_ops(
                             }
                         }
                     }
+                    // Keep short filters linear. A derive sees one selection, so
+                    // longer filters can share an index until the derive returns.
+                    if function == Stdlib::Includes
+                        && scope.pending_derives.is_some()
+                        && !counted
+                        && !plan.facts.development
+                        && !callbacks.is_empty()
+                    {
+                        if let Some(name) = printer::filter_selection(plan, &ops[..at]) {
+                            let key = pop(&mut stack)?.js;
+                            let list = pop(&mut stack)?.js;
+                            let index = locals.len() - 1;
+                            let js = format!("(a{index}<32?{list}.includes({key}):({name}??=new Set({list})).has({key}))");
+                            callback_reads.insert(name);
+                            return Ok(Some(entry(js, true)));
+                        }
+                    }
                     let known = scope
                         .credential_alternatives
                         .is_some()
