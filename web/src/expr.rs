@@ -119,6 +119,7 @@ pub(crate) struct Scope {
     pub(crate) lazy_conditions: bool,
     pub(crate) string_choices: bool,
     pub(crate) validate_only: bool,
+    literal_length_arms: bool,
     pub(crate) optional_style: bool,
     pub(crate) finite_items: bool,
     credential_alternatives: Option<fn(&str) -> bool>,

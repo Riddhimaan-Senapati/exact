@@ -26,7 +26,9 @@ pub(crate) fn lower_with_literal_length_arms(
         Some(parser.expect_number().is_err() || !parser.is_exhausted())
     }
 
-    let value = lower_checked(plan, code, scope, None, &mut false, None)?;
+    let mut scope = scope.clone();
+    scope.literal_length_arms = true;
+    let value = lower_checked(plan, code, &scope, None, &mut false, None)?;
     // Bare numeric text already takes pixels through the numeric style writer.
     let literal_length_arms = value.choice.is_some() && has_non_number(&value) == Some(true);
     Ok((value.js, literal_length_arms))

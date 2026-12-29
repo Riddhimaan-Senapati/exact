@@ -96,3 +96,27 @@ for (const [s0, first, rest, count, label, picked] of [
     );
     crate::tests::run_js(&probe);
 }
+
+#[test]
+fn script_drops_the_arms_that_length_checks_need() {
+    let raw = contract::compile(
+        r#"component App:
+  state compact = false
+  derive width = compact ? "50%" : "20px"
+  action flip:
+    compact = !compact
+  view:
+    button "Flip" press=flip
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&raw);
+    let code = raw.derives[0].body;
+    let scope = Scope::default();
+    let script = crate::expr::lower_checked(&plan, code, &scope, None, &mut false, None).unwrap();
+    assert!(script.choice.is_none());
+    let (style, lengths) =
+        crate::expr::lower_with_literal_length_arms(&plan, code, &scope).unwrap();
+    assert!(lengths);
+    assert_eq!(style, script.js);
+}

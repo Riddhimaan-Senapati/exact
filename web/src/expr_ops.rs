@@ -97,6 +97,12 @@ pub(super) fn lower_ops(
                                 + no_statements.len()
                                 + condition.printed_len();
                             scope.spend(arms + yes.js.len() + no.js.len())?;
+                            if pure && (scope.finite_items || scope.string_choices) {
+                                if let Some(Value::Bool(taken)) = test.value {
+                                    stack.push(if taken { yes } else { no });
+                                    continue;
+                                }
+                            }
                             let js = if staged {
                                 let name = format!("b{}", i.pc);
                                 materialize(name.clone(), &mut yes, &mut yes_statements);
@@ -124,18 +130,17 @@ pub(super) fn lower_ops(
                             }
                             result.carried = yes.carried && no.carried;
                             result.forwards = yes.forwards && no.forwards;
-                            if pure {
-                                let fold = scope.finite_items || scope.string_choices;
-                                if let (true, Some(Value::Bool(taken))) = (fold, test.value) {
-                                    stack.push(if taken { yes } else { no });
-                                } else {
-                                    let choice = match test.negates {
-                                        Some(positive) => (positive, no, yes),
-                                        None => (condition, yes, no),
-                                    };
-                                    let bounded = scope.credential_alternatives.is_some();
-                                    stack.push(alternatives::choice(result, choice, bounded));
-                                }
+                            if pure
+                                && (scope.alternatives
+                                    || scope.string_choices
+                                    || scope.literal_length_arms)
+                            {
+                                let choice = match test.negates {
+                                    Some(positive) => (positive, no, yes),
+                                    None => (condition, yes, no),
+                                };
+                                let bounded = scope.credential_alternatives.is_some();
+                                stack.push(alternatives::choice(result, choice, bounded));
                                 continue;
                             }
                             stack.push(result);
