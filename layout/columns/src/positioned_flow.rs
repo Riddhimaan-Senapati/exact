@@ -67,60 +67,79 @@ impl Columns {
     // after its preceding sibling.
     pub(super) fn static_starts(&self, ctx: &StepContext<'_>) -> StaticStarts {
         let mut starts = StaticStarts::new();
-        let exported = self.forced
-            && !ctx
-                .arena
-                .borrow(self.content.unwrap())
-                .out_of_flow
-                .is_empty();
-        if self.segments.len() != 1 || !exported && self.placed_containers.is_empty() {
+        if self.segments.len() != 1 {
             return starts;
         }
+        let content = ctx.arena.borrow(self.content.unwrap());
+        let exported = self.forced && !content.out_of_flow.is_empty();
+        if !exported && self.placed_containers.is_empty() {
+            return starts;
+        }
+
+        // A positioned child is stored on its containing block. Its
+        // static position still follows siblings under its own parent.
         let mut parents = std::collections::HashMap::new();
-        let mut last = std::collections::HashMap::new();
-        let mut note = |column: u32, c: &PlacedChild| {
-            let f = ctx.arena.borrow(c.fragment);
-            let style = ctx.tree.style(f.node);
-            if style.float == FloatSide::None && !exact_layout_block::positioned(style) {
-                last.insert(f.node, (column, c.fragment));
+        let mut path = |node| {
+            let mut parent = ctx.tree.parent(node);
+            while let Some(p) = parent {
+                if p == ctx.node || parents.contains_key(&p) {
+                    break;
+                }
+                if ctx.tree.style(p).display != Display::Contents {
+                    parents.insert(p, None);
+                }
+                parent = ctx.tree.parent(p);
             }
-            f
         };
         if exported {
-            // A static ancestor can itself have several pieces. Visit
-            // only the paths that export a position into this row.
-            parents.insert(ctx.node, Some(0));
-            let content = ctx.arena.borrow(self.content.unwrap());
             for e in content.out_of_flow.iter() {
-                let mut parent = ctx.tree.parent(e.node);
-                while let Some(node) = parent {
-                    let display = ctx.tree.style(node).display;
-                    if display != Display::Contents {
-                        if parents.contains_key(&node) {
-                            break;
-                        }
-                        parents.insert(node, None);
-                    }
-                    parent = ctx.tree.parent(node);
-                }
+                path(e.node);
             }
-            let mut stack = Vec::new();
-            for (k, r) in self.record.iter().enumerate() {
-                stack.extend(r.pieces.iter().copied());
-                while let Some(c) = stack.pop() {
-                    let f = note(k as u32, &c);
-                    if let Some(first) = parents.get_mut(&f.node) {
-                        first.get_or_insert(k as u32);
-                        stack.extend(f.children.iter().copied());
-                    }
+        }
+        for container in self.flow_containers.values() {
+            let f = ctx.arena.borrow(container.fragment);
+            for c in f.children.iter() {
+                let node = ctx.arena.borrow(c.fragment).node;
+                let style = ctx.tree.style(node);
+                if exact_layout_block::positioned(style)
+                    && style.inset[0].is_auto()
+                    && style.inset[2].is_auto()
+                {
+                    path(node);
                 }
             }
         }
-        for &(index, column) in &self.placed_containers {
-            let parent = ctx.arena.borrow(self.children[index].fragment);
-            parents.entry(parent.node).or_insert(Some(column));
-            for p in parent.children.iter() {
-                note(column, p);
+        if exported {
+            parents.insert(ctx.node, Some(0));
+        } else if parents.is_empty() {
+            return starts;
+        }
+
+        let mut last = std::collections::HashMap::new();
+        let mut stack = Vec::new();
+        let mut visit = |column, piece: PlacedChild| {
+            stack.push(piece);
+            while let Some(c) = stack.pop() {
+                let f = ctx.arena.borrow(c.fragment);
+                let style = ctx.tree.style(f.node);
+                if style.float == FloatSide::None && !exact_layout_block::positioned(style) {
+                    last.insert(f.node, (column, c.fragment));
+                }
+                if let Some(first) = parents.get_mut(&f.node) {
+                    first.get_or_insert(column);
+                    stack.extend(f.children.iter().copied());
+                }
+            }
+        };
+        if exported {
+            for (k, r) in self.record.iter().enumerate() {
+                for &piece in &r.pieces {
+                    visit(k as u32, piece);
+                }
+            }
+        } else {
+            for &(index, column) in &self.placed_containers {
+                visit(column, self.children[index]);
             }
         }
         for (parent, first) in parents {
@@ -160,8 +179,8 @@ impl Columns {
             }
     }
 
-    /// Definite insets count from the containing block's first placed
-    /// piece. Forced breaks in normal flow can leave a track half empty.
+    /// Count whole tracks from the anchor even when a forced break
+    /// leaves a track half empty. A negative offset can reach an earlier track.
     fn flow_band(&self, original: u32, top: U) -> (u32, U, U) {
         let pitch = self.available_block;
         let advance = i64::from(top.raw().div_euclid(pitch.raw())).max(-i64::from(original));

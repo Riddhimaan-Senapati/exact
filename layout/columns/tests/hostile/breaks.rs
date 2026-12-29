@@ -270,6 +270,44 @@ fn a_static_position_in_a_nested_block_follows_its_preceding_sibling() {
 }
 
 #[test]
+fn a_nested_static_position_follows_its_own_siblings() {
+    for (forced, contained) in [(false, false), (false, true), (true, false)] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, Some(30.), ColumnFill::Auto));
+        let mut relative = block(None);
+        relative.position = Position::Relative;
+        let parent = tree.insert(Some(root), relative);
+        let inner = tree.insert(Some(parent), block(None));
+        if forced {
+            let mut first = block(Some(10.));
+            first.column_style_mut().breaks[1] = ColumnBreak::Force;
+            tree.insert(Some(inner), first);
+        } else {
+            tree.insert(Some(inner), block(Some(20.)));
+            let mut whole = block(Some(20.));
+            if contained {
+                whole.size_containment_mut();
+            } else {
+                whole.overflow = [Overflow::Hidden; 2];
+            }
+            tree.insert(Some(inner), whole);
+        }
+        let mut child = block(Some(5.));
+        child.position = Position::Absolute;
+        child.size[0] = LengthValue::Px(10.);
+        let node = tree.insert(Some(inner), child);
+        tree.insert(Some(inner), block(Some(8.)));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let y = if forced { 0 } else { 20 };
+        assert_eq!(
+            geometry(&job, id, node),
+            [(0, 200 * 64, y * 64, 10 * 64, 5 * 64)]
+        );
+    }
+}
+
+#[test]
 fn a_later_column_break_keeps_the_static_position_in_its_parent() {
     for (display, y) in [(Display::Flex, 0), (Display::FlowRoot, 5)] {
         let mut tree = SimpleTree::default();
