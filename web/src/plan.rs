@@ -167,6 +167,22 @@ pub(crate) fn pair(plan: &RawPlan, code: Code) -> Option<[Instruction; 2]> {
     (ops.next()?.ok()?.op == Opcode::Return && ops.next().is_none()).then_some(pair)
 }
 
+/// A row field converted directly to text, by lexical depth and field index.
+pub(crate) fn row_field_text(plan: &RawPlan, code: Code) -> Option<(u64, u64)> {
+    let mut ops = exact_plan::bytecode::instructions(plan.code(code));
+    let item = ops.next()?.ok()?;
+    let field = ops.next()?.ok()?;
+    let stringify = ops.next()?.ok()?;
+    let end = ops.next()?.ok()?;
+    (item.op == Opcode::LoadItem
+        && field.op == Opcode::Field
+        && stringify.op == Opcode::Call
+        && stringify.args[0] == exact_plan::Stdlib::ToString as u64
+        && end.op == Opcode::Return
+        && ops.next().is_none())
+    .then_some((item.args[0], field.args[0]))
+}
+
 pub(crate) fn literal_string(plan: &RawPlan, code: Code) -> Option<&str> {
     let op = direct(plan, code)?;
     (op.op == Opcode::Str).then(|| plan.str(StrId(op.args[0] as u32)))

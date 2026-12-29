@@ -665,7 +665,7 @@ if (reads !== 3) throw Error("source reads " + reads);
 }
 
 #[test]
-fn a_row_predicate_reads_current_fields_without_comparing_the_list() {
+fn a_row_predicate_and_field_text_read_current_fields_without_comparing_the_list() {
     let compiled = contract::compile(
         r#"type Product = { id: number, count: number, hidden: bool, label: string, code: string }
 component App:
@@ -675,6 +675,11 @@ component App:
       for p in products key=p.id:
         let available = !p.hidden && p.count > 0
         let first = p.label < p.code
+        let stock = `${p.count}`
+        if available:
+          for n, i in range(2) key=n:
+            let label = `${stock}-${i}`
+            text label
         text (available ? "Available" : "Sold out")
         text (first ? p.label : p.code)
 "#,
@@ -687,6 +692,8 @@ component App:
         plan.facts.derive_cache.set(true);
         define(&plan, 0).unwrap();
         define(&plan, 1).unwrap();
+        let nested = Scope::at_arm(&plan, plan.derives[3].owner);
+        let stock = call(&plan, 2, &nested).unwrap();
         let script = format!(
             r#"{}{}
 const $work={{derives:{{}}}};
@@ -695,6 +702,8 @@ const read=(count,hidden)=>d0('p',item(count,hidden));
 if(!read(1,false)||read(0,false)||read(1,true)) process.exit(1);
 if(deriveCache.size!=={expected}) process.exit(2);
 if(!d1('p',item(1,false))||deriveCache.size!=={expected}+1) process.exit(3);
+function stock(count){{const k='p',items=[1,1,...item(count,false)];return {stock};}}
+if(stock(4)!=='4'||stock(31)!=='31'||deriveCache.size!==2*{expected}+1) process.exit(4);
 "#,
             prelude(&plan),
             runtime(false, false, false),

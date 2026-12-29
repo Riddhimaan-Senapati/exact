@@ -419,6 +419,20 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
         return Ok(format!("{}.value", field_view(flat)));
     }
     let owner = scope.owner(plan, d.owner)?;
+    // Interpolation accepts only scalars. Read the field in its declaring
+    // frame instead of copying and comparing all enclosing rows for the cache.
+    if d.owner.is_some()
+        && !plan.facts.development
+        && !plan.facts.test_hooks
+        && !owner.fixed_fields
+        && owner.uses_route_frames(plan)
+    {
+        if let Some((depth, field)) = crate::plan::row_field_text(plan, d.body) {
+            if let Some(item) = owner.row_item(plan, depth) {
+                return Ok(format!("String({item}[{field}])"));
+            }
+        }
+    }
     let functions = &plan.facts.derive_functions;
     if d.owner.is_none() {
         if let Some(lit) = plan.facts.tx_constant_derives.get(&id) {
