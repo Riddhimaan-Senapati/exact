@@ -238,6 +238,8 @@ component Parking:
           view width=half
             height=half
             background-image="linear-gradient(to bottom, #9bf2ec, #69d3cc)"
+          // Stop the fill inside the diagonal overlay to avoid a bright seam.
+          // The centre of the ring mask hides the unfilled inner corner.
           view width=(totalSec > 90 ? half + edgeW : half - edgeW / 2)
             height=edgeH
             background-image="linear-gradient(to bottom, #69d3cc, #3f8d8a)"
