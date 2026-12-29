@@ -159,20 +159,11 @@ private final class MacInspector {
         pane.splitOwner = id
         pane.split = controller.splitView
         let child = NSViewController()
-        if panes.isEmpty, #available(macOS 26.0, *) {
-          let ext = NSBackgroundExtensionView(frame: controller.view.bounds)
-          ext.contentView = pane
-          child.view = ext
-        } else {
-          child.view = pane
-        }
+        child.view = pane
         let item =
           panes.isEmpty
           ? NSSplitViewItem(viewController: child)
           : NSSplitViewItem(inspectorWithViewController: child)
-        if panes.isEmpty, #available(macOS 26.0, *) {
-          item.automaticallyAdjustsSafeAreaInsets = true
-        }
         item.canCollapse = false
         controller.addSplitViewItem(item)
         panes.append(pane)

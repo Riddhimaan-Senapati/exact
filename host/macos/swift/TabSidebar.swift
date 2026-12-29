@@ -66,15 +66,7 @@ final class MacTabSidebar: NSSplitViewController, NSOutlineViewDataSource,
     edgeContainer = edgeRoot
     let (edge, content) = (NSViewController(), NSViewController())
     let body = NSView(frame: page.frame)
-    let contentView: NSView
-    if #available(macOS 26.0, *) {
-      let ext = NSBackgroundExtensionView(frame: page.frame)
-      ext.contentView = body
-      contentView = ext
-    } else {
-      contentView = body
-    }
-    (edge.view, content.view) = (edgeRoot, contentView)
+    (edge.view, content.view) = (edgeRoot, body)
     body.addSubview(page)
     page.translatesAutoresizingMaskIntoConstraints = false
     below = page.topAnchor.constraint(equalTo: body.safeAreaLayoutGuide.topAnchor)
@@ -97,19 +89,11 @@ final class MacTabSidebar: NSSplitViewController, NSOutlineViewDataSource,
     (side.minimumThickness, side.maximumThickness) = (160, 320)
     side.isCollapsed = true
     addSplitViewItem(side)
-    let contentItem = NSSplitViewItem(viewController: content)
-    if #available(macOS 26.0, *) {
-      contentItem.automaticallyAdjustsSafeAreaInsets = true
-    }
-    addSplitViewItem(contentItem)
+    addSplitViewItem(NSSplitViewItem(viewController: content))
     // A hidden list is no stop of the Tab key.
-    collapse = side.observe(\.isCollapsed) { [weak self, weak page] _, _ in
+    collapse = side.observe(\.isCollapsed) { [weak page] _, _ in
       MainActor.assumeIsolated {
         guard let page else { return }
-        if let self, self.splitViewItems.count > 1 {
-          self.splitViewItems[1].viewController.view.needsLayout = true
-          self.splitView.needsLayout = true
-        }
         page.keyViewLoopDirty = true
         sampleTabPresentation(page)
       }
