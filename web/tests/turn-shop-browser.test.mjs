@@ -29,7 +29,12 @@ describe('routed source turn costs',()=>{
  },120000);
  afterAll(async()=>{await browser?.close();server?.stop(true);if(temp)rmSync(temp,{recursive:true,force:true})});
  function instrument(s){
-  if(s.includes('function $retain(old,next){'))s=once(s,'function $retain(old,next){','function $retain(old,next){$work.replyVisits++;');
+  if(s.includes('function $retain(')){
+   // Count fields compared in place as well as records visited by recursion.
+   const field='if(!Object.is(a[i],b[i])){';
+   s=once(s,'function $retain(a,b){','function $retain(a,b){$work.replyVisits++;');
+   s=once(s,field,'if(!Array.isArray(b[i])||Object.is(a[i],b[i]))$work.replyVisits++;'+field);
+  }
   s=once(s,',focus;for(const row of rows){',',focus;for(const row of rows){$work.patchRows++;');
   s=once(s,'function kept(id,key,inputs,compute,site){','function kept(id,key,inputs,compute,site){$work.cacheVisits++;');
   s=once(s,'const scopeNew=()=>({','const scopeNew=()=>($work.scopeOps++,{');
