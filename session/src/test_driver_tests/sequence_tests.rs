@@ -88,11 +88,23 @@ component App:
     button "Play" press=toggle testId="toggle"
 "#;
 
+/// `app`, whose view is one button, with a collection that its session reads.
+fn beside_a_collection(app: &str) -> String {
+    let (head, button) = app.split_once("  view:\n").unwrap();
+    format!(
+        "type Note = {{ id: string }}\ncollection notes: Note key id origin:\n  order (id)\n{head}  view:\n    column:\n  {button}      list virtualized=true height=200 estimated-item-height=40:\n        for note in notes:\n          text note.id\n"
+    )
+}
+
 fn midi_app(app: &str) -> Dir {
     let dir = Dir::fresh().unwrap();
     std::fs::create_dir(dir.0.join("strings")).unwrap();
     for (file, text) in [
         ("app.contract", app),
+        (
+            "app.json",
+            r#"{"app":{"id":"dev.exact.midi","name":"MIDI"}}"#,
+        ),
         ("strings/en.json", r#"{"purpose.midi":"Play a synth"}"#),
         (
             "app.ts",
@@ -106,10 +118,11 @@ fn midi_app(app: &str) -> Dir {
 
 #[test]
 fn midi_assertions_compare_the_output_bytes_and_time_and_let_the_case_go_on() {
-    let dir = midi_app(NOTES);
-    std::fs::write(
-        dir.0.join("app.test.contract"),
-        r#"test "sent"
+    for app in [NOTES, &beside_a_collection(NOTES)] {
+        let dir = midi_app(app);
+        std::fs::write(
+            dir.0.join("app.test.contract"),
+            r#"test "sent"
   prefer midi.state granted midi.outputs "synth"
   expect midi missing "synth" 90 3c 64
   tap "toggle"
@@ -130,29 +143,29 @@ test "denied"
   prefer midi.state denied midi.outputs "synth"
   tap "toggle"
 "#,
-    )
-    .unwrap();
-    let outcome = exact_test(&dir.0, "app.test.contract");
-    let cases = failures(&outcome);
-    assert_eq!(cases.len(), 3, "{outcome:?}");
-    assert!(cases[0].1.is_empty(), "{cases:?}");
-    let expected = [
-        "expected midi sent \"synth\" 90 3c 65 at 0",
-        "expected midi sent \"synth\" 80 3c 00 at 251",
-        "expected midi sent \"other\" 90 3c 64",
-        "expected midi missing \"synth\" 90 3c 64 at 0",
-    ];
-    assert_eq!(cases[1].1.len(), expected.len(), "{cases:?}");
-    for (failure, expected) in cases[1].1.iter().zip(expected) {
-        assert!(failure.contains(expected), "{failure}");
+        )
+        .unwrap();
+        let outcome = exact_test(&dir.0, "app.test.contract");
+        let cases = failures(&outcome);
+        assert_eq!(cases.len(), 3, "{outcome:?}");
+        assert!(cases[0].1.is_empty(), "{cases:?}");
+        let expected = [
+            "expected midi sent \"synth\" 90 3c 65 at 0",
+            "expected midi sent \"synth\" 80 3c 00 at 251",
+            "expected midi sent \"other\" 90 3c 64",
+            "expected midi missing \"synth\" 90 3c 64 at 0",
+        ];
+        assert_eq!(cases[1].1.len(), expected.len(), "{cases:?}");
+        for (failure, expected) in cases[1].1.iter().zip(expected) {
+            assert!(failure.contains(expected), "{failure}");
+        }
+        assert!(!cases[2].1.is_empty(), "{cases:?}");
     }
-    assert!(!cases[2].1.is_empty(), "{cases:?}");
 }
 
 #[test]
 fn a_clock_step_sends_the_tick_at_its_end() {
-    let dir = midi_app(
-        r#"type Step = {
+    let clock = r#"type Step = {
   beat: number, src: string, gain: number, group: string, note: number,
   velocity: number, channel: number, duration: number, haptic: string,
 }
@@ -169,12 +182,13 @@ component App:
     play(tracks, bpm=120, clock="keys")
   view:
     button "Start" press=start testId="start"
-"#,
-    );
-    // Thirty periods of 500 / 30 ms add up to more than 500 in binary floating point.
-    std::fs::write(
-        dir.0.join("app.test.contract"),
-        r#"test "whole periods"
+"#;
+    for app in [clock, &beside_a_collection(clock)] {
+        let dir = midi_app(app);
+        // Thirty periods of 500 / 30 ms add up to more than 500 in binary floating point.
+        std::fs::write(
+            dir.0.join("app.test.contract"),
+            r#"test "whole periods"
   prefer midi.state granted midi.inputs "keys"
   tap "start"
   tap midi "keys" clock 150 500
@@ -185,19 +199,20 @@ test "too fast"
   tap "start"
   tap midi "keys" clock 2501 500
 "#,
-    )
-    .unwrap();
-    let outcome = exact_test(&dir.0, "app.test.contract");
-    let cases = failures(&outcome);
-    assert_eq!(cases.len(), 2, "{outcome:?}");
-    assert!(cases[0].1.is_empty(), "{cases:?}");
-    assert!(
-        cases[1]
-            .1
-            .iter()
-            .any(|f| f.contains("tempo from 1 to 2500")),
-        "{cases:?}"
-    );
+        )
+        .unwrap();
+        let outcome = exact_test(&dir.0, "app.test.contract");
+        let cases = failures(&outcome);
+        assert_eq!(cases.len(), 2, "{outcome:?}");
+        assert!(cases[0].1.is_empty(), "{cases:?}");
+        assert!(
+            cases[1]
+                .1
+                .iter()
+                .any(|f| f.contains("tempo from 1 to 2500")),
+            "{cases:?}"
+        );
+    }
 }
 
 #[test]

@@ -897,9 +897,9 @@ them. `exact verify`, `exact test ios` and `exact test web` report unsupported s
 | `await keyboard overlap`, `await keyboard no overlap` | Waits for the device's keyboard to cover the app or leave it. | `await keyboard overlap` |
 | `close` | Presses the window's close button. | `close` |
 | `screenshot "<file>"` | Saves the screen. | `screenshot "meals.png"` |
-| `prefer midi.state STATE [midi.inputs "<names>"] [midi.outputs "<names>"]` | The MIDI permission (`prompt`, `granted`, `denied`, `unavailable`) and ports, in any order, one or more of the three. It cannot be written at the top level. | `prefer midi.state granted midi.inputs "keys, pads"` |
-| `tap midi "<input>" BYTE…`, `tap midi "<input>" clock BPM MS` | Sends a message in two-digit hexadecimal bytes or ticks a MIDI clock at a positive tempo for the given duration. | `tap midi "keys" 90 3c 64` |
-| `expect midi sent "<output>" BYTE… [at MS]`, `expect midi missing "<output>" BYTE… [at MS]` | Whether the app queued this message. | `expect midi sent "synth" 90 3c 64 at 500` |
+| `prefer midi.state STATE [midi.inputs "<names>"] [midi.outputs "<names>"]` | The MIDI permission (`prompt`, `granted`, `denied`, `unavailable`) and ports, in any order, one or more of the three. The app needs a `sequence` and a literal `device.midi` in its grants. It cannot be written at the top level. | `prefer midi.state granted midi.inputs "keys, pads"` |
+| `tap midi "<input>" BYTE…`, `tap midi "<input>" clock BPM MS` | Sends a message in two-digit hexadecimal bytes to the sequence whose `clock` names the input, or passes MS milliseconds, up to 600000, while the input ticks at BPM, from 1 to 2500. A test delivers Timing Clock (`f8`), Start (`fa`), Continue (`fb`), Stop (`fc`) and Song Position (`f2`). | `tap midi "keys" fa` |
+| `expect midi sent "<output>" BYTE… [at MS]`, `expect midi missing "<output>" BYTE… [at MS]` | Whether the sequence queued this message, due at MS on the test's clock if given. | `expect midi sent "synth" 90 3c 64 at 500` |
 | `expect mediasession FIELD == "<value>"`, `expect mediasession owner == none` | `owner`, `title`, `artist`, `album`, `artwork` or `playbackState`. | `expect mediasession title == "Soup song"` |
 | `expect mediasession has "<action>"`, `expect mediasession missing "<action>"` | Whether the app offers the action. | `expect mediasession has "nexttrack"` |
 
