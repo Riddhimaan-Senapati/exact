@@ -225,17 +225,19 @@ if($work.derives[0]!==3||$work.derives[1]!==3)process.exit(1);
 #[test]
 fn a_nested_reader_tracks_the_outer_index_across_a_condition() {
     let compiled = contract::compile(
-        r#"component App:
-  state groups = [2, 3]
+        r#"type Rate = { unit: number, fee: number }
+type Group = { id: number, rate: Rate, title: string }
+component App:
+  state groups = [Group(id=1, rate=Rate(unit=2, fee=0), title="Goods")]
   view:
     column:
-      for group, position in groups key=group:
-        let price = (group + position) / group
-        if group >= 0:
+      for group, position in groups key=group.id:
+        let price = (group.rate.unit + position) / group.rate.unit + group.rate.fee
+        if group.id >= 0:
           match groups.at(position):
             some(extra):
               for item, line in [1, 2] key=item:
-                let amount = item > 1 ? price + extra : 0
+                let amount = item > 1 ? price + extra.rate.unit : 0
                 text `${line}: ${amount}`
             none:
               text "Missing"
@@ -251,17 +253,20 @@ fn a_nested_reader_tracks_the_outer_index_across_a_condition() {
     crate::tests::run_js(&format!(
         r#"{}{}
 const $work={{derives:{{}}}};
-function check(item,line,extra,group,position,expected) {{
-    const k='row', items=[item,extra,group], indices=[line,undefined,position];
+function check(item,line,extra,group,position,expected,other=0,fee=0) {{
+    const items=[item,[1,[extra,other],"Goods"],[1,[group,fee],String(other)]];
+    const k='row', indices=[line,undefined,position];
     if ({read} !== expected) throw Error("stale amount");
 }}
 check(1,0,2,0,1,0);
 check(2,0,2,2,0,3);
 check(2,1,2,2,0,3);
+check(2,1,2,2,0,3,7);
 check(2,1,2,2,1,3.5);
 check(2,1,2,4,1,3.25);
 check(2,1,3,4,1,4.25);
-if ($work.derives[1]!==5) throw Error("unused line invalidated amount");
+check(2,1,3,4,1,5.25,0,1);
+if ($work.derives[1]!==6) throw Error("an unused input invalidated amount");
 try {{
     check(2,1,3,0,1,0);
     throw Error("expected division by zero");

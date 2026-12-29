@@ -125,6 +125,7 @@ fn input_set(
     owner: Option<exact_plan::ArmsId>,
 ) -> Result<Vec<String>, String> {
     let mut inputs = BTreeSet::new();
+    let mut rows = BTreeMap::<usize, Vec<Instruction>>::new();
     let conditional = instructions(plan.code(code))
         .any(|i| i.is_ok_and(|i| matches!(i.op, Opcode::JumpIfFalse | Opcode::JumpIfNone)));
     // Keep instruction adjacency while traversing conditional derives. Pulling
@@ -147,13 +148,23 @@ fn input_set(
                     let cut = plan
                         .frame_cut(owner, arm)
                         .ok_or("derive owner is outside its lexical scope")?;
-                    let at = scope.route_depth(u64::from(cut) + i.args[0]);
-                    let source = if i.op == Opcode::LoadIndex {
-                        "indices"
+                    let row = scope.route_depth(u64::from(cut) + i.args[0]);
+                    if i.op == Opcode::LoadIndex {
+                        inputs.insert(format!("indices[{row}]"));
                     } else {
-                        "items"
-                    };
-                    inputs.insert(format!("{source}[{at}]"));
+                        // Keep one input per row, at the common prefix of its reads.
+                        let fields = ops[at + 1..].iter().take_while(|op| op.op == Opcode::Field);
+                        rows.entry(row)
+                            .and_modify(|path| {
+                                let shared = path
+                                    .iter()
+                                    .zip(fields.clone())
+                                    .take_while(|(a, b)| a.args[0] == b.args[0])
+                                    .count();
+                                path.truncate(shared);
+                            })
+                            .or_insert_with(|| fields.copied().collect());
+                    }
                     continue;
                 }
                 Opcode::LoadSlot if plan.router.is_some_and(|r| r.0 == id) => "nav".into(),
@@ -194,6 +205,9 @@ fn input_set(
             };
             inputs.insert(projected(&ops[at + 1..], value));
         }
+    }
+    for (row, path) in rows {
+        inputs.insert(projected(&path, format!("items[{row}]")));
     }
     // The definition of a derive that all rows share has no row parameter to name.
     if owner.is_none()
