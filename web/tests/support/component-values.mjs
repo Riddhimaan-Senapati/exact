@@ -420,8 +420,8 @@ component App:
   state n = 25
   state tint = "#123456"
   state name = "moon"
-  action reject:
-    name = "missing"
+  action toggleIcon:
+    name = (name == "moon" ? "missing" : "moon")
   action edit(value: string):
     tint = value
   action grow:
@@ -430,9 +430,10 @@ component App:
     column width=viewport.width:
       image (n == 25 ? "symbol:icon.mark" : "symbol:icon.moon") width=24 height=24 color=tint alt="Mark"
       image choose(n) alt="Sky" width=100 height=30 color=tint testId="bar"
-      image (n == 25 ? "/preview.png" : "symbol:icon." + name) alt="Preview" testId="preview"
+      for label in ["Preview", "Copy"] key=label:
+        image (n == 25 ? "/preview.png" : "symbol:icon." + name) alt=label
       image ("symbol:" + (n == 25 ? "close" : "xmark")) alt="Close" testId="alias"
-      button "Unknown icon" press=reject
+      button "Toggle icon" press=toggleIcon
       input aria-label="Tint" value=tint input=edit
       text \`\${n}\` translate=(n == 25 ? "-50%" : "2px -50%") testId="label"
       button press=grow:
@@ -467,10 +468,13 @@ component App:
     expect(await path.getAttribute('d')).toBe('M12 2L22 22H2Z');
     expect(await preview.locator('path').getAttribute('d')).toBe('M12 2L22 22H2Z');
     expect(await alias.getAttribute('d')).toBe(close);
-    // A name without artwork leaves its place empty, and the action still commits.
-    await page.getByRole('button', {name:'Unknown icon'}).click();
-    expect(await preview.count()).toBe(1);
-    expect(await preview.locator('path').count()).toBe(0);
+    // The second miss reuses the same row after its drawing was restored.
+    const toggle = page.getByRole('button', {name:'Toggle icon'});
+    for (const count of [0, 1, 0]) {
+      await toggle.click();
+      expect(await preview.count()).toBe(1);
+      expect(await preview.locator('path').count()).toBe(count);
+    }
     expect(await shift()).toBe('2px -50%');
     const color = () => path.evaluate(el => getComputedStyle(el).color);
     expect(await color()).toBe('rgb(18, 52, 86)');
