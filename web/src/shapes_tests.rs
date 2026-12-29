@@ -34,6 +34,30 @@ fn document(app: &tempfile::TempDir, development: bool) -> String {
 }
 
 #[test]
+fn sharing_literals_keeps_declaration_order_and_interned_names() {
+    let mut functions = ViewFunctions::default();
+    let body = "return x+x;";
+    assert_eq!(functions.declare("x", body), "j0");
+    assert!(!functions.bodies.iter().any(|text| text.contains(body)));
+    functions.declare_named("twice", "x", "return j0(x);");
+    let value = functions.literal("'a repeated label long enough to share'");
+    let marked = format!("return {value}");
+    assert_eq!(functions.declare("", &marked), "j2");
+    let mut view = value;
+    functions.share_literals(&mut view);
+    assert_eq!(view, "j3");
+    assert_eq!(functions.declare("", &marked), "j2");
+    assert_eq!(functions.declare("x,y", body), "j4");
+    assert_eq!(functions.declare("x", body), "j0");
+    assert_eq!(
+        functions.take(),
+        "function j0(x){return x+x;}function twice(x){return j0(x);}\
+         function j2(){return j3}const j3='a repeated label long enough to share';\
+         function j4(x,y){return x+x;}"
+    );
+}
+
+#[test]
 fn live_choices_share_their_colours_across_different_conditions() {
     let mut source = String::from(
         r#"component App:

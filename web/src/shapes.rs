@@ -32,7 +32,7 @@ pub(crate) struct Shapes {
 #[derive(Default)]
 pub(crate) struct ViewFunctions {
     bodies: Vec<String>,
-    interned: HashMap<(String, String), String>,
+    interned: HashMap<(String, String), usize>,
     action_uses: Option<HashMap<exact_plan::Code, usize>>,
     retained: bool,
     literals: bool,
@@ -96,13 +96,19 @@ impl ViewFunctions {
 
     pub fn declare(&mut self, params: &str, body: &str) -> String {
         let key = (params.to_owned(), body.to_owned());
-        if let Some(existing) = self.interned.get(&key) {
-            return existing.clone();
-        }
-        let name = format!("j{}", self.bodies.len());
-        self.declare_named(&name, params, body);
-        self.interned.insert(key, name.clone());
-        name
+        let index = self.interned.entry(key).or_insert_with(|| {
+            let id = self.bodies.len();
+            // Reserve the name now and write the declaration from the intern key
+            // at assembly. Only marked bodies can change in share_literals.
+            let text = if body.contains('\0') {
+                format!("function j{id}({params}){{{body}}}")
+            } else {
+                String::new()
+            };
+            self.bodies.push(text);
+            id
+        });
+        format!("j{index}")
     }
 
     pub fn declare_named(&mut self, name: &str, params: &str, body: &str) {
@@ -221,7 +227,28 @@ impl ViewFunctions {
     }
 
     pub fn take(&mut self) -> String {
-        std::mem::take(self).bodies.concat()
+        use std::fmt::Write;
+        let Self {
+            bodies, interned, ..
+        } = std::mem::take(self);
+        // Named functions, constants and literal rewrites already have text.
+        let mut functions = vec![None; bodies.len()];
+        let mut capacity = bodies.iter().map(String::len).sum::<usize>();
+        for ((params, body), i) in &interned {
+            if bodies[*i].is_empty() {
+                functions[*i] = Some((params, body));
+                capacity += params.len() + body.len() + "function j0000000000(){}".len();
+            }
+        }
+        let mut out = String::with_capacity(capacity);
+        for (i, decl) in bodies.iter().enumerate() {
+            if let Some((params, text)) = functions[i] {
+                write!(out, "function j{i}({params}){{{text}}}").unwrap();
+            } else {
+                out.push_str(decl);
+            }
+        }
+        out
     }
 }
 
