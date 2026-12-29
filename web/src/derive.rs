@@ -118,6 +118,14 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
     let mut inputs = BTreeSet::new();
     let conditional = instructions(plan.code(code))
         .any(|i| i.is_ok_and(|i| matches!(i.op, Opcode::JumpIfFalse | Opcode::JumpIfNone)));
+    // Only conditional walks expand every derive without emitting calls. Keep
+    // caller frames out of the cache and distinguish the slot names in each scope.
+    let reuse = conditional
+        && scope.component_def.is_none()
+        && scope.visit.is_none()
+        && plan.facts.cold_region.is_none();
+    let key = |body| (body, scope.instances, scope.flat);
+    let cache = &plan.facts.conditional_inputs;
     // Keep instruction adjacency while traversing conditional derives. Pulling
     // one here could evaluate an untaken branch and change its refusal boundary.
     let mut pending = vec![code];
@@ -125,6 +133,12 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
     while let Some(code) = pending.pop() {
         if !seen.insert((code.offset, code.len)) {
             continue;
+        }
+        if reuse {
+            if let Some(saved) = cache.borrow().get(&key(code)) {
+                inputs.extend(saved.iter().cloned());
+                continue;
+            }
         }
         let ops = instructions(plan.code(code))
             .map(Result::unwrap)
@@ -157,10 +171,7 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
                     call(plan, id, scope)?
                 }
                 Opcode::LoadDerive => {
-                    let body = plan.derives[id as usize].body;
-                    if effects(plan, body).nonliteral {
-                        pending.push(body);
-                    }
+                    pending.push(plan.derives[id as usize].body);
                     continue;
                 }
                 op => match request_input(plan, op, id) {
@@ -170,6 +181,13 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
             };
             inputs.insert(projected(&ops[at + 1..], value));
         }
+    }
+    // Bound the stored input count by the bytecode size, even for a chain
+    // where every caller adds another dependency.
+    if reuse && seen.len() > 1 && inputs.len() <= code.len as usize {
+        cache
+            .borrow_mut()
+            .insert(key(code), inputs.iter().cloned().collect());
     }
     // A lexical frame is an explicit input, including a row and its index.
     if !scope.flat {

@@ -440,3 +440,28 @@ for(const [n,name] of [[0,"ratio"],[2,"inverse"]]){{
     plan.facts.derive_cache.set(true);
     assert_eq!(call(&plan, 1, &Scope::default()).unwrap(), "d1('')");
 }
+
+#[test]
+fn a_conditional_collects_leaf_reads_without_an_effect_walk() {
+    let compiled = contract::compile(
+        r#"component App:
+  state sale = false
+  state price = 3
+  derive rate = sale ? price : 1
+  derive cost = sale ? rate : 0
+  view:
+    text cost.toString()
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let scope = Scope::default();
+    let _ = slots(&plan);
+    let count = plan.facts.effects.borrow().len();
+    let body = plan.derives[1].body;
+    let keys = inputs(&plan, body, &scope).unwrap();
+    assert_eq!(keys, ["s0", "s1"]);
+    assert_eq!(plan.facts.effects.borrow().len(), count);
+    let row = scope.with(Some("item".into()), None, false);
+    assert_eq!(inputs(&plan, body, &row).unwrap(), ["item", "s0", "s1"]);
+}
