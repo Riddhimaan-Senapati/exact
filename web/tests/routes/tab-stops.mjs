@@ -1150,6 +1150,21 @@ export function tabStopTests({test,tab,afterAll}) {
       await key(p,'ArrowLeft','one');
       await key(p,'Tab','choose');
     }),300000);
+    test(`tab lists measure only the member that takes the focus/${mode}`,()=>serve('local-panels',mode,async p=>{
+      await focus(p,'one');
+      await settle(p);
+      await p.evaluate(`(()=>{
+        self.measured=new Set();
+        const rects=Element.prototype.getClientRects;
+        Element.prototype.getClientRects=function(){measured.add(this.dataset.testid);return rects.call(this)};
+      })()`);
+      await focus(p,'two');
+      await settle(p);
+      assert.deepEqual(await p.evaluate('[...measured]'),['two']);
+      await p.evaluate(`${node('two')}.ariaDisabled='true'`);
+      await settle(p);
+      assert.deepEqual([await active(p),await index(p,'one'),await index(p,'two')],['one','0','-1']);
+    }),300000);
     test(`tab lists outside selection moves the resting stop/${mode}`,()=>serve('local-panels',mode,async p=>{
       await key(p,'Tab','before');
       await key(p,'Tab','two');
