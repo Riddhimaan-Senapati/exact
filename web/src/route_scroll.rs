@@ -153,7 +153,9 @@ pub(crate) fn wire_mount(hooks: &mut crate::control_emission::RowHooks) {
         .push_str("if(row.scrollFrame!==undefined)routeScrollFrames.set(node,row.scrollFrame);");
 }
 
-// Select shown scrollers before returning candidates to script.
+// A nested route expression captures the outgoing view at each move. Share the
+// selector result until the next microtask, never the offsets or focus. Check
+// for synchronous mutations before the observer has delivered them as well.
 // Task placement leaves the frame epoch and retry state alone. Each pass captures
 // the covered pane before it places or queues the reset. The frame pass
 // keeps the pane selected by the accepted turn.
@@ -196,14 +198,28 @@ function routeScrollResize(publish){
     if(earlier.length)retryScroll();
   }
 }/*}else{*//*}split-top*/
-function routeScrollers(/*split-top{*/skip/*}else{*//*}split-top*/){
+/*share-query{*/let scrollScan;
+function routeQuery(selector){
+  if(!scrollScan){
+    const pass=scrollScan={};
+    pass.watch=new MutationObserver(()=>pass.nodes=null);
+    pass.watch.observe(r,{subtree:true,childList:true,attributeFilter:['data-k','hidden','inert','data-route-top']});
+    queueMicrotask(()=>{pass.watch.disconnect();scrollScan=null});
+  }
+  if(scrollScan.watch.takeRecords().length||scrollScan.selector!==selector||!scrollScan.nodes){
+    scrollScan.nodes=r.querySelectorAll(selector);
+    scrollScan.selector=selector;
+  }
+  return scrollScan.nodes;
+}
+/*}else{*//*}share-query*/function routeScrollers(/*split-top{*/skip/*}else{*//*}split-top*/){
   /*split-top{*/if(r.inert||r.hidden)return[];
   const pane=n=>CSS.escape(n.dataset.k),blocked='[hidden],[inert]:not([data-route-top=false]),[data-route-top=false]'+
     /*split-decl{*/(routeSplitPanes.length?routeSplitPanes:routeSplitShown&&routeSplitPane?[routeSplitPane]:[]).map(n=>':not([data-k='+pane(n)+'])').join('')/*}else{*/(routeSplitShown?':not([data-k='+pane(routeSplitPane)+'])':'')/*}split-decl*/+
     (skip?.isConnected?', [data-k='+pane(skip)+']':'');
   /*}else{*/if(r.inert||r.hidden)return[];/*}split-top*/
   /*single-scroller{*/const n=r.querySelector(routeScrollQuery);return n?[n]:[];/*}else{*/
-  /*svg-scroll{*/const nodes=/*}else{*/return /*}svg-scroll*/r.querySelectorAll(/*split-top{*/':is('+scrollers+'):not('+blocked+',:scope :is('+blocked+') *)'/*}else{*//*retained-scroll{*/':is('+scrollers+'):not([hidden],[inert],:scope :is([hidden],[inert]) *)'/*}else{*/routeScrollQuery/*}retained-scroll*//*}split-top*/);
+  /*svg-scroll{*/const nodes=/*}else{*/return /*}svg-scroll*//*share-query{*/routeQuery/*}else{*/r.querySelectorAll/*}share-query*/(/*split-top{*/':is('+scrollers+'):not('+blocked+',:scope :is('+blocked+') *)'/*}else{*//*retained-scroll{*/':is('+scrollers+'):not([hidden],[inert],:scope :is([hidden],[inert]) *)'/*}else{*/routeScrollQuery/*}retained-scroll*//*}split-top*/);
   /*svg-scroll{*/return Array.from(nodes).filter(node=>{for(;node!==r;node=node.parentElement)if(node instanceof SVGElement&&node.inert/*split-top{*/&&node.dataset.routeTop!=='false'/*}else{*//*}split-top*/)return false;return true;});/*}else{*//*}svg-scroll*/
   /*}single-scroller*/
 }
@@ -530,6 +546,9 @@ pub(crate) fn scroll_session(
     let runtime = select_template(&runtime, "split-decl", columns);
     let runtime = select_template(&runtime, "split-top", split);
     let runtime = select_template(&runtime, "svg-scroll", svg);
+    // Leave small selectors and single moves free of the observer and its script.
+    let share = kinds.len() >= 32 && crate::routes::declared(plan).repeated_moves;
+    let runtime = select_template(&runtime, "share-query", share);
     let runtime = select_template(&runtime, "single-scroller", single);
     let runtime = select_template(&runtime, "retained-scroll", retained);
     let mut runtime = select_template(&runtime, "direct-scroll", direct);

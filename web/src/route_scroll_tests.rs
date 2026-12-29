@@ -25,6 +25,43 @@ fn scroll_restoration_manual_opts_out_of_scroll_kinds() {
 }
 
 #[test]
+fn repeated_moves_share_only_unchanged_scroll_candidates() {
+    let source = include_str!("../tests/workloads/routes.contract");
+    let panels = "      scroll height=80\n".repeat(32);
+    let page = crate::expr_tests::build(&format!("{source}{panels}")).unwrap();
+    assert!(!page.contains("function routeQuery("));
+    let nested = source.replace("push(nav,", r#"push(select(nav, "home"),"#);
+    let page = crate::expr_tests::build(&format!("{nested}{panels}")).unwrap();
+    assert!(page.contains("return routeQuery("));
+    let start = page.find("let scrollScan;").expect("shared query");
+    let end = page[start..].find("function routeScrollers(").unwrap();
+    let script = &page[start..start + end];
+    crate::tests::run_js(&format!(
+        r#"
+let reads=0, changed=false, notify;
+const r={{querySelectorAll:()=>++reads}};
+class MutationObserver {{
+  constructor(callback) {{ notify=callback }}
+  observe() {{}}
+  disconnect() {{}}
+  takeRecords() {{ return changed ? [1] : [] }}
+}}
+{script}
+const check=(query,n)=>{{if(routeQuery(query)!==n)throw Error(query+n)}};
+check('front',1);
+check('front',1);
+check('back',2);
+changed=true;
+check('back',3);
+changed=false;
+notify();
+check('back',4);
+queueMicrotask(()=>check('back',5));
+"#
+    ));
+}
+
+#[test]
 fn scroll_restoration_takes_one_of_two_words() {
     for (word, admitted) in [
         ("\"auto\"", true),

@@ -20,6 +20,7 @@ pub(super) fn statement(op: Opcode) -> bool {
 
 #[derive(Default)]
 pub(crate) struct Operations {
+    pub(crate) repeated_moves: bool,
     pub(super) back: bool,
     pub(super) replace: bool,
     pub(super) select: bool,
@@ -40,7 +41,12 @@ pub(crate) fn declared<'a>(plan: &'a Plan) -> &'a Operations {
                 .flatten()
                 .collect::<Vec<_>>();
             let calls = instructions.iter().filter(|op| op.op == Opcode::Call);
+            let mut moved = false;
             for f in calls.filter_map(|op| Stdlib::from_wire(op.args[0] as u8)) {
+                if moves_router(f) {
+                    ops.repeated_moves |= moved;
+                    moved = true;
+                }
                 ops.back |= f == Stdlib::Back;
                 ops.replace |= f == Stdlib::Replace;
                 ops.select |= f == Stdlib::Select;
