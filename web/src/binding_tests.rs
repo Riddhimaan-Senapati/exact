@@ -947,3 +947,45 @@ component Dot(name: string, tone: string):
     ];
     assert_eq!(found, expected);
 }
+
+#[test]
+fn a_list_stays_cached_when_only_its_sibling_resource_field_changes() {
+    let compiled = contract::compile(
+        r#"type Catalog = { products: string[], status: string }
+source load() -> Catalog:
+  url "https://catalog.example/all"
+component App:
+  resource catalog = load() as shape Catalog
+  view:
+    column:
+      text catalog.status
+      for product in catalog.products key=product:
+        text product
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let subject = plan.regions[0].subject;
+    let scope = Scope::default();
+    // The parent sees both fields. A visit arm that reads only products must
+    // still mark the parent's single resource input as active.
+    let parent = inputs(&plan, codes(&plan, None, None).0, &scope).unwrap();
+    let active = version_inputs(&plan, vec![subject], &scope, Version::Resource, false).unwrap();
+    assert_eq!(parent.len(), 1);
+    assert!(active.values.contains(&parent[0]));
+    // A scalar leaf shares the parent check instead of adding a cache entry.
+    let labels = plan.bindings.iter().map(|binding| binding.expr).collect();
+    assert_eq!(inputs(&plan, labels, &scope).unwrap(), parent);
+    let deps = inputs(&plan, vec![subject], &scope).unwrap().join(",");
+    crate::tests::run_js(&format!(
+        "{EQUALITY}{}const resources=[{{value:[['a'],'open']}}];
+        let visits=0;
+        function list(){{return kept(1,'',[{deps}],()=>{{visits++;return resources[0].value[0]}})}}
+        const first=list();
+        resources[0].value=[['a'],'closed'];
+        if(list()!==first||visits!==1)throw Error('revisited unchanged products');
+        resources[0].value=[['b'],'closed'];
+        if(list()[0]!=='b'||visits!==2)throw Error('missed a product change');",
+        plain_runtime()
+    ));
+}
