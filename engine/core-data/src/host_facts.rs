@@ -167,8 +167,9 @@ impl PartialEq for FrameCounts {
 /// Host-supplied wall time, locale/place, delivery, activities, and surface records.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HostFacts {
+    /// Where a silent session's sequence is. `None` until one plays.
     #[cfg(not(any(exact_core_product, exact_core_no_std)))]
-    pub transport: Transport,
+    pub transport: Option<Box<Transport>>,
     pub epoch_at_zero: f64,
     pub utc_offset: f64,
     pub locale: String,
@@ -199,7 +200,7 @@ impl Default for HostFacts {
     fn default() -> Self {
         Self {
             #[cfg(not(any(exact_core_product, exact_core_no_std)))]
-            transport: Transport::default(),
+            transport: None,
             epoch_at_zero: 0.0,
             utc_offset: 0.0,
             locale: "en-US".into(),
@@ -226,6 +227,7 @@ impl Default for HostFacts {
 
 pub type Project = fn(&Plan, &ResourcesRow, &HostFacts) -> Option<Value>;
 
+/// What `exactTransport()` answers: beat `anchor_beat` fell at `anchor_at`, at `bpm`.
 #[cfg(not(any(exact_core_product, exact_core_no_std)))]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Transport {
@@ -236,6 +238,7 @@ pub struct Transport {
     pub anchor_beat: f64,
 }
 
+/// Whether `m` is an operation of the alarms package that a silent session knows.
 #[cfg(not(any(exact_core_product, exact_core_no_std)))]
 pub fn alarm_operation(plan: &Plan, m: &exact_plan::ModulesRow) -> bool {
     matches!(plan.str(m.package), "@exact/alarms" | "local/@exact/alarms")
@@ -250,12 +253,15 @@ pub fn alarm_operation(plan: &Plan, m: &exact_plan::ModulesRow) -> bool {
         }
 }
 
+/// As [`project_with_page`], for a session with no device: its own sequence is the transport,
+/// and MIDI and alarms are unavailable.
 #[cfg(not(any(exact_core_product, exact_core_no_std)))]
 pub fn silent(plan: &Plan, row: &ResourcesRow, facts: &HostFacts) -> Option<Value> {
     if row.args.len != 0 || row.each.len != 0 {
         return project_with_page(plan, row, facts);
     }
-    let t = &facts.transport;
+    let none = Transport::default();
+    let t = facts.transport.as_deref().unwrap_or(&none);
     match plan.str(row.source) {
         "exactTransport" => project_record::<6>(plan, row.ty, |name, _| {
             Some(match name {
@@ -300,6 +306,7 @@ pub fn silent(plan: &Plan, row: &ResourcesRow, facts: &HostFacts) -> Option<Valu
     }
 }
 
+/// Whether `project` answers `row` from the host facts.
 pub fn samples(plan: &Plan, row: &ResourcesRow, project: Project) -> bool {
     let source = plan.str(row.source);
     #[cfg(not(any(exact_core_product, exact_core_no_std)))]

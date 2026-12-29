@@ -1169,7 +1169,14 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             boot_now,
             launch_rooted,
             split_geom,
-            self.host.facts.as_deref().cloned(),
+            {
+                // The session that closed took its sequence with it.
+                #[cfg(exact_engine_development)]
+                if let Some(facts) = &mut self.host.facts {
+                    facts.transport = None;
+                }
+                self.host.facts.as_deref().cloned()
+            },
             kept_seed,
         );
         let mut session = opened.map_err(|detail| {
