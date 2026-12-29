@@ -348,7 +348,17 @@ fn only_local_reads_and_forwarded_mouse_records_project_the_point() {
         ("x = e.offsetY", true),
         ("place(e)", true),
     ] {
-        let html = document(&app(&source.replace("x = e.clientX", body)), false);
+        let source = source.replace("x = e.clientX", body);
+        let html = document(&app(&source), false);
         assert_eq!(html.contains("exactoffset"), reads, "{body}");
+        let compiled = contract::compile(&source).unwrap();
+        let plan = Plan::new(&compiled);
+        let mut press = plan.view_handlers().next().unwrap().into_owned();
+        assert_eq!(plan.reads_mouse_offsets(&press), reads);
+        press.args.len += 1;
+        assert!(!plan.reads_mouse_offsets(&press));
+        press.args.len -= 1;
+        press.event = exact_plan::EventKind::Focus;
+        assert!(!plan.reads_mouse_offsets(&press));
     }
 }

@@ -437,6 +437,7 @@ pub(crate) struct Facts {
     pub(crate) scalar_fallback: OnceCell<bool>,
     mouse_record: OnceCell<bool>,
     mouse_offsets: OnceCell<bool>,
+    press_offsets: RefCell<HashMap<(ActionsId, u32), bool>>,
     pub(crate) derive_transaction: OnceCell<bool>,
     pub(crate) dynamic_setter: Cell<bool>,
     pub(crate) changing_mode: OnceCell<bool>,
@@ -825,6 +826,17 @@ impl<'p> Plan<'p> {
         let mut plan = self.route_selection(false);
         plan.timers.selected = Some(ids);
         plan
+    }
+
+    // The same action can receive the pointer or have its last parameter bound.
+    pub(crate) fn reads_mouse_offsets(&self, h: &HandlersRow) -> bool {
+        h.event == exact_plan::EventKind::Press
+            && *self
+                .facts
+                .press_offsets
+                .borrow_mut()
+                .entry((h.action, h.args.len))
+                .or_insert_with(|| self.plan.reads_mouse_offsets(h))
     }
 
     pub(crate) fn uses_mouse_offsets(&self) -> bool {
