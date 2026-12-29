@@ -212,7 +212,11 @@ fn a_choice_of_literals_keeps_only_the_derived_condition() {
         plan.bindings
             .iter()
             .filter(|b| b.kind == exact_plan::BindingKind::Prop)
-            .map(|b| elide_value_binding(&plan, b.expr, scope, development).unwrap())
+            .map(|b| {
+                value_inputs(&plan, b.expr, scope, development)
+                    .unwrap()
+                    .is_none()
+            })
             .collect::<Vec<_>>()
     };
     assert_eq!(elides(&scope, false), [false, false]);

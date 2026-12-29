@@ -46,34 +46,39 @@ impl RowPlan {
     }
 }
 
-/// True when a dynamic scalar value binding in `bindings::wrap` should omit `kept()` wrapping.
-pub(crate) fn elide_value_binding(
+/// Return the cache inputs, or none when the enclosing row or scalar proof suffices.
+pub(crate) fn value_inputs(
     plan: &Plan,
     code: Code,
     scope: &Scope,
     development: bool,
-) -> Result<bool, String> {
-    if development {
-        return Ok(false);
+) -> Result<Option<Vec<String>>, String> {
+    let inputs = || crate::derive::inputs(plan, code, scope);
+    if development
+        || !plan.facts.tx_split && !plan.facts.release_single_session && !plan.resources.is_empty()
+    {
+        return inputs().map(Some);
     }
-    if !plan.facts.tx_split && !plan.facts.release_single_session && !plan.resources.is_empty() {
-        return Ok(false);
-    }
+    let mut projected = None;
     if let Some(enclosing) = scope.enclosing_kept.as_deref() {
         // A row can compare the entire viewport while this binding reads only its width.
+        // Only the projected comparison uses the same inputs we emit.
         let norm = if crate::resource::sources::platforms(plan) {
-            crate::derive::inputs(plan, code, scope)?
+            projected.insert(inputs()?).clone()
         } else {
             crate::bindings::inputs(plan, vec![code], scope)?
         };
-        let key = crate::shapes::inputs(plan, scope, norm);
-        if key == enclosing {
-            return Ok(true);
+        if crate::shapes::inputs(plan, scope, norm) == enclosing {
+            return Ok(None);
         }
     }
     let cached =
         scope.flat && plan.facts.derive_cache.get() && !scope.alternatives && scope.visit.is_none();
-    Ok(scalar_leaf(plan, code, cached).is_some())
+    if scalar_leaf(plan, code, cached).is_some() {
+        Ok(None)
+    } else {
+        projected.map_or_else(inputs, Ok).map(Some)
+    }
 }
 
 /// Statically prove that `code` executes in bounded O(1) time with zero derive/resource calls

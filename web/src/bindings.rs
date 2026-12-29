@@ -497,13 +497,10 @@ fn prepare_value(
     if !plan.facts.binding_graph.get() {
         return Ok(ValueBinding::plain(value));
     }
-    if crate::binding_elide::elide_value_binding(plan, code, scope, census.development)? {
-        return Ok(ValueBinding::plain(value));
-    }
-    let inputs = crate::derive::inputs(plan, code, scope)?;
+    let inputs = crate::binding_elide::value_inputs(plan, code, scope, census.development)?;
     Ok(ValueBinding {
         js: value,
-        cache: Some((id, inputs)),
+        cache: inputs.map(|deps| (id, deps)),
     })
 }
 
