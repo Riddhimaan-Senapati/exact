@@ -609,18 +609,30 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 _ => false,
             })
             && ops.all(|op| matches!(op.op, Opcode::Field | Opcode::Not | Opcode::Return));
-        let scalar = joined
-            && !thunk
+        // Reading a resource already gives the value that the cache would compare.
+        // A paged read may assemble the whole list, so keep its version check.
+        let reply = d.owner.is_none()
+            && !declared.page
+            && crate::routes::joined(plan)
+            && crate::plan::direct(plan, d.body).is_some_and(|read| {
+                matches!(
+                    read.op,
+                    Opcode::LoadResource | Opcode::PendingResource | Opcode::FailedResource
+                )
+            });
+        let uncached = !thunk
             && !trivial_tx
             && !plan.facts.development
             && !plan.facts.test_hooks
-            && matches!(
-                plan.type_(d.ty).kind,
-                TypeKind::Bool | TypeKind::String | TypeKind::Number
-            )
-            && (direct || row_scalar(plan, d.body, &mut 64));
-        if trivial_tx || scalar {
-            if scalar {
+            && (reply
+                || joined
+                    && matches!(
+                        plan.type_(d.ty).kind,
+                        TypeKind::Bool | TypeKind::String | TypeKind::Number
+                    )
+                    && (direct || row_scalar(plan, d.body, &mut 64)));
+        if trivial_tx || uncached {
+            if uncached {
                 finite_writes::finish_derive(plan, id, &mut body, true);
             }
             definition.push_str(&format!("return {body};"));
