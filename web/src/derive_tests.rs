@@ -560,3 +560,45 @@ for(const [n,name] of [[0,"ratio"],[2,"inverse"]]){{
     plan.facts.derive_cache.set(true);
     assert_eq!(call(&plan, 1, &Scope::default()).unwrap(), "d1('')");
 }
+
+#[test]
+fn nested_rows_read_outer_arguments_without_copying_frames() {
+    let compiled = contract::compile(
+        r#"component App:
+  view:
+    column:
+      for group, i in ["a","b"] key=group:
+        Shelf(label=`${group}-${i}`)
+component Shelf(label: string):
+  view:
+    column:
+      for item, j in ["x","y"] key=item:
+        Product(name=`${label}:${item}-${j}`)
+component Product(name: string):
+  view:
+    column:
+      for size in ["S","M"] key=size:
+        text `${name}:${size}`
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    plan.facts.joined.set(true).unwrap();
+    let arm = plan.regions.last().unwrap().arms.iter().next().unwrap();
+    let scope = Scope::at_arm(&plan, arm);
+    let expr = call(&plan, 1, &scope).unwrap();
+    let script = format!(
+        r#"{}{}
+function read(group,i,item,j){{
+  const items=['M',item,group],indices=[1,j,i],k='row';
+  items.slice=indices.slice=()=>{{throw Error('copied rows')}};
+  return {expr};
+}}
+if(read('b',0,'x',1)!=='b-0:x-1'||read('b',1,'x',0)!=='b-1:x-0'||read('a',1,'y',0)!=='a-1:y-0')throw Error('wrong row');
+"#,
+        runtime(false, false, false),
+        prelude(&plan),
+    );
+    crate::tests::run_js(&script);
+}

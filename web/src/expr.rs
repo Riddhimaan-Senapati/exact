@@ -95,6 +95,7 @@ pub(crate) struct Scope {
     pub turns: bool,
     proofs: Option<std::rc::Rc<analysis::ProofCache>>,
     proof_kind: Option<analysis::ProofKind>,
+    pub(crate) row_offset: bool,
     pub(crate) pending_derives: Option<crate::derive::Pending>,
     pub(crate) gesture: bool,
     pub(crate) ordered: bool,

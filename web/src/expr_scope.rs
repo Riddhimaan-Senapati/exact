@@ -78,6 +78,18 @@ impl Scope {
             .filter(|frame| frame.0.is_some())
             .count()
     }
+    // An outer derive borrows the caller's row arrays. Its first item
+    // starts after the rows introduced between the declaration and the call.
+    pub(crate) fn route_index(&self, depth: u64) -> String {
+        self.row_index(self.route_depth(depth))
+    }
+    fn row_index(&self, at: usize) -> String {
+        match (self.row_offset, at) {
+            (false, _) => at.to_string(),
+            (true, 0) => "$o".into(),
+            _ => format!("$o+{at}"),
+        }
+    }
     pub(crate) fn values(&self, plan: &Plan) -> Vec<String> {
         if !self.uses_route_frames(plan) {
             return self
@@ -89,6 +101,7 @@ impl Scope {
         let mut values = Vec::new();
         let end = self.route_depth(self.visible_frames().len() as u64);
         for at in (self.route_depth(0)..end).rev() {
+            let at = self.row_index(at);
             values.push(format!("items[{at}]"));
             if crate::expr::indexed(plan) {
                 values.push(format!("indices[{at}]"));

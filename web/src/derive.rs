@@ -334,12 +334,11 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
     let args = if !local {
         String::new()
     } else if crate::routes::joined(plan) {
-        let offset = owner.route_depth(0);
-        let slice = optional(offset != 0, || format!(".slice({offset})"));
+        let offset = owner.route_index(0);
         if crate::expr::indexed(plan) {
-            format!("items{slice},indices{slice}")
+            format!("items,indices,{offset}")
         } else {
-            format!("items{slice}")
+            format!("items,{offset}")
         }
     } else {
         owner.values(plan).join(",")
@@ -389,6 +388,8 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
         let d = &plan.derives[id as usize];
         let joined = d.owner.is_some() && crate::routes::joined(plan);
         let mut declared = Scope::at_arm(plan, d.owner);
+        let local = d.owner.is_some() && !share_across_rows(plan, d.body);
+        declared.row_offset = joined && local;
         declared.turns = true;
         declared.shares_fns = true;
         declared.pending_derives = Some(pending.clone());
@@ -411,13 +412,16 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                     literal_op(i.op) && !matches!(i.op, List | Record)
                         || matches!(i.op, LoadItem | LoadIndex | Field)
                 });
-        let local = d.owner.is_some() && !share_across_rows(plan, d.body);
         let params = optional(local, || {
-            crate::shapes::environment(plan, &declared).join(",")
+            let mut params = crate::shapes::environment(plan, &declared);
+            if joined {
+                params.push("$o".into());
+            }
+            params.join(",")
         });
         let comma = if params.is_empty() { "" } else { "," };
         let mut definition = format!("function d{id}(k{comma}{params}){{");
-        definition.push_if(joined && local, "const v=items[0];");
+        definition.push_if(joined && local, "const v=items[$o];");
         if trivial_tx {
             definition.push_str(&format!("return {body};"));
         } else {
