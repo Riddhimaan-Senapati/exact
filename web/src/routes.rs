@@ -1079,12 +1079,10 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     source = select_template(&source, "overlay-scroll", overlay);
     let framed = plan.nodes.iter().any(|node| entry_frame(plan, &node));
     // A list beside its detail is not on top.
-    let headings = if split::selected(plan) {
-        "' :is(h1,h2,h3,h4,h5,h6,[role=heading]):not([data-route-top=false] *)'"
-    } else {
-        "' :is(h1,h2,h3,h4,h5,h6,[role=heading])'"
-    };
-    source = source.replace("/*headings*/", headings);
+    let split = split::selected(plan);
+    let top = pick(split, ":not([data-route-top=false] *)");
+    let headings = format!("' :is(h1,h2,h3,h4,h5,h6,[role=heading]){top}'");
+    source = source.replace("/*headings*/", &headings);
     let pane_frames = pane_frames(plan);
     let frame = choose(pane_frames, "data-route-pane", "data-route-frame");
     source = source.replace("/*frame*/", frame);
@@ -1188,6 +1186,7 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let source = select_template(&source, "redo", redo);
     let source = select_template(&source, "saved-router", redo && ops.saved);
     let source = select_template(&source, "stamp-skip", !slots.is_empty());
+    let source = select_template(&source, "split-return", native && split);
     let source = select_template(&source, "native-pop", native);
     let source = select_template(&source, "stack-prefix", native);
     // Boot opens an empty stack. Later live writes on a single stack preserve its root.
@@ -1214,21 +1213,18 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     const OVERLAY: &str = "||Array.from(r.querySelectorAll('dialog[open],:popover-open,[role=menu]:not([popover])')).some(routeVisible)";
     const EMBED_MODAL: &str = "||!!(typeof document==='object'&&document.querySelector?.('dialog:modal')&&!r.closest?.('dialog:modal'))";
     let arrival_overlay = [pick(overlay, OVERLAY), pick(embed, EMBED_MODAL)].concat();
-    // A navigationSplit push moves focus into the detail. Adaptive columns
-    // keep focus in an interactive list while its selected detail changes.
-    let covered = if plan.route_splits.is_empty() && split::bound(plan) {
-        ",[data-route-top=false]:not([data-route-width]),[data-route-top=false]:not([data-route-width]) *"
-    } else if !plan.route_splits.is_empty() {
-        ",[data-route-top=false]:not([data-route-list]),[data-route-top=false]:not([data-route-list]) *"
-    } else if split::selected(plan) {
-        ",[data-route-top=false],[data-route-top=false] *"
+    // Adaptive columns keep focus in an interactive list while its selected detail changes.
+    let list = if !plan.route_splits.is_empty() {
+        ":not([data-route-list])"
     } else {
-        ""
+        pick(split::bound(plan), ":not([data-route-width])")
     };
+    let other = format!("[data-route-top=false]{list}");
+    let covered = pick(split, format!(",{other},{other} *"));
     crate::bindings::hooks(
         &source,
         &[
-            ("/*arrival.cover*/", covered),
+            ("/*arrival.cover*/", &covered),
             ("/*arrival.pane*/", &pane),
             ("/*arrival.overlay*/", &arrival_overlay),
             ("/*route.blur*/", &blur),

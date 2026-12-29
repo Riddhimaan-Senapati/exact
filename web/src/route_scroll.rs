@@ -496,18 +496,7 @@ pub(crate) fn scroll_session(
     // A second pass corrects the placement made in the traversal task.
     // Resetting the saved owner first would publish a second scroll event.
     let direct = single && task && !keep_rows && !document_window;
-    let node = if keep_rows {
-        format!(
-            "{{const s=windowLists.get(n),a=s?.leading;if(a!==void 0)s.heights.leading=a&&[key,...a];return {SCROLL_NODE};}}"
-        )
-    } else {
-        SCROLL_NODE.into()
-    };
-    let nodes = capture_nodes(plan, kinds, "routeScrollers()", &node, direct);
-    let scroll = format!(
-        "(fields??={{}}).scroll={{visit:routeTop()[0],window:[scrollX,scrollY],nodes:{nodes}}};"
-    );
-    let places = places(plan);
+    let places = plan.facts.route_options.page_fade || !kinds.is_empty();
     let (runtime, capture, restore, commit) = if !places {
         (
             String::new(),
@@ -516,21 +505,19 @@ pub(crate) fn scroll_session(
             "if(published&&moved&&traversing!==true/*native-pop{*/&&!target/*}else{*//*}native-pop*/)scrollTo({left:0,top:0,behavior:'instant'});",
         )
     } else {
+        let literal = !split && !retained;
+        let name = choose(literal, "routeScrollQuery", "scrollers");
+        let selector = scroll_selector(plan, kinds, literal);
+        let runtime = format!("const {name}='{selector}';{SCROLL_RUNTIME}");
+        let keyed = format!("{{const s=windowLists.get(n),a=s?.leading;if(a!==void 0)s.heights.leading=a&&[key,...a];return {SCROLL_NODE};}}");
+        let node = choose(keep_rows, &keyed, SCROLL_NODE);
+        let nodes = capture_nodes(plan, kinds, "routeScrollers()", node, direct);
+        let key = pick(keep_rows, "const key=historyEntry().key;");
+        let ready = choose(keep_rows, "routeScrollWaiting!==key", "!scrollWait()");
+        let scroll = format!("(fields??={{}}).scroll={{visit:routeTop()[0],window:[scrollX,scrollY],nodes:{nodes}}};");
         (
-            {
-                let literal = !split && !retained;
-                let name = choose(literal, "routeScrollQuery", "scrollers");
-                let selector = scroll_selector(plan, kinds, literal);
-                let runtime = format!("const {name}='{selector}';{SCROLL_RUNTIME}");
-                crate::list_window::route_restore(&runtime, keep_rows, document_window, split, task)?
-            },
-            if keep_rows {
-                format!(
-                    "let fields=focus.length?{FOCUS}:null;const key=historyEntry().key;if(/*scroll-peers{{*/movedPanes||/*}}else{{*//*}}scroll-peers*/routeScrollWaiting!==key){{{scroll}}}if(fields){SAVE}(fields);"
-                )
-            } else {
-                format!("let fields=focus.length?{FOCUS}:null;if(/*scroll-peers{{*/movedPanes||/*}}else{{*//*}}scroll-peers*/!scrollWait()){scroll}if(fields){SAVE}(fields);")
-            },
+            crate::list_window::route_restore(&runtime, keep_rows, document_window, split, task)?,
+            format!("let fields=focus.length?{FOCUS}:null;{key}if(/*scroll-peers{{*/movedPanes||/*}}else{{*//*}}scroll-peers*/{ready}){scroll}if(fields){SAVE}(fields);"),
             "routeScrollRestore(/*continuation{*/sameVisit?'same':/*}else{*//*}continuation*/true);",
             if task {
                 // A first link installs the continuation before later panes can mount.
@@ -607,10 +594,9 @@ function routeRestore(record=/*private-rows{*/entryPaths/*}else{*/current/*}priv
     let simple = !private && !shell_travel && plan.route_guards.is_empty() && back_or_select(plan);
     let plain = simple && !places;
     let source = select_template(&source, "focus-only", plain);
-    let source = select_template(&source, "recent-push", plain || simple && single);
     let source = select_template(&source, "private-rows", paths.is_some());
     let claims = crate::commands::selected(plan).claims_focus;
-    let source = select_template(&source, "focus-claim", claims);
+    let source = select_template(&source, "focus-claim", claims || split);
     let source = select_template(&source, "shell-travel", shell_travel);
     // `navigate(url)` of an embedded app is a link of the page around it.
     let opened = shell_travel || plan.facts.route_options.embedded;
@@ -623,6 +609,7 @@ function routeRestore(record=/*private-rows{*/entryPaths/*}else{*/current/*}priv
     let source = select_template(&source, "split-scroll-reader", split && places);
     let source = select_template(&source, "split-placement", carry);
     let source = select_template(&source, "split-top", split);
+    let source = select_template(&source, "recent-push", plain || simple && single);
     let (places, shown) = plan.places_of(kinds);
     let shared = shared_paths(plan, (&places, shown));
     let indexed = retained && (split || shown > 1) || shared;
