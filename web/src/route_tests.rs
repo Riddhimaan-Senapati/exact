@@ -837,3 +837,38 @@ routes nav:
     assert_eq!(one.matches("more than ten").count(), 1, "{one}");
     assert_eq!(page(4), one);
 }
+
+#[test]
+fn a_lone_retained_row_gets_its_arm_frame_without_an_extra_call() {
+    let source = r#"routes nav:
+  tab home "/"
+  tab other "/other"
+component App:
+  state visible = true
+  action flip:
+    visible = !visible
+  view:
+    main:
+      button "Toggle" press=flip
+      for name, i in ["A", "B"] key=name:
+        if visible:
+          text `${name} ${i}`
+"#;
+    let (_temp, mut request) = regressions_tests::fixture(source);
+    request.development = false;
+    std::fs::write(
+        request.app.join("app.json"),
+        r#"{"app":{"id":"dev.exact.test","name":"Test"},"web_routes":{"client_shell":true}}"#,
+    )
+    .unwrap();
+    let site = prepare(&request).unwrap();
+    let (_, script) = site
+        .files
+        .iter()
+        .find(|(name, _)| name.starts_with("assets/session."))
+        .unwrap();
+    let script = std::str::from_utf8(script).unwrap();
+    let (_, row) = script.split_once("?[kept('n").unwrap();
+    let (inputs, _) = row.split_once("],j").unwrap();
+    assert!(inputs.contains("items") && inputs.contains("indices"));
+}

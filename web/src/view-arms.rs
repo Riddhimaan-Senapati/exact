@@ -75,6 +75,25 @@ fn unused_tab(plan: &Plan, scope: &Scope, visit: RegionsId) -> bool {
         && !plan.derives.iter().any(|derive| inherited(derive.owner))
 }
 
+// A lone retained node uses its arm's parameters only at the end of the input
+// array. Pass the frame directly when no earlier input needs it.
+fn kept_arm(expr: &str, params: &str, args: &str) -> Option<String> {
+    let (node, call) = expr.strip_prefix("[kept('n")?.split_once("',k,[")?;
+    node.parse::<u32>().ok()?;
+    let (deps, callback) = call.strip_suffix(")]")?.split_once("],j")?;
+    callback.parse::<u32>().ok()?;
+    let prefix = deps.strip_suffix(params.strip_prefix(',')?)?;
+    if !prefix.is_empty() && !prefix.ends_with(',')
+        || prefix.contains("items")
+        || prefix.contains("indices")
+        || prefix.contains(['(', ')', '"', '\''])
+    {
+        return None;
+    }
+    let args = args.strip_prefix(',')?;
+    Some(format!("[kept('n{node}',k,[{prefix}{args}],j{callback})]"))
+}
+
 #[allow(clippy::too_many_arguments, reason = "Grouping adds a one-use type.")]
 pub(super) fn emit(
     plan: &Plan,
@@ -90,6 +109,10 @@ pub(super) fn emit(
     lazy: Option<crate::list_window::Window>,
 ) -> Result<String, String> {
     let joined = scope.uses_route_frames(plan);
+    // Keep a route selector's named arm even in a whole document, where
+    // the publisher does not collect route targets.
+    let direct =
+        joined && !census.development && !crate::regions::RouteTargets::candidate(plan, id);
     // Shared route modules and whole documents must agree on every sibling ID.
     let compact = !census.development && plan.router.is_none();
     let env = environment(plan, scope);
@@ -108,6 +131,11 @@ pub(super) fn emit(
         };
         if compact && expr == "[]" {
             return expr.clone();
+        }
+        if direct {
+            if let Some(row) = kept_arm(expr, &params, args) {
+                return row;
+            }
         }
         let names = environment(plan, arm);
         let mut params = vec!["k".to_owned()];
