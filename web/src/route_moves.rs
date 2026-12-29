@@ -1,5 +1,5 @@
 use crate::plan::Plan;
-use exact_plan::{Opcode, Stdlib};
+use exact_plan::{Opcode, Stdlib, bytecode::Instruction};
 
 fn shortens(f: Stdlib) -> bool {
     use Stdlib::{Back, Go, Open, Reset, Select};
@@ -16,6 +16,10 @@ pub(super) fn statement(op: Opcode) -> bool {
         op,
         StoreSlot | Command | CallActionProp | Send | Refresh | MoreResource | RetryResource
     )
+}
+
+fn called(op: &Instruction) -> Option<Stdlib> {
+    (op.op == Opcode::Call).then(|| Stdlib::from_wire(op.args[0] as u8))?
 }
 
 #[derive(Default)]
@@ -40,32 +44,27 @@ pub(crate) fn declared<'a>(plan: &'a Plan) -> &'a Operations {
             let instructions = exact_plan::bytecode::instructions(plan.code(code))
                 .flatten()
                 .collect::<Vec<_>>();
-            let calls = instructions.iter().filter(|op| op.op == Opcode::Call);
-            let mut moves = false;
-            for f in calls.filter_map(|op| Stdlib::from_wire(op.args[0] as u8)) {
-                moves |= moves_router(f);
+            let stores =
+                |op: &Instruction| op.op == Opcode::StoreSlot && Some(op.args[0]) == router;
+            for (i, op) in instructions.iter().enumerate() {
+                let Some(f) = called(op) else { continue };
+                // Only a result written at once is sure to become live.
+                ops.capture_on_write |=
+                    moves_router(f) && !instructions.get(i + 1).is_some_and(stores);
                 ops.back |= f == Stdlib::Back;
                 ops.replace |= f == Stdlib::Replace;
                 ops.select |= f == Stdlib::Select;
                 ops.reset |= f == Stdlib::Reset;
                 ops.shorten |= shortens(f);
             }
-            if let Some(router) = router.filter(|router| {
-                instructions
-                    .iter()
-                    .any(|op| op.op == Opcode::StoreSlot && op.args[0] == *router)
-            }) {
+            if let Some(router) = router.filter(|_| instructions.iter().any(stores)) {
                 ops.store = true;
                 ops.shorten |=
                     !ops.shorten && stores_live(plan, &instructions, router, false).is_none();
                 ops.saved |= !ops.saved && stores_live(plan, &instructions, router, true).is_none();
-            } else {
-                ops.capture_on_write |= moves;
             }
         });
-        // Reads and indirect writes can compute routers that never become live.
-        ops.capture_on_write =
-            ops.store && !plan.facts.tx_split && (ops.capture_on_write || ops.saved);
+        ops.capture_on_write = !plan.facts.tx_split && (ops.capture_on_write || ops.saved);
         ops
     })
 }
@@ -115,7 +114,7 @@ fn merge_router_operands(values: &mut [RouterOperand], other: &[RouterOperand]) 
 #[rustfmt::skip]
 pub(super) fn stores_live(
     plan: &Plan,
-    code: &[exact_plan::bytecode::Instruction],
+    code: &[Instruction],
     router: u64,
     allow_shrinking: bool,
 ) -> Option<()> {

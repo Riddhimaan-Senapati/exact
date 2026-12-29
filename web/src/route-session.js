@@ -29,10 +29,10 @@ function routeOpener(node,event){
 function routeMove(op,live,raw,d,arrival){
   /*project-router{*/return routeNext(op,live,raw,d,arrival,true);
 }
-function routeStore(next){
+/*router-store{*/function routeStore(next){
   if(next!==nav)routeCapture();
   return next;
-}
+}/*}else{*//*}router-store*/
 function routeNext(op,live,raw,d,arrival,capture){
   /*}else{*//*}project-router*/
   /*guard-reset{*/if(op!=='preview'){/*}else{*//*}guard-reset*/
