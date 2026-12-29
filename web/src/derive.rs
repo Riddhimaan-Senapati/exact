@@ -171,6 +171,7 @@ pub(crate) fn binding_inputs(
     scope: &Scope,
 ) -> Result<BindingInputs, String> {
     let mut inputs = BTreeSet::new();
+    let mut fallbacks = Vec::new();
     let conditional = instructions(plan.code(code))
         .any(|i| i.is_ok_and(|i| matches!(i.op, Opcode::JumpIfFalse | Opcode::JumpIfNone)));
     let rows = scope.pending_derives.is_some() && scope.frame_region(0).is_some();
@@ -198,8 +199,7 @@ pub(crate) fn binding_inputs(
             if let Some(resource) = row_fallback(plan, &ops) {
                 let depth = ops[0].args[0] + u64::from(offset);
                 let item = scope.item(plan, depth).ok_or("derive item")?;
-                inputs.insert(format!("{item}===null&&{resource}"));
-                inputs.insert(item);
+                fallbacks.push((item, resource));
                 continue;
             }
         }
@@ -268,6 +268,13 @@ pub(crate) fn binding_inputs(
             let collection = direct && matches!(i.op, Opcode::LoadSlot | Opcode::LoadDerive);
             inputs.insert(projected(&ops[at + 1..], value, collection));
         }
+    }
+    // A separate read may already include the whole resource in the key.
+    for (item, resource) in fallbacks {
+        if !inputs.contains(&resource) {
+            inputs.insert(format!("{item}===null&&{resource}"));
+        }
+        inputs.insert(item);
     }
     // A direct reader outside a cached derive needs the whole frame.
     if lexical && !scope.flat {

@@ -856,7 +856,9 @@ component App:
       for card, i in cards key=i:
         let chosen = card ?? fallback
         let label = i == 0 ? chosen.title : "Other"
+        let pair = i == 0 ? [chosen, latest] : [latest]
         text label
+        text (first(pair)?.title ?? "")
 "#,
     )
     .unwrap();
@@ -864,6 +866,7 @@ component App:
     plan.facts.derive_cache.set(true);
     plan.facts.joined.set(true).unwrap();
     define(&plan, 2).unwrap();
+    define(&plan, 3).unwrap();
     let label = &plan.derives[2];
     let mut scope = Scope::at_arm(&plan, label.owner);
     scope.flat = true;
@@ -874,12 +877,18 @@ let reads = 0, title = "B";
 const resources = [{{get value(){{reads++;return [title]}}}}];
 const row = ["A"], read = value => {{
     const items = [value,0], k = "row";
-    return derived(3,k,[{inputs}],()=>d2(k,items));
+    return derived(4,k,[{inputs}],()=>d2(k,items));
 }};
 if(read(row)!=="A" || reads) throw Error("read of an unused fallback");
 if(read(null)!=="B") throw Error("missing fallback");
 title = "C";
 if(read(null)!=="C" || read(row)!=="A") throw Error("stale label");
+const pair = () => d3("row", [null, 0]);
+pair();
+reads = 0;
+if(pair()[1][0]!=="C" || reads!==1) throw Error("redundant read: "+reads);
+title = "D";
+if(pair()[0][0]!=="D") throw Error("stale pair");
 "#,
         prelude(&plan),
         runtime(false, false, false),
