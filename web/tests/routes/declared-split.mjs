@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtempSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { suiteBrowser } from '../../../tools/browser/launch.mjs';
@@ -44,8 +45,7 @@ export function declaredSplitTests({ test, afterAll }) {
   }
 
   async function publish(variant) {
-    if (variant) await fixtures();
-    else root = await mkdtemp(join(tmpdir(), 'exact-split-'));
+    root ??= mkdtempSync(join(tmpdir(), 'exact-split-'));
     const args = variant ? ['declared_split_regression_publication', '--', '--ignored'] : ['declared_split_has_separate_top_markup'];
     const child = Bun.spawn(['cargo', 'test', '-q', '-p', 'exact-web-routes-check', ...args], {
       env: { ...process.env, EXACT_DECLARED_SPLIT_SITE: root, EXACT_DECLARED_SPLIT_VARIANT: variant },
@@ -77,8 +77,8 @@ export function declaredSplitTests({ test, afterAll }) {
     }));
   }
 
-  async function withPage(engine, width, check) {
-    await fixtures();
+  async function withPage(engine, width, check, variant = '') {
+    await fixtures(variant);
     const browser = await suiteBrowser(engine);
     try {
       const page = await browser.newPage({ viewport: { width, height: 760 } });
@@ -91,11 +91,9 @@ export function declaredSplitTests({ test, afterAll }) {
   function regressionTest(variant, width, title, check, browsers = ['chromium']) {
     for (const engine of browsers) for (const profile of profiles) {
       const suffix = engine === 'chromium' ? profile : engine + '/' + profile;
-      test(`declared split ${title}/${suffix}`, async () => {
-        await fixtures(variant);
-        const {url} = servers.get(variant + profile);
-        await withPage(engine, width, (page, errors) => check(page, url, errors, engine));
-      }, 45_000);
+      test(`declared split ${title}/${suffix}`, () =>
+        withPage(engine, width, (page, errors) =>
+          check(page, servers.get(variant + profile).url, errors, engine), variant), 45_000);
     }
   }
 
@@ -623,7 +621,7 @@ export function declaredSplitTests({ test, afterAll }) {
     const server = serve('same-visit', join(root, 'shared-root', 'release'), source =>
       once(source, 'function patch(parent,rows){', `function patch(parent,rows){
         for(const {attrs} of rows)if(attrs['data-exact-visit']!==undefined)attrs['data-exact-visit']=0;`));
-    await assert.rejects(() => withPage('chromium', 900, page => sharedRoot(page, server.url)),
+    await assert.rejects(() => withPage('chromium', 900, page => sharedRoot(page, server.url), 'shared-root'),
       error => error.code === 'ERR_ASSERTION' && error.message.startsWith('only the selected tab has a separator'));
   }, 45_000);
 
