@@ -223,6 +223,8 @@ component App
     nav = push(nav, path("item", `${flag}`))
   action openNested
     nav = push(nav, path("item", encodeRouteSegment(`${n}`)))
+  action openChoice(seg: string)
+    nav = push(nav, "/items/" + (flag ? "first" : encodeRouteSegment(seg)))
   view
     main
       button press=openNum
@@ -231,6 +233,8 @@ component App
         text "Bool"
       button press=openNested
         text "Nested"
+      button press=openChoice("test")
+        text "Choice"
 "#;
     let compiled = contract::compile(source).unwrap();
     let plan = Plan::new(&compiled);
@@ -255,6 +259,11 @@ component App
         open_nested.contains("urlEncode("),
         "a second EncodeRouteSegment must use the general encoder, not reuse number_text: {open_nested}"
     );
+
+    assert!(open_nested.contains("$concat(") && !open_nested.contains("$checkedText("));
+    // A branch ends between the encoder and the append.
+    let choice = crate::expr::lower(&plan, plan.actions[3].body, &scope).unwrap();
+    assert!(choice.contains("$checkedText("));
 
     // Compare against the runner on every numeric case (including 1e21) for both single
     // and nested `encodeRouteSegment`, plus booleans.

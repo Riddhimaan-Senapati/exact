@@ -875,6 +875,23 @@ pub(super) fn lower_ops(
                         .flatten();
                     let short_encode = id == Stdlib::EncodeRouteSegment as u32
                         && stack.last().is_some_and(|a| a.number_text || a.bool_text);
+                    // Appending can only increase the encoded byte count. Use the
+                    // append's check when it runs here, before any other work.
+                    let appended = id == Stdlib::EncodeRouteSegment as u32
+                        && ordered
+                        && !short_encode
+                        && !scope.string_choices
+                        && ops.get(at + 1).is_some_and(|next| {
+                            next.op == Opcode::Concat
+                                && !joins.last().is_some_and(|j| j.end == next.pc)
+                                && !callbacks.last().is_some_and(|c| c.0 == next.pc)
+                        })
+                        && !ops.get(at + 2).is_some_and(|i| i.op == Opcode::StoreSlot)
+                        && stack.iter().rev().nth(1).is_some_and(|prefix| {
+                            prefix.value.is_some()
+                                || prefix.js.bytes().all(|b| b.is_ascii_alphanumeric())
+                        });
+                    let ordered = ordered && !appended;
                     let mut printed = Entry {
                         forwards,
                         ..call(plan, &mut stack, id, traps, ordered, budget, known.as_ref())?
