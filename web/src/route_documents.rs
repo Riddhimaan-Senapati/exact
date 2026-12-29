@@ -611,7 +611,7 @@ pub(crate) fn project(
                     &page.request_head.html,
                     &page.ground.script,
                     &page.shape_data,
-                    page.edit_activation.as_deref().unwrap_or(&page.activation),
+                    page.edit_activation.as_deref().unwrap_or(page.activation.as_str()),
                 ],
                 out.tabs_by_document.get(file).copied(),
             );
@@ -652,7 +652,7 @@ pub(crate) fn project(
         // Group the finished scripts. Control hooks and launch code can differ by route.
         if census.defer_activation() {
             development_scripts
-                .entry(std::mem::take(&mut page.activation))
+                .entry(std::sync::Arc::unwrap_or_clone(std::mem::take(&mut page.activation)))
                 .or_default()
                 .push(file);
         }
@@ -664,17 +664,15 @@ pub(crate) fn project(
         if share_url_reader && !page.activation.is_empty() {
             if last_reader
                 .as_ref()
-                .is_none_or(|(js, _)| js != &page.activation)
+                .is_none_or(|(js, _)| js.as_str() != page.activation.as_str())
             {
                 last_reader = output::session_asset(&page.activation).map(|(path, tag, script)| {
                     out.files.entry(path).or_insert_with(|| script.to_vec());
-                    (page.activation.clone(), tag)
+                    (page.activation.as_str().to_owned(), tag)
                 });
             }
             if let Some((_, tag)) = &last_reader {
-                page.html.truncate(page.html.len() - page.activation.len());
-                page.html.push_str(tag);
-                page.activation.clone_from(tag);
+                page.activation = tag.clone().into();
             }
         }
         page.boot.widget_press = out.tabs_by_document.get(file).is_some_and(|s| s.press);
@@ -682,7 +680,9 @@ pub(crate) fn project(
             embed_build::bundle_module(plan, &page, &root_css, embed, census.app_id.as_deref())
                 .map_err(projection::unsupported)?
         } else if let Some(root) = &options.fragment {
-            embed_build::fragment_document(root, scheme, &layout_css, &page.html)
+            let mut frag_html = std::mem::take(&mut page.html);
+            frag_html.push_str(&page.activation);
+            embed_build::fragment_document(root, scheme, &layout_css, &frag_html)
         } else {
             if page.boot.split.is_some() || page.boot.cold {
                 page.boot.cold &= viewport.is_empty();

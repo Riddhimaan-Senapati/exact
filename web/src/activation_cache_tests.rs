@@ -352,3 +352,15 @@ fn a_failed_script_wakes_the_waiting_workers() {
         assert_eq!(waited.recv_timeout(limit), Ok(true), "panics: {panics}");
     }
 }
+
+
+#[test]
+fn activation_cache_releases_entries_after_projection() {
+    let source = guide(16);
+    let (uncached, _) = publish(&source, false, 2, false);
+    let (cached, census) = publish(&source, false, 2, true);
+    assert_eq!(cached.files, uncached.files);
+    let cache = census.activation_cache.as_ref().unwrap().lock();
+    assert_eq!(cache.entries.len(), 0, "activation cache payloads must be released after projection");
+    assert!(cache.hits >= 15, "expected >=15 hits, got {}", cache.hits);
+}
