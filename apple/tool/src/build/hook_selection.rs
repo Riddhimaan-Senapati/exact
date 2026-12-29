@@ -266,6 +266,7 @@ impl SwiftHooks {
         app: &str,
         options: Options,
         is_resident: bool,
+        sources: &mut Vec<PathBuf>,
     ) -> bool {
         let Options {
             simulator,
@@ -273,6 +274,9 @@ impl SwiftHooks {
             ..
         } = options;
         self.appearance_acceptance = (development || simulator) && app == "apple-appearance";
+        if self.appearance_acceptance {
+            sources.group("tool/tests/appearance", &["Checks", "WindowPaint"]);
+        }
         let accessibility_fixture = matches!(
             app,
             "product-tabs"
@@ -295,6 +299,10 @@ impl SwiftHooks {
                 "apple-list-captured-inputs" | "apple-image-captured-inputs"
             )
             && !is_resident;
+        sources.swift(
+            self.captured_input_acceptance,
+            "tool/tests/list/CapturedChecks",
+        );
         self.list_acceptance = (app == "apple-list-captured-inputs"
             || (development || simulator) && matches!(app, "apple-list" | "apple-list-loopback"))
             && !is_resident;
@@ -312,7 +320,22 @@ impl SwiftHooks {
         self.native_callback_acceptance =
             simulator && (app == "native-callbacks" || app.starts_with("native-callbacks-"));
         self.tabs_acceptance = development && app == "apple-tabs";
+        sources.swift(self.tabs_acceptance, "tool/tests/navigation/Tabs");
+        if self.navigation_acceptance {
+            sources.group(
+                "tool/tests/navigation",
+                &[
+                    "Checks",
+                    "HeaderChecks",
+                    "LateScroll",
+                    "ModalRaceSupport",
+                    "NativeCard",
+                ],
+            );
+            sources.swift(development, "tool/tests/navigation/SheetPicker");
+        }
         self.alerts_acceptance = (development || simulator) && app == "apple-alerts";
+        sources.swift(self.alerts_acceptance, "tool/tests/alerts/Checks");
         accessibility_fixture
     }
 }

@@ -2,33 +2,17 @@ use crate::selection;
 use crate::{artifact, ledger, root, run, run_swift, sdk_tool, strings, Failure, Result};
 use exact_op::Outcome;
 use exact_plan::EventKind;
-use prebuilt::ResidentKind;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
 };
-use swift_hooks::swift;
 
 pub fn prebuild(simulator: bool) -> Result<()> {
     prepare_catalogue(simulator).map(drop)
 }
 
-pub(crate) use catalogue::prepare as prepare_catalogue;
-pub use catalogue::{prepare_host as prebuild_host, HostInputs};
-pub use exact_apple_stamp::plist::xml_escape;
-pub use exact_module_schema::codegen::pascal_slug;
-pub use session_archive::prebuild_ibex_carrier;
-#[cfg(test)]
-mod tier2_plan_check;
-#[cfg(test)]
-pub(crate) use tier2_plan_check::core_product_tier2_plan_check;
-
-#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
-pub(crate) use catalogue::device_cargo;
-#[cfg(target_os = "macos")]
-pub use catalogue::inputs::build_environment;
 pub fn prebuild_resident() -> Result<()> {
     prebuilt::prepare(|_| Ok(())).map(|_| ())
 }
@@ -312,7 +296,7 @@ fn build_at(
         hooks.image_events = image_events;
         stage_file_reads(&bundle, &plan, &map, None).map_err(Failure::check)?;
         hooks.select_plan_readers(&plan, &own, simulator_checks);
-        let accessibility_fixture = hooks.select_fixtures(app, options, is_resident);
+        let accessibility_fixture = hooks.select_fixtures(app, options, is_resident, &mut sources);
         hooks.sdui = selection::sdui(&plan);
         own.config.select_controls(&hooks);
         own.config.bound_path = plan
@@ -329,11 +313,6 @@ fn build_at(
         sources.swift(hooks.visual_effects, "swift/NativeAppearance");
         sources.swift(hooks.snap, "swift/Snap");
         sources.swift(hooks.snap, "swift/SnapRests");
-        sources.swift(hooks.appearance_acceptance, "tool/tests/appearance/Checks");
-        sources.swift(
-            hooks.appearance_acceptance,
-            "tool/tests/appearance/WindowPaint",
-        );
         flags.landmarks |= selection::landmarks(&plan);
         let scheme = exact_core_link::plan_uses_set_scheme(&plan);
         flags.scene_admission = embedded
@@ -390,20 +369,6 @@ fn build_at(
         sources.swift(own.config.uikit.leading_titles, "swift/LeadingTitle");
         let clear_bars = flags.nav_chrome && (reloadable || selection::clear_bars(&plan));
         sources.swift(clear_bars, "scroll-edge/ClearBar");
-        sources.swift(hooks.tabs_acceptance, "tool/tests/navigation/Tabs");
-        if hooks.navigation_acceptance {
-            sources.group(
-                "tool/tests/navigation",
-                &[
-                    "Checks",
-                    "HeaderChecks",
-                    "LateScroll",
-                    "ModalRaceSupport",
-                    "NativeCard",
-                ],
-            );
-            sources.swift(development, "tool/tests/navigation/SheetPicker");
-        }
         let account_images = origin.as_ref().is_some_and(|o| o.account_images);
         let account = origin.as_ref().is_some_and(|o| o.account.is_some());
         let companion =
@@ -558,7 +523,6 @@ fn build_at(
         sources.swift(hooks.alerts, "swift/AlertUpdate");
         hooks.dialog_access_fixture =
             hooks.alerts && simulator_checks && products::is_dialog_fixture(source);
-        sources.swift(hooks.alerts_acceptance, "tool/tests/alerts/Checks");
         let paragraphs = enabled(selection::inline_paragraphs);
         typography |= paragraphs
             || selection::typography(&plan)
@@ -928,10 +892,6 @@ fn build_at(
             dialogs.prefix = origin_prefix.unwrap_or(dialogs.prefix);
             dialogs.emit(&mut create, &mut header, &mut registry, is_resident);
         }
-        sources.swift(
-            hooks.captured_input_acceptance,
-            "tool/tests/list/CapturedChecks",
-        );
         if hooks.list_acceptance {
             sources.push(root().join("apple/tool/tests/list/ListChecks.swift"));
             fs::write(bundle.join("fixtures.json"), list_fixtures(app_dir)?)
@@ -1477,20 +1437,3 @@ import ExactVectors
     }
     Ok(result)
 }
-
-#[path = "../../transport/build.rs"]
-mod transport;
-pub use transport::{byte_specimens, carrier_bindings};
-
-#[cfg(test)]
-#[path = "launch_link_tests.rs"]
-mod launch_link_tests;
-
-#[cfg(test)]
-mod origin_tests;
-
-#[cfg(test)]
-mod origin_product_tests;
-
-#[cfg(test)]
-mod prebuilt_reader_tests;
