@@ -38,6 +38,7 @@ fn seeded_option_matches_read_each_subject_once() {
         r#"fn part(s: string) -> string = match s.split("/").at(0) { case some(x) => x, case none => "missing" }
 component App:
   state raw = "a/b"
+  state phase = "idle"
   derive chain = part(part(part(part(part(raw)))))
   derive nested = match raw.split("/").at(1) {
     case some(x) => match x.split(":").at(1) { case some(y) => x + y + y, case none => x },
@@ -48,11 +49,16 @@ component App:
     case none => "missing"
   }
   action pick:
+    phase = "before"
     match raw.split("/").at(1):
       some(x):
-        raw = x
+        if x == "b":
+          raw = "short"
+        else:
+          raw = x
       none:
         raw = "missing"
+    phase = "after"
   view:
     button press=pick:
       text (chain + nested + label)
@@ -78,7 +84,7 @@ const at = Array.prototype.at;
 Array.prototype.at = function(i) {{ reads++; return at.call(this, i); }};
 for (const [s0, first, rest, count, label, picked] of [
     ["", "", "missing", 1, "missing", "missing"],
-    ["a/b", "a", "b", 2, "short", "b"],
+    ["a/b", "a", "b", 2, "short", "short"],
     ["a/b:c", "a", "b:ccc", 2, "long", "b:c"]
 ]) {{
     reads = 0;
@@ -87,11 +93,12 @@ for (const [s0, first, rest, count, label, picked] of [
     if ({nested} !== rest || reads !== count) throw Error("nested " + s0);
     reads = 0;
     if ({label} !== label || reads !== 1) throw Error("label " + s0);
-    let result;
-    const write = (slot, value) => result = value;
+    const writes = [];
+    const write = (slot, value) => writes.push([slot, value]);
     reads = 0;
     {action}
-    if (result !== picked || reads !== 1) throw Error("pick " + s0);
+    const expected = [[1, "before"], [0, picked], [1, "after"]];
+    if (JSON.stringify(writes) !== JSON.stringify(expected) || reads !== 1) throw Error("pick " + s0);
 }}"#
     );
     crate::tests::run_js(&probe);

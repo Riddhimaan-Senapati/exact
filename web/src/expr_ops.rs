@@ -1,4 +1,5 @@
 use super::*;
+use std::fmt::Write;
 
 /// The operand stack or the local bindings. Both arms of a branch share the
 /// prefix that neither has popped or overwritten, so a branch copies only the
@@ -103,6 +104,7 @@ pub(super) fn lower_ops(
     let mut send_key = None;
     let mut choices: Vec<(Entry, usize, usize)> = vec![];
     let mut statements = String::new();
+    let mut branch_head = String::new();
     let mut callback_reads = std::collections::BTreeSet::new();
     let mut projected_record = false;
     struct Join {
@@ -111,7 +113,7 @@ pub(super) fn lower_ops(
         test: Entry,
         value: Option<Entry>,
         statements: String,
-        prefix: usize,
+        first: std::ops::Range<usize>,
         base: usize,
     }
     let mut joins: Vec<Join> = vec![];
@@ -141,7 +143,7 @@ pub(super) fn lower_ops(
     let straight_stores = defer_writes && !ops.iter().any(|i| fns::target(i.op));
     let mut deferred_stores: Vec<String> = Vec::new();
     let materialize = |name: String, value: &mut Entry, out: &mut String| {
-        out.push_str(&format!("var {name}={};", value.js));
+        write!(out, "var {name}={};", value.js).unwrap();
         value.js = name;
     };
     let prove_id_text = scope.proof_kind == Some(analysis::ProofKind::IdText)
@@ -161,9 +163,8 @@ pub(super) fn lower_ops(
                     let base = join.base;
                     let test = join.test;
                     let condition = test.condition();
-                    let mut no_statements = statements.split_off(join.prefix);
                     let mut yes_statements = join.statements;
-                    let pure = yes_statements.is_empty() && no_statements.is_empty();
+                    let pure = yes_statements.is_empty() && statements.len() == join.first.start;
                     let staged = ordered && !pure;
                     let (local_start, prior_locals) = locals.join()?;
                     let (stack_start, prior_stack) = stack.join()?;
@@ -172,8 +173,7 @@ pub(super) fn lower_ops(
                         ("b", &mut stack.values[..base], prior_stack, stack_start),
                     ] {
                         let name = || format!("{prefix}{}_", i.pc);
-                        let arms =
-                            staged.then(|| (&mut yes_statements, &mut no_statements, name()));
+                        let arms = staged.then(|| (&mut yes_statements, &mut statements, name()));
                         merge_entries(values, saved, start, &condition, arms, scope)?;
                     }
                     let statement_branch = join.value.is_none();
@@ -182,20 +182,22 @@ pub(super) fn lower_ops(
                             reject_if(stack.len() != base + 1, "resource branch result shape")?;
                             let mut no = pop(&mut stack)?;
                             let arms = yes_statements.len()
-                                + no_statements.len()
+                                + (statements.len() - join.first.start)
                                 + condition.printed_len();
                             scope.spend(arms + yes.js.len() + no.js.len())?;
                             let js = if staged {
                                 let name = format!("b{}", i.pc);
                                 materialize(name.clone(), &mut yes, &mut yes_statements);
-                                materialize(name.clone(), &mut no, &mut no_statements);
+                                materialize(name.clone(), &mut no, &mut statements);
                                 name
                             } else if pure {
                                 condition.select(&yes.js, &no.js)
                             } else {
                                 let yes = format!("{yes_statements}return {};", yes.js);
-                                let no = format!("{no_statements}return {};", no.js);
-                                format!("(()=>{{{}}})()", condition.branch(&yes, &no))
+                                let mut body = statements.split_off(join.first.start);
+                                write!(body, "return {};", no.js).unwrap();
+                                condition.branch(&mut body, 0..0, &yes, &mut branch_head);
+                                format!("(()=>{{{body}}})()")
                             };
                             let mut result = entry(js, yes.scalar && no.scalar);
                             result.style_type = yes.join_type(&no);
@@ -232,7 +234,12 @@ pub(super) fn lower_ops(
                         None => return Err("resource statement branch leaves a value".into()),
                     }
                     if staged || statement_branch {
-                        statements.push_str(&condition.branch(&yes_statements, &no_statements));
+                        condition.branch(
+                            &mut statements,
+                            join.first,
+                            &yes_statements,
+                            &mut branch_head,
+                        );
                     }
                 } else if callbacks.last().is_some_and(|c| c.0 == i.pc) {
                     let (_, caller, call, start, filter) = callbacks.pop().unwrap();
@@ -393,7 +400,13 @@ pub(super) fn lower_ops(
                         Some(1) => Some(pop(&mut stack)?),
                         _ => return Err("resource branch stack shape".into()),
                     };
-                    let yes_statements = statements.split_off(prefix);
+                    // Keep both arms in order when their effects are staged.
+                    // Other actions test the second arm for its own effects.
+                    let yes_statements = if ordered && transactional {
+                        String::new()
+                    } else {
+                        statements.split_off(prefix)
+                    };
                     locals.switch()?;
                     stack.switch()?;
                     joins.push(Join {
@@ -402,7 +415,7 @@ pub(super) fn lower_ops(
                         test: condition,
                         value: yes,
                         statements: yes_statements,
-                        prefix,
+                        first: prefix..statements.len(),
                         base,
                     });
                     None

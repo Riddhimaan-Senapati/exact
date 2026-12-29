@@ -90,12 +90,26 @@ impl Condition {
         }
     }
 
-    pub(super) fn branch(&self, yes: &str, no: &str) -> String {
-        let body = format!("if({}){{{yes}}}else{{{no}}}", self.js);
-        match &self.subject {
-            Some(s) => format!("{{const {}={};{body}}}", s.name, s.argument),
-            None => body,
+    /// The second arm stays in the output. Insert the test, the first arm
+    /// and any assignments it gained at the join, then close the branch.
+    pub(super) fn branch(
+        &self,
+        out: &mut String,
+        first: std::ops::Range<usize>,
+        tail: &str,
+        open: &mut String,
+    ) {
+        use std::fmt::Write;
+        open.clear();
+        if let Some(s) = &self.subject {
+            write!(open, "{{const {}={};", s.name, s.argument).unwrap();
         }
+        write!(open, "if({}){{", self.js).unwrap();
+        open.push_str(&out[first.clone()]);
+        open.push_str(tail);
+        open.push_str("}else{");
+        out.replace_range(first, open);
+        out.push_str(if self.subject.is_some() { "}}" } else { "}" });
     }
 }
 
