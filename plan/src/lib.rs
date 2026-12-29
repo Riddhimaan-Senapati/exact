@@ -275,6 +275,11 @@ pub mod generated {
                 bodies[first] = i;
             } else if first < bodies.len() && jumps[bodies[first]].1 < target {
                 let later = &bodies[first..];
+                // The last body ends furthest. A jump that reaches that
+                // end cannot enter any of the remaining bodies.
+                if target >= jumps[bodies[bodies.len() - 1]].0 {
+                    continue;
+                }
                 let j = later.partition_point(|&b| jumps[b].0 <= target);
                 if let Some(&b) = later.get(j) {
                     let start = jumps[b].1;
