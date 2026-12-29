@@ -218,15 +218,19 @@ component Parking:
   derive padX = clampNum(round(snapshot_viewport.width * 0.07), 16, 26)
   derive innerW = clampNum(snapshot_viewport.width - padX * 2, 220, 296)
   derive ringSize = clampNum(round(snapshot_viewport.height * 0.38), 42, 52)
-  derive ringR = ringSize * 24 / 56
   derive totalSec = 93 - step
   derive mins = floor(totalSec / 60)
   derive secs = totalSec - mins * 60
   derive timeLabel = `${mins}:${twoDigits(secs)}`
-  // The remaining time spans 64–93 seconds of a three-minute meter.
-  // Its moving end stays in the lower half of the ring.
+  // The countdown crosses the bottom of the ring at 90 seconds.
+  // The diagonal of this box goes from the centre to the time on the dial.
   derive half = ringSize / 2
-  derive endX = half - ringR * sin(totalSec * 6.2831853 / 180)
+  derive angle = (90 - totalSec) * 3.14159265 / 90
+  derive dx = sin(angle)
+  derive dy = cos(angle)
+  derive reach = half / max(max(dx, -dx), dy)
+  derive edgeW = max(dx, -dx) * reach
+  derive edgeH = dy * reach
   view:
     column width=snapshot_viewport.width height=snapshot_viewport.height background-color="card.black" align-items="center" justify-content="center":
       row width=innerW justify-content="space-between" align-items="center":
@@ -234,9 +238,23 @@ component Parking:
           view width=half
             height=half
             background-image="linear-gradient(to bottom, #9bf2ec, #69d3cc)"
-          view width=endX
-            height=(ringSize - half)
+          view width=(totalSec > 90 ? half + edgeW : half - edgeW / 2)
+            height=edgeH
             background-image="linear-gradient(to bottom, #69d3cc, #3f8d8a)"
+          if totalSec > 90:
+            view position="absolute"
+              left=half
+              top=half
+              width=edgeW
+              height=edgeH
+              background-image="linear-gradient(to top right, #24393c00 49%, #24393c 51%)"
+          if totalSec < 90:
+            view position="absolute"
+              left=(half - edgeW)
+              top=half
+              width=edgeW
+              height=edgeH
+              background-image="linear-gradient(to bottom right, #24393c00 49%, #24393c 51%)"
           image "assets/meter-ring.png" position="absolute"
             left=0
             top=0
@@ -255,6 +273,10 @@ component Parking:
             color="parking.time"
             font-variant-numeric="tabular-nums"
             line-clamp=1
+
+// The first two strokes taper underneath the car on tight turns.
+fn trailWidth(brush: number, i: number) -> number:
+  brush * (i == 0 ? 0.55 : i == 1 ? 0.8 : 1)
 
 component Circuit:
   props:
@@ -279,10 +301,10 @@ component Circuit:
             // The artwork defines both edges. Colour the road behind the car.
             for i in range(30) key=i:
               view position="absolute"
-                left=(trackPointX(angle - (i + 1) * 0.1, trackW) - brush / 2)
-                top=(trackPointY(angle - (i + 1) * 0.1, trackH) - brush / 2)
-                width=brush
-                height=brush
+                left=(trackPointX(angle - (i + 1) * 0.1, trackW) - trailWidth(brush, i) / 2)
+                top=(trackPointY(angle - (i + 1) * 0.1, trackH) - trailWidth(brush, i) / 2)
+                width=trailWidth(brush, i)
+                height=trailWidth(brush, i)
                 border-radius=999
                 background-color=(i < 8 ? "circuit.lead" : i < 24 ? "circuit.trail" : "circuit.shadow")
             image "assets/circuit.png" position="absolute"
