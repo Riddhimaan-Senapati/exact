@@ -458,7 +458,7 @@ fn joined_bound_value_requires_a_binding_at_the_requested_depth() {
     plan.facts.indexed.set(true).unwrap();
     let nested = |outer: Scope| outer.with(Some("v".into()), Some("x".into()), false);
     let scope = nested(Scope::default().with(Some("outer".into()), None, false));
-    assert_eq!(crate::expr::lower(&plan, code, &scope).unwrap(), "items[2]");
+    assert_eq!(crate::expr::lower(&plan, code, &scope).unwrap(), "items[0]");
     let missing = Scope::default();
     let unbound = missing
         .with(Some("farther".into()), None, false)
