@@ -535,6 +535,7 @@ fn lower_expanded<'a>(
         })
         .map(|_| options.clone());
     let mut cx = LowerCx::from_options(options);
+    cx.prune_decided_arms = excluded || cx.target_platform.is_some();
     if let Some(previous) = reuse {
         cx.style_cache.replace(previous.styles);
     }

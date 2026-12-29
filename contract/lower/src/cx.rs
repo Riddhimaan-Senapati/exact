@@ -68,6 +68,9 @@ pub struct LowerOptions {
     /// Components to expand inside a `canvas` or a `button`, which takes the platform's look from
     /// a button in them. Lowering adds to it when it compiles a page again.
     pub in_box: std::collections::BTreeSet<String>,
+    /// Optional concrete target platform (`"web"`, `"ios"`, `"macos"`, `"android"`) for
+    /// compile-time platform constant folding and dead-branch elimination.
+    pub target_platform: Option<String>,
 }
 
 /// Lowering outputs requested by design tools and live previews.
@@ -237,6 +240,11 @@ pub(crate) struct LowerCx {
     pub apart: std::collections::BTreeSet<String>,
     /// [`LowerOptions::in_box`]. Lowering stops when it finds another.
     pub in_box: std::collections::BTreeSet<String>,
+    /// Concrete target platform (`"web"`, `"ios"`, `"macos"`, `"android"`) when known.
+    pub target_platform: Option<String>,
+    /// Whether constant-decided `if` arms may be pruned during lowering (set when expansion
+    /// has `decided_arms`/`folded_arms` or a concrete `target_platform` is active).
+    pub prune_decided_arms: bool,
 }
 
 impl LowerCx {
@@ -258,6 +266,7 @@ impl LowerCx {
             design_scan: options.offered_design_scan,
             capture_framing_census: options.capture_framing_census,
             in_box: options.in_box,
+            target_platform: options.target_platform,
             ..Self::default()
         }
     }
