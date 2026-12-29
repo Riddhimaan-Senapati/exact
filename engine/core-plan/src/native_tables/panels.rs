@@ -94,11 +94,54 @@ pub fn panel_commands(
     plan: &Plan,
     #[cfg(not(exact_core_product))] modals: bool,
 ) -> Option<alloc::vec::Vec<PanelCommand<'_>>> {
+    commands_in(
+        plan,
+        #[cfg(not(exact_core_product))]
+        modals,
+        |_| true,
+    )
+}
+
+// Admission has already validated every action. A command must encode its
+// name's string index, even when its target is dynamic. A match in an
+// operand is harmless because the instruction walk still checks every hit.
+#[cfg(not(any(exact_core_product, exact_core_no_std)))]
+pub(super) fn validated_modals(plan: &Plan) -> Option<alloc::vec::Vec<PanelCommand<'_>>> {
+    let mut names = plan
+        .strings
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| *s == "showModal");
+    let (index, _) = names.next()?;
+    if names.next().is_some() {
+        return panel_commands(plan, true);
+    }
+    let id = (index as u32).to_le_bytes();
+    commands_in(plan, true, |body| {
+        const BLOCK: usize = 128;
+        let opcode = Opcode::Command as u8;
+        body.chunks(BLOCK).enumerate().any(|(i, chunk)| {
+            // The name may extend into the next block.
+            chunk.contains(&opcode)
+                && body[i * BLOCK..]
+                    .array_windows::<5>()
+                    .take(BLOCK)
+                    .any(|w| w[0] == opcode && w[1..] == id)
+        })
+    })
+}
+
+fn commands_in(
+    plan: &Plan,
+    #[cfg(not(exact_core_product))] modals: bool,
+    includes: impl Fn(&[u8]) -> bool,
+) -> Option<alloc::vec::Vec<PanelCommand<'_>>> {
     collect_commands(
         plan,
         #[cfg(not(exact_core_product))]
         modals,
         false,
+        includes,
         |opens, count, args| {
             let (target, source) = match (opens, count) {
                 (true, 2) => (args[0]?, args[1]),
@@ -119,15 +162,20 @@ pub fn panel_commands(
 /// AppKit only needs to prove the identities of range anchors.
 #[cfg(not(exact_core_product))]
 pub fn range_sources(plan: &Plan) -> Option<alloc::vec::Vec<&str>> {
-    collect_commands(plan, false, true, |opens, _, [target, source]| {
-        source.filter(|_| opens && target != source)
-    })
+    collect_commands(
+        plan,
+        false,
+        true,
+        |_| true,
+        |opens, _, [target, source]| source.filter(|_| opens && target != source),
+    )
 }
 
 fn collect_commands<'a, T>(
     plan: &'a Plan,
     #[cfg(not(exact_core_product))] modals: bool,
     ranges_only: bool,
+    includes: impl Fn(&[u8]) -> bool,
     command: impl Fn(bool, u64, [Option<&'a str>; 2]) -> Option<T>,
 ) -> Option<alloc::vec::Vec<T>> {
     let mut commands = alloc::vec::Vec::new();
@@ -138,9 +186,13 @@ fn collect_commands<'a, T>(
         return Some(commands);
     }
     for row in plan.actions.iter() {
+        let body = plan.code_at(row.body);
+        if !includes(&body) {
+            continue;
+        }
         let mut joins = alloc::collections::BTreeSet::new();
         let mut args = [None; 2];
-        for ins in exact_plan::bytecode::instructions_of(plan.code_at(row.body)) {
+        for ins in exact_plan::bytecode::instructions_of(body) {
             let ins = ins.ok()?;
             if joins.remove(&ins.pc) {
                 args = [None; 2];
@@ -168,4 +220,39 @@ fn collect_commands<'a, T>(
         }
     }
     Some(commands)
+}
+
+#[cfg(all(test, not(any(exact_core_product, exact_core_no_std))))]
+#[test]
+fn modal_calls_use_instruction_boundaries_and_all_name_ids() {
+    use exact_plan::{asm::Asm, builder::PlanBuilder};
+    let mut b = PlanBuilder::new(1, 1);
+    let name = b.str("showModal");
+    let target = b.str("panel");
+    let mut code = Asm::new();
+    let join = code.label();
+    code.jump(join).str(target).place(join).command(name, 1);
+    let body = b.code(code);
+    b.action("joined", &[], &[], body);
+    let mut code = Asm::new();
+    // Place the opcode at byte 127 and the name in the next block.
+    for _ in 0..61 {
+        code.simple(Opcode::Unit).simple(Opcode::Pop);
+    }
+    code.str(target).command(name, 1);
+    let body = b.code(code);
+    b.action("literal", &[], &[], body);
+    let mut plan = b.finish().unwrap();
+    let check = |p: &Plan| {
+        let calls = validated_modals(p).unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].target, "panel");
+    };
+    check(&plan);
+    let duplicate = plan.strings.len() as u32;
+    plan.strings.push("showModal");
+    let pos = body.offset as usize + 128;
+    plan.code_mut()[pos..pos + 4].copy_from_slice(&duplicate.to_le_bytes());
+    plan.validate().unwrap();
+    check(&plan);
 }

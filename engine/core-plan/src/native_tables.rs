@@ -1001,7 +1001,7 @@ pub(crate) fn check_dialog_bindings(
     #[cfg(not(exact_core_product))]
     if supports_sheets(sheet_host) && admission.used.contains_key("prop.popover") {
         use crate::sites::{dialog_block, literal_text};
-        let Some(calls) = panel_commands(plan, true).filter(|c| !c.is_empty()) else {
+        let Some(calls) = panels::validated_modals(plan).filter(|c| !c.is_empty()) else {
             return;
         };
         let names: alloc::collections::BTreeSet<_> = calls.iter().map(|c| c.target).collect();
