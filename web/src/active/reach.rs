@@ -243,10 +243,14 @@ fn reach(plan: &Plan, unread: Vec<Code>) -> Reached {
                 return;
             }
         }
-        pending.extend_from_slice(inputs);
+        pending.stack.extend_from_slice(inputs);
     });
     let bodies = plan.facts.bodies.take();
-    let walked = (bodies.decoded.iter()).filter(|(_, body)| body.0 == bodies.walk);
+    let walked = bodies
+        .pending
+        .codes
+        .iter()
+        .filter(|(_, seen)| *seen == bodies.walk);
     result.codes = walked.map(|(code, _)| *code).collect();
     plan.facts.bodies.set(bodies);
     // The view also prints the arm that a literal condition never shows. That arm needs its slots
@@ -258,7 +262,7 @@ fn reach(plan: &Plan, unread: Vec<Code>) -> Reached {
                 pending.push(plan.slots[id as usize].init);
             }
         }
-        pending.extend_from_slice(inputs);
+        pending.stack.extend_from_slice(inputs);
     });
     result.stack |= result.alias_top;
     result.slots = slots

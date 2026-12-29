@@ -149,3 +149,24 @@ fn a_chain_of_locals_or_checked_strings_stays_bounded() {
         assert_eq!(refusal.as_deref(), Some(crate::lowering::REPEATS));
     }
 }
+
+#[test]
+fn stopping_a_walk_does_not_mark_queued_derives_as_visited() {
+    let source = format!(
+        "component App:\n  state n = 1\n{}  view:\n    text \"Static\"\n",
+        doubled(LINKS)
+    );
+    let raw = contract::compile(&source).unwrap();
+    let plan = Plan::new(&raw);
+    let last = plan.derives.last().unwrap().body;
+    crate::active::visit(&plan, vec![last], |_, pending| pending.clear());
+    let mut count = 0;
+    crate::active::visit(&plan, vec![last], |_, pending| {
+        count += 1;
+        if count == 1 {
+            crate::active::visit(&plan, vec![last], |_, inner| inner.clear());
+            pending.push(last);
+        }
+    });
+    assert_eq!(count, LINKS);
+}
