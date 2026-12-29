@@ -16,30 +16,18 @@ use super::WorkerSession;
 ))]
 use std::ffi::c_void;
 
-/// The session's voices, and the operations the player has not taken.
+/// The operations the player has not taken.
 #[cfg(any(exact_sounds, not(exact_core_product)))]
 #[derive(Default)]
 pub(super) struct Sounds {
-    pub(super) voices: exact_apple_session::sounds::Voices,
-    ops: Vec<exact_apple_session::sounds::Op>,
-    origin: f64,
+    pub(super) ops: Vec<exact_apple_session::sounds::Op>,
+    pub(super) origin: f64,
 }
 
 impl WorkerCore {
-    #[cfg(any(exact_sounds, not(exact_core_product)))]
-    pub(super) fn refresh_sounds(&mut self) {
-        let mut meta = self.meta.0.lock().unwrap();
-        let ops = self.loaded.engine.take_sounds(&mut meta.sounds.voices);
-        if !meta.closed && !ops.is_empty() {
-            meta.sounds.origin = self.clock.lock().unwrap().host_origin.unwrap_or(0.);
-            meta.sounds.ops.extend(ops);
-            self.deadline_changed = true;
-        }
-    }
-
     pub(super) fn publish_host_commands(&mut self) -> bool {
         #[allow(unused_mut)]
-        let mut wake = std::mem::take(&mut self.deadline_changed);
+        let mut wake = std::mem::take(&mut self.wake_pending);
         #[cfg(exact_wakelock)]
         {
             // The held bit can change on a turn that publishes no scene.
