@@ -254,6 +254,22 @@ extension ExactMacAppDelegate {
     precondition(window.makeFirstResponder(field))
     shared.insertText("x", replacementRange: all)
     precondition(readingPanel() == nil)
+    precondition(window.makeFirstResponder(other))
+    field.cell!.isScrollable = true
+    field.stringValue = String(repeating: "W", count: 40)
+    precondition(window.makeFirstResponder(field))
+    shared.moveToEndOfDocument(nil)
+    shared.scrollRangeToVisible(NSRange(location: 40, length: 0))
+    window.layoutIfNeeded()
+    let tail = CGRect(x: 38, y: 40, width: -CGFloat.infinity, height: 0)
+    dialogs.applyDialogCommands([
+      MacDialogCommand(
+        target: reading, action: 4, generation: scene.node(reading)!.generation,
+        source: sentence, sourceGeneration: scene.node(sentence)!.generation, sourceRect: tail)
+    ])
+    precondition(readingPanel() != nil)
+    precondition(window.makeFirstResponder(other))
+    until("idle field clips the tail") { readingPanel() == nil }
     host.views[sentence] = scroll
     window.resignKey()
     precondition(menu() == nil)

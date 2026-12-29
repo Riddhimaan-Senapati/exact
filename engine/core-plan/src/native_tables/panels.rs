@@ -99,20 +99,37 @@ pub fn panel_commands(
         #[cfg(not(exact_core_product))]
         modals,
         false,
+        |opens, count, args| {
+            let (target, source) = match (opens, count) {
+                (true, 2) => (args[0]?, args[1]),
+                (true, 3 | 4) => (args[0]?, Some(args[1]?)),
+                (false, 1) => (args[1]?, None),
+                _ => return None,
+            };
+            Some(PanelCommand {
+                target,
+                source,
+                opens,
+                range: count == 4,
+            })
+        },
     )
 }
 
 /// AppKit only needs to prove the identities of range anchors.
 #[cfg(not(exact_core_product))]
-pub fn range_commands(plan: &Plan) -> Option<alloc::vec::Vec<PanelCommand<'_>>> {
-    collect_commands(plan, false, true)
+pub fn range_sources(plan: &Plan) -> Option<alloc::vec::Vec<&str>> {
+    collect_commands(plan, false, true, |opens, _, [target, source]| {
+        source.filter(|_| opens && target != source)
+    })
 }
 
-fn collect_commands(
-    plan: &Plan,
+fn collect_commands<'a, T>(
+    plan: &'a Plan,
     #[cfg(not(exact_core_product))] modals: bool,
     ranges_only: bool,
-) -> Option<alloc::vec::Vec<PanelCommand<'_>>> {
+    command: impl Fn(bool, u64, [Option<&'a str>; 2]) -> Option<T>,
+) -> Option<alloc::vec::Vec<T>> {
     let mut commands = alloc::vec::Vec::new();
     let candidate = |name: &str| matches!(name, "showPopover" | "togglePopover" | "hidePopover");
     #[cfg(not(exact_core_product))]
@@ -143,18 +160,7 @@ fn collect_commands(
                         continue;
                     }
                     let opens = matches!(word(), "showPopover" | "togglePopover");
-                    let (target, source) = match (opens, ins.args[1]) {
-                        (true, 2) => (args[0]?, args[1]),
-                        (true, 3 | 4) => (args[0]?, Some(args[1]?)),
-                        (false, 1) => (args[1]?, None),
-                        _ => return None,
-                    };
-                    commands.push(PanelCommand {
-                        target,
-                        source,
-                        opens,
-                        range: ins.args[1] == 4,
-                    });
+                    commands.push(command(opens, ins.args[1], args)?);
                 }
                 _ => {}
             }

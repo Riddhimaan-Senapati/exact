@@ -975,6 +975,7 @@ final class DialogHost: NSObject, UIPopoverPresentationControllerDelegate {
     let controllerId = ObjectIdentifier(controller)
     if let epoch, dismissEpochs[controllerId]?.epoch != epoch { return }
     (controller.viewIfLoaded as? Banner)?.removeFromSuperview()
+    stopFollowingAnchor(controller)
     let sheet =
       controller.modalPresentationStyle == .popover ? nil : controller as? ContentController
     func beginDismissal() -> UInt64 {

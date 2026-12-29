@@ -27,6 +27,6 @@ func macPopoverFragment(_ source: NSView, _ rect: CGRect, _ surface: NSView) -> 
   } else {
     return nil
   }
-  let part = local.intersection(source.visibleRect)
+  let part = local.intersection(source.bounds).intersection(source.visibleRect)
   return part.isEmpty ? nil : source.convert(part, to: surface)
 }

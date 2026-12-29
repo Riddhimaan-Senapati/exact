@@ -100,8 +100,14 @@ private final class MacRectAnchor: NSObject {
 
   @objc private func editingChanged(_ event: Notification) {
     stop()
-    watch(editingEnded: event.name == NSControl.textDidEndEditingNotification)
-    move()
+    let ended = event.name == NSControl.textDidEndEditingNotification
+    watch(editingEnded: ended)
+    if ended {
+      // AppKit detaches the scrolled field editor after the notification returns.
+      DispatchQueue.main.async { [weak self] in self?.move() }
+    } else {
+      move()
+    }
   }
 
   deinit { stop() }

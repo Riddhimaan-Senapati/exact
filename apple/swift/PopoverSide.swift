@@ -14,6 +14,7 @@ import UIKit
     if panel.preferredContentSize != size { panel.preferredContentSize = size }
   }
   panel.side = row.side
+  guard dialogs.stands(row.node) else { return }
   if !followSourceRect(panel, dialogs) { followNamedBox(panel) }
 }
 
@@ -36,7 +37,7 @@ class AnchoredPanel: DialogHost.ContentController {
       if side != oldValue { place?(preferredContentSize) }
     }
   }
-  private var observations: [NSKeyValueObservation] = []
+  private(set) var observations: [NSKeyValueObservation] = []
   private var place: ((CGSize) -> Void)?
 
   override var preferredContentSize: CGSize {
@@ -84,11 +85,11 @@ class AnchoredPanel: DialogHost.ContentController {
         popover.sourceItem = anchor
       }
     }
-    watchPopoverEdits(self, anchor)
+    let origin = watchPopoverEdits(self, anchor) ?? anchor
     reposition()
     let moved = { [weak self] in self?.reposition() }
     observations.append(container.observe(\.safeAreaInsets) { _, _ in moved() })
-    for view in sequence(first: anchor, next: \.superview) {
+    for view in sequence(first: origin, next: \.superview) {
       observations.append(view.layer.observe(\.bounds) { _, _ in moved() })
       if view === container { break }
       observations.append(view.layer.observe(\.position) { _, _ in moved() })
@@ -121,4 +122,6 @@ class AnchoredPanel: DialogHost.ContentController {
 { false }
 @MainActor @inline(__always) private func followNamedBox(_: some AnchoredPanel) {}
 
-@MainActor @inline(__always) private func watchPopoverEdits(_: some AnyObject, _: UIView?) {}
+@MainActor @discardableResult @inline(__always) private func watchPopoverEdits(
+  _: some AnyObject, _: UIView?
+) -> UIView? { nil }

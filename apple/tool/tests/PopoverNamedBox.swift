@@ -121,6 +121,10 @@
     return
   }
   sentence.contentOffset = .zero
+  dialogs.refresh(replaced: [], animated: false)
+  let closed = reading as! AnchoredPanel
+  check(closed.opener == nil, "closed panel retained opener")
+  check(closed.observations.isEmpty, "closed panel follows editor")
   let input = UITextField(frame: sentence.frame)
   host.addSubview(input)
   for source in [sentence as UIView, input] {
@@ -168,6 +172,21 @@
   check(
     local.midX > input.bounds.midX
       && fragment == input.convert(local.intersection(input.bounds), to: window), "scrolled field")
+  dialogs.show(2, animated: false, fromRect: RectOpener(pageTarget, target))
+  guard await require("tail panel", { dialogs.stands(2) && !dialogs.moving }) else { return }
+  guard
+    let scroller = sequence(first: input.textInputView, next: \.superview)
+      .prefix(while: { $0 !== input }).compactMap({ $0 as? UIScrollView }).first,
+    let panel = dialogs.controllers[2]?.popoverPresentationController
+  else { return check(false, "missing field scroller") }
+  scroller.contentOffset.x -= 12
+  let clipped = input.convert(tailRect().intersection(input.bounds), to: window)
+  check(clipped != fragment && panel.sourceRect == clipped, "field pan")
+  input.selectedTextRange = input.textRange(
+    from: input.beginningOfDocument, to: input.beginningOfDocument)
+  guard await require("tail hidden", { !input.bounds.intersects(tailRect()) }),
+    await require("tail retired", { !dialogs.stands(2) && !dialogs.moving })
+  else { return }
   input.removeFromSuperview()
   sentence.removeFromSuperview()
   host.views[name] = page

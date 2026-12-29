@@ -1205,23 +1205,23 @@ pub fn has_panel(plan: &Plan) -> bool {
 }
 
 pub fn unique_range_source(plan: &Plan, source: &str) -> bool {
-    let mut found = false;
-    for node in plan.nodes.iter() {
+    let mut found = None;
+    for (index, node) in plan.nodes.iter().enumerate() {
         let Some(id) = last_prop(plan, &node, PropId::Id) else {
             continue;
         };
         if single_constant_word(plan, &id).as_deref() == Some(source) {
-            if found || !plain_editor(plan, &node) {
+            if found.is_some() || !plain_editor(plan, &node) {
                 return false;
             }
-            found = true;
+            found = Some(NodesId(index as u32));
         } else if !all_closed_words(plan, &id, |word| word != source)
             && pattern_may_match(&open_id_pattern(plan, &id), source)
         {
             return false;
         }
     }
-    found
+    found.is_some_and(|id| single_mount_scope(plan, &plan.component_regions(), id, None).is_some())
 }
 
 pub fn plain_editor(plan: &Plan, node: &NodesRow) -> bool {

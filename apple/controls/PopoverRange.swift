@@ -28,17 +28,20 @@ extension AnchoredPanel {
   @objc fileprivate func editedRangeSource() { reposition() }
 }
 
-@MainActor func watchPopoverEdits(_ panel: AnchoredPanel, _ view: UIView?) {
+@MainActor @discardableResult func watchPopoverEdits(_ panel: AnchoredPanel, _ view: UIView?)
+  -> UIView?
+{
   let center = NotificationCenter.default
   guard let view else {
     center.removeObserver(panel, name: UITextView.textDidChangeNotification, object: nil)
     center.removeObserver(panel, name: UITextField.textDidChangeNotification, object: nil)
-    return
+    return nil
   }
-  guard (panel.opener as? RectOpener)?.isRange == true else { return }
+  guard (panel.opener as? RectOpener)?.isRange == true else { return nil }
   let event =
     view is UITextView
     ? UITextView.textDidChangeNotification : UITextField.textDidChangeNotification
   center.addObserver(
     panel, selector: #selector(AnchoredPanel.editedRangeSource), name: event, object: view)
+  return (view as? UITextField)?.textInputView
 }

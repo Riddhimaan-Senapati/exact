@@ -11,8 +11,9 @@ component App:
   state letters = 0
   action letter:
     letters = letters + 1
+  state panelId = "reading"
   action readWord:
-    showPopover("reading", source="sentence", selectionStart=5, selectionEnd=7)
+    showPopover(panelId, source="sentence", selectionStart=5, selectionEnd=7)
   action show:
     showPopover("options", source="source")
     showPopover("options")

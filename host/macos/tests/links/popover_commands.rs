@@ -87,7 +87,7 @@ fn range_admission_ignores_other_targets() {
 fn range_admission_refuses_an_ambiguous_source() {
     let app = tempfile::tempdir().unwrap();
     for source in [
-        APP.replace(r#"showPopover("reading""#, r#"showPopover("sentence""#),
+        APP.replace("showPopover(panelId", r#"showPopover("sentence""#),
         APP.replace("button \"Reading\"", "button \"Reading\" id=focusPair"),
         APP.replace(
             "button \"Reading\"",
@@ -98,4 +98,27 @@ fn range_admission_refuses_an_ambiguous_source() {
         let errors = exact_macos::admit_plan(&plan, app.path(), false).unwrap_err();
         assert!(errors.iter().any(|r| r.message.contains("selectionStart")));
     }
+}
+
+#[test]
+fn range_refuses_repeated_editors() {
+    let app = tempfile::tempdir().unwrap();
+    let editor = APP
+        .lines()
+        .find(|line| line.contains("textarea"))
+        .unwrap()
+        .trim();
+    let repeated = APP.replace(editor, &format!("for i in rows key=i:\n          {editor}"));
+    let component = format!(
+        "{}\ncomponent Sentence:\n  view:\n    column:\n      input id=\"sentence\" aria-label=\"Sentence\"",
+        APP.replace(editor, "Sentence()\n        Sentence()")
+    );
+    let refused = [(repeated, 0), (component, 2)].map(|(source, uses)| {
+        let plan = contract::compile(&source).unwrap();
+        assert!(exact_core_plan::dialog_commands_required(&plan));
+        assert_eq!(plan.component_uses.len(), uses);
+        exact_macos::admit_plan(&plan, app.path(), false)
+            .is_err_and(|errors| errors.iter().any(|r| r.message.contains("selectionStart")))
+    });
+    assert_eq!(refused, [true, true]);
 }

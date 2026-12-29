@@ -251,11 +251,10 @@ pub(super) fn plan_refusals(
     let mut refusals = std::collections::BTreeMap::new();
     if exact_core_plan::native_tables::popover_range(plan) {
         use exact_apple_stamp::popovers::unique_range_source;
-        let valid = exact_core_plan::native_tables::range_commands(plan).is_some_and(|commands| {
-            commands.into_iter().all(|c| {
-                c.source
-                    .is_some_and(|source| source != c.target && unique_range_source(plan, source))
-            })
+        let valid = exact_core_plan::native_tables::range_sources(plan).is_some_and(|sources| {
+            sources
+                .into_iter()
+                .all(|source| unique_range_source(plan, source))
         });
         if !valid {
             let key = "command.showPopover";
