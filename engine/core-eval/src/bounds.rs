@@ -31,6 +31,9 @@ impl Size {
         if self.depth > MAX_VALUE_DEPTH as usize {
             return Err(Trap::ValueTooDeep { pc });
         }
+        self.check(pc)
+    }
+    fn check(&self, pc: usize) -> Result<(), Trap> {
         if self.nodes > MAX_VALUE_NODES || self.bytes > MAX_STRING {
             return Err(Trap::ValueTooLarge { pc });
         }
@@ -95,9 +98,21 @@ impl Sizes {
         match v {
             Value::Option(Some(inner)) => {
                 out.nodes = 0;
-                out.add(self.measure(inner, level + 1, true, seen, pc)?, pc)?;
+                let child = match inner.as_ref() {
+                    Value::Option(Some(_)) | Value::List(_) | Value::Record(_) => {
+                        self.measure(inner, level + 1, true, seen, pc)?
+                    }
+                    _ if level == MAX_VALUE_DEPTH as usize => {
+                        return Err(Trap::ValueTooDeep { pc })
+                    }
+                    v => scalar(v),
+                };
+                out.add(child, pc)?;
             }
             Value::List(xs) | Value::Record(xs) => {
+                if xs.is_empty() {
+                    return Ok(out);
+                }
                 if let Some((held, size)) = &self.largest {
                     if Items::ptr_eq(held, xs) && level + size.depth <= MAX_VALUE_DEPTH as usize {
                         return Ok(*size);
@@ -106,17 +121,26 @@ impl Sizes {
                 if let Some(size) = seen.get(&xs.addr()) {
                     return Ok(*size);
                 }
-                if !xs.is_empty() && level == MAX_VALUE_DEPTH as usize {
+                if level == MAX_VALUE_DEPTH as usize {
                     return Err(Trap::ValueTooDeep { pc });
                 }
-                for item in xs.iter() {
-                    let child = match item {
-                        Value::Option(Some(_)) | Value::List(_) | Value::Record(_) => {
-                            self.measure(item, level + 1, false, seen, pc)?
+                out.depth = 1;
+                // Scalars can only exceed the node or text budget. Check each short
+                // run before descending so the first failing limit stays the same.
+                for group in xs.chunks(64) {
+                    for item in group {
+                        match item {
+                            Value::Option(Some(_)) | Value::List(_) | Value::Record(_) => {
+                                out.check(pc)?;
+                                out.add(self.measure(item, level + 1, false, seen, pc)?, pc)?;
+                            }
+                            v => {
+                                out.nodes += 1;
+                                out.bytes = out.bytes.saturating_add(v.text_len());
+                            }
                         }
-                        v => scalar(v),
-                    };
-                    out.add(child, pc)?;
+                    }
+                    out.check(pc)?;
                 }
                 // A repeated parent reuses its own size. An option can share
                 // its contents without increasing the child's reference count.

@@ -627,3 +627,23 @@ fn reusing_a_row_preserves_which_limit_fails_first() {
         Err(Trap::ValueTooLarge { pc })
     );
 }
+
+#[test]
+fn oversized_text_precedes_a_deep_field_in_the_same_list() {
+    let (plan, slot, _) = test_plan();
+    let mut wire = Asm::new();
+    wire.load_slot(slot);
+    let pc = wire.position() as usize;
+    wire.list(1);
+    let mut deep = Value::Unit;
+    for _ in 0..64 {
+        deep = Value::some(deep);
+    }
+    let mut items = vec![Value::str(&"x".repeat(1 << 20)); 65];
+    items.push(deep);
+    let mut scope = TestScope::new(vec![Value::list(items)]);
+    assert_eq!(
+        run(&lower(&wire.finish()).unwrap(), &plan, &mut scope),
+        Err(Trap::ValueTooLarge { pc })
+    );
+}
