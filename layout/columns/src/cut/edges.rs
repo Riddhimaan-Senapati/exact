@@ -56,7 +56,7 @@ impl Column {
     }
 }
 
-fn in_flow(ctx: &StepContext<'_>, id: FragmentId) -> bool {
+pub(super) fn in_flow(ctx: &StepContext<'_>, id: FragmentId) -> bool {
     let s = ctx.tree.style(ctx.arena.borrow(id).node);
     s.float == FloatSide::None && !positioned(s)
 }

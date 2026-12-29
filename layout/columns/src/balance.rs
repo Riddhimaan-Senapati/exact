@@ -20,7 +20,7 @@ pub const MAX_PASSES: u32 = 64;
 
 /// A negative margin can lift the whole row above its origin. The browser
 /// still gives each sliced border and padding edge room in the column.
-pub(super) fn lifted_edges(ctx: &StepContext<'_>, mut id: FragmentId) -> Result<U, LayoutRefusal> {
+fn lifted_edges(ctx: &StepContext<'_>, mut id: FragmentId) -> Result<U, LayoutRefusal> {
     for _ in 0..cut::MAX_DEPTH {
         let f = ctx.arena.borrow(id);
         let s = ctx.tree.style(f.node);
@@ -107,6 +107,7 @@ impl Balancer {
         &mut self,
         ctx: &StepContext<'_>,
         content: &Fragment,
+        row_block: Option<&cut::ConstrainedBlock>,
     ) -> Result<Option<U>, LayoutRefusal> {
         let pixel = U::from_raw(64);
         match &mut self.stage {
@@ -118,6 +119,7 @@ impl Balancer {
                         &from,
                         U::MAX,
                         self.segment.clone(),
+                        None,
                         cut::CutPurpose::Balance,
                     )?;
                     let next = column.next.clone();
@@ -132,7 +134,7 @@ impl Balancer {
                     return Ok(None);
                 }
                 let runs = std::mem::take(runs);
-                self.first_height(ctx, content, runs, pixel)
+                self.first_height(ctx, content, runs, row_block, pixel)
             }
             Stage::Probe {
                 count,
@@ -149,13 +151,14 @@ impl Balancer {
                     at,
                     *low,
                     self.segment.clone(),
+                    row_block,
                     cut::CutPurpose::Balance,
                 )?;
                 let next = cut.next.clone();
                 if let Some(shortage) = cut.shortage {
                     *least = Some(least.map_or(shortage, |l| l.min(shortage)));
                 }
-                *violated |= cut.violates && next.is_some();
+                *violated |= cut.violates;
                 cut.release(&ctx.arena);
                 *column += 1;
                 let finished = next.is_none();
@@ -199,6 +202,7 @@ impl Balancer {
         ctx: &StepContext<'_>,
         content: &Fragment,
         mut runs: Vec<(i64, i64)>,
+        row_block: Option<&cut::ConstrainedBlock>,
         pixel: U,
     ) -> Result<Option<U>, LayoutRefusal> {
         if runs.len() == 1 && self.end <= self.start.start() {
@@ -224,7 +228,8 @@ impl Balancer {
         let share = unit((runs[i].0 + runs[i].1 - 1) / runs[i].1);
         let tallest =
             cut::tallest_unbreakable(ctx, content, self.segment.clone(), self.start.start())?;
-        let mut low = share.max(tallest).max(pixel);
+        let floor = row_block.map_or(tallest, |block| block.floor(tallest));
+        let mut low = share.max(floor).max(pixel);
         if self.segment == (0..1) {
             if let Some(child) = cut::leading::leaf(ctx, content) {
                 let margin = child.offset.y;

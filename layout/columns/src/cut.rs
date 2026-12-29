@@ -5,7 +5,10 @@
 //! its border box inside the band, fills to the column's end when it
 //! continues, and its block-start and block-end decorations stay with its
 //! first and last pieces (`box-decoration-break: slice`).
+mod constrained;
 mod edges;
+use constrained::Band;
+pub(super) use constrained::ConstrainedBlock;
 mod resume;
 mod scope;
 use edges::{edge_break, following_margin};
@@ -108,11 +111,11 @@ struct Candidate {
 pub struct Column {
     pub children: Vec<PlacedChild>,
     pub next: Option<Resume>,
-    /// For an unforced break, how much taller the column had to be to take
-    /// the content up to the next break point no worse than the chosen one.
+    /// The growth needed for the next break of equal or better appeal,
+    /// or for a trailing edge that must stay with its contents.
     pub shortage: Option<U>,
-    /// Whether the chosen break broke a break-avoidance rule; balancing
-    /// grows past it while it can.
+    /// Balancing grows past an avoid violation or an edge that does
+    /// not fit the column, even when the row has enough columns.
     pub violates: bool,
     /// The farthest point of the unbroken content the cut read: the column
     /// end or the last break point it weighed.
@@ -140,6 +143,7 @@ struct Cutter<'a, 'b> {
     start: U,
     end: U,
     candidates: Vec<Candidate>,
+    band: Option<Band>,
     done: bool,
     tallest: U,
     /// Whether the content holds a nested multi-column container.
@@ -228,6 +232,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
         Self {
             depth: 0,
             candidates: Vec::with_capacity(cap),
+            band: None,
             segment,
             ctx,
             start,
@@ -324,12 +329,12 @@ impl<'a, 'b> Cutter<'a, 'b> {
         Ok(true)
     }
 
-    fn push_division(&mut self, node: NodeKey, avoid: bool) {
+    fn push_division(&mut self, node: NodeKey, pos: U, avoid: bool) {
         let avoid = avoid || self.ctx.tree.style(node).column_style().avoid_inside;
         self.push(
             Candidate {
-                pos: self.end,
-                fit: self.end,
+                pos,
+                fit: pos,
                 appeal: if avoid { VIOLATES_AVOID } else { PERFECT },
                 forced: false,
                 at: Break {
@@ -365,7 +370,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
                     && !ctx.tree.style(item.node).column_style().avoid_inside)
         });
         if divides {
-            self.push_division(frag.node, avoid);
+            self.push_division(frag.node, self.end, avoid);
         }
     }
 
@@ -390,6 +395,12 @@ impl<'a, 'b> Cutter<'a, 'b> {
     }
 
     fn block_end(&mut self, frag: &Fragment, top: U, content_end: U, avoid: bool) {
+        if let Some(band) = self.band.filter(|b| b.node == frag.node) {
+            if let Some(pos) = band.split {
+                self.push_division(frag.node, pos, avoid);
+            }
+            return;
+        }
         // The column's end inside the box's own block size and past its
         // last child: the box divides there.
         let floor = (top + frag.border.top + frag.padding.top).max(self.start);
@@ -399,7 +410,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
             && self.end < ceiling
             && frag.node != self.ctx.node
         {
-            self.push_division(frag.node, avoid);
+            self.push_division(frag.node, self.end, avoid);
         }
     }
 
@@ -731,6 +742,7 @@ struct Pieces<'a, 'b> {
     inserted: Vec<FragmentId>,
     depth: u32,
     purpose: CutPurpose,
+    band: Option<Band>,
     /// The unbounded cut that measures a run between forced breaks.
     measuring: bool,
     stop_forced: bool,
@@ -1165,34 +1177,14 @@ impl Pieces<'_, '_> {
         self.depth -= 1;
         self.lifted = outer;
         let children = children?;
-        let mut baselines = Baselines::default();
-        let lines = frag.lines.map(|lines| {
-            let (records, kept) = line_output::cut_lines_with_baselines(
-                &self.ctx.arena.lines(lines),
-                self.start - top,
-                self.stop.map_or(U::MAX, |stop| stop - top),
-                top - piece_top,
-            );
-            baselines = kept;
-            // Cutting is outside the bound on a run: a piece's lines are interned whole.
-            let (mut lookup, arena) = (LineIntern::of(records), &self.ctx.arena);
-            loop {
-                if let Some(id) = arena.poll_lines(&mut lookup, &mut Budget::new(u32::MAX)) {
-                    break id;
-                }
+        let band = self.band.filter(|b| b.node == frag.node);
+        let piece_bottom = if let Some(b) = band {
+            if continues {
+                b.split.unwrap_or(self.end).min(b.border_end).max(piece_top)
+            } else {
+                b.border_end.max(piece_top)
             }
-        });
-        // A continuing piece reaches the column end, or the end of a line
-        // or a box no break enters that it holds, if that is lower.
-        let cut = lines.map(|id| self.ctx.arena.lines(id));
-        let line_ends = cut.iter().flat_map(|lines| lines.iter());
-        let held = children
-            .iter()
-            .map(|p| p.offset.y + self.ctx.arena.borrow(p.fragment).size.height)
-            .chain(line_ends.map(|line| line.origin.y + line.height))
-            .max()
-            .map_or(piece_top, |end| piece_top + end);
-        let piece_bottom = if continues && self.measuring {
+        } else if continues && self.measuring {
             let start_edge = if index == 0 {
                 frag.border.top + frag.padding.top
             } else {
@@ -1202,9 +1194,7 @@ impl Pieces<'_, '_> {
             let keeps = end_edge > Z && self.stop_at.is_some_and(|at| at.owner == frag.node);
             let height = edges::run_height(self.ctx, &frag, &children, keeps)?;
             piece_top + (start_edge + end_edge).max(height)
-        } else if continues {
-            piece_bottom.max(held)
-        } else if open.is_some() && style.display == Display::Block {
+        } else if !continues && open.is_some() && style.display == Display::Block {
             let decoration = frag.border.bottom + frag.padding.bottom;
             let edges = decoration + frag.border.top + frag.padding.top;
             if frag.size.height == edges
@@ -1223,6 +1213,38 @@ impl Pieces<'_, '_> {
             } else {
                 piece_bottom.max(piece_top + decoration)
             }
+        } else {
+            piece_bottom
+        };
+        let mut baselines = Baselines::default();
+        let lines = frag.lines.map(|lines| {
+            let (records, kept) = line_output::cut_lines_with_baselines(
+                &self.ctx.arena.lines(lines),
+                self.start - top,
+                self.stop.map_or(U::MAX, |stop| stop - top),
+                top - piece_top,
+            );
+            baselines = kept;
+            // Cutting is outside the bound on a run: a piece's lines are interned whole.
+            let (mut lookup, arena) = (LineIntern::of(records), &self.ctx.arena);
+            loop {
+                if let Some(id) = arena.poll_lines(&mut lookup, &mut Budget::new(u32::MAX)) {
+                    break id;
+                }
+            }
+        });
+        let cut = lines.map(|id| self.ctx.arena.lines(id));
+        // A continuing piece extends to the bottom of any indivisible
+        // child it holds. A fixed-height block can finish before its child.
+        let piece_bottom = if continues && !self.measuring && band.is_none() {
+            let lines = cut.iter().flat_map(|lines| lines.iter());
+            let held = children
+                .iter()
+                .map(|p| p.offset.y + self.ctx.arena.borrow(p.fragment).size.height)
+                .chain(lines.map(|line| line.origin.y + line.height))
+                .max()
+                .map_or(piece_top, |end| piece_top + end);
+            piece_bottom.max(held)
         } else {
             piece_bottom
         };
@@ -1261,8 +1283,12 @@ impl Pieces<'_, '_> {
         if index > 0 {
             (border.top, padding.top) = (Z, Z);
         }
-        if continues {
+        if band.map_or(continues, |b| {
+            b.exhausted || (continues && piece_bottom < b.border_end)
+        }) {
             (border.bottom, padding.bottom) = (Z, Z);
+        }
+        if continues {
             self.next.push((frag.node, index + 1));
         }
         let id = self.ctx.arena.insert(Fragment {
@@ -1310,6 +1336,7 @@ pub fn column_in(
     resume: &Resume,
     limit: U,
     segment: std::ops::Range<usize>,
+    block: Option<&ConstrainedBlock>,
     purpose: CutPurpose,
 ) -> Result<Column, LayoutRefusal> {
     if segment == (0..1) {
@@ -1326,6 +1353,8 @@ pub fn column_in(
         resume.after,
         segment.len().min(128),
     );
+    let band = block.map(|b| b.band(resume, limit));
+    cutter.band = band;
     cutter.scan(content, Z, false, None)?;
     let content_end = content
         .children
@@ -1342,6 +1371,7 @@ pub fn column_in(
                 .last()
                 .map_or(Z, |&(y, h)| y + h)
         }));
+    let content_end = band.map_or(content_end, |b| b.content_end);
     let fitting = || {
         cutter
             .candidates
@@ -1369,11 +1399,11 @@ pub fn column_in(
     };
     // Balancing stretches past a broken break-avoidance rule, not past a
     // line rule, as the pinned browser does.
-    let violates = chosen.is_some_and(|(_, c)| !c.forced && c.appeal == VIOLATES_AVOID);
+    let mut violates = chosen.is_some_and(|(_, c)| !c.forced && c.appeal == VIOLATES_AVOID);
     // How much taller the column had to be to reach the next point no worse
     // than the chosen one (or the next perfect point when avoiding a break
     // rule violation), or the content's end.
-    let shortage = chosen.filter(|(_, c)| !c.forced).map(|(i, c)| {
+    let mut shortage = chosen.filter(|(_, c)| !c.forced).map(|(i, c)| {
         let min_appeal = if violates { PERFECT } else { c.appeal };
         let next = cutter.candidates[i + 1..]
             .iter()
@@ -1381,6 +1411,13 @@ pub fn column_in(
             .map_or(content_end, |n| n.fit);
         (next - end).max(U::from_raw(1))
     });
+    if let Some((block, band)) = block.zip(band) {
+        if let Some((needed, grow)) = block.shortage(resume, limit, chosen.map(|(_, c)| c.at), band)
+        {
+            violates |= grow;
+            shortage = Some(needed);
+        }
+    }
     let reach = cutter
         .candidates
         .iter()
@@ -1391,6 +1428,7 @@ pub fn column_in(
     let mut pieces = Pieces {
         single_row: segment.start == 0 && segment.end == content.children.len(),
         ctx,
+        band,
         start,
         end,
         stop,

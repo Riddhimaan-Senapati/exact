@@ -218,6 +218,7 @@ struct Columns {
     /// and the record of this cut, a column at a time.
     retained: Option<record::Retained>,
     balancer: Option<balance::Balancer>,
+    row_block: Option<cut::ConstrainedBlock>,
     /// Absolutely positioned boxes the content holds: placed here against
     /// this container's padding box once its size is known, or passed on.
     positioned: std::collections::VecDeque<OutOfFlow>,
@@ -372,6 +373,7 @@ impl Columns {
         start: &Resume,
     ) -> Result<Option<U>, LayoutRefusal> {
         let style = ctx.tree.style(ctx.node);
+        self.row_block = None;
         let end = content
             .children
             .iter()
@@ -425,6 +427,11 @@ impl Columns {
             }));
         }
         let maximum = remaining.unwrap_or(cap).max(pixel);
+        self.row_block = cut::ConstrainedBlock::new(ctx, content, segment, start.start())?;
+        let end = self
+            .row_block
+            .as_ref()
+            .map_or(end, |block| block.unbroken.max(end));
         self.balancer = Some(balance::Balancer::new(
             segment.clone(),
             start.clone(),
@@ -467,7 +474,7 @@ impl Columns {
             budget.layout_work.column_answers += 1;
         }
         let _ = &budget;
-        match balancer.step(ctx, &content) {
+        match balancer.step(ctx, &content, self.row_block.as_ref()) {
             Ok(None) => FrameStep::Continue,
             Ok(Some(block)) => {
                 let start = self.balancer.take().unwrap().start();
@@ -1049,6 +1056,7 @@ impl SolverFrame for Columns {
                     &self.resume,
                     self.available_block,
                     segment,
+                    self.row_block.as_ref(),
                     if self.metrics.inner(1).is_none()
                         && style.column_style().fill == ColumnFill::Auto
                     {
