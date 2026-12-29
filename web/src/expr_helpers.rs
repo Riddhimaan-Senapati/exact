@@ -143,6 +143,7 @@ helpers! {
     ),
     StringExtent => concat_limit(),
     CheckedConcat => "const $concat=(a,b,limit)=>{if(!$fits(a,b,limit))throw Error('StringTooLong');return a+b};",
+    PathSegment => "const $pathSegment=v=>{if(!v||v==='.'||v==='..'||/[\\/\\\\\\0]/.test(v))throw Error('PathParameter: Use a path segment without separators or NUL');return v};",
     CheckedText => "const $checkedText=(v,limit)=>{if(!$fits(v,'',limit))throw Error('StringTooLong');return v};",
     CheckedJoin => concat!(
         "function $checkedJoin(items,sep,limit){if(!items.length)return '';",

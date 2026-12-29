@@ -3,6 +3,7 @@ use crate::expr::Helper;
 impl Helper {
     pub(crate) fn example(self) -> Option<(&'static str, &'static str)> {
         Some(match self {
+            Helper::PathSegment => ("$pathSegment", "encodeRouteSegment(slug)"),
             Helper::Equal => ("equal", r#"( [count] == [1] ? "one" : "many" )"#),
             Helper::CountScalars => ("$scalars", "Array.from(slug).length"),
             Helper::Slice => ("$slice", "slug.slice(0, 1)"),
@@ -125,10 +126,9 @@ fn generated_dataset_expressions_carry_their_helpers() {
         .map(|(index, expression)| format!("data-word{index}={expression}"))
         .collect::<Vec<_>>()
         .join(" ");
-    let mut words = (0..cases.len())
+    let words = (0..cases.len())
         .map(|i| format!("word{i}"))
         .collect::<Vec<_>>();
-    words.push("segment".into());
     let source = format!(
         r#"routes nav:
   tab home "/" render=build
@@ -147,7 +147,7 @@ component App:
     main:
       button press=change:
         text "Change"
-      section {fields} data-segment=encodeRouteSegment(slug)
+      section {fields}
 "#
     );
     let mut failures = Vec::new();

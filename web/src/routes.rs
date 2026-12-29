@@ -23,8 +23,7 @@ mod route_instances;
 pub(crate) use route_instances::instances;
 #[path = "route_kept.rs"]
 mod kept;
-pub(crate) use kept::build_note as kept_values_note;
-pub(crate) use kept::{opening_address, standalone, InstanceSlots};
+pub(crate) use kept::{build_note as kept_values_note, opening_address, standalone, InstanceSlots};
 #[path = "route_fragments.rs"]
 mod fragments;
 #[path = "route_moves.rs"]
@@ -803,7 +802,8 @@ pub(crate) fn call(
     Ok(match f {
         EncodeRouteSegment => {
             plan.facts.route_encode.set(true);
-            format!("((v)=>{{if(!v||v==='.'||v==='..'||/[\\/\\\\\\0]/.test(v))throw Error('PathParameter: Use a path segment without separators or NUL');return urlEncode(v)}})({})",pop(stack)?)
+            crate::expr::Helper::PathSegment.require(plan);
+            format!("urlEncode($pathSegment({}))", pop(stack)?)
         }
         Select => {
             let name = pop(stack)?;

@@ -117,11 +117,13 @@ fn seeded_bounded_path_segment_elides_runtime_string_and_segment_checks() {
 
     // Seeded: an arbitrary string parameter must still emit PathParameter and $fits.
     let dynamic = source
+        .replace("/items/:id", "/items/:id/catalog/page/:section")
         .replace("action open", "action open(seg: string)")
-        .replace("`${next}`", "seg")
+        .replace("`${next}`", "seg, seg")
         .replace("press=open", "press=open(\"a\")");
     let dynamic_page = crate::expr_tests::build(&dynamic).unwrap();
-    assert!(dynamic_page.contains("PathParameter:"));
+    assert_eq!(dynamic_page.matches("PathParameter:").count(), 1);
+    assert_eq!(dynamic_page.matches("urlEncode($pathSegment(").count(), 2);
     assert!(dynamic_page.contains("$fits"));
 }
 
@@ -325,9 +327,10 @@ component App
         })
         .collect();
     let encoder = include_str!("route-url-encode.js");
-    let helpers = crate::expr::Helpers::default()
-        .with(crate::expr::Helper::CheckedText)
-        .with(crate::expr::Helper::CheckedConcat)
+    let helpers = plan
+        .facts
+        .expr_helpers
+        .get()
         .definitions(&plan, false, false)
         .unwrap();
     let probe = format!(
@@ -420,7 +423,7 @@ component Visit
         "checked scalar slot arithmetic should take the short path: {jump_js}"
     );
     assert!(
-        boxed_js.contains("PathParameter:") && boxed_js.contains("urlEncode("),
+        boxed_js.contains("urlEncode($pathSegment("),
         "arithmetic over an unchecked record field must keep the general encoder: {boxed_js}"
     );
 
