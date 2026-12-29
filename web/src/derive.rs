@@ -16,14 +16,25 @@ pub(crate) fn equality() -> &'static str {
     crate::expr::Helper::Equal.source()
 }
 
-pub(crate) fn runtime(scoped: bool, journal: bool, root_only: bool) -> String {
+/// Sharing a row only pays when the same owner can supply multiple entries.
+pub(crate) fn group_rows(plan: &Plan) -> bool {
+    plan.facts.cache_journal.get()
+        && !plan.facts.development
+        && plan
+            .derives
+            .windows(2)
+            .any(|pair| pair[0].owner.is_some() && pair[0].owner == pair[1].owner)
+}
+
+pub(crate) fn runtime(scope: Option<&Plan>, journal: bool, root_only: bool) -> String {
     select(
         include_str!("derive.js"),
         &[
             // The unscoped range runtime has no owner path or retirement journal.
             ("root", root_only),
+            ("rows", !root_only && scope.is_some_and(group_rows)),
             ("journal", journal && !root_only),
-            ("scoped", scoped && !root_only),
+            ("scoped", scope.is_some() && !root_only),
         ],
     )
 }

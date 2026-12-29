@@ -55,7 +55,7 @@ fn limits(source: &str, development: bool, cached: bool) -> (usize, usize) {
         crate::bindings::EQUALITY,
         equality(),
         include_str!("finite.js"),
-        runtime(false, false, false),
+        runtime(None, false, false),
     );
     let page = String::from_utf8(crate::tests::run_js(&script)).unwrap();
     (native, page.trim().parse().unwrap())

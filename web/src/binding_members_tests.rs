@@ -113,7 +113,7 @@ fn every_choice_in_the_cache_scripts_has_a_selection() {
         for script in [
             cache_runtime(&plan, on, false, true, on),
             scope_runtime(&plan, "", on.then_some(1)),
-            crate::derive::runtime(on, on, false),
+            crate::derive::runtime(on.then_some(&plan), on, false),
         ] {
             assert!(!script.contains("{*/"), "{script}");
         }
@@ -178,4 +178,71 @@ fn covered_rows_extend_the_encoded_owner_path() {
         .unwrap();
     assert!(!reader.contains("JSON.parse("), "{reader}");
     assert!(!reader.contains("...[]"), "{reader}");
+}
+
+#[test]
+fn keyed_derives_share_a_row_and_retire_independently() {
+    let compiled = contract::compile(
+        r#"routes nav:
+  tab home "/"
+  notfound
+component App:
+  view:
+    column:
+      for id in range(3) key=id:
+        Label(id=id)
+component Label(id: number):
+  derive qty = id + 1
+  derive total = qty * id
+  view:
+    text `${total}`
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.cache_journal.set(true);
+    let checks = r#"
+const a='[[1,2]]',b='[[1,20]]',nested='[[1,2],[3,4]]';
+const read=(key,id,value)=>derived(id,key,[value],()=>[value]);
+const first=read(a,0,1),sibling=read(a,1,2),other=read(b,0,3);
+read(nested,0,4);
+if(deriveCache.size!==3)throw Error('one cache per row');
+const initial=routeSeen;
+scopeRetire(null,initial);
+cacheUndo=[];
+routeSeen=scopeNew();
+read(a,1,9);
+read('[[2,3]]',0,5);
+cacheRefuse();
+if(deriveCache.size!==3||read(a,1,2)!==sibling)throw Error('rollback');
+routeSeen=scopeNew();
+const updated=read(a,0,9);
+read(b,0,3);
+scopeRetire(initial,routeSeen);
+if(deriveCache.size!==2||deriveCache.get(a).size!==1)throw Error('sibling leaked');
+if(updated===first||read(a,0,9)!==updated||read(b,0,3)!==other)throw Error('lost live entry');
+const pruned=scopePrune(routeSeen,['p|'+a]);
+scopeRetire(routeSeen,pruned);
+if(deriveCache.has(a)||deriveCache.size!==1)throw Error('wrong row pruned');
+scopeRetire(pruned,null);
+if(cacheRefs.size||deriveCache.size)throw Error('stale cache');
+"#;
+    let mut runtime = [
+        EQUALITY,
+        &field_runtime(&plan, true),
+        &scope_runtime(&plan, "", None),
+        &crate::derive::runtime(Some(&plan), true, false),
+    ]
+    .concat();
+    let run = |source: &str| crate::tests::bun::run(&format!("{source}{checks}"));
+    let result = run(&runtime);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+
+    runtime.patch("k.row.delete(k.id);", "").unwrap();
+    let refused = run(&runtime);
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("sibling leaked"));
 }

@@ -29,7 +29,7 @@ fn execute(script: &str) -> bool {
 }
 
 fn run(source: &str, seed: bool) -> bool {
-    let plain = runtime(false, false, false);
+    let plain = runtime(None, false, false);
     let compiled = contract::compile(source).unwrap();
     let mut plan = Plan::new(&compiled);
     plan.facts.development = true;
@@ -58,7 +58,7 @@ fn derives_pull_once_and_equal_values_cut_off_their_readers() {
 #[test]
 #[ignore = "hourly: conditional dependencies do not pull an unread trap"]
 fn conditional_dependencies_do_not_pull_an_unread_trap() {
-    let plain = runtime(false, false, false);
+    let plain = runtime(None, false, false);
     let source="component App\n  state show = false\n  state zero = 0\n  derive unused = zero\n  derive value = show ? 1 / zero : 1\n  view\n    text `${value}`\n";
     let compiled = contract::compile(source).unwrap();
     let mut engine =
@@ -76,7 +76,7 @@ fn conditional_dependencies_do_not_pull_an_unread_trap() {
 }
 #[test]
 fn unread_root_refusals_keep_the_copied_runners_turn_boundary() {
-    let plain = runtime(false, false, false);
+    let plain = runtime(None, false, false);
     let source="component App\n  state zero = 1\n  derive bad = 1 / zero\n  action change\n    zero = 0\n  view\n    button press=change\n      text \"safe\"\n";
     let compiled = contract::compile(source).unwrap();
     let mut engine =
@@ -97,7 +97,7 @@ fn unread_root_refusals_keep_the_copied_runners_turn_boundary() {
 #[test]
 #[ignore = "hourly: cache leaves distinguish signed zero and retain nan"]
 fn cache_leaves_distinguish_signed_zero_and_retain_nan() {
-    let plain = runtime(false, false, false);
+    let plain = runtime(None, false, false);
     let accepts = |comparison: &str| {
         let script = format!("{comparison}{plain}if(cacheEqual(-0,0)||cacheEqual([-0],[0])||cacheEqual([[-0]],[[0]])||!cacheEqual(NaN,NaN))process.exit(1);let calls=0;derived(0,'',[NaN],()=>{{calls++;return NaN}});derived(0,'',[NaN],()=>{{calls++;return NaN}});if(calls!==1)process.exit(2);");
         execute(&script)
@@ -110,7 +110,7 @@ fn cache_leaves_distinguish_signed_zero_and_retain_nan() {
 
 #[test]
 fn a_replacement_list_is_compared_by_content_only_once() {
-    let plain = runtime(false, false, false);
+    let plain = runtime(None, false, false);
     let equality = crate::bindings::EQUALITY;
     assert!(execute(&format!(
         r#"{equality}{plain}
@@ -191,7 +191,7 @@ s0='used';
 if(read('b')!=='u2'||read('a')!=='u1')throw Error('changed');
 if(deriveCache.size!==6)throw Error('expected two codes and one title per component');
 "#,
-        runtime(false, false, false),
+        runtime(None, false, false),
         prelude(&plan),
     );
     crate::tests::run_js(&script);
@@ -199,7 +199,7 @@ if(deriveCache.size!==6)throw Error('expected two codes and one title per compon
 
 #[test]
 fn moving_a_row_preserves_its_field_and_forwarded_argument() {
-    let plain = runtime(false, false, false);
+    let plain = runtime(None, false, false);
     let source = "type Row = {\n  id: number,\n  label: string,\n}\ncomponent App:\n  state rows = [Row(id=1, label=\"one\"), Row(id=2, label=\"two\")]\n  view:\n    column:\n      for row in rows key=row.id:\n        Label(value=row.label)\ncomponent Label(value: string):\n  view:\n    Caption(label=value)\ncomponent Caption(label: string):\n  view:\n    text label\n";
     let compiled = contract::compile(source).unwrap();
     let mut plan = Plan::new(&compiled);
@@ -225,7 +225,7 @@ if($work.derives[0]!==3||$work.derives[1]!==3)process.exit(1);
 #[test]
 #[ignore = "hourly: field paths and conservative reads keep their outcomes"]
 fn field_paths_and_conservative_reads_keep_their_outcomes() {
-    let plain = runtime(false, false, false);
+    let plain = runtime(None, false, false);
     let prefix = "type Inner = {\n  value: number,\n}\ntype Box = {\n  inner: Inner,\n  other: number,\n  items: number[],\n}\ncomponent App:\n  state box = Box(inner=Inner(value=1), other=9, items=[3, 4])\n  state selected = true\n  state index = 0\n";
     for (body, expected, calls) in [
         ("box.inner.value", vec![1, 1, 2], 2),
@@ -352,7 +352,7 @@ verify([0,1,2,3],2,'2',1);
 verify([0,1,2,3],1,'1',1);
 verify([0,1,2,3],1,'1',0);
 "#;
-    let plain = runtime(false, false, false);
+    let plain = runtime(None, false, false);
     let runtime = format!(
         "{}{}{}{plain}let s0,s1,visits;function d0(){{visits++;return s1;}}const read=()=>{read};",
         crate::bindings::EQUALITY,
@@ -412,13 +412,13 @@ s1 = 2;
 check('a', 1, '3', 1);
 "#,
         prelude(&plan),
-        runtime(false, false, false)
+        runtime(None, false, false)
     ));
 }
 
 #[test]
 fn only_direct_root_traps_validate_before_the_view() {
-    let plain = runtime(false, false, false);
+    let plain = runtime(None, false, false);
     let source = r#"component App:
   state denom = 1
   derive ratio = 10 / denom
@@ -521,7 +521,7 @@ catch(error) {{ if(!error.message.includes('NonFiniteValue') || !error.message.i
 
 #[test]
 fn seeded_release_forwarders_keep_independent_refusals() {
-    let plain = runtime(false, false, false);
+    let plain = runtime(None, false, false);
     let mut compiled = contract::compile(
         r#"component App:
   state n = 1

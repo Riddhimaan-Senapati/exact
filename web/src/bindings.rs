@@ -1133,6 +1133,7 @@ pub(crate) fn scope_runtime(plan: &Plan, instances: &str, slots: Option<usize>) 
             ),
             // Visiting each prepared scope includes keys created and dropped in the same turn.
             ("blur", facts.cache_journal.get() && facts.route_blur.get()),
+            ("rows", crate::derive::group_rows(plan)),
         ],
     );
     match slots {
