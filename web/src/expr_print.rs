@@ -147,11 +147,12 @@ pub(crate) fn primitive(op: Opcode, args: &[impl AsRef<str>], scalar: bool) -> S
 
 pub(super) fn merge_entries(
     no: &mut [Entry],
-    yes: Vec<Entry>,
+    (offset, yes): (usize, Vec<Entry>),
     test: &Condition,
     mut arms: Option<(&mut String, &mut String, String)>,
     scope: &super::Scope,
 ) -> Checked<()> {
+    let no = no.get_mut(offset..).ok_or("resource local")?;
     if no.len() != yes.len() {
         return Err("resource conditional arms need equal stack and local shapes".into());
     }
@@ -164,7 +165,7 @@ pub(super) fn merge_entries(
         if yes_js != no_js {
             scope.spend(test.printed_len() + yes_js.len() + no_js.len())?;
             let js = if let Some((yes, no, prefix)) = arms.as_mut() {
-                let name = format!("{prefix}{index}");
+                let name = format!("{prefix}{}", offset + index);
                 yes.push_str(&format!("var {name}={yes_js};"));
                 no.push_str(&format!("var {name}={no_js};"));
                 name

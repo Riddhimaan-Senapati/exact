@@ -37,7 +37,7 @@ mod scripts;
 pub(crate) use analysis::{
     capture_thunk, constant, constant_guards, id_text, indexed, navigation_hints,
 };
-use analysis::{hint_values, reused, Navigation};
+use analysis::{hint_values, Navigation};
 pub(crate) use calls::{
     arithmetic_call, arithmetic_fn, can_refuse as call_can_refuse, check as call_check, function,
     opcode, scalar_math, CallCheck,

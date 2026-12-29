@@ -98,33 +98,70 @@ pub(super) fn hint_values(entry: &Entry, hints: &mut BTreeSet<String>) {
     }
 }
 
-// Function arguments and lexical values are strict, kept values. A use inside
-// a callback is repeated even when it occurs only once in the bytecode.
-pub(super) fn reused(ops: &[exact_plan::bytecode::Instruction], id: usize) -> bool {
-    let (mut depth, mut reads) = (0, 0);
+// BindLocal records its read count. A conditional records how many locals
+// both arms leave in place, so only the suffix that can be popped needs saving.
+pub(super) fn local_plan(
+    ops: &[exact_plan::bytecode::Instruction],
+    parameters: usize,
+) -> Vec<usize> {
+    struct Branch {
+        at: usize,
+        depth: usize,
+        end: usize,
+    }
+    let mut plan = vec![0usize; ops.len()];
+    let mut locals = vec![None; parameters];
+    let mut branches = Vec::<Branch>::new();
     let mut callbacks = Vec::new();
-    let mut branches = Vec::new();
-    for i in ops {
-        callbacks.retain(|end| *end > i.pc);
+    for (at, i) in ops.iter().enumerate() {
+        while branches.last().is_some_and(|b| b.end <= i.pc) {
+            let b = branches.pop().unwrap();
+            if let Some(parent) = branches.last() {
+                plan[parent.at] = plan[parent.at].min(plan[b.at]);
+            }
+        }
+        while callbacks.last().is_some_and(|end| *end <= i.pc) {
+            callbacks.pop();
+            locals.truncate(locals.len().saturating_sub(2));
+        }
         match i.op {
-            // Both arms of a short circuit drop the same temporary. Start the
-            // second arm at the depth before the first, or its drop can hide later reads.
-            Opcode::JumpIfFalse | Opcode::JumpIfNone => branches.push(depth),
-            Opcode::Jump => depth = branches.pop().unwrap_or(depth),
-            Opcode::BindLocal => depth += 1,
-            Opcode::DropLocal if depth == 0 => break,
-            Opcode::DropLocal => depth -= 1,
-            Opcode::Map | Opcode::Filter => callbacks.push(i.args[0] as usize),
-            Opcode::LoadLocal if i.args[0] as usize == id => {
-                reads += 1;
-                if reads > 1 || !callbacks.is_empty() {
-                    return true;
+            Opcode::JumpIfFalse | Opcode::JumpIfNone => {
+                plan[at] = locals.len();
+                branches.push(Branch {
+                    at,
+                    depth: locals.len(),
+                    end: usize::MAX,
+                });
+            }
+            // A short circuit drops its temporary in both arms. Restore
+            // the slot for the second drop without counting another read.
+            Opcode::Jump => {
+                if let Some(b) = branches.last_mut() {
+                    b.end = i.args[0] as usize;
+                    locals.resize(b.depth, None);
+                }
+            }
+            Opcode::BindLocal => locals.push(Some((at, callbacks.len()))),
+            Opcode::DropLocal => {
+                locals.pop();
+                if let Some(b) = branches.last() {
+                    plan[b.at] = plan[b.at].min(locals.len());
+                }
+            }
+            Opcode::Map | Opcode::Filter => {
+                callbacks.push(i.args[0] as usize);
+                locals.extend([None, None]);
+            }
+            Opcode::LoadLocal => {
+                if let Some(&Some((bind, depth))) = locals.get(i.args[0] as usize) {
+                    // A single read inside a deeper callback can run repeatedly.
+                    plan[bind] += if callbacks.len() > depth { 2 } else { 1 };
                 }
             }
             _ => {}
         }
     }
-    false
+    plan
 }
 
 // Only constants fold fixed rows and select known arms. ID proofs keep both arms.
@@ -393,4 +430,33 @@ impl Scope {
             self.frame(depth)?.0.clone()
         }
     }
+}
+
+#[test]
+fn locals_bound_inside_a_map_can_be_captured_by_a_filter() {
+    let plan = contract::compile(
+        r#"fn longer(words: string[], size: number) -> number =
+  words.filter(word => word.length > size && word.length > 0).length
+component App:
+  state names = ["oak", "pine"]
+  derive counts = names.map(name => longer(names, name.length + 1))
+  view:
+    text counts.length.toString()
+"#,
+    )
+    .unwrap();
+    let ops = exact_plan::bytecode::instructions(plan.code(plan.derives[0].body))
+        .map(Result::unwrap)
+        .collect::<Vec<_>>();
+    let uses = local_plan(&ops, 0);
+    let counts = |op| {
+        ops.iter()
+            .zip(&uses)
+            .filter_map(|(i, &count)| (i.op == op).then_some(count))
+            .collect::<Vec<_>>()
+    };
+    // The filter captures size. Its short circuit pops only the temporary,
+    // leaving both callback pairs and both function arguments in place.
+    assert_eq!(counts(Opcode::BindLocal), [1, 2, 1]);
+    assert_eq!(counts(Opcode::JumpIfFalse), [6]);
 }
