@@ -387,7 +387,6 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
         });
         let comma = if params.is_empty() { "" } else { "," };
         let mut definition = format!("function d{id}(k{comma}{params}){{");
-        definition.push_if(joined, "const v=items[0];");
         if trivial_tx {
             definition.push_str(&format!("return {body};"));
         } else {
@@ -404,6 +403,8 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                     _ => false,
                 })
                 && ops.all(|op| matches!(op.op, Opcode::Field | Opcode::Return));
+            // A direct projection reads the row arrays, never the bound value.
+            definition.push_if(joined && !direct, "const v=items[0];");
             let deps = if direct {
                 definition.push_str(&format!("const $input={body};"));
                 body = "$input".into();
