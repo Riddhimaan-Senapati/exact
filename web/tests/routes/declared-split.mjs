@@ -125,6 +125,11 @@ export function declaredSplitTests({ test, afterAll }) {
     await page.mouse.up();
     assert.equal(await separator.getAttribute('aria-valuenow'), '300');
     await check(true);
+    assert.deepEqual(await list.evaluate(button => {
+      const pane = button.closest('[data-route-split-empty]');
+      const left = pane.getBoundingClientRect().left - pane.parentElement.getBoundingClientRect().left;
+      return [left, getComputedStyle(button).getPropertyValue('--exact-detail-offset')];
+    }), [300, '']);
     await resizeAndPaint(page, 699);
     await check(false);
     await list.click();

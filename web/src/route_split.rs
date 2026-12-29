@@ -834,8 +834,11 @@ inset-inline-start:var(--exact-detail-offset)!important;inset-inline-end:0!impor
 [data-route-split-host],:has(>[data-exact-visit]){container:exact-split/inline-size;min-inline-size:0}",
         );
         if resizable {
+            // The empty pane inherits its offset from the host. Stop the
+            // changing widths and offsets before they reach each row.
             style.push_str(
-                "[data-route-split-rail]{position:absolute;inset:0;pointer-events:none;z-index:2}\
+                "[data-route-top]>*,[data-route-split-empty]>*{--exact-col-offset:initial;--exact-col-width:initial;--exact-detail-offset:initial}\
+[data-route-split-rail]{position:absolute;inset:0;pointer-events:none;z-index:2}\
 [data-route-split-sep]{position:absolute;top:0;bottom:0;inline-size:8px;margin-inline-start:-4px;cursor:col-resize;pointer-events:auto;touch-action:none;user-select:none;-webkit-user-select:none}\
 [data-route-split-sep]:focus-visible{outline:2px solid currentColor;outline-offset:-2px}",
             );
