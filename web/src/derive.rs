@@ -130,6 +130,7 @@ fn input_set(
         .any(|i| i.is_ok_and(|i| matches!(i.op, Opcode::JumpIfFalse | Opcode::JumpIfNone)));
     // Keep instruction adjacency while traversing conditional derives. Pulling
     // one here could evaluate an untaken branch and change its refusal boundary.
+    let mut lexical = false;
     let mut pending = vec![(code, owner)];
     let mut seen = BTreeSet::new();
     while let Some((code, arm)) = pending.pop() {
@@ -165,6 +166,10 @@ fn input_set(
                             })
                             .or_insert_with(|| fields.copied().collect());
                     }
+                    continue;
+                }
+                Opcode::LoadItem | Opcode::LoadIndex | Opcode::LoadBound => {
+                    lexical = true;
                     continue;
                 }
                 Opcode::LoadSlot if plan.router.is_some_and(|r| r.0 == id) => "nav".into(),
@@ -209,11 +214,9 @@ fn input_set(
     for (row, path) in rows {
         inputs.insert(projected(&path, format!("items[{row}]")));
     }
-    // The definition of a derive that all rows share has no row parameter to name.
-    if owner.is_none()
-        && !scope.flat
-        && (scope.pending_derives.is_none() || !share_across_rows(plan, code))
-    {
+    // A forwarded value is already an input. Only a body that reads a frame
+    // itself, including through a branch we cannot pull, needs the frame too.
+    if lexical && !scope.flat {
         inputs.extend(scope.values(plan));
     }
     Ok(inputs.into_iter().collect())
@@ -480,18 +483,19 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 body = "$input".into();
                 "[$input]".into()
             } else {
+                // A projection above already read its source's slots to produce $input.
+                // Other bodies can reuse one local read across every row of a list.
+                for slot in crate::active::access(plan, d.body, Opcode::LoadSlot) {
+                    if plan.instance_value(slot) {
+                        if let Ok(i) = slots(plan).binary_search(&slot) {
+                            definition.push_str(&format!("const s{i}=routeLocal({i},k).value;"));
+                        }
+                    }
+                }
                 let deps = input_set(plan, d.body, &declared, d.owner.filter(|_| joined && local))?;
                 crate::shapes::inputs(plan, &declared, deps)
             };
             finite_writes::finish_derive(plan, id, &mut body, true);
-            // Read each visit's slot once. The body can use it for every row of a list.
-            for slot in crate::active::access(plan, d.body, Opcode::LoadSlot) {
-                if plan.instance_value(slot) {
-                    if let Ok(i) = slots(plan).binary_search(&slot) {
-                        definition.push_str(&format!("const s{i}=routeLocal({i},k).value;"));
-                    }
-                }
-            }
             // Without the counter, neither this derive nor one it reads takes a list step.
             if crate::expr::Helper::ListSteps.needed(plan) {
                 definition.push_str(&format!("return $derive('{id}|'+k,{},$run=>", d.unsettled));
