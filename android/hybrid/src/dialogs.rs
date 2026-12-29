@@ -118,7 +118,8 @@ pub struct DialogTailRow {
     pub open: bool,
     #[cfg(any(exact_popovers, not(exact_core_product)))]
     pub popover: bool,
-    /// For a popover with a `position-anchor`: its box, the button that opened it and its area.
+    /// For a popover with a `position-anchor` or a `position-area`: the box that it names, the
+    /// button that opened it and its area.
     /// A box or button that is gone is zero, or [`HOLD`] for a box that leaves with its popover.
     /// For a menu that a finger asked for: `POINT` and two coordinates.
     #[cfg(exact_popover_anchor)]
@@ -137,6 +138,9 @@ pub struct DialogTailRow {
     /// whose row leaves them out.
     #[cfg(any(exact_route_sheets, not(exact_core_product)))]
     pub asked: [u32; 2],
+    /// The stops that a route sheet offers now, a bit for each of `detents`. Zero is all of them.
+    #[cfg(any(exact_sheet_stops, not(exact_core_product)))]
+    pub offered: u32,
     /// Whether a stop as tall as the window reaches the top of the screen.
     #[cfg(any(exact_full_size_sheets, not(exact_core_product)))]
     pub full_size: bool,
@@ -630,6 +634,8 @@ fn build_dialog_tail(
             root: 0,
             #[cfg(any(exact_route_sheets, not(exact_core_product)))]
             asked: [0; 2],
+            #[cfg(any(exact_sheet_stops, not(exact_core_product)))]
+            offered: 0,
             #[cfg(any(exact_full_size_sheets, not(exact_core_product)))]
             full_size: false,
             title,
@@ -725,6 +731,10 @@ pub(crate) fn encode_dialog_tail(
             for word in row.asked.iter().filter(|_| row.root != 0) {
                 buf.extend_from_slice(&word.to_le_bytes());
             }
+            #[cfg(any(exact_sheet_stops, not(exact_core_product)))]
+            if row.root != 0 {
+                buf.extend_from_slice(&row.offered.to_le_bytes());
+            }
         }
         #[cfg(exact_popover_anchor)]
         for word in row.place.iter().flatten() {
@@ -808,6 +818,11 @@ pub fn decode_dialog_tail_prefix(slice: &[u8]) -> Option<(DialogTail, usize)> {
             asked: match root {
                 0 => [0; 2],
                 _ => [row.u32().ok()?, row.u32().ok()?],
+            },
+            #[cfg(any(exact_sheet_stops, not(exact_core_product)))]
+            offered: match root {
+                0 => 0,
+                _ => row.u32().ok()?,
             },
             #[cfg(any(exact_full_size_sheets, not(exact_core_product)))]
             full_size: panel & 16 != 0,
@@ -916,6 +931,21 @@ impl crate::Session {
         };
         self.dialogs.open.contains(&(node, generation))
             && self.engine.update_owner(owner, Some(sample)) == Verdict::Accepted
+    }
+
+    /// Take where the windows of the open sheets and popovers stand, from the back: a node, its
+    /// generation and its corner in the page for each.
+    #[cfg(any(exact_point_reads, not(exact_core_product)))]
+    pub fn show_layers(&mut self, rows: &[u8]) {
+        let layers = rows.chunks_exact(16).map(|row| {
+            let word = |i: usize| u32::from_le_bytes([row[i], row[i + 1], row[i + 2], row[i + 3]]);
+            exact_core_engine::ShownLayer {
+                node: word(0),
+                generation: word(4),
+                at: [word(8), word(12)].map(f32::from_bits),
+            }
+        });
+        crate::core_engine::core(&mut self.engine).show_layers(layers.collect());
     }
 
     pub(crate) fn sync_presented_dialogs_to_engine(&mut self, closed: &[(u32, u32)]) {
@@ -1128,10 +1158,18 @@ impl crate::Session {
         if fence_pending_dialog {
             self.engine.fence_last_queued_for_dialog();
         }
-        let _ = self.drain_engine();
-        let accepted = self.engine.last_dispatch_verdict() == exact_engine_api::Verdict::Accepted;
+        self.drain_engine();
+        let verdict = self.engine.last_dispatch_verdict();
+        #[cfg(exact_local_calls)]
+        if kind == NativeEvent::Activate {
+            self.activate_input(verdict);
+        }
         self.pump_loader(now_ms);
-        accepted
+        verdict == Verdict::Accepted
+    }
+
+    fn post_dialog_press(&mut self, shown: exact_scene::Target, mouse: &str, now_ms: u64) -> bool {
+        self.post_native_dialog_event(shown, NativeEvent::Activate, 0, mouse, false, now_ms)
     }
 
     pub(crate) fn try_press_dialog(
@@ -1140,22 +1178,13 @@ impl crate::Session {
         mouse: &str,
         now_ms: u64,
     ) -> Option<bool> {
-        let action = classify_press(&self.snapshot, shown.node);
-        let mut activate =
-            || self.post_native_dialog_event(shown, NativeEvent::Activate, 0, mouse, false, now_ms);
-        match action {
+        match classify_press(&self.snapshot, shown.node) {
             DialogPressAction::Ordinary => None,
-            DialogPressAction::AlertAction { owner } => {
-                let ok = activate();
-                if ok {
-                    self.close_dialog_and_notify(owner, now_ms);
-                } else {
-                    self.dialogs.pending_tail_sync = true;
-                }
-                Some(ok)
+            DialogPressAction::AlertAction { .. } => {
+                Some(self.activate_alert(shown, mouse, now_ms))
             }
             DialogPressAction::Invoker { target, command } => {
-                if !activate() {
+                if !self.post_dialog_press(shown, mouse, now_ms) {
                     return Some(false);
                 }
                 // Defer declarative transitions until `take_delta` / `acknowledge_delta` advances
@@ -1288,8 +1317,13 @@ impl crate::Session {
         generation: u32,
         now_ms: u64,
     ) -> bool {
+        let shown = exact_scene::Target::new(revision, action_node, generation);
+        self.activate_alert(shown, "", now_ms)
+    }
+
+    fn activate_alert(&mut self, shown: exact_scene::Target, mouse: &str, now_ms: u64) -> bool {
         self.dialogs.last_now_ms = self.dialogs.last_now_ms.max(now_ms);
-        let Some((part, _)) = self.snapshot.row::<DialogPart>(action_node) else {
+        let Some((part, _)) = self.snapshot.row::<DialogPart>(shown.node) else {
             return false;
         };
         if part.part != 4 {
@@ -1302,24 +1336,11 @@ impl crate::Session {
         // The action would read other text than the person sees. Cancel does not read it.
         let refused = self.dialogs.refused_text.take();
         let unread = part.style != 1 && refused.is_some_and(|(dialog, _)| dialog == owner);
-        if unread
-            || !self.snapshot.accepts_target(&exact_scene::Target::new(
-                revision,
-                action_node,
-                generation,
-            ))
-        {
+        if unread || !self.snapshot.accepts_target(&shown) {
             self.dialogs.pending_tail_sync = true;
             return false;
         }
-        let ok = self.post_native_dialog_event(
-            exact_scene::Target::new(revision, action_node, generation),
-            exact_scene::NativeEvent::Activate,
-            0,
-            "",
-            false,
-            now_ms,
-        );
+        let ok = self.post_dialog_press(shown, mouse, now_ms);
         if ok {
             self.close_dialog_and_notify(owner, now_ms);
         } else {

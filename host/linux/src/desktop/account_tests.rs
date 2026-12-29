@@ -4,6 +4,10 @@ use exact_secrets::OAuthMemoryStore;
 use origin::tests::{page, target, wait_for, Pages};
 use std::sync::Mutex;
 
+#[cfg(all(feature = "clipboard", feature = "clipboard-rich", feature = "script"))]
+#[path = "account_tests/clipboard.rs"]
+mod clipboard;
+
 #[test]
 fn seeded_https_account_rejects_another_profile_without_swallowing_a_refresh() {
     let reply = |status, body: &str| {
@@ -182,8 +186,7 @@ fn a_password_opens_the_account_and_its_sheet_ends_with_the_attempt() {
             channels,
             (540, 480),
             false,
-            #[cfg(feature = "script")]
-            None,
+            Answers::default(),
         )
     });
     let send = |action| input.send(action).unwrap();
@@ -440,8 +443,7 @@ fn an_account_opens_in_the_second_language() {
                     channels,
                     (540, 480),
                     false,
-                    #[cfg(feature = "script")]
-                    None,
+                    Answers::default(),
                 )
             });
             let outside = page(&mut pages);
@@ -606,10 +608,6 @@ fn session(
         let mut channels = channels;
         let (store, size) =
             open_at_size(&channels.events, &mut channels.seen, || Ok(worker_store))?.unwrap();
-        #[cfg(feature = "script")]
-        let calls = program
-            .map(|(plan, module)| Calls::open(plan, module))
-            .transpose()?;
         run(
             config,
             &store,
@@ -618,8 +616,11 @@ fn session(
             channels,
             size,
             false,
-            #[cfg(feature = "script")]
-            calls,
+            Answers {
+                #[cfg(feature = "script")]
+                script: program,
+                ..Default::default()
+            },
         )
     });
     let send = |action| input.send(action).unwrap();
@@ -1151,6 +1152,8 @@ fn the_script_before_sign_in_knows_the_window_on_its_first_call() {
             dark: true,
             reduced: true,
             full: true,
+            pointers: 0,
+            page: [0.; 2],
         },
     };
     let open = opener(
@@ -1210,6 +1213,17 @@ fn window_of(
     dev: bool,
     prepare: impl FnOnce(&mut worker::Channels),
 ) -> (Sender<Action>, Pages, impl FnOnce() -> Result<(), String>) {
+    answering(fixture, store, authorize, dev, prepare, Answers::default())
+}
+
+fn answering(
+    fixture: &fixture::Notebook,
+    store: &Arc<SharedStore<OAuthMemoryStore>>,
+    authorize: Authorize,
+    dev: bool,
+    prepare: impl FnOnce(&mut worker::Channels),
+    answers: Answers,
+) -> (Sender<Action>, Pages, impl FnOnce() -> Result<(), String>) {
     let cfg = &fixture.config;
     let config = DoorConfig {
         second_client: None,
@@ -1245,8 +1259,7 @@ fn window_of(
             channels,
             (540, 480),
             dev,
-            #[cfg(feature = "script")]
-            None,
+            answers,
         );
         finished.send(outcome).unwrap();
     });

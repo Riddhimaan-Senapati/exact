@@ -37,7 +37,7 @@ public final class ExactSDKReply<Value: Sendable> {
 /// lives in static storage.
 @MainActor
 public final class ExactSDKHost {
-  fileprivate struct Request {
+  struct Request {
     let call: CallContext
     let live: () -> Bool
     let wait: (() async -> Void)?
@@ -82,10 +82,10 @@ public final class ExactSDKHost {
   #if os(macOS)
     fileprivate var window: NSWindow? { anchor?.window }
   #endif
-  fileprivate var requests: [UInt64: Request] = [:]
+  fileprivate(set) var requests: [UInt64: Request] = [:]
   private var slots: [String: Slot] = [:]
   private var waiting = false
-  private var closed = false
+  private(set) var closed = false
 
   public init() { self.anchor = nil }
   public init(anchor: ExactNativeView) { self.anchor = anchor }
@@ -132,6 +132,7 @@ public final class ExactSDKHost {
     closed = true
     for ticket in Array(requests.keys) { retire(ticket) }
     closePickedFiles(self)
+    closeLaunchFile(self)
     anchor = nil
   }
 
@@ -338,5 +339,6 @@ extension ExactModuleContext {
   }
 #endif
 
-// The file provider supplies the concrete overload only for apps with a temporary file grant.
+// Each selected file service supplies its concrete overload.
 private func closePickedFiles(_: some AnyObject) {}
+private func closeLaunchFile(_: some AnyObject) {}

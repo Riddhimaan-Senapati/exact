@@ -20,7 +20,8 @@ pub(super) struct Request<'a> {
     pub(super) shared_host: bool,
     pub(super) resident: Option<(&'a str, &'a Path, &'a prebuilt::Recipe)>,
     pub(super) selected_canvas: Option<&'a canvas::CanvasProduct>,
-    pub(super) app_worlds: &'a BTreeMap<String, String>,
+    pub(super) app_worlds: &'a mut BTreeMap<String, String>,
+    pub(super) given: &'a mut GivenToSurfaces,
 }
 
 pub(super) struct Admitted {
@@ -50,6 +51,7 @@ pub(super) fn admit(
         resident,
         selected_canvas,
         app_worlds,
+        given,
     } = request;
     let Options {
         development,
@@ -76,7 +78,7 @@ pub(super) fn admit(
             | BuildAction::LinkOwn(core_product::Own::Core | core_product::Own::DynamicCore)
             | BuildAction::LinkObserved(core_product::Own::Core) => origin::Target::Core,
             #[cfg(test)]
-            BuildAction::ListSwift(..) => origin::Target::Core,
+            BuildAction::ListSwift(..) if own.is_core() => origin::Target::Core,
             _ => origin::Target::Standalone(app_dir, compile_only),
         };
         let (mut compiled, selected) =
@@ -87,9 +89,21 @@ pub(super) fn admit(
         haptics = haptics::Patterns::for_plan(app_dir, &manifest.json, &compiled.0)
             .map_err(|e| Failure::finding(e, &["exact", "check", "ios"]))?;
         origin = selected;
-        if origin.is_some() {
+        if let Some(origin) = &mut origin {
             own.leave_core(manifest)?;
+            // An account needs a sign-out path that clears the shared snapshots.
+            own.config.uikit.widget_values &= origin.account.is_none();
+            origin.archive.widget_values = own.config.uikit.widget_values;
         }
+        *given = given_to_surfaces(&compiled.0, &compiled.1);
+        given
+            .read_shaders(
+                &compiled.0,
+                app_dir,
+                origin.is_none() && !shared_host && selected_canvas.is_none(),
+            )
+            .map_err(Failure::check)?;
+        app_worlds.extend(given.shaders.rows());
         let shares = !shared_host
             && selected_canvas.is_none()
             && app_worlds.is_empty()
@@ -126,6 +140,11 @@ pub(super) fn admit(
             compiled.0.encode()
         };
         if !shared_host {
+            let has_canvas = selected_canvas.is_some()
+                || !app_worlds.is_empty()
+                || selection::app_drawers_requested(&compiled.0, app_dir, compile_only);
+            app_code::check_ios(app_dir, manifest, origin.is_some(), has_canvas)
+                .map_err(|why| Failure::finding(why, &fix))?;
             own.config.queries = queries::ios(app_dir, manifest, &compiled.0, origin.is_some())
                 .map_err(|why| Failure::finding(why, &fix))?;
         }
@@ -165,8 +184,7 @@ pub(super) fn admit(
             )?;
         }
         let has_canvas = selected_canvas.is_some() || !app_canvas.drawers.is_empty();
-        // The archive with an app's drawers has another session (LLP 1126.000 D8).
-        own.config.uikit.widget_values &= !has_canvas;
+        own.config.uikit.widget_values &= selected_canvas.is_none();
         if let Some((_, message)) = button_metrics::target_error(&compiled.0, manifest) {
             return Err(Failure::finding(message, &fix));
         }
@@ -224,6 +242,8 @@ pub(super) fn admit(
             refusals,
             &check,
         )?;
+        let manifest = &*activities::for_plan(manifest, &compiled.0, origin.is_some());
+        own.activity_presses = activities::pressed(manifest);
         widgets::check_shortcuts(manifest, &compiled.0, &own.packages).map_err(Failure::check)?;
         own.packages
             .check_widget_product(manifest)

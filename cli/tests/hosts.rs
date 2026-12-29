@@ -93,6 +93,7 @@ fn session_rows_take_the_hosts_they_list() {
         let hosts: &[&str] = match op.verb {
             "record" => &["ios"],
             "select" | "deselect" | "undo" => &["web"],
+            "press" => &["web", "ios", "android"],
             _ => &["web", "ios"],
         };
         assert_eq!(op.hosts, hosts, "{}", op.verb);
@@ -216,6 +217,7 @@ fn live_ios_open_keeps_input_and_reads_out_of_replay() {
                 Record::Drag {
                     test_id,
                     by,
+                    horizontal: None,
                     duration_ms,
                 } if self.live => {
                     assert_eq!((test_id.as_str(), by, duration_ms), ("s", 100., 100));

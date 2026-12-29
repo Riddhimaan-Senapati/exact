@@ -63,9 +63,11 @@ pub(crate) fn from_manifest(
             return Err(error("Remove dataActor or use runtime rendering. A session actor cannot run during render=build.".into()));
         }
         for name in actor {
-            if manifest.json["background_tasks"]
-                .as_array()
-                .is_some_and(|tasks| tasks.iter().any(|task| task["handler"] == name))
+            let runs_closed = |rows: &str, key: &str| {
+                let rows = manifest.json[rows].as_array();
+                rows.is_some_and(|rows| rows.iter().any(|row| row[key] == name))
+            };
+            if runs_closed("background_tasks", "handler") || runs_closed("live_activities", "press")
             {
                 return Err(error(format!(
                     "`{name}` needs a foreground session. Use a separate background handler."
@@ -74,6 +76,11 @@ pub(crate) fn from_manifest(
             if !exact_core_plan::app_source_names(plan).any(|s| s == name)
                 || !app_root.join("app.ts").is_file()
             {
+                if app_root.join("app.rs").is_file() && !app_root.join("app.ts").is_file() {
+                    return Err(error(
+                        "Remove dataActor from app.json, or move its sources to app.ts; a data actor cannot use app.rs.".into(),
+                    ));
+                }
                 return Err(error(format!(
                     "Declare `{name}` as an app source in Contract and export it from app.ts."
                 )));

@@ -482,12 +482,44 @@ fn seeded_player_bridge_must_match_the_handlers_of_a_player() {
 }
 
 #[test]
+fn seeded_the_layer_bridge_must_match_a_plan_that_finds_points_and_opens_a_dialog() {
+    let dex = ["exact.android.LayerNative".to_owned()].into();
+    let symbol = "00000100 T Java_exact_android_LayerNative_show";
+    let find = r#"at = elementsFromPoint(5, 5).join(" ")"#;
+    let ask = "      dialog id=\"ask\" aria-label=\"Ask\":\n        text \"Ask\"\n";
+    for (step, dialog, required) in [
+        (find, "", false),
+        (r#"at = "none""#, ask, false),
+        (find, ask, true),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  state at = \"\"\n  action find:\n    {step}\n  view:\n    column:\n      button \"Find\" press=find\n{dialog}"
+        ))
+        .unwrap();
+        let empty = Default::default();
+        assert_eq!(verify(&plan, false, &empty, "").is_ok(), !required);
+        assert_eq!(verify(&plan, false, &dex, symbol).is_ok(), required);
+        assert!(verify(&plan, false, &dex, "").is_err());
+        assert!(verify(&plan, false, &empty, symbol).is_err());
+    }
+}
+
+#[test]
 fn seeded_viewport_bridges_match_their_fields() {
     for (class, fields) in [
         ("MotionNative", &["prefersReducedMotion: bool"][..]),
         (
             "ScreenTurnNative",
             &["orientationType: string", "orientationAngle: number"],
+        ),
+        (
+            "PointersNative",
+            &[
+                "pointer: string",
+                "hover: string",
+                "anyPointer: string[]",
+                "anyHover: string",
+            ],
         ),
     ] {
         let dex = [format!("exact.android.{class}")].into();
@@ -644,5 +676,41 @@ fn only_a_picture_app_has_the_png_provider_in_dex() {
         assert_eq!(verify(&plan, false, &classes, symbol).is_ok(), !pictures);
         classes.insert("exact.modules.exact_share.SharedPngs".into());
         assert_eq!(verify(&plan, false, &classes, symbol).is_ok(), pictures);
+    }
+}
+
+#[test]
+fn only_an_app_that_shows_a_file_has_the_viewer_and_its_provider() {
+    for (command, shows) in [
+        (r#"openURL("app-settings:")"#, false),
+        (r#"showFile("app:/data/plan.pdf")"#, true),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  action go:\n    {command}\n  view:\n    button \"Go\" press=go\n"
+        ))
+        .unwrap();
+        let symbol = "00000100 T Java_exact_android_OpenUrlNative_take";
+        let bridge = "exact.android.OpenUrlNative";
+        let host = "exact.android.ShowFileKt";
+        let provider = "exact.modules.exact_share.ShownFiles";
+        for (classes, right) in [
+            (vec![bridge], !shows),
+            (vec![bridge, host], false),
+            (vec![bridge, provider], false),
+            (vec![bridge, host, provider], shows),
+            (vec![host, provider], false),
+            (
+                vec![bridge, host, provider, "exact.android.ShowFileStubKt"],
+                false,
+            ),
+        ] {
+            let dex = classes.iter().map(|class| class.to_string()).collect();
+            let verified = verify(&plan, false, &dex, symbol);
+            assert_eq!(
+                verified.is_ok(),
+                right,
+                "{command} {classes:?}: {verified:?}"
+            );
+        }
     }
 }

@@ -275,26 +275,37 @@ fn native_view_projects_payload_updates_props_and_dispatches_events() {
 
 #[test]
 fn captured_shown_image_load_event_dispatches_action_and_rejects_stale_generation() {
-    image_result(NativeEvent::Load, "loaded");
-    image_result(NativeEvent::ImageError, "error");
+    image_result(NativeEvent::Load, "", "loaded");
+    image_result(NativeEvent::Load, "3024.0,4032.0", "3024 × 4032");
+    image_result(
+        NativeEvent::ImageError,
+        "internal transport detail",
+        "error",
+    );
 }
 
-fn image_result(kind: NativeEvent, expected: &str) {
+fn image_result(kind: NativeEvent, value: &str, expected: &str) {
     use exact_engine_api::{ShownInput, ShownInputs};
 
     let manifest = r#"{"name":"ImgLoad","app":{"id":"dev.exact.imgload","name":"ImgLoad"}}"#;
-    let source = r#"component App
+    let loaded = if kind == NativeEvent::Load && !value.is_empty() {
+        "action onLoaded(e: ImageLoadEvent)\n    status = `${e.naturalWidth} × ${e.naturalHeight}`"
+    } else {
+        "action onLoaded\n    status = \"loaded\""
+    };
+    let source = format!(
+        r#"component App
   state status = "pending"
-  action onLoaded
-    status = "loaded"
+  {loaded}
   action onFailure(message: string)
     status = message
   view
     column
-      image "symbol:star" load=onLoaded error=onFailure testId="pic"
+      image "assets/photo.jpg" width=100 height=100 load=onLoaded error=onFailure testId="pic"
       text status testId="status"
-"#;
-    let plan = compile_app(manifest, source).expect("image load plan compiles");
+"#
+    );
+    let plan = compile_app(manifest, &source).expect("image load plan compiles");
     let host = HostInputs {
         viewport: Viewport {
             width: 390.0,
@@ -340,7 +351,7 @@ fn image_result(kind: NativeEvent, expected: &str) {
             target: stale_target,
             kind,
             request: 0,
-            value: "internal transport detail".into(),
+            value: value.into(),
         }),
     );
     let _ = engine.run();
@@ -361,7 +372,7 @@ fn image_result(kind: NativeEvent, expected: &str) {
                 target,
                 kind,
                 request: 0,
-                value: "internal transport detail".into(),
+                value: value.into(),
             }),
         ),
         Verdict::Queued
@@ -378,8 +389,10 @@ fn image_result(kind: NativeEvent, expected: &str) {
 #[test]
 fn field_insets_follow_the_content_box_through_restyle() {
     let manifest = r#"{"name":"Fields","app":{"id":"org.example.fields","name":"Fields"}}"#;
-    let fields = include_str!("../../../apps/apple-fields/app.contract");
-    check_field_insets(compile_app(manifest, fields).unwrap());
+    let fields = include_str!("../../../apps/apple-fields/app.contract")
+        .replace("use Roles from \"./roles.contract\" by platform\n", "")
+        .replace("      Roles(stage=stage)\n", "");
+    check_field_insets(compile_app(manifest, &fields).unwrap());
     let area = fields.replacen("input value=", "textarea value=", 1);
     assert_ne!(fields, area);
     check_field_insets(compile_app(manifest, &area).unwrap());
@@ -565,7 +578,7 @@ fn scale_origin_tracks_the_mounted_border_box() {
   view:
     column:
       button "Resize" press=resize testId="resize"
-      view testId="drawer" width=120 height=(wide ? 80 : 40) scale=1.5 transform-origin="left top" transition="height 200ms linear"
+      view testId="drawer" width=120 height=(wide ? 80 : 40) scale=(wide ? 2 : 1.5) transform-origin="left top" transition="height 200ms linear"
       view testId="panel" width=(wide ? 240 : 180) height=100 scale=0.5 transform-origin="left center" transition="scale 200ms ease-in"
       view testId="badge" width=120 height=80 scale=1.25 transform-origin="75% 10px"
       view testId="default" width=120 height=80 scale=1.25
@@ -605,9 +618,12 @@ fn scale_origin_tracks_the_mounted_border_box() {
     assert_eq!(initial.transitions, 1 | 32);
     assert_eq!(initial.scale_timing.duration, 0.2);
     assert_eq!(initial.scale_timing.curve, 2);
-    // A height on the way moves the pivot of a scale that stays.
+    // The host applies the new scale to the height shown in each frame.
     let still = row(&snapshot, drawer);
-    assert_eq!((still.tx, still.ty, still.transitions), (30., 10., 8 | 32));
+    assert_eq!(
+        (still.tx, still.ty, still.ty_pct, still.transitions),
+        (30., 0., 25., 8 | 32)
+    );
     let corner = row(&snapshot, badge);
     assert_eq!(corner.transitions, 0);
     assert_eq!((corner.tx, corner.ty), (-7.5, 7.5));
@@ -621,7 +637,7 @@ fn scale_origin_tracks_the_mounted_border_box() {
     assert_eq!(engine.run(), Verdict::Accepted);
     apply_next(&mut engine, &mut snapshot);
     assert_eq!(row(&snapshot, panel).tx, -60.);
-    assert_eq!(row(&snapshot, drawer).ty, 20.);
+    assert_eq!(row(&snapshot, drawer).ty_pct, 50.);
 }
 
 include!("native_views/accessibility.rs");

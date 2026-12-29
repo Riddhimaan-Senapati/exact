@@ -17,13 +17,13 @@ final class SceneBoxView: NSView {
   }
   var headerFace = MacHeaderFace()
   var childContainer: NSView?
-  let isPressable = false, isFocusableNode = false, listensKey = false
+  var isPressable = false, isFocusableNode = false, listensKey = false
   let pointerTarget = MacPointerTarget()
   let hitSlop = NSEdgeInsets()
 }
 let macCoreOffMain = true
 typealias ExactSceneNode = (
-  flags: UInt32, generation: UInt32, frame: CGRect, x: Float, y: Float, height: Float
+  flags: UInt32, generation: UInt32, frame: CGRect, x: Float, y: Float, width: Float, height: Float
 )
 struct ExactScenePaint { var background_light: UInt32 = 0, background_dark: UInt32 = 0 }
 struct ExactSceneScrollPlacement {
@@ -47,6 +47,7 @@ enum SceneFlag {
   static let layoutRtl: UInt32 = 1 << 18
 }
 final class Snapshot {
+  var zoom: Float = 4
   var entries: [InspectorEntry] = []
   var header = (revision: UInt64(1), session: UInt64(1), generation: UInt32(1))
   var generation: UInt32 = 1
@@ -67,13 +68,14 @@ final class Snapshot {
   var pin = (enabled: true, name: "Pin")
   func node(_ id: UInt32) -> ExactSceneNode? {
     let rect = frames[id] ?? .zero
-    let (x, y, height) = (Float(rect.minX), Float(rect.minY), Float(rect.height))
-    if id == 34 { return (SceneFlag.nativeHover, generation, rect, x, y, height) }
-    if id == leftward { return (SceneFlag.layoutRtl, generation, rect, x, y, height) }
-    if id == 24 { return (SceneFlag.scrolls, generation, rect, x, y, height) }
+    let (x, y) = (Float(rect.minX), Float(rect.minY))
+    let (width, height) = (Float(rect.width), Float(rect.height))
+    if id == 34 { return (SceneFlag.nativeHover, generation, rect, x, y, width, height) }
+    if id == leftward { return (SceneFlag.layoutRtl, generation, rect, x, y, width, height) }
+    if id == 24 { return (SceneFlag.scrolls, generation, rect, x, y, width, height) }
     return (
       id == 23 ? SceneFlag.stickyTopHeader : (id == 5 || id == 8 ? 0 : SceneFlag.scrollCompletion),
-      generations[id] ?? generation, rect, x, y, height
+      generations[id] ?? generation, rect, x, y, width, height
     )
   }
   func place(_ id: UInt32) -> Int? { Int(id) }
@@ -281,6 +283,7 @@ struct ExactSceneTarget {
   let revision: UInt64, node: UInt32, generation: UInt32
 }
 enum SceneNativeEvent: UInt32 {
+  case toggle
   case hoverenter = 7
   case hoverleave = 8
   case refresh = 28

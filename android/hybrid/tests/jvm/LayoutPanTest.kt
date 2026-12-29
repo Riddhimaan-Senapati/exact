@@ -76,7 +76,7 @@ internal fun testCanvasMotion() {
     }
     requireThrows("negative depth") { apply(3, 12, -1) }
     scene.enableAccessibilityTracking()
-    for (policy in listOf(4, 7, 13, 22, 31, (20f.toBits() shl 1) or 31)) {
+    for (policy in listOf(4, 7, 13, 22, 31, 37, (20f.toBits() shl 1) or 31)) {
         apply(3, touch = policy, tx = 1f)
         check(handle.motion?.policy == policy)
         check(handle.motion?.closed == listOf(0, PAN_ALL, PAN_Y, PAN_X)[policy and 3])
@@ -337,6 +337,14 @@ internal fun testLayoutPan(pan: Int, release: Int, cancel: Int) {
     list.scrollY = 10f
     check(target(2f, 30f) == null)
     list.scrollY = 0f
+    list.flags = FLAG_SCROLLS or FLAG_REFRESH
+    check(scene.pullTarget(hit(), 2f, 30f) === list)
+    check(target(2f, 30f) == null) { "pan took a pull from the refresh control" }
+    list.scrollY = 10f
+    check(scene.pullTarget(hit(), 2f, 30f) == null && target(2f, 30f) == null)
+    list.scrollY = 0f
+    list.flags = FLAG_SCROLLS
+    check(scene.pullTarget(hit(), 2f, 30f) == null)
     val downward = checkNotNull(target(2f, 30f))
     check(downward.id == sheet.id)
 

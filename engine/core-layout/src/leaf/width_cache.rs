@@ -1,7 +1,7 @@
 //! Width-invariant measurement lookup for plain text leaves.
 use super::CoreLeaf;
 use exact_core::{
-    layout_seam::{LayoutKind, Measurement, OwnedTextRun},
+    layout_seam::{LayoutKind, Measurement, OwnedTextRun, TextSource},
     style_ir::TypographyRows,
 };
 use exact_layout::{LayoutUnit, LeafFailure, LeafMetrics, MeasureLeaf};
@@ -55,6 +55,10 @@ impl CoreLeaf {
         let plain = |t: &TypographyRows| {
             let mut t = *t;
             (t.decoration, t.overflow_wrap, t.hyphens, t.text_transform) = (0, 0, 0, 0);
+            // A clamp to one line can hide the lines after it.
+            if t.clamp > 1 {
+                t.clamp = 0;
+            }
             t == TypographyRows::default()
         };
         // No line is lower than a line height that is set, whatever its fonts. Without one, the text
@@ -70,6 +74,39 @@ impl CoreLeaf {
             && self.text.trim() == &*self.text
             && self.text.chars().all(expected))
         .then_some(m.width)
+    }
+
+    /// Whether the text is as narrow as it is wide because no line of it wraps: it is one word, or
+    /// its `white-space` is `nowrap` or `pre` (CSS Text 3 §3). The grid that stands in for a host
+    /// breaks a word anywhere.
+    pub(super) fn never_wraps(&self, host: &TextSource, typo: Option<&TypographyRows>) -> bool {
+        let unwrapped = match typo {
+            Some(t) if t.whitespace != 0 => matches!(t.whitespace, 2 | 4),
+            _ => matches!(self.font.white_space(), 1 | 2),
+        };
+        host.point_geometry()
+            && !self.font.is_markdown()
+            && (unwrapped && typo.is_none_or(|t| t.writing_mode() == 0) || self.is_one_word(typo))
+    }
+
+    /// Whether no host breaks the text, so that its narrowest line is its only line: ASCII letters
+    /// and digits, in a style that breaks no word. CSS allows no break between them (UAX #14, LB23,
+    /// LB25 and LB28). Hosts differ in how letter spacing, a clamp and an ellipsis change that line.
+    fn is_one_word(&self, typo: Option<&TypographyRows>) -> bool {
+        let keeps_words = |t: &TypographyRows| {
+            const MANUAL: u8 = 2;
+            let mut t = *t;
+            if t.hyphens <= MANUAL {
+                t.hyphens = 0;
+            }
+            (t.decoration, t.text_transform, t.whitespace) = (0, 0, 0);
+            t.language = Default::default();
+            t == TypographyRows::default()
+        };
+        self.font.text_overflow() == 0
+            && !self.text.is_empty()
+            && self.text.bytes().all(|b| b.is_ascii_alphanumeric())
+            && typo.is_none_or(keeps_words)
     }
 
     pub(super) fn cached_at_width(
@@ -104,6 +141,13 @@ pub(super) struct TypographicLeaf {
 }
 
 impl MeasureLeaf for TypographicLeaf {
+    fn text_offer(
+        &self,
+        width: Option<LayoutUnit>,
+    ) -> Result<Option<[LayoutUnit; 3]>, LeafFailure> {
+        self.base
+            .text_offer_with(width, self.typography.as_ref(), self.runs.as_deref())
+    }
     fn text_can_overflow(&self) -> bool {
         self.base.text_can_overflow()
     }

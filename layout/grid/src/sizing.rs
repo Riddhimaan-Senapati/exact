@@ -369,6 +369,20 @@ impl AxisSizing {
     /// of known size, one of them flexible (CSS Grid 2 §6.6), and none of the flexible ones,
     /// which alone it adds to, asks for its content.
     pub fn shares_flexible(&self, span: &Range<usize>) -> bool {
+        self.adds_to_flexible(span, |min| {
+            !matches!(min, Breadth::MinContent | Breadth::MaxContent)
+        })
+    }
+
+    /// Whether an item in several tracks adds nothing to them, since the flexible ones, which alone
+    /// it adds to (CSS Grid 2 §12.5), all start at a length.
+    pub fn adds_to_none(&self, span: &Range<usize>) -> bool {
+        self.adds_to_flexible(span, |min| matches!(min, Breadth::Fixed(_)))
+    }
+
+    /// Whether `span` has several tracks of an axis of known size, some of them flexible, and
+    /// these all start so.
+    fn adds_to_flexible(&self, span: &Range<usize>, start: impl Fn(Breadth) -> bool) -> bool {
         let tracks = self.tracks[span.clone()].iter();
         let mut flexible = tracks
             .filter(|t| matches!(t.max, Breadth::Flex(_)))
@@ -376,7 +390,7 @@ impl AxisSizing {
         self.fit.basis.is_some()
             && span.len() > 1
             && flexible.peek().is_some()
-            && flexible.all(|t| !matches!(t.min, Breadth::MinContent | Breadth::MaxContent))
+            && flexible.all(|t| start(t.min))
     }
 
     pub fn prepared_for(&self, basis: Option<LayoutUnit>) -> bool {
@@ -397,13 +411,13 @@ impl AxisSizing {
             && (self.cyclic_percentages || self.counts[self.count].flexible > 0)
     }
 
-    /// Whether the only track of `span` grows to its items' max-content widths from a length.
-    /// It never reads a min-content width (CSS Grid 2 §12.5).
-    pub fn grows_from_length(&self, span: &Range<usize>) -> bool {
+    /// Whether the only track of `span` starts at a length, or at its items' max-content widths, and
+    /// ends at those. No min-content width shows in it (CSS Grid 2 §12.5).
+    pub fn ends_at_max_content(&self, span: &Range<usize>) -> bool {
         matches!(
             &self.tracks[span.clone()],
             [Track {
-                min: Breadth::Fixed(_),
+                min: Breadth::Fixed(_) | Breadth::MaxContent,
                 max: Breadth::Auto | Breadth::MaxContent | Breadth::Flex(_),
                 ..
             }]

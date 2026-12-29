@@ -218,7 +218,11 @@ export async function keep(): Promise<string> {{ return (await kept()) ?? "" }}"
         vault("totp.entries", "").unwrap().as_deref()
     ));
     for (name, policy, reason) in [
-        ("totp.entries", " user-presence", "`user-presence` policy"),
+        (
+            "totp.entries",
+            " user-presence optional",
+            "`optional` in the `user-presence` policy",
+        ),
         ("api.token", "", "reserved by a request header"),
     ] {
         let refused = vault(name, policy).unwrap_err();
@@ -273,8 +277,8 @@ component App:
         for (line, reason) in [
             (format!("secret.keep {taken}"), reason),
             (
-                "secret.keep other user-presence".into(),
-                "`user-presence` policy of `other`",
+                "secret.keep other user-presence apple.orWatch".into(),
+                "`apple.orWatch` in the `user-presence` policy of `other`",
             ),
             ("secret.hold other".into(), "held for one launch"),
         ] {
@@ -285,4 +289,51 @@ component App:
         assert!(!super::super::app_secrets(admit(&[]).unwrap().as_deref()));
         assert!(!super::super::keeps_secrets(dir));
     }
+}
+
+#[test]
+fn app_rs_answers_its_own_sources_alone_or_beside_app_ts() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let source = dir.join("app.contract");
+    fs::write(
+        &source,
+        "component App:\n  resource a = fromRust() as shape string\n  resource b = fromTs() as shape string\n  view:\n    column:\n      text a\n      text b\n",
+    )
+    .unwrap();
+    let (plan, map) = contract::compile_path_mapped(&source).unwrap();
+
+    fs::write(
+        dir.join("app.rs"),
+        "use exact_app::{Answering, App, Table, Value};\nuse std::rc::Rc;\nstruct A;\nexact_app::export!(A: fromRust, fromTs);\n",
+    )
+    .unwrap();
+    assert!(resolve(dir, &plan, &map, false, false).unwrap().is_none());
+
+    fs::write(
+        dir.join("app.rs"),
+        "use exact_app::{Answering, App, Table, Value};\nuse std::rc::Rc;\nstruct A;\nexact_app::export!(A: fromRust);\n",
+    )
+    .unwrap();
+    let missing = resolve(dir, &plan, &map, false, false).unwrap_err();
+    assert!(missing.contains("fromTs"), "{missing}");
+    assert!(!missing.contains("fromRust"), "{missing}");
+
+    if exact_js_ts_build::Tools::resolve().is_err() {
+        return;
+    }
+    fs::write(
+        dir.join("app.ts"),
+        "export function fromTs() { return 'ok'; }\n",
+    )
+    .unwrap();
+    let bytes = resolve(dir, &plan, &map, false, false).unwrap().unwrap();
+    let mut carrier =
+        exact_js_ibex::IbexAppCarrier::from_bytes(&plan.encode(), bytes, Default::default())
+            .unwrap();
+    let reply = carrier
+        .invoke_bytes("fromTs", &Value::list(vec![]).to_bytes())
+        .unwrap()
+        .0;
+    assert_eq!(Value::from_bytes(&reply).unwrap(), Value::from("ok"));
 }

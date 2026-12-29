@@ -73,12 +73,15 @@ read_plan_features() {
         has_pinch:--has-pinch \
         has_placement:--has-list-placement \
         has_list_reveals:--has-list-reveals \
+        has_list_strip:--has-list-strip \
         has_live_options:--has-live-options \
         has_markdown:--has-markdown \
         has_markdown_field:--has-markdown-field \
         has_media_artwork:--has-media-artwork \
         has_media_seek:--has-media-seek \
+        has_motion_results:--has-motion-results \
         has_motion_transaction:--has-motion-transaction \
+        has_native_slots:--has-native-slots \
         has_option_groups:--has-option-groups \
         has_option_lines:--has-option-lines \
         has_orientationlock:--has-orientationlock \
@@ -90,6 +93,7 @@ read_plan_features() {
         has_paragraphs:--has-paragraphs \
         has_player_events:--has-player-events \
         has_pointer_events:--has-pointer-events \
+        has_pointers:--has-pointers \
         has_popover_anchor:--has-popover-anchor \
         has_popovers:--has-popovers \
         has_press_detail:--has-press-detail \
@@ -99,6 +103,7 @@ read_plan_features() {
         has_reduced_motion:--has-reduced-motion \
         has_resize:--has-resize \
         has_restoration_state:--has-restoration-state \
+        has_forget:--has-forget \
         has_reveal_results:--has-reveal-results \
         has_root_settings:--has-root-settings \
         has_rounded_clips:--has-rounded-clips \
@@ -110,6 +115,7 @@ read_plan_features() {
         has_scroll_clip:--has-scroll-clip \
         has_scroll_drags:--has-scroll-drags \
         has_scroll_metrics:--has-scroll-metrics \
+        has_point_reads:--has-point-reads \
         has_scroll_snap:--has-scroll-snap \
         has_scroll_zoom:--has-scroll-zoom \
         has_select:--has-select \
@@ -118,11 +124,13 @@ read_plan_features() {
         has_share:--has-share \
         has_shared_elements:--has-shared-elements \
         has_shared_settings:--has-shared-settings \
+        has_sheet_stops:--has-sheet-stops \
         has_show_picker:--has-show-picker \
         has_sizing_titles:--has-sizing-titles \
         has_slider:--has-slider \
         has_snap_changes:--has-snap-changes \
         sound_session:--has-sounds= \
+        has_source_pictures:--has-source-pictures \
         has_status_bar:--has-status-bar-style \
         has_swipe_rows:--has-swipe-rows \
         has_swipe_toggles:--has-swipe-toggles \

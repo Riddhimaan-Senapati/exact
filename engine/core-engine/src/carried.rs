@@ -62,6 +62,19 @@ pub(super) fn column_text(set: &dyn Set, key: PropId) -> Option<&Text> {
     }
 }
 
+/// The arguments are part of the document identity. JSON occupies one line,
+/// even when an argument or the source contains a newline.
+#[cfg(exact_reader_fetch)]
+pub(super) fn reader_source(set: &dyn Set, src: &Text) -> Result<String, exact_core::CoreFault> {
+    let Some(args) = column_text(set, PropId::NativeViewProps) else {
+        return src.try_string();
+    };
+    let mut text = args.try_string()?;
+    text.push('\n');
+    text += &src.try_string()?;
+    Ok(text)
+}
+
 /// The finite number that a property holds.
 #[cfg(any(
     test,
@@ -519,7 +532,19 @@ pub(super) fn transform_row(
         }
     }
     let [mut tx_pct, mut ty_pct] = paint.and_then(|p| p.translate_percent).unwrap_or_default();
+    #[cfg(exact_box_transforms)]
+    let list = paint.and_then(|p| {
+        p.matrix.or_else(|| {
+            p.animations
+                .iter()
+                .flat_map(|entries| entries.iter())
+                .any(|a| !a.transforms.is_empty())
+                .then_some([1., 0., 0., 1., 0., 0.])
+        })
+    });
     let pivot = paint.and_then(|p| p.scale_origin);
+    #[cfg(exact_box_transforms)]
+    let pivot = pivot.filter(|_| list.is_none());
     // Scaling around P with a centre-anchored layer adds (P - centre) * (1 - scale).
     #[cfg(exact_android_canvas)]
     if let Some(pivot) = pivot {
@@ -533,9 +558,16 @@ pub(super) fn transform_row(
         }
     }
     #[cfg(not(exact_android_canvas))]
-    if let Some([x, y]) = pivot.map(|pivot| pivot.at) {
-        tx += x * (1. - scale);
-        ty += y * (1. - scale_y);
+    if let Some(pivot) = pivot {
+        tx += pivot.at[0] * (1. - scale);
+        if policy.transitions & 9 == 8 {
+            // The new scale applies immediately, even to the first frame of a height transition.
+            // Keep the part that depends on the displayed height separate from the fixed offset.
+            ty += pivot.length[1] * (1. - scale_y);
+            ty_pct += pivot.percent[1] * (1. - scale_y);
+        } else {
+            ty += pivot.at[1] * (1. - scale_y);
+        }
         // Recomputing the pivot on resize is not a translate transition. The pivot follows the
         // clock of the scale or of the height.
         policy.transitions &= !4;
@@ -550,13 +582,19 @@ pub(super) fn transform_row(
         .and_then(|p| p.rotation)
         .map(exact_core_plan::paint::Rotation::transform)
         .unwrap_or(exact_core_plan::paint::IDENTITY_ROTATION);
+    #[cfg(exact_box_transforms)]
+    let has_list = list.is_some();
+    #[cfg(not(exact_box_transforms))]
+    let has_list = false;
     if [tx, ty, tx_pct, ty_pct, tz, angle] == [0.0; 6]
         && [scale, scale_y] == [1.0; 2]
+        && !has_list
         && !policy.styled()
     {
         return None;
     }
-    Some(exact_scene::Transform::new(
+    #[cfg_attr(not(exact_box_transforms), allow(unused_mut))]
+    let mut row = exact_scene::Transform::new(
         node,
         tx,
         ty,
@@ -579,7 +617,14 @@ pub(super) fn transform_row(
         policy.layout,
         policy.rotate,
         policy.background,
-    ))
+    );
+    #[cfg(exact_box_transforms)]
+    if let Some(matrix) = list {
+        row.has_list = 1;
+        row.matrix = matrix;
+        [row.pivot_x, row.pivot_y] = paint.and_then(|p| p.scale_origin).unwrap_or_default().at;
+    }
+    Some(row)
 }
 
 /// Only non-default styles or hidden edges need a presenter (LLP 1172.002 E7).
@@ -663,19 +708,33 @@ pub(super) fn keyframe_anim_row(
     };
     let [enter, exit] = &paint.animations;
     let t = &paint.timeline;
-    let timeline = (t.source != 0 || !t.scope.is_empty() || t.consumer != 0 && !enter.is_empty())
-        .then(|| {
-            let (range, percent_mask) = t.range.unwrap_or(([0., 100.], 3));
-            WireTimeline {
-                source: t.source,
-                horizontal: t.horizontal,
-                drag: t.drag,
-                scope: t.scope.to_vec(),
-                consumer: t.consumer,
-                range,
-                percent_mask,
-            }
-        });
+    #[cfg(exact_view_timelines)]
+    let view = (t.view_name != 0).then(|| exact_scene::motion::WireViewSource {
+        name: t.view_name,
+        horizontal: t.view_horizontal,
+        inset: t.view_inset.0,
+        percent_mask: t.view_inset.1,
+    });
+    #[cfg(not(exact_view_timelines))]
+    let view: Option<exact_scene::motion::WireViewSource> = None;
+    let timeline = (view.is_some()
+        || t.source != 0
+        || !t.scope.is_empty()
+        || t.consumer != 0 && !enter.is_empty())
+    .then(|| {
+        let (range, percent_mask) = t.range.unwrap_or(([0., 100.], 3));
+        WireTimeline {
+            #[cfg(exact_view_timelines)]
+            view,
+            source: t.source,
+            horizontal: t.horizontal,
+            drag: t.drag,
+            scope: t.scope.to_vec(),
+            consumer: t.consumer,
+            range,
+            percent_mask,
+        }
+    });
     if enter.is_empty() && exit.is_empty() && timeline.is_none() {
         return Ok(None);
     }
@@ -703,6 +762,14 @@ pub(super) fn keyframe_anim_row(
         slice
             .iter()
             .map(|e| WireAnim {
+                #[cfg(exact_box_transforms)]
+                transform_stops: e.transform_stops,
+                #[cfg(exact_box_transforms)]
+                transforms: e
+                    .samples(paint.transform_list)
+                    .iter()
+                    .map(|s| s.map(f32::from_bits))
+                    .collect(),
                 name: e.name.as_ref().into(),
                 duration_ms: f32::from_bits(e.duration_ms),
                 delay_ms: f32::from_bits(e.delay_ms),
@@ -869,6 +936,28 @@ pub(super) fn markdown_pieces(text: &str, transform: u8) -> Vec<exact_markdown::
     pieces
 }
 
+/// The size, weight, family and slant of a piece in a text that has these.
+#[cfg(all(
+    any(exact_markdown_runs, feature = "markdown-pieces", target_os = "linux"),
+    not(any(exact_core_no_std, exact_no_markdown))
+))]
+pub(super) fn piece_face(
+    piece: &exact_markdown::Piece,
+    (size, weight, family, slant): (f32, u16, u16, u8),
+) -> (f32, u16, u16, u8) {
+    (
+        // Match the minimum point size in resolveMacFont.
+        (size * piece.scale).max(1.0),
+        if piece.weight == 0 {
+            weight
+        } else {
+            piece.weight
+        },
+        if piece.mono { 6 } else { family },
+        if piece.italic { 1 } else { slant },
+    )
+}
+
 /// Applies `text-transform` to the words that a reader shows. The source keeps its references,
 /// its syntax and its addresses.
 #[cfg(not(any(exact_core_no_std, exact_no_markdown)))]
@@ -934,8 +1023,11 @@ pub(super) fn publish_markdown_links(
     }
 }
 
-#[cfg(all(exact_native, not(any(exact_core_no_std, exact_no_markdown))))]
-fn web_link(href: &str) -> bool {
+#[cfg(all(
+    any(exact_native, feature = "markdown-pieces"),
+    not(any(exact_core_no_std, exact_no_markdown))
+))]
+pub(super) fn web_link(href: &str) -> bool {
     let Some((scheme, rest)) = href.split_once("://") else {
         return false;
     };
@@ -1120,10 +1212,27 @@ pub(crate) fn progress_valued_state(
     Ok(Some((f64::from(fraction * 1e6) + 0.5) as u32))
 }
 
+/// The text of a meter: the text it already has, else a nonempty `aria-valuetext`.
+#[cfg(any(test, exact_mac_meter))]
+pub(super) fn meter_text(
+    text: Option<String>,
+    set: Option<&dyn Set>,
+) -> Result<Option<String>, exact_core::CoreFault> {
+    if text.is_some() {
+        return Ok(text);
+    }
+    set.and_then(|set| column_text(set, PropId::AccessibilityValueText))
+        .filter(|words| !words.with_str(str::is_empty))
+        .map(|words| words.try_string())
+        .transpose()
+}
+
 #[cfg(test)]
 mod cursor_tests;
 #[cfg(all(test, exact_native))]
 mod material_tests;
+#[cfg(test)]
+mod meter_tests;
 
 /// The title of an element. AppKit also takes the description, which follows it after a NUL.
 #[cfg(any(

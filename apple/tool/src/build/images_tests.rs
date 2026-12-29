@@ -2,14 +2,14 @@ use super::*;
 #[test]
 fn seeded_image_api_hooks_refuse_missing_and_duplicate_declarations() {
     let source = SESSION_HEADER;
-    image_api_from(source, true, true).unwrap();
+    image_api_from(source, true, true, false).unwrap();
     let anchor = "void *exact_snapshot_create(void);";
     assert_eq!(source.matches(anchor).count(), 1);
     for seed in [
         source.replace(anchor, ""),
         source.replace(anchor, &anchor.repeat(2)),
     ] {
-        assert!(image_api_from(&seed, true, true)
+        assert!(image_api_from(&seed, true, true, false)
             .unwrap_err()
             .to_string()
             .contains("restore exactly one"));
@@ -42,7 +42,7 @@ fn image_snapshot_exports_follow_scene_admission() {
 fn image_snapshot_visitors_are_c_callbacks() {
     let dir = tempfile::tempdir().unwrap();
     let (scene, _) = scene_headers::scene_headers(true, false, true, true, true, false);
-    let (mut header, mut swift) = image_api(true, false).unwrap();
+    let (mut header, mut swift) = image_api_from(SESSION_HEADER, true, false, true).unwrap();
     scroll_clip::emit(true, &mut header, &mut swift);
     fs::write(dir.path().join("Scene.h"), scene).unwrap();
     fs::write(
@@ -134,6 +134,45 @@ fn image_results_link_only_the_selected_callbacks() {
                     .shown
             );
         }
+    }
+}
+
+#[test]
+fn only_a_load_action_with_a_parameter_links_the_source_size() {
+    use core_product::{Own, Selected};
+
+    for (parameter, reads) in [("", false), ("(e: ImageLoadEvent)", true)] {
+        let source = format!(
+            r#"component App:
+  state ready = false
+  action done{parameter}:
+    ready = true
+  view:
+    image "assets/photo.jpg" load=done
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        let mut host = Selected::of(&BuildAction::LinkOwn(Own::Core));
+        host.configure_plan_providers(&plan, &serde_json::json!({}), (false, false, false))
+            .unwrap();
+        let archive = CoreArchivePlan {
+            images: true,
+            target: "aarch64-apple-ios".into(),
+            catalogue: "rust-native-images".into(),
+            piece: "shown".into(),
+            ..host.config
+        };
+        let mut hooks = swift_hooks::SwiftHooks::default();
+        hooks.image_events = ImageEvents::select(&plan, true, false);
+        let mut swift = String::new();
+        hooks
+            .link_images(&archive, false, false, &mut String::new(), &mut swift)
+            .unwrap();
+        assert_eq!(
+            archive.product_rustflags().contains(&"exact_load_sizes"),
+            reads
+        );
+        assert_eq!(swift.contains("let size: CGSize?"), reads);
     }
 }
 
@@ -280,5 +319,40 @@ fn symbol_effects_and_values_link_only_for_images_that_request_them() {
                 button && (reloadable || effect.contains("replace"))
             );
         }
+    }
+}
+
+#[test]
+fn only_images_with_a_stand_in_or_a_fade_link_the_reader() {
+    use core_product::{Own, Selected};
+    for attr in ["", "fadeDuration=250", "placeholder=\"assets/small.png\""] {
+        let plan = contract::compile(&format!(
+            "component App:\n  view:\n    image \"https://example.com/a.png\" alt=\"\" {attr}\n"
+        ))
+        .unwrap();
+        let mut own = Selected::of(&BuildAction::LinkOwn(Own::Core));
+        own.configure_plan_providers(&plan, &serde_json::json!({}), (false, false, false))
+            .unwrap();
+        own.config.target = "aarch64-apple-ios".into();
+        own.config.catalogue = "rust-native".into();
+        own.config.piece = "session".into();
+        let args = core_archive_recipe("out", &own.config, Some("links.rs")).unwrap();
+        let mut hooks = swift_hooks::SwiftHooks {
+            images: true,
+            row_recycle: true,
+            row_raster: true,
+            ..Default::default()
+        };
+        hooks.select_image_readers(&plan, false);
+        let (mut header, mut swift) = (String::new(), String::new());
+        hooks
+            .link_images(&own.config, false, false, &mut header, &mut swift)
+            .unwrap();
+        hooks.emit(&mut swift);
+        let enabled = !attr.is_empty();
+        assert_eq!(args.iter().any(|a| a.contains("exact_image_fade")), enabled);
+        assert_eq!(header.contains("exact_snapshot_image_stand_in"), enabled);
+        assert_eq!(swift.contains("class ImageArrival"), enabled);
+        assert_eq!(swift.contains("func rowRasterNeedsImageView("), enabled);
     }
 }

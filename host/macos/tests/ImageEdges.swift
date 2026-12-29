@@ -515,7 +515,8 @@ extension MacImageLoader {
   @MainActor static func checkDataImage() throws {
     let png = try Data(contentsOf: URL(fileURLWithPath: "tests/mail/assets/sender.png"))
     let loader = MacImageLoader()
-    let source = "data:image/png;base64," + png.base64EncodedString()
+    let header = String(repeating: " ", count: 1024) + "DaTa:image/png;base64,"
+    let source = header + png.base64EncodedString()
     precondition(try! imageDataURL(source, limit: png.count) != nil)
     // A four-character group can encode one, two or three bytes.
     for oversized in [source, "data:image/png;base64,AAAB"] {
@@ -537,6 +538,13 @@ extension MacImageLoader {
       _ = RunLoop.main.run(mode: .default, before: deadline)
     }
     precondition(received && !loader.hasPendingLoads)
+    let entry = loader.decoded.values.first!
+    let key = entry.key
+    precondition(key.source.utf8.count < 1024, "A thumbnail retained its full data URL")
+    precondition(key != CacheKey(key.source, box, 2, bundled: true))
+    precondition(key != CacheKey(header + "AAAB", box, 2, bundled: true))
+    precondition(key != CacheKey(source, box, 3, bundled: true))
+    precondition(loader.cachedImage(CacheKey(source, box, 2, bundled: true)) === entry.image)
     let view = SceneImageView(nodeId: 8, frame: CGRect(origin: .zero, size: box))
     view.configure(
       source: source, kind: 1, fit: 2, tint: .blue, label: "Photo", scale: 1,
@@ -601,6 +609,84 @@ extension MacImageLoader {
     loader.remember(image, keys[1])
     precondition(loader.decodedBytes == image.bytes && loader.cachedImage(keys[1]) === image)
     loader.expectNoNetwork()
+  }
+
+  @MainActor func checkArrival() throws {
+    precondition(!shouldFadeImage(after: 0.05, reduced: false))
+    precondition(shouldFadeImage(after: 0.051, reduced: false))
+    precondition(!shouldFadeImage(after: 1, reduced: true))
+    let name = "https://example.org/large"
+    let request = Request(url: URL(string: name)!, kind: CacheOnlyField(0))
+    let png = try Data(contentsOf: URL(fileURLWithPath: "tests/mail/assets/sender.png"))
+    let small = "data:image/png;base64," + png.base64EncodedString()
+    let box = NSRect(x: 0, y: 0, width: 80, height: 80)
+    let view = SceneImageView(nodeId: 1, frame: box)
+    var sizes: [CGSize?] = []
+    var fade: CFTimeInterval?
+    func show(_ preview: String) {
+      view.prepareArrival(name, 0, preview, 250)
+      view.configure(
+        source: name, kind: 0, fit: 3, tint: nil, label: "", scale: 1, loader: self
+      ) {
+        fade = view.imageLayer.animation(forKey: "transition")?.duration
+        sizes.append($0)
+      }
+    }
+    func wait(_ condition: () -> Bool) {
+      let deadline = Date().addingTimeInterval(5)
+      while !condition() && Date() < deadline {
+        _ = RunLoop.main.run(mode: .default, before: deadline)
+      }
+      precondition(condition())
+    }
+    let thumb = URL(string: "HTTPS://example.org/thumb")!
+    let thumbnail = Request(url: thumb, kind: CacheOnlyField(0))
+    flights[thumbnail] = Flight()
+    flights[request] = Flight()
+    autoreleasepool {
+      let transient = SceneImageView(nodeId: 5, frame: box)
+      transient.prepareArrival(name, 0, "  " + thumb.absoluteString, 0)
+      transient.configure(
+        source: name, kind: 0, fit: 3, tint: nil, label: "", scale: 1, loader: self,
+        onNatural: nil)
+      withExtendedLifetime(transient) {
+        precondition(flights[thumbnail]?.waiters.count == 1 && flights[request]?.waiters.count == 1)
+      }
+    }
+    precondition(flights[thumbnail] == nil && flights[request] == nil)
+
+    let flight = Flight()
+    flights[request] = flight
+    show(small)
+    wait { view.imageLayer.contents != nil }
+    precondition(sizes.isEmpty && view.currentImage == nil && view.imageLayer.frame == box)
+    precondition(view.imageLayer.contentsGravity == .resizeAspectFill)
+    let old = flight.waiters.values.first!.done
+    view.resetForRecycle(newId: 2)
+    old(.success(try Self.decodeCGImage(ImagePixels.source(png), pixels: box.size, fit: 3)))
+    precondition(sizes.isEmpty && view.imageLayer.contents == nil)
+    flights[request] = Flight()
+    show(small)
+    let preview = view.imageLayer.contents as AnyObject?
+    precondition(preview != nil)
+    fail(request, flights[request]!, URLError(.badServerResponse))
+    wait { !sizes.isEmpty }
+    precondition(sizes == [nil] && view.imageLayer.contents as AnyObject? === preview)
+    view.resetForRecycle(newId: 3)
+    flights[request] = Flight()
+    show(small)
+    view.arrival?.started = CACurrentMediaTime() - 1
+    decodeAndFinish(request, flight: flights[request]!, data: png)
+    wait { sizes.count == 2 }
+    precondition(
+      NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        ? fade == nil : fade == 0.25)
+    precondition(view.currentImage === view.imageLayer.contents as AnyObject?)
+    precondition(
+      view.imageLayer.frame == box && view.imageLayer.contentsGravity == .resizeAspectFill)
+    view.resetForRecycle(newId: 4)
+    show("https://example.org/unused")
+    precondition(sizes.count == 3 && !hasPendingLoads && view.imageLayer.animationKeys() == nil)
   }
 
   @MainActor func checkRemoteSVG() {
@@ -719,6 +805,42 @@ extension MacImageLoader {
         filling.layer!.sublayers!.contains { $0.contents as AnyObject? === next.cgImage })
     }
     expectNoNetwork()
+  }
+
+  @MainActor func checkDiskBudget() throws {
+    let fm = FileManager.default
+    let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: dir) }
+    let old = dir.appendingPathComponent("old.exic")
+    func seed(_ size: Int64) throws {
+      try Data().write(to: old)
+      let handle = try FileHandle(forWritingTo: old)
+      try handle.truncate(atOffset: UInt64(size))
+      try handle.close()
+      try fm.setAttributes([.modificationDate: Date.distantPast], ofItemAtPath: old.path)
+    }
+    let bytes = Data(repeating: 1, count: 1 << 20)
+    diskQueue.sync { cacheDir = dir }
+    // Leave room for just one write without allocating a full cache.
+    try seed(diskLimitBytes - Int64(bytes.count))
+    let first = dir.appendingPathComponent("first.exic")
+    let second = dir.appendingPathComponent("second.exic")
+    persist(bytes, to: first)
+    diskQueue.sync { precondition(fm.fileExists(atPath: old.path)) }
+    persist(bytes, to: second)
+    diskQueue.sync {
+      precondition(!fm.fileExists(atPath: old.path), "disk budget exceeded")
+      precondition((try? Data(contentsOf: first)) == bytes)
+      precondition((try? Data(contentsOf: second)) == bytes)
+    }
+
+    // Another window fills the cache. Replacements must eventually see its writes.
+    try seed(diskLimitBytes)
+    for _ in 0..<15 { persist(bytes, to: first) }
+    diskQueue.sync { precondition(fm.fileExists(atPath: old.path)) }
+    persist(bytes, to: first)
+    diskQueue.sync { precondition(!fm.fileExists(atPath: old.path)) }
   }
 
   @MainActor func checkFreshDiskHit() throws {
@@ -893,7 +1015,9 @@ MainActor.assumeIsolated {
   try! MacImageLoader.checkDecodedEviction()
   MacImageLoader.checkDecodedTrim()
   MacImageLoader.checkCancelledStart()
+  try! MacImageLoader().checkArrival()
   MacImageLoader().checkRemoteSVG()
+  try! MacImageLoader().checkDiskBudget()
   try! MacImageLoader().checkFreshDiskHit()
   try! MacImageLoader.checkAppFiles()
   MacImageLoader.checkRasterChanges()

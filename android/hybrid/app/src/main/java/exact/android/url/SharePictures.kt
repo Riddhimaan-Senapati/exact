@@ -11,26 +11,6 @@ import java.util.UUID
 import kotlin.concurrent.thread
 import kotlin.math.roundToInt
 
-/** An image takes longer than a link. Keep later launches behind it, even across turns. */
-open class ShareActivity : CaptureActivity() {
-    private val waiting = ArrayDeque<() -> Unit>()
-    internal var encoding = false
-
-    internal fun inLaunchOrder(launch: () -> Unit) {
-        if (encoding) waiting.addLast(launch) else launch()
-    }
-
-    override fun onDestroy() {
-        waiting.clear()
-        super.onDestroy()
-    }
-
-    internal fun finishShare() {
-        encoding = false
-        while (!encoding) (waiting.removeFirstOrNull() ?: break).invoke()
-    }
-}
-
 private class ShareCanvas(bitmap: Bitmap) : Canvas(bitmap) {
     var complete = true
 }
@@ -115,8 +95,9 @@ internal fun ExactActivity.sharePictures(header: String, send: Intent, current: 
         var remaining = 8L * 1024 * 1024
         for (i in 1 until ids.size) {
             val node = checkNotNull(scene.nodeById(ids[i].toInt()))
-            val view = dialogHost.sheetCanvasFor(node) ?: canvasView
-            check(view.isShown && dialogHost.isExposed(view.renderRootOverride))
+            val view = canvasOf(node)
+            val root = (if (NATIVE_SLOTS) scene.slotOf(node.id)?.windowRoot() else null) ?: view.renderRootOverride
+            check(view.isShown && dialogHost.isExposed(root))
             val bitmap = view.sharePicture(node, remaining)
             pictures.add(bitmap)
             remaining -= bitmap.width.toLong() * bitmap.height
@@ -127,7 +108,7 @@ internal fun ExactActivity.sharePictures(header: String, send: Intent, current: 
         refused()
         return
     }
-    encoding = true
+    preparing = true
     thread(name = "ExactShare") {
         val saved = runCatching { savePictures(pictures, send) }
         pictures.forEach(Bitmap::recycle)
@@ -137,11 +118,11 @@ internal fun ExactActivity.sharePictures(header: String, send: Intent, current: 
             } else if (saved.isSuccess) {
                 thread(name = "ExactShareCleanup") {
                     saved.getOrThrow().forEach { it.delete() }
-                    postOwnerResult { finishShare() }
+                    postOwnerResult { finishLaunch() }
                 }
                 return@postOwnerResult
             }
-            finishShare()
+            finishLaunch()
         }
     }
 }

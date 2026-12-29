@@ -6,6 +6,7 @@ use crate::build::{core_product::Selected, prebuilt::Recipe};
 /// C header declarations for the opt-in hybrid gesture bridge (`exact-apple-session --features gestures`).
 pub const GESTURE_BRIDGE_C_HEADER: &str = "\
 typedef void (*ExactGestureCommitEmit)(void *, uint64_t, uint32_t, const uint8_t *, size_t);\n\
+typedef void (*ExactReorderShiftEmit)(void *, uint64_t, double, double);\n\
 typedef void (*ExactReorderOffsetEmit)(void *, uint64_t, double);\n\
 typedef void (*ExactReorderTargetEmit)(void *, uint64_t, const uint8_t *, size_t);\n\
 typedef bool (*ExactReorderListQuery)(void *, uint32_t, double *);\n\
@@ -14,7 +15,7 @@ typedef void (*ExactReorderVisit)(const void *, void *, ExactReorderRowEmit);\n\
 void *exact_gesture_session_create(void);\n\
 void exact_gesture_set_still(void *, bool);\n\
 void exact_gesture_session_free(void *);\n\
-typedef struct { uint32_t primary; bool photo; bool pressOnly; bool handoff; double minimum; } ExactGestureRegistration;\n\
+typedef struct { uint32_t primary; bool photo; bool pinch; bool pressOnly; bool handoff; double minimum; } ExactGestureRegistration;\n\
 ExactGestureRegistration exact_gesture_register_dsl(void *, uint64_t, const uint8_t *, size_t);\n\
 bool exact_gesture_retune(void *, uint64_t, const uint8_t *, size_t, const uint8_t *, size_t);\n\
 uint32_t exact_gesture_scroll_arbitration(void *, uint32_t, uint32_t);\n\
@@ -37,7 +38,7 @@ void exact_gesture_reorder_reject_hold(void *, double);\n\
 void exact_gesture_reorder_cancel(void *, double);\n\
 bool exact_gesture_reorder_autoscroll(void *, uint64_t *, uint32_t *, double *);\n\
 bool exact_gesture_reorder_lifted(void *, double, uint64_t *, double *);\n\
-bool exact_gesture_reorder_sibling_offsets(void *, double, void *, ExactReorderOffsetEmit);\n\
+bool exact_gesture_reorder_sibling_offsets(void *, double, void *, ExactReorderShiftEmit);\n\
 void exact_gesture_reorder_companions(void *, void *, ExactReorderOffsetEmit);\n\
 uint32_t exact_gesture_reorder_available_actions(void *, uint64_t, void *, ExactReorderTargetEmit);\n\
 bool exact_gesture_reorder_step_action(void *, uint64_t, uint32_t, uint64_t, double);\n";
@@ -48,6 +49,30 @@ pub(in crate::build) fn needs_gesture_cues(plan: &exact_plan::Plan) -> bool {
 }
 
 impl super::SwiftHooks {
+    pub(in crate::build) fn scroll_policy(
+        &self,
+        plan: &exact_plan::Plan,
+        other: bool,
+        files: &mut Vec<std::path::PathBuf>,
+        swift: &mut String,
+    ) {
+        use super::SwiftFiles;
+        use exact_core_plan::BindingKey;
+        files.swift(self.transform, "transform/PanDirections");
+        let scroll = other
+            || self.gestures
+            || self.layout_pan.is_some()
+            || self.transform
+                && plan.bindings.iter().any(|b| {
+                    b.is_style(exact_schema::StyleId::TouchAction)
+                        && b.direct_text(plan)
+                            .and_then(exact_core_plan::presentation::open_pans)
+                            .is_some_and(|open| !matches!(open, 0 | 3 | 12 | 15))
+                });
+        files.swift(scroll, "swift/GestureScroll");
+        swift.when(self.transform && !scroll, "@inline(__always) func hasInnerScroll(_: UIView?, _: UIView?, _: UInt32) -> Bool { false }\n");
+    }
+
     pub(in crate::build) fn select_gestures(
         &mut self,
         plan: &exact_plan::Plan,
@@ -93,6 +118,8 @@ pub fn is_gesture_commit(event: exact_plan::EventKind) -> bool {
             | EventKind::Longpress
             | EventKind::Dblclick
             | EventKind::Pancancel
+            | EventKind::Pinch
+            | EventKind::Pinchrelease
             | EventKind::Panrelease
             | EventKind::Reorderdrop
     )

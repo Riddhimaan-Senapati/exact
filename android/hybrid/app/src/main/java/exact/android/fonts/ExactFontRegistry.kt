@@ -8,6 +8,8 @@ import android.os.Build
 import android.text.Layout
 import android.text.Spannable
 import android.text.Spanned
+import android.text.SpannableString
+import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.style.LineHeightSpan
 import android.text.style.UpdateLayout
@@ -15,6 +17,7 @@ import android.widget.EditText
 import android.widget.TextView
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 internal const val FONT_LINES = true
@@ -176,16 +179,41 @@ internal fun syncFontLines(node: SceneNode, edit: TextView, density: Float, room
         edit.syncTallLines(null)
         return 0
     }
-    val paint = edit.paint
-    val natural = paint.fontMetricsInt
-    val box = if (line == 0f && paint.hasLineGap) paint.lineBox(density) else null
-    val pitch = if (box == null) 0 else ((box.above + box.below) * density).roundToInt()
-    val add = (pitch - (natural.descent - natural.ascent)).coerceAtLeast(0).toFloat()
-    if (edit.lineSpacingExtra != add + room) edit.setLineSpacing(add + room, 1f)
-    if (!grows && edit.isFallbackLineSpacing != (box == null)) edit.isFallbackLineSpacing = box == null
-    val above = if (box == null) 0 else ((box.above * density).roundToInt() + natural.ascent).coerceIn(0, add.toInt())
-    edit.syncTallLines(box?.let { TallLines(paint, it, density, above, add.toInt()) })
-    return above
+    val lines = if (line == 0f && edit.paint.hasLineGap) edit.paint.editorLines(density) else null
+    val fallbacks = lines == null && line == 0f
+    if (!grows && edit.isFallbackLineSpacing != fallbacks) edit.isFallbackLineSpacing = fallbacks
+    val add = (lines?.room ?: edit.paint.fixedLineSpacing(line, density)) + room
+    if (edit.lineSpacingExtra != add.toFloat()) edit.setLineSpacing(add.toFloat(), 1f)
+    edit.syncTallLines(lines)
+    return lines?.above ?: 0
+}
+
+private fun TextPaint.editorLines(density: Float): TallLines {
+    val natural = fontMetricsInt
+    val box = lineBox(density)
+    val pitch = ((box.above + box.below) * density).roundToInt()
+    val room = (pitch - (natural.descent - natural.ascent)).coerceAtLeast(0)
+    val above = ((box.above * density).roundToInt() + natural.ascent).coerceIn(0, room)
+    return TallLines(this, box, density, above, room)
+}
+
+/** DynamicLayout rounds the spacing after each line. Use its span and spacing for the frame too. */
+internal fun measureEditor(
+    text: CharSequence, paint: TextPaint, density: Float, width: Int, gap: Float, out: FloatArray,
+) {
+    val lines = paint.editorLines(density)
+    val content = SpannableString(text)
+    content.setSpan(lines, 0, text.length, Spanned.SPAN_INCLUSIVE_INCLUSIVE)
+    val layout = StaticLayout.Builder.obtain(content, 0, content.length, paint, width.coerceAtLeast(1))
+        .setIncludePad(false)
+        .setLineSpacing((lines.room + roomPx(gap, density)).toFloat(), 1f)
+        .build()
+    var widest = 0f
+    for (i in 0 until layout.lineCount) widest = maxOf(widest, layout.getLineWidth(i))
+    val normal = (lines.box.above + lines.box.below) * layout.lineCount + gap * (layout.lineCount - 1)
+    out[0] = ceil(widest / density)
+    out[1] = maxOf(normal, (layout.height + lines.above) / density)
+    out[2] = (layout.getLineBaseline(0) + lines.above) / density
 }
 
 /**
@@ -205,10 +233,15 @@ class ExactFontRegistry(private val assets: AssetManager) {
         val weight: Int = 400,
         val weightMax: Int = weight,
         val italic: Boolean = false,
+        /** The text sizes that the file has drawings for, in CSS pixels. Empty for one drawing for every size. */
+        private val optical: IntRange = IntRange.EMPTY,
     ) {
         // Even 400 needs an explicit axis when the file defaults to another weight.
         fun weightAxisFor(requested: Int): String? =
             if (weightMax > weight) "'wght' ${requested.coerceIn(weight, weightMax)}" else null
+
+        /** `font-optical-sizing: auto`. */
+        fun opticalAxisFor(size: Int): String? = if (optical.isEmpty()) null else "'opsz' ${size.coerceIn(optical)}"
 
         fun glyphAxes(requested: Int, shaped: String): String = shaped.ifEmpty {
             weightAxisFor(requested) ?: if (requested != 400) "'wght' $requested" else ""
@@ -267,7 +300,8 @@ class ExactFontRegistry(private val assets: AssetManager) {
                         val w = f.optInt("weight", 400)
                         val wMax = f.optInt("weightMax", w)
                         val it = f.optBoolean("italic", false)
-                        list.add(FontAsset(assetPath, w, wMax, it))
+                        val optical = f.optInt("optical", 1)..f.optInt("opticalMax", 0)
+                        list.add(FontAsset(assetPath, w, wMax, it, optical))
                     }
                     if (list.isNotEmpty()) {
                         declaredFaces[normalize(famName)] = list
@@ -342,13 +376,13 @@ class ExactFontRegistry(private val assets: AssetManager) {
         )
     }
 
-    fun resolveTypeface(fontFamily: Int, weight: Int, italic: Boolean): Typeface {
+    fun resolveTypeface(fontFamily: Int, weight: Int, italic: Boolean, size: Int): Typeface {
         val clamped = weight.coerceIn(100, 900)
-        val cacheKey = "$fontFamily:$clamped:$italic"
+        val cacheKey = "$fontFamily:$clamped:$italic:$size"
         typefaceCache[cacheKey]?.let { return it }
 
         val resolved = when {
-            fontFamily >= 8 -> resolveStackTypeface(stacks[fontFamily], clamped, italic)
+            fontFamily >= 8 -> resolveStackTypeface(stacks[fontFamily], clamped, italic, size)
             fontFamily == 3 || fontFamily == 4 -> createSystem(Typeface.SERIF, clamped, italic)
             fontFamily == 5 || fontFamily == 6 -> createSystem(Typeface.MONOSPACE, clamped, italic)
             else -> createSystem(Typeface.SANS_SERIF, clamped, italic)
@@ -357,21 +391,22 @@ class ExactFontRegistry(private val assets: AssetManager) {
         return resolved
     }
 
-    fun resolveTypefaceByName(familyName: String, weight: Int, italic: Boolean): Typeface? {
+    /** Without a size, a font with optical sizes keeps the one that its file defaults to. */
+    fun resolveTypefaceByName(familyName: String, weight: Int, italic: Boolean, size: Int? = null): Typeface? {
         val clamped = weight.coerceIn(100, 900)
         val asset = assetForFamily(familyName, clamped, italic)
         if (asset != null) {
-            return loadAssetTypeface(asset, clamped, italic)
+            return loadAssetTypeface(asset, clamped, italic, size)
         }
         return resolveInstalledTypeface(familyName, clamped, italic)
     }
 
     /** Resolve an ordered comma-separated or `|`-separated stack key for Tier-2 shaping. */
-    fun resolveStackKeyTypeface(stackKey: String, weight: Int, italic: Boolean): Typeface? {
+    fun resolveStackKeyTypeface(stackKey: String, weight: Int, italic: Boolean, size: Int): Typeface? {
         val rawMembers = stackKey.removePrefix("stack:").substringBefore(':')
         val members = rawMembers.split('|').filter { it.isNotEmpty() }
         if (members.isEmpty()) return null
-        return resolveStackTypeface(members, weight.coerceIn(100, 900), italic)
+        return resolveStackTypeface(members, weight.coerceIn(100, 900), italic, size)
     }
 
     internal fun resolveStackAssetPath(members: List<String>, weight: Int, italic: Boolean): FontAsset? {
@@ -439,7 +474,7 @@ class ExactFontRegistry(private val assets: AssetManager) {
         return built
     }
 
-    private fun resolveStackTypeface(members: List<String>?, weight: Int, italic: Boolean): Typeface {
+    private fun resolveStackTypeface(members: List<String>?, weight: Int, italic: Boolean, size: Int): Typeface {
         if (members != null) {
             for (member in members) {
                 when (member.lowercase()) {
@@ -452,7 +487,7 @@ class ExactFontRegistry(private val assets: AssetManager) {
                     else -> {
                         val asset = assetForFamily(member, weight, italic)
                         if (asset != null) {
-                            loadAssetTypeface(asset, weight, italic)?.let { return it }
+                            loadAssetTypeface(asset, weight, italic, size)?.let { return it }
                         }
                         resolveInstalledTypeface(member, weight, italic)?.let { return it }
                     }
@@ -468,15 +503,16 @@ class ExactFontRegistry(private val assets: AssetManager) {
         return createSystem(base, weight, italic)
     }
 
-    private fun loadAssetTypeface(asset: FontAsset, weight: Int, italic: Boolean): Typeface? {
+    private fun loadAssetTypeface(asset: FontAsset, weight: Int, italic: Boolean, size: Int?): Typeface? {
         val assetPath = asset.assetPath
-        val axis = asset.weightAxisFor(weight)
+        val weightAxis = asset.weightAxisFor(weight)
+        val axes = listOfNotNull(weightAxis, size?.let(asset::opticalAxisFor)).joinToString(",")
         val base = try {
-            typefaceCache.computeIfAbsent("asset:$assetPath?$axis") {
-                if (axis == null) {
+            typefaceCache.computeIfAbsent("asset:$assetPath?$axes") {
+                if (axes.isEmpty()) {
                     Typeface.createFromAsset(assets, assetPath)
                 } else {
-                    checkNotNull(Typeface.Builder(assets, assetPath).setFontVariationSettings(axis).build())
+                    checkNotNull(Typeface.Builder(assets, assetPath).setFontVariationSettings(axes).build())
                 }
             }
         } catch (_: Throwable) {
@@ -484,7 +520,7 @@ class ExactFontRegistry(private val assets: AssetManager) {
         }
         if (Build.VERSION.SDK_INT < 28) return base
         // Reapplying the requested weight can add synthetic bold beyond the face's range.
-        if (axis != null) return if (italic) Typeface.create(base, base.weight, true) else base
+        if (weightAxis != null) return if (italic) Typeface.create(base, base.weight, true) else base
         return if (italic || weight != 400) Typeface.create(base, weight, italic) else base
     }
 

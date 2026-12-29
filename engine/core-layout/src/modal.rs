@@ -201,7 +201,7 @@ impl CoreLayoutDriver {
             let viewport = self.job.txn_insert_shared(None, vp);
             self.job.txn_reparent(key, viewport, 0);
             let meta = self.nodes.find_mut(&slot_key(id)).unwrap();
-            meta.root = NodeMeta::root(Some(space), Some(viewport));
+            meta.root = NodeMeta::root(Some(space), Some(viewport), false);
             if !self.roots.contains(&id) {
                 self.top_layer.push(id);
                 self.roots.push(id);
@@ -238,6 +238,11 @@ impl CoreLayoutDriver {
         let find = |slot: Option<SlotId>| Some((slot?, self.nodes.find(&slot_key(slot?))?));
         if meta.viewport().is_some() {
             let mut at = meta.placed_offset;
+            #[cfg(exact_native_slots)]
+            if let Some(top) = meta.root.as_ref().and_then(|r| r.slot_top) {
+                at.y = at.y + top;
+                return at;
+            }
             if let Some(owner) = owner() {
                 let [top, _, _, left] = owner.clearance();
                 at.x = at.x + LayoutUnit::from_raw(left);
@@ -318,12 +323,20 @@ impl CoreLayoutDriver {
             if let Some(geometry) = geometry {
                 meta.participates = true;
                 meta.size = geometry.size;
-                meta.baseline = geometry.baselines.first.unwrap_or(geometry.size.height);
+                let first = geometry.baselines.first.unwrap_or(geometry.size.height);
+                let is_unread = Baselines::is_unread(first);
+                meta.baseline = if is_unread {
+                    LayoutUnit::from_raw(BASELINE_NOT_KNOWN)
+                } else {
+                    first.clamp(LayoutUnit::ZERO, geometry.size.height)
+                };
                 let next_interior = box_interior(geometry, meta.kind);
                 if meta.interior.as_deref().copied() != next_interior {
                     meta.interior = next_interior.map(Rc::new);
                 }
-                meta.first_baseline = if Self::is_measured_leaf(meta.kind) {
+                meta.first_baseline = if is_unread {
+                    BASELINE_NOT_KNOWN
+                } else if Self::is_measured_leaf(meta.kind) {
                     meta.key
                         .and_then(|key| self.job.tree().measured_leaf(key))
                         .map_or(0, |leaf| leaf.first_line())

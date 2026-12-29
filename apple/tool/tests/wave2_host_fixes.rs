@@ -281,6 +281,7 @@ fn nonfinite_rect_json_guard_and_live_region_debounce_pass_with_w1_seeds() {
 
 const STYLE_CORNER_CLIP_HARNESS: &str = concat!(
     include_str!("navigation/StyleCornerClip.swift"),
+    include_str!("../../clip/InsetClip.swift"),
     include_str!("../../swift/SnapAreas.swift"),
     include_str!("../../scroll/SnapChanges.swift"),
     include_str!("../../swift/SnapRests.swift"),
@@ -528,6 +529,7 @@ const CHROME_BAR_ITEMS_HARNESS: &str = concat!(
     include_str!("../../glass/ButtonConfiguration.swift"),
     include_str!("navigation/BackTransition.swift"),
     include_str!("../../swift/ClockScreen.swift"),
+    include_str!("../../accessibility/BarActions.swift"),
     include_str!("navigation/BarItemScene.swift"),
     include_str!("navigation/BarTitles.swift"),
 );
@@ -571,6 +573,10 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
     fs::write(&harness_path, &harness).unwrap();
     let badge_path = swift.join("ChromeBadge.swift");
     let support = [
+        "../panes/BarCommands.swift",
+        "../panes/BarGroups.swift",
+        "../panes/BarPlacement.swift",
+        "../panes/BarPriority.swift",
         "../panes/BarAxis.swift",
         "../panes/ArrangementBar.swift",
         "ChromeReadout.swift",
@@ -579,7 +585,10 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
         "LeadingTitle.swift",
         "../title/TitleView.swift",
         "../title/Wordmark.swift",
+        "../title/TitleGroup.swift",
         "../controls/RepeatTap.swift",
+        "../controls/BarSelect.swift",
+        "../title/TitleEditor.swift",
         "../title/TitleSegments.swift",
         "../keyboard/CommandTarget.swift",
         "../title/BackTitle.swift",
@@ -627,6 +636,9 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
     );
     let badge_src = fs::read_to_string(&badge_path).unwrap();
     let mut seeds = bar_item_seeds::SEEDS.to_vec();
+    if !stdout.contains("CHROME_PRIORITY") {
+        seeds.retain(|(_, _, failure)| *failure != "stale bar priority");
+    }
     seeds.push(if stdout.contains("CHROME_AUTOMATIC_CLOCK") {
         (
             "if #available(iOS 27, *) { return inherited }",
@@ -808,6 +820,11 @@ extension SessionView {{
     let defaults = fs::read_to_string(&header).unwrap();
     let changed = tmp.path().join("HeaderSearch.swift");
     for (from, to, failure) in [
+        (
+            "flags & (1 << 27) == 0",
+            "true",
+            "search ignored the visible bar",
+        ),
         (
             "row.flags & (1 << 8) == 0",
             "false",
@@ -1144,6 +1161,7 @@ fn arrangement_options_apply_to_the_navigation_item_and_its_own_scrollers() {
     let root = repo_root();
     let source = root.join("apple/panes/ArrangementBar.swift");
     let host_source = root.join("apple/panes/ArrangementHost.swift");
+    let route = root.join("apple/panes/RouteBar.swift");
     let pane_source = root.join("apple/panes/ContentPane.swift");
     let clock = root.join("apple/tool/tests/navigation/FoldClock.swift");
     let probe = root.join("apple/tool/tests/navigation/ArrangementChecks.swift");
@@ -1170,6 +1188,7 @@ fn arrangement_options_apply_to_the_navigation_item_and_its_own_scrollers() {
             &source,
             &host_source,
             &pane_source,
+            &route,
             &join_path,
             &mount_path,
             &clock,
@@ -1234,6 +1253,7 @@ fn arrangement_options_apply_to_the_navigation_item_and_its_own_scrollers() {
                 &seed,
                 &host_source,
                 &pane_source,
+                &route,
                 &join_path,
                 &mount_path,
                 &clock,
@@ -1251,6 +1271,11 @@ fn arrangement_options_apply_to_the_navigation_item_and_its_own_scrollers() {
     let host_text = fs::read_to_string(&host_source).unwrap();
     let host_seed = tmp.path().join("ArrangementHost.swift");
     for (from, to, failure) in [
+        (
+            "    routeBars()\n    for (pair, settings) in bars",
+            "    for (pair, settings) in bars",
+            "route defaults lost during release",
+        ),
         (
             "joinLayout(host) { controller.view.frame = frame }",
             "controller.view.frame = frame",
@@ -1274,10 +1299,14 @@ fn arrangement_options_apply_to_the_navigation_item_and_its_own_scrollers() {
     ] {
         assert_eq!(host_text.matches(from).count() + mount.matches(from).count(), 1, "{from}");
         fs::write(&mount_path, mount.replace(from, to)).unwrap();
-        fs::write(&host_seed, host_text.replace(from, to)).unwrap();
+        let mut mutated = host_text.replace(from, to);
+        if from.contains("routeBars()") {
+            mutated = mutated.replace("    var bars:", "    routeBars()\n    var bars:");
+        }
+        fs::write(&host_seed, mutated).unwrap();
         let mutant = tmp.path().join("mutant_host");
         compile_swift(
-            &[&source, &host_seed, &pane_source, &join_path, &mount_path, &clock, &probe],
+            &[&source, &host_seed, &pane_source, &route, &join_path, &mount_path, &clock, &probe],
             &["NAVIGATION", "APPEARANCE"],
             &mutant,
         );
@@ -1292,7 +1321,7 @@ fn arrangement_options_apply_to_the_navigation_item_and_its_own_scrollers() {
 #[test]
 fn pad_accessory_follows_return_hint_and_one_time_code_on_reused_fields() {
     let root = repo_root();
-    let source = fs::read_to_string(root.join("apple/swift/FieldSubmit.swift")).unwrap();
+    let source = fs::read_to_string(root.join("apple/keyboard/FieldAccessory.swift")).unwrap();
     let start = source.find("  func updateFieldAccessory(").unwrap();
     let end = start + source[start..].find("\n  }").unwrap() + 4;
     let tmp = tempfile::tempdir().unwrap();
@@ -1306,18 +1335,19 @@ fn pad_accessory_follows_return_hint_and_one_time_code_on_reused_fields() {
     )
     .unwrap();
     let title = root.join("apple/swift/FieldNext.swift");
+    let sign = root.join("apple/keyboard/NumberSign.swift");
     let probe = root.join("apple/tool/tests/fields/PadAccessory.swift");
     let bin = tmp.path().join("pad-accessory");
-    compile_swift(&[&method, &title, &probe], &[], &bin);
+    compile_swift(&[&method, &title, &sign, &probe], &[], &bin);
     let Some(sim) = acquire_simulator() else {
         eprintln!("no simulator available");
         return;
     };
-    let check = |language: &str, next: &str, expected: &str| {
+    let check = |language: &str, next: &str, minus: &str, expected: &str| {
         let out = Command::new("xcrun")
             .args(["simctl", "spawn", &sim.udid])
             .arg(&bin)
-            .args(["-AppleLanguages", language, next])
+            .args(["-AppleLanguages", language, next, minus])
             .output()
             .unwrap();
         assert!(
@@ -1325,12 +1355,12 @@ fn pad_accessory_follows_return_hint_and_one_time_code_on_reused_fields() {
             "{language}: {out:?}"
         );
     };
-    check("(en)", "Next", "accessory-ok");
-    check("(fr-CA)", "Suivant", "accessory-ok");
+    check("(en)", "Next", "Minus", "accessory-ok");
+    check("(fr-CA)", "Suivant", "Moins", "accessory-ok");
     let original = fs::read_to_string(&method).unwrap();
     for (from, to, failure) in [
         (
-            "field.textContentType != .oneTimeCode, ",
+            "field.textContentType != .oneTimeCode,",
             "",
             "unexpected OTP toolbar",
         ),
@@ -1344,7 +1374,7 @@ fn pad_accessory_follows_return_hint_and_one_time_code_on_reused_fields() {
         let seeded = original.replace(from, to);
         assert_ne!(original, seeded);
         fs::write(&method, seeded).unwrap();
-        compile_swift(&[&method, &title, &probe], &[], &bin);
-        check("(fr)", "Suivant", failure);
+        compile_swift(&[&method, &title, &sign, &probe], &[], &bin);
+        check("(fr)", "Suivant", "Moins", failure);
     }
 }

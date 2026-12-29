@@ -230,15 +230,28 @@ fn interactive_canvas_apps_name_the_source_no_host_answers() {
 }
 
 #[test]
-fn a_resident_app_copies_text_only_with_its_grant() {
+fn only_a_live_resident_with_a_grant_can_copy_text() {
     let app = tempfile::tempdir().unwrap();
     let source = "component App:\n  action copy:\n    copyText(\"Diary\")\n  view:\n    button \"Copy\" press=copy\n";
-    fs::write(app.path().join("app.contract"), source).unwrap();
+    let entry = app.path().join("app.contract");
     for (grants, granted) in [("[]", false), ("[\"clipboard.write\"]", true)] {
+        fs::write(&entry, source).unwrap();
         let manifest = format!(
             "{{\"app\":{{\"id\":\"org.example.copy\",\"name\":\"Copy\"}},\"grants\":{grants}}}"
         );
         fs::write(app.path().join("app.json"), manifest).unwrap();
+        let refusal = Resident::preflight("copy", app.path())
+            .unwrap_err()
+            .to_string();
+        let cause = if granted {
+            "exact dev ios"
+        } else {
+            "clipboard.write"
+        };
+        assert!(
+            refusal.contains("copyText") && refusal.contains(cause),
+            "{refusal}"
+        );
         // Linking the whole app would not repair a missing grant, so the launch stops too.
         let launch = Resident::preflight_interactive("copy", app.path()).map(drop);
         for result in [Resident::check("copy", app.path()), launch] {
@@ -247,7 +260,25 @@ fn a_resident_app_copies_text_only_with_its_grant() {
                 Err(error) => assert!(!granted && error.to_string().contains("clipboard.write")),
             }
         }
+        if granted {
+            let data = crate::root().join("apple/tool/tests/canvas/resident/data");
+            crate::tests::link_directory(data, app.path().join("data")).unwrap();
+            let canvas = source.replace(
+                "    button",
+                "    column:\n      canvas surface=rectangle(2, \"red\")\n      button",
+            );
+            fs::write(&entry, canvas).unwrap();
+            let refusal = Resident::preflight_interactive("copy", app.path())
+                .unwrap_err()
+                .to_string();
+            assert!(
+                refusal.contains("Canvas host") && refusal.contains("Remove the Canvas drawer"),
+                "{refusal}"
+            );
+        }
     }
+    fs::write(entry, "component App:\n  view:\n    text \"Diary\"\n").unwrap();
+    Resident::preflight("copy", app.path()).unwrap();
 }
 
 /// The prebuilt hosts keep no secrets, with or without the app's Swift, so a checkout links the
@@ -336,7 +367,8 @@ fn a_resident_session_refuses_worlds_and_surfaces_by_name() {
                 shared_host: false,
                 resident: Some(("drawn", dir, &recipe)),
                 selected_canvas: None,
-                app_worlds: &publication::worlds(&manifest.json).unwrap(),
+                given: &mut Default::default(),
+                app_worlds: &mut publication::worlds(&manifest.json).unwrap(),
             },
         );
         let refusals = [
@@ -355,6 +387,34 @@ fn a_resident_session_refuses_worlds_and_surfaces_by_name() {
             }
         }
     }
+}
+
+#[test]
+fn a_resident_session_names_the_shader_that_needs_a_standalone_build() {
+    let app = tempfile::tempdir().unwrap();
+    let dir = app.path();
+    let package = exact_shader_build::SHADER.trim_end_matches(':');
+    let manifest = serde_json::json!({
+        "app": {"id": "org.example.fog", "name": "Fog"},
+        "packages": [package],
+    });
+    fs::write(dir.join("app.json"), manifest.to_string()).unwrap();
+    fs::write(
+        dir.join("app.contract"),
+        format!(
+            r#"use shader from "{package}"
+component App:
+  view:
+    canvas id="fog" surface=shader(src="assets/fog.wgsl") width=80 height=40 aria-hidden=true
+"#
+        ),
+    )
+    .unwrap();
+    let message = Resident::preflight("fog", dir).err().unwrap().to_string();
+    assert!(
+        message.contains(&format!("{package}:fog")) && message.contains("exact build ios"),
+        "{message}"
+    );
 }
 
 #[test]
@@ -414,4 +474,134 @@ fn only_the_uikit_resident_admits_reorder_lists() {
             "{error}"
         );
     }
+}
+
+#[test]
+fn only_synced_watch_previews_need_the_phone_link() {
+    let app = tempfile::tempdir().unwrap();
+    let dir = app.path();
+    fs::write(
+        dir.join("app.contract"),
+        "component App:\n  state reps = 8 persist\n  view:\n    text `${reps}`\n",
+    )
+    .unwrap();
+    fs::copy(dir.join("app.contract"), dir.join("watch.contract")).unwrap();
+    let mut manifest = serde_json::json!({
+        "app":{"id":"dev.exact.workout","name":"Workout"},
+        "watch":{"source":"watch.contract","component":"App"}
+    });
+    let host = |json: &serde_json::Value| {
+        fs::write(dir.join("app.json"), json.to_string()).unwrap();
+        Resident::preflight_interactive("workout", dir)
+            .unwrap()
+            .host
+    };
+    assert!(matches!(host(&manifest), InteractiveHost::Resident));
+    manifest["watch"]["sync"] = serde_json::json!({"state":["reps"]});
+    if links_whole_apps() {
+        assert!(
+            matches!(host(&manifest), InteractiveHost::Standalone(reason) if reason.contains("watch.sync"))
+        );
+    } else {
+        assert!(matches!(host(&manifest), InteractiveHost::Resident));
+    }
+}
+
+#[test]
+fn restart_session_selects_a_direct_window_for_virtual_lists() {
+    let app = tempfile::tempdir().unwrap();
+    let source = r#"routes nav:
+  home "/"
+  login "/login"
+component App:
+  action leave:
+    restartSession(path("login"))
+  view:
+    list virtualized=true height=144 estimated-item-height=48:
+      for i in range(20) key=i:
+        row height=48:
+          button "Leave" press=leave
+"#;
+    for restart in [false, true] {
+        let source = if restart {
+            source.to_string()
+        } else {
+            source.replace(
+                "restartSession(path(\"login\"))",
+                "nav = push(nav, \"/login\")",
+            )
+        };
+        let plan = contract::compile(&source).unwrap();
+        let commands = sharing::select(&plan, false, false, false).unwrap();
+        let hooks = swift_hooks::SwiftHooks {
+            row_recycle: crate::selection::reports(&plan),
+            text_styles: true,
+            ..Default::default()
+        };
+        let worker = hooks.worker_engine_enabled(app.path(), true, false, false)
+            && !commands.requires_direct_session();
+        assert_eq!(worker, !restart, "{source}");
+        let mut links = String::new();
+        sharing::emit(None, commands, &mut vec![], &mut String::new(), &mut links);
+        assert_eq!(links.contains("sessions[index] = session"), restart);
+    }
+}
+
+#[test]
+fn restart_session_stays_out_of_the_resident_host() {
+    let app = tempfile::tempdir().unwrap();
+    fs::write(
+        app.path().join("app.json"),
+        r#"{"app":{"id":"org.example.restart","name":"Restart"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        app.path().join("app.contract"),
+        r#"routes nav:
+  login "/"
+component App:
+  action leave:
+    restartSession(path("login"))
+  view:
+    button "Leave" press=leave
+"#,
+    )
+    .unwrap();
+    let refusal = Resident::preflight("restart", app.path())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refusal.contains("restartSession")
+            && refusal.contains("iOS")
+            && refusal.contains("listener"),
+        "{refusal}"
+    );
+    let flags = prebuilt::Recipe::new(ResidentKind::Core).rust_flags(true, None);
+    assert!(!flags.contains("exact_restart_session"), "{refusal}");
+}
+
+#[test]
+fn remote_notification_requires_a_standalone_app() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    std::fs::write(
+        app.join("app.contract"),
+        "component App:\n  view:\n    text \"Sync\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("app.json"),
+        serde_json::json!({
+            "app":{"id":"org.example.sync","name":"Sync"},
+            "grants":["notifications.push"],
+            "host":{"ios":{"backgroundModes":["remote-notification"]}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let message = Resident::check("sync", app).unwrap_err().to_string();
+    assert!(
+        message.contains("remote-notification") && message.contains("standalone"),
+        "{message}"
+    );
 }

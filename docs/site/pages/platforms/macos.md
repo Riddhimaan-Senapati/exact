@@ -42,11 +42,11 @@ The development copy keeps its data where the built app does, in `$HOME/Library/
 
 ## Window and system version
 
-In `app.json`, set `width` and `height` under `host.macos.window` to choose the main window's opening content size in points. The main window and windows opened by name share `minWidth` and `minHeight`. In this example, each window leaves at least 320 by 420 points for content below the title bar.
+In `app.json`, set `width` and `height` under `host.macos.window` to choose the main window's opening content size in points. The main window and windows opened by name share `minWidth` and `minHeight`, unless a named window's [entry in `named`](../windows.md#window-size-and-relaunch) sets its own. In this example, each window leaves at least 320 by 420 points for content below the title bar.
 
 Buttons in a page's `header` go in the window's toolbar. If the first of them appears after the page has opened, the window keeps its size and the content gets shorter by the height of the toolbar. To keep the content still, show the buttons from the start and disable them until they apply.
 
-Set the oldest macOS the app supports in `host.macos.minimumOS`. The default is macOS 14.0.
+The Mac host requires macOS 14.0 or later. Set `host.macos.minimumOS` to a later version if your app needs one. Omitting it targets macOS 14.0.
 
 Put an `Info.plist` key that a native SDK asks for in `host.macos.infoPlist`, as [on iOS](ios.md#set-a-key-that-an-sdk-asks-for). To load plain HTTP from local hosts, set `host.macos.appTransportSecurity.allowsLocalNetworking` to `true`, or `allowsArbitraryLoads` for any host. A plain HTTP request from `app.ts` to [a device on the local network](../typescript.md#talk-to-a-device-on-the-local-network) needs neither setting.
 
@@ -60,6 +60,22 @@ Put an `Info.plist` key that a native SDK asks for in `host.macos.infoPlist`, as
   }
 }
 ```
+
+### Ignore the click that activates the window
+
+By default, a click on an enabled button in an inactive window activates the window and presses the button. To only activate the window, set `-exact-accepts-first-click=false` on the button. A click in the active window still presses it.
+
+```contract
+component App:
+  state count = 0
+  action grade:
+    count = count + 1
+  view:
+    button "Good" press=grade -exact-accepts-first-click=false
+```
+
+- Put the button in the window's content. Native toolbar and alert buttons refuse the attribute.
+- `exact check` refuses the attribute for any other host, whether you name it (as in `exact check ios`) or configure it under `host` in `app.json`. In an app that also ships there, put the Mac button under `if page.platform == "macos":`, with `page` from `exactPage()`, or in a [component file for macOS](../contract.md#use-another-file-on-one-platform).
 
 ### What a relaunch opens
 
@@ -173,6 +189,79 @@ With `only`, the item takes the button's place. The window has no button, no gap
 With `alternate`, Option reveals the item in the place of the one above it. Write it directly after that button, in the same menu, with the same shortcut plus Alt. Both shortcuts work with the menu closed. When an editor or a standard command takes one shortcut, the menu hides both shortcut labels to keep the pair on one row. The other shortcut still works.
 
 The standard menus are in the language of your app's [translated text](../contract.md#translated-text). With `strings/en.json` and `strings/ja.json`, the Edit menu reads 編集 for a person whose Mac is in Japanese, and System Settings lists both languages for your app. A choice with `setLocale` changes the menus at the next launch. Without strings tables, set `"lang": "ja"` in `app.json` for Japanese menus. Languages without a table in `host/macos/src/menu_titles.rs` use English menu titles.
+
+### Choose when the app is in the Dock
+
+For an app that lives in the menu bar, put `-exact-menu="status"` on a button and set `host.macos.activationPolicy` in `app.json`:
+
+```json app.json
+{
+  "host": { "macos": { "activationPolicy": "automatic" } }
+}
+```
+
+- `regular` is the default. The app has a Dock icon and the standard menus.
+- `accessory` gives the app no Dock icon and no standard menus. `exact check macos` refuses it when `launch_handler.client_mode` selects `navigate-new`. Use `automatic` for an app that opens each document in a new window.
+- `automatic` starts the app as an accessory. It becomes a regular app while an ordinary window is open, and an accessory again when no such window is left.
+- An app whose collection has [`partition account`](../sign-in.md#keep-records-per-account) takes only `regular`. `exact check macos` refuses the other two.
+
+With `accessory` or `automatic`, the main window starts hidden if the first page has an enabled status button. Call `focus()` in an action to show it. Without such a button, the window opens at launch.
+
+With `automatic`, minimized windows, tabs and document windows count as open. Panels, popovers, sheets and a main window that is hidden behind its status item do not.
+
+### Open at login
+
+On macOS 13 and later, run `exact module install login-item` in the app directory. Use the setting in a menu bar app without a helper. If macOS needs approval, offer a button to open Login Items in System Settings.
+
+```contract
+use loginItem, setLoginItem, openLoginItemSettings, LoginItem from "@exact/login-item"
+
+component App:
+  resource login = loginItem() as shape LoginItem
+  mutation saved as shape LoginItem
+  mutation opened as shape bool
+  action toggle:
+    send saved = setLoginItem(enabled=!login.enabled)
+  action settings:
+    send opened = openLoginItemSettings()
+  view:
+    column:
+      if current(login):
+        text login.status
+        button "Open at login" aria-checked=login.enabled press=toggle testId="toggle"
+        if login.status == "requiresApproval":
+          button "Review in System Settings" press=settings
+```
+
+When the app becomes active again, `login` reflects the person's choice in System Settings. Use `login.launchedAtLogin` to decide whether to show your usual startup content. A person can open the app by hand even when `login.enabled` is true.
+
+### Let people arrange the window's toolbar
+
+Put one `row` with `role="toolbar"` and `toolbarPlacement="window"` directly under the root element of the app's view. A person can then rearrange, remove and add back its buttons. AppKit saves the order, the visible buttons and the display mode.
+
+```contract
+type Page = { platform: string }
+
+component App:
+  resource page = exactPage() as shape Page
+  state last = "Nothing yet"
+  action archive:
+    last = "Archived"
+  action share:
+    last = "Shared"
+  view:
+    main:
+      row id="mail" role=(page.platform == "macos" ? "toolbar" : "group") toolbarPlacement=(page.platform == "macos" ? "window" : "") aria-label="Message":
+        button "Archive" id="archive" press=archive
+        button "Share" id="share" press=share
+      text last
+```
+
+- Give the row a literal `id` and each button its own. AppKit saves the arrangement under them, so keep them the same in later versions.
+- Put only buttons with a `press` directly in the row, without an `if` or `for` around them. To hide a button for a while, set its `display`, as in `display=(last == "Archived" ? "none" : "flex")`.
+- Windows that show this row share the arrangement. Each window supplies its own titles, disabled buttons and actions.
+
+The other hosts refuse `"window"`, and iOS also refuses `role="toolbar"` on this row. With the two choices above, every other host draws the row in the page.
 
 ## Lay out a window with panes and a table
 
@@ -629,7 +718,29 @@ component App:
 3. Close A. Only B’s observation remains. Press **Elm** in B, then **Open**. Both windows show **oak elm**, with one observation each.
 4. Press **Sign out**. Both show **Signed out** and the observation count falls to zero. An old window can no longer write.
 
-In a real app, call `WordStore.signIn()` after successful authentication. On sign-out, call `signOut()` on that store, clear any private state in the UI and close the old account’s windows before the next login. Finishing a stream alone can leave its last value on screen.
+To keep the current window open on macOS or iOS, add `login "/login"` to the routes. Show the login form there and start the words resource only on signed-in routes. Keep the Swift provider bound to the store it captured. After authentication, open a separate database for that account and start a fresh session on the signed-in route.
+
+For sign-out, let `endLogin()` revoke the store first. Close the account’s other windows in the app and cancel queued writes. Check cancellation inside the database queue before starting each edit. A write already sent to an outside service can still finish.
+
+```swift
+try await db.write { db in
+  try Task.checkCancellation()
+  try Word.insert { Word.Draft(text: word) }.execute(db)
+}
+```
+
+Wait for the successful reply before replacing the session. Keep the existing `signOut` action and add the following to the component.
+
+```text
+  task signedOut when ended == some(true):
+    after(1, showLogin)
+  action showLogin:
+    restartSession(path("login"))
+```
+
+If you already call an action, action prop or injected action named `restartSession`, rename it and its bindings first. As with `close()`, the compiler refuses a call that could also name a host command. A direct binding such as `press=restartSession` still refers to your action.
+
+`restartSession` ends the action. The initiating window drops its route history, undo actions, providers, pending calls and resource values. A late reply for row 7 from the first account cannot update row 7 in the second. The app still owns any data it saved outside the session.
 
 ### Open a persistent store while windows load
 
@@ -747,7 +858,7 @@ let account = try Account.signIn(UUID(uuidString: "00000000-0000-4000-8000-00000
 return { account.signOut() }
 ```
 
-Import Foundation in that file. On iOS call `Account.signIn(id)` once from the app's sign-in flow before mounting the signed-in screen. A window that closes cancels its own wait in `open()`. Only sign-out cancels the shared task. A migration already inside SQLite can finish, but its cancelled task cannot install the result. Close the account's windows and clear their private state on sign-out.
+Import Foundation in that file. On iOS call `Account.signIn(id)` once from the app's sign-in flow before mounting the signed-in screen. A window that closes cancels its own wait in `open()`. Only sign-out cancels the shared task. A migration already inside SQLite can finish, but its cancelled task cannot install the result. On sign-out, close the account’s other windows and [restart the current session](#check-the-window-lifetimes).
 
 ### Observe an existing fetch
 
@@ -1095,7 +1206,11 @@ Return `false` on `.cancel`. If the destination is missing or the write fails, t
 
 ## Preview a document
 
-On macOS, Space in a list can open [Quick Look](https://developer.apple.com/documentation/quicklookui/qlpreviewpanel), with the preview following the selection. On iOS, a button can show the selected document. A module of your app keeps the files and Contract passes their IDs.
+For files under `app:/data/`, `app:/cache/` or `app:/tmp/`, call [`showFile("app:/data/plan.pdf", title="Plan")`](../../../@main/modules/BUILTINS.md#show-a-file) in a standalone app. Add a read grant for the file's folder, such as `"fs.read app:/data"`, to the `grants` of `app.json`. `exact check macos` refuses `showFile` in an app with a collection, `surfaces` or `worlds`. Offer a web link there.
+
+Quick Look sends the arrow keys to the control that had focus. Call `showFile` for the next row to replace the document and title without moving the window. Space and Escape close it and return focus to the control.
+
+If Swift keeps the files, Space in a list can open [Quick Look](https://developer.apple.com/documentation/quicklookui/qlpreviewpanel), with the preview following the selection. On iOS, a button can show the selected document. A module of your app keeps the files and Contract passes their IDs.
 
 ```json app.json
 {
@@ -1419,7 +1534,7 @@ final class ExportModule: ExactModule {
 
 A Swift module can give its window an [`NSDocument`](https://developer.apple.com/documentation/appkit/nsdocument) that saves a folder which Finder shows as one file. The page edits the text and Swift owns the media files. AppKit supplies Save, Save As, autosave, the window title and the question on closing an unsaved document. A lesson that has no name yet comes back if the app stops.
 
-Name one document type in `app.json`. `type` is a reverse-DNS name that your app owns.
+Declare the document type in `app.json`. `type` is a reverse-DNS name that your app owns.
 
 ```json app.json
 {
@@ -1434,7 +1549,10 @@ Name one document type in `app.json`. `type` is a reverse-DNS name that your app
 ```
 
 ```text modules/lesson/module.contract
+type Reload = { revision: string, text: string }
+
 module:
+  stream restored: Reload latest-value
   async open() -> string
   async edit(text: string) -> string
   async addAudio() -> string
@@ -1455,6 +1573,11 @@ final class LessonModule: ExactModule, ExactDocumentWriter, ExactDocumentReader 
 
   private var lesson = Lesson()
   private var document: NSDocument?
+  private var changes: AsyncStream<Reload>.Continuation?
+
+  func restored(context: CallContext) -> AsyncStream<Reload> {
+    AsyncStream(bufferingPolicy: .bufferingNewest(1)) { changes = $0 }
+  }
 
   func open(context: CallContext, args: LocalLesson_OpenArgs) async throws -> String {
     document = try self.context.openDocument(self)
@@ -1486,6 +1609,7 @@ final class LessonModule: ExactModule, ExactDocumentWriter, ExactDocumentReader 
       saved.audio[file.lastPathComponent] = file
     }
     lesson = saved
+    changes?.yield(Reload(revision: UUID().uuidString, text: lesson.text))
   }
 
   func snapshot() throws -> Lesson { lesson }
@@ -1503,10 +1627,15 @@ final class LessonModule: ExactModule, ExactDocumentWriter, ExactDocumentReader 
 ```
 
 ```contract app.contract
-use open, edit, addAudio from "local/lesson"
+use open, edit, addAudio, Reload, restored from "local/lesson"
 
 component App:
   state body = ""
+  resource reload = restored() as shape Reload
+  task reflect key=reload.revision:
+    change(restore)
+  action restore:
+    body = reload.text
   mutation opened as shape string then show
   mutation edited as shape string
   mutation added as shape string
@@ -1551,11 +1680,18 @@ AppKit also autosaves a document that was never saved, media included, to a draf
 - If `read` throws, `openDocument` throws too. That draft stays for the next launch, and another call goes on without it.
 - A module that is only an `ExactDocumentWriter` keeps no draft.
 
-An app declares one document type. **File** offers Save and Save As. Opening a package from Finder, **New**, **Duplicate** and **Revert** are not supported.
+With a reader, **File → New** starts a fresh window on the same route with the module’s initial values. **Duplicate** opens the current edits and a separate copy of the media as an unsaved draft. Both commands expect the new window to call `openDocument` on mount. They leave recovered drafts for later. If the writer has the wrong type or the reader throws, the window keeps the request and any copied files until you retry or close it.
+
+**Revert to Saved** asks before calling `read(from:)` with the package on disk. Saves wait while the confirmation sheet is open. AppKit autosaves in place. After an autosave, Revert is disabled until the next edit and cannot restore an earlier manual save. Read into a temporary value so that an error leaves the edits intact. The example sends the new text to the page through `restored`. Each revision has a different ID so that reverting twice to the same text updates the field both times.
+
+For several package types, set `host.macos.document` to an array of those objects. Give each a distinct `type` and `extension`. Pass the matching writer and identifier together, for example `try self.context.openDocument(book, ofType: "org.example.book")`. The window uses that writer for every save. On mount, check `self.context.requestedDocumentType` to choose the same type as the window that requested New or Duplicate. Draft recovery takes the latest draft with that type’s extension.
+
+Opening a package from Finder is not supported.
 
 ## Known limits
 
 - Only Macs with Apple silicon. There is no Intel build.
 - Keyframe animations support `opacity`, `translate`, `scale` and rotation about the z axis (`rotate`) with fixed timing choices. `exact check macos` refuses other tracks, such as `background-color`.
-- `:hover` and `:focus-visible` looks pass `exact check macos`, but the Mac shows the resting style. [Styles](../styles.md#states) shows how to draw a hover look.
+- A `:hover` look draws `opacity`, `scale` and a `background-color` that is a literal colour, a `light-dark()` pair or a colour role that your design sets. Other roles pass `exact check macos` but leave the resting background in place. If the app sets `accent-color`, even a design override of `AccentColor` leaves the resting background in place. So do the look's other rows, such as `color`, `border-color`, `box-shadow`, `outline` and the rows of a `#name:` child: they pass the check and change nothing. [Styles](../styles.md#states) has an example and a table of hosts.
+- A `:focus-visible` look passes `exact check macos`, but the Mac shows the resting style.
 - Unsupported `input` types, AppKit roles outside the presented set and non-planar (x/y) rotations are also refused by `exact check macos`.

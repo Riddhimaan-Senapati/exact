@@ -252,7 +252,7 @@ pub(crate) struct TxnState {
     /// The walk that finds them: a stack of the fragments and child lists still to
     /// read, above the root each walk holds a reference to.
     pub(crate) retiring: Vec<Retiring>,
-    /// A removal whose box is out of the tree and whose children are being orphaned.
+    /// A removal in progress, before or after detaching the box.
     removing: Option<Removing>,
     /// A boundary's newly solved layout that changed its parent summary. The
     /// parent can take it from cache in this flush with the very same child observations.
@@ -320,8 +320,17 @@ impl Retiring {
 }
 
 struct Removing {
-    undo: Box<RemoveUndo>,
-    crossed: Vec<NodeKey>,
+    phase: Removal,
+    given_heights: crate::leaf::GivenHeights,
+}
+
+enum Removal {
+    Reading {
+        key: NodeKey,
+        at: NodeKey,
+        next: usize,
+    },
+    Detached(Box<RemoveUndo>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -342,8 +351,12 @@ fn release_empty<T>(buffer: &mut Vec<T>) {
 impl TxnState {
     /// Leaves an unfinished removal as a record of the turn, for its job's retirement.
     pub(crate) fn abandon_removal(&mut self) {
-        if let Some(removing) = self.removing.take() {
-            self.undo.push(TxnUndo::Remove(removing.undo));
+        if let Some(Removing {
+            phase: Removal::Detached(undo),
+            ..
+        }) = self.removing.take()
+        {
+            self.undo.push(TxnUndo::Remove(undo));
         }
     }
     /// Whether the turn still has to save the record of `key`, once.
@@ -667,6 +680,13 @@ impl LayoutJob {
         self.ensure_txn_turn();
     }
 
+    /// The same, where the edit changes what `node` holds and no other box.
+    fn begin_edit_in(&mut self, node: NodeKey) {
+        self.state.placed.get_mut().clear();
+        self.asking().write_around(node);
+        self.ensure_txn_turn();
+    }
+
     /// Begin a transactional turn. All `txn_*` mutations and `txn_revalidate_roots`
     /// calls until `commit_txn` or `rollback_txn` can be undone in O(touched).
     pub fn begin_txn(&mut self) {
@@ -837,7 +857,11 @@ impl LayoutJob {
         }
         in_turn!(self, "txn_set_style");
         self.state.placed.get_mut().clear();
-        if self.state.deferred.waiting.iter().all(|r| r.root != key) {
+        // The next layout of the box replaces what waits to be recorded in it, but not for a text
+        // that the edit marks.
+        if self.state.deferred.waiting.iter().all(|r| r.root != key)
+            || self.tree.reads_otherwise(key, &style)
+        {
             self.asking().apply_waiting();
         }
         let observed = self.state.caches.observation(&key);
@@ -899,7 +923,10 @@ impl LayoutJob {
         }
         // The page's height can have changed while the box was hidden.
         if shown {
-            self.mark_page_readers(key);
+            self.mark_all_page_readers(key);
+        }
+        if self.tree.style(key).is_image_of_auto_width() {
+            self.mark_around_filling_image(key);
         }
     }
 
@@ -908,8 +935,9 @@ impl LayoutJob {
         if !self.tree.has_source(key, source.as_ref()) {
             in_turn!(self, "txn_set_leaf");
         }
-        self.begin_edit();
+        self.begin_edit_in(key);
         self.state.bookmarks.remove(&self.state.arena, &key);
+        let is_image = self.tree.style(key).is_image_of_auto_width();
         // Its epoch tells it from the memo of the new source: see `keeps_widths`.
         if self.tree.epoch(key) == self.tree.turn() {
             self.state.leaf_memos.remove(&key);
@@ -942,6 +970,9 @@ impl LayoutJob {
                 self.state.txn.mark_dirty(p);
             }
         }
+        if is_image {
+            self.mark_around_filling_image(key);
+        }
     }
 
     /// Update a node's inline `TextStyle` inside a turn, recording undo state.
@@ -951,7 +982,7 @@ impl LayoutJob {
             return;
         }
         in_turn!(self, "txn_set_text_style");
-        self.begin_edit();
+        self.begin_edit_in(key);
         self.use_calculations(|tree, count| {
             count(Use::Attached, Lengths::Text(&style));
             count(Use::Detached, Lengths::Text(tree.text_style(key)));
@@ -981,7 +1012,7 @@ impl LayoutJob {
             return;
         }
         in_turn!(self, "txn_set_paragraph_limit");
-        self.begin_edit();
+        self.begin_edit_in(key);
         self.state.bookmarks.remove(&self.state.arena, &key);
         self.state.leaf_memos.remove(&key);
         if self.state.txn.active && !self.state.txn.inserted(key) {
@@ -1001,7 +1032,7 @@ impl LayoutJob {
             return;
         }
         in_turn!(self, "txn_set_text");
-        self.begin_edit();
+        self.begin_edit_in(key);
         self.state.bookmarks.remove(&self.state.arena, &key);
         self.state.leaf_memos.remove(&key);
         if self.state.txn.saves_fields(key) {
@@ -1082,7 +1113,7 @@ impl LayoutJob {
         }
         // The new page can have another height.
         if old_parent != Some(parent) {
-            self.mark_page_readers(key);
+            self.mark_all_page_readers(key);
         }
     }
 
@@ -1093,6 +1124,17 @@ impl LayoutJob {
     pub fn txn_remove_begin(&mut self, key: NodeKey) {
         in_turn!(self, "txn_remove_begin");
         self.begin_edit();
+        self.state.txn.removing = Some(Removing {
+            phase: Removal::Reading {
+                key,
+                at: key,
+                next: 0,
+            },
+            given_heights: Default::default(),
+        });
+    }
+
+    fn detach_for_removal(&mut self, key: NodeKey) -> Box<RemoveUndo> {
         self.use_calculations(|tree, count| {
             count(Use::Detached, Lengths::Box(tree.style(key)));
             count(Use::Detached, Lengths::Text(tree.text_style(key)));
@@ -1116,31 +1158,55 @@ impl LayoutJob {
         if let Some(p) = parent {
             self.state.txn.mark_dirty(p);
         }
-        self.state.txn.removing = Some(Removing {
-            undo: Box::new(RemoveUndo {
-                removed,
-                observed,
-                accepted_root,
-            }),
-            crossed,
-        });
+        for anc in crossed {
+            self.state.txn.mark_dirty(anc);
+        }
+        Box::new(RemoveUndo {
+            removed,
+            observed,
+            accepted_root,
+        })
     }
 
-    /// Orphans up to 64 of the removed box's children; whether the removal is complete.
+    /// Reads descendants, orphans children and rechecks measured leaves in
+    /// batches of at most 64 each. Returns whether the removal is complete.
     pub fn txn_remove_step(&mut self) -> bool {
         finished!(self, "txn_remove_step", "turn", "removal");
         let Some(mut removing) = self.state.txn.removing.take() else {
             return true;
         };
-        for &c in self.tree.orphan_children(&mut removing.undo.removed) {
+        let mut undo = match removing.phase {
+            Removal::Reading {
+                key,
+                ref mut at,
+                ref mut next,
+            } => {
+                if !self
+                    .tree
+                    .given_heights_below(key, at, next, &mut removing.given_heights)
+                {
+                    self.state.txn.removing = Some(removing);
+                    return false;
+                }
+                self.detach_for_removal(key)
+            }
+            Removal::Detached(undo) => undo,
+        };
+        for &c in self.tree.orphan_children(&mut undo.removed) {
             self.state.txn.moved = true;
             self.state.txn.mark_dirty(c);
         }
-        if !removing.undo.removed.orphaned() {
+        if !undo.removed.orphaned()
+            || !self
+                .tree
+                .recheck_orphans(&mut removing.given_heights, |node| {
+                    self.state.txn.mark_dirty(node)
+                })
+        {
+            removing.phase = Removal::Detached(undo);
             self.state.txn.removing = Some(removing);
             return false;
         }
-        let Removing { undo, crossed } = removing;
         let key = undo.removed.key;
         if self.state.txn.active {
             self.state.txn.undo.push(TxnUndo::Remove(undo));
@@ -1154,9 +1220,6 @@ impl LayoutJob {
                 self.state.arena.release_space(s);
                 self.state.arena.release(f);
             }
-        }
-        for anc in crossed {
-            self.state.txn.mark_dirty(anc);
         }
         true
     }
@@ -1175,11 +1238,35 @@ impl LayoutJob {
     }
 
     /// Marks what reads the height of the page in `root`.
+    fn mark_all_page_readers(&mut self, root: NodeKey) {
+        let mut walk = self.tree.page_walk(root);
+        while self.mark_page_readers(&mut walk) {}
+    }
+
+    /// Marks more of what `walk` finds. Returns whether some can be left.
     #[cold]
     #[inline(never)]
-    fn mark_page_readers(&mut self, root: NodeKey) {
-        for node in self.tree.page_readers(root) {
+    fn mark_page_readers(&mut self, walk: &mut PageWalk) -> bool {
+        let mut room = 256;
+        while let Some(node) = walk.next(&self.tree, &mut room) {
             self.mark_dirty_unchecked(node);
+        }
+        room == 0
+    }
+
+    /// Marks every box around the image `node` of automatic width if it has a ratio alone and so
+    /// fills the width it is given. Its content width is zero, so a box as wide as its content can
+    /// come out as before when it is asked without a width, while its layout at that width is
+    /// another.
+    #[cold]
+    #[inline(never)]
+    fn mark_around_filling_image(&mut self, mut node: NodeKey) {
+        let fills = (self.tree.measured_leaf(node))
+            .and_then(|source| source.measure([None; 2]).ok())
+            .is_some_and(|natural| natural.has_only_a_ratio(self.tree.style(node)));
+        while let Some(parent) = self.tree.parent(node).filter(|_| fills) {
+            self.mark_dirty_unchecked(parent);
+            node = parent;
         }
     }
 

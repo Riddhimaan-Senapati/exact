@@ -23,7 +23,7 @@ mod symbols;
 pub(crate) mod uniform;
 mod version;
 pub(crate) mod widgets;
-pub use identity::{check_secret_owner, SECRET_OWNER};
+pub use identity::{app_package, check_secret_owner, SECRET_OWNER};
 pub(crate) use identity::{hybrid_package, normalize_package};
 
 use crate::build::linked_symbols;
@@ -876,7 +876,7 @@ fn verify_folder(
             match entry.symbol_kind.as_str() {
                 "operation" | "published-value" | "stream" => local_calls = true,
                 "view" => {
-                    local_views = true;
+                    local_views |= native_views::shows_views(&decoded_plan, &entry.package_id);
                     local_calls |= !entry.view_commands.is_empty();
                 }
                 _ => bail!("unsupported symbol in {MODULES}"),
@@ -897,11 +897,15 @@ fn verify_folder(
             routes = local::protocol_routes(app)?;
         }
     }
-    let document = protocol::validate(&decoded_plan, &routes)?;
+    let web = match options.app_dir.as_deref() {
+        Some(app) => protocol::web_links(app)?,
+        None => Vec::new(),
+    };
+    let document = protocol::validate(&decoded_plan, &routes, &web)?;
     reject_if!(dex_classes.contains(protocol::DOCUMENT) != document =>
         "Android protocol routes and windows disagree with the document activity in DEX");
     let pushes = native_views::push::used(&decoded_plan);
-    if pushes || !routes.is_empty() {
+    if pushes || !(routes.is_empty() && web.is_empty()) {
         for required in [
             "Java_exact_android_Native_appCreate",
             NATIVE_IN_APP_EXPORT,
@@ -1288,7 +1292,7 @@ fn verify_folder(
         &services,
         payload(KEEP),
     )?;
-    protocol::verify(&host, HYBRID_ACTIVITY, routes, document, pushes)?;
+    protocol::verify(&host, HYBRID_ACTIVITY, &routes, &web, document, pushes)?;
 
     let accounted = sizes.android_library
         + sizes.surface_library

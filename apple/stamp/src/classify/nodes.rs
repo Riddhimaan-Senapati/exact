@@ -3,6 +3,39 @@ use super::*;
 
 pub use exact_core_plan::ancestor_nodes;
 
+pub const SCROLLING_MATERIAL: &str =
+    "UIKit would scroll a box's own `backgroundMaterial` away with its content.";
+pub const MATERIAL_HINT: &str =
+    "Put the material on a box around the one that scrolls, or on one over it.";
+
+/// A runtime choice of material or overflow can start scrolling the backdrop.
+pub fn scrolling_material(plan: &Plan, node: &NodesRow) -> bool {
+    use crate::popovers::all_closed_words;
+    use exact_schema::{NodeType, PropId, MATERIALS};
+
+    // The editor pins its material to its visible bounds as the text scrolls.
+    if node.node_type == NodeType::TextInput as u8 {
+        return false;
+    }
+    let material = node_bindings(plan, node).any(|b| {
+        if !b.is_prop(PropId::BackgroundMaterial) {
+            return false;
+        }
+        let mut active = false;
+        let closed =
+            exact_core_plan::closed_words(plan, &b, |word| active |= MATERIALS.contains(&word));
+        active || !closed
+    });
+    material
+        && (NodeType::from_wire(node.node_type).is_some_and(NodeType::scrolls_by_default)
+            || node_bindings(plan, node).any(|b| {
+                (b.is_style(StyleId::OverflowX) || b.is_style(StyleId::OverflowY))
+                    && !all_closed_words(plan, &b, |word| {
+                        matches!(word, "visible" | "hidden" | "clip")
+                    })
+            }))
+}
+
 /// All plan node indices that are SVG roots lowered by `exact_vector` or descendants of one,
 /// crossing conditional arms, `component_uses`, and `component_slots`.
 pub fn vector_sites(plan: &Plan) -> BTreeSet<u32> {
@@ -71,8 +104,16 @@ pub fn container_nodes(plan: &Plan) -> impl Iterator<Item = NodesId> + '_ {
         .chain(exact_core_plan::mount_parents(plan))
 }
 
+pub const NUMERIC_HINT: &str = "Put `-exact-content-transition` on a separate, nonselectable text beside the button, or omit it.";
+
+/// Both hosts need a separate label to own the changing digits.
+pub fn numeric_label(mounts: &Mounts, node: &NodesRow) -> bool {
+    !exact_core_plan::has_press_action(mounts.plan(), node)
+        && owns_paragraph(mounts, node, StyleId::ContentTransition)
+}
+
 // UIKit takes each run’s paragraph settings from the enclosing label.
-// Selection supports automatic hyphenation but takes over the baselines used for trimming.
+// An article keeps the trimmed label and gives it its own selection interaction.
 fn owns_paragraph(mounts: &Mounts, node: &NodesRow, style: StyleId) -> bool {
     use exact_schema::NodeType;
     let plan = mounts.plan();
@@ -81,7 +122,17 @@ fn owns_paragraph(mounts: &Mounts, node: &NodesRow, style: StyleId) -> bool {
         let parent = plan.node(id);
         match NodeType::from_wire(parent.node_type) {
             Some(NodeType::Text | NodeType::Control | NodeType::TextInput) => false,
-            _ if style == StyleId::TextBoxTrim => !parent.bindings.iter().any(selected),
+            _ if style == StyleId::TextBoxTrim => {
+                !parent.bindings.iter().any(selected)
+                    || exact_core_plan::literal_text(
+                        plan,
+                        &parent,
+                        exact_schema::PropId::SemanticTag,
+                    ) == Some("article")
+            }
+            _ if style == StyleId::ContentTransition => {
+                !parent.bindings.iter().any(selected) && !exact_core_plan::button_box(plan, &parent)
+            }
             _ if style == StyleId::OverflowWrap => true,
             _ => !exact_core_plan::button_box(plan, &parent),
         }
@@ -132,7 +183,7 @@ pub fn uikit_node_style<'p, 'plan>(
         } else {
             (binding.id != StyleId::LayoutTransition as u16
                 || !presentation::may_have_gesture(plan, &node))
-                && presentation::carries(plan, binding)
+                && uikit_carries(plan, &node, binding)
         };
         let carried = carried
             // Only an anchored panel can prefer a side. UIKit places menus itself.
@@ -142,12 +193,16 @@ pub fn uikit_node_style<'p, 'plan>(
             || presentation::scale_origin(plan, &node, binding)
             || exact_scene::uikit_style(id).is_some_and(|r| r.1)
             || row_default(mounts, &node, binding, glyph_conflict)
-            || (id == StyleId::TextBoxTrim as u32
+            || ((id == StyleId::ContentTransition as u32 || id == StyleId::TextBoxTrim as u32)
                 && !glyph_conflict
                 && node.node_type == exact_schema::NodeType::Text as u8
                 && !exact_core_plan::selectable_text::<{ u32::MAX }>(plan, site, AdmissionHost::UIKit)
                 && leaf(site)
-                && owns_paragraph(mounts, &node, StyleId::TextBoxTrim))
+                && if id == StyleId::ContentTransition as u32 {
+                    numeric_label(mounts, &node)
+                } else {
+                    owns_paragraph(mounts, &node, StyleId::TextBoxTrim)
+                })
             || opt_out(binding) == Some(true)
             || exact_core_plan::selectable_group(plan, site, binding, leaf)
             || (exact_core_plan::selection_binding(plan, binding)

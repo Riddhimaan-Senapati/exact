@@ -1,8 +1,8 @@
 //! Events and calls that only some hosts have, and what `exact check` says on the others.
-use super::{finding, finding_sites, run, run_app};
+use super::{finding, run, run_app};
 
 #[test]
-fn the_web_and_android_hear_a_pinch_and_the_other_hosts_name_it() {
+fn supported_hosts_hear_a_pinch_and_the_others_name_it() {
     let check = |host: &str, gesture: &str| {
         let source = format!(
             r#"component App:
@@ -29,20 +29,18 @@ fn the_web_and_android_hear_a_pinch_and_the_other_hosts_name_it() {
         )
         .0
     };
-    for host in ["web", "android"] {
+    for host in ["web", "android", "ios", "macos"] {
         let out = check(host, r#"gesture="pinch(min-delta=0.05)""#);
         assert!(out.findings.is_empty(), "{host}: {:?}", out.findings);
     }
-    for host in ["ios", "macos", "linux"] {
-        let out = check(host, r#"gesture="pinch(min-delta=0.05)""#);
-        for event in ["handlers.event.pinch", "handlers.event.pinchrelease"] {
-            let hint = finding(&out, event)
-                .unwrap_or_else(|| panic!("{host}: {:?}", out.findings))
-                .expected
-                .as_deref()
-                .unwrap();
-            assert!(hint.contains("buttons"), "{hint}");
-        }
+    let out = check("linux", r#"gesture="pinch(min-delta=0.05)""#);
+    for event in ["handlers.event.pinch", "handlers.event.pinchrelease"] {
+        let hint = finding(&out, event)
+            .unwrap_or_else(|| panic!("linux: {:?}", out.findings))
+            .expected
+            .as_deref()
+            .unwrap();
+        assert!(hint.contains("buttons"), "{hint}");
     }
     for gesture in ["", r#"gesture="tap(taps=2)""#] {
         let out = check("web", gesture);
@@ -115,7 +113,7 @@ fn a_snap_change_names_the_settled_element_on_supported_hosts() {
 }
 
 #[test]
-fn the_web_and_android_report_the_rows_that_show_and_the_other_hosts_name_what_they_have() {
+fn visible_keys_work_on_hosts_with_measured_list_windows() {
     let source = br#"type Port = { visibleKeys: string[] }
 type Seen = { scroll: Port? }
 component App:
@@ -136,21 +134,9 @@ component App:
         )
         .0
     };
-    for host in ["web", "android"] {
+    for host in ["ios", "macos", "linux", "windows", "web", "android"] {
         let out = check(host);
         assert!(out.findings.is_empty(), "{host}: {:?}", out.findings);
-    }
-    for host in ["ios", "macos", "linux"] {
-        let out = check(host);
-        let key = "resource.exactGeometry.visibleKeys";
-        assert_eq!(finding_sites(&out, key), [("app.contract", 5)], "{host}");
-        let hint = finding(&out, key).unwrap().expected.as_deref().unwrap();
-        assert!(
-            hint.contains("web and Android")
-                && hint.contains("`intersect`")
-                && hint.contains("`firstVisibleKey`"),
-            "{hint}"
-        );
     }
     let out = run(
         "exact test app.test.contract",
@@ -302,11 +288,13 @@ fn scroll_drag_listeners_match_each_native_host() {
         );
     }
     let web = check("web", &list);
-    let text = format!("{:?}", web.findings);
-    assert!(
-        text.contains("`scrolldragstart`") && text.contains("Only Android"),
-        "{text}"
-    );
+    assert_eq!(web.exit_code, 0, "{:?}", web.findings);
+    for event in ["`scrolldragstart`", "`scrolldragend`"] {
+        let said = |d: &&exact_diag::Diagnostic| d.message.contains(event);
+        let note = web.findings.iter().find(said).unwrap();
+        assert!(note.message.contains("Only Android"), "{note:?}");
+        assert_eq!(note.range.as_ref().unwrap().line, 6, "{note:?}");
+    }
 }
 
 #[test]

@@ -7,6 +7,7 @@ use exact_android_tool::windows_host as android;
 mod build_log;
 mod expressions;
 mod installed;
+mod mac_push;
 mod macos;
 mod push;
 #[path = "sets.rs"]
@@ -27,7 +28,7 @@ use exact_apple_stamp::classify::{
     self, classify_with_manifest, ClassifyRequest, DevelopmentHost, NativeReason,
 };
 use exact_apple_stamp::host_manifest::{HostPackManifest, HostPartPin, HOST_MANIFEST_REL_PATH};
-use exact_apple_stamp::plist::{self, info_keys, BundleOverrides};
+use exact_apple_stamp::plist::{ios_info_keys, BundleOverrides};
 use exact_apple_stamp::stamp::{assemble, LinkModules, PrepareSigner, StampRequest, Tools};
 use exact_apple_stamp::{SdkTarget, StepEvent};
 use exact_apple_tool::build::module_pack;
@@ -78,6 +79,19 @@ fn host_pin(core: &exact_toolchain::Manifest, part: &str) -> Option<HostPartPin>
         sha256: p.sha256.clone(),
         archive_bytes: p.archive_bytes,
     })
+}
+
+pub(super) fn split_warning(sdk: SdkTarget) -> String {
+    let remedy = split_pack_help(sdk);
+    format!("The prebuilt host lacks the split presenter. Even a wide iPad will show one column. {remedy}")
+}
+
+pub(super) fn split_pack_help(sdk: SdkTarget) -> String {
+    let (command, dir) = match sdk {
+        SdkTarget::Simulator => ("pack-dev-sim", "ios-host-simulator"),
+        SdkTarget::Device => ("pack-dev-device", "ios-host-device"),
+    };
+    format!("Run `exact update` in the app directory or build a current pack from the root of an Exact checkout.\ncargo run --locked --release -p exact-apple-tool -- {command} ../{dir}")
 }
 
 fn load_host_metadata_for_plan(
@@ -340,7 +354,7 @@ fn build_ios(
                 "native_reasons": classification.native_reasons,
                 "grants": classification.grants,
                 "entitlements": classification.entitlements,
-                "info_plist": info_keys(&manifest.json, plist::Target::Ios).unwrap_or_default(),
+                "info_plist": ios_info_keys(&manifest.json).unwrap_or_default(),
                 "privacy_manifest": classification.privacy_manifest,
                 "symbol_archive": classification.symbol_archive,
             }),
@@ -478,6 +492,15 @@ fn build_ios(
             );
         }
     }
+    if !module_link
+        && stamped
+            .classification
+            .host
+            .as_ref()
+            .is_some_and(|host| host.omits_split)
+    {
+        eprintln!("exact build (iOS) warning: {}", split_warning(sdk));
+    }
     let signed = stamped.product.signed;
     let product = stamped.product.ipa.as_ref().unwrap_or(&stamped.bundle_path);
     Outcome::new(
@@ -551,6 +574,11 @@ fn links_drawing(request: &Request, manifest: &contract::Manifest) -> bool {
         || request.flag("export-host-pack");
     let checkout =
         super::check::direct_profile(request) && std::env::var_os("EXACT_TOOLCHAIN_ROOT").is_none();
+    if manifest.lists_package("@exact/shader")
+        && ios_plan(request).is_some_and(|plan| exact_apple_tool::build::has_shader(&plan))
+    {
+        return true;
+    }
     if !manifest.draws_in_rust() {
         let app = &request.cwd;
         return checkout
@@ -645,7 +673,8 @@ fn build_admitted(request: &Request) -> Outcome {
     // The prebuilt iOS hosts keep no secrets (LLP 1172.009.000 P9).
     let standalone = contract::Manifest::needs_standalone_build(&manifest, host_str, release)
         || host_str == "ios"
-            && (!release && exact_apple_tool::build::keeps_secrets(&request.cwd)
+            && (exact_apple_tool::build::app_code::file(&request.cwd).is_some()
+                || !release && exact_apple_tool::build::keeps_secrets(&request.cwd)
                 || manifest
                     .as_ref()
                     .is_ok_and(|m| links_queries(request, m) || links_drawing(request, m)));
@@ -690,7 +719,7 @@ fn build_admitted(request: &Request) -> Outcome {
             };
             result.findings.extend(checked.findings);
             if let (true, Some(m)) = (result.result.is_object(), packages) {
-                let keys = info_keys(&m.json, plist::Target::Ios).unwrap_or_default();
+                let keys = ios_info_keys(&m.json).unwrap_or_default();
                 result.result["info_plist"] = serde_json::json!(keys);
             }
             return result;
@@ -714,6 +743,15 @@ fn build_admitted(request: &Request) -> Outcome {
 
 /// What the options of a build have wrong by themselves, whatever the app and this machine are.
 fn refused_options(request: &Request, host: &str, standalone: bool) -> Option<Outcome> {
+    if host != "macos"
+        && ["notary-key", "notary-key-id", "notary-issuer"]
+            .iter()
+            .any(|flag| request.string(flag).is_some())
+    {
+        return Some(usage(
+            "--notary-key, --notary-key-id and --notary-issuer require macos",
+        ));
+    }
     if host == "linux" {
         return super::linux::refused_options(request);
     }
@@ -747,6 +785,14 @@ fn refused_options(request: &Request, host: &str, standalone: bool) -> Option<Ou
         "macos" => macos::refused_options(request, profile),
         "windows" => refused_windows_options(request, profile),
         "ios" | "android" => refused_mobile_options(request, host == "ios", profile),
+        "web"
+            if request.string("host-pack").is_some()
+                || request.flag("allow-unpinned-host-pack") =>
+        {
+            Some(usage(
+                "Web builds do not use a host pack; omit --host-pack.",
+            ))
+        }
         _ => None,
     }
 }

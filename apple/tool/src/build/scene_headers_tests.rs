@@ -9,12 +9,20 @@ use crate::build::{
 #[test]
 fn session_bridge_compiles_for_vectors_with_and_without_image_records() {
     let dir = tempfile::tempdir().unwrap();
-    for (images, area, backdrop) in [
-        (false, "", false),
-        (true, r#"position-area="right""#, false),
-        (false, r#"position-anchor="--word""#, true),
-        (false, "", true),
+    for (images, area, backdrop, limits, rect) in [
+        (false, "", false, false, false),
+        (true, r#"position-area="right""#, false, true, false),
+        (false, r#"position-anchor="--word""#, true, true, false),
+        (false, "", true, false, false),
+        (true, "", false, false, true),
     ] {
+        let action = if rect {
+            r#"  action define(x: number):
+    showPopover("definition", source="page", sourceRect=DOMRect(x=x, y=32, width=64, height=18))
+"#
+        } else {
+            ""
+        };
         let rows = if backdrop {
             "        ::backdrop:\n          backdrop-filter=\"blur(8px)\"\n"
         } else {
@@ -22,9 +30,9 @@ fn session_bridge_compiles_for_vectors_with_and_without_image_records() {
         };
         let plan = contract::compile(&format!(
             r#"component App:
-  view:
+{action}  view:
     column:
-      button "Word" anchor-name="--word" popovertarget="definition"
+      button "Word" id="page" anchor-name="--word" popovertarget="definition"
       column id="definition" popover="auto" {area}:
         text "Definition"
       dialog aria-label="Edit":
@@ -32,19 +40,23 @@ fn session_bridge_compiles_for_vectors_with_and_without_image_records() {
 "#
         ))
         .unwrap();
-        let side = !area.is_empty();
+        let side = !area.is_empty() || rect;
         let named = area.contains("position-anchor");
         let mut own = Selected::of(&BuildAction::LinkOwn(Own::Core));
         own.configure_plan_providers(&plan, &serde_json::json!({}), (false, false, false))
             .unwrap();
+        own.links = Some("links.rs".into());
+        own.config.uikit.sheet_stops = limits;
         own.config.target = "aarch64-apple-ios".into();
         own.config.catalogue = "rust-native".into();
         own.config.piece = "session".into();
         let args = crate::build::core_archive_recipe("out", &own.config, Some("links.rs")).unwrap();
         for (flag, selected) in [
+            ("exact_sheet_stops", limits),
             ("exact_apple_backdrop", backdrop),
             ("exact_popover_side", side),
             ("exact_popover_anchor", named),
+            ("exact_popover_rect", rect),
         ] {
             assert_eq!(
                 args.iter().any(|arg| arg.contains(flag)),
@@ -66,8 +78,13 @@ fn session_bridge_compiles_for_vectors_with_and_without_image_records() {
         hooks.alerts = crate::selection::alerts(&plan);
         // Swift chains the transport header before the host's bridging header.
         let mut bridge = String::from("#include \"Carrier.h\"\n");
+        own.select_scene_fields(&mut bridge);
         hooks.link_dialog_fields(&mut bridge, &mut sources);
-        for (file, selected) in [("PopoverSide.swift", side), ("PopoverAnchor.swift", named)] {
+        for (file, selected) in [
+            ("PopoverSide.swift", side),
+            ("PopoverAnchor.swift", named),
+            ("PopoverRect.swift", rect),
+        ] {
             assert_eq!(
                 sources.iter().any(|p| p.ends_with(file)),
                 selected,
@@ -87,6 +104,9 @@ fn session_bridge_compiles_for_vectors_with_and_without_image_records() {
         bridge += "#include \"Session.h\"\n#ifdef IMAGES\nvoid check(void) { (void)&exact_images_sizes; }\n#endif\n";
         bridge +=
             &format!("_Static_assert(sizeof(ExactSceneDialog) == {bytes}, \"Dialog layout\");\n");
+        let chrome = if limits { 64 } else { 60 };
+        bridge +=
+            &format!("_Static_assert(sizeof(ExactSceneChrome) == {chrome}, \"Chrome layout\");\n");
         std::fs::write(&source, bridge).unwrap();
         let mut cc = std::process::Command::new("cc");
         cc.args([
@@ -282,6 +302,50 @@ fn only_extended_containers_link_their_reader() {
             node.starts_with("image"),
             "{node}"
         );
+    }
+}
+
+#[test]
+fn only_box_lists_extend_the_transform_row() {
+    let host = || {
+        crate::build::native_session::Host::default()
+            .appearance()
+            .clock()
+            .transform()
+            .native_hints()
+    };
+    let animated = contract::compile("keyframes lean:\n  to transform=\"skewX(5deg)\"\ncomponent App:\n  view:\n    box animation=\"lean 1s\"\n").unwrap();
+    let error = host().emit(&animated).err().expect("no embedded player");
+    assert!(error.to_string().contains("`transform`"), "{error}");
+    for (style, uses) in [
+        ("", false),
+        ("rotate=\"5deg\"", false),
+        ("transform=\"skewX(5deg)\"", true),
+    ] {
+        let plan =
+            contract::compile(&format!("component App:\n  view:\n    box {style}\n")).unwrap();
+        let mut own = Selected::of(&BuildAction::LinkOwn(Own::Core));
+        own.configure_plan_providers(&plan, &serde_json::json!({}), (false, false, false))
+            .unwrap();
+        assert_eq!(own.config.box_transforms, uses, "{style}");
+        let bindings = host().emit(&plan).unwrap();
+        assert_eq!(
+            bindings.required_cfgs.contains(&"exact_box_transforms"),
+            uses
+        );
+        assert_eq!(
+            bindings
+                .required_flags
+                .iter()
+                .any(|f| f == "-DEXACT_BOX_TRANSFORMS"),
+            uses
+        );
+        for name in ["BoxList.swift", "ListHit.swift"] {
+            assert_eq!(
+                bindings.required_sources.iter().any(|p| p.ends_with(name)),
+                uses
+            );
+        }
     }
 }
 
@@ -683,10 +747,19 @@ fn only_atom_faces_link_the_pill_and_the_image_loader() {
 }
 
 #[test]
-fn only_a_scroll_with_a_paint_margin_links_the_reader() {
+fn sparse_readers_link_independently() {
     let shelf = include_str!("../../tests/nested_paging/shelf.contract");
-    for margin in [false, true] {
-        let source = if margin {
+    for (margin, zoom, hover) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+    ] {
+        let source = if hover {
+            "component App:\n  view:\n    view width=40 height=40:\n      :hover:\n        background-color=\"#9ac6ff\"\n".to_owned()
+        } else if zoom {
+            include_str!("../../tests/gestures/scroll-zoom/app.contract").to_owned()
+        } else if margin {
             shelf.to_owned()
         } else {
             shelf.replace(" -exact-scroll-clip-margin=8", "")
@@ -700,8 +773,68 @@ fn only_a_scroll_with_a_paint_margin_links_the_reader() {
         own.config.piece = "session".into();
         let args = core_archive_recipe("out", &own.config, Some("links.rs")).unwrap();
         assert_eq!(
+            args.iter().any(|arg| arg.contains("exact_hover_look")),
+            hover
+        );
+        assert_eq!(
             args.iter().any(|arg| arg.contains("exact_scroll_clip")),
             margin
         );
+        assert_eq!(
+            args.iter().any(|arg| arg.contains("exact_scroll_zoom")),
+            zoom
+        );
     }
+}
+
+#[test]
+fn embedded_hover_with_a_shadow_links_the_presenter_once() {
+    use crate::build::{hover_look::link_input, native_session::Host};
+
+    let plan = contract::compile(
+        r##"component App:
+  view:
+    view width=40 height=40 box-shadow="0 2px 6px #000000":
+      :hover:
+        background-color="#9ac6ff"
+        opacity=0.5
+"##,
+    )
+    .unwrap();
+    let host = Host::default()
+        .appearance()
+        .native_hints()
+        .box_shadow()
+        .hover()
+        .visual_effects()
+        .emit(&plan)
+        .unwrap();
+    let presenters = host
+        .required_sources
+        .iter()
+        .filter(|file| file.ends_with("hover/HoverLook.swift"));
+    assert_eq!(presenters.count(), 1);
+    assert!(host.swift.starts_with("import UIKit\n"));
+    assert_eq!(host.swift.matches("func outerShadowLayers").count(), 1);
+    assert_eq!(host.swift.matches("import UIKit").count(), 1);
+    assert!(!host.swift.contains("import QuartzCore"));
+    assert!(!host.header.contains("install_hover_receiver"));
+
+    let mut sources = Vec::new();
+    assert!(!link_input(&plan, false, &mut sources));
+    assert!(sources
+        .iter()
+        .any(|file| file.ends_with("hover/Hover.swift")));
+
+    let handler = contract::compile(
+        r#"component App:
+  state on = false
+  action over(entered: bool):
+    on = entered
+  view:
+    view hover=over
+"#,
+    )
+    .unwrap();
+    assert!(link_input(&handler, false, &mut Vec::new()));
 }

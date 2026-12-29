@@ -339,6 +339,7 @@ for row in \
     has_open_url:url/OpenUrlGrants.kt \
     has_quiet_push:quiet-push \
     has_share_pictures:SharedPngs.kt \
+    has_show_file:ShownFiles.kt \
     has_canvas_capture:capture/CaptureGrants.kt \
     has_local_calls:calls.kt \
     has_launch:launch.kt \
@@ -365,6 +366,7 @@ if [ "$all_features$profile$installed$has_tier2$drawn$export_kit" = 1host-dev00 
         case $feature in
             # These add a permission, a service or a declaration to the manifest, or another activity.
             has_background_playback | has_frame_tabs | has_media_artwork | has_share | has_tier2 | has_video_picture) ;;
+            has_native_slots) has_native_slots=$has_native_views ;;
             has_*) eval "$feature=1" ;;
         esac
     done
@@ -478,6 +480,10 @@ if [ "$has_markdown" = 1 ]; then
     has_paragraphs=1
     rustflags="--cfg exact_markdown_labels $rustflags"
 fi
+# The image store shows what such a source answers.
+if [ "$has_source_pictures" = 1 ]; then
+    has_images=1
+fi
 if [ "$has_video_poster" = 1 ]; then
     has_images=1
     rustflags="--cfg exact_video_poster $rustflags"
@@ -524,6 +530,7 @@ for option in \
     "$has_reduced_motion:--cfg exact_reduced_motion" \
     "$has_display_corner:--cfg exact_display_corner" \
     "$has_screen_turn:--cfg exact_screen_turn" \
+    "$has_pointers:--cfg exact_pointers" \
     "$has_resize:--cfg exact_geometry_observers" \
     "$has_video_policy:--cfg exact_video_policy" \
     "$has_video_alpha:--cfg exact_video_alpha" \
@@ -536,17 +543,23 @@ for option in \
     "$has_media_seek:--cfg exact_media_seek" \
     "$has_video_picture:--cfg exact_video_picture" \
     "$has_canvas_capture:--cfg exact_canvas_capture" \
+    "$has_show_file:--cfg exact_show_file" \
     "$has_file_input:--cfg exact_file_input --cfg exact_file_cancel --cfg exact_file_error" \
     "$has_show_picker:--cfg exact_show_picker" \
     "$has_motion_transaction:--cfg exact_motion_transaction" \
+    "$has_motion_results:--cfg exact_motion_results --cfg exact_reveal_results" \
+    "$((has_motion_results * gestures)):--cfg exact_motion_tracks" \
     "$has_audio_level:--cfg exact_audio_level" \
     "$has_field_commands:--cfg exact_field_commands" \
     "$has_markdown_field:--cfg exact_markdown_field" \
     "$has_event_facts:--cfg exact_event_facts" \
     "$has_focus_pairs:--cfg exact_focus_pairs" \
     "$has_list_reveals:--cfg exact_list_reveals" \
+    "$has_list_strip:--cfg exact_list_strip" \
+    "$has_forget:--cfg exact_forget" \
     "$has_reveal_results:--cfg exact_reveal_results" \
     "$has_scroll_metrics:--cfg exact_scroll_metrics" \
+    "$has_point_reads:--cfg exact_point_reads" \
     "$has_page_scroll:--cfg exact_page_scroll" \
     "$has_interest:--cfg exact_interest" \
     "$has_invokers:--cfg exact_invokers" \
@@ -566,6 +579,7 @@ for option in \
     "$has_pull_refresh:--cfg exact_pull_refresh" \
     "$has_scroll_zoom:--cfg exact_scroll_zoom" \
     "$has_image_fade:--cfg exact_image_fade" \
+    "$has_source_pictures:--cfg exact_source_pictures" \
     "$has_select:--cfg exact_select_control" \
     "$has_live_options:--cfg exact_live_options" \
     "$has_option_groups:--cfg exact_option_groups" \
@@ -580,6 +594,8 @@ for option in \
     "$has_popover_anchor:--cfg exact_popover_anchor" \
     "$has_dialog_backdrop:--cfg exact_dialog_backdrop" \
     "$has_full_size_sheets:--cfg exact_full_size_sheets" \
+    "$has_sheet_stops:--cfg exact_sheet_stops" \
+    "$has_native_slots:--cfg exact_native_slots" \
     "$has_page_keyframes:--cfg exact_page_keyframes" \
     "$has_context:--cfg exact_context_events"
 do
@@ -746,12 +762,13 @@ for option in \
     "$has_keyframes:keyframes:Java_exact_android_KeyframesNative_*;" \
     "$has_layout_motion:layout:Java_exact_android_LayoutNative_*;" \
     "$has_exit_motion:exit:Java_exact_android_ExitNative_*;" \
+    "$((has_motion_results * gestures)):motion-results:Java_exact_android_MotionResultsNative_*;" \
     "$has_page_keyframes:page-keyframes:Java_exact_android_PageKeyframesNative_sample;" \
     "$rust_queries:queries:Java_exact_android_RustSources_*;" \
     "$has_ibc:ibc:Java_exact_android_IbexNative_*;" \
     "$has_colour_roles:colours:Java_exact_android_DynamicPaletteNative_*;" \
     "$has_hrefs:hrefs:Java_exact_android_HrefNative_*;" \
-    "$has_native_views:native-views:Java_exact_android_ExactNativeViewHost_nativeCapability; Java_exact_android_NativeMeasurement_report;" \
+    "$has_native_views:native-views:Java_exact_android_ExactNativeViewHost_nativeCapability; Java_exact_android_NativeMeasurement_report; Java_exact_android_SlotNative_*;" \
     "$has_local_calls:calls:Java_exact_android_LocalCalls_*;" \
     "$has_app_http:http:Java_exact_android_AppHttpNative_*;" \
     "$has_app_secrets:secrets:Java_exact_android_KeptSecretsNative_install;" \
@@ -776,6 +793,8 @@ for option in \
     "$has_reduced_motion:motion:Java_exact_android_MotionNative_set;" \
     "$has_display_corner:corner:Java_exact_android_CornerNative_set;" \
     "$has_screen_turn:turn:Java_exact_android_ScreenTurnNative_set;" \
+    "$has_pointers:pointers:Java_exact_android_PointersNative_set;" \
+    "$((has_dialogs * has_point_reads)):layers:Java_exact_android_LayerNative_show;" \
     "$has_set_scheme:scheme:Java_exact_android_SchemeNative_take;" \
     "$has_composition:composition:Java_exact_android_CompositionNative_report;" \
     "$has_atoms:atoms:Java_exact_android_AtomNative_tokens;" \
@@ -795,6 +814,10 @@ do
         jni_exports="$jni_exports ${option#*:}"
     fi
 done
+# A file name can have at most 255 bytes, and a development host has nearly every option.
+if [ ${#jni_map_file} -gt $((${#storage} + 200)) ]; then
+    jni_map_file="$storage/jni-$(printf '%s' "$jni_exports" | cksum | tr ' ' -).map"
+fi
 printf '{\n  global: %s\n  local: *;\n};\n' "$jni_exports" > "$stage/jni.map"
 if ! cmp -s "$stage/jni.map" "$jni_map_file" 2>/dev/null; then
     jni_map_tmp=$(mktemp "$storage/.jni-map.XXXXXX")
@@ -886,6 +909,7 @@ else
     has_pan=1 has_focus_stops=1
     has_route_sheets=1
     has_full_size_sheets=1
+    has_sheet_stops=1
     viewport_scheme=1
 fi
 # A development host can receive another plan. Typography publishes TextStyle
@@ -937,7 +961,7 @@ if [ "$abis" != arm64-v8a ] && { [ -f "$nv_stage/src/RustModule.kt" ] || [ -d "$
     exit 2
 fi
 if [ -n "$drawn" ]; then
-    if [ -z "${EXACT_SPIRV_VAL:-}" ] && command -v bun >/dev/null 2>&1; then
+    if [ "$(uname -s)" = Linux ] && [ -z "${EXACT_SPIRV_VAL:-}" ] && command -v bun >/dev/null 2>&1; then
         eval "$(bun "$root/gpu/scripts/vulkan-environment.mjs")"
     fi
     if [ "$has_surfaces" = 1 ]; then
@@ -1044,7 +1068,7 @@ case "$has_gradients$has_background_layers" in
     10) set -- "$@" "$host_dir/gradients/BackgroundLayersStub.kt" ;;
     11) set -- "$@" "$host_dir/gradients/BackgroundLayers.kt" ;;
 esac
-if [ "$has_key_routes$has_key_shortcuts" != 00 ]; then
+if [ "$has_key_routes$has_key_shortcuts$has_surfaces" != 000 ]; then
     set -- "$@" "$host_dir/keyboard/KeyNames.kt"
 fi
 case $has_event_streams$has_socket_streams in
@@ -1159,6 +1183,8 @@ if [ "$has_symbols" = 1 ]; then
 fi
 if [ "$has_images" = "1" ]; then
     for imf in "$root"/android/hybrid/app/src/main/java/exact/android/images/*.kt; do
+        # host-sources.sh takes this file or its stub.
+        [ "${imf##*/}" != SourcePictures.kt ] || continue
         if [ "$has_image_sizes" != "1" ] && [ "${imf##*/}" = ImageSizes.kt ]; then
             continue
         fi
@@ -1210,7 +1236,7 @@ else
         compile_host "$@"
     fi
 
-    if [ "$has_native_views$has_local_calls$has_frame_tabs$has_share_pictures" != "0000" ]; then
+    if [ "$has_native_views$has_local_calls$has_frame_tabs$has_share_pictures$has_show_file" != "00000" ]; then
         mkdir -p "$stage/app-module-classes"
         app_module_cp="$android_jar:$kotlin_stdlib"
         for lib in "$nv_stage/exact-native-api.jar" "$nv_stage"/src/*.jar; do

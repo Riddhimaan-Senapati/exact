@@ -73,7 +73,7 @@ fn seeded_location_recording_takes_one_grant_on_ios_and_android() {
 }
 
 #[test]
-fn seeded_launch_needs_the_app_its_provider_and_a_phone() {
+fn seeded_launch_needs_the_app_its_provider_and_a_supported_host() {
     const LAUNCH: &str = "app.launch";
     let app = App::new();
     let doc = |grants: &[&str]| serde_json::json!({"packages":["local/scanner"], "grants":grants});
@@ -90,21 +90,26 @@ fn seeded_launch_needs_the_app_its_provider_and_a_phone() {
     let unused = provider_release(&app, grants[0], &doc(&grants)).unwrap_err();
     assert!(unused.contains(&format!("Remove {LAUNCH} ")), "{unused}");
     provider_release(&app, LAUNCH, &doc(&[LAUNCH])).unwrap();
+    let empty = exact_plan::Plan::default();
+    assert!(release(&app.0, &empty, Target::Macos).unwrap().is_none());
+    let unused = release(&app.0, &empty, Target::Ios).unwrap_err();
+    assert!(unused.contains("Remove app.launch"), "{unused}");
     for path in ["macos/Scanner.swift", "android/Scanner.kt", "web/index.js"] {
         app.file(&format!("modules/scanner/{path}"), "");
     }
-    for target in [Target::Macos, Target::Web] {
-        let error = load(&app.0, "local/scanner", target).unwrap_err();
-        assert!(
-            error.contains("app.launch requires iOS or Android"),
-            "{error}"
-        );
+    let error = load(&app.0, "local/scanner", Target::Web).unwrap_err();
+    assert!(
+        error.contains("app.launch requires iOS, macOS or Android"),
+        "{error}"
+    );
+    for target in [Target::Macos, Target::Android] {
+        let release = || release_for(&app.0, target, "map", &["local/scanner"]);
+        app.file("app.json", &doc(&[LAUNCH]).to_string());
+        release().unwrap();
+        app.file("app.json", &doc(&[]).to_string());
+        let missing = release().unwrap_err();
+        assert!(missing.contains(&format!("Add {LAUNCH} ")), "{missing}");
     }
-    let android = || release_for(&app.0, Target::Android, "map", &["local/scanner"]);
-    android().unwrap();
-    app.file("app.json", &doc(&[]).to_string());
-    let missing = android().unwrap_err();
-    assert!(missing.contains(&format!("Add {LAUNCH} ")), "{missing}");
 }
 
 #[test]
@@ -847,4 +852,74 @@ fn ios_calls_push_requires_a_selected_transport_and_receiver() {
         error.contains("app.json") && error.contains("device.calls "),
         "{error}"
     );
+}
+
+#[test]
+fn spotlight_needs_an_apple_host_and_the_apps_approval() {
+    let app = App::new();
+    let doc = |grants: &[&str]| serde_json::json!({"packages":["local/scanner"], "grants":grants});
+    let grant = "app.spotlight";
+    let error = provider_release(&app, grant, &doc(&[])).unwrap_err();
+    assert!(error.contains("Add app.spotlight"), "{error}");
+    provider_release(&app, grant, &doc(&[grant])).unwrap();
+    app.file("modules/scanner/macos/Scanner.swift", "");
+    release_for(&app.0, Target::Macos, "map", &["local/scanner"]).unwrap();
+    for target in [Target::Ios, Target::Macos] {
+        let error = release(&app.0, &exact_plan::Plan::default(), target).unwrap_err();
+        assert!(error.contains("Remove app.spotlight"), "{error}");
+    }
+    for target in Target::ALL {
+        if !matches!(target, Target::Ios | Target::Macos) {
+            let error = load(&app.0, "local/scanner", target).unwrap_err();
+            assert!(
+                error.contains("app.spotlight requires iOS or macOS"),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn remote_notification_is_fixed_in_the_signed_app() {
+    let app = App::new();
+    let mut doc =
+        serde_json::json!({"app":{"id":"org.example.sync"},"grants":["notifications.push"]});
+    let record = |doc: &Value| {
+        app.file("app.json", &doc.to_string());
+        inspect(&app.0, &exact_plan::Plan::default(), Target::Ios).unwrap()
+    };
+    let plain = record(&doc);
+    doc["host"]["ios"]["backgroundModes"] = serde_json::json!(["remote-notification"]);
+    let sync = record(&doc);
+    assert!(plain
+        .check(&sync)
+        .unwrap_err()
+        .contains("remote-notification"));
+    assert_ne!(plain.delivery_capabilities(), sync.delivery_capabilities());
+    sync.check(&plain).unwrap();
+}
+
+#[test]
+fn push_registration_needs_an_ios_swift_provider_and_a_new_binary() {
+    let app = App::new();
+    let doc = serde_json::json!({"packages":["local/scanner"],"grants":[PUSH_REGISTRATION]});
+    let declaration = "module:\n  async start() -> bool\n";
+    app.file("app.json", &doc.to_string());
+    app.file("modules/scanner/module.contract", declaration);
+    let release = |host| release_for(&app.0, host, "map", &["local/scanner"]);
+    let plain = release(Target::Ios).unwrap();
+    app.file(
+        "modules/scanner/module.contract",
+        &declaration.replace("module:", &format!("module:\n  {PUSH_REQUIREMENT}")),
+    );
+    let requested = release(Target::Ios).unwrap();
+    assert!(plain.check(&requested).is_err());
+    for host in Target::ALL.into_iter().filter(|h| *h != Target::Ios) {
+        let error = release(host).unwrap_err();
+        assert!(error.contains(PUSH_REQUIREMENT), "{host:?}: {error}");
+    }
+    fs::rename(app.0.join("modules/scanner/ios"), app.0.join("unused")).unwrap();
+    app.file("modules/scanner/rust/lib.rs", "");
+    let error = release(Target::Ios).unwrap_err();
+    assert!(error.contains("Swift provider"), "{error}");
 }

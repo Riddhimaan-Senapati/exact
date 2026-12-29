@@ -16,11 +16,38 @@ pub use geometry::{geometry_record, Geometry, RangeReader};
 pub trait RootSettings: Send + Sync {
     fn load(&self, plan: &Plan, id: SlotsId) -> Option<Value>;
     fn save(&self, plan: &Plan, id: SlotsId, value: &Value);
-    /// Remove the saved value, after `forget` gave the slot its `initial` value. Until the app
-    /// closes, `load` gives its other windows `initial`. A host without this refuses `forget`
-    /// when it admits a plan.
-    #[cfg(not(exact_core_product))]
+    /// Remove the saved value. Shared settings pass `initial` to the other open windows.
+    #[cfg(any(not(exact_core_product), exact_forget))]
     fn forget(&self, _plan: &Plan, _id: SlotsId, _initial: &Value) {}
+}
+
+#[cfg(all(exact_restoration_state, any(not(exact_core_product), exact_forget)))]
+impl State {
+    pub(super) fn record_window_choices(
+        &mut self,
+        plan: &Plan,
+        assigned: &[SlotsId],
+        forgotten: &[(SlotsId, Value)],
+    ) {
+        if plan.has_restoration_state() {
+            for &id in assigned {
+                if plan
+                    .restoration_state
+                    .binary_search_by_key(&id.0, |row| row.slot.0)
+                    .is_ok()
+                {
+                    self.window_choices
+                        .get_or_insert_with(Default::default)
+                        .insert(id.0);
+                }
+            }
+            if let Some(choices) = &mut self.window_choices {
+                for (id, _) in forgotten {
+                    choices.remove(&id.0);
+                }
+            }
+        }
+    }
 }
 
 /// Visit each mounted slot in document order, including rows without a plan site.
@@ -113,6 +140,16 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             langs: state.layout_reads.langs || hooked,
             #[cfg(any(exact_scroll_metrics, not(exact_core_product)))]
             scrollers: state.layout_reads.scrollers || hooked,
+            #[cfg(any(exact_point_reads, not(exact_core_product)))]
+            points: state.layout_reads.points || hooked,
+        }
+    }
+
+    /// Install the boxes that an action can find under a point.
+    #[cfg(any(exact_point_reads, not(exact_core_product)))]
+    pub fn set_action_points(&mut self, points: exact_scene::points::Points) {
+        if let Some(state) = self.state.as_mut() {
+            state.action_geometry.get_or_insert_default().points = Some(points);
         }
     }
 
@@ -133,6 +170,14 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         })
     }
 
+    /// Give the next edit the selection that it left in its editor.
+    #[cfg(any(exact_selection_events, not(exact_core_product)))]
+    pub fn select_edit(&mut self, offsets: [usize; 2]) {
+        if let Some(state) = self.state.as_mut() {
+            state.edit_selection = offsets;
+        }
+    }
+
     /// Enable account mode (`exactAccount` caching and sealed header handles) on this session.
     pub fn enable_accounts(&mut self) -> Option<String> {
         if !DATA {
@@ -151,6 +196,15 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             return None;
         }
         self.state.as_ref()?.data.as_ref()?.account_seal()
+    }
+
+    /// Replace the window's choices after a successful reset or snapshot restore.
+    #[cfg(all(exact_restoration_state, any(not(exact_core_product), exact_forget)))]
+    pub fn replace_window_choices(&mut self, slots: &[SlotsId]) {
+        if let Some(state) = self.state.as_mut() {
+            state.window_choices = None;
+            state.record_window_choices(&self.plan, slots, &[]);
+        }
     }
 
     /// Settle explicit root-slot writes and journal lines as one transactional turn.
@@ -757,6 +811,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                         v => Some(v.map_err(|e| format!("binding {}: {e:?}", b_id.0))?),
                     };
                     let style = if SELECT & crate::BOUND_STYLE != 0
+                        && b.kind == exact_plan::BindingKind::Style
                         && matches!(field, Field::Style(..) | Field::HostStyle(_))
                         && self.core.declaration(slot).is_none()
                     {
@@ -869,6 +924,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                             &publish_row,
                         );
                         let mut image = Image::<DATA>::new(state, &changes);
+                        image.project_fields = state.project_fields;
                         let (change, _) = region
                             .render_whole::<DATA, SELECT>(
                                 p,

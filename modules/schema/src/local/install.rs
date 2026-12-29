@@ -2,13 +2,16 @@
 pub fn files(name: &str) -> Result<Vec<(String, String)>, String> {
     macro_rules! apple {
         ($name:literal) => {
+            apple!($name, "apple")
+        };
+        ($name:literal, $host:literal) => {
             vec![
                 (
                     "module.contract".into(),
                     include_str!(concat!("install/", $name, "/module.contract")).into(),
                 ),
                 (
-                    "apple/Provider.swift".into(),
+                    concat!($host, "/Provider.swift").into(),
                     include_str!(concat!("install/", $name, "/Provider.swift")).into(),
                 ),
             ]
@@ -31,7 +34,7 @@ pub fn files(name: &str) -> Result<Vec<(String, String)>, String> {
     Ok(match name {
         "audio" => vec![
             ("module.contract".into(), include_str!("install/audio/module.contract").into()),
-            ("ios/Provider.swift".into(), include_str!("install/audio/Provider.swift").into()),
+            ("apple/Provider.swift".into(), include_str!("install/audio/Provider.swift").into()),
             ("android/Audio.kt".into(), include_str!("install/audio/Audio.kt").into()),
             ("web/index.mjs".into(), include_str!("install/audio/index.mjs").into()),
         ],
@@ -75,6 +78,7 @@ pub fn files(name: &str) -> Result<Vec<(String, String)>, String> {
                 "android/AndroidManifest.xml".into(),
                 include_str!("install/microphone/AndroidManifest.xml").into(),
             ),
+            ("apple/Provider.swift".into(), include_str!("install/microphone/Provider.swift").into()),
             ("android/Microphone.kt".into(), include_str!("install/microphone/Microphone.kt").into()),
             ("web/index.mjs".into(), include_str!("install/microphone/index.mjs").into()),
         ],
@@ -92,16 +96,7 @@ pub fn files(name: &str) -> Result<Vec<(String, String)>, String> {
         }
         "window-resize" => apple!("window-resize"),
         "contacts" => apple!("contacts"),
-        "desktop-accessibility" => vec![
-            (
-                "module.contract".into(),
-                include_str!("install/desktop-accessibility/module.contract").into(),
-            ),
-            (
-                "macos/Provider.swift".into(),
-                include_str!("install/desktop-accessibility/Provider.swift").into(),
-            ),
-        ],
+        "desktop-accessibility" => apple!("desktop-accessibility", "macos"),
         "desktop-window" => vec![
             (
                 "module.contract".into(),
@@ -122,10 +117,15 @@ pub fn files(name: &str) -> Result<Vec<(String, String)>, String> {
                 include_str!("install/documents/module.contract").into(),
             ),
             (
+                TEXT_DOCUMENTS.into(),
+                include_str!("install/documents/TextDocuments.swift").into(),
+            ),
+            (
                 "android/Documents.kt".into(),
                 include_str!("install/documents/Documents.kt").into(),
             ),
         ],
+        "global-pointer" => apple!("global-pointer", "macos"),
         "global-shortcuts" => windows!("global-shortcuts"),
         "maps" => vec![
             (
@@ -149,6 +149,20 @@ pub fn files(name: &str) -> Result<Vec<(String, String)>, String> {
             (
                 "rust/lib.rs".into(),
                 include_str!("install/process/lib.rs").into(),
+            ),
+        ],
+        "reading-editor" => vec![
+            (
+                "module.contract".into(),
+                include_str!("install/reading-editor/module.contract").into(),
+            ),
+            (
+                "ios/ReadingDocument.swift".into(),
+                include_str!("install/reading-editor/ios/ReadingDocument.swift").into(),
+            ),
+            (
+                "ios/ReadingEditor.swift".into(),
+                include_str!("install/reading-editor/ios/ReadingEditor.swift").into(),
             ),
         ],
         "reading-text" => vec![
@@ -176,14 +190,8 @@ pub fn files(name: &str) -> Result<Vec<(String, String)>, String> {
         "reminders" => apple!("reminders"),
         "scanner" => apple!("scanner"),
         "screen-capture" => windows!("screen-capture"),
-        "shortcut-holds" => vec![
-            ("module.contract".into(), include_str!("install/shortcut-holds/module.contract").into()),
-            ("macos/Provider.swift".into(), include_str!("install/shortcut-holds/Provider.swift").into()),
-        ],
-        "system-audio" => vec![
-            ("module.contract".into(), include_str!("install/system-audio/module.contract").into()),
-            ("macos/Provider.swift".into(), include_str!("install/system-audio/Provider.swift").into()),
-        ],
+        "shortcut-holds" => apple!("shortcut-holds", "macos"),
+        "system-audio" => apple!("system-audio", "macos"),
         "speech" => apple!("speech"),
         "speech-synthesis" => {
             let mut files = apple!("speech-synthesis");
@@ -220,6 +228,7 @@ pub fn files(name: &str) -> Result<Vec<(String, String)>, String> {
             ("module.contract".into(), include_str!("install/window-capture/module.contract").into()),
             ("macos/Provider.swift".into(), include_str!("install/window-capture/Provider.swift").into()),
             ("macos/Frame.swift".into(), include_str!("install/window-capture/Frame.swift").into()),
+            ("macos/Audio.swift.in".into(), include_str!("install/window-capture/Audio.swift").into()),
             ("macos/Encoder.swift.in".into(), include_str!("install/window-capture/Encoder.swift").into()),
             ("rust/Cargo.toml".into(), include_str!("install/window-capture/Cargo.toml.in").into()),
             ("rust/Cargo.lock".into(), include_str!("install/window-capture/Cargo.lock").into()),
@@ -227,6 +236,8 @@ pub fn files(name: &str) -> Result<Vec<(String, String)>, String> {
             ("rust/session.rs".into(), include_str!("install/window-capture/session.rs").into()),
             ("rust/picker.rs".into(), include_str!("install/window-capture/picker.rs").into()),
             ("rust/frame.rs".into(), include_str!("install/window-capture/frame.rs").into()),
+            ("rust/audio.rs".into(), include_str!("install/window-capture/audio.rs").into()),
+            ("rust/packet.rs".into(), include_str!("install/window-capture/packet.rs").into()),
             ("rust/encoder.rs".into(), include_str!("install/window-capture/encoder.rs").into()),
             ("rust/encoding.rs".into(), include_str!("install/window-capture/encoding.rs").into()),
             ("rust/nv12.rs".into(), include_str!("install/window-capture/nv12.rs").into()),
@@ -235,7 +246,7 @@ pub fn files(name: &str) -> Result<Vec<(String, String)>, String> {
         ],
         _ => {
             return Err(
-                "Choose audio, camera, contacts, desktop-accessibility, desktop-window, documents, gallery, gamepad, global-shortcuts, group-storage, live-text, maps, microphone, midi, process, reading-text, reminders, scanner, scenes, screen-capture, shortcut-holds, speech, speech-synthesis, storage, system-audio, window-capture or window-resize."
+                "Choose audio, camera, contacts, desktop-accessibility, desktop-window, documents, gallery, gamepad, global-pointer, global-shortcuts, group-storage, live-text, login-item, maps, microphone, midi, process, reading-editor, reading-text, reminders, scanner, scenes, screen-capture, shortcut-holds, speech, speech-synthesis, storage, system-audio, window-capture or window-resize."
                     .into(),
             )
         }
@@ -337,4 +348,68 @@ pub fn group_files(manifest: &serde_json::Value) -> Result<Vec<(String, String)>
     .into_iter()
     .map(|(path, source)| (path.into(), source.replace("GROUP_ID", id)))
     .collect())
+}
+
+const TEXT_DOCUMENTS: &str = "apple/TextDocuments.swift";
+const TEXT_CALLS: [&str; 3] = ["openDocuments", "readText", "writeText"];
+
+/// Keeping apple/TextDocuments.swift selects the three text calls, even after local edits.
+fn text_only(schema: &crate::ModuleSchema, target: crate::Target) -> bool {
+    schema.package_id == "local/documents"
+        && schema.slices[0]
+            .adapter_sources(target)
+            .is_some_and(|files| files.iter().any(|path| path == TEXT_DOCUMENTS))
+}
+
+/// The adapter and the release record must agree on which calls the provider implements.
+pub(super) fn document_provider(schema: &mut crate::ModuleSchema, target: crate::Target) {
+    if text_only(schema, target) {
+        schema
+            .operations
+            .retain(|op| TEXT_CALLS.contains(&op.name.as_str()));
+        schema.streams.clear();
+    }
+}
+
+/// Keep the full interface for Contract so an app can use folders on Android.
+pub(super) fn document_declaration(schema: &mut crate::ModuleSchema) {
+    use crate::{SupportPredicate, Target, SLICE_PREDICATE};
+    if schema.package_id != "local/documents" {
+        return;
+    }
+    let mut restricted = false;
+    for host in [Target::Ios, Target::Macos] {
+        if !text_only(schema, host) {
+            continue;
+        }
+        let row = schema.providers[0]
+            .targets
+            .iter_mut()
+            .find(|t| t.target == host)
+            .unwrap();
+        row.predicates.push(SupportPredicate {
+            field: SLICE_PREDICATE.into(),
+            allowed_values: vec!["core".into()],
+        });
+        row.refusal_reason = Some(format!(
+            "Use {} for text files. The other document calls require Android.",
+            TEXT_CALLS.join(", ")
+        ));
+        restricted = true;
+    }
+    if restricted {
+        let mut extra = schema.slices[0].clone();
+        extra.name = "android".into();
+        extra.link_unit.push_str("_android");
+        extra.contributions.clear();
+        for op in &mut schema.operations {
+            if !TEXT_CALLS.contains(&op.name.as_str()) {
+                op.slice.clone_from(&extra.name);
+            }
+        }
+        for stream in &mut schema.streams {
+            stream.slice.clone_from(&extra.name);
+        }
+        schema.slices.push(extra);
+    }
 }

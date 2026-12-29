@@ -80,8 +80,8 @@ afterAll(async () => {
   if (temp) rmSync(temp, {recursive: true, force: true});
 });
 
-async function publish(mode, source, exact = publisher, {fragment, refused, inspect, mountedRefs, shortcuts} = {}) {
-  const key = JSON.stringify([exact, mode, source, fragment, mountedRefs, shortcuts]);
+async function publish(mode, source, exact = publisher, {fragment, embed, refused, inspect, mountedRefs, shortcuts} = {}) {
+  const key = JSON.stringify([exact, mode, source, fragment, embed, mountedRefs, shortcuts]);
   if (built.has(key)) return built.get(key);
   const dir = mkdtempSync(resolve(temp, "page-"));
   const output = resolve(dir, 'site');
@@ -93,6 +93,7 @@ async function publish(mode, source, exact = publisher, {fragment, refused, insp
   const args = ['--static-web', 'build', dir, '--out', output, '--json'];
   if (mode === 'development') args.push('--dev');
   if (fragment) args.push('--fragment', fragment);
+  if (embed) args.push('--embed');
   const command = Bun.spawn([exact, ...args], {stderr: 'inherit'});
   const result = await new Response(command.stdout).json();
   const status = await command.exited;
@@ -104,7 +105,7 @@ async function publish(mode, source, exact = publisher, {fragment, refused, insp
     return;
   }
   expect(status, messages).toBe(0);
-  const product = {output, html: readFileSync(resolve(output, 'index.html'), 'utf8')};
+  const product = {output, html: embed ? '' : readFileSync(resolve(output, 'index.html'), 'utf8')};
   built.set(key, product);
   return product;
 }
@@ -440,7 +441,9 @@ function commandFailures(result, selection) {
   const reads = selection === 'blur' ? 0 : 2 * (parents + 1);
   const limits = {lookups:selection === 'blur' ? 0 : 1 + changes, parents, attributes:reads,
     rowLookups:selection === 'nested' ? 2 : Number(selection === 'keyed'), refreshes:changes};
-  const exact = {turns:1, queries:0, native:1, closest:0, matches:0, getClientRects:0, getBoundingClientRect:0, getComputedStyle:0};
+  // The down, up and click of a press in a row each find its button.
+  const buttons = ['keyed','nested'].includes(selection) ? 3 : 0;
+  const exact = {turns:1, queries:0, native:1, closest:buttons, matches:0, getClientRects:0, getBoundingClientRect:0, getComputedStyle:0};
   return [
     ...Object.entries(exact).filter(([key, expected]) => result[key] !== expected).map(([key]) => key),
     ...Object.entries(limits).filter(([key, limit]) => result[key] > limit).map(([key]) => key),

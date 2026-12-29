@@ -21,8 +21,15 @@ internal inline fun placeLines(text: Spannable, paint: TextPaint, density: Float
 internal inline val TextView.linePitchPx: Int get() = lineHeight
 internal inline fun TextView.lastLineRoom(layout: Layout) = 0
 internal inline fun EditText.keepTallLines(change: () -> Unit) = change()
+internal inline fun measureEditor(
+    text: CharSequence, paint: TextPaint, density: Float, width: Int, gap: Float, out: FloatArray,
+) {}
 internal fun syncFontLines(node: SceneNode, edit: TextView, density: Float, room: Int): Int {
-    if (!node.growsWithContent && edit.lineSpacingExtra != room.toFloat()) edit.setLineSpacing(room.toFloat(), 1f)
+    if (node.growsWithContent) return 0
+    val line = lineOf(node.lineHeight)
+    val add = (edit.paint.fixedLineSpacing(line, density) + room).toFloat()
+    if (edit.lineSpacingExtra != add) edit.setLineSpacing(add, 1f)
+    if (edit.isFallbackLineSpacing != (line == 0f)) edit.isFallbackLineSpacing = line == 0f
     return 0
 }
 
@@ -33,7 +40,7 @@ internal fun syncFontLines(node: SceneNode, edit: TextView, density: Float, room
 class ExactFontRegistry(assets: AssetManager) {
     fun assetPathForFamily(familyName: String, weight: Int = 400, italic: Boolean = false): String? = null
 
-    fun resolveTypeface(fontFamily: Int, weight: Int, italic: Boolean): Typeface {
+    fun resolveTypeface(fontFamily: Int, weight: Int, italic: Boolean, size: Int): Typeface {
         val clamped = weight.coerceIn(100, 900)
         val base = when (fontFamily) {
             3, 4 -> Typeface.SERIF
@@ -43,9 +50,9 @@ class ExactFontRegistry(assets: AssetManager) {
         return Typeface.create(base, clamped, italic)
     }
 
-    fun resolveTypefaceByName(familyName: String, weight: Int, italic: Boolean): Typeface? = null
+    fun resolveTypefaceByName(familyName: String, weight: Int, italic: Boolean, size: Int? = null): Typeface? = null
 
-    fun resolveStackKeyTypeface(stackKey: String, weight: Int, italic: Boolean): Typeface? = null
+    fun resolveStackKeyTypeface(stackKey: String, weight: Int, italic: Boolean, size: Int): Typeface? = null
 
     fun resolveApi31Font(faceKey: String): Font? = null
 }

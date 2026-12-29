@@ -1030,3 +1030,150 @@ fn local_effects_keep_list_action_slots_aligned() {
         .message
         .contains("one terminal"));
 }
+
+#[test]
+fn restoration_selects_one_local_visit_read() {
+    let app = App::new();
+    app.manifest(&json!({"app":{"id":"test.reader","name":"Reader"},"packages":["local/reader"]}));
+    std::fs::create_dir_all(app.0.join("modules/reader/ios")).unwrap();
+    app.write("modules/reader/ios/Reader.swift", "");
+    let source = include_str!("../../../../apple/tool/tests/navigation/late_scroll.contract");
+    let module = "modules/reader/module.contract";
+    let read =
+        "type Position = { paragraph: number }\nmodule:\n  read lookup(id: string) -> Position\n";
+    app.write(module, read);
+    app.write("app.contract", source);
+    app.run(BUILD, 0);
+    let plan = exact_plan::Plan::decode(&std::fs::read(app.0.join("app.plan")).unwrap()).unwrap();
+    let [row] = plan.resources.as_slice() else {
+        panic!("expected one request")
+    };
+    assert!(!row.each.is_empty());
+    assert!(exact_core_plan::native_tables::restoration_resources(&plan).eq([0]));
+    let mut session = exact_core_plan::boot_selected(
+        plan.redecode().unwrap(),
+        1,
+        Default::default(),
+        "/articles/a",
+        0.,
+        exact_core_link::dynamic(exact_core_plan::StyleColumn::Ios),
+    )
+    .unwrap();
+    let [call] = session.take_calls().try_into().ok().unwrap();
+    let (visit, status) = session.restoration_lookup(0).unwrap();
+    assert_eq!(
+        status,
+        exact_core_plan::VisitLookup::Pending(call.capability)
+    );
+    session.settle_work(call.capability, None).unwrap();
+    assert_eq!(
+        session.restoration_lookup(0),
+        Some((visit, exact_core_plan::VisitLookup::Failed))
+    );
+    assert!(session.take_calls().is_empty());
+    for invalid in [
+        source.replace("restore=position", "restore=missing"),
+        source.replace("id=id)", "id=id) when id != \"\""),
+        source.replace("id=id)", "id=id) for i in [1]"),
+        source.replace("lookup(id=id)", "remote(id)"),
+    ] {
+        app.write("app.contract", &invalid);
+        let errors = app.run(BUILD, 1);
+        assert!(format!("{errors:?}").contains("restore="), "{errors:?}");
+    }
+    app.write("app.contract", source);
+    for invalid in [
+        read.replace(
+            "read lookup(id: string) -> Position",
+            "stream lookup(id: string): Position latest-value",
+        ),
+        format!("{read}  requires net.fetch\n"),
+    ] {
+        app.write(module, &invalid);
+        let errors = app.run(BUILD, 1);
+        assert!(format!("{errors:?}").contains("restore="), "{errors:?}");
+    }
+}
+
+#[test]
+fn only_the_view_that_declares_a_slot_can_place_children() {
+    let app = meters();
+    let module = "modules/one/module.contract";
+    let source = TWO.replace(
+        "height=60\n      right",
+        "height=60:\n        text \"Child\"\n      right",
+    );
+    app.write("app.contract", &source);
+    let compile = || contract::compile_path(&app.0.join("app.contract"));
+    let refusal = compile().unwrap_err();
+    assert_eq!(refusal.id, "lower-leaf-children");
+    assert!(refusal.message.contains("`slot`") && refusal.message.contains("module.contract"));
+    let schema = std::fs::read_to_string(app.0.join(module)).unwrap();
+    for (line, fix) in [
+        ("slot footer", "without a name"),
+        ("slot\n    slot", "duplicate slot"),
+    ] {
+        app.write(module, &format!("{schema}    {line}\n"));
+        let error = compile().unwrap_err();
+        assert!(error.message.contains(fix), "{error:?}");
+    }
+    app.write(module, &format!("{schema}    slot\n"));
+    compile().unwrap();
+    for slug in ["one", "two"] {
+        for (platform, file) in [("android", "Meter.kt"), ("ios", "Meter.swift")] {
+            let dir = app.0.join(format!("modules/{slug}/{platform}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(file), "").unwrap();
+        }
+    }
+    contract::preflight(&app.0, Some("android")).unwrap();
+    let errors = contract::preflight(&app.0, Some("web")).unwrap_err();
+    assert!(
+        errors.iter().any(|e| e.remedy.contains("left-meter")
+            && e.source_span().is_some_and(|span| span.line == 12)
+            && e.remedy.contains("`slot`")
+            && e.remedy.contains("column")
+            && e.remedy.contains("Android")),
+        "{errors:?}"
+    );
+    app.write("app.contract", TWO);
+    for target in ["web", "android"] {
+        contract::preflight(&app.0, Some(target)).unwrap();
+    }
+    app.manifest(&json!({"app":{"id":"example.meters","name":"Meters"},
+        "packages":["local/one","local/two"], "host":{"ios":{}, "web":{}}}));
+    let guarded = TWO.replace(
+        "component App:",
+        "type Page = { platform: string }\ncomponent App:\n  resource page = exactPage() as shape Page",
+    ).replace(
+        "      right-meter",
+        "      if page.platform == \"ios\":\n        left-meter label=\"Card\" height=60:\n          text \"Child\"\n      right-meter",
+    );
+    app.write("app.contract", &guarded);
+    contract::preflight(&app.0, None).unwrap();
+    app.write(
+        "app.contract",
+        &guarded.replace(
+            "      right-meter",
+            "      left-meter label=\"Shared\" height=60:\n        text \"Child\"\n      right-meter",
+        ),
+    );
+    let errors = contract::preflight(&app.0, None).unwrap_err();
+    assert_eq!(
+        errors
+            .iter()
+            .filter(|e| e.remedy.contains("`slot`"))
+            .map(|e| e.source_span().unwrap().line)
+            .collect::<Vec<_>>(),
+        [18],
+        "{errors:?}"
+    );
+    app.write(
+        "app.contract",
+        &source.replace(
+            "height=60\n      button",
+            "height=60:\n        text \"Other\"\n      button",
+        ),
+    );
+    assert_eq!(compile().unwrap_err().id, "lower-leaf-children");
+}

@@ -1,4 +1,5 @@
 use super::*;
+use exact_core_plan::BindingKey;
 
 #[path = "sheet_hooks_tests.rs"]
 mod sheets;
@@ -357,7 +358,7 @@ fn fold_env_hooks_are_absent_by_default_and_emitted_when_selected_1245() {
 }
 
 #[test]
-fn delivery_checks_synchronous_sessions_in_single_and_shared_windows() {
+fn delivery_checks_the_plan_before_starting_each_standalone_session() {
     use super::super::{DeliveryHooks, SwiftHooks};
 
     let checks = |hooks: SwiftHooks| {
@@ -380,14 +381,17 @@ fn delivery_checks_synchronous_sessions_in_single_and_shared_windows() {
         delivery: DeliveryHooks::Origin,
         ..SwiftHooks::default()
     }));
-    assert!(!checks(SwiftHooks {
-        worker_engine: true,
-        ..view()
-    }));
-    assert!(!checks(SwiftHooks {
-        canvas: true,
-        ..view()
-    }));
+    for canvas in [false, true] {
+        let mut links = String::new();
+        SwiftHooks {
+            worker_engine: !canvas,
+            canvas,
+            ..view()
+        }
+        .emit(&mut links);
+        assert!(links.contains("func deliverySessionRefusal("));
+        assert!(links.contains("exact_apple_check_update("));
+    }
     assert!(!checks(SwiftHooks {
         resident: true,
         ..view()
@@ -461,14 +465,25 @@ fn split_routes_select_fold_geometry_and_link_only_the_selected_window_hosts() {
     )
     .unwrap();
     assert!(crate::selection::fold_env(&split_plan));
-    for (navigation, development) in [(false, true), (true, false), (true, true)] {
-        let mut hooks = super::super::SwiftHooks::default();
+    for (navigation, development, account_view) in [
+        (false, true, false),
+        (true, false, false),
+        (true, true, false),
+        (true, true, true),
+    ] {
+        let mut hooks = super::super::SwiftHooks {
+            account_view,
+            ..Default::default()
+        };
         hooks.configure_window_hosts(&split_plan, navigation, false, false, development, false);
         let mut sources = Vec::new();
         hooks.attach_window_sources(&mut sources);
         let linked = |name: &str| sources.iter().any(|path| path.ends_with(name));
         assert_eq!(linked("SplitHost.swift"), navigation);
-        assert_eq!(linked("WindowSplitChecks.swift"), navigation && development);
+        assert_eq!(
+            linked("WindowSplitChecks.swift"),
+            navigation && development && !account_view
+        );
         let mut swift = String::new();
         hooks.emit(&mut swift);
         assert_eq!(swift.contains("ensureSplitHost()"), navigation);
@@ -522,6 +537,8 @@ fn development_templates_link_the_native_effects_a_stamped_plan_can_use() {
         "TransitionTiming.swift",
         "SystemBackground.swift",
         "AccentPaint.swift",
+        "ParagraphSelection.swift",
+        "ParagraphMenu.swift",
     ];
     let readers = |plan: &exact_plan::Plan, canvas, resident, dynamic_core| {
         let mut sources = Vec::new();
@@ -567,8 +584,40 @@ fn development_templates_link_the_native_effects_a_stamped_plan_can_use() {
 "#,
     )
     .unwrap();
+    let observed =
+        contract::compile(include_str!("../../tests/fields/paragraph.contract")).unwrap();
+    assert!(readers(&observed, false, false, false).contains(&"ParagraphSelection.swift"));
+    assert!(readers(&observed, false, false, false).contains(&"ParagraphMenu.swift"));
+    let excluded = contract::compile(
+        r#"component App:
+  state word = ""
+  action capture(e: Selection):
+    word = e.text
+  view:
+    column:
+      text "Read" user-select="text"
+      text "Skip" user-select="none" selectionchange=capture
+"#,
+    )
+    .unwrap();
+    assert!(!readers(&excluded, false, false, false).contains(&"ParagraphSelection.swift"));
+    for app in ["hello", "shop"] {
+        let plan = contract::compile_path(&crate::root().join(format!("apps/{app}/app.contract")))
+            .unwrap();
+        for reloadable in [false, true] {
+            let linked = readers(&plan, false, reloadable, false);
+            for file in ["ParagraphSelection.swift", "ParagraphMenu.swift"] {
+                assert_eq!(linked.contains(&file), reloadable, "{app} {file}");
+            }
+        }
+    }
     assert_eq!(readers(&selectable, false, false, false), files[..1]);
     assert_eq!(readers(&linked, false, false, false), files[..2]);
+    let article = contract::compile(
+        "component App:\n  view:\n    article user-select=\"text\":\n      text \"One\"\n      text \"Two\"\n",
+    )
+    .unwrap();
+    assert_eq!(readers(&article, false, false, false), files[..1]);
     assert_eq!(readers(&grouped, false, false, false), files[2..4]);
     assert!(readers(&grouped, true, false, false).is_empty());
     assert_eq!(readers(&painted, false, false, false), files[4..10]);
@@ -998,6 +1047,7 @@ component Home:
             text "First""#;
     for (beside, below) in [
         ("outlet", false),
+        ("head title=\"Library\"\n      outlet", false),
         ("Banner()\n      outlet", true),
         ("if news:\n        Banner()\n      outlet", true),
         ("outlet\n      Banner()", true),
@@ -1147,6 +1197,37 @@ fn an_instant_element_reveal_links_resize_with_or_without_viewport_features() {
 }
 
 #[test]
+fn shared_labels_need_both_a_name_and_a_layout_transition() {
+    for name in ["", r#"sharedElement="label""#] {
+        for timing in ["", r#"-exact-layout-transition="300ms ease""#] {
+            for (element, images) in [
+                (r#"text "Find""#, false),
+                (r#"image "assets/photo.png" alt="Photo""#, true),
+            ] {
+                let plan = contract::compile(&format!(
+                    "component Search:\n  view:\n    {element} {name} {timing}\n"
+                ))
+                .unwrap();
+                let mut hooks = super::super::SwiftHooks {
+                    uses_transform: crate::selection::uses_box_transforms(&plan),
+                    ..Default::default()
+                };
+                let mut sources = Vec::new();
+                attach_effect_hosts(&mut hooks, &plan, false, false, &mut sources);
+                assert_eq!(
+                    sources.iter().any(|p| p.ends_with("SharedLabels.swift")),
+                    !name.is_empty() && !timing.is_empty()
+                );
+                assert_eq!(
+                    sources.iter().any(|p| p.ends_with("SharedPictures.swift")),
+                    images && !name.is_empty() && !timing.is_empty()
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn only_an_accent_that_follows_a_dial_links_the_windows_accent() {
     let dir = tempfile::tempdir().unwrap();
     let app = dir.path().join("app.contract");
@@ -1186,4 +1267,149 @@ fn edit_reply_waits_for_its_frame_and_belongs_to_its_client() {
         .status()
         .unwrap()
         .success());
+}
+
+#[test]
+fn only_a_restorable_window_with_a_lookup_links_the_interval() {
+    use crate::build::{CapturedInputs, LinkSelection};
+    let mut plan = contract::compile("component App:\n  resource position = lookup() as shape number\n  view:\n    text position.toString()\n").unwrap();
+    let name = plan.resources[0].name.0 as usize;
+    for (account_view, restoration_lookup) in [(false, false), (true, true), (false, true)] {
+        plan.strings.set(
+            name,
+            if restoration_lookup {
+                "position#restore"
+            } else {
+                "position"
+            },
+        );
+        let mut hooks = super::super::SwiftHooks {
+            account_view,
+            ..Default::default()
+        };
+        hooks.configure_window_hosts(&plan, true, false, false, false, false);
+        let selected = restoration_lookup && !account_view;
+        let (mut header, mut swift) = (String::new(), String::new());
+        CapturedInputs::CLOCK_SHOWN.emit(
+            &mut header,
+            &mut swift,
+            LinkSelection {
+                navigation: true,
+                native: true,
+                restoration_lookup: hooks.restoration_lookup,
+                ..Default::default()
+            },
+        );
+        assert_eq!(header.contains("restoration_ticket"), selected);
+        assert_eq!(swift.contains("restoration_ticket"), selected);
+        let mut sources = Vec::new();
+        hooks.attach_window_sources(&mut sources);
+        let mut code = String::new();
+        emit_session_hooks(&mut code, &hooks);
+        assert_eq!(code.contains("RestoringWindowHost()"), selected);
+        for name in ["RestorationInterval.swift", "RestoringWindowHost.swift"] {
+            assert_eq!(sources.iter().any(|path| path.ends_with(name)), selected);
+        }
+    }
+}
+
+#[test]
+fn route_motion_only_links_for_a_stack_with_blocks_or_reload() {
+    let app = include_str!("../../tests/navigation/route_motion.contract");
+    let plain = include_str!("../../tests/navigation/page_ground.contract");
+    use crate::build::{
+        core_archive,
+        core_product::{Own, Selected},
+        prebuilt::{registry, Recipe, ResidentKind},
+        session_archive::SessionArchive,
+        BuildAction,
+    };
+    let flag = "exact_route_motion";
+    let (_, resident_router) = registry(true, true, &[]).unwrap();
+    for (source, blocks) in [(plain, false), (app, true)] {
+        let plan = contract::compile(source).unwrap();
+        let mut own = Selected::of(&BuildAction::LinkOwn(Own::Core));
+        own.select_app_providers(&plan, &serde_json::Value::Null, true)
+            .unwrap();
+        assert_eq!(
+            core_archive::plan_cfgs(&own.config).any(|arg| arg.contains(flag)),
+            blocks
+        );
+        let archive = SessionArchive::for_plan(&plan, false, None).unwrap_or_default();
+        let (_, _, args) = archive.recipe("out", "aarch64-apple-ios", "rust-native", "session");
+        assert_eq!(args.iter().any(|arg| arg.contains(flag)), blocks);
+        for (resident, dynamic, canvas) in [
+            (false, false, false),
+            (false, true, false),
+            (true, false, false),
+            (true, false, true),
+            (false, false, true),
+        ] {
+            let mut hooks = crate::build::swift_link::select_opt_in_hosts(
+                &plan,
+                std::path::Path::new(""),
+                canvas,
+                resident,
+                dynamic,
+                &mut Vec::new(),
+                &own,
+            )
+            .unwrap();
+            if canvas {
+                assert!(!hooks.motion);
+            }
+            if canvas && !resident {
+                let host = crate::build::canvas::Host::Standalone {
+                    declares_activities: false,
+                    ibex_carrier: false,
+                    app_http: false,
+                    app_upload: false,
+                    app_download: false,
+                    app_secrets: false,
+                };
+                let config = crate::build::canvas::Configuration::for_host(&plan, host);
+                assert!(!config.rust_flags(host, false).contains(flag));
+            }
+            let router = if resident {
+                resident_router
+            } else {
+                plan.router.is_some()
+            };
+            hooks.configure_window_hosts(&plan, router || dynamic, false, false, false, dynamic);
+            let (mut header, mut swift) = (String::new(), String::new());
+            hooks.emit_field_strings(false, &mut header, &mut swift);
+            emit_owner_hooks(&mut swift, &hooks);
+            let enabled = if resident {
+                let kind = if canvas {
+                    ResidentKind::Canvas
+                } else {
+                    ResidentKind::Core
+                };
+                Recipe::new(kind).rust_flags(false, None).contains(flag)
+            } else {
+                !canvas && (dynamic || blocks)
+            };
+            assert_eq!(swift.contains("class RouteAnimator"), enabled);
+            assert_eq!(header.contains("exact_snapshot_route_motion"), enabled);
+        }
+    }
+}
+
+#[test]
+fn embedded_route_motion_names_both_blocks_and_the_standalone_host() {
+    let plan =
+        contract::compile(include_str!("../../tests/navigation/route_motion.contract")).unwrap();
+    let error = crate::build::native_session::Host::default()
+        .navigation()
+        .emit(&plan)
+        .err()
+        .unwrap()
+        .to_string();
+    for part in [
+        "::view-transition-new",
+        "::view-transition-old",
+        "standalone",
+    ] {
+        assert!(error.contains(part), "{error}");
+    }
 }

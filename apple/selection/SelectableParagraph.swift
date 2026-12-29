@@ -5,7 +5,11 @@ import UIKit
 }
 
 @MainActor class SelectableParagraph: UITextView {
+  weak var readingHost: SessionView?
+
   func resetForReuse() {
+    observeParagraph(self, nil, 0)
+    readingHost = nil
     if isFirstResponder { resignFirstResponder() }
     isAccessibilityElement = true
     accessibilityTraits = .staticText
@@ -66,14 +70,15 @@ import UIKit
 @MainActor func selectableParagraphType(_ host: SessionView, _ id: UInt32, _ type: UIView.Type)
   -> UIView.Type
 {
-  guard let text: ExactSceneText = host.snapshot?.row(id, .text),
-    text.selectable != 0
-  else { return type }
+  let text: ExactSceneText? = host.snapshot?.row(id, .text)
+  guard (text?.selectable ?? 0) != 0 else { return type }
   return paragraphType(host, type)
 }
 
 @MainActor func applySelectableParagraph(_ host: SessionView, _ id: UInt32, _ view: UIView) {
   guard let paragraph = view as? SelectableParagraph, let snapshot = host.snapshot else { return }
+  defer { observeParagraph(paragraph, host, id) }
+  paragraph.readingHost = host
   let row = host.textStyle(id)
   let font = host.platformFont(id)
   let white = row?.whitespace ?? 0
@@ -98,6 +103,7 @@ import UIKit
       tightening: tightens(row?.numeric ?? 0) ?? false)
     attributes.merge(textDecoration(row?.decoration ?? 0)) { _, new in new }
     attributes[.foregroundColor] = host.labelInk(ink)
+    markLineInk(&attributes, host, id)
     markLanguage(&attributes, snapshot, id)
     display(attributes)
   #else
@@ -113,6 +119,8 @@ import UIKit
   paragraph.resetForReuse()
 }
 
+@inline(__always) private func observeParagraph(_: some UIView, _: SessionView?, _: UInt32) {}
+
 // A text with inline atoms links the concrete overload.
 @inline(__always) private func atomText<T>(_: some UIView, _: UInt32, _ source: T, _: UIView) -> T {
   source
@@ -120,3 +128,5 @@ import UIKit
 
 // An app with `lang` links the concrete overload.
 @inline(__always) private func markLanguage<T>(_: inout T, _: Snapshot, _: UInt32) {}
+
+@inline(__always) private func markLineInk<T, U>(_: inout T, _: U, _: UInt32) {}

@@ -551,7 +551,7 @@ fn bundle_records_the_plan_digest_only_for_delivery_apps() {
     assert_eq!(assets["vectors.bin"], blob(b"shapes"));
 
     let mut args = vec!["libexact_apple_session.a".to_string()];
-    link(&mut args, false, true).unwrap();
+    link(&mut args, false, true, false).unwrap();
     assert_eq!(
         args,
         ["libexact_apple_session.a"],
@@ -896,6 +896,10 @@ fn an_ios_update_names_the_parts_of_the_drawing_code_that_it_needs() {
             &["color:system-red"],
         ),
         (
+            r#"circle r=4 fill=(r > 5 ? "-exact-system-red" : "blue")"#,
+            &["color:system-red"],
+        ),
+        (
             "circle r=4 stroke=\"red\" stroke-dasharray=4 pathLength=9",
             &[],
         ),
@@ -979,6 +983,47 @@ fn stage(installed: &Names, after: &exact_plan::Plan, listed: Names) -> String {
     let signed = fixture.signed(1, &update);
     let staged = fixture.open().stage_update(signed.input(), signed::SCHEMA);
     staged.map_or_else(|error| error.to_string(), |_| "staged".into())
+}
+
+#[test]
+fn an_ios_update_needs_the_refusal_reader_in_the_binary() {
+    let after = contract::compile(
+        r#"type Release = { refusedSeq: number }
+component App:
+  resource release = exactDelivery() as shape Release
+  view:
+    text `Refused ${release.refusedSeq}`
+"#,
+    )
+    .unwrap();
+    let needs = ios_needs(&after);
+    let mut update = signed::Fixture::new().manifest(&[]);
+    update.linked_capabilities.clear();
+    let error = check_ios_update(None, &after, &update).unwrap_err();
+    assert!(error.contains("update refusal reader"), "{error}");
+    update.linked_capabilities = needs.clone();
+    check_ios_update(None, &after, &update).unwrap();
+    assert_ne!(stage(&Names::new(), &after, needs.clone()), "staged");
+    assert_eq!(stage(&needs, &after, needs.clone()), "staged");
+}
+
+#[test]
+fn an_ios_update_keeps_the_placed_sheet_at_its_installed_route_number() {
+    let source = ROUTES
+        .replace(" split Home width=240 minWidth=600", "")
+        .replace(
+            r#"detents="medium,large" sizing="form" width=420 undimmed="medium""#,
+            r#"-exact-sheet-placement="leading""#,
+        );
+    let installed = ios_needs(&contract::compile(&source).unwrap());
+    let above = source.replace("    draft", "    info \"/info\"\n    draft")
+        + "component Info:\n  view:\n    text \"Info\"\n";
+    let after = contract::compile(&above).unwrap();
+    let refused = stage(&installed, &after, ios_needs(&after));
+    assert!(
+        refused.contains("route settings, which only a new binary can change"),
+        "{refused}"
+    );
 }
 
 #[test]
@@ -1081,7 +1126,7 @@ fn an_ios_update_keeps_the_canvas_worlds_of_the_installed_app() {
         }
         let data = bootstrap(&signed_root()).to_string().into_bytes();
         let path = bundle.path();
-        let bytes = record_ios_needs(path, Some(data), plan, path, &manifest);
+        let bytes = record_ios_needs(path, Some(data), plan, path, &manifest, false);
         let recorded: exact_delivery::DeliveryBootstrap =
             serde_json::from_slice(&bytes.unwrap().unwrap()).unwrap();
         let mut names = recorded.linked_capabilities;
@@ -1195,8 +1240,15 @@ component Status
         fs::write(app.path().join(table), r#"["app:/data"]"#).unwrap();
     }
     let bootstrap = bootstrap(&signed_root()).to_string().into_bytes();
-    let bytes =
-        record_ios_needs(app.path(), Some(bootstrap), &plan, app.path(), &manifest).unwrap();
+    let bytes = record_ios_needs(
+        app.path(),
+        Some(bootstrap),
+        &plan,
+        app.path(),
+        &manifest,
+        false,
+    )
+    .unwrap();
     let list: exact_delivery::DeliveryBootstrap = serde_json::from_slice(&bytes.unwrap()).unwrap();
     let names = list.linked_capabilities.iter().filter_map(|name| {
         let (name, _digest) = name.split_once('#')?;
@@ -1295,139 +1347,8 @@ fn a_release_brings_every_file_that_a_plan_points_into() {
     }
 }
 
-#[test]
-fn an_ios_picture_update_needs_no_installed_drag_grants() {
-    let plan = |path: &str| {
-        contract::compile(&format!(
-            r#"component App:
-  view:
-    link href="/" draggable=true dataTransfer=DataTransfer(files=["{path}"], names=["A"]):
-      text "Drag"
-"#
-        ))
-        .unwrap()
-    };
-    let prior = plan("assets/a.jpg");
-    let fixture = signed::Fixture::new();
-    let bundle = tempfile::tempdir().unwrap();
-    for path in ["assets/b.png", "app:/tmp/a", "app:/data/a"] {
-        let next = plan(path);
-        let update = fixture.manifest(&[("hello.plan", &next.encode())]);
-        let result = check_ios_update(Some(&prior), &next, &update);
-        if path.starts_with("app:/data/") {
-            assert!(result.unwrap_err().contains("ExactDragReads.json"));
-        } else {
-            result.unwrap();
-            let data = bootstrap(&signed_root()).to_string().into_bytes();
-            record_ios_needs(
-                bundle.path(),
-                Some(data),
-                &next,
-                bundle.path(),
-                &contract::Manifest::default(),
-            )
-            .unwrap();
-        }
-    }
-}
+#[path = "delivery_read_tests.rs"]
+mod reads;
 
-#[test]
-fn an_ios_update_keeps_the_installed_drag_read_folders() {
-    check_read_update(false, false);
-}
-
-#[test]
-fn a_mac_update_keeps_the_installed_drag_read_folders() {
-    check_read_update(true, false);
-}
-
-#[test]
-fn an_update_keeps_the_share_read_folders_on_both_apple_hosts() {
-    for mac in [false, true] {
-        check_read_update(mac, true);
-    }
-}
-
-fn check_read_update(mac: bool, share: bool) {
-    let app = tempfile::tempdir().unwrap();
-    let root = app.path();
-    let entry = root.join("app.contract");
-    fs::write(
-        &entry,
-        r#"component App:
-  action send:
-    share(files=["app:/data/mail/a"])
-  view:
-    link press=send href="/" draggable=true dataTransfer=DataTransfer(files=["app:/data/mail/a"], names=["A"]):
-      text "Drag"
-"#,
-    )
-    .unwrap();
-    let plan = contract::compile_path(&entry).unwrap();
-    let build = |folder| {
-        let (drag, send) = if share {
-            ("mail", folder)
-        } else {
-            (folder, "mail")
-        };
-        let manifest = serde_json::json!({
-            "app": {"name":"Words", "id":"org.example.words"},
-            "grants": [format!("fs.read app:/data/{send}")]
-        });
-        fs::write(root.join("app.json"), manifest.to_string()).unwrap();
-        let (_, map) = contract::compile_path_mapped(&entry).unwrap();
-        fs::write(
-            root.join("app.ts"),
-            format!(r#"export const grants = "fs.read app:/data/{drag}";"#),
-        )
-        .unwrap();
-        let host = if mac { "macos" } else { "ios" };
-        crate::build::stage_file_reads(root, &plan, &map, Some(host)).unwrap();
-        let data = bootstrap(&signed_root()).to_string().into_bytes();
-        let bytes = if mac {
-            record_mac_host(
-                &data,
-                ["drag_files"],
-                root,
-                (&plan, &plan.encode()),
-                &NO_VECTORS,
-            )
-            .unwrap()
-        } else {
-            record_ios_needs(
-                root,
-                Some(data),
-                &plan,
-                root,
-                &contract::Manifest::default(),
-            )
-            .unwrap()
-            .unwrap()
-        };
-        serde_json::from_slice::<exact_delivery::DeliveryBootstrap>(&bytes)
-            .unwrap()
-            .linked_capabilities
-    };
-    let mut fixture = signed::Fixture::new();
-    fixture.envelope.plan_format = exact_plan::FORMAT_VERSION;
-    fixture.envelope.linked_capabilities = build("mail");
-    let asset = if mac { "plan.bin" } else { "hello.plan" };
-    let mut update = fixture.manifest(&[(asset, &plan.encode())]);
-    update.linked_capabilities = build("mail/a");
-    let result = fixture
-        .open()
-        .stage_update(fixture.signed(1, &update).input(), signed::SCHEMA);
-    assert!(result.unwrap_err().to_string().contains(if share {
-        "ExactShareReads.json"
-    } else {
-        "ExactDragReads.json"
-    }));
-    update.linked_capabilities = build("mail");
-    if !mac {
-        check_ios_update(None, &plan, &update).unwrap();
-    }
-    fixture
-        .open()
-        .stage_update(fixture.signed(2, &update).input(), signed::SCHEMA)
-        .unwrap();
-}
+#[path = "delivery_link_tests.rs"]
+mod links;

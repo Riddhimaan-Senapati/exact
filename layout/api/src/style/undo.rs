@@ -1,14 +1,16 @@
 //! A node's fields and a removed node, captured for a turn's undo records.
 use super::*;
+use crate::leaf::Unread;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
 use crate::{
-    fills_column, is_full_height, keeps_item_full, may_read_basis, own_reads_block_basis,
-    reads_block_basis_beside_height,
+    fills_column, in_flow, is_full_height, keeps_item_full, may_read_basis, own_reads_block_basis,
+    readers_of_height, reads_block_basis_beside_height,
 };
 use admission::BitmapEdit;
 use alloc::rc::Rc;
+use row_users::is_row_picture;
 
 /// Why a column as tall as its content was laid out without an item's reading of its height.
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -37,9 +39,8 @@ struct HeightReaders {
     counted: bool,
     /// It is a growing item of a column: beside it, no other is excused.
     grows: bool,
-    /// A relative box whose offset is a percentage of that height. Another box's insets are
-    /// among its lengths too, though nothing is moved by them.
-    offset: bool,
+    in_column: bool,
+    sticks: bool,
 }
 
 pub(crate) enum TextFieldUndo {
@@ -220,6 +221,11 @@ fn self_only_style_change(
         if new_e[a] > dims[a] || old_e[a] >= dims[a] {
             return false;
         }
+        // A parent gives a positioned box at least its edges, and may keep layouts in which the box
+        // was smaller than it stands now.
+        if old_e[a] != new_e[a] && matches!(old_s.position, Position::Absolute | Position::Fixed) {
+            return false;
+        }
         // Edges count in the flex base size of an item, which growing or shrinking hides,
         // unless its basis or size holds them. They always count in how far it shrinks.
         if parent_s.display == Display::Flex
@@ -380,17 +386,25 @@ impl SimpleTree {
         let mut child_changed = false;
         // Whether the box itself, its child and its grandchild changed in this, from the last bit.
         let mut widths = u8::from(reads_height(&old_h) != reads_height(&new_h));
+        // The same for percentage heights.
+        let mut readers = u8::from(old.reads_basis(1, false) != new.reads_basis(1, false));
+        let mut child_has_ratio = false;
         while let Some(k) = next {
             let n = self.node_mut(k);
             let before = (mask(&n.deps, &n.hints), reads_height(&n.hints));
+            let had_reader = n.deps.reads_basis(1, false);
             n.deps.replace(old, new);
             n.hints.replace(old_h, new_h);
             let changed = mask(&n.deps, &n.hints) != before.0;
             widths = widths << 1 | u8::from(reads_height(&n.hints) != before.1);
+            readers = readers << 1 | u8::from(n.deps.reads_basis(1, false) != had_reader);
+            let told_by_ratio = child_has_ratio && readers & 0b100 != 0;
+            child_has_ratio = n.style.aspect_ratio.is_some();
             next = n.parent;
             // The parent of a changed box read its summary to choose the box's constraints. A
-            // grid also asks whether a child of its item can give the item a width by its height.
-            if changed || child_changed || widths & 0b110 != 0 {
+            // grid also asks whether a child of its item can give the item a width by its height, and
+            // a row whether one reads the height that the item has by its ratio.
+            if changed || child_changed || widths & 0b110 != 0 || told_by_ratio {
                 on_crossed(k);
             }
             child_changed = changed;
@@ -467,10 +481,8 @@ impl SimpleTree {
             inside,
             counted: inside && !s.size[1].is_nonneg_finite_px() && s.display != Display::Grid,
             grows: column.is_some() && s.flex_grow > 0.,
-            offset: s.position == Position::Relative
-                && [s.inset[0], s.inset[2]]
-                    .iter()
-                    .any(|v| v.reads_basis(&self.calc)),
+            in_column: column.is_some(),
+            sticks: s.position == Position::Sticky,
         }
     }
 
@@ -506,21 +518,29 @@ impl SimpleTree {
 
     /// Tells the boxes above `k`, up to the first with a given height, that a length in its
     /// flow, or in that of a box beside it, began to read their heights. One may have kept a
-    /// layout at its content height, which the length now changes. The counts of
+    /// layout at its content height, which the length now changes. `was` is the style until now, if
+    /// the box had one there. The counts of
     /// [`Self::adjust_crossed_with`] miss this where a hidden box already counts, where a flex
     /// basis stops giving a height, and where a length was excused.
     fn notify_block_reader(
         &self,
         k: NodeKey,
-        before: HeightReaders,
+        (before, was): (HeightReaders, Option<&BoxStyle>),
         crossed: Option<&mut impl FnMut(NodeKey)>,
     ) {
         let Some(on_crossed) = crossed else { return };
+        self.tell_row_users(k, on_crossed);
         let now = self.height_readers(k);
+        // A box in the flow that counted `before` can begin to read by another cause.
+        let has_new_cause = || {
+            let causes = |s| readers_of_height(s, now.in_column, &self.calc);
+            let new = causes(self.style(k));
+            new != 0 && new & !was.filter(|s| in_flow(s)).map_or(0, causes) != 0
+        };
         let began = now.own
             && (!before.own || before.excuse != Excuse::None && now.excuse != before.excuse)
             || now.inside && !before.counted
-            || now.offset && !before.offset
+            || (now.own || now.sticks) && has_new_cause()
             || now.grows && !before.grows && self.may_be_beside_excused(k);
         if !began {
             return;
@@ -569,10 +589,17 @@ impl SimpleTree {
         }
     }
 
-    pub(super) fn detach_parent(&mut self, k: NodeKey, crossed: Option<&mut impl FnMut(NodeKey)>) {
+    pub(super) fn detach_parent(
+        &mut self,
+        k: NodeKey,
+        mut crossed: Option<&mut impl FnMut(NodeKey)>,
+    ) {
         let Some(p) = self.parent(k) else {
             return;
         };
+        if let Some(on_crossed) = crossed.as_deref_mut() {
+            self.tell_row_users(k, on_crossed);
+        }
         let local = crossed.is_some();
         self.detach_at(p, k, None);
         self.adjust_unsupported(Some(p), self.unsupported_boxes(k), 0);
@@ -586,7 +613,7 @@ impl SimpleTree {
             crossed,
         );
         self.touch_mode(p, local);
-        self.node_mut(k).parent = None;
+        self.set_parent(k, None);
     }
 
     pub(crate) fn clear_shared_dependencies(&mut self) {
@@ -638,6 +665,7 @@ impl SimpleTree {
         mut crossed: Option<&mut impl FnMut(NodeKey)>,
     ) -> NodeKey {
         let style = computed(style);
+        self.holds_row_pictures |= is_row_picture(&style);
         if let Some(p) = parent {
             self.node(p);
         }
@@ -653,6 +681,7 @@ impl SimpleTree {
             children: vec![],
             ordinal: Default::default(),
             anonymous: core::cell::OnceCell::new(),
+            unread: core::cell::Cell::new(Unread::NEVER_NOTED),
             style,
             text_style: self.plain_text.clone(),
             text: None,
@@ -695,7 +724,7 @@ impl SimpleTree {
                 hints,
                 crossed.as_deref_mut(),
             );
-            self.notify_block_reader(key, HeightReaders::default(), crossed);
+            self.notify_block_reader(key, Default::default(), crossed);
             self.touch_mode(p, local);
         }
         self.bump_natural_gen();
@@ -755,6 +784,16 @@ impl SimpleTree {
         if moved && self.place_only(k, &style, local) {
             return StyleChangeKind::PlacementOnly;
         }
+        let reads_otherwise = self.reads_otherwise(k, &style);
+        let given_heights = if reads_otherwise {
+            self.given_heights(k)
+        } else {
+            Default::default()
+        };
+        if let Some(on_crossed) = crossed.as_deref_mut() {
+            self.tell_row_users(k, on_crossed);
+        }
+        self.holds_row_pictures |= is_row_picture(&style);
         let readers = self.height_readers(k);
         let excused = excuses(self.style(k));
         let left = excuses(&style);
@@ -799,7 +838,7 @@ impl SimpleTree {
         };
         node.apply_refusal(refusal);
         node.anonymous = core::cell::OnceCell::new();
-        node.style = style;
+        let was = core::mem::replace(&mut node.style, style);
         node.style_epoch = turn;
         let new_visible = self.unsupported_boxes(k);
         let new_keywords = self.node(k).keyword_uses();
@@ -812,11 +851,15 @@ impl SimpleTree {
         }
         self.adjust_maybe_crossed(Some(k), old, new, old_h, new_h, crossed.as_deref_mut());
         let before = if kept || turned || basis_height && !self.has_basis_height(k) {
-            HeightReaders::default()
+            Default::default()
         } else {
-            readers
+            (readers, Some(&*was))
         };
-        self.notify_block_reader(k, before, crossed);
+        self.notify_block_reader(k, before, crossed.as_deref_mut());
+        if reads_otherwise {
+            self.readers_gen += 1;
+            self.asked_otherwise(given_heights, crossed);
+        }
         match cached_meta {
             Some((_, h, _)) if plain_no_text && !self.node(k).has_leaf => {
                 self.node_mut(k).hints.node_flags = h.node_flags;
@@ -956,8 +999,9 @@ impl SimpleTree {
             self.bump_natural_gen();
             return;
         }
+        let given_heights = self.given_heights(k);
         self.detach_parent(k, crossed.as_deref_mut());
-        self.node_mut(k).parent = Some(p);
+        self.set_parent(k, Some(p));
         self.insert_at(p, index, k, None);
         self.adjust_unsupported(Some(p), 0, self.unsupported_boxes(k));
         self.adjust_keywords(Some(p), KeywordUses::default(), self.node(k).keyword_uses());
@@ -969,7 +1013,8 @@ impl SimpleTree {
             self.node(k).hints,
             crossed.as_deref_mut(),
         );
-        self.notify_block_reader(k, HeightReaders::default(), crossed);
+        self.notify_block_reader(k, Default::default(), crossed.as_deref_mut());
+        self.asked_otherwise(given_heights, crossed);
         self.touch_mode(p, local);
         self.bump_natural_gen();
     }
@@ -996,7 +1041,7 @@ impl SimpleTree {
         self.detach_parent(k, Some(&mut |anc| crossed.push(anc)));
         let children = self.retire_node_slot(k).children;
         for &c in &children {
-            self.node_mut(c).parent = None;
+            self.set_parent(c, None);
             self.touch_local(c);
         }
         self.bump_natural_gen();
@@ -1068,6 +1113,7 @@ impl SimpleTree {
         walk.deps = DependencyWalk::new(Some(k), cur_d, new_d, cur_h, new_h);
         walk.keywords = KeywordWalk::new(parent, keywords, self.node(k).keyword_uses());
         self.bump_natural_gen();
+        self.readers_gen += 1;
     }
     pub(crate) fn restore_text_field(
         &mut self,
@@ -1115,7 +1161,7 @@ impl SimpleTree {
     fn undo_detach(&mut self, k: NodeKey, walk: &mut AncestorUndo) {
         if let Some(p) = self.parent(k) {
             self.detach_at(p, k, Some(walk));
-            self.node_mut(k).parent = None;
+            self.set_parent(k, None);
             walk.record_child(self.node(k), p, false);
         }
     }
@@ -1134,7 +1180,7 @@ impl SimpleTree {
         match former {
             Some((old, index)) if parent == Some(old) => self.move_at(old, key, index, Some(walk)),
             Some(place) if parent.is_none() => {
-                self.node_mut(key).parent = Some(place.0);
+                self.set_parent(key, Some(place.0));
                 self.undo_attach(key, place, walk);
             }
             _ => {
@@ -1370,7 +1416,7 @@ impl SimpleTree {
         for &c in children {
             let child = self.node(c);
             removed.child_epochs.push((c, child.epoch, child.ordinal));
-            self.node_mut(c).parent = None;
+            self.set_parent(c, None);
             self.touch_local(c);
         }
         children
@@ -1384,8 +1430,8 @@ impl SimpleTree {
             };
             let child = self.node_mut(c);
             child.ordinal = ordinal;
-            child.parent = Some(removed.key);
             child.epoch = epoch;
+            self.set_parent(c, Some(removed.key));
         }
         !removed.child_epochs.is_empty()
     }

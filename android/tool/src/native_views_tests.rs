@@ -238,6 +238,7 @@ component App:
 mod manifest_tests;
 #[path = "native_views/protocol_tests.rs"]
 mod protocol;
+mod view_reach_tests;
 
 #[test]
 fn account_plan_stages_a_browser_session_and_rejects_missing_userinfo() {
@@ -250,6 +251,19 @@ fn account_plan_stages_a_browser_session_and_rejects_missing_userinfo() {
     let calls = std::fs::read_to_string(out.join("calls.kt")).unwrap();
     assert!(calls.contains("exactSignIn") && calls.contains("exactAccount"));
     assert!(calls.contains("resource=https%3A%2F%2Fexample.org%2Fbooks"));
+    // Only an app with `restore` states tells the session whose they are.
+    let subject = "\"exactAccount\" -> {\n                out.text(result.subject)\n";
+    assert!(!calls.contains(subject));
+    let restores = source.replacen(
+        "component App:\n",
+        "component App:\n  state tab = 0 restore\n",
+        1,
+    );
+    let (kept, plan, _) = compile_app(app, &restores);
+    let staged = kept.path().join("out");
+    stage_android_native_views(&plan, &kept.path().join("app"), &staged).unwrap();
+    let calls_kept = std::fs::read_to_string(staged.join("calls.kt")).unwrap();
+    assert!(calls_kept.contains(subject), "{calls_kept}");
     let provider = std::fs::read_to_string(out.join("Account.kt")).unwrap();
     assert!(provider.contains("invalid_userinfo") && provider.contains("userinfo_unavailable"));
     let mut missing: serde_json::Value = serde_json::from_str(app).unwrap();
@@ -638,7 +652,7 @@ fn clipboard_pictures_through_generated_calls() {
         .join("../../modules/packages/clipboard/tests");
     let dir = tempfile::tempdir().unwrap();
     // Only an app that copies pictures has the provider, and the record that ties the APK to it.
-    for (app, copies) in [("sensitive", false), ("picture", true)] {
+    for (app, copies) in [("sensitive", false), ("picture", true), ("image", true)] {
         let staged = dir.path().join(app);
         stage_package(&apps.join(app), &staged);
         let manifest = std::fs::read_to_string(staged.join("AndroidManifest.xml")).unwrap();
@@ -647,13 +661,17 @@ fn clipboard_pictures_through_generated_calls() {
             assert_eq!(staged.join(file).is_file(), copies, "{app}: {file}");
         }
     }
-    let doubles = ["android-png", "android-write/Framework.kt"];
-    run_with_doubles(
-        "clipboard",
-        "picture",
-        "exact.android.WritePngTestKt",
-        &doubles,
-    );
+    let png = ["android-png", "android-write/Framework.kt"];
+    for (app, main, doubles) in [
+        ("picture", "exact.android.WritePngTestKt", &png[..]),
+        (
+            "image",
+            "exact.android.WriteImageTestKt",
+            &["android-image", png[0], png[1]],
+        ),
+    ] {
+        run_with_doubles("clipboard", app, main, doubles);
+    }
 }
 
 #[test]
@@ -680,8 +698,13 @@ fn passkeys_signal_through_generated_calls() {
     run_generated_calls("passkeys", "details", "exact.android.DetailsTestKt");
 }
 
+#[path = "native_views/sign_in_tests.rs"]
+mod sign_in;
+
 #[path = "native_views/language_model_tests.rs"]
 mod language_model;
+#[path = "native_views/push_answer_tests.rs"]
+mod push_answers;
 
 /// `ran_apart` for a test whose app also links libraries against the host's Kotlin.
 fn ran_with_kotlin(test: &str) -> bool {
@@ -955,6 +978,11 @@ fn run_staged(staged: &std::path::Path, main: &str, doubles: &[std::path::PathBu
     let mut run = jdk.command("java");
     run.current_dir(dir)
         .arg("-Djava.library.path=libraries")
+        .args(doubles.first().map(|double| {
+            let mut fixtures = std::ffi::OsString::from("-Dfixtures=");
+            fixtures.push(double.parent().unwrap());
+            fixtures
+        }))
         .arg("-cp")
         .arg(
             std::env::join_paths(
@@ -1002,6 +1030,26 @@ fn compile_generated_calls(
         .arg(host.join("localcalls/ExactLocalCalls.kt"))
         .args(doubles);
     compile
+}
+
+#[test]
+#[ignore = "requires Android SDK and Kotlin"]
+fn the_account_of_an_app_with_restore_states_compiles() {
+    let app = include_str!("../../hybrid/tests/fixtures/account/app.json");
+    let source = include_str!("../../hybrid/tests/fixtures/account/app.contract");
+    let source = source.replacen("App:\n", "App:\n  state tab = 0 restore\n", 1);
+    let (dir, plan, _) = compile_app(app, &source);
+    let staged = dir.path().join("staged");
+    stage_android_native_views(&plan, &dir.path().join("app"), &staged).unwrap();
+    let jdk = tools::Jdk::resolve(&["java"]);
+    let compiled = compile_generated_calls(&jdk, &staged, &[activity_types(dir.path())])
+        .output()
+        .unwrap();
+    assert!(
+        compiled.status.success(),
+        "{}",
+        tools::diagnostic(&compiled.stderr)
+    );
 }
 
 #[test]

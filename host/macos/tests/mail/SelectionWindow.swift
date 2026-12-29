@@ -90,6 +90,14 @@ extension ExactMacAppDelegate {
     inspect(box.offsetBy(dx: 0, dy: -80))
     outer.contentView.scroll(to: .zero)
     inspect(box)
+    let dialogs = host.dialogHostStorage as! MacDialogHost
+    let target = find("wave")!
+    press("point")
+    until("field editor anchor") {
+      guard let anchor = dialogs.openBackgroundOverlays[target]?.frame else { return false }
+      return anchor.minX == floor(max(8, box.minX))
+    }
+    dialogs.dismissDialog(target, notifyClose: true)
     press("mask")
     until("unfocused password") { secure.stringValue == "ax" }
     precondition(field.activeEditor?.selectedRange() == wave)
@@ -223,8 +231,18 @@ extension ExactMacAppDelegate {
     guard clears == 1 else {
       fatalError("expected one document selection notification, got \(clears)")
     }
+    func checkArticle(_ order: [MacParagraph]) {
+      for paragraph in order {
+        let group = paragraph.accessibilitySharedTextUIElements() as? [MacParagraph]
+        precondition(group == order, "wrong article order")
+      }
+    }
+    let middle = MacParagraph.reader(host.views[find("middle")!] as! SceneTextView)!
+    checkArticle([reader, middle, runs])
     press("toggle")
     until("removed") { find("draft") == nil }
+    checkArticle([reader, runs])
+    precondition(middle.accessibilitySharedTextUIElements()?.isEmpty != false)
     press("toggle")
     until("reused") { find("draft") != nil }
     let next = (host.views[find("draft")!] as! SceneTextAreaScroll).textArea

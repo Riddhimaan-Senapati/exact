@@ -145,9 +145,15 @@ fn gesture_samples_and_motion_channels_link_only_together() {
         SwiftHooks {
             gestures,
             motion,
+            scroll_timelines: motion,
             ..SwiftHooks::default()
         }
         .emit(&mut links);
+        assert_eq!(links.contains("func gestureDragOffset("), motion);
+        assert_eq!(
+            links.contains("GestureSessionHost.photo("),
+            gestures && motion
+        );
         assert_eq!(links.contains("func gestureMotionPose("), motion);
         assert_eq!(links.contains("func gestureMotionTarget("), motion);
         assert_eq!(links.contains("func gestureMotionVisual("), gestures);
@@ -220,9 +226,18 @@ fn only_gesture_products_with_commit_handlers_dispatch_to_native_input() {
 fn only_reorder_and_reloadable_gestures_link_the_grip_host() {
     for (view, gesture, reorder) in [
         ("view", false, false),
+        (r#"view gesture="pinch" pinch=zoom"#, true, false),
         (r#"view gesture="long-press""#, true, false),
         (r#"view heightDragFor="sheet""#, true, false),
         (r#"view reorderFor="cards""#, true, true),
+        (
+            r#"list id="cards" display="flex" flex-wrap="wrap" reorderdrop=moved:
+      for card in cards key=card:
+        column width=100 height=100:
+          button "Move" reorderFor="cards" touch-action="none" aria-label=card"#,
+            true,
+            true,
+        ),
         (
             r#"list id="cards" virtualized=true height=200 reorderdrop=moved:
       for card in cards key=card:
@@ -243,6 +258,8 @@ fn only_reorder_and_reloadable_gestures_link_the_grip_host() {
   state cards = ["a", "b"]
   state chosen: string[] = []
   state last = ""
+  action zoom(scale: number, x: number, y: number):
+    last = `${{scale}}`
   action moved(item: string, before: string?):
     last = item
   action grouped(keys: string[], before: string?):
@@ -268,6 +285,9 @@ fn only_reorder_and_reloadable_gestures_link_the_grip_host() {
             );
             let linked = |file: &str| sources.iter().any(|path| path.ends_with(file));
             assert_eq!(linked("GestureBridge.swift"), gesture);
+            let pinch = gesture && (reloadable || view.contains("pinch=zoom"));
+            assert_eq!(linked("PinchFrames.swift"), pinch);
+            assert_eq!(linked("NoPinchFrames.swift"), gesture && !pinch);
             let grips = gesture && (reloadable || reorder);
             assert_eq!(linked("GestureEvents.swift"), gesture);
             assert_eq!(linked("AppleReorder.swift"), grips);
@@ -275,6 +295,10 @@ fn only_reorder_and_reloadable_gestures_link_the_grip_host() {
             assert_eq!(linked("NoReorder.swift"), gesture && !grips);
             let group = grips && (reloadable || view.contains("bind="));
             assert_eq!(linked("ReorderSelection.swift"), group);
+            assert_eq!(
+                linked("ReorderTiles.swift"),
+                grips && (reloadable || view.contains("flex-wrap"))
+            );
         }
     }
 }
@@ -372,6 +396,7 @@ fn every_page_continues_its_colour_and_only_a_bar_follows_it() {
         let painted = sheets || pages;
         assert_eq!(output.contains("func applyFitSheetGround"), painted);
         assert_eq!(output.contains("func routeGround(_ host"), painted);
+        assert_eq!(output.contains("func sheetMaterial("), sheets);
         assert_eq!(output.contains("func stackGround(_ host"), pages);
         assert_eq!(output.contains("func syncClock(_ screen"), pages);
         assert_eq!(output.contains("class ClockScreen: LaunchScreen"), pages);
@@ -421,6 +446,52 @@ fn a_dialog_sheet_continues_its_surface_only_in_an_app_with_dialogs_and_paint() 
         assert_eq!(links.contains("func applyFitSheetGround"), linked);
         assert_eq!(links.contains("host.dialogues.sheetContent(id)"), linked);
         assert!(!links.contains("host.modals.navigation"));
+    }
+}
+
+#[test]
+fn displayed_exits_link_only_for_shadows_or_scroll_edges_with_exits() {
+    use crate::build::{core_product::Selected, swift_link::select_opt_in_hosts, BuildAction};
+    let shadow = r#"box-shadow="0 4px 12px #000000""#;
+    let edge = r#"-exact-scroll-edge-effect-style="top hard""#;
+    let exit = r#"-exact-exit-animation="away 1s linear""#;
+    let enter = r#"animation="away 1s linear""#;
+    for (effect, animation, expected) in [
+        ("", exit, false),
+        (edge, "", false),
+        (edge, enter, false),
+        (edge, exit, true),
+        (shadow, enter, false),
+        (shadow, exit, true),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"keyframes away:
+  from opacity=1
+  to opacity=0
+component App:
+  view:
+    column {animation}:
+      scroll height=160 {effect}:
+        text "Title"
+"#
+        ))
+        .unwrap();
+        let mut sources = Vec::new();
+        select_opt_in_hosts(
+            &plan,
+            &crate::root().join("apps/hello"),
+            false,
+            false,
+            false,
+            &mut sources,
+            &Selected::of(&BuildAction::Link),
+        )
+        .unwrap();
+        assert_eq!(
+            sources.iter().any(|s| s.ends_with("ShadowExit.swift")),
+            expected,
+            "{effect} {animation}"
+        );
     }
 }
 
@@ -763,5 +834,25 @@ fn inset_clip_shares_one_activation_per_control_with_press_detail() {
         }
         assert_eq!(links.contains("guard hasLeafClip(self)"), !press_activation);
         assert!(links.contains("leafClipContains(self, point)"));
+    }
+}
+
+#[test]
+fn a_button_with_a_menu_has_one_activation_that_opens_it_first() {
+    let menu = include_str!("../../../swift/ButtonMenu.swift");
+    assert!(!menu.contains("override func accessibilityActivate"));
+    for (inset_clip, press_activation) in [(false, false), (true, false), (false, true)] {
+        let hooks = SwiftHooks {
+            button: true,
+            button_menus: true,
+            inset_clip,
+            press_activation,
+            ..Default::default()
+        };
+        let mut links = String::new();
+        hooks.emit(&mut links);
+        let method = "extension SceneButton {\n  override func accessibilityActivate() -> Bool {\n    if opensButtonMenu(self) { return true }\n";
+        assert_eq!(links.matches(method).count(), 1);
+        assert_eq!(links.matches("opensButtonMenu").count(), 1);
     }
 }

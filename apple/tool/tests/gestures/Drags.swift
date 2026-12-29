@@ -1,6 +1,57 @@
 import XCTest
 
 final class Observe: XCTestCase {
+  func testPinchGrid() throws {
+    let app = XCUIApplication(bundleIdentifier: "PRODUCT_IDENTIFIER")
+    app.launch()
+    defer { app.terminate() }
+    let grid = app.descendants(matching: .any)["grid"]
+    XCTAssertTrue(grid.waitForExistence(timeout: 10), app.debugDescription)
+    XCTAssertTrue(app.staticTexts["3 columns, 0 releases"].exists)
+    let frame = grid.frame
+    try touches(
+      [-1.0, 1.0].map { side in
+        (0...10).map { i in
+          (CGPoint(x: frame.midX + side * (60 + CGFloat(i) * 3), y: frame.midY), Double(i) * 0.04)
+        }
+      })
+    XCTAssertTrue(
+      app.staticTexts["2 columns, 1 releases"].waitForExistence(timeout: 5), app.debugDescription)
+    XCTAssertFalse(app.buttons["Last"].isHittable)
+    grid.swipeUp()
+    XCTAssertTrue(app.buttons["Last"].wait(for: \.isHittable, toEqual: true, timeout: 5))
+  }
+
+  func testDirections() throws {
+    let app = XCUIApplication(bundleIdentifier: "PRODUCT_IDENTIFIER")
+    app.launch()
+    defer { app.terminate() }
+    let row = app.staticTexts["Row"]
+    let feed = app.staticTexts["Feed"]
+    XCTAssertTrue(row.waitForExistence(timeout: 5), app.debugDescription)
+    let x = row.frame.minX
+    let start = CGPoint(x: 160, y: row.frame.midY)
+    let left = CGPoint(x: 70, y: start.y)
+    let right = CGPoint(x: 250, y: start.y)
+    try touches([[(start, 0), (left, 0.2), (right, 0.5)]])
+    XCTAssertTrue(app.staticTexts["Swipes 1"].waitForExistence(timeout: 5), app.debugDescription)
+    XCTAssertEqual(row.frame.minX, x, accuracy: 1)
+    try touches([[(start, 0), (right, 0.2), (right, 0.35)]])
+    XCTAssertGreaterThan(row.frame.minX, x + 40)
+    XCTAssertTrue(app.staticTexts["Swipes 1"].exists)
+    let y = feed.frame.minY
+    let low = CGPoint(x: 150, y: y)
+    let high = CGPoint(x: 150, y: y - 100)
+    try touches([[(low, 0), (high, 0.25), (high, 0.4)]])
+    XCTAssertTrue(app.staticTexts["Settled"].waitForExistence(timeout: 5), app.debugDescription)
+    let scrolled = feed.frame.minY
+    XCTAssertLessThan(scrolled, y - 40)
+    XCTAssertTrue(app.staticTexts["Free"].exists)
+    try touches([[(high, 0), (low, 0.25)]])
+    XCTAssertTrue(app.staticTexts["Kept"].waitForExistence(timeout: 5), app.debugDescription)
+    XCTAssertEqual(feed.frame.minY, scrolled, accuracy: 1)
+  }
+
   func testPointerPad() throws {
     let app = XCUIApplication(bundleIdentifier: "PRODUCT_IDENTIFIER")
     app.launch()
@@ -277,8 +328,16 @@ final class Observe: XCTestCase {
       XCTAssertEqual(
         XCTWaiter.wait(for: [wait], timeout: 6), .completed, "\(message): \(log.label)", line: line)
     }
+    func rowFrame(_ row: String) -> CGRect {
+      let labels = [
+        "ltr": "Word ltr", "rtl": "Word rtl", "Moved": "Closed by its offset",
+        "Resized": "Closed by its actions",
+      ]
+      if let label = labels[row] { return app.staticTexts[label].frame }
+      return app.descendants(matching: .any)[row].firstMatch.frame
+    }
     func drag(_ row: String, _ x: CGFloat, _ y: CGFloat = 0) {
-      let frame = app.descendants(matching: .any)[row].firstMatch.frame
+      let frame = rowFrame(row)
       let middle = min(max(frame.midX, 130), app.frame.width - 130)
       let from = app.coordinate(withNormalizedOffset: .zero)
         .withOffset(CGVector(dx: middle - x / 2, dy: frame.midY))
@@ -300,7 +359,11 @@ final class Observe: XCTestCase {
     settle("a drag back closes the row", [("Oats", "closed")])
     drag("Eggs", -110)
     settle("the first row opens again", [("Eggs", "open")])
-    app.buttons["Eggs-delete"].tap()
+    func tapAction(_ row: String, x: CGFloat) {
+      let frame = rowFrame(row)
+      app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: frame.midY)).tap()
+    }
+    tapAction("Eggs", x: app.frame.width - 40)
     settle("a deleted row says that it closed", [("Eggs", "closed")])
     drag("Plums", -300)
     let gone = NSPredicate(format: "exists == false")
@@ -318,17 +381,40 @@ final class Observe: XCTestCase {
     }
     drag("ltr", 150)
     settle("the leading action shows", [("ltr", "open")])
-    app.buttons["pin-ltr"].tap()
+    tapAction("ltr", x: 30)
     settle("a choice closes the row", [("ltr!", ""), ("ltr", "closed")])
 
     drag("Dal", 110)
     settle("a right-to-left row shows Delete at its left", [("Dal", "open")])
     app.staticTexts["Away"].tap()
     settle("its start is at the right", [("Dal", "closed")])
+    drag("Oats", -110)
+    settle("the card opens", [("Oats", "open")])
+    drag("rtl", 0, -70)
+    settle("the page closes the card", [("Oats", "closed")])
+    drag("rtl", 0, 70)
+    drag("ltr", -150)
+    settle("open before page scroll", [("ltr", "open")])
+    drag("rtl", 0, -70)
+    settle("the page closes the row", [("ltr", "closed")])
+    drag("rtl", 0, 70)
     drag("Moved", -110)
-    settle("the app closes a row by its offset", [("Moved", "open"), ("Moved", "closed")])
+    settle(
+      "the app closes a row by its offset",
+      [
+        ("Moved", "open"), ("Moved", "closed"), ("direct", "40"), ("smooth", "40"),
+      ])
     drag("Resized", -110)
-    settle("a row closes as its actions change", [("Resized", "open"), ("Resized", "closed")])
+    settle(
+      "only the swipe ends a scroll",
+      [
+        ("Resized", "open"), ("end!", ""), ("Resized", "closed"), ("direct", "0"), ("smooth", "0"),
+      ])
+    app.buttons["expose"].tap()
+    settle("the app opens a row", [("Moved", "open")])
+    drag("rtl", 0, -70)
+    settle("the page closes the written row", [("Moved", "closed")])
+    drag("rtl", 0, 70)
     drag("Rye", -110)
     settle("a row of a plain list opens", [("Rye", "open")])
     app.buttons["Rye-delete"].tap()
@@ -642,6 +728,50 @@ final class Observe: XCTestCase {
     XCTAssertEqual(numbers(app.staticTexts["at"].label), [40])
   }
 
+  func testScrollZoom() throws {
+    let app = XCUIApplication(bundleIdentifier: "PRODUCT_IDENTIFIER")
+    app.launch()
+    defer { app.terminate() }
+    continueAfterFailure = false
+    let photo = app.descendants(matching: .any)["label"]
+    XCTAssertTrue(photo.waitForExistence(timeout: 10), app.debugDescription)
+    let port = photo.frame
+    XCTAssertEqual(port.size, CGSize(width: 300, height: 200))
+    let corner = app.coordinate(withNormalizedOffset: .zero)
+      .withOffset(CGVector(dx: port.minX + 30, dy: port.minY + 20))
+    photo.pinch(withScale: 2.2, velocity: 1)
+    XCTAssertEqual(photo.frame.width, 660, accuracy: 75, app.debugDescription)
+    XCTAssertEqual(photo.frame.height / photo.frame.width, 2 / 3, accuracy: 0.01)
+    corner.doubleTap()
+    XCTAssertEqual(photo.frame, port)
+    corner.doubleTap()
+    let enlarged = photo.frame
+    XCTAssertEqual(enlarged.width, 600, accuracy: 1)
+    XCTAssertEqual(enlarged.minX, port.minX - 30, accuracy: 2)
+    XCTAssertEqual(enlarged.minY, port.minY - 20, accuracy: 2)
+    app.buttons["Change"].tap()
+    XCTAssertEqual(photo.frame, port)
+    let start = corner.withOffset(CGVector(dx: 230, dy: 80))
+    func turn() {
+      start.press(
+        forDuration: 0.05, thenDragTo: corner.withOffset(CGVector(dx: 0, dy: 80)),
+        withVelocity: .fast, thenHoldForDuration: 0)
+    }
+    corner.doubleTap()
+    turn()
+    XCTAssertEqual(photo.frame.maxX, port.maxX, accuracy: 2)
+    turn()
+    let small = app.descendants(matching: .any)["small"]
+    XCTAssertEqual(small.frame, port.insetBy(dx: 90, dy: 60))
+    small.doubleTap()
+    XCTAssertEqual(small.frame, port.insetBy(dx: 90, dy: 60))
+    small.swipeRight()
+    XCTAssertEqual(photo.frame.maxX, port.maxX, accuracy: 2)
+    corner.doubleTap()
+    turn()
+    XCTAssertEqual(small.frame, port.insetBy(dx: 90, dy: 60))
+  }
+
   func testPhotoContacts() throws {
     let app = XCUIApplication(bundleIdentifier: "PRODUCT_IDENTIFIER")
     app.launch()
@@ -786,6 +916,8 @@ final class Observe: XCTestCase {
       [(joined, 0.3), (joined, 0.5)],
     ])
     expect("second finger", [1: 1])
+    try drag("Pan", [CGVector(dx: 7, dy: 0)])
+    expect("short movement on a nested button", [6: 1])
     try drag("Pan", [CGVector(dx: 60, dy: 0)])
     expect("pan", [4: 1])
     let panned = app.staticTexts["panned"]

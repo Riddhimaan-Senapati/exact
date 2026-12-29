@@ -303,6 +303,12 @@ impl CoreLayoutDriver {
         self.summarize_measured_text(slices).await?;
         self.asked.host.set(0);
         let mut root_specs = core::mem::take(&mut self.root_specs);
+        // Removing the last slot can clear a height that the card still uses.
+        #[cfg(exact_native_slots)]
+        let mut fit_slots = self
+            .observations
+            .as_ref()
+            .is_some_and(|s| !s.slot_heights.is_empty());
         for &slot in &self.roots {
             slices.charge().await;
             let Some(meta) = self.nodes.find(&slot_key(slot)) else {
@@ -320,6 +326,20 @@ impl CoreLayoutDriver {
                 writing: self.job.tree().style(viewport).writing,
                 env: self.inline_env_revision(),
                 ..Default::default()
+            };
+            #[cfg(exact_native_slots)]
+            let cs = if meta.root.as_ref().is_some_and(|r| r.slot_top.is_some()) {
+                fit_slots = true;
+                let display = self.slot_display(meta.parent);
+                if self.job.tree().style(viewport).display != display {
+                    let mut style = viewport_style(space);
+                    style.display = display;
+                    style.size[1] = LengthValue::Auto;
+                    self.job.txn_set_shared_style(viewport, Rc::new(style));
+                }
+                Self::slot_space(cs, w)
+            } else {
+                cs
             };
             root_specs.push((viewport, cs, Solver::Block));
         }
@@ -351,7 +371,8 @@ impl CoreLayoutDriver {
                 let first = self.nodes.find(&key).and_then(|meta| {
                     let leaf = self.job.tree().measured_leaf(meta.key?)?;
                     let first = leaf.first_line();
-                    (meta.first_baseline != first).then_some(first)
+                    let is_known = meta.baseline.raw() != BASELINE_NOT_KNOWN;
+                    (is_known && meta.first_baseline != first).then_some(first)
                 });
                 if let Some(first) = first {
                     self.save_meta(slot);
@@ -431,9 +452,15 @@ impl CoreLayoutDriver {
             {
                 stats.measured_leaf_questions += u64::from(res.measured_leaf_questions);
             }
+            #[cfg(exact_native_slots)]
+            let resized =
+                fit_slots && self.fit_slots(&mut root_specs, &mut dirty_emit, &mut dirty_seen);
+            #[cfg(not(exact_native_slots))]
+            let resized = false;
             if !self
                 .refresh_observations(slices, &mut dirty_emit, &mut released, pass == MAX_PASSES)
                 .await?
+                && !resized
             {
                 break;
             }
@@ -466,7 +493,7 @@ impl CoreLayoutDriver {
                         width: meta.size.width.raw(),
                         height: meta.size.height.raw(),
                     },
-                    baseline: meta.baseline.raw().clamp(0, meta.size.height.raw()),
+                    baseline: meta.baseline.raw(),
                     first_line,
                     #[cfg(exact_text_fit)]
                     shrunk,

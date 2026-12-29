@@ -11,6 +11,7 @@ extension Snapshot {
     node.tier { $0 == .transform && transform?.node == node.node }
   }
   func inert(_ id: UInt32) -> Bool { false }
+  func role(_ id: UInt32) -> SceneRole { .none }
   func acceptsTarget(_ id: UInt32, generation: UInt32) -> Bool { true }
 }
 extension SessionView {
@@ -21,6 +22,10 @@ func nativeSearchField(_ view: UIView?) -> Bool { false }
 func applyTextAreaGate(_: SessionView, _: UIView, enabled: Bool, node: ExactSceneNode) {}
 
 private final class Photo: UIView {}
+
+@MainActor func stopLabel(_ layer: CALayer) {
+  layer.removeAnimation(forKey: "flight")
+}
 
 @MainActor func applyGestureTransform(_ row: ExactSceneTransform, in host: SessionView) -> Bool {
   host.views[row.node] is Photo
@@ -75,13 +80,18 @@ struct OpacityProbe {
     check(fill.superlayer === host.layer, "unfaded row lost its independent background")
     // Offscreen rendering samples model values. Apply the held additive offsets at that instant.
     let preview = ReorderPreview()
-    preview.updateRows(host, [], [1: 44])
+    preview.updateRows(host, [], [1: CGPoint(x: 20, y: 44)])
     for layer in preview.displaced {
       let hold = layer.animation(forKey: "exact.reorder") as! CABasicAnimation
-      layer.position.y += hold.toValue as! CGFloat
+      let delta = hold.toValue as! CGPoint
+      layer.position.x += delta.x
+      layer.position.y += delta.y
     }
-    check(red(10, 64) == 0 && red(10, 108) == 255, "44-point reorder moved the fill twice")
+    check(
+      red(30, 64) == 0 && red(30, 108) == 255 && red(10, 64) == 255,
+      "reorder must shift the fill once on each axis")
     for layer in preview.displaced {
+      layer.position.x -= 20
       layer.position.y -= 44
     }
     preview.updateRows(host, [], [:])
@@ -340,6 +350,10 @@ struct OpacityProbe {
     move(60, whole: true)
     check(layer.position == center && layer.transform.m41 == 60, "layout lost the model")
     move(30)
+    host.retireTransform(1, keepingDisplay: true)
+    check(layer.transform.m41 == 30, "departure reset the visible transform")
+    check(
+      TransformHost.attached(to: host)?.release(1) == false, "departure kept the transform active")
     host.resetRecycledTransformView(1, box)
     check(box.frame == frame, "reuse kept the offset")
     move(30)
@@ -392,6 +406,9 @@ struct OpacityProbe {
     }
     check(photo.layer.transform.m41 == 25, "a second presenter moved the photo")
     check(photo.layer.animation(forKey: "exact.opacity") != nil, "the moving photo lost its fade")
+    photo.layer.add(CABasicAnimation(keyPath: "opacity"), forKey: "flight")
+    host.retireTransform(1)
+    check(photo.layer.animation(forKey: "flight") == nil, "the retired photo kept its flight")
   }
 
   static func main() {
@@ -418,6 +435,16 @@ struct OpacityProbe {
       paint.node = id
       paint.background_light = 0x0000_00ff
       paint.background_dark = paint.background_light
+      if index == 2 {
+        paint.top_left_x = 8
+        paint.top_left_y = 8
+        paint.top_right_x = 8
+        paint.top_right_y = 8
+        paint.bottom_left_x = 8
+        paint.bottom_left_y = 8
+        paint.bottom_right_x = 8
+        paint.bottom_right_y = 8
+      }
       if index == 1 {
         paint.top_left_x = 8
         paint.top_left_y = 8
@@ -439,6 +466,8 @@ struct OpacityProbe {
         data: nil, width: 96, height: 24, bitsPerComponent: 8, bytesPerRow: 96,
         space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)!
       host.layer.render(in: context)
+      let corner = context.data!.assumingMemoryBound(to: UInt8.self)[64]
+      precondition(corner == 255, "control fill escaped its rounded corner")
       let row = context.data!.assumingMemoryBound(to: UInt8.self) + 12 * 96
       let fills = boxes.indices.map { row[32 * $0 + 4] }
       let ink = boxes.indices.map { row[32 * $0 + 16] }

@@ -338,6 +338,8 @@ fn header_states_when_it_is_the_navigation_bar() {
     for part in [
         "the route's first child",
         "exactly one heading",
+        "single-choice `select`",
+        "buttons, links and selects trail",
         "lower-header-no-bar",
         "lower-header-unplaced",
     ] {
@@ -493,6 +495,7 @@ fn contextual_attributes_are_refused_elsewhere() {
         ("historyswipe", "view", "historyswipe=done"),
         ("reachstart", "view", "reachstart=done"),
         ("reachend", "view", "reachend=done"),
+        ("-exact-detent-change", "view", "-exact-detent-change=got"),
         ("truncationchange", "view", "truncationchange=cut"),
         ("scrollsnapchange", "view", "scrollsnapchange=done"),
         ("text-transform", "input", "text-transform=\"uppercase\""),
@@ -593,6 +596,8 @@ fn contextual_attributes_are_refused_elsewhere() {
             "lower-keyboardgeometrychange-root"
         } else if *name == "historyswipe" {
             "lower-navigate-root"
+        } else if *name == "-exact-detent-change" {
+            "lower-attr-value"
         } else {
             "lower-attr-tag"
         };
@@ -1102,7 +1107,7 @@ fn transform_vocab_names_the_functions_and_the_individual_properties() {
             "at most 8 2D functions",
             "`skewX`",
             "translate=\"0px 25px\"",
-            "The web and Linux alone draw",
+            "The web, iOS, macOS and Linux draw",
         ] {
             assert!(note.contains(expected), "{expected}: {note}");
         }

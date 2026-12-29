@@ -57,6 +57,8 @@ mod keyboard_dismissal;
 mod markdown_field;
 #[path = "motion_positions.rs"]
 mod motion_positions;
+#[path = "motion_results.rs"]
+mod motion_results;
 #[path = "page.rs"]
 mod page;
 #[path = "pull_refresh.rs"]

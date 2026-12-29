@@ -541,3 +541,282 @@ fn a_provider_free_app_can_share_compilers_without_a_reusable_host() {
     assert!(packages.shares_compiler_work());
     assert!(!packages.can_reuse_host());
 }
+
+fn widget_app() -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::write(root.join("app.json"), r#"{"app":{"name":"Shelf","id":"org.example.shelf"},"host":{"macos":{"minimumOS":"14.0","widgetBundle":"Widgets"}}}"#).unwrap();
+    fs::write(
+        root.join("app.contract"),
+        "component App:\n  view:\n    text \"Shelf\"\n",
+    )
+    .unwrap();
+    let folder = root.join("Widgets");
+    let color = folder.join("Assets.xcassets/Cover.colorset");
+    fs::create_dir_all(&color).unwrap();
+    fs::write(color.join("Contents.json"), r#"{"colors":[{"idiom":"universal","color":{"color-space":"srgb","components":{"red":"1","green":"0","blue":"0","alpha":"1"}}}],"info":{"version":1,"author":"xcode"}}"#).unwrap();
+    fs::write(
+        folder.join("Bundle.swift"),
+        "@main struct BundleEntry { static func main() {} }",
+    )
+    .unwrap();
+    tmp
+}
+
+#[test]
+fn mac_widgets_require_a_dedicated_development_app() {
+    use crate::build::{compatibility::requirements, compile_presented_app, MacosAppConfig};
+    let tmp = widget_app();
+    let app = compile_presented_app(tmp.path(), None, false).unwrap();
+    let config = MacosAppConfig::defaults_for("Shelf");
+    let (shared, report) = requirements(&app, &config, tmp.path(), false);
+    assert!(!shared, "{report}");
+}
+
+#[test]
+fn widget_plan_requires_a_separate_profile_for_a_provisioned_group() {
+    let tmp = widget_app();
+    let file = tmp.path().join("app.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let options = crate::MacosBuildOptions {
+        release: true,
+        signing_identity: Some("A".repeat(64)),
+        provisioning_profile: Some("Mac.provisionprofile".into()),
+        ..Default::default()
+    };
+    for group in ["ABC1234567.notes", "group.org.example.notes"] {
+        manifest["host"]["macos"]["appGroups"] = serde_json::json!([group]);
+        fs::write(&file, manifest.to_string()).unwrap();
+        let mut blockers = Vec::new();
+        crate::build::record_signing_plan(
+            &mut serde_json::json!({}),
+            tmp.path(),
+            &options,
+            false,
+            &mut blockers,
+        )
+        .unwrap();
+        if group.starts_with("group.") {
+            assert!(
+                blockers
+                    .iter()
+                    .any(|b| b.contains("host.macos.widgetBundle") && b.contains(group)),
+                "{blockers:?}"
+            );
+        } else {
+            assert!(blockers.is_empty(), "{blockers:?}");
+        }
+    }
+}
+
+#[test]
+fn widget_plan_refuses_a_host_pack() {
+    let tmp = widget_app();
+    let error = crate::build::record_signing_plan(
+        &mut serde_json::json!({}),
+        tmp.path(),
+        &Default::default(),
+        true,
+        &mut Vec::new(),
+    )
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("host.macos.widgetBundle needs a dedicated build"),
+        "{error}"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "builds a release app and signs a disk image"]
+fn release_widget_bundle() {
+    use std::process::Command;
+    let tmp = widget_app();
+    let out = tmp.path().join("out");
+    let app = crate::build::build_app(
+        tmp.path(),
+        &crate::MacosBuildOptions {
+            release: true,
+            out_dir: Some(out.clone()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let path = "Contents/PlugIns/ExactWidgets.appex";
+    let widget = app.bundle.join(path);
+    assert!(widget.join("Contents/Resources/Assets.car").is_file());
+    let image = crate::package::package_dmg(&app, &out, Some("-")).unwrap();
+    let mount = tmp.path().join("mounted");
+    assert!(Command::new("hdiutil")
+        .args(["attach", "-readonly", "-nobrowse", "-mountpoint"])
+        .arg(&mount)
+        .arg(image.dmg)
+        .status()
+        .unwrap()
+        .success());
+    let staged = mount.join(app.bundle.file_name().unwrap());
+    let verified = Command::new("codesign")
+        .args(["--verify", "--deep", "--strict"])
+        .arg(&staged)
+        .status();
+    let signature = Command::new("codesign")
+        .args(["-dvv", "--entitlements", ":-"])
+        .arg(staged.join(path))
+        .output();
+    assert!(Command::new("hdiutil")
+        .arg("detach")
+        .arg(mount)
+        .status()
+        .unwrap()
+        .success());
+    assert!(verified.unwrap().success());
+    let signature = signature.unwrap();
+    assert!(String::from_utf8_lossy(&signature.stdout).contains("com.apple.security.app-sandbox"));
+    assert!(String::from_utf8_lossy(&signature.stderr).contains("runtime"));
+    let list = Command::new("unzip")
+        .arg("-Z1")
+        .arg(app.dsym_archive.unwrap())
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&list.stdout).contains("ExactWidgets.dSYM/"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn mac_release_checks_credentials_before_loading_the_native_archive() {
+    use crate::package::{Notary, ReleaseOptions};
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(
+        tmp.path().join("app.contract"),
+        "component App:\n  view:\n    text \"Shelf\"\n",
+    )
+    .unwrap();
+    let missing = tmp.path().join("missing");
+    let options = crate::MacosBuildOptions {
+        release: true,
+        signing_identity: Some("Test".into()),
+        provisioning_profile: Some(missing.clone()),
+        ..Default::default()
+    };
+    let error = |notary| {
+        let release = ReleaseOptions {
+            host_pack: Some(&missing),
+            notary,
+            ..Default::default()
+        };
+        crate::build::build_artifacts(tmp.path(), &options, &release)
+            .unwrap_err()
+            .to_string()
+    };
+    for invalid in [
+        Notary::Profile(" ".into()),
+        Notary::Key {
+            path: " ".into(),
+            id: "ID".into(),
+            issuer: None,
+        },
+        Notary::Key {
+            path: missing.clone(),
+            id: " ".into(),
+            issuer: None,
+        },
+        Notary::Key {
+            path: missing.clone(),
+            id: "ID".into(),
+            issuer: Some("".into()),
+        },
+    ] {
+        let reason = error(Some(invalid));
+        assert!(reason.contains("blank"), "{reason}");
+    }
+    let profile = error(None);
+    let key = error(Some(Notary::Key {
+        path: missing.clone(),
+        id: "private-id".into(),
+        issuer: None,
+    }));
+    assert!(
+        profile.contains("profile file") && key.contains("--notary-key"),
+        "{profile} / {key}"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn mac_profile_pins_the_widget_helper_and_app_to_one_certificate() {
+    use std::{path::Path, process::Command};
+    let root = tempfile::tempdir().unwrap();
+    let app = root.path().join("Notes.app");
+    let contents = app.join("Contents");
+    let profile = root.path().join("Notes.provisionprofile");
+    let plan = root.path().join("plan.plist");
+    let groups = ["group.notes"];
+    let id = "org.example.notes";
+    fs::write(
+        &plan,
+        crate::plist::module_entitlements(&Default::default(), id, false, &groups),
+    )
+    .unwrap();
+    let mut driver = Command::new("/usr/bin/python3");
+    driver
+        .args([
+            "-IB",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../cli/tests/build_ios/development.py"
+            ),
+            "mac",
+        ])
+        .arg(&profile);
+    let options = crate::MacosBuildOptions {
+        release: true,
+        signing_identity: Some("Apple Development: José Test (ABC1234567)".into()),
+        provisioning_profile: Some(profile.clone()),
+        ..Default::default()
+    };
+    let signer =
+        super::super::MacSigner::prepare(&options, id, &plan, &contents, || driver).unwrap();
+    assert_eq!(
+        fs::read(contents.join("embedded.provisionprofile")).unwrap(),
+        fs::read(&profile).unwrap()
+    );
+    let expected = fs::read_to_string(profile.with_extension("sha1")).unwrap();
+    let helper = contents.join("Helpers/speech");
+    let widget = Path::new("widget.plist");
+    let mut calls = Vec::new();
+    let mut record = |cmd: &mut Command, _: &str| {
+        let args: Vec<_> = cmd.get_args().collect();
+        if args[0] == "--force" {
+            assert_eq!(args[1], "--sign");
+            assert_eq!(args[2], expected.as_str());
+            calls.push(Path::new(args.last().unwrap()).to_owned());
+        }
+        Ok(())
+    };
+    signer
+        .sign(
+            &app,
+            id,
+            Some(&helper),
+            Some(&plan),
+            None,
+            &groups,
+            &mut record,
+        )
+        .unwrap();
+    signer
+        .sign(&app, id, None, Some(&plan), Some(widget), &[], &mut record)
+        .unwrap();
+    assert_eq!(
+        calls,
+        [
+            helper,
+            app.clone(),
+            contents.join("PlugIns/ExactWidgets.appex"),
+            app
+        ]
+    );
+}

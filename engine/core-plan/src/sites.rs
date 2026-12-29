@@ -11,10 +11,15 @@ use exact_plan::{
 
 mod buttons;
 mod scroll;
+#[cfg(test)]
+mod tests;
 pub use buttons::*;
 pub use scroll::*;
 
-pub fn node_bindings<'a>(p: &'a Plan, node: &NodesRow) -> impl Iterator<Item = BindingsRow> + 'a {
+pub fn node_bindings<'a>(
+    p: &'a Plan,
+    node: &NodesRow,
+) -> impl DoubleEndedIterator<Item = BindingsRow> + 'a {
     node.bindings.iter().map(|id| p.binding(id))
 }
 
@@ -481,7 +486,8 @@ impl Site {
             #[cfg(exact_native)]
             content_sizing: Self::growing_textarea(p, &node),
             #[cfg(exact_native)]
-            selection_change: node.node_type == NodeType::TextInput as u8
+            selection_change: (node.node_type == NodeType::TextInput as u8
+                || Site::SELECTION && node.node_type == NodeType::Text as u8)
                 && handles(p, &node, EventKind::Selectionchange),
             #[cfg(exact_native)]
             composition_start: cfg!(any(not(exact_core_product), exact_composition))
@@ -511,15 +517,14 @@ impl Site {
         }
     }
 
-    /// Only a compiler default can yield to the native column material.
+    /// A pushed page can have no background binding at all. A named scroll
+    /// yields only a fill the compiler supplied.
     #[cfg(exact_native)]
-    pub fn implicit_background(&self, p: &Plan) -> bool {
-        if (p.route_inspectors.is_empty() && p.route_splits.is_empty())
-            || self.declaration == crate::lists::VIEW
-        {
+    pub fn implicit_background(&self, p: &Plan, page: bool) -> bool {
+        if self.declaration == crate::lists::VIEW {
             return false;
         }
-        let mut found = false;
+        let mut found = page;
         for b in node_bindings(p, &p.node(NodesId(self.declaration))) {
             if b.is_style(StyleId::BackgroundColor) {
                 if b.written {
@@ -598,24 +603,24 @@ pub fn editor_sizing(plan: &Plan, node: &NodesRow, binding: &BindingsRow) -> boo
 }
 
 /// Whether a native host can shrink this text to its box, if it does not wrap.
-pub fn shrinks_one_line(
-    p: &Plan,
+pub fn shrinks_one_line<const SELECT: u32>(
+    mounts: &crate::Mounts<'_, SELECT>,
     id: NodesId,
     fit: &BindingsRow,
     leaf: impl Fn(NodesId) -> bool,
 ) -> bool {
-    never_shrinks(p, fit) || plain_line(p, id, leaf)
+    never_shrinks(mounts.plan, fit) || plain_line(mounts, id, leaf)
 }
 
 /// Whether a host that also shrinks a text that wraps can shrink this one.
 #[cfg(exact_text_fit)]
-pub fn shrinks_lines(
-    p: &Plan,
+pub fn shrinks_lines<const SELECT: u32>(
+    mounts: &crate::Mounts<'_, SELECT>,
     id: NodesId,
     fit: &BindingsRow,
     leaf: impl Fn(NodesId) -> bool,
 ) -> bool {
-    never_shrinks(p, fit) || plain_text(p, id, leaf)
+    never_shrinks(mounts.plan, fit) || plain_text(mounts, id, leaf)
 }
 
 fn never_shrinks(p: &Plan, fit: &BindingsRow) -> bool {
@@ -624,22 +629,33 @@ fn never_shrinks(p: &Plan, fit: &BindingsRow) -> bool {
 }
 
 /// A line of its own that never wraps.
-pub fn plain_line(p: &Plan, id: NodesId, leaf: impl Fn(NodesId) -> bool) -> bool {
+pub fn plain_line<const SELECT: u32>(
+    mounts: &crate::Mounts<'_, SELECT>,
+    id: NodesId,
+    leaf: impl Fn(NodesId) -> bool,
+) -> bool {
+    let p = mounts.plan;
     let node = p.node(id);
     let white_space = styles(p, &node).filter(|(id, _)| *id == StyleId::WhiteSpace);
     white_space.last().is_some_and(|(_, b)| {
         crate::style_selection::unthemed_literal(p, &b)
             .is_some_and(|v| v.as_str() == Some("nowrap"))
-    }) && plain_text(p, id, leaf)
+    }) && plain_text(mounts, id, leaf)
 }
 
 /// A paragraph of its own, whose elements `leaf` accepts. A native control lays out its own text.
-fn plain_text(p: &Plan, id: NodesId, leaf: impl Fn(NodesId) -> bool) -> bool {
+fn plain_text<const SELECT: u32>(
+    mounts: &crate::Mounts<'_, SELECT>,
+    id: NodesId,
+    leaf: impl Fn(NodesId) -> bool,
+) -> bool {
     use NodeType::{Control, Text, TextInput};
+    let p = mounts.plan;
     let node = p.node(id);
-    // The compiler expands a component inside a paragraph, so its text has the paragraph around it.
+    // The root of a shared component has a parent at each call.
     let owned = || {
-        enclosing(p, id).is_some_and(|at| {
+        let around = mounts.ancestors_until(node.parent, node.arm, None, |_, _, _| true);
+        around.into_iter().any(|at| {
             let kind = NodeType::from_wire(p.node(at).node_type);
             matches!(kind, Some(Control | Text | TextInput))
         })
@@ -656,8 +672,8 @@ pub fn cuts_middle(p: &Plan, b: &BindingsRow) -> bool {
     b.is_style(StyleId::TextOverflow) && can_say(p, b, middle)
 }
 
-/// Whether the corner of this binding can follow the box around.
-pub fn follows_box_around(p: &Plan, b: &BindingsRow) -> bool {
+/// Whether a corner can follow the box around it. Share the string search across all corners.
+pub fn follows_box_test(p: &Plan) -> impl Fn(&BindingsRow) -> bool + '_ {
     use StyleId::{
         BorderRadiusBottomLeft, BorderRadiusBottomRight, BorderRadiusTopLeft, BorderRadiusTopRight,
     };
@@ -667,35 +683,45 @@ pub fn follows_box_around(p: &Plan, b: &BindingsRow) -> bool {
         BorderRadiusBottomRight,
         BorderRadiusBottomLeft,
     ];
-    let follows = |word: &str| {
+    let follows = word_test(p, |word| {
         let mut parts = word.split(['(', ',', ')']);
         parts.any(|part| part.trim().eq_ignore_ascii_case("-exact-concentric"))
-    };
-    corners.into_iter().any(|corner| b.is_style(corner)) && can_say(p, b, follows)
+    });
+    move |b| corners.into_iter().any(|corner| b.is_style(corner)) && follows(b)
 }
 
-/// Whether this style can read the display's corner radius.
-pub fn reads_display_corner(p: &Plan, b: &BindingsRow) -> bool {
+/// Whether a style can read the display's corner radius. Keep the test for all the bindings of a
+/// pass: it searches the plan's strings at most once.
+pub fn display_corner_test(p: &Plan) -> impl Fn(&BindingsRow) -> bool + '_ {
     // CSS allows a comment before the name, and its first `-` as an escape.
-    let reads = |word: &str| {
+    let reads = word_test(p, |word| {
         let word = word.to_ascii_lowercase();
         word.contains("env(") && word.contains("exact-display-corner-radius")
-    };
-    b.kind == BindingKind::Style && can_say(p, b, reads)
+    });
+    move |b| b.kind == BindingKind::Style && reads(b)
 }
 
 /// Whether the plan can read the display's corner radius.
 pub fn uses_display_corner(p: &Plan) -> bool {
-    let mut nodes = p.nodes.iter();
-    nodes.any(|node| node_bindings(p, &node).any(|b| reads_display_corner(p, &b)))
+    let reads = display_corner_test(p);
+    p.nodes
+        .iter()
+        .any(|node| node_bindings(p, &node).any(|b| reads(&b)))
 }
 
 /// Whether a resource reads how the screen is turned.
 pub fn reads_orientation(p: &Plan, r: &exact_plan::ResourcesRow) -> bool {
-    p.str(r.source) == "exactViewport"
-        && ["orientationType", "orientationAngle"]
-            .iter()
-            .any(|field| p.field_index(r.ty, field).is_some())
+    reads_viewport(p, r, &["orientationType", "orientationAngle"])
+}
+
+/// Whether a resource reads which pointers the device has.
+pub fn reads_pointers(p: &Plan, r: &exact_plan::ResourcesRow) -> bool {
+    reads_viewport(p, r, &["pointer", "hover", "anyPointer", "anyHover"])
+}
+
+fn reads_viewport(p: &Plan, r: &exact_plan::ResourcesRow, fields: &[&str]) -> bool {
+    let reads = |field: &&str| p.field_index(r.ty, field).is_some();
+    p.str(r.source) == "exactViewport" && fields.iter().any(reads)
 }
 
 /// Whether this binding can put room between lines that keep their height.
@@ -709,18 +735,28 @@ pub fn gaps_lines(p: &Plan, b: &BindingsRow) -> bool {
 
 /// Whether the binding can have such a word. An open value counts when the plan holds one.
 fn can_say(p: &Plan, b: &BindingsRow, such: impl Fn(&str) -> bool) -> bool {
-    let mut known = false;
-    let closed = crate::binding_closed_values(p, b, |value| {
-        known |= value.as_str().is_some_and(&such);
-        Some(())
-    });
-    known || closed.is_none() && p.strings.iter().any(such)
+    word_test(p, such)(b)
+}
+
+/// `can_say` for many bindings, with one search of the plan's strings for all of them.
+fn word_test<'a>(
+    p: &'a Plan,
+    such: impl Fn(&str) -> bool + 'a,
+) -> impl Fn(&BindingsRow) -> bool + 'a {
+    let in_pool = core::cell::OnceCell::new();
+    move |b| {
+        let mut known = false;
+        let closed = crate::binding_closed_values(p, b, |value| {
+            known |= value.as_str().is_some_and(&such);
+            Some(())
+        });
+        known || closed.is_none() && *in_pool.get_or_init(|| p.strings.iter().any(&such))
+    }
 }
 
 pub(super) fn literal_prop(p: &Plan, node: &NodesRow, prop: PropId) -> Option<StrId> {
     node_bindings(p, node)
-        .filter(|b| b.is_prop(prop))
-        .last()
+        .rfind(|b| b.is_prop(prop))
         .and_then(|b| crate::direct(&p.code_at(b.expr), Opcode::Str))
         .map(StrId)
 }
@@ -877,7 +913,16 @@ pub(super) fn form_control(p: &Plan, n: &NodesRow) -> Option<LayoutKind> {
     })
 }
 
-fn color_input(p: &Plan, n: &NodesRow) -> bool {
+/// The box of a control. Only a date input for one day shows the button that the host measures.
+pub(super) fn control_box(p: &Plan, n: &NodesRow) -> Option<LayoutKind> {
+    let kind = form_control(p, n)?;
+    let days = cfg!(exact_date_metrics)
+        && kind == LayoutKind::Date
+        && node_bindings(p, n).any(|b| b.is_prop(PropId::Multiple));
+    Some(if days { LayoutKind::Dates } else { kind })
+}
+
+pub(super) fn color_input(p: &Plan, n: &NodesRow) -> bool {
     n.node_type == NodeType::TextInput as u8 && literal_text(p, n, PropId::Type) == Some("color")
 }
 
@@ -1108,6 +1153,17 @@ pub fn scroll_drags(p: &Plan) -> bool {
         .any(|h| matches!(h.event, Scrolldragstart | Scrolldragend))
 }
 
+/// The `markup` of a field that shows Markdown, now or once a bound mode turns it on.
+pub fn markdown_field(p: &Plan, node: &NodesRow) -> Option<exact_plan::BindingsId> {
+    if node.node_type != NodeType::TextInput as u8 {
+        return None;
+    }
+    node.bindings.iter().find(|&id| {
+        let b = p.binding(id);
+        b.is_prop(PropId::Markup) && b.direct_text(p) != Some("none")
+    })
+}
+
 /// Whether an element hears its selection change.
 pub fn selection_events(p: &Plan) -> bool {
     p.handlers
@@ -1157,12 +1213,20 @@ pub fn pinches(p: &Plan) -> bool {
 /// Whether an `aria-keyshortcuts` can hold a string that `names` accepts. A computed one can be
 /// any string of the plan.
 pub fn names_shortcut(p: &Plan, names: impl Fn(&str) -> bool) -> bool {
-    (p.bindings.iter())
+    for b in p
+        .bindings
+        .iter()
         .filter(|b| b.is_prop(PropId::AccessibilityKeyShortcuts))
-        .any(|b| match crate::native_tables::literal_string(p, b.expr) {
-            Some(keys) => names(keys),
-            None => p.strings.iter().any(&names),
-        })
+    {
+        let Some(keys) = crate::native_tables::literal_string(p, b.expr) else {
+            // The pool also contains every literal shortcut, so this search is final.
+            return p.strings.iter().any(names);
+        };
+        if names(keys) {
+            return true;
+        }
+    }
+    false
 }
 
 /// The canvases and boxes that take keys: each has `tabindex` and hears one of these events.
@@ -1251,7 +1315,7 @@ pub(super) fn selected_layout_kind<const LISTS: bool, const ROWS: u32>(
         Some(NodeType::Control) => button(p, n)
             .then_some(LayoutKind::Button)
             .or_else(|| progress(p, n))
-            .or_else(|| form_control(p, n)),
+            .or_else(|| control_box(p, n)),
         Some(NodeType::Pressable) => button_box(p, n).then_some(LayoutKind::ButtonBox),
         Some(NodeType::View) => view_kind(p, n),
         Some(NodeType::TextInput) => form_control(p, n),

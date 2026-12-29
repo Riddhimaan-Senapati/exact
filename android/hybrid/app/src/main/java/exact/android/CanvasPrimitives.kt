@@ -110,12 +110,17 @@ internal fun ExactCanvasView.drawPicture(canvas: Canvas, picture: Bitmap, node: 
     primitives.drawFittedBitmap(canvas, picture, node, w, h, rounded)
 }
 
-/** The picture is requested at the size of the layout, so it is the same one wherever its box lies between the pixels. */
-internal fun ExactCanvasView.imageBitmap(node: SceneNode): Bitmap? {
+/**
+ * The picture is requested at the size of the layout, so it is the same one wherever its box lies between the pixels.
+ * One that is not for the host to draw is null once the uniform renderer has it.
+ */
+internal fun ExactCanvasView.imageBitmap(node: SceneNode, draws: Boolean = true): Bitmap? {
     val requestW = (scene.keyboardMotion.imageWidth(node) ?: node.width) * density
     val requestH = (scene.keyboardMotion.imageHeight(node) ?: node.height) * density
     val fit = if (IMAGE_BLUR) scene.imageFit(node, density) else node.objectFit
-    val ready = scene.pictureFor(node, requestW, requestH) { w, h -> images.getOrFetch(node.imageUrl, w, h, fit) }
+    val ready = scene.pictureFor(node, requestW, requestH) { w, h ->
+        if (UNIFORM && !draws) images.getUnlessGiven(node.imageUrl, w, h, fit) else images.getOrFetch(node.imageUrl, w, h, fit)
+    }
     val sharp = if (SHARED_ELEMENTS) scene.shared.picture(node, ready) else ready
     return if (IMAGE_BLUR) scene.shownImage(node, sharp) else sharp
 }
@@ -401,7 +406,7 @@ internal class CanvasPrimitives(
                 val y = if (placement == 3) topY + size + spacing else topY
                 val x = alignedX(textWidth)
                 val baseline = y - paint.ascent()
-                canvas.drawInkedLine(face, x, baseline, textWidth, paint) { canvas.drawText(label, x, baseline, paint) }
+                canvas.drawInkedLine(face, x, baseline, textWidth, paint, density) { canvas.drawText(label, x, baseline, paint) }
             }
             if (symbol != null) {
                 val y = if (placement == 3) topY else topY + textHeight + spacing
@@ -425,7 +430,7 @@ internal class CanvasPrimitives(
             if (label.isNotEmpty()) {
                 val x = if (leading) left + size + spacing else left
                 val baseline = midY - (paint.ascent() + paint.descent()) / 2f
-                canvas.drawInkedLine(face, x, baseline, textWidth, paint) { canvas.drawText(label, x, baseline, paint) }
+                canvas.drawInkedLine(face, x, baseline, textWidth, paint, density) { canvas.drawText(label, x, baseline, paint) }
             }
             if (symbol != null) {
                 val x = if (leading) left else left + textWidth + spacing
@@ -756,7 +761,7 @@ internal class CanvasPrimitives(
                 val left = lineLeft(node, wPx)
                 val baseline = leading(node, drawPaint) - drawPaint.ascent()
                 scene.drawInk(node, canvas, drawPaint, density) {
-                    canvas.drawInkedLine(node, left, baseline, node.singleLineWidthPx, drawPaint) {
+                    canvas.drawInkedLine(node, left, baseline, node.singleLineWidthPx, drawPaint, density) {
                         canvas.drawText(node.text, left, baseline, drawPaint)
                     }
                 }
@@ -820,7 +825,7 @@ internal class CanvasPrimitives(
         }
         val source = content()
         val plain = if (source is String) node.layoutText(source) else source
-        val text = node.inked(plain)
+        val text = node.inked(plain, density)
         if (INLINE_CONTROLS) drawPaint.density = density
         // Without an ellipsis, setMaxLines still wraps. Give nowrap text its natural width and clip the ink.
         val lineWidth = if (node.cutsLine) {

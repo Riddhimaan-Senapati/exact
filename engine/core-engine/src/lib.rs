@@ -34,6 +34,8 @@ pub mod sounds;
 #[cfg(not(exact_core_no_std))]
 pub use data::stream;
 pub use data::Capability;
+#[cfg(feature = "clipboard-order")]
+pub use data::ClipboardWrite;
 pub use exact_core_plan::Picture;
 
 /// The source declared by the live owner of a one-shot HTTP capability.
@@ -115,6 +117,8 @@ pub use host_commands::{
     scroll_delta, EditorCommand, HostCommand, RangeMode, ReplacementSelection, RevealPosition,
     ShareRequest, TextRange, TextReplacement, NO_DOCUMENT_SCROLLER,
 };
+#[cfg(any(exact_geometry_observers, feature = "intersections"))]
+mod content_box;
 #[cfg(exact_live_reads)]
 mod feeds;
 mod input;
@@ -137,6 +141,16 @@ mod native;
 pub mod orientation;
 #[cfg(not(exact_core_no_std))]
 mod origin_hooks;
+#[cfg(all(
+    not(exact_core_no_std),
+    any(exact_point_reads, not(exact_core_product))
+))]
+mod point_reads;
+#[cfg(all(
+    not(exact_core_no_std),
+    any(exact_point_reads, not(exact_core_product))
+))]
+pub use state::ShownLayer;
 mod publication;
 mod publish;
 #[cfg(all(
@@ -182,6 +196,7 @@ pub use reorder::{ListAnchor, ListDestination, ReorderPart};
     exact_orientationlock,
     exact_wakelock,
     exact_window_requests,
+    exact_point_reads,
     feature = "development"
 ))]
 mod screen;
@@ -266,6 +281,15 @@ const QUEUE_BOUND: usize = 16;
 type Scene = Producer;
 #[cfg(not(exact_native))]
 type Scene = publisher::Publisher;
+
+/// A fixed product carries the paragraph mode only with its vertical presenter.
+pub const fn vertical_text_bit(mode: u8) -> u32 {
+    if cfg!(exact_vertical_text) {
+        (mode as u32) << 2
+    } else {
+        0
+    }
+}
 
 /// Whether a product's plan, by its links, can create, remove or move nodes after boot or
 /// change its route: the engine's `EDITS` selection.
@@ -850,6 +874,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         }
         #[cfg(exact_core_no_std)]
         {
+            exact_engine_api::retire_waiting_edit(&mut self.queue, &event, |held| &held.event);
             if self.queue.len() == QUEUE_BOUND {
                 return Verdict::QueueFull;
             }
@@ -906,6 +931,12 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         store: alloc::sync::Arc<dyn exact_core_plan::RootSettings>,
     ) {
         self.admitted.set_root_settings(store);
+    }
+
+    /// The host chooses the subtitle style before opening its first window.
+    #[cfg(all(target_os = "ios", exact_button_subtitles))]
+    pub fn set_small_subtitle_scaling(&mut self, scales: bool) {
+        self.host.measure.scales = scales;
     }
 
     /// Install the platform's fitted switch frame before the first open.
@@ -1052,12 +1083,22 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         url: &str,
         kept_seed: Option<&exact_core_plan::kept::KeptImage>,
     ) -> Result<String, Refusal> {
+        #[cfg(any(not(exact_core_product), exact_restart_session))]
+        if self.retired {
+            return Err(Refusal {
+                reason: Reason::Table,
+                detail: "session retired".into(),
+                fix: "open the route in a fresh session",
+            });
+        }
         // Boot refuses a router the product does not link (`ROUTES` false), so such a
         // product opens no route and links no route code.
         let routed = ROUTES && self.plan.router.is_some();
         let canonical = match (routed, url) {
-            (true, _) => exact_core_route::canonical_url(&self.plan, Some(url))?,
+            (true, _) => exact_core_route::entry_url(&self.plan, url)?,
             (false, "/") => url.into(),
+            // Without routes, every web address opens the app's one page.
+            (false, _) if exact_location::is_web_url(url) => "/".into(),
             _ => {
                 return Err(Refusal {
                     reason: Reason::UnknownRoute,

@@ -156,26 +156,24 @@ impl GridFrame {
         }
     }
 
-    /// Whether an item's rows can be lower than what is in them: they have a fixed maximum, or the
-    /// grid has one.
-    fn may_limit_rows_of(&self, item: Item) -> bool {
-        let geometry = self.geometry.as_ref().unwrap();
-        self.known_area_height(item).is_some() || geometry.has_maximum_height()
+    /// Whether an item can be lower than what is in it: its rows or the grid have a maximum, or it
+    /// takes a part of its rows. With a ratio it counts as lower wherever its rows give its height.
+    fn can_be_low(&self, ctx: &StepContext<'_>, item: Item) -> bool {
+        let (style, calc) = (ctx.tree.style(item.node), ctx.tree.calc_table());
+        self.known_area_height(item).is_some()
+            || self.geometry.as_ref().unwrap().has_maximum_height()
+            || block_reads_percentage(style, calc)
+            || style.aspect_ratio.is_some()
+                && block_reads_row(ctx.tree.style(ctx.node), style, calc)
     }
 
-    /// When the height that a question for an item's width takes from its rows became known. A
-    /// column that wraps asks for its content's widths in its own height, whenever that is known.
-    fn height_known(&self, ctx: &StepContext<'_>, item: Item) -> HeightKnown {
-        let asked = match &self.kind {
-            QuestionKind::Intrinsic(input) => input.height_known,
-            _ => HeightKnown::First,
-        };
-        let limited =
-            asked == HeightKnown::Limited || self.geometry.as_ref().unwrap().has_maximum_height();
-        if self.known_area_height(item).is_some() || wraps_columns(ctx.tree.style(item.node)) {
+    /// When the height that a question for an item's width takes from its rows became known.
+    pub(super) fn height_known(&self, item: Item) -> HeightKnown {
+        if matches!(&self.kind, QuestionKind::Intrinsic(i) if i.height_known == HeightKnown::Probed)
+        {
+            HeightKnown::Probed
+        } else if self.known_area_height(item).is_some() {
             HeightKnown::First
-        } else if limited {
-            HeightKnown::Limited
         } else {
             HeightKnown::Late
         }
@@ -216,7 +214,7 @@ impl GridFrame {
         let waits_for_rows = reads_height
             && !self.stacks_items()
             && (child.leaf_sizing.is_replaced()
-                || holds_row_dependent(ctx, item, self.may_limit_rows_of(item)));
+                || holds_row_dependent(ctx, item, || self.can_be_low(ctx, item)));
         let (block_basis, definite_block) = if !waits_for_rows {
             (
                 self.known_area_height(item)
@@ -241,12 +239,24 @@ impl GridFrame {
             } else {
                 rows.fixed_maximum(&self.range(item, 1))
             };
-            (basis, fixed)
+            // The height that a ratio reads is as definite for what is in the item.
+            let block = if row_dependent && fixed.is_none() {
+                let edges = box_edges(child, area.space.padding_basis(), calc)?;
+                area.ratio_block_sizes(child, edges[1], 1, calc)?.0
+            } else {
+                fixed
+            };
+            (basis, block)
         } else {
             (None, None)
         };
         let in_row = |height: LayoutUnit| {
             other.map_or(height, |(_, more)| (height + more).max(LayoutUnit::ZERO))
+        };
+        // The other row only tells whether the item reads its row at all.
+        let height_known = match other {
+            Some(_) => HeightKnown::Probed,
+            None => self.height_known(item),
         };
         let kind = QuestionKind::Intrinsic(IntrinsicInput {
             writing: child.writing,
@@ -257,7 +267,7 @@ impl GridFrame {
             ignore_preferred_inline_size: content_only,
             ignore_inline_bounds: content_only,
             max_content_only,
-            ..IntrinsicInput::new(self.height_known(ctx, item))
+            ..IntrinsicInput::new(height_known)
         });
         let probe = other.map_or(ContributionProbe::Column, |(sizes, more)| {
             ContributionProbe::OtherRow(sizes, more)
@@ -271,7 +281,7 @@ impl GridFrame {
     fn reads_max_content_alone(&self, ctx: &StepContext<'_>, item: Item) -> bool {
         let (style, child) = (ctx.tree.style(ctx.node), ctx.tree.style(item.node));
         let columns = self.axes[0].as_ref().unwrap();
-        columns.grows_from_length(&self.sizing_range(item, 0))
+        columns.ends_at_max_content(&self.sizing_range(item, 0))
             && child.reads_max_content_alone()
             && child.writing.mode.is_vertical() == style.writing.mode.is_vertical()
             && !matches!(
@@ -530,8 +540,11 @@ impl GridFrame {
         };
         let replaced = style.leaf_sizing.is_replaced();
         let reads_row = replaced && block_reads_row(ctx.tree.style(ctx.node), style, calc);
+        let limited = self.geometry.as_ref().unwrap().has_maximum_height();
         if reviews {
-            let input = self.inline_contributions[self.index].1.input;
+            let InlineContribution {
+                input, uses_row, ..
+            } = self.inline_contributions[self.index].1;
             if let (ColumnInput::Orthogonal(initial, prior), Some(inline)) =
                 (input, orthogonal_inline)
             {
@@ -542,9 +555,12 @@ impl GridFrame {
             let asks = !orthogonal
                 && !replaced
                 && (preferred.is_none() || style.has_intrinsic_bounds(0))
-                && ctx.tree.hints(item.node).intrinsic_depends_on_block != 0
                 && block_reads_row(ctx.tree.style(ctx.node), style, calc);
-            let stretches = orthogonal || replaced || asks && wraps_columns(style);
+            let uses_row =
+                asks && uses_row.unwrap_or_else(|| always_uses_row(ctx.tree, item.node, limited));
+            let asks =
+                uses_row || asks && ctx.tree.hints(item.node).intrinsic_depends_on_block != 0;
+            let stretches = orthogonal || replaced || uses_row;
             let reads = orthogonal || !replaced || reads_row;
             self.revise_column(item, contribution, reads, stretches);
             if asks && self.column_uses_content(item) && self.may_shrink_rows_of(item) {
@@ -560,6 +576,11 @@ impl GridFrame {
                 self.inline_contributions =
                     Vec::with_capacity(self.placement.as_ref().unwrap().items.len());
             }
+            let mut uses_row = None;
+            let mut holds_user = || {
+                let uses = always_uses_row(ctx.tree, item.node, true);
+                *uses_row.insert(uses)
+            };
             let input = if orthogonal {
                 self.column_review = Some(ColumnReview::RowArea);
                 orthogonal_inline
@@ -574,7 +595,8 @@ impl GridFrame {
                 self.column_review.get_or_insert(ColumnReview::ReplacedOnly);
                 ColumnInput::Remeasure
             } else if !self.stacks_items()
-                && holds_row_dependent(ctx, item, self.may_limit_rows_of(item))
+                && (holds_row_dependent(ctx, item, || self.can_be_low(ctx, item))
+                    || limited && !replaced && holds_user())
             {
                 self.column_review = Some(ColumnReview::RowArea);
                 ColumnInput::Remeasure
@@ -590,6 +612,7 @@ impl GridFrame {
                     input,
                     initial: contribution,
                     revised: None,
+                    uses_row,
                 },
             ));
         }

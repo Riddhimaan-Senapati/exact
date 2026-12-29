@@ -299,10 +299,7 @@ pub(crate) fn bundle_module(
     let app_hash = crate::route_window::app_id_hash(plan, app_id);
     let shadow_sheet = shadow_css(root_css);
     let light_sheet = light_scope_css(&app_hash, root_css);
-    let markup_len = page
-        .html
-        .len()
-        .saturating_sub(page.shape_data.len() + page.activation.len());
+    let markup_len = page.html.len().saturating_sub(page.shape_data.len());
     let markup = &page.html[..markup_len];
     let initial_html_json = serde_json::to_string(markup).unwrap_or_else(|_| "\"\"".into());
     let shadow_css_json = serde_json::to_string(&shadow_sheet).unwrap_or_else(|_| "\"\"".into());
@@ -315,6 +312,9 @@ pub(crate) fn bundle_module(
     }
     let [page_port, page_bar] = crate::page_scroll::embed_scripts(plan);
     raw_body.to_mut().push_str(&page_bar);
+    if let Some(press) = crate::press_keys::held(plan, true) {
+        raw_body.to_mut().insert_str(0, &press);
+    }
     let mut sanitized_body = sanitize_embed_body(&raw_body, &page.shape_data, embed.history)?;
     // A mount that refuses its first address still holds listeners, and the hash of the window.
     let address = match embed.history {

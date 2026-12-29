@@ -29,8 +29,8 @@ pub enum Declaration {
     Transition(crate::presentation::CssList),
     KeyframeAnims(crate::paint::AnimList),
     /// The text of a box's `transform` list.
-    #[cfg(not(exact_core_product))]
-    TransformList(alloc::sync::Arc<str>),
+    #[cfg(any(not(exact_core_product), exact_box_transforms))]
+    TransformList(alloc::sync::Arc<crate::paint::BoxList>),
     Timeline(crate::paint::Timeline),
     Paint(crate::paint::PaintOp),
     PlaceholderColour([u32; 2]),
@@ -370,6 +370,7 @@ pub fn open_style_supported(p: P) -> bool {
                 | P::HYPHENS
                 | P::TEXT_WRAP_STYLE
                 | P::WRITING_MODE
+                | P::CONTENT_TRANSITION
                 | P::TEXT_BOX_TRIM
                 | P::TEXT_BOX_EDGE
         )
@@ -959,7 +960,8 @@ fn parse_scalar(
             return None;
         }
         let percent = parse_css_number_open(number)?;
-        let signed = property.margin_side().is_some() || property.offset();
+        let signed =
+            property.margin_side().is_some() || property.offset() || property.underline_offset();
         if percent < 0. && !signed {
             return None;
         }

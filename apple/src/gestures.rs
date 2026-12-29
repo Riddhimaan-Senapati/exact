@@ -186,7 +186,11 @@ impl AppleGestureSession {
         if self.height_nodes.is_empty() && self.height_nodes.capacity() > 8 {
             self.height_nodes = Vec::new();
         }
-        self.pending_commits.retain(|commit| commit.node != node);
+        // UIKit may already have cancelled the owning touch before removing its bridge.
+        self.pending_commits.retain(|commit| {
+            commit.node != node
+                || matches!(&commit.kind, GestureCommitKind::Pinch(p) if p.parts().1)
+        });
         self.pending_haptics.retain(|cue| cue.node != node);
         self.record_events(evs);
     }
@@ -296,12 +300,13 @@ pub unsafe extern "C" fn exact_gesture_set_still(raw: *mut c_void, still: bool) 
 pub struct GestureRegistration {
     primary: u32,
     photo: bool,
+    pinch: bool,
     press_only: bool,
     handoff: bool,
     minimum: f64,
 }
 
-/// Registers a gesture declaration, returning a zero primary id on failure.
+/// The first non-pinch clause arbitrates scrolling. A pinch alone or a failed registration has no primary id.
 ///
 /// # Safety
 /// `raw` must be a live handle and `dsl_ptr` valid for `dsl_len` bytes.
@@ -316,12 +321,23 @@ pub unsafe extern "C" fn exact_gesture_register_dsl(
     let_or_return!(Ok(dsl) = crate::read(dsl_ptr, dsl_len) => Default::default());
     let_or_return!(Ok((ids, parsed)) = session.register_with_clauses(node, dsl) => Default::default());
     let bounds = session.runtime.handoff_detent_bounds(node);
+    let is_pinch = |clause: &exact_motion::gesture::GestureClause| {
+        matches!(
+            clause,
+            exact_motion::gesture::GestureClause::Recognizer {
+                spec: exact_motion::gesture::GestureSpec::Pinch { .. },
+                ..
+            }
+        )
+    };
+    let primary = parsed.clauses.iter().position(|clause| !is_pinch(clause));
     GestureRegistration {
-        primary: ids
-            .first()
+        primary: primary
+            .and_then(|index| ids.get(index))
             .and_then(|id| session.runtime.primary_gesture_id(*id))
             .map_or(0, |id| id.0),
         photo: parsed.has_photo_transform(),
+        pinch: parsed.clauses.iter().any(is_pinch),
         press_only: parsed.press_only(),
         handoff: bounds.is_some(),
         minimum: bounds.map_or(0.0, |(minimum, _)| minimum),
@@ -547,7 +563,7 @@ pub type ExactGestureCommitEmit = extern "C" fn(
     payload_len: usize,
 );
 
-/// Callback signature for sibling reorder offset sampling (`row_node`, `dy`).
+pub type ExactReorderShiftEmit = extern "C" fn(*mut c_void, u64, f64, f64);
 pub type ExactReorderOffsetEmit = extern "C" fn(ctx: *mut c_void, row_node: u64, dy: f64);
 
 /// Callback signature for VoiceOver cross-list move targets (`list_node`, `list_id_utf8`).
@@ -597,7 +613,9 @@ pub unsafe extern "C" fn exact_gesture_take_commits(
     emitted
 }
 
-/// Callback queried once per reorderable list to fill `[vp_x, vp_y, vp_w, vp_h, scroll_y, max_scroll_y, content_extent, document_x, top_clip]`.
+/// Query each mounted tile for its root-space box in the first four entries.
+/// Query each reorderable list to fill `[vp_x, vp_y, vp_w, vp_h, scroll_y, max_scroll_y, content_extent, document_x, top_clip]`.
+/// A grid below the top of its scrolling page has a negative top_clip.
 pub type ExactReorderListQuery =
     extern "C" fn(ctx: *mut c_void, list_node: u32, out9: *mut f64) -> bool;
 
@@ -613,7 +631,6 @@ fn reorder_viewport(
         || g[3] <= 0.
         || g[5] < 0.
         || g[6] < 0.
-        || g[8] < 0.
     {
         return None;
     }
@@ -691,7 +708,7 @@ pub unsafe extern "C" fn exact_gesture_reorder_sync_snapshot(
                 handle_node: u64::from(row.node),
                 row_node: u64::from(row.row_node),
                 list_node: u64::from(row.parent_list),
-                disabled: row.flags != 0,
+                disabled: row.flags & 1 != 0,
             }),
             _ => {}
         }
@@ -709,14 +726,32 @@ pub unsafe extern "C" fn exact_gesture_reorder_sync_snapshot(
     // A visitor can present a row before its list. Only mounted rows occupy slots.
     let lists = lists
         .into_iter()
-        .map(|(row, mut list_id)| {
+        .filter_map(|(row, mut list_id)| {
             let port = reorder_viewport(query_list, ctx, row.node).unwrap_or_default();
             let split = row.id_len as usize;
             let group = (split < list_id.len() && list_id.is_char_boundary(split))
                 .then(|| list_id.split_off(split));
             let mut rows = slots.remove(&row.node).unwrap_or_default();
             rows.sort_unstable_by_key(|s| s.logical_index);
-            ReorderListDesc {
+            #[cfg(any(not(exact_core_product), exact_tile_reorder))]
+            let tiles = {
+                let mut tiles = Vec::new();
+                if row.flags & 4 != 0 {
+                    if rows.len() != row.index as usize {
+                        return None;
+                    }
+                    for slot in &mut rows {
+                        let rect = reorder_viewport(query_list, ctx, slot.row_node as u32)?;
+                        slot.y = rect.origin[1] - port.origin[1] + port.top_clip + port.offset;
+                        slot.height = rect.size[1];
+                        tiles.push([rect.origin[0] - port.document_x, rect.size[0]]);
+                    }
+                }
+                tiles
+            };
+            Some(ReorderListDesc {
+                #[cfg(any(not(exact_core_product), exact_tile_reorder))]
+                tiles,
                 list_node: u64::from(row.node),
                 list_id,
                 group,
@@ -732,7 +767,7 @@ pub unsafe extern "C" fn exact_gesture_reorder_sync_snapshot(
                 slots: rows,
                 several: row.flags & 2 != 0,
                 ..Default::default()
-            }
+            })
         })
         .collect();
     if let Some(emit) = emit_handle {
@@ -772,9 +807,11 @@ pub unsafe extern "C" fn exact_gesture_reorder_step_pointer(
     row: Option<ExactReorderListQuery>,
 ) -> u32 {
     let session = gesture_session!(mut raw);
-    let_or_return!(Some((phase, hit)) = pointer_input(phase, hit_ptr, hit_len) => 0);
+    // Phase 5 is a reorder release with Option held on a copy-enabled grip.
+    let copy = phase == 5;
+    let_or_return!(Some((phase, hit)) = pointer_input(if copy { 2 } else { phase }, hit_ptr, hit_len) => 0);
     let slop = PlatformFeel::ios().slop;
-    let (claimed, evs) = session.runtime.reorder_mut().step_pointer_root(
+    let (claimed, evs) = session.runtime.reorder_mut().step_pointer_with_copy(
         pointer_id,
         phase,
         root_x,
@@ -783,6 +820,7 @@ pub unsafe extern "C" fn exact_gesture_reorder_step_pointer(
         hit,
         slop,
         &mut session.engine,
+        copy,
     );
     session.record_events(evs);
     if let (PointerPhase::Down, Some(read)) = (phase, row) {
@@ -908,7 +946,7 @@ pub unsafe extern "C" fn exact_gesture_reorder_lifted(
     true
 }
 
-/// Emits additive vertical displacement `dy` for every active reorder sibling row via `emit`;
+/// Emits additive displacement `dx, dy` for every active reorder sibling row via `emit`;
 /// returns `true` while any reorder animation or drag remains active.
 ///
 /// # Safety
@@ -918,7 +956,7 @@ pub unsafe extern "C" fn exact_gesture_reorder_sibling_offsets(
     raw: *mut c_void,
     now_s: f64,
     ctx: *mut c_void,
-    emit: Option<ExactReorderOffsetEmit>,
+    emit: Option<ExactReorderShiftEmit>,
 ) -> bool {
     let session = gesture_session!(mut raw);
     let t = now_s.max(session.engine.now());
@@ -927,11 +965,11 @@ pub unsafe extern "C" fn exact_gesture_reorder_sibling_offsets(
     let rows = session.runtime.reorder().active_sibling_nodes();
     if let Some(emit) = emit {
         for row in &rows {
-            let dy = session
+            let [dx, dy] = session
                 .runtime
                 .reorder()
-                .sibling_offset(*row, &session.engine);
-            emit(ctx, *row, dy);
+                .sibling_shift(*row, &session.engine);
+            emit(ctx, *row, dx, dy);
         }
     }
     session.runtime.reorder().is_active() || session.engine.settle_time().is_some()
@@ -1097,6 +1135,21 @@ pub unsafe extern "C" fn exact_gesture_observe_style(
     };
     let session = &mut *raw.cast::<AppleGestureSession>();
     session.observe_authored(node, prop, Value::new(x, y), now_s)
+}
+
+/// Whether this channel still has a curve or a finger holding it after the last sample.
+///
+/// # Safety
+/// `raw` must be a live gesture session.
+#[cfg(exact_motion_results)]
+#[no_mangle]
+pub unsafe extern "C" fn exact_gesture_style_active(
+    raw: *mut c_void,
+    node: u64,
+    channel: u32,
+) -> bool {
+    let session = &*raw.cast::<AppleGestureSession>();
+    session.engine.is_active(node, CHANNELS[channel as usize])
 }
 
 /// Finish just the authored channel that changed during this update.
