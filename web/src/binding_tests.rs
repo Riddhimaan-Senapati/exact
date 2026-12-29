@@ -75,12 +75,12 @@ component App:
         .iter()
         .position(|node| node.node_type == exact_kernel_style::NodeType::Text as u8)
         .unwrap();
-    assert_eq!(
-        row_plan(&plan, label, &Scope::default(), false)
-            .unwrap()
-            .deps,
-        ["s0"]
-    );
+    let text = |scope: &Scope| row_plan(&plan, label, scope).unwrap().deps;
+    assert_eq!(text(&Scope::default()), ["s0"]);
+    // Inside a row that compares only the label, the text needs no entry of its own.
+    let mut row = Scope::default();
+    row.enclosing_kept = Some("[s0?.[0]]".into());
+    assert_eq!(text(&row), ["s0?.[0]"]);
 }
 
 #[test]

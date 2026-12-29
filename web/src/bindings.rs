@@ -608,9 +608,7 @@ fn version_inputs(
                         let field = ops
                             .peek()
                             .filter(|i| {
-                                kind != Version::Text
-                                    && i.op == Opcode::Field
-                                    && plan.slots[id as usize].owner.is_none()
+                                i.op == Opcode::Field && plan.slots[id as usize].owner.is_none()
                             })
                             .map(|i| i.args[0]);
                         let first = slots.entry(index).or_insert(field);
@@ -630,13 +628,24 @@ fn version_inputs(
     }
     values.extend(slots.into_iter().map(|(index, field)| {
         let slot = format!("s{index}");
-        // The covered comparison uses the tail of the visible inputs.
-        // Reuse the record if the visible view already compares it.
-        match field {
-            Some(key) if !matches!(kind, Version::Membership(view) if view.contains(&slot)) => {
-                format!("{slot}?.[{key}]")
-            }
-            _ => slot,
+        let Some(key) = field else { return slot };
+        let narrow = format!("{slot}?.[{key}]");
+        let record = match kind {
+            // The covered comparison uses the tail of the visible inputs.
+            // Reuse the record if the visible view already compares it.
+            Version::Membership(view) => view.contains(&slot),
+            // A text shares its parent's check, of the record or of this field.
+            // Another comparison would give it a cache entry of its own.
+            Version::Text => !scope
+                .enclosing_kept
+                .as_deref()
+                .is_some_and(|parent| parent.contains(&narrow)),
+            Version::Full | Version::Resource => false,
+        };
+        if record {
+            slot
+        } else {
+            narrow
         }
     }));
     if !scope.flat && kind != Version::Resource {
@@ -663,8 +672,6 @@ fn visit_inputs(
     scope: &Scope,
     all: Vec<Code>,
 ) -> Result<VersionInputs, String> {
-    // Text leaves can share their parent's check. A narrower comparison
-    // would give each sibling its own cache entry.
     let version = if plan.node(node).node_type == exact_kernel_style::NodeType::Text as u8 {
         Version::Text
     } else {
