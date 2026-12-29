@@ -48,9 +48,9 @@ check(0,1);
 let builds=0,entry;
 const row={toString(){builds++;return 'row'}};
 for(let i=0;i<2;i++)scopeCapture('child'+i,()=>{
-  const ref=scopeUse('b',row,entry);
+  const ref=scopeUse(entry,'b|',row);
   entry={ref};
-  scopeUse('b',row,entry);
+  scopeUse(entry,'b|',row);
   routeLocal(0,'[[0,1]]');
   routeLocal(0,'[[0,1]]');
 });

@@ -28,15 +28,16 @@ function instrument(html) {
     const edits = [];
     const insert = (at, text) => edits.push([at, at, text]);
     const body = name => exactlyOne(nodes.filter(n => n.type === 'FunctionDeclaration' && n.id?.name === name),name).body;
-    const declaration = (items,name) => exactlyOne(items.filter(n => n.type === 'VariableDeclaration'
-      && n.declarations.some(d => d.id.name === name)), name + ' declaration');
+    const declaration = (items,name) => exactlyOne(items.filter(n =>
+      n.type === 'VariableDeclaration' && n.declarations.some(d =>
+        d.id.name === name || d.id.properties?.some(p => p.value?.name === name))), name + ' declaration');
     insert(root.end,`r.startReplyWork=()=>r.replyWork=${init};`);
     const turn = body('turn');
     insert(turn.start+1,`${count('turns')}const replyStarted=performance.now();try{`);
     insert(turn.end-1,'}finally{if(r.replyWork)r.replyWork.ms+=performance.now()-replyStarted;}');
     const kept = body('kept');
     insert(kept.start+1,count('reads'));
-    insert(declaration(kept.body,'captured').start,count('descriptors'));
+    insert(declaration(kept.body,'scope').start,count('descriptors'));
     const write = exactlyOne(kept.body.filter(n => n.type === 'ExpressionStatement' && n.expression.type === 'CallExpression'
       && n.expression.callee.object?.name === 'bindingCache' && n.expression.callee.property?.name === 'set'),'kept write');
     insert(write.start,count('writes'));
