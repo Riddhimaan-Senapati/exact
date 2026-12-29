@@ -374,6 +374,11 @@ impl Columns {
     ) -> Result<Option<U>, LayoutRefusal> {
         let style = ctx.tree.style(ctx.node);
         self.row_block = None;
+        let overflow = balance::RowOverflow {
+            visible: style.column_style().fill == ColumnFill::Auto
+                && self.metrics.inner(1).is_none(),
+            positioned: self.segments.len() == 1,
+        };
         let end = content
             .children
             .iter()
@@ -382,26 +387,9 @@ impl Columns {
             .filter_map(|(_, c)| {
                 let f = ctx.arena.borrow(c.fragment);
                 let child_style = ctx.tree.style(f.node);
-                let mut height = f.size.height;
-                if style.column_style().fill == ColumnFill::Auto && self.metrics.inner(1).is_none()
-                {
-                    let visible = f.overflow_for_parent(child_style);
-                    height = height.max(visible.y + visible.height);
-                }
-                if self.segments.len() == 1 && positioned_flow::can_place(child_style, style) {
-                    let end = f
-                        .children
-                        .iter()
-                        .filter_map(|p| {
-                            let child = ctx.arena.borrow(p.fragment);
-                            exact_layout_block::positioned(ctx.tree.style(child.node))
-                                .then(|| p.offset.y + child.size.height)
-                        })
-                        .max();
-                    if let Some(end) = end {
-                        self.flow_containers.insert(f.node, *c);
-                        height = height.max(end);
-                    }
+                let (height, has_positioned) = overflow.height(ctx, &f, child_style);
+                if has_positioned {
+                    self.flow_containers.insert(f.node, *c);
                 }
                 (!exact_layout_block::positioned(child_style)).then(|| c.offset.y + height)
             })
@@ -438,6 +426,7 @@ impl Columns {
             end,
             maximum,
             self.tracks.as_ref().unwrap().count,
+            overflow,
         ));
         Ok(None)
     }

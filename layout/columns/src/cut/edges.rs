@@ -19,6 +19,7 @@ pub(super) fn run_height(
     frag: &Fragment,
     children: &[PlacedChild],
     margin: bool,
+    overflow: Option<crate::balance::RowOverflow>,
 ) -> Result<U, LayoutRefusal> {
     let mut end = Z;
     for (i, c) in children.iter().enumerate() {
@@ -28,7 +29,11 @@ pub(super) fn run_height(
         } else {
             Z
         };
-        end = end.max(c.offset.y + child.size.height + trailing);
+        let mut height = child.size.height + trailing;
+        if let Some(overflow) = overflow {
+            height = height.max(overflow.height(ctx, &child, ctx.tree.style(child.node)).0);
+        }
+        end = end.max(c.offset.y + height);
     }
     Ok(end)
 }
@@ -41,6 +46,7 @@ impl Column {
         ctx: &StepContext<'_>,
         content: &Fragment,
         start: U,
+        overflow: crate::balance::RowOverflow,
     ) -> Result<U, LayoutRefusal> {
         let direct = self
             .next
@@ -51,6 +57,7 @@ impl Column {
             content,
             &self.children,
             self.next.is_none() || direct.is_some(),
+            Some(overflow),
         )?;
         Ok(direct.map_or(height, |next| height.max(next.start - start)))
     }

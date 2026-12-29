@@ -1208,7 +1208,7 @@ impl Pieces<'_, '_> {
             };
             let end_edge = frag.border.bottom + frag.padding.bottom;
             let keeps = end_edge > Z && self.stop_at.is_some_and(|at| at.owner == frag.node);
-            let height = edges::run_height(self.ctx, &frag, &children, keeps)?;
+            let height = edges::run_height(self.ctx, &frag, &children, keeps, None)?;
             piece_top + (start_edge + end_edge).max(height)
         } else if !continues && open.is_some() && style.display == Display::Block {
             let decoration = frag.border.bottom + frag.padding.bottom;

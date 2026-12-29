@@ -67,12 +67,45 @@ enum Stage {
     },
 }
 
+/// A forced break assigns overflow to the run that contains its box.
+#[derive(Clone, Copy)]
+pub(crate) struct RowOverflow {
+    pub visible: bool,
+    pub positioned: bool,
+}
+
+impl RowOverflow {
+    pub fn height(self, ctx: &StepContext<'_>, frag: &Fragment, style: &BoxStyle) -> (U, bool) {
+        let mut height = frag.size.height;
+        if self.visible {
+            let rect = frag.overflow_for_parent(style);
+            height = height.max(rect.y + rect.height);
+        }
+        if self.positioned && positioned_flow::can_place(style, ctx.tree.style(ctx.node)) {
+            let end = frag
+                .children
+                .iter()
+                .filter_map(|c| {
+                    let child = ctx.arena.borrow(c.fragment);
+                    exact_layout_block::positioned(ctx.tree.style(child.node))
+                        .then(|| c.offset.y + child.size.height)
+                })
+                .max();
+            if let Some(end) = end {
+                return (height.max(end), true);
+            }
+        }
+        (height, false)
+    }
+}
+
 pub struct Balancer {
     segment: std::ops::Range<usize>,
     start: Resume,
     end: U,
     maximum: U,
     count: i64,
+    overflow: RowOverflow,
     stage: Stage,
 }
 
@@ -83,6 +116,7 @@ impl Balancer {
         end: U,
         maximum: U,
         count: i64,
+        overflow: RowOverflow,
     ) -> Self {
         let at = Some(start.clone());
         Self {
@@ -91,6 +125,7 @@ impl Balancer {
             end,
             maximum,
             count,
+            overflow,
             stage: Stage::Runs {
                 at,
                 runs: Vec::new(),
@@ -123,7 +158,7 @@ impl Balancer {
                         cut::CutPurpose::Balance,
                     )?;
                     let next = column.next.clone();
-                    let height = column.run_height(ctx, content, from.start());
+                    let height = column.run_height(ctx, content, from.start(), self.overflow);
                     column.release(&ctx.arena);
                     let mut height = height?;
                     if next.is_none() && runs.is_empty() {
@@ -205,7 +240,7 @@ impl Balancer {
         row_block: Option<&cut::ConstrainedBlock>,
         pixel: U,
     ) -> Result<Option<U>, LayoutRefusal> {
-        if runs.len() == 1 && self.end <= self.start.start() {
+        if self.end <= self.start.start() && (runs.len() == 1 || runs.iter().all(|r| r.0 == 0)) {
             let mut edges = ZERO;
             for (i, c) in content.children.iter().enumerate() {
                 if self.segment.contains(&i) && c.offset.y < self.start.start() {

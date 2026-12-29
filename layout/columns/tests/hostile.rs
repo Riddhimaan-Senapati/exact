@@ -469,6 +469,8 @@ fn balancing_grows_past_a_broken_avoid_rule() {
     );
 }
 
+#[path = "hostile/breaks.rs"]
+mod breaks;
 #[path = "hostile/containment.rs"]
 mod containment;
 

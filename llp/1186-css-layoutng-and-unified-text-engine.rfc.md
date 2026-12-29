@@ -804,7 +804,9 @@ An absolute child of a size-contained containing block keeps its resolved positi
 
 A forced column break keeps the following margin with its sign, including any margin that collapses through a block. Discard the preceding margin when placing the next box (CSS Fragmentation 3 §5.2). A negative margin can move the next column's origin back in the unbroken layout. Advance by the break's position in the tree. When a break falls inside a child, that child belongs to both columns. Its earlier and later in-flow siblings each belong on their own side.
 
-Measure each run between forced breaks from the boxes in its unbounded column. The next origin alone can miss a box that extends past the break. An enclosing block that continues into another column still needs room for its sliced decorations. When negative margins reduce its unbroken content height to zero, measure the final piece from the children on that piece and the remaining end decoration.
+Measure each run between forced breaks from the boxes in its unbounded column. The next origin alone can miss a box that extends past the break. Apply the row’s rules for visible overflow and positioned descendants to the run that holds the box. A forced break between empty runs leaves their height at zero.
+
+An enclosing block that continues into another column still needs room for its sliced decorations. When negative margins reduce its unbroken content height to zero, measure the final piece from the children on that piece and the remaining end decoration.
 
 Balancing a size-contained block includes the edges it cannot leave behind. The first child takes the start of its enclosing block and the last takes the end, through nested blocks. The unbroken offsets include the margins that stayed inside each block. Free space after the last child can divide before the end decoration. A 36 px block with 9 px above and 13 px below in an automatically sized wrapper needs 58 px. A 90 px content height on the wrapper lets three columns balance at 45 px.
 
