@@ -1,8 +1,8 @@
 function scopeRetire(old,next){/*fast{*/if(!old){
   function addAll(s){
-    if(s.locals)for(const k of s.locals)scopeRefs.set(k,(scopeRefs.get(k)||0)+1);
-    if(s.entries)for(const k of s.entries)cacheRefs.set(k,(cacheRefs.get(k)||0)+1);
-    if(s.children)for(const c of s.children.values())addAll(c);
+    diff(null,s.locals,scopeRefs);
+    diff(null,s.entries,cacheRefs);
+    s.children?.forEach(addAll);
   }
   if(next)addAll(next);
   return;
@@ -14,9 +14,7 @@ if(a)for(const k of a){
   if(k===key)key=it.next().value;
   else if(!b?.has(k))m.set(k,(m.get(k)||0)-1);
 }
-for(;key!==undefined;key=it.next().value){
-  if(!a?.has(key))m.set(key,(m.get(key)||0)+1);
-}
+for(;key!=null;key=it.next().value)if(!a?.has(key))m.set(key,(m.get(key)||0)+1);
 }
 /*}else{*/function diff(a,b,m){
 if(a)for(const k of a)if(!b?.has(k))m.set(k,(m.get(k)||0)-1);
