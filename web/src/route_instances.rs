@@ -148,6 +148,32 @@ pub(crate) fn instances(
             "routeLocals.set(identity,{identity,value:",
         )?;
     }
+    // Computed initializers can build a distinct value tree for every row.
+    // Share the map until a write, insertion or retirement. Owners, timers,
+    // adoption and sign-out can edit a cell or the map outside these paths.
+    let shared = delayed
+        && graph
+        && routed
+        && !development
+        && slots.ordinary
+        && !observers
+        && plan.component_def_timers.is_empty()
+        && !plan.facts.adoption.get().is_some_and(|a| a.locals)
+        && !crate::admission::auth::declared(plan);
+    if shared {
+        runtime.push_str("function writableLocals(){if(routeLocals.shared)routeLocals=new Map(routeLocals);return routeLocals}");
+        runtime.patch_all(&[
+            (
+                "routeLocals.set(identity,{value:",
+                "writableLocals().set(identity,{identity,value:",
+            ),
+            (
+                "local.value=value;",
+                "writableLocals().set(local.identity,{identity:local.identity,value});",
+            ),
+            ("routeLocals.delete(k);", "writableLocals().delete(k);"),
+        ])?;
+    }
     let locals = !enabled(plan) || own || slots.ordinary;
     if snapshot && locals && !uniform {
         head.push_str(&format!("const routeDepth={};", json!(depths)));
@@ -165,6 +191,12 @@ pub(crate) fn instances(
     }
     let scope = if graph {
         *tail = crate::bindings::scope_wire(plan, tail, commit, snapshot)?;
+        if shared {
+            tail.patch(
+                "instances:structuredClone(routeLocals)",
+                "instances:(routeLocals.shared=true,routeLocals)",
+            )?;
+        }
         "scopeNew()"
     } else {
         if observers {
@@ -176,4 +208,55 @@ pub(crate) fn instances(
         "new Set()"
     };
     Ok(format!("{{routeSeen={scope};return {view}}}"))
+}
+
+#[test]
+fn local_snapshots_share_until_a_write_and_restore_nested_turns() {
+    let source = include_str!("../tests/fixtures/covered-owned-version.contract")
+        .replace("state enabled = true", "state enabled = id != \"\"");
+    let compiled = contract::compile(&source).unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.binding_graph.set(true);
+    let mut slots = InstanceSlots::default();
+    slots.ordinary = true;
+    let mut head = String::new();
+    let mut tail = String::from(
+        "function snapshot(){return {instances:structuredClone(routeLocals)}}
+         function putBack(saved){routeLocals=saved.instances;}
+         function commit(){patch(r,prepared);routeCommit();}",
+    );
+    let paths = InstancePaths {
+        depths: vec![1],
+        cache: false,
+    };
+    instances(
+        &plan,
+        (&mut head, &mut tail),
+        String::new(),
+        false,
+        false,
+        true,
+        (&slots, paths),
+    )
+    .unwrap();
+    let test = r#"
+const read=()=>[0],cacheEqual=Object.is,key='[[3,"a"]]',other='[[3,"b"]]';
+routeLocal(0,key,()=>2);
+const first=snapshot();
+if(first.instances!==routeLocals)throw Error('copied a read-only checkpoint');
+routeWrite(0,key,3);
+const nested=snapshot();
+routeWrite(0,key,4);
+routeWrite(0,other,5);
+putBack(nested);
+if(routeLocals.size!==1||routeLocal(0,key).value!==3)throw Error('lost nested edit');
+scopeRetire(null,routeSeen);
+scopeRetire(routeSeen,null);
+if(routeLocals.size)throw Error('leaked retired row');
+putBack(nested);
+if(routeLocal(0,key).value!==3)throw Error('lost retired row');
+putBack(first);
+if(routeLocal(0,key).value!==2)throw Error('lost outer edit');
+"#;
+    crate::tests::run_js(&format!("{head}{tail}{test}"));
 }

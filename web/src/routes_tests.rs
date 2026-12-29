@@ -67,7 +67,17 @@ fn seeded_navigation_hooks_refuse_missing_and_duplicate_anchors() {
     check(hook, session, &shared);
     check(hook, include_str!("region-capture.js"), &shared[1..2]);
     let instances = include_str!("route-instances.js");
-    let locals = ["function routeLocal(slot,key){", "{value:read()[slot]}"];
+    let locals = [
+        "function routeLocal(slot,key){",
+        "{value:read()[slot]}",
+        "routeLocals.set(identity,{value:",
+        "local.value=value;",
+    ];
+    check(
+        hook,
+        include_str!("scope-retire.js"),
+        &["routeLocals.delete(k);"],
+    );
     for on in [false, true] {
         let kept = select(instances, &[("mixed-kept", on), ("owner-kept", on)]);
         check(hook, &kept, &locals);
