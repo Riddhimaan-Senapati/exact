@@ -50,6 +50,77 @@ pub(crate) struct Function {
     refuses: bool,
 }
 
+/// A chain of strict comparisons of a simple read against literal strings.
+/// Key by the full expression so a binding, projection or checked read cannot
+/// inherit a test when the lowerer replaces the expression with a temporary.
+#[derive(Default)]
+pub(super) struct Guards(HashMap<String, (String, String)>);
+
+impl Guards {
+    pub(super) fn leaf(&mut self, js: &str, read: &Entry, literal: &Entry) {
+        if read.simple_read()
+            && !read.js.contains('.')
+            && literal.js.starts_with('"')
+            && literal
+                .value
+                .as_ref()
+                .and_then(exact_plan::Value::as_str)
+                .is_some_and(|s| crate::resource::quote(s) == literal.js)
+        {
+            self.0
+                .insert(js.into(), (read.js.clone(), format!("x==={}", literal.js)));
+        }
+    }
+
+    pub(super) fn join(
+        &mut self,
+        plan: &Plan,
+        test: &super::Condition,
+        yes: &Entry,
+        no: &Entry,
+    ) -> Option<String> {
+        if test.taken.is_some() || test.subject.is_some() || test.js == no.js {
+            return None;
+        }
+        let (left, right) = if yes.js == "true" {
+            (&test.js, &no.js)
+        } else if test.js.strip_prefix("(!")?.strip_suffix(')')? == no.js {
+            (&no.js, &yes.js)
+        } else {
+            return None;
+        };
+        let (read, a) = self.0.get(left)?;
+        let (other, b) = self.0.get(right)?;
+        if read != other || a.len() + b.len() > 512 {
+            return None;
+        }
+        let body = format!("{a}||{b}");
+        let mut guards = plan.facts.string_tests.borrow_mut();
+        let id = guards.len();
+        // A leading zero distinguishes these names from ordinary shared functions.
+        // Keep a lone test inline. Only helpers reached by the page are emitted.
+        let js = if let Some(id) = guards.get(&body) {
+            let name = format!("g0{id}");
+            plan.facts
+                .printed_fns
+                .borrow_mut()
+                .entry(name.clone())
+                .or_insert_with(|| Function {
+                    definition: format!("const {name}=x=>{body};"),
+                    helpers: Helpers::default(),
+                    traps: false,
+                    refuses: false,
+                });
+            format!("{name}({read})")
+        } else {
+            guards.insert(body.clone(), id);
+            format!("({left}||{right})")
+        };
+        self.0.insert(js.clone(), (read.clone(), body));
+        Some(js)
+    }
+}
+
 /// Whether the operand of `op` is a place in the code.
 pub(crate) fn target(op: Opcode) -> bool {
     use Opcode::{Filter, Jump, JumpIfFalse, JumpIfNone, Map};

@@ -388,6 +388,7 @@ pub(crate) struct Facts {
     pub(crate) derive_functions: RefCell<BTreeMap<u32, String>>,
     /// The place among the page's functions of each `fn` body it prints once and calls.
     pub(crate) shared_fns: OnceCell<Vec<Option<usize>>>,
+    pub(crate) string_tests: RefCell<BTreeMap<String, usize>>,
     pub(crate) printed_fns: RefCell<crate::expr::fns::Printed>,
     pub(crate) view: Arc<ViewIndex>,
     #[cfg(test)]

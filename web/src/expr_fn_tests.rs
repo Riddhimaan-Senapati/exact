@@ -207,3 +207,40 @@ fn selection_count_shares_a_length_with_another_branch() {
     ));
     assert_eq!(run.stdout, b"2 3\n", "{js}");
 }
+
+#[test]
+fn repeated_string_tests_keep_their_operand_and_fallback() {
+    let compiled = contract::compile(
+        r#"component App:
+  state result = false
+  action check(a: string, b: string):
+    let first = a == "pear" || a == "plum" || a == "apple" || a == "lime"
+    let second = b == "pear" || b == "plum" || b == "apple" || b == "lime"
+    result = first && second && (a == "pear" || b == "lime")
+  view:
+    button "Check" press=check("pear", "lime")
+"#,
+    )
+    .unwrap();
+    let plan = crate::plan::Plan::new(&compiled);
+    let mut scope = super::Scope::default();
+    scope.shares_fns = true;
+    let action = super::lower(&plan, plan.actions[0].body, &scope).unwrap();
+    let helpers = super::fns::definitions(&plan, &[&action]);
+    assert_eq!(helpers.matches("\"pear\"").count(), 1, "{action} {helpers}");
+    crate::tests::run_js(&format!(
+        r#"
+        {helpers}
+        for (const p0 of ['pear', 'plum', 'lime', 'kiwi', '']) {{
+            for (const p1 of ['apple', 'lime', 'kiwi', '']) {{
+                let s0 = null;
+                const write = (slot, value) => {{ if (slot !== 0) throw Error("wrong slot"); s0 = value; }};
+                {action}
+                const valid = v => ['pear', 'plum', 'apple', 'lime'].includes(v);
+                if (s0 !== (valid(p0) && valid(p1) && (p0 === 'pear' || p1 === 'lime')))
+                    throw Error(p0 + ',' + p1);
+            }}
+        }}
+    "#
+    ));
+}

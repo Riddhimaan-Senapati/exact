@@ -163,6 +163,7 @@ pub(super) fn lower_ops(
     let transactional = scope.turns || scope.fn_arity == 0 && transactional(plan);
     let pop = |s: &mut Slots| s.pop().ok_or("resource expression stack".to_string());
     let action = plan.is_action_body(code);
+    let mut guards = (action && scope.shares_fns && !scope.alternatives).then(fns::Guards::default);
     let format_numbers = !scope.gesture
         && ops
             .iter()
@@ -295,7 +296,10 @@ pub(super) fn lower_ops(
                                 }
                                 name
                             } else if pure {
-                                condition.select(&yes.js, &no.js)
+                                guards
+                                    .as_mut()
+                                    .and_then(|g| g.join(plan, &condition, &yes, &no))
+                                    .unwrap_or_else(|| condition.select(&yes.js, &no.js))
                             } else {
                                 let yes = format!("{yes_statements}return {};", yes.js);
                                 let no = format!("{no_statements}return {};", no.js);
@@ -898,6 +902,12 @@ pub(super) fn lower_ops(
                         Helper::Equal.require(plan);
                     }
                     let args = [a, b];
+                    let js = primitive(i.op, &args, scalar);
+                    if i.op == Opcode::Eq {
+                        if let Some(g) = &mut guards {
+                            g.leaf(&js, &args[0], &args[1]);
+                        }
+                    }
                     Some(Entry {
                         scalar_text: true,
                         bool_val: true,
@@ -905,7 +915,7 @@ pub(super) fn lower_ops(
                             let condition_args = args.each_ref().map(Entry::condition_identity);
                             primitive(i.op, &condition_args, scalar)
                         }),
-                        ..entry(primitive(i.op, &args, scalar), true)
+                        ..entry(js, true)
                     })
                 }
                 Opcode::CountScalars => {
