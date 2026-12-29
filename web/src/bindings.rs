@@ -946,6 +946,15 @@ pub(crate) fn keep_with_inputs(
         let compute = census
             .view_functions
             .callback(plan, scope, &census.css_sheet, body);
+        if deps.len() > 48
+            && scope.uses_route_frames(plan)
+            && !scope.root_text
+            && !census.split_regions
+            && !census.region_template
+        {
+            let inputs = census.view_functions.row_inputs(deps);
+            return format!("kept({id},k,{inputs},{compute})");
+        }
         format!("kept({id},k,{deps},{compute})")
     } else {
         format!("kept({id},k,{deps},()=>{body})")

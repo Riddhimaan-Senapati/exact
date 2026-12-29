@@ -1227,3 +1227,31 @@ for (const [row,want] of [[['Roof',1],'1,2'],[['Roof',2],'1,3'],[['Door',2],'4,5
         reads.join(",")
     ));
 }
+
+#[test]
+fn long_input_lists_share_code_but_read_the_current_row_and_key() {
+    let compiled = contract::compile("component App:\n  view:\n    text \"List\"\n").unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.joined.set(true).unwrap();
+    let mut scope = Scope::default();
+    scope.flat = true;
+    let mut census = crate::census::Census::default();
+    let inputs = (0..16)
+        .map(|i| format!("read(k,items[{i}])"))
+        .collect::<Vec<_>>();
+    let calls =
+        ["1", "2"].map(|id| keep(&plan, &scope, id, inputs.clone(), "items[0]", &mut census));
+    let mut view = calls.join(",");
+    census.view_functions.share_literals(&mut view);
+    let script = format!(
+        "{}const kept=(_,k,inputs)=>inputs,read=(k,n)=>k+n;
+        const row=(k,items)=>[{view}];",
+        census.view_functions.take()
+    );
+    assert_eq!(script.matches("read(k,items[0])").count(), 1);
+    crate::tests::run_js(&format!(
+        "{script}
+        const [a,b]=row(1,[2]),[c]=row(3,[4]);
+        if(a===b||a[0]!==3||b[0]!==3||c[0]!==7||c.at(-1)[0]!==4) throw Error('inputs');"
+    ));
+}

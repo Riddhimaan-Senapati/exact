@@ -38,7 +38,15 @@ pub(crate) struct ViewFunctions {
     literals: bool,
 }
 
+// Keep the array visible to the parser that finds the enclosing function's free names.
+const ROW_INPUTS: &str = "/*inputs*/";
+
 impl ViewFunctions {
+    pub fn row_inputs(&mut self, inputs: &str) -> String {
+        self.literals = true;
+        format!("\0{ROW_INPUTS}{inputs}\0")
+    }
+
     // Quoted JS strings escape NUL, so only a marked argument can delimit a literal.
     pub fn literal(&mut self, value: &str) -> String {
         self.literals = true;
@@ -59,10 +67,21 @@ impl ViewFunctions {
         let mut names = HashMap::new();
         let mut declarations = Vec::new();
         for (value, count) in counts {
+            if count == 1 {
+                continue;
+            }
             let name = format!("j{}", self.bodies.len() + declarations.len());
-            if (count - 1) * value.len() > (count + 1) * name.len() + "const =;".len() {
-                declarations.push(format!("const {name}={value};"));
-                names.insert(value.to_owned(), name);
+            // A joined row passes its frame and key. Read the current inputs at
+            // each site, even when several sites use the same function.
+            let (expression, args, arrow) = match value.strip_prefix(ROW_INPUTS) {
+                Some(inputs) => (inputs, "(items,k)", "=>"),
+                None => (value, "", ""),
+            };
+            let reference = format!("{name}{args}");
+            let declaration = format!("const {name}={args}{arrow}{expression};");
+            if declaration.len() + count * reference.len() < count * expression.len() {
+                declarations.push(declaration);
+                names.insert(value.to_owned(), reference);
             }
         }
         for body in self.bodies.iter_mut().chain([view]) {
@@ -74,7 +93,10 @@ impl ViewFunctions {
                         if i % 2 == 0 {
                             part
                         } else {
-                            names.get(part).map_or(part, String::as_str)
+                            names.get(part).map_or_else(
+                                || part.strip_prefix(ROW_INPUTS).unwrap_or(part),
+                                String::as_str,
+                            )
                         }
                     })
                     .collect();
