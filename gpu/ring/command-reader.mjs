@@ -355,8 +355,8 @@ if(computeCommands)commandReaders[37]=EndComputePass;
 if(computeCommands)commandReaders[38]=ReadBuffer;
 if(computeCommands)commandReaders[39]=CreateTextureViewMip;
 commandReaders[40]=CreateAnisotropicSampler;
-commandReaders[41]=CopyBlocks;
-commandReaders[44]=CopyBlockRegion;
+if(computeCommands)commandReaders[41]=CopyBlocks;
+if(computeCommands)commandReaders[44]=CopyBlockRegion;
 Object.freeze(commandReaders);
 export function readCommand(tag,r,s){const read=commandReaders[tag];if(!read)r.fail('unknown wire tag');return read(r,s); }
 export const frameMagic="EGPU",frameVersion=5;

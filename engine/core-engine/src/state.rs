@@ -43,6 +43,9 @@ pub(super) use host_commands::PendingHostCommand;
 /// Viewport constraints, split geometry, window identity, and outbound window/surface queues.
 #[derive(Default)]
 pub(super) struct WindowState {
+    // A release can be refused on the worker after the host queued it.
+    #[cfg(all(exact_native, any(test, exact_drag_results)))]
+    pub(super) drops: transfer::Deliveries,
     pub(super) viewport: Constraints,
     #[cfg(feature = "display-list-seek")]
     pub(super) display_list_seek: bool,
@@ -537,6 +540,9 @@ pub(super) struct Measured {
         any(exact_range_frames, not(exact_core_product))
     ))]
     pub(super) ranges: Option<exact_core_plan::RangeReader>,
+    /// How far the window has scrolled the page, on a host that scrolls it outside the scene.
+    #[cfg(not(exact_core_product))]
+    pub(super) page: [f32; 2],
 }
 
 /// Scene publication, node numbering, projection cache, route entries, and native chrome state.

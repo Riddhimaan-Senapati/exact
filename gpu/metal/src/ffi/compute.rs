@@ -75,7 +75,8 @@ pub(crate) fn compute_bind(
             Bound::Buffer(buf, off, _) => {
                 enc.setBuffer_offset_atIndex(Some(buf), off.resolve(offsets), s)
             }
-            Bound::Heap(textures, ids) => {
+            Bound::Heap(heap) => {
+                let Heap { textures, ids } = &**heap;
                 // Tier 2 argument buffers contain one MTLResourceID per
                 // Naga argument wrapper. The group retains all views.
                 for tex in textures {

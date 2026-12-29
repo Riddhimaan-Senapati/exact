@@ -54,22 +54,28 @@ crates forbid unsafe code and declare no Cargo features.
   a texture with `VOLUME`. Array layers stay constant across mips. Volume depth
   halves down to one. Both use single-sample colour views for sampling or
   storage writes. Select a binding that matches the shape, even at depth one.
-- For extended 2D storage formats, check `WgpuDevice::supports_storage_write`,
-  `RingDevice.supportsStorageWrite('Rg16Float')` or the Vulkan adapter's
-  `supports_extended_storage_formats()` before selecting a shader. The
-  browser ring requests `texture-formats-tier1` where available. The Rust
-  wasm executor refuses both extended formats with its current wgpu version.
-  Choose a wider format and matching shader on devices without support.
+- Two storage formats, R8Unorm and Rg16Float, are optional for shader writes.
+  Before selecting a shader, check `WgpuDevice::supports_storage_write`,
+  `RingDevice.supportsStorageWrite('Rg16Float')` (in a build with compute
+  commands) or `supports_extended_storage_formats()` on Vulkan. Without support,
+  the executor refuses the storage texture and the bind group layout. Choose a
+  wider format and matching shader there. Recovery refuses a device that lost
+  a format. Metal has no query because [every GPU family](https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf)
+  can write both. In a browser the device needs `texture-formats-tier1`. A web
+  game with compute requests it. Another page passes the name to
+  `webGpuDeviceDescriptor`. The Rust wasm executor refuses both formats with its
+  current wgpu version.
 - Use `CopyBlocks` for the base level of a 2D texture or single-layer array.
   `CopyBlockRegion` takes a mip, layer, texel rectangle, aligned buffer offset
   and a 256-byte aligned row pitch. The source buffer must have `COPY_SRC`
-  and the compressed texture must have `COPY_DST`.
+  and the compressed texture must have `COPY_DST`. A browser build includes these
+  copies with the compute commands and refuses them without compute.
 - Passes declare sampled textures, including those referenced by bind groups.
   Attachments cannot also be sampled. Depth uses a zero clear and GreaterEqual
   comparison, with larger depths nearer the viewer. Choose `Depth32Float` or explicitly
   request `Depth16Unorm` for two-byte normalized depth. Both use `DepthTexture`
   for sampling and require disabled stencil. Draws must match the attachment
-  format and sample count. Copies require whole textures of the same format. Indexed strips
+  format and sample count. A depth copy covers whole textures of the same format. Indexed strips
   require a matching strip index format. Four-sample color attachments may resolve
   into a single-sample view with matching format and size. A missing fragment
   entry requires a depth-only pipeline with no color targets.
@@ -116,6 +122,7 @@ Use `prepare_detached` to keep a checked recording while submitting other work.
 Call `replay(&mut device, id)` on the original device and poll it for replies.
 A device change or recovery invalidates the recording. Resource changes trigger
 validation again. Metal also checks rate-map extents and sparse write coverage.
+Prepare again after a pass gains, loses or resizes its rate map.
 
 On native Metal, Vulkan and wgpu, `CreateDynamicBindGroupLayout` takes a
 strictly increasing list of buffer binding numbers. Supply one byte offset
@@ -137,6 +144,7 @@ four array views per binding through one shader index. For eight views in
 one binding, use `BindingKind::TextureHeap8`, `BindingResource::TextureHeap8`
 and a WGSL `binding_array<texture_2d_array<f32>, 8>`. Include all views in the
 pass read declarations. The ordinary `TextureTable<N>` works across executors.
+
 Metal can share one rasterization rate map across pass IDs with
 `share_rasterization_rate_map`. Rebinding one ID leaves the other IDs intact.
 Convert coordinates with `rasterization_screen_to_physical` and
@@ -144,10 +152,6 @@ Convert coordinates with `rasterization_screen_to_physical` and
 Mesh and tile pipelines staged together share loads of the same static library.
 Metal also caches up to 128 committed ordinary render pipeline states per
 device. Mesh, tile and archive pipelines bypass this cache.
-
-`Plan::radix_sort` defaults via `RadixStrategy::default()` to `Retained`.
-Benchmark `AncestorReads` for fewer dispatches or `DirectKeys` for one-word
-records on the intended adapter before choosing either strategy.
 
 Destroying a private texture within a frame releases its storage
 for a later creation with the same descriptor and mip count. Metal reuses one
@@ -203,8 +207,9 @@ earlier enqueue already scheduled the requested set. For streaming, call
 orders the change ahead of subsequent work. `Unchanged` needs no new work.
 On `Busy`, poll and retry the same update before submitting dependent work. Poll for failures
 and use `has_pending_work()` to observe the queue draining. At capacity Metal
-returns `Busy`. Vulkan may wait for a free slot. Vulkan orders sparse binds
-on the GPU using timeline or binary semaphores. Rebuild residency after device loss.
+returns `AtlasEnqueue::Busy`. Vulkan waits for a free slot instead. Vulkan
+orders sparse binds on the GPU, with binary semaphores on devices without
+timeline semaphores. Rebuild residency after device loss.
 
 Vulkan requires sparse binding on the graphics queue, 2D sparse residency,
 strict nonresident reads and support for the image's format and usage.

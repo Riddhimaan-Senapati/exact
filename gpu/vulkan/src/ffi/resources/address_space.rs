@@ -20,6 +20,12 @@ impl AddressSpace {
         Self(Rc::new(Cell::new(bytes)))
     }
 
+    /// Reserve for an object whose size is known only after its creation. It
+    /// holds `most` or all that is free, and fits if `least` does.
+    pub(super) fn reserve_between(&self, least: u64, most: u64) -> Option<Reservation> {
+        self.reserve(least.max(most.min(self.0.get())))
+    }
+
     pub(super) fn reserve(&self, bytes: u64) -> Option<Reservation> {
         let remaining = self.0.get().checked_sub(bytes)?;
         self.0.set(remaining);
@@ -31,7 +37,7 @@ impl AddressSpace {
 }
 
 impl Reservation {
-    /// On older devices the size before creation is a conservative bound.
+    /// Keep only the actual size, or refuse an object that needs more than was reserved.
     pub(super) fn hold<T>(self, handle: T, actual: u64) -> Option<Reserved<T>> {
         let mut held = Reserved {
             handle,
@@ -76,5 +82,23 @@ mod tests {
         drop(buffer);
         assert!(space.reserve(10).is_some());
         assert!(space.reserve(u64::MAX).is_none());
+    }
+
+    #[test]
+    fn a_size_bound_beyond_the_free_space_does_not_refuse_an_object_that_fits() {
+        let space = AddressSpace::new(10);
+        let first = space.reserve_between(3, u64::MAX).unwrap();
+        assert!(space.reserve(1).is_none(), "the size is not known yet");
+        let first = first.hold((), 4).unwrap();
+        let second = space.reserve_between(6, 10).unwrap().hold((), 6).unwrap();
+        assert!(space.reserve_between(1, 10).is_none());
+        drop(first);
+        assert!(space.reserve_between(5, 10).is_none());
+        // Padding beyond the free space refuses the object after its creation.
+        assert!(space.reserve_between(3, 10).unwrap().hold((), 5).is_none());
+        let bounded = space.reserve_between(1, 3).unwrap();
+        assert!(space.reserve(1).is_some());
+        drop((second, bounded));
+        assert!(space.reserve(10).is_some());
     }
 }

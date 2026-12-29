@@ -51,7 +51,6 @@ impl<const N: usize> TextureTable<N> {
         use std::fmt::Write;
         let mut src = String::new();
         let g = self.group;
-        let first = self.slots[0];
         for b in self.slots {
             writeln!(
                 src,
@@ -59,34 +58,49 @@ impl<const N: usize> TextureTable<N> {
             )
             .unwrap();
         }
-        for (name, params, op, args) in [
-            (
-                "load",
-                "xy: vec2i, layer: i32, mip: i32",
-                "textureLoad",
-                "xy, layer, mip",
-            ),
-            (
-                "sample",
-                "s: sampler, uv: vec2f, layer: i32, mip: f32",
-                "textureSampleLevel",
-                "s, uv, layer, mip",
-            ),
-        ] {
-            writeln!(
-                src,
-                "fn exact_{name}_{g}_{first}(index: u32, {params}) -> vec4f {{\n  switch index {{"
-            )
-            .unwrap();
-            for (i, b) in self.slots.iter().enumerate() {
-                writeln!(
-                    src,
-                    "    case {i}u: {{ return {op}(exact_map_{g}_{b}, {args}); }}"
-                )
-                .unwrap();
-            }
-            src.push_str("    default: { return vec4f(0.0); }\n  }\n}\n");
-        }
+        append_helpers(&mut src, "exact", g, &self.slots, "index", |b| {
+            format!("exact_map_{g}_{b}")
+        });
         src
+    }
+}
+
+/// Append `<prefix>_load_G_B` and `<prefix>_sample_G_B`. `selector` picks the
+/// case and `texture` names the view that a binding contributes to it.
+#[cfg(not(exact_baked_shaders))]
+pub(crate) fn append_helpers(
+    src: &mut String,
+    prefix: &str,
+    group: u32,
+    slots: &[u32],
+    selector: &str,
+    texture: impl Fn(u32) -> String,
+) {
+    use std::fmt::Write;
+    let first = slots[0];
+    for (name, params, op, args) in [
+        (
+            "load",
+            "xy: vec2i, layer: i32, mip: i32",
+            "textureLoad",
+            "xy, layer, mip",
+        ),
+        (
+            "sample",
+            "s: sampler, uv: vec2f, layer: i32, mip: f32",
+            "textureSampleLevel",
+            "s, uv, layer, mip",
+        ),
+    ] {
+        writeln!(
+            src,
+            "fn {prefix}_{name}_{group}_{first}(index: u32, {params}) -> vec4f {{\n  switch {selector} {{"
+        )
+        .unwrap();
+        for (i, &slot) in slots.iter().enumerate() {
+            let view = texture(slot);
+            writeln!(src, "    case {i}u: {{ return {op}({view}, {args}); }}").unwrap();
+        }
+        src.push_str("    default: { return vec4f(0.0); }\n  }\n}\n");
     }
 }

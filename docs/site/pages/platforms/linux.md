@@ -20,6 +20,8 @@ Linux also refuses `input type="radio"`. For one choice among several, use a [`s
 
 The presenters below support text fields, buttons, progress bars, selects, checkboxes, switches, sliders and date, time, color and file inputs. See [forms and events](../interactions.md) for examples.
 
+In a `textarea` with `markup="markdown"`, the marks that begin a block, such as `#`, `>` and `- [ ]`, stay visible in gray, and so do code fences. The marks inside a line, such as `**`, show only while the caret or the selection is in that paragraph.
+
 ## Install the tools
 
 On Linux x86-64, install a C compiler, `pkg-config` and the GTK 4.14 or later development files. On Ubuntu 24.04, run the following command.
@@ -216,6 +218,25 @@ sudo apparmor_parser -r /etc/apparmor.d/notes
 ```
 
 A new build is in a new folder. For the builds of a project in the folder `notes` of your home folder, write the path `@{HOME}/notes/target/exact-linux/*/*/app`. The profile restricts nothing, and other programs keep the rule of the system.
+
+## Name your app to a local service
+
+A service on the same computer can require a header, so that an ordinary web page cannot use it. Give the app's request the `X-Exact-Loopback-Client` header:
+
+```text
+source inbox() -> string:
+  url "http://127.0.0.1:4100/inbox"
+  header "X-Exact-Loopback-Client" "mail-reader"
+
+component App:
+  resource letters = inbox() as shape string
+  view:
+    text letters
+```
+
+Linux and Windows send it with `GET`, `POST` and `PATCH`, only to `http://127.0.0.1` or `http://[::1]`. The value is fixed text of up to 64 letters, digits, dots, hyphens and underscores. `exact check` refuses it at any other address, and refuses other headers except on an event stream.
+
+The service must refuse a request without the header, allow no other site to send it through CORS, and check that `Host` is its own address. The header is no password: any program on the computer can send it.
 
 ## Draw an app into your own program's picture
 

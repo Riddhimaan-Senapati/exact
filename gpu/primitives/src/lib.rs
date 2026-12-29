@@ -4,7 +4,11 @@
 #![forbid(unsafe_code)]
 use exact_gpu_device::*;
 mod bindings;
+mod heap;
+mod table;
 pub use bindings::Prepared;
+pub use heap::TextureHeap;
+pub use table::TextureTable;
 
 /// Offsets and stride are in u32 words. The selected field is relative to each record.
 #[derive(Clone, Copy, Debug)]
@@ -145,8 +149,9 @@ pub struct Plan {
 impl Plan {
     /// The destination starts at output_word. Even empty arrays need a
     /// four-byte binding. The returned sizes include all leading offsets.
+    /// Sorts use the default strategy.
     pub fn new(records: Records, op: Operation, output_word: u32) -> Result<Self, &'static str> {
-        Self::build(records, op, output_word, RadixStrategy::Retained)
+        Self::build(records, op, output_word, RadixStrategy::default())
     }
 
     /// Stable ascending sort by the low 1..=32 bits of the selected field.
@@ -340,9 +345,3 @@ impl Plan {
         self.kernel
     }
 }
-
-mod table;
-pub use table::TextureTable;
-
-mod heap;
-pub use heap::TextureHeap;

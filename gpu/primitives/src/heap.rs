@@ -1,5 +1,7 @@
 //! Native selection among sampled 2D array textures.
 use crate::TextureTable;
+#[cfg(not(exact_baked_shaders))]
+use crate::table::append_helpers;
 use exact_gpu_device::*;
 
 /// A flat index over N four-view bindings. Use only when the Metal or Vulkan
@@ -54,33 +56,11 @@ impl<const N: usize> TextureHeap<N> {
     pub fn append_wgsl(&self, src: &mut String) {
         use std::fmt::Write;
         let g = self.group;
-        let first = self.slots[0];
         for b in self.slots {
             writeln!(src, "@group({g}) @binding({b}) var exact_heap_{g}_{b}: binding_array<texture_2d_array<f32>, 4>;").unwrap();
         }
-        for (name, params, op, args) in [
-            (
-                "load",
-                "xy: vec2i, layer: i32, mip: i32",
-                "textureLoad",
-                "xy, layer, mip",
-            ),
-            (
-                "sample",
-                "s: sampler, uv: vec2f, layer: i32, mip: f32",
-                "textureSampleLevel",
-                "s, uv, layer, mip",
-            ),
-        ] {
-            writeln!(src, "fn exact_heap_{name}_{g}_{first}(index: u32, {params}) -> vec4f {{\n  switch index / 4u {{").unwrap();
-            for (i, b) in self.slots.iter().enumerate() {
-                writeln!(
-                    src,
-                    "    case {i}u: {{ return {op}(exact_heap_{g}_{b}[index % 4u], {args}); }}"
-                )
-                .unwrap();
-            }
-            src.push_str("    default: { return vec4f(0.0); }\n  }\n}\n");
-        }
+        append_helpers(src, "exact_heap", g, &self.slots, "index / 4u", |b| {
+            format!("exact_heap_{g}_{b}[index % 4u]")
+        });
     }
 }
