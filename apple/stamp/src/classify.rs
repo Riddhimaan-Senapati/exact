@@ -1068,12 +1068,14 @@ fn classify_plan(
         );
     }
     let core = template.engine == "core";
-    if !core && exact_core_plan::music_without_host(plan).next().is_some() {
-        contract_reason(
-            reasons,
-            "music_unlinked",
-            "This host cannot play a Contract sequence, read the transport or use built-in MIDI.",
-        );
+    if !core {
+        for name in exact_core_plan::music_without_host(plan) {
+            contract_reason(
+                reasons,
+                "music_unlinked",
+                format!("Remove `{name}` from the Contract. The simulator host cannot run it."),
+            );
+        }
     }
     let linked = |package, symbol| !core || template.supports_surface(package, symbol);
     if template.has_vector_reader() && crate::vectors::needed(plan) {
