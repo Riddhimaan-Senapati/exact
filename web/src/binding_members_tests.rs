@@ -210,3 +210,43 @@ fn covered_rows_extend_the_encoded_owner_path() {
     assert!(!reader.contains("JSON.parse("), "{reader}");
     assert!(!reader.contains("...[]"), "{reader}");
 }
+
+#[test]
+fn covered_guards_check_only_the_chosen_arm_in_order() {
+    let compiled = contract::compile(
+        r#"component App:
+  state visible = true
+  state limit = 2
+  view:
+    column:
+      if visible:
+        if range(limit).length > 0:
+          text "Title"
+        if range(limit + 1).length > 0:
+          text "Detail"
+      else:
+        if range(limit + 2).length > 0:
+          text "Other"
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let rows = members::tree(
+        &plan,
+        None,
+        None,
+        &Scope::default(),
+        &mut members::Membership::default(),
+    )
+    .unwrap();
+    let code = rows.join(",");
+    let script = format!(
+        r#"
+const calls=[],s1=2,$range=n=>{{calls.push(n);return []}};
+function read(s0){{return [{code}]}}
+if(read(true).length || read(false).length || String(calls)!=='2,3,4')throw Error(String(calls));
+"#
+    );
+    crate::tests::run_js(&script);
+    assert_eq!(code.matches("[]").count(), 1, "{code}");
+}

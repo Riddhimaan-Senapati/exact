@@ -110,6 +110,42 @@ fn simple_guard(plan: &Plan, code: Code) -> bool {
     })
 }
 
+// Branches that yield no paths or slots still have checked reads. Keep those
+// reads in order, evaluating them before the next spread in the same arm.
+#[derive(Default)]
+struct Contents {
+    rows: Vec<String>,
+    checks: Vec<String>,
+}
+
+impl Contents {
+    fn spread(&mut self, value: String) {
+        if self.checks.is_empty() {
+            self.rows.push(format!("...{value}"));
+        } else {
+            self.checks.push(value);
+            self.rows.push(format!("...({})", self.checks.join(",")));
+            self.checks.clear();
+        }
+    }
+
+    fn expression(self, checks_only: bool) -> Option<String> {
+        if checks_only {
+            (!self.checks.is_empty()).then(|| format!("({})", self.checks.join(",")))
+        } else {
+            let rows = self.finish();
+            (!rows.is_empty()).then(|| format!("[{}]", rows.join(",")))
+        }
+    }
+
+    fn finish(mut self) -> Vec<String> {
+        if !self.checks.is_empty() {
+            self.spread("[]".into());
+        }
+        self.rows
+    }
+}
+
 pub(super) fn tree(
     plan: &Plan,
     parent: Option<NodesId>,
@@ -117,10 +153,22 @@ pub(super) fn tree(
     scope: &Scope,
     membership: &mut Membership,
 ) -> Result<Vec<String>, String> {
-    let mut rows = Vec::new();
+    let mut body = Contents::default();
+    walk(plan, parent, arm, scope, membership, &mut body)?;
+    Ok(body.finish())
+}
+
+fn walk(
+    plan: &Plan,
+    parent: Option<NodesId>,
+    arm: Option<ArmsId>,
+    scope: &Scope,
+    membership: &mut Membership,
+    body: &mut Contents,
+) -> Result<(), String> {
     if let (None, Some(arm)) = (parent, arm) {
         for (i, _) in plan.local_slots(arm) {
-            rows.push(format!("'l|[{i},'+k+']'"));
+            body.rows.push(format!("'l|[{i},'+k+']'"));
         }
     }
     for (id, _) in plan
@@ -137,12 +185,11 @@ pub(super) fn tree(
             continue;
         }
         let site = NodesId(id as u32);
-        rows.extend(tree(plan, Some(site), arm, scope, membership)?);
+        walk(plan, Some(site), arm, scope, membership, body)?;
     }
     let joined = scope.uses_route_frames(plan);
     let indexed = crate::expr::indexed(plan);
-    let frame = |body: Option<&str>, value: &str, index: &str| {
-        let Some(body) = body else { return "[]".into() };
+    let frame = |body: &str, value: &str, index: &str| {
         // A body that reads no row needs no frame.
         let joined = joined && body.contains("items");
         if joined && indexed {
@@ -186,12 +233,13 @@ pub(super) fn tree(
                     .route_arm(id as u32)
                     .is_some_and(|selected| selected != n)
             {
-                arms.push(None);
+                arms.push(Contents::default());
                 continue;
             }
             let inner = scope.clone().in_arm(plan, arm);
             let start = membership.codes.len();
-            let body = tree(plan, None, Some(arm), &inner, membership)?;
+            let mut inner_body = Contents::default();
+            walk(plan, None, Some(arm), &inner, membership, &mut inner_body)?;
             if let Some(guard) = guard
                 .as_ref()
                 .filter(|_| n == 0 && membership.codes.len() > start)
@@ -199,23 +247,30 @@ pub(super) fn tree(
                 let branch = membership.arms.entry(guard.clone()).or_default();
                 branch.extend(membership.codes.drain(start..));
             }
-            arms.push((!body.is_empty()).then(|| format!("[{}]", body.join(","))));
+            arms.push(inner_body);
         }
-        let a = arms.first().and_then(Option::as_deref);
-        let b = arms.get(1).and_then(Option::as_deref);
-        let empty = region.kind != RegionKind::Each && a.is_none() && b.is_none();
+        let checks_only =
+            region.kind != RegionKind::Each && arms.iter().all(|arm| arm.rows.is_empty());
+        let mut arms = arms.into_iter();
+        let a = arms.next().and_then(|arm| arm.expression(checks_only));
+        let b = arms.next().and_then(|arm| arm.expression(checks_only));
+        let empty = checks_only && a.is_none() && b.is_none();
         if empty && (guard.is_some() || simple_guard(plan, region.subject)) {
             continue;
         }
         membership.codes.push(region.subject);
+        if empty {
+            body.checks.push(subject);
+            continue;
+        }
+        let absent = if checks_only { "0" } else { "[]" };
+        let a = a.as_deref();
+        let b = b.as_deref().unwrap_or(absent);
         let value = match region.kind {
-            // Keep the subject for refusals and local ownership.
-            _ if empty => format!("({subject},[])"),
-            RegionKind::When => format!("({subject}?{}:{})", a.unwrap_or("[]"), b.unwrap_or("[]")),
+            RegionKind::When => format!("({subject}?{}:{b})", a.unwrap_or(absent)),
             RegionKind::Match => format!(
-                "(({v})=>{v}===null?{}:{})({subject})",
-                b.unwrap_or("[]"),
-                frame(a, &v, "undefined")
+                "(({v})=>{v}===null?{b}:{})({subject})",
+                frame(a.unwrap_or(absent), &v, "undefined")
             ),
             RegionKind::Each => {
                 membership.codes.push(region.key);
@@ -234,7 +289,7 @@ pub(super) fn tree(
                 let key = if joined && key == "items[0]" {
                     v
                 } else {
-                    frame(Some(&key), "v", "x")
+                    frame(&key, "v", "x")
                 };
                 // Extend the encoded path once. A leaf needs no child frame.
                 // Inside another list the path already holds that list's row.
@@ -269,7 +324,11 @@ pub(super) fn tree(
                 format!("each({subject},{read},({row},key)=>{emit})")
             }
         };
-        rows.push(format!("...{value}"));
+        if checks_only {
+            body.checks.push(value);
+        } else {
+            body.spread(value);
+        }
     }
-    Ok(rows)
+    Ok(())
 }
