@@ -175,10 +175,15 @@ fn covered_text_guards_keep_refusals_without_building_frames() {
   state visible = true
   state limit = 1
   state note: string? = none
+  derive hidden = !visible
+  derive show = !hidden && visible
+  derive enough = range(limit).length > 1
   view:
     column:
       if visible:
         text "Title"
+      if show:
+        text "Subtitle"
       match note:
         some(_value):
           text "Note"
@@ -186,6 +191,8 @@ fn covered_text_guards_keep_refusals_without_building_frames() {
           text "Empty"
       if range(limit).length > 0:
         text "Details"
+      if enough:
+        text "More"
 "#,
     )
     .unwrap();
@@ -195,8 +202,8 @@ fn covered_text_guards_keep_refusals_without_building_frames() {
     let rows = members::tree(&plan, None, None, &Scope::default(), &mut membership).unwrap();
     let code = rows.join(",");
     assert!(!code.contains("items") && !code.contains("s0"), "{code}");
-    assert_eq!(code.matches("$range(").count(), 1, "{code}");
-    assert_eq!(membership.codes.len(), 1, "{code}");
+    assert_eq!(code.matches("$range(").count(), 2, "{code}");
+    assert_eq!(membership.codes.len(), 2, "{code}");
 }
 
 #[test]
