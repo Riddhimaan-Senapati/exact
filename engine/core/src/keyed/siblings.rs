@@ -172,10 +172,43 @@ struct Frame<V> {
     volatile: bool,
 }
 
+// A guard needs its full set to compare reads on a second evaluation.
+// One cell, or two nearby cells, fit beside the part's flags.
+#[derive(Clone, Copy, Default)]
+enum Source {
+    #[default]
+    Empty,
+    Guard,
+    Shared,
+    Short {
+        first: u16,
+        gap: u8,
+    },
+}
+
+impl Source {
+    fn for_reads(guard: bool, reads: &BTreeSet<usize>) -> Self {
+        if reads.is_empty() {
+            return Self::Empty;
+        }
+        if guard {
+            return Self::Guard;
+        }
+        if reads.len() <= 2 {
+            let first = *reads.first().unwrap();
+            let gap = *reads.last().unwrap() - first;
+            if let (Ok(first), Ok(gap)) = (first.try_into(), gap.try_into()) {
+                return Self::Short { first, gap };
+            }
+        }
+        Self::Shared
+    }
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Part<V> {
     item: Option<V>,
-    first_else: bool,
+    source: Source,
     path: Rc<str>,
     reads: Option<Rc<BTreeSet<usize>>>,
     children: Option<Rc<[Part<V>]>>,
@@ -191,7 +224,31 @@ pub(super) struct Part<V> {
 }
 
 impl<V> Part<V> {
+    fn affected(&self, changed: &BTreeSet<usize>) -> bool {
+        match self.source {
+            Source::Empty => false,
+            Source::Short { first, gap } => {
+                let first = usize::from(first);
+                changed.contains(&first)
+                    || (gap != 0 && changed.contains(&(first + usize::from(gap))))
+            }
+            _ => self.reads.as_ref().is_some_and(|r| !changed.is_disjoint(r)),
+        }
+    }
+
+    #[inline]
     fn merge_reads(&self, reads: &mut BTreeSet<usize>) {
+        if matches!(self.source, Source::Empty) {
+            return;
+        }
+        if let Source::Short { first, gap } = self.source {
+            let first = usize::from(first);
+            reads.insert(first);
+            if gap != 0 {
+                reads.insert(first + usize::from(gap));
+            }
+            return;
+        }
         match &self.reads {
             Some(own) if reads.is_empty() => reads.clone_from(own),
             Some(own) if !reads.is_superset(own) => reads.extend(own.iter().copied()),
@@ -287,8 +344,7 @@ impl<V: Clone + Default> Siblings<V> {
     pub fn stand(&self) -> bool {
         !self.is_empty()
             && self.writes.is_empty()
-            && (self.parts.iter())
-                .all(|p| (p.reads.as_ref()).is_none_or(|r| self.changed.is_disjoint(r)))
+            && (self.parts.iter()).all(|p| !p.affected(&self.changed))
     }
 
     /// Leave each write that `kept` refuses to the owner of the rows it is under.
@@ -448,7 +504,8 @@ impl<V: Clone + Default> Siblings<V> {
     pub fn guard_reads(&self, index: usize) -> Option<Rc<BTreeSet<usize>>> {
         let row = self.parts.get(index)?;
         let reads = row.reads.as_ref()?;
-        (row.first_else && !row.volatile && !self.changed.is_disjoint(reads)).then(|| reads.clone())
+        (matches!(row.source, Source::Guard) && !row.volatile && !self.changed.is_disjoint(reads))
+            .then(|| reads.clone())
     }
 
     pub fn begin(
@@ -475,11 +532,7 @@ impl<V: Clone + Default> Siblings<V> {
         part.reuse = !fresh
             && !part.volatile
             && part.bytes <= remaining
-            && (guard_unchanged
-                || part
-                    .reads
-                    .as_ref()
-                    .is_none_or(|r| self.changed.is_disjoint(r)))
+            && (guard_unchanged || !part.affected(&self.changed))
             && !has_write_under(&self.writes, path)
             && retain(part.outer);
         if part.reuse {
@@ -512,20 +565,30 @@ impl<V: Clone + Default> Siblings<V> {
         };
         let mut children = core::mem::replace(&mut self.parts, frame.parents);
         let own_reads = core::mem::replace(reads, frame.earlier);
-        let shared = (!own_reads.is_empty()).then(|| {
+        let source = Source::for_reads(first_else, &own_reads);
+        let shared = if matches!(source, Source::Guard | Source::Shared) {
             let prior = self.parts[index].reads.as_ref();
             let prev = index
                 .checked_sub(1)
                 .and_then(|p| self.parts[p].reads.as_ref());
-            prior
-                .into_iter()
-                .chain(prev)
-                .find(|r| r.as_ref() == &own_reads)
-                .cloned()
-                .unwrap_or_else(|| Rc::new(own_reads))
-        });
+            Some(
+                prior
+                    .into_iter()
+                    .chain(prev)
+                    .find(|r| r.as_ref() == &own_reads)
+                    .cloned()
+                    .unwrap_or_else(|| Rc::new(own_reads)),
+            )
+        } else {
+            if reads.is_empty() {
+                *reads = own_reads;
+            } else {
+                reads.extend(own_reads.iter().copied());
+            }
+            None
+        };
         let part = &mut self.parts[index];
-        part.first_else = first_else;
+        part.source = source;
         part.partial = self.reused > frame.prior_reuse;
         part.children = (!children.is_empty()).then(|| children.drain(..).collect());
         if children.capacity() != 0 {
@@ -533,7 +596,9 @@ impl<V: Clone + Default> Siblings<V> {
         }
         part.leaves = None;
         part.reads = shared;
-        part.merge_reads(reads);
+        if part.reads.is_some() {
+            part.merge_reads(reads);
+        }
         part.flat = frame.flat;
         part.rows = if part.flat {
             part.child_slice().iter().map(|row| row.rows).sum()
