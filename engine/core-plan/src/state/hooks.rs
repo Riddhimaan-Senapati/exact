@@ -514,22 +514,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         (id.0 != crate::lists::VIEW).then_some((id, ctx))
     }
 
-    /// The first sequence's tracks, tempo, first beat and count-in, or `None` while its gate is
-    /// closed.
+    /// The first sequence's tracks, tempo, first beat, count-in, clock input and clock output, or
+    /// `None` while its gate is closed.
     #[cfg(not(any(exact_core_no_std, exact_core_product)))]
-    pub fn sequence_inputs(&self) -> Result<Option<[Value; 4]>, &'static str> {
-        self.routed_sequence().and_then(|v| match v {
-            Some((_, input, output))
-                if input.as_str() != Some("") || output.as_str() != Some("") =>
-            {
-                Err("External sequence clocks require MIDI")
-            }
-            other => Ok(other.map(|(args, _, _)| args)),
-        })
-    }
-
-    #[cfg(not(any(exact_core_no_std, exact_core_product)))]
-    pub fn routed_sequence(&self) -> Result<Option<([Value; 4], Value, Value)>, &'static str> {
+    pub fn sequence_inputs(&self) -> Result<Option<[Value; 6]>, &'static str> {
         let Some(row) = self.plan.sequences.first() else {
             return Ok(None);
         };
@@ -540,16 +528,14 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         if !read(row.gate)?.as_bool().ok_or("Invalid sequence gate")? {
             return Ok(None);
         }
-        Ok(Some((
-            [
-                read(row.tracks)?,
-                read(row.bpm)?,
-                read(row.from)?,
-                read(row.count_in)?,
-            ],
+        Ok(Some([
+            read(row.tracks)?,
+            read(row.bpm)?,
+            read(row.from)?,
+            read(row.count_in)?,
             read(row.clock)?,
             read(row.clock_out)?,
-        )))
+        ]))
     }
 
     fn evaluate_mounted(

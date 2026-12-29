@@ -43,9 +43,10 @@ pub enum Op {
 #[derive(Clone, Default)]
 pub struct Voices {
     #[cfg(exact_engine_development)]
-    pub(crate) midi: Option<Box<midi::Midi>>,
-    #[cfg(exact_engine_development)]
     pub(crate) notes: Option<Notes>,
+    /// The ports of an authored test whose app declares the device.
+    #[cfg(exact_engine_development)]
+    pub(crate) midi: Option<Box<midi::Midi>>,
     next: u64,
     voices: Vec<Voice>,
     #[cfg(not(any(exact_core_no_std, exact_core_product)))]
@@ -62,6 +63,8 @@ pub(crate) struct Notes {
     pub(crate) impacts: Vec<(u64, &'static str)>,
     /// Voices that an edit of the sequence retracted.
     pub(crate) edited: Vec<u64>,
+    /// Voices that a followed clock retracted.
+    pub(crate) clocked: Vec<u64>,
     /// Voices that a later one of their group cut, and when.
     pub(crate) cut: Vec<(u64, f64)>,
 }
@@ -139,17 +142,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             #[cfg(not(any(exact_core_no_std, exact_core_product)))]
             if !self.plan.sequences.is_empty() || voices.transport.is_some() {
                 let now = sample.unwrap_or(now);
-                #[cfg(exact_engine_development)]
-                let inputs = if let Some(midi) = voices.midi.as_mut() {
-                    session
-                        .routed_sequence()
-                        .and_then(|input| midi.route(input, now))
-                } else {
-                    session.sequence_inputs()
-                };
-                #[cfg(not(exact_engine_development))]
-                let inputs = session.sequence_inputs();
-                voices.sequence(&self.plan, now, inputs, &mut ops);
+                voices.sequence(&self.plan, now, session.sequence_inputs(), &mut ops);
                 self.timing.arm.sequence_at = voices.next_sequence_wake();
             }
         }
@@ -158,6 +151,14 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 }
 
 impl Voices {
+    #[cfg(exact_engine_development)]
+    pub(crate) fn with_midi(midi: Option<Box<midi::Midi>>) -> Self {
+        Self {
+            midi,
+            ..Self::default()
+        }
+    }
+
     pub fn end(&mut self, now: f64) -> Vec<Op> {
         #[cfg(not(any(exact_core_no_std, exact_core_product)))]
         {
