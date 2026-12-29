@@ -529,6 +529,7 @@ fn nearby_collections_share_a_page_but_keep_their_generations() {
 
 #[test]
 fn prepared_width_can_be_cleared_on_one_sibling() {
+    use crate::scene_delta::StringProperty::ImageSource;
     use crate::style_ir::{StyleOperand, StylePropId as P, StyleValue};
     let mut s = CoreSession::new(1);
     s.set_layout_driver(Some(Box::new(
@@ -561,12 +562,18 @@ fn prepared_width_can_be_cleared_on_one_sibling() {
     let writes = core::cell::Cell::new(0);
     let roles = core::cell::Cell::new(0);
     let mut item = node("child", Some(8));
+    item.kind = LayoutKind::Image;
+    item.fields.insert(0, (Field::String(ImageSource), Some(3)));
     item.fields.extend([
         (Field::Role, Some(2)),
         (Field::Style(P::HEIGHT, true), Some(7)),
     ]);
     let mut original = item.fields.clone();
     let publish = |field: Field, t: &mut Turn<'_>, id, value: Option<&i32>| {
+        if field == Field::String(ImageSource) {
+            assert_eq!(value, Some(&3));
+            return t.set_string_property(id, ImageSource, "photo");
+        }
         if field == Field::Role {
             assert_eq!(value, Some(&2));
             roles.set(roles.get() + 1);
@@ -622,6 +629,8 @@ fn prepared_width_can_be_cleared_on_one_sibling() {
         s.computed_style(child).unwrap().height,
         StyleValue::Length(448)
     );
+    let row = s.reader().get(child).unwrap();
+    assert_eq!(row.properties.string(ImageSource).unwrap(), "photo");
     assert_eq!(live.fields(child), original);
     assert_eq!(live.fields(ids[0]), node("a", Some(12)).fields);
     let third = s
@@ -649,7 +658,7 @@ fn prepared_width_can_be_cleared_on_one_sibling() {
         StyleValue::Length(1152)
     );
     // An update compares against all the original fields, including the role.
-    original[2].1 = Some(5);
+    original[3].1 = Some(5);
     s.turn(|t| {
         publish_fields(
             t,
