@@ -1,8 +1,11 @@
+// A custom sidebar authored with `aside toolbarPlacement="sidebar"` holding native controls beside
+// scrollable content. Desktop hosts mount it in their native sidebar pane; the web draws it inline.
 component CustomSidebarDemo:
   state search = ""
+  state pressed = 0
 
   action noop:
-    search = search
+    pressed = pressed
 
   action editSearch(value: string):
     search = value
