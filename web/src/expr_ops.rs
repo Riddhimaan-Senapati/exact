@@ -673,15 +673,21 @@ pub(super) fn lower_ops(
                     if !scalar {
                         Helper::Equal.require(plan);
                     }
-                    let args = [a, b];
+                    // A call binds tightly enough on its own. Drop the parentheses on
+                    // routed pages, but keep them where they help compress standalone pages.
+                    let compare = |a: &str, b: &str| match i.op {
+                        _ if scalar => primitive(i.op, &[a, b]),
+                        Opcode::Ne => format!("(!equal({a},{b}))"),
+                        _ if plan.router.is_some() => format!("equal({a},{b})"),
+                        _ => format!("(equal({a},{b}))"),
+                    };
                     Some(Entry {
                         scalar_text: true,
                         bool_val: true,
-                        condition_key: scope.string_choices.then(|| {
-                            let condition_args = args.each_ref().map(Entry::condition_identity);
-                            primitive(i.op, &condition_args, scalar)
-                        }),
-                        ..entry(primitive(i.op, &args, scalar), true)
+                        condition_key: scope
+                            .string_choices
+                            .then(|| compare(a.condition_identity(), b.condition_identity())),
+                        ..entry(compare(&a.js, &b.js), true)
                     })
                 }
                 Opcode::CountScalars => {
@@ -690,7 +696,7 @@ pub(super) fn lower_ops(
                         known(Value::Number(exact_core_eval::strings::scalar_length(text)))
                     } else {
                         Helper::CountScalars.require(plan);
-                        let mut count = entry(primitive(i.op, &[arg], true), true);
+                        let mut count = entry(primitive(i.op, &[arg]), true);
                         count.scalar_text = true;
                         Some(count)
                     }
@@ -707,7 +713,7 @@ pub(super) fn lower_ops(
                             fold_concat(&args)
                         };
                         folded.unwrap_or_else(|| {
-                            let mut value = entry(primitive(op, &args, true), true);
+                            let mut value = entry(primitive(op, &args), true);
                             if prove_id_text && !scope.string_choices {
                                 let right = args[1].id_text();
                                 value.id_text =
@@ -723,11 +729,11 @@ pub(super) fn lower_ops(
                             },
                             None => Entry {
                                 negates: Some(args[0].condition()),
-                                ..entry(primitive(i.op, &args, true), true)
+                                ..entry(primitive(i.op, &args), true)
                             },
                         }
                     } else {
-                        entry(primitive(op, &args, true), true)
+                        entry(primitive(op, &args), true)
                     };
                     if op == Opcode::Concat {
                         value.text_bound = args[0]

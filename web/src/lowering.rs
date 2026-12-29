@@ -288,7 +288,7 @@ impl Expr {
                     let last = operands.last_mut().unwrap();
                     *last = format!("({last})");
                 }
-                expr::primitive(*op, &operands, true)
+                expr::primitive(*op, &operands)
             }
             Self::ArithmeticFn(form, args) => {
                 expr::arithmetic_call(form, args.iter().map(js).collect())

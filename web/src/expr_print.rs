@@ -126,16 +126,13 @@ pub(crate) fn conditional(condition: &str, yes: &str, no: &str) -> String {
 
 pub(crate) use exact_plan_analysis::arguments::primitive_arity;
 
-pub(crate) fn primitive(op: Opcode, args: &[impl AsRef<str>], scalar: bool) -> String {
-    if matches!(op, Opcode::Eq | Opcode::Ne) {
-        let (a, b) = (args[0].as_ref(), args[1].as_ref());
-        match (op, scalar) {
-            (Opcode::Eq, true) => format!("({a}==={b})"),
-            (Opcode::Ne, true) => format!("({a}!=={b})"),
-            (Opcode::Eq, false) => format!("(equal({a},{b}))"),
-            _ => format!("(!equal({a},{b}))"),
-        }
-    } else if let Some(bin) = js_binary_operator(op) {
+pub(crate) fn primitive(op: Opcode, args: &[impl AsRef<str>]) -> String {
+    let binary = match op {
+        Opcode::Eq => Some("==="),
+        Opcode::Ne => Some("!=="),
+        _ => js_binary_operator(op),
+    };
+    if let Some(bin) = binary {
         format!("({}{bin}{})", args[0].as_ref(), args[1].as_ref())
     } else {
         let Disposition::Lowered(form) = opcode(op) else {
