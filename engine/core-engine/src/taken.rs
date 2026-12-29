@@ -47,6 +47,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             }
             #[cfg(any(exact_orientationlock, feature = "development"))]
             self.refresh_orientation();
+            #[cfg(exact_apple_motion)]
+            if !self.view.status.in_flight() {
+                self.take_transition_policy();
+            }
             // A turn can change the wake result and nothing the scene shows.
             #[cfg(any(exact_wakelock, feature = "development"))]
             {
@@ -83,6 +87,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         #[cfg(not(exact_native))]
         let next = {
             let next = self.delta(true)?;
+            #[cfg(exact_apple_motion)]
+            let next = self.with_transition_policy(next);
             self.freeze_revision(next.as_ref())?;
             next
         };
@@ -104,17 +110,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         #[cfg(exact_engine_development)] dev: Option<&development::DevState>,
     ) -> Result<(), String> {
         let numbers = &view.numbers;
-        #[cfg(exact_core_no_std)]
-        let _ = numbers;
         session.prepare_geometry(
             &mut view.status,
             || window.geometry(),
-            |_session, _id| {
-                #[cfg(not(exact_core_no_std))]
-                return Self::travel(_session, numbers, _id);
-                #[cfg(exact_core_no_std)]
-                [0.; 2]
-            },
+            |session, id| Self::travel(session, numbers, id),
             |_session, _id| {
                 #[cfg(exact_engine_development)]
                 return dev?.page_regions(_session, _id);

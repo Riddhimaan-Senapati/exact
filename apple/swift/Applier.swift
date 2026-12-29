@@ -178,6 +178,7 @@ final class SessionView: UIView {
       sceneHit(self, point, event)
     }
   #else
+    private var needsAppearanceRefresh: Bool { false }
     var objectIDs: Set<UInt32> { Set(views.keys) }
   #endif
   #if COLOUR_SCOPES
@@ -231,7 +232,7 @@ final class SessionView: UIView {
   var publication = initialPublication(SessionView.self)
   var acknowledgement: CFRunLoopObserver?
   #if DIALOG_COMMANDS
-    var heldDialogPresses: [() -> Void] = []
+    var heldDialogPresses: [(Bool) -> Void] = []
   #endif
   #if RESIDENT && (DIALOG_COMMANDS || BACK_GUARDS)
     var dialogFeatures = 0
@@ -260,7 +261,12 @@ final class SessionView: UIView {
     #if FIELD_CHANGE && (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS)
       var changeDrafts: [UInt32: FieldChangeDraft] = [:]
     #endif
-    var composingFields: [UInt32: FieldComposition] = [:], postedRuns = 0
+    var composingFields: [UInt32: FieldComposition] = [:]
+  #endif
+  #if FIELD || (CAPTURED_SHOWN && CAPTURED_CLOCK)
+    var postedRuns = 0
+  #else
+    var postedRuns: Int { 0 }
   #endif
   var applyingRevision = false, joinsLayout = false
   #if FIELD_KEYS
@@ -655,7 +661,7 @@ final class SessionView: UIView {
       }
     #endif
     #if NAV_CHROME
-      refreshChromeBadges(self, nil, nil)
+      if !needsAppearanceRefresh { refreshChromeBadges(self, nil, nil) }
       if previous?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory {
         refreshChromeTitles(nil)
       }
@@ -884,6 +890,8 @@ final class SessionView: UIView {
       fieldValues.removeAll()
       dirtyFields.removeAll()
       composingFields.removeAll()
+    #endif
+    #if FIELD || (CAPTURED_SHOWN && CAPTURED_CLOCK)
       postedRuns = 0
     #endif
     detachAllGestureBridges()
@@ -910,6 +918,7 @@ final class SessionView: UIView {
       disposeSplitHost()
       modals.dispose()
       routeDetents.removeAll()
+      disposeWindowHost()
       windowHost = nil
       navigation.values.forEach {
         $0.delegate = nil
@@ -931,11 +940,26 @@ final class SessionView: UIView {
     }
     return node.kind == SceneKind.box.rawValue || node.kind == SceneKind.scroll.rawValue
   }
-  func accessibleContent(_ root: UInt32?, forAutomation: Bool = false) -> [Any] {
+  /// A scroller that lists its own content. VoiceOver moves past the edge of the screen only inside
+  /// a list that a scroll view gives. UI tests read one flat list.
+  func scroller(_ id: UInt32) -> UIScrollView? {
+    guard #available(iOS 17.0, *), isStructure(id) else { return nil }
+    return views[id] as? UIScrollView
+  }
+  func listScroller(_ view: UIScrollView, _ id: UInt32) {
+    guard #available(iOS 17.0, *) else { return }
+    containerAccess.insert(ObjectIdentifier(view))
+    // Rows come and go while VoiceOver stays inside, so UIKit asks each time.
+    view.accessibilityElementsBlock = { [weak self] in self?.accessibleContent(id, inside: true) }
+  }
+  /// The elements in `root`, or only those below it when it is a scroller that gives its own list.
+  func accessibleContent(_ root: UInt32?, forAutomation: Bool = false, inside: Bool = false)
+    -> [Any]
+  {
     #if ACCESSIBILITY
-      return accessibleTree(root, forAutomation: forAutomation)
+      return accessibleTree(root, forAutomation: forAutomation, inside: inside)
     #else
-      return baseAccessibility(root, forAutomation: forAutomation)
+      return baseAccessibility(root, forAutomation: forAutomation, inside: inside)
     #endif
   }
   func platformFont(_ id: UInt32) -> UIFont {

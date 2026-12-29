@@ -131,7 +131,8 @@ fn middle_ellipsis_refusals(
 /// value that its platform has.
 fn value_refusals(plan: &Plan, target: &str, map: Option<&SourceMap>) -> Vec<CompileError> {
     use exact_core_plan::BindingKey;
-    use exact_core_plan::{follows_box_around, gaps_lines, node_bindings, reads_display_corner};
+    use exact_core_plan::{follows_box_around, gaps_lines, node_bindings};
+    let reads_display_corner = exact_core_plan::display_corner_test(plan);
     let intervals = matches!(target, "ios" | "macos" | "android");
     let corners = matches!(target, "web" | "terminal");
     let lines = !matches!(target, "ios" | "macos" | "android" | "windows" | "terminal");
@@ -143,7 +144,7 @@ fn value_refusals(plan: &Plan, target: &str, map: Option<&SourceMap>) -> Vec<Com
             if corners && follows_box_around(plan, &b) {
                 return Some((b, crate::terminal::no_concentric_corner(target)));
             }
-            if target == "ios" && reads_display_corner(plan, &b) {
+            if target == "ios" && reads_display_corner(&b) {
                 return Some((b, crate::terminal::no_display_corner(target)));
             }
             (lines && gaps_lines(plan, &b)).then(|| (b, crate::terminal::no_line_gap(target)))
@@ -484,6 +485,36 @@ fn check_layout_and_press(
     errors.extend(second_press_refusal(plan, target, map));
 }
 
+fn check_window_placement(
+    plan: &Plan,
+    target: &str,
+    map: Option<&SourceMap>,
+    errors: &mut Vec<CompileError>,
+) {
+    if target != "macos" {
+        use exact_core_plan::{native_tables::literal_string, node_bindings, BindingKey};
+        for (index, node) in plan.nodes.iter().enumerate() {
+            for b in node_bindings(plan, &node).filter(|b| b.is_prop(PropId::Target)) {
+                let value = match literal_string(plan, b.expr) {
+                    Some("_exact_tab") => "tab",
+                    Some("_exact_separate") => "separate",
+                    _ => continue,
+                };
+                let at = map.and_then(|m| m.named_binding_source(index, "target"));
+                let mut error = CompileError::from(contract_lower::LowerError {
+                    id: "type-link-window",
+                    message: format!(
+                        r#"`window="{value}"` needs macOS. Use `window="new"` on `{target}`."#
+                    ),
+                    span: at.map_or_else(Span::default, |(_, span)| span),
+                });
+                error.file = at.map(|(file, _)| file.into());
+                errors.push(error);
+            }
+        }
+    }
+}
+
 fn check_node_features(
     plan: &Plan,
     target: &str,
@@ -511,6 +542,7 @@ pub(crate) fn check_saved_host_support(
     errors.extend(crate::pictures::refusals(plan, target, None));
     errors.extend(crate::surface_colors::refusals(plan, target, None));
     errors.extend(route_result_refusal(plan, target, None));
+    check_window_placement(plan, target, None, &mut errors);
     check_node_features(plan, target, None, &mut errors);
     if exact_core_plan::lists::uses_section_reorder(plan) {
         errors.extend(section_reorder_error(target, Span::default()));
@@ -732,11 +764,20 @@ impl SourceMap {
         notes.filter_map(place).collect()
     }
 
-    /// Name each authored construct that `target` cannot run.
     pub(crate) fn check_host_support(
         &self,
         target: &str,
         plan: &Plan,
+    ) -> Result<(), Vec<CompileError>> {
+        self.check_host_declarations(target, plan, true)
+    }
+
+    /// Only a link that survives platform and component selection can open a window.
+    pub(crate) fn check_host_declarations(
+        &self,
+        target: &str,
+        plan: &Plan,
+        selected: bool,
     ) -> Result<(), Vec<CompileError>> {
         let (full, map) = self.unpruned().map_or((plan, self), |(p, m)| (p, m));
         let sites = &map.sites;
@@ -750,6 +791,9 @@ impl SourceMap {
         errors.extend(crate::frames::refusals(full, target, Some(map)));
         errors.extend(crate::pictures::refusals(full, target, Some(map)));
         errors.extend(crate::surface_colors::refusals(full, target, Some(map)));
+        if selected {
+            check_window_placement(plan, target, Some(self), &mut errors);
+        }
         check_node_features(full, target, Some(map), &mut errors);
         let refusal = |id, span, message| {
             CompileError::from(contract_lower::LowerError { id, message, span })
@@ -763,6 +807,17 @@ impl SourceMap {
             .filter(|_| !matches!(target, "ios" | "macos"))
         {
             errors.push(Self::return_default_error(target, span));
+        }
+        errors.extend(crate::module_targets::detent_change_refusal(
+            full,
+            target,
+            Some(map),
+        ));
+        if let Some(error) = sites
+            .sheet_placement
+            .and_then(|span| crate::module_targets::placement_refusal(target, span))
+        {
+            errors.push(error);
         }
         if let Some(error) = sites
             .form_width
@@ -790,6 +845,8 @@ impl SourceMap {
         {
             errors.push(crate::module_targets::list_selection_refusal(target, span));
         }
+        let menu = sites.list_menu;
+        errors.extend(menu.and_then(|at| crate::module_targets::list_menu_refusal(target, at)));
         for only in crate::module_targets::APPLE_ONLY {
             errors.extend((only.site)(sites).and_then(|span| only.refusal(target, span)));
         }
@@ -824,6 +881,11 @@ impl SourceMap {
         {
             errors.push(error);
         }
+        errors.extend(
+            sites
+                .scroller_style
+                .and_then(|span| crate::module_targets::scroller_style_refusal(target, span)),
+        );
         if let Some(error) = sites
             .scroll_clip_margin
             .and_then(|span| crate::module_targets::scroll_clip_margin_refusal(target, span))
@@ -1000,18 +1062,13 @@ impl SourceMap {
         let unfitted = sites
             .frame_sizing
             .iter()
-            .filter(|_| !matches!(target, "ios" | "macos" | "android"));
+            .filter(|_| !matches!(target, "ios" | "macos" | "android" | "linux" | "windows"));
         for &span in unfitted {
-            let own = if matches!(target, "linux" | "windows") {
-                " Without `height`, a document of the app already sets the height of its `iframe` there."
-            } else {
-                ""
-            };
             errors.push(refusal(
                 "lower-attr-tag",
                 span,
                 format!(
-                    "`{target}` does not support `frame-sizing`. Omit `frame-sizing`.{own} The web and Android accept it, as do iOS and macOS for local documents."
+                    "`{target}` does not support `frame-sizing`. Omit `frame-sizing`. The web and Android accept it, as do iOS, macOS, Linux and Windows for local documents."
                 ),
             ));
         }
@@ -1333,8 +1390,12 @@ impl SourceMap {
         ids: &BTreeSet<AdmissionSite>,
     ) -> Vec<exact_diag::Range> {
         use AdmissionSite::{Binding, ModuleSource, NodeBinding, Send};
-        let locate = |site| self.admission_source(plan, site);
-        let mut sites: BTreeSet<_> = ids.iter().copied().filter_map(locate).collect();
+        let locate = |site| {
+            let chosen = self.chosen_sources(plan, site);
+            let source = chosen.is_empty().then(|| self.admission_source(plan, site));
+            chosen.into_iter().chain(source.flatten())
+        };
+        let mut sites: BTreeSet<_> = ids.iter().copied().flat_map(locate).collect();
         if ids.iter().any(|s| matches!(s, ModuleSource(_) | Send(_))) {
             let actions = (0..plan.actions.len() as u32).map(ActionsId);
             sites.extend(self.call_sites(plan, actions, |op, name| {
@@ -1349,9 +1410,27 @@ impl SourceMap {
         }
         let shared = ids.iter().copied().filter(|s| matches!(s, Binding(_)));
         for (node, id) in binding_declarations(plan, shared.collect()) {
-            sites.extend(node.and_then(|n| locate(NodeBinding(n, id))));
+            sites.extend(node.into_iter().flat_map(|n| locate(NodeBinding(n, id))));
         }
         self.site_ranges(sites)
+    }
+
+    /// The declarations between which a conditional class chooses this style. A binding with one
+    /// authored attribute has none.
+    fn chosen_sources(&self, plan: &Plan, site: AdmissionSite) -> Vec<(&Path, Span)> {
+        let AdmissionSite::NodeBinding(node, id) = site else {
+            return Vec::new();
+        };
+        let b = plan.binding(id);
+        if b.kind != BindingKind::Style
+            || self.binding_source(node.0 as usize, b.kind, b.id).is_some()
+        {
+            return Vec::new();
+        }
+        let key = (u64::from(node.0) << 32) | u64::from(b.id);
+        let chosen = self.sites.selections.iter().filter(|s| s.key == key);
+        let spans = chosen.flat_map(|s| s.candidates.iter().copied());
+        spans.map(|span| (self.sources.path(span), span)).collect()
     }
 
     fn site_ranges(&self, sites: BTreeSet<(&Path, Span)>) -> Vec<exact_diag::Range> {

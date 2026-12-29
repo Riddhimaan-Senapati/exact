@@ -1,6 +1,8 @@
 import ObjectiveC
 import UIKit
 
+@inline(__always) private func nativeViewsShown(_: some UIView) {}
+
 @MainActor
 func arrangementCapability(_ host: SessionView) -> UInt32 {
   if #available(iOS 27.1, *) { return 1 << 31 }
@@ -40,10 +42,16 @@ func arrangementOwnsBar(_ host: SessionView, _ controller: UIViewController) -> 
 }
 
 @MainActor
-func syncArrangements(_ host: SessionView, _ revision: Revision) {
+@discardableResult
+func syncArrangements(
+  _ host: SessionView, _ revision: Revision, moved: Bool = false,
+  routeBars: () -> Void = {}
+) -> Bool {
   if #available(iOS 27.1, *), let scene = host.snapshot {
-    Arrangements.sync(host, scene, revision)
+    return Arrangements.sync(host, scene, revision, moved, routeBars)
   }
+  routeBars()
+  return false
 }
 
 @MainActor
@@ -188,6 +196,8 @@ private final class Arrangements {
     }
   }
 
+  // A binding can arrive before either child mounts.
+  private var bindings: [UInt32: ArrangementSettings] = [:]
   private var pairs: [UInt32: Pair] = [:]
 
   static func installed(_ host: SessionView) -> Arrangements? {
@@ -288,21 +298,37 @@ private final class Arrangements {
     for pane in panes { visit(pane.root) }
   }
 
-  static func sync(_ host: SessionView, _ scene: Snapshot, _ revision: Revision) {
+  static func sync(
+    _ host: SessionView, _ scene: Snapshot, _ revision: Revision, _ moved: Bool,
+    _ routeBars: () -> Void
+  ) -> Bool {
     let current = installed(host)
-    guard current != nil || !revision.native_views.isEmpty else { return }
+    guard current != nil || !revision.native_views.isEmpty else {
+      routeBars()
+      return false
+    }
     let state = current ?? Arrangements()
     if current == nil {
       objc_setAssociatedObject(host, key, state, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     }
     let changed = Set(revision.native_views.map(\.node))
-    for id in Set(state.pairs.keys).union(changed) {
+    for id in changed { state.bindings[id] = readSettings(scene, id) }
+    let routes = changed.union(
+      revision.removals.compactMap {
+        $0.table == SceneTable.nativeviewdata.rawValue ? UInt32(truncatingIfNeeded: $0.key) : nil
+      })
+    var bars: [(Pair, ArrangementSettings)] = []
+    var claimed = Set<ObjectIdentifier>()
+    var barChanged = false
+    let candidates = Set(state.pairs.keys).union(state.bindings.keys)
+    for id in candidates.sorted(by: { (scene.place($0) ?? .max) < (scene.place($1) ?? .max) }) {
       let pair = state.pairs[id]
       let binding: ExactSceneNativeViewData? = scene.row(id, .nativeviewdata)
-      let settings = changed.contains(id) ? readSettings(scene, id) : pair?.bar.settings
+      if binding == nil { state.bindings[id] = nil }
       let children = scene.children(id)
-      let fitted = settings?.layout == "vertical-fit" || settings?.layout == "split fit"
-      guard binding != nil, let settings, children.count == 2,
+      let layout = state.bindings[id]?.layout
+      let fitted = layout == "vertical-fit" || layout == "split fit"
+      guard var settings = state.bindings[id], children.count == 2,
         let first = scene.node(children[0]), let second = scene.node(children[1]),
         first.kind == SceneKind.box.rawValue
           || (first.kind == SceneKind.scroll.rawValue && host.views[children[0]] is UIScrollView),
@@ -311,7 +337,10 @@ private final class Arrangements {
         let (owner, ownerNode) = owner(host, scene, id),
         let (target, frame) = host.views[id].map({ ($0, $0.bounds) }) ?? host.placement(id)
       else {
-        if let pair { state.remove(host, id, pair) }
+        if let pair {
+          if pair.bar.settings?.title != nil { barChanged = true }
+          state.remove(host, id, pair)
+        }
         continue
       }
       if let pair,
@@ -319,6 +348,7 @@ private final class Arrangements {
           || !children.elementsEqual(pair.panes.map(\.root))
           || pair.panes.contains(where: { scene.node($0.root)?.generation != $0.generation })
       {
+        if pair.bar.settings?.title != nil { barChanged = true }
         state.remove(host, id, pair)
       }
       if state.pairs[id] == nil {
@@ -355,12 +385,14 @@ private final class Arrangements {
         settings.resolvedLayout.hasPrefix("overlay")
         && ((primary?.alpha ?? CGFloat(effect?.opacity ?? 1)) < 1
           || needsFullscreenBackdrop(host, children[0]))
-      if front.isOpaque == clear {
+      let opacityChanged = front.isOpaque == clear
+      if opacityChanged {
         (front.isOpaque, front.backgroundColor) = (!clear, clear ? .clear : .systemBackground)
       }
       (pair.panes[1].view as? SecondaryPaneView)?.contentHeight =
         fitted ? secondary?.contentSize.height : nil
-      if settings.resolvedLayout != pair.bar.settings?.resolvedLayout {
+      let layoutChanged = settings.resolvedLayout != pair.bar.settings?.resolvedLayout
+      if layoutChanged {
         let animated =
           !initial && controller.view.window != nil && !UIAccessibility.isReduceMotionEnabled
         let edges = settings.overlayEdges
@@ -396,13 +428,34 @@ private final class Arrangements {
         controller.didMove(toParent: owner)
         state.mount(host, pair.panes)
       }
-      pair.bar.apply(settings, to: owner, primary: primary as? UIScrollView, secondary: secondary)
+      // A pane can cover its sibling without either view leaving the window or changing size.
+      if opacityChanged || layoutChanged { nativeViewsShown(host) }
+      if settings.title != nil, !claimed.insert(ObjectIdentifier(owner)).inserted {
+        settings.title = nil
+      }
+      if settings.title != pair.bar.settings?.title { barChanged = true }
+      if moved || pair.ownerNode != ownerNode || routes.contains(ownerNode) || settings.title == nil
+      {
+        pair.bar.release(owner)
+      }
       pair.ownerNode = ownerNode
-      syncArrangementTitle(host, owner, ownerNode)
+      bars.append((pair, settings))
     }
-    if state.pairs.isEmpty {
+    // A release writes the old route defaults back to the item. Finish every
+    // release before installing the new defaults and choosing the reader.
+    routeBars()
+    for (pair, settings) in bars {
+      guard let owner = pair.controller.parent else { continue }
+      pair.bar.apply(
+        settings, to: owner,
+        primary: host.views[pair.panes[0].root] as? UIScrollView,
+        secondary: host.views[pair.panes[1].root] as? UIScrollView)
+      syncArrangementTitle(host, owner, pair.ownerNode)
+    }
+    if state.bindings.isEmpty {
       objc_setAssociatedObject(host, key, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     }
+    return barChanged
   }
 
   private static func owner(_ host: SessionView, _ scene: Snapshot, _ id: UInt32)
@@ -440,6 +493,7 @@ private final class Arrangements {
       roots[pane.root] = nil
     }
     mount(host, pair.panes)
+    nativeViewsShown(host)
     for pane in pair.panes { pane.releaseOwner() }
     pair.controller.view.removeFromSuperview()
     pair.controller.removeFromParent()

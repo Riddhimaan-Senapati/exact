@@ -10,7 +10,7 @@ use crate::answer::{Answer, HttpAnswer, Mail, Mailbox, Typed};
 use crate::font;
 use crate::frame::{Frame, Picture, Rect};
 use crate::keys::{chord_matches, Held, Key, Keys};
-use crate::paint::{field_value, paint_with, scroll_limit, Control, Effect, Painted, View};
+use crate::paint::{dialog, field_value, paint_with, scroll_limit, Control, Effect, Painted, View};
 use crate::remote::{nearest, Direction};
 #[cfg(feature = "hints")]
 pub use exact_core_engine::terminal_menus::Binding;
@@ -39,6 +39,7 @@ mod dialogs;
 #[cfg(feature = "native-fields")]
 mod fields;
 mod focus;
+pub(crate) use focus::displayed;
 mod follow;
 #[cfg(all(target_os = "linux", feature = "frames"))]
 pub mod frames;
@@ -449,6 +450,9 @@ pub struct Host<
     editor: Option<Box<Editing>>,
     blur: Option<Editor>,
     closed: bool,
+    /// Whether an action called `removeAllRanges()`.
+    #[cfg(feature = "commands")]
+    unselected: bool,
     /// Whether the app last asked to show its window or to hide it.
     #[cfg(feature = "kept-window")]
     asked_window: Option<bool>,
@@ -1138,13 +1142,24 @@ impl<
             }
             return Ok(true);
         }
+        self.dispatch_key(self.live_focus(), name, held, repeat, 0)
+    }
+
+    /// GTK supplies its own focus and runs the default only if the action allows it.
+    pub(crate) fn dispatch_key(
+        &mut self,
+        focus: Option<u32>,
+        name: &str,
+        held: Held,
+        repeat: bool,
+        locks: u8,
+    ) -> Result<bool, String> {
         self.prevented = false;
         let top = self.companion.open_modals.last();
-        let dialog = top.and_then(|id| self.find(id));
-        let focus = self.live_focus();
+        let dialog = top.and_then(|id| dialog(&self.companion, id));
         let modifiers = [held.shift, held.control, held.alt, held.meta];
         self.engine
-            .dispatch_display_key(focus, dialog, name, Some((modifiers, repeat)), 0)?;
+            .dispatch_display_key(focus, dialog, name, Some((modifiers, repeat)), locks)?;
         self.settle()?;
         Ok(self.prevented || self.closed)
     }

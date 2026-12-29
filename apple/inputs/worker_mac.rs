@@ -350,7 +350,7 @@ pub(super) struct WindowRequests {
     pub(super) shortcut: Option<u64>,
     projected_shortcut: Option<(u64, bool)>,
     pub(super) probe_press: bool,
-    in_flight: bool,
+    pub(super) in_flight: bool,
     #[cfg(any(
         exact_mac_selection,
         exact_mac_replacements,
@@ -426,6 +426,10 @@ impl WorkerCore {
             Err(verdict) => return verdict,
         };
         self.requests.in_flight = false;
+        #[cfg(exact_mac_view_commands)]
+        if let Some(frame) = &self.last_frame {
+            self.acknowledge_view_commands(frame.commands_through);
+        }
         let host = self.loaded.engine.take_acknowledged_host_commands(ack);
         let shortcut = self
             .requests
@@ -474,6 +478,8 @@ impl WorkerCore {
         if self.requests.in_flight {
             return;
         }
+        #[cfg(exact_mac_view_commands)]
+        self.acknowledge_view_commands(self.modules.issued);
         // Command-only turns can wake AppKit before the mailbox is drained.
         // Cover only inputs consumed by this projection, never newer queued edits.
         #[cfg(any(
@@ -637,27 +643,27 @@ worker_ffi! {
         &session,
         shown: *const Acknowledgement,
         ctx: *mut c_void,
-        receive: extern "C" fn(*mut c_void, u32, u32, u32, u64, u32, u32, u32),
+        receive: extern "C" fn(*mut c_void, u32, u32, u32, u64, u32, u32, u32, *const f64),
     ) {
         if let Some(ack) = shown.as_ref() {
             let wire = session.meta.0.lock().unwrap().appkit.take_reveals(*ack);
             for (kind, arg) in wire {
-                receive(ctx, kind, arg, 0, 0, 0, 0, 0);
+                receive(ctx, kind, arg, 0, 0, 0, 0, 0, core::ptr::null());
             }
             return;
         }
         let updates = std::mem::take(&mut session.meta.0.lock().unwrap().appkit.updates);
         for update in updates {
             match update {
-                WindowUpdate::Host((kind, arg)) => receive(ctx, kind, arg, 0, 0, 0, 0, 0),
-                WindowUpdate::Menu(request) => receive(ctx, 4, 0, 0, request, 0, 0, 0),
-                WindowUpdate::Shortcut((request, prevented)) => receive(ctx, 9, u32::from(prevented), 0, request, 0, 0, 0),
+                WindowUpdate::Host((kind, arg)) => receive(ctx, kind, arg, 0, 0, 0, 0, 0, core::ptr::null()),
+                WindowUpdate::Menu(request) => receive(ctx, 4, 0, 0, request, 0, 0, 0, core::ptr::null()),
+                WindowUpdate::Shortcut((request, prevented)) => receive(ctx, 9, u32::from(prevented), 0, request, 0, 0, 0, core::ptr::null()),
                 WindowUpdate::Dialog(c) => {
                     let (action, generation, source, mount) = c.native_arguments();
-                    receive(ctx, 0, c.target, action, 0, generation, source, mount)
+                    receive(ctx, 0, c.target, action, 0, generation, source, mount, c.source_rect())
                 }
                 WindowUpdate::Decision(d) => {
-                    receive(ctx, 0, d.node, d.allowed, d.request, d.generation, 0, 0)
+                    receive(ctx, 0, d.node, d.allowed, d.request, d.generation, 0, 0, core::ptr::null())
                 }
             }
         }
@@ -772,6 +778,8 @@ pub(super) struct Projection {
 
 #[derive(Clone, Default)]
 pub(super) struct Frame {
+    #[cfg(exact_mac_view_commands)]
+    pub(super) commands_through: u64,
     #[cfg(all(exact_host_appkit, exact_native))]
     resized: bool,
     #[cfg(all(exact_host_appkit, exact_native))]
@@ -933,6 +941,8 @@ impl WorkerCore {
             )
         };
         let mut names = Frame {
+            #[cfg(exact_mac_view_commands)]
+            commands_through: self.modules.issued,
             #[cfg(all(exact_host_appkit, exact_native))]
             resized: std::mem::take(&mut self.requests.resized),
             #[cfg(all(exact_host_appkit, exact_native))]

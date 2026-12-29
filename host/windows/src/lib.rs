@@ -269,6 +269,7 @@ const fn media_tables<C: Sources>(tables: NativeTables) -> NativeTables {
     #[cfg(feature = "before-unload")]
     let tables = tables.with_before_unload();
     let tables = tables
+        .with_pointer_events()
         .with_media_time(C::MEDIA_TIME)
         .with_media_seek(C::MEDIA_SEEK)
         .with_media_rate(C::MEDIA_RATE)
@@ -463,25 +464,8 @@ impl Program {
         #[cfg(feature = "surfaces")]
         let links = links.with_surface_errors(!plan.surfaces.is_empty());
         #[cfg(feature = "before-unload")]
-        let guarded = {
-            let event = exact_plan::EventKind::Beforeunload;
-            let mut listeners = exact_core_plan::native_tables::listeners(&plan, event);
-            if let Some((_, node)) = listeners.next() {
-                if node.parent.is_some()
-                    || node.arm.is_some()
-                    || node.node_type != NodeType::View as u8
-                    || listeners.next().is_some()
-                    || plan.handlers.iter().filter(|h| h.event == event).count() != 1
-                {
-                    return Err(
-                        "Windows needs one beforeunload listener on a permanent root view".into(),
-                    );
-                }
-                true
-            } else {
-                false
-            }
-        };
+        let guarded = exact_core_plan::native_tables::root_before_unload(&plan)
+            .map_err(|e| format!("Windows {e}"))?;
         #[cfg(all(not(feature = "before-unload"), feature = "range-text"))]
         let guarded = false;
         #[cfg(feature = "range-text")]
@@ -656,11 +640,14 @@ impl Program {
                 "Windows preview cannot execute the host command {command}"
             ));
         }
-        if plan.bindings.iter().any(|binding| {
-            binding.kind == exact_plan::BindingKind::Prop
-                && binding.id == exact_core_plan::vocab::PropId::Target as u16
+        let targets = |node: &exact_plan::NodesRow| {
+            use exact_core_plan::{node_bindings, vocab::PropId, BindingKey};
+            node_bindings(&plan, node).any(|b| b.is_prop(PropId::Target))
+        };
+        if (plan.nodes.iter()).any(|n| {
+            targets(&n) && !exact_core_plan::opens_browser(&plan, &n, &["https://", "http://"])
         }) {
-            return Err("Windows preview does not support link targets".into());
+            return Err("Windows preview opens only web addresses with a link target".into());
         }
         let admitted = admitted?;
         #[cfg(all(windows, feature = "tray"))]
@@ -843,6 +830,9 @@ struct Viewport {
     #[cfg(feature = "shell")]
     generations: Vec<u32>,
     sampled: bool,
+    /// The page has a `scale`, so each frame asks for the poses of its boxes.
+    #[cfg(feature = "scales")]
+    scales: bool,
     pending: Vec<Quad>,
     revision: u64,
     pixels: (u32, u32),
@@ -958,6 +948,12 @@ impl<C: Sources> Display<C> {
         };
         #[cfg(not(all(windows, feature = "directwrite")))]
         let platform = display::font::platform(program.app.plan())?;
+        #[cfg(feature = "scales")]
+        let scales = {
+            use exact_core_plan::{vocab::StyleId, BindingKey};
+            let mut bindings = program.app.plan().bindings.iter();
+            bindings.any(|b| b.is_style(StyleId::Scale))
+        };
         #[cfg(feature = "surfaces")]
         let wake = Arc::new(wake);
         #[cfg(feature = "surfaces")]
@@ -1041,6 +1037,8 @@ impl<C: Sources> Display<C> {
                 #[cfg(feature = "shell")]
                 generations: Vec::new(),
                 sampled: false,
+                #[cfg(feature = "scales")]
+                scales,
                 pending: Vec::new(),
                 revision: 0,
                 pixels,
@@ -1084,7 +1082,7 @@ impl<C: Sources> Display<C> {
     }
 
     fn read(&mut self, message: Message) -> Result<Option<Input>, String> {
-        let input = self.view.accept(&message);
+        let input = self.view.accept_for::<C>(&message);
         #[cfg(feature = "web")]
         let input = {
             let view = &mut self.view;

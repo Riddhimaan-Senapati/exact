@@ -580,6 +580,10 @@ impl Case {
             }
             AppPlan::Collection(app) => app.plan(),
         };
+        let zone = self.clock.as_ref().map_or("UTC", |(_, name)| name.as_str());
+        table.time_zone = Some(Arc::new(
+            tzdb::tz_by_name(zone).ok_or_else(|| format!("unknown time zone {zone:?}"))?,
+        ));
         table.before_data = launch.iter().any(|s| matches!(s, Step::BeforeData { .. }));
         let opening = table.active_step;
         for step in launch {
@@ -836,6 +840,11 @@ fn run_lines(
             }
             table.active_step = step.span();
             if table.arm(step) {
+                drop(table);
+                // A socket that is open hears the new schedule from now on.
+                if matches!(step, Step::AnswerSocket { .. }) {
+                    settle(client)?;
+                }
                 continue;
             }
         }
@@ -1094,6 +1103,12 @@ fn run_lines(
                     return Err(format!("could not read the disabled state of {target:?}"));
                 };
                 expect::disabled(step, actual).into_iter().for_each(fail);
+            }
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            Step::ExpectSocket { prefix, check, .. } => {
+                if let Some(why) = faults.lock().servers.mismatch(prefix, check)? {
+                    fail(why);
+                }
             }
             Step::ExpectState { .. } | Step::ExpectSent { .. } => {
                 let (label, request) = crate::test_value::request(step)?;

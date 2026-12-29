@@ -116,7 +116,7 @@ pub(super) fn check_services(
             continue;
         }
         if exact_plan::host_owned_source(name)
-            && name != "exactViewport"
+            && !matches!(name, "exactViewport" | "exactGeometry")
             && !(name == "exactSurface" && matches!(drawers, Drawers::Library))
             && !delivery::status(name, clock)
         {
@@ -124,6 +124,15 @@ pub(super) fn check_services(
         }
     }
     if let Drawers::Linked(providers) = drawers {
+        // A drawing observes only a focused editor's own keys.
+        if !providers.is_empty()
+            && p.nodes.iter().any(|node| {
+                node.node_type != NodeType::TextInput as u8
+                    && exact_core_plan::handles(p, &node, exact_plan::EventKind::Key)
+            })
+        {
+            return Err(presenter::KEYDOWN_REFUSAL.into());
+        }
         let mut arities = BTreeMap::new();
         for (name, arity) in providers {
             if arities.insert(name.as_str(), *arity).is_some() {
@@ -178,7 +187,7 @@ pub(super) fn validate(app: &App, p: &Plan, r: &Receipt) -> Result<(), String> {
     services(p, drawers, false, false, r.installed.as_ref())
 }
 
-pub fn describe(root: &Path, p: &Plan, dev: bool, package: &str) -> Result<App, String> {
+pub fn describe(root: &Path, p: &Plan, dev: bool, package: &str) -> Result<App, Refusals> {
     product(root, p, dev, package, None)
 }
 
@@ -188,7 +197,7 @@ pub fn product(
     dev: bool,
     package: &str,
     release: Option<delivery::Release<'_>>,
-) -> Result<App, String> {
+) -> Result<App, Refusals> {
     let installed = delivery::read(root, p, release)?;
     let surfaces = surfaces::Surfaces::declared(&manifest(root)?, p);
     let drawers = Drawers::of(surfaces.as_ref());

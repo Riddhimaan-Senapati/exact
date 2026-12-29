@@ -78,7 +78,12 @@ struct Runtime {
 }
 
 impl Runtime {
-    fn open(plan: &[u8], bytecode: Vec<u8>, library: String) -> Self {
+    fn open(
+        plan: &[u8],
+        bytecode: Vec<u8>,
+        library: String,
+        #[cfg(exact_app_secrets)] unlocks: exact_apple_keychain::Unlocks,
+    ) -> Self {
         #[cfg(not(exact_mac_store))]
         drop(library);
         #[cfg(not(feature = "ibex-carrier"))]
@@ -87,8 +92,14 @@ impl Runtime {
             #[cfg(all(feature = "ibex-carrier", any(exact_app_http, test)))]
             http: Default::default(),
             #[cfg(feature = "ibex-carrier")]
-            ibex: IbexAppCarrier::from_bytes(plan, bytecode, Default::default())
-                .and_then(crate::ibex_carrier::keep_secrets),
+            ibex: IbexAppCarrier::from_bytes(plan, bytecode, Default::default()).and_then(
+                |carrier| {
+                    #[cfg(exact_app_secrets)]
+                    return crate::kept_secrets::install_with(carrier, unlocks);
+                    #[cfg(not(exact_app_secrets))]
+                    Ok(carrier)
+                },
+            ),
             #[cfg(exact_mac_store)]
             store: app_store::Store::open(library.into()),
             #[cfg(exact_live_queries)]
@@ -152,12 +163,20 @@ mod modules;
 
 #[cfg(feature = "data-actor")]
 pub(crate) mod actor;
+#[cfg(all(feature = "data-actor", any(exact_app_socket, test)))]
+mod sockets;
 
 enum Request {
     #[cfg(all(feature = "ibex-carrier", any(exact_app_http, test)))]
     Configure(url_session::Sender<Ticket>),
     #[cfg(all(feature = "data-actor", any(exact_app_http, test)))]
     Fetched(exact_js_ibex::actor::http::FetchReply, actor::Lease, Ticket),
+    #[cfg(feature = "data-actor")]
+    Timer,
+    #[cfg(all(feature = "data-actor", any(exact_app_socket, test)))]
+    Sockets(sockets::Transport),
+    #[cfg(feature = "data-actor")]
+    Socket(u64, exact_js_ibex::actor::sockets::SocketEvent),
     #[cfg(feature = "data-actor")]
     Reset(actor::Scope),
     #[cfg(feature = "data-actor")]
@@ -170,6 +189,8 @@ enum Request {
 }
 
 struct Worker {
+    #[cfg(exact_app_secrets)]
+    unlocks: exact_apple_keychain::Unlocks,
     #[cfg(all(feature = "ibex-carrier", any(exact_app_http, test)))]
     http: std::sync::Arc<Calls>,
     #[cfg(all(feature = "ibex-carrier", any(exact_app_upload, test)))]
@@ -203,17 +224,29 @@ impl Worker {
         let scope = actor::Scope::default();
         #[cfg(feature = "data-actor")]
         let initial = scope.clone();
-        #[cfg(all(feature = "data-actor", any(exact_app_http, test)))]
+        #[cfg(feature = "data-actor")]
         let resume = requests.clone();
+        #[cfg(exact_app_secrets)]
+        let unlocks = exact_apple_keychain::Unlocks::from_grants(
+            &exact_js_ibex::secret_grants(&bytecode).map_err(|e| e.to_string())?,
+        )?;
+        #[cfg(exact_app_secrets)]
+        let store = unlocks.clone();
         thread::Builder::new()
             .name("exact.mac.calls".into())
             .spawn(move || {
                 #[cfg(feature = "data-actor")]
-                let Ok(actor) = actor::Actor::new(sources, initial, &bytecode) else {
+                let Ok(actor) = actor::Actor::new(sources, initial, &bytecode, resume) else {
                     wake.post(true);
                     return;
                 };
-                let mut runtime = Runtime::open(&plan, bytecode, library);
+                let mut runtime = Runtime::open(
+                    &plan,
+                    bytecode,
+                    library,
+                    #[cfg(exact_app_secrets)]
+                    store,
+                );
                 drop(plan);
                 #[cfg(all(feature = "app-modules", feature = "ibex-carrier"))]
                 let mut jobs = modules::Jobs::new(
@@ -225,12 +258,21 @@ impl Worker {
                 if runtime.ibex.is_err() {
                     wake.post(true);
                 }
-                for request in receive {
+                loop {
+                    #[cfg(feature = "data-actor")]
+                    let request = jobs.actor.next(&receive);
+                    #[cfg(not(feature = "data-actor"))]
+                    let request = receive.recv().ok();
+                    let Some(request) = request else {
+                        break;
+                    };
+                    #[cfg(feature = "data-actor")]
+                    let mut wake_empty = true;
                     let answers = match request {
                         #[cfg(all(feature = "ibex-carrier", any(exact_app_http, test)))]
                         Request::Configure(sender) => {
                             #[cfg(feature = "data-actor")]
-                            jobs.actor.configure_http(&sender, resume.clone());
+                            jobs.actor.configure_http(&sender);
                             runtime.http = sender.owner.clone();
                             runtime.ibex = runtime.ibex.and_then(|ibex| {
                                 ibex.with_http_transport(std::sync::Arc::new(sender))
@@ -243,6 +285,24 @@ impl Worker {
                         #[cfg(all(feature = "data-actor", any(exact_app_http, test)))]
                         Request::Fetched(reply, lease, cap) => {
                             jobs.actor.fetched(reply, lease, cap, &jobs.dispatch)
+                        }
+                        #[cfg(feature = "data-actor")]
+                        Request::Timer => {
+                            let (answers, dispatched) = jobs.actor.timer(&jobs.dispatch);
+                            wake_empty = dispatched;
+                            answers
+                        }
+                        #[cfg(all(feature = "data-actor", any(exact_app_socket, test)))]
+                        Request::Sockets(transport) => {
+                            jobs.actor.sockets.transport = Some(transport);
+                            continue;
+                        }
+                        #[cfg(feature = "data-actor")]
+                        Request::Socket(id, event) => {
+                            let (answers, dispatched) =
+                                jobs.actor.socket(id, event, &jobs.dispatch);
+                            wake_empty = dispatched;
+                            answers
                         }
                         #[cfg(feature = "data-actor")]
                         Request::Reset(scope) => jobs.actor.reset(scope),
@@ -282,6 +342,10 @@ impl Worker {
                             continue;
                         }
                     };
+                    #[cfg(feature = "data-actor")]
+                    if answers.is_empty() && !wake_empty {
+                        continue;
+                    }
                     if !answers.is_empty() && send.send(answers).is_err() {
                         break;
                     }
@@ -295,6 +359,8 @@ impl Worker {
             })
             .map_err(|e| e.to_string())?;
         Ok(Self {
+            #[cfg(exact_app_secrets)]
+            unlocks,
             requests,
             replies,
             #[cfg(all(feature = "ibex-carrier", any(exact_app_http, test)))]
@@ -530,6 +596,24 @@ pub unsafe extern "C" fn exact_http_download_install(
     }
 }
 
+/// Let the actor open WebSockets.
+///
+/// # Safety
+/// The worker is live. Both callbacks can run on any thread for as long as the process lives, and
+/// borrow their bytes for the call.
+#[cfg(all(feature = "data-actor", any(exact_app_socket, test)))]
+#[no_mangle]
+pub unsafe extern "C" fn exact_actor_socket_install(
+    raw: *mut c_void,
+    open: sockets::Open,
+    control: sockets::Control,
+) {
+    if let Some(worker) = raw.cast::<Worker>().as_ref() {
+        let transport = sockets::Transport { open, control };
+        let _ = worker.requests.send(Request::Sockets(transport));
+    }
+}
+
 /// Exchange owned application calls. Only the engine thread can redeem the answers.
 ///
 /// # Safety
@@ -666,6 +750,8 @@ pub unsafe extern "C" fn exact_mac_calls_close(raw: *mut c_void) {
         // A concurrent start can briefly own a strong reference during close.
         #[cfg(all(feature = "ibex-carrier", any(exact_app_http, test)))]
         worker.http.retain(|_| false);
+        #[cfg(exact_app_secrets)]
+        worker.unlocks.revoke_all();
         drop(worker);
     }
 }
@@ -681,3 +767,6 @@ impl Drop for Worker {
 
 #[cfg(all(test, feature = "data-actor"))]
 mod actor_tests;
+
+#[cfg(exact_app_secrets)]
+mod secret_unlocks;

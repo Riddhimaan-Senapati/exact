@@ -11,7 +11,12 @@ pub(crate) struct WindowCommit {
 
 /// What an action asked of its windows, in the order of its calls.
 pub(super) enum Asked {
-    Open(String, Option<String>, bool),
+    Open(
+        String,
+        Option<String>,
+        bool,
+        exact_engine_api::WindowPlacement,
+    ),
     /// Closes the window that the action ran in.
     Close,
 }
@@ -83,7 +88,12 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 let (target_id, reuse) =
                     Self::window_target(session, &self.window, url, reuse_override)
                         .unwrap_or((None, reuse_override.unwrap_or(false)));
-                asked.push(Asked::Open(url.to_owned(), target_id, reuse));
+                asked.push(Asked::Open(
+                    url.to_owned(),
+                    target_id,
+                    reuse,
+                    Default::default(),
+                ));
             }
         }
         if offset_only {
@@ -142,28 +152,33 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     pub fn local_tool(
         &mut self,
         action: u32,
-        result: u32,
+        result: Option<u32>,
         fails: Option<u32>,
-        input: &str,
+        arguments: impl FnOnce(&Self) -> Option<Vec<Value>>,
     ) -> Option<(f64, bool)> {
         self.drain();
+        let args = arguments(self)?;
         let session = self.session.as_mut()?;
-        let result = exact_plan::DerivesId(result);
-        if !matches!(session.derive(result), Some(Value::Number(_))) {
+        let result = result.map(exact_plan::DerivesId);
+        let fails = fails.map(exact_plan::DerivesId);
+        if result.is_some_and(|id| !matches!(session.derive(id), Some(Value::Number(_))))
+            || fails.is_some_and(|id| !matches!(session.derive(id), Some(Value::Bool(_))))
+        {
             return None;
         }
         // A pending press still owns its view commands (LLP 1111 D4a).
         let prior = session.drain_commands();
-        let called = session.action(exact_plan::ActionsId(action), &[Value::str(input)]);
+        let called = session.action(exact_plan::ActionsId(action), &args);
         session.drain_matching_commands(|name| exact_plan::TOOL_SKIPS.contains(&name));
         session.restore_commands(prior);
         called.ok()?;
-        let Some(Value::Number(value)) = session.derive(result).cloned() else {
-            return None;
+        let value = match result {
+            None => 0.,
+            Some(id) => session.derive(id)?.as_number()?,
         };
         let failed = match fails {
             None => false,
-            Some(id) => match session.derive(exact_plan::DerivesId(id)) {
+            Some(id) => match session.derive(id) {
                 Some(Value::Bool(failed)) => *failed,
                 _ => return None,
             },

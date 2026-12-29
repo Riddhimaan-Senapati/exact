@@ -455,7 +455,7 @@ fn build_window_fixture(
             .replace("app.run()", exercise)
             .replace("RunLoop.main.run()", exercise)
     };
-    let fixture = if name == "ListWindows" {
+    let fixture = if matches!(name, "ListWindows" | "Links") {
         fixture.replace("NSApplication.shared", "PageApplication.shared")
     } else {
         fixture
@@ -695,7 +695,7 @@ private let macSendSplitWidth = ";
     if !config.url_schemes.is_empty() {
         compile.arg(work.join("ProtocolRoutes.swift"));
     }
-    if matches!(name, "Presenter" | "Size") {
+    if matches!(name, "Presenter" | "Size" | "Frames") {
         compile
             .arg(work.join("AppModules.swift"))
             .arg(ws.join("modules/apple-runtime/ExactAppModules.swift"))
@@ -722,7 +722,7 @@ private let macSendSplitWidth = ";
             .arg(&work)
             .args([provider, "-lExactAppModules", "-lExactModules"]);
     }
-    if matches!(name, "Library" | "Forms" | "Meter") {
+    if matches!(name, "Library" | "Forms" | "Meter" | "Goal") {
         if name == "Library" {
             compile.arg(ws.join("apple/native-views/NativeCalls.swift"));
         }
@@ -736,6 +736,7 @@ private let macSendSplitWidth = ";
             .args(match name {
                 "Forms" => &["-lLocalDeckPopup", "-lLocalImportBar"][..],
                 "Meter" => &["-lLocalDesktopWindow"],
+                "Goal" => &["-lLocalGoalGauge"],
                 _ => &["-lLocalLibrary", "-lLocalProbe"],
             })
             .args(["-lExactAppModules", "-lExactModules"]);
@@ -803,6 +804,14 @@ fn run_window<'a>(home: &tempfile::TempDir, name: &str, args: impl IntoIterator<
     let root = home.path().canonicalize().unwrap();
     let result = launch_window(&root, name, args);
     let stderr = String::from_utf8_lossy(&result.stderr);
+    if name == "ListInputReceipt" {
+        assert_eq!(
+            stderr.matches("exact-macos refusal:").count(),
+            1,
+            "{stderr}"
+        );
+        assert!(stderr.contains("CommitRefused"), "{stderr}");
+    }
     if name == "ListProtocol" && result.status.success() {
         assert!(stderr.contains("CommitRefused"), "{stderr}");
     }

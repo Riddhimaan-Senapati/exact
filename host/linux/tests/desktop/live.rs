@@ -108,6 +108,17 @@ fn seeded_live_queries_bind_the_sibling_plan_and_provider() {
     let held = compile(&SOURCE.replace("press=increment", "pointerdown=increment"));
     let refusal = live::describe(root.path(), &held, false, "sample").unwrap_err();
     assert!(refusal.contains("no pointer events"), "{refusal}");
+    for (from, to) in [
+        (
+            "text result.toString()",
+            "text result.toString() user-select=\"text\" selectionchange=increment",
+        ),
+        ("n = n + 1", "removeAllRanges()"),
+    ] {
+        let selects = compile(&SOURCE.replace(from, to));
+        let refusal = live::describe(root.path(), &selects, false, "sample").unwrap_err();
+        assert!(refusal.contains("reports no selection"), "{refusal}");
+    }
     let time = r#"time datetime=1700000300000 format="countdown""#;
     let countdown =
         compile(&SOURCE.replace("      button", &format!("      {time}\n      button")));
@@ -116,7 +127,7 @@ fn seeded_live_queries_bind_the_sibling_plan_and_provider() {
     let untimed = compile(&format!("component App:\n  view:\n    {time}\n"));
     assert!(describe(root.path(), &untimed, false)
         .unwrap_err()
-        .contains("Datetime"));
+        .contains("`datetime`"));
     let timed = format!(
         "type Clock = {{ epochAtZero: number }}\n{}",
         SOURCE.replace(
@@ -345,6 +356,15 @@ fn seeded_live_queries_require_every_drawer_and_refuse_other_services() {
         .unwrap_err()
         .contains("drawing surfaces"));
     live::drawing_services(&plan, &drawer).unwrap();
+    let listener = source.replace("  view:", "  action hear(key: string):\n    n = 0\n  view:");
+    let view = compile(&listener.replace("column:", "column keydown=hear:"));
+    let why = live::drawing_services(&view, &drawer).unwrap_err();
+    assert!(why.contains("`keydown`"), "{why}");
+    let field = compile(&listener.replace(
+        "button \"Add\" press=increment",
+        "input aria-label=\"Search\" keydown=hear",
+    ));
+    live::drawing_services(&field, &drawer).unwrap();
     for duplicate in [1, 2] {
         let roster = [drawer[0].clone(), ("plot".to_owned(), duplicate)];
         assert!(live::drawing_services(&plan, &roster).is_err());

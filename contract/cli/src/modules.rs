@@ -848,7 +848,9 @@ pub(crate) fn programs(
     let hosts = crate::preflight::selected_targets(manifest, target);
     let granted: Vec<_> = local::programs(manifest).collect();
     // The check of the package reports a missing grant and hosts that run no program.
-    if granted.is_empty() || !(hosts.is_empty() || hosts.contains(&"linux")) {
+    if granted.is_empty()
+        || !(hosts.is_empty() || hosts.contains(&"linux") || hosts.contains(&"macos"))
+    {
         return Ok(());
     }
     let mut errors = Vec::new();
@@ -1389,6 +1391,7 @@ mod tests {
             budget: 0,
             handler: None,
             live: false,
+            local_read: false,
             request: String::new(),
             sync: None,
             data_only: false,
