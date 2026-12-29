@@ -319,6 +319,33 @@ pub(crate) fn enter_row(
     Ok((Some(rp), node_scope))
 }
 
+// A handler can use a field that never appears on screen. Each region and
+// component use also has its own environment. Stay within one lexical scope.
+fn passive_inputs(
+    plan: &Plan,
+    site: exact_plan::NodesId,
+    scope: &Scope,
+    env: &mut std::collections::BTreeSet<String>,
+) -> Result<bool, String> {
+    let row = plan.node(site);
+    let (children, regions) = plan.children(Some(site), row.arm);
+    if !regions.is_empty()
+        || row.handlers.len != 0
+        || plan.uses_at(Some(site), row.arm).next().is_some()
+    {
+        return Ok(false);
+    }
+    for code in crate::bindings::node_inputs(plan, site) {
+        env.extend(crate::derive::reads(plan, code, scope, true)?);
+    }
+    for &child in children {
+        if !passive_inputs(plan, exact_plan::NodesId(child as u32), scope, env)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 pub(crate) fn row_with(
     plan: &Plan,
     id: usize,
@@ -331,7 +358,28 @@ pub(crate) fn row_with(
         return Ok(row);
     }
     let RowPlan { deps, fast, .. } = rp;
+    let site = exact_plan::NodesId(id as u32);
     let id = format!("'n{id}'");
+    if fast.is_empty()
+        && !census.development
+        && scope.flat
+        && scope.uses_route_frames(plan)
+        && crate::expr::indexed(plan)
+        && (0..2).all(|depth| {
+            scope
+                .frame_region(depth)
+                .is_some_and(|r| plan.region(r).kind == exact_plan::RegionKind::Each)
+        })
+    {
+        let mut inputs = std::collections::BTreeSet::new();
+        if passive_inputs(plan, site, scope, &mut inputs)? {
+            inputs.extend(deps);
+            let inputs = inputs.into_iter().collect::<Vec<_>>().join(",");
+            let compute = census.view_functions.read(plan, scope, &row);
+            let frame = crate::shapes::capture(plan, scope);
+            return Ok(format!("kept({id},k,[{inputs}],{compute}{frame})"));
+        }
+    }
     if fast.is_empty() {
         let body = if scope.flat { row } else { format!("({row})") };
         return Ok(crate::bindings::keep(plan, scope, &id, deps, &body, census));

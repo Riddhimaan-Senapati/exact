@@ -190,3 +190,44 @@ fn a_fixed_button_holds_its_literal_caption_in_its_own_entry() {
         }
     }
 }
+
+#[test]
+fn a_nested_caption_can_skip_a_changed_sibling_but_a_handler_keeps_its_environment() {
+    let source = r#"type Product = { id: number, title: string, audit: number }
+type Group = { id: number, products: Product[], prefix: string }
+component App:
+  state groups = [Group(id=1, products=[Product(id=2, title="Apple", audit=0)], prefix="New")]
+  state last = 0
+  action choose(audit: number):
+    last = audit
+  view:
+    column:
+      for group in groups key=group.id:
+        for product, i in group.products key=product.id:
+          column:
+            text (group.prefix + product.title + i.toString())
+          column:
+            button "Select" press=choose(product.audit)
+"#;
+    let compiled = contract::compile(source).unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.joined.set(true).unwrap();
+    plan.facts.binding_graph.set(true);
+    let mut census = crate::census::Census::default();
+    let mut rows = Vec::new();
+    for (id, node) in plan
+        .view_nodes()
+        .filter(|(_, n)| n.arm.is_some() && n.parent.is_none())
+    {
+        let mut scope = Scope::at_arm(&plan, node.arm);
+        scope.flat = true;
+        let rp = crate::bindings::row_plan(&plan, id, &scope, false).unwrap();
+        rows.push(row_with(&plan, id, &scope, rp, "items".into(), &mut census).unwrap());
+    }
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows[0].contains("[indices[0],items[0]?.[1],items[1]?.[2]],"),
+        "{rows:?}"
+    );
+    assert!(rows[1].contains("[items,indices],"), "{rows:?}");
+}
