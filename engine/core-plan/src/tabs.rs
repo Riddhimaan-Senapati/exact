@@ -35,7 +35,7 @@ use exact_core::{SlotId, Turn};
 use exact_core_eval::{Scope, Step, Trap};
 use exact_core_regions::template::gated::{self, Gate, Stand};
 use exact_core_regions::template::{address, Forest, Hook, Occurrence, Rendered, Sole, SoleSite};
-use exact_plan::{BindingKind, NodesId, Opcode, Plan, StrId, Value};
+use exact_plan::{BindingKind, NodesId, Plan, Value};
 
 /// Only a literal opt-in can supply a stable scope for system customization.
 pub fn customizable_tabs(plan: &Plan) -> bool {
