@@ -148,7 +148,7 @@ pub(crate) fn entry_depth(plan: &Plan, code: Code) -> Option<u64> {
 
 pub(crate) fn wire_mount(plan: &Plan, hooks: &mut crate::control_emission::RowHooks) {
     // Mount precedes attribute writes. An adopted static row can have only its key.
-    hooks.mount = if plan.mark_scrollers() {
+    hooks.mount = if plan.facts.route_options.mark_scrollers {
         "routeScrollAdd(node,row.attrs?.['data-exact-scroll']!==undefined);"
     } else {
         "routeScrollAdd(node);"
@@ -531,7 +531,7 @@ pub(crate) fn scroll_session(
     let runtime = select_template(&runtime, "retained-scroll", retained);
     let mut runtime = select_template(&runtime, "direct-scroll", direct);
     runtime.push_if(retained, include_str!("route-retained-scroll.js"));
-    let runtime = select_template(&runtime, "marked", plan.mark_scrollers());
+    let runtime = select_template(&runtime, "marked", plan.facts.route_options.mark_scrollers);
     let pattern = private.then(|| private_pattern(plan)).flatten();
     let paths = pattern.map(|pattern| {
         let source = include_str!("route-recorded-paths.js");

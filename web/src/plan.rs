@@ -653,13 +653,17 @@ impl<'p> Plan<'p> {
         })
     }
 
-    // A long selector tests each mounted element against the sites of every page.
-    pub(crate) fn mark_scrollers(&self) -> bool {
-        self.router.is_some() && self.scroll_sites().automatic.len() >= 8
+    /// Whether a route session reads marks on the scroll boxes. A long selector tests each
+    /// mounted element against the sites of every page.
+    pub(crate) fn needs_scroll_marks(&self, development: bool) -> bool {
+        crate::routes::activated(self, development)
+            && !crate::routes::standalone(self)
+            && self.scroll_sites().automatic.len() >= 8
     }
 
     pub(crate) fn marked_scroller(&self, site: usize) -> bool {
-        self.mark_scrollers() && self.scroll_sites().automatic.binary_search(&site).is_ok()
+        self.facts.route_options.mark_scrollers
+            && self.scroll_sites().automatic.binary_search(&site).is_ok()
     }
 
     pub(crate) fn route_entry_type(&self) -> Option<TypesId> {
