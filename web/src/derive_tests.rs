@@ -109,6 +109,41 @@ fn cache_leaves_distinguish_signed_zero_and_retain_nan() {
 }
 
 #[test]
+fn root_hits_reuse_inputs_but_still_check_both_values_and_register_the_reader() {
+    let compiled = contract::compile(
+        r#"component App:
+  state price = 4
+  state divisor = 2
+  derive cost = price / divisor
+  view:
+    text cost.toString()
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.joined.set(true).unwrap();
+    plan.facts.derive_cache.set(true);
+    let read = call(&plan, 0, &Scope::default()).unwrap();
+    let runtime = runtime_with_pairs(true, false, false, plan.facts.derive_pairs.get());
+    crate::tests::run_js(&format!(
+        r#"{}{runtime}
+let s0=4,s1=2,uses=0;
+function scopeUse(kind,key){{if(kind==='d'&&key==='0|')uses++}}
+const read=()=>{read};
+if(read()!==2)throw Error('price');
+const first=deriveCache.get('0|').inputs;
+if(read()!==2||uses!==2||deriveCache.get('0|').inputs!==first)throw Error('hit');
+s0=6;
+if(read()!==3)throw Error('first input');
+s1=0;
+try{{read();throw Error('accepted')}}catch(e){{if(!e.message.includes('NonFiniteValue'))throw e}}
+s1=3;
+if(read()!==2)throw Error('divisor');"#,
+        prelude(&plan)
+    ));
+}
+
+#[test]
 fn a_replacement_list_is_compared_by_content_only_once() {
     let plain = runtime(false, false, false);
     let equality = crate::bindings::EQUALITY;

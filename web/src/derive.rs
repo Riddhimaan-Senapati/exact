@@ -16,7 +16,17 @@ pub(crate) fn equality() -> &'static str {
     crate::expr::Helper::Equal.source()
 }
 
+#[cfg(test)]
 pub(crate) fn runtime(scoped: bool, journal: bool, root_only: bool) -> String {
+    runtime_with_pairs(scoped, journal, root_only, false)
+}
+
+pub(crate) fn runtime_with_pairs(
+    scoped: bool,
+    journal: bool,
+    root_only: bool,
+    pairs: bool,
+) -> String {
     select(
         include_str!("derive.js"),
         &[
@@ -24,6 +34,7 @@ pub(crate) fn runtime(scoped: bool, journal: bool, root_only: bool) -> String {
             ("root", root_only),
             ("journal", journal && !root_only),
             ("scoped", scoped && !root_only),
+            ("pairs", pairs),
         ],
     )
 }
@@ -508,7 +519,27 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                         }
                     }
                 }
-                crate::shapes::inputs(plan, &declared, inputs(plan, d.body, &declared)?)
+                let reads = inputs(plan, d.body, &declared)?;
+                // Rows can read a root value many times. Keep list producers on
+                // the smaller generic path and share one evaluator for row reads.
+                if d.owner.is_none()
+                    && plan.type_(d.ty).kind != exact_plan::TypeKind::List
+                    && matches!(reads.len(), 1 | 2)
+                    && !plan.facts.tx_split
+                    && !declared.flat
+                    && !needs_frames(plan, d.body)
+                    && !effects(plan, d.body).local_slot
+                    && !crate::expr::Helper::ListSteps.needed(plan)
+                {
+                    finite_writes::finish_derive(plan, id, &mut body, true);
+                    plan.facts.derive_pairs.set(true);
+                    entry.insert(format!(
+                        "function d{id}(k){{return derivePair('{id}|',d${id},{});}}function d${id}(k){{return {body};}}",
+                        reads.join(",")
+                    ));
+                    continue;
+                }
+                crate::shapes::inputs(plan, &declared, reads)
             };
             finite_writes::finish_derive(plan, id, &mut body, true);
             // Without the counter, neither this derive nor one it reads takes a list step.
