@@ -1335,3 +1335,58 @@ component App:
         assert_eq!(change("c", &[1, 3, 4], false), 1);
     }
 }
+
+#[test]
+fn field_and_whole_reads_of_one_resource_keep_every_row_current() {
+    // Each row reads one record whole and then by a field, beside a second
+    // resource of the same type.
+    let source = r#"type Catalog = {
+  title: string,
+  items: number[],
+  available: bool,
+}
+component App:
+  resource stock = read() as shape Catalog
+  resource other = read() as shape Catalog
+  view:
+    column:
+      ROWS
+        for n in stock.items key=n:
+          column:
+            text `${other.available}${n}` testId=`other-${n}`
+            text `${[stock].map(c => `${c.title}${n}`).join("")} ${stock.available}` testId=`whole-${n}`
+"#;
+    for rows in [
+        "column:",
+        "list virtualized=true height=960 width=200 estimated-item-height=60:",
+    ] {
+        let p = contract::compile(&source.replace("ROWS", rows)).unwrap();
+        let mut sessions = pair(&p, crate::DYNAMIC);
+        for (id, title, items, available) in [
+            (0, "a", &[1u8, 2, 3][..], false),
+            (0, "b", &[1, 2, 3], false),
+            (1, "c", &[9], true),
+            (0, "b", &[3, 1, 2], true),
+            (1, "d", &[], true),
+            (0, "e", &[], true),
+            (0, "f", &[2, 2, 5], false),
+            (0, "g", &[2, 5], false),
+        ] {
+            let value = Value::record(vec![
+                Value::str(title),
+                Value::list(items.iter().map(|&i| Value::Number(i.into())).collect()),
+                Value::Bool(available),
+            ]);
+            saved_nodes(&mut sessions, |s| {
+                s.overlay_resources(vec![(id, value.clone())]).unwrap();
+            });
+        }
+        let s = &sessions[0];
+        let text = |id: &str| {
+            let node = s.reader().get(s.target(id).unwrap()).unwrap();
+            node.text.try_string().unwrap()
+        };
+        assert_eq!(text("whole-2"), "g2 false");
+        assert_eq!(text("other-5"), "true5");
+    }
+}
