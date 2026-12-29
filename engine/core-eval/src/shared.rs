@@ -74,13 +74,34 @@ fn readers(plan: &Plan) -> Vec<Option<bool>> {
         .collect()
 }
 
+fn shared_readers(plan: &Plan) -> Option<Vec<Option<bool>>> {
+    if !plan.derives.iter().any(|d| d.unsettled) {
+        return None;
+    }
+    let loads = readers(plan);
+    loads
+        .iter()
+        .enumerate()
+        .any(|(i, v)| v.is_none() && candidate(plan, i as u32))
+        .then_some(loads)
+}
+
 /// Whether a plan has a derive whose value readers can share.
 pub fn shares(plan: &Plan) -> bool {
-    plan.derives.iter().any(|d| d.unsettled)
-        && readers(plan)
-            .iter()
-            .enumerate()
-            .any(|(i, v)| v.is_none() && candidate(plan, i as u32))
+    shared_readers(plan).is_some()
+}
+
+/// A fixed evaluator needs one bit per derive to remember where sharing
+/// might pay. Repeatability still depends on the admitted body and its inputs.
+pub fn reader_mask(plan: &Plan) -> Option<Vec<u8>> {
+    let loads = shared_readers(plan)?;
+    let mut bits = alloc::vec![0; loads.len().div_ceil(8)];
+    for (i, found) in loads.iter().enumerate() {
+        if found.is_none() {
+            bits[i / 8] |= 1 << (i % 8);
+        }
+    }
+    Some(bits)
 }
 
 #[cfg(exact_shared_derives)]
@@ -102,6 +123,15 @@ mod cache {
     pub struct Shareable(RefCell<Vec<Option<bool>>>);
 
     impl Shareable {
+        pub(crate) fn seed(&self, count: usize, bits: &[u8]) {
+            let mut found = self.0.borrow_mut();
+            if found.is_empty() && bits.len() == count.div_ceil(8) {
+                found.extend(
+                    (0..count).map(|i| (bits[i / 8] & (1 << (i % 8)) == 0).then_some(false)),
+                );
+            }
+        }
+
         fn get(&self, plan: &Plan, derive: u32) -> bool {
             let mut found = self.0.borrow_mut();
             if found.is_empty() {
@@ -109,6 +139,32 @@ mod cache {
             }
             *found[derive as usize].get_or_insert_with(|| candidate(plan, derive))
         }
+    }
+
+    #[test]
+    fn a_linked_reader_mask_keeps_the_same_candidates_across_bytes() {
+        use exact_plan::{asm::Asm, builder::PlanBuilder, TypeKind};
+
+        let mut builder = PlanBuilder::new(0, 1);
+        let number = builder.primitive(TypeKind::Number);
+        let mut value = Asm::new();
+        value.number(1.5).call(Stdlib::Floor);
+        let body = builder.code(value);
+        let mut sum = Asm::new();
+        sum.number(0.);
+        for i in 0..11 {
+            let id = builder.derive(&format!("price{i}"), number, body);
+            builder.set_derive_unsettled(id, None);
+            if i % 3 == 1 {
+                sum.load_derive(id).simple(Opcode::Add);
+            }
+        }
+        let sum = builder.code(sum);
+        builder.derive("total", number, sum);
+        let plan = builder.finish().unwrap();
+        let cache = Shareable::default();
+        cache.seed(plan.derives.len(), &reader_mask(&plan).unwrap());
+        assert_eq!(*cache.0.borrow(), readers(&plan));
     }
 
     /// A window observes the frame inputs actually read, including through another

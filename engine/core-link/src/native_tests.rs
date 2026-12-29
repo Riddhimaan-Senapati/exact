@@ -123,7 +123,7 @@ fn capped_bodies_check_jump_targets_after_selecting_the_handlers() {
     let plan = exact_plan::builder::PlanBuilder::new(0, 0)
         .finish()
         .unwrap();
-    let err = capped_bodies(&plan, &mut String::new(), bodies, false).unwrap_err();
+    let err = capped_bodies(&plan, &mut String::new(), bodies).unwrap_err();
     assert!(err.contains("backward jump"), "{err}");
 }
 
@@ -151,7 +151,7 @@ fn only_an_item_count_over_a_list_links_the_membership_index() {
         let links = emit(&plan).unwrap();
         let mut capped = String::new();
         let body = plan.code_at(plan.derives[0].body);
-        capped_bodies(&plan, &mut capped, BTreeSet::from([body]), false).unwrap();
+        capped_bodies(&plan, &mut capped, BTreeSet::from([body])).unwrap();
         for output in [links, capped] {
             assert_eq!(output.contains("op::membership_count"), needed, "{expr}");
         }
@@ -1199,7 +1199,8 @@ fn a_product_links_shared_values_only_for_a_derive_that_can_keep_one() {
             }
         });
         let mut capped = String::new();
-        capped_bodies(&plan, &mut capped, bodies, shares).unwrap();
+        capped_bodies(&plan, &mut capped, bodies).unwrap();
+        assert_eq!(capped.contains("op::load_shared_derive_linked"), shares);
         assert!(exact_plan::code_links::shares_derives(
             &body_links(&plan, true, true).unwrap()
         ));

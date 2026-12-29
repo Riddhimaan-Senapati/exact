@@ -36,7 +36,7 @@ mod steps;
 pub mod strings;
 #[cfg(exact_shared_derives)]
 pub use shared::Shareable;
-pub use shared::{shares, Shared};
+pub use shared::{reader_mask, shares, Shared};
 pub use steps::{
     instruction, linked_name, lower, lower_linked, resolve_symbols, write_linked_body,
 };
@@ -924,6 +924,14 @@ pub mod op {
     }
     pub fn load_shared_derive(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
         load::<true>(f, s)
+    }
+    /// A large fixed product supplies its reader counts at link time.
+    #[cfg(exact_shared_derives)]
+    pub fn load_shared_derive_linked(f: &mut Frame<'_>, s: &Step, bits: &[u8]) -> Result<(), Trap> {
+        if let Some(cache) = f.scope.shareable() {
+            cache.seed(f.plan.derives.len(), bits);
+        }
+        load_shared_derive(f, s)
     }
     fn load<const SHARE: bool>(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
         let derive = f.index(s, f.plan.derives.len())?;
