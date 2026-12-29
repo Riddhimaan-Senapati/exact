@@ -290,7 +290,7 @@ fn selected<'a>(plan: &'a Plan) -> &'a [Option<usize>] {
             .facts
             .shared_fns
             .set((0..prints.len()).map(Some).collect());
-        let _ = probe.facts.shared_lists.set(Vec::new());
+        let _ = probe.facts.shared_lists.set(BTreeMap::new());
         let ordered = crate::resource::transactional(plan);
         let _ = probe.facts.transactional.set(ordered);
         probe.facts.derive_cache.set(plan.facts.derive_cache.get());
@@ -532,7 +532,7 @@ impl Call {
 }
 
 /// The operations of a constant list, without their places in the code.
-pub(crate) type ConstantList = Vec<(Opcode, [u64; 3], u64)>;
+pub(crate) type ConstantList = Vec<(u8, [u64; 3], u64)>;
 
 /// A shorter list stays where it is read, because naming it saves too little.
 const SHARED_LIST_BYTES: usize = 128;
@@ -573,14 +573,17 @@ fn constant_list(
         return None;
     }
     let list = ops[start..=at].iter();
-    Some(list.map(|i| (i.op, i.args, i.number.to_bits())).collect())
+    Some(
+        list.map(|i| (i.op as u8, i.args, i.number.to_bits()))
+            .collect(),
+    )
 }
 
 /// The lists that the page's script reads in more than one place. It is settled before any of
 /// them is printed, because a page records places in its script while it prints it.
-fn shared_lists<'a>(plan: &'a Plan) -> &'a [ConstantList] {
+fn shared_lists<'a>(plan: &'a Plan) -> &'a BTreeMap<ConstantList, usize> {
     plan.facts.shared_lists.get_or_init(|| {
-        let mut found: Vec<(ConstantList, usize)> = Vec::new();
+        let mut found = BTreeMap::<ConstantList, usize>::new();
         let mut count = |ops: &[Instruction], mut calls: &[Call]| {
             let mut called = 0;
             for (at, i) in ops.iter().enumerate() {
@@ -590,10 +593,7 @@ fn shared_lists<'a>(plan: &'a Plan) -> &'a [ConstantList] {
                 if let Some(call) = Call::at(plan, &mut calls, i.pc) {
                     called = call.end;
                 } else if let Some(list) = constant_list(plan, ops, at, false) {
-                    match found.iter_mut().find(|(known, _)| *known == list) {
-                        Some((_, uses)) => *uses += 1,
-                        None => found.push((list, 1)),
-                    }
+                    *found.entry(list).or_default() += 1;
                 }
             }
         };
@@ -611,8 +611,15 @@ fn shared_lists<'a>(plan: &'a Plan) -> &'a [ConstantList] {
             let body = &bodies.expect("a shared body").all[id];
             count(&body.ops, &body.calls);
         }
-        let shared = found.into_iter().filter(|(_, uses)| *uses > 1);
-        shared.map(|(list, _)| list).collect()
+        // Reached bodies come from a hash table. Give the shortest names to the
+        // most frequent lists and keep bytecode order for ties.
+        found.retain(|_, uses| *uses > 1);
+        let mut shared: Vec<_> = found.values_mut().collect();
+        shared.sort_by_key(|uses| std::cmp::Reverse(**uses));
+        for (place, uses) in shared.into_iter().enumerate() {
+            *uses = place;
+        }
+        found
     })
 }
 
@@ -633,7 +640,7 @@ pub(super) fn shared_list(
     let checks =
         scope.turns || scope.inherits_steps || plan.facts.transactional.get() != Some(&false);
     let place = constant_list(plan, ops, at, checks)
-        .and_then(|list| shared_lists(plan).iter().position(|known| *known == list));
+        .and_then(|list| shared_lists(plan).get(&list).copied());
     let Some(place) = place else {
         return js;
     };
