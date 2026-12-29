@@ -219,11 +219,25 @@ impl PlanBuilder {
 
     /// Append an assembled code body, or return the identical one already
     /// in the pool.
-    pub fn code(&mut self, mut asm: Asm) -> Code {
+    pub fn code(&mut self, asm: Asm) -> Code {
+        self.code_if(asm, |_, _| true)
+            .expect("unconditional accept")
+    }
+
+    /// Finish `asm` once and intern it into the code pool only when `accept(&bytes)` holds.
+    /// Rejected bodies leave the code pool and dedup map untouched.
+    pub fn code_if(
+        &mut self,
+        mut asm: Asm,
+        accept: impl FnOnce(&[u8], &Plan) -> bool,
+    ) -> Option<Code> {
         let expansions = std::mem::take(&mut asm.expansions);
         let bytes = asm.finish();
+        if !accept(&bytes, &self.plan) {
+            return None;
+        }
         if let Some(code) = self.bodies.get(&bytes) {
-            return *code;
+            return Some(*code);
         }
         let pool = self.plan.code_mut();
         let code = Code {
@@ -235,7 +249,7 @@ impl PlanBuilder {
             self.expansions.insert(bytes.clone(), expansions);
         }
         self.bodies.insert(bytes, code);
-        code
+        Some(code)
     }
 
     /// A one-value code body: the value's literal, then `Return`.

@@ -710,3 +710,189 @@ component Alert(id: string, note: action(string)):
     let remedy = "declare a `state` in `Alert`";
     assert!(refused.message.contains(remedy), "{refused}");
 }
+
+#[test]
+fn shared_gate_conjunct_preserves_untaken_trap_cancellation_and_rekey_across_different_prefixes() {
+    let src = r#"component App:
+  state p1 = false
+  state p2 = false
+  state route = "details"
+  state tab = "overview"
+  state n = -1
+  state k = 1
+  state a_hits = 0
+  state b_hits = 0
+  action arm_a:
+    p1 = true
+    n = 2
+  action cancel_a:
+    p1 = false
+    n = -1
+  action rekey_a:
+    k = k + 1
+  action arm_b:
+    p2 = true
+  action on_a:
+    a_hits = a_hits + 1
+  action on_b:
+    b_hits = b_hits + 1
+  task t1 when p1 && (route == "details" || route == "edit" || route == "review" || route == "settings" || tab == "overview") && range(n).length > 0 key=k:
+    after(100, on_a)
+  task t2 when p2 && (route == "details" || route == "edit" || route == "review" || route == "settings" || tab == "overview") && b_hits == 0:
+    after(200, on_b)
+  view:
+    column:
+      button "ArmA" press=arm_a testId="arm-a"
+      button "CancelA" press=cancel_a testId="cancel-a"
+      button "RekeyA" press=rekey_a testId="rekey-a"
+      button "ArmB" press=arm_b testId="arm-b"
+      text `${a_hits}:${b_hits}` testId="out"
+"#;
+    let plan = contract::compile(src).unwrap();
+    plan.validate().unwrap();
+    assert!(plan
+        .derives
+        .iter()
+        .any(|d| plan.str(d.name).starts_with("@gate:")));
+    // Boot with p1=false and n=-1: untaken-branch `range(bad)` must NOT trap.
+    let mut r = boot(plan).unwrap();
+    assert_eq!(r.timer_due_ms(), None);
+    let click = |r: &mut Runner<StubData>, id: &str| {
+        let node = find_by_test_id(r, id).unwrap();
+        r.dispatch(node, Event::Press).unwrap();
+    };
+    // Arm t1 (p1=true, n=2) -> due at 100ms.
+    click(&mut r, "arm-a");
+    assert_eq!(r.timer_due_ms(), Some(100.));
+    // Advance to 50ms and rekey -> deadline restarts to 150ms.
+    r.advance(50.).unwrap();
+    click(&mut r, "rekey-a");
+    assert_eq!(r.timer_due_ms(), Some(150.));
+    // Cancel before 150ms (p1=false, n=-1) -> cancelled cleanly without trapping.
+    r.advance(100.).unwrap();
+    click(&mut r, "cancel-a");
+    assert_eq!(r.timer_due_ms(), None);
+    assert_eq!(texts(&r, ["out"])[0].as_deref(), Some("0:0"));
+    // Arm t2 (different prefix p2=true) -> fires at +200ms.
+    click(&mut r, "arm-b");
+    assert_eq!(r.timer_due_ms(), Some(300.));
+    r.advance(300.).unwrap();
+    assert_eq!(texts(&r, ["out"])[0].as_deref(), Some("0:1"));
+}
+
+#[test]
+fn timer_gate_cse_handles_utf8_emoji_quoted_span_literals_without_panic_or_collision() {
+    // 1. Japanese (`初`), emoji (`🎌✨`), and quoted literal `Span { ... }` text at different
+    //    source spans factor cleanly without panicking.
+    let shared_src = r#"component App:
+  state p1 = false
+  state p2 = false
+  state route = "初/日本語/🎌✨"
+  state note = "Span { line: 1, col: 2 }"
+  state hits = 0
+  action bump:
+    hits = hits + 1
+  task t1 when p1 && (route == "初/日本語/🎌✨" || route == "編集/🌸" || note == "Span { line: 1, col: 2 }") && hits == 0:
+    after(100, bump)
+  task t2 when p2 && (route == "初/日本語/🎌✨" || route == "編集/🌸" || note == "Span { line: 1, col: 2 }") && hits == 1:
+    after(200, bump)
+  view:
+    text `${hits}` testId="out"
+"#;
+    let plan = contract::compile(shared_src).unwrap();
+    plan.validate().unwrap();
+    assert_eq!(
+        plan.derives.iter().filter(|d| plan.str(d.name).starts_with("@gate:")).count(),
+        1,
+        "identical UTF-8/emoji/quoted-Span conjuncts at different source spans should factor into 1 @gate:0 derive"
+    );
+
+    // 2. Two semantically different literals differing ONLY in quoted `Span { ... }` text
+    //    must NEVER collide or share a derive — each timer triggers strictly on its own literal.
+    let distinct_src = r#"component App:
+  state p = true
+  state note = "keep Span { a: 1 } end"
+  state a_hits = 0
+  state b_hits = 0
+  action hit_a:
+    a_hits = a_hits + 1
+  action hit_b:
+    b_hits = b_hits + 1
+  task t_a when p && (note == "keep Span { a: 1 } end" || note == "other-branch-1" || note == "other-branch-2") && a_hits == 0:
+    after(100, hit_a)
+  task t_b when p && (note == "keep Span { b: 2 } end" || note == "other-branch-1" || note == "other-branch-2") && b_hits == 0:
+    after(100, hit_b)
+  view:
+    text `${a_hits}:${b_hits}` testId="out"
+"#;
+    let distinct = contract::compile(distinct_src).unwrap();
+    distinct.validate().unwrap();
+    assert_eq!(
+        distinct
+            .derives
+            .iter()
+            .filter(|d| distinct.str(d.name).starts_with("@gate:"))
+            .count(),
+        0,
+        "literals differing only inside quoted `Span {{ ... }}` text must not collide"
+    );
+    let mut r = boot(distinct).unwrap();
+    r.advance(100.).unwrap();
+    assert_eq!(texts(&r, ["out"])[0].as_deref(), Some("1:0"));
+}
+
+#[test]
+fn timer_gate_cse_unsettled_nullable_list_fn_activates_cancels_and_resets_across_turns() {
+    let src = r#"fn hasActive(xs: string[], tag: string) -> bool =
+  xs.filter(x => x == tag || x == "featured-item" || x == "pinned-entry" || x == "review-queue").length > 0
+component App:
+  state p1 = false
+  state p2 = false
+  state items: string[]? = none
+  state tag = "alpha-tag"
+  state bad = -1
+  state hits = 0
+  action arm:
+    p1 = true
+    items = some(["alpha-tag", "beta-tag"])
+  action reset:
+    items = none
+  action bump:
+    hits = hits + 1
+  task t1 when p1 && items != none && hasActive(match items { case some(xs) => xs, case none => range(bad).map(i => `${i}`) }, tag) && hits == 0:
+    after(100, bump)
+  task t2 when p2 && items != none && hasActive(match items { case some(xs) => xs, case none => range(bad).map(i => `${i}`) }, tag) && hits == 1:
+    after(200, bump)
+  view:
+    column:
+      button "Arm" press=arm testId="arm"
+      button "Reset" press=reset testId="reset"
+      text `${hits}` testId="hits"
+"#;
+    let plan = contract::compile(src).unwrap();
+    plan.validate().unwrap();
+    let gate_row = plan
+        .derives
+        .iter()
+        .find(|d| plan.str(d.name).starts_with("@gate:"))
+        .unwrap();
+    assert!(gate_row.unsettled, "@gate:0 must be unsettled");
+    let mut r = boot(plan).unwrap();
+    let click = |r: &mut Runner<StubData>, id: &str| {
+        let node = find_by_test_id(r, id).unwrap();
+        r.dispatch(node, Event::Press).unwrap();
+    };
+    r.advance(500.).unwrap();
+    assert_eq!(texts(&r, ["hits"])[0].as_deref(), Some("0"));
+    click(&mut r, "arm");
+    r.advance(550.).unwrap();
+    assert_eq!(texts(&r, ["hits"])[0].as_deref(), Some("0"));
+    // Reset back to none mid-delay: timer cancels cleanly without trapping.
+    click(&mut r, "reset");
+    r.advance(750.).unwrap();
+    assert_eq!(texts(&r, ["hits"])[0].as_deref(), Some("0"));
+    // Re-arm and let it fire.
+    click(&mut r, "arm");
+    r.advance(850.).unwrap();
+    assert_eq!(texts(&r, ["hits"])[0].as_deref(), Some("1"));
+}
