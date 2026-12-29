@@ -239,6 +239,7 @@ pub(super) struct CommandTarget {
     pub(super) node: u32,
     pub(super) slot: SlotId,
     pub(super) unique: bool,
+    covered: core::cell::OnceCell<bool>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1059,8 +1060,13 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     .take_while(|(a, b)| *a == b.as_str())
                     .count()
             };
-            let unique = true;
-            mounted.push((id, CommandTarget { node, slot, unique }, depth, place));
+            let target = CommandTarget {
+                node,
+                slot,
+                unique: true,
+                covered: core::cell::OnceCell::new(),
+            };
+            mounted.push((id, target, depth, place));
         };
         if let Some(rows) = self.published_rows() {
             // This visit is not in tree order, so each row brings its published place.
@@ -1074,7 +1080,11 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 add(&row, 0);
             }
         }
-        let covered = |target: &CommandTarget| self.view.scene.snapshot().inert(target.node);
+        let covered = |target: &CommandTarget| {
+            *target
+                .covered
+                .get_or_init(|| self.view.scene.snapshot().inert(target.node))
+        };
         mounted.small_sort_by_key(|(_, target, depth, place)| {
             (covered(target), core::cmp::Reverse(*depth), *place)
         });

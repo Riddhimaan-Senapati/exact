@@ -724,6 +724,9 @@ fn focus_follows_moved_and_renamed_rows_before_and_after_publication() {
         r#"component App:
   state rows = ["a", "b"]
   state rename = false
+  state hide = false
+  action toggle:
+    hide = !hide
   action swap:
     rows = ["b", "a"]
   action change:
@@ -732,10 +735,12 @@ fn focus_follows_moved_and_renamed_rows_before_and_after_publication() {
     column:
       dialog id="help":
         text "Help"
+      button "Toggle" press=toggle testId="toggle"
       button "Swap" press=swap testId="swap"
       button "Rename" press=change testId="rename"
       for row in rows key=row:
-        input id=(rename && row=="b" ? "other" : "field") testId=row aria-label=row
+        column inert=(hide && row == "a"):
+          input id=(rename && row=="b" ? "other" : "field") testId=row aria-label=row
 "#,
     )
     .unwrap();
@@ -751,6 +756,11 @@ fn focus_follows_moved_and_renamed_rows_before_and_after_publication() {
         assert_eq!((target.node, target.unique), (node, unique));
     };
     check(&host, a, false);
+    for (node, unique) in [(b, true), (a, false)] {
+        host.apply(&Op::Press("toggle"));
+        host.apply(&Op::Present);
+        check(&host, node, unique);
+    }
     for (action, node, unique) in [("swap", b, false), ("rename", a, true)] {
         host.apply(&Op::Press(action));
         check(&host, node, unique);
