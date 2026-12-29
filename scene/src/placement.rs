@@ -5,16 +5,18 @@ type Frames = BTreeMap<String, [f64; 4]>;
 impl crate::Tables {
     /// Project layout and transformed frames in scene order. The engine supplies the
     /// live slot, parent, authored name and scroll travel for each mounted node.
-    pub fn action_frames<K: Copy + Ord>(
+    pub fn action_frames<K: Copy + Eq>(
         &self,
         mut read: impl FnMut(&crate::Node) -> Option<(K, Option<K>, Option<String>, [f64; 2])>,
     ) -> (Frames, Frames) {
-        let mut origins = BTreeMap::new();
-        let mut placements = BTreeMap::new();
+        let mut parents: Vec<(u32, K, [f64; 2], Option<Placement>)> = Vec::new();
         let mut layout = Frames::new();
         let mut transformed = Frames::new();
         for item in &self.items {
             let node = &item.node;
+            // Items are in preorder. Retire each parent as we enter its last child,
+            // even when that child has since unmounted and the read fails.
+            let done = parents.pop_if(|(last, ..)| *last == node.node);
             let Some((key, parent, name, [across, down])) = read(node) else {
                 continue;
             };
@@ -23,11 +25,13 @@ impl crate::Tables {
             if name.is_none() && item.children.is_empty() {
                 continue;
             }
-            let [px, py] = parent.and_then(|p| origins.get(&p).copied()).unwrap_or_default();
+            let ([px, py], ancestor) = match done.as_ref().or_else(|| parents.last()) {
+                Some((_, k, origin, map)) if Some(*k) == parent => (*origin, *map),
+                _ => Default::default(),
+            };
             let [dx, dy, width, height] = [node.x, node.y, node.width, node.height].map(f64::from);
             let (x, y) = (px + dx, py + dy);
-            let ancestor = parent.and_then(|p| placements.get(&p).copied());
-            let placement = self.sides.placement(ancestor, node, [x, y]);
+            let mut placement = self.sides.placement(ancestor, node, [x, y]);
             if let Some(id) = name {
                 let rect = [x, y, width, height];
                 match placement.map(|map| map.frame(width, height)) {
@@ -41,10 +45,11 @@ impl crate::Tables {
                 layout.insert(id, rect);
             }
             // Only descendants travel with the document, in the port's own axes.
-            origins.insert(key, [x - across, y - down]);
-            if let Some(mut map) = placement {
-                map.shift(-across, -down);
-                placements.insert(key, map);
+            if let Some(&last) = item.children.last() {
+                if let Some(map) = &mut placement {
+                    map.shift(-across, -down);
+                }
+                parents.push((last, key, [x - across, y - down], placement));
             }
         }
         (layout, transformed)
