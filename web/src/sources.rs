@@ -129,7 +129,7 @@ pub(crate) fn decode_app(
 /// `$fields` reads the records of app.ts as a native app does, in the order of their type. Only a
 /// field with a default must be the record's own. JSON has no other fields: a name that every
 /// object inherits, such as `constructor`, is missing from it.
-pub(crate) const APP_FIELDS: &str = "function $fields(value,fields,app){if(!value||typeof value!=='object'||Array.isArray(value))throw Error('expected an object, got '+(Array.isArray(value)?'an array':value===null?'null':typeof value));return fields.map(([n,decode,kind])=>{const v=app&&kind<2||Object.hasOwn(value,n)?value[n]:undefined;if(!app&&v===undefined&&!kind)throw Error('field `'+n+'` is missing');try{return decode(v)}catch(error){throw Error('field `'+n+'`: '+error.message)}})}";
+pub(crate) const APP_FIELDS: &str = "function $fields(value,fields,app){if(!value||typeof value!=='object'||Array.isArray(value))throw Error('expected an object, got '+(Array.isArray(value)?'an array':value===null?'null':typeof value));const out=new Array(fields.length);for(let i=0;i<out.length;i++){const [n,decode,kind]=fields[i],v=app&&kind<2||Object.hasOwn(value,n)?value[n]:undefined;if(!app&&v===undefined&&!kind)throw Error('field `'+n+'` is missing');try{out[i]=typeof decode==='string'?$scalar(v,decode):decode(v)}catch(error){throw Error('field `'+n+'`: '+error.message)}}return out}";
 
 /// The test for a resource that app.ts answers. A package operation answers with JSON.
 pub(crate) fn app_reply(plan: &Plan, row: &exact_plan::ResourcesRow) -> Option<&'static str> {
@@ -251,6 +251,19 @@ fn decode_reply(
                         let name = quote(plan.str(f.name));
                         let decode = child(f.ty, "v", field.as_deref())?;
                         let default = plan.default_for(id);
+                        // A required scalar needs only its type. Keep readers for enums,
+                        // defaults and pages with their own checks and accounting.
+                        let ty = plan.type_(f.ty);
+                        if app.is_some()
+                            && strict
+                            && !page
+                            && default.is_none()
+                            && ty.fields.is_empty()
+                        {
+                            if let Form::Scalar(t) = form(ty.kind) {
+                                return Ok(format!("[{name},'{t}',0]"));
+                            }
+                        }
                         let param = if let Some(row) = default {
                             let literal = plan.default_value(row).ok_or("invalid field default")?;
                             defaults.push_str(&format!("[{name}]:undefined,"));
