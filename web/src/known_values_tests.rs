@@ -82,8 +82,6 @@ component Pill(size: string, on: bool, n: number, note: string?, gone: string?):
     }
 }
 
-/// The page of an app that sends data compares through a call, and its components' values are
-/// cached. Neither is left for values that the build knows.
 #[test]
 fn a_page_with_a_mutation_keeps_only_what_its_state_decides() {
     let source = r#"type Note = { id: string }
@@ -122,7 +120,7 @@ component Dot(size: string, open: bool):
     let html = build(source).unwrap();
     let script = html.split_once("<script").unwrap().1;
     for absent in [
-        "equal(\"",
+        "equal(",
         "\"tiny\"",
         "\"small\"",
         "derived(",
@@ -133,7 +131,7 @@ component Dot(size: string, open: bool):
     ] {
         assert!(!script.contains(absent), "{absent}: {script}");
     }
-    assert_eq!(script.matches("equal(s0,\"W\")").count(), 1, "{script}");
+    assert_eq!(script.matches("s0===\"W\"").count(), 1, "{script}");
 }
 
 /// Reading through a derived value or leaving out a side never changes what an expression gives.
