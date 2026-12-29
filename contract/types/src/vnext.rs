@@ -263,7 +263,10 @@ pub(crate) fn infer_untyped_action_props(
                         };
                         let target = &file.components[target_ci];
                         for (pi, p) in target.props.iter().enumerate() {
-                            if !matches!(types.components[target_ci].props.get(pi), Some(Ty::Action(None))) {
+                            if !matches!(
+                                types.components[target_ci].props.get(pi),
+                                Some(Ty::Action(None))
+                            ) {
                                 continue;
                             }
                             let Some(arg) = args.iter().find(|a| a.name == p.name) else {
@@ -278,7 +281,9 @@ pub(crate) fn infer_untyped_action_props(
                     Node::Element { children, .. } => {
                         walk_uses(children, scope, types, file, comp_index, record);
                     }
-                    Node::When { then, otherwise, .. } => {
+                    Node::When {
+                        then, otherwise, ..
+                    } => {
                         walk_uses(then, scope, types, file, comp_index, record);
                         walk_uses(otherwise, scope, types, file, comp_index, record);
                     }
