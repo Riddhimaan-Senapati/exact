@@ -16,14 +16,30 @@ pub(crate) fn equality() -> &'static str {
     crate::expr::Helper::Equal.source()
 }
 
-pub(crate) fn runtime(scoped: bool, journal: bool, root_only: bool) -> String {
+pub(crate) enum Keys {
+    Root,
+    Row,
+    Mixed,
+}
+
+pub(crate) fn keys(plan: &Plan) -> Keys {
+    if plan.derives.iter().all(|d| d.owner.is_some()) {
+        Keys::Row
+    } else if plan.derives.iter().all(|d| d.owner.is_none()) {
+        Keys::Root
+    } else {
+        Keys::Mixed
+    }
+}
+
+pub(crate) fn runtime(scoped: bool, journal: bool, keys: Keys) -> String {
     select(
         include_str!("derive.js"),
         &[
-            // The unscoped range runtime has no owner path or retirement journal.
-            ("root", root_only),
-            ("journal", journal && !root_only),
-            ("scoped", scoped && !root_only),
+            ("root", matches!(keys, Keys::Root)),
+            ("row", matches!(keys, Keys::Row)),
+            ("journal", journal),
+            ("scoped", scoped),
         ],
     )
 }

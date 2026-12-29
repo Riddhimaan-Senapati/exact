@@ -66,7 +66,7 @@ if(routeLocals.size||bindingCache.size||deriveCache.size||scopeRefs.size||cacheR
         plan.facts.release_single_session = fast;
         let runtime = scope_runtime(&plan, &instances, Some(1));
         assert_eq!(runtime.contains("function addAll("), fast);
-        let derives = crate::derive::runtime(true, false, false);
+        let derives = crate::derive::runtime(true, false, crate::derive::Keys::Mixed);
         let run = |source: &str| {
             crate::tests::bun::run(&format!("{counters}{source}{EQUALITY}{derives}{checks}"))
         };
@@ -117,7 +117,7 @@ fn every_choice_in_the_cache_scripts_has_a_selection() {
         for script in [
             cache_runtime(&plan, on, false, true, on),
             scope_runtime(&plan, "", on.then_some(1)),
-            crate::derive::runtime(on, on, false),
+            crate::derive::runtime(on, on, crate::derive::keys(&plan)),
         ] {
             assert!(!script.contains("{*/"), "{script}");
         }
