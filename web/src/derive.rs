@@ -116,6 +116,7 @@ pub(crate) fn request_input(plan: &Plan, op: Opcode, id: u32) -> Option<String> 
 
 pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<String>, String> {
     let mut inputs = BTreeSet::new();
+    let mut fields = BTreeMap::new();
     let conditional = instructions(plan.code(code))
         .any(|i| i.is_ok_and(|i| matches!(i.op, Opcode::JumpIfFalse | Opcode::JumpIfNone)));
     // Keep instruction adjacency while traversing conditional derives. Pulling
@@ -163,13 +164,17 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
                         .filter(|next| next.op == Opcode::Field)
                         .and_then(|_| forwarded_resource(plan, body))
                     {
-                        source
-                    } else {
-                        if effects(plan, body).nonliteral {
-                            pending.push(body);
+                        // Narrow one dependency without expanding a record into
+                        // a separate cache entry for every field in a large formula.
+                        let path = projected(&ops[at + 1..], source.clone());
+                        let field = fields.entry(source.clone()).or_insert_with(|| path.clone());
+                        if *field != path {
+                            *field = source;
                         }
-                        continue;
+                    } else if effects(plan, body).nonliteral {
+                        pending.push(body);
                     }
+                    continue;
                 }
                 op => match request_input(plan, op, id) {
                     Some(value) => value,
@@ -177,6 +182,11 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
                 },
             };
             inputs.insert(projected(&ops[at + 1..], value));
+        }
+    }
+    for (source, field) in fields {
+        if !inputs.contains(&source) {
+            inputs.insert(field);
         }
     }
     // A lexical frame is an explicit input, including a row and its index.
