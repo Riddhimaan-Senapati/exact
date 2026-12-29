@@ -66,8 +66,10 @@ per track after subtracting the gaps. A normal gap uses the default
 16 px font size.
 
 The column solver balances a single wrapper with block-axis padding
-and borders. It can be empty or hold one or two empty blocks of positive
-height with `contain: size`. A populated wrapper can have a nonnegative
+and borders. Require zero inline borders after resolving the style.
+A solid border with no width takes 3 px. The wrapper can be empty or
+hold one or two empty blocks of positive height with `contain: size`.
+A populated wrapper can have a nonnegative
 top margin. In three columns, 9 px above a 36 px block and 13 px below
 a 15 px block require 45 px. With just the 36 px block, both edges stay
 with it and the height is 58 px.

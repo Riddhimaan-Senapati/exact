@@ -484,6 +484,13 @@ fn balanced_columns_keep_outer_padding_with_the_contained_blocks() {
     admit(SINGLE, CHECK);
     admit(BALANCED, CHECK);
     admit(&BALANCED.replace("columns:3", "column-count:3"), CHECK);
+    admit(
+        &BALANCED.replace(
+            "padding:",
+            "border-left-style:solid;border-left-width:0;padding:",
+        ),
+        CHECK,
+    );
     let smaller = BALANCED.replace("height:36px", "height:23px");
     assert!(matches!(fixture(&smaller, CHECK, HARNESS).outcome,
         Outcome::Differs(d) if d.attribute == "data-expected-height" && d.got == "32"));
@@ -518,6 +525,8 @@ fn balanced_columns_require_independent_block_sizes() {
     }
     for page in [
         BALANCED.replace("gap:0", "gap:10%"),
+        BALANCED.replace("padding:", "border-left-style:solid;padding:"),
+        BALANCED.replace("padding:", "border-right-style:solid;padding:"),
         BALANCED.replace("padding:9px", "min-height:80px;padding:9px"),
         BALANCED.replace("padding:9px", "margin-top:-4px;padding:9px"),
         BALANCED.replace("height:36px", "height:36px;margin:7px"),

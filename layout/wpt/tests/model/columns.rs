@@ -103,6 +103,10 @@ fn check_flow(
     let forced = |j: usize| computed[j].style.column_style().breaks[1] == ColumnBreak::Force;
     if let &[wrapper] = direct.as_slice() {
         if styles[wrapper].column_part == Some(Part::Wrapper) {
+            let border = computed[wrapper].style.border;
+            if border.left != LayoutUnit::ZERO || border.right != LayoutUnit::ZERO {
+                return Err("column style".into());
+            }
             let blocks: Vec<_> = children(doc, wrapper).collect();
             if blocks.len() > 2
                 || !blocks.iter().all(|&j| contained(j) && !forced(j))
