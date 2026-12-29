@@ -607,9 +607,7 @@ impl<'a, 'b> Cutter<'a, 'b> {
             // Slicing keeps the enclosing block's edges with its first and last
             // pieces (CSS Fragmentation 3 §5.4).
             let kept = enclosing.map(|[before, after]| {
-                let first =
-                    previous.is_none() && (frag.node != ctx.node || self.segment.start == 0);
-                let lead = if first {
+                let lead = if previous.is_none() {
                     before + c.offset.y
                 } else {
                     forced_start
@@ -673,9 +671,10 @@ pub fn tallest_unbreakable(
     ctx: &StepContext<'_>,
     content: &Fragment,
     segment: std::ops::Range<usize>,
+    row_start: U,
 ) -> Result<U, LayoutRefusal> {
     let mut cutter = Cutter::new(ctx, segment, (Z, U::MAX), None, 0);
-    cutter.scan(content, Z, false, Some([Z; 2]))?;
+    cutter.scan(content, Z, false, Some([Z - row_start, Z]))?;
     if cutter.nested {
         return Err(refuse("a nested multi-column container in a balanced row"));
     }

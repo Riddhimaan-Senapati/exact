@@ -178,7 +178,8 @@ impl Balancer {
         }
         let i = tallest_share(&runs);
         let share = unit((runs[i].0 + runs[i].1 - 1) / runs[i].1);
-        let tallest = cut::tallest_unbreakable(ctx, content, self.segment.clone())?;
+        let tallest =
+            cut::tallest_unbreakable(ctx, content, self.segment.clone(), self.start.start())?;
         let mut low = share.max(tallest).max(pixel);
         if self.segment == (0..1) {
             if let Some(child) = cut::leading::leaf(ctx, content) {

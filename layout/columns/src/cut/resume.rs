@@ -128,7 +128,7 @@ impl Resume {
         .map_err(|_| refuse("margin across a break"))?;
         Ok(Self {
             column: 0,
-            start: c.offset.y - margin.top.max(Z),
+            start: c.offset.y - margin.top,
             after: Some(Break {
                 owner: content.node,
                 ordinal: index as u32,

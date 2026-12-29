@@ -643,6 +643,40 @@ fn size_containment_keeps_only_the_outer_edges_on_each_piece() {
 }
 
 #[test]
+fn size_containment_measures_from_the_row_after_a_spanner() {
+    for (margin, heights, expected) in [
+        (20., &[36.][..], 88),
+        (20., &[36., 15.], 75),
+        (-9., &[36.], 59),
+        (-9., &[15., 36.], 59),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, container(3, None, ColumnFill::Balance));
+        let mut spanner = block(Some(10.));
+        spanner.column_style_mut().spans_all = true;
+        tree.insert(Some(root), spanner);
+        let mut wrapper = block(None);
+        wrapper.margin[0] = LengthValue::Px(margin);
+        wrapper.padding[0] = LengthValue::Px(9.);
+        wrapper.padding[2] = LengthValue::Px(13.);
+        let parent = tree.insert(Some(root), wrapper);
+        for &height in heights {
+            let mut child = block(Some(height));
+            child.size_containment_mut();
+            tree.insert(Some(parent), child);
+        }
+        let releases = LayoutReleases::default();
+        let mut job = releases.job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        let columns = job.arena().get(id);
+        assert_eq!(columns.size.height.raw(), expected * 64);
+        let piece = columns.children.get(1).unwrap();
+        assert_eq!(job.arena().get(piece.fragment).node, parent);
+        assert_eq!(piece.offset.y.to_f64(), 10. + f64::from(margin));
+    }
+}
+
+#[test]
 fn size_containment_keeps_the_margin_after_a_forced_break_with_the_end_padding() {
     for (margin, nested, expected) in [
         (20., false, 69),
