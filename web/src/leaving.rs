@@ -74,8 +74,13 @@ catch(error){for(let [node,parent]of gone){node._row=null;/*restore*/for(;parent
 finally{gone=held;}}\
 function patch(...args){/*join*/holdGone(()=>patchHeld(...args));}function patchHeld(";
 
-/// Whether an element is in one that leaves.
-const STEPS: &str = ",isLeaving=n=>[...gone?.keys()??[]].some(node=>node.contains?.(n))";
+/// A few removals need only the browser's containment test. For many, walk
+/// each player's or pane's ancestors once. A named form control can hide
+/// parentNode on the form, so use the browser's getter.
+const STEPS: &str = ",isLeaving=n=>{if(!gone?.size)return false;\
+if(gone.size<=4){for(const node of gone.keys())if(node.contains?.(n))return true;}\
+else{const parent=Object.getOwnPropertyDescriptor(Node.prototype,'parentNode').get;\
+for(;n;n=parent.call(n))if(gone.has(n))return true;}return false;}";
 
 /// A windowed list patches its slots inside the patch of the page, and drops none before its end.
 /// The list shows its last rows again in the next frame, when the state of the turn is undone too.
