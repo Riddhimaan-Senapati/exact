@@ -96,12 +96,10 @@ fn order(v: &mut dyn Elements) {
             (first + 1..len).find(|&i| v.less(i, if i == first + 1 { first - 1 } else { i - 1 }));
         let (mut low, mut high) = (first - 1, first - 1);
         if high > 0 && v.less(first, high - 1) {
-            if let Some(next) = next
-                && len > 16
-            {
-                break next;
+            match next {
+                Some(next) if len > 16 => break next,
+                _ => (low, high) = (0, high - 1),
             }
-            (low, high) = (0, high - 1);
         }
         // A long slice is searched by halves, because the element may belong far back.
         while low < high {
