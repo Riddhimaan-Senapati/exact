@@ -453,6 +453,7 @@ pub(crate) struct Facts {
     pub(crate) mounted_turn: bool,
     pub(crate) live_length: bool,
     pub(crate) dead_length_arms: Rc<OnceCell<BTreeSet<exact_plan::ArmsId>>>,
+    probe_length_arms: Rc<OnceCell<BTreeSet<exact_plan::ArmsId>>>,
     pub(crate) height_drag: OnceCell<crate::height_drag::Checked>,
     disabled_fieldsets: OnceCell<BTreeSet<u32>>,
     pub(crate) has_press_haptic: OnceCell<bool>,
@@ -699,6 +700,11 @@ impl<'p> Plan<'p> {
     /// Index reads depend on the underlying bytecode, even in an isolated ID proof.
     pub(crate) fn unselected(&self) -> Plan<'p> {
         let mut plan = Plan::new(self.plan);
+        // Unselected probes see the same writers, including every timer.
+        // Keep their result separate from the document's selected writers.
+        plan.facts
+            .dead_length_arms
+            .clone_from(&self.facts.probe_length_arms);
         plan.facts.effects.clone_from(&self.facts.effects);
         plan.facts.indexed.clone_from(&self.facts.indexed);
         plan.facts.url_input.clone_from(&self.facts.url_input);

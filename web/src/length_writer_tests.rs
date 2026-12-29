@@ -29,6 +29,12 @@ fn asynchronous_writers_keep_length_choices_live() {
             );
 
             let plan = Plan::new(runner.plan());
+            let probe = plan.unselected();
+            let arms = crate::bindings::dead_length_arms(&probe);
+            let next = plan.unselected();
+            assert!(std::ptr::eq(arms, crate::bindings::dead_length_arms(&next)));
+            assert!(plan.facts.dead_length_arms.get().is_none());
+
             let handlers = active::handler_roots(&plan, |_| true);
             plan.facts
                 .changing_slots
