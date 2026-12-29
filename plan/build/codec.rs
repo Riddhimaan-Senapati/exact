@@ -914,7 +914,7 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
                 let _ = writeln!(w, "                        if lent.is_none() {{");
                 let _ = writeln!(
                     w,
-                    "                            for bytes in table.chunks_exact({row}) {{"
+                    "                            for bytes in table.as_chunks::<{row}>().0 {{"
                 );
                 for (fname, off, test) in &checks {
                     let _ = writeln!(w, "                                if {test} {{ return Err(PlanError::UnknownEnum {{ table: \"{}\", field: \"{fname}\", value: bytes[{off}] }}); }}", t.name);

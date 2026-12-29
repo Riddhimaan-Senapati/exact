@@ -1029,15 +1029,10 @@ fn main() {
         let _ = writeln!(w, "}}");
         if LENT_TABLES.contains(&t.name.as_str()) {
             let width = row_width(t);
-            let _ = writeln!(
-                w,
-                "impl rows::Row for {p}Row {{ const WIDTH: usize = {width};"
-            );
-            let _ = writeln!(w, "    #[inline] fn read(bytes: &[u8]) -> Self {{");
-            let _ = writeln!(
-                w,
-                "        let bytes: &[u8; {width}] = bytes.try_into().expect(\"complete row\");"
-            );
+            let _ = writeln!(w, "impl rows::Row for {p}Row {{");
+            let _ = writeln!(w, "    type Bytes = [u8; {width}];");
+            let _ = writeln!(w, "    #[inline] fn chunks(bytes: &[u8]) -> &[Self::Bytes] {{ bytes.as_chunks::<{width}>().0 }}");
+            let _ = writeln!(w, "    #[inline] fn read(bytes: &Self::Bytes) -> Self {{");
             let _ = writeln!(w, "        Self {{");
             let mut offset = 0;
             for f in &t.fields {

@@ -3,18 +3,18 @@ pub(super) fn write(w: &mut String) {
         r#"
 mod rows {
     use super::BindingsRow;
-    use alloc::{boxed::Box, vec, vec::Vec};
+    use alloc::{borrow::Cow, boxed::Box, vec, vec::Vec};
 
     pub trait Row: Copy {
-        const WIDTH: usize;
-        fn read(bytes: &[u8]) -> Self;
+        type Bytes: Copy + 'static;
+        fn chunks(bytes: &[u8]) -> &[Self::Bytes];
+        fn read(row: &Self::Bytes) -> Self;
     }
 
     #[derive(Clone)]
-    enum Storage<R> {
+    enum Storage<R: Row> {
         Owned(Vec<R>),
-        Lent(&'static [u8]),
-        Copied(Box<[u8]>),
+        Encoded(Cow<'static, [R::Bytes]>),
         Indexed(Box<Dictionary<R>>),
     }
 
@@ -56,11 +56,11 @@ mod rows {
 
     /// Fixed-width rows, materialized or read from validated plan bytes.
     #[derive(Clone)]
-    pub struct Rows<R> {
+    pub struct Rows<R: Row> {
         storage: Storage<R>,
     }
 
-    impl<R> Default for Rows<R> {
+    impl<R: Row> Default for Rows<R> {
         fn default() -> Self {
             Self { storage: Storage::Owned(Vec::new()) }
         }
@@ -303,11 +303,11 @@ mod rows {
     impl<R: Row> Rows<R> {
         // Only the validating decoder may lend bytes to a table.
         pub(super) fn lent(bytes: &'static [u8]) -> Self {
-            Self { storage: Storage::Lent(bytes) }
+            Self { storage: Storage::Encoded(Cow::Borrowed(R::chunks(bytes))) }
         }
 
         pub(super) fn copied(bytes: &[u8]) -> Self {
-            Self { storage: Storage::Copied(Box::from(bytes)) }
+            Self { storage: Storage::Encoded(Cow::Owned(R::chunks(bytes).to_vec())) }
         }
 
         /// Number of rows.
@@ -315,8 +315,7 @@ mod rows {
         pub fn len(&self) -> usize {
             match &self.storage {
                 Storage::Owned(rows) => rows.len(),
-                Storage::Lent(bytes) => bytes.len() / R::WIDTH,
-                Storage::Copied(bytes) => bytes.len() / R::WIDTH,
+                Storage::Encoded(bytes) => bytes.len(),
                 Storage::Indexed(table) => table.ids.len(),
             }
         }
@@ -333,14 +332,7 @@ mod rows {
             match &self.storage {
                 Storage::Owned(rows) => rows.get(i).copied(),
                 Storage::Indexed(table) => Some(table.values[table.ids.get(i)?]),
-                Storage::Lent(bytes) => {
-                    let start = i.checked_mul(R::WIDTH)?;
-                    bytes.get(start..start.checked_add(R::WIDTH)?).map(R::read)
-                }
-                Storage::Copied(bytes) => {
-                    let start = i.checked_mul(R::WIDTH)?;
-                    bytes.get(start..start.checked_add(R::WIDTH)?).map(R::read)
-                }
+                Storage::Encoded(bytes) => bytes.get(i).map(R::read),
             }
         }
 
@@ -349,8 +341,7 @@ mod rows {
         pub fn iter(&self) -> RowsIter<'_, R> {
             match &self.storage {
                 Storage::Owned(rows) => RowsIter::Owned(rows.iter()),
-                Storage::Lent(bytes) => RowsIter::Lent(bytes.chunks_exact(R::WIDTH)),
-                Storage::Copied(bytes) => RowsIter::Lent(bytes.chunks_exact(R::WIDTH)),
+                Storage::Encoded(bytes) => RowsIter::Lent(bytes.iter()),
                 Storage::Indexed(table) => match &table.ids {
                     Ids::U8(ids) => RowsIter::Indexed8(&table.values, ids.iter()),
                     Ids::U16(ids) => RowsIter::Indexed16(&table.values, ids.iter()),
@@ -373,14 +364,14 @@ mod rows {
 
         #[doc(hidden)]
         pub fn is_lent(&self) -> bool {
-            matches!(self.storage, Storage::Lent(_))
+            matches!(self.storage, Storage::Encoded(Cow::Borrowed(_)))
         }
     }
 
     /// [`Rows::iter`]: rows by value, encoded rows are read from their bytes in turn.
-    pub enum RowsIter<'a, R> {
+    pub enum RowsIter<'a, R: Row> {
         Owned(core::slice::Iter<'a, R>),
-        Lent(core::slice::ChunksExact<'a, u8>),
+        Lent(core::slice::Iter<'a, R::Bytes>),
         Indexed8(&'a [R], core::slice::Iter<'a, u8>),
         Indexed16(&'a [R], core::slice::Iter<'a, u16>),
     }
