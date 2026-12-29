@@ -19,6 +19,6 @@ function writeTextarea(n,t,s=n.value){
     if(c.index<p)a=b=c.index+c.segment.length
   }
 /*atoms{*/  if(n._styled)return n._styled.rewrite(t,a,b);
-/*}else{*//*}atoms*/  n.setRangeText(t.slice(i,k),i,j);
+/*}else{*//*}atoms*/  n.setRangeText(k>i?t.slice(i,k):'',i,j);
   n.setSelectionRange(a,b,d)
 }
