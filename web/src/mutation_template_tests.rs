@@ -88,6 +88,31 @@ fn seeded_member_target_hooks_refuse_absent_and_duplicate_anchors() {
 }
 
 #[test]
+fn wide_slot_snapshot_restores_every_value_in_order() {
+    use std::fmt::Write;
+    let mut js = String::new();
+    for count in [1023, 1024, 1025] {
+        js.push('{');
+        for i in 0..count {
+            write!(js, "let s{i}=[{i}];").unwrap();
+        }
+        slot_snapshot(&mut js, count);
+        write!(js, ";if(read().length!=={count})throw Error('width')").unwrap();
+        js.push_str(
+            r#";
+const saved=read();
+const edited=saved.map((_,i)=>-i);
+restore(edited);
+if(!read().every((v,i)=>Object.is(v,-i)))throw Error('edit');
+restore(saved);
+if(!read().every((v,i)=>v===saved[i]&&v[0]===i))throw Error('rollback');
+}"#,
+        );
+    }
+    crate::tests::run_js(&js);
+}
+
+#[test]
 fn large_inspector_tables_preserve_inline_text_and_source_locations() {
     let site = serde_json::json!({"file":"it's\\quoted</script>\u{2028}漢.contract","line": 19});
     let sites = vec![site; 4096];

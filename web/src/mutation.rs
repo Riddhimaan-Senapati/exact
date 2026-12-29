@@ -62,6 +62,29 @@ struct Build {
     offsets: bool,
 }
 
+fn slot_snapshot(js: &mut String, count: usize) {
+    use std::fmt::Write;
+    js.push_str("const read=()=>[");
+    let start = js.len();
+    for i in 0..count {
+        write!(js, "{}s{i}", if i == 0 { "" } else { "," }).unwrap();
+    }
+    let names = start..js.len();
+    js.push_str("],restore=v=>{");
+    // Wide array patterns advance an iterator for each slot on every write.
+    // Use the known offsets there and keep the shorter form on small pages.
+    if count >= 1024 {
+        for i in 0..count {
+            write!(js, "s{i}=v[{i}];").unwrap();
+        }
+    } else {
+        js.push('[');
+        js.extend_from_within(names);
+        js.push_str("]=v");
+    }
+    js.push('}');
+}
+
 pub(crate) fn script(
     plan: &Plan,
     page: &mut Page,
@@ -380,13 +403,7 @@ pub(crate) fn script(
     }
     let mut early_equality = js[initial..].contains("equal(");
     use std::fmt::Write;
-    for pre in ["const read=()=>[", "],restore=v=>{["] {
-        js.push_str(pre);
-        for s in 0..reached.len() {
-            let _ = write!(js, "{}s{s}", if s > 0 { "," } else { "" });
-        }
-    }
-    js.push_str("]=v}");
+    slot_snapshot(&mut js, reached.len());
     if !plan.mutations.is_empty() {
         js.push_str(",writes=[");
         for (i, id) in reached.iter().enumerate() {
