@@ -669,6 +669,12 @@ impl Body {
     /// same of each value that one of them can have.
     fn alike(&self, plan: &Plan, i: Instruction, from: usize) -> Option<Value> {
         let operands = &self.stack[from..];
+        if let (Opcode::Concat, [Entry::Known(left, _), Entry::Known(right, _)]) = (i.op, operands)
+        {
+            let mut joined = left.clone();
+            exact_core_eval::op::join_text(&mut joined, right.clone(), i.pc).ok()?;
+            return writable(&joined).then_some(joined);
+        }
         let mut inputs = operands.iter().filter_map(|entry| match entry {
             Entry::Input(values, _) => Some(values.len()),
             _ => None,

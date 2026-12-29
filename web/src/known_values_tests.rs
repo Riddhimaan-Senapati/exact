@@ -219,6 +219,21 @@ fn compare(before: &Plan, after: &Plan, name: &str) -> usize {
     changed
 }
 
+#[test]
+fn joining_known_text_observes_the_byte_limit() {
+    let mut b = PlanBuilder::new(0, 0);
+    let prefix = "x".repeat(TEXT_MAX - 2);
+    for end in ["é", "é!"] {
+        let mut asm = Asm::new();
+        asm.str(b.str(&prefix));
+        asm.str(b.str(end));
+        asm.simple(Opcode::Concat);
+        let body = Body::read(b.plan(), &asm.finish(), &[], &mut Derives::default()).unwrap();
+        let joined = format!("{prefix}{end}");
+        assert_eq!(body.value, (end == "é").then(|| Value::str(&joined)));
+    }
+}
+
 /// A read that would refuse stays where the page reads it.
 #[test]
 fn a_known_value_that_refuses_stays_in_the_page() {
