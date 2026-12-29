@@ -7,7 +7,7 @@ use exact_plan::{ArmsId, BindingKind, EventKind, NodesId, Opcode, Stdlib};
 use serde_json::{json, Value};
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap},
 };
 
 #[derive(Clone, Copy)]
@@ -33,7 +33,7 @@ pub(crate) struct Shapes {
 pub(crate) struct ViewFunctions {
     bodies: Vec<String>,
     interned: HashMap<(String, String), String>,
-    input_vectors: HashSet<String>,
+    input_readers: HashMap<String, String>,
     action_uses: Option<HashMap<exact_plan::Code, usize>>,
     retained: bool,
     literals: bool,
@@ -61,7 +61,15 @@ impl ViewFunctions {
         let mut declarations = Vec::new();
         for (value, count) in counts {
             let name = format!("j{}", self.bodies.len() + declarations.len());
-            if (count - 1) * value.len() > (count + 1) * name.len() + "const =;".len() {
+            if let Some(args) = self.input_readers.get(value) {
+                // A resource list must read fresh values at every call.
+                let call = format!("{name}({args})");
+                let reader = format!("function {call}{{return {value}}}");
+                if count >= 4 && count * value.len() > reader.len() + count * call.len() {
+                    declarations.push(reader);
+                    names.insert(value.to_owned(), call);
+                }
+            } else if (count - 1) * value.len() > (count + 1) * name.len() + "const =;".len() {
                 declarations.push(format!("const {name}={value};"));
                 names.insert(value.to_owned(), name);
             }
@@ -139,17 +147,15 @@ impl ViewFunctions {
         Ok(format!("{}({params});", self.declare(&params, &body)))
     }
 
-    /// Keep the first use inline so a distinct input list adds no function.
-    /// Later sites call the same reader with their own key and lexical frame.
+    /// Mark the entire list, including the lexical arguments at its end.
     pub fn inputs(&mut self, plan: &Plan, scope: &crate::expr::Scope, values: String) -> String {
-        if self.input_vectors.insert(values.clone()) {
-            return values;
-        }
-        let mut names = vec!["k".to_owned()];
-        names.extend(environment(plan, scope));
-        let args = names.join(",");
-        let read = self.declare(&args, &format!("return {values}"));
-        format!("{read}({args})")
+        let marked = self.literal(&values);
+        self.input_readers.entry(values).or_insert_with(|| {
+            let mut names = vec!["k".to_owned()];
+            names.extend(environment(plan, scope));
+            names.join(",")
+        });
+        marked
     }
 
     pub fn callback(

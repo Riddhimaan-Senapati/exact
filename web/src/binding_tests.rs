@@ -956,8 +956,8 @@ fn shared_resource_inputs_keep_the_current_key_and_row() {
     let mut scope = Scope::default().with(Some("v".into()), Some("x".into()), false);
     scope.flat = true;
     let mut census = crate::census::Census::default();
-    let bindings = [1, 2, 3].map(|id| {
-        let deps = (0..4).map(|i| format!("resources[{i}].value")).collect();
+    let bindings = [1, 2, 3, 4].map(|id| {
+        let deps = (0..5).map(|i| format!("resources[{i}].value")).collect();
         keep(
             &plan,
             &scope,
@@ -967,19 +967,25 @@ fn shared_resource_inputs_keep_the_current_key_and_row() {
             &mut census,
         )
     });
+    let mut pair = crate::shapes::ViewFunctions::default();
+    let small = "[resources[0].value,resources[1].value,resources[2].value,resources[3].value,v,x]";
+    let mut two = [0, 1]
+        .map(|_| pair.inputs(&plan, &scope, small.to_owned()))
+        .join(",");
+    pair.share_literals(&mut two);
+    assert_eq!(two, format!("{small},{small}"));
+    let mut calls = bindings.join(",");
+    census.view_functions.share_literals(&mut calls);
     let functions = census.view_functions.take();
     let runtime = crate::tests::form(RUNTIME, &["shaped"]);
-    let script = format!(
-        "{EQUALITY}{runtime}{functions}function read(k,v,x){{return [{}]}}",
-        bindings.join(",")
-    );
-    assert_eq!(script.matches("resources[3].value").count(), 2);
+    let script = format!("{EQUALITY}{runtime}{functions}function read(k,v,x){{return [{calls}]}}");
+    assert_eq!(script.matches("resources[4].value").count(), 1);
     crate::tests::run_js(&format!(
         r#"{script}
-const resources=[1,2,3,4].map(value=>({{value}}));
+const resources=[1,2,3,4,5].map(value=>({{value}}));
 const check=(k,v,x)=>{{
   const rows=read(k,v,x);
-  for(let i=0;i<3;i++)
+  for(let i=0;i<4;i++)
     if(rows[i].join()!==[k,v,x,resources[i].value].join())throw Error('stale row');
 }};
 check('a',5,0);
