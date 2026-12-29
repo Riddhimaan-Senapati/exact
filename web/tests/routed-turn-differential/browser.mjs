@@ -218,7 +218,13 @@ export async function drive(browser, host, jobs) {
             return {...frame,work:requests.length};
           };
           let finished = 0;
-          trace.frames.push(await read());
+          // A split route imports its scripts after DOMContentLoaded. Cold probes block them.
+          let first = await read();
+          if (!job.cold && !first.router) {
+            await page.waitForFunction(() => !!navigation.currentEntry.getState()?.router, undefined, {timeout:10000});
+            first = await read();
+          }
+          trace.frames.push(first);
           for (const step of job.steps) {
             const before = trace.frames.at(-1), stepStart = performance.now();
             let sent = step, dispatched = false;
