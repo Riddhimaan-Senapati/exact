@@ -268,13 +268,14 @@ function writeRecord(fields/*retry-stamp{*/,arrived/*}else{*//*}retry-stamp*//*c
 /*route.path*/
 function routeNode(path/*frame-record{*/,visit,frame/*}else{*//*}frame-record*//*split-scroll-reader{*/,skipHidden/*}else{*//*}split-scroll-reader*//*scroll-index{*/,index/*}else{*//*}scroll-index*/){let node=r;for(let key of path||[]){/*visit-frame{*/if(frame!==null&&visit!==undefined&&visit!==routeTop()[0]){const match=/^(n\d+)(\[.*\])$/.exec(key);if(match){const pairs=JSON.parse(match[2]),pair=pairs.find(p=>p[0]===frame&&/*text-visit{*/(p[1]===visit+':0'||p[1]==='"'+visit+'":0')/*}else{*/p[1]===visit+':0'/*}text-visit*/);if(pair)pair[1]=/*text-visit{*/pair[1].replace(visit,routeTop()[0])/*}else{*/routeTop()[0]+':0'/*}text-visit*/;key=match[1]+JSON.stringify(pairs);}}/*}else{*//*}visit-frame*//*scroll-index{*/if(node&&index){
   let row=index.get(node);
-  if(!row)index.set(node,row={next:node.firstElementChild,keys:new Map()});
-  while(row.next&&!row.keys.has(key)){
-    const n=row.next,k=n.dataset.k;
-    if(!row.keys.has(k))row.keys.set(k,n);
-    row.next=n.nextElementSibling;
+  if(!row)index.set(node,row={next:node.firstElementChild});
+  node=row.key===key?row.first:row.keys?.get(key);
+  for(;!node&&row.next;row.next=row.next.nextElementSibling){
+    const n=row.next,k=Element.prototype.getAttribute.call(n,'data-k')??undefined;
+    if(!row.first){row.first=n;row.key=k;}
+    else if(!(row.keys??=new Map()).has(k))row.keys.set(k,n);
+    if(k===key)node=n;
   }
-  node=row.keys.get(key);
 }else /*}else{*//*}scroll-index*/{/*wide-lookup{*/const parent=node;let steps=0;
 node=parent?.firstElementChild;
 while(node&&node.dataset.k!==key){

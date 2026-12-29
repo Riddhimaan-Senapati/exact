@@ -38,12 +38,20 @@ export function mountedCases(test, run, record, deadline) {
 
 export function countResetRows(matrix, seed, development) {
   if (development) {
+    const attribute = Element.prototype.getAttribute;
+    function visit(node) {
+      if ((matrix.inReset||matrix.countIncoming&&matrix.reactivating)
+          && attribute.call(node,'data-testid')==='retained') matrix.resetRows++;
+    }
     const {get} = Object.getOwnPropertyDescriptor(HTMLElement.prototype,'dataset');
     Object.defineProperty(HTMLElement.prototype,'dataset',{configurable:true,get(){
-      if ((matrix.inReset||matrix.countIncoming&&matrix.reactivating)
-          && this.getAttribute('data-testid')==='retained') matrix.resetRows++;
+      visit(this);
       return get.call(this);
     }});
+    Element.prototype.getAttribute = function (name) {
+      if (name==='data-k') visit(this);
+      return attribute.call(this,name);
+    };
     const query = Element.prototype.querySelectorAll;
     Element.prototype.querySelectorAll = function (selector) {
       const nodes = query.call(this, selector);

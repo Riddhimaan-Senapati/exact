@@ -75,6 +75,11 @@ function observe(counted) {
         return target[key];
       }});
     }});
+    const attribute = Element.prototype.getAttribute;
+    Element.prototype.getAttribute = function (name) {
+      if (reading && resolving && name === 'data-k') reading.keyReads++;
+      return attribute.call(this, name);
+    };
     const closest = Element.prototype.closest;
     Element.prototype.closest = function (...args) {
       if (reading && discovery) reading.closest++;
@@ -149,7 +154,7 @@ function observe(counted) {
     outer,
     begin() {
       reading = {candidates: 0, ancestors: 0, visited: 0, scanned: 0, orderChecks: 0, closest: 0, pathParents: 0,
-        resolutionReads: 0, comparisons: 0, setters: 0, changed: 0, same: 0, ms: 0, discoveryMs: 0,
+        resolutionReads: 0, comparisons: 0, keyReads: 0, setters: 0, changed: 0, same: 0, ms: 0, discoveryMs: 0,
         pathMs: 0, resolveMs: 0, writeMs: 0, passes: []};
     },
     end() {
@@ -174,7 +179,7 @@ function countFailures({size, strips, push, back}) {
     }
     // Captured paths have at most eight components. Restore may also read
     // the focus path and the detail path independent of the row count.
-    const resolution = reading.resolutionReads + reading.comparisons;
+    const resolution = reading.resolutionReads + reading.comparisons + reading.keyReads;
     if (resolution > 16 * scrollers) {
       failures.push(`${size} ${operation}: path reads ${resolution} for ${scrollers} scrollers`);
     }
@@ -479,6 +484,7 @@ export function registerMountTests({test, modes, withDeliveryPage, get, frames})
       const churn = await read(64, {churn: 8});
       console.log(`BACK_COUNTS ${mode} ${JSON.stringify({rows, churn})}`);
       if (process.env.EXACT_BACK_BASELINE) return;
+      expect(rows[2].back.keyReads, 'indexed paths read keys directly').toBeGreaterThanOrEqual(64);
       expect(rows.flatMap(row => countFailures(row))).toEqual([]);
       expect(churn.back).toEqual(rows[2].back);
       expect(rows[3].back.passes).toEqual(rows[1].back.passes);
@@ -566,7 +572,7 @@ export function registerMountTests({test, modes, withDeliveryPage, get, frames})
           wide.push(await read(size, {fixture: 'mount-split', wide: true, indexed: true}));
         }
         // In both lists the rows follow every restored target.
-        const reads = ({back}) => back.resolutionReads + back.comparisons;
+        const reads = ({back}) => back.resolutionReads + back.comparisons + back.keyReads;
         for (const [few, many] of [small, siblings]) expect(reads(many)).toBe(reads(few));
         expect(wide.flatMap(countFailures)).toEqual([]);
         console.log(`BACK_RESOLVER ${mode} ${JSON.stringify({small, siblings, wide})}`);
