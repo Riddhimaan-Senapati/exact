@@ -16,3 +16,19 @@ fn an_address_is_written_as_the_formatter_writes_it() {
         assert_eq!(written, n.to_string());
     }
 }
+
+#[test]
+fn frame_positions_and_delimiters_inside_keys_stay_distinct() {
+    let key = "x".repeat(100);
+    let path = format!("/12/0:0::4:é/::10:0123456789/7:100:{key}");
+    assert!(super::occurrences(&path).eq(["", "é/:", "0123456789", &key]));
+    for invalid in [
+        "/:1:a",
+        "/2x:1:a",
+        ":1:é",
+        ":10:short",
+        ":99999999999999999999:x",
+    ] {
+        assert_eq!(super::occurrences(invalid).next(), None);
+    }
+}

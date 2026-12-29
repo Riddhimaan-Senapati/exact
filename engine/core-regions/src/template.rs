@@ -443,17 +443,26 @@ pub(super) fn address_tag(path: &str, tag: u8, id: u32) -> String {
 /// Enclosing identities in order. An identity may contain path delimiters.
 pub fn occurrences(mut address: &str) -> impl Iterator<Item = &str> {
     core::iter::from_fn(move || {
-        while let Some(position) = address.strip_prefix('/') {
-            let digits = position.bytes().take_while(u8::is_ascii_digit).count();
-            if digits == 0 {
-                return None;
+        let mut cursor = address.as_bytes();
+        while let [b'/', b'0'..=b'9', rest @ ..] = cursor {
+            cursor = rest;
+            while let [b'0'..=b'9', rest @ ..] = cursor {
+                cursor = rest;
             }
-            address = &position[digits..];
         }
-        let (length, rest) = address.strip_prefix(':')?.split_once(':')?;
-        let len = length.parse::<usize>().ok()?;
-        let identity = rest.get(..len)?;
-        address = &rest[len..];
+        let (len, bytes) = match cursor {
+            [b':', a @ b'0'..=b'9', b':', rest @ ..] => (usize::from(a - b'0'), rest),
+            [b':', a @ b'0'..=b'9', b @ b'0'..=b'9', b':', rest @ ..] => {
+                (usize::from((a - b'0') * 10 + (b - b'0')), rest)
+            }
+            [b':', rest @ ..] => {
+                let (len, tail) = address[address.len() - rest.len()..].split_once(':')?;
+                (len.parse().ok()?, tail.as_bytes())
+            }
+            _ => return None,
+        };
+        let (identity, tail) = address[address.len() - bytes.len()..].split_at_checked(len)?;
+        address = tail;
         Some(identity)
     })
 }
