@@ -35,6 +35,14 @@ pub(crate) fn print(form: &str, args: &[impl AsRef<str>]) -> String {
 }
 
 impl Entry {
+    pub(super) fn callback(self, at: usize, effects: Option<String>) -> String {
+        let value = match effects {
+            Some(effects) => format!("{{{effects}return {};}}", self.js),
+            None => self.js,
+        };
+        format!("(a{at},a{})=>{value}", at + 1)
+    }
+
     pub(super) fn simple_read(&self) -> bool {
         !self.js.starts_with('[')
             && self
@@ -375,6 +383,23 @@ pub(super) fn find_first(plan: &Plan, ops: &[Instruction], end: usize) -> bool {
         }
     }
     false
+}
+
+// A join can select a different list or needle, and an enclosing callback
+// can return the list before the search. Keep those maps intact.
+pub(super) fn boolean_search(
+    ops: &[Instruction],
+    join: Option<usize>,
+    outer: Option<usize>,
+) -> bool {
+    let [needle, call, ..] = ops else {
+        return false;
+    };
+    needle.op == Opcode::Bool
+        && call.op == Opcode::Call
+        && call.args[0] == Stdlib::Includes as u64
+        && join.is_none_or(|end| end > call.pc)
+        && outer.is_none_or(|end| end > call.pc)
 }
 
 pub(super) fn selection_slot(

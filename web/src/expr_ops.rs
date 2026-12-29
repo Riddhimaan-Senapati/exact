@@ -218,7 +218,7 @@ pub(super) fn lower_ops(
     let mut remaining = ops.iter().enumerate().peekable();
     while let Some((at, i)) = remaining.next() {
         scope.spend(stack.last().map_or(0, |e| e.js.len()))?;
-        let mut close_branches = || -> Checked<()> {
+        let mut close_branches = || -> Checked<bool> {
             loop {
                 if joins
                     .last()
@@ -342,27 +342,46 @@ pub(super) fn lower_ops(
                     check.take(); // A callback owns its own checks.
                     let (_, caller, call, start, filter) = callbacks.pop().unwrap();
                     let body = pop(&mut stack)?;
-                    let at = locals.len() - 2;
+                    let item = locals.len() - 2;
                     reject_if(!stack.is_empty(), "callback result")?;
-                    let item = &locals[at];
-                    let style_type = if filter { item } else { &body }.style_type;
-                    let empty = item.empty || filter && body.value == Some(Value::Bool(false));
-                    locals.truncate(at);
+                    let input = &locals[item];
+                    let style_type = if filter { input } else { &body }.style_type;
+                    let empty = input.empty || filter && body.value == Some(Value::Bool(false));
+                    locals.truncate(item);
                     stack = caller;
-                    let result = if !scope.page
-                        && statements.len() == start
-                        && !(ordered && call.starts_with("$range("))
-                    {
-                        format!("{call}(a{at},a{})=>{})", at + 1, body.js)
+                    let staged = scope.page
+                        || statements.len() > start
+                        || ordered && call.starts_with("$range(");
+                    let callback = body.callback(item, staged.then(|| statements.split_off(start)));
+                    let call = if counted {
+                        let join = joins.last().map(|j| j.end);
+                        let outer = callbacks.last().map(|c| c.0);
+                        if !filter
+                            && !scope.page
+                            && ordered
+                            && printer::boolean_search(&ops[at..], join, outer)
+                        {
+                            Helper::MappedIncludes.require(plan);
+                            *traps = true;
+                            let target = i.args[0] != 0;
+                            let js = format!("$mappedIncludes($step,{call},{target},{callback})");
+                            let mut value = entry(js, true);
+                            checked(&mut value, &mut statements);
+                            stack.push(value);
+                            return Ok(true);
+                        }
+                        each = true;
+                        format!("$each({call},{filter},{callback})")
                     } else {
-                        let effects = statements.split_off(start);
-                        let callback =
-                            format!("(a{at},a{})=>{{{effects}return {};}}", at + 1, body.js);
-                        let call = format!("{call}{callback})");
+                        format!("{call}{callback})")
+                    };
+                    let result = if staged {
                         // An effectful callback runs once even if its result is discarded.
                         let result = format!("callback{}", i.pc);
                         statements.push_str(&format!("var {result}={call};"));
                         result
+                    } else {
+                        call
                     };
                     stack.push(Entry {
                         style_type,
@@ -370,11 +389,14 @@ pub(super) fn lower_ops(
                         ..entry(result, false)
                     });
                 } else {
-                    return Ok(());
+                    return Ok(false);
                 }
             }
         };
-        close_branches()?;
+        if close_branches()? {
+            remaining.next(); // The callback consumed both the literal and includes.
+            continue;
+        }
         if let Some(shared) = fns::Call::at(plan, &mut calls, i.pc) {
             if let Some((mut value, refuses)) =
                 shared.print(plan, &locals, ordered, counted, &mut each, traps)?
@@ -552,8 +574,9 @@ pub(super) fn lower_ops(
                     if plan.facts.development {
                         Helper::ListSteps.require(plan);
                     }
-                    let call = if counted || plan.facts.development {
-                        each = true;
+                    let call = if counted {
+                        list
+                    } else if plan.facts.development {
                         format!("$each({list},{},", i.op == Opcode::Filter)
                     } else if i.op == Opcode::Filter {
                         // A join can supply a different list to the same first().

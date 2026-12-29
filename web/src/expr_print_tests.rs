@@ -254,3 +254,49 @@ fn a_checked_choice_runs_only_the_selected_initializer_before_writing() {
 }}"#
     ));
 }
+
+#[test]
+fn counted_some_visits_the_tail_and_charges_through_the_first_match() {
+    let source = r#"component App:
+  state values = [0]
+  state found = false
+  action check:
+    found = values.concat([2]).some(n => n == 1)
+  view:
+    button "Check" press=check
+"#;
+    let raw = contract::compile(source).unwrap();
+    let plan = Plan::new(&raw);
+    let scope = Scope {
+        turns: true,
+        ..Scope::default()
+    };
+    let code = crate::expr::lower(&plan, raw.actions[0].body, &scope).unwrap();
+    let helpers = plan
+        .facts
+        .expr_helpers
+        .get()
+        .definitions(&plan, false, false)
+        .unwrap();
+    let script = format!(
+        r#"
+        {helpers}
+        function check(s0) {{
+            let found;
+            const write = (_, v) => found = v;
+            {code}
+            return found;
+        }}
+        if (!check([1, 1]) || check([])) throw Error('membership');
+        const rows = Array(32766).fill(0);
+        rows[1] = 1;
+        if (!check(rows)) throw Error('exact limit');
+        rows[1] = 0;
+        rows[2] = 1;
+        try {{ check(rows); throw Error('undercharged') }}
+        catch (e) {{ if (e.message !== 'IterationLimit') throw e }}
+    "#
+    );
+    crate::tests::run_js(&script);
+    assert!(!code.contains("$each("), "{code}");
+}
