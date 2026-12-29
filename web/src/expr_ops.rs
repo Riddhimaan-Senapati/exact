@@ -84,38 +84,47 @@ impl Slots {
     }
 }
 
-/// A check at the end of an arm can initialize the result directly. When the
-/// arm uses the check in a calculation, declare its name outside the choice
-/// and keep both the assignment and the calculation on the selected path.
+type Checks = Vec<std::ops::Range<usize>>;
+
+/// An arm made entirely of checks can run as one expression. After other
+/// statements only the final initializer can move. A nested choice can
+/// declare several names, but only its last name has an initializer.
 fn checked_arm(
     statements: &mut String,
     result: &mut String,
     prefix: usize,
-    check: std::ops::Range<usize>,
+    checks: Checks,
     names: &mut String,
 ) {
-    if prefix + statements.len() != check.end || check.start < prefix || check.is_empty() {
+    let Some(last) = checks.last() else { return };
+    if prefix + statements.len() != last.end || checks[0].start < prefix {
         return;
     }
-    let start = check.start - prefix;
-    let declaration = &statements[start..];
-    let Some((name, value)) = declaration
-        .strip_prefix("var ")
-        .and_then(|s| s.strip_suffix(';'))
-        .and_then(|s| s.split_once('='))
-    else {
-        return;
-    };
-    if name == result {
-        *result = value.to_owned();
-    } else if start == 0 {
-        names.push_str(name);
-        names.push(',');
-        *result = format!("({name}={value},{result})");
-    } else {
-        return;
+    let complete = checks[0].start == prefix;
+    let mut body = String::new();
+    for range in checks {
+        let at = range.start - prefix;
+        let (vars, value) = statements[at + "var ".len()..range.end - prefix - 1]
+            .split_once('=')
+            .unwrap();
+        let name = vars.rsplit_once(',').map_or(vars, |(_, name)| name);
+        if range.end == prefix + statements.len() && name == result {
+            names.push_str(&vars[..vars.len() - name.len()]);
+            *result = value.to_owned();
+            statements.truncate(at);
+            break;
+        }
+        if complete {
+            names.push_str(vars);
+            names.push(',');
+            use std::fmt::Write;
+            write!(body, "{name}={value},").unwrap();
+        }
     }
-    statements.truncate(start);
+    if !body.is_empty() {
+        *result = format!("({body}{result})");
+        statements.clear();
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -143,7 +152,7 @@ pub(super) fn lower_ops(
     struct Join {
         end: usize,
         callbacks: usize,
-        check: std::ops::Range<usize>,
+        check: Checks,
         test: Entry,
         value: Option<Entry>,
         statements: String,
@@ -151,9 +160,8 @@ pub(super) fn lower_ops(
         used: usize,
         base: usize,
     }
-    // Positions refer to the enclosing statement buffer. Each arm takes its
-    // own final check at the split, before the next arm can reuse that space.
-    let check = std::cell::Cell::new(0..0);
+    // Each arm takes its own checks before the next arm reuses the buffer.
+    let check = std::cell::Cell::new(Checks::new());
     let mut joins: Vec<Join> = vec![];
     let mut found_at = None;
     // Open callbacks remember the caller's stack and the start of their statements.
@@ -204,12 +212,20 @@ pub(super) fn lower_ops(
         assign(&name, value, out);
         value.js = name;
     };
+    let record_check = |start, end| {
+        if !scope.page && scope.budget.is_none() {
+            let mut run = check.take();
+            if run.last().is_some_and(|r| r.end != start) {
+                run.clear();
+            }
+            run.push(start..end);
+            check.set(run);
+        }
+    };
     let checked = |value: &mut Entry, out: &mut String| {
         let start = out.len();
         save(value, out);
-        if !scope.page && scope.budget.is_none() {
-            check.set(start..out.len());
-        }
+        record_check(start, out.len());
     };
     let prove_id_text = scope.proof_kind == Some(analysis::ProofKind::IdText)
         || ops.iter().any(|i| crate::commands::dialog_command(plan, i));
@@ -283,7 +299,9 @@ pub(super) fn lower_ops(
                                 }
                                 if yes_statements.is_empty() && no_statements.is_empty() {
                                     let value = condition.select(&yes.js, &no.js);
+                                    let at = statements.len();
                                     statements.push_str(&format!("var {names}{name}={value};"));
+                                    record_check(at, statements.len());
                                     emit_branch = false;
                                 } else {
                                     if !names.is_empty() {
@@ -463,6 +481,7 @@ pub(super) fn lower_ops(
                     };
                     locals.branch();
                     stack.branch();
+                    check.take();
                     choices.push((test, statements.len(), base, next.get()));
                     None
                 }

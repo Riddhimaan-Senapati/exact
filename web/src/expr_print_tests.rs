@@ -254,3 +254,41 @@ fn a_checked_choice_runs_only_the_selected_initializer_before_writing() {
 }}"#
     ));
 }
+
+#[test]
+fn short_circuit_keeps_checked_calls_in_order() {
+    let compiled = contract::compile(
+        r#"component App:
+  state title = "item"
+  state skip = false
+  state active = false
+  action update:
+    active = title.includes("draft") && (skip ? false : ((title + "!") + "?").includes("ok"))
+  view:
+    button "Update" press=update
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let mut scope = Scope::default();
+    scope.turns = true;
+    let js = crate::expr::lower(&plan, plan.actions[0].body, &scope).unwrap();
+    assert!(js.contains("&&"), "{js}");
+    crate::tests::run_js(&format!(
+        r#"for (const [s0, s1, want] of [
+    ["ok", false, "false"], ["draft ok", true, "false"],
+    ["draft", false, "!,?,false"], ["draft ok", false, "!,?,true"],
+    ["draft reject", false, "!,blocked"]
+]) {{
+    const trace = [];
+    const $concat = (a,b) => {{
+        trace.push(b);
+        if (a.endsWith("reject")) throw Error("blocked");
+        return a+b;
+    }};
+    const write = (_,v) => trace.push(v);
+    try {{ {js} }} catch (e) {{ trace.push(e.message); }}
+    if (trace.join() !== want) throw Error(trace);
+}}"#
+    ));
+}
