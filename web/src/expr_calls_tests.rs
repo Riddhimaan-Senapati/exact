@@ -126,7 +126,7 @@ fn seeded_bounded_path_segment_elides_runtime_string_and_segment_checks() {
 }
 
 #[test]
-fn seeded_straight_line_deferred_stores_keep_evaluation_and_write_order() {
+fn seeded_deferred_stores_keep_evaluation_and_write_order() {
     let source = r#"routes nav
   home "/"
     item "/items/:id"
@@ -151,6 +151,12 @@ component App
     count = next
     if was == 0
       count = 2
+      if seen == 0
+        seen = was
+      else
+        seen = next
+    else
+      count = 3
     nav = push(nav, path("item", `${next}`))
   view
     main
@@ -173,8 +179,8 @@ component App
         "straight-line actions should emit deferred stores directly without $stores: {straight} / {same_slot}"
     );
     assert!(
-        branch.contains("const $stores=[];"),
-        "a branching action with deferred stores must keep the $stores list: {branch}"
+        !branch.contains("$stores"),
+        "the action knows its write order even when a branch skips writes: {branch}"
     );
     let probe = format!(
         r#"
@@ -196,10 +202,18 @@ if (s0 !== 2 || nav !== '/items/1')
 const expectedSame = [['nav', 'push', '/items/1'], ['w', 0, 1], ['w', 0, 2]];
 if (JSON.stringify(log) !== JSON.stringify(expectedSame))
   throw Error('wrong same-slot write sequence: ' + JSON.stringify(log));
-s0 = 0; s1 = 0; nav = null; log.length = 0;
-{branch}
-if (s0 !== 2 || nav !== '/items/1')
-  throw Error('wrong branching result: ' + JSON.stringify({{ s0, nav, log }}));
+for (const [count, seen, writes] of [
+    [0,0, [[0,1],[0,2],[1,0]]],
+    [0,1, [[0,1],[0,2],[1,1]]],
+    [1,0, [[0,2],[0,3]]],
+]) {{
+  s0 = count; s1 = seen; nav = null; log.length = 0;
+  {branch}
+  const url = '/items/' + (count + 1);
+  const events = [['nav','push',url], ...writes.map(pair => ['w',...pair])];
+  if (nav !== url || JSON.stringify(log) !== JSON.stringify(events))
+    throw Error('wrong branch or write order: ' + JSON.stringify(log));
+}}
 "#
     );
     crate::tests::run_js(&probe);

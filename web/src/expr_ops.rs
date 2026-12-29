@@ -14,7 +14,7 @@ pub(super) fn lower_ops(
 ) -> Checked<Entry> {
     let mut stack = Vec::<Entry>::new();
     let mut send_key = None;
-    let mut choices: Vec<(Entry, _, _, _, _)> = vec![];
+    let mut choices: Vec<(Entry, _, _, _, _, _)> = vec![];
     let mut statements = String::new();
     let mut callback_reads = std::collections::BTreeSet::new();
     let mut projected_record = false;
@@ -25,6 +25,8 @@ pub(super) fn lower_ops(
         value: Option<Entry>,
         statements: String,
         prefix: usize,
+        store_prefix: usize,
+        stores: String,
         stack: Vec<Entry>,
         locals: Vec<Entry>,
     }
@@ -52,8 +54,21 @@ pub(super) fn lower_ops(
     let budget = counted.then_some(scope.page);
     let mut each = scope.page;
     let defer_writes = action && analysis::defer_writes(plan, code, ops, ordered, transactional);
-    let straight_stores = defer_writes && !ops.iter().any(|i| fns::target(i.op));
-    let mut deferred_stores: Vec<String> = Vec::new();
+    // A store in a callback can run several times. An unordered expression
+    // can also put its temporaries inside a function. Keep the queue for both.
+    let mut callback_end = 0;
+    let direct_stores = defer_writes
+        && ops.iter().all(|i| match i.op {
+            Opcode::Map | Opcode::Filter => {
+                callback_end = callback_end.max(i.args[0] as usize);
+                ordered
+            }
+            Opcode::StoreSlot => i.pc >= callback_end,
+            Opcode::Jump | Opcode::JumpIfNone | Opcode::JumpIfFalse => ordered,
+            _ => true,
+        });
+    let mut deferred_stores = String::new();
+    let mut guards = Vec::new();
     let materialize = |name: String, value: &mut Entry, out: &mut String| {
         out.push_str(&format!("var {name}={};", value.js));
         value.js = name;
@@ -74,7 +89,7 @@ pub(super) fn lower_ops(
                     let join = joins.pop().unwrap();
                     let base = join.stack.len();
                     let test = join.test;
-                    let condition = test.condition();
+                    let mut condition = test.condition();
                     let mut no_statements = statements.split_off(join.prefix);
                     let mut yes_statements = join.statements;
                     let pure = yes_statements.is_empty() && no_statements.is_empty();
@@ -144,6 +159,16 @@ pub(super) fn lower_ops(
                         None => return Err("resource statement branch leaves a value".into()),
                     }
                     if staged || statement_branch {
+                        // Remember the decision once. The writes follow the same
+                        // branch after all the values have passed their checks.
+                        if !join.stores.is_empty() || deferred_stores.len() > join.store_prefix {
+                            let no = deferred_stores.split_off(join.store_prefix);
+                            let guard = format!("$g{}", guards.len());
+                            condition.js = format!("{guard}={}", condition.js);
+                            deferred_stores
+                                .push_str(&format!("if({guard}){{{}}}else{{{no}}}", join.stores));
+                            guards.push(guard);
+                        }
                         statements.push_str(&condition.branch(&yes_statements, &no_statements));
                     }
                 } else if callbacks.last().is_some_and(|c| c.0 == i.pc) {
@@ -266,7 +291,14 @@ pub(super) fn lower_ops(
                     } else {
                         (pop(&mut stack)?, stack.len())
                     };
-                    choices.push((test, locals.clone(), stack.clone(), statements.len(), base));
+                    choices.push((
+                        test,
+                        locals.clone(),
+                        stack.clone(),
+                        statements.len(),
+                        base,
+                        deferred_stores.len(),
+                    ));
                     None
                 }
                 Opcode::Unwrap => {
@@ -297,7 +329,7 @@ pub(super) fn lower_ops(
                 }
                 Opcode::Pop => pop(&mut stack).map(|_| None)?,
                 Opcode::Jump => {
-                    let (condition, saved, saved_stack, prefix, base) =
+                    let (condition, saved, saved_stack, prefix, base, store_prefix) =
                         choices.pop().ok_or("resource branch")?;
                     let yes = match stack.len().checked_sub(base) {
                         Some(0) => None,
@@ -312,6 +344,8 @@ pub(super) fn lower_ops(
                         value: yes,
                         statements: yes_statements,
                         prefix,
+                        store_prefix,
+                        stores: deferred_stores.split_off(store_prefix),
                         stack: std::mem::replace(&mut stack, saved_stack),
                         locals: std::mem::replace(&mut locals, saved),
                     });
@@ -934,8 +968,8 @@ pub(super) fn lower_ops(
                     if defer_writes {
                         materialize(format!("$s{}", i.pc), &mut value, &mut statements);
                         let store = format!("nav={};", value.js);
-                        if straight_stores {
-                            deferred_stores.push(store);
+                        if direct_stores {
+                            deferred_stores.push_str(&store);
                         } else {
                             statements.push_str(&format!("$stores.push(()=>nav={});", value.js));
                         }
@@ -982,8 +1016,8 @@ pub(super) fn lower_ops(
                         true => format!("write({},{value});", state()?),
                     };
                     if defer_writes {
-                        if straight_stores {
-                            deferred_stores.push(store);
+                        if direct_stores {
+                            deferred_stores.push_str(&store);
                         } else {
                             statements.push_str(&format!("$stores.push(()=>{{{store}}});"));
                         }
@@ -1212,8 +1246,11 @@ pub(super) fn lower_ops(
                 Ok(entry(String::new(), false))
             }
             (true, 1) => Ok(stack.pop().unwrap()),
-            (false, 0) if straight_stores => {
-                statements.push_str(&deferred_stores.concat());
+            (false, 0) if direct_stores => {
+                if !guards.is_empty() {
+                    statements.insert_str(0, &format!("let {};", guards.join(",")));
+                }
+                statements.push_str(&deferred_stores);
                 Ok(entry(statements, false))
             }
             (false, 0) if defer_writes => Ok(entry(
