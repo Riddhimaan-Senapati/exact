@@ -99,6 +99,24 @@ export function declaredSplitTests({ test, afterAll }) {
     }
   }
 
+  regressionTest('split-editor', 900, 'keeps typing in the visible list after opening a detail', async (page, url, errors) => {
+    for (const width of [599, 900]) {
+      await resizeAndPaint(page, width);
+      await page.goto(url.href);
+      const field = page.getByRole('textbox', { name: 'Filter' });
+      await field.fill('ab');
+      await page.keyboard.press('ArrowLeft');
+      await page.keyboard.press('Enter');
+      if (width === 900) await page.keyboard.press('x');
+      await frames(page);
+      assert.ok(await page.getByTestId('detail').isVisible());
+      assert.equal(await page.getByTestId('saved').textContent(), '1');
+      if (width === 900) assert.equal(await field.inputValue(), 'axb');
+      else assert.ok(await page.getByTestId('detail').evaluate(node => node.contains(document.activeElement)));
+    }
+    assert.deepEqual(errors, []);
+  }, engines);
+
   regressionTest('split-reader', 699, 'reads splitCollapsed from the outlet', async (page, url, errors) => {
     const list = page.getByRole('button', { name: 'Book list' });
     const check = async wide => {
