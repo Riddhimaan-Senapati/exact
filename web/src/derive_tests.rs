@@ -628,6 +628,38 @@ for(const [n,name] of [[0,"ratio"],[2,"inverse"]]){{
 }
 
 #[test]
+fn a_cached_reader_compares_the_resource_field_before_calling_its_derive() {
+    let compiled = contract::compile(
+        r#"type Size = { width: number, height: number }
+component App:
+  resource viewport = exactViewport() as shape Size
+  derive width = viewport.width
+  derive half = width / 2
+  view:
+    text `${half}`
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    define(&plan, 1).unwrap();
+    crate::tests::run_js(&format!(
+        r#"{}{}
+const resources = [{{}}], source = d0;
+let reads = 0;
+d0 = k => {{ reads++; return source(k) }};
+for (const value of [[800,600], [800,900], [640,900], [-0,900], [0,900]]) {{
+    resources[0].value = value;
+    if (!Object.is(d1(''), value[0]/2)) throw Error("stale width");
+}}
+if (reads !== 4) throw Error("width reads " + reads);
+"#,
+        prelude(&plan),
+        runtime(false, false, false)
+    ));
+}
+
+#[test]
 fn a_nested_row_reads_its_negated_flag_once() {
     let compiled = contract::compile(
         r#"component App:

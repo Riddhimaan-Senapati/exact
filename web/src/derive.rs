@@ -227,6 +227,7 @@ pub(crate) fn binding_inputs(
                     if conditional
                         || page_derive(plan, id as usize).is_some()
                         || lazy_input(plan, id)
+                        || resource_number(plan, id)
                         || scope.component_def.is_some()
                     {
                         // A branch reads a dependency in its declaring scope. An arm
@@ -266,6 +267,18 @@ pub(crate) fn binding_inputs(
             && scope.uses_route_frames(plan)
             && !plan.facts.development,
     })
+}
+
+// For a numeric field the resource value and the derive change together.
+// Check the field on a cache hit. A miss still runs the original reader.
+fn resource_number(plan: &Plan, id: u32) -> bool {
+    let d = &plan.derives[id as usize];
+    d.owner.is_none()
+        && !d.unsettled
+        && plan.type_(d.ty).kind == exact_plan::TypeKind::Number
+        && instructions(plan.code(d.body))
+            .map(|op| op.unwrap().op)
+            .eq([Opcode::LoadResource, Opcode::Field, Opcode::Return])
 }
 
 // A refusing input stays at the body read. Its declared dependencies still
