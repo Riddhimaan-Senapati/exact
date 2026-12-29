@@ -1083,6 +1083,9 @@ pub(crate) fn scope_runtime(plan: &Plan, instances: &str, slots: Option<usize>) 
             ("narrow", facts.member_version.get()),
             ("flat", facts.flat_view.get()),
             ("locals", locals),
+            // Root derives use their numeric ID as both cache key and scope entry.
+            // All row, binding and region references carry a path and remain strings.
+            ("numeric", !plan.derives.is_empty()),
             (
                 "fast",
                 locals && !facts.development && crate::tx_opt::fast_scopes(plan),

@@ -48,6 +48,7 @@ check(0,1);
 for(let i=0;i<2;i++)scopeCapture('child'+i,()=>{
   scopeUse('b','row');
   scopeUse('b','row');
+  derived(0,'',[],()=>0);
   routeLocal(0,'[[0,1]]');
   routeLocal(0,'[[0,1]]');
 });
@@ -57,15 +58,18 @@ scopeRetire(null,first);
 routeSeen=scopeNew();
 scopeKeep('child0',first.children.get('child0'));
 scopeRetire(first,routeSeen);
-if(routeLocals.size!==1||bindingCache.size!==1)throw Error('lost shared owner');
+if(routeLocals.size!==1||bindingCache.size!==1||deriveCache.get(0)?.value!==0)throw Error('lost shared owner');
 scopeRetire(routeSeen,empty);
-if(routeLocals.size||bindingCache.size||scopeRefs.size||cacheRefs.size)throw Error('leaked owner');
+if(routeLocals.size||bindingCache.size||deriveCache.size||scopeRefs.size||cacheRefs.size)throw Error('leaked owner');
 "#;
     for fast in [false, true] {
         plan.facts.release_single_session = fast;
         let runtime = scope_runtime(&plan, &instances, Some(1));
         assert_eq!(runtime.contains("function addAll("), fast);
-        let run = |source: &str| crate::tests::bun::run(&format!("{counters}{source}{checks}"));
+        let derives = crate::derive::runtime(true, false, false);
+        let run = |source: &str| {
+            crate::tests::bun::run(&format!("{counters}{source}{EQUALITY}{derives}{checks}"))
+        };
         let result = run(&runtime);
         assert!(
             result.status.success(),
