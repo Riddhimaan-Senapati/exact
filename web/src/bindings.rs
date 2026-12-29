@@ -1078,6 +1078,7 @@ pub(crate) fn scope_runtime(plan: &Plan, instances: &str, slots: Option<usize>) 
     let scopes = select(
         &source.concat(),
         &[
+            ("share-roots", crate::derive::share_roots(plan)),
             ("prior", facts.range_prior.get()),
             ("shaped", crate::shapes::shared(plan)),
             ("narrow", facts.member_version.get()),

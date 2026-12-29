@@ -347,6 +347,18 @@ pub(crate) fn call(plan: &Plan, mut id: u32, scope: &Scope) -> Result<String, St
     ))
 }
 
+// A synchronous tree of captured rows sees one set of root inputs. The
+// presence of owned derives rules out the unscoped range runtime.
+pub(crate) fn share_roots(plan: &Plan) -> bool {
+    plan.router.is_some()
+        && !plan.facts.tx_split
+        && !plan.facts.development
+        && !plan.facts.test_hooks
+        && plan.facts.derive_cache.get()
+        && crate::bindings::scoped(plan)
+        && plan.derives.iter().any(|d| d.owner.is_some())
+}
+
 // A body needs only the names of its callees. Queue them in read order so
 // lowering a dependency never nests another cached derive on the Rust stack.
 fn define(plan: &Plan, root: u32) -> Result<(), String> {
@@ -404,12 +416,27 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                     _ => false,
                 })
                 && ops.all(|op| matches!(op.op, Opcode::Field | Opcode::Return));
+            let mut share = false;
             let deps = if direct {
                 definition.push_str(&format!("const $input={body};"));
                 body = "$input".into();
                 "[$input]".into()
             } else {
-                crate::shapes::inputs(plan, &declared, inputs(plan, d.body, &declared)?)
+                let deps = inputs(plan, d.body, &declared)?;
+                // Reading a derive as an input registers it with the current
+                // owner. Only skip input vectors with no such side effects.
+                share = d.owner.is_none()
+                    && !thunk
+                    && !d.unsettled
+                    && share_roots(plan)
+                    && deps.iter().all(|s| {
+                        s.starts_with('s') && !s.contains('(')
+                            || s.starts_with("nav")
+                            || s.starts_with("routeTop()")
+                            || s.starts_with("resources[")
+                            || s.starts_with("mutations[")
+                    });
+                crate::shapes::inputs(plan, &declared, deps)
             };
             finite_writes::finish_derive(plan, id, &mut body, true);
             // Read each visit's slot once. The body can use it for every row of a list.
@@ -424,6 +451,9 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             if crate::expr::Helper::ListSteps.needed(plan) {
                 definition.push_str(&format!("return $derive('{id}|'+k,{},$run=>", d.unsettled));
                 body = format!("$run(()=>{body}))");
+            } else if share {
+                definition.push_str(&format!("return scopeRoot({id},()=>"));
+                body.push(')');
             } else {
                 definition.push_str("return ");
             }

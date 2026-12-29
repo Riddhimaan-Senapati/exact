@@ -440,3 +440,56 @@ for(const [n,name] of [[0,"ratio"],[2,"inverse"]]){{
     plan.facts.derive_cache.set(true);
     assert_eq!(call(&plan, 1, &Scope::default()).unwrap(), "d1('')");
 }
+
+#[test]
+fn root_inputs_are_read_once_per_capture_tree() {
+    let compiled = contract::compile(
+        r#"routes nav:
+  tab home "/"
+  tab other "/other"
+  notfound
+component App:
+  state n = 0
+  derive twice = n + n
+  action add:
+    n = n + 1
+  view:
+    column:
+      button "Add" press=add
+      for i in range(2) key=i:
+        Tile(n=twice+i)
+component Tile(n: number):
+  view:
+    text `${n}`
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    plan.facts.binding_graph.set(true);
+    let read = call(&plan, 0, &Scope::default()).unwrap();
+    let scopes = crate::bindings::scope_runtime(&plan, "", None);
+    let runtime = runtime(true, false, false);
+    crate::tests::run_js(&format!(
+        r#"
+{scopes}{runtime}{}
+let s0=1, visits=0;
+const get=deriveCache.get.bind(deriveCache);
+deriveCache.get=k=>{{visits++;return get(k)}};
+function tree(n,fail){{
+  scopeCapture('parent',()=>{{
+    for(const child of ['a','b']){{
+      const {{value,scope}}=scopeCapture(child,()=>{read});
+      if(value!==2*n||!scope.entries.has('d|0|'))throw Error('stale or missing owner');
+    }}
+    if(fail)throw Error('refuse');
+  }});
+}}
+try{{tree(s0,true)}}catch(e){{if(e.message!=='refuse')throw e}}
+tree(++s0,false);
+if(visits!==2)throw Error('reads '+visits);
+if({read}!==4)throw Error('outside view');
+"#,
+        prelude(&plan)
+    ));
+}
