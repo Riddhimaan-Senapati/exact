@@ -82,6 +82,7 @@ impl Sources {
         let mut probe = plan.unselected();
         probe.facts.templates = Default::default();
         probe.facts.data_symbols = false;
+        probe.facts.guarded.clone_from(&plan.facts.artwork_guarded);
         let mut scope = Scope::at_arm(&probe, arm);
         scope.finite_items = !self.live;
         scope.string_choices = !self.live;
@@ -91,6 +92,9 @@ impl Sources {
             Ok(String::new())
         })
         .is_err();
+        if let Some(&guarded) = probe.facts.guarded.get() {
+            let _ = plan.facts.artwork_guarded.set(guarded);
+        }
         self.open |= open;
     }
 

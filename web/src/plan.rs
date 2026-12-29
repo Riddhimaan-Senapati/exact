@@ -294,6 +294,7 @@ pub(crate) type NumberChecks = OnceCell<Option<HashSet<crate::visit_writes::fini
 
 #[derive(Default)]
 pub(crate) struct Facts {
+    pub(crate) artwork_guarded: OnceCell<bool>,
     pub(crate) anchor_rows: OnceCell<Option<BTreeSet<ArmsId>>>,
     pub(crate) fixed_ancestors: OnceCell<BTreeSet<NodesId>>,
     pub(crate) replies: crate::live_replies::Replies,
