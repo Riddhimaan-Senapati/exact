@@ -104,8 +104,9 @@ impl Layout {
         let extras = item.main_extras(c) + gap;
         l.end = i + 1;
         l.extras += extras;
-        l.hypothetical =
-            LayoutSum::from_raw(l.hypothetical.raw() + extras).add_unit(target.hypothetical());
+        let hypothetical = target.hypothetical();
+        l.clamped |= hypothetical != target.css.base;
+        l.hypothetical = LayoutSum::from_raw(l.hypothetical.raw() + extras).add_unit(hypothetical);
         l.bases.add(item.node, target.css.base, s);
         target.through = l.bases.grows;
         l.auto_margins += c.sides(a).iter().filter(|&&i| item.auto[i]).count();

@@ -24,6 +24,7 @@ struct Line {
     start: usize,
     end: usize,
     hypothetical: LayoutSum,
+    clamped: bool,
     extras: i64,
     bases: Bases,
     cross: U,
@@ -1184,6 +1185,12 @@ impl Layout {
                         Lengths::Stack(_) => counts.stack += 1,
                         Lengths::General(_) => counts.general += 1,
                     }
+                }
+                // Targets start at their bases. With no flexible item or no
+                // free space only a bound could move one.
+                if !l.clamped && (self.flex_count == 0 || capacity == l.bases.growing_total) {
+                    self.begin_cross();
+                    continue;
                 }
                 self.resolution = Some(resolution);
                 if !growing

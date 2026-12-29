@@ -40,6 +40,16 @@ fn two_fractional_items_fit_on_one_line() {
 }
 
 #[test]
+fn equal_flex_bases_still_obey_opposing_limits() {
+    let mut first = item(50.);
+    let mut second = first.clone();
+    first.min_size[0] = LengthValue::Px(60.);
+    second.max_size[0] = LengthValue::Px(40.);
+    let result = children(&solve(container(), &[first, second]));
+    assert_eq!([result[0].1.width, result[1].1.width], [px(60.), px(40.)]);
+}
+
+#[test]
 fn freeze_and_redistribute() {
     let child = BoxStyle {
         flex_grow: 1.,
