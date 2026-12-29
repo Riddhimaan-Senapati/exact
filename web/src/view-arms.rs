@@ -93,7 +93,10 @@ fn group_inputs(plan: &Plan, scope: &Scope, row: RegionsId) -> Option<String> {
         }
         _ => (subject, 0),
     };
-    let [load, field] = crate::plan::pair(plan, base)?;
+    // The full group is still available to the list expression, including any filter or slice.
+    let mut ops = exact_plan::bytecode::instructions(plan.code(base));
+    let load = ops.next()?.ok()?;
+    let field = ops.next()?.ok()?;
     if load.op != Opcode::LoadItem || field.op != Opcode::Field {
         return None;
     }
