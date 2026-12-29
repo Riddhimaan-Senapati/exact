@@ -229,6 +229,8 @@ pub(crate) fn wire(
     // `s` is the deadline that the timeout `h` waits for, or -1. A turn that does not move it leaves `h`
     // alone, and a `change` task (`d` is 0) whose key changes again keeps its place. Otherwise turns
     // that follow each other faster than a timeout comes due would put off every task.
+    // The earliest task can change while its deadline stays the same. The callback reads
+    // the current winner and holds it through the turn, which can itself arm another task.
     let mut helper = String::from(include_str!("clock.js"));
     helper.patch("setTimeout", deadline(plan.facts.development))?;
     if plan.facts.development {
@@ -309,6 +311,10 @@ pub(crate) fn wire(
             rows.push_str("let clockAt;");
         }
         helper.push_str(&rows);
+    }
+    // A page with a single fixed task needs no search for the next one.
+    if root == 1 && !instances {
+        helper.patch("T.reduce((a,b)=>a.at>b.at?b:a)", "T[0]")?;
     }
     let origin = optional(reads_clock, || {
         format!(

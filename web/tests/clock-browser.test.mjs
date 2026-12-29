@@ -477,6 +477,19 @@ for (const [name, source, later, keyed] of [
   } finally { rmSync(dir, {recursive: true, force: true}); }
 }, 60000);
 
+test('a task that joins an armed deadline runs in declaration order', async () => {
+  await withClockPage('tied-deadline.contract', {}, async (page, url) => {
+    await page.addInitScript({content: injected + 'globalThis.pending=()=>[...queue.keys()];'});
+    await page.goto(url);
+    await page.waitForFunction(() => !!document.querySelector('[data-testid=join]')?.onclick);
+    await page.evaluate('advance(10)');
+    await page.getByTestId('join').dispatchEvent('click');
+    expect(await page.evaluate('pending()')).toEqual([1]);
+    await page.evaluate('advance(20)');
+    expect(await page.getByTestId('log').textContent()).toBe('AB');
+  });
+}, 60000);
+
 const STORM = `component App:
   state turns = 0
   state answer = 0
