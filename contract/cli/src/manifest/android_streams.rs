@@ -120,18 +120,35 @@ fn signed_in(plan: &Plan, code: Code) -> Option<usize> {
         _ => return None,
     };
     // A signed-out account must take the false arm at every join.
-    while let [jump, after @ ..] = rest {
+    while !ends(rest) {
+        // Earlier plans saved the comparison in the first local before branching.
+        let (jump, after, saved) = match rest {
+            [bind, load, jump, after @ ..]
+                if bind.op == Opcode::BindLocal
+                    && load.op == Opcode::LoadLocal
+                    && load.args[0] == 0 =>
+            {
+                (jump, after, true)
+            }
+            [jump, after @ ..] => (jump, after, false),
+            _ => return None,
+        };
         if jump.op != Opcode::JumpIfFalse {
-            break;
+            return None;
         }
         let target = after.iter().position(|op| op.pc as u64 == jump.args[0])?;
-        let [value, end @ ..] = &after[target..] else {
-            return None;
+        rest = match &after[target..] {
+            [value, end @ ..] if !saved && value.op == Opcode::Bool && value.args[0] == 0 => end,
+            [load, drop, end @ ..]
+                if saved
+                    && load.op == Opcode::LoadLocal
+                    && load.args[0] == 0
+                    && drop.op == Opcode::DropLocal =>
+            {
+                end
+            }
+            _ => return None,
         };
-        if value.op != Opcode::Bool || value.args[0] != 0 {
-            return None;
-        }
-        rest = end;
     }
-    ends(rest).then_some(account)
+    Some(account)
 }
