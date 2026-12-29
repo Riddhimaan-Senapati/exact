@@ -203,7 +203,11 @@ function routeScrollers(/*split-top{*/skip/*}else{*//*}split-top*/){
     (skip?.isConnected?', [data-k='+pane(skip)+']':'');
   /*}else{*/if(r.inert||r.hidden)return[];/*}split-top*/
   /*single-scroller{*/const n=r.querySelector(routeScrollQuery);return n?[n]:[];/*}else{*/
-  /*svg-scroll{*/const nodes=/*}else{*/return /*}svg-scroll*/r.querySelectorAll(/*split-top{*/':is('+scrollers+'):not('+blocked+',:scope :is('+blocked+') *)'/*}else{*//*retained-scroll{*/':is('+scrollers+'):not([hidden],[inert],:scope :is([hidden],[inert]) *)'/*}else{*/routeScrollQuery/*}retained-scroll*//*}split-top*/);
+  /*svg-scroll{*/const nodes=/*}else{*/return /*}svg-scroll*//*site-filter{*/Array.from(r.querySelectorAll('[data-k]')).filter(node=>{
+    if(!routeSites.test(Element.prototype.getAttribute.call(node,'data-k')))return false;
+    const parent=Element.prototype.closest.call(node,blocked);
+    return parent===r||!r.contains(parent);
+  })/*}else{*/r.querySelectorAll(/*split-top{*/':is('+scrollers+'):not('+blocked+',:scope :is('+blocked+') *)'/*}else{*//*retained-scroll{*/':is('+scrollers+'):not([hidden],[inert],:scope :is([hidden],[inert]) *)'/*}else{*/routeScrollQuery/*}retained-scroll*//*}split-top*/)/*}site-filter*/;
   /*svg-scroll{*/return Array.from(nodes).filter(node=>{for(;node!==r;node=node.parentElement)if(node instanceof SVGElement&&node.inert/*split-top{*/&&node.dataset.routeTop!=='false'/*}else{*//*}split-top*/)return false;return true;});/*}else{*//*}svg-scroll*/
   /*}single-scroller*/
 }
@@ -437,21 +441,40 @@ fn scroll_keys(keys: &[(String, String)], depth: usize) -> String {
 }
 
 pub(crate) fn scroll_selector(plan: &Plan, kinds: &[usize], literal: bool) -> String {
+    scroll_tests(plan, kinds, literal, false).0
+}
+
+// Group site numbers by the suffix that the key must have. A large split can
+// then look for blocked ancestors only on keys that match a scroll box.
+fn scroll_tests(plan: &Plan, kinds: &[usize], literal: bool, filter: bool) -> (String, String) {
+    let mut groups = std::collections::BTreeMap::new();
+    let mut group = |tag, id: usize, suffix| {
+        if filter {
+            groups
+                .entry((tag, suffix))
+                .or_insert_with(Vec::new)
+                .push(id.to_string());
+        }
+    };
     let mut keys = Vec::new();
     for &id in kinds {
         let selector = if id == 0 || id * 10 >= plan.nodes.len() {
+            group("n", id, "");
             format!("[data-k^=n{id}]")
         } else {
+            group("n", id, r"(?:$|\[)");
             // A slot's content belongs to the component that wrote it.
             let arms = plan.lexical_arms(plan.nodes.get(id).unwrap().arm);
             let shared = |arm| plan.component_defs.iter().any(|def| def.arm == arm);
             let slot = optional(arms.iter().any(|(arm, _)| shared(*arm)), || {
+                group("n", id, ":");
                 format!(r#",[data-k^="n{id}:"]"#)
             });
             format!(r#"[data-k=n{id}],[data-k^="n{id}["]{slot}"#)
         };
         keys.push((format!("n{id}"), selector));
         if crate::projection::props::has_prop(plan, id, exact_kernel_style::PropId::Markup) {
+            group("m", id, "-");
             keys.push((format!("m{id}"), format!("[data-k^=m{id}-]")));
         }
     }
@@ -463,11 +486,19 @@ pub(crate) fn scroll_selector(plan: &Plan, kinds: &[usize], literal: bool) -> St
     } else {
         scroll_keys(&keys, 2)
     };
-    if literal {
+    let selector = if literal {
         format!(":is({selector}):not([hidden],[inert],:scope :is([hidden],[inert]) *)")
     } else {
         selector
-    }
+    };
+    let pattern = optional(filter, || {
+        let terms: Vec<_> = groups
+            .into_iter()
+            .map(|((tag, suffix), ids)| format!("{tag}(?:{}){suffix}", ids.join("|")))
+            .collect();
+        format!("const routeSites=/^(?:{})/;", terms.join("|"))
+    });
+    (selector, pattern)
 }
 
 pub(crate) fn scroll_session(
@@ -520,8 +551,10 @@ pub(crate) fn scroll_session(
             {
                 let literal = !split && !retained;
                 let name = choose(literal, "routeScrollQuery", "scrollers");
-                let selector = scroll_selector(plan, kinds, literal);
-                let runtime = format!("const {name}='{selector}';{SCROLL_RUNTIME}");
+                let filter = split && kinds.len() >= 128;
+                let (selector, pattern) = scroll_tests(plan, kinds, literal, filter);
+                let runtime = format!("const {name}='{selector}';{pattern}{SCROLL_RUNTIME}");
+                let runtime = select_template(&runtime, "site-filter", filter);
                 crate::list_window::route_restore(&runtime, keep_rows, document_window, split, task)?
             },
             if keep_rows {

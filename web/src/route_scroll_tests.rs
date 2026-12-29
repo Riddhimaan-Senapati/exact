@@ -332,3 +332,28 @@ fn many_scroll_boxes_share_key_prefix_tests() {
         assert!(selector.contains(&term), "{term}");
     }
 }
+
+#[test]
+fn a_large_split_filters_scroll_keys_before_testing_ancestors() {
+    let app = include_str!("../tests/routes/declared-split.contract");
+    let boxes = "            scroll height=80:\n              text \"Options\"\n";
+    for count in [0, 128] {
+        let source = app.replacen(
+            "            header:",
+            &format!("{}            header:", boxes.repeat(count)),
+            1,
+        );
+        let compiled = contract::compile(&source).unwrap();
+        let plan = plan::Plan::new(&compiled);
+        let kinds = route_scroll::scroll_kinds(&plan);
+        let js =
+            route_scroll::scroll_session(&plan, &kinds, true, true, false, false, (false, false))
+                .unwrap();
+        assert_eq!(js.contains("routeSites.test("), count == 128);
+        assert_eq!(
+            js.contains("r.querySelectorAll(':is('+scrollers+"),
+            count == 0
+        );
+        assert!(js.contains("Element.prototype.matches.call(node,scrollers)"));
+    }
+}
