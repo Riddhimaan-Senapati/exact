@@ -90,7 +90,7 @@ fn rows_share_a_root_until_its_last_owner_retires() {
     let mut plan = Plan::new(&compiled);
     plan.facts.release_single_session = true;
     let scopes = scope_runtime(&plan, "", None);
-    let reader = crate::derive::runtime(Some(&plan), false, false);
+    let reader = crate::derive::for_page(&plan, true, false, false);
     let check = r#"
 let calls=0;
 const read=(k,x)=>derived(0,k,[x],()=>{calls++;return x});
@@ -148,7 +148,7 @@ fn every_choice_in_the_cache_scripts_has_a_selection() {
         for script in [
             cache_runtime(&plan, on, false, true, on),
             scope_runtime(&plan, "", on.then_some(1)),
-            crate::derive::runtime(on.then_some(&plan), on, false),
+            crate::derive::for_page(&plan, on, on, false),
         ] {
             assert!(!script.contains("{*/"), "{script}");
         }

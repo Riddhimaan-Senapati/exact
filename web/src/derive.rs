@@ -16,6 +16,37 @@ pub(crate) fn equality() -> &'static str {
     crate::expr::Helper::Equal.source()
 }
 
+// When a map rebuilds a record, every row that captures it would otherwise
+// compare its entire nested list again, even if only a label changed.
+fn mapped_groups(plan: &Plan, d: &exact_plan::DerivesRow) -> bool {
+    use exact_plan::TypeKind::{List, Record};
+    let ty = plan.type_(d.ty);
+    d.owner.is_none()
+        && ty.kind == List
+        && ty.elem.is_some_and(|id| {
+            let record = plan.type_(id);
+            record.kind == Record
+                && record
+                    .fields
+                    .iter()
+                    .any(|f| plan.type_(plan.field(f).ty).kind == List)
+        })
+        && instructions(plan.code(d.body)).any(|op| op.unwrap().op == Opcode::Map)
+}
+
+fn group_lists(plan: &Plan) -> bool {
+    let eligible = |id: usize| mapped_groups(plan, &plan.derives[id]);
+    if plan.facts.tx_split {
+        (0..plan.derives.len()).any(eligible)
+    } else {
+        plan.facts
+            .derive_functions
+            .borrow()
+            .keys()
+            .any(|&id| eligible(id as usize))
+    }
+}
+
 // A large view can read the same root in every row. Only intern declaration
 // names, so retirement still releases every row key and cached value.
 pub(crate) fn root_names(plan: &Plan) -> bool {
@@ -24,15 +55,28 @@ pub(crate) fn root_names(plan: &Plan) -> bool {
         && plan.derives.iter().any(|d| d.owner.is_none())
 }
 
-pub(crate) fn runtime(scoped: Option<&Plan>, journal: bool, root_only: bool) -> String {
+#[cfg(test)]
+pub(crate) fn runtime(scoped: bool, journal: bool, root_only: bool) -> String {
+    cache_runtime(scoped, journal, root_only, None)
+}
+
+pub(crate) fn for_page(plan: &Plan, scoped: bool, journal: bool, root_only: bool) -> String {
+    cache_runtime(scoped, journal, root_only, Some(plan))
+}
+
+fn cache_runtime(scoped: bool, journal: bool, root_only: bool, plan: Option<&Plan>) -> String {
     select(
         include_str!("derive.js"),
         &[
+            ("groups", plan.is_some_and(group_lists)),
+            (
+                "names",
+                scoped && !root_only && plan.is_some_and(root_names),
+            ),
             // The unscoped range runtime has no owner path or retirement journal.
             ("root", root_only),
             ("journal", journal && !root_only),
-            ("scoped", scoped.is_some() && !root_only),
-            ("names", !root_only && scoped.is_some_and(root_names)),
+            ("scoped", scoped && !root_only),
         ],
     )
 }
@@ -520,14 +564,19 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 crate::shapes::inputs(plan, &declared, inputs(plan, d.body, &declared)?)
             };
             finite_writes::finish_derive(plan, id, &mut body, true);
+            let nested = if mapped_groups(plan, d) { ",1" } else { "" };
             // Without the counter, neither this derive nor one it reads takes a list step.
-            if crate::expr::Helper::ListSteps.needed(plan) {
+            let close = if crate::expr::Helper::ListSteps.needed(plan) {
                 definition.push_str(&format!("return $derive('{id}|'+k,{},$run=>", d.unsettled));
-                body = format!("$run(()=>{body}))");
+                body = format!("$run(()=>{body})");
+                ")"
             } else {
                 definition.push_str("return ");
-            }
-            definition.push_str(&format!("derived({id},k,{deps},()=>{body});"));
+                ""
+            };
+            definition.push_str(&format!(
+                "derived({id},k,{deps},()=>{body}{nested}){close};"
+            ));
         }
         definition.push('}');
         entry.insert(definition);

@@ -3,10 +3,6 @@ use super::*;
 #[path = "list_steps_tests.rs"]
 mod list_steps;
 
-fn plain_reader() -> String {
-    runtime(None, false, false)
-}
-
 fn prelude(plan: &Plan) -> String {
     let definitions = plan
         .facts
@@ -33,7 +29,7 @@ fn execute(script: &str) -> bool {
 }
 
 fn run(source: &str, seed: bool) -> bool {
-    let plain = plain_reader();
+    let plain = runtime(false, false, false);
     let compiled = contract::compile(source).unwrap();
     let mut plan = Plan::new(&compiled);
     plan.facts.development = true;
@@ -62,7 +58,7 @@ fn derives_pull_once_and_equal_values_cut_off_their_readers() {
 #[test]
 #[ignore = "hourly: conditional dependencies do not pull an unread trap"]
 fn conditional_dependencies_do_not_pull_an_unread_trap() {
-    let plain = plain_reader();
+    let plain = runtime(false, false, false);
     let source="component App\n  state show = false\n  state zero = 0\n  derive unused = zero\n  derive value = show ? 1 / zero : 1\n  view\n    text `${value}`\n";
     let compiled = contract::compile(source).unwrap();
     let mut engine =
@@ -80,7 +76,7 @@ fn conditional_dependencies_do_not_pull_an_unread_trap() {
 }
 #[test]
 fn unread_root_refusals_keep_the_copied_runners_turn_boundary() {
-    let plain = plain_reader();
+    let plain = runtime(false, false, false);
     let source="component App\n  state zero = 1\n  derive bad = 1 / zero\n  action change\n    zero = 0\n  view\n    button press=change\n      text \"safe\"\n";
     let compiled = contract::compile(source).unwrap();
     let mut engine =
@@ -101,7 +97,7 @@ fn unread_root_refusals_keep_the_copied_runners_turn_boundary() {
 #[test]
 #[ignore = "hourly: cache leaves distinguish signed zero and retain nan"]
 fn cache_leaves_distinguish_signed_zero_and_retain_nan() {
-    let plain = plain_reader();
+    let plain = runtime(false, false, false);
     let accepts = |comparison: &str| {
         let script = format!("{comparison}{plain}if(cacheEqual(-0,0)||cacheEqual([-0],[0])||cacheEqual([[-0]],[[0]])||!cacheEqual(NaN,NaN))process.exit(1);let calls=0;derived(0,'',[NaN],()=>{{calls++;return NaN}});derived(0,'',[NaN],()=>{{calls++;return NaN}});if(calls!==1)process.exit(2);");
         execute(&script)
@@ -114,16 +110,19 @@ fn cache_leaves_distinguish_signed_zero_and_retain_nan() {
 
 #[test]
 fn a_replacement_list_is_compared_by_content_only_once() {
-    let plain = plain_reader();
+    let plain = runtime(false, false, false);
+    let bindings = crate::bindings::tests::plain_runtime();
     let equality = crate::bindings::EQUALITY;
     assert!(execute(&format!(
-        r#"{equality}{plain}
+        r#"{equality}{plain}{bindings}
+for(const cache of [derived,kept]){{
 let reads=0, calls=0;
-const read=list=>derived(0,'',[list],()=>{{calls++;return list}});
+const read=list=>cache(0,'',[list],()=>{{calls++;return list}});
 const first=read([1]), copy=[1];
 Object.defineProperty(copy,0,{{get(){{reads++;return 1;}}}});
 if(read(copy)!==first||read(copy)!==first||reads!==1||calls!==1)process.exit(1);
-if(read([2])[0]!==2||calls!==2)process.exit(2);"#
+if(read([2])[0]!==2||calls!==2)process.exit(2);
+}}"#
     )));
 }
 
@@ -211,7 +210,7 @@ s0='used';
 if(read('b')!=='u2'||read('a')!=='u1')throw Error('changed');
 if(deriveCache.size!==6)throw Error('expected two codes and one title per component');
 "#,
-        plain_reader(),
+        runtime(false, false, false),
         prelude(&plan),
     );
     crate::tests::run_js(&script);
@@ -251,14 +250,14 @@ function read(k){{return {value}}}
 if(read('a')!==2 || read('b')!==4) throw Error('wrong instance');
 slots.a.value=3;
 if(read('a')!==6 || read('b')!==4 || deriveCache.size!==2) throw Error('stale slot');"#,
-        plain_reader(),
+        runtime(false, false, false),
         prelude(&plan),
     ));
 }
 
 #[test]
 fn moving_a_row_preserves_its_field_and_forwarded_argument() {
-    let plain = plain_reader();
+    let plain = runtime(false, false, false);
     let source = "type Row = {\n  id: number,\n  label: string,\n}\ncomponent App:\n  state rows = [Row(id=1, label=\"one\"), Row(id=2, label=\"two\")]\n  view:\n    column:\n      for row in rows key=row.id:\n        Label(value=row.label)\ncomponent Label(value: string):\n  view:\n    Caption(label=value)\ncomponent Caption(label: string):\n  derive caption = label + \"!\"\n  view:\n    text caption\n";
     let compiled = contract::compile(source).unwrap();
     let mut plan = Plan::new(&compiled);
@@ -284,7 +283,7 @@ if([0,1,2].some(id=>$work.derives[id]!==3))process.exit(1);
 #[test]
 #[ignore = "hourly: field paths and conservative reads keep their outcomes"]
 fn field_paths_and_conservative_reads_keep_their_outcomes() {
-    let plain = plain_reader();
+    let plain = runtime(false, false, false);
     let prefix = "type Inner = {\n  value: number,\n}\ntype Box = {\n  inner: Inner,\n  other: number,\n  items: number[],\n  show: bool,\n}\ncomponent App:\n  state box = Box(inner=Inner(value=1), other=9, items=[3, 4], show=true)\n  state selected = true\n  state index = 0\n";
     for (body, expected, calls) in [
         ("box.inner.value", vec![1, 1, 2], 2),
@@ -419,7 +418,7 @@ verify([0,1,2,3],2,'2',1);
 verify([0,1,2,3],1,'1',1);
 verify([0,1,2,3],1,'1',0);
 "#;
-    let plain = plain_reader();
+    let plain = runtime(false, false, false);
     let runtime = format!(
         "{}{}{}{plain}let s0,s1,visits;function d0(){{visits++;return s1;}}const read=()=>{read};",
         crate::bindings::EQUALITY,
@@ -479,13 +478,13 @@ s1 = 2;
 check('a', 1, '3', 1);
 "#,
         prelude(&plan),
-        plain_reader()
+        runtime(false, false, false)
     ));
 }
 
 #[test]
 fn only_direct_root_traps_validate_before_the_view() {
-    let plain = plain_reader();
+    let plain = runtime(false, false, false);
     let source = r#"component App:
   state denom = 1
   derive ratio = 10 / denom
@@ -588,7 +587,7 @@ catch(error) {{ if(!error.message.includes('NonFiniteValue') || !error.message.i
 
 #[test]
 fn seeded_release_forwarders_keep_independent_refusals() {
-    let plain = plain_reader();
+    let plain = runtime(false, false, false);
     let mut compiled = contract::compile(
         r#"component App:
   state n = 1
@@ -661,7 +660,7 @@ check(2, false);
 if (reads !== 3) throw Error("source reads " + reads);
 "#,
         prelude(&plan),
-        plain_reader()
+        runtime(false, false, false)
     ));
 }
 
@@ -698,11 +697,44 @@ if(deriveCache.size!=={expected}) process.exit(2);
 if(!d1('p',item(1,false))||deriveCache.size!=={expected}+1) process.exit(3);
 "#,
             prelude(&plan),
-            plain_reader(),
+            runtime(false, false, false),
             expected = usize::from(development),
         );
         assert!(execute(&script), "{script}");
     }
+}
+
+#[test]
+fn changing_a_group_keeps_its_equal_rows() {
+    let compiled = contract::compile(
+        r#"type Group = { cards: number[], stamp: number }
+component App:
+  state stamp = 0
+  derive groups = range(2).map(g => Group(cards=[g, g * stamp], stamp=stamp))
+  action tick:
+    stamp = stamp + 1
+  view:
+    button `${groups.length}` press=tick
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    let expr = call(&plan, 0, &Scope::default()).unwrap();
+    let prelude = prelude(&plan);
+    let check = |cache| {
+        execute(&format!(
+            r#"{prelude}{cache}
+let s0=0;
+const before={expr};
+s0++;
+const after={expr};
+if(before[0][1]!==0||after[0][1]!==1||before[0][0]!==after[0][0])process.exit(1);
+if(before[1][0][1]!==0||after[1][0][1]!==1)process.exit(2);"#
+        ))
+    };
+    assert!(check(for_page(&plan, false, false, false)));
+    assert!(!check(runtime(false, false, false)));
 }
 
 #[test]
@@ -748,7 +780,7 @@ if(seen.join()!=="A!,A!,B!,more,B?,B!")throw Error(seen);
 if($work.derives[2]!==5)throw Error(JSON.stringify($work));
 "#,
             prelude(&plan),
-            plain_reader(),
+            runtime(false, false, false),
         );
         crate::tests::run_js(&script);
     }
@@ -807,6 +839,6 @@ try {{
 }}
 "#,
         prelude(&plan),
-        plain_reader()
+        runtime(false, false, false)
     ));
 }
