@@ -314,7 +314,7 @@ pub(crate) fn project_plan<'p>(
         let (sites, selections) =
             provenance::sites(plan, map, app, census.session_selection).map_err(unsupported)?;
         census.sites = sites;
-        census.selections = Some(selections);
+        census.selections = Some(selections.into());
         if census.fragment.is_none() && census.embed.is_none() {
             census.inspector_documents = routes.len();
         }
