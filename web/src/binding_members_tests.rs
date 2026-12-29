@@ -45,12 +45,16 @@ check(0,0);
 const empty=scopeCapture('empty',()=>0).scope;
 scopeKeep('again',empty);
 check(0,1);
+let builds=0,entry;
+const row={toString(){builds++;return 'row'}};
 for(let i=0;i<2;i++)scopeCapture('child'+i,()=>{
-  scopeUse('b','row');
-  scopeUse('b','row');
+  const ref=scopeUse('b',row,entry);
+  entry={ref};
+  scopeUse('b',row,entry);
   routeLocal(0,'[[0,1]]');
   routeLocal(0,'[[0,1]]');
 });
+if(builds!==1)throw Error('expected one binding reference, got '+builds);
 check(4,1);
 const first=routeSeen;
 scopeRetire(null,first);
