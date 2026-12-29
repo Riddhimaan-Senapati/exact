@@ -190,11 +190,29 @@ fn declared_split_regression_publication() {
         "split-empty-reader" => READER
             .replace("empty=Books", "empty=Nothing")
             .replace("component Books:", "component Nothing:\n  view:\n    text `Nothing ${splitCollapsed(nav, \"home\")}` testId=\"nothing\"\ncomponent Books:"),
-        "split-composition" => CONTRACT
-            .replace("home \"/\"", "home \"/\" split width=280 minWidth=600")
-            .replace(" navigationSplit=280", "")
-            .replace("  action rename:", "  state saves = 0\n  state filter = \"\"\n  action edit(value: string):\n    filter = value\n  action save:\n    saves = saves + 1\n  action rename:")
-            .replace("            if label ==", "            input autofocus=true value=filter input=edit aria-label=\"Filter\" blur=save\n            text `${saves}` testId=\"saves\"\n            if label =="),
+        "split-composition" => composition(),
+        "split-departure" => composition()
+            .replace("first \"/first\" render=build\n    second", "first \"/first\" split width=250 minWidth=600 render=build:\n      second")
+            .replace("navigationPresentation=\"modal\"", "navigationPresentation=(label == \"initial\" ? \"modal\" : \"none\")")
+            .replace("testId=\"list\"", "testId=\"list\" navigationSplit=(label == \"updated\" ? \"collapsed\" : \"none\")")
+            .replace("label = \"updated\"", "label = \"updated\"\n    nav = push(nav, \"/second\")")
+            .replace("  notfound", "  tab other \"/other\" render=build\n  notfound")
+            .replace("nav = back(nav)", "nav = select(nav, \"other\")")
+            .replace("        if visit.name == \"home\":", "        if visit.name == \"other\":\n          text \"Other\" testId=\"other\"\n        if visit.name == \"home\":"),
+        "split-fragment" => {
+            let app = Path::new(&directory).join(&name);
+            app_at(&app, &composition().replace("scroll height=170 overflow=\"auto\"", "column"));
+            for (profile, dev) in [("dev", true), ("release", false)] {
+                let mut build = super::publication(&app, app.join(profile), dev);
+                build.fragment = Some("library".into());
+                let result = exact_static_web::build(&build);
+                assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+                let file = build.out.join("index.html");
+                let html = fs::read_to_string(&file).unwrap();
+                fs::write(file, format!(r#"<!doctype html><div id="library">{html}</div>"#)).unwrap();
+            }
+            return;
+        }
         "split-revisit" => REVISIT.to_owned(),
         "split-revisit-fixed" => REVISIT
             .replace("width=320 minWidth=600 minPane=200 maxPane=600", "width=400 minWidth=600"),
@@ -328,7 +346,20 @@ fn declared_split_regression_publication() {
         ).replace("text \"Other\"", "text `${viewport.width}`"),
         _ => panic!("unknown split fixture {name}"),
     };
-    fixture(Path::new(&directory), &name, &source);
+    let root = Path::new(&directory);
+    fixture(root, &name, &source);
+    if name == "split-composition" {
+        let html = fs::read_to_string(root.join(name).join("release/index.html")).unwrap();
+        assert!(!html.contains("routeBlur.retry"), "no deferred module");
+    }
+}
+
+fn composition() -> String {
+    CONTRACT
+        .replace("home \"/\"", "home \"/\" split width=280 minWidth=600")
+        .replace(" navigationSplit=280", "")
+        .replace("  action rename:", "  state saves = 0\n  state filter = \"\"\n  action edit(value: string):\n    filter = value\n  action save:\n    saves = saves + 1\n  action rename:")
+        .replace("            if label ==", "            input autofocus=true value=filter input=edit aria-label=\"Filter\" blur=save\n            text `${saves}` testId=\"saves\"\n            if label ==")
 }
 
 fn fixture(directory: &Path, name: &str, source: &str) {

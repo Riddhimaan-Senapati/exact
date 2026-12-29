@@ -630,13 +630,19 @@ export function declaredSplitTests({ test, afterAll }) {
     assert.equal(await list.evaluate(node => node.scrollTop), 127, 'the root keeps its position');
   }, engines);
 
-  regressionTest('split-composition', 900, 'keeps marked text across the first and next detail', async (page, url) => {
+  async function compose(page, url, input) {
     await page.goto(url.href);
     const field = page.getByRole('textbox', { name: 'Filter' });
-    const saved = page.getByTestId('saves');
-    const input = await page.context().newCDPSession(page);
     await field.focus();
     await input.send('Input.imeSetComposition', { text: 'に', selectionStart: 1, selectionEnd: 1 });
+    assert.equal(await field.inputValue(), 'に');
+    return field;
+  }
+
+  regressionTest('split-composition', 900, 'keeps marked text across the first and next detail', async (page, url) => {
+    const input = await page.context().newCDPSession(page);
+    const field = await compose(page, url, input);
+    const saved = page.getByTestId('saves');
     // Open each detail without a pointer press moving focus first.
     for (const [link, pane] of [['first-link', 'pane-first'], ['more', 'pane-second']]) {
       await page.getByTestId(link).evaluate(button => button.click());
@@ -649,6 +655,35 @@ export function declaredSplitTests({ test, afterAll }) {
     await page.keyboard.press('Tab');
     assert.equal(await saved.textContent(), '1');
   });
+
+  for (const [reason, variant, start, button, destination, width = 900, folded = false] of [
+    ['a sheet', 'split-composition', '/', 'sheet-link', 'sheet'],
+    ['a conditional modal', 'split-departure', '/', 'sheet-link', 'sheet'],
+    ['a narrow screen', 'split-composition', '/', 'first-link', 'pane-first', 599],
+    ['a collapsed list', 'split-departure', '/first', 'rename', 'pane-second'],
+    ['a folded list', 'split-departure', '/first', 'more', 'pane-second', 900, true],
+    ['a tab change', 'split-departure', '/first', 'back', 'other'],
+    ['a fragment', 'split-fragment', '/', 'first-link', 'pane-first'],
+  ]) {
+    regressionTest(variant, width, `ends marked text before mounting the destination for ${reason}`, async (page, url) => {
+      const input = await page.context().newCDPSession(page);
+      if (folded) await input.send('Emulation.setDeviceMetricsOverride', {
+        width, height: 760, deviceScaleFactor: 1, mobile: true,
+        displayFeature: { orientation: 'vertical', offset: 450, maskLength: 1 },
+      });
+      const field = await compose(page, new URL(start, url), input);
+      await field.evaluate((node, destination) => {
+        window.mountedAtBlur = [];
+        node.addEventListener('blur', () => {
+          window.mountedAtBlur.push(!!document.querySelector(`[data-testid="${destination}"]`));
+        });
+      }, destination);
+      await page.getByTestId(button).evaluate(node => node.click());
+      await frames(page);
+      assert.ok(await page.getByTestId(destination).isVisible(), 'the push committed');
+      assert.deepEqual(await page.evaluate(() => window.mountedAtBlur), [false], 'blur once before mount');
+    });
+  }
 
   regressionTest('modal-tabs', 900, `ignores modals in another stack`, async (page, url) => {
     const listInteractive = () => page.getByTestId('other-list').evaluate(node => !node.closest('[inert]'));
