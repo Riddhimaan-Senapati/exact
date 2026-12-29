@@ -227,6 +227,49 @@ fn static_positions_follow_the_sibling_that_forced_the_break() {
 }
 
 #[test]
+fn a_break_inside_a_monolithic_box_cannot_move_a_static_position() {
+    for (contained, local) in [(true, true), (true, false), (false, true), (false, false)] {
+        let mut tree = SimpleTree::default();
+        let mut outer = container(3, Some(30.), ColumnFill::Auto);
+        outer.position = Position::Relative;
+        let root = tree.insert(None, outer);
+        let parent = if local {
+            let mut relative = block(None);
+            relative.position = Position::Relative;
+            tree.insert(Some(root), relative)
+        } else {
+            root
+        };
+        let mut whole = block(Some(20.));
+        if contained {
+            whole.size_containment_mut();
+        } else {
+            whole.overflow = [Overflow::Hidden; 2];
+        }
+        let owner = tree.insert(Some(parent), whole);
+        let inner = tree.insert(Some(owner), block(None));
+        let mut first = block(Some(5.));
+        first.column_style_mut().breaks[1] = ColumnBreak::Force;
+        tree.insert(Some(inner), first);
+        let mut absolute = block(Some(5.));
+        absolute.position = Position::Absolute;
+        absolute.size[0] = LengthValue::Px(10.);
+        let child = tree.insert(Some(inner), absolute);
+        tree.insert(Some(inner), block(Some(5.)));
+        let mut later = block(Some(10.));
+        later.column_style_mut().breaks[0] = ColumnBreak::Force;
+        let next = tree.insert(Some(root), later);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
+        let id = run(&mut job, root).0.unwrap();
+        assert_eq!(geometry(&job, id, child), [(0, 0, 5 * 64, 10 * 64, 5 * 64)]);
+        assert_eq!(
+            geometry(&job, id, next),
+            [(0, 200 * 64, 0, 200 * 64, 10 * 64)]
+        );
+    }
+}
+
+#[test]
 fn a_static_position_in_a_nested_block_follows_its_preceding_sibling() {
     for (depth, before, after, x, y) in [
         (1, false, false, 0, 20),

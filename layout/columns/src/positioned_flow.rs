@@ -74,7 +74,7 @@ pub(super) type FlowContainers = std::collections::HashMap<NodeKey, PlacedChild>
 struct Anchors {
     first: std::collections::HashMap<NodeKey, Option<u32>>,
     last: StaticStarts,
-    stack: Vec<PlacedChild>,
+    stack: Vec<(PlacedChild, bool)>,
 }
 
 fn automatic(style: &BoxStyle) -> bool {
@@ -111,21 +111,26 @@ impl Anchors {
     }
 
     fn visit(&mut self, ctx: &StepContext<'_>, column: u32, piece: PlacedChild) {
-        self.stack.push(piece);
-        while let Some(c) = self.stack.pop() {
+        self.stack.push((piece, false));
+        while let Some((c, inside_whole)) = self.stack.pop() {
             let f = ctx.arena.borrow(c.fragment);
             let style = ctx.tree.style(f.node);
             if style.float == FloatSide::None && !exact_layout_block::positioned(style) {
-                let start = if cut::edge_break(ctx, c.fragment, 1) == ColumnBreak::Force {
-                    StaticStart::After(column)
-                } else {
-                    StaticStart::In(column)
-                };
+                let start =
+                    if !inside_whole && cut::edge_break(ctx, c.fragment, 1) == ColumnBreak::Force {
+                        StaticStart::After(column)
+                    } else {
+                        StaticStart::In(column)
+                    };
                 self.last.insert(f.node, start);
             }
             if let Some(first) = self.first.get_mut(&f.node) {
                 first.get_or_insert(column);
-                self.stack.extend(f.children.iter().copied());
+                // The box can force a break on its own edge. Its contents
+                // have no breaks in the outer fragmentation context.
+                let whole = inside_whole || cut::monolithic(ctx.tree, f.node);
+                self.stack
+                    .extend(f.children.iter().map(|&child| (child, whole)));
             }
         }
     }
