@@ -387,18 +387,36 @@ mod domain {
         }
     }
 
-    type Step = (u64, Opcode, u64);
+    // Code offsets fit in 32 bits. Only the operand needs all 64 bits, for numbers.
+    type Step = (u32, Opcode, u64);
 
     pub(super) fn decode(code: &[u8]) -> Option<(Vec<Step>, u64)> {
-        let mut r = exact_plan::bytes::Reader::new(code);
-        let mut steps = Vec::new();
-        while !r.is_empty() {
-            let pc = r.position() as u64;
-            let (op, args) = exact_core_eval::instruction(&mut r).ok()?;
-            steps.push((pc, op, args[0]));
+        let body = code.strip_suffix(&[Opcode::Return as u8])?;
+        let ret = u32::try_from(body.len()).ok()?;
+        let mut steps = Vec::with_capacity(body.len().div_ceil(3).min(256));
+        let mut reader = exact_plan::bytes::Reader::new(body);
+        while !reader.is_empty() {
+            let step = exact_plan::bytecode::decode(&mut reader).ok()?;
+            let arg = if step.op == Opcode::Number {
+                step.number.to_bits()
+            } else {
+                step.args[0]
+            };
+            steps.push((step.pc as u32, step.op, arg));
         }
-        let (ret, op, _) = steps.pop()?;
-        (op == Opcode::Return).then_some((steps, ret))
+        Some((steps, u64::from(ret)))
+    }
+
+    #[test]
+    fn number_bits_and_return_offset_survive_decoding() {
+        let mut expr = exact_plan::asm::Asm::new();
+        expr.number(-0.0);
+        let end = expr.position();
+        let bytes = expr.finish();
+        let (steps, ret) = decode(&bytes).unwrap();
+        assert_eq!(steps, [(0, Opcode::Number, (-0.0f64).to_bits())]);
+        assert_eq!(ret, u64::from(end));
+        assert!(decode(&[Opcode::Number as u8, Opcode::Return as u8]).is_none());
     }
 
     mod keywords;
@@ -507,7 +525,7 @@ mod domain {
         else {
             return None;
         };
-        if *target != no.0 || *end != ret || !valid(*yes) || !valid(*no) {
+        if *target != u64::from(no.0) || *end != ret || !valid(*yes) || !valid(*no) {
             return None;
         }
         let [(_, LoadSlot, slot), test @ ..] = guard else {
@@ -576,15 +594,15 @@ mod domain {
             // A place is reached from the step before it and from each jump to it.
             let mut ends = Vec::from([ret]);
             while let Some(end) = ends.pop() {
-                let before = steps.partition_point(|step| step.0 < end);
+                let before = steps.partition_point(|step| u64::from(step.0) < end);
                 for (index, &(pc, op, arg)) in steps[..before].iter().enumerate() {
                     let last = index + 1 == before;
                     match op {
                         Return => values.push(None),
-                        Jump if arg == end => ends.push(pc),
+                        Jump if arg == end => ends.push(u64::from(pc)),
                         JumpIfFalse | JumpIfNone | Filter | Map if arg == end => values.push(None),
                         Jump => (),
-                        DropLocal if last => ends.push(pc),
+                        DropLocal if last => ends.push(u64::from(pc)),
                         LoadDerive if last => {
                             if seen.insert(arg) {
                                 let body =
@@ -638,7 +656,7 @@ mod domain {
                 if body.iter().any(|&(_, op, _)| op == Opcode::BindLocal) {
                     return None;
                 }
-                return branch::<SELECT>(p, row, body, *bind, values, seen, depth + 1);
+                return branch::<SELECT>(p, row, body, u64::from(*bind), values, seen, depth + 1);
             }
             if let [(_, Opcode::LoadSlot, slot)] = steps {
                 let id = SlotsId(*slot as u32);
@@ -662,11 +680,11 @@ mod domain {
                 .max()
                 .unwrap_or(0);
             while let [rest @ .., (pc, Opcode::DropLocal, _)] = steps {
-                if *pc < last_target {
+                if u64::from(*pc) < last_target {
                     break;
                 }
                 steps = rest;
-                join = *pc;
+                join = u64::from(*pc);
             }
         }
         if let [(_, Opcode::LoadDerive, derive_id)] = steps {
@@ -704,12 +722,13 @@ mod domain {
             .position(|&(_, op, target)| op == Opcode::Jump && target == join)?;
         let (before, tail) = steps.split_at(end);
         let (&(skip, _, _), no) = tail.split_first()?;
-        let start = no.first()?.0;
+        let start = u64::from(no.first()?.0);
         let conditional = before
             .iter()
             .position(|&(_, op, target)| op == Opcode::JumpIfFalse && target == start)?;
         let (guard, tail) = before.split_at(conditional);
         let ((decision, _, other), yes) = tail.split_first()?;
+        let decision = u64::from(*decision);
         // A predicate may compute local values and branch within itself. Every branch
         // must finish at the final decision before either literal arm can be read.
         if guard.is_empty()
@@ -730,12 +749,13 @@ mod domain {
                     || exact_core_eval::local_expression(op)
                     || exact_core_eval::ResourcePart::from_opcode(op).is_some()
                     || (jump
-                        && at < arg
-                        && arg <= *decision
-                        && (arg == *decision || guard.binary_search_by_key(&arg, |s| s.0).is_ok()))
+                        && u64::from(at) < arg
+                        && arg <= decision
+                        && (arg == decision
+                            || guard.binary_search_by_key(&arg, |s| u64::from(s.0)).is_ok()))
                     || (p.surface == "terminal"
                         && (jump || op == Opcode::Map)
-                        && (arg <= *decision || arg == *other))
+                        && (arg <= decision || arg == *other))
                     || (op == Opcode::Call
                         && row.kind == exact_plan::BindingKind::Prop
                         && crate::support::PROPERTY_GUARDS.contains(&(row.id, arg)))
@@ -750,7 +770,7 @@ mod domain {
                 return None;
             }
         }
-        branch::<SELECT>(p, row, yes, skip, values, seen, depth + 1)?;
+        branch::<SELECT>(p, row, yes, u64::from(skip), values, seen, depth + 1)?;
         branch::<SELECT>(p, row, no, join, values, seen, depth + 1)
     }
 
@@ -938,7 +958,11 @@ mod domain {
         else {
             return None;
         };
-        if read != u64::from(slot.0) || write != read || other != otherwise || join != store {
+        if read != u64::from(slot.0)
+            || write != read
+            || other != u64::from(otherwise)
+            || join != u64::from(store)
+        {
             return None;
         }
         Some([literal(p, Str, yes)?, literal(p, Str, no)?])
@@ -1089,15 +1113,15 @@ pub(super) fn tested_strings<'a, const PAIR: bool>(
         crate::display_scope::input_type::<false>(p, None, op, id.try_into().ok()?, false, false)?
     };
     let flag = (kind == Bool).then_some((op, id));
-    if target != no || *end != ret || p.type_(input).kind != kind {
+    if *target != u64::from(*no) || *end != ret || p.type_(input).kind != kind {
         return None;
     }
-    let literal = |pc: u64, id: u64| {
+    let literal = |pc: u32, id: u64| {
         let word = p.str(StrId(id as u32));
         if ty.is_some_and(|ty| !exact_plan::Value::str(word).conforms(p, ty)) {
             return None;
         }
-        let offset = expr.offset.checked_add(u32::try_from(pc).ok()?)?;
+        let offset = expr.offset.checked_add(pc)?;
         Some((offset.checked_add(1)?, word))
     };
     Some((flag, [literal(*yes, *left)?, literal(*no, *right)?]))

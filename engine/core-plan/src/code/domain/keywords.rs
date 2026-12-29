@@ -18,7 +18,7 @@ pub(super) fn arms(steps: &[Step], ret: u64) -> Option<(&[Step], Step, Step)> {
     else {
         return None;
     };
-    if other != none || end != ret || escapes(guard, decision) {
+    if other != u64::from(none) || end != ret || escapes(guard, u64::from(decision)) {
         return None;
     }
     Some((guard, yes, no))
@@ -48,8 +48,16 @@ pub(super) fn stores(
     for assignment in steps.split_inclusive(|s| s.1 == StoreSlot) {
         if let [rhs @ .., (pc, StoreSlot, id)] = assignment {
             if *id == u64::from(slot.0) {
-                branch::<0>(p, b, rhs, *pc, &mut values, &mut BTreeSet::new(), 0)?;
-            } else if escapes(rhs, *pc) {
+                branch::<0>(
+                    p,
+                    b,
+                    rhs,
+                    u64::from(*pc),
+                    &mut values,
+                    &mut BTreeSet::new(),
+                    0,
+                )?;
+            } else if escapes(rhs, u64::from(*pc)) {
                 return None;
             }
         }
