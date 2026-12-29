@@ -16,11 +16,13 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 /// `appearance="none"` and non-cell `list` with `listStyle="none"` do not taint
 /// pure-display bodies; `LLP 1243.002` D4). A `canvas` or a bare `button` changes only the
 /// look of a button ([`Lowerer::drawn_apart`](crate::Lowerer::drawn_apart)).
+/// A `text` or a `p` has a context of its own ([`ContextKey::in_text`]).
 const BAD_TAGS: &[&str] = &[
     "dl", "g", "label", "ol", "option", "select", "svg", "table", "time", "tr", "ul",
 ];
 /// The element tags a compiled body may hold. Their lowering reads `parent_tag` only for
-/// a paragraph, `select`, table or SVG parent, which [`PLAIN`] and [`BAD_TAGS`] exclude.
+/// a paragraph, which [`ContextKey::in_text`] tells, or for a `select`, table or SVG parent,
+/// which [`PLAIN`] and [`BAD_TAGS`] exclude.
 /// Self-contained `<svg>` subtrees manage `svg_depth` internally and are admitted when
 /// rooted at `svg` (`LLP 1243.002` D4).
 const BODY_TAGS: &[&str] = &[
@@ -34,7 +36,7 @@ const PLAIN: &[&str] = &[
     "aside", "dialog", "footer", "fieldset", "legend",
 ];
 /// What a body's root may be: its own lowering then reads `parent_tag` only to ask
-/// whether it is a paragraph, which no use under a [`PLAIN`] container is in.
+/// whether it is a paragraph, which [`ContextKey::in_text`] tells.
 const ROOTS: &[&str] = &["view", "column", "row", "text", "svg", "progress"];
 /// Attributes whose lowering reads an ancestor, a sibling or the document root.
 const PLACED_ATTRS: &[&str] = &[
@@ -195,7 +197,7 @@ fn holds_page(children: &[Node]) -> bool {
 type UseContexts<'a> = BTreeMap<&'a str, Vec<(Span, Option<ContextKey>, Option<&'static str>)>>;
 
 /// Each retained use site's context in an expanded view: `Some(ContextKey)` when its
-/// nearest element is a [`PLAIN`] container with no tainting ancestor and the
+/// nearest element is a [`PLAIN`] container or a paragraph with no tainting ancestor and the
 /// caller supplies suitable SVG tints and action bindings.
 fn use_contexts<'a>(
     (caller, types): (&'a Component, &contract_types::ComponentTypes),
@@ -293,10 +295,7 @@ fn use_contexts<'a>(
                 at.merged |= merges
                     .clone()
                     .any(|a| matches!(a.value, Expr::Bool(true, _)));
-                at.in_text = matches!(
-                    tag.as_str(),
-                    "text" | "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
-                );
+                at.in_text = around.runs && crate::tags::paragraph(tag);
                 at.bad |= BAD_TAGS.contains(&tag.as_str())
                     || bad_button
                     || (styled_list && !virtual_cell)
@@ -332,7 +331,7 @@ struct Place {
     popover: bool,
     /// Inside `a11y-merge`.
     merged: bool,
-    /// Nearest element is a paragraph/text container.
+    /// The nearest element is a paragraph that can hold a shared call among its runs.
     in_text: bool,
     /// Inside an element that every shared body would have to know.
     bad: bool,
@@ -353,6 +352,9 @@ struct Around<'a> {
     tied: BTreeSet<&'a str>,
     /// Those with a `list` or a `scroll`.
     scrollers: BTreeSet<&'a str>,
+    /// Whether a paragraph can hold a shared call. The Android source host takes only the runs
+    /// that the plan has directly in their paragraph.
+    runs: bool,
 }
 
 /// Supply the same bare callback signatures to preview stubs and compiled components.
@@ -363,7 +365,7 @@ pub fn preview_types(checked: Checked<'_>) -> contract_types::Types {
         file,
         &types,
         &checked.expanded,
-        &Around::new(&file.components).tied,
+        &Around::new(&file.components, false).tied,
     );
     let known = signatures
         .into_iter()
@@ -373,7 +375,7 @@ pub fn preview_types(checked: Checked<'_>) -> contract_types::Types {
 }
 
 impl<'a> Around<'a> {
-    fn new(components: &'a [Component]) -> Self {
+    fn new(components: &'a [Component], runs: bool) -> Self {
         let naming: BTreeSet<_> = (components.iter())
             .filter(|c| names_elsewhere(c))
             .map(|c| c.name.as_str())
@@ -385,6 +387,7 @@ impl<'a> Around<'a> {
                 naming.contains(c.name.as_str()) || !naming.is_empty() && ids(c)
             }),
             scrollers: holding(components, |c| Node::walk(&c.view).any(scrolls)),
+            runs,
         }
     }
 
@@ -753,7 +756,8 @@ pub(crate) fn prepare_with_expanded_tier(
     let mut no_label_template = BTreeSet::new();
     let mut candidates = BTreeMap::new();
     let mut images = BTreeMap::new();
-    let around = std::cell::LazyCell::new(|| Around::new(&file.components));
+    let around =
+        std::cell::LazyCell::new(|| Around::new(&file.components, !options.android_target));
     let signatures = std::cell::LazyCell::new(|| {
         crate::components_frames::bare_signatures(file, types, expanded, &around.tied)
     });
@@ -1126,8 +1130,8 @@ pub(crate) fn prepare_with_expanded_tier(
                 }
                 continue;
             }
-            // A tainted occurrence or inconsistent accessibility merge forces
-            // the entire span inline. Popover variants can be retained separately.
+            // A tainted occurrence, an inconsistent accessibility merge or a call both in and
+            // out of a paragraph forces the entire span inline. Popover variants can be retained separately.
             let mut span_ctx: BTreeMap<Span, Option<(bool, bool)>> = BTreeMap::new();
             for &(span, ctx, _) in all {
                 let key = ctx.map(|c| (c.a11y_merged, c.in_text));

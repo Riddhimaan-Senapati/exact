@@ -258,17 +258,7 @@ impl<'a> NodeContext<'a> {
         );
         let is_heading = heading.is_some();
         let mut element = heading.unwrap_or(element);
-        let text = |n: &exact_plan::NodesRow| n.node_type == NodeType::Text as u8;
-        let in_text_def = scope.component_def.is_some_and(|(def_idx, ..)| {
-            plan.str(
-                plan.component_def(exact_plan::ComponentDefsId(def_idx))
-                    .name,
-            )
-            .ends_with("$text")
-        });
-        let run = text(&node)
-            && (in_text_def || mode::parent(plan, &node).is_some_and(|p| text(&plan.node(p))));
-        if run {
+        if mode::run(plan, &node) {
             let tag = crate::projection::nodes::inline_run(
                 &element,
                 crate::plan::first_prop(plan, &node, PropId::Href).is_some(),

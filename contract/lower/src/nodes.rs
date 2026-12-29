@@ -1304,7 +1304,7 @@ impl Lowerer<'_> {
                 expanded,
                 vertical,
                 children,
-                &self.components.defs,
+                &self.components,
             )?;
         }
         self.record_text_style(tag, native_font, expanded, *span, *instance);
