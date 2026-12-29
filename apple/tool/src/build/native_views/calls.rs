@@ -154,6 +154,16 @@ pub(in crate::build) fn adapter(
     provider_type: &str,
     out: &mut String,
 ) {
+    adapter_for(schema, module, provider_type, &[], out)
+}
+
+pub(super) fn adapter_for(
+    schema: &ModuleSchema,
+    module: &str,
+    provider_type: &str,
+    images: &[String],
+    out: &mut String,
+) {
     let slices: Vec<_> = schema.slices.iter().map(|s| s.name.as_str()).collect();
     let types = codegen::reachable_types(schema, &slices);
     for shape in types.shapes {
@@ -212,10 +222,30 @@ pub(in crate::build) fn adapter(
         } else {
             ""
         };
+        writeln!(out, "  case {name:?}:").unwrap();
+        if images
+            .iter()
+            .any(|key| *key == format!("{}.{name}", schema.package_id))
+        {
+            // A reader consumes bytes directly. Avoid an array of JSON numbers on the main actor.
+            writeln!(out, r#"    if context.origin == .internal {{
+      @concurrent func image() async throws -> Data {{
+        let args = {decode}
+        try args.validate()
+        let value = try await provider.{method}(context: context, args: args)
+        try Swift.Task.checkCancellation()
+        guard value.body.count <= 32 * 1024 * 1024, !value.type.utf8.contains(0) else {{ throw URLError(.cannotDecodeContentData) }}
+        var reply = Data(value.type.utf8)
+        reply.append(0)
+        reply.append(contentsOf: value.body)
+        return reply
+      }}
+      return try await image()
+    }}"#).unwrap();
+        }
         writeln!(
             out,
-            r#"  case {name:?}:
-{guard}    let args = {decode}
+            r#"{guard}    let args = {decode}
     try args.validate()
     let call: (CallContext, {arg}) async throws -> {result} = provider.{method}(context:args:)"#
         )
