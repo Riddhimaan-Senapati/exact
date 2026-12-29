@@ -278,13 +278,8 @@ impl<T> Directory<T> {
     }
 }
 
-fn make_leaf<T: Clone>(
-    old_key: u64,
-    old_node: &Rc<Node<T>>,
-    new_key: u64,
-    new_value: T,
-) -> (Rc<Node<T>>, usize) {
-    let Node::Entry(_, old_val) = old_node.as_ref() else {
+fn make_leaf<T: Clone>(old_node: &mut Rc<Node<T>>, new_key: u64, new_value: T) -> usize {
+    let Node::Entry(old_key, old_val) = old_node.as_ref() else {
         unreachable!()
     };
     let (na, nb) = ((old_key & 15) as u32, (new_key & 15) as u32);
@@ -294,10 +289,13 @@ fn make_leaf<T: Clone>(
     } else {
         (vec![new_value, old_val.clone()], 0)
     };
-    (
-        Rc::new(Node::Leaf(leaf_prefix(new_key), mask, values)),
-        new_idx,
-    )
+    let leaf = Node::Leaf(leaf_prefix(new_key), mask, values);
+    if let Some(entry) = Rc::get_mut(old_node) {
+        *entry = leaf;
+    } else {
+        *old_node = Rc::new(leaf);
+    }
+    new_idx
 }
 
 fn upsert_in<T: Clone, E, const REPLACE: bool>(
@@ -332,11 +330,17 @@ fn upsert_in<T: Clone, E, const REPLACE: bool>(
                 return Ok(entry_val_mut(node));
             }
             Node::Bits(prefix, ..) => (*prefix, diff_shift::<T>(*prefix, bits_prefix(key))),
-            Node::Leaf(prefix, mask, _) if leaf_prefix(key) == *prefix => {
+            Node::Leaf(prefix, mask, held) if leaf_prefix(key) == *prefix => {
                 let bit = 1u16 << (key & 15);
                 let idx = child_index(*mask, bit);
                 let absent = *mask & bit == 0;
                 let val = (absent || REPLACE).then(make).transpose()?;
+                // Cloning a shared leaf would fill the new vector before the insert.
+                if absent && Rc::strong_count(node) > 1 {
+                    let mut copied = Vec::with_capacity((held.len() * 2).min(16));
+                    copied.extend_from_slice(held);
+                    *node = Rc::new(Node::Leaf(*prefix, *mask, copied));
+                }
                 let (mask, values) = leaf_mut(node);
                 if let Some(val) = val {
                     if absent {
@@ -368,8 +372,7 @@ fn upsert_in<T: Clone, E, const REPLACE: bool>(
         };
         let val = make()?;
         if pack_leaf::<T>() && shift == 0 && matches!(node.as_ref(), Node::Entry(..)) {
-            let (leaf, idx) = make_leaf(other, node, key, val);
-            *node = leaf;
+            let idx = make_leaf(node, key, val);
             return Ok(&mut leaf_mut(node).1[idx]);
         }
         *node = fork(shift, other, node.clone(), key, single_node(key, val));
