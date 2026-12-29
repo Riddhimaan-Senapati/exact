@@ -523,7 +523,7 @@ fn seeded_source_initializers_admit_earlier_state_and_refuse_unavailable_inputs(
     let plan = Plan::new(&plan);
     let mut census = crate::census::Census::default();
     assert_eq!(initial(&plan, slot as u32, &mut census), "null");
-    let startup = root_initializers(&plan, &mut census, &[]).unwrap();
+    let startup = root_initializers(&plan, &mut census).unwrap();
     assert!(census.refusals.is_empty(), "{:?}", census.refusals);
     assert!(startup.contains("resources[0].value"), "{startup}");
 }

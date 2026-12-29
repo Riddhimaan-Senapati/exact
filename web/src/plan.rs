@@ -1178,22 +1178,22 @@ impl<'p> Plan<'p> {
                     delayed.push(!crate::resource::sources::constant(self, slot));
                     continue;
                 }
-                let mut ops = exact_plan::bytecode::instructions(self.code(slot.init));
-                let waits = ops.any(|op| {
-                    op.is_ok_and(|op| match op.op {
+                let mut waits = false;
+                // The walk enters derives. One that reads only static data is ready at once.
+                crate::active::visit(self, vec![slot.init], |ops, _| {
+                    waits |= ops.iter().any(|op| match op.op {
                         Opcode::LoadSlot => {
                             let input = op.args[0] as usize;
                             self.router.is_none_or(|r| r.0 as usize != input)
                                 && (input >= delayed.len() || delayed[input])
                         }
-                        Opcode::LoadDerive => true,
                         // The keyboard has an inline startup value.
                         Opcode::LoadResource => {
                             self.str(self.resources[op.args[0] as usize].name)
                                 != exact_plan::page::KEYBOARD
                         }
                         op => crate::active::reads_resource(op),
-                    })
+                    });
                 });
                 delayed.push(waits);
             }

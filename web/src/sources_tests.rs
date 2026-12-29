@@ -1,3 +1,34 @@
+/// Static data lowers to a derive in a component. The first request needs its value before the
+/// first view.
+#[test]
+fn a_request_starts_with_state_from_static_data() {
+    let source = r#"data steps: number[] = [4, 8]
+source loadRows(page: number) -> number:
+  url "https://initializers.example/rows?page={page}"
+component App:
+  view:
+    Rows()
+component Rows:
+  state page = steps.length
+  resource rows = loadRows(page) as shape number else empty()
+  action next:
+    page = page + 1
+  view:
+    column:
+      text rows.toString()
+      button "Next" press=next
+"#;
+    let compiled = contract::compile(source).unwrap();
+    assert!(!compiled.slots[0].late && !compiled.derives.is_empty());
+    let plan = crate::plan::Plan::new(&compiled);
+    let mut census = crate::census::Census::default();
+    let init = super::initial(&plan, 0, &mut census);
+    assert!(census.refusals.is_empty(), "{:?}", census.refusals);
+    let output = crate::tests::run_js(&format!("console.log({init})"));
+    assert_eq!(String::from_utf8(output).unwrap().trim(), "2");
+    assert!(super::root_initializers(&plan, &mut census).is_none());
+}
+
 #[test]
 fn root_initializers_read_ready_inputs_once_in_declaration_order() {
     use exact_plan::{asm::Asm, builder::PlanBuilder, TypeKind, Value};
@@ -9,7 +40,6 @@ fn root_initializers_read_ready_inputs_once_in_declaration_order() {
     read.load_resource(source);
     let answer = b.code(read);
     let snapshot = b.slot("snapshot", number, answer);
-    b.set_slot_persist(snapshot, true);
     let mut read = Asm::new();
     read.load_slot(snapshot);
     let copy = b.code(read);
@@ -26,11 +56,12 @@ fn root_initializers_read_ready_inputs_once_in_declaration_order() {
     read.load_slot(later);
     let read = b.code(read);
     b.set_slot_init(forward, read);
+    b.resource("asked", "load", &[read], number, None);
 
     let mut compiled = b.finish().unwrap();
     let unused = crate::plan::Plan::new(&compiled);
     let mut census = crate::census::Census::default();
-    assert!(super::root_initializers(&unused, &mut census, &[]).is_none());
+    assert!(super::root_initializers(&unused, &mut census).is_none());
     let view = crate::resource::view(&unused, None, None, &mut census, false).unwrap();
     assert!(!view.contains("initialize()"), "{view}");
 
@@ -39,16 +70,13 @@ fn root_initializers_read_ready_inputs_once_in_declaration_order() {
     plan.facts.test_hooks = true;
     let mut census = crate::census::Census::default();
     let reached = crate::resource::slots(&plan);
-    let persisted = crate::web_persist::eligible_slots(&plan, &census, reached);
-    let mut js = String::from(
-        "let restored=[]; function persistHydrate(i,v){restored.push([i,v]);return 23;}",
-    );
-    for &id in reached {
+    let mut js = String::new();
+    for (i, &id) in reached.iter().enumerate() {
         let init = super::initial(&plan, id, &mut census);
-        js.push_str(&format!("let s{id}={init};"));
+        js.push_str(&format!("let s{i}={init};"));
     }
     assert!(census.refusals.is_empty(), "{:?}", census.refusals);
-    js.push_str(&super::root_initializers(&plan, &mut census, &persisted).unwrap());
+    js.push_str(&super::root_initializers(&plan, &mut census).unwrap());
     let view = crate::resource::view(&plan, None, None, &mut census, false).unwrap();
     assert!(census.refusals.is_empty(), "{:?}", census.refusals);
     js.push_str(&format!(
@@ -56,15 +84,26 @@ fn root_initializers_read_ready_inputs_once_in_declaration_order() {
          view();
          resources[0].value=9;
          view();
-         console.log(JSON.stringify([s0,s1,s2,s3,s4,restored]));"
+         console.log(JSON.stringify([s0,s1,s2,s3,s4]));"
     ));
     let output = String::from_utf8(crate::tests::run_js(&js)).unwrap();
-    assert_eq!(output.trim(), "[23,23,42,7,7,[[0,42]]]");
+    assert_eq!(output.trim(), "[42,42,42,7,7]");
+
+    let mut saved = compiled.clone();
+    saved.slots[snapshot.0 as usize].persist = true;
+    let saved = crate::plan::Plan::new(&saved);
+    let refusal = super::state(&saved, snapshot.0).unwrap_err();
+    assert!(refusal.contains("`snapshot` persists"), "{refusal}");
 
     compiled.slots[later.0 as usize].init = answer;
     let invalid = crate::plan::Plan::new(&compiled);
     let refusal = super::state(&invalid, forward.0).unwrap_err();
     assert!(refusal.contains("reads state `later`"), "{refusal}");
+    let refusal = super::state(&invalid, later.0).unwrap_err();
+    assert!(
+        refusal.contains("`later` is read by a request"),
+        "{refusal}"
+    );
 }
 
 #[test]

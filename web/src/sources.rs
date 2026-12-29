@@ -1056,6 +1056,25 @@ fn state<'a>(plan: &'a Plan, index: u32) -> Checked<&'a exact_plan::SlotsRow> {
             "source persisted state needs a session persistence carrier; remove persist",
         ));
     }
+    // The first view sets a delayed root slot. Requests and adoption of the saved values
+    // come before it. Contract keeps a late slot out of both.
+    if slot.owner.is_none() && !slot.late && plan.delayed_slot(index as usize) {
+        let requested = || {
+            (plan.resources.iter())
+                .flat_map(|row| crate::active::resource_inputs(plan, row))
+                .any(|code| crate::derive::dependencies(plan, code).contains(&index))
+        };
+        let early = if slot.persist {
+            "persists"
+        } else if requested() {
+            "is read by a request"
+        } else {
+            ""
+        };
+        if !early.is_empty() {
+            return Err(format!("source state `{}` {early}, but its initializer waits for a resource, derive or later state; start it from a value that is ready at launch", plan.str(slot.name)));
+        }
+    }
     for instruction in exact_plan::bytecode::instructions(plan.code(slot.init)) {
         let i = instruction.map_err(|e| format!("source state initializer instruction: {e:?}"))?;
         let allowed = match i.op {
@@ -1121,11 +1140,7 @@ pub(super) fn delayed_roots<'a>(plan: &'a Plan) -> impl Iterator<Item = (usize, 
         })
 }
 
-pub(crate) fn root_initializers(
-    plan: &Plan,
-    census: &mut crate::census::Census,
-    persisted: &[(usize, u32)],
-) -> Option<String> {
+pub(crate) fn root_initializers(plan: &Plan, census: &mut crate::census::Census) -> Option<String> {
     let body = delayed_roots(plan)
         .map(|(i, id)| {
             let slot = &plan.slots[id as usize];
@@ -1136,7 +1151,6 @@ pub(crate) fn root_initializers(
                 &format!("slot:{id}"),
             );
             let value = crate::list_maximum::admit(plan, slot.ty, value, plan.str(slot.name));
-            let value = crate::web_persist::wrap_init(persisted, i, value);
             format!("s{i}={value};")
         })
         .collect::<String>();
