@@ -81,7 +81,7 @@ function update(p){
             prev.all.slice(0,i).findLast(kept);
     }
     stop??=chosen||all.find(eligible);
-    /*menus{*/const opening=p===opened&&(last===p?all.findLast(eligible):all.find(eligible));/*}else{*//*}menus*/
+    /*menus{*/const opening=p===opened&&stop&&(last===p?all.findLast(eligible):all.find(eligible));/*}else{*//*}menus*/
     state.set(p,{all,stop
         /*grid{*/,grid/*}else{*//*}grid*/
         /*replace{*/,id:p.role==='tablist'&&stop&&uniquePanel(all,stop)/*}else{*//*}replace*/
@@ -101,7 +101,12 @@ function update(p){
         if(p===last)last=null;
     }/*}else{*//*}menus*/
 }
-root.addEventListener('focusin',e=>/*grid{*/moved(group(focused=e.target),focused)||/*}else{*//*}grid*/update(group(focused=e.target)));
+root.addEventListener('focusin',e=>{
+    /*menus{*/if(last===opened)last=null;
+    opened=null;
+    /*}else{*//*}menus*/const p=group(focused=e.target);
+    /*grid{*/moved(p,focused)||/*}else{*//*}grid*/update(p);
+});
 root.addEventListener('focusout',({target,relatedTarget})=>{
     if(relatedTarget)focused=null;
     queueMicrotask(()=>{
@@ -137,8 +142,8 @@ new MutationObserver(records=>{
     'role','disabled','aria-disabled','aria-selected',/*panels{*/'aria-controls','id'/*}else{*/'aria-checked'/*}panels*/,'inert','open','hidden','tabindex',/*grid{*/'aria-colindex','colspan',/*}else{*//*}grid*/'style','class']});
 root.addEventListener('toggle',({target:p,newState})=>{
     /*menus{*/if(p===opened)opened=null;
-    if(newState==='open'&&automatic(p))return p.addEventListener('toggle',()=>{
-        opened=p;
+    if(newState==='open'&&automatic(p))return p.addEventListener('toggle',({source})=>{
+        if(!source||doc.activeElement===source||document.activeElement===document.body)opened=p;
         scan(p,update);
     },{once:true});
     if(p===last)last=null;/*}else{*//*}menus*/

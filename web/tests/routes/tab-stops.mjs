@@ -280,6 +280,14 @@ const recovery = {
     await opens('ArrowDown',items(true));
     await p.evaluate(`${node('after')}.focus();${items(false)}`);
     assert.equal(await active(p),'after','the focus went on before the items came');
+    await opens('ArrowUp',items(true));
+    await p.evaluate(`${node('Bold')}.popoverTargetElement=${menu}`);
+    await key(p,'Tab','Bold');
+    await p.evaluate(items(false));
+    assert.equal(await active(p),'Bold','a late menu leaves focus on a second opener');
+    await stop(p,'menu','open');
+    await opens('ArrowUp',`${menu}.ontoggle=()=>{${menu}.ontoggle=null;${node('Bold')}.focus()}`);
+    assert.equal(await active(p),'Bold','the toggle action focused a second opener');
     const adds=(id,where)=>`${menu}.ontoggle=()=>{
       ${menu}.ontoggle=null;
       const item=document.createElement('button');
