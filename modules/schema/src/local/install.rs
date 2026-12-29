@@ -29,6 +29,11 @@ pub fn files(name: &str) -> Result<Vec<(String, String)>, String> {
         };
     }
     Ok(match name {
+        "alarms" => vec![
+            ("module.contract".into(), include_str!("install/alarms/module.contract").into()),
+            ("ios/Provider.swift".into(), include_str!("install/alarms/Provider.swift").into()),
+            ("ios/AlarmAttributes.swift".into(), include_str!("install/alarms/AlarmAttributes.swift").into()),
+        ],
         "audio" => vec![
             ("module.contract".into(), include_str!("install/audio/module.contract").into()),
             ("apple/Provider.swift".into(), include_str!("install/audio/Provider.swift").into()),
@@ -257,7 +262,7 @@ pub fn files(name: &str) -> Result<Vec<(String, String)>, String> {
         ],
         _ => {
             return Err(
-                "Choose audio, camera, contacts, desktop-accessibility, desktop-window, documents, gallery, gamepad, global-shortcuts, group-storage, live-text, login-item, maps, microphone, midi, process, reading-editor, reading-text, reminders, scanner, scenes, screen-capture, shortcut-holds, speech, speech-synthesis, storage, system-audio, window-capture or window-resize."
+                "Choose alarms, audio, camera, contacts, desktop-accessibility, desktop-window, documents, gallery, gamepad, global-shortcuts, group-storage, live-text, login-item, maps, microphone, midi, process, reading-editor, reading-text, reminders, scanner, scenes, screen-capture, shortcut-holds, speech, speech-synthesis, storage, system-audio, window-capture or window-resize."
                     .into(),
             )
         }
