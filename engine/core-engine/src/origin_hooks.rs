@@ -175,25 +175,40 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         };
         let reader = session.reader();
         let mut geometry = exact_core_plan::Geometry::default();
-        (geometry.frames, geometry.transformed) = tables.action_frames(|node| {
-            let row = reader.get(reader.resolve(node.node)?)?;
-            let name = row
-                .properties
-                .owned(StringProperty::Id)
-                .ok()
-                .flatten()
-                .filter(|id| {
-                    targets.is_none_or(|map| map.get(id).is_some_and(|t| t.slot == row.id))
+        // A name and its ancestors are the only rows that can affect its frame. Mark
+        // their published positions so duplicate names still resolve in scene order.
+        let needed = view.last.as_ref().map(|last| {
+            let mut needed = vec![false; tables.items.len()];
+            reader.for_each_named(|row| {
+                reader.ancestor(row.id, |slot| match last.rows.index(slot) {
+                    Some(i) => core::mem::replace(&mut needed[i], true),
+                    None => true,
                 });
+            });
+            needed
+        });
+        // action_frames visits each item once. Without a publication index,
+        // a hostless action reads every row of its fresh walk.
+        let mut rows = needed.into_iter().flatten();
+        (geometry.frames, geometry.transformed) = tables.action_frames(|node| {
+            if rows.next() == Some(false) {
+                return None;
+            }
+            let (slot, parent, name) = reader.with_resolved(node.node, |row| {
+                let name = row.properties.owned(StringProperty::Id).ok().flatten();
+                (row.id, row.layout.and_then(|l| l.parent), name)
+            })?;
+            let name = name
+                .filter(|id| targets.is_none_or(|map| map.get(id).is_some_and(|t| t.slot == slot)));
             if let Some(name) = name.as_ref().filter(|_| reads.langs) {
-                geometry.langs.push((name.clone(), lang(&reader, row.id)));
+                geometry.langs.push((name.clone(), lang(&reader, slot)));
             }
             let scrolls = node.flags & exact_scene::flag::SCROLLS != 0;
             // A test's drag also scrolls a box by its `overflow`.
             #[cfg(exact_engine_development)]
-            let scrolls = scrolls || view.numbers.moved(row.id);
+            let scrolls = scrolls || view.numbers.moved(slot);
             let travel = if scrolls {
-                Self::travel(session, &view.numbers, row.id)
+                Self::travel(session, &view.numbers, slot)
             } else {
                 [0.; 2]
             };
@@ -202,10 +217,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 // A later element with the same id replaces an earlier one, as in `frames`.
                 geometry.scrollers.remove(id);
                 let measured = view.measured.as_ref();
-                let insets = measured.and_then(|m| m.insets.get(&row.id));
+                let insets = measured.and_then(|m| m.insets.get(&slot));
                 let insets = insets.filter(|(generation, _)| *generation == node.generation);
                 let insets = insets.map_or([0.; 4], |(_, edges)| *edges);
-                if let Some(numbers) = Self::scroll_metrics(session, row.id, travel, insets) {
+                if let Some(numbers) = Self::scroll_metrics(session, slot, travel, insets) {
                     geometry.scrollers.insert(id.clone(), numbers);
                 }
             }
@@ -218,7 +233,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     .fields
                     .insert(id.clone(), [node.node, node.generation]);
             }
-            Some((row.id, row.layout.and_then(|l| l.parent), name, travel))
+            Some((slot, parent, name, travel))
         });
         #[cfg(any(exact_range_frames, not(exact_core_product)))]
         {
