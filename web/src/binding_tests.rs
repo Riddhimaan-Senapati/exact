@@ -1227,3 +1227,24 @@ for (const [row,want] of [[['Roof',1],'1,2'],[['Roof',2],'1,3'],[['Door',2],'4,5
         reads.join(",")
     ));
 }
+
+#[test]
+fn a_list_depends_on_the_condition_and_both_arms() {
+    let raw = contract::compile(
+        r#"component App:
+  state count = 1
+  state name = "A"
+  state fallback = "B"
+  derive enabled = count > 0
+  view:
+    column:
+      for i in range(4) key=i:
+        text (enabled ? name : fallback)
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&raw);
+    plan.facts.derive_cache.set(true);
+    let deps = inputs(&plan, codes(&plan, None, None).0, &Scope::default()).unwrap();
+    assert_eq!(deps, ["d0('')", "s1", "s2"]);
+}

@@ -617,6 +617,24 @@ fn row_choice(
     ))
 }
 
+// A retained parent can compare this result before it knows which rows
+// are visible. Limit the read to comparisons of unowned state and literals.
+fn root_condition(plan: &Plan, id: u32) -> bool {
+    use Opcode::*;
+    let d = &plan.derives[id as usize];
+    d.owner.is_none()
+        && !d.unsettled
+        && exact_plan::bytecode::instructions(plan.code(d.body)).all(|op| {
+            let op = op.unwrap();
+            match op.op {
+                LoadSlot => plan.slots[op.args[0] as usize].owner.is_none(),
+                Bool | Number | Str | Eq | Ne | Ge | Gt | Le | Lt | Not | BindLocal | LoadLocal
+                | DropLocal | JumpIfFalse | Jump | Pop | Return => true,
+                _ => false,
+            }
+        })
+}
+
 fn version_inputs(
     plan: &Plan,
     codes: Vec<Code>,
@@ -649,7 +667,17 @@ fn version_inputs(
                 }
                 let body = plan.derives[id as usize].body;
                 let effects = crate::derive::effects(plan, body);
-                if !crate::derive::validates(plan, id) {
+                let condition = kind == Version::Full
+                    && plan.facts.derive_cache.get()
+                    && !plan.facts.development
+                    && !plan.facts.test_hooks
+                    && scope.frame_region(0).is_none()
+                    && !scope.alternatives
+                    && scope.component_def.is_none()
+                    && i.pc == 0
+                    && ops.peek().is_some_and(|i| i.op == Opcode::JumpIfFalse)
+                    && root_condition(plan, id);
+                if !condition && !crate::derive::validates(plan, id) {
                     if let Some((field, selection, rest)) =
                         row_choice(plan, scope, &plan.derives[id as usize], kind)
                     {
