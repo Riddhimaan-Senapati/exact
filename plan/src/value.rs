@@ -604,6 +604,7 @@ impl Value {
             pool.unique = true;
             return Ok(Value::Option(Some(inner)));
         }
+        let mut wire = r.clone();
         let n = r.count()?;
         charge(n as u64, 0)?;
         let record = tag == 7;
@@ -627,9 +628,10 @@ impl Value {
             unique |= pool.unique;
             pool.stack.push(item);
         }
+        let wire = wire.bytes(wire.remaining() - r.remaining())?;
         let items = pool
             .objects
-            .get(record, &mut pool.stack, start, unique, r.remaining());
+            .get(record, wire, &mut pool.stack, start, unique, r.remaining());
         pool.unique = unique || items.len() > Objects::LONGEST;
         Ok(if record {
             Value::Record(items)
@@ -692,7 +694,7 @@ impl Strings {
         }
         // FxHash over the bytes; the high bits pick the slot.
         let mask = self.slots.len() - 1;
-        let slot = &mut self.slots[(text_hash(s) >> 52) as usize & mask];
+        let slot = &mut self.slots[(bytes_hash(s.as_bytes()) >> 52) as usize & mask];
         match slot {
             Some(rc) if **rc == *s => rc.clone(),
             _ => {
@@ -705,21 +707,19 @@ impl Strings {
 }
 
 #[inline]
-fn text_hash(s: &str) -> u64 {
-    let bytes = s.as_bytes();
+fn bytes_hash(bytes: &[u8]) -> u64 {
     let mut h = mix(0, bytes.len() as u64);
-    let mut i = 0;
-    while i + 8 <= bytes.len() {
-        let w = u64::from_le_bytes(bytes[i..i + 8].try_into().unwrap());
-        h = mix(h, w);
-        i += 8;
+    let mut chunks = bytes.chunks_exact(8);
+    for word in chunks.by_ref() {
+        h = mix(h, u64::from_le_bytes(word.try_into().unwrap()));
     }
-    if i < bytes.len() {
-        let mut tail = 0u64;
-        for (shift, &b) in bytes[i..].iter().enumerate() {
-            tail |= u64::from(b) << (shift * 8);
+    if !chunks.remainder().is_empty() {
+        if let Some(last) = bytes.last_chunk::<8>() {
+            return mix(h, u64::from_le_bytes(*last));
         }
-        h = mix(h, tail);
+        for b in bytes {
+            h = mix(h, u64::from(*b));
+        }
     }
     h
 }
@@ -775,6 +775,7 @@ impl Objects {
     fn get(
         &mut self,
         record: bool,
+        wire: &[u8],
         stack: &mut Vec<Value>,
         start: usize,
         unique: bool,
@@ -791,13 +792,17 @@ impl Objects {
             let cap = (remaining / 16).next_power_of_two().clamp(256, Self::SLOTS);
             self.slots = vec![None; cap];
         }
-        // The kind and the length are in the hash, so a stored object
-        // with the same hash is compared field by field, and only then.
-        let h = items
-            .iter()
-            .fold(mix(record as u64, items.len() as u64), |h, v| {
-                mix(h, shallow_hash(v))
-            });
+        // Use the checked bytes to select a slot. Limit the second read for
+        // nested objects. Only a field comparison permits sharing.
+        let h = if wire.len() <= items.len() * 16 {
+            mix(bytes_hash(wire), record as u64)
+        } else {
+            items
+                .iter()
+                .fold(mix(record as u64, items.len() as u64), |h, v| {
+                    mix(h, shallow_hash(v))
+                })
+        };
         let mask = self.slots.len() - 1;
         let slot = &mut self.slots[(h >> 51) as usize & mask];
         match slot {
