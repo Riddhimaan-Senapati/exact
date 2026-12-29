@@ -251,7 +251,11 @@ than the beta still needs that reason answered.
   a time under the actor’s `net.fetch` grants. In standalone Apple development
   apps the owner also released incremental response reads for chat replies.
   Readers from `exact:fetch` share the eight slots with `exact:http`.
-  New globals, durable state, streaming source results and heap migration
+  The same waiver covers `setTimeout`, `setInterval` and the two calls that
+  clear them, with at most 256 timers waiting in one actor. It also covers the
+  web's `WebSocket` under a `net.websocket` grant, with at most eight sockets
+  open in one actor and 1 MiB in one message.
+  Other new globals, durable state, streaming source results and heap migration
   remain deferred.
 
 - **Foreground-started iOS location recording** (LLP 1207 D8, LLP 1172.008.003 D2,
@@ -416,10 +420,13 @@ than the beta still needs that reason answered.
   Under the same waiver the owner released line bounds and language hints
   in the editable scanner on iOS and macOS, and a separate example of
   choosing a line with the live iOS camera.
+  The owner released the app-owned reading editor under the same waiver.
   The same waiver covers the app-owned folder outline in
   `apps/apple-list/outline` on iOS and macOS.
   Under the same waiver the owner released `app.spotlight` for one Swift
   provider to route selected items in standalone iOS and macOS apps.
+  Under the same waiver the owner released child view controllers in
+  app-owned iOS views, including dictionary lookups inside a Contract sheet.
   Qualify macOS independently. Keep the standard package roster locked
   and require separate service and view evidence on each app host.
 
