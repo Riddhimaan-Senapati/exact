@@ -1220,9 +1220,7 @@ pub fn symbol_value(plan: &Plan) -> bool {
 }
 
 pub fn symbol_scale(plan: &Plan) -> bool {
-    plan.bindings
-        .iter()
-        .any(|b| b.is_style(StyleId::SymbolScale))
+    selects_style(plan, |style| style == StyleId::SymbolScale)
 }
 
 pub fn symbol_replace(plan: &Plan) -> bool {
