@@ -479,13 +479,20 @@ pub(crate) fn preserve(
     let platforms = crate::resource::sources::platforms(plan);
     // As in `CLAIM_ROWS`, elements without a row leave before the first row is placed.
     let anchor = "let cursor=viewportCursor(parent,parent.firstChild)";
+    // Matching slots already own their rows. On the first difference
+    // only the remaining rows can name another slot or adopt its children.
     let wanted = concat!(
-        "const wanted=new Set();",
-        "for(const item of rows){",
+        "let i=0,wanted;",
+        "for(const key of old.keys()){",
+        "if(!wanted){",
+        "if(rows[i]?.key===key){i++;continue;}",
+        "wanted=new Set();",
+        "for(;i<rows.length;i++){",
+        "const item=rows[i];",
         "wanted.add(item.key);",
         "if(item.group&&!old.has(item.key))",
         "for(const child of viewportFlatten(item.children))wanted.add(child.key);",
-        "}"
+        "}}"
     );
     let count = pick(
         plan.facts.development && platforms,
@@ -510,7 +517,7 @@ pub(crate) fn preserve(
         &source,
         anchor,
         &format!(
-            "{open}{count}{wanted}for(const [key,node]of old)if(!wanted.has(key)){{{retire}{leave}old.delete(key);}}}}{anchor}"
+            "{open}{count}{wanted}if(!wanted.has(key)){{const node=old.get(key);{retire}{leave}old.delete(key);}}}}}}{anchor}"
         ),
     )?;
     if reuse {

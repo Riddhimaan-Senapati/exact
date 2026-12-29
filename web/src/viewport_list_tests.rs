@@ -118,23 +118,34 @@ fn viewport_retains_keys_without_staging_row_arrays() {
     .unwrap();
     let fixture = r#"
 const parent={firstChild:null},removed=[];
+let allocations=0;
 const old=new Map(['kept','existing','nested','gone'].map(key=>[key,{remove(){removed.push(key)}}]));
 const rows=[
   {key:'kept'},
   {key:'existing',group:true,get children(){throw Error('rescanned an existing group')}},
   {key:'fresh',group:true,children:[{key:'inside',group:true,children:[{key:'nested'}]}]},
+  {key:'added'},
 ];
 class Set extends globalThis.Set {
   constructor(input){
+    allocations++;
     if(Array.isArray(input))throw Error('temporary key array');
     super(input);
   }
 }
 "#;
-    let check = "if(removed.join()!=='gone'||old.size!==3)throw Error('wrong survivors');";
+    let check = r#"
+prune(rows);
+if(removed.join()!=='gone'||old.size!==3)throw Error('wrong survivors');
+allocations=0;
+const kept=Array.from(old.keys(),key=>({key}));
+prune(kept);
+prune([...kept,{key:'tail'}]);
+if(allocations)throw Error('rebuilt retained key set');
+"#;
     check_edits(
         &prune,
-        |code| format!("{RUNTIME}{fixture}{code}{check}"),
+        |code| format!("{RUNTIME}{fixture}function prune(rows){{{code}}}{check}"),
         &[
             (
                 "temporary key array",
@@ -142,6 +153,12 @@ class Set extends globalThis.Set {
                 "new Set(rows.map(r=>r.key))",
             ),
             ("wrong survivors", "viewportFlatten(item.children)", "[]"),
+            ("wrong survivors", "if(rows[i]?.key===key)", "if(true)"),
+            (
+                "rebuilt retained key set",
+                "if(rows[i]?.key===key)",
+                "if(false)",
+            ),
         ],
     );
 }
