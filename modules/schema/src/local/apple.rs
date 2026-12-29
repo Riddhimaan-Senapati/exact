@@ -1115,7 +1115,9 @@ pub fn apple_provider(
     let picked_files = matches!(
         schema.package_id.as_str(),
         photos::PACKAGE_ID | vision::PACKAGE_ID
-    ) || access.names.iter().any(|g| picked_file_grant(target, g));
+    ) || (schema.package_id == clipboard::PACKAGE_ID
+        && schema.slice(clipboard::PASTE).is_some())
+        || access.names.iter().any(|g| picked_file_grant(target, g));
     Ok(AppleProvider {
         implementations,
         schema,

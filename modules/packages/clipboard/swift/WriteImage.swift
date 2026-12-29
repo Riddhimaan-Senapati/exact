@@ -1,5 +1,5 @@
 import ExactModules
-import ImageIO
+import Foundation
 import UniformTypeIdentifiers
 
 #if os(macOS)
@@ -46,13 +46,7 @@ extension ExactClipboardModule {
   #endif
 }
 
-nonisolated enum ClipboardPicture {
-  static let invalid = ModuleCallError.custom(
-    code: "INVALID_IMAGE", message: "Choose a readable picture")
-  private static let tooLarge = ModuleCallError.custom(
-    code: "PAYLOAD_TOO_LARGE", message: "Choose a picture within 64 MiB and 64 million pixels")
-  private static let limit = 64 << 20
-
+extension ClipboardPicture {
   static func load(_ name: String) async throws -> Data {
     #if os(macOS)
       let files = ExactAppFiles(
@@ -62,7 +56,7 @@ nonisolated enum ClipboardPicture {
     #endif
     let bytes = try read(name, files: files, bundle: Bundle.main.resourceURL)
     try Task.checkCancellation()
-    return try png(bytes)
+    return try png(bytes).data
   }
 
   static func read(_ name: String, files: ExactAppFiles, bundle: URL?) throws -> Data {
@@ -92,46 +86,6 @@ nonisolated enum ClipboardPicture {
     } catch {
       throw ModuleCallError.custom(
         code: "UNREADABLE_SOURCE", message: "Use a file of the app or a picture under assets/")
-    }
-  }
-
-  static func png(_ data: Data) throws -> Data {
-    guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-      let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-      let width = properties[kCGImagePropertyPixelWidth] as? Int, width > 0,
-      let height = properties[kCGImagePropertyPixelHeight] as? Int, height > 0
-    else { throw invalid }
-    guard width <= 64_000_000 / height else { throw tooLarge }
-    let options: [CFString: Any] = [
-      kCGImageSourceCreateThumbnailFromImageAlways: true,
-      kCGImageSourceCreateThumbnailWithTransform: true,
-      kCGImageSourceThumbnailMaxPixelSize: max(width, height),
-      kCGImageSourceShouldCacheImmediately: true,
-    ]
-    guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
-      CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete
-    else { throw invalid }
-    // Keep an upright PNG's original pixels and animation.
-    let bytes: Data
-    if CGImageSourceGetType(source) == UTType.png.identifier as CFString,
-      (properties[kCGImagePropertyOrientation] as? Int ?? 1) == 1
-    {
-      bytes = data
-    } else {
-      let output = NSMutableData()
-      guard
-        let destination = CGImageDestinationCreateWithData(
-          output, UTType.png.identifier as CFString, 1, nil)
-      else { throw invalid }
-      CGImageDestinationAddImage(destination, image, nil)
-      guard CGImageDestinationFinalize(destination) else { throw invalid }
-      guard output.length <= limit else { throw tooLarge }
-      bytes = output as Data
-    }
-    do {
-      return try exactClipboardPNG(Array(bytes))
-    } catch {
-      throw invalid
     }
   }
 }

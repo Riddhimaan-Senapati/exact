@@ -35,12 +35,46 @@ struct Picture {
     func read(_ name: String) throws -> Data {
       try ClipboardPicture.read(name, files: files, bundle: bundle)
     }
-    try await checkWrites(board, png: ClipboardPicture.png(read("assets/badge.png")))
+    try await checkWrites(board, png: ClipboardPicture.png(read("assets/badge.png")).data)
+    let host = ExactSDKHost()
+    let module = ExactClipboardModule(context: ExactModuleContext())
+    let call = CallContext(
+      sessionId: 1, generation: 1, owner: 1, requestId: 1,
+      origin: .userGesture, userActivation: true, foreground: true)
+    host.begin(call) { true }
+    host.bind(module.context, call, grants: ["clipboard.read"])
+    let folder = tmp.appendingPathComponent("picked")
+    func paste(_ call: CallContext) async throws -> ClipboardImage {
+      try await module.pastePicture(
+        call, active: true, board: board.name.rawValue, directory: folder)
+    }
+    do {
+      _ = try await paste(
+        CallContext(
+          sessionId: 1, generation: 1, owner: 1, requestId: 2,
+          origin: .app, userActivation: false, foreground: true))
+      fatalError("Pasted without a press")
+    } catch ModuleCallError.declaredRefusal {}
+    board.clearContents()
+    precondition(board.setString("no picture", forType: .string))
+    let empty = try await paste(call)
+    precondition(
+      empty.path == nil && empty.type == nil && empty.width == nil && empty.height == nil)
     for name in ["badge.png", "photo.jpg", "turned.png"] {
       let data = try read("./assets/" + name)
       try data.write(to: tmp.appendingPathComponent(name))
-      let png = try ClipboardPicture.png(read("app:/tmp/" + name))
-      try putPicture(png, on: board)
+      let png = try ClipboardPicture.png(read("app:/tmp/" + name)).data
+      board.clearContents()
+      precondition(
+        board.setData(data, forType: name.hasSuffix("jpg") ? .init("public.jpeg") : .png))
+      let pasted = try await paste(call)
+      let badge = name == "badge.png"
+      precondition(
+        pasted.type == "image/png" && pasted.width == (badge ? 2 : 16)
+          && pasted.height == (badge ? 1 : 32))
+      let saved = try read(pasted.path!)
+      precondition(saved == png)
+      try putPicture(saved, on: board)
       let reader = Process()
       reader.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
       reader.arguments = [board.name.rawValue, name]
@@ -48,6 +82,9 @@ struct Picture {
       reader.waitUntilExit()
       precondition(reader.terminationStatus == 0, name)
     }
+    host.close()
+    let remaining = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+    precondition(remaining.isEmpty)
     try FileManager.default.createSymbolicLink(
       at: tmp.appendingPathComponent("link"),
       withDestinationURL: bundle.appendingPathComponent("assets/badge.png"))
@@ -70,6 +107,10 @@ struct Picture {
       fatalError("Oversized file accepted")
     } catch ModuleCallError.custom(code: "PAYLOAD_TOO_LARGE", message: _) {}
 
+    do {
+      _ = try ClipboardPicture.png(Data(count: (64 << 20) + 1))
+      fatalError("Oversized paste accepted")
+    } catch ModuleCallError.custom(code: "PAYLOAD_TOO_LARGE", message: _) {}
     // Give the JPEG frame 8000 rows and 8001 columns.
     var wide = try read("assets/photo.jpg")
     let frame = wide.range(of: Data([0xff, 0xc0]))!.lowerBound
