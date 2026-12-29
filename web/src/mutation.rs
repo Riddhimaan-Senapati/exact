@@ -780,7 +780,18 @@ pub(crate) fn script(
     )?;
     if (f.binding_graph.get() || f.replies.atoms) && (!delivery || plan.resource_pages.is_empty()) {
         if flat && f.binding_graph.get() {
-            js.push_str("const cacheEqual=(a,b)=>Object.is(a,b)||(Array.isArray(a)&&Array.isArray(b)&&shapeSameInputs(a,b));");
+            let compare = if !development
+                && f.keeps_records.get()
+                && crate::routes::joined(plan)
+                && crate::number_rows::repeated_record(plan)
+            {
+                crate::number_rows::track_changes(&mut runtime)?;
+                js.push_script(include_str!("changed-inputs.js"));
+                "$compareRows"
+            } else {
+                "shapeSameInputs"
+            };
+            js.push_str(&format!("const cacheEqual=(a,b)=>Object.is(a,b)||(Array.isArray(a)&&Array.isArray(b)&&{compare}(a,b));"));
         } else {
             js.push_str(crate::bindings::EQUALITY);
         }

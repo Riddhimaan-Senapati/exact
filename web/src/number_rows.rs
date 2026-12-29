@@ -94,6 +94,27 @@ pub(crate) fn wire(plan: &Plan, source: String, transaction: bool) -> Result<Str
         replace_once(&source, from, to)?
     ))
 }
+
+/// A row binding that also reads a field of its enclosing answer can compare
+/// the entire list once per row. A bare list has no such sibling fields.
+pub(crate) fn repeated_record(plan: &Plan) -> bool {
+    repeats(plan, |resource| {
+        resource.each.is_empty()
+            && crate::resource::sources::family_member(plan, resource)
+                .is_ok_and(|row| matches!(plan.type_(row.ty).kind, TypeKind::Record))
+    })
+}
+
+/// A refresh already locates the first changed field. Long common prefixes
+/// otherwise cost one walk per reader of the enclosing record.
+pub(crate) fn track_changes(runtime: &mut String) -> Result<(), String> {
+    use crate::events::Template;
+    runtime.patch(
+        "if(!Object.is(old[i],next[i]))same=false;",
+        "if(same&&!Object.is(old[i],next[i])){if(i>=8&&next.length>=32)$firstChange.set(next,i);same=false;}",
+    )
+}
+
 #[cfg(test)]
 #[path = "number_rows_tests.rs"]
 mod tests;

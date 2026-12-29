@@ -275,3 +275,30 @@ fn an_app_answer_calls_the_function_only_where_it_repeats_records() {
         }
     }
 }
+
+#[test]
+fn a_late_change_checks_the_field_against_each_reader() {
+    let mut retain = include_str!("number-retain.js").to_owned();
+    track_changes(&mut retain).unwrap();
+    let runtime = crate::tests::form(crate::bindings::RUNTIME, &["shaped"]);
+    let compare = include_str!("changed-inputs.js");
+    let result = crate::tests::bun::run(&format!(
+        r#"{retain}{compare}{runtime}
+let reads=0;
+const cacheEqual=(a,b)=>(reads++,Object.is(a,b)||(Array.isArray(a)&&Array.isArray(b)&&$compareRows(a,b)));
+const old=Array(128).fill(0),next=$retain(old,[...old.slice(1),-0]);
+if(cacheEqual(next,old)||reads!==2)throw Error('compared the unchanged prefix');
+const other=next.slice();
+if(!cacheEqual(next,other))throw Error('equal');
+other[0]=1;
+if(cacheEqual(next,other))throw Error('older reader');
+next[127]=0;
+if(!cacheEqual(next,old))throw Error('reverted');
+"#
+    ));
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
