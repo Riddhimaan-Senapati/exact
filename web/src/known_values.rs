@@ -265,6 +265,8 @@ struct Bound {
     /// The items that bind and drop it.
     steps: Vec<usize>,
     gone: bool,
+    /// Whether the value is known before shared calls hide their arguments.
+    known: bool,
 }
 
 /// A call whose known arguments decide nothing in it. They stay arguments, so that the page can
@@ -288,8 +290,8 @@ struct Body {
     ends: BTreeSet<(usize, usize)>,
     /// The calls that came to a known value, by their end and start.
     known: BTreeSet<(usize, usize)>,
-    /// The locals in force where each noted call begins. `None` for a call in an excluded side.
-    starts: BTreeMap<usize, Option<Vec<Local>>>,
+    /// Binding IDs in scope at each call. `None` for a call in an excluded side.
+    starts: BTreeMap<usize, Option<Vec<usize>>>,
     /// The conditions decided so far.
     decided: Vec<usize>,
     shared: Vec<Shared>,
@@ -370,7 +372,7 @@ impl Body {
         let params: Vec<_> = (note.params.iter())
             .filter(|param| param.0 == Opcode::LoadLocal)
             .map(|param| usize::from(param.1))
-            .filter(|&id| locals.get(id).is_some_and(|local| local.value.is_some()))
+            .filter(|&id| locals.get(id).is_some_and(|&b| self.bounds[b].known))
             .collect();
         let known = self.known.contains(&(range.end, range.start));
         let decides = known || self.decided.iter().any(|at| range.contains(at));
@@ -390,7 +392,7 @@ impl Body {
         self.end_calls(at, from);
         self.places[at] = self.items.len();
         if let Some(locals) = self.starts.get_mut(&at) {
-            *locals = Some(self.locals.clone());
+            *locals = Some(self.locals.iter().map(|local| local.bound).collect());
         }
         for call in self.shared.iter().filter(|call| call.range.start == at) {
             for &id in &call.params {
@@ -552,14 +554,15 @@ impl Body {
     fn bind(&mut self, simple: Option<Range<usize>>, value: Option<Value>) {
         let outer = self.locals.last().map(|local| local.bound);
         let bound = self.bounds.len();
-        self.locals.push(Local { bound, value });
         self.bounds.push(Bound {
             outer,
             loads: 0,
             simple,
             steps: Vec::new(),
             gone: false,
+            known: value.is_some(),
         });
+        self.locals.push(Local { bound, value });
     }
 
     fn pop(&mut self, floor: usize) -> Option<Entry> {
@@ -772,16 +775,18 @@ impl Body {
         let (from, to) = (self.places[start], self.places[end]);
         let known = self.known.contains(&(end, start));
         let locals = self.starts.get(&start)?.as_ref()?;
-        let kept =
-            |local: &Local| (!self.bounds[local.bound].gone).then(|| self.index(local.bound));
+        let kept = |&bound: &usize| !self.bounds[bound].gone;
         let (from, to) = (*offsets.get(from)?, *offsets.get(to)?);
         (!known && from < to).then(|| Expansion {
             start: from,
             end: to,
-            locals: locals.iter().filter_map(kept).count() as u16,
+            locals: locals.iter().copied().filter(kept).count() as u16,
             params: (note.params.iter())
                 .filter_map(|&(op, id, kind)| match op {
-                    Opcode::LoadLocal => Some((op, kept(locals.get(usize::from(id))?)?, kind)),
+                    Opcode::LoadLocal => {
+                        let bound = locals.get(usize::from(id)).copied().filter(kept)?;
+                        Some((op, self.index(bound), kind))
+                    }
                     _ => Some((op, id, kind)),
                 })
                 .collect(),
