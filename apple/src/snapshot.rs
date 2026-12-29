@@ -10,12 +10,12 @@ use std::collections::BTreeSet;
 pub struct Held {
     pub(crate) scene: Snapshot,
     grid: exact_scene::PixelGrid,
+    // Between walks the empty traversal stack can hold one verified place shift.
     stack: UnsafeCell<Vec<u32>>,
     order: UnsafeCell<Vec<u32>>,
     order_ready: Cell<bool>,
     all: UnsafeCell<Vec<u32>>,
     all_ready: Cell<bool>,
-    place_shift: Cell<usize>,
     modal_nodes: BTreeSet<u32>,
     entries: Vec<Entry>,
     name: String,
@@ -216,6 +216,7 @@ impl Held {
         let stack = unsafe { &mut *self.stack.get() };
         let all = unsafe { &mut *self.all.get() };
         all.clear();
+        stack.clear();
         stack.extend(self.scene.roots().iter().rev());
         while let Some(id) = stack.pop() {
             visit();
@@ -575,12 +576,17 @@ pub unsafe extern "C" fn exact_snapshot_place(raw: *const c_void, node: u32) -> 
     }
     // An insertion can shift a whole run by the same amount. Verify the hint even
     // within a revision, since the next query may name a different run.
-    let shifted = slot.wrapping_add(held.place_shift.get());
-    if all.get(shifted) == Some(&node) {
-        return shifted as i64;
+    // The walk is complete and no reader borrows its scratch space. Slots fit in u32.
+    let scratch = &mut *held.stack.get();
+    if let Some(&shift) = scratch.first() {
+        let shifted = (slot as u32).wrapping_add(shift) as usize;
+        if all.get(shifted) == Some(&node) {
+            return shifted as i64;
+        }
     }
     all.iter().position(|&id| id == node).map_or(-1, |at| {
-        held.place_shift.set(at.wrapping_sub(slot));
+        scratch.clear();
+        scratch.push((at as u32).wrapping_sub(slot as u32));
         at as i64
     })
 }
