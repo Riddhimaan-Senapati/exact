@@ -910,9 +910,8 @@ impl<'a> NodeContext<'a> {
             {
                 let (prefix, early) =
                     events::parameters(plan, &h, event, window.is_some(), read.as_deref())?;
-                let authored = props::idref::field::authored(plan);
-                capture = props::idref::field::read_authored(authored.clone(), &early);
-                body = props::idref::field::read_authored(authored, &prefix) + &body;
+                capture = props::idref::field::event_parameters(plan, early);
+                body = props::idref::field::event_parameters(plan, prefix) + &body;
             }
             if h.event == EventKind::Press {
                 let label = crate::press_keys::label(plan, &node);

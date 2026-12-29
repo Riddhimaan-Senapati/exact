@@ -183,3 +183,18 @@ fn a_reference_beside_a_component_finds_a_field_with_a_suffix() {
     assert_eq!(ids, ["children@field", "email", "phone"]);
     assert!(page.contains(r#"aria-controls="children@field""#));
 }
+
+#[test]
+fn event_parameters_only_look_up_ids_when_they_read_one() {
+    let compiled = contract::compile(&source(&format!(
+        "      input id=\"children\" {FIELD} submit=flip"
+    )))
+    .unwrap();
+    let plan = super::Plan::new(&compiled);
+    let value = "const p0=e.target.value;";
+    assert_eq!(super::event_parameters(&plan, value.into()), value);
+    assert!(plan.facts.id_declarations.get().is_none());
+    let focus = "const p0=[e.target.id,e.relatedTarget?.id];";
+    let read = super::event_parameters(&plan, focus.into());
+    assert_eq!(read.matches("children)@field").count(), 2, "{read}");
+}

@@ -183,6 +183,15 @@ pub(crate) fn authored(plan: &Plan) -> Option<String> {
     (!calls.is_empty()).then(|| calls.concat())
 }
 
+pub(crate) fn event_parameters(plan: &Plan, script: String) -> String {
+    // Only an id read needs the page-wide search for scoped ids.
+    if script.contains(".id") {
+        read_authored(authored(plan), &script)
+    } else {
+        script
+    }
+}
+
 /// The app gets authored ids from the page, and commands compare with them.
 pub(crate) fn read_authored(authored: Option<String>, script: &str) -> String {
     let mut script = script.to_owned();
