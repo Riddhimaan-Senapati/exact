@@ -40,6 +40,8 @@ impl InstanceSlots<'_> {
         };
         let reached = crate::resource::slots(plan);
         let mut depths = Vec::with_capacity(reached.len());
+        let mut owners = std::collections::BTreeSet::new();
+        let mut shared = false;
         for (i, &id) in reached.iter().enumerate() {
             let arm = plan.slots[id as usize].owner;
             let depth = if let Some(depth) = self.kept_depth(i) {
@@ -47,13 +49,15 @@ impl InstanceSlots<'_> {
             } else if arm.is_some_and(framed) {
                 -1
             } else {
+                if let Some(owner) = arm {
+                    shared = shared || !owners.insert(owner);
+                }
                 plan.repeat_regions(arm).count() as isize
             };
             depths.push(depth);
         }
         // Four root calls save more bytes than the turn-local path table.
-        let cache = !development
-            && plan.router.is_none()
+        let components = plan.router.is_none()
             && depths.contains(&-1)
             && plan.keyed_fills().is_empty()
             && plan
@@ -62,6 +66,11 @@ impl InstanceSlots<'_> {
                 .filter(|u| plan.caller_arm(u).is_none())
                 .nth(3)
                 .is_some();
+        let rows = plan.router.is_some()
+            && shared
+            && !depths.contains(&-1)
+            && plan.facts.binding_graph.get();
+        let cache = !development && (components || rows);
         InstancePaths { depths, cache }
     }
 }
@@ -102,9 +111,9 @@ pub(crate) fn instances(
             .iter()
             .zip(depths)
             .all(|(&id, &depth)| depth < 0 || plan.slots[id as usize].owner.is_none());
+    head.push_if(paths.cache, "let paths;");
     if framed_slots {
         let path = if paths.cache {
-            head.push_str("let paths;");
             "(paths||{})[key]??=JSON.parse(key||'[]')"
         } else {
             "JSON.parse(key||'[]')"
@@ -119,6 +128,17 @@ pub(crate) fn instances(
             (false, false) => format!("(p=>routeDepth[slot]<0?p:p.slice(0,routeDepth[slot]))({path})"),
         };
         runtime.patch("JSON.parse(key||'[]').slice(0,routeDepth[slot])", &prefix)?;
+    } else if paths.cache {
+        // A row can read drafts from several ancestors. Share each path
+        // prefix only within that row, and look up the live slot every time.
+        runtime.patch(
+            "const identity=JSON.stringify([slot,JSON.parse(key||'[]').slice(0,routeDepth[slot])]);",
+            concat!(
+                "const p=paths||{},d=routeDepth[slot];",
+                "if(p.key!==key||!p.row){p.row=JSON.parse(key||'[]');p.key=key;p.owners=[]}",
+                "const identity='['+slot+','+(p.owners[d]??=JSON.stringify(p.row.slice(0,d)))+']';",
+            ),
+        )?;
     }
     if delayed {
         if own {
