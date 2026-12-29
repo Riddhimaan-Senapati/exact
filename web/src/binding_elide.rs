@@ -319,6 +319,40 @@ pub(crate) fn enter_row(
     Ok((Some(rp), node_scope))
 }
 
+// A retained list gives its rows one fresh scope per draw. Repeated root
+// reads register the same cache entries in that scope. Keep their values
+// together and leave the row's items, indices and local versions separate.
+fn share_root_reads(plan: &Plan, site: usize, deps: &mut Vec<String>) {
+    let node = plan.node(exact_plan::NodesId(site as u32));
+    if node.parent.is_some() || deps.len() < 4 || !crate::bindings::scoped(plan) {
+        return;
+    }
+    let list = plan
+        .arm_path(node.arm)
+        .find(|&(_, id)| plan.region(id).kind == exact_plan::RegionKind::Each);
+    if !list.is_some_and(|(_, id)| crate::viewport_list::retained(plan, id.0 as usize)) {
+        return;
+    }
+    // Version inputs are sorted. Restrict sharing to direct calls so a
+    // conditional read never moves past its guard or another input.
+    let root = |s: &String| {
+        s.strip_prefix('d')
+            .and_then(|s| s.strip_suffix("('')"))
+            .is_some_and(|id| id.parse::<u32>().is_ok())
+    };
+    let Some(start) = deps.iter().position(root) else {
+        return;
+    };
+    let count = deps[start..].iter().take_while(|s| root(s)).count();
+    if count >= 4 {
+        let reads = deps[start..start + count].join(",");
+        deps.splice(
+            start..start + count,
+            [format!("(routeSeen.v{site}??=[{reads}])")],
+        );
+    }
+}
+
 pub(crate) fn row_with(
     plan: &Plan,
     id: usize,
@@ -330,7 +364,10 @@ pub(crate) fn row_with(
     if !plan.facts.binding_graph.get() || rp.dominated {
         return Ok(row);
     }
-    let RowPlan { deps, fast, .. } = rp;
+    let RowPlan { mut deps, fast, .. } = rp;
+    if scope.flat && fast.is_empty() && plan.facts.release_single_session && !census.development {
+        share_root_reads(plan, id, &mut deps);
+    }
     let id = format!("'n{id}'");
     if fast.is_empty() {
         let body = if scope.flat { row } else { format!("({row})") };
