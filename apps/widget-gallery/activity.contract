@@ -85,12 +85,14 @@ component Rail:
             border-radius=3
             background-color="rail.train"
         row width=innerWidth(snapshot_viewport.width) justify-content="space-between" align-items="center":
-          text "Harajuku" font-size=13 font-weight=500 color="rail.departure" line-clamp=1
+          text "Harajuku" flex=1 font-size=13 font-weight=500 color="rail.departure" line-clamp=1
           text "Shibuya" font-size=13
             font-weight=600
             color=(railProgress(phase) < 0.62 ? "rail.current" : "rail.inactive")
             line-clamp=1
-          text "Ebisu" font-size=13
+          text "Ebisu" flex=1
+            text-align="end"
+            font-size=13
             font-weight=(railProgress(phase) >= 0.62 ? 600 : 500)
             color=(railProgress(phase) >= 0.62 ? "rail.arrival" : "rail.distant")
             line-clamp=1

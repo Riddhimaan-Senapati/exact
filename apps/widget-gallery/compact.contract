@@ -150,15 +150,17 @@ component Drive:
       row align-items="center":
         text "Driving" color="ink.mint" flex=1 font-size=17
         text `${50 - phase}m left` color="ink.white" font-size=15
-      view position="relative" height=42:
-        for i in range(129) key=i:
-          view position="absolute"
-            left=(i * (snapshot_viewport.width - 6) / 128)
-            top=(i < 32 ? 2 : i > 96 ? 36 : 19 - 17 * cos((i - 32) * 3.14159265 / 64))
-            width=6
-            height=6
-            border-radius=3
-            background-color=(i <= phase * 128 / 29 ? "ink.mint" : "drive.track")
+      view position="relative" width=snapshot_viewport.width height=42 background-color="drive.track":
+        view width=(4 + (snapshot_viewport.width - 8) * phase / 29)
+          height=42
+          background-color="ink.mint"
+        image "assets/drive-route.png" position="absolute"
+          left=0
+          top=0
+          width=snapshot_viewport.width
+          height=42
+          object-fit="fill"
+          aria-hidden=true
       row align-items="center" gap=8:
         image "symbol:sf/car.fill" width=20 height=16 color="ink.white" aria-hidden=true
         text "Airport" color="ink.white" font-size=14
@@ -178,13 +180,19 @@ component Dropoff:
           height=10
           background-color="ink.blue"
           border-radius=5
-        image "symbol:sf/pause.circle.fill" position="absolute"
+        row position="absolute"
           left=((snapshot_viewport.width - 24) * phase / 30)
           top=-7
           width=24
           height=24
-          color="ink.white"
+          background-color="ink.white"
+          border-radius=12
+          align-items="center"
+          justify-content="center"
+          gap=3
           aria-label="Ride progress"
+          view width=3 height=10 border-radius=1 background-color="ride.track"
+          view width=3 height=10 border-radius=1 background-color="ride.track"
       row gap=10 align-items="center":
         image "symbol:person-fill" width=23 height=23 color="ink.muted" aria-hidden=true
         text "Driver" flex=1 font-size=15 color="ink.white"

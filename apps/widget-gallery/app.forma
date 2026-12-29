@@ -105,9 +105,6 @@ theme
   pressure.range = #7c3061  scheme=fixed
   pressure.dot = #ff62aa  scheme=fixed
   parking.track = #24393c  scheme=fixed
-  parking.edge = #9bf2ec  scheme=fixed
-  parking.remaining = #69d3cc  scheme=fixed
-  parking.elapsed = #3f8d8a  scheme=fixed
   parking.label = #74b8ba  scheme=fixed
   parking.time = #93dad8  scheme=fixed
   circuit.road = #4b1b20  scheme=fixed
