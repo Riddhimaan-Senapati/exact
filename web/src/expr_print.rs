@@ -755,11 +755,7 @@ pub(super) fn call(
     {
         Helper::CheckedText.require(plan);
         *traps = true;
-        value.js = format!(
-            "$checkedText({},{})",
-            value.js,
-            exact_plan::strings::MAX_STRING
-        );
+        value.js = format!("$checkedText({})", value.js);
     }
     Ok(value)
 }
