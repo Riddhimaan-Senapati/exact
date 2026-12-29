@@ -422,3 +422,23 @@ fn mixed_cached_runs_match_cell_order_and_source_ranges() {
         }
     }
 }
+
+/// The final joiner and the separator each take the paragraph's level on the
+/// line, whatever the run around them has (UAX #9 L1 and X9).
+#[test]
+fn a_line_that_resets_a_level_is_left_to_the_cell_painter() {
+    let mut shaper = DeterministicShaper { em: 13.3 };
+    for text in ["א\u{200d}", "א\u{1f}א"] {
+        let p = Prepared::new(
+            &Items::plain(text),
+            &[TextStyle::default()],
+            Settings::default(),
+            &mut shaper,
+        )
+        .unwrap();
+        let b = *p.breaks.last().unwrap();
+        let mut job = PaintJob::new(p.as_ref(), 0, b, LayoutUnit::ZERO, 0., 800.);
+        let fast = job.try_paint_simple_ltr(p.as_ref(), &mut shaper, &mut Budget::new(1));
+        assert_eq!(fast, None, "{text:?}");
+    }
+}
