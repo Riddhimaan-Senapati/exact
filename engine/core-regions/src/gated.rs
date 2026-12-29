@@ -297,7 +297,14 @@ impl<G: Gate> Walk<'_, G> {
         // Checks replay in the row frame. Even a stateless branch shifts item depth.
         let nested = self.row_region != Some(at.region) || !forest.arm_slots(arm.0).is_empty();
         self.descend(nested, |this| {
-            frame.context = if forest.scoped(arm.0 as usize) {
+            let scoped = forest.scoped(arm.0 as usize);
+            if !scoped && forest.tree.children(Group::Arm(arm.0)).is_empty() {
+                if let Some((parts, _)) = frame.siblings() {
+                    parts.enter_arm(&prefix);
+                }
+                return Ok(());
+            }
+            frame.context = if scoped {
                 this.live.enter_in(
                     this.previous,
                     this.writes,
@@ -404,7 +411,7 @@ impl<G: Gate> Walk<'_, G> {
             .holds(id, &node.row.key, self.previous, self.writes, self.live);
         let group = Group::Node(id);
         self.descend(stand != Stand::Free, |this| {
-            if stand == Stand::Held {
+            if stand == Stand::Held || this.forest.tree.children(group).is_empty() {
                 return Ok(());
             }
             let holder = this.holder.replace(node.row.key.len());
