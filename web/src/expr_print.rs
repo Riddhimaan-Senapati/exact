@@ -77,7 +77,14 @@ impl Condition {
     pub(super) fn select(&self, yes: &str, no: &str) -> String {
         if let (None, Some(s)) = (self.taken, &self.subject) {
             if yes == s.name {
-                return format!("({}??{no})", s.argument);
+                // A fallback handles undefined as well as null. Drop the
+                // conversion that first and at add for other option reads.
+                let value = s
+                    .argument
+                    .strip_prefix('(')
+                    .and_then(|v| v.strip_suffix("??null)"))
+                    .unwrap_or(&s.argument);
+                return format!("({value}??{no})");
             }
         }
         let body = match self.taken {
