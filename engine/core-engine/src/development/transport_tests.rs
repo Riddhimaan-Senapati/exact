@@ -74,6 +74,17 @@ fn advance(engine: &mut CoreEngine, ms: f64) {
     }
 }
 
+/// Why an advance of the clock is refused.
+fn refused(engine: &mut CoreEngine, ms: f64) -> String {
+    let mut step = TestClock::Advance(ms);
+    loop {
+        match engine.test_clock(step) {
+            Ok(next) => step = next.expect("a refusal"),
+            Err(why) => return why,
+        }
+    }
+}
+
 fn state(engine: &CoreEngine, path: &str) -> String {
     engine.state(&[path.into()]).unwrap().remove(0)
 }
@@ -197,6 +208,130 @@ fn a_refusal_names_what_the_silent_session_cannot_do() {
     }
 }
 
+/// A timer's refusal keeps its reason within an advance.
+#[test]
+fn an_advance_names_what_a_timer_asked_of_a_device() {
+    for (ask, reason) in [
+        ("external = \"input\"", "MIDI"),
+        ("share(text=\"beat\")", "share"),
+        ("requestMIDIAccess()", "requestMIDIAccess"),
+    ] {
+        let more = format!("  state asked = false\n  action ask:\n    asked = true\n    {ask}\n  task later when playing && !asked:\n    every(100, ask)\n");
+        let (_dir, app) = compile(&more, "");
+        let mut engine = open(&app);
+        press(&mut engine, "toggle");
+        let why = refused(&mut engine, 300.);
+        assert!(why.contains(reason), "{why}");
+    }
+}
+
+/// A page that hides stops the sequence for good, unless the app plays in the background.
+#[test]
+fn a_hidden_page_stops_the_sequence() {
+    let (dir, app) = compile("", "");
+    let hide = |app: &Compiled| {
+        let mut engine = open(app);
+        press(&mut engine, "toggle");
+        advance(&mut engine, 700.);
+        let mut shown = Vec::new();
+        for value in ["hidden", "visible"] {
+            let verdict = engine.test_preference("visibility-state", value);
+            assert_eq!(verdict, Verdict::Accepted);
+            shown.push(engine.screen().unwrap().remove(0));
+            advance(&mut engine, 1000.);
+        }
+        let hits = engine.sequence_hits().unwrap().iter();
+        let cancelled = hits.filter(|hit| hit.by == "cancelled").count();
+        (shown, starts(&engine), cancelled, engine)
+    };
+    let (shown, hits, cancelled, mut engine) = hide(&app);
+    assert_eq!(shown, ["stopped background", "stopped background"]);
+    assert_eq!((hits, cancelled), (vec![0., 600., 1200.], 1));
+    // The gate has to close first.
+    press(&mut engine, "toggle");
+    press(&mut engine, "toggle");
+    assert_eq!(engine.screen().unwrap()[0], "countin ");
+
+    let manifest = r#"{"app":{"id":"org.example.beat","name":"Beat"},"audio_session":"playback","host":{"ios":{"backgroundModes":["audio"]}}}"#;
+    std::fs::write(dir.path().join("app.json"), manifest).unwrap();
+    let app = Compiled::new(&dir.path().join("app.contract")).unwrap();
+    let (shown, hits, cancelled, _) = hide(&app);
+    assert_eq!(shown, ["playing ", "playing "]);
+    assert_eq!(
+        (hits[..5].to_vec(), cancelled),
+        (vec![0., 600., 1200., 1800., 2400.], 0)
+    );
+}
+
+/// A handler that the position's own view runs moves the sequence in the same turn.
+#[test]
+fn a_focus_that_closes_the_gate_stops_the_sequence_at_once() {
+    let field = |shown: &str| {
+        format!("      if {shown}:\n        input value=name input=set focus=turn autofocus=true aria-label=\"Name\"\n")
+    };
+    let more = "  action turn:\n    playing = !playing\n  state name = \"\"\n  action set(v: string):\n    name = v\n";
+    let (_dir, app) = compile(more, &field("position.state == \"countin\""));
+    let mut engine = open(&app);
+    assert_eq!(press(&mut engine, "toggle"), Verdict::Accepted);
+    assert_eq!(state(&engine, "playing"), "false");
+    assert_eq!(engine.screen().unwrap()[0], "stopped gate");
+    let hits = engine.sequence_hits().unwrap();
+    assert!(hits.iter().all(|hit| hit.by == "cancelled"));
+
+    // Each position undoes the other.
+    let (_dir, app) = compile(
+        more,
+        &(field("position.state == \"countin\"") + &field("position.reason == \"gate\"")),
+    );
+    let mut engine = open(&app);
+    let turn = engine.next_turn_index();
+    assert_eq!(press(&mut engine, "toggle"), Verdict::AppRefused);
+    let refusal = engine.detail(turn).and_then(|d| d.refusal.clone());
+    assert!(refusal.unwrap().contains("did not settle"));
+}
+
+/// The viewport is no turn, and it can still open the gate.
+#[test]
+fn a_viewport_that_opens_the_gate_starts_the_sequence() {
+    let (dir, _) = compile("", "");
+    let entry = dir.path().join("app.contract");
+    let source = std::fs::read_to_string(&entry).unwrap();
+    let source = source
+        .replace("type Port =", "type Size = { width: number }\ntype Port =")
+        .replace(
+            "  state tempo",
+            "  resource view = exactViewport() as shape Size\n  state tempo",
+        )
+        .replace("click when playing", "click when view.width > 600");
+    std::fs::write(&entry, source).unwrap();
+    let app = Compiled::new(&entry).unwrap();
+    let mut engine = open(&app);
+    advance(&mut engine, 100.);
+    assert!(starts(&engine).is_empty());
+    let mut size = engine.current_viewport();
+    size.width = 800.;
+    assert_eq!(engine.resize_recorded(size, None).0, Verdict::Accepted);
+    assert_eq!(starts(&engine), [100., 700.]);
+}
+
+/// A sequence leaves the choice between the hostless models to the rest of the app.
+#[test]
+fn an_app_for_ios_keeps_its_model_beside_a_sequence() {
+    let midi = "  resource midi = exactMIDI() as shape Ports\n";
+    let view = "      text midi.state user-select=\"text\"\n";
+    let (_dir, app) = compile(midi, view);
+    let mut engine = open(&app);
+    let column = engine.admitted.links().style_column;
+    assert_eq!(column, Some(exact_core_plan::StyleColumn::Ios));
+    press(&mut engine, "toggle");
+    let screen = engine.screen().unwrap();
+    assert_eq!(
+        (screen[0].as_str(), screen.last().unwrap().as_str()),
+        ("countin ", "unavailable")
+    );
+    assert_eq!(starts(&engine), [0., 600.]);
+}
+
 /// A preview excuses only the hits that a jump of its clock passed.
 #[test]
 fn a_preview_refuses_more_voices_than_a_device_plays() {
@@ -212,6 +347,22 @@ fn a_preview_refuses_more_voices_than_a_device_plays() {
     assert_eq!(press(&mut engine, "toggle"), Verdict::AppRefused);
     let refusal = engine.detail(turn).and_then(|d| d.refusal.clone());
     assert_eq!(refusal.as_deref(), Some("32 voices sounding"));
+}
+
+/// A preview has nothing to play a sound of its own with, and says which call needs a device.
+#[test]
+fn a_preview_refuses_an_app_with_sound_commands() {
+    for call in [
+        "playSound(\"assets/beat.wav\")",
+        "stopSounds()",
+        "setSounds(gain=0.5)",
+    ] {
+        let (_dir, app) = compile(&format!("  action sound:\n    {call}\n"), "");
+        let why = CoreEngine::compiled(&app, 1).err().unwrap();
+        let name = call.split('(').next().unwrap();
+        assert!(why.contains(&format!("`{name}` (app.contract:")), "{why}");
+        open(&app);
+    }
 }
 
 #[test]

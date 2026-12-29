@@ -8,10 +8,33 @@ use exact_core_plan::host_facts::Transport;
 /// The most hits that one test records.
 const HITS: usize = 65536;
 
+/// How often one turn can move the sequence through what its position mounts.
+const ROUNDS: usize = 16;
+
 #[derive(Clone, Default)]
 pub(super) struct Recorder {
     voices: Voices,
     history: Vec<Hit>,
+    /// The app plays on when it is hidden.
+    background_audio: bool,
+}
+
+impl Recorder {
+    pub(super) fn new(manifest: &Json) -> Self {
+        let session = manifest["audio_session"].as_str();
+        let modes = manifest["host"]["ios"]["backgroundModes"].as_array();
+        Self {
+            background_audio: matches!(session, Some("playback" | "playback-mix"))
+                && modes.is_some_and(|modes| modes.iter().any(|mode| mode == "audio")),
+            ..Self::default()
+        }
+    }
+
+    /// Forgets a session that has closed.
+    pub(super) fn clear(&mut self) {
+        self.voices = Voices::default();
+        self.history.clear();
+    }
 }
 
 /// One sound as an authored test sees it. Times are in ms of the session's clock.
@@ -62,7 +85,11 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         (now < at && at < until).then_some(at)
     }
 
-    pub(crate) fn record_sequence(&mut self, verdict: Verdict, writes: &mut Vec<Write>) -> Verdict {
+    pub(crate) fn record_sequence(
+        &mut self,
+        mut verdict: Verdict,
+        writes: &mut Vec<Write>,
+    ) -> Verdict {
         if verdict != Verdict::Accepted || self.session.is_none() {
             return verdict;
         }
@@ -74,17 +101,24 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         };
         let authored = dev.authored;
         let mut refusal = None;
-        let moved = self.capture_sequence(&mut recorder, authored, &mut refusal);
-        self.inspect.dev.as_mut().unwrap().transport = Some(recorder);
-        let verdict = match moved {
-            // The new position can mount what this turn has yet to present.
-            Ok(true) => self.present_authored(verdict, writes),
-            Ok(false) => verdict,
-            Err(reason) => {
-                refusal.get_or_insert(reason);
-                verdict
+        for round in 0.. {
+            match self.capture_sequence(&mut recorder, authored, &mut refusal) {
+                Ok(false) => break,
+                // The new position can mount what this turn has yet to present, and a handler
+                // that runs then can move the sequence again.
+                Ok(true) if round < ROUNDS => verdict = self.present_authored(verdict, writes),
+                Ok(true) => {
+                    refusal.get_or_insert("a sequence and what reads its position did not settle");
+                }
+                Err(reason) => {
+                    refusal.get_or_insert(reason);
+                }
             }
-        };
+            if refusal.is_some() || verdict != Verdict::Accepted {
+                break;
+            }
+        }
+        self.inspect.dev.as_mut().unwrap().transport = Some(recorder);
         let Some(reason) = refusal else {
             return verdict;
         };
@@ -109,6 +143,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             *refusal = Some("share and requestMIDIAccess need a device; run them on one");
         }
         let now = session.now();
+        let facts = self.host.facts.as_ref();
+        let hidden = !recorder.background_audio
+            && facts.is_some_and(|f| f.window_page.is_some_and(|page| page.hidden));
+        recorder.voices.set_sequence_hidden(hidden);
         recorder.voices.notes = Some(Notes::default());
         let ops = self.take_sounds(&mut recorder.voices);
         for op in ops {
@@ -179,6 +217,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             None => before.map(|last| Transport {
                 playing: false,
                 counting: false,
+                background: last.background || last.playing && hidden,
                 ..last.clone()
             }),
         };

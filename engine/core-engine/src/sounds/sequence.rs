@@ -204,6 +204,7 @@ impl Voices {
         Some(exact_core_plan::host_facts::Transport {
             playing: true,
             counting: self.count_in_end().is_some_and(|end| now < end),
+            background: false,
             bpm: anchor.bpm,
             anchor_at: anchor.at,
             anchor_beat: anchor.beat,
