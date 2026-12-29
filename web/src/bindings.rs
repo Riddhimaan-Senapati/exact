@@ -499,6 +499,70 @@ struct VersionInputs {
     router: Option<usize>,
 }
 
+// A row that reads the selection only through equality with its own field
+// changes at the two ends of a move. Other reads still contribute their inputs.
+fn row_choice(
+    plan: &Plan,
+    scope: &Scope,
+    derive: &exact_plan::DerivesRow,
+    kind: Version,
+) -> Option<(String, Code)> {
+    use exact_plan::Opcode::{Eq, Field, LoadDerive, LoadItem, LoadSlot};
+    if kind != Version::Full
+        || plan.facts.development
+        || !scope.flat
+        || scope.root_text
+        || scope.component_def.is_some()
+    {
+        return None;
+    }
+    let arm = derive.owner?;
+    let mut ops = exact_plan::bytecode::instructions(plan.code(derive.body)).map(Result::unwrap);
+    let item = ops.next()?;
+    if item.op != LoadItem {
+        return None;
+    }
+    let field = ops.next()?;
+    let read = ops.next()?;
+    if field.op != Field || ops.next()?.op != Eq {
+        return None;
+    }
+    let owner = scope.owner(plan, Some(arm)).ok()?;
+    if plan.region(owner.frame_region(item.args[0])?).kind != exact_plan::RegionKind::Each {
+        return None;
+    }
+    let id = read.args[0] as u32;
+    let (ty, value) = match read.op {
+        LoadSlot
+            if plan.slots[id as usize].owner.is_none()
+                && !crate::leaf_updates::left_to_leaves(plan, id) =>
+        {
+            let index = crate::resource::slots(plan).binary_search(&id).ok()?;
+            (plan.slots[id as usize].ty, format!("s{index}"))
+        }
+        LoadDerive if crate::derive::validates(plan, id) => (
+            plan.derives[id as usize].ty,
+            crate::derive::call(plan, id, scope).ok()?,
+        ),
+        _ => return None,
+    };
+    if !matches!(
+        plan.type_(ty).kind,
+        exact_plan::TypeKind::String | exact_plan::TypeKind::Number
+    ) {
+        return None;
+    }
+    let row = owner.row_item(plan, item.args[0])?;
+    let consumed = ops.next()?.pc as u32;
+    Some((
+        format!("{row}[{}]==={value}", field.args[0]),
+        Code {
+            offset: derive.body.offset + consumed,
+            len: derive.body.len - consumed,
+        },
+    ))
+}
+
 fn version_inputs(
     plan: &Plan,
     codes: Vec<Code>,
@@ -527,7 +591,12 @@ fn version_inputs(
                 let body = plan.derives[id as usize].body;
                 let effects = crate::derive::effects(plan, body);
                 if !crate::derive::validates(plan, id) {
-                    if effects.nonliteral {
+                    if let Some((predicate, rest)) =
+                        row_choice(plan, scope, &plan.derives[id as usize], kind)
+                    {
+                        values.insert(predicate);
+                        pending.push(rest);
+                    } else if effects.nonliteral {
                         pending.push(body);
                     }
                 } else if kind != Version::Resource || effects.resource {

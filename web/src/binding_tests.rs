@@ -947,3 +947,45 @@ component Dot(name: string, tone: string):
     ];
     assert_eq!(found, expected);
 }
+
+#[test]
+fn selection_keeps_unaffected_rows_without_hiding_other_reads() {
+    let compiled = contract::compile(
+        r#"type Station = { id: number }
+component App:
+  state picked = 0
+  state another = 1
+  derive next = picked + 1
+  state stations = [Station(id=0), Station(id=1)]
+  action selectStation(id: number):
+    picked = id
+  view:
+    column:
+      for station in stations key=station.id:
+        let active = station.id == picked
+        let upcoming = station.id == next || station.id == another
+        text (upcoming ? "Next" : "")
+        button press=selectStation(station.id) aria-pressed=active:
+          text (active ? "Playing" : "Listen")
+        text `Picked ${picked}`
+"#,
+    )
+    .unwrap();
+    let mut plan = Plan::new(&compiled);
+    plan.facts.release_single_session = true;
+    let arm = plan.derives.last().unwrap().owner;
+    let mut scope = Scope::at_arm(&plan, arm);
+    scope.flat = true;
+    let inputs_for = |codes| inputs(&plan, codes, &scope).unwrap();
+    let pressed = plan
+        .bindings
+        .iter()
+        .find(|b| {
+            b.kind == exact_plan::BindingKind::Prop
+                && b.id == exact_kernel_style::PropId::AccessibilityPressed as u16
+        })
+        .unwrap();
+    assert_eq!(inputs_for(vec![pressed.expr]), ["v[0]===s0"]);
+    let (all, _) = codes(&plan, None, arm);
+    assert_eq!(inputs_for(all), ["s0", "s1", "v[0]===d0('')", "v[0]===s0"]);
+}
