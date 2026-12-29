@@ -890,3 +890,16 @@ fn windowed_half_height_rows_track_a_resized_port() {
         }
     }
 }
+
+#[test]
+fn later_siblings_do_not_inherit_a_long_lists_height_checks() {
+    let rows = "        view height=1\n".repeat(256);
+    for (indent, expected) in [(8, Some(&1)), (6, None)] {
+        let source = format!(
+            "component App:\n  view:\n    column:\n      list:\n{rows}{:indent$}view min-height=\"50%\"\n",
+            ""
+        );
+        let gaps = admit(&compile(&source)).unwrap().missing;
+        assert_eq!(gaps.get("list.row-percentage-height"), expected, "{gaps:?}");
+    }
+}
