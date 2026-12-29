@@ -82,3 +82,30 @@ fn mutations_require_status_slots_for_repeated_owners_and_an_option_of_their_res
         plan.slots[0].owner = Some(nested[0]);
     }
 }
+
+#[cfg(exact_send_keys)]
+#[test]
+fn a_plain_instruction_cannot_separate_a_key_from_its_send() {
+    let mut b = PlanBuilder::new(1, 1);
+    let number = b.primitive(TypeKind::Number);
+    let option = b.option(number);
+    let none = b.constant(&Value::NONE);
+    let slot = b.slot("result", option, none);
+    let save = b.mutation("save", slot, number);
+    b.set_mutation_mode(save, exact_plan::MutationMode::Parallel);
+    b.send_key(save, number);
+    let mut body = Asm::new();
+    body.number(1.)
+        .op(Opcode::SendKey, &[exact_plan::asm::Arg::Idx(save.0)]);
+    let pc = body.position() as usize;
+    body.simple(Opcode::Unit).send(save, b.str("write"), 0);
+    let code = b.code(body);
+    assert_eq!(
+        b.plan().check_code(code),
+        Err(CodeError::BadIndex {
+            pc,
+            table: "send_keys",
+            index: save.0
+        })
+    );
+}

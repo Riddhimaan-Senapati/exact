@@ -501,57 +501,33 @@ fn the_assembler_resolves_forward_jumps() {
 
 #[test]
 fn control_flow_is_forward_only_and_instruction_aligned() {
-    let plan = sample();
-    // A backward jump (`Jump 0; Return`) would loop forever at boot.
-    let mut looping = plan.clone();
-    let start = looping.code.len() as u32;
-    looping.code.to_mut().extend_from_slice(&[
-        Opcode::Jump as u8,
-        0,
-        0,
-        0,
-        0,
-        Opcode::Return as u8,
-    ]);
-    looping.slots[0].init = Code {
-        offset: start,
-        len: 6,
+    let mut plan = sample();
+    let mut check = |target: u8, instruction: &[u8]| {
+        let offset = plan.code.len() as u32;
+        let code = plan.code.to_mut();
+        code.extend_from_slice(&[Opcode::Jump as u8, target, 0, 0, 0]);
+        code.extend_from_slice(instruction);
+        code.push(Opcode::Return as u8);
+        let len = code.len() as u32 - offset;
+        plan.slots[0].init = Code { offset, len };
+        plan.validate()
     };
-    assert!(matches!(
-        looping.validate(),
-        Err(PlanError::BadCode {
-            error: CodeError::BadJump { pc: 0, target: 0 },
-            ..
-        })
-    ));
-    // A jump into the middle of an instruction.
-    let mut misaligned = plan.clone();
-    let start = misaligned.code.len() as u32;
-    // Jump 7 lands inside the Number operand (Number is at 5, 9 bytes long).
-    let mut body = vec![Opcode::Jump as u8, 7, 0, 0, 0, Opcode::Number as u8];
-    body.extend_from_slice(&1.0f64.to_le_bytes());
-    body.push(Opcode::Return as u8);
-    let len = body.len() as u32;
-    misaligned.code.to_mut().extend_from_slice(&body);
-    misaligned.slots[0].init = Code { offset: start, len };
-    assert!(matches!(
-        misaligned.validate(),
-        Err(PlanError::BadCode {
-            error: CodeError::BadJump { pc: 0, target: 7 },
-            ..
-        })
-    ));
-    // A forward jump to the Return is fine.
-    let mut fine = plan.clone();
-    let start = fine.code.len() as u32;
-    fine.code
-        .to_mut()
-        .extend_from_slice(&[Opcode::Jump as u8, 5, 0, 0, 0, Opcode::Return as u8]);
-    fine.slots[0].init = Code {
-        offset: start,
-        len: 6,
+    let bad = |target| PlanError::BadCode {
+        table: "slots",
+        row: 0,
+        field: "init",
+        error: CodeError::BadJump { pc: 0, target },
     };
-    assert_eq!(fine.validate(), Ok(()));
+    assert_eq!(check(0, &[]), Err(bad(0)));
+    assert_eq!(check(5, &[]), Ok(()));
+    let mut number = vec![Opcode::Number as u8];
+    number.extend_from_slice(&1.0f64.to_le_bytes());
+    assert_eq!(check(7, &number), Err(bad(7)));
+
+    // The second instruction remains a target even when read with the first.
+    let local = [Opcode::LoadLocal as u8, 0, 0];
+    assert_eq!(check(7, &local), Err(bad(7)));
+    assert_eq!(check(8, &local), Ok(()));
 }
 
 #[test]

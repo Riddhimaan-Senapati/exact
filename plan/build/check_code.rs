@@ -4,6 +4,18 @@ use super::{parse_codec, Codec, Opcode};
 use std::fmt::Write as _;
 
 pub(super) fn write_check_code(w: &mut String, opcodes: &[Opcode]) {
+    // Ordinary scalar operands need only fit in the body. Extension
+    // opcodes and instructions with additional checks use the full reader.
+    let mut widths = [0u8; 256];
+    for op in opcodes.iter().filter(|op| op.format_extension.is_none()) {
+        widths[op.wire_id] = match op.operands.as_slice() {
+            [] => 1,
+            [one] if one == "u8" => 2,
+            [one] if one == "u16" => 3,
+            _ => 0,
+        };
+    }
+    let _ = writeln!(w, "const PLAIN: [u8; 256] = {widths:?};");
     w.push_str(
         r#"
     /// Validate one body, including its operands and final return.
@@ -47,7 +59,22 @@ pub(super) fn write_check_code(w: &mut String, opcodes: &[Opcode]) {
         jumps.clear();
         bodies.clear();
         boundaries.clear();
-        while let Some(&b) = bytes.get(at) {
+        while let Some(mut b) = bytes.get(at).copied() {
+            let width = Self::PLAIN[b as usize] as usize;
+            // A pending key must be followed immediately by its send.
+            #[cfg(exact_send_keys)]
+            let width = if keyed.is_none() { width } else { 0 };
+            // Check a plain instruction together with its successor. The
+            // last instruction still goes through the full reader.
+            if width != 0 {
+                if let Some(&next) = bytes.get(at + width) {
+                    at += width;
+                    if let Some(word) = boundaries.get_mut(at / 64) {
+                        *word |= 1 << (at % 64);
+                    }
+                    b = next;
+                }
+            }
             last = b;
             let pc = at;
             at += 1;
