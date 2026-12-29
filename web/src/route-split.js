@@ -1,4 +1,6 @@
-let routeSplitPane, routeSplitShown=false, routeSplitProject/*split-inert{*/, routeSplitAuthored=false/*}else{*//*}split-inert*/;
+/*split-index{*/const routeSplitIndex=Object.create(null);
+for(let i=0;i<routeRows.length;i++)routeSplitIndex[routeRows[i].name]??=i;
+/*}else{*//*}split-index*/let routeSplitPane, routeSplitShown=false, routeSplitProject/*split-inert{*/, routeSplitAuthored=false/*}else{*//*}split-inert*/;
 /*split-decl{*//*split-asks{*/const routeSplitAsks=new Map();let routeSplitAsked=false;
 function routeSplitAsk(visit,value){
   const n=routeWidth(value),ask=value==='collapsed'?0:n?Math.max(1,Math.round(n)):undefined;
@@ -151,8 +153,9 @@ function routeSplitModal(){
     if(!node.isConnected/*leaving{*/||isLeaving(node)/*}else{*//*}leaving*/)routeSplitModals.delete(node);
     else presented.add(String(visit));
   }
-  for(let i=1;i<nav.stack.length;i++){
-    const [id,name]=nav.stack[i],pr=routeRows.find(r=>r.name===name)?.presentation;
+  const stack=nav.stack;
+  for(let i=1;i<stack.length;i++){
+    const [id,name]=stack[i],pr=routeRows[routeSplitIndex[name]]?.presentation;
     if(presented.has(String(id))||pr==='sheet'||pr==='fullscreen'||(pr==='modalOnCompact'&&/*split-decl{*/routeSplitWidth()<600/*}else{*/typeof matchMedia==='function'&&matchMedia('(max-width:599px)').matches/*}split-decl*/))return i;
   }
   return 0;
@@ -270,7 +273,7 @@ function routeSplitColumns(stack,w,fold){
   /*}else{*//*}split-reader*/const modal=typeof routeSplitModal==='function'&&routeSplitModal();
   const cols=new Array(modal||stack.length).fill(0);
   for(let i=1,col=0;i<cols.length;i++){
-    const [below,route]=[stack[i-1],stack[i]].map(visit=>routeRows.findIndex(x=>x.name===visit[1]));
+    const below=routeSplitIndex[stack[i-1][1]],route=routeSplitIndex[stack[i][1]];
     const spec=/*split-asks{*/routeSplitSpec(stack[i-1])/*}else{*/routeSplits[stack[i-1][1]]/*}split-asks*/;
     if(col<2&&spec&&routeRows[route]?.anc?.includes(below)&&/*split-reader{*/routeSplitOpen(spec,w,fold)/*}else{*/(fold||w>=spec[1])/*}split-reader*/)col++;
     cols[i]=col;

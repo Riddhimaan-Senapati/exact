@@ -879,6 +879,9 @@ component NotFound
         const api = new Function('r', 'nav', 'routeRows', {rt} + `
           return {{ routeSplitKeyPrefix, routeSplitRemember, routeSplitDeclCommit }};
         `)(r, nav, routeRows);
+        for (const row of routeRows) Object.defineProperty(row, 'name', {{
+          get() {{ throw Error('a resize scanned the route names again'); }},
+        }});
         const [fNode, nNode, dNode] = nav.stack.map(([id]) => {{
           const node = makeEl('div');
           node.dataset.routeTop = String(id === nav.stack.at(-1)[0]);

@@ -1288,6 +1288,7 @@ pub(crate) fn runtime_for(
         ("split-fit", asks || overflows(plan)),
         ("split-decl", decl_split),
         ("split-modal", has_modal),
+        ("split-index", decl_split || has_modal),
         ("split-scopes", crate::bindings::scoped(plan)),
         ("split-inert", crate::output::covered_inert(plan)),
         ("split-embed", embed),
