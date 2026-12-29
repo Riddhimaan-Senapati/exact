@@ -4,7 +4,7 @@
 //! Fixed products with no eligible body link [`op::load_derive`] and omit the cache.
 use super::*;
 
-/// Only a body with its own call or callback warrants a lookup. Follow its
+/// A call, callback or record construction warrants a lookup. Follow the
 /// inputs through lazy component arguments, which can refuse navigation.
 fn candidate(plan: &Plan, derive: u32) -> bool {
     use exact_plan::bytecode::{input_instructions, instructions};
@@ -13,7 +13,7 @@ fn candidate(plan: &Plan, derive: u32) -> bool {
         return false;
     };
     let code = plan.code_at(row.body);
-    if !instructions(&code).any(|s| s.is_ok_and(|s| matches!(s.op, Call | Map | Filter))) {
+    if !instructions(&code).any(|s| s.is_ok_and(|s| matches!(s.op, Call | Map | Filter | Record))) {
         return false;
     }
     let mut steps = input_instructions(plan, &code);
