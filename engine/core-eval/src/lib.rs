@@ -765,6 +765,9 @@ pub struct ShortPaths(core::cell::RefCell<Vec<(exact_plan::Code, Path)>>);
 type Path = alloc::rc::Rc<[(usize, Step)]>;
 
 impl ShortPaths {
+    /// Two bodies this large cannot coexist in the mounted step cache.
+    pub const MIN_STEPS: usize = 2049;
+
     /// Retain only a path that jumps to a return within sixteen steps.
     /// Every instruction and target has already passed the full resolver.
     fn path(wire: &[u8], steps: &[Step]) -> Option<Path> {
@@ -807,7 +810,7 @@ impl ShortPaths {
             .map(|e| e.1.clone());
         let Some(path) = path else {
             let steps = resolve()?;
-            if steps.len() > 4096 && self.0.borrow().len() < 8 {
+            if steps.len() >= Self::MIN_STEPS && self.0.borrow().len() < 8 {
                 if let Some(path) = Self::path(&plan.code_at(code), &steps) {
                     self.0.borrow_mut().push((code, path));
                 }

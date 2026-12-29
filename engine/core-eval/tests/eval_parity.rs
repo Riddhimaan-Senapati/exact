@@ -637,7 +637,7 @@ fn a_large_binding_resumes_after_the_last_shared_guard() {
     a.load_slot(item).bind_local().load_slot(guard);
     let pc = a.position() as usize;
     a.jump_if_false(short);
-    for _ in 0..2048 {
+    for _ in 0..1024 {
         a.number(0.).simple(Opcode::Pop);
     }
     a.load_local(0).number(1.).simple(Opcode::Add).jump(end);

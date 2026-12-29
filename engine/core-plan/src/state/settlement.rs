@@ -101,7 +101,7 @@ impl State {
             };
             const RET: u8 = Opcode::Return as u8;
             if standard {
-                if code.len > 4096 {
+                if code.len as usize >= exact_core_eval::ShortPaths::MIN_STEPS {
                     return self.short_paths.run(plan, code, scope, scratch, || {
                         self.bodies
                             .resolve(plan, code)

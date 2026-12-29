@@ -1308,7 +1308,8 @@ the number of hidden rows from 1,000 to 2,000 adds no forest allocations
 during lowering, whether labels repeat or are distinct.
 
 A session can retain a short path through each of eight binding bodies
-over 4,096 steps. Resolve the entire body before recording any path.
+over 2,048 steps. Two such bodies cannot share the mounted step cache.
+Resolve the entire body before recording any path.
 Follow forward jump targets for up to sixteen instructions through
 simple loads, locals and Boolean guards. Only a path to the final return
 qualifies. Execute each retained instruction against the current scope.
