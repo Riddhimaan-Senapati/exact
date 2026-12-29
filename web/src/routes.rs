@@ -8,7 +8,7 @@ use crate::{
     active::{events::replace_once, reached, single_visit, visit_row},
     census::Census,
     diagnostic::unsupported,
-    plan::Plan,
+    plan::{has_prop, Plan},
     projection::{nodes, props, Page},
 };
 use exact_kernel_style::PropId;
@@ -1106,10 +1106,10 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let source = select_template(&source, "retry-receipt", native && after_history);
     let source = select_template(&source, "retry-stamp", after_history);
     let split_field = adaptive && !blur.is_empty();
-    let requested = (plan.facts.route_options.client_shell || split_field)
-        && crate::plan::has_prop(plan.view_bindings(), PropId::Autofocus);
-    let source = select_template(&source, "split-editor", split_field && requested);
-    let autofocus = plan.facts.route_options.client_shell && requested;
+    let shell = plan.facts.route_options.client_shell;
+    let autofocus = (shell || split_field) && has_prop(plan.view_bindings(), PropId::Autofocus);
+    let source = select_template(&source, "split-editor", split_field && autofocus);
+    let source = select_template(&source, "editor-only", !shell);
     let source = select_template(&source, "arrival-autofocus", autofocus);
     let source = select_template(&source, "field-blur", !blur.is_empty());
     let source = select_template(&source, "tx-split", plan.facts.tx_split);

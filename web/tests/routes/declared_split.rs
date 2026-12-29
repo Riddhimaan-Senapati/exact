@@ -221,6 +221,7 @@ fn declared_split_regression_publication() {
         "split-editor" => include_str!("split-live.contract")
             .replace("  action open:", "  state saved = 0\n  action save:\n    saved = saved + 1\n  action open:")
             .replace("            text `Width ${wide}`", "            input autofocus=true submit=open blur=save aria-label=\"Filter\"\n            text `${saved}` testId=\"saved\""),
+        "split-focus" => include_str!("split-focus.contract").to_owned(),
         "split-live-bounded" => include_str!("split-live.contract")
             .replace("width=320 minWidth", "width=320 minPane=200 maxPane=400 minWidth")
             .replace("wide > 0 ?", "wide == 1 ? \"0x100\" : wide > 0 ?")

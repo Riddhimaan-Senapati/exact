@@ -1,11 +1,11 @@
 function routeArrive(visit/*split-editor{*/,field/*}else{*//*}split-editor*/){
   /*native-pop{*/entry/*}else{*/const entry/*}native-pop*/=historyEntry();
-  /*split-editor{*/const editor=field?.matches('[data-route-list] :is(input,textarea)[autofocus]');
+  /*split-editor{*/const editor=field?.matches('[data-route-list] :is(input,textarea)[autofocus]')&&routeVisible(field);
   (editor?queueMicrotask:/*}else{*//*}split-editor*/requestAnimationFrame/*split-editor{*/)/*}else{*//*}split-editor*/(()=>{
     const active=/*embed{*/r.getRootNode()/*}else{*/document/*}embed*/.activeElement;
     if(routeTop()!==visit||historyEntry()!==/*native-pop{*/entry/*}else{*/entry/*}native-pop*/||active?.isConnected&&!active.matches('body,[inert],[inert] */*arrival.cover*/')/*arrival.overlay*/)return;
     const pane=/*arrival.pane*/;
-    /*arrival-autofocus{*/for(const el of pane?.querySelectorAll('[autofocus]:not(:disabled)')??[]){
+    /*arrival-autofocus{*//*editor-only{*/if(editor)/*}else{*//*}editor-only*/for(const el of pane?.querySelectorAll('[autofocus]:not(:disabled)')??[]){
       if(!routeVisible(el))continue;
       el.focus({preventScroll:true});
       if(el.matches(':focus'))return;
