@@ -24,7 +24,7 @@ export class Node {
   get textContent(){return this.children.length?this.children.map(n=>n.textContent).join(''):this.text??'';}
   set textContent(v){this.text=String(v);this.children=[];}
   setAttribute(k,v){this.attrs[k]=String(v);if(k.startsWith('data-'))this.dataset[k.slice(5)]=String(v);}
-  getAttribute(k){return this.attrs[k]??null;}
+  getAttribute(k){return (k==='data-k'?this.dataset.k:this.attrs[k])??null;}
   insertBefore(n,cursor){n.remove();n.parentElement=this;const i=this.children.indexOf(cursor);if(i<0)this.children.push(n);else this.children.splice(i,0,n);}
   remove(){if(this.parentElement){const a=this.parentElement.children;a.splice(a.indexOf(this),1);this.parentElement=null;}}
   contains(n){return n===this||this.children.some(c=>c.contains(n));}
