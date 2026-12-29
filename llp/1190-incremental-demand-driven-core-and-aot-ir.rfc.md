@@ -361,6 +361,11 @@ staged reads. Equal reads need no subscription edits. Adjacent siblings
 can share an identical read set. Each contributes its reads to the set
 its caller is collecting.
 
+For an empty sibling group the forest reserves one entry per declared
+site before the first visit. Twelve sites need at most one allocation
+for the entry array. A condition can emit zero rows and a list can emit
+many. Each still occupies one site.
+
 When the last live reader leaves a derive, retire its reverse subscriptions and memo. Release newly unreferenced ancestors in proportion to retired edges. Reattachment starts from current sources. No sweep over dormant derives is permitted. The uncached evaluator applies the same roots, guard order and phase images under LLP 1172.005 E16 and LLP 1172.013 Q5.
 
 ### C3. Keyed receipts and rendered order

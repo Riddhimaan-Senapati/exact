@@ -496,8 +496,11 @@ impl<G: Gate> Walk<'_, G> {
             .then(|| scope.siblings())
             .flatten();
         let split = parts.is_some();
-        if let (Group::Arm(_), Some((parts, _))) = (at, parts) {
-            parts.enter_arm(&prefix);
+        if let Some((parts, _)) = parts {
+            if matches!(at, Group::Arm(_)) {
+                parts.enter_arm(&prefix);
+            }
+            parts.reserve_sites(children.len());
         }
         let enclosing = match at {
             Group::Node(_) if REFRESHES => self.list.take(),

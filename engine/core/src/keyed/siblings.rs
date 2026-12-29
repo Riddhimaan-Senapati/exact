@@ -274,6 +274,13 @@ impl<V: Clone + Default> Siblings<V> {
         self.parts.is_empty()
     }
 
+    /// The forest knows the number of sites even when each emits a different row count.
+    pub fn reserve_sites(&mut self, count: usize) {
+        if !self.disabled && self.parts.is_empty() {
+            self.parts.reserve_exact(count);
+        }
+    }
+
     /// Leave the site that renders now no parts of its own: another owner keeps its rows.
     pub fn clear(&mut self) {
         self.parts.clear();
