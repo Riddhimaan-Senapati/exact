@@ -1257,6 +1257,7 @@ pub(crate) fn runtime_for(
     // Each stays with its visit, so it keeps focus and a drag when the other closes. A visit that
     // replaces its owner takes it over.
     let asks = any_asks(plan);
+    let field = decl_split && crate::active::departing_field(plan);
     let mut source = include_str!("route-split.js").to_owned();
     // A marker MUST expand before one that encloses it: `split-resize`, then `split-fit`, then `split-decl`.
     for (choice, selected) in [
@@ -1279,6 +1280,8 @@ pub(crate) fn runtime_for(
         ("split-bound", bound(plan)),
         ("split-fold", fold_enabled),
         ("split-reader", plan.reads_split()),
+        ("split-field", field),
+        ("split-columns", plan.reads_split() || field),
         (
             "split-watch",
             plan.reads_split() || plan.facts.binding_graph.get(),

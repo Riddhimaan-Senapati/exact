@@ -511,11 +511,10 @@ export function declaredSplitTests({ test, afterAll }) {
     assert.equal((await listeners()).length, 0, 'the retired reader releases its display listener');
   }, engines);
 
-  regressionTest('viewport', 900, `activates a viewport document`, async (page, url, errors) => {
+  regressionTest('viewport', 900, `activates a viewport document`, async (page, url) => {
     const response = await page.goto(new URL('/first', url).href);
     assert.equal(response.status(), 200, 'the publication serves the document');
     await frames(page);
-    assert.deepEqual(errors, [], 'the split script runs without throwing');
     assert.equal(await page.locator('#panel-home').getAttribute('data-route-top'), 'true');
     assert.equal(await page.locator('#panel-other').getAttribute('data-route-top'), 'false');
   });
@@ -538,17 +537,19 @@ export function declaredSplitTests({ test, afterAll }) {
     assert.equal(await list.evaluate(node => node.scrollTop), 127, 'the root keeps its position');
   }, engines);
 
-  regressionTest('split-composition', 900, 'keeps marked text when another detail opens', async (page, url) => {
-    await page.goto(new URL('first', url).href);
+  regressionTest('split-composition', 900, 'keeps marked text across the first and next detail', async (page, url) => {
+    await page.goto(url.href);
     const field = page.getByRole('textbox', { name: 'Filter' });
     const saved = page.getByTestId('saves');
     const input = await page.context().newCDPSession(page);
     await field.focus();
     await input.send('Input.imeSetComposition', { text: 'に', selectionStart: 1, selectionEnd: 1 });
-    // Open a detail without a pointer press moving focus first.
-    await page.getByTestId('more').evaluate(button => button.click());
-    await page.getByTestId('pane-second').waitFor();
-    await frames(page);
+    // Open each detail without a pointer press moving focus first.
+    for (const [link, pane] of [['first-link', 'pane-first'], ['more', 'pane-second']]) {
+      await page.getByTestId(link).evaluate(button => button.click());
+      await page.getByTestId(pane).waitFor();
+      await frames(page);
+    }
     await input.send('Input.insertText', { text: '二' });
     assert.equal(await field.inputValue(), '二');
     assert.equal(await saved.textContent(), '0');

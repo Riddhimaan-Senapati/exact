@@ -255,8 +255,7 @@ function writeRecord(fields/*retry-stamp{*/,arrived/*}else{*//*}retry-stamp*//*c
   if(arrival?.retry)return;/*}else{*//*}commit-blur*/
   /*embed{*/const a=doc.activeElement;if(!a||!r.contains(a))return;/*}else{*/const a=document.activeElement;/*}embed*/
   /*split-decl{*/if(a?.composing&&a.autofocus&&!traversing&&!routeBlur.retry&&nav.stack.length>published.stack.length&&
-    published.stack.every((v,i)=>v===nav.stack[i])&&routeSplitPanes.some(p=>p.dataset.routeTop==='false'&&p.contains(a))&&
-    !(typeof routeSplitModal==='function'&&routeSplitModal()))return;
+    published.stack.every((v,i)=>v===nav.stack[i])&&routeSplitKeepsField(a))return;
   /*}else{*//*}split-decl*/routeBlur.field=a;
   try{/*split-blur{*/
     const retry=routeBlur.retry;
