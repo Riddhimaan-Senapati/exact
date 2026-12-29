@@ -407,9 +407,15 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
             let deps = if direct {
                 definition.push_str(&format!("const $input={body};"));
                 body = "$input".into();
-                "[$input]".into()
+                "$input".into()
             } else {
-                crate::shapes::inputs(plan, &declared, inputs(plan, d.body, &declared)?)
+                // A derive has a fixed set of inputs. Only two or more need a tuple.
+                let deps = inputs(plan, d.body, &declared)?;
+                match deps.as_slice() {
+                    [] => "0".into(),
+                    [one] => one.clone(),
+                    _ => crate::shapes::inputs(plan, &declared, deps),
+                }
             };
             finite_writes::finish_derive(plan, id, &mut body, true);
             // Read each visit's slot once. The body can use it for every row of a list.

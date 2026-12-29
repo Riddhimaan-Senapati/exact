@@ -37,8 +37,9 @@ fn run(source: &str, seed: bool) -> bool {
     let call = call(&plan, 1, &Scope::default()).unwrap();
     let prelude = prelude(&plan);
     let runtime = if seed {
-        assert_eq!(plain.matches("if(old&&").count(), 1);
-        plain.replace("if(old&&", "if(false&&old&&")
+        let hit = "if(old&&cacheEqual(inputs,old.inputs))";
+        assert_eq!(plain.matches(hit).count(), 1);
+        plain.replace(hit, "if(false)")
     } else {
         plain
     };
@@ -159,6 +160,7 @@ const $work={{derives:{{}}}};
 function read(k,label,index){{const items=[[1,label]],indices=[index];return {expr};}}
 if([read('x','A',0),read('x','A',1),read('x','B',1),read('y','B',1)].join('')!=='AABB')process.exit(1);
 if($work.derives[0]!==3||$work.derives[1]!==3)process.exit(1);
+if(deriveCache.get('0|x').inputs!=='B')process.exit(2);
 "#,
         prelude(&plan)
     );
@@ -206,7 +208,7 @@ fn field_paths_and_conservative_reads_keep_their_outcomes() {
         let script = format!("{prelude}{initial}const $work={{derives:{{}}}};{plain}const values=[{expr}];s0=[[1],10,[3,4]];values.push({expr});s0=[[2],10,[7,4]];values.push({expr});if(JSON.stringify(values)!=={:?}||$work.derives[0]!=={calls})process.exit(1);", serde_json::to_string(&expected).unwrap());
         assert!(execute(&script), "{body}: {script}");
         if body == "box.inner.value" {
-            let seed = script.replace("[s0?.[0]?.[0]]", "[]");
+            let seed = script.replace("derived(0,k,s0?.[0]?.[0],", "derived(0,k,0,");
             assert_ne!(script, seed);
             assert!(!execute(&seed));
         }
