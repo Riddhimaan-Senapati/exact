@@ -42,10 +42,11 @@ fn repeatable(call: Stdlib) -> bool {
 /// A lone load in an ordinary binding cannot reuse its result. A load in
 /// a callback, an arm or another derive can run again at the same site.
 fn readers(plan: &Plan) -> Vec<Option<bool>> {
-    use exact_plan::bytecode::instructions_of;
+    use exact_plan::bytecode::instructions;
     let mut loads = alloc::vec![0u8; plan.derives.len()];
     plan.each_step_body(&mut |body| {
-        for step in instructions_of(plan.code_at(body)).flatten() {
+        let code = plan.code_at(body);
+        for step in instructions(&code).flatten() {
             if step.op == Opcode::LoadDerive {
                 if let Some(n) = loads.get_mut(step.args[0] as usize) {
                     *n = n.saturating_add(1);
@@ -57,7 +58,7 @@ fn readers(plan: &Plan) -> Vec<Option<bool>> {
         for id in node.bindings.iter() {
             let code = plan.code_at(plan.binding(id).expr);
             let mut end = 0;
-            for step in instructions_of(code).flatten() {
+            for step in instructions(&code).flatten() {
                 if matches!(step.op, Opcode::Map | Opcode::Filter) {
                     end = end.max(step.args[0] as usize);
                 } else if step.op == Opcode::LoadDerive && step.pc >= end {
