@@ -1402,3 +1402,48 @@ component App:
         assert_eq!(text("other-5"), "true5");
     }
 }
+
+#[test]
+fn an_unchanged_capture_keeps_children_but_a_new_one_reaches_the_handler() {
+    let p = contract::compile_at_tier(
+        r#"component App:
+  state index = 0
+  state chosen = ""
+  action next:
+    index = index + 1
+  action pick(value: string):
+    chosen = value
+  view:
+    column:
+      Choices(value=(index < 2 ? "old" : "new"), pick=pick)
+      if index < 0:
+        Choices(value="hidden", pick=pick)
+      text index.toString()
+      text chosen
+component Choices(value: string, pick: action(string)):
+  action choose:
+    pick(value)
+  view:
+    column:
+      button "Select" press=choose testId="choose"
+      for i in range(16) key=i:
+        text i.toString()
+"#,
+        contract::ComponentTier::Frames,
+    )
+    .unwrap();
+    assert!(!p.component_use_frames.is_empty());
+    let mut both = pair(&p, FRAMES);
+    for expected in ["old", "new"] {
+        let saved = action(&mut both, 0);
+        if expected == "old" {
+            assert!(saved >= 16, "saved {saved}");
+        }
+        for s in &mut both {
+            s.dispatch(s.target("choose").unwrap(), EventKind::Press, None)
+                .unwrap();
+            assert_eq!(s.slot_by_name("chosen"), Some(&Value::str(expected)));
+        }
+        compare(&mut both);
+    }
+}
