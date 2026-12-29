@@ -182,15 +182,7 @@ impl Decorations {
 }
 
 fn utf16_len(value: &str) -> u32 {
-    if value.is_ascii() {
-        return value.len().min(u32::MAX as usize) as u32;
-    }
-    // Each leading byte starts a code unit. Four-byte scalars need a second one.
-    let mut units = 0usize;
-    for &b in value.as_bytes() {
-        units += usize::from((b & 0xC0) != 0x80) + usize::from(b >= 0xF0);
-    }
-    units.min(u32::MAX as usize) as u32
+    crate::text::utf16_units(value).min(u32::MAX as usize) as u32
 }
 
 #[cfg(test)]
