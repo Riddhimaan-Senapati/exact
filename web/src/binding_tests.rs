@@ -1069,3 +1069,38 @@ component App:
     all.reverse();
     assert_eq!(inputs_for(all), expected);
 }
+
+#[test]
+fn a_list_count_does_not_retain_the_items() {
+    let compiled = contract::compile(
+        r#"component App:
+  state tags: number[] = [1]
+  derive count = tags.length
+  derive empty = tags.isEmpty()
+  derive head = first(tags) ?? 0
+  derive ids = tags.map(tag => tag + 1)
+  derive size = ids.length
+  derive top = first(ids) ?? 0
+  derive copies = [1].map(tag => tags).length
+  action add:
+    tags = tags.concat([2])
+  view:
+    column:
+      text `${count} ${empty} ${head} ${size} ${top} ${copies}`
+      button "Add" press=add
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let read = |ids: &[usize]| {
+        let codes = ids.iter().map(|&i| plan.derives[i].body).collect();
+        inputs(&plan, codes, &Scope::default()).unwrap()
+    };
+    assert_eq!(read(&[0, 1]), ["s0?.length"]);
+    assert_eq!(read(&[0, 2]), ["s0"]);
+    assert_eq!(read(&[2, 0]), ["s0"]);
+    assert_eq!(read(&[4]), ["d3('')?.length"]);
+    assert_eq!(read(&[4, 5]), ["d3('')"]);
+    assert_eq!(read(&[5, 4]), ["d3('')"]);
+    assert_eq!(read(&[6]), ["s0"]);
+}
