@@ -254,6 +254,19 @@ fn shrink_vec<T>(v: &mut Vec<T>) {
 
 impl<T: Copy> NumberIndex<T> {
     fn page(&self, key: u32) -> usize {
+        // Mounts append host numbers. Retiring a subtree often drains the oldest page.
+        let Some(last) = self.0.last() else {
+            return 0;
+        };
+        if key > last.last().unwrap().0 {
+            return self.0.len();
+        }
+        if key >= last[0].0 {
+            return self.0.len() - 1;
+        }
+        if key <= self.0[0].last().unwrap().0 {
+            return 0;
+        }
         self.0.partition_point(|p| p.last().unwrap().0 < key)
     }
 
