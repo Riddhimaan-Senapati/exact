@@ -674,8 +674,8 @@ fn refusal(table: Table, key: u64, removal: bool) -> String {
     }
 }
 
-/// Moving views replace these tables on every frame. The others omit the whole-block paths,
-/// which would add code to every app.
+/// Moving views replace these tables on every frame. Limit whole-table merges to them
+/// to keep the code small in every app.
 const fn every_frame<R: Side>() -> bool {
     #[cfg(exact_native)]
     if matches!(R::TABLE, Table::Transform) {
@@ -780,7 +780,12 @@ impl Sides {
                 }
                 self.compared += self.keys.len() as u64;
                 #[cfg(any(test, exact_chunked_rows))]
-                if every_frame::<R>() && self.drain && self.keys.len() > 1 {
+                if self.drain
+                    && self.keys.len() > 1
+                    && (every_frame::<R>()
+                        || (cfg!(exact_native)
+                            && matches!(R::TABLE, Table::Text | Table::TextStyle)))
+                {
                     if let Some(block) = now_map.take_block(self.keys) {
                         for (key, row) in block {
                             if held_map.get(&key) != Some(&row) {
