@@ -115,12 +115,21 @@ pub(crate) fn request_input(plan: &Plan, op: Opcode, id: u32) -> Option<String> 
 }
 
 pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<String>, String> {
+    collect_inputs(plan, code, scope, !plan.facts.development)
+}
+
+fn collect_inputs(
+    plan: &Plan,
+    source: Code,
+    scope: &Scope,
+    binding: bool,
+) -> Result<Vec<String>, String> {
     let mut inputs = BTreeSet::new();
-    let conditional = instructions(plan.code(code))
+    let conditional = instructions(plan.code(source))
         .any(|i| i.is_ok_and(|i| matches!(i.op, Opcode::JumpIfFalse | Opcode::JumpIfNone)));
     // Keep instruction adjacency while traversing conditional derives. Pulling
     // one here could evaluate an untaken branch and change its refusal boundary.
-    let mut pending = vec![code];
+    let mut pending = vec![source];
     let mut seen = BTreeSet::new();
     while let Some(code) = pending.pop() {
         if !seen.insert((code.offset, code.len)) {
@@ -154,6 +163,11 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
                         && !lazy_input(plan, id)
                         && scope.component_def.is_none() =>
                 {
+                    call(plan, id, scope)?
+                }
+                // The page checks these roots before drawing the view. Compare their
+                // values at the binding, but keep the reads inside a derive lazy.
+                Opcode::LoadDerive if binding && code == source && validates(plan, id) => {
                     call(plan, id, scope)?
                 }
                 Opcode::LoadDerive => {
@@ -409,7 +423,11 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                 body = "$input".into();
                 "[$input]".into()
             } else {
-                crate::shapes::inputs(plan, &declared, inputs(plan, d.body, &declared)?)
+                crate::shapes::inputs(
+                    plan,
+                    &declared,
+                    collect_inputs(plan, d.body, &declared, false)?,
+                )
             };
             finite_writes::finish_derive(plan, id, &mut body, true);
             // Read each visit's slot once. The body can use it for every row of a list.

@@ -440,3 +440,35 @@ for(const [n,name] of [[0,"ratio"],[2,"inverse"]]){{
     plan.facts.derive_cache.set(true);
     assert_eq!(call(&plan, 1, &Scope::default()).unwrap(), "d1('')");
 }
+
+#[test]
+fn a_binding_compares_the_checked_total_but_a_derive_keeps_its_guard() {
+    let mut compiled = contract::compile(
+        r#"component App:
+  state active = true
+  state cost = 3
+  state fee = 5
+  derive total = cost + fee
+  derive offer = active ? total : 0
+  view:
+    text (active ? total.toString() : "Full")
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    let binding = plan
+        .bindings
+        .iter()
+        .find(|b| b.id == exact_kernel_style::PropId::Text as u16)
+        .unwrap()
+        .expr;
+    let scope = Scope::default();
+    assert!(validates(&plan, 0));
+    assert_eq!(inputs(&plan, binding, &scope).unwrap(), ["d0('')", "s0"]);
+    define(&plan, 1).unwrap();
+    assert!(prelude(&plan).contains("derived(1,k,[s0,s1,s2]"));
+    compiled.derives[0].unsettled = true;
+    let plan = Plan::new(&compiled);
+    assert_eq!(inputs(&plan, binding, &scope).unwrap(), ["s0", "s1", "s2"]);
+}
