@@ -38,6 +38,42 @@ fn covered_runtime(seed: &str) -> String {
 }
 
 #[test]
+fn a_list_keeps_its_state_field_as_the_only_input() {
+    let raw = contract::compile(
+        r#"type Catalog = { label: string, products: string[] }
+component App:
+  state catalog = Catalog(label="Open", products=["Pen"])
+  action close:
+    catalog = Catalog(label="Closed", products=[])
+  view:
+    column:
+      text catalog.label
+      button "Close" press=close
+      column:
+        for product in catalog.products key=product:
+          text product
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&raw);
+    let deps = |codes| inputs(&plan, codes, &Scope::default()).unwrap();
+    let products = plan.regions[0].parent;
+    assert_eq!(deps(codes(&plan, products, None).0), ["s0?.[1]"]);
+    assert_eq!(deps(codes(&plan, None, None).0), ["s0"]);
+    let label = plan
+        .nodes
+        .iter()
+        .position(|node| node.node_type == exact_kernel_style::NodeType::Text as u8)
+        .unwrap();
+    assert_eq!(
+        row_plan(&plan, label, &Scope::default(), false)
+            .unwrap()
+            .deps,
+        ["s0"]
+    );
+}
+
+#[test]
 fn covered_token_edits_match_fresh_rows_and_refuse_stale_and_excess_work() {
     let view = covered_view();
     for seed in ["", "stale", "excess", "cold-mount"] {

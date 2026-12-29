@@ -490,6 +490,7 @@ pub(crate) fn subtree_inputs(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Version {
     Full,
+    Text,
     Membership,
     Resource,
 }
@@ -507,10 +508,13 @@ fn version_inputs(
     navigation: bool,
 ) -> Result<VersionInputs, String> {
     let mut values = BTreeSet::new();
-    if kind == Version::Full && plan.facts.replies.reads_live_markdown(&codes) {
+    if matches!(kind, Version::Full | Version::Text)
+        && plan.facts.replies.reads_live_markdown(&codes)
+    {
         values.insert("!!liveReader".to_owned());
     }
     let mut router = navigation && plan.router.is_some();
+    let mut slots = BTreeMap::new();
     let mut pending = codes;
     let mut derives = BTreeSet::new();
     let mut seen = BTreeSet::new();
@@ -518,7 +522,10 @@ fn version_inputs(
         if !seen.insert((code.offset, code.len)) {
             continue;
         }
-        for i in exact_plan::bytecode::instructions(plan.code(code)).map(Result::unwrap) {
+        let mut ops = exact_plan::bytecode::instructions(plan.code(code))
+            .map(Result::unwrap)
+            .peekable();
+        while let Some(i) = ops.next() {
             let id = i.args[0] as u32;
             if i.op == Opcode::LoadDerive {
                 if !derives.insert(id) {
@@ -551,7 +558,8 @@ fn version_inputs(
                     continue;
                 }
                 Opcode::LoadSlot
-                    if kind == Version::Full && crate::leaf_updates::left_to_leaves(plan, id) =>
+                    if matches!(kind, Version::Full | Version::Text)
+                        && crate::leaf_updates::left_to_leaves(plan, id) =>
                 {
                     continue;
                 }
@@ -562,7 +570,21 @@ fn version_inputs(
                     if plan.instance_value(id) {
                         format!("bindingVersions[{index}]")
                     } else {
-                        format!("s{index}")
+                        // Keep one input per slot. A whole read or two different fields
+                        // require the record. Repeated reads of one field depend only on it.
+                        let field = ops
+                            .peek()
+                            .filter(|i| {
+                                kind != Version::Text
+                                    && i.op == Opcode::Field
+                                    && plan.slots[id as usize].owner.is_none()
+                            })
+                            .map(|i| i.args[0]);
+                        let first = slots.entry(index).or_insert(field);
+                        if *first != field {
+                            *first = None;
+                        }
+                        continue;
                     }
                 }
                 op => match crate::derive::request_input(plan, op, id) {
@@ -573,6 +595,10 @@ fn version_inputs(
             values.insert(value);
         }
     }
+    values.extend(slots.into_iter().map(|(index, field)| match field {
+        Some(field) => format!("s{index}?.[{field}]"),
+        None => format!("s{index}"),
+    }));
     if !scope.flat && kind != Version::Resource {
         // A row is kept until an input changes, and a shared component reads its caller
         // only through its parameters.
@@ -597,8 +623,15 @@ fn visit_inputs(
     scope: &Scope,
     all: Vec<Code>,
 ) -> Result<VersionInputs, String> {
+    // Text leaves can share their parent's check. A narrower comparison
+    // would give each sibling its own cache entry.
+    let version = if plan.node(node).node_type == exact_kernel_style::NodeType::Text as u8 {
+        Version::Text
+    } else {
+        Version::Full
+    };
     if plan.resources.is_empty() {
-        return version_inputs(plan, all, scope, Version::Full, false);
+        return version_inputs(plan, all, scope, version, false);
     }
     // A text leaf with a single platform binding can compare its fields on the row itself.
     if let [code] = all.as_slice() {
@@ -614,13 +647,13 @@ fn visit_inputs(
         }
     }
     let Some((visit, depth)) = members::visit(plan, &plan.node(node), scope) else {
-        return version_inputs(plan, all, scope, Version::Full, false);
+        return version_inputs(plan, all, scope, version, false);
     };
     let item = scope
         .item(depth, scope.uses_route_frames(plan))
         .ok_or("Missing visit scope")?;
     let resources = version_inputs(plan, all.clone(), scope, Version::Resource, false)?.values;
-    let mut deps = version_inputs(plan, all, scope, Version::Full, false)?;
+    let mut deps = version_inputs(plan, all, scope, version, false)?;
     if resources.is_empty() {
         return Ok(deps);
     }
