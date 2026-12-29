@@ -331,42 +331,39 @@ pub fn pixels_only(id: StyleId) -> bool {
 
 /// A font-relative or viewport length, a text style, or a named platform length.
 pub fn parse(text: &str) -> Option<(Unit, f32)> {
-    if let Some(id) = text_style(text) {
-        return Some((Unit::TextStyle(id), 1.0));
-    }
-    if let Some(capped) = text_style_at_most(text) {
-        return Some(capped);
-    }
-    if let Some(unit) = named_length(text) {
-        return Some((unit, 1.0));
-    }
-    if is_system(text) {
-        return Some((Unit::System, 1.0));
-    }
-    if let Some(least) = concentric(text) {
-        return Some((Unit::Concentric, least));
-    }
-    if let Some(px) = line_gap(text) {
-        return Some((Unit::LineGap, px));
-    }
     let t = text.trim_matches(['\t', '\n', '\u{c}', '\r', ' ']);
-    if let Some(crate::Dimension::Viewport(unit, n)) = super::viewport::parse(t) {
-        return Some((Unit::Viewport(unit), n));
+    // A text style or platform length starts with a dash, as can a negative number.
+    let unsigned = t.strip_prefix('-').unwrap_or(t);
+    if matches!(unsigned.as_bytes().first(), Some(b'0'..=b'9' | b'.' | b'+')) {
+        return numeric(t);
     }
-    let suffix = t.get(t.len().saturating_sub(3)..)?;
-    let (unit, number) = if suffix.eq_ignore_ascii_case("rem") {
-        (Unit::Rem, &t[..t.len() - 3])
-    } else if suffix
-        .get(suffix.len().saturating_sub(2)..)
-        .is_some_and(|s| s.eq_ignore_ascii_case("em"))
-    {
-        (Unit::Em, &t[..t.len() - 2])
+    if t.starts_with('-') {
+        if let Some(id) = text_style(t) {
+            return Some((Unit::TextStyle(id), 1.0));
+        }
+        if let Some(unit) = named_length(t) {
+            return Some((unit, 1.0));
+        }
+        if is_system(t) {
+            return Some((Unit::System, 1.0));
+        }
+        if let Some(px) = line_gap(t) {
+            return Some((Unit::LineGap, px));
+        }
+    }
+    text_style_at_most(t).or_else(|| concentric(t).map(|least| (Unit::Concentric, least)))
+}
+
+fn numeric(t: &str) -> Option<(Unit, f32)> {
+    let (number, suffix) = super::viewport::split_unit(t)?;
+    let unit = if suffix.eq_ignore_ascii_case("rem") {
+        Unit::Rem
+    } else if suffix.eq_ignore_ascii_case("em") {
+        Unit::Em
     } else {
-        return None;
+        Unit::Viewport(crate::ViewportUnit::from_suffix(suffix)?)
     };
-    // A number with no sign or digit before the unit (`rem`, `-em`) is none.
-    let n = super::parse_pixel_length(&format!("{number}px"))?;
-    (!number.is_empty() && n.is_finite()).then_some((unit, n))
+    super::parse_css_f32(number).map(|n| (unit, n))
 }
 
 /// `min(<text style>, <px length>)`, in either order: a capped text style.
@@ -548,25 +545,14 @@ fn percent(value: &StyleValue) -> Option<f32> {
 
 type PreparedLength = (Option<(Unit, f32)>, Option<StyleValue<'static>>);
 
-/// Dispatch a length by its final byte, after CSS whitespace. Viewport units
-/// share final bytes with cell and pixel lengths, so those try both parsers.
+/// Resolve relative lengths first. The last byte distinguishes remaining pixel,
+/// cell and unitless lengths.
 #[doc(hidden)]
 pub fn prepare(id: StyleId, value: &StyleValue) -> Result<PreparedLength, StyleValueError> {
-    // A text style is a keyword, so no last byte tells it: every name and
-    // alias begins `-` (LLP 1115 D3), which only a negative length shares.
     if let StyleValue::Text(text) = value {
-        let dashed = text
-            .trim_start_matches(['\t', '\n', '\u{c}', '\r', ' '])
-            .starts_with('-');
-        if (dashed
-            && (text_style(text).is_some() || named_length(text).is_some() || is_system(text)))
-            || text_style_at_most(text).is_some()
-            || concentric(text).is_some()
-            || line_gap(text).is_some()
-        {
-            let relative = of(id, value)?;
-            let converted = relative.as_ref().map(|r| provisional(id, r));
-            return Ok((relative, converted));
+        if let Some(relative) = of(id, value)? {
+            let converted = provisional(id, &relative);
+            return Ok((Some(relative), Some(converted)));
         }
         if matches!(id, StyleId::FontSize | StyleId::LineHeight) {
             if let Some(expr) = super::calc::font_length(text, id) {
@@ -596,27 +582,8 @@ pub fn prepare(id: StyleId, value: &StyleValue) -> Result<PreparedLength, StyleV
         _ => None,
     };
     match last {
-        Some(b'm' | b'M' | b'w' | b'W' | b'n' | b'N') => {
-            let relative = of(id, value)?;
-            let converted = relative.as_ref().map(|r| provisional(id, r));
-            Ok((relative, converted))
-        }
-        Some(b'h' | b'H') => {
-            let relative = of(id, value)?;
-            let converted = match &relative {
-                Some(r) => Some(provisional(id, r)),
-                None => super::cells::of(id, value)?,
-            };
-            Ok((relative, converted))
-        }
-        Some(b'x' | b'X') => {
-            let relative = of(id, value)?;
-            let converted = match &relative {
-                Some(r) => Some(provisional(id, r)),
-                None => pixels_text(id, value)?,
-            };
-            Ok((relative, converted))
-        }
+        Some(b'h' | b'H') => Ok((None, super::cells::of(id, value)?)),
+        Some(b'x' | b'X') => Ok((None, pixels_text(id, value)?)),
         Some(b'0'..=b'9' | b'.') => Ok((None, unitless_zero(id, value))),
         _ => Ok((None, None)),
     }
