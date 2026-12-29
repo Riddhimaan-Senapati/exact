@@ -468,15 +468,22 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
         let comma = if params.is_empty() { "" } else { "," };
         let mut definition = format!("function d{id}(k{comma}{params}){{");
         definition.push_if(joined && frames, "const v=items[0];");
-        let predicate = joined
-            && frames
+        let direct_row = joined
             && !trivial_tx
             && !plan.facts.development
             && !plan.facts.test_hooks
-            && plan.type_(d.ty).kind == exact_plan::TypeKind::Bool
-            && row_predicate(plan.code(d.body));
-        if trivial_tx || predicate {
-            if predicate {
+            && match plan.type_(d.ty).kind {
+                exact_plan::TypeKind::Bool => frames && row_predicate(plan.code(d.body)),
+                exact_plan::TypeKind::String
+                    if !declared.ordered && plan.facts.derive_cache.get() =>
+                {
+                    crate::plan::decode(plan, d.body)
+                        .is_ok_and(|ops| crate::binding_elide::literal_choice(&ops))
+                }
+                _ => false,
+            };
+        if trivial_tx || direct_row {
+            if direct_row {
                 finite_writes::finish_derive(plan, id, &mut body, true);
             }
             definition.push_str(&format!("return {body};"));

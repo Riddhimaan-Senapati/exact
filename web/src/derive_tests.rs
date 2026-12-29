@@ -672,7 +672,8 @@ component App:
       for p in products key=p.id:
         let available = !p.hidden && p.count > 0
         let first = p.label < p.code
-        text (available ? "Available" : "Sold out")
+        let label = available ? "Available" : "Sold out"
+        text label
         text (first ? p.label : p.code)
 "#,
     )
@@ -682,20 +683,20 @@ component App:
         plan.facts.development = development;
         plan.facts.joined.set(true).unwrap();
         plan.facts.derive_cache.set(true);
-        define(&plan, 0).unwrap();
+        define(&plan, 2).unwrap();
         define(&plan, 1).unwrap();
         let script = format!(
             r#"{}{}
 const $work={{derives:{{}}}};
 const item=(count,hidden)=>[[1,count,hidden,"Apple","P"]];
-const read=(count,hidden)=>d0('p',item(count,hidden));
-if(!read(1,false)||read(0,false)||read(1,true)) process.exit(1);
+const read=(count,hidden)=>d2('p',item(count,hidden));
+if(read(1,false)!=='Available'||read(0,false)!=='Sold out'||read(1,true)!=='Sold out') process.exit(1);
 if(deriveCache.size!=={expected}) process.exit(2);
 if(!d1('p',item(1,false))||deriveCache.size!=={expected}+1) process.exit(3);
 "#,
             prelude(&plan),
             runtime(false, false, false),
-            expected = usize::from(development),
+            expected = 2 * usize::from(development),
         );
         assert!(execute(&script), "{script}");
     }
