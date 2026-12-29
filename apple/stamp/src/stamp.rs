@@ -230,6 +230,14 @@ pub fn assemble(
         }),
         keeps_secrets: false,
     })?;
+    let countdown = compiled
+        .classification
+        .grants
+        .iter()
+        .any(|g| g == exact_module_schema::local::ALARMS);
+    if countdown && req.sdk == SdkTarget::Device && tools.prepare_signer.is_some() {
+        return Err(StampError::new("stamp.extension-signing","The alarm widget needs a separate provisioning profile. Use the unsigned bundle and its extension signing inputs."));
+    }
     let signer = tools
         .prepare_signer
         .map(|prepare| prepare(&compiled.entitlements))
@@ -305,6 +313,23 @@ pub fn assemble(
         })?;
         let bytes = read_no_follow(&bundle_path.join(&plist_opts.executable_name))?;
         read_no_follow(&bundle_path.join("ExactModules.json"))?;
+        if countdown {
+            let widget = join_confined(&bundle_path, "PlugIns/ExactWidgets.appex")?;
+            read_no_follow(&widget.join("ExactWidgets"))?;
+            read_no_follow(&widget.join("Info.plist"))?;
+            if !plist_opts.flags.contains("ExactAlarmCountdown")
+                || !plist_opts.live_activities
+                || !plist_opts
+                    .usage_descriptions
+                    .get("NSAlarmKitUsageDescription")
+                    .is_some_and(|s| !s.trim().is_empty())
+            {
+                return Err(StampError::new(
+                    "stamp.module-link",
+                    "Alarm countdown needs its widget and usage description.",
+                ));
+            }
+        }
         let template = &mut verified.template;
         template.id = format!("modules-{}", req.sdk.as_str());
         template.engine = "core".into();
@@ -446,10 +471,17 @@ pub fn assemble(
         );
     }
     let signing_inputs = if req.sdk == SdkTarget::Device {
+        let mut extensions = BTreeMap::new();
+        if countdown {
+            extensions.insert(
+                PathBuf::from("PlugIns/ExactWidgets.appex"),
+                compiled.entitlements.alarm_extension(&compiled.manifest),
+            );
+        }
         Some(SigningInputs {
             entitlements: compiled.entitlements,
             nested_code: nested_code(&bundle_path)?,
-            extensions: BTreeMap::new(),
+            extensions,
         })
     } else {
         None

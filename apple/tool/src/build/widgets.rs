@@ -5,6 +5,7 @@ use exact_module_schema::local::{self, media};
 use serde_json::{json, Value};
 use swift_link::SwiftLinkInputs;
 
+pub(super) mod alarms;
 pub(super) mod choices;
 pub(crate) mod declared;
 pub(crate) mod own;

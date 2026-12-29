@@ -1190,3 +1190,126 @@ component App:
     json["config"][SIGN_IN]["apple.clientId"] = dev.into();
     assert!(run(&json, Some(dev)).unwrap());
 }
+
+#[test]
+fn alarm_widget_requires_a_selected_provider_and_a_narrow_grant() {
+    let app = TempDir::new().unwrap();
+    let root = app.path();
+    let mut doc = serde_json::json!({
+        "app":{"id":"org.example.practice","name":"Practice"},
+        "packages":["local/alarms"], "grants":["device.alarms"],
+        "apple":{"permissions":{"NSAlarmKitUsageDescription":"Ring when practice ends."}}
+    });
+    write_hello_app(root, doc.clone());
+    for (path, source) in exact_module_schema::local::install::files("alarms").unwrap() {
+        let dest = root.join("modules/alarms").join(path);
+        fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        fs::write(dest, source).unwrap();
+    }
+    for sdk in [SdkTarget::Device, SdkTarget::Simulator] {
+        let host = HostPackManifest::default_for(sdk);
+        fs::write(
+            root.join("app.contract"),
+            "component Practice:\n  view:\n    text \"Practice\"\n",
+        )
+        .unwrap();
+        let unused = classify_template(root, sdk, &host);
+        assert!(!unused.grants.iter().any(|g| g == "device.alarms"));
+        fs::write(
+            root.join("app.contract"),
+            r#"use scheduleAlarm from "local/alarms"
+component Practice:
+  action start:
+    scheduleAlarm(tag="practice", title="Practice", duration=60000, snooze=60000)
+  view:
+    button "Start" press=start
+"#,
+        )
+        .unwrap();
+        let selected = classify_template(root, sdk, &host);
+        assert!(
+            selected.module_link && !selected.stampable,
+            "{:?}",
+            selected.native_reasons
+        );
+        assert!(selected.grants.iter().any(|g| g == "device.alarms"));
+        assert!(selected.privacy_manifest.contains("CA92.1"));
+        with_template(sdk, |template, _| {
+            use exact_apple_stamp::stamp::{assemble, Tools};
+            let req = StampRequest {
+                app_dir: root,
+                ..*template
+            };
+            let run = |complete| {
+                assemble(
+                    &req,
+                    |_| {},
+                    Tools {
+                        link: Some(&|input| {
+                            fs::write(input.bundle.join(&input.plist.executable_name), b"linked")
+                                .unwrap();
+                            fs::write(input.bundle.join("ExactModules.json"), b"receipt").unwrap();
+                            if complete {
+                                let widget = input.bundle.join("PlugIns/ExactWidgets.appex");
+                                fs::create_dir_all(&widget).unwrap();
+                                fs::write(widget.join("ExactWidgets"), b"widget").unwrap();
+                                fs::write(widget.join("Info.plist"), b"metadata").unwrap();
+                                input.plist.flags.insert("ExactAlarmCountdown");
+                                input.plist.live_activities = true;
+                                input.plist.usage_descriptions.insert(
+                                    "NSAlarmKitUsageDescription".into(),
+                                    "Ring when practice ends.".into(),
+                                );
+                            }
+                            Ok(())
+                        }),
+                        ..Default::default()
+                    },
+                )
+            };
+            if sdk == SdkTarget::Device {
+                let err = assemble(
+                    &req,
+                    |_| {},
+                    Tools {
+                        prepare_signer: Some(&|_| panic!("must not prepare app-only signing")),
+                        ..Default::default()
+                    },
+                )
+                .unwrap_err();
+                assert_eq!(err.code, "stamp.extension-signing");
+            }
+            assert!(run(false).is_err());
+            let built = run(true).unwrap();
+            let inputs = built.product.signing_inputs;
+            assert_eq!(inputs.is_some(), sdk == SdkTarget::Device);
+            if let Some(inputs) = inputs {
+                let widget = &inputs.extensions[Path::new("PlugIns/ExactWidgets.appex")];
+                assert!(widget.application_identifier.ends_with(".practice.widgets"));
+                assert!(widget.application_groups.is_empty());
+                assert!(widget.keychain_access_groups.is_empty());
+            }
+        });
+        let purpose = doc.as_object_mut().unwrap().remove("apple").unwrap();
+        fs::write(root.join("app.json"), serde_json::to_vec(&doc).unwrap()).unwrap();
+        let err = classify(&ClassifyRequest {
+            app_dir: root,
+            overrides: Default::default(),
+            sdk,
+            host_target: Target::LinuxX64,
+            host_env: HostEnvironment::default(),
+            development_host: Some(DevelopmentHost {
+                manifest: &host,
+                part_pin: None,
+            }),
+            keeps_secrets: false,
+        })
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("NSAlarmKitUsageDescription"),
+            "{err}"
+        );
+        doc["apple"] = purpose;
+        fs::write(root.join("app.json"), serde_json::to_vec(&doc).unwrap()).unwrap();
+    }
+}

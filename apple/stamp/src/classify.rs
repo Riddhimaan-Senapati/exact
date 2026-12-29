@@ -364,7 +364,11 @@ pub(crate) fn classify_and_compile(
         (None, None, Flavor::Release)
     };
 
-    let grants: Vec<String> = derive_plan_grants(&plan).into_iter().collect();
+    let mut grants = derive_plan_grants(&plan);
+    if local::alarm_countdown(req.app_dir, &plan).map_err(invalid)? {
+        grants.insert(local::ALARMS.into());
+    }
+    let grants: Vec<String> = grants.into_iter().collect();
     let grant_refs: Vec<&str> = grants.iter().map(String::as_str).collect();
     let privacy_manifest = render_privacy_manifest(
         &grant_refs,
