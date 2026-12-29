@@ -139,9 +139,16 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let scope = origin
             .map(|slot| host_commands::row_scope(session.core(), slot))
             .unwrap_or_default();
-        let targets = (!scope.is_empty()).then(|| self.targets_in_scope(&scope));
+        let pending = (!scope.is_empty() && self.published_rows().is_none())
+            .then(|| self.targets_in_scope(&scope));
         if let Some(session) = &mut self.session {
-            Self::refresh_frames(session, &mut self.view, &self.inspect, targets.as_ref());
+            Self::refresh_frames(
+                session,
+                &mut self.view,
+                &self.inspect,
+                &scope,
+                pending.as_ref(),
+            );
         }
     }
 
@@ -149,6 +156,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         session: &mut Session<DATA, SELECT>,
         view: &mut PublicationState<SELECT>,
         _inspect: &InspectionState,
+        scope: &[String],
         targets: Option<&BTreeMap<String, host_commands::CommandTarget>>,
     ) {
         use exact_core::scene_delta::StringProperty;
@@ -161,7 +169,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         #[cfg(exact_engine_development)]
         let walked;
         let tables = match &view.last {
-            Some(_) if targets.is_none() && view.frame_epoch == Some(epoch) => return,
+            Some(_) if scope.is_empty() && view.frame_epoch == Some(epoch) => return,
             Some(last) => &last.tables,
             #[cfg(exact_engine_development)]
             None if _inspect.dev.is_some() => {
@@ -175,25 +183,47 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         };
         let reader = session.reader();
         let mut geometry = exact_core_plan::Geometry::default();
+        let mut ranks = BTreeMap::new();
         (geometry.frames, geometry.transformed) = tables.action_frames(|node| {
-            let row = reader.get(reader.resolve(node.node)?)?;
-            let name = row
-                .properties
-                .owned(StringProperty::Id)
-                .ok()
-                .flatten()
-                .filter(|id| {
-                    targets.is_none_or(|map| map.get(id).is_some_and(|t| t.slot == row.id))
-                });
+            let (slot, parent, name) = reader.with_resolved(node.node, |row| {
+                let id = row.properties.owned(StringProperty::Id).ok().flatten();
+                (row.id, row.layout.and_then(|l| l.parent), id)
+            })?;
+            let name = name.filter(|id| {
+                if scope.is_empty() {
+                    return true;
+                }
+                // Pending mounts may differ from the published scene.
+                if let Some(map) = targets {
+                    return map.get(id).is_some_and(|t| t.slot == slot);
+                }
+                // Frames arrive in page order. Replace a name only when the new
+                // element wins outright, leaving equal matches with the first.
+                let depth = host_commands::scope_depth(session.core(), slot, scope);
+                let rank = (
+                    view.scene.snapshot().inert(node.node),
+                    core::cmp::Reverse(depth),
+                );
+                let best = ranks.entry(id.clone()).or_insert(None);
+                if best.is_some_and(|old| old <= rank) {
+                    return false;
+                }
+                *best = Some(rank);
+                #[cfg(any(exact_range_frames, not(exact_core_product)))]
+                if node.kind != exact_scene::Kind::Field as u32 {
+                    geometry.fields.remove(id);
+                }
+                true
+            });
             if let Some(name) = name.as_ref().filter(|_| reads.langs) {
-                geometry.langs.push((name.clone(), lang(&reader, row.id)));
+                geometry.langs.push((name.clone(), lang(&reader, slot)));
             }
             let scrolls = node.flags & exact_scene::flag::SCROLLS != 0;
             // A test's drag also scrolls a box by its `overflow`.
             #[cfg(exact_engine_development)]
-            let scrolls = scrolls || view.numbers.moved(row.id);
+            let scrolls = scrolls || view.numbers.moved(slot);
             let travel = if scrolls {
-                Self::travel(session, &view.numbers, row.id)
+                Self::travel(session, &view.numbers, slot)
             } else {
                 [0.; 2]
             };
@@ -202,10 +232,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 // A later element with the same id replaces an earlier one, as in `frames`.
                 geometry.scrollers.remove(id);
                 let measured = view.measured.as_ref();
-                let insets = measured.and_then(|m| m.insets.get(&row.id));
+                let insets = measured.and_then(|m| m.insets.get(&slot));
                 let insets = insets.filter(|(generation, _)| *generation == node.generation);
                 let insets = insets.map_or([0.; 4], |(_, edges)| *edges);
-                if let Some(numbers) = Self::scroll_metrics(session, row.id, travel, insets) {
+                if let Some(numbers) = Self::scroll_metrics(session, slot, travel, insets) {
                     geometry.scrollers.insert(id.clone(), numbers);
                 }
             }
@@ -218,7 +248,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     .fields
                     .insert(id.clone(), [node.node, node.generation]);
             }
-            Some((row.id, row.layout.and_then(|l| l.parent), name, travel))
+            Some((slot, parent, name, travel))
         });
         #[cfg(any(exact_range_frames, not(exact_core_product)))]
         {
@@ -229,7 +259,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         view.frame_epoch = view
             .last
             .as_ref()
-            .filter(|_| targets.is_none())
+            .filter(|_| scope.is_empty())
             .map(|_| epoch);
     }
 

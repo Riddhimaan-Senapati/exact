@@ -235,6 +235,17 @@ pub(super) fn row_scope(core: &exact_core::CoreSession, slot: SlotId) -> Vec<Str
         .collect()
 }
 
+pub(super) fn scope_depth(core: &exact_core::CoreSession, slot: SlotId, scope: &[String]) -> usize {
+    if scope.is_empty() {
+        return 0;
+    }
+    exact_core_plan::native_tables::invocation_scope(core, slot)
+        .into_iter()
+        .zip(scope)
+        .take_while(|(a, b)| *a == b.as_str())
+        .count()
+}
+
 pub(super) struct CommandTarget {
     pub(super) node: u32,
     pub(super) slot: SlotId,
@@ -1050,15 +1061,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             };
             let slot = row.id;
             let node = self.view.numbers.held(slot).unwrap_or(row.number);
-            let depth = if scope.is_empty() {
-                0
-            } else {
-                let path = exact_core_plan::native_tables::invocation_scope(session.core(), slot);
-                path.into_iter()
-                    .zip(scope)
-                    .take_while(|(a, b)| *a == b.as_str())
-                    .count()
-            };
+            let depth = scope_depth(session.core(), slot, scope);
             let unique = true;
             mounted.push((id, CommandTarget { node, slot, unique }, depth, place));
         };
@@ -1089,7 +1092,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 
     /// The places of the published rows, while they still describe the mounted tree. A take
     /// that finds nothing to send clears the dirty flag, so this compares epochs.
-    fn published_rows(&self) -> Option<&exact_core::scene_names::PublishedRows> {
+    pub(super) fn published_rows(&self) -> Option<&exact_core::scene_names::PublishedRows> {
         let base = self.session.as_ref()?.core().scene_base();
         let current = base.head == base.frozen.unwrap_or(base.acknowledged);
         let last = self.view.last.as_ref();

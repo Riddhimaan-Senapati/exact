@@ -481,3 +481,24 @@ fn a_reveal_holds_prefetch_only_for_its_own_list() {
     host.node("inbox-33");
     host.node("archive-90");
 }
+
+#[test]
+fn a_closer_box_replaces_the_frame_and_range_of_an_outer_field() {
+    let mut host = open(
+        r#"component App:
+  state seen = ""
+  action look:
+    let area = rangeFrame("sample", 0, 1)
+    seen = `${frame("sample").width} ${area.unavailable}`
+  view:
+    column:
+      input id="sample" aria-label="Earlier" value="abc" width=80 scale=0.5
+      for row in ["a"] key=row:
+        column id="sample" width=100 height=24
+        button "Look" press=look testId="look"
+"#,
+    );
+    host.engine
+        .read_ranges(std::rc::Rc::new(|_, _| panic!("read a different field")));
+    assert_eq!(read(&mut host), "100 true");
+}
