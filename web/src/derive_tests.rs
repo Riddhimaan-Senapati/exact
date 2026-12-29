@@ -842,3 +842,36 @@ try {{
         runtime(false, false, false)
     ));
 }
+
+#[test]
+fn consecutive_root_reads_register_once_and_retire_with_the_last_reader() {
+    let mut source = "component App\n  state n = 0\n".to_owned();
+    for i in 0..64 {
+        source.push_str(&format!("  derive value{i} = n + {i}\n"));
+    }
+    source.push_str("  view\n    text value63\n");
+    let compiled = contract::compile(&source).unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    let scopes = crate::bindings::scope_runtime(&plan, "", None);
+    let cache = for_page(&plan, true, false, false);
+    let checks = r#"
+let adds=0;
+class Set extends globalThis.Set {add(k){adds++;return super.add(k)}}
+const cacheEqual=(a,b)=>a===b||Array.isArray(a)&&a[0]===b[0],read=(id,n,k='')=>derived(id,k,[n],()=>n);
+for(const id of [0,31,32,63,31]){
+  if(read(id,1)!==1||read(id,2)!==2)throw Error('stale value');
+}
+if(adds!==4)throw Error('root registrations: '+adds);
+const first=routeSeen;
+scopeRetire(null,first);
+routeSeen=scopeNew();
+read(31,2);
+read(31,3,'[[0,1]]');
+scopeRetire(first,routeSeen);
+if(deriveCache.size!==2||!deriveCache.has('31|'))throw Error('lost a reader');
+scopeRetire(routeSeen,null);
+if(deriveCache.size||cacheRefs.size)throw Error('leaked a reader');
+"#;
+    crate::tests::run_js(&format!("{scopes}{cache}{checks}"));
+}

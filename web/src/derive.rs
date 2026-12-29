@@ -49,18 +49,25 @@ fn group_lists(plan: &Plan) -> bool {
 
 #[cfg(test)]
 pub(crate) fn runtime(scoped: bool, journal: bool, root_only: bool) -> String {
-    cache_runtime(scoped, journal, root_only, false)
+    cache_runtime(scoped, journal, root_only, None)
 }
 
 pub(crate) fn for_page(plan: &Plan, scoped: bool, journal: bool, root_only: bool) -> String {
-    cache_runtime(scoped, journal, root_only, group_lists(plan))
+    cache_runtime(scoped, journal, root_only, Some(plan))
 }
 
-fn cache_runtime(scoped: bool, journal: bool, root_only: bool, groups: bool) -> String {
+// Keep a word per 32 root IDs on large scoped pages. Its token identifies
+// the last reader of that word without retaining the reader's scope.
+pub(crate) fn root_keys(plan: &Plan) -> bool {
+    plan.facts.derive_cache.get() && !plan.facts.development && plan.derives.len() >= 32
+}
+
+fn cache_runtime(scoped: bool, journal: bool, root_only: bool, plan: Option<&Plan>) -> String {
     select(
         include_str!("derive.js"),
         &[
-            ("groups", groups),
+            ("groups", plan.is_some_and(group_lists)),
+            ("roots", scoped && !root_only && plan.is_some_and(root_keys)),
             // The unscoped range runtime has no owner path or retirement journal.
             ("root", root_only),
             ("journal", journal && !root_only),
