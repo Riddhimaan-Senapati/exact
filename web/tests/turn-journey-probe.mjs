@@ -244,16 +244,9 @@ function coverageFunction(functions, name) {
 }
 
 function blockCount(fn, source, statement) {
-  const body = fn.ranges[0];
-  const code = source.slice(body.startOffset, body.endOffset);
-  const index = code.indexOf(statement);
-  if (index < 0 || index !== code.lastIndexOf(statement)) {
-    throw Error('Expected one statement in ' + fn.functionName + ': ' + statement);
-  }
-  // V8 folds a block into its parent when both ran the same number of times.
-  // Coverage ranges are nested, with the innermost range last.
-  const at = body.startOffset + index;
-  return fn.ranges.findLast(r => r.startOffset <= at && at < r.endOffset).count;
+  const ranges = fn.ranges.filter(range => source.startsWith(statement, range.startOffset));
+  if (ranges.length !== 1) throw Error('Expected one coverage block for ' + fn.functionName + ': ' + statement);
+  return ranges[0].count;
 }
 
 export async function readCounts(page, {scriptId, scriptSource}, scopeBlocks = true) {
@@ -276,10 +269,10 @@ export async function readCounts(page, {scriptId, scriptSource}, scopeBlocks = t
     sites.walk = walk.ranges[0].count;
     const diff = coverageFunction(functions, 'diff');
     for (const [fn, name, statement] of [
-      [diff, 'oldEntries', '{\n  if(b?.has(k))'],
+      [diff, 'oldEntries', 'if(!b?.has(k))'],
       [diff, 'newEntries', 'if(!a?.has(k))'],
-      [walk, 'oldChildren', '{\n  const t=b?.get(id)'],
-      [walk, 'newChildren', 'if(!a?.has(id))'],
+      [walk, 'oldChildren', 'walk(s,b?.children?.get(id))'],
+      [walk, 'newChildren', 'if(!a?.children?.has(id))'],
     ]) {
       sites['walk.' + name] = blockCount(fn, scriptSource, statement);
     }

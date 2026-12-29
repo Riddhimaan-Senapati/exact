@@ -8,18 +8,19 @@ function scopeRetire(old,next){/*fast{*/if(!old){
   return;
 }/*}else{*//*}fast*/const /*locals{*/locals=new Map(),/*}else{*//*}locals*/entries=new Map();
 function diff(a,b,m){
-let left=b?.size;
+/*large{*/let left=b?.size;
 if(a)for(const k of a){
   if(b?.has(k))left--;
   else m.set(k,(m.get(k)||0)-1);
 }
-if(left)for(const k of b)if(!a?.has(k))m.set(k,(m.get(k)||0)+1);
+if(left)for(const k of b)if(!a?.has(k))m.set(k,(m.get(k)||0)+1);/*}else{*/if(a)for(const k of a)if(!b?.has(k))m.set(k,(m.get(k)||0)-1);
+if(b)for(const k of b)if(!a?.has(k))m.set(k,(m.get(k)||0)+1);/*}large*/
 }
 function walk(a,b){
 if(a===b)return;
 /*locals{*/diff(a?.locals,b?.locals,locals);
 /*}else{*//*}locals*/diff(a?.entries,b?.entries,entries);
-a=a?.children;
+/*large{*/a=a?.children;
 b=b?.children;
 let left=b?.size;
 if(a)for(const [id,s]of a){
@@ -27,7 +28,8 @@ if(a)for(const [id,s]of a){
   if(t)left--;
   walk(s,t);
 }
-if(left)for(const [id,s]of b)if(!a?.has(id))walk(null,s);
+if(left)for(const [id,s]of b)if(!a?.has(id))walk(null,s);/*}else{*/if(a?.children)for(const [id,s]of a.children)walk(s,b?.children?.get(id));
+if(b?.children)for(const [id,s]of b.children)if(!a?.children?.has(id))walk(null,s);/*}large*/
 }
 /*blur{*/for(const scope of cacheUndo?.via||[]){walk(old,scope);old=scope}/*}else{*//*}blur*/walk(old,next);
 /*locals{*/for(const [k,n]of locals){const c=(scopeRefs.get(k)||0)+n;if(c)scopeRefs.set(k,c);else{scopeRefs.delete(k);routeLocals.delete(k);}}
