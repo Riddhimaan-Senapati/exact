@@ -143,7 +143,9 @@ pub fn render<G: Gate>(
     hook: &mut Hook<'_>,
 ) -> Result<(Vec<Node<Value>>, Instances<Value>), Trap> {
     let least = hook.as_deref().and_then(Sole::roots);
-    let (mut live, mut rows, mut run) = (Instances::default(), Vec::new(), Run::new(hook));
+    let capture = core::cell::Cell::new(false);
+    let (mut live, mut rows, mut run) =
+        (Instances::default(), Vec::new(), Run::new(hook, &capture));
     let mut walk = Walk {
         forest,
         p,
@@ -207,7 +209,8 @@ pub fn occurrence<G: Gate>(
         context: context.clone(),
         ..Item::row(scope, Some(region), &keyed.item, row.index)
     };
-    let (mut rows, mut run) = (Vec::new(), Run::new(hook));
+    let capture = core::cell::Cell::new(false);
+    let (mut rows, mut run) = (Vec::new(), Run::new(hook, &capture));
     let result = (|| {
         run.budget.0 = row.charged;
         run.charge(p, keyed.bytes, 0)?;
@@ -298,6 +301,7 @@ impl<G: Gate> Walk<'_, G> {
         let nested = self.row_region != Some(at.region) || !forest.arm_slots(arm.0).is_empty();
         self.descend(nested, |this| {
             frame.context = if forest.scoped(arm.0 as usize) {
+                run.capture.set(true);
                 this.live.enter_in(
                     this.previous,
                     this.writes,
@@ -395,6 +399,7 @@ impl<G: Gate> Walk<'_, G> {
     ) -> Result<(), Trap> {
         let p = self.p;
         if reads_later(p, &p.node(NodesId(id))) {
+            run.capture.set(true);
             self.live.bind(&path, id, context);
         }
         run.charge(p, path.len(), 0)?;
@@ -402,6 +407,9 @@ impl<G: Gate> Walk<'_, G> {
         let stand = self
             .gate
             .holds(id, &node.row.key, self.previous, self.writes, self.live);
+        if stand != Stand::Free {
+            run.capture.set(true);
+        }
         let group = Group::Node(id);
         self.descend(stand != Stand::Free, |this| {
             if stand == Stand::Held {
@@ -460,6 +468,7 @@ impl<G: Gate> Walk<'_, G> {
         if let Some((parts, _)) = least.and_then(|_| scope.siblings()) {
             parts.clear();
         }
+        run.capture.set(true);
         let node = String::from(&path[..holder]);
         let place = (node, path, rows.len() as u32, run.budget.0);
         let site = slots.site(region, place, context, self.depth);
@@ -554,6 +563,14 @@ impl<G: Gate> Walk<'_, G> {
             let holder = self.holder;
             if !condition {
                 self.holder = None;
+            }
+            if matches!(site, Site::Use(_) | Site::Slot(_)) {
+                // A component can pass a captured argument to a slot.
+                if split {
+                    scope.siblings().unwrap().0.capture_item(true);
+                } else {
+                    run.capture.set(true);
+                }
             }
             match site {
                 Site::Node(id) => self.emit_node(id, path, scope, context, rows, run, slots)?,

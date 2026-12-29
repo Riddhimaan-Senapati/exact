@@ -104,13 +104,10 @@ impl<'a> Item<'a> {
     }
 
     fn forwards_payload(&self) -> bool {
-        if self.region.is_some() {
-            return false;
-        }
         if let Some(record) = self.track {
             record(template::WindowRead::Enclosing);
         }
-        true
+        self.region.is_none()
     }
 }
 // Lexical frames resolve props, slots and payloads locally. All other
@@ -353,16 +350,20 @@ pub(crate) struct Run<'a, 'h> {
     props: PropCache,
     args: Vec<Value>,
     budget: Budget,
+    // An item read can cross several frames through a shared reference.
+    // Drain it into the current site before entering or leaving a child.
+    capture: &'a core::cell::Cell<bool>,
     hook: &'a mut template::Hook<'h>,
 }
 
 impl<'a, 'h> Run<'a, 'h> {
-    fn new(hook: &'a mut template::Hook<'h>) -> Self {
+    fn new(hook: &'a mut template::Hook<'h>, capture: &'a core::cell::Cell<bool>) -> Self {
         Self {
             scratch: Default::default(),
             props: Vec::new(),
             args: Vec::new(),
             budget: Budget(0),
+            capture,
             hook,
         }
     }
@@ -436,6 +437,9 @@ impl<'a, 'h> Run<'a, 'h> {
         may_stand: bool,
     ) -> bool {
         let (parts, reads) = scope.siblings().unwrap();
+        if self.capture.take() {
+            parts.capture_item(false);
+        }
         let bytes = parts.begin(
             position,
             path,
@@ -459,6 +463,9 @@ impl<'a, 'h> Run<'a, 'h> {
 
     fn finish(&self, scope: &mut dyn Scope, position: usize, rows: usize, first_else: bool) {
         let (parts, reads) = scope.siblings().unwrap();
+        if self.capture.take() {
+            parts.capture_item(false);
+        }
         parts.finish(position, reads, self.usage(rows), first_else);
     }
 }
@@ -539,8 +546,11 @@ impl Region {
             parts.occurrences(&buffered, &items, exact_core_eval::equivalent);
         }
         let prefixes = buffered.into_iter().chain(addresses);
+        let capture = run.capture;
+        let read = |_| capture.set(true);
         for ((index, value), prefix) in items.iter().enumerate().zip(prefixes) {
             let mut frame = Item::row(scope, Some(region), value, index);
+            frame.track = Some(&read);
             emit(0, prefix, &mut frame, run)?;
         }
         Ok(())

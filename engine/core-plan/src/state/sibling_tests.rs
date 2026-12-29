@@ -1418,3 +1418,50 @@ component App:
         assert_eq!(text("other-5"), "true5");
     }
 }
+
+#[test]
+fn a_replaced_item_keeps_its_independent_label_and_rebinds_its_handler() {
+    let p = contract::compile(
+        r#"component App:
+  state names = ["first"]
+  state label = "pick"
+  state answer = ""
+  action replace:
+    names = [names.at(0) == some("first") ? "second" : "third"]
+  action rename:
+    label = "choose"
+  action pick(name: string):
+    answer = name
+  view:
+    column:
+      for name, i in names key=i:
+        column:
+          text label testId="label"
+          if name != "":
+            button press=pick(name) testId="pick":
+              text "go"
+          text name testId="name"
+      if answer != "":
+        text answer testId="answer"
+"#,
+    )
+    .unwrap();
+    let mut sessions = pair(&p, crate::DYNAMIC);
+    for expected in ["second", "third"] {
+        assert!(action(&mut sessions, 0) >= 1);
+        for s in &mut sessions {
+            s.dispatch(s.target("pick").unwrap(), EventKind::Press, None)
+                .unwrap();
+            for (id, value) in [("name", expected), ("label", "pick"), ("answer", expected)] {
+                assert_eq!(s.reader().get(s.target(id).unwrap()).unwrap().text, value);
+            }
+        }
+        compare(&mut sessions);
+    }
+    action(&mut sessions, 1);
+    let s = &sessions[0];
+    assert_eq!(
+        s.reader().get(s.target("label").unwrap()).unwrap().text,
+        "choose"
+    );
+}

@@ -168,6 +168,8 @@ struct Frame<V> {
     start: (usize, usize, usize),
     flat: bool,
     volatile: bool,
+    rebound: bool,
+    captures: bool,
 }
 
 #[derive(Clone, Default)]
@@ -186,6 +188,8 @@ pub(super) struct Part<V> {
     partial: bool,
     flat: bool,
     volatile: bool,
+    rebound: bool,
+    captures: bool,
 }
 
 impl<V> Part<V> {
@@ -366,6 +370,17 @@ impl<V: Clone + Default> Siblings<V> {
         self.renew_all()
     }
 
+    /// This site or one of its descendants uses the enclosing item. An opaque
+    /// scope can pass it to children without another item read.
+    pub fn capture_item(&mut self, opaque: bool) {
+        if let Some(parent) = self.stack.last_mut() {
+            parent.captures = true;
+            if opaque && parent.rebound {
+                self.parts.clear();
+            }
+        }
+    }
+
     /// Appending preserves every old index. A removal or reorder replaces
     /// the site so even frames that emitted no rows retire.
     pub fn occurrences(&mut self, paths: &[String], items: &[V], same: fn(&V, &V) -> bool) {
@@ -387,9 +402,9 @@ impl<V: Clone + Default> Siblings<V> {
         }
         for (part, item) in self.parts.iter_mut().zip(items) {
             if !part.item.as_ref().is_some_and(|old| same(old, item)) {
-                // Descendants can capture this binding without reading a cell.
-                // Keep the row span, but rebuild everything below it.
-                part.children = None;
+                // Revisit the row and any site that used its old value. A
+                // sibling that only reads cells can still stand.
+                part.rebound = part.item.is_some();
                 part.item = Some(item.clone());
                 part.volatile = true;
             }
@@ -451,7 +466,9 @@ impl<V: Clone + Default> Siblings<V> {
         part.old_rows = part.rows;
         // A keyed prefix includes the full length-delimited identity.
         // Replay on overflow so the binding that exceeds the limit reports it.
+        let rebound = part.rebound || self.stack.last().is_some_and(|f| f.rebound);
         part.reuse = !fresh
+            && !(rebound && part.captures)
             && !part.volatile
             && part.bytes <= remaining
             && (guard_unchanged
@@ -464,6 +481,11 @@ impl<V: Clone + Default> Siblings<V> {
         if part.reuse {
             self.reused += 1;
             part.merge_reads(reads);
+            if part.captures {
+                if let Some(parent) = self.stack.last_mut() {
+                    parent.captures = true;
+                }
+            }
             return Some(part.bytes);
         }
         let mut children = self.spare.pop().unwrap_or_default();
@@ -475,6 +497,8 @@ impl<V: Clone + Default> Siblings<V> {
             start,
             flat: false,
             volatile: false,
+            captures: false,
+            rebound,
         });
         None
     }
@@ -522,6 +546,11 @@ impl<V: Clone + Default> Siblings<V> {
         part.bytes = end.1 - frame.start.1;
         part.outer = end.2 - frame.start.2;
         part.volatile = frame.volatile;
+        part.captures = frame.captures;
+        part.rebound = false;
+        if frame.captures {
+            self.capture_item(false);
+        }
         if frame.volatile {
             self.invalidate();
         }
