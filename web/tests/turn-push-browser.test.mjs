@@ -29,8 +29,9 @@ function instrument(source) {
   source = once(source, /return verdict;}\n/, match => match.replace('}', '}finally{r.pushWork.ms+=performance.now()-started;} }'));
   source = once(source, /function scopeCapture\([^)]*\)\{/, count('capture'));
   source = once(source, /function walk\(a,b\)\{/, count('retire'));
-  source = once(source, /function kept\([^)]*\)\{/, count('reads'));
-  source = once(source, /bindingCache.set\(identity,\{inputs,value,scope:captured.scope\}\);/, count('writes'));
+  const lists = source.includes('function keepAt(');
+  source = once(source, lists ? /function keepAt\([^)]*\)\{/ : /function kept\([^)]*\)\{/, count('reads'));
+  source = once(source, /bindingCache.set\(identity,(?:entry|\{inputs,value,scope:captured.scope\})\);/, count('writes'));
   source = once(source, /for\(const row of rows\)\{(?=let node=old\.get\(row.key\);|\$work\.patchRows\+\+;if\(row\.group\)\{let unit=old\.get\(row.key\);)/, count('compares'));
   return once(source, /const next=members\([^)]*\),live=new Set\(next\),removed=old.members.filter\(key=>!live.has\(key\)\);/,
     match => match + 'r.pushWork.members+=old.members.length+next.length;');

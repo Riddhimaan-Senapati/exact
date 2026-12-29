@@ -145,15 +145,18 @@ class Set extends globalThis.Set {
         ],
     );
 }
+
 #[test]
 fn retained_list_journals_restore_reused_versions_and_nested_publications() {
     let check = r#"
 const assert=Object.assign(value=>{if(!value)throw Error('cache assertion');},{equal:(actual,expected)=>{if(!Object.is(actual,expected))throw Error('cache assertion '+actual+' != '+expected);}});let version=0,value=0,calls=0;
 const read=id=>viewportList(id,'k',[version],()=>({value,calls:++calls}));read(0);read(1);
-let reads=0;
+let reads=0,lookups=0;
+const get=bindingCache.get.bind(bindingCache);
+bindingCache.get=k=>{lookups++;return get(k)};
 const inputs=Object.defineProperty([],0,{get(){reads++;return version;}});
 viewportList(0,'k',inputs,()=>{throw Error('lost version')});
-assert.equal(reads,1);
+assert.equal(reads,1);if(typeof keepAt==='function')assert.equal(lookups,1);
 viewportBegin();version=1;value=1;read(0);viewportBegin();read(1);viewportEnd();
 viewportRollback();cacheRefuse();version=0;value=0;viewportEnd();
 const before=calls;assert.equal(read(0).value,0);assert.equal(read(1).value,0);assert.equal(calls,before);
@@ -162,33 +165,29 @@ version=0;value=0;viewportBegin();version=1;value=3;assert.equal(read(0).value,3
 viewportBegin();viewportForget('viewport-list:0|k');viewportRollback();viewportEnd();assert(viewportRegions.has('viewport-list:0|k'));
 viewportForget('viewport-list:0|k');viewportForget('viewport-list:1|k');assert.equal(viewportRegions.size,0);
 "#;
-    check_edits(
-        RUNTIME,
-        |runtime| {
-            format!(
-                "{}{}{runtime}{check}",
-                crate::bindings::EQUALITY,
-                crate::bindings::tests::plain_runtime()
-            )
-        },
-        &[
-            (
-                "cache assertion 2 != 1",
-                "bindingCache.get(identity)!==old&&",
-                "",
-            ),
-            (
-                "cache assertion",
-                "for(const [identity,entry]of journal)if(entry)",
-                "for(const [identity,entry]of [])if(entry)",
-            ),
-            (
-                "cache assertion",
-                "if(parent)for(const [identity,entry]of journal)",
-                "if(false)for(const [identity,entry]of journal)",
-            ),
-        ],
-    );
+    for (choices, guard) in [
+        (&["list-entry", "viewport"][..], "current!==old&&"),
+        (&[][..], "bindingCache.get(identity)!==old&&"),
+    ] {
+        let binding = crate::tests::form(crate::bindings::RUNTIME, choices);
+        check_edits(
+            &crate::tests::form(RUNTIME, choices),
+            |runtime| format!("{}{binding}{runtime}{check}", crate::bindings::EQUALITY),
+            &[
+                ("cache assertion 2 != 1", guard, ""),
+                (
+                    "cache assertion",
+                    "for(const [identity,entry]of journal)if(entry)",
+                    "for(const [identity,entry]of [])if(entry)",
+                ),
+                (
+                    "cache assertion",
+                    "if(parent)for(const [identity,entry]of journal)",
+                    "if(false)for(const [identity,entry]of journal)",
+                ),
+            ],
+        );
+    }
 }
 #[test]
 fn compared_rows_follow_occurrences_and_discard_a_refused_index() {
@@ -256,9 +255,10 @@ const back=list([0,1,1,1,'1']);
 if(!Object.is(back.children[0].x,0)||back.children[3]!==mixed.children[5])throw Error('signed');
 "#;
     let ordinary = compared_rows(false).unwrap();
+    let runtime = crate::tests::form(RUNTIME, &[]);
     let script = |src: &str| {
         format!(
-            "{}{}{RUNTIME}{src}{check}",
+            "{}{}{runtime}{src}{check}",
             crate::bindings::EQUALITY,
             crate::bindings::tests::plain_runtime()
         )

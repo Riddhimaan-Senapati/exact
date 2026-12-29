@@ -1082,6 +1082,7 @@ pub(crate) fn cache_runtime(
             ("scoped", scoped),
             ("root", root_only && facts.flat_view.get() && !viewport),
             ("leaves", leaves),
+            ("list-entry", viewport && crate::mutation::large_view(plan)),
             ("viewport", viewport),
             ("derives", !binding_only),
             (

@@ -318,11 +318,16 @@ pub(crate) fn dom(plan: &Plan, mut source: String, retire: &str) -> Checked<Stri
             "unit.start!==cursor&&!viewportHolds(unit,focus??=document.activeElement))",
         )?;
     }
-    let mut runtime = if plan.facts.flat_view.get() {
-        hook(RUNTIME, "inputs.length===old.inputs.length&&inputs.every((value,i)=>cacheEqual(value,old.inputs[i]))", "shapeSameInputs(inputs,old.inputs)")?
-    } else {
-        RUNTIME.to_owned()
-    };
+    // Small pages keep the shorter reader. A large view can reuse one lookup
+    // for the list and its binding on every visit.
+    let mut runtime = crate::control_emission::select_template(
+        RUNTIME,
+        "list-entry",
+        crate::mutation::large_view(plan),
+    );
+    if plan.facts.flat_view.get() {
+        runtime.patch("inputs.length===old.inputs.length&&inputs.every((value,i)=>cacheEqual(value,old.inputs[i]))", "shapeSameInputs(inputs,old.inputs)")?;
+    }
     if plan.facts.adoption.get().is_some_and(|a| a.structural) {
         // A newly marked range can already have siblings on both sides.
         // Find its physical ends before placing the rows in live key order. The walk stops at the
@@ -819,7 +824,7 @@ function viewportRemember(identity){const journal=viewportJournals.at(-1);if(jou
 function viewportRollback(){const journal=viewportJournals.at(-1);if(!journal)return;for(const [identity,entry]of journal)if(entry)viewportRegions.set(identity,entry);else viewportRegions.delete(identity);journal.clear();}
 function viewportEnd(){const journal=viewportJournals.pop(),parent=viewportJournals.at(-1);if(parent)for(const [identity,entry]of journal)if(!parent.has(identity))parent.set(identity,entry);}
 function viewportForget(identity){viewportRemember(identity);viewportRegions.delete(identity);}
-function viewportList(id,key,inputs,compute){const identity='viewport-list:'+id+'|'+key,old=viewportRegions.get(identity);if(old&&bindingCache.get(identity)!==old&&inputs.length===old.inputs.length&&inputs.every((value,i)=>cacheEqual(value,old.inputs[i])))bindingCache.set(identity,old);const value=kept('viewport-list:'+id,key,inputs,compute),entry=bindingCache.get(identity);if(entry!==old){viewportRemember(identity);viewportRegions.set(identity,entry);}return value;}
+/*list-entry{*/function viewportList(id,key,inputs,compute){const name='viewport-list:'+id,identity=name+'|'+key,old=viewportRegions.get(identity);let current=bindingCache.get(identity);if(old&&current!==old&&inputs.length===old.inputs.length&&inputs.every((value,i)=>cacheEqual(value,old.inputs[i])))bindingCache.set(identity,current=old);const entry=keepAt(name,key,inputs,compute,identity,current);if(entry!==old){viewportRemember(identity);viewportRegions.set(identity,entry);}return entry.value;}/*}else{*/function viewportList(id,key,inputs,compute){const identity='viewport-list:'+id+'|'+key,old=viewportRegions.get(identity);if(old&&bindingCache.get(identity)!==old&&inputs.length===old.inputs.length&&inputs.every((value,i)=>cacheEqual(value,old.inputs[i])))bindingCache.set(identity,old);const value=kept('viewport-list:'+id,key,inputs,compute),entry=bindingCache.get(identity);if(entry!==old){viewportRemember(identity);viewportRegions.set(identity,entry);}return value;}/*}list-entry*/
 
 function viewportFlatten(rows){/*viewport.flatten*/return rows.flatMap(row=>row.group?viewportFlatten(row.children):[row]);}
 function viewportCursor(parent,node){while(node&&node!==parent.end&&!node._viewportEdge&&!node.dataset?.k){/*viewport.foreign*/node=node.nextSibling;}return node===parent.end?null:node;}
