@@ -38,6 +38,12 @@ impl Scope for TestScope {
             .cloned()
             .ok_or(Trap::Malformed { pc })
     }
+    fn item(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
+        self.slots
+            .get(depth as usize)
+            .cloned()
+            .ok_or(Trap::BadScope { pc, depth })
+    }
     fn executable(&self, id: u32) -> Option<Rc<[Step]>> {
         self.derives.get(id as usize).cloned()
     }
@@ -128,6 +134,28 @@ fn fixed_rounds_the_binary_value_and_decimal_places_whole_units() {
             Some(Value::str(expected)),
             "{function:?}({value}, {digits})"
         );
+    }
+}
+
+#[test]
+fn a_row_field_uses_its_owners_item_and_the_linked_steps() {
+    let (plan, _, _) = test_plan();
+    let mut scope = TestScope::new(vec![
+        Value::Unit,
+        Value::Record(vec![Value::Number(7.)].into()),
+    ]);
+    let mut a = Asm::new();
+    a.load_item(0).field(0);
+    let body = lower(&a.finish()).unwrap();
+    let mut read = |steps: Vec<Step>| {
+        scope.derives = vec![steps.into()];
+        exact_core_eval::op::direct_derive(&plan, &mut scope, 0, 0)
+    };
+    assert_eq!(read(body.clone()), Ok(Value::Number(7.)));
+    for i in 0..3 {
+        let mut changed = body.clone();
+        changed[i].run = |_, step| Err(Trap::Malformed { pc: step.pc });
+        assert_eq!(read(changed), Err(Trap::Malformed { pc: body[i].pc }));
     }
 }
 

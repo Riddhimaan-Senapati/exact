@@ -991,6 +991,18 @@ pub mod op {
             f.fuel.deepest = f.fuel.deepest.max(f.depth + 1);
         }
         let body = f.scope.executable(derive).ok_or(Trap::Malformed { pc })?;
+        // Check the actual handlers, since a linked body can replace any step.
+        #[cfg(not(exact_core_product))]
+        if let [load, get, end] = &*body {
+            use core::ptr::fn_addr_eq;
+            if fn_addr_eq(load.run, item as Handler)
+                && fn_addr_eq(get.run, field as Handler)
+                && fn_addr_eq(end.run, finish as Handler)
+            {
+                let value = expressions::read_item(f, load, cut)?;
+                return record_field(&value, get.operand as u16, get.pc);
+            }
+        }
         // A derive starts above the caller's values and suspended callbacks.
         // A trap discards the entire evaluation, including the borrowed storage.
         let mut child = Frame {

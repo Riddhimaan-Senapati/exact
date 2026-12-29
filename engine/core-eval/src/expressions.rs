@@ -20,9 +20,8 @@ pub fn param(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
     Ok(())
 }
 #[inline]
-fn scope_depth(f: &Frame<'_>, s: &Step) -> Result<u16, Trap> {
-    f.cut
-        .checked_add(s.operand as u16)
+fn scope_depth(cut: u16, s: &Step) -> Result<u16, Trap> {
+    cut.checked_add(s.operand as u16)
         .ok_or_else(|| Trap::BadScope {
             pc: s.pc,
             depth: u16::MAX,
@@ -30,21 +29,25 @@ fn scope_depth(f: &Frame<'_>, s: &Step) -> Result<u16, Trap> {
 }
 
 pub fn index(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-    let depth = scope_depth(f, s)?;
+    let depth = scope_depth(f.cut, s)?;
     #[cfg(exact_shared_derives)]
     f.fuel.record(shared::Input::Index(depth));
     f.stack.push(f.scope.index(depth, s.pc)?);
     Ok(())
 }
 pub fn item(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-    let depth = scope_depth(f, s)?;
-    #[cfg(exact_shared_derives)]
-    f.fuel.record(shared::Input::Item(depth));
-    f.stack.push(f.scope.item(depth, s.pc)?);
+    let value = read_item(f, s, f.cut)?;
+    f.stack.push(value);
     Ok(())
 }
+pub(super) fn read_item(f: &mut Frame<'_>, s: &Step, cut: u16) -> Result<Value, Trap> {
+    let depth = scope_depth(cut, s)?;
+    #[cfg(exact_shared_derives)]
+    f.fuel.record(shared::Input::Item(depth));
+    f.scope.item(depth, s.pc)
+}
 pub fn bound(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-    let depth = scope_depth(f, s)?;
+    let depth = scope_depth(f.cut, s)?;
     #[cfg(exact_shared_derives)]
     f.fuel.record(shared::Input::Bound(depth));
     f.stack.push(f.scope.bound(depth, s.pc)?);
