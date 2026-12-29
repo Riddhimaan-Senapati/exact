@@ -170,14 +170,93 @@ pub fn missing_session_helpers(
     module_source: &str,
     required: &[&str],
 ) -> Result<Vec<String>, String> {
-    module(module_source, |semantic| {
-        let mut missing = Vec::new();
-        for (name, _) in semantic.scoping().root_unresolved_references() {
-            if required.contains(&name.as_str()) {
-                missing.push(name.as_str().to_owned());
+    module(module_source, |semantic| missing(semantic, required))
+}
+
+fn missing(semantic: &oxc_semantic::Semantic, required: &[&str]) -> Vec<String> {
+    let mut missing = Vec::new();
+    for (name, _) in semantic.scoping().root_unresolved_references() {
+        if required.contains(&name.as_str()) {
+            missing.push(name.as_str().to_owned());
+        }
+    }
+    missing.sort();
+    missing
+}
+
+/// A row can read the same slots for several properties. Share the array only
+/// within that row evaluation. Leave calls in place: they can register reads.
+pub(crate) fn view_reads(
+    js: &str,
+    required: &[&str],
+    body: &str,
+) -> Result<(Vec<String>, Option<String>), String> {
+    use oxc_ast::ast::Argument;
+    module(js, |semantic| {
+        let reads = missing(semantic, required);
+        // The parser sees spaces in place of literal and style marks.
+        let prefix = "()=>{".len();
+        if !body.starts_with("return ")
+            || js.len() != prefix + body.len() + 1
+            || body.contains("$b")
+            || body.matches("kept(").nth(1).is_none()
+        {
+            return (reads, None);
+        }
+        let mut groups = BTreeMap::<_, Vec<_>>::new();
+        let mut scope = None;
+        for node in semantic.nodes().iter() {
+            if let AstKind::ArrowFunctionExpression(f) = node.kind() {
+                scope = scope.or(f.scope_id.get());
+            }
+            let AstKind::CallExpression(call) = node.kind() else {
+                continue;
+            };
+            if Some(node.scope_id()) != scope || !call.callee.is_specific_id("kept") {
+                continue;
+            }
+            let [Argument::StringLiteral(id), _, Argument::ArrayExpression(array), _] =
+                call.arguments.as_slice()
+            else {
+                continue;
+            };
+            let range = array.span.start as usize - prefix..array.span.end as usize - prefix;
+            let inputs = &body[range.clone()];
+            if id.value.starts_with("binding:")
+                && inputs.len() >= 32
+                && !inputs.contains("...")
+                && !inputs.contains("bindingVersions")
+                && !semantic.nodes().ancestor_kinds(node.id()).any(|a| {
+                    matches!(
+                        a,
+                        AstKind::ConditionalExpression(_) | AstKind::LogicalExpression(_)
+                    )
+                })
+                && inputs
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"[],.?".contains(&c))
+            {
+                groups.entry(inputs).or_default().push(range);
             }
         }
-        missing.sort();
-        missing
+        let mut result = String::new();
+        let mut sites = Vec::new();
+        for (i, (inputs, uses)) in groups.into_iter().filter(|(_, u)| u.len() > 1).enumerate() {
+            let name = format!("$b{i}");
+            result.push_str(&format!("const {name}={inputs};"));
+            sites.extend(uses.into_iter().map(|range| (range, name.clone())));
+        }
+        if sites.is_empty() {
+            return (reads, None);
+        }
+        sites.sort_unstable_by_key(|(range, _)| range.start);
+        let mut at = 0;
+        for (range, name) in sites {
+            result.push_str(&body[at..range.start]);
+            result.push_str(&name);
+            at = range.end;
+        }
+        result.push_str(&body[at..]);
+        (reads, Some(result))
     })
 }

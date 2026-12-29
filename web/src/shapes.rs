@@ -162,17 +162,22 @@ impl ViewFunctions {
         // A route's text and styles can mention a row name. Treating them as
         // reads gives otherwise shared startup functions different signatures.
         let mut used: Vec<_> = env.iter().filter(|n| body.contains(*n)).cloned().collect();
+        let mut shared = None;
         if !used.is_empty() && scope.uses_route_frames(plan) {
             let names: Vec<_> = used.iter().map(String::as_str).collect();
             // Parse plain JavaScript. Keep the marks in the body we intern for literal sharing.
             let mut js = sheet.parseable(&format!("()=>{{{body}}}"));
             if self.literals {
-                js.retain(|c| c != '\0');
+                js = js.replace('\0', " ");
             }
-            let read = crate::chunk_api::missing_session_helpers(&js, &names);
+            let read = crate::chunk_api::view_reads(&js, &names, body);
             debug_assert!(read.is_ok(), "{read:?} in {js}");
-            used = read.unwrap_or(used);
+            if let Ok((names, row)) = read {
+                used = names;
+                shared = row;
+            }
         }
+        let body = shared.as_deref().unwrap_or(body);
         let locals = env
             .iter()
             .enumerate()

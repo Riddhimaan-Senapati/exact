@@ -352,3 +352,42 @@ fn only_local_reads_and_forwarded_mouse_records_project_the_point() {
         assert_eq!(html.contains("exactoffset"), reads, "{body}");
     }
 }
+
+#[test]
+fn a_row_builds_one_input_array_for_properties_reading_the_same_slots() {
+    let compiled = contract::compile(include_str!(
+        "../../apps/web-fixture/navigation-shell/app.contract"
+    ))
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let mut functions = ViewFunctions::default();
+    let props = r#"return [
+        kept("binding:1",k,[s0,s1,s2,s3,s4,s5,s6,s7,s8,items],j1),
+        kept("binding:2",k,[s0,s1,s2,s3,s4,s5,s6,s7,s8,items],j2),
+        kept("binding:3",k,[read(),s1,s2,s3,s4,s5,s6,s7,s8,items],j3),
+        kept("binding:4",k,[read(),s1,s2,s3,s4,s5,s6,s7,s8,items],j4),
+        false&&kept("binding:6",k,[other.value,s1,s2,s3,s4,s5,s6,s7,s8,items],j1),
+        false?kept("binding:7",k,[other.value,s1,s2,s3,s4,s5,s6,s7,s8,items],j2):0,
+        items=>kept("binding:5",k,[s0,s1,s2,s3,s4,s5,s6,s7,s8,items],j5)
+    ]"#;
+    functions.compute(
+        &plan,
+        &crate::expr::Scope::default(),
+        &Default::default(),
+        props,
+    );
+    let js = functions.take();
+    crate::tests::run_js(&format!(
+        r#"
+        let s0=0,s1,s2,s3,s4,s5,s6,s7,s8,j1,j2,j3,j4,j5,calls=0;
+        const kept=(_,k,inputs)=>inputs,read=()=>++calls;
+        {js}
+        const a=j0(null,'a',[1,1]);
+        s0=1;
+        const b=j0(null,'b',[2,2]);
+        if(a[0]!==a[1]||b[0]!==b[1])throw Error("duplicate inputs");
+        if(a[0][0]||b[0][0]!==1||b[0][9]!==2||b[6](3)[9]!==3)throw Error("wrong row");
+        if(calls!==4||a[2][0]!==1||b[3][0]!==4)throw Error("skipped call");
+    "#
+    ));
+}

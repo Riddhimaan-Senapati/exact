@@ -692,19 +692,29 @@ impl Sheet {
         })
     }
 
-    /// `script` with an empty style for each mark, so that it parses before the table is final.
+    /// Keep the byte offsets of expressions around style marks for the view emitter.
     pub(crate) fn parseable(&self, script: &str) -> String {
         if self.mark.is_empty() {
             return script.to_owned();
         }
-        let parts = script.split(&self.mark).enumerate();
-        parts
-            .map(|(i, part)| match part.as_bytes().first() {
-                _ if i % 2 == 0 => part,
-                Some(b'Q') => "style:''+",
-                _ => "style:''",
-            })
-            .collect()
+        let mut js = String::with_capacity(script.len());
+        for (i, part) in script.split(&self.mark).enumerate() {
+            if i % 2 == 0 {
+                js.push_str(part);
+            } else {
+                let replacement = if part.starts_with('Q') {
+                    "s:''+"
+                } else {
+                    "s:''"
+                };
+                js.push_str(replacement);
+                js.extend(std::iter::repeat_n(
+                    ' ',
+                    part.len() + 2 * self.mark.len() - replacement.len(),
+                ));
+            }
+        }
+        js
     }
 
     pub(crate) fn snapshot_uses(&self) -> Vec<usize> {
