@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{Item, Run};
 use alloc::borrow::Cow;
-use alloc::{rc::Rc, string::String, vec::Vec};
+use alloc::{string::String, vec::Vec};
 use exact_core::keyed::instances::{Context, Instances, LocalWrites};
 use exact_core::keyed::schedule::{Group, Site, MAX_KEYED_DEPTH};
 use exact_core::keyed::tree::{Leaves, Node, Refreshed, REFRESHES};
@@ -121,15 +121,6 @@ struct Walk<'a, G> {
     /// How many rows a list of the root has at least when the hook keeps it. The root keeps
     /// each such list ([`Sole::roots`]).
     least: Option<usize>,
-    /// The list that fills the part being rendered, while only conditions enclose it.
-    list: Option<List>,
-}
-
-#[derive(Default)]
-struct List {
-    /// The list as the part's last render left it.
-    prior: Option<Rc<Leaves<Value>>>,
-    next: Option<(Leaves<Value>, Option<Refreshed<Value>>)>,
 }
 
 /// A whole render, as [`Forest::render`], through `gate`.
@@ -157,7 +148,6 @@ pub fn render<G: Gate>(
         row_region: None,
         holder: least.map(|_| 0),
         least,
-        list: None,
     };
     walk.append(
         (forest.tree.root, Cow::Borrowed("")),
@@ -200,7 +190,6 @@ pub fn occurrence<G: Gate>(
         row_region,
         holder: None,
         least: None,
-        list: None,
     };
     let earlier = scope.reads().map(core::mem::take);
     let mut frame = Item {
@@ -431,7 +420,7 @@ impl<G: Gate> Walk<'_, G> {
     #[allow(clippy::too_many_arguments)]
     fn keep(
         &mut self,
-        (region, path, sole): (u32, String, bool),
+        (region, path, sole, split): (u32, String, bool, bool),
         scope: &mut dyn Scope,
         context: &Context<Value>,
         rows: &mut Vec<Node<Value>>,
@@ -443,7 +432,7 @@ impl<G: Gate> Walk<'_, G> {
         let (holder, least) = (self.holder, self.least);
         let each = run.hook.as_deref().is_some_and(Sole::keeps_each);
         self.holder = holder.filter(|_| each || least.is_some());
-        let refreshes = least.is_some() && self.refreshes(region, run);
+        let refreshes = split && least.is_some() && self.refreshes(region, run);
         let keep = run.hook.as_deref_mut().filter(|keep| {
             holder.is_some()
                 && !refreshes
@@ -499,10 +488,6 @@ impl<G: Gate> Walk<'_, G> {
         if let (Group::Arm(_), Some((parts, _))) = (at, parts) {
             parts.enter_arm(&prefix);
         }
-        let enclosing = match at {
-            Group::Node(_) if REFRESHES => self.list.take(),
-            _ => None,
-        };
         for (position, &packed) in children.iter().enumerate() {
             // Only the final sibling can extend the arm address in place.
             let mut path = match &mut prefix {
@@ -529,15 +514,20 @@ impl<G: Gate> Walk<'_, G> {
                 if run.reuse(scope, position, &path, rows.len(), false, stands) {
                     continue;
                 }
-                self.enter(scope, position);
             }
             if let Some(region) = list {
                 let sole = children.len() == 1 && matches!(at, Group::Node(_));
-                match self.keep((region, path, sole), scope, context, rows, run, slots)? {
+                match self.keep(
+                    (region, path, sole, split),
+                    scope,
+                    context,
+                    rows,
+                    run,
+                    slots,
+                )? {
                     Some(unkept) => (path, subject) = unkept,
                     None => {
                         if among {
-                            self.list = None;
                             run.finish(scope, position, rows.len(), false);
                         }
                         continue;
@@ -548,13 +538,13 @@ impl<G: Gate> Walk<'_, G> {
                 if run.reuse(scope, position, &path, rows.len(), false, stands) {
                     continue;
                 }
-                self.enter(scope, position);
             }
             // Only a condition's contents stand among the node's own children.
             let holder = self.holder;
             if !condition {
                 self.holder = None;
             }
+            let mut held = None;
             match site {
                 Site::Node(id) => self.emit_node(id, path, scope, context, rows, run, slots)?,
                 Site::Branch(i) => forest
@@ -563,12 +553,15 @@ impl<G: Gate> Walk<'_, G> {
                         let start = (run.budget.0, rows.len());
                         let mut list = subject.take();
                         let mut leaves = None;
-                        if self.leaves(i, run) {
+                        if split && self.leaves(i, run) {
                             let items = match list.take() {
                                 Some(items) => items,
                                 None => region.subject(p, scope, &mut run.scratch)?,
                             };
-                            if self.refresh(i, &region, &path, &items, scope, context, run)? {
+                            held = self.refresh(
+                                position, i, &region, &path, &items, scope, context, run,
+                            )?;
+                            if held.is_some() {
                                 return Ok(());
                             }
                             run.budget.0 = start.0;
@@ -655,7 +648,7 @@ impl<G: Gate> Walk<'_, G> {
                         )?;
                         if let Some(items) = leaves {
                             let spent = run.budget.0 - start.0;
-                            self.hold(i, &path, items, spent, &rows[start.1..]);
+                            held = self.hold(i, &path, items, spent, &rows[start.1..]);
                         }
                         Ok(())
                     })
@@ -714,15 +707,11 @@ impl<G: Gate> Walk<'_, G> {
             }
             if split {
                 run.finish(scope, position, rows.len(), false);
-                let held = self.list.take().filter(|_| REFRESHES);
-                if let Some((leaves, refreshed)) = held.and_then(|l| l.next) {
+                if let Some((leaves, refreshed)) = held {
                     let (parts, _) = scope.siblings().unwrap();
                     parts.hold(position, leaves, refreshed);
                 }
             }
-        }
-        if enclosing.is_some() {
-            self.list = enclosing;
         }
         Ok(())
     }

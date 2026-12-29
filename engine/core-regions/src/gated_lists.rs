@@ -74,15 +74,10 @@ fn translate(field: Field) -> Option<bool> {
     (part || is(StyleId::Translate)).then_some(!part)
 }
 
-impl<G: Gate> Walk<'_, G> {
-    /// Start the part at `position`, which a list can fill.
-    pub(super) fn enter(&mut self, scope: &mut dyn Scope, position: usize) {
-        if REFRESHES {
-            let prior = scope.siblings().and_then(|(p, _)| p.leaves(position));
-            self.list = Some(List { prior, next: None });
-        }
-    }
+/// The list a site will keep, with any field updates for its standing rows.
+type Held = (Leaves<Value>, Option<Refreshed<Value>>);
 
+impl<G: Gate> Walk<'_, G> {
     /// Whether a refresh can update the rows of one of the root's lists in place. The hook
     /// that keeps rows would render each again.
     pub(super) fn refreshes(&self, region: u32, run: &Run<'_, '_>) -> bool {
@@ -92,19 +87,19 @@ impl<G: Gate> Walk<'_, G> {
     /// Whether a list of plain leaves fills the part being rendered.
     pub(super) fn leaves(&self, region: u32, run: &Run<'_, '_>) -> bool {
         REFRESHES
-            && self.list.is_some()
             && (run.hook.is_none() || self.least.is_some())
             && self.gate.reuse_fields()
             && self.forest.plain_leaves(&self.p.regions[region as usize])
     }
 
     /// Evaluate the rows' bound fields if `items` keep the keys of the last render. A
-    /// `false` leaves the ordinary render to report a refusal or an exceeded budget. A
+    /// `None` leaves the ordinary render to report a refusal or an exceeded budget. A
     /// `translate` of two pixel lengths stays a record of them, and charges the most bytes
     /// its text could take.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn refresh(
-        &mut self,
+        &self,
+        position: usize,
         region: u32,
         exec: &Region,
         path: &str,
@@ -112,18 +107,16 @@ impl<G: Gate> Walk<'_, G> {
         scope: &mut dyn Scope,
         context: &Context<Value>,
         run: &mut Run<'_, '_>,
-    ) -> Result<bool, Trap> {
-        let Some(state) = &mut self.list else {
-            return Ok(false);
-        };
-        let Some(prior) = state.prior.take().filter(|l| &*l.path == path) else {
-            return Ok(false);
+    ) -> Result<Option<Held>, Trap> {
+        let prior = scope.siblings().and_then(|(p, _)| p.leaves(position));
+        let Some(prior) = prior.filter(|l| &*l.path == path) else {
+            return Ok(None);
         };
         let (Value::List(old), Value::List(items)) = (&prior.items, list) else {
-            return Ok(false);
+            return Ok(None);
         };
         let Some(field) = exec.key.as_ref().and_then(|k| k.direct_item0()) else {
-            return Ok(false);
+            return Ok(None);
         };
         let key_stands = |old: &Value, new: &Value| match field {
             Some(at) => match (record_field(old, at, 3), record_field(new, at, 3)) {
@@ -134,10 +127,10 @@ impl<G: Gate> Walk<'_, G> {
         };
         if old.len() != items.len() || !old.iter().zip(items.iter()).all(|(a, b)| key_stands(a, b))
         {
-            return Ok(false);
+            return Ok(None);
         }
         let Some(fields) = bound(self.forest, self.p, region)? else {
-            return Ok(false);
+            return Ok(None);
         };
         let remaining = exact_plan::strings::MAX_STRING - run.budget.0;
         let mut bytes = prior.fixed;
@@ -175,7 +168,7 @@ impl<G: Gate> Walk<'_, G> {
                 values.push(value);
             }
             if bytes > remaining {
-                return Ok(false);
+                return Ok(None);
             }
         }
         run.budget.0 += bytes;
@@ -185,26 +178,25 @@ impl<G: Gate> Walk<'_, G> {
             fixed: prior.fixed,
         };
         let fields = fields.iter().map(|f| (f.at, f.field)).collect();
-        state.next = Some((leaves, Some(Refreshed::new(fields, values))));
-        Ok(true)
+        Ok(Some((leaves, Some(Refreshed::new(fields, values)))))
     }
 
     /// Keep a list that was rendered whole, so that the next turn can refresh it.
     pub(super) fn hold(
-        &mut self,
+        &self,
         region: u32,
         path: &str,
         list: Value,
         spent: usize,
         rows: &[Node<Value>],
-    ) {
-        let Value::List(items) = &list else { return };
-        let Ok(Some(fields)) = bound(self.forest, self.p, region) else {
-            return;
+    ) -> Option<Held> {
+        let Value::List(items) = &list else {
+            return None;
         };
-        let (Some(state), true) = (&mut self.list, items.len() == rows.len()) else {
-            return;
-        };
+        if items.len() != rows.len() {
+            return None;
+        }
+        let fields = bound(self.forest, self.p, region).ok()??;
         let charged = |row: &Node<Value>| -> usize {
             let own = fields.iter().filter(|f| !f.again);
             own.filter_map(|f| Some(row.fields.get(f.at)?.1.as_ref()?.text_len()))
@@ -215,6 +207,6 @@ impl<G: Gate> Walk<'_, G> {
             fixed: spent - rows.iter().map(charged).sum::<usize>(),
             items: list,
         };
-        state.next = Some((leaves, None));
+        Some((leaves, None))
     }
 }
