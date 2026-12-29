@@ -216,6 +216,10 @@ fn declared_split_regression_publication() {
             .replace("  action close:", "  action other:\n    nav = push(nav, \"/other\")\n  action close:")
             .replace("          button \"Back\"", "          button \"Other\" press=other\n          button \"Back\"")
             .replace("button `${count}`", "button `${splitCollapsed(nav, \"one\")}`"),
+        "split-scroll" => CONTRACT
+            .replace("tab home \"/\"", "home \"/\" split width=240 minWidth=600")
+            .replace(" navigationSplit=280", "")
+            .replace("first \"/first\" render=build\n    second", "first \"/first\" split width=240 minWidth=900 render=build:\n      second"),
         "split-widths" => include_str!("split-widths.contract").to_owned(),
         "split-live" => include_str!("split-live.contract").to_owned(),
         "split-live-bounded" => include_str!("split-live.contract")

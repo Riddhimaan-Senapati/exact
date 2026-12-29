@@ -486,6 +486,20 @@ export function declaredSplitTests({ test, afterAll }) {
     assert.deepEqual(errors, []);
   });
 
+  regressionTest('split-scroll', 1024, 'keeps both lists in place on a detail push', async (page, url, errors) => {
+    await page.goto(new URL('/first', url).href);
+    const lists = page.locator('[data-testid=list-scroll], [data-testid=detail-scroll]');
+    assert.deepEqual(await lists.evaluateAll(nodes => nodes.map((node, i) => {
+      node.scrollTop = 80 * (i + 1);
+      return node.scrollTop;
+    })), [80, 160]);
+    await page.getByTestId('more').click();
+    await frames(page);
+    assert.equal(new URL(page.url()).pathname, '/second');
+    assert.deepEqual(await lists.evaluateAll(nodes => nodes.map(node => node.scrollTop)), [80, 160, 0]);
+    assert.deepEqual(errors, []);
+  });
+
   regressionTest('split-widths', 900, 'reads splitCollapsed for independent split routes', async (page, url, errors, engine) => {
     const layout = page.getByTestId('layout');
     await page.goto(new URL('/book?cold', url).href);
