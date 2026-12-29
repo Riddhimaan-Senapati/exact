@@ -990,6 +990,27 @@ pub mod op {
             f.fuel.deepest = f.fuel.deepest.max(f.depth + 1);
         }
         let body = f.scope.executable(derive).ok_or(Trap::Malformed { pc })?;
+        // A forwarding body has no stack or locals of its own. Check the
+        // steps the scope supplied, which may replace the plan's body.
+        if let [load, end] = &*body {
+            const SHARED: bool = cfg!(exact_shared_derives);
+            let handler = if SHARED {
+                load_shared_derive
+            } else {
+                load_derive
+            };
+            if core::ptr::fn_addr_eq(load.run, handler as Handler)
+                && core::ptr::fn_addr_eq(end.run, finish as Handler)
+            {
+                let target = f.index(load, f.plan.derives.len())?;
+                let outer = core::mem::replace(&mut f.cut, cut);
+                f.depth += 1;
+                let result = derive_value::<SHARED>(f, target, load.pc);
+                f.depth -= 1;
+                f.cut = outer;
+                return result;
+            }
+        }
         // A derive starts above the caller's values and suspended callbacks.
         // A trap discards the entire evaluation, including the borrowed storage.
         let mut child = Frame {

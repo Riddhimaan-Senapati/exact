@@ -132,6 +132,36 @@ fn fixed_rounds_the_binary_value_and_decimal_places_whole_units() {
 }
 
 #[test]
+fn forwarding_derives_keep_their_depth_and_scope() {
+    let (plan, slot, _) = test_plan();
+    let forward = |id| {
+        let mut a = Asm::new();
+        a.load_derive(exact_plan::DerivesId(id));
+        lower(&a.finish()).unwrap()
+    };
+    let mut value = Asm::new();
+    value.load_slot(slot);
+    let mut scope = TestScope::new(vec![Value::Number(7.)]);
+    scope.derives = vec![lower(&value.finish()).unwrap().into(), forward(0).into()];
+    let read = forward(1);
+    let limit = exact_core_eval::MAX_CALL_DEPTH;
+    assert_eq!(
+        exact_core_eval::run_at_depth(&read, &plan, &mut scope, limit - 2),
+        Ok(Value::Number(7.))
+    );
+    assert_eq!(
+        exact_core_eval::run_at_depth(&read, &plan, &mut scope, limit - 1),
+        Err(Trap::CallDepth { pc: 0 })
+    );
+    // A root derive cannot see its caller's arm.
+    scope.derives.push(read.into());
+    assert_eq!(
+        run(&forward(2), &plan, &mut scope),
+        Err(Trap::BadScope { pc: 0, depth: 0 })
+    );
+}
+
+#[test]
 fn growing_stacks_isolate_derives_and_callbacks() {
     let (plan, s0, _) = test_plan();
     let mut a = Asm::new();
