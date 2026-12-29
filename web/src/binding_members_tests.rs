@@ -28,8 +28,10 @@ fn flat_scopes_cancel_repeated_reads_and_release_the_last_owner() {
         "../../apps/web-fixture/navigation-shell/app.contract"
     ))
     .unwrap();
-    let plan = Plan::new(&compiled);
+    let mut plan = Plan::new(&compiled);
     plan.facts.flat_view.set(true);
+    assert!(!scope_runtime(&plan, "", None).contains("keys.length<"));
+    plan.facts.route_options.client_shell = true;
     let runtime = scope_runtime(&plan, "", None);
     let checks = r#"
 const a='n1|[[1,2]]',b='n2|[[1,20]]',bindingCache=new Map([[a,1],[b,1]]);

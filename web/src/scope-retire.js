@@ -14,7 +14,7 @@ if(b)for(const k of b)if(!a?.has(k))m.set(k,(m.get(k)||0)+1);
 function walk(a,b){
 if(a===b)return;
 /*locals{*/diff(a?.locals,b?.locals,locals);
-/*}else{*//*}locals*//*flat{*/let x=a?.entries,y=b?.entries;
+/*}else{*//*}locals*//*ordered{*/let x=a?.entries,y=b?.entries;
 if(!x?.length&&!y?.length)diff(x,y,entries);
 else{
   if(x?.size)x=[...x];
@@ -27,7 +27,7 @@ else{
     if(to)entries.set(to,(entries.get(to)||0)+1);
   }
 }
-/*}else{*/diff(a?.entries,b?.entries,entries);/*}flat*/
+/*}else{*/diff(a?.entries,b?.entries,entries);/*}ordered*/
 if(a?.children)for(const [id,s]of a.children)walk(s,b?.children?.get(id));
 if(b?.children)for(const [id,s]of b.children)if(!a?.children?.has(id))walk(null,s);
 }
