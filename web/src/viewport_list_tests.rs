@@ -8,9 +8,9 @@ fn contained_plan() -> exact_plan::Plan {
     .unwrap();
     contract::compile(&source).unwrap()
 }
-#[test]
-fn seeded_list_hooks_refuse_missing_or_duplicate_anchors() {
-    let compiled = contract::compile(
+
+fn nested_plan() -> exact_plan::Plan {
+    contract::compile(
         r#"type Window = { width: number }
 component App:
   resource vp = exactViewport() as shape Window
@@ -22,7 +22,12 @@ component App:
       text `${vp.width}`
 "#,
     )
-    .unwrap();
+    .unwrap()
+}
+
+#[test]
+fn seeded_list_hooks_refuse_missing_or_duplicate_anchors() {
+    let compiled = nested_plan();
     let plan = Plan::new(&compiled);
     for stable_focus in [false, true] {
         let hooks = crate::control_emission::RowHooks {
@@ -358,4 +363,50 @@ fn seeded_publication_hooks_require_every_anchor() {
             crate::resource::sources::wire(&plan, s, &Default::default(), false, false)
         });
     }
+}
+
+#[test]
+fn equal_lists_are_shared_only_while_their_rows_are_read() {
+    let compiled = nested_plan();
+    let plan = Plan::new(&compiled);
+    plan.facts.flat_view.set(true);
+    let hooks = crate::control_emission::RowHooks::plain();
+    let rows = hooks.runtime("", "", "").unwrap();
+    let source = crate::bindings::dom(&rows, false, "", false, hooks.placement()).unwrap();
+    let view = dom(&plan, source, "").unwrap();
+    let cache = crate::bindings::cache_runtime(&plan, false, false, false, false);
+    let check = r#"
+const a=Array(128).fill(0),b=a.slice(),other=a.slice();
+other[127]=-0;
+let reads=0;
+Object.defineProperty(b,0,{get(){reads++;return 0}});
+function same(){
+  if(!shapeSameInputs(a,b)||shapeSameInputs(a,other))throw Error('wrong list');
+}
+viewportList(1,'',[],()=>{
+  same();
+  try{viewportList(2,'',[],()=>{same();throw 1})}catch(e){if(e!==1)throw e}
+  same();
+});
+if(reads!==2)throw Error('rescanned siblings '+reads);
+same();
+if(reads!==3)throw Error('kept after return');
+"#;
+    check_edits(
+        &[crate::bindings::EQUALITY, &cache, &view, check].concat(),
+        str::to_owned,
+        &[
+            (
+                "rescanned siblings",
+                "viewportPair.b=b",
+                "viewportPair.b=null",
+            ),
+            ("wrong list", "&&viewportPair.b===b", ""),
+            (
+                "kept after return",
+                "viewportPair=outer",
+                "if(outer)viewportPair=outer",
+            ),
+        ],
+    );
 }
