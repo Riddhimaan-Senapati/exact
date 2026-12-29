@@ -52,6 +52,7 @@ fn an_answer_that_can_come_again_keeps_the_records_it_repeats() {
         "source load(kind: string) -> Row[]:\n  url \"https://rows.example/rows/{kind}\"\n";
     let graphql = "source load(kind: string) -> Row[]:\n  url \"https://rows.example/graphql\"\n  graphql \"query($kind: String!) { rows(kind: $kind) { name } }\"\n  pointer \"/data/rows\"\n";
     let own = "export const load = (kind: string) => [{name: kind}]";
+    let stream = "export function implementation(){return {load:()=>new ReadableStream()}}";
     let list = "resource rows = load(\"all\") as shape Row[]";
     let by_query = "resource rows = load(query) as shape Row[]";
     let pages = "resource pages = load(cursor ?? \"all\")\n    pages cursor: string\n    next page => page.length == 0 ? none : some(page.length.toString())\n    limit 3\n    as shape Row[]\n  derive rows = pages.flat()";
@@ -128,6 +129,7 @@ fn an_answer_that_can_come_again_keeps_the_records_it_repeats() {
         ),
         ("", own, list, refresh, "cur.value,cur.decode(val)"),
         ("", own, list, none, ""),
+        ("", stream, list, none, "cur.value,cur.decode(val)"),
     ] {
         let (_dir, request) = crate::regressions_tests::fixture(&format!(
             r#"type Row = {{ name: string }}
@@ -149,7 +151,16 @@ component App:
         text row.name
 "#
         ));
-        if !module.is_empty() {
+        if module == stream {
+            std::fs::write(
+                request.app.join("app.json"),
+                r#"{"app":{"id":"example.stock","name":"Stock"},"modules":["app-sources"]}"#,
+            )
+            .unwrap();
+            let modules = request.app.join("modules/web");
+            std::fs::create_dir_all(&modules).unwrap();
+            std::fs::write(modules.join("index.mjs"), module).unwrap();
+        } else if !module.is_empty() {
             std::fs::write(request.app.join("app.ts"), module).unwrap();
         }
         let site = crate::prepare(&request).unwrap();

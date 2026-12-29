@@ -29,6 +29,9 @@ pub(crate) fn repeats(plan: &Plan, reads: impl Fn(&ResourcesRow) -> bool) -> boo
             && plan.pagination(ResourcesId(id)).is_none()
             && (refreshed.contains(&id)
                 || resource.keep
+                // A module can stream more answers even when its inputs are constant.
+                || plan.facts.app_module.has_owned_sources()
+                    && crate::resource::sources::app_reply(plan, resource).is_some()
                 || crate::active::resource_inputs(plan, resource).any(|input| {
                     !is_literal(plan, plan.code(input))
                         && crate::bindings::fixed_value(plan, input).is_none()
