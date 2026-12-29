@@ -359,6 +359,27 @@ pub(super) fn concealed(widget: &Widget) -> bool {
     around.any(|w| !w.can_focus())
 }
 
+/// Whether this box can stay for what it holds while it is hidden itself.
+pub(super) fn hollows(widget: &Widget) -> bool {
+    widget.is::<Group>()
+}
+
+/// Take the pointer, the focus and the name from a box and leave them to what it holds.
+pub(super) fn hollow(widget: &Widget, on: bool, name: &str, focusable: bool) {
+    if let Some(group) = widget.downcast_ref::<Group>() {
+        group.imp().hollow.set(on);
+    }
+    if focusable {
+        if on && widget.is_focus() {
+            if let Some(root) = widget.root() {
+                root.set_focus(None::<&Widget>);
+            }
+        }
+        widget.set_focusable(!on);
+    }
+    content::set_name(widget.upcast_ref(), name);
+}
+
 fn label(halign: gtk4::Align) -> Label {
     Label::builder()
         .halign(halign)
@@ -426,6 +447,8 @@ struct GroupData {
     #[cfg(feature = "glass-trial")]
     surface: Cell<glass::Surface>,
     passive: Cell<bool>,
+    /// Its `visibility` hides it, and something in it still shows.
+    hollow: Cell<bool>,
     single: Cell<bool>,
     // A previous frame may have installed a controller that stays attached.
     bound: Cell<bool>,
@@ -449,13 +472,13 @@ unsafe impl IsSubclassable<lined::FadingRowData> for Group {}
 impl WidgetImpl for GroupData {
     #[cfg(feature = "glass-trial")]
     fn snapshot(&self, frame: &gtk4::Snapshot) {
-        if glass::snapshot(&self.obj(), frame).is_none() {
+        if self.hollow.get() || glass::snapshot(&self.obj(), frame).is_none() {
             self.parent_snapshot(frame);
         }
     }
 
     fn contains(&self, x: f64, y: f64) -> bool {
-        !self.passive.get() && self.parent_contains(x, y)
+        !self.passive.get() && !self.hollow.get() && self.parent_contains(x, y)
     }
 }
 

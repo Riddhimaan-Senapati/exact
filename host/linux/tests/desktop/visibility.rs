@@ -451,7 +451,7 @@ fn seeded_hidden_field_leaves_autofocus_to_the_next_one() {
 #[cfg(feature = "commands")]
 #[gtk4::test]
 #[ignore = "requires a GTK display"]
-fn seeded_button_that_keyframes_hide_gives_up_its_shortcut() {
+fn seeded_button_that_keyframes_hide_leaves_its_shortcut_to_the_next() {
     let source = r##"keyframes away:
   from visibility="visible"
   to visibility="hidden"
@@ -464,9 +464,10 @@ component App:
     column width=400 height=300:
       column testId="panel" animation="away 1s linear forwards":
         button "Save" testId="save" press=save aria-keyshortcuts="Control+S" height=40
+      button "Copy" testId="copy" press=save aria-keyshortcuts="Control+S" height=40
 "##;
     let host = boot(source);
-    let [panel, save] = ["panel", "save"].map(|id| target(&host, id));
+    let [panel, save, copy] = ["panel", "save", "copy"].map(|id| target(&host, id));
     let policy = || commands::Policy::read(&contract::compile(source).unwrap());
     let options = Options {
         commands: Some(policy()),
@@ -505,7 +506,7 @@ component App:
     assert_eq!(strike(), Some(save.node));
     stage.at(11.);
     assert!(!stage.widget().is_mapped());
-    assert_eq!(strike(), None);
+    assert_eq!(strike(), Some(copy.node));
 }
 
 #[gtk4::test]
@@ -533,4 +534,252 @@ fn seeded_dialog_gives_its_focus_past_a_hidden_control() {
     let mut widgets = stage.state.widgets.iter();
     let (_, shown) = widgets.find(|(target, _)| target.node == close).unwrap();
     assert_eq!(focus.as_ref(), Some(&shown.widget));
+}
+
+/// A panel that hides with one button in it that stays, and one that leaves later.
+const NEST: &str = r##"component App:
+  state open = true
+  action toggle:
+    open = !open
+  view:
+    column width=400 height=300:
+      button "Toggle" testId="go" press=toggle height=40
+      column testId="panel" role="group" aria-label="Panel" width=300 height=200 background-color="#ff0000" visibility=(open ? "visible" : "hidden"):
+        button "Plain" testId="plain" press=toggle width=100 height=40
+        row testId="middle" background-color="#0000ff" height=40 gap=0:
+          button "Stays" testId="stays" press=toggle visibility="visible" width=100 height=40
+          text "Beside" testId="beside" width=100 height=40
+        button "Slow" testId="slow" press=toggle width=100 height=40 transition="visibility 0s 300ms"
+"##;
+
+/// The window of a source, with what each named element shows at the moment.
+struct Nest(Stage, HashMap<&'static str, Target>);
+
+impl Nest {
+    fn open(source: &str, ids: &[&'static str], presses: usize) -> Self {
+        let host = boot(source);
+        let targets: HashMap<_, _> = ids.iter().map(|&id| (id, target(&host, id))).collect();
+        let go = targets["go"];
+        let turns = (1..).flat_map(|n| [Action::Presented(n), Action::Press(go)]);
+        let actions = turns.take(presses * 2).chain([Action::End]);
+        let catalogue = vector::tests::catalogue(&contract::compile(source).unwrap());
+        let frames = worker_frames(Options::default(), actions, |channels| {
+            drive::<true, _>(
+                host,
+                Interactions::default(),
+                catalogue,
+                api::Images::default(),
+                16.,
+                Instant::now(),
+                channels,
+                #[cfg(feature = "signed-live")]
+                None,
+            )
+        });
+        let frames = frames.unwrap();
+        assert_eq!(frames.len(), presses + 1);
+        Self(Stage::show(frames, go, true), targets)
+    }
+
+    fn widget(&self, id: &str) -> Widget {
+        self.0.state.widgets[&self.1[id]].widget.clone()
+    }
+
+    /// What a press in the middle of an element reaches.
+    fn pressed(&self, id: &str) -> Option<Widget> {
+        let (widget, page) = (self.widget(id), &self.0.state.fixed);
+        let middle = Point::new(widget.width() as f32 / 2., widget.height() as f32 / 2.);
+        let at = widget.compute_point(page, &middle).unwrap();
+        page.pick(at.x().into(), at.y().into(), PickFlags::DEFAULT)
+    }
+
+    /// Each element is drawn, takes a press and is read, or none of the three.
+    #[track_caller]
+    fn expect(&self, shown: &[&str], hidden: &[&str]) {
+        for (ids, shows) in [(shown, true), (hidden, false)] {
+            for &id in ids {
+                let widget = self.widget(id);
+                let hit = self.pressed(id);
+                let hit = hit.is_some_and(|w| w == widget || w.is_ancestor(&widget));
+                let mut around = std::iter::successors(Some(widget.clone()), |w| w.parent());
+                let read = !around.any(|w| hidden_from_assistive_technology(&native::spoken(&w)));
+                let seen = [widget.is_mapped(), hit, read];
+                assert_eq!(seen, [shows; 3], "{id}: drawn, pressed, read");
+                if widget.is::<gtk4::Button>() {
+                    assert_eq!(widget.grab_focus(), shows, "{id}: focused");
+                }
+            }
+        }
+    }
+
+    /// Whether a box draws its own fill and has its own name.
+    #[allow(deprecated)]
+    fn own(&self, id: &str) -> [bool; 2] {
+        let w = self.widget(id);
+        let snapshot = gtk4::Snapshot::new();
+        let (wide, high) = (w.width().into(), w.height().into());
+        snapshot.render_background(&w.style_context(), 0., 0., wide, high);
+        let named = !super::semantics::label_matches(&w, c"");
+        [snapshot.to_node().is_some(), named]
+    }
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_visible_element_stays_when_the_box_around_it_hides() {
+    let ids = ["go", "panel", "plain", "middle", "stays", "beside", "slow"];
+    let mut nest = Nest::open(NEST, &ids, 3);
+    nest.expect(&["panel", "plain", "stays", "beside", "slow"], &[]);
+    assert_eq!(nest.own("panel"), [true, true]);
+    assert!(nest.widget("stays").grab_focus());
+    for turn in 0..2 {
+        nest.0.next();
+        nest.0.wait();
+        assert!(nest.widget("stays").has_focus(), "{turn}");
+        nest.0.at(10. + f64::from(turn));
+        nest.0.at(10.5 + f64::from(turn));
+        if turn == 0 {
+            nest.expect(&["stays"], &["plain", "beside", "slow"]);
+            // The boxes around it keep its place and show nothing themselves.
+            assert_eq!([nest.own("panel"), nest.own("middle")], [[false; 2]; 2]);
+            let page = nest.0.state.fixed.clone();
+            for id in ["plain", "beside", "slow"] {
+                let hit = nest.pressed(id);
+                assert!(hit.is_none_or(|w| !w.is_ancestor(&page)), "{id}");
+            }
+            assert!(nest.widget("stays").grab_focus());
+        }
+    }
+    nest.expect(&["panel", "plain", "stays", "beside", "slow"], &[]);
+    assert_eq!(nest.own("panel"), [true, true]);
+    assert!(nest.own("middle")[0]);
+}
+
+/// A browser starts the transition of the child when its parent hides.
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_child_hides_after_its_own_delay() {
+    for (delay, hides) in [("", 0.), (" transition=\"visibility 0s 200ms\"", 0.2)] {
+        let source = NEST.replace(
+            "background-color=\"#ff0000\"",
+            &format!("background-color=\"#ff0000\"{delay}"),
+        );
+        let mut nest = Nest::open(&source, &["go", "plain", "stays", "slow"], 2);
+        nest.0.next();
+        nest.0.wait();
+        nest.0.at(10.);
+        if hides > 0. {
+            nest.0.at(10.199);
+            nest.expect(&["plain", "slow", "stays"], &[]);
+        }
+        nest.0.at(10. + hides);
+        nest.expect(&["slow", "stays"], &["plain"]);
+        nest.0.at(10.299 + hides);
+        nest.expect(&["slow", "stays"], &["plain"]);
+        nest.0.at(10.301 + hides);
+        nest.expect(&["stays"], &["plain", "slow"]);
+        assert_eq!(nest.0.player.step(11.), None);
+    }
+}
+
+/// A button goes with all of its content, also with a child whose transition is longer.
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_hidden_scroller_takes_its_slow_child_along() {
+    let source = NEST.replace(
+        "column testId=\"panel\" role=\"group\"",
+        "scroll testId=\"panel\" role=\"group\"",
+    );
+    let source = source.replace(" visibility=\"visible\"", "");
+    let mut nest = Nest::open(&source, &["go", "panel", "plain", "slow"], 2);
+    nest.0.next();
+    nest.0.wait();
+    nest.0.at(10.);
+    nest.expect(&[], &["panel", "plain", "slow"]);
+    nest.0.next();
+    nest.0.wait();
+    nest.0.at(20.);
+    nest.expect(&["plain", "slow"], &[]);
+}
+
+/// The window puts a fixed box elsewhere. It still inherits from the element around it.
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_fixed_box_hides_with_the_element_around_it() {
+    let source = r##"component App:
+  state open = true
+  action toggle:
+    open = !open
+  view:
+    column width=400 height=300:
+      button "Toggle" testId="go" press=toggle height=40
+      column testId="panel" width=100 height=40 visibility=(open ? "visible" : "hidden"):
+        button "Pinned" testId="pinned" press=toggle position="fixed" top=200 left=200 width=100 height=40
+"##;
+    let mut nest = Nest::open(source, &["go", "pinned"], 2);
+    nest.expect(&["pinned"], &[]);
+    nest.0.next();
+    nest.0.wait();
+    nest.expect(&[], &["pinned"]);
+    nest.0.next();
+    nest.0.wait();
+    nest.expect(&["pinned"], &[]);
+}
+
+/// The window moves these elements itself, and their `visibility` hides them all the same.
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_element_that_the_window_moves_hides() {
+    let kinds = [
+        r#"
+      scroll height=100 width=200:
+        button "Top" testId="it" press=toggle position="sticky" top=0 width=200 height=40 LOOK
+        text "Tall" height=300
+"#,
+        r##"
+      list id="rows" virtualized=true reorderdrop=move height=100 width=200 estimated-item-height=44:
+        for n in rows key=n:
+          row testId="it" height=44 background-color="#00ff00" LOOK:
+            box reorderFor="rows" width=44 height=44 touch-action="none" aria-label="Move"
+            text n
+"##,
+        r##"
+      svg testId="it" aria-label="Square" width=40 height=40 viewBox="0 0 20 20" LOOK:
+        rect width=20 height=20 fill="#ff0000"
+"##,
+        r##"
+      column testId="it" width=200 height=60 background-color="#00ff00" gesture="swipe(both, knee=40)" swipeleft=act swiperight=act LOOK:
+        text "Swipe"
+"##,
+    ];
+    for view in kinds {
+        let source = format!(
+            r#"component App:
+  state open = true
+  state rows = ["a"]
+  action toggle:
+    open = !open
+  action act:
+    open = true
+  action move(key: string, before: string?):
+    open = true
+  view:
+    column width=400 height=300:
+      button "Toggle" testId="go" press=toggle height=40
+{}"#,
+            &view[1..].replace("LOOK", "visibility=(open ? \"visible\" : \"hidden\")")
+        );
+        let root = tempfile::tempdir().unwrap();
+        api::describe(root.path(), &contract::compile(&source).unwrap(), false).unwrap();
+        let mut nest = Nest::open(&source, &["go", "it"], 2);
+        for shown in [true, false, true] {
+            let (it, none): (&[&str], &[&str]) = (&["it"], &[]);
+            let (shows, hides) = if shown { (it, none) } else { (none, it) };
+            nest.expect(shows, hides);
+            if nest.0.frames.len() > 0 {
+                nest.0.next();
+                nest.0.wait();
+            }
+        }
+    }
 }

@@ -608,6 +608,10 @@ impl WindowState {
                 extent.0 = extent.0.max(c.rect.x.saturating_add(c.rect.w));
                 extent.1 = extent.1.max(c.rect.y.saturating_add(c.rect.h));
             }
+            // A box around it is hidden only once the whole frame is in.
+            let player = self.motion.as_ref();
+            let conceals =
+                |w: &Widget| native::concealed(w) || player.is_some_and(|m| !m.shows(target));
             if !reuse
                 && autofocus.is_none()
                 && c.enabled
@@ -615,7 +619,7 @@ impl WindowState {
                 && c.modal == frame.dialog.is_some()
                 && c.kind == Kind::Field
                 && c.meta.preferences.as_ref().is_some_and(|p| p.autofocus)
-                && !native::concealed(&native.widget)
+                && !conceals(&native.widget)
             {
                 autofocus = Some(
                     native::editor(&native.widget)
@@ -639,7 +643,7 @@ impl WindowState {
                 && focus.is_none()
                 && c.modal
                 && native.widget.is_focusable()
-                && !native::concealed(&native.widget)
+                && !conceals(&native.widget)
             {
                 focus = Some(native.widget.clone());
             }

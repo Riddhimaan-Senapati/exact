@@ -41,10 +41,11 @@ pub fn at(p: &Plan, id: NodesId) -> bool {
             && node.parent.is_some_and(|parent| declared(&p.node(parent)))
 }
 
-/// Whether an element that can be `visible` is inside one that can be hidden. CSS shows it there,
-/// and a host that hides a whole subtree cannot.
+/// Visit each element that can show while one around it is hidden, because it is `visible` itself
+/// or its own transition keeps it. `visit` gets the elements from its parent to the outermost one
+/// that can hide, and whether it is `visible` itself. It returns true to stop.
 #[cfg(not(any(exact_core_product, exact_core_no_std)))]
-pub fn shows_inside_hidden(p: &Plan) -> bool {
+fn nested(p: &Plan, visit: impl Fn(&[NodesId], bool) -> bool) -> bool {
     let steps = |v: exact_plan::Value, visible: bool| {
         let list = crate::named_animations(p, v.as_str()?)?;
         let mut values = (list.0.iter()).flat_map(|a| a.keyframes.0.iter().flat_map(|f| &f.values));
@@ -63,19 +64,45 @@ pub fn shows_inside_hidden(p: &Plan) -> bool {
                 || keyframes(&b, visible)
         })
     };
+    let lasts = |n: &NodesRow| {
+        let at_once = |v: exact_plan::Value| {
+            let text = crate::presentation::transition_text(&v)?;
+            let list = exact_motion::Transitions::parse(text).ok()?;
+            let own = list.matching(exact_motion::Property::Visibility);
+            (!own.is_some_and(|t| t.starts())).then_some(())
+        };
+        node_bindings(p, n).any(|b| {
+            b.is_style(StyleId::Transition)
+                && crate::binding_closed_values(p, &b, at_once).is_none()
+        })
+    };
     let mut index = Default::default();
     let mounts: crate::Mounts<'_> = crate::Mounts::new(p, &mut index);
     p.nodes.iter().any(|n| {
-        if !can(&n, true) {
+        let visible = can(&n, true);
+        if !visible && !lasts(&n) {
             return false;
         }
-        let mut inside = false;
-        mounts.ancestors_until(n.parent, n.arm, None, |id, _, _| {
-            inside |= can(&p.node(id), false);
-            inside
-        });
-        inside
+        let around = mounts.ancestors_until(n.parent, n.arm, None, |_, _, _| false);
+        let hides = |id: &NodesId| can(&p.node(*id), false);
+        let outermost = around.iter().rposition(hides);
+        outermost.is_some_and(|last| visit(&around[..=last], visible))
     })
+}
+
+/// Whether an element can show while one around it is hidden.
+#[cfg(not(any(exact_core_product, exact_core_no_std)))]
+pub fn outlasts_hidden(p: &Plan) -> bool {
+    nested(p, |_, _| true)
+}
+
+/// Whether an element that can be `visible` is in one that can be hidden, with something other
+/// than a plain box around it. A host can empty a box and keep what shows in it. A button or a
+/// scroller goes with all of its content.
+#[cfg(not(any(exact_core_product, exact_core_no_std)))]
+pub fn shows_inside_hidden_control(p: &Plan) -> bool {
+    let plain = |id: &NodesId| p.node(*id).node_type == NodeType::View as u8;
+    nested(p, |around, visible| visible && !around.iter().all(plain))
 }
 
 /// This checks the declaration. Callers check for children and admission

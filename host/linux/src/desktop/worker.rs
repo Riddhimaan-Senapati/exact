@@ -361,6 +361,8 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
         let mut shown: ShownGround = None;
         let mut displayed = paint::Palette::default();
         let mut last_positions = None;
+        let nests =
+            MOTION && exact_core_plan::visibility::outlasts_hidden(host.surface().engine.plan());
         let mut watch = intersect::Watch::default();
         let mut sizes = sizes::Sizes::default();
         let mut around_exits = std::collections::HashSet::new();
@@ -734,6 +736,7 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                         }),
                         lines: lines.as_ref(),
                         observed,
+                        nests,
                         drawings,
                         photos,
                         images: rows,
