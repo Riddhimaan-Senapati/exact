@@ -52,7 +52,7 @@ if(e.ctrlKey)return;
 const [tags,belongs]=memberRule(p),member=l=>Element.prototype.matches.call(l,tags)&&belongs(l);
 if(n===p||!member(n))return;
 const back=i<2!=(i%2&&getComputedStyle(p).direction=="rtl");
-const walk=window.document.createTreeWalker(p,NodeFilter.SHOW_ELEMENT);
+const walk=window.document.createTreeWalker(p,window.NodeFilter.SHOW_ELEMENT);
 walk.currentNode=n;
 for(;;){
     let l=back?walk.previousNode():walk.nextNode();
