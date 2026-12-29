@@ -131,6 +131,22 @@ pub(crate) fn script(
     let instance_slots = crate::routes::InstanceSlots::select(plan, development, instances)?;
     let flat = selection::flat(plan, census, cold);
     plan.facts.flat_view.set(flat);
+    // Separate route files cannot call a helper private to the opening view.
+    plan.facts.checked_roots.set(
+        flat
+            && instances
+            && !development
+            && !plan.facts.test_hooks
+            && !plan.facts.tx_split
+            && !census.split_regions
+            && !census.region_template
+            && crate::bindings::scoped(plan)
+            && crate::routes::joined(plan)
+            && (0..plan.derives.len() as u32)
+                .filter(|&id| crate::derive::validates(plan, id))
+                .nth(7)
+                .is_some(),
+    );
     let reached = slots(plan);
     if let Some(continuation) = authored.filter(|original| original.facts.cold_region.is_some()) {
         if reached != slots(continuation) {

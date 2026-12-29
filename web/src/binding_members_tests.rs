@@ -171,28 +171,10 @@ fn cache_turn_hooks_are_selected_and_each_has_one_anchor() {
 
 #[test]
 fn shared_root_reads_keep_every_owner_and_retry_after_refusal() {
-    let tabs = include_str!("../../apps/web-fixture/tabs/app.contract");
-    let roots = (1..=8)
-        .map(|i| format!("  derive x{i} = count / {i}\n"))
-        .collect::<String>();
-    let source = tabs
-        .replace("  derive entry", &format!("{roots}  derive entry"))
-        .replace("Home ${count}", "Home ${x1}");
-    let compiled = contract::compile(&source).unwrap();
+    let compiled =
+        contract::compile(include_str!("../../apps/web-fixture/tabs/app.contract")).unwrap();
     let plan = Plan::new(&compiled);
-    plan.facts.binding_graph.set(true);
-    let mut scope = Scope::default();
-    scope.flat = true;
-    scope.instances = true;
-    let codes = plan
-        .nodes
-        .iter()
-        .filter(|node| node.arm.is_none())
-        .flat_map(|node| crate::plan::bindings(&plan, &node))
-        .map(|b| b.expr)
-        .collect();
-    let deps = inputs(&plan, codes, &scope).unwrap();
-    assert!(deps.iter().any(|d| d.starts_with("$(d")), "{deps:?}");
+    plan.facts.checked_roots.set(true);
     let runtime = scope_runtime(&plan, "", None);
     let exercise = r#"
 const deriveCache=new Map();

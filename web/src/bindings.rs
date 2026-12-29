@@ -535,17 +535,11 @@ fn version_inputs(
                     // A checked root can occur in every row. Keep the call short and
                     // choose it for the whole plan. A visit matches the names in
                     // the resource subset against those in the full input set.
-                    if scope.flat
+                    if plan.facts.checked_roots.get()
+                        && scope.flat
                         && scope.instances
-                        && !plan.facts.development
-                        && !plan.facts.test_hooks
-                        && !plan.facts.tx_split
-                        && plan.derives.len() >= 8
-                        && scoped(plan)
-                        && crate::routes::joined(plan)
                         && read == format!("d{id}('')")
                     {
-                        plan.facts.checked_roots.set(true);
                         values.insert(format!("$(d{id})"));
                     } else {
                         values.insert(read);
