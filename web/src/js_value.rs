@@ -16,7 +16,22 @@ pub(crate) fn comma(items: impl IntoIterator<Item = impl std::fmt::Display>) -> 
 }
 
 pub(crate) fn quote(s: &str) -> String {
-    crate::sanitize::escape_inline_script(&serde_json::to_string(s).unwrap())
+    use std::fmt::Write;
+    let json = crate::sanitize::escape_inline_script(&serde_json::to_string(s).unwrap());
+    // One symbol can widen the whole script in memory. Cap the extra source
+    // at 12 bytes per literal so longer translations keep their UTF-8 spelling.
+    if json.is_ascii() || json.encode_utf16().filter(|&u| u > 127).nth(3).is_some() {
+        return json;
+    }
+    let mut out = String::with_capacity(json.len() + 12);
+    for unit in json.encode_utf16() {
+        if unit <= 127 {
+            out.push(unit as u8 as char);
+        } else {
+            write!(out, "\\u{unit:04x}").unwrap();
+        }
+    }
+    out
 }
 
 pub(crate) fn js_value(v: &Value) -> Option<String> {
@@ -43,7 +58,7 @@ fn push_js_value<const PLACEHOLDER: bool>(v: &Value, out: &mut String) -> Checke
         }
         Value::Number(n) => out.push_str(&exact_plan::bytecode::js_number(*n)),
         exact_plan::str_value!()
-            if PLACEHOLDER || v.text().contains(['<', '>', '\u{2028}', '\u{2029}']) =>
+            if PLACEHOLDER || !v.text().is_ascii() || v.text().contains(['<', '>']) =>
         {
             out.push_str(&quote(v.text()));
         }
@@ -62,4 +77,21 @@ fn push_js_value<const PLACEHOLDER: bool>(v: &Value, out: &mut String) -> Checke
         }
     }
     Ok(())
+}
+
+#[test]
+fn sparse_unicode_literals_keep_the_script_ascii() {
+    let dense = "日本語の説明";
+    for text in ["Step…", "Café 🧭", "🖐️", "</script>\\\"🌐", dense] {
+        let value = Value::str(text);
+        for js in [quote(text), js_value(&value).unwrap()] {
+            assert_eq!(serde_json::from_str::<String>(&js).unwrap(), text);
+            assert!(!js.contains('<'));
+            if text == dense {
+                assert_eq!(js.len(), text.len() + 2);
+            } else {
+                assert!(js.is_ascii(), "{js}");
+            }
+        }
+    }
 }
